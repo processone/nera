@@ -12,15 +12,31 @@ use nera_syntax::span::Span;
 
 use nera_syntax::semantic_tokens as sem;
 
-use super::NeraBackend;
+use super::{NeraBackend, publish_results};
 use super::{TOKEN_TYPES, TOKEN_MODIFIERS};
 use super::types::*;
 use super::util::*;
 use super::cursor::*;
 use super::references::*;
 use super::source_map::*;
-use super::check::*;
 use super::semantic_tokens::encode_semantic_tokens;
+
+pub(super) fn spec_name_prefix(line: &str) -> Option<&str> {
+    let line = line.trim_start();
+    let prefix = line.strip_prefix("-spec ").or_else(|| line.strip_prefix("-callback "))?;
+    (!prefix.contains("->") && !prefix.contains('(')).then_some(prefix)
+}
+
+pub(super) fn doc_end_position(source: &str) -> Position {
+    // `lines` omits the empty line after a trailing newline.
+    if source.ends_with('\n') {
+        Position::new(source.lines().count() as u32, 0)
+    } else {
+        let last_line = source.lines().count().saturating_sub(1) as u32;
+        let last_line_len = source.lines().last().map_or(0, |l| l.len()) as u32;
+        Position::new(last_line, last_line_len)
+    }
+}
 
 #[tower_lsp::async_trait]
 impl LanguageServer for NeraBackend {
@@ -119,162 +135,125 @@ impl LanguageServer for NeraBackend {
     }
 
     async fn did_open(&self, params: DidOpenTextDocumentParams) {
-        {
+        let TextDocumentItem { uri, text, .. } = params.text_document;
+        let publication = self.publish_lock.lock().await;
+        let updated = {
             let mut raw = self.raw_text.lock().unwrap();
-            raw.insert(params.text_document.uri.clone(), params.text_document.text.clone());
-        }
-        self.cache_document(&params.text_document.uri, &params.text_document.text);
-        self.run_check(Some(params.text_document.uri)).await;
+            raw.insert(uri.clone(), text.clone());
+            self.diag_cache.lock().unwrap().set_buffer(uri.clone(), &text)
+        };
+        publish_results(&self.client, updated).await;
+        drop(publication);
+        self.cache_document(&uri, &text);
+        self.run_check(Some(uri)).await;
     }
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
         // With FULL sync, the last content change contains the full text.
-        if let Some(change) = params.content_changes.last() {
-            {
+        if let Some(change) = params.content_changes.into_iter().last() {
+            let source = change.text;
+            let uri = params.text_document.uri;
+            let publication = self.publish_lock.lock().await;
+            let (gen, updated) = {
                 let mut raw = self.raw_text.lock().unwrap();
-                raw.insert(params.text_document.uri.clone(), change.text.clone());
-            }
-            self.cache_document(&params.text_document.uri, &change.text);
+                raw.insert(uri.clone(), source.clone());
+                let gen = self.change_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                let mut cache = self.diag_cache.lock().unwrap();
+                cache.begin_edit(uri.clone(), gen);
+                (gen, cache.set_buffer(uri.clone(), &source))
+            };
+            publish_results(&self.client, updated).await;
+            drop(publication);
+            self.cache_document(&uri, &source);
 
-            // Bump generation and spawn a debounced fast syntax check.
-            let gen = self.change_gen.fetch_add(1, Ordering::SeqCst) + 1;
-            let gen_ref = self.change_gen.clone();
-            let client = self.client.clone();
-            let uri = params.text_document.uri.clone();
-            let source = change.text.clone();
-            let diag_cache = self.diag_cache.clone();
-
+            let path = uri.to_file_path().ok();
+            let project_root = self.project_root_for(path.as_deref());
+            let backend = self.clone();
+            let quick_uri = uri.clone();
+            let quick_root = project_root.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(300)).await;
-                // If generation changed during sleep, a newer change supersedes us.
-                if gen_ref.load(Ordering::SeqCst) != gen {
-                    return;
-                }
-                let diags = check_single_file_from_source(&uri, &source);
-                // Update the pull-diagnostics cache.
-                {
-                    let mut cache = diag_cache.lock().unwrap();
-                    if diags.is_empty() {
-                        cache.remove(&uri);
-                    } else {
-                        cache.insert(uri.clone(), diags.clone());
-                    }
-                }
-                client.publish_diagnostics(uri, diags, None).await;
+                backend.run_quick_check(quick_uri, source, gen, quick_root).await;
             });
 
-            // Spawn a debounced full project check (1.5s) for warnings,
-            // cross-file validation, and IR lowering — the same pipeline
-            // that runs on save.
-            let gen_ref2 = self.change_gen.clone();
-            let last_gen = self.last_full_check_gen.clone();
-            let client2 = self.client.clone();
-            let uri2 = params.text_document.uri.clone();
-            let diag_cache2 = self.diag_cache.clone();
-            let symbol_index = self.symbol_index.clone();
-            let project_modules = self.project_modules.clone();
-            let root_path = self.root_path.lock().unwrap().clone();
-            let parse_cache = self.parse_cache.clone();
-            let persistent_interner = self.persistent_interner.clone();
-            let check_lock = self.check_lock.clone();
-
+            let Some(root) = project_root else { return };
+            let backend = self.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(1500)).await;
-                // Superseded by a newer change.
-                if gen_ref2.load(Ordering::SeqCst) != gen {
-                    return;
-                }
-                // Skip if nothing changed since the last full check.
-                if last_gen.load(Ordering::SeqCst) == gen {
-                    return;
-                }
-
-                let file_path = uri2.to_file_path().ok();
-                let project_root = file_path
-                    .as_ref()
-                    .and_then(|fp| fp.parent())
-                    .and_then(find_project_root_from)
-                    .or_else(|| {
-                        root_path.as_ref().and_then(|p| find_project_root_from(p))
-                    });
-
-                if let Some(root) = project_root {
-                    // Serialize with other full project checks to prevent
-                    // concurrent interner/parse-cache corruption.
-                    let _guard = check_lock.lock().await;
-
-                    // Re-check generation after acquiring the lock — a newer
-                    // check may have completed while we were waiting.
-                    if gen_ref2.load(Ordering::SeqCst) != gen {
-                        return;
-                    }
-
-                    let (diagnostics, checked_uris, new_index, new_modules, _new_registry) =
-                        tokio::task::spawn_blocking(move || {
-                            super::check::check_for_lsp(&root, &parse_cache, &persistent_interner)
-                        })
-                            .await
-                            .unwrap_or_else(|_| Default::default());
-
-                    // A newer change arrived while we were checking — discard results.
-                    if gen_ref2.load(Ordering::SeqCst) != gen {
-                        return;
-                    }
-
-                    // Update caches.
-                    {
-                        let mut idx = symbol_index.lock().unwrap();
-                        *idx = new_index;
-                    }
-                    {
-                        let mut modules = project_modules.lock().unwrap();
-                        *modules = new_modules;
-                    }
-                    {
-                        let mut cache = diag_cache2.lock().unwrap();
-                        for uri in &checked_uris {
-                            if !diagnostics.contains_key(uri) {
-                                cache.remove(uri);
-                            }
-                        }
-                        for (uri, diags) in &diagnostics {
-                            cache.insert(uri.clone(), diags.clone());
-                        }
-                    }
-
-                    // Publish diagnostics.
-                    for uri in &checked_uris {
-                        client2.publish_diagnostics(uri.clone(), vec![], None).await;
-                    }
-                    for (uri, diags) in &diagnostics {
-                        client2
-                            .publish_diagnostics(uri.clone(), diags.clone(), None)
-                            .await;
-                    }
-
-                    last_gen.store(gen, Ordering::SeqCst);
+                if backend.diag_cache.lock().unwrap().needs_quick_check(&uri, gen) {
+                    backend.run_project_check(root, Some((uri, gen))).await;
                 }
             });
         }
     }
 
     async fn did_save(&self, params: DidSaveTextDocumentParams) {
-        self.run_check(Some(params.text_document.uri)).await;
+        let uri = params.text_document.uri;
+        let path = uri.to_file_path().ok();
+        let root = self.project_root_for(path.as_deref());
+        let mut projects = std::collections::HashSet::new();
+        let mut files = Vec::new();
+        let mut has_owners = false;
+        if let Some(path) = path.as_ref() {
+            let publication = self.publish_lock.lock().await;
+            if let Ok(source) = std::fs::read_to_string(path) {
+                let saved = self.diag_cache.lock().unwrap().save_header(uri.clone(), &source);
+                publish_results(&self.client, saved.updated).await;
+                drop(publication);
+                has_owners = !saved.full.is_empty() || !saved.quick.is_empty();
+                for input in saved.full {
+                    if input.is_dir() {
+                        projects.insert(input);
+                    } else if let Ok(uri) = Url::from_file_path(input) {
+                        files.push(uri);
+                    }
+                }
+                for owner in saved.quick {
+                    let pending = {
+                        let raw = self.raw_text.lock().unwrap();
+                        raw.get(&owner).cloned().zip(self.diag_cache.lock().unwrap().pending_edit(&owner))
+                    };
+                    if let Some((source, generation)) = pending {
+                        let file = owner.to_file_path().ok();
+                        let project = self.project_root_for(file.as_deref());
+                        self.run_quick_check(owner, source, generation, project).await;
+                    }
+                }
+            }
+        }
+        if let Some(root) = root {
+            projects.insert(root);
+        } else if !has_owners || uri.path().ends_with(".erl") {
+            files.push(uri);
+        }
+        for root in projects {
+            self.run_project_check(root, None).await;
+        }
+        for uri in files {
+            self.run_check(Some(uri)).await;
+        }
     }
 
     async fn did_close(&self, params: DidCloseTextDocumentParams) {
-        // Clear diagnostics and cache for the closed file.
+        // Closing drops live reports and can reveal reports for the saved text.
         {
             let mut cache = self.doc_cache.lock().unwrap();
             cache.remove(&params.text_document.uri);
         }
-        {
-            let mut raw = self.raw_text.lock().unwrap();
-            raw.remove(&params.text_document.uri);
+        let uri = params.text_document.uri;
+        let was_open = {
+            let _guard = self.check_lock.lock().await;
+            let _publish = self.publish_lock.lock().await;
+            let (was_open, updated) = {
+                let mut raw = self.raw_text.lock().unwrap();
+                (raw.remove(&uri).is_some(), self.diag_cache.lock().unwrap().close_buffer(uri.clone()))
+            };
+            publish_results(&self.client, updated).await;
+            was_open
+        };
+        if was_open && uri.path().ends_with(".erl") {
+            self.run_check(Some(uri)).await;
         }
-        self.client
-            .publish_diagnostics(params.text_document.uri, vec![], None)
-            .await;
     }
 
     async fn semantic_tokens_full(
@@ -1720,24 +1699,11 @@ impl LanguageServer for NeraBackend {
             found
         };
         // --- Completion: -spec / -callback function names with inferred types ---
-        let in_spec_name_context = {
-            let trimmed = line_text.trim_start();
-            if (trimmed.starts_with("-spec ") || trimmed.starts_with("-callback "))
-                && !trimmed.contains("->")
-                && !trimmed.contains('(')
-            {
-                let kw_len = if trimmed.starts_with("-spec ") { 6 } else { 10 };
-                Some(trimmed[kw_len..].to_string())
-            } else {
-                None
-            }
-        };
-
-        if let Some(prefix) = in_spec_name_context {
+        if let Some(prefix) = spec_name_prefix(line_text) {
             if let Some((ref module, ref source, _)) = cached {
                 for func in &module.functions {
                     let fname = span_text(source, func.name_span);
-                    if !fname.starts_with(&prefix) {
+                    if !fname.starts_with(prefix) {
                         continue;
                     }
                     // Skip functions that already have a spec.
@@ -2774,7 +2740,7 @@ impl LanguageServer for NeraBackend {
         let uri = params.text_document.uri;
         let items = {
             let cache = self.diag_cache.lock().unwrap();
-            cache.get(&uri).cloned().unwrap_or_default()
+            cache.current.get(&uri).cloned().unwrap_or_default()
         };
         Ok(DocumentDiagnosticReportResult::Report(
             DocumentDiagnosticReport::Full(RelatedFullDocumentDiagnosticReport {
@@ -2794,6 +2760,7 @@ impl LanguageServer for NeraBackend {
         let _ = params;
         let cache = self.diag_cache.lock().unwrap();
         let items: Vec<WorkspaceDocumentDiagnosticReport> = cache
+            .current
             .iter()
             .map(|(uri, diags)| {
                 WorkspaceDocumentDiagnosticReport::Full(
@@ -2963,16 +2930,7 @@ impl LanguageServer for NeraBackend {
             return Ok(None);
         }
 
-        // Whole-document replacement — compute correct end position.
-        // `str::lines()` omits a trailing empty line for strings ending with '\n',
-        // so we must account for that to cover the full document range.
-        let end_pos = if source.ends_with('\n') {
-            Position::new(source.lines().count() as u32, 0)
-        } else {
-            let last_line = source.lines().count().saturating_sub(1) as u32;
-            let last_line_len = source.lines().last().map_or(0, |l| l.len()) as u32;
-            Position::new(last_line, last_line_len)
-        };
+        let end_pos = doc_end_position(&source);
 
         self.client
             .log_message(

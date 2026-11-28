@@ -19,7 +19,7 @@ fn lower_fixture_with_atoms(relative_path: &str) -> (IrModule, AtomId, AtomId) {
     let mut preproc = Preprocessor::new(&source, &path);
     let tokens = preproc.process(tokens).unwrap();
     let combined = preproc.take_combined_source();
-    let mut parser = Parser::with_tokens(&combined, tokens, Default::default());
+    let mut parser = Parser::with_preprocessed(&combined, tokens, Default::default());
     let parsed = parser.parse_module();
     assert!(!parsed.has_errors(), "{relative_path}: {:?}", parsed.errors);
     let mut names = parser.atom_names();
