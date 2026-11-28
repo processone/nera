@@ -1515,6 +1515,47 @@ mod tests {
         assert!(cache.replace_full(module, stale_full, checked, None, revision).is_none());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn saving_through_a_header_link_rechecks_the_module_when_its_target_appears() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let module = root.join("service.erl");
+        let uri = Url::from_file_path(&module).unwrap();
+        let header = root.join("headers/limits.hrl");
+        let header_uri = Url::from_file_path(&header).unwrap();
+        let generated = root.join("generated/limits.hrl");
+        std::fs::create_dir(header.parent().unwrap()).unwrap();
+        std::fs::create_dir(generated.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&generated, &header).unwrap();
+        let source = "-module(service).\n-define(USE_LIMITS, true).\n-include(\"headers/limits.hrl\").\n";
+        std::fs::write(&module, source).unwrap();
+        let quick = || check_single_file_from_source(&uri, source, None);
+        let mut cache = super::super::diagnostics::DiagnosticCache::default();
+        let old = cache.start_check();
+        let (reports, checked) = check_single_file(&module, None);
+        cache.replace_full(module.clone(), reports, checked, None, old).unwrap();
+        cache.replace_quick(uri.clone(), quick(), old).unwrap();
+        assert!(cache.current[&uri][0].message.starts_with("cannot read include file"));
+        let stale_quick = quick();
+        let (stale_full, checked) = check_single_file(&module, None);
+
+        let text = "-if(?USE_LIMITS).\n-define(MAX, 1.0e309).\n-endif.\n";
+        std::fs::write(&generated, text).unwrap();
+        let saved = cache.save_header(header_uri.clone(), text);
+        assert_eq!(saved.full, std::slice::from_ref(&module));
+        assert_eq!(saved.quick, std::slice::from_ref(&uri));
+        assert!(saved.updated[&uri].is_empty());
+        assert!(cache.replace_quick(uri.clone(), stale_quick, old).is_none());
+        assert!(cache.replace_full(module, stale_full, checked, None, old).is_none());
+        let revision = cache.start_check();
+        let updated = cache.replace_quick(uri.clone(), quick(), revision).unwrap();
+        let report = &updated[&header_uri][0];
+        assert!(report.message.starts_with("illegal float"));
+        assert_eq!(report.range.start, lsp_types::Position::new(1, 13));
+        assert!(!cache.current.contains_key(&uri));
+    }
+
     #[test]
     fn first_save_in_a_new_conventional_include_directory_rechecks_the_module() {
         let project = tempfile::tempdir().unwrap();
