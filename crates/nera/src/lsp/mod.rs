@@ -19,7 +19,7 @@ mod type_infer;
 mod tests;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -63,7 +63,23 @@ const TOKEN_MODIFIERS: &[SemanticTokenModifier] = &[
 
 // ── LSP Backend ──────────────────────────────────────────────────────
 
-type Resolver = Arc<Box<crate::app_registry::IncludeLibResolver>>;
+#[derive(Clone)]
+struct ProjectIncludes {
+    paths: Vec<PathBuf>,
+    resolver: Arc<Box<crate::app_registry::IncludeLibResolver>>,
+    otp_release: Option<u32>,
+}
+
+impl ProjectIncludes {
+    fn configure(&self, preproc: &mut Preprocessor<'_>) {
+        preproc.set_include_paths(self.paths.clone());
+        let resolver = self.resolver.clone();
+        preproc.set_include_lib_resolver(Box::new(move |path| resolver(path)));
+        if let Some(release) = self.otp_release {
+            preproc.set_otp_release(release);
+        }
+    }
+}
 
 struct NeraBackend {
     client: Client,
@@ -92,11 +108,7 @@ struct NeraBackend {
     /// Serializes full project checks (`check_for_lsp`) to prevent concurrent
     /// mutations of the persistent interner and parse cache.
     check_lock: Arc<tokio::sync::Mutex<()>>,
-    /// Cached `-include_lib` resolver built from the application registry.
-    /// Updated when a full project check runs (which discovers deps and OTP).
-    include_lib_resolver: Arc<Mutex<Option<Resolver>>>,
-    otp_release: Arc<Mutex<Option<u32>>>,
-    include_paths: Arc<Mutex<HashMap<std::path::PathBuf, Vec<std::path::PathBuf>>>>,
+    includes: Arc<Mutex<HashMap<PathBuf, ProjectIncludes>>>,
 }
 
 impl NeraBackend {
@@ -113,29 +125,22 @@ impl NeraBackend {
             parse_cache: Arc::new(Mutex::new(HashMap::new())),
             persistent_interner: Arc::new(Mutex::new(DefaultStringInterner::default())),
             check_lock: Arc::new(tokio::sync::Mutex::new(())),
-            include_lib_resolver: Arc::new(Mutex::new(None)),
-            otp_release: Arc::new(Mutex::new(None)),
-            include_paths: Arc::new(Mutex::new(HashMap::new())),
+            includes: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
-    /// Resolve include paths for preprocessing a single file.
-    ///
-    /// Uses the project root (from nera.toml lookup or workspace root) to find
-    /// standard include directories (include/, src/).
-    fn resolve_include_paths(&self, file_path: &Path) -> Vec<std::path::PathBuf> {
+    fn project_root_for(&self, file: Option<&Path>) -> Option<PathBuf> {
+        file.and_then(Path::parent).and_then(find_project_root_from).or_else(|| {
+            let workspace = self.root_path.lock().unwrap();
+            workspace.as_ref().filter(|root| file.is_none_or(|file| file.starts_with(root)))
+                .and_then(|root| find_project_root_from(root))
+        })
+    }
+
+    fn resolve_include_paths(file_path: &Path, project_root: Option<&Path>) -> Vec<PathBuf> {
         let mut paths = Vec::new();
 
-        // Try to find project root from the file's location
-        let project_root = file_path
-            .parent()
-            .and_then(find_project_root_from)
-            .or_else(|| {
-                let guard = self.root_path.lock().unwrap();
-                guard.clone()
-            });
-
-        if let Some(ref root) = project_root {
+        if let Some(root) = project_root {
             // Try to read include dirs from nera.toml
             let toml_path = root.join("nera.toml");
             let mut found_toml_includes = false;
@@ -174,7 +179,7 @@ impl NeraBackend {
             }
 
             // Add the project root itself
-            paths.push(root.clone());
+            paths.push(root.to_path_buf());
         }
 
         // Always add the file's own directory
@@ -207,26 +212,14 @@ impl NeraBackend {
             .to_file_path()
             .unwrap_or_else(|_| std::path::PathBuf::from(uri.path()));
 
-        // Resolve include paths from the project root (if available).
-        let include_paths = self.resolve_include_paths(&file_path);
-
+        let project_root = self.project_root_for(Some(&file_path));
+        let includes = project_root.as_ref().and_then(|root| self.includes.lock().unwrap().get(root).cloned());
         let mut preproc = Preprocessor::new(source, &file_path);
-        if let Some(release) = *self.otp_release.lock().unwrap() { preproc.set_otp_release(release); }
-        if !include_paths.is_empty() {
-            preproc.set_include_paths(include_paths);
+        if let Some(includes) = includes {
+            includes.configure(&mut preproc);
+        } else {
+            preproc.set_include_paths(Self::resolve_include_paths(&file_path, project_root.as_deref()));
         }
-        if let Some(ref resolver) = *self.include_lib_resolver.lock().unwrap() {
-            let resolver = resolver.clone();
-            preproc.set_include_lib_resolver(Box::new(move |path| resolver(path)));
-        }
-
-        let project_root = file_path
-            .parent()
-            .and_then(find_project_root_from)
-            .or_else(|| {
-                let guard = self.root_path.lock().unwrap();
-                guard.clone()
-            });
 
         let preprocess_ok = match preproc.process(tokens) {
             Ok(processed) => {
@@ -304,22 +297,8 @@ impl NeraBackend {
     /// location (walking up to find `nera.toml`). If no project is found,
     /// fall back to a single-file check.
     async fn run_check(&self, file_uri: Option<Url>) {
-        // Determine the project root:
-        // 1. Walk up from the saved file looking for nera.toml
-        // 2. Fall back to workspace root_path
-        // 3. If neither works, do a single-file check
-        let file_path = file_uri
-            .as_ref()
-            .and_then(|u| u.to_file_path().ok());
-
-        let project_root = file_path
-            .as_ref()
-            .and_then(|fp| fp.parent())
-            .and_then(find_project_root_from)
-            .or_else(|| {
-                let guard = self.root_path.lock().unwrap();
-                guard.as_ref().and_then(|p| find_project_root_from(p))
-            });
+        let file_path = file_uri.as_ref().and_then(|uri| uri.to_file_path().ok());
+        let project_root = self.project_root_for(file_path.as_deref());
 
         match project_root {
             Some(root) => {
@@ -346,16 +325,11 @@ impl NeraBackend {
                 }).await else {
                     return;
                 };
-                if self.change_gen.load(Ordering::SeqCst) != generation {
-                    return;
-                }
                 *self.symbol_index.lock().unwrap() = result.index;
                 *self.project_modules.lock().unwrap() = result.modules;
-                *self.otp_release.lock().unwrap() = result.registry.otp_release();
-                *self.include_lib_resolver.lock().unwrap() = Some(Arc::new(result.registry.make_resolver()));
-                self.include_paths.lock().unwrap().insert(input.clone(), result.include_paths);
+                self.includes.lock().unwrap().insert(input.clone(), result.includes);
                 let updated = self.diag_cache.lock().unwrap().replace_project(
-                    input, result.diagnostics, result.syntax_by_module, generation,
+                    input, result.diagnostics, result.syntax_by_module, Some(generation),
                 );
                 publish_results(&self.client, updated).await;
             }
@@ -374,15 +348,18 @@ impl NeraBackend {
 
                     let _guard = self.check_lock.lock().await;
                     let input = fp.clone();
-                    let generation = self.change_gen.load(Ordering::SeqCst);
+                    let (open_source, generation) = {
+                        let raw = self.raw_text.lock().unwrap();
+                        let open_source = file_uri.as_ref().filter(|uri| uri.path().ends_with(".erl"))
+                            .and_then(|uri| raw.get(uri)).cloned();
+                        let generation = open_source.as_ref().map(|_| self.change_gen.load(Ordering::SeqCst));
+                        (open_source, generation)
+                    };
                     let Ok((diagnostics, checked_uris)) =
-                        tokio::task::spawn_blocking(move || check::check_single_file(&fp)).await
+                        tokio::task::spawn_blocking(move || check::check_single_file(&fp, open_source)).await
                     else {
                         return;
                     };
-                    if self.change_gen.load(Ordering::SeqCst) != generation {
-                        return;
-                    }
                     let updated = self.diag_cache.lock().unwrap().replace_full(
                         input, diagnostics, checked_uris, generation,
                     );

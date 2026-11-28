@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use tower_lsp::lsp_types::{
@@ -14,11 +15,33 @@ use super::types::FileDiagnostic;
 
 pub(crate) type DiagnosticMap = HashMap<Url, Vec<lsp_types::Diagnostic>>;
 
-pub(crate) type ModuleDiagnostics = HashMap<Url, DiagnosticMap>;
+pub(crate) type SourceDiagnostics = HashMap<Url, Vec<SourceDiagnostic>>;
+pub(crate) type ModuleDiagnostics = HashMap<Url, SourceDiagnostics>;
+
+#[derive(Debug)]
+pub(crate) struct SourceDiagnostic {
+    pub(crate) diagnostic: lsp_types::Diagnostic,
+    pub(crate) source_hash: Option<u64>,
+}
+
+fn source_hash(source: &str) -> u64 {
+    let mut hash = DefaultHasher::new();
+    source.hash(&mut hash);
+    hash.finish()
+}
+
+impl FileDiagnostic {
+    pub(crate) fn record(self, reports: &mut SourceDiagnostics) {
+        reports.entry(self.uri).or_default().push(SourceDiagnostic {
+            diagnostic: self.diagnostic,
+            source_hash: Some(self.source_hash),
+        });
+    }
+}
 
 #[derive(Default)]
 struct Snapshot {
-    general: DiagnosticMap,
+    general: SourceDiagnostics,
     syntax: ModuleDiagnostics,
 }
 
@@ -34,11 +57,25 @@ impl Snapshot {
 pub(crate) struct DiagnosticCache {
     by_input: HashMap<PathBuf, Snapshot>,
     quick: ModuleDiagnostics,
+    open_sources: HashMap<Url, u64>,
     edits: HashMap<Url, u64>,
     pub(crate) current: DiagnosticMap,
 }
 
 impl DiagnosticCache {
+    pub(crate) fn set_buffer(&mut self, uri: Url, source: &str) -> DiagnosticMap {
+        let hash = source_hash(source);
+        if self.open_sources.insert(uri.clone(), hash) == Some(hash) {
+            return DiagnosticMap::new();
+        }
+        let previous = self.current.get(&uri).cloned().unwrap_or_default();
+        let mut updated = self.refresh(HashSet::from([uri.clone()]));
+        if updated[&uri] == previous {
+            updated.clear();
+        }
+        updated
+    }
+
     pub(crate) fn begin_edit(&mut self, uri: Url, generation: u64) {
         self.edits.insert(uri, generation);
     }
@@ -50,16 +87,16 @@ impl DiagnosticCache {
     pub(crate) fn replace_project(
         &mut self,
         input: PathBuf,
-        general: DiagnosticMap,
+        general: SourceDiagnostics,
         syntax: ModuleDiagnostics,
-        generation: u64,
+        generation: Option<u64>,
     ) -> DiagnosticMap {
         let snapshot = Snapshot { general, syntax };
         let mut refresh: HashSet<_> = snapshot.uris().cloned().collect();
         // Only a module actually read by this snapshot supersedes its quick
         // diagnostics. Included headers were read from disk, not their buffers.
         for uri in snapshot.syntax.keys() {
-            if self.edits.get(uri).is_some_and(|edit| *edit <= generation) {
+            if self.edits.get(uri).zip(generation).is_some_and(|(edit, generation)| *edit <= generation) {
                 self.edits.remove(uri);
                 if let Some(previous) = self.quick.remove(uri) {
                     refresh.extend(previous.into_keys());
@@ -76,9 +113,9 @@ impl DiagnosticCache {
     pub(crate) fn replace_full(
         &mut self,
         input: PathBuf,
-        diagnostics: DiagnosticMap,
+        diagnostics: SourceDiagnostics,
         checked: Vec<Url>,
-        generation: u64,
+        generation: Option<u64>,
     ) -> DiagnosticMap {
         let syntax = checked
             .into_iter()
@@ -86,13 +123,13 @@ impl DiagnosticCache {
             .map(|uri| (uri, diagnostics))
             .into_iter()
             .collect();
-        self.replace_project(input, DiagnosticMap::new(), syntax, generation)
+        self.replace_project(input, SourceDiagnostics::new(), syntax, generation)
     }
 
     pub(crate) fn replace_quick(
         &mut self,
         input: Url,
-        diagnostics: DiagnosticMap,
+        diagnostics: SourceDiagnostics,
     ) -> DiagnosticMap {
         let mut refresh: HashSet<_> = diagnostics.keys().cloned().collect();
         refresh.insert(input.clone());
@@ -109,6 +146,7 @@ impl DiagnosticCache {
 
     pub(crate) fn close_buffer(&mut self, uri: Url) -> DiagnosticMap {
         self.edits.remove(&uri);
+        self.open_sources.remove(&uri);
         let mut refresh = HashSet::from([uri.clone()]);
         if let Some(previous) = self.quick.remove(&uri) {
             refresh.extend(previous.into_keys());
@@ -122,35 +160,36 @@ impl DiagnosticCache {
     }
 
     fn refresh(&mut self, uris: HashSet<Url>) -> DiagnosticMap {
-        uris.into_iter()
-            .map(|uri| {
-                let diags = self.refresh_uri(&uri);
-                (uri, diags)
-            })
-            .collect()
-    }
-
-    fn refresh_uri(&mut self, uri: &Url) -> Vec<lsp_types::Diagnostic> {
-        let mut diags = Vec::new();
+        let mut updated: DiagnosticMap = uris.into_iter().map(|uri| (uri, Vec::new())).collect();
         let full = self.by_input.values().flat_map(|snapshot| {
             let modules = snapshot.syntax.iter().filter_map(|(input, reports)| {
                 (!self.quick.contains_key(input)).then_some(reports)
             });
             std::iter::once(&snapshot.general).chain(modules)
         });
-        for result in full.chain(self.quick.values()) {
-            for diag in result.get(uri).into_iter().flatten() {
-                if !diags.contains(diag) {
-                    diags.push(diag.clone());
+        for reports in full.chain(self.quick.values()) {
+            for (uri, diagnostics) in reports {
+                let Some(items) = updated.get_mut(uri) else { continue };
+                let open_hash = self.open_sources.get(uri);
+                for report in diagnostics {
+                    // A range mapped against another revision cannot underline the open text.
+                    if open_hash.is_some() && report.source_hash.as_ref().is_some_and(|hash| Some(hash) != open_hash) {
+                        continue;
+                    }
+                    if !items.contains(&report.diagnostic) {
+                        items.push(report.diagnostic.clone());
+                    }
                 }
             }
         }
-        if diags.is_empty() {
-            self.current.remove(uri);
-        } else {
-            self.current.insert(uri.clone(), diags.clone());
+        for (uri, items) in &updated {
+            if items.is_empty() {
+                self.current.remove(uri);
+            } else {
+                self.current.insert(uri.clone(), items.clone());
+            }
         }
-        diags
+        updated
     }
 }
 
@@ -217,6 +256,7 @@ pub(crate) fn convert_diagnostic(
 
     Some(FileDiagnostic {
         uri,
+        source_hash: source_hash(source),
         diagnostic: lsp_types::Diagnostic {
             range,
             severity,

@@ -438,55 +438,16 @@ impl<'src> Preprocessor<'src> {
 
     /// Get the text of a token that could be a macro name (atom, variable, or keyword).
     fn macro_name_text(&self, token_span: &(Token, Span)) -> Option<String> {
-        self.macro_name_text_in(token_span, self.source)
+        Self::macro_name_text_in(token_span, self.source)
     }
 
-    /// Get the text of a token that could be a macro name, using the given source text.
-    ///
-    /// This is needed because macro body tokens carry spans from their definition
-    /// source (which may be a different file, e.g. an included header), not from
-    /// `self.source`. When expanding nested macros inside a body, we must use the
-    /// definition source to resolve span-based token text.
-    ///
-    /// After parameter substitution, a macro body contains a mix of tokens:
-    /// body tokens (spans from definition source) and substituted arg tokens
-    /// (spans from the caller's source, i.e. `self.source`). We try the
-    /// preferred source first, validate the result looks like an identifier,
-    /// and fall back to `self.source` if needed.
-    fn macro_name_text_in(&self, token_span: &(Token, Span), source: &str) -> Option<String> {
-        let (ref tok, ref span) = token_span;
+    fn macro_name_text_in(token_span: &(Token, Span), source: &str) -> Option<String> {
+        let (tok, span) = token_span;
         match tok {
-            Token::Atom | Token::Variable => {
-                // Try the preferred source first
-                if let Some(text) = Self::extract_if_valid(span, source, tok) {
-                    return Some(text);
-                }
-                // Fall back to self.source (for arg tokens substituted from caller)
-                if let Some(text) = Self::extract_if_valid(span, self.source, tok) {
-                    return Some(text);
-                }
-                None
-            }
-            // Keywords can be macro names (e.g., ?MODULE maps to KwModule internally
-            // but macros are usually uppercase variables)
+            Token::Atom | Token::Variable => Self::extract_if_valid(span, source, tok),
             Token::KwModule => Some("module".to_string()),
             Token::KwExport => Some("export".to_string()),
-            _ => {
-                // Any other keyword or token — try to get the text if it's a simple token
-                if span.start < span.end && span.end <= source.len() {
-                    let text = &source[span.start..span.end];
-                    if !text.is_empty() {
-                        return Some(text.to_string());
-                    }
-                }
-                if span.start < span.end && span.end <= self.source.len() {
-                    let text = &self.source[span.start..span.end];
-                    if !text.is_empty() {
-                        return Some(text.to_string());
-                    }
-                }
-                None
-            }
+            _ => source.get(span.start..span.end).filter(|text| !text.is_empty()).map(str::to_owned),
         }
     }
 
@@ -1224,8 +1185,7 @@ impl<'src> Preprocessor<'src> {
         }
 
         let name_span = tokens[*pos].1;
-        let macro_name = self
-            .macro_name_text_in(&tokens[*pos], &self.combined_source)
+        let macro_name = Self::macro_name_text_in(&tokens[*pos], &self.combined_source)
             .ok_or_else(|| ParseError::UnexpectedToken {
                 expected: "macro name after '?'".into(),
                 found: self.current_desc(tokens, *pos),
@@ -1300,7 +1260,6 @@ impl<'src> Preprocessor<'src> {
                 if source_depth != self.include_depth {
                     self.copy_foreign_tokens(&mut body, &source, name_span);
                 }
-                // Recursively expand the body using the macro's definition source
                 if self.expansion_depth >= MAX_EXPANSION_DEPTH {
                     return Err(ParseError::MacroRecursion {
                         name: macro_name,
@@ -1887,75 +1846,43 @@ b() -> ok.
     /// but `self.source` in the main preprocessor points to the .erl file.
     /// Without the fix (tracking definition source in MacroDef), span-based
     /// text extraction would produce garbage or panic.
-    fn preprocess_with_header(header_src: &str, main_src: &str) -> Result<Vec<(Token, Span)>, Vec<ParseError>> {
-        // 1. Process the header (like parse_include does)
-        let header_tokens = Lexer::lex_all(header_src)?;
-        let header_path = PathBuf::from("header.hrl");
-        let mut child = Preprocessor::new(header_src, &header_path);
-        let _header_output = child.process(header_tokens)?;
-
-        // 2. Process the main file, inheriting macros from the header
-        let main_tokens = Lexer::lex_all(main_src)?;
-        let main_path = PathBuf::from("main.erl");
-        let mut pp = Preprocessor::new(main_src, &main_path);
-        pp.macros = child.macros; // transfer macros (spans reference header_src)
-        pp.process(main_tokens)
+    fn preprocess_with_header(header_src: &str, body: &str) -> (Vec<(Token, Span)>, String) {
+        let source = format!("-module(test).\n-include(\"header.hrl\").\n{body}");
+        preprocess_with_include_files(&[("header.hrl", header_src)], "test.erl", &source)
     }
 
     #[test]
     fn test_cross_file_object_macro_with_atom() {
-        // Header defines a macro whose body is an atom — the span points into
-        // the header source, not the main source.
-        let header = "-define(PORT, 11211).";
-        let main = "-module(test).\nstart() -> ?PORT.";
-        let tokens = preprocess_with_header(header, main).unwrap();
-        let kinds = token_kinds(&tokens);
-        assert!(kinds.contains(&Token::Integer(11211)),
-            "Expected 11211 from cross-file macro, got: {:?}", kinds);
+        let (tokens, source) = preprocess_with_header("-define(HOST, localhost).", "host() -> ?HOST.");
+        assert!(tokens.iter().any(|(token, span)| {
+            *token == Token::Atom && source.get(span.start..span.end) == Some("localhost")
+        }));
     }
 
     #[test]
     fn test_cross_file_function_macro_with_atoms() {
-        // Function-like macro with atom body tokens from header source.
-        // The body contains `io:format(Msg)` — atoms `io` and `format` have
-        // spans into the header source, while `Msg` is a parameter that gets
-        // substituted with tokens from the main source.
-        let header = "-define(LOG(Msg), io:format(Msg)).";
-        let main = "-module(test).\nstart() -> ?LOG(hello).";
-        let tokens = preprocess_with_header(header, main).unwrap();
-        let kinds = token_kinds(&tokens);
-        // Should contain: ... -> io : format ( hello ) .
-        assert!(kinds.contains(&Token::Colon),
-            "Expected colon from io:format, got: {:?}", kinds);
-        // Verify no errors — the key assertion is that it doesn't panic
-        // or produce "undefined macro" errors from garbage span extraction.
+        let (tokens, source) = preprocess_with_header("-define(LOG(Msg), io:format(Msg)).", "start() -> ?LOG(hello).");
+        let names: Vec<_> = tokens.iter().filter(|(token, _)| *token == Token::Atom)
+            .map(|(_, span)| &source[span.start..span.end]).collect();
+        assert!(names.ends_with(&["io", "format", "hello"]));
     }
 
     #[test]
     fn test_cross_file_nested_macro_in_body() {
-        // Header defines two macros; one references the other.
-        // ?WRAPPER expands to ?PORT, which must resolve correctly even though
-        // both body tokens have spans from the header source.
-        let header = "-define(PORT, 8080).\n-define(WRAPPER, ?PORT).";
-        let main = "-module(test).\nstart() -> ?WRAPPER.";
-        let tokens = preprocess_with_header(header, main).unwrap();
-        let kinds = token_kinds(&tokens);
-        assert!(kinds.contains(&Token::Integer(8080)),
-            "Expected 8080 from nested cross-file macro, got: {:?}", kinds);
+        let (tokens, _) = preprocess_with_header(
+            "-define(PORT, 8080).\n-define(WRAPPER, ?PORT).",
+            "start() -> ?WRAPPER.",
+        );
+        assert!(token_kinds(&tokens).contains(&Token::Integer(8080)));
     }
 
     #[test]
     fn test_cross_file_function_macro_with_macro_in_arg() {
-        // Macro argument contains a ?MACRO reference from the main source.
-        // The function-like macro is from the header, but args are from main.
-        // After substitution, body tokens (header spans) mix with arg tokens
-        // (main spans) — the fallback logic must handle both.
-        let header = "-define(WRAP(X), {wrapped, X}).";
-        let main = "-module(test).\n-define(VAL, 42).\nstart() -> ?WRAP(?VAL).";
-        let tokens = preprocess_with_header(header, main).unwrap();
-        let kinds = token_kinds(&tokens);
-        assert!(kinds.contains(&Token::Integer(42)),
-            "Expected 42 from macro-in-arg, got: {:?}", kinds);
+        let (tokens, _) = preprocess_with_header(
+            "-define(WRAP(X), {wrapped, X}).",
+            "-define(VAL, 42).\nstart() -> ?WRAP(?VAL).",
+        );
+        assert!(token_kinds(&tokens).contains(&Token::Integer(42)));
     }
 
     #[test]

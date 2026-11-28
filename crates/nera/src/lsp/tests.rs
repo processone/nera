@@ -2816,21 +2816,12 @@ foo(_, _) -> ok.
             ),
         ).unwrap();
 
-        // check_single_file is the path used when no nera.toml
-        let (diags, _) = super::check::check_single_file(
-            &src_dir.join("my_sup.erl"),
-        );
-
-        let sup_diags: Vec<_> = diags.values()
-            .flatten()
+        let (diags, _) = super::check::check_single_file(&src_dir.join("my_sup.erl"), None);
+        let mismatch: Vec<_> = diags.values().flatten()
+            .map(|report| &report.diagnostic.message)
+            .filter(|message| message.contains("does not match filename"))
             .collect();
-
-        let mismatch: Vec<_> = sup_diags.iter()
-            .filter(|d| d.message.contains("does not match filename"))
-            .collect();
-        assert!(mismatch.is_empty(),
-            "expected no module_name_mismatch, got: {:?}",
-            mismatch.iter().map(|d| &d.message).collect::<Vec<_>>());
+        assert!(mismatch.is_empty(), "unexpected module name mismatch: {mismatch:?}");
     }
 
     // ── Rename tests ────────────────────────────────────────────────────

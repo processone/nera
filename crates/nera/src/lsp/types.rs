@@ -122,5 +122,6 @@ pub(crate) enum CursorTarget {
 #[derive(Clone)]
 pub(crate) struct FileDiagnostic {
     pub(crate) uri: Url,
+    pub(crate) source_hash: u64,
     pub(crate) diagnostic: lsp_types::Diagnostic,
 }
