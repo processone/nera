@@ -459,22 +459,19 @@ impl BuildOpts {
             Some(root.join("tests"))
         };
 
-        // Resolve include_paths: CLI > nera.toml > empty
-        // Also auto-discover "include/" directory relative to project root.
+        // Resolve include paths: CLI > nera.toml > conventional directory.
         let mut include_paths = if !include_paths.is_empty() {
             include_paths
-        } else if let Some((ref root, ref cfg)) = toml_cfg {
-            if let Some(ref dirs) = cfg.project.include {
-                dirs.iter().map(|d| root.join(d)).collect()
-            } else {
-                // Convention: add "include/" if it exists
-                let inc = root.join("include");
-                if inc.is_dir() { vec![inc] } else { vec![] }
-            }
         } else {
-            // Only CLI calls without a project root use the working directory.
-            let inc = project_root.unwrap_or(Path::new("")).join("include");
-            if inc.is_dir() { vec![inc] } else { vec![] }
+            let root = toml_cfg.as_ref().map(|(root, _)| root.as_path())
+                .or(project_root).unwrap_or(Path::new(""));
+            if let Some(dirs) = toml_cfg.as_ref().and_then(|(_, cfg)| cfg.project.include.as_ref()) {
+                dirs.iter().map(|dir| root.join(dir)).collect()
+            } else {
+                let include = root.join("include");
+                // Editor checks need to notice the first header saved here.
+                if project_root.is_some() || include.is_dir() { vec![include] } else { vec![] }
+            }
         };
 
         // Always ensure src dirs are in include paths — in standard Erlang

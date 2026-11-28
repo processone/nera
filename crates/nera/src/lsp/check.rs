@@ -65,6 +65,12 @@ fn project_options(root: &Path) -> Result<BuildOpts, Box<dyn std::error::Error>>
     )
 }
 
+pub(super) fn discover_project_includes(root: &Path) -> Option<ProjectIncludes> {
+    let opts = project_options(root).ok()?;
+    let (_, paths, registry) = discover_project_inputs(&opts, false).ok()?;
+    Some(ProjectIncludes::new(paths, &registry))
+}
+
 #[cfg(test)]
 type CheckResult = (
     DiagnosticMap,
@@ -883,7 +889,7 @@ pub(crate) fn check_single_file(
 pub(crate) fn check_single_file_from_source(
     uri: &Url,
     source: &str,
-    includes: Option<&ProjectIncludes>,
+    includes: impl FnOnce() -> Option<ProjectIncludes>,
 ) -> SourceDiagnostics {
     let mut diagnostics = SourceDiagnostics::new();
 
@@ -921,14 +927,8 @@ pub(crate) fn check_single_file_from_source(
         }
     };
 
-    let discovered_includes = if includes.is_none() && discovered_root.is_some() {
-        project_options(project_root).ok().and_then(|opts| discover_project_inputs(&opts, false).ok())
-            .map(|(_, paths, registry)| ProjectIncludes::new(paths, &registry))
-    } else {
-        None
-    };
     let mut preproc = Preprocessor::new(source, &file_path);
-    configure_check_includes(&mut preproc, project_root, includes.or(discovered_includes.as_ref()));
+    configure_check_includes(&mut preproc, project_root, includes().as_ref());
     let processed = preproc.process(tokens);
     diagnostics.record_missing(preproc.missing_includes(), project_root);
     let (combined_source, segments) = preproc.take_combined_source_and_segments();
@@ -1024,6 +1024,15 @@ pub(crate) fn find_project_root_from(start_dir: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn check_single_file_from_source(uri: &Url, source: &str, includes: Option<&ProjectIncludes>) -> SourceDiagnostics {
+        super::check_single_file_from_source(uri, source, || {
+            includes.cloned().or_else(|| {
+                let path = uri.to_file_path().ok()?;
+                discover_project_includes(&find_project_root_from(path.parent()?)?)
+            })
+        })
+    }
 
     #[test]
     fn app_file_produces_no_diagnostics() {
@@ -1468,6 +1477,130 @@ mod tests {
         let report = &cache.current[&header_uri][0];
         assert!(report.message.starts_with("illegal float"));
         assert_eq!(report.range.start, lsp_types::Position::new(1, 13));
+    }
+
+    #[test]
+    fn first_save_in_a_new_conventional_include_directory_rechecks_the_module() {
+        let project = tempfile::tempdir().unwrap();
+        let module = project.path().join("service.erl");
+        let module_uri = Url::from_file_path(&module).unwrap();
+        let header = project.path().join("include/limits.hrl");
+        let header_uri = Url::from_file_path(&header).unwrap();
+        std::fs::write(&module, "-module(service).\n-include(\"limits.hrl\").\n").unwrap();
+        let mut cache = super::super::diagnostics::DiagnosticCache::default();
+        let revision = cache.start_check();
+        let (reports, checked) = check_single_file(&module, None);
+        cache.replace_full(module.clone(), reports, checked, None, revision).unwrap();
+        assert!(cache.current[&module_uri][0].message.starts_with("cannot read include file"));
+        std::fs::create_dir(header.parent().unwrap()).unwrap();
+        let text = "%% Timeout in seconds.\n-define(MAX, 1.0e309).\n";
+        std::fs::write(header, text).unwrap();
+        let saved = cache.save_header(header_uri.clone(), text);
+        assert_eq!(saved.full, std::slice::from_ref(&module));
+        assert!(saved.updated[&module_uri].is_empty());
+        let revision = cache.start_check();
+        let (reports, checked) = check_single_file(&saved.full[0], None);
+        cache.replace_full(module, reports, checked, None, revision).unwrap();
+        assert_eq!(cache.current[&header_uri][0].range.start, lsp_types::Position::new(1, 13));
+    }
+
+    #[test]
+    fn saving_an_earlier_include_moves_the_error_from_the_fallback() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let module = root.join("service.erl");
+        let module_uri = Url::from_file_path(&module).unwrap();
+        let fallback = root.join("include/limits.hrl");
+        let fallback_uri = Url::from_file_path(&fallback).unwrap();
+        let preferred = root.join("limits.hrl");
+        let preferred_uri = Url::from_file_path(&preferred).unwrap();
+        let source = "-module(service).\n-include(\"limits.hrl\").\n";
+        std::fs::create_dir(fallback.parent().unwrap()).unwrap();
+        std::fs::write(fallback, "-define(MAX, 1.0e309).\n").unwrap();
+        let mut cache = super::super::diagnostics::DiagnosticCache::default();
+        cache.begin_edit(module_uri.clone(), 1);
+        let revision = cache.start_check();
+        let reports = check_single_file_from_source(&module_uri, source, None);
+        cache.replace_quick(module_uri.clone(), reports, revision).unwrap();
+        assert!(cache.current[&fallback_uri][0].message.starts_with("illegal float"));
+        let text = "%% Timeout in milliseconds.\n-define(MAX, 16#XYZ).\n";
+        std::fs::write(preferred, text).unwrap();
+        let saved = cache.save_header(preferred_uri.clone(), text);
+        assert_eq!(saved.quick, std::slice::from_ref(&module_uri));
+        assert!(saved.updated[&fallback_uri].is_empty());
+        let revision = cache.start_check();
+        let reports = check_single_file_from_source(&saved.quick[0], source, None);
+        cache.replace_quick(module_uri, reports, revision).unwrap();
+        let diagnostic = &cache.current[&preferred_uri][0];
+        assert!(diagnostic.message.starts_with("lexer error"));
+        assert_eq!(diagnostic.range.start, lsp_types::Position::new(1, 13));
+    }
+
+    #[test]
+    fn saving_a_registered_library_header_moves_the_error_from_the_fallback() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        std::fs::write(root.join("nera.toml"), "[project]\nname = \"service\"\n").unwrap();
+        let uri = Url::from_file_path(root.join("src/service.erl")).unwrap();
+        let preferred = root.join(".nera/deps/sample_app/include/limits.hrl");
+        let fallback = root.join("include/sample_app/include/limits.hrl");
+        let preferred_uri = Url::from_file_path(&preferred).unwrap();
+        let fallback_uri = Url::from_file_path(&fallback).unwrap();
+        std::fs::create_dir_all(preferred.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(fallback.parent().unwrap()).unwrap();
+        std::fs::write(fallback, "-define(MAX, 1.0e309).\n").unwrap();
+        let source = "-module(service).\n-include_lib(\"sample_app/include/limits.hrl\").\n";
+        let mut cache = super::super::diagnostics::DiagnosticCache::default();
+        let includes = discover_project_includes(root).unwrap();
+        cache.begin_edit(uri.clone(), 1);
+        let revision = cache.start_check();
+        let reports = check_single_file_from_source(&uri, source, Some(&includes));
+        cache.replace_quick(uri.clone(), reports, revision).unwrap();
+        assert!(cache.current[&fallback_uri][0].message.starts_with("illegal float"));
+        let text = "%% Timeout in milliseconds.\n-define(MAX, 16#XYZ).\n";
+        std::fs::write(preferred, text).unwrap();
+        let saved = cache.save_header(preferred_uri.clone(), text);
+        assert_eq!(saved.quick, std::slice::from_ref(&uri));
+        assert!(saved.updated[&fallback_uri].is_empty());
+        let revision = cache.start_check();
+        let reports = check_single_file_from_source(&saved.quick[0], source, Some(&includes));
+        cache.replace_quick(uri, reports, revision).unwrap();
+        let diagnostic = &cache.current[&preferred_uri][0];
+        assert!(diagnostic.message.starts_with("lexer error"));
+        assert_eq!(diagnostic.range.start, lsp_types::Position::new(1, 13));
+    }
+
+    #[test]
+    fn live_checks_reuse_discovery_until_full_discovery_refreshes_the_project() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let module = root.join("src/service.erl");
+        let uri = Url::from_file_path(&module).unwrap();
+        let first = root.join("include/limits.hrl");
+        let next = root.join("generated/limits.hrl");
+        let config = root.join("nera.toml");
+        let source = "-module(service).\n-include(\"limits.hrl\").\n";
+        std::fs::create_dir(module.parent().unwrap()).unwrap();
+        std::fs::write(module, source).unwrap();
+        for header in [&first, &next] {
+            std::fs::create_dir(header.parent().unwrap()).unwrap();
+            std::fs::write(header, "-define(MAX, 1.0e309).\n").unwrap();
+        }
+        std::fs::write(&config, "[project]\nname = \"service\"\n").unwrap();
+        let cache = super::super::ProjectIncludeCache::default();
+        let quick = |path: &Path| {
+            let result = super::check_single_file_from_source(&uri, source, || cache.discover(root));
+            let target = Url::from_file_path(path).unwrap();
+            assert_eq!(result.reports.len(), 1);
+            assert!(result.reports[&target][0].diagnostic.message.starts_with("illegal float"));
+        };
+        quick(&first);
+        std::fs::write(config, "[project]\nname = \"service\"\ninclude = [\"generated\"]\n").unwrap();
+        quick(&first);
+        let refreshed = check_project_sources(root, &Mutex::new(HashMap::new()),
+            &Mutex::new(DefaultStringInterner::default()), &HashMap::new()).unwrap();
+        cache.refresh(root.to_path_buf(), refreshed.includes);
+        quick(&next);
     }
 
     #[test]

@@ -12,7 +12,7 @@ use nera_syntax::span::Span;
 
 use nera_syntax::semantic_tokens as sem;
 
-use super::{NeraBackend, run_quick_check, publish_results};
+use super::{NeraBackend, publish_results};
 use super::{TOKEN_TYPES, TOKEN_MODIFIERS};
 use super::types::*;
 use super::util::*;
@@ -168,20 +168,12 @@ impl LanguageServer for NeraBackend {
 
             let path = uri.to_file_path().ok();
             let project_root = self.project_root_for(path.as_deref());
-            let client = self.client.clone();
+            let backend = self.clone();
             let quick_uri = uri.clone();
-            let diag_cache = self.diag_cache.clone();
-            let publication = self.publish_lock.clone();
-            let includes = self.includes.clone();
             let quick_root = project_root.clone();
-
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(300)).await;
-                if !diag_cache.lock().unwrap().needs_quick_check(&quick_uri, gen) {
-                    return;
-                }
-                let context = quick_root.and_then(|root| includes.lock().unwrap().get(&root).cloned());
-                run_quick_check(&client, &diag_cache, &publication, quick_uri, &source, gen, context.as_ref()).await;
+                backend.run_quick_check(quick_uri, source, gen, quick_root).await;
             });
 
             let Some(root) = project_root else { return };
@@ -223,9 +215,8 @@ impl LanguageServer for NeraBackend {
                     };
                     if let Some((source, generation)) = pending {
                         let file = owner.to_file_path().ok();
-                        let context = self.project_root_for(file.as_deref())
-                            .and_then(|root| self.includes.lock().unwrap().get(&root).cloned());
-                        run_quick_check(&self.client, &self.diag_cache, &self.publish_lock, owner, &source, generation, context.as_ref()).await;
+                        let project = self.project_root_for(file.as_deref());
+                        self.run_quick_check(owner, source, generation, project).await;
                     }
                 }
             }

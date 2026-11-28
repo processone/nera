@@ -21,7 +21,7 @@ mod tests;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tower_lsp::lsp_types::*;
 use tower_lsp::{Client, LspService, Server};
@@ -89,6 +89,28 @@ impl ProjectIncludes {
     }
 }
 
+type IncludeDiscovery = Arc<OnceLock<Option<ProjectIncludes>>>;
+
+#[derive(Default)]
+struct ProjectIncludeCache(Mutex<HashMap<PathBuf, IncludeDiscovery>>);
+
+impl ProjectIncludeCache {
+    fn get(&self, root: &Path) -> Option<ProjectIncludes> {
+        self.0.lock().unwrap().get(root)?.get()?.clone()
+    }
+
+    fn discover(&self, root: &Path) -> Option<ProjectIncludes> {
+        let pending = self.0.lock().unwrap().entry(root.to_path_buf()).or_default().clone();
+        let includes = pending.get_or_init(|| check::discover_project_includes(root));
+        // Full discovery may have replaced this entry while the cold check was running.
+        self.get(root).or_else(|| includes.clone())
+    }
+
+    fn refresh(&self, root: PathBuf, includes: ProjectIncludes) {
+        self.0.lock().unwrap().insert(root, Arc::new(OnceLock::from(Some(includes))));
+    }
+}
+
 #[derive(Clone)]
 struct NeraBackend {
     client: Client,
@@ -118,7 +140,7 @@ struct NeraBackend {
     check_lock: Arc<tokio::sync::Mutex<()>>,
     /// Keep each diagnostic update and its notifications in the same order.
     publish_lock: Arc<tokio::sync::Mutex<()>>,
-    includes: Arc<Mutex<HashMap<PathBuf, ProjectIncludes>>>,
+    includes: Arc<ProjectIncludeCache>,
 }
 
 impl NeraBackend {
@@ -136,7 +158,7 @@ impl NeraBackend {
             persistent_interner: Arc::new(Mutex::new(DefaultStringInterner::default())),
             check_lock: Arc::new(tokio::sync::Mutex::new(())),
             publish_lock: Arc::new(tokio::sync::Mutex::new(())),
-            includes: Arc::new(Mutex::new(HashMap::new())),
+            includes: Arc::default(),
         }
     }
 
@@ -224,7 +246,7 @@ impl NeraBackend {
             .unwrap_or_else(|_| std::path::PathBuf::from(uri.path()));
 
         let project_root = self.project_root_for(Some(&file_path));
-        let includes = project_root.as_ref().and_then(|root| self.includes.lock().unwrap().get(root).cloned());
+        let includes = project_root.as_ref().and_then(|root| self.includes.get(root));
         let mut preproc = Preprocessor::new(source, &file_path);
         if let Some(includes) = includes {
             includes.configure(&mut preproc);
@@ -403,45 +425,45 @@ impl NeraBackend {
             if let Some(updated) = updated {
                 *self.symbol_index.lock().unwrap() = result.index;
                 *self.project_modules.lock().unwrap() = result.modules;
-                self.includes.lock().unwrap().insert(input, result.includes);
+                self.includes.refresh(input, result.includes);
                 publish_results(&self.client, updated).await;
                 break;
             }
         }
     }
-}
 
-async fn run_quick_check(
-    client: &Client,
-    cache: &Mutex<DiagnosticCache>,
-    publication: &tokio::sync::Mutex<()>,
-    uri: Url,
-    source: &str,
-    generation: u64,
-    includes: Option<&ProjectIncludes>,
-) {
-    loop {
-        let revision = {
-            let mut cache = cache.lock().unwrap();
-            if !cache.needs_quick_check(&uri, generation) {
+    async fn run_quick_check(&self, uri: Url, source: String, generation: u64, root: Option<PathBuf>) {
+        let source: Arc<str> = source.into();
+        loop {
+            let revision = {
+                let mut cache = self.diag_cache.lock().unwrap();
+                if !cache.needs_quick_check(&uri, generation) {
+                    return;
+                }
+                cache.start_check()
+            };
+            let file = uri.clone();
+            let text = source.clone();
+            let project = root.clone();
+            let includes = self.includes.clone();
+            let Ok(reports) = tokio::task::spawn_blocking(move || {
+                check::check_single_file_from_source(&file, &text, || {
+                    project.as_deref().and_then(|root| includes.discover(root))
+                })
+            }).await else { return };
+            let _publish = self.publish_lock.lock().await;
+            let updated = {
+                let mut cache = self.diag_cache.lock().unwrap();
+                if !cache.needs_quick_check(&uri, generation) {
+                    return;
+                }
+                cache.replace_quick(uri.clone(), reports, revision)
+            };
+            // A save can supersede a dependency before its first check publishes.
+            if let Some(updated) = updated {
+                publish_results(&self.client, updated).await;
                 return;
             }
-            cache.start_check()
-        };
-        let reports = check::check_single_file_from_source(&uri, source, includes);
-        let _publish = publication.lock().await;
-        let updated = {
-            let mut cache = cache.lock().unwrap();
-            if !cache.needs_quick_check(&uri, generation) {
-                return;
-            }
-            cache.replace_quick(uri.clone(), reports, revision)
-        };
-        // A first check may discover a dependency just as it is saved, before
-        // the save handler knows which input to recheck.
-        if let Some(updated) = updated {
-            publish_results(client, updated).await;
-            return;
         }
     }
 }

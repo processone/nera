@@ -253,7 +253,7 @@ impl<'src> Preprocessor<'src> {
         self.include_lib_resolver = Some(resolver.into());
     }
 
-    /// Paths that prevented a directive from finding or reading its header.
+    /// Unreadable candidates that would take precedence if saved.
     pub fn missing_includes(&self) -> &[PathBuf] {
         &self.missing_includes
     }
@@ -1116,19 +1116,17 @@ impl<'src> Preprocessor<'src> {
         Ok(adjusted)
     }
 
-    fn include_candidates<'a>(&'a self, path: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
-        let parent = self.file_path.parent().unwrap_or(Path::new("."));
-        let extra = self.include_paths.iter().filter(move |_| !Path::new(path).is_absolute());
-        std::iter::once(parent.join(path)).chain(extra.map(move |dir| dir.join(path)))
-    }
-
     fn find_include(&mut self, path: &str) -> Option<PathBuf> {
-        let found = self.include_candidates(path).find(|candidate| candidate.exists());
-        if found.is_none() {
-            let missing: Vec<_> = self.include_candidates(path).collect();
-            self.missing_includes.extend(missing);
+        let path = Path::new(path);
+        let parent = self.file_path.parent().unwrap_or(Path::new("."));
+        let extra = self.include_paths.iter().filter(|_| !path.is_absolute());
+        for candidate in std::iter::once(parent.join(path)).chain(extra.map(|dir| dir.join(path))) {
+            if candidate.exists() {
+                return Some(candidate);
+            }
+            self.missing_includes.push(candidate);
         }
-        found
+        None
     }
 
     fn parse_include(
@@ -1154,10 +1152,10 @@ impl<'src> Preprocessor<'src> {
         if let Some(resolved) = library.as_ref().filter(|path| path.is_file()) {
             return self.process_included_file(resolved, span);
         }
+        self.missing_includes.extend(library);
         if let Some(resolved) = self.find_include(&path) {
             return self.process_included_file(&resolved, span);
         }
-        self.missing_includes.extend(library);
         Err(ParseError::IncludeError { path, span })
     }
 
