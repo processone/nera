@@ -351,9 +351,7 @@ unsafe fn render(fmt: &str, args: &[ErlTerm]) -> Result<String, ()> {
                     bif::format_term_as(term, unicode)
                 }
             }
-            // Depth-limited ~w and ~p. EUnit's reporter prints failures with
-            // ~tP and passes the result to io:fwrite again, so a literal
-            // placeholder here made the second call fail with badarg.
+            // ~W and ~P limit term depth but keep binary bytes numeric.
             'W' => {
                 let term = argument(args, &mut index)?;
                 let depth = argument(args, &mut index)?.as_small_int().ok_or(())?;

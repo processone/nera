@@ -23,14 +23,12 @@
 //! let _ = bif::bif_term_to_binary(&mut heap, &[ErlTerm::nil()]);
 //! ```
 
-use crate::binary::BinaryData;
 use crate::atom_table::{global_atom_table, ATOM_BADARG, ATOM_FALSE, ATOM_OK, ATOM_TRUE};
 use crate::bigint::{bigint_to_term, term_to_bigint};
 use crate::heap::{MapPairs, ProcessHeap};
 use crate::term::{
     BoxedHeader, ErlTerm, BOXED_BIGINT, BOXED_BINARY, BOXED_CLOSURE, BOXED_FLOAT,
     BOXED_MAP, BOXED_REFC_BINARY, BOXED_REFERENCE, BOXED_TUPLE,
-    REFC_BINARY_OFFSET_WORD_INDEX, REFC_BINARY_PTR_WORD_INDEX,
 };
 
 // ---------------------------------------------------------------------------
@@ -1298,14 +1296,7 @@ unsafe fn format_boxed(term: ErlTerm, unicode: bool, binary_strings: bool) -> St
             }
             BOXED_BINARY | BOXED_REFC_BINARY => {
                 let bit_count = arity;
-                let byte_len = bit_count.div_ceil(8);
-                let bytes = if subtype == BOXED_BINARY {
-                    std::slice::from_raw_parts(ptr.add(1).cast::<u8>(), byte_len)
-                } else {
-                    let data = &*(*ptr.add(REFC_BINARY_PTR_WORD_INDEX) as *const BinaryData);
-                    let offset = *ptr.add(REFC_BINARY_OFFSET_WORD_INDEX) as usize;
-                    &data[offset..offset + byte_len]
-                };
+                let bytes = term.binary_bytes_any().unwrap();
                 let text = if binary_strings && bit_count.is_multiple_of(8) {
                     format_binary_string(bytes)
                 } else {
@@ -1464,14 +1455,7 @@ unsafe fn write_limited(out: &mut String, term: ErlTerm, depth: i64, pretty: boo
         }
         BOXED_BINARY | BOXED_REFC_BINARY if arity > 0 => {
             let bit_count = arity;
-            let byte_len = bit_count.div_ceil(8);
-            let bytes: &[u8] = if header.subtype() == BOXED_BINARY {
-                std::slice::from_raw_parts(ptr.add(1) as *const u8, byte_len)
-            } else {
-                let data = &*(*ptr.add(REFC_BINARY_PTR_WORD_INDEX) as *const BinaryData);
-                let offset = *ptr.add(REFC_BINARY_OFFSET_WORD_INDEX) as usize;
-                &data[offset..offset + byte_len]
-            };
+            let bytes = term.binary_bytes_any().unwrap();
             // Whole bytes, then the trailing bits as Value:Size. Each element
             // costs one level; `...` replaces the rest once one level is left.
             let full = bit_count / 8;
@@ -3069,6 +3053,7 @@ mod tests {
 
     #[test]
     fn phash2_refc_binary_matches_heap_binary() {
+        use crate::binary::BinaryData;
         use std::sync::Arc;
         let mut heap = ProcessHeap::new();
         // Content: bytes 0..10

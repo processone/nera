@@ -296,7 +296,7 @@ Supported format directives: `~w` (write term), `~p` (basic term rendering),
 `~tw`/`~tp` (Unicode term modifiers), `~d` (legacy decimal extension),
 `~b`/`~B` (integer with optional radix), `~x`/`~X` (integer with supplied
 prefix), `~+`/`~#` (integer with radix prefix), `~f`/`~e`/`~g` (float),
-`~c`/`~tc` (character), `~W`/`~P` (depth-limited `~w`/`~p`), `~n`
+`~c`/`~tc` (character), `~W`/`~P` (depth-limited term writers), `~n`
 (newline), `~~` (tilde) and `~i` (ignore).
 
 `io:format/2`, `io:fwrite/2` and `io_lib:format/2` share field parsing:
