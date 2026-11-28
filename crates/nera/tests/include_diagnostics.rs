@@ -168,3 +168,24 @@ fn check_preserves_local_macro_argument_error_position() {
         );
     }
 }
+
+#[test]
+fn check_reports_generated_condition_tokens_at_header_invocation() {
+    let project = tempfile::tempdir().unwrap();
+    for (header, location) in [
+        (
+            "-define(SHOW(X), ??X).\n-if(true ?SHOW(x)).\n-endif.\n",
+            "condition.hrl:2:11",
+        ),
+        ("-if(true ?MODULE).\n-endif.\n", "condition.hrl:1:11"),
+    ] {
+        fs::write(project.path().join("condition.hrl"), header).unwrap();
+        assert_include_error(
+            project.path(),
+            "check",
+            "condition.hrl",
+            "unexpected token",
+            location,
+        );
+    }
+}

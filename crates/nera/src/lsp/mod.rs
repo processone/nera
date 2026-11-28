@@ -20,7 +20,7 @@ mod tests;
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tower_lsp::lsp_types::*;
@@ -73,9 +73,6 @@ struct NeraBackend {
     diag_cache: Arc<Mutex<DiagnosticCache>>,
     /// Generation counter for debouncing did_change fast checks.
     change_gen: Arc<AtomicU64>,
-    /// Generation at which the last full project check completed.
-    /// Used to skip redundant debounced full checks when nothing changed.
-    last_full_check_gen: Arc<AtomicU64>,
     /// Cross-file symbol index for go-to-definition.
     symbol_index: Arc<Mutex<ProjectIndex>>,
     /// Cached parsed modules for cross-file operations (find references, completion).
@@ -99,6 +96,7 @@ struct NeraBackend {
     /// Updated when a full project check runs (which discovers deps and OTP).
     include_lib_resolver: Arc<Mutex<Option<Resolver>>>,
     otp_release: Arc<Mutex<Option<u32>>>,
+    include_paths: Arc<Mutex<HashMap<std::path::PathBuf, Vec<std::path::PathBuf>>>>,
 }
 
 impl NeraBackend {
@@ -109,7 +107,6 @@ impl NeraBackend {
             doc_cache: Mutex::new(HashMap::new()),
             diag_cache: Arc::new(Mutex::new(DiagnosticCache::default())),
             change_gen: Arc::new(AtomicU64::new(0)),
-            last_full_check_gen: Arc::new(AtomicU64::new(0)),
             symbol_index: Arc::new(Mutex::new(ProjectIndex::default())),
             project_modules: Arc::new(Mutex::new(Vec::new())),
             raw_text: Arc::new(Mutex::new(HashMap::new())),
@@ -118,6 +115,7 @@ impl NeraBackend {
             check_lock: Arc::new(tokio::sync::Mutex::new(())),
             include_lib_resolver: Arc::new(Mutex::new(None)),
             otp_release: Arc::new(Mutex::new(None)),
+            include_paths: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -337,39 +335,29 @@ impl NeraBackend {
                 let _guard = self.check_lock.lock().await;
 
                 let input = root.clone();
-                let open_sources = self.raw_text.lock().unwrap().clone();
+                let (open_sources, generation) = {
+                    let raw = self.raw_text.lock().unwrap();
+                    (raw.clone(), self.change_gen.load(Ordering::SeqCst))
+                };
                 let cache = self.parse_cache.clone();
                 let interner = self.persistent_interner.clone();
-                let (diagnostics, checked_uris, new_index, new_modules, new_registry) =
-                    tokio::task::spawn_blocking(move || {
-                        check::check_project_sources(&root, &cache, &interner, &open_sources)
-                    })
-                        .await
-                        .unwrap_or_else(|_| Default::default());
-
-                // Update the symbol index and project module cache
-                {
-                    let mut idx = self.symbol_index.lock().unwrap();
-                    *idx = new_index;
+                let Ok(Some(result)) = tokio::task::spawn_blocking(move || {
+                    check::check_project_sources(&root, &cache, &interner, &open_sources)
+                }).await else {
+                    return;
+                };
+                if self.change_gen.load(Ordering::SeqCst) != generation {
+                    return;
                 }
-                {
-                    let mut modules = self.project_modules.lock().unwrap();
-                    *modules = new_modules;
-                }
-                // Update the cached include_lib resolver
-                if let Some(registry) = new_registry {
-                    *self.otp_release.lock().unwrap() = registry.otp_release();
-                    let mut resolver = self.include_lib_resolver.lock().unwrap();
-                    *resolver = Some(Arc::new(registry.make_resolver()));
-                }
-
-                publish_results(&self.client, &self.diag_cache, input, diagnostics, checked_uris).await;
-
-                // Mark this generation as fully checked so debounced
-                // did_change checks can skip redundant work.
-                let current_gen = self.change_gen.load(std::sync::atomic::Ordering::SeqCst);
-                self.last_full_check_gen
-                    .store(current_gen, std::sync::atomic::Ordering::SeqCst);
+                *self.symbol_index.lock().unwrap() = result.index;
+                *self.project_modules.lock().unwrap() = result.modules;
+                *self.otp_release.lock().unwrap() = result.registry.otp_release();
+                *self.include_lib_resolver.lock().unwrap() = Some(Arc::new(result.registry.make_resolver()));
+                self.include_paths.lock().unwrap().insert(input.clone(), result.include_paths);
+                let updated = self.diag_cache.lock().unwrap().replace_project(
+                    input, result.diagnostics, result.syntax_by_module, generation,
+                );
+                publish_results(&self.client, updated).await;
             }
             None => {
                 // No project found — single-file fallback
@@ -386,12 +374,19 @@ impl NeraBackend {
 
                     let _guard = self.check_lock.lock().await;
                     let input = fp.clone();
-                    let (diagnostics, checked_uris) =
-                        tokio::task::spawn_blocking(move || check::check_single_file(&fp))
-                            .await
-                            .unwrap_or_default();
-
-                    publish_results(&self.client, &self.diag_cache, input, diagnostics, checked_uris).await;
+                    let generation = self.change_gen.load(Ordering::SeqCst);
+                    let Ok((diagnostics, checked_uris)) =
+                        tokio::task::spawn_blocking(move || check::check_single_file(&fp)).await
+                    else {
+                        return;
+                    };
+                    if self.change_gen.load(Ordering::SeqCst) != generation {
+                        return;
+                    }
+                    let updated = self.diag_cache.lock().unwrap().replace_full(
+                        input, diagnostics, checked_uris, generation,
+                    );
+                    publish_results(&self.client, updated).await;
                 } else {
                     self.client
                         .log_message(
@@ -406,14 +401,7 @@ impl NeraBackend {
 
 }
 
-async fn publish_results(
-    client: &Client,
-    cache: &Mutex<DiagnosticCache>,
-    input: std::path::PathBuf,
-    diagnostics: DiagnosticMap,
-    checked_uris: Vec<Url>,
-) {
-    let updated = cache.lock().unwrap().replace_full(input, diagnostics, checked_uris);
+async fn publish_results(client: &Client, updated: DiagnosticMap) {
     for (uri, diags) in updated {
         client.publish_diagnostics(uri, diags, None).await;
     }

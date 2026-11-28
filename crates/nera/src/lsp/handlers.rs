@@ -130,46 +130,49 @@ impl LanguageServer for NeraBackend {
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
         // With FULL sync, the last content change contains the full text.
         if let Some(change) = params.content_changes.last() {
-            {
+            let gen = {
                 let mut raw = self.raw_text.lock().unwrap();
-                raw.insert(params.text_document.uri.clone(), change.text.clone());
-            }
+                let uri = params.text_document.uri.clone();
+                raw.insert(uri.clone(), change.text.clone());
+                let gen = self.change_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                self.diag_cache.lock().unwrap().begin_edit(uri, gen);
+                gen
+            };
             self.cache_document(&params.text_document.uri, &change.text);
 
-            // Bump generation and spawn a debounced fast syntax check.
-            let gen = self.change_gen.fetch_add(1, Ordering::SeqCst) + 1;
-            let gen_ref = self.change_gen.clone();
             let client = self.client.clone();
             let uri = params.text_document.uri.clone();
             let source = change.text.clone();
             let diag_cache = self.diag_cache.clone();
             let quick_lock = self.check_lock.clone();
-            let full_gen = self.last_full_check_gen.clone();
             let resolver = self.include_lib_resolver.lock().unwrap().clone();
             let otp_release = *self.otp_release.lock().unwrap();
+            let known_include_paths = uri.to_file_path().ok()
+                .and_then(|file| file.parent().and_then(find_project_root_from))
+                .and_then(|root| self.include_paths.lock().unwrap().get(&root).cloned());
 
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(300)).await;
-                // If generation changed during sleep, a newer change supersedes us.
-                if gen_ref.load(Ordering::SeqCst) != gen {
+                if !diag_cache.lock().unwrap().needs_quick_check(&uri, gen) {
                     return;
                 }
-                let diags = check_single_file_from_source(&uri, &source, resolver, otp_release);
+                let diags = check_single_file_from_source(&uri, &source, resolver, otp_release, known_include_paths);
                 let _guard = quick_lock.lock().await;
-                if gen_ref.load(Ordering::SeqCst) != gen || full_gen.load(Ordering::SeqCst) == gen {
-                    return;
-                }
-                let updated = diag_cache.lock().unwrap().replace_quick(uri, diags);
-                for (uri, diags) in updated {
-                    client.publish_diagnostics(uri, diags, None).await;
-                }
+                let updated = {
+                    let mut cache = diag_cache.lock().unwrap();
+                    if !cache.needs_quick_check(&uri, gen) {
+                        return;
+                    }
+                    cache.replace_quick(uri, diags)
+                };
+                publish_results(&client, updated).await;
             });
 
             // Spawn a debounced full project check (1.5s) for warnings,
             // cross-file validation, and IR lowering — the same pipeline
             // that runs on save.
             let gen_ref2 = self.change_gen.clone();
-            let last_gen = self.last_full_check_gen.clone();
+            let include_paths = self.include_paths.clone();
             let client2 = self.client.clone();
             let uri2 = params.text_document.uri.clone();
             let diag_cache2 = self.diag_cache.clone();
@@ -187,11 +190,6 @@ impl LanguageServer for NeraBackend {
                 if gen_ref2.load(Ordering::SeqCst) != gen {
                     return;
                 }
-                // Skip if nothing changed since the last full check.
-                if last_gen.load(Ordering::SeqCst) == gen {
-                    return;
-                }
-
                 let file_path = uri2.to_file_path().ok();
                 let project_root = file_path
                     .as_ref()
@@ -214,30 +212,21 @@ impl LanguageServer for NeraBackend {
 
                     let input = root.clone();
                     let open_sources = raw_text.lock().unwrap().clone();
-                    let (diagnostics, checked_uris, new_index, new_modules, _new_registry) =
-                        tokio::task::spawn_blocking(move || {
-                            check_project_sources(&root, &parse_cache, &persistent_interner, &open_sources)
-                        })
-                            .await
-                            .unwrap_or_else(|_| Default::default());
-
-                    // A newer change arrived while we were checking — discard results.
+                    let Ok(Some(result)) = tokio::task::spawn_blocking(move || {
+                        check_project_sources(&root, &parse_cache, &persistent_interner, &open_sources)
+                    }).await else {
+                        return;
+                    };
                     if gen_ref2.load(Ordering::SeqCst) != gen {
                         return;
                     }
-
-                    // Update caches.
-                    {
-                        let mut idx = symbol_index.lock().unwrap();
-                        *idx = new_index;
-                    }
-                    {
-                        let mut modules = project_modules.lock().unwrap();
-                        *modules = new_modules;
-                    }
-                    publish_results(&client2, &diag_cache2, input, diagnostics, checked_uris).await;
-
-                    last_gen.store(gen, Ordering::SeqCst);
+                    *symbol_index.lock().unwrap() = result.index;
+                    *project_modules.lock().unwrap() = result.modules;
+                    include_paths.lock().unwrap().insert(input.clone(), result.include_paths);
+                    let updated = diag_cache2.lock().unwrap().replace_project(
+                        input, result.diagnostics, result.syntax_by_module, gen,
+                    );
+                    publish_results(&client2, updated).await;
                 }
             });
         }
@@ -254,13 +243,19 @@ impl LanguageServer for NeraBackend {
             cache.remove(&params.text_document.uri);
         }
         let uri = params.text_document.uri;
-        let was_open = self.raw_text.lock().unwrap().remove(&uri).is_some();
-        if was_open && uri.path().ends_with(".erl") {
-            // A closed buffer no longer contributes its unsaved includes.
+        let was_open = {
+            let mut raw = self.raw_text.lock().unwrap();
             self.change_gen.fetch_add(1, Ordering::SeqCst);
-            self.run_check(Some(uri.clone())).await;
+            raw.remove(&uri).is_some()
+        };
+        {
+            let _guard = self.check_lock.lock().await;
+            let updated = self.diag_cache.lock().unwrap().close_buffer(uri.clone());
+            publish_results(&self.client, updated).await;
         }
-        self.client.publish_diagnostics(uri, vec![], None).await;
+        if was_open && uri.path().ends_with(".erl") {
+            self.run_check(Some(uri)).await;
+        }
     }
 
     async fn semantic_tokens_full(

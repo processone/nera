@@ -14,33 +14,79 @@ use super::types::FileDiagnostic;
 
 pub(crate) type DiagnosticMap = HashMap<Url, Vec<lsp_types::Diagnostic>>;
 
+pub(crate) type ModuleDiagnostics = HashMap<Url, DiagnosticMap>;
+
+#[derive(Default)]
+struct Snapshot {
+    general: DiagnosticMap,
+    syntax: ModuleDiagnostics,
+}
+
+impl Snapshot {
+    fn uris(&self) -> impl Iterator<Item = &Url> {
+        self.general
+            .keys()
+            .chain(self.syntax.values().flat_map(|reports| reports.keys()))
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct DiagnosticCache {
-    by_input: HashMap<PathBuf, DiagnosticMap>,
-    quick: HashMap<Url, DiagnosticMap>,
+    by_input: HashMap<PathBuf, Snapshot>,
+    quick: ModuleDiagnostics,
+    edits: HashMap<Url, u64>,
     pub(crate) current: DiagnosticMap,
 }
 
 impl DiagnosticCache {
+    pub(crate) fn begin_edit(&mut self, uri: Url, generation: u64) {
+        self.edits.insert(uri, generation);
+    }
+
+    pub(crate) fn needs_quick_check(&self, uri: &Url, generation: u64) -> bool {
+        self.edits.get(uri) == Some(&generation)
+    }
+
+    pub(crate) fn replace_project(
+        &mut self,
+        input: PathBuf,
+        general: DiagnosticMap,
+        syntax: ModuleDiagnostics,
+        generation: u64,
+    ) -> DiagnosticMap {
+        let snapshot = Snapshot { general, syntax };
+        let mut refresh: HashSet<_> = snapshot.uris().cloned().collect();
+        // Only a module actually read by this snapshot supersedes its quick
+        // diagnostics. Included headers were read from disk, not their buffers.
+        for uri in snapshot.syntax.keys() {
+            if self.edits.get(uri).is_some_and(|edit| *edit <= generation) {
+                self.edits.remove(uri);
+                if let Some(previous) = self.quick.remove(uri) {
+                    refresh.extend(previous.into_keys());
+                    refresh.insert(uri.clone());
+                }
+            }
+        }
+        if let Some(previous) = self.by_input.insert(input, snapshot) {
+            refresh.extend(previous.uris().cloned());
+        }
+        self.refresh(refresh)
+    }
+
     pub(crate) fn replace_full(
         &mut self,
         input: PathBuf,
         diagnostics: DiagnosticMap,
         checked: Vec<Url>,
+        generation: u64,
     ) -> DiagnosticMap {
-        let mut refresh: HashSet<_> = diagnostics.keys().cloned().collect();
-        if let Some(previous) = self.by_input.insert(input, diagnostics) {
-            refresh.extend(previous.into_keys());
-        }
-        // A recheck replaces only its own results. Another module may still
-        // report an error for a shared header that this module no longer uses.
-        for uri in checked {
-            if let Some(previous) = self.quick.remove(&uri) {
-                refresh.extend(previous.into_keys());
-                refresh.insert(uri);
-            }
-        }
-        self.refresh(refresh)
+        let syntax = checked
+            .into_iter()
+            .next()
+            .map(|uri| (uri, diagnostics))
+            .into_iter()
+            .collect();
+        self.replace_project(input, DiagnosticMap::new(), syntax, generation)
     }
 
     pub(crate) fn replace_quick(
@@ -50,13 +96,27 @@ impl DiagnosticCache {
     ) -> DiagnosticMap {
         let mut refresh: HashSet<_> = diagnostics.keys().cloned().collect();
         refresh.insert(input.clone());
-        if let Ok(path) = input.to_file_path() {
-            if let Some(previous) = self.by_input.get(&path) {
+        for snapshot in self.by_input.values() {
+            if let Some(previous) = snapshot.syntax.get(&input) {
                 refresh.extend(previous.keys().cloned());
             }
         }
         if let Some(previous) = self.quick.insert(input, diagnostics) {
             refresh.extend(previous.into_keys());
+        }
+        self.refresh(refresh)
+    }
+
+    pub(crate) fn close_buffer(&mut self, uri: Url) -> DiagnosticMap {
+        self.edits.remove(&uri);
+        let mut refresh = HashSet::from([uri.clone()]);
+        if let Some(previous) = self.quick.remove(&uri) {
+            refresh.extend(previous.into_keys());
+        }
+        for snapshot in self.by_input.values() {
+            if let Some(previous) = snapshot.syntax.get(&uri) {
+                refresh.extend(previous.keys().cloned());
+            }
         }
         self.refresh(refresh)
     }
@@ -72,9 +132,11 @@ impl DiagnosticCache {
 
     fn refresh_uri(&mut self, uri: &Url) -> Vec<lsp_types::Diagnostic> {
         let mut diags = Vec::new();
-        let full = self.by_input.iter().filter_map(|(input, result)| {
-            let uri = Url::from_file_path(input).ok()?;
-            (!self.quick.contains_key(&uri)).then_some(result)
+        let full = self.by_input.values().flat_map(|snapshot| {
+            let modules = snapshot.syntax.iter().filter_map(|(input, reports)| {
+                (!self.quick.contains_key(input)).then_some(reports)
+            });
+            std::iter::once(&snapshot.general).chain(modules)
         });
         for result in full.chain(self.quick.values()) {
             for diag in result.get(uri).into_iter().flatten() {
