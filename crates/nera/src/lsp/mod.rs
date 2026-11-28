@@ -102,8 +102,12 @@ impl ProjectIncludeCache {
     fn discover(&self, root: &Path) -> Option<ProjectIncludes> {
         let pending = self.0.lock().unwrap().entry(root.to_path_buf()).or_default().clone();
         let includes = pending.get_or_init(|| check::discover_project_includes(root));
-        // Full discovery may have replaced this entry while the cold check was running.
-        self.get(root).or_else(|| includes.clone())
+        let mut projects = self.0.lock().unwrap();
+        // Retry a failure on the next edit, without removing a newer full discovery.
+        if includes.is_none() && projects.get(root).is_some_and(|current| Arc::ptr_eq(current, &pending)) {
+            projects.remove(root);
+        }
+        projects.get(root).and_then(|current| current.get()).unwrap_or(includes).clone()
     }
 
     fn refresh(&self, root: PathBuf, includes: ProjectIncludes) {

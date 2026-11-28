@@ -928,7 +928,9 @@ pub(crate) fn check_single_file_from_source(
     };
 
     let mut preproc = Preprocessor::new(source, &file_path);
-    configure_check_includes(&mut preproc, project_root, includes().as_ref());
+    if preproc.needs_project_inputs(&tokens) {
+        configure_check_includes(&mut preproc, project_root, includes().as_ref());
+    }
     let processed = preproc.process(tokens);
     diagnostics.record_missing(preproc.missing_includes(), project_root);
     let (combined_source, segments) = preproc.take_combined_source_and_segments();
@@ -1568,6 +1570,47 @@ mod tests {
         let diagnostic = &cache.current[&preferred_uri][0];
         assert!(diagnostic.message.starts_with("lexer error"));
         assert_eq!(diagnostic.range.start, lsp_types::Position::new(1, 13));
+    }
+
+    #[test]
+    fn another_edit_discovers_headers_after_correcting_settings_without_a_saved_module() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let module = root.join("src/service.erl");
+        let uri = Url::from_file_path(&module).unwrap();
+        let header = root.join(".nera/deps/sample_app/include/limits.hrl");
+        let header_uri = Url::from_file_path(&header).unwrap();
+        let config = root.join("nera.toml");
+        let source = "-module(service).\n-include_lib(\"sample_app/include/limits.hrl\").\n";
+        std::fs::create_dir(module.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(header.parent().unwrap()).unwrap();
+        std::fs::write(header, "%% Timeout in milliseconds.\n-define(MAX, 16#XYZ).\n").unwrap();
+        std::fs::write(&config, "[project]\nname = \"service\"\nname = \"duplicate\"\n").unwrap();
+        let cache = super::super::ProjectIncludeCache::default();
+        let first = super::check_single_file_from_source(&uri, source, || cache.discover(root));
+        assert!(first.reports[&uri][0].diagnostic.message.starts_with("cannot read include file"));
+
+        std::fs::write(config, "[project]\nname = \"service\"\n").unwrap();
+        let edited = format!("{source}\n");
+        let updated = super::check_single_file_from_source(&uri, &edited, || cache.discover(root));
+        assert_eq!(updated.reports.len(), 1);
+        let report = &updated.reports[&header_uri][0].diagnostic;
+        assert!(report.message.starts_with("lexer error"));
+        assert_eq!(report.range.start, lsp_types::Position::new(1, 13));
+    }
+
+    #[test]
+    fn plain_parser_error_does_not_need_project_discovery() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        std::fs::write(root.join("nera.toml"), "[project]\nname = \"service\"\n").unwrap();
+        let uri = Url::from_file_path(root.join("src/health.erl")).unwrap();
+        let source = "-module(health).\n%% No -include required for the liveness check.\nready() -> end.\n";
+        let result = super::check_single_file_from_source(&uri, source, || panic!("plain syntax requested project discovery"));
+        assert_eq!(result.reports.len(), 1);
+        let report = &result.reports[&uri][0].diagnostic;
+        assert!(report.message.starts_with("unexpected token: expected expression, found 'end'"));
+        assert_eq!(report.range.start, lsp_types::Position::new(2, 11));
     }
 
     #[test]

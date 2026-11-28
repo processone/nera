@@ -253,6 +253,17 @@ impl<'src> Preprocessor<'src> {
         self.include_lib_resolver = Some(resolver.into());
     }
 
+    /// Whether these lexer tokens can use the project's include paths or OTP release.
+    pub fn needs_project_inputs(&self, tokens: &[(Token, Span)]) -> bool {
+        tokens.windows(2).any(|pair| {
+            pair[0].0 == Token::Minus
+                && matches!(self.token_text(&pair[1]).as_deref(), Some("include" | "include_lib"))
+        }) || tokens.iter().any(|(token, span)| {
+            // The name can also arrive as a conditional or a macro argument, without a `?`.
+            *token == Token::Variable && &self.source[span.start..span.end] == "OTP_RELEASE"
+        })
+    }
+
     /// Unreadable candidates that would take precedence if saved.
     pub fn missing_includes(&self) -> &[PathBuf] {
         &self.missing_includes
