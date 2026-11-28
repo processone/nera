@@ -206,7 +206,8 @@ impl<'src> Preprocessor<'src> {
 
     /// Process a token stream, expanding macros and handling directives.
     ///
-    /// Returns the processed token stream ready for the parser.
+    /// Returns the processed token stream ready for the parser. Both token
+    /// and error spans refer to the combined source, including on failure.
     pub fn process(
         &mut self,
         tokens: Vec<(Token, Span)>,
@@ -356,8 +357,7 @@ impl<'src> Preprocessor<'src> {
 
             // Check if this is a macro invocation: ?NAME
             if tokens[pos].0 == Token::Question && self.is_active() {
-                let src = self.source.to_string();
-                match self.expand_macro(&tokens, &mut pos, &mut errors, &src) {
+                match self.expand_source_macro(&tokens, &mut pos, &mut errors) {
                     Ok(expanded) => {
                         output.extend(expanded);
                         continue;
@@ -762,8 +762,7 @@ impl<'src> Preprocessor<'src> {
             while i < end {
                 if tokens[i].0 == Token::Question {
                     let mut errors = Vec::new();
-                    let source = self.source.to_string();
-                    expanded.extend(self.expand_macro(tokens, &mut i, &mut errors, &source)?);
+                    expanded.extend(self.expand_source_macro(tokens, &mut i, &mut errors)?);
                     if let Some(error) = errors.into_iter().next() { return Err(error); }
                 } else {
                     expanded.push(tokens[i].clone());
@@ -1005,14 +1004,6 @@ impl<'src> Preprocessor<'src> {
             }
         })?;
 
-        // Lex the included file
-        let include_tokens = Lexer::lex_all(&include_source).map_err(|errs| {
-            errs.into_iter().next().unwrap_or(ParseError::IncludeError {
-                path: include_path.display().to_string(),
-                span: include_span,
-            })
-        })?;
-
         // Create a child preprocessor with the same macro table and include paths
         let parent_macro_names: HashSet<(String, Option<usize>)> = self.macros.keys().cloned().collect();
         let mut child = Preprocessor::new(&include_source, include_path);
@@ -1022,17 +1013,10 @@ impl<'src> Preprocessor<'src> {
         child.include_paths = self.include_paths.clone();
         child.include_lib_resolver = self.include_lib_resolver.clone();
 
-        let result = child.process(include_tokens).map_err(|errs| {
-            errs.into_iter().next().unwrap_or(ParseError::IncludeError {
-                path: include_path.display().to_string(),
-                span: include_span,
-            })
-        })?;
+        let result = Lexer::lex_all(&include_source).and_then(|tokens| child.process(tokens));
 
-        // Adjust included token spans so they index into our combined source.
-        // The child's combined_source contains the include file text (+ any
-        // nested includes).  We append it to our combined_source and offset
-        // every span by the insertion point.
+        // A failed include must still contribute its source and segments so
+        // diagnostics can point into it, including into any nested headers.
         let span_offset = self.combined_source.len() + 1; // +1 for newline separator
         self.combined_source.push('\n');
         self.combined_source.push_str(&child.combined_source);
@@ -1043,6 +1027,20 @@ impl<'src> Preprocessor<'src> {
             seg.end += span_offset;
             self.segments.push(seg);
         }
+
+        let tokens = result.map_err(|errors| {
+            errors
+                .into_iter()
+                .next()
+                .map(|mut error| {
+                    error.map_span(|span| Span::new(span.start + span_offset, span.end + span_offset));
+                    error
+                })
+                .unwrap_or_else(|| ParseError::IncludeError {
+                    path: include_path.display().to_string(),
+                    span: include_span,
+                })
+        })?;
 
         // Merge child's used macro names (for unused-macro detection).
         self.used_macros.extend(child.used_macros);
@@ -1072,7 +1070,7 @@ impl<'src> Preprocessor<'src> {
         }
         self.macros = child.macros;
 
-        let adjusted: Vec<(Token, Span)> = result
+        let adjusted: Vec<(Token, Span)> = tokens
             .into_iter()
             .map(|(tok, span)| {
                 (tok, Span::new(span.start + span_offset, span.end + span_offset))
@@ -1160,6 +1158,24 @@ impl<'src> Preprocessor<'src> {
     // -----------------------------------------------------------------------
     // Macro expansion
     // -----------------------------------------------------------------------
+
+    fn expand_source_macro(
+        &mut self,
+        tokens: &[(Token, Span)],
+        pos: &mut usize,
+        errors: &mut Vec<ParseError>,
+    ) -> Result<Vec<(Token, Span)>, ParseError> {
+        let invocation = tokens.get(*pos + 1).unwrap_or(&tokens[*pos]).1;
+        let first_nested_error = errors.len();
+        let source = self.source;
+        let expanded = self.expand_macro(tokens, pos, errors, source);
+        // An inherited macro body can have offsets in its definition file,
+        // outside this preprocessor's source. Report expansion errors at the use.
+        for error in &mut errors[first_nested_error..] {
+            error.map_span(|_| invocation);
+        }
+        expanded
+    }
 
     /// Expand a `?MACRO` or `?MACRO(args)` invocation.
     ///

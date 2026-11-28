@@ -1358,10 +1358,7 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
             let resolver = include_lib_resolver.clone();
             preproc.set_include_lib_resolver(Box::new(move |path| resolver(path)));
         }
-        let processed_tokens = preproc.process(tokens).map_err(|errs| {
-            let n = emit_parse_errors(&errs, &source_map);
-            make_summary(n, total_warnings)
-        })?;
+        let processed = preproc.process(tokens);
 
         // Use the combined source (main + included files) so that all token
         // spans are valid — included tokens have their spans offset to index
@@ -1369,6 +1366,10 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
         // error reporting across included files.
         let (combined_source, segments, macro_locs, used_macros) = preproc.take_all();
         let multi_source_map = MultiSourceMap::new(combined_source.clone(), segments);
+        let processed_tokens = processed.map_err(|errs| {
+            let n = emit_parse_errors_multi(&errs, &multi_source_map);
+            make_summary(n, total_warnings)
+        })?;
 
         if opts.verbose {
             eprintln!("  Preprocessed ({} tokens)", processed_tokens.len());

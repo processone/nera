@@ -322,10 +322,10 @@ impl MultiSourceMap {
 
     /// Find the segment index for a given byte offset in the combined source.
     pub fn file_id_for_offset(&self, offset: usize) -> usize {
-        // Search backwards so that later (more specific) segments for included
-        // files take priority over the main file segment that covers the prefix.
+        // A zero-width EOF diagnostic can sit at the end of a segment. The
+        // separator between files keeps that offset distinct from the next file.
         for (i, seg) in self.segments.iter().enumerate().rev() {
-            if offset >= seg.start_offset && offset < seg.end_offset {
+            if offset >= seg.start_offset && offset <= seg.end_offset {
                 return i;
             }
         }

@@ -9,7 +9,7 @@ use nera_syntax::error::Diagnostic as NeraDiagnostic;
 use nera_syntax::semantic_tokens as sem;
 use nera_syntax::lexer::Lexer;
 use nera_syntax::parser::Parser;
-use nera_syntax::preproc::Preprocessor;
+use nera_syntax::preproc::{FileSegment, Preprocessor};
 use nera_syntax::MultiSourceMap;
 use nera_syntax::ast::AtomId;
 
@@ -25,7 +25,18 @@ use crate::{
 use super::types::{DefinitionLocation, FunKey, TypeKey, ProjectIndex, ParsedModuleCache, ParseCacheEntry};
 use super::util::span_text;
 use super::source_map::span_to_lsp_range;
-use super::diagnostics::convert_diagnostic;
+use super::diagnostics::{convert_diagnostic, diagnostic_uri};
+
+fn included_file_uris<'a>(
+    segments: &'a [FileSegment],
+    root: &'a Path,
+) -> impl Iterator<Item = Url> + 'a {
+    // A successful recheck must clear errors previously reported in a header.
+    segments
+        .iter()
+        .skip(1)
+        .filter_map(|seg| diagnostic_uri(&seg.filename, root))
+}
 
 /// Compute a fast hash of a source string for cache comparison.
 fn hash_source(source: &str) -> u64 {
@@ -227,28 +238,22 @@ pub(crate) fn check_for_lsp(
             let resolver = include_lib_resolver.clone();
             preproc.set_include_lib_resolver(Box::new(move |path| resolver(path)));
         }
-        let processed_tokens = match preproc.process(tokens) {
+        let processed = preproc.process(tokens);
+        let (combined_source, segments, macro_locs, used_macros) = preproc.take_all();
+        checked_uris.extend(included_file_uris(&segments, root_path));
+        let processed_tokens = match processed {
             Ok(tokens) => tokens,
             Err(errs) => {
+                let sm = MultiSourceMap::new(combined_source, segments);
                 for err in &errs {
                     let diag = NeraDiagnostic::from_parse_error(err);
-                    let single_sm = MultiSourceMap::new(
-                        source.clone(),
-                        vec![nera_syntax::FileSegment {
-                            start: 0,
-                            end: source.len(),
-                            filename: input.display_path(),
-                        }],
-                    );
-                    if let Some(fd) = convert_diagnostic(&diag, &single_sm, root_path) {
+                    if let Some(fd) = convert_diagnostic(&diag, &sm, root_path) {
                         diagnostics.entry(fd.uri).or_default().push(fd.diagnostic);
                     }
                 }
                 continue;
             }
         };
-
-        let (combined_source, segments, macro_locs, used_macros) = preproc.take_all();
         let source_hash = hash_source(&combined_source);
 
         // Cache key: absolute path (or synthetic path for embedded modules)
@@ -678,6 +683,8 @@ pub(crate) fn check_for_lsp(
         });
     }
 
+    checked_uris.sort_unstable();
+    checked_uris.dedup();
     (diagnostics, checked_uris, project_index, parsed_module_caches, Some(app_registry))
 }
 
@@ -749,22 +756,24 @@ pub(crate) fn check_single_file(
 
     // Preprocess
     let mut preproc = Preprocessor::new(&source, &abs_path);
-    let processed_tokens = match preproc.process(tokens) {
+    let processed = preproc.process(tokens);
+    let (combined_source, segments) = preproc.take_combined_source_and_segments();
+    checked_uris.extend(included_file_uris(&segments, project_root));
+    checked_uris.sort_unstable();
+    checked_uris.dedup();
+    let multi_source_map = MultiSourceMap::new(combined_source.clone(), segments);
+    let processed_tokens = match processed {
         Ok(tokens) => tokens,
         Err(errs) => {
-            let sm = single_sm();
             for err in &errs {
                 let diag = NeraDiagnostic::from_parse_error(err);
-                if let Some(fd) = convert_diagnostic(&diag, &sm, project_root) {
+                if let Some(fd) = convert_diagnostic(&diag, &multi_source_map, project_root) {
                     diagnostics.entry(fd.uri).or_default().push(fd.diagnostic);
                 }
             }
             return (diagnostics, checked_uris);
         }
     };
-
-    let (combined_source, segments) = preproc.take_combined_source_and_segments();
-    let multi_source_map = MultiSourceMap::new(combined_source.clone(), segments);
 
     // Parse — always produces a (possibly partial) module
     let shared_interner = DefaultStringInterner::default();
@@ -887,22 +896,25 @@ pub(crate) fn check_single_file_from_source(
             preproc.set_include_paths(include_paths);
         }
     }
-    let processed_tokens = match preproc.process(tokens) {
+    let processed = preproc.process(tokens);
+    let (combined_source, segments) = preproc.take_combined_source_and_segments();
+    let multi_source_map = MultiSourceMap::new(combined_source.clone(), segments);
+    let processed_tokens = match processed {
         Ok(tokens) => tokens,
         Err(errs) => {
-            let sm = single_sm();
             for err in &errs {
                 let diag = NeraDiagnostic::from_parse_error(err);
-                if let Some(fd) = convert_diagnostic(&diag, &sm, &project_root) {
+                // This path only publishes to the edited buffer. Full checks
+                // publish diagnostics for included files under their own URIs.
+                if let Some(fd) = convert_diagnostic(&diag, &multi_source_map, &project_root)
+                    .filter(|fd| fd.uri == *uri)
+                {
                     diagnostics.push(fd.diagnostic);
                 }
             }
             return diagnostics;
         }
     };
-
-    let (combined_source, segments) = preproc.take_combined_source_and_segments();
-    let multi_source_map = MultiSourceMap::new(combined_source.clone(), segments);
 
     // Term files (.app, .app.src) contain a single Erlang term, not a module.
     // Parse them with parse_term() to avoid false "expected attribute" errors.
@@ -1027,6 +1039,60 @@ mod tests {
             !diags.is_empty(),
             "expected diagnostics when parsing a term as .erl"
         );
+    }
+
+    /// An included preprocessing error should publish on the header, not the module.
+    #[test]
+    fn project_check_reports_and_clears_header_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::create_dir(root.join("include")).unwrap();
+        std::fs::write(
+            root.join("nera.toml"),
+            "[project]\nname = \"service\"\nsrc = [\"src\"]\ninclude = [\"include\"]\n",
+        )
+        .unwrap();
+        let module = root.join("src/service.erl");
+        let header = root.join("include/limits.hrl");
+        std::fs::write(
+            &module,
+            "-module(service).\n-include(\"limits.hrl\").\n-export([timeout/0]).\ntimeout() -> ?MAX.\n",
+        )
+        .unwrap();
+        std::fs::write(&header, "%% Timeout in seconds.\n\n-define(MAX, 1.0e309).\n").unwrap();
+
+        let cache = Mutex::new(HashMap::new());
+        let interner = Mutex::new(DefaultStringInterner::default());
+        let (diagnostics, _, _, _, _) = check_for_lsp(root, &cache, &interner);
+        let header_uri = Url::from_file_path(&header).unwrap();
+        let header_diags = diagnostics.get(&header_uri).expect("missing header diagnostic");
+        assert_eq!(header_diags.len(), 1);
+        assert!(header_diags[0].message.starts_with("illegal float"));
+        assert_eq!(header_diags[0].range.start, lsp_types::Position::new(2, 13));
+        let module_uri = Url::from_file_path(module).unwrap();
+        assert!(!diagnostics.get(&module_uri).into_iter().flatten()
+            .any(|diag| diag.message.starts_with("illegal float")));
+
+        std::fs::write(header, "%% Timeout in seconds.\n\n-define(MAX, 30.0).\n").unwrap();
+        let (diagnostics, checked, _, _, _) = check_for_lsp(root, &cache, &interner);
+        assert!(!diagnostics.contains_key(&header_uri));
+        assert!(checked.contains(&header_uri));
+    }
+
+    /// The fast edit check must not give the module a diagnostic from a header.
+    #[test]
+    fn live_module_check_does_not_publish_header_error_as_local() {
+        let tmp = tempfile::tempdir().unwrap();
+        let module_uri = Url::from_file_path(tmp.path().join("service.erl")).unwrap();
+        std::fs::write(
+            tmp.path().join("retries.hrl"),
+            "%% Shared retry limits.\n\n-define(MAX, 16#XYZ).\n",
+        )
+        .unwrap();
+        let source = "-module(service).\n-include(\"retries.hrl\").\n-export([retries/0]).\nretries() -> ?MAX.\n";
+        assert!(!check_single_file_from_source(&module_uri, source).iter()
+            .any(|diag| diag.message.starts_with("lexer error")));
     }
 
     /// Cross-module: a record in a .hrl used by one .erl but not another

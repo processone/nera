@@ -13,6 +13,11 @@ that editors can match on.
 
 ### Parse / Syntax Errors
 
+Project and standalone checks publish lexer and preprocessor errors from an
+included header on that header, including when another header includes it.
+The quick check while typing leaves included lexer and preprocessor errors to
+those full checks.
+
 | Message | Severity |
 |---------|----------|
 | `unexpected token: expected {expected}, found {found}` | Error |

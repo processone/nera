@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::path::PathBuf;
 
 use tower_lsp::lsp_types::{self, DiagnosticSeverity, DiagnosticTag, NumberOrString, Range, Position, Url};
 
@@ -9,6 +8,10 @@ use nera_syntax::error::{Diagnostic as NeraDiagnostic, Severity as NeraSeverity}
 use nera_syntax::MultiSourceMap;
 
 use super::types::FileDiagnostic;
+
+pub(crate) fn diagnostic_uri(filename: &str, project_root: &Path) -> Option<Url> {
+    Url::from_file_path(project_root.join(filename)).ok()
+}
 
 /// Convert a nera Diagnostic + MultiSourceMap into an LSP diagnostic.
 pub(crate) fn convert_diagnostic(
@@ -59,13 +62,7 @@ pub(crate) fn convert_diagnostic(
         message.push_str(&format!("\nhint: {}", hint));
     }
 
-    // Resolve filename to a file URI
-    let file_path = if Path::new(filename).is_absolute() {
-        PathBuf::from(filename)
-    } else {
-        project_root.join(filename)
-    };
-    let uri = Url::from_file_path(&file_path).ok()?;
+    let uri = diagnostic_uri(filename, project_root)?;
 
     // Tag diagnostics so editors can dim unnecessary/unreachable code.
     let tags = match diag.code.as_deref() {
