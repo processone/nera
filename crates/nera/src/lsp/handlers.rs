@@ -12,7 +12,7 @@ use nera_syntax::span::Span;
 
 use nera_syntax::semantic_tokens as sem;
 
-use super::{NeraBackend, publish_quick, publish_results};
+use super::{NeraBackend, run_quick_check, publish_results};
 use super::{TOKEN_TYPES, TOKEN_MODIFIERS};
 use super::types::*;
 use super::util::*;
@@ -182,8 +182,7 @@ impl LanguageServer for NeraBackend {
                     return;
                 }
                 let context = quick_root.and_then(|root| includes.lock().unwrap().get(&root).cloned());
-                let diags = check_single_file_from_source(&quick_uri, &source, context.as_ref());
-                publish_quick(&client, &diag_cache, &publication, quick_uri, gen, diags).await;
+                run_quick_check(&client, &diag_cache, &publication, quick_uri, &source, gen, context.as_ref()).await;
             });
 
             let Some(root) = project_root else { return };
@@ -214,6 +213,7 @@ impl LanguageServer for NeraBackend {
                     (raw.clone(), change_gen.load(Ordering::SeqCst))
                 };
                 let input = root.clone();
+                let revision = diag_cache.lock().unwrap().start_check();
                 let Ok(Some(result)) = tokio::task::spawn_blocking(move || {
                     check_project_sources(&root, &parse_cache, &persistent_interner, &open_sources)
                 }).await else {
@@ -224,7 +224,7 @@ impl LanguageServer for NeraBackend {
                 includes.lock().unwrap().insert(input.clone(), result.includes);
                 let _publish = publication.lock().await;
                 let updated = diag_cache.lock().unwrap().replace_project(
-                    input, result.diagnostics, result.syntax_by_module, Some(generation),
+                    input, result.diagnostics, result.syntax_by_module, Some(generation), revision,
                 );
                 publish_results(&client, updated).await;
             });
@@ -259,8 +259,7 @@ impl LanguageServer for NeraBackend {
                         let file = owner.to_file_path().ok();
                         let context = self.project_root_for(file.as_deref())
                             .and_then(|root| self.includes.lock().unwrap().get(&root).cloned());
-                        let reports = check_single_file_from_source(&owner, &source, context.as_ref());
-                        publish_quick(&self.client, &self.diag_cache, &self.publish_lock, owner, generation, reports).await;
+                        run_quick_check(&self.client, &self.diag_cache, &self.publish_lock, owner, &source, generation, context.as_ref()).await;
                     }
                 }
             }

@@ -15,7 +15,28 @@ use super::types::FileDiagnostic;
 
 pub(crate) type DiagnosticMap = HashMap<Url, Vec<lsp_types::Diagnostic>>;
 
-pub(crate) type SourceDiagnostics = HashMap<Url, Vec<SourceDiagnostic>>;
+#[derive(Debug, Default)]
+pub(crate) struct SourceDiagnostics {
+    pub(crate) reports: HashMap<Url, Vec<SourceDiagnostic>>,
+    pub(crate) reads: HashMap<Url, u64>,
+    revision: u64,
+}
+
+impl SourceDiagnostics {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn record_includes(&mut self, map: &MultiSourceMap, root: &Path) {
+        for id in 1..map.segment_count() {
+            if let Some((uri, hash)) = map.segment_filename(id).and_then(|name| diagnostic_uri(name, root))
+                .zip(map.segment_fingerprint(id))
+            {
+                self.reads.insert(uri, hash);
+            }
+        }
+    }
+}
 pub(crate) type ModuleDiagnostics = HashMap<Url, SourceDiagnostics>;
 
 #[derive(Debug)]
@@ -26,7 +47,7 @@ pub(crate) struct SourceDiagnostic {
 
 impl FileDiagnostic {
     pub(crate) fn record(self, reports: &mut SourceDiagnostics) {
-        reports.entry(self.uri).or_default().push(SourceDiagnostic {
+        reports.reports.entry(self.uri).or_default().push(SourceDiagnostic {
             diagnostic: self.diagnostic,
             source_hash: Some(self.source_hash),
         });
@@ -41,9 +62,9 @@ struct Snapshot {
 
 impl Snapshot {
     fn uris(&self) -> impl Iterator<Item = &Url> {
-        self.general
+        self.general.reports
             .keys()
-            .chain(self.syntax.values().flat_map(|reports| reports.keys()))
+            .chain(self.syntax.values().flat_map(|reports| reports.reports.keys()))
     }
 }
 
@@ -58,7 +79,8 @@ pub(crate) struct DiagnosticCache {
     by_input: HashMap<PathBuf, Snapshot>,
     quick: ModuleDiagnostics,
     open_sources: HashMap<Url, u64>,
-    saved_headers: HashMap<Url, u64>,
+    disk_reads: HashMap<Url, (u64, u64)>,
+    revision: u64,
     edits: HashMap<Url, u64>,
     pub(crate) current: DiagnosticMap,
 }
@@ -77,25 +99,63 @@ impl DiagnosticCache {
         updated
     }
 
+    pub(crate) fn start_check(&mut self) -> u64 {
+        self.revision += 1;
+        self.revision
+    }
+
     pub(crate) fn save_header(&mut self, uri: Url, source: &str) -> SavedHeaderCheck {
         let fingerprint = source_fingerprint(source);
-        let outdated = |reports: &SourceDiagnostics| {
-            reports.get(&uri).is_some_and(|reports| reports.iter().any(|report| {
-                report.source_hash.is_some_and(|hash| hash != fingerprint)
-            }))
-        };
+        let affected = |reports: &SourceDiagnostics| reports.reads.contains_key(&uri);
         let full = self.by_input.iter()
-            .filter(|(_, snapshot)| outdated(&snapshot.general) || snapshot.syntax.values().any(outdated))
+            .filter(|(_, snapshot)| snapshot.syntax.values().any(affected))
             .map(|(input, _)| input.clone())
             .collect();
         let quick = self.quick.iter()
-            .filter(|(input, reports)| *input != &uri && outdated(reports))
+            .filter(|(input, reports)| *input != &uri && affected(reports))
             .map(|(input, _)| input.clone())
             .collect();
-        // A slower check may still return ranges calculated before this save.
-        self.saved_headers.insert(uri.clone(), fingerprint);
-        let updated = self.refresh(HashSet::from([uri]));
-        SavedHeaderCheck { full, quick, updated }
+        let revision = self.start_check();
+        let mut refresh = HashSet::from([uri.clone()]);
+        self.observe_reads(revision, [(uri, fingerprint)], &mut refresh);
+        SavedHeaderCheck { full, quick, updated: self.refresh(refresh) }
+    }
+
+    fn observe_reads(
+        &mut self,
+        revision: u64,
+        reads: impl IntoIterator<Item = (Url, u64)>,
+        refresh: &mut HashSet<Url>,
+    ) {
+        let mut changed = HashSet::new();
+        for (uri, fingerprint) in reads {
+            if let Some(&(newer, previous)) = self.disk_reads.get(&uri) {
+                if newer > revision {
+                    continue;
+                }
+                if previous != fingerprint {
+                    changed.insert(uri.clone());
+                }
+            }
+            self.disk_reads.insert(uri, (revision, fingerprint));
+        }
+        if !changed.is_empty() {
+            // Changing an outer header can invalidate a report addressed to an inner header.
+            let full = self.by_input.values().flat_map(|snapshot| {
+                std::iter::once(&snapshot.general).chain(snapshot.syntax.values())
+            });
+            for reports in full.chain(self.quick.values()) {
+                if changed.iter().any(|uri| reports.reads.contains_key(uri)) {
+                    refresh.extend(reports.reports.keys().cloned());
+                }
+            }
+        }
+    }
+
+    fn reads_are_current(&self, reports: &SourceDiagnostics) -> bool {
+        reports.reads.iter().all(|(uri, fingerprint)| {
+            self.disk_reads.get(uri).is_none_or(|(_, latest)| latest == fingerprint)
+        })
     }
 
     pub(crate) fn pending_edit(&self, uri: &Url) -> Option<u64> {
@@ -116,16 +176,20 @@ impl DiagnosticCache {
         general: SourceDiagnostics,
         syntax: ModuleDiagnostics,
         generation: Option<u64>,
+        revision: u64,
     ) -> DiagnosticMap {
         let snapshot = Snapshot { general, syntax };
         let mut refresh: HashSet<_> = snapshot.uris().cloned().collect();
+        self.observe_reads(revision, snapshot.syntax.values().flat_map(|reports| {
+            reports.reads.iter().map(|(uri, hash)| (uri.clone(), *hash))
+        }), &mut refresh);
         // Only a module actually read by this snapshot supersedes its quick
         // diagnostics. Included headers were read from disk, not their buffers.
-        for uri in snapshot.syntax.keys() {
-            if self.edits.get(uri).zip(generation).is_some_and(|(edit, generation)| *edit <= generation) {
+        for (uri, reports) in &snapshot.syntax {
+            if self.reads_are_current(reports) && self.edits.get(uri).zip(generation).is_some_and(|(edit, generation)| *edit <= generation) {
                 self.edits.remove(uri);
                 if let Some(previous) = self.quick.remove(uri) {
-                    refresh.extend(previous.into_keys());
+                    refresh.extend(previous.reports.into_keys());
                     refresh.insert(uri.clone());
                 }
             }
@@ -142,6 +206,7 @@ impl DiagnosticCache {
         diagnostics: SourceDiagnostics,
         checked: Vec<Url>,
         generation: Option<u64>,
+        revision: u64,
     ) -> DiagnosticMap {
         let syntax = checked
             .into_iter()
@@ -149,25 +214,36 @@ impl DiagnosticCache {
             .map(|uri| (uri, diagnostics))
             .into_iter()
             .collect();
-        self.replace_project(input, SourceDiagnostics::new(), syntax, generation)
+        self.replace_project(input, SourceDiagnostics::new(), syntax, generation, revision)
     }
 
     pub(crate) fn replace_quick(
         &mut self,
         input: Url,
-        diagnostics: SourceDiagnostics,
-    ) -> DiagnosticMap {
-        let mut refresh: HashSet<_> = diagnostics.keys().cloned().collect();
+        mut diagnostics: SourceDiagnostics,
+        revision: u64,
+    ) -> Option<DiagnosticMap> {
+        if self.quick.get(&input).is_some_and(|last| last.revision > revision) {
+            return Some(DiagnosticMap::new());
+        }
+        if diagnostics.reads.iter().any(|(uri, fingerprint)| {
+            self.disk_reads.get(uri).is_some_and(|(newer, latest)| *newer > revision && latest != fingerprint)
+        }) {
+            return None;
+        }
+        let mut refresh: HashSet<_> = diagnostics.reports.keys().cloned().collect();
+        self.observe_reads(revision, diagnostics.reads.iter().map(|(uri, hash)| (uri.clone(), *hash)), &mut refresh);
+        diagnostics.revision = revision;
         refresh.insert(input.clone());
         for snapshot in self.by_input.values() {
             if let Some(previous) = snapshot.syntax.get(&input) {
-                refresh.extend(previous.keys().cloned());
+                refresh.extend(previous.reports.keys().cloned());
             }
         }
         if let Some(previous) = self.quick.insert(input, diagnostics) {
-            refresh.extend(previous.into_keys());
+            refresh.extend(previous.reports.into_keys());
         }
-        self.refresh(refresh)
+        Some(self.refresh(refresh))
     }
 
     pub(crate) fn close_buffer(&mut self, uri: Url) -> DiagnosticMap {
@@ -175,11 +251,11 @@ impl DiagnosticCache {
         self.open_sources.remove(&uri);
         let mut refresh = HashSet::from([uri.clone()]);
         if let Some(previous) = self.quick.remove(&uri) {
-            refresh.extend(previous.into_keys());
+            refresh.extend(previous.reports.into_keys());
         }
         for snapshot in self.by_input.values() {
             if let Some(previous) = snapshot.syntax.get(&uri) {
-                refresh.extend(previous.keys().cloned());
+                refresh.extend(previous.reports.keys().cloned());
             }
         }
         self.refresh(refresh)
@@ -194,9 +270,12 @@ impl DiagnosticCache {
             std::iter::once(&snapshot.general).chain(modules)
         });
         for reports in full.chain(self.quick.values()) {
-            for (uri, diagnostics) in reports {
+            if reports.reports.is_empty() || !self.reads_are_current(reports) {
+                continue;
+            }
+            for (uri, diagnostics) in &reports.reports {
                 let Some(items) = updated.get_mut(uri) else { continue };
-                let visible_hash = self.open_sources.get(uri).or_else(|| self.saved_headers.get(uri));
+                let visible_hash = self.open_sources.get(uri);
                 for report in diagnostics {
                     // A range mapped against another revision cannot underline the open text.
                     if visible_hash.zip(report.source_hash).is_some_and(|(visible, reported)| *visible != reported) {

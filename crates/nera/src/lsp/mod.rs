@@ -36,7 +36,7 @@ use string_interner::DefaultStringInterner;
 use crate::load_project_toml;
 
 use types::*;
-use diagnostics::{DiagnosticCache, DiagnosticMap, SourceDiagnostics};
+use diagnostics::{DiagnosticCache, DiagnosticMap};
 use check::find_project_root_from;
 use source_map::build_offset_map;
 
@@ -326,6 +326,7 @@ impl NeraBackend {
                         let generation = open_source.as_ref().map(|_| self.change_gen.load(Ordering::SeqCst));
                         (open_source, generation)
                     };
+                    let revision = self.diag_cache.lock().unwrap().start_check();
                     let Ok((diagnostics, checked_uris)) =
                         tokio::task::spawn_blocking(move || check::check_single_file(&fp, open_source)).await
                     else {
@@ -333,7 +334,7 @@ impl NeraBackend {
                     };
                     let _publish = self.publish_lock.lock().await;
                     let updated = self.diag_cache.lock().unwrap().replace_full(
-                        input, diagnostics, checked_uris, generation,
+                        input, diagnostics, checked_uris, generation, revision,
                     );
                     publish_results(&self.client, updated).await;
                 } else {
@@ -367,6 +368,7 @@ impl NeraBackend {
         };
         let cache = self.parse_cache.clone();
         let interner = self.persistent_interner.clone();
+        let revision = self.diag_cache.lock().unwrap().start_check();
         let Ok(Some(result)) = tokio::task::spawn_blocking(move || {
             check::check_project_sources(&root, &cache, &interner, &open_sources)
         }).await else {
@@ -377,29 +379,45 @@ impl NeraBackend {
         self.includes.lock().unwrap().insert(input.clone(), result.includes);
         let _publish = self.publish_lock.lock().await;
         let updated = self.diag_cache.lock().unwrap().replace_project(
-            input, result.diagnostics, result.syntax_by_module, Some(generation),
+            input, result.diagnostics, result.syntax_by_module, Some(generation), revision,
         );
         publish_results(&self.client, updated).await;
     }
 }
 
-async fn publish_quick(
+async fn run_quick_check(
     client: &Client,
     cache: &Mutex<DiagnosticCache>,
     publication: &tokio::sync::Mutex<()>,
     uri: Url,
+    source: &str,
     generation: u64,
-    reports: SourceDiagnostics,
+    includes: Option<&ProjectIncludes>,
 ) {
-    let _publish = publication.lock().await;
-    let updated = {
-        let mut cache = cache.lock().unwrap();
-        if !cache.needs_quick_check(&uri, generation) {
+    loop {
+        let revision = {
+            let mut cache = cache.lock().unwrap();
+            if !cache.needs_quick_check(&uri, generation) {
+                return;
+            }
+            cache.start_check()
+        };
+        let reports = check::check_single_file_from_source(&uri, source, includes);
+        let _publish = publication.lock().await;
+        let updated = {
+            let mut cache = cache.lock().unwrap();
+            if !cache.needs_quick_check(&uri, generation) {
+                return;
+            }
+            cache.replace_quick(uri.clone(), reports, revision)
+        };
+        // A first check may discover a dependency just as it is saved, before
+        // the save handler knows which input to recheck.
+        if let Some(updated) = updated {
+            publish_results(client, updated).await;
             return;
         }
-        cache.replace_quick(uri, reports)
-    };
-    publish_results(client, updated).await;
+    }
 }
 
 async fn publish_results(client: &Client, updated: DiagnosticMap) {

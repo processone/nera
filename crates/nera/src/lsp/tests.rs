@@ -2769,7 +2769,7 @@ foo(_, _) -> ok.
         ).unwrap();
 
         let (diags, _) = super::check::check_single_file(&src_dir.join("my_sup.erl"), None);
-        let mismatch: Vec<_> = diags.values().flatten()
+        let mismatch: Vec<_> = diags.reports.values().flatten()
             .map(|report| &report.diagnostic.message)
             .filter(|message| message.contains("does not match filename"))
             .collect();

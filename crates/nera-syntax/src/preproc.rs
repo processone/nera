@@ -1441,6 +1441,12 @@ impl<'src> Preprocessor<'src> {
             if *tok == Token::Variable {
                 if let Some(name) = self.combined_source.get(span.start..span.end) {
                     if let Some(index) = params.iter().position(|p| p == name) {
+                        if let (Some((Token::Question, question)), Some((_, argument))) =
+                            (result.last_mut(), args[index].first())
+                        {
+                            // The substituted name and its question mark must share the argument's origin.
+                            *question = self.append_expansion_text("?", *argument);
+                        }
                         result.extend(args[index].clone());
                         pos += 1;
                         continue;
