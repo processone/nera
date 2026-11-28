@@ -111,8 +111,9 @@ These are real differences from the BEAM that we have reproduced.
   earlier Nera-specific hash. Hashes previously stored by Nera may change.
   Native funs lack BEAM's module/index metadata, so their hashes are not
   BEAM-compatible. Process and reference identities are local to each runtime.
-- Printing differs in some cases: a binary of printable bytes prints as
-  `<<98>>`, not `<<"b">>`.
+- Plain `~p` quotes printable Latin-1 binaries as `<<"b">>`. Unlike BEAM,
+  `~tp` and `~P` still render those binaries numerically, and `~p` does not
+  quote printable character lists or wrap long terms.
 
 ## Reliability and performance
 
