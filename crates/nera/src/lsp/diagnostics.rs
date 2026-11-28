@@ -323,12 +323,25 @@ impl DiagnosticCache {
 pub(crate) fn diagnostic_uri(filename: &str, project_root: &Path) -> Option<Url> {
     let path = project_root.join(filename);
     if path.components().any(|part| part == std::path::Component::ParentDir) {
-        // Relative includes can spell an already tracked header via `..`.
-        let canonical = path.canonicalize().ok().or_else(|| {
-            let name = path.file_name()?;
-            Some(path.parent()?.canonicalize().ok()?.join(name))
-        });
-        return Url::from_file_path(canonical.unwrap_or(path)).ok();
+        let resolve = |path: &Path| {
+            path.canonicalize().ok().or_else(|| {
+                Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))
+            })
+        };
+        if let Some(physical) = resolve(&path) {
+            let mut editor_path = PathBuf::new();
+            for part in path.components() {
+                if part == std::path::Component::ParentDir {
+                    editor_path.pop();
+                } else {
+                    editor_path.push(part);
+                }
+            }
+            // Keep a workspace alias used in editor messages, unless removing `..`
+            // would change which file the filesystem resolves through a symlink.
+            let uri_path = if resolve(&editor_path).as_ref() == Some(&physical) { editor_path } else { physical };
+            return Url::from_file_path(uri_path).ok();
+        }
     }
     Url::from_file_path(path).ok()
 }

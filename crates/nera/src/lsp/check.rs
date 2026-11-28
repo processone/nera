@@ -1449,6 +1449,16 @@ mod tests {
     #[test]
     fn saving_a_previously_missing_nested_header_rechecks_its_standalone_owner() {
         let project = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let root = {
+            // The editor can open a workspace through an alias, as on macOS under /var.
+            let source = project.path().join("source");
+            let workspace = project.path().join("workspace");
+            std::fs::create_dir(&source).unwrap();
+            std::os::unix::fs::symlink(source, &workspace).unwrap();
+            workspace
+        };
+        #[cfg(not(unix))]
         let root = project.path();
         let module = root.join("service.erl");
         let module_uri = Url::from_file_path(&module).unwrap();
