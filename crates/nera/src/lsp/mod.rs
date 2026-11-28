@@ -318,25 +318,29 @@ impl NeraBackend {
                         .await;
 
                     let _guard = self.check_lock.lock().await;
-                    let input = fp.clone();
-                    let (open_source, generation) = {
-                        let raw = self.raw_text.lock().unwrap();
-                        let open_source = file_uri.as_ref().filter(|uri| uri.path().ends_with(".erl"))
-                            .and_then(|uri| raw.get(uri)).cloned();
-                        let generation = open_source.as_ref().map(|_| self.change_gen.load(Ordering::SeqCst));
-                        (open_source, generation)
-                    };
-                    let revision = self.diag_cache.lock().unwrap().start_check();
-                    let Ok((diagnostics, checked_uris)) =
-                        tokio::task::spawn_blocking(move || check::check_single_file(&fp, open_source)).await
-                    else {
-                        return;
-                    };
-                    let _publish = self.publish_lock.lock().await;
-                    let updated = self.diag_cache.lock().unwrap().replace_full(
-                        input, diagnostics, checked_uris, generation, revision,
-                    );
-                    publish_results(&self.client, updated).await;
+                    loop {
+                        let input = fp.clone();
+                        let (open_source, generation) = {
+                            let raw = self.raw_text.lock().unwrap();
+                            let open_source = file_uri.as_ref().filter(|uri| uri.path().ends_with(".erl"))
+                                .and_then(|uri| raw.get(uri)).cloned();
+                            let generation = open_source.as_ref().map(|_| self.change_gen.load(Ordering::SeqCst));
+                            (open_source, generation)
+                        };
+                        let revision = self.diag_cache.lock().unwrap().start_check();
+                        let file = input.clone();
+                        let Ok((diagnostics, checked_uris)) =
+                            tokio::task::spawn_blocking(move || check::check_single_file(&file, open_source)).await
+                        else { return };
+                        let _publish = self.publish_lock.lock().await;
+                        let updated = self.diag_cache.lock().unwrap().replace_full(
+                            input, diagnostics, checked_uris, generation, revision,
+                        );
+                        if let Some(updated) = updated {
+                            publish_results(&self.client, updated).await;
+                            break;
+                        }
+                    }
                 } else {
                     self.client
                         .log_message(
@@ -361,27 +365,33 @@ impl NeraBackend {
         // of the persistent interner and parse cache.
         let _guard = self.check_lock.lock().await;
 
-        let input = root.clone();
-        let (open_sources, generation) = {
-            let raw = self.raw_text.lock().unwrap();
-            (raw.clone(), self.change_gen.load(Ordering::SeqCst))
-        };
-        let cache = self.parse_cache.clone();
-        let interner = self.persistent_interner.clone();
-        let revision = self.diag_cache.lock().unwrap().start_check();
-        let Ok(Some(result)) = tokio::task::spawn_blocking(move || {
-            check::check_project_sources(&root, &cache, &interner, &open_sources)
-        }).await else {
-            return;
-        };
-        *self.symbol_index.lock().unwrap() = result.index;
-        *self.project_modules.lock().unwrap() = result.modules;
-        self.includes.lock().unwrap().insert(input.clone(), result.includes);
-        let _publish = self.publish_lock.lock().await;
-        let updated = self.diag_cache.lock().unwrap().replace_project(
-            input, result.diagnostics, result.syntax_by_module, Some(generation), revision,
-        );
-        publish_results(&self.client, updated).await;
+        loop {
+            let input = root.clone();
+            let checked_root = root.clone();
+            let (open_sources, generation) = {
+                let raw = self.raw_text.lock().unwrap();
+                (raw.clone(), self.change_gen.load(Ordering::SeqCst))
+            };
+            let cache = self.parse_cache.clone();
+            let interner = self.persistent_interner.clone();
+            let revision = self.diag_cache.lock().unwrap().start_check();
+            let Ok(Some(result)) = tokio::task::spawn_blocking(move || {
+                check::check_project_sources(&checked_root, &cache, &interner, &open_sources)
+            }).await else {
+                return;
+            };
+            let _publish = self.publish_lock.lock().await;
+            let updated = self.diag_cache.lock().unwrap().replace_project(
+                input.clone(), result.diagnostics, result.syntax_by_module, Some(generation), revision,
+            );
+            if let Some(updated) = updated {
+                *self.symbol_index.lock().unwrap() = result.index;
+                *self.project_modules.lock().unwrap() = result.modules;
+                self.includes.lock().unwrap().insert(input, result.includes);
+                publish_results(&self.client, updated).await;
+                break;
+            }
+        }
     }
 }
 

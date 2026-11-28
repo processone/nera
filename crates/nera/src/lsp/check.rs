@@ -86,11 +86,15 @@ pub(crate) fn check_for_lsp(
     let mut checked = Vec::new();
     for (module, reports) in result.syntax_by_module {
         checked.push(module);
-        for (uri, items) in reports.reports {
+        for (uri, items) in reports.reports.into_iter().chain(reports.full_only) {
             diagnostics.reports.entry(uri).or_default().extend(items);
         }
     }
-    let diagnostics = diagnostics.reports.into_iter().map(|(uri, reports)| {
+    let mut combined = diagnostics.reports;
+    for (uri, items) in diagnostics.full_only {
+        combined.entry(uri).or_default().extend(items);
+    }
+    let diagnostics = combined.into_iter().map(|(uri, reports)| {
         (uri, reports.into_iter().map(|report| report.diagnostic).collect())
     }).collect();
     (diagnostics, checked, result.index, result.modules, Some(result.registry))
@@ -433,6 +437,9 @@ pub(crate) fn check_project_sources(
     let mut all_deferred_macros: Vec<cmw::DeferredMacroWarning> = Vec::new();
 
     for (mod_idx, (display_path, is_embedded, module, multi_sm)) in parsed_modules.iter().enumerate() {
+        let reports = super::diagnostics::diagnostic_uri(display_path, root_path)
+            .and_then(|uri| syntax_by_module.get_mut(&uri))
+            .unwrap_or(&mut diagnostics);
         let is_stdlib = cmw::is_stdlib_module(
             display_path, *is_embedded, stdlib_dir_canonical.as_deref(),
         );
@@ -445,7 +452,7 @@ pub(crate) fn check_project_sources(
             );
             for w in &result.immediate {
                 if let Some(fd) = convert_diagnostic(w, multi_sm, root_path) {
-                    fd.record(&mut diagnostics);
+                    fd.record_into(&mut reports.full_only);
                 }
             }
             all_deferred.extend(result.deferred);
@@ -457,7 +464,7 @@ pub(crate) fn check_project_sources(
             );
             for w in &macro_immediate {
                 if let Some(fd) = convert_diagnostic(w, multi_sm, root_path) {
-                    fd.record(&mut diagnostics);
+                    fd.record_into(&mut reports.full_only);
                 }
             }
             all_deferred_macros.extend(macro_deferred);
@@ -486,7 +493,7 @@ pub(crate) fn check_project_sources(
                     None => NeraDiagnostic::error(format!("{}: {}", display_path, e)),
                 };
                 if let Some(fd) = convert_diagnostic(&diag, multi_sm, root_path) {
-                    fd.record(&mut diagnostics);
+                    fd.record_into(&mut reports.full_only);
                 }
                 continue;
             }
@@ -683,7 +690,14 @@ pub(crate) fn check_project_sources(
                     let diag = NeraDiagnostic::warning_at(&msg, type_ref.span)
                         .with_code("undefined_type");
                     if let Some(fd) = convert_diagnostic(&diag, multi_sm, root_path) {
-                        fd.record(&mut diagnostics);
+                        if type_ref.module.is_some() {
+                            fd.record(&mut diagnostics);
+                        } else {
+                            let reports = Url::from_file_path(&file_path).ok()
+                                .and_then(|uri| syntax_by_module.get_mut(&uri))
+                                .unwrap_or(&mut diagnostics);
+                            fd.record_into(&mut reports.full_only);
+                        }
                     }
                 }
             }
@@ -699,9 +713,6 @@ pub(crate) fn check_project_sources(
         });
     }
 
-    diagnostics.reads.extend(syntax_by_module.values().flat_map(|reports| {
-        reports.reads.iter().map(|(uri, hash)| (uri.clone(), *hash))
-    }));
     Some(ProjectCheck {
         diagnostics,
         syntax_by_module,
@@ -1142,7 +1153,7 @@ mod tests {
         let mut cache = super::super::diagnostics::DiagnosticCache::default();
         for path in [&a, &b] {
             let (diagnostics, checked) = check_single_file(path, None);
-            cache.replace_full(path.clone(), diagnostics, checked, None, 0);
+            cache.replace_full(path.clone(), diagnostics, checked, None, 0).unwrap();
         }
         assert_eq!(cache.current[&header].len(), 1);
         let a_clean = "-module(a).\n";
@@ -1157,7 +1168,7 @@ mod tests {
         std::fs::write(&a, a_clean).unwrap();
         let (diagnostics, checked) = check_single_file(&a, Some(a_clean.into()));
         cache.begin_edit(a_uri, 1);
-        let updated = cache.replace_full(a, diagnostics, checked, Some(1), 0);
+        let updated = cache.replace_full(a, diagnostics, checked, Some(1), 0).unwrap();
         assert!(updated[&header].is_empty());
         assert!(!cache.current.contains_key(&header));
     }
@@ -1183,7 +1194,7 @@ mod tests {
         let sources = HashMap::new();
         let result = check_project_sources(root, &parse_cache, &interner, &sources).unwrap();
         let mut cache = super::super::diagnostics::DiagnosticCache::default();
-        cache.replace_project(root.into(), result.diagnostics, result.syntax_by_module, Some(1), 0);
+        cache.replace_project(root.into(), result.diagnostics, result.syntax_by_module, Some(1), 0).unwrap();
         let quick = |uri, text| check_single_file_from_source(uri, text, None);
         assert!(quick(&a_uri, a_includes).reports[&header_uri][0].diagnostic.message.starts_with("illegal float"));
         cache.begin_edit(a_uri.clone(), 2);
@@ -1195,7 +1206,7 @@ mod tests {
         cache.begin_edit(header_uri.clone(), 3);
         cache.replace_quick(header_uri.clone(), quick(&header_uri, "-define(MAX, 16#ZZ).\n"), 0).unwrap();
         let snapshot = check_project_sources(root, &parse_cache, &interner, &sources).unwrap();
-        cache.replace_project(root.into(), snapshot.diagnostics, snapshot.syntax_by_module, Some(1), 0);
+        cache.replace_project(root.into(), snapshot.diagnostics, snapshot.syntax_by_module, Some(1), 0).unwrap();
         assert!(cache.needs_quick_check(&a_uri, 2));
         assert!(!cache.current[&header_uri].iter().any(|diag| diag.message.starts_with("illegal float")));
         assert!(cache.current[&header_uri].iter().any(|diag| diag.message.starts_with("lexer error")));
@@ -1214,7 +1225,7 @@ mod tests {
         std::fs::write(&header, "%% Timeout in seconds.\n\n-define(MAX, 1.0e309).\n").unwrap();
         let mut cache = super::super::diagnostics::DiagnosticCache::default();
         let (disk_reports, checked) = check_single_file(&module, None);
-        cache.replace_full(module.clone(), disk_reports, checked, None, 0);
+        cache.replace_full(module.clone(), disk_reports, checked, None, 0).unwrap();
 
         let unsaved = "-define(MAX, 16#ZZ).\n";
         assert!(cache.set_buffer(uri.clone(), unsaved)[&uri].is_empty());
@@ -1223,7 +1234,7 @@ mod tests {
         assert!(live[&uri][0].message.starts_with("lexer error"));
         assert_eq!(live[&uri][0].range.start, lsp_types::Position::new(0, 13));
         let (disk_reports, checked) = check_single_file(&module, None);
-        assert_eq!(cache.replace_full(module, disk_reports, checked, None, 0)[&uri], live[&uri]);
+        assert_eq!(cache.replace_full(module, disk_reports, checked, None, 0).unwrap()[&uri], live[&uri]);
         let closed = cache.close_buffer(uri.clone());
         assert_eq!(closed[&uri].len(), 1);
         assert!(closed[&uri][0].message.starts_with("illegal float"));
@@ -1245,7 +1256,7 @@ mod tests {
         cache.begin_edit(module_uri.clone(), 1);
         cache.replace_quick(module_uri.clone(), check_single_file_from_source(&module_uri, unsaved, None), 0).unwrap();
         let (reports, checked) = check_single_file(&module, None);
-        cache.replace_full(module, reports, checked, None, 0);
+        cache.replace_full(module, reports, checked, None, 0).unwrap();
         assert!(cache.needs_quick_check(&module_uri, 1));
         assert!(cache.current[&header_uri][0].message.starts_with("illegal float"));
     }
@@ -1266,7 +1277,7 @@ mod tests {
         let recheck = |cache: &mut super::super::diagnostics::DiagnosticCache| {
             let revision = cache.start_check();
             let (reports, checked) = check_single_file(&module, None);
-            cache.replace_full(module.clone(), reports, checked, None, revision)
+            cache.replace_full(module.clone(), reports, checked, None, revision).unwrap()
         };
         let live = recheck(&mut cache);
         assert!(live[&inner_uri][0].message.starts_with("illegal float"));
@@ -1310,6 +1321,55 @@ mod tests {
         assert!(cache.replace_quick(module, previous, slow).unwrap().is_empty());
         assert!(cache.current[&header_uri][0].message.starts_with("lexer error"));
         assert_eq!(cache.current[&header_uri][0].range.start, lsp_types::Position::new(1, 13));
+    }
+
+    #[test]
+    fn first_full_check_rejects_a_dependency_saved_after_it_started() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let source = root.join("service.erl");
+        let header = root.join("limits.hrl");
+        let uri = Url::from_file_path(&header).unwrap();
+        std::fs::write(&source, "-module(service).\n-define(PORT, end).\n-include(\"limits.hrl\").\n").unwrap();
+        std::fs::write(&header, "-define(MAX, 30).\n").unwrap();
+        let mut cache = super::super::diagnostics::DiagnosticCache::default();
+        let revision = cache.start_check();
+        let (reports, checked) = check_single_file(&source, None);
+        let broken = "-if(?PORT).\n-endif.\n";
+        std::fs::write(header, broken).unwrap();
+        assert!(cache.save_header(uri.clone(), broken).full.is_empty());
+        assert!(cache.replace_full(source.clone(), reports, checked, None, revision).is_none());
+        let revision = cache.start_check();
+        let (reports, checked) = check_single_file(&source, None);
+        let updated = cache.replace_full(source, reports, checked, None, revision).unwrap();
+        assert!(updated[&uri][0].message.contains("unexpected token"));
+    }
+
+    #[test]
+    fn observing_a_header_rewrite_preserves_an_unrelated_module_warning() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::create_dir(root.join("src")).unwrap();
+        let a = root.join("src/service.erl");
+        let b = root.join("src/health.erl");
+        let header = root.join("src/limits.hrl");
+        let uri = Url::from_file_path(b.clone()).unwrap();
+        let source = "-module(service).\n-include(\"limits.hrl\").\n";
+        std::fs::write(&a, source).unwrap();
+        std::fs::write(&b, "-module(health).\n-export([ping/0]).\nping() -> ok.\ninternal() -> ok.\n").unwrap();
+        std::fs::write(&header, "-define(MAX, 30).\n").unwrap();
+        let mut cache = super::super::diagnostics::DiagnosticCache::default();
+        let result = check_project_sources(root, &Mutex::new(HashMap::new()),
+            &Mutex::new(DefaultStringInterner::default()), &HashMap::new()).unwrap();
+        let revision = cache.start_check();
+        cache.replace_project(root.into(), result.diagnostics, result.syntax_by_module, None, revision).unwrap();
+        assert!(cache.current[&uri].iter().any(|report| report.message.contains("internal")));
+        std::fs::write(&header, "-define(MAX, 1.0e309).\n").unwrap();
+        let revision = cache.start_check();
+        let reports = check_single_file_from_source(&Url::from_file_path(&a).unwrap(), source, None);
+        let updated = cache.replace_quick(Url::from_file_path(a).unwrap(), reports, revision).unwrap();
+        assert!(!updated.contains_key(&uri));
+        assert!(cache.current[&uri].iter().any(|report| report.message.contains("internal")));
     }
 
     #[test]

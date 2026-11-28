@@ -205,28 +205,36 @@ impl LanguageServer for NeraBackend {
                     return;
                 }
                 let _guard = check_lock.lock().await;
-                let (open_sources, generation) = {
-                    let raw = raw_text.lock().unwrap();
-                    if !diag_cache.lock().unwrap().needs_quick_check(&uri, gen) {
+                loop {
+                    let (open_sources, generation) = {
+                        let raw = raw_text.lock().unwrap();
+                        if !diag_cache.lock().unwrap().needs_quick_check(&uri, gen) {
+                            return;
+                        }
+                        (raw.clone(), change_gen.load(Ordering::SeqCst))
+                    };
+                    let input = root.clone();
+                    let checked_root = root.clone();
+                    let parser = parse_cache.clone();
+                    let interner = persistent_interner.clone();
+                    let revision = diag_cache.lock().unwrap().start_check();
+                    let Ok(Some(result)) = tokio::task::spawn_blocking(move || {
+                        check_project_sources(&checked_root, &parser, &interner, &open_sources)
+                    }).await else {
                         return;
+                    };
+                    let _publish = publication.lock().await;
+                    let updated = diag_cache.lock().unwrap().replace_project(
+                        input.clone(), result.diagnostics, result.syntax_by_module, Some(generation), revision,
+                    );
+                    if let Some(updated) = updated {
+                        *symbol_index.lock().unwrap() = result.index;
+                        *project_modules.lock().unwrap() = result.modules;
+                        includes.lock().unwrap().insert(input, result.includes);
+                        publish_results(&client, updated).await;
+                        break;
                     }
-                    (raw.clone(), change_gen.load(Ordering::SeqCst))
-                };
-                let input = root.clone();
-                let revision = diag_cache.lock().unwrap().start_check();
-                let Ok(Some(result)) = tokio::task::spawn_blocking(move || {
-                    check_project_sources(&root, &parse_cache, &persistent_interner, &open_sources)
-                }).await else {
-                    return;
-                };
-                *symbol_index.lock().unwrap() = result.index;
-                *project_modules.lock().unwrap() = result.modules;
-                includes.lock().unwrap().insert(input.clone(), result.includes);
-                let _publish = publication.lock().await;
-                let updated = diag_cache.lock().unwrap().replace_project(
-                    input, result.diagnostics, result.syntax_by_module, Some(generation), revision,
-                );
-                publish_results(&client, updated).await;
+                }
             });
         }
     }
@@ -237,12 +245,14 @@ impl LanguageServer for NeraBackend {
         let root = self.project_root_for(path.as_deref());
         let mut projects = std::collections::HashSet::new();
         let mut files = Vec::new();
-        if let Some(path) = path.as_ref().filter(|p| p.extension().is_some_and(|ext| ext == "hrl")) {
+        let mut has_owners = false;
+        if let Some(path) = path.as_ref() {
             let publication = self.publish_lock.lock().await;
             if let Ok(source) = std::fs::read_to_string(path) {
                 let saved = self.diag_cache.lock().unwrap().save_header(uri.clone(), &source);
                 publish_results(&self.client, saved.updated).await;
                 drop(publication);
+                has_owners = !saved.full.is_empty() || !saved.quick.is_empty();
                 for input in saved.full {
                     if input.is_dir() {
                         projects.insert(input);
@@ -266,7 +276,7 @@ impl LanguageServer for NeraBackend {
         }
         if let Some(root) = root {
             projects.insert(root);
-        } else {
+        } else if !has_owners || uri.path().ends_with(".erl") {
             files.push(uri);
         }
         for root in projects {

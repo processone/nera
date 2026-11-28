@@ -13,6 +13,8 @@ use crate::lexer::{illegal_floats, Lexer};
 use crate::span::Span;
 use crate::token::Token;
 
+type SubstitutedBody = (Vec<(Token, Span)>, Vec<(usize, Span)>);
+
 /// Location of a `-define(NAME, ...)` macro definition, tracked for go-to-definition.
 /// The `combined_span` is in terms of the combined source so it can be resolved
 /// via `resolve_span_to_location` just like any other span.
@@ -1143,7 +1145,7 @@ impl<'src> Preprocessor<'src> {
         errors: &mut Vec<ParseError>,
     ) -> Result<Vec<(Token, Span)>, ParseError> {
         let first_nested_error = errors.len();
-        let expanded = self.expand_macro(tokens, pos, errors);
+        let expanded = self.expand_macro(tokens, pos, errors, None);
         for error in &mut errors[first_nested_error..] {
             error.map_span(|span| self.macro_origin(span));
         }
@@ -1176,6 +1178,7 @@ impl<'src> Preprocessor<'src> {
         tokens: &[(Token, Span)],
         pos: &mut usize,
         errors: &mut Vec<ParseError>,
+        substituted_name: Option<Span>,
     ) -> Result<Vec<(Token, Span)>, ParseError> {
         let question_span = tokens[*pos].1;
         *pos += 1; // skip '?'
@@ -1197,20 +1200,29 @@ impl<'src> Preprocessor<'src> {
         let combined_span = question_span.merge(name_span);
         let question_origin = self.macro_origin(question_span);
         let name_origin = self.macro_origin(name_span);
-        let error_span = match (question_origin != question_span, name_origin != name_span) {
+        let error_span = substituted_name.map(|span| self.macro_origin(span)).unwrap_or_else(|| match (question_origin != question_span, name_origin != name_span) {
             // In a substituted macro name, prefer the actual argument to the copied punctuation.
             (true, false) => name_origin,
             (false, true) => question_origin,
             _ => question_origin.merge(name_origin),
-        };
+        });
 
-        // Handle predefined macros
+        // Decode built-ins from the original spelling before attaching a diagnostic origin.
+        let builtin = |this: &mut Self, token, span: Span| {
+            let span = if let Some(argument) = substituted_name {
+                let spelling = this.combined_source[span.start..span.end].to_owned();
+                this.append_expansion_text(&spelling, argument)
+            } else {
+                span
+            };
+            Ok(vec![(token, span)])
+        };
         match macro_name.as_str() {
             "MODULE" | "MODULE_STRING" => {
                 if let Some((ref mod_name, mod_span, depth)) = self.module_name {
                     if macro_name == "MODULE_STRING" {
                         // Return as a string token — use combined_span (parser handles it)
-                        return Ok(vec![(Token::String, combined_span)]);
+                        return builtin(self, Token::String, combined_span);
                     }
                     // Return as an atom token with the span of the module name
                     // in the -module(name) declaration, so the parser slices the
@@ -1221,23 +1233,23 @@ impl<'src> Preprocessor<'src> {
                         let spelling = mod_name.clone();
                         self.append_expansion_text(&spelling, name_span)
                     };
-                    return Ok(vec![(Token::Atom, span)]);
+                    return builtin(self, Token::Atom, span);
                 }
                 // MODULE not set yet — output as an atom (the parser will handle it)
-                return Ok(vec![(Token::Atom, combined_span)]);
+                return builtin(self, Token::Atom, combined_span);
             }
             "LINE" => {
                 let line = self.line_number(self.macro_origin(question_span).start);
-                return Ok(vec![(Token::Integer(line), combined_span)]);
+                return builtin(self, Token::Integer(line), combined_span);
             }
             "FILE" => {
-                return Ok(vec![(Token::String, combined_span)]);
+                return builtin(self, Token::String, combined_span);
             }
             "FUNCTION_NAME" => {
-                return Ok(vec![(Token::MacroFunctionName, combined_span)]);
+                return builtin(self, Token::MacroFunctionName, combined_span);
             }
             "FUNCTION_ARITY" => {
-                return Ok(vec![(Token::MacroFunctionArity, combined_span)]);
+                return builtin(self, Token::MacroFunctionArity, combined_span);
             }
             _ => {}
         }
@@ -1275,7 +1287,7 @@ impl<'src> Preprocessor<'src> {
                     });
                 }
                 self.expansion_depth += 1;
-                let expanded = self.expand_nested_tokens(body, errors)?;
+                let expanded = self.expand_nested_tokens(body, &[], errors)?;
                 self.expansion_depth -= 1;
                 Ok(expanded)
             }
@@ -1283,7 +1295,7 @@ impl<'src> Preprocessor<'src> {
                 if source_depth != self.include_depth {
                     self.copy_foreign_tokens(&mut body, &source, name_span);
                 }
-                let substituted = self.substitute_params(&body, &params, &args, name_span);
+                let (substituted, origins) = self.substitute_params(&body, &params, &args, name_span);
 
                 if self.expansion_depth >= MAX_EXPANSION_DEPTH {
                     return Err(ParseError::MacroRecursion {
@@ -1292,7 +1304,7 @@ impl<'src> Preprocessor<'src> {
                     });
                 }
                 self.expansion_depth += 1;
-                let expanded = self.expand_nested_tokens(substituted, errors)?;
+                let expanded = self.expand_nested_tokens(substituted, &origins, errors)?;
                 self.expansion_depth -= 1;
                 Ok(expanded)
             }
@@ -1411,8 +1423,9 @@ impl<'src> Preprocessor<'src> {
         params: &[String],
         args: &[Vec<(Token, Span)>],
         invocation: Span,
-    ) -> Vec<(Token, Span)> {
+    ) -> SubstitutedBody {
         let mut result = Vec::new();
+        let mut origins = Vec::new();
         let mut pos = 0;
         while pos < body.len() {
             // ??Parameter quotes the unexpanded argument token sequence.
@@ -1441,11 +1454,10 @@ impl<'src> Preprocessor<'src> {
             if *tok == Token::Variable {
                 if let Some(name) = self.combined_source.get(span.start..span.end) {
                     if let Some(index) = params.iter().position(|p| p == name) {
-                        if let (Some((Token::Question, question)), Some((_, argument))) =
-                            (result.last_mut(), args[index].first())
+                        if let (Some((Token::Question, _)), Some((_, argument))) =
+                            (result.last(), args[index].first())
                         {
-                            // The substituted name and its question mark must share the argument's origin.
-                            *question = self.append_expansion_text("?", *argument);
+                            origins.push((result.len() - 1, *argument));
                         }
                         result.extend(args[index].clone());
                         pos += 1;
@@ -1456,12 +1468,13 @@ impl<'src> Preprocessor<'src> {
             result.push(body[pos].clone());
             pos += 1;
         }
-        result
+        (result, origins)
     }
 
     fn expand_nested_tokens(
         &mut self,
         tokens: Vec<(Token, Span)>,
+        origins: &[(usize, Span)],
         errors: &mut Vec<ParseError>,
     ) -> Result<Vec<(Token, Span)>, ParseError> {
         let mut output = Vec::new();
@@ -1469,7 +1482,9 @@ impl<'src> Preprocessor<'src> {
 
         while pos < tokens.len() {
             if tokens[pos].0 == Token::Question {
-                match self.expand_macro(&tokens, &mut pos, errors) {
+                let origin = origins.binary_search_by_key(&pos, |(token, _)| *token)
+                    .ok().map(|index| origins[index].1);
+                match self.expand_macro(&tokens, &mut pos, errors, origin) {
                     Ok(expanded) => {
                         output.extend(expanded);
                         continue;
@@ -1888,6 +1903,18 @@ b() -> ok.
             "-define(VAL, 42).\nstart() -> ?WRAP(?VAL).",
         );
         assert!(token_kinds(&tokens).contains(&Token::Integer(42)));
+    }
+
+    #[test]
+    fn substituted_builtins_keep_the_definition_line_and_original_spelling() {
+        let source = "-define(INVOKE(Name), ?Name).\nline() -> ?INVOKE(LINE).\nfile() -> ?INVOKE(FILE).\n-module(example).\nname() -> ?INVOKE(MODULE_STRING).\n";
+        let path = PathBuf::from("example.erl");
+        let mut preproc = Preprocessor::new(source, &path);
+        let tokens = preproc.process(Lexer::lex_all(source).unwrap()).unwrap();
+        assert!(tokens.iter().any(|(token, _)| *token == Token::Integer(1)));
+        let strings: Vec<_> = tokens.iter().filter(|(token, _)| *token == Token::String)
+            .map(|(_, span)| &preproc.combined_source[span.start..span.end]).collect();
+        assert_eq!(strings, ["?Name).\nline() -> ?INVOKE(LINE).\nfile() -> ?INVOKE(FILE", "?Name).\nline() -> ?INVOKE(LINE).\nfile() -> ?INVOKE(FILE).\n-module(example).\nname() -> ?INVOKE(MODULE_STRING"]);
     }
 
     #[test]
