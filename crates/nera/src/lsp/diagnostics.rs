@@ -18,7 +18,8 @@ pub(crate) type DiagnosticMap = HashMap<Url, Vec<lsp_types::Diagnostic>>;
 #[derive(Debug, Default)]
 pub(crate) struct SourceDiagnostics {
     pub(crate) reports: HashMap<Url, Vec<SourceDiagnostic>>,
-    pub(crate) reads: HashMap<Url, Option<u64>>,
+    reads: HashMap<PathBuf, Option<u64>>,
+    cross_module_paths: HashMap<Url, PathBuf>,
     pub(crate) full_only: HashMap<Url, Vec<SourceDiagnostic>>,
     revision: u64,
 }
@@ -28,19 +29,27 @@ impl SourceDiagnostics {
         Self::default()
     }
 
+    pub(crate) fn record_cross_module_paths(&mut self) {
+        self.cross_module_paths = self.reports.keys()
+            .filter_map(|uri| Some((uri.clone(), disk_path_for_uri(uri)?)))
+            .collect();
+    }
+
+    pub(crate) fn record_read(&mut self, path: &Path, fingerprint: Option<u64>) {
+        self.reads.insert(disk_path(path), fingerprint);
+    }
+
     pub(crate) fn record_includes(&mut self, map: &MultiSourceMap, root: &Path) {
         for id in 1..map.segment_count() {
-            if let Some((uri, hash)) = map.segment_filename(id).and_then(|name| diagnostic_uri(name, root))
-                .zip(map.segment_fingerprint(id))
-            {
-                self.reads.insert(uri, Some(hash));
+            if let Some((filename, hash)) = map.segment_filename(id).zip(map.segment_fingerprint(id)) {
+                self.record_read(&root.join(filename), Some(hash));
             }
         }
     }
 
     pub(crate) fn record_missing(&mut self, paths: &[PathBuf], root: &Path) {
-        for uri in paths.iter().filter_map(|path| diagnostic_uri(&path.to_string_lossy(), root)) {
-            self.reads.insert(uri, None);
+        for path in paths {
+            self.record_read(&root.join(path), None);
         }
     }
 }
@@ -90,7 +99,7 @@ pub(crate) struct DiagnosticCache {
     by_input: HashMap<PathBuf, Snapshot>,
     quick: ModuleDiagnostics,
     open_sources: HashMap<Url, u64>,
-    disk_reads: HashMap<Url, (u64, Option<u64>)>,
+    disk_reads: HashMap<PathBuf, (u64, Option<u64>)>,
     revision: u64,
     edits: HashMap<Url, u64>,
     pub(crate) current: DiagnosticMap,
@@ -116,8 +125,9 @@ impl DiagnosticCache {
     }
 
     pub(crate) fn save_header(&mut self, uri: Url, source: &str) -> SavedHeaderCheck {
+        let path = disk_path_for_uri(&uri).expect("save_header requires a file URL");
         let fingerprint = source_fingerprint(source);
-        let affected = |reports: &SourceDiagnostics| reports.reads.contains_key(&uri);
+        let affected = |reports: &SourceDiagnostics| reports.reads.contains_key(&path);
         let full = self.by_input.iter()
             .filter(|(_, snapshot)| snapshot.syntax.iter().any(|(input, reports)| input != &uri && affected(reports)))
             .map(|(input, _)| input.clone())
@@ -127,52 +137,53 @@ impl DiagnosticCache {
             .map(|(input, _)| input.clone())
             .collect();
         let revision = self.start_check();
-        let mut refresh = HashSet::from([uri.clone()]);
-        self.observe_reads(revision, [(uri, Some(fingerprint))], &mut refresh);
+        let mut refresh = HashSet::from([uri]);
+        self.observe_reads(revision, [(path, Some(fingerprint))], &mut refresh);
         SavedHeaderCheck { full, quick, updated: self.refresh(refresh) }
     }
 
     fn observe_reads(
         &mut self,
         revision: u64,
-        reads: impl IntoIterator<Item = (Url, Option<u64>)>,
+        reads: impl IntoIterator<Item = (PathBuf, Option<u64>)>,
         refresh: &mut HashSet<Url>,
     ) {
         let mut changed = HashSet::new();
-        for (uri, fingerprint) in reads {
-            if let Some(&(newer, previous)) = self.disk_reads.get(&uri) {
+        for (path, fingerprint) in reads {
+            if let Some(&(newer, previous)) = self.disk_reads.get(&path) {
                 if newer > revision {
                     continue;
                 }
                 if previous != fingerprint {
-                    refresh.insert(uri.clone());
-                    changed.insert(uri.clone());
+                    changed.insert(path.clone());
                 }
             }
-            self.disk_reads.insert(uri, (revision, fingerprint));
+            self.disk_reads.insert(path, (revision, fingerprint));
         }
         if !changed.is_empty() {
             // Changing an outer header can invalidate a report addressed to an inner header.
-            let full = self.by_input.values().flat_map(|snapshot| {
-                std::iter::once(&snapshot.general).chain(snapshot.syntax.values())
-            });
+            let full = self.by_input.values().flat_map(|snapshot| snapshot.syntax.values());
             for reports in full.chain(self.quick.values()) {
-                if changed.iter().any(|uri| reports.reads.contains_key(uri)) {
+                if changed.iter().any(|path| reports.reads.contains_key(path)) {
                     refresh.extend(reports.reports.keys().chain(reports.full_only.keys()).cloned());
                 }
+            }
+            for snapshot in self.by_input.values() {
+                refresh.extend(snapshot.general.cross_module_paths.iter()
+                    .filter(|(_, path)| changed.contains(*path)).map(|(uri, _)| uri.clone()));
             }
         }
     }
 
     fn superseded(&self, reports: &SourceDiagnostics, revision: u64) -> bool {
-        reports.reads.iter().any(|(uri, fingerprint)| {
-            self.disk_reads.get(uri).is_some_and(|(newer, latest)| *newer > revision && latest != fingerprint)
+        reports.reads.iter().any(|(path, fingerprint)| {
+            self.disk_reads.get(path).is_some_and(|(newer, latest)| *newer > revision && latest != fingerprint)
         })
     }
 
     fn reads_are_current(&self, reports: &SourceDiagnostics) -> bool {
-        reports.reads.iter().all(|(uri, fingerprint)| {
-            self.disk_reads.get(uri).is_none_or(|(_, latest)| latest == fingerprint)
+        reports.reads.iter().all(|(path, fingerprint)| {
+            self.disk_reads.get(path).is_none_or(|(_, latest)| latest == fingerprint)
         })
     }
 
@@ -202,7 +213,7 @@ impl DiagnosticCache {
         let snapshot = Snapshot { general, syntax };
         let mut refresh: HashSet<_> = snapshot.uris().cloned().collect();
         self.observe_reads(revision, snapshot.syntax.values().flat_map(|reports| {
-            reports.reads.iter().map(|(uri, hash)| (uri.clone(), *hash))
+            reports.reads.iter().map(|(path, hash)| (path.clone(), *hash))
         }), &mut refresh);
         // Only a module actually read by this snapshot supersedes its quick
         // diagnostics. Included headers were read from disk, not their buffers.
@@ -251,7 +262,7 @@ impl DiagnosticCache {
             return None;
         }
         let mut refresh: HashSet<_> = diagnostics.reports.keys().cloned().collect();
-        self.observe_reads(revision, diagnostics.reads.iter().map(|(uri, hash)| (uri.clone(), *hash)), &mut refresh);
+        self.observe_reads(revision, diagnostics.reads.iter().map(|(path, hash)| (path.clone(), *hash)), &mut refresh);
         diagnostics.revision = revision;
         refresh.insert(input.clone());
         for snapshot in self.by_input.values() {
@@ -283,11 +294,11 @@ impl DiagnosticCache {
     fn refresh(&mut self, uris: HashSet<Url>) -> DiagnosticMap {
         let mut updated: DiagnosticMap = uris.into_iter().map(|uri| (uri, Vec::new())).collect();
         let full = self.by_input.values().flat_map(|snapshot| {
-            std::iter::once((&snapshot.general, true, true)).chain(snapshot.syntax.iter().map(|(input, reports)| {
-                (reports, !self.quick.contains_key(input), false)
+            std::iter::once((&snapshot.general, true)).chain(snapshot.syntax.iter().map(|(input, reports)| {
+                (reports, !self.quick.contains_key(input))
             }))
         });
-        for (reports, show_syntax, cross_module) in full.chain(self.quick.values().map(|reports| (reports, true, false))) {
+        for (reports, show_syntax) in full.chain(self.quick.values().map(|reports| (reports, true))) {
             if (reports.reports.is_empty() && reports.full_only.is_empty()) || !self.reads_are_current(reports) {
                 continue;
             }
@@ -296,7 +307,7 @@ impl DiagnosticCache {
                 let Some(items) = updated.get_mut(uri) else { continue };
                 let visible_hash = self.open_sources.get(uri).copied().map(Some).or_else(|| {
                     // Cross-module diagnostics retain their project scope, but not stale ranges.
-                    self.disk_reads.get(uri).filter(|_| cross_module).map(|(_, hash)| *hash)
+                    self.disk_reads.get(reports.cross_module_paths.get(uri)?).map(|(_, hash)| *hash)
                 });
                 for report in diagnostics {
                     // A range mapped against another revision cannot underline the open text.
@@ -320,15 +331,31 @@ impl DiagnosticCache {
     }
 }
 
+// Resolve the existing prefix so a missing include can match a save that creates it.
+fn resolve_disk_path(path: &Path) -> Option<PathBuf> {
+    let mut suffix = Vec::new();
+    for ancestor in path.ancestors() {
+        if let Ok(mut resolved) = ancestor.canonicalize() {
+            resolved.extend(suffix.into_iter().rev());
+            return Some(resolved);
+        }
+        suffix.push(ancestor.file_name()?);
+    }
+    None
+}
+
+fn disk_path(path: &Path) -> PathBuf {
+    resolve_disk_path(path).unwrap_or_else(|| path.to_path_buf())
+}
+
+fn disk_path_for_uri(uri: &Url) -> Option<PathBuf> {
+    Some(disk_path(&uri.to_file_path().ok()?))
+}
+
 pub(crate) fn diagnostic_uri(filename: &str, project_root: &Path) -> Option<Url> {
     let path = project_root.join(filename);
     if path.components().any(|part| part == std::path::Component::ParentDir) {
-        let resolve = |path: &Path| {
-            path.canonicalize().ok().or_else(|| {
-                Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))
-            })
-        };
-        if let Some(physical) = resolve(&path) {
+        if let Some(physical) = resolve_disk_path(&path) {
             let mut editor_path = PathBuf::new();
             for part in path.components() {
                 if part == std::path::Component::ParentDir {
@@ -339,7 +366,7 @@ pub(crate) fn diagnostic_uri(filename: &str, project_root: &Path) -> Option<Url>
             }
             // Keep a workspace alias used in editor messages, unless removing `..`
             // would change which file the filesystem resolves through a symlink.
-            let uri_path = if resolve(&editor_path).as_ref() == Some(&physical) { editor_path } else { physical };
+            let uri_path = if resolve_disk_path(&editor_path).as_ref() == Some(&physical) { editor_path } else { physical };
             return Url::from_file_path(uri_path).ok();
         }
     }

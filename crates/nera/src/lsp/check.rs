@@ -235,8 +235,8 @@ pub(crate) fn check_project_sources(
             }
         };
 
-        if let Some(uri) = uri.filter(|_| open_source.is_none()) {
-            diagnostics.reads.insert(uri, Some(nera_syntax::source_map::source_fingerprint(&source)));
+        if let Some(path) = abs_path.as_deref().filter(|_| open_source.is_none()) {
+            diagnostics.record_read(path, Some(nera_syntax::source_map::source_fingerprint(&source)));
         }
 
         // Lex
@@ -721,6 +721,7 @@ pub(crate) fn check_project_sources(
         });
     }
 
+    diagnostics.record_cross_module_paths();
     Some(ProjectCheck {
         diagnostics,
         syntax_by_module,
@@ -785,7 +786,7 @@ pub(crate) fn check_single_file(
     };
 
     if using_disk {
-        diagnostics.reads.insert(uri, Some(nera_syntax::source_map::source_fingerprint(&source)));
+        diagnostics.record_read(&abs_path, Some(nera_syntax::source_map::source_fingerprint(&source)));
     }
     let display_path = abs_path.to_string_lossy().to_string();
     let project_root = abs_path.parent().unwrap_or(Path::new("/"));
@@ -1450,24 +1451,31 @@ mod tests {
     fn saving_a_previously_missing_nested_header_rechecks_its_standalone_owner() {
         let project = tempfile::tempdir().unwrap();
         #[cfg(unix)]
-        let root = {
-            // The editor can open a workspace through an alias, as on macOS under /var.
-            let source = project.path().join("source");
-            let workspace = project.path().join("workspace");
+        for use_alias in [true, false] {
+            // An editor can open the workspace through an alias but save a header by its real path.
+            let dir = tempfile::tempdir_in(project.path()).unwrap();
+            let source = dir.path().join("source");
+            let workspace = dir.path().join("workspace");
             std::fs::create_dir(&source).unwrap();
-            std::os::unix::fs::symlink(source, &workspace).unwrap();
-            workspace
-        };
+            std::os::unix::fs::symlink(&source, &workspace).unwrap();
+            let save_root = if use_alias { &workspace } else { &source };
+            assert_nested_header_save(&workspace, save_root);
+        }
         #[cfg(not(unix))]
-        let root = project.path();
+        assert_nested_header_save(project.path(), project.path());
+    }
+
+    fn assert_nested_header_save(root: &Path, save_root: &Path) {
         let module = root.join("service.erl");
         let module_uri = Url::from_file_path(&module).unwrap();
         let outer = root.join("config/rules.hrl");
         let header = root.join("include/limits.hrl");
         let header_uri = Url::from_file_path(&header).unwrap();
+        let save_uri = Url::from_file_path(save_root.join("include/limits.hrl")).unwrap();
+        let module_text = "-module(service).\n-define(USE_LIMITS, true).\n-include(\"config/rules.hrl\").\n";
         std::fs::create_dir(outer.parent().unwrap()).unwrap();
         std::fs::create_dir(header.parent().unwrap()).unwrap();
-        std::fs::write(&module, "-module(service).\n-define(USE_LIMITS, true).\n-include(\"config/rules.hrl\").\n").unwrap();
+        std::fs::write(&module, module_text).unwrap();
         std::fs::write(&outer, "-include(\"../include/limits.hrl\").\n").unwrap();
         let mut cache = super::super::diagnostics::DiagnosticCache::default();
         let revision = cache.start_check();
@@ -1478,17 +1486,33 @@ mod tests {
 
         let text = "-if(?USE_LIMITS).\n-define(MAX, 1.0e309).\n-endif.\n";
         std::fs::write(&header, text).unwrap();
-        let saved = cache.save_header(header_uri.clone(), text);
+        let saved = cache.save_header(save_uri.clone(), text);
         assert_eq!(saved.full, std::slice::from_ref(&module));
         assert!(saved.updated[&outer_uri].is_empty());
         let (reports, checked) = check_single_file(&saved.full[0], None);
         let revision = cache.start_check();
-        cache.replace_full(module, reports, checked, None, revision).unwrap();
+        cache.replace_full(module.clone(), reports, checked, None, revision).unwrap();
         assert!(!cache.current.contains_key(&module_uri));
         assert!(!cache.current.contains_key(&outer_uri));
         let report = &cache.current[&header_uri][0];
         assert!(report.message.starts_with("illegal float"));
         assert_eq!(report.range.start, lsp_types::Position::new(1, 13));
+
+        cache.begin_edit(module_uri.clone(), 1);
+        let revision = cache.start_check();
+        let quick = || check_single_file_from_source(&module_uri, module_text, None);
+        cache.replace_quick(module_uri.clone(), quick(), revision).unwrap();
+        let stale_quick = quick();
+        let (stale_full, checked) = check_single_file(&module, None);
+        let clean = "-define(MAX, 30.0).\n";
+        std::fs::write(&header, clean).unwrap();
+        let saved = cache.save_header(save_uri, clean);
+        assert_eq!(saved.full, std::slice::from_ref(&module));
+        assert_eq!(saved.quick, std::slice::from_ref(&module_uri));
+        assert!(saved.updated[&header_uri].is_empty());
+        assert!(!cache.current.contains_key(&header_uri));
+        assert!(cache.replace_quick(module_uri, stale_quick, revision).is_none());
+        assert!(cache.replace_full(module, stale_full, checked, None, revision).is_none());
     }
 
     #[test]
