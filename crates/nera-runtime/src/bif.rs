@@ -1091,6 +1091,30 @@ fn format_binary_bytes(bytes: &[u8], bit_count: usize) -> String {
     }
 }
 
+fn format_binary_string(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut out = String::from("<<\"");
+    for &byte in bytes {
+        match byte {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            11 => out.push_str("\\v"),
+            8 => out.push_str("\\b"),
+            12 => out.push_str("\\f"),
+            27 => out.push_str("\\e"),
+            b' '..=b'~' | 160..=255 => out.push(char::from(byte)),
+            _ => return None,
+        }
+    }
+    out.push_str("\">>");
+    Some(out)
+}
+
 /// Words OTP 29 always writes quoted: `erl_scan`'s fixed reserved words and
 /// the keywords of the `maybe_expr` feature, which OTP enables by default.
 const RESERVED_WORDS: [&str; 29] = [
@@ -1176,6 +1200,17 @@ pub unsafe fn format_term(term: ErlTerm) -> String {
 /// # Safety
 /// Source graphs obey [`format_term`]'s live, immutable, unmoved contract.
 pub(crate) unsafe fn format_term_as(term: ErlTerm, unicode: bool) -> String {
+    format_term_inner(term, unicode, false)
+}
+
+/// `~p` may quote printable Latin-1 binaries without changing list rendering.
+/// # Safety
+/// Source graphs obey [`format_term`]'s live, immutable, unmoved contract.
+pub(crate) unsafe fn format_term_with_binary_strings(term: ErlTerm) -> String {
+    format_term_inner(term, false, true)
+}
+
+unsafe fn format_term_inner(term: ErlTerm, unicode: bool, binary_strings: bool) -> String {
     if term.is_nil() {
         return "[]".to_string();
     }
@@ -1197,11 +1232,11 @@ pub(crate) unsafe fn format_term_as(term: ErlTerm, unicode: bool) -> String {
     }
 
     if term.is_cons() {
-        return format_list(term, unicode);
+        return format_list(term, unicode, binary_strings);
     }
 
     if term.is_boxed() {
-        return format_boxed(term, unicode);
+        return format_boxed(term, unicode, binary_strings);
     }
 
     format!("#unknown<{:#x}>", term.0)
@@ -1211,14 +1246,14 @@ pub(crate) unsafe fn format_term_as(term: ErlTerm, unicode: bool) -> String {
 /// lists or `[1,2|3]` for improper lists.
 /// # Safety
 /// Source graphs obey the enclosing BIF live, immutable, unmoved input contract.
-unsafe fn format_list(term: ErlTerm, unicode: bool) -> String {
+unsafe fn format_list(term: ErlTerm, unicode: bool, binary_strings: bool) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut cursor = term;
 
     while cursor.is_cons() {
         unsafe {
             let cell = &*cursor.as_cons_ptr().unwrap();
-            parts.push(format_term_as(cell.head, unicode));
+            parts.push(format_term_inner(cell.head, unicode, binary_strings));
             cursor = cell.tail;
         }
     }
@@ -1226,14 +1261,18 @@ unsafe fn format_list(term: ErlTerm, unicode: bool) -> String {
     if cursor.is_nil() {
         format!("[{}]", parts.join(","))
     } else {
-        format!("[{}|{}]", parts.join(","), format_term_as(cursor, unicode))
+        format!(
+            "[{}|{}]",
+            parts.join(","),
+            format_term_inner(cursor, unicode, binary_strings)
+        )
     }
 }
 
 /// Format a boxed term: tuple, float, or generic.
 /// # Safety
 /// Source graphs obey the enclosing BIF live, immutable, unmoved input contract.
-unsafe fn format_boxed(term: ErlTerm, unicode: bool) -> String {
+unsafe fn format_boxed(term: ErlTerm, unicode: bool, binary_strings: bool) -> String {
     unsafe {
         let ptr = term.as_boxed_ptr().unwrap();
         let header = BoxedHeader(*ptr);
@@ -1244,7 +1283,11 @@ unsafe fn format_boxed(term: ErlTerm, unicode: bool) -> String {
             BOXED_TUPLE => {
                 let mut elems: Vec<String> = Vec::with_capacity(arity);
                 for i in 0..arity {
-                    elems.push(format_term_as(ErlTerm(*ptr.add(1 + i)), unicode));
+                    elems.push(format_term_inner(
+                        ErlTerm(*ptr.add(1 + i)),
+                        unicode,
+                        binary_strings,
+                    ));
                 }
                 format!("{{{}}}", elems.join(","))
             }
@@ -1253,23 +1296,22 @@ unsafe fn format_boxed(term: ErlTerm, unicode: bool) -> String {
                 let val = f64::from_bits(bits);
                 crate::float_format::format_short_float(val)
             }
-            BOXED_BINARY => {
-                // arity stores bit count; derive byte count
+            BOXED_BINARY | BOXED_REFC_BINARY => {
                 let bit_count = arity;
                 let byte_len = bit_count.div_ceil(8);
-                let data_ptr = ptr.add(1) as *const u8;
-                let bytes = std::slice::from_raw_parts(data_ptr, byte_len);
-                format_binary_bytes(bytes, bit_count)
-            }
-            BOXED_REFC_BINARY => {
-                // arity stores bit count; derive byte count
-                let bit_count = arity;
-                let byte_len = bit_count.div_ceil(8);
-                let raw_arc_ptr = *ptr.add(REFC_BINARY_PTR_WORD_INDEX) as *const BinaryData;
-                let offset = *ptr.add(REFC_BINARY_OFFSET_WORD_INDEX) as usize;
-                let vec_ref = &*raw_arc_ptr;
-                let bytes = &vec_ref[offset..offset + byte_len];
-                format_binary_bytes(bytes, bit_count)
+                let bytes = if subtype == BOXED_BINARY {
+                    std::slice::from_raw_parts(ptr.add(1).cast::<u8>(), byte_len)
+                } else {
+                    let data = &*(*ptr.add(REFC_BINARY_PTR_WORD_INDEX) as *const BinaryData);
+                    let offset = *ptr.add(REFC_BINARY_OFFSET_WORD_INDEX) as usize;
+                    &data[offset..offset + byte_len]
+                };
+                let text = if binary_strings && bit_count.is_multiple_of(8) {
+                    format_binary_string(bytes)
+                } else {
+                    None
+                };
+                text.unwrap_or_else(|| format_binary_bytes(bytes, bit_count))
             }
             BOXED_MAP => {
                 // arity = number of key-value pairs
@@ -1280,8 +1322,8 @@ unsafe fn format_boxed(term: ErlTerm, unicode: bool) -> String {
                     let val = ErlTerm(*ptr.add(1 + i * 2 + 1));
                     parts.push(format!(
                         "{} => {}",
-                        format_term_as(key, unicode),
-                        format_term_as(val, unicode)
+                        format_term_inner(key, unicode, binary_strings),
+                        format_term_inner(val, unicode, binary_strings)
                     ));
                 }
                 format!("#{{{}}}", parts.join(","))
@@ -1310,9 +1352,8 @@ unsafe fn format_boxed(term: ErlTerm, unicode: bool) -> String {
 /// Format a term with a depth limit, as `~W` (`pretty = false`) or `~P`
 /// (`pretty = true`) do. A negative depth is unlimited. Terms deeper than
 /// the limit become `...`, following OTP's `io_lib:write/2` for `~W` and
-/// `io_lib_pretty` for `~P`; the two differ only for maps. Leaves use
-/// `format_term_as`, so `~P` shares `~p`'s rendering (no strings or line
-/// breaks) and `unicode` is the `t` modifier.
+/// `io_lib_pretty` for `~P`; the two differ only for maps. Both retain
+/// numeric binary rendering. `unicode` is the `t` modifier.
 /// # Safety
 /// Source graphs obey the enclosing BIF live, immutable, unmoved input contract.
 pub(crate) unsafe fn format_term_limited(
@@ -2251,6 +2292,17 @@ mod tests {
 
         let empty_bin = heap.alloc_binary(&[]);
         assert_eq!(unsafe { format_term(empty_bin) }, "<<>>");
+    }
+
+    #[test]
+    fn format_term_printable_binary() {
+        let mut heap = ProcessHeap::new();
+        let bin = heap.alloc_binary(b"a\"\\\n\xe9");
+        assert_eq!(unsafe { format_term(bin) }, "<<97,34,92,10,233>>");
+        assert_eq!(
+            unsafe { format_term_with_binary_strings(bin) },
+            "<<\"a\\\"\\\\\\né\">>"
+        );
     }
 
     #[test]
