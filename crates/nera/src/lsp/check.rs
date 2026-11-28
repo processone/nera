@@ -1518,34 +1518,50 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn saving_through_a_header_link_rechecks_the_module_when_its_target_appears() {
-        let project = tempfile::tempdir().unwrap();
-        let root = project.path();
+        for use_alias in [true, false] {
+            let project = tempfile::tempdir().unwrap();
+            let physical = project.path().join("source");
+            let workspace = project.path().join("workspace");
+            std::fs::create_dir(&physical).unwrap();
+            std::os::unix::fs::symlink(&physical, &workspace).unwrap();
+            let save_root = if use_alias { &workspace } else { &physical };
+            assert_header_link_save(&workspace, save_root);
+        }
+    }
+
+    #[cfg(unix)]
+    fn assert_header_link_save(root: &Path, save_root: &Path) {
         let module = root.join("service.erl");
         let uri = Url::from_file_path(&module).unwrap();
+        let outer = root.join("config/rules.hrl");
+        let outer_uri = Url::from_file_path(&outer).unwrap();
         let header = root.join("headers/limits.hrl");
         let header_uri = Url::from_file_path(&header).unwrap();
+        let save_uri = Url::from_file_path(save_root.join("headers/limits.hrl")).unwrap();
         let generated = root.join("generated/limits.hrl");
+        std::fs::create_dir(outer.parent().unwrap()).unwrap();
         std::fs::create_dir(header.parent().unwrap()).unwrap();
         std::fs::create_dir(generated.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(&generated, &header).unwrap();
-        let source = "-module(service).\n-define(USE_LIMITS, true).\n-include(\"headers/limits.hrl\").\n";
+        std::os::unix::fs::symlink("../generated/limits.hrl", &header).unwrap();
+        let source = "-module(service).\n-define(USE_LIMITS, true).\n-include(\"config/rules.hrl\").\n";
         std::fs::write(&module, source).unwrap();
+        std::fs::write(&outer, "-include(\"../headers/limits.hrl\").\n").unwrap();
         let quick = || check_single_file_from_source(&uri, source, None);
         let mut cache = super::super::diagnostics::DiagnosticCache::default();
         let old = cache.start_check();
         let (reports, checked) = check_single_file(&module, None);
         cache.replace_full(module.clone(), reports, checked, None, old).unwrap();
         cache.replace_quick(uri.clone(), quick(), old).unwrap();
-        assert!(cache.current[&uri][0].message.starts_with("cannot read include file"));
+        assert!(cache.current[&outer_uri][0].message.starts_with("cannot read include file"));
         let stale_quick = quick();
         let (stale_full, checked) = check_single_file(&module, None);
 
         let text = "-if(?USE_LIMITS).\n-define(MAX, 1.0e309).\n-endif.\n";
         std::fs::write(&generated, text).unwrap();
-        let saved = cache.save_header(header_uri.clone(), text);
+        let saved = cache.save_header(save_uri, text);
         assert_eq!(saved.full, std::slice::from_ref(&module));
         assert_eq!(saved.quick, std::slice::from_ref(&uri));
-        assert!(saved.updated[&uri].is_empty());
+        assert!(saved.updated[&outer_uri].is_empty());
         assert!(cache.replace_quick(uri.clone(), stale_quick, old).is_none());
         assert!(cache.replace_full(module, stale_full, checked, None, old).is_none());
         let revision = cache.start_check();
@@ -1553,7 +1569,7 @@ mod tests {
         let report = &updated[&header_uri][0];
         assert!(report.message.starts_with("illegal float"));
         assert_eq!(report.range.start, lsp_types::Position::new(1, 13));
-        assert!(!cache.current.contains_key(&uri));
+        assert!(!cache.current.contains_key(&outer_uri));
     }
 
     #[test]

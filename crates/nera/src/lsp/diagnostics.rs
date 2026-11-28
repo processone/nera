@@ -18,21 +18,28 @@ pub(crate) type DiagnosticMap = HashMap<Url, Vec<lsp_types::Diagnostic>>;
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 enum ReadKey {
     Editor(Url),
+    Location(PathBuf),
     Resolved(PathBuf),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct DiskRead {
     fingerprint: Option<u64>,
-    // Only the editor key can keep its name while the target changes.
+    // A link can keep its name and location while its target changes.
     target: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+struct CrossModulePath {
+    resolved: PathBuf,
+    location: Option<PathBuf>,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct SourceDiagnostics {
     pub(crate) reports: HashMap<Url, Vec<SourceDiagnostic>>,
     reads: HashMap<ReadKey, DiskRead>,
-    cross_module_paths: HashMap<Url, PathBuf>,
+    cross_module_paths: HashMap<Url, CrossModulePath>,
     pub(crate) full_only: HashMap<Url, Vec<SourceDiagnostic>>,
     revision: u64,
 }
@@ -43,9 +50,12 @@ impl SourceDiagnostics {
     }
 
     pub(crate) fn record_cross_module_paths(&mut self) {
-        self.cross_module_paths = self.reports.keys()
-            .filter_map(|uri| Some((uri.clone(), disk_path_for_uri(uri)?)))
-            .collect();
+        self.cross_module_paths = self.reports.keys().filter_map(|uri| {
+            let path = uri.to_file_path().ok()?;
+            let resolved = resolve_disk_path(&path).unwrap_or_else(|| path.clone());
+            let location = link_location(&path);
+            Some((uri.clone(), CrossModulePath { resolved, location }))
+        }).collect();
     }
 
     pub(crate) fn record_read(&mut self, path: &Path, fingerprint: Option<u64>) {
@@ -184,7 +194,10 @@ impl DiagnosticCache {
             for snapshot in self.by_input.values() {
                 refresh.extend(snapshot.general.cross_module_paths.iter()
                     .filter(|(uri, path)| changed.contains(&ReadKey::Editor((*uri).clone()))
-                        || changed.contains(&ReadKey::Resolved((*path).clone())))
+                        || changed.contains(&ReadKey::Resolved(path.resolved.clone()))
+                        || path.location.as_ref().is_some_and(|location| {
+                            changed.contains(&ReadKey::Location(location.clone()))
+                        }))
                     .map(|(uri, _)| uri.clone()));
             }
         }
@@ -323,12 +336,15 @@ impl DiagnosticCache {
                 let visible_hash = self.open_sources.get(uri).copied().map(Some).or_else(|| {
                     // Cross-module diagnostics retain their project scope, but not stale ranges.
                     let path = reports.cross_module_paths.get(uri)?;
-                    if self.disk_reads.get(&ReadKey::Editor(uri.clone())).is_some_and(|(_, read)| {
-                        read.target.as_ref() != Some(path)
+                    let retargeted = |key: ReadKey| self.disk_reads.get(&key).is_some_and(|(_, read)| {
+                        read.target.as_ref() != Some(&path.resolved)
+                    });
+                    if retargeted(ReadKey::Editor(uri.clone())) || path.location.as_ref().is_some_and(|location| {
+                        retargeted(ReadKey::Location(location.clone()))
                     }) {
                         return Some(None);
                     }
-                    self.disk_reads.get(&ReadKey::Resolved(path.clone())).map(|(_, read)| read.fingerprint)
+                    self.disk_reads.get(&ReadKey::Resolved(path.resolved.clone())).map(|(_, read)| read.fingerprint)
                 });
                 for report in diagnostics {
                     // A range mapped against another revision cannot underline the open text.
@@ -365,12 +381,9 @@ fn resolve_disk_path(path: &Path) -> Option<PathBuf> {
     None
 }
 
-fn disk_path(path: &Path) -> PathBuf {
-    resolve_disk_path(path).unwrap_or_else(|| path.to_path_buf())
-}
-
-fn disk_path_for_uri(uri: &Url) -> Option<PathBuf> {
-    Some(disk_path(&uri.to_file_path().ok()?))
+// Resolve workspace aliases without following the final link to its target.
+fn link_location(path: &Path) -> Option<PathBuf> {
+    Some(resolve_disk_path(path.parent()?)?.join(path.file_name()?))
 }
 
 fn editor_uri(path: &Path, resolved: Option<&Path>) -> Option<Url> {
@@ -398,8 +411,10 @@ fn read_records(path: &Path, fingerprint: Option<u64>) -> impl Iterator<Item = (
     let resolved = resolve_disk_path(path);
     let uri = editor_uri(path, resolved.as_deref());
     let target = resolved.unwrap_or_else(|| path.to_path_buf());
+    let binding = DiskRead { fingerprint, target: Some(target.clone()) };
     [
-        uri.map(|uri| (ReadKey::Editor(uri), DiskRead { fingerprint, target: Some(target.clone()) })),
+        uri.map(|uri| (ReadKey::Editor(uri), binding.clone())),
+        link_location(path).map(|location| (ReadKey::Location(location), binding)),
         Some((ReadKey::Resolved(target), DiskRead { fingerprint, target: None })),
     ].into_iter().flatten()
 }
