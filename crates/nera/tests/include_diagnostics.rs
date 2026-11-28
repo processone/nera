@@ -24,7 +24,6 @@ fn assert_include_error(root: &Path, command: &str, include: &str, message: &str
     );
 }
 
-/// An included lexer error must not use the module's file or coordinates.
 #[test]
 fn build_reports_header_lexer_error_in_the_header() {
     let project = tempfile::tempdir().unwrap();
@@ -43,7 +42,6 @@ fn build_reports_header_lexer_error_in_the_header() {
     );
 }
 
-/// A preprocessing error in a nested library header must name the leaf file.
 #[test]
 fn check_reports_preprocessing_error_in_nested_library_header() {
     let project = tempfile::tempdir().unwrap();
@@ -69,7 +67,6 @@ fn check_reports_preprocessing_error_in_nested_library_header() {
     );
 }
 
-/// An error expanding an inherited macro belongs to its use in the header.
 #[test]
 fn check_reports_inherited_macro_error_at_header_invocation() {
     let project = tempfile::tempdir().unwrap();
@@ -103,9 +100,8 @@ fn check_reports_inherited_macro_error_at_header_invocation() {
     );
 }
 
-/// A zero-width error at the end of a header still belongs to that header.
 #[test]
-fn check_reports_end_of_header_in_the_header() {
+fn check_reports_unfinished_header_definition_at_last_token() {
     let project = tempfile::tempdir().unwrap();
     fs::write(project.path().join("limits.hrl"), "-define(MAX, 3").unwrap();
     assert_include_error(
@@ -113,6 +109,62 @@ fn check_reports_end_of_header_in_the_header() {
         "check",
         "limits.hrl",
         "unexpected end of file",
-        "limits.hrl:1:15",
+        "limits.hrl:1:14",
     );
+}
+
+#[test]
+fn check_reports_inherited_condition_token_at_header_invocation() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    fs::write(root.join("request.erl"), "-module(request).\n-define(BAD, end).\n-include(\"condition.hrl\").\n-export([run/0]).\nrun() -> ok.\n").unwrap();
+    fs::write(root.join("condition.hrl"), "-if(?BAD).\n-endif.\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_nera"))
+        .current_dir(root)
+        .args(["check", "request.erl", "--no-stdlib"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && stderr.contains("unexpected token"),
+        "{stderr}"
+    );
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.ends_with("condition.hrl:1:6")),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn check_preserves_local_macro_argument_error_position() {
+    let project = tempfile::tempdir().unwrap();
+    for (form, location) in [
+        (
+            "-export([run/0]).\nrun() -> ?PASS(?MISSING).",
+            "request.erl:4:16",
+        ),
+        ("-if(?PASS(?MISSING)).\n-endif.", "request.erl:3:11"),
+    ] {
+        fs::write(
+            project.path().join("request.erl"),
+            format!("-module(request).\n-define(PASS(V), V).\n{form}\n"),
+        )
+        .unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_nera"))
+            .current_dir(project.path())
+            .args(["check", "request.erl", "--no-stdlib"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains("undefined macro: MISSING"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.lines().any(|line| line.ends_with(location)),
+            "{stderr}"
+        );
+    }
 }

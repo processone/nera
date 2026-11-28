@@ -12,7 +12,7 @@ use nera_syntax::span::Span;
 
 use nera_syntax::semantic_tokens as sem;
 
-use super::NeraBackend;
+use super::{NeraBackend, publish_results};
 use super::{TOKEN_TYPES, TOKEN_MODIFIERS};
 use super::types::*;
 use super::util::*;
@@ -143,6 +143,10 @@ impl LanguageServer for NeraBackend {
             let uri = params.text_document.uri.clone();
             let source = change.text.clone();
             let diag_cache = self.diag_cache.clone();
+            let quick_lock = self.check_lock.clone();
+            let full_gen = self.last_full_check_gen.clone();
+            let resolver = self.include_lib_resolver.lock().unwrap().clone();
+            let otp_release = *self.otp_release.lock().unwrap();
 
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(300)).await;
@@ -150,17 +154,15 @@ impl LanguageServer for NeraBackend {
                 if gen_ref.load(Ordering::SeqCst) != gen {
                     return;
                 }
-                let diags = check_single_file_from_source(&uri, &source);
-                // Update the pull-diagnostics cache.
-                {
-                    let mut cache = diag_cache.lock().unwrap();
-                    if diags.is_empty() {
-                        cache.remove(&uri);
-                    } else {
-                        cache.insert(uri.clone(), diags.clone());
-                    }
+                let diags = check_single_file_from_source(&uri, &source, resolver, otp_release);
+                let _guard = quick_lock.lock().await;
+                if gen_ref.load(Ordering::SeqCst) != gen || full_gen.load(Ordering::SeqCst) == gen {
+                    return;
                 }
-                client.publish_diagnostics(uri, diags, None).await;
+                let updated = diag_cache.lock().unwrap().replace_quick(uri, diags);
+                for (uri, diags) in updated {
+                    client.publish_diagnostics(uri, diags, None).await;
+                }
             });
 
             // Spawn a debounced full project check (1.5s) for warnings,
@@ -175,6 +177,7 @@ impl LanguageServer for NeraBackend {
             let project_modules = self.project_modules.clone();
             let root_path = self.root_path.lock().unwrap().clone();
             let parse_cache = self.parse_cache.clone();
+            let raw_text = self.raw_text.clone();
             let persistent_interner = self.persistent_interner.clone();
             let check_lock = self.check_lock.clone();
 
@@ -209,9 +212,11 @@ impl LanguageServer for NeraBackend {
                         return;
                     }
 
+                    let input = root.clone();
+                    let open_sources = raw_text.lock().unwrap().clone();
                     let (diagnostics, checked_uris, new_index, new_modules, _new_registry) =
                         tokio::task::spawn_blocking(move || {
-                            super::check::check_for_lsp(&root, &parse_cache, &persistent_interner)
+                            check_project_sources(&root, &parse_cache, &persistent_interner, &open_sources)
                         })
                             .await
                             .unwrap_or_else(|_| Default::default());
@@ -230,27 +235,7 @@ impl LanguageServer for NeraBackend {
                         let mut modules = project_modules.lock().unwrap();
                         *modules = new_modules;
                     }
-                    {
-                        let mut cache = diag_cache2.lock().unwrap();
-                        for uri in &checked_uris {
-                            if !diagnostics.contains_key(uri) {
-                                cache.remove(uri);
-                            }
-                        }
-                        for (uri, diags) in &diagnostics {
-                            cache.insert(uri.clone(), diags.clone());
-                        }
-                    }
-
-                    // Publish diagnostics.
-                    for uri in &checked_uris {
-                        client2.publish_diagnostics(uri.clone(), vec![], None).await;
-                    }
-                    for (uri, diags) in &diagnostics {
-                        client2
-                            .publish_diagnostics(uri.clone(), diags.clone(), None)
-                            .await;
-                    }
+                    publish_results(&client2, &diag_cache2, input, diagnostics, checked_uris).await;
 
                     last_gen.store(gen, Ordering::SeqCst);
                 }
@@ -268,13 +253,14 @@ impl LanguageServer for NeraBackend {
             let mut cache = self.doc_cache.lock().unwrap();
             cache.remove(&params.text_document.uri);
         }
-        {
-            let mut raw = self.raw_text.lock().unwrap();
-            raw.remove(&params.text_document.uri);
+        let uri = params.text_document.uri;
+        let was_open = self.raw_text.lock().unwrap().remove(&uri).is_some();
+        if was_open && uri.path().ends_with(".erl") {
+            // A closed buffer no longer contributes its unsaved includes.
+            self.change_gen.fetch_add(1, Ordering::SeqCst);
+            self.run_check(Some(uri.clone())).await;
         }
-        self.client
-            .publish_diagnostics(params.text_document.uri, vec![], None)
-            .await;
+        self.client.publish_diagnostics(uri, vec![], None).await;
     }
 
     async fn semantic_tokens_full(
@@ -2774,7 +2760,7 @@ impl LanguageServer for NeraBackend {
         let uri = params.text_document.uri;
         let items = {
             let cache = self.diag_cache.lock().unwrap();
-            cache.get(&uri).cloned().unwrap_or_default()
+            cache.current.get(&uri).cloned().unwrap_or_default()
         };
         Ok(DocumentDiagnosticReportResult::Report(
             DocumentDiagnosticReport::Full(RelatedFullDocumentDiagnosticReport {
@@ -2794,6 +2780,7 @@ impl LanguageServer for NeraBackend {
         let _ = params;
         let cache = self.diag_cache.lock().unwrap();
         let items: Vec<WorkspaceDocumentDiagnosticReport> = cache
+            .current
             .iter()
             .map(|(uri, diags)| {
                 WorkspaceDocumentDiagnosticReport::Full(

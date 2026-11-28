@@ -15,8 +15,9 @@ that editors can match on.
 
 Project and standalone checks publish lexer and preprocessor errors from an
 included header on that header, including when another header includes it.
-The quick check while typing leaves included lexer and preprocessor errors to
-those full checks.
+While you type, the language server also reports errors from headers included
+by the unsaved module and withdraws them when the module no longer includes
+that header.
 
 | Message | Severity |
 |---------|----------|

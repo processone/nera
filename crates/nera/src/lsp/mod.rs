@@ -36,6 +36,7 @@ use string_interner::DefaultStringInterner;
 use crate::load_project_toml;
 
 use types::*;
+use diagnostics::{DiagnosticCache, DiagnosticMap};
 use check::find_project_root_from;
 use source_map::build_offset_map;
 
@@ -62,13 +63,14 @@ const TOKEN_MODIFIERS: &[SemanticTokenModifier] = &[
 
 // ── LSP Backend ──────────────────────────────────────────────────────
 
+type Resolver = Arc<Box<crate::app_registry::IncludeLibResolver>>;
+
 struct NeraBackend {
     client: Client,
     root_path: Mutex<Option<std::path::PathBuf>>,
     /// Per-file cache of parsed modules for semantic tokens.
     doc_cache: Mutex<HashMap<Url, DocumentCache>>,
-    /// Cache of last-published diagnostics per file, used by pull diagnostics.
-    diag_cache: Arc<Mutex<HashMap<Url, Vec<Diagnostic>>>>,
+    diag_cache: Arc<Mutex<DiagnosticCache>>,
     /// Generation counter for debouncing did_change fast checks.
     change_gen: Arc<AtomicU64>,
     /// Generation at which the last full project check completed.
@@ -81,7 +83,7 @@ struct NeraBackend {
     /// Latest raw source text per file, updated on every did_change even when
     /// parsing fails.  Used by completion to read the current line text without
     /// depending on a successful parse.
-    raw_text: Mutex<HashMap<Url, String>>,
+    raw_text: Arc<Mutex<HashMap<Url, String>>>,
     /// Per-module parse cache for incremental checking.
     /// Keyed by absolute file path, stores the last parsed AST and source hash
     /// so unchanged modules can skip re-parsing.
@@ -95,7 +97,7 @@ struct NeraBackend {
     check_lock: Arc<tokio::sync::Mutex<()>>,
     /// Cached `-include_lib` resolver built from the application registry.
     /// Updated when a full project check runs (which discovers deps and OTP).
-    include_lib_resolver: Arc<Mutex<Option<Arc<Box<crate::app_registry::IncludeLibResolver>>>>>,
+    include_lib_resolver: Arc<Mutex<Option<Resolver>>>,
     otp_release: Arc<Mutex<Option<u32>>>,
 }
 
@@ -105,12 +107,12 @@ impl NeraBackend {
             client,
             root_path: Mutex::new(None),
             doc_cache: Mutex::new(HashMap::new()),
-            diag_cache: Arc::new(Mutex::new(HashMap::new())),
+            diag_cache: Arc::new(Mutex::new(DiagnosticCache::default())),
             change_gen: Arc::new(AtomicU64::new(0)),
             last_full_check_gen: Arc::new(AtomicU64::new(0)),
             symbol_index: Arc::new(Mutex::new(ProjectIndex::default())),
             project_modules: Arc::new(Mutex::new(Vec::new())),
-            raw_text: Mutex::new(HashMap::new()),
+            raw_text: Arc::new(Mutex::new(HashMap::new())),
             parse_cache: Arc::new(Mutex::new(HashMap::new())),
             persistent_interner: Arc::new(Mutex::new(DefaultStringInterner::default())),
             check_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -334,11 +336,13 @@ impl NeraBackend {
                 // of the persistent interner and parse cache.
                 let _guard = self.check_lock.lock().await;
 
+                let input = root.clone();
+                let open_sources = self.raw_text.lock().unwrap().clone();
                 let cache = self.parse_cache.clone();
                 let interner = self.persistent_interner.clone();
                 let (diagnostics, checked_uris, new_index, new_modules, new_registry) =
                     tokio::task::spawn_blocking(move || {
-                        check::check_for_lsp(&root, &cache, &interner)
+                        check::check_project_sources(&root, &cache, &interner, &open_sources)
                     })
                         .await
                         .unwrap_or_else(|_| Default::default());
@@ -359,7 +363,7 @@ impl NeraBackend {
                     *resolver = Some(Arc::new(registry.make_resolver()));
                 }
 
-                self.publish_results(&diagnostics, &checked_uris).await;
+                publish_results(&self.client, &self.diag_cache, input, diagnostics, checked_uris).await;
 
                 // Mark this generation as fully checked so debounced
                 // did_change checks can skip redundant work.
@@ -380,12 +384,14 @@ impl NeraBackend {
                         )
                         .await;
 
+                    let _guard = self.check_lock.lock().await;
+                    let input = fp.clone();
                     let (diagnostics, checked_uris) =
                         tokio::task::spawn_blocking(move || check::check_single_file(&fp))
                             .await
                             .unwrap_or_default();
 
-                    self.publish_results(&diagnostics, &checked_uris).await;
+                    publish_results(&self.client, &self.diag_cache, input, diagnostics, checked_uris).await;
                 } else {
                     self.client
                         .log_message(
@@ -398,57 +404,18 @@ impl NeraBackend {
         }
     }
 
-    /// Publish diagnostics results to the client.
-    async fn publish_results(
-        &self,
-        diagnostics: &HashMap<Url, Vec<Diagnostic>>,
-        checked_uris: &[Url],
-    ) {
-        self.client
-            .log_message(
-                MessageType::INFO,
-                format!(
-                    "run_check: {} files checked, {} files with diagnostics",
-                    checked_uris.len(),
-                    diagnostics.len()
-                ),
-            )
-            .await;
+}
 
-        // Update the pull-diagnostics cache.
-        {
-            let mut cache = self.diag_cache.lock().unwrap();
-            // Clear checked files that have no diagnostics.
-            for uri in checked_uris {
-                if !diagnostics.contains_key(uri) {
-                    cache.remove(uri);
-                }
-            }
-            // Store files that do have diagnostics.
-            for (uri, diags) in diagnostics {
-                cache.insert(uri.clone(), diags.clone());
-            }
-        }
-
-        // Clear diagnostics for all checked files first (push path)
-        for uri in checked_uris {
-            self.client
-                .publish_diagnostics(uri.clone(), vec![], None)
-                .await;
-        }
-
-        // Publish new diagnostics per file (push path)
-        for (uri, diags) in diagnostics {
-            self.client
-                .log_message(
-                    MessageType::INFO,
-                    format!("publishing {} diagnostics for {}", diags.len(), uri),
-                )
-                .await;
-            self.client
-                .publish_diagnostics(uri.clone(), diags.clone(), None)
-                .await;
-        }
+async fn publish_results(
+    client: &Client,
+    cache: &Mutex<DiagnosticCache>,
+    input: std::path::PathBuf,
+    diagnostics: DiagnosticMap,
+    checked_uris: Vec<Url>,
+) {
+    let updated = cache.lock().unwrap().replace_full(input, diagnostics, checked_uris);
+    for (uri, diags) in updated {
+        client.publish_diagnostics(uri, diags, None).await;
     }
 }
 

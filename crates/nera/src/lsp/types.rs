@@ -99,7 +99,7 @@ pub(crate) struct ParseCacheEntry {
     /// The combined source and source map from preprocessing.
     pub(crate) multi_source_map: MultiSourceMap,
     /// Parse errors from this module, replayed on cache hit.
-    pub(crate) parse_errors: Vec<lsp_types::Diagnostic>,
+    pub(crate) parse_errors: Vec<FileDiagnostic>,
     /// Macro definition locations from the preprocessor.
     pub(crate) macro_locations: Vec<MacroLocation>,
     /// Names of macros that were referenced during preprocessing.
@@ -119,6 +119,7 @@ pub(crate) enum CursorTarget {
 }
 
 /// A collected LSP diagnostic with its associated file URI.
+#[derive(Clone)]
 pub(crate) struct FileDiagnostic {
     pub(crate) uri: Url,
     pub(crate) diagnostic: lsp_types::Diagnostic,

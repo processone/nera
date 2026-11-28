@@ -49,12 +49,14 @@ enum MacroDef {
     Object {
         body: Vec<(Token, Span)>,
         source: String,
+        source_depth: usize,
     },
     /// Function-like: `-define(NAME(Arg1, Arg2), body tokens).`
     Function {
         params: Vec<String>,
         body: Vec<(Token, Span)>,
         source: String,
+        source_depth: usize,
     },
 }
 
@@ -106,6 +108,9 @@ fn eval_condition(expr: &crate::ast::Expr, names: &HashMap<crate::ast::AtomId, S
 
 /// Token-level Erlang preprocessor.
 pub struct Preprocessor<'src> {
+    include_depth: usize,
+    /// Copied token text for inherited macros, with the span of its invocation.
+    foreign_tokens: Vec<(Span, Span)>,
     /// Macro definitions keyed by name and arity (`None` for object macros).
     macros: HashMap<(String, Option<usize>), MacroDef>,
     /// Source text for extracting token slices.
@@ -141,6 +146,8 @@ impl<'src> Preprocessor<'src> {
     pub fn new(source: &'src str, file_path: &Path) -> Self {
         let display_path = file_path.display().to_string();
         Self {
+            include_depth: 0,
+            foreign_tokens: Vec::new(),
             macros: HashMap::new(),
             source,
             file_path: file_path.to_path_buf(),
@@ -165,6 +172,7 @@ impl<'src> Preprocessor<'src> {
         self.macros.insert(("OTP_RELEASE".into(), None), MacroDef::Object {
             body: vec![(Token::Integer(release.into()), Span { start: 0, end: 0 })],
             source: String::new(),
+            source_depth: self.include_depth,
         });
     }
 
@@ -614,12 +622,12 @@ impl<'src> Preprocessor<'src> {
 
             // Read body tokens until ')' '.' with proper nesting
             let body = self.read_macro_body(tokens, pos)?;
-            MacroDef::Function { params, body, source: self.source.to_string() }
+            MacroDef::Function { params, body, source: self.source.to_string(), source_depth: self.include_depth }
         } else if *pos < tokens.len() && tokens[*pos].0 == Token::Comma {
             // Object-like macro with body: -define(NAME, Body).
             *pos += 1; // skip ','
             let body = self.read_macro_body(tokens, pos)?;
-            MacroDef::Object { body, source: self.source.to_string() }
+            MacroDef::Object { body, source: self.source.to_string(), source_depth: self.include_depth }
         } else if *pos < tokens.len() && tokens[*pos].0 == Token::RParen {
             // Object-like macro with no body: -define(NAME).
             *pos += 1; // skip ')'
@@ -627,7 +635,7 @@ impl<'src> Preprocessor<'src> {
             if *pos < tokens.len() && tokens[*pos].0 == Token::Dot {
                 *pos += 1; // skip '.'
             }
-            MacroDef::Object { body: Vec::new(), source: self.source.to_string() }
+            MacroDef::Object { body: Vec::new(), source: self.source.to_string(), source_depth: self.include_depth }
         } else {
             return Err(ParseError::UnexpectedToken {
                 expected: "',' or '(' or ')' after macro name".into(),
@@ -689,7 +697,7 @@ impl<'src> Preprocessor<'src> {
             *pos += 1;
         }
 
-        Err(ParseError::UnexpectedEof { position: tokens.last().map(|t| t.1.end).unwrap_or(0) })
+        Err(ParseError::UnexpectedEof { position: tokens.last().map(|t| t.1.start).unwrap_or(0) })
     }
 
     /// Parse `-undef(NAME).`
@@ -771,7 +779,7 @@ impl<'src> Preprocessor<'src> {
             }
             let mut parser = crate::parser::Parser::with_tokens(
                 &self.combined_source, expanded, Default::default());
-            let expr = parser.parse_condition()?;
+            let expr = parser.parse_condition().map_err(|error| self.map_macro_error(error))?;
             let names = parser.atom_names();
             eval_condition(&expr, &names).ok_or(ParseError::UnexpectedToken {
                 expected: "supported constant boolean expression in -if".into(),
@@ -924,16 +932,6 @@ impl<'src> Preprocessor<'src> {
         Ok(())
     }
 
-    /// Shift all body token spans in a macro definition by `offset`.
-    fn offset_macro_body_spans(def: &mut MacroDef, offset: usize) {
-        let body = match def {
-            MacroDef::Object { body, .. } | MacroDef::Function { body, .. } => body,
-        };
-        for (_, span) in body.iter_mut() {
-            *span = Span::new(span.start + offset, span.end + offset);
-        }
-    }
-
     /// Parse the `("path").` portion of an include directive and return the
     /// raw path string and its span.  Works for both `-include` and `-include_lib`.
     fn parse_include_path(
@@ -1004,16 +1002,16 @@ impl<'src> Preprocessor<'src> {
             }
         })?;
 
-        // Create a child preprocessor with the same macro table and include paths
-        let parent_macro_names: HashSet<(String, Option<usize>)> = self.macros.keys().cloned().collect();
         let mut child = Preprocessor::new(&include_source, include_path);
-        child.macros = self.macros.clone();
-        child.module_name = self.module_name.clone();
-        child.expansion_depth = self.expansion_depth;
-        child.include_paths = self.include_paths.clone();
-        child.include_lib_resolver = self.include_lib_resolver.clone();
-
-        let result = Lexer::lex_all(&include_source).and_then(|tokens| child.process(tokens));
+        child.include_depth = self.include_depth + 1;
+        let result = Lexer::lex_all(&include_source).and_then(|tokens| {
+            child.macros = self.macros.clone();
+            child.module_name = self.module_name.clone();
+            child.expansion_depth = self.expansion_depth;
+            child.include_paths = self.include_paths.clone();
+            child.include_lib_resolver = self.include_lib_resolver.clone();
+            child.process(tokens)
+        });
 
         // A failed include must still contribute its source and segments so
         // diagnostics can point into it, including into any nested headers.
@@ -1057,15 +1055,18 @@ impl<'src> Preprocessor<'src> {
         // Adjust macro body spans for macros newly defined by the child.
         // Inherited macros already have spans valid for the parent's
         // combined_source prefix, so they don't need adjustment.
-        for (name, def) in child.macros.iter_mut() {
-            if !parent_macro_names.contains(name) {
-                Self::offset_macro_body_spans(def, span_offset);
-                match def {
-                    MacroDef::Object { source, .. }
-                    | MacroDef::Function { source, .. } => {
-                        *source = self.combined_source.clone();
-                    }
+        for def in child.macros.values_mut() {
+            let (body, source, source_depth) = match def {
+                MacroDef::Object { body, source, source_depth }
+                | MacroDef::Function { body, source, source_depth, .. } => (body, source, source_depth),
+            };
+            if *source_depth == child.include_depth {
+                for (_, span) in body {
+                    span.start += span_offset;
+                    span.end += span_offset;
                 }
+                source.clone_from(&self.combined_source);
+                *source_depth = self.include_depth;
             }
         }
         self.macros = child.macros;
@@ -1159,22 +1160,47 @@ impl<'src> Preprocessor<'src> {
     // Macro expansion
     // -----------------------------------------------------------------------
 
+    fn macro_origin(&self, span: Span) -> Span {
+        let index = self.foreign_tokens.partition_point(|(copied, _)| copied.end < span.start);
+        match self.foreign_tokens.get(index) {
+            Some((copied, invocation)) if copied.start <= span.start => *invocation,
+            _ => span,
+        }
+    }
+
+    fn map_macro_error(&self, mut error: ParseError) -> ParseError {
+        error.map_span(|span| self.macro_origin(span));
+        error
+    }
+
     fn expand_source_macro(
         &mut self,
         tokens: &[(Token, Span)],
         pos: &mut usize,
         errors: &mut Vec<ParseError>,
     ) -> Result<Vec<(Token, Span)>, ParseError> {
-        let invocation = tokens.get(*pos + 1).unwrap_or(&tokens[*pos]).1;
         let first_nested_error = errors.len();
         let source = self.source;
         let expanded = self.expand_macro(tokens, pos, errors, source);
-        // An inherited macro body can have offsets in its definition file,
-        // outside this preprocessor's source. Report expansion errors at the use.
         for error in &mut errors[first_nested_error..] {
-            error.map_span(|_| invocation);
+            error.map_span(|span| self.macro_origin(span));
         }
-        expanded
+        expanded.map_err(|error| self.map_macro_error(error))
+    }
+
+    fn copy_foreign_tokens(&mut self, body: &mut [(Token, Span)], source: &str, invocation: Span) {
+        let invocation = self.macro_origin(invocation);
+        // The condition parser needs the expanded spelling, but its errors
+        // must point to the invocation rather than these copied bytes.
+        for (_, span) in body {
+            self.combined_source.push(' ');
+            let start = self.combined_source.len();
+            if let Some(text) = source.get(span.start..span.end) {
+                self.combined_source.push_str(text);
+            }
+            *span = Span::new(start, self.combined_source.len());
+            self.foreign_tokens.push((*span, invocation));
+        }
     }
 
     /// Expand a `?MACRO` or `?MACRO(args)` invocation.
@@ -1229,7 +1255,7 @@ impl<'src> Preprocessor<'src> {
                 return Ok(vec![(Token::Atom, combined_span)]);
             }
             "LINE" => {
-                let line = self.line_number(question_span.start);
+                let line = self.line_number(self.macro_origin(question_span).start);
                 return Ok(vec![(Token::Integer(line), combined_span)]);
             }
             "FILE" => {
@@ -1266,7 +1292,11 @@ impl<'src> Preprocessor<'src> {
         self.used_macros.insert(macro_name.clone());
 
         match macro_def {
-            MacroDef::Object { body, ref source } => {
+            MacroDef::Object { mut body, mut source, source_depth } => {
+                if source_depth != self.include_depth {
+                    self.copy_foreign_tokens(&mut body, &source, name_span);
+                    source.clone_from(&self.combined_source);
+                }
                 // Recursively expand the body using the macro's definition source
                 if self.expansion_depth >= MAX_EXPANSION_DEPTH {
                     return Err(ParseError::MacroRecursion {
@@ -1275,13 +1305,16 @@ impl<'src> Preprocessor<'src> {
                     });
                 }
                 self.expansion_depth += 1;
-                let expanded = self.expand_tokens_with_source(body, errors, source)?;
+                let expanded = self.expand_tokens_with_source(body, errors, &source)?;
                 self.expansion_depth -= 1;
                 Ok(expanded)
             }
-            MacroDef::Function { params, body, ref source } => {
-                // Substitute parameters in body (use macro's definition source)
-                let substituted = self.substitute_params(&body, &params, &args, source, token_source);
+            MacroDef::Function { params, mut body, mut source, source_depth } => {
+                if source_depth != self.include_depth {
+                    self.copy_foreign_tokens(&mut body, &source, name_span);
+                    source.clone_from(&self.combined_source);
+                }
+                let substituted = self.substitute_params(&body, &params, &args, &source, token_source);
 
                 // Recursively expand using the macro's definition source.
                 // Note: after substitution, arg tokens have spans from the caller
@@ -1295,9 +1328,8 @@ impl<'src> Preprocessor<'src> {
                         span: combined_span,
                     });
                 }
-                let def_source = source.clone();
                 self.expansion_depth += 1;
-                let expanded = self.expand_tokens_with_source(substituted, errors, &def_source)?;
+                let expanded = self.expand_tokens_with_source(substituted, errors, &source)?;
                 self.expansion_depth -= 1;
                 Ok(expanded)
             }
