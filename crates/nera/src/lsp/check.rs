@@ -241,17 +241,16 @@ pub(crate) fn check_project_sources(
         let tokens = match Lexer::lex_all(&source) {
             Ok(tokens) => tokens,
             Err(errs) => {
-                // Convert lex errors to diagnostics
+                let single_sm = MultiSourceMap::new(
+                    source.clone(),
+                    vec![nera_syntax::FileSegment {
+                        start: 0,
+                        end: source.len(),
+                        filename: input.display_path(),
+                    }],
+                );
                 for err in &errs {
                     let diag = NeraDiagnostic::from_parse_error(err);
-                    let single_sm = MultiSourceMap::new(
-                        source.clone(),
-                        vec![nera_syntax::FileSegment {
-                            start: 0,
-                            end: source.len(),
-                            filename: input.display_path(),
-                        }],
-                    );
                     if let Some(fd) = convert_diagnostic(&diag, &single_sm, root_path) {
                         fd.record(diagnostics);
                     }

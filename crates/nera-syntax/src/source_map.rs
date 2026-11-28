@@ -3,11 +3,19 @@
 //! The `SourceMap` stores a pre-computed line index (the byte offset of
 //! each line start) so that `offset_to_position()` is a cheap binary search.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
+use std::sync::OnceLock;
 
 use codespan_reporting::files;
 
 use crate::span::Span;
+
+pub fn source_fingerprint(source: &str) -> u64 {
+    let mut hash = DefaultHasher::new();
+    source.hash(&mut hash);
+    hash.finish()
+}
 
 /// A 1-based line and column position in source code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,6 +252,7 @@ struct MultiSegment {
     filename: String,
     /// Pre-computed line starts (byte offsets relative to `start_offset`).
     line_starts: Vec<usize>,
+    fingerprint: OnceLock<u64>,
 }
 
 /// Multi-file source map for error reporting across included files.
@@ -282,6 +291,7 @@ impl MultiSourceMap {
                     end_offset: seg.end,
                     filename: seg.filename,
                     line_starts,
+                    fingerprint: OnceLock::new(),
                 }
             })
             .collect();
@@ -298,6 +308,12 @@ impl MultiSourceMap {
     /// where only line numbers matter and per-file attribution is not needed.
     pub fn to_source_map(&self, filename: &str) -> SourceMap {
         SourceMap::with_filename(&self.combined_source, filename)
+    }
+
+    pub fn segment_fingerprint(&self, id: usize) -> Option<u64> {
+        let segment = self.segments.get(id)?;
+        let source = files::Files::source(self, id).ok()?;
+        Some(*segment.fingerprint.get_or_init(|| source_fingerprint(source)))
     }
 
     /// Return the start byte offset of the given segment in the combined source.

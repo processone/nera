@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use tower_lsp::lsp_types::{
@@ -10,6 +9,7 @@ use codespan_reporting::files::Files;
 
 use nera_syntax::error::{Diagnostic as NeraDiagnostic, Severity as NeraSeverity};
 use nera_syntax::MultiSourceMap;
+use nera_syntax::source_map::source_fingerprint;
 
 use super::types::FileDiagnostic;
 
@@ -22,12 +22,6 @@ pub(crate) type ModuleDiagnostics = HashMap<Url, SourceDiagnostics>;
 pub(crate) struct SourceDiagnostic {
     pub(crate) diagnostic: lsp_types::Diagnostic,
     pub(crate) source_hash: Option<u64>,
-}
-
-fn source_hash(source: &str) -> u64 {
-    let mut hash = DefaultHasher::new();
-    source.hash(&mut hash);
-    hash.finish()
 }
 
 impl FileDiagnostic {
@@ -53,18 +47,25 @@ impl Snapshot {
     }
 }
 
+pub(crate) struct SavedHeaderCheck {
+    pub(crate) full: Vec<PathBuf>,
+    pub(crate) quick: Vec<Url>,
+    pub(crate) updated: DiagnosticMap,
+}
+
 #[derive(Default)]
 pub(crate) struct DiagnosticCache {
     by_input: HashMap<PathBuf, Snapshot>,
     quick: ModuleDiagnostics,
     open_sources: HashMap<Url, u64>,
+    saved_headers: HashMap<Url, u64>,
     edits: HashMap<Url, u64>,
     pub(crate) current: DiagnosticMap,
 }
 
 impl DiagnosticCache {
     pub(crate) fn set_buffer(&mut self, uri: Url, source: &str) -> DiagnosticMap {
-        let hash = source_hash(source);
+        let hash = source_fingerprint(source);
         if self.open_sources.insert(uri.clone(), hash) == Some(hash) {
             return DiagnosticMap::new();
         }
@@ -74,6 +75,31 @@ impl DiagnosticCache {
             updated.clear();
         }
         updated
+    }
+
+    pub(crate) fn save_header(&mut self, uri: Url, source: &str) -> SavedHeaderCheck {
+        let fingerprint = source_fingerprint(source);
+        let outdated = |reports: &SourceDiagnostics| {
+            reports.get(&uri).is_some_and(|reports| reports.iter().any(|report| {
+                report.source_hash.is_some_and(|hash| hash != fingerprint)
+            }))
+        };
+        let full = self.by_input.iter()
+            .filter(|(_, snapshot)| outdated(&snapshot.general) || snapshot.syntax.values().any(outdated))
+            .map(|(input, _)| input.clone())
+            .collect();
+        let quick = self.quick.iter()
+            .filter(|(input, reports)| *input != &uri && outdated(reports))
+            .map(|(input, _)| input.clone())
+            .collect();
+        // A slower check may still return ranges calculated before this save.
+        self.saved_headers.insert(uri.clone(), fingerprint);
+        let updated = self.refresh(HashSet::from([uri]));
+        SavedHeaderCheck { full, quick, updated }
+    }
+
+    pub(crate) fn pending_edit(&self, uri: &Url) -> Option<u64> {
+        self.edits.get(uri).copied()
     }
 
     pub(crate) fn begin_edit(&mut self, uri: Url, generation: u64) {
@@ -170,10 +196,10 @@ impl DiagnosticCache {
         for reports in full.chain(self.quick.values()) {
             for (uri, diagnostics) in reports {
                 let Some(items) = updated.get_mut(uri) else { continue };
-                let open_hash = self.open_sources.get(uri);
+                let visible_hash = self.open_sources.get(uri).or_else(|| self.saved_headers.get(uri));
                 for report in diagnostics {
                     // A range mapped against another revision cannot underline the open text.
-                    if open_hash.is_some() && report.source_hash.as_ref().is_some_and(|hash| Some(hash) != open_hash) {
+                    if visible_hash.zip(report.source_hash).is_some_and(|(visible, reported)| *visible != reported) {
                         continue;
                     }
                     if !items.contains(&report.diagnostic) {
@@ -256,7 +282,7 @@ pub(crate) fn convert_diagnostic(
 
     Some(FileDiagnostic {
         uri,
-        source_hash: source_hash(source),
+        source_hash: multi_sm.segment_fingerprint(file_id)?,
         diagnostic: lsp_types::Diagnostic {
             range,
             severity,

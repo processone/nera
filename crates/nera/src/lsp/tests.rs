@@ -1,6 +1,6 @@
 use super::*;
 use super::diagnostics::convert_diagnostic;
-use super::handlers::{collect_expr_folds, collect_attribute_folds};
+use super::handlers::{collect_expr_folds, collect_attribute_folds, doc_end_position, spec_name_prefix};
 use super::util::{
     extract_variable_name, extract_mismatch_names, extract_function_name_arity,
     find_line_after_module_attr, find_include_at_offset, find_export_entry_at_offset,
@@ -665,63 +665,29 @@ use nera_syntax::MultiSourceMap;
 
     #[test]
     fn resolve_include_paths_from_nera_toml() {
-        use std::fs;
-
-        let tmp = std::env::temp_dir().join("nera_test_include_paths");
-        let _ = fs::remove_dir_all(&tmp);
-        fs::create_dir_all(tmp.join("src")).unwrap();
-        fs::create_dir_all(tmp.join("include")).unwrap();
-        fs::create_dir_all(tmp.join("custom_inc")).unwrap();
-        fs::write(
-            tmp.join("nera.toml"),
-            "[project]\nname = \"test\"\ninclude = [\"include\", \"custom_inc\"]\nsrc = [\"src\"]\n",
-        ).unwrap();
-        fs::write(tmp.join("src/test.erl"), "-module(test).\n").unwrap();
-
-        let file_path = tmp.join("src/test.erl");
-
-        // Simulate what resolve_include_paths does
-        let project_root = find_project_root_from(file_path.parent().unwrap());
-        assert_eq!(project_root.as_deref(), Some(tmp.as_path()));
-
-        let toml_path = tmp.join("nera.toml");
-        let toml = load_project_toml(&toml_path).expect("should parse nera.toml");
-        assert_eq!(toml.project.include, Some(vec!["include".to_string(), "custom_inc".to_string()]));
-        assert_eq!(toml.project.src, Some(vec!["src".to_string()]));
-
-        // Verify the resolved paths would include custom_inc
-        let mut paths = Vec::new();
-        if let Some(ref inc_dirs) = toml.project.include {
-            for dir in inc_dirs {
-                let abs = tmp.join(dir);
-                if abs.is_dir() {
-                    paths.push(abs);
-                }
-            }
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path();
+        let module = project.join("src/service.erl");
+        for dir in ["src", "include", "protocol"] {
+            std::fs::create_dir(project.join(dir)).unwrap();
         }
-        assert_eq!(paths.len(), 2);
-        assert!(paths[0].ends_with("include"));
-        assert!(paths[1].ends_with("custom_inc"));
-
-        let _ = fs::remove_dir_all(&tmp);
+        std::fs::write(project.join("nera.toml"), "[project]\nname = \"service\"\ninclude = [\"protocol\", \"include\"]\n").unwrap();
+        std::fs::write(&module, "-module(service).\n").unwrap();
+        let paths = NeraBackend::resolve_include_paths(&module, Some(project));
+        assert_eq!(&paths[..2], &[project.join("protocol"), project.join("include")]);
     }
 
     #[test]
     fn resolve_include_paths_fallback_without_toml() {
-        use std::fs;
-
-        let tmp = std::env::temp_dir().join("nera_test_no_toml");
-        let _ = fs::remove_dir_all(&tmp);
-        fs::create_dir_all(tmp.join("include")).unwrap();
-        fs::create_dir_all(tmp.join("src")).unwrap();
-        // No nera.toml — should detect project root via src/ subdirectory
-
-        // Verify find_project_root_from detects the directory as a project root
-        // because it contains a src/ subdirectory
-        let project_root = find_project_root_from(&tmp);
-        assert_eq!(project_root.as_deref(), Some(tmp.as_path()));
-
-        let _ = fs::remove_dir_all(&tmp);
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path();
+        let module = project.join("src/service.erl");
+        std::fs::create_dir(project.join("src")).unwrap();
+        std::fs::create_dir(project.join("include")).unwrap();
+        std::fs::write(&module, "-module(service).\n").unwrap();
+        let root = find_project_root_from(module.parent().unwrap());
+        let paths = NeraBackend::resolve_include_paths(&module, root.as_deref());
+        assert_eq!(paths.first(), Some(&project.join("include")));
     }
 
     #[test]
@@ -2609,31 +2575,17 @@ foo(_, _) -> ok.
 
     #[test]
     fn spec_completion_context_detected() {
-        // Simulates the line text detection in the completion handler
-        let line = "-spec fo";
-        let trimmed = line.trim_start();
-        assert!(trimmed.starts_with("-spec "));
-        assert!(!trimmed.contains("->"));
-        assert!(!trimmed.contains('('));
-        let prefix = &trimmed[6..];
-        assert_eq!(prefix, "fo");
+        assert_eq!(spec_name_prefix("  -spec hand"), Some("hand"));
     }
 
     #[test]
     fn spec_completion_not_inside_parens() {
-        let line = "-spec foo(integ";
-        let trimmed = line.trim_start();
-        assert!(trimmed.contains('('));
-        // Should NOT trigger function name completion (parens present)
+        assert_eq!(spec_name_prefix("-spec handle(integ"), None);
     }
 
     #[test]
     fn callback_completion_context_detected() {
-        let line = "-callback ha";
-        let trimmed = line.trim_start();
-        assert!(trimmed.starts_with("-callback "));
-        let prefix = &trimmed[10..];
-        assert_eq!(prefix, "ha");
+        assert_eq!(spec_name_prefix("-callback hand"), Some("hand"));
     }
 
     #[test]
@@ -3115,52 +3067,37 @@ foo(_, _) -> ok.
 
     // ── Formatting: TextEdit range computation ──────────────────────────
 
-    /// Compute the whole-document end Position the same way the formatting
-    /// handler does, so we can unit-test the range logic independently.
-    fn doc_end_position(source: &str) -> Position {
-        if source.ends_with('\n') {
-            Position::new(source.lines().count() as u32, 0)
-        } else {
-            let last_line = source.lines().count().saturating_sub(1) as u32;
-            let last_line_len = source.lines().last().map_or(0, |l| l.len()) as u32;
-            Position::new(last_line, last_line_len)
-        }
-    }
-
     #[test]
     fn formatting_range_trailing_newline() {
-        // "hello\nworld\n" — 2 lines, ends with \n → end at (2, 0)
-        let pos = doc_end_position("hello\nworld\n");
+        let pos = doc_end_position("-module(service).\nrun() -> ok.\n");
         assert_eq!(pos.line, 2);
         assert_eq!(pos.character, 0);
     }
 
     #[test]
     fn formatting_range_no_trailing_newline() {
-        // "hello\nworld" — 2 lines, no trailing \n → end at (1, 5)
-        let pos = doc_end_position("hello\nworld");
+        let pos = doc_end_position("-module(service).\nrun() -> ok.");
         assert_eq!(pos.line, 1);
-        assert_eq!(pos.character, 5);
+        assert_eq!(pos.character, 12);
     }
 
     #[test]
     fn formatting_range_single_line_with_newline() {
-        let pos = doc_end_position("hello\n");
+        let pos = doc_end_position("-module(service).\n");
         assert_eq!(pos.line, 1);
         assert_eq!(pos.character, 0);
     }
 
     #[test]
     fn formatting_range_single_line_no_newline() {
-        let pos = doc_end_position("hello");
+        let pos = doc_end_position("-module(service).");
         assert_eq!(pos.line, 0);
-        assert_eq!(pos.character, 5);
+        assert_eq!(pos.character, 17);
     }
 
     #[test]
     fn formatting_range_empty_source() {
         let pos = doc_end_position("");
-        // Empty string: lines().count() == 0, saturating_sub(1) == 0
         assert_eq!(pos.line, 0);
         assert_eq!(pos.character, 0);
     }

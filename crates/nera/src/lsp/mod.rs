@@ -36,7 +36,7 @@ use string_interner::DefaultStringInterner;
 use crate::load_project_toml;
 
 use types::*;
-use diagnostics::{DiagnosticCache, DiagnosticMap};
+use diagnostics::{DiagnosticCache, DiagnosticMap, SourceDiagnostics};
 use check::find_project_root_from;
 use source_map::build_offset_map;
 
@@ -105,9 +105,10 @@ struct NeraBackend {
     /// Atom IDs assigned by this interner are stable, so cached ASTs remain
     /// valid without remapping.
     persistent_interner: Arc<Mutex<DefaultStringInterner>>,
-    /// Serializes full project checks (`check_for_lsp`) to prevent concurrent
-    /// mutations of the persistent interner and parse cache.
+    /// Serializes analysis that updates the persistent interner and parse cache.
     check_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Keep each diagnostic update and its notifications in the same order.
+    publish_lock: Arc<tokio::sync::Mutex<()>>,
     includes: Arc<Mutex<HashMap<PathBuf, ProjectIncludes>>>,
 }
 
@@ -125,6 +126,7 @@ impl NeraBackend {
             parse_cache: Arc::new(Mutex::new(HashMap::new())),
             persistent_interner: Arc::new(Mutex::new(DefaultStringInterner::default())),
             check_lock: Arc::new(tokio::sync::Mutex::new(())),
+            publish_lock: Arc::new(tokio::sync::Mutex::new(())),
             includes: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -301,38 +303,7 @@ impl NeraBackend {
         let project_root = self.project_root_for(file_path.as_deref());
 
         match project_root {
-            Some(root) => {
-                self.client
-                    .log_message(
-                        MessageType::INFO,
-                        format!("run_check: project root={}", root.display()),
-                    )
-                    .await;
-
-                // Serialize full project checks to prevent concurrent mutations
-                // of the persistent interner and parse cache.
-                let _guard = self.check_lock.lock().await;
-
-                let input = root.clone();
-                let (open_sources, generation) = {
-                    let raw = self.raw_text.lock().unwrap();
-                    (raw.clone(), self.change_gen.load(Ordering::SeqCst))
-                };
-                let cache = self.parse_cache.clone();
-                let interner = self.persistent_interner.clone();
-                let Ok(Some(result)) = tokio::task::spawn_blocking(move || {
-                    check::check_project_sources(&root, &cache, &interner, &open_sources)
-                }).await else {
-                    return;
-                };
-                *self.symbol_index.lock().unwrap() = result.index;
-                *self.project_modules.lock().unwrap() = result.modules;
-                self.includes.lock().unwrap().insert(input.clone(), result.includes);
-                let updated = self.diag_cache.lock().unwrap().replace_project(
-                    input, result.diagnostics, result.syntax_by_module, Some(generation),
-                );
-                publish_results(&self.client, updated).await;
-            }
+            Some(root) => self.run_project_check(root).await,
             None => {
                 // No project found — single-file fallback
                 if let Some(fp) = file_path {
@@ -360,6 +331,7 @@ impl NeraBackend {
                     else {
                         return;
                     };
+                    let _publish = self.publish_lock.lock().await;
                     let updated = self.diag_cache.lock().unwrap().replace_full(
                         input, diagnostics, checked_uris, generation,
                     );
@@ -376,6 +348,58 @@ impl NeraBackend {
         }
     }
 
+    async fn run_project_check(&self, root: PathBuf) {
+        self.client
+            .log_message(
+                MessageType::INFO,
+                format!("run_check: project root={}", root.display()),
+            )
+            .await;
+
+        // Serialize full project checks to prevent concurrent mutations
+        // of the persistent interner and parse cache.
+        let _guard = self.check_lock.lock().await;
+
+        let input = root.clone();
+        let (open_sources, generation) = {
+            let raw = self.raw_text.lock().unwrap();
+            (raw.clone(), self.change_gen.load(Ordering::SeqCst))
+        };
+        let cache = self.parse_cache.clone();
+        let interner = self.persistent_interner.clone();
+        let Ok(Some(result)) = tokio::task::spawn_blocking(move || {
+            check::check_project_sources(&root, &cache, &interner, &open_sources)
+        }).await else {
+            return;
+        };
+        *self.symbol_index.lock().unwrap() = result.index;
+        *self.project_modules.lock().unwrap() = result.modules;
+        self.includes.lock().unwrap().insert(input.clone(), result.includes);
+        let _publish = self.publish_lock.lock().await;
+        let updated = self.diag_cache.lock().unwrap().replace_project(
+            input, result.diagnostics, result.syntax_by_module, Some(generation),
+        );
+        publish_results(&self.client, updated).await;
+    }
+}
+
+async fn publish_quick(
+    client: &Client,
+    cache: &Mutex<DiagnosticCache>,
+    publication: &tokio::sync::Mutex<()>,
+    uri: Url,
+    generation: u64,
+    reports: SourceDiagnostics,
+) {
+    let _publish = publication.lock().await;
+    let updated = {
+        let mut cache = cache.lock().unwrap();
+        if !cache.needs_quick_check(&uri, generation) {
+            return;
+        }
+        cache.replace_quick(uri, reports)
+    };
+    publish_results(client, updated).await;
 }
 
 async fn publish_results(client: &Client, updated: DiagnosticMap) {

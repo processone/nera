@@ -1195,6 +1195,14 @@ impl<'src> Preprocessor<'src> {
         *pos += 1; // skip the macro name
 
         let combined_span = question_span.merge(name_span);
+        let question_origin = self.macro_origin(question_span);
+        let name_origin = self.macro_origin(name_span);
+        let error_span = match (question_origin != question_span, name_origin != name_span) {
+            // In a substituted macro name, prefer the actual argument to the copied punctuation.
+            (true, false) => name_origin,
+            (false, true) => question_origin,
+            _ => question_origin.merge(name_origin),
+        };
 
         // Handle predefined macros
         match macro_name.as_str() {
@@ -1248,7 +1256,7 @@ impl<'src> Preprocessor<'src> {
         let macro_def = self.macros.get(&(macro_name.clone(), arity)).cloned().ok_or_else(|| {
             ParseError::UndefinedMacro {
                 name: macro_name.clone(),
-                span: combined_span,
+                span: error_span,
             }
         })?;
 
@@ -1263,7 +1271,7 @@ impl<'src> Preprocessor<'src> {
                 if self.expansion_depth >= MAX_EXPANSION_DEPTH {
                     return Err(ParseError::MacroRecursion {
                         name: macro_name,
-                        span: combined_span,
+                        span: error_span,
                     });
                 }
                 self.expansion_depth += 1;
@@ -1280,7 +1288,7 @@ impl<'src> Preprocessor<'src> {
                 if self.expansion_depth >= MAX_EXPANSION_DEPTH {
                     return Err(ParseError::MacroRecursion {
                         name: macro_name,
-                        span: combined_span,
+                        span: error_span,
                     });
                 }
                 self.expansion_depth += 1;
@@ -1837,15 +1845,6 @@ b() -> ok.
         assert!(kinds.contains(&Token::Integer(2)));
     }
 
-    /// Simulate `-include("header.hrl")` by processing a header source with
-    /// a child preprocessor, then transferring its macros to the main
-    /// preprocessor — exactly what `parse_include` does.
-    ///
-    /// This is a regression test for the cross-file macro expansion bug:
-    /// macro body tokens carry spans referencing the header's source text,
-    /// but `self.source` in the main preprocessor points to the .erl file.
-    /// Without the fix (tracking definition source in MacroDef), span-based
-    /// text extraction would produce garbage or panic.
     fn preprocess_with_header(header_src: &str, body: &str) -> (Vec<(Token, Span)>, String) {
         let source = format!("-module(test).\n-include(\"header.hrl\").\n{body}");
         preprocess_with_include_files(&[("header.hrl", header_src)], "test.erl", &source)

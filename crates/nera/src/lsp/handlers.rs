@@ -12,7 +12,7 @@ use nera_syntax::span::Span;
 
 use nera_syntax::semantic_tokens as sem;
 
-use super::{NeraBackend, publish_results};
+use super::{NeraBackend, publish_quick, publish_results};
 use super::{TOKEN_TYPES, TOKEN_MODIFIERS};
 use super::types::*;
 use super::util::*;
@@ -21,6 +21,23 @@ use super::references::*;
 use super::source_map::*;
 use super::check::*;
 use super::semantic_tokens::encode_semantic_tokens;
+
+pub(super) fn spec_name_prefix(line: &str) -> Option<&str> {
+    let line = line.trim_start();
+    let prefix = line.strip_prefix("-spec ").or_else(|| line.strip_prefix("-callback "))?;
+    (!prefix.contains("->") && !prefix.contains('(')).then_some(prefix)
+}
+
+pub(super) fn doc_end_position(source: &str) -> Position {
+    // `lines` omits the empty line after a trailing newline.
+    if source.ends_with('\n') {
+        Position::new(source.lines().count() as u32, 0)
+    } else {
+        let last_line = source.lines().count().saturating_sub(1) as u32;
+        let last_line_len = source.lines().last().map_or(0, |l| l.len()) as u32;
+        Position::new(last_line, last_line_len)
+    }
+}
 
 #[tower_lsp::async_trait]
 impl LanguageServer for NeraBackend {
@@ -120,12 +137,14 @@ impl LanguageServer for NeraBackend {
 
     async fn did_open(&self, params: DidOpenTextDocumentParams) {
         let TextDocumentItem { uri, text, .. } = params.text_document;
+        let publication = self.publish_lock.lock().await;
         let updated = {
             let mut raw = self.raw_text.lock().unwrap();
             raw.insert(uri.clone(), text.clone());
             self.diag_cache.lock().unwrap().set_buffer(uri.clone(), &text)
         };
         publish_results(&self.client, updated).await;
+        drop(publication);
         self.cache_document(&uri, &text);
         self.run_check(Some(uri)).await;
     }
@@ -135,6 +154,7 @@ impl LanguageServer for NeraBackend {
         if let Some(change) = params.content_changes.into_iter().last() {
             let source = change.text;
             let uri = params.text_document.uri;
+            let publication = self.publish_lock.lock().await;
             let (gen, updated) = {
                 let mut raw = self.raw_text.lock().unwrap();
                 raw.insert(uri.clone(), source.clone());
@@ -144,6 +164,7 @@ impl LanguageServer for NeraBackend {
                 (gen, cache.set_buffer(uri.clone(), &source))
             };
             publish_results(&self.client, updated).await;
+            drop(publication);
             self.cache_document(&uri, &source);
 
             let path = uri.to_file_path().ok();
@@ -151,7 +172,7 @@ impl LanguageServer for NeraBackend {
             let client = self.client.clone();
             let quick_uri = uri.clone();
             let diag_cache = self.diag_cache.clone();
-            let quick_lock = self.check_lock.clone();
+            let publication = self.publish_lock.clone();
             let includes = self.includes.clone();
             let quick_root = project_root.clone();
 
@@ -162,15 +183,7 @@ impl LanguageServer for NeraBackend {
                 }
                 let context = quick_root.and_then(|root| includes.lock().unwrap().get(&root).cloned());
                 let diags = check_single_file_from_source(&quick_uri, &source, context.as_ref());
-                let _guard = quick_lock.lock().await;
-                let updated = {
-                    let mut cache = diag_cache.lock().unwrap();
-                    if !cache.needs_quick_check(&quick_uri, gen) {
-                        return;
-                    }
-                    cache.replace_quick(quick_uri, diags)
-                };
-                publish_results(&client, updated).await;
+                publish_quick(&client, &diag_cache, &publication, quick_uri, gen, diags).await;
             });
 
             let Some(root) = project_root else { return };
@@ -185,6 +198,7 @@ impl LanguageServer for NeraBackend {
             let raw_text = self.raw_text.clone();
             let persistent_interner = self.persistent_interner.clone();
             let check_lock = self.check_lock.clone();
+            let publication = self.publish_lock.clone();
 
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(1500)).await;
@@ -208,6 +222,7 @@ impl LanguageServer for NeraBackend {
                 *symbol_index.lock().unwrap() = result.index;
                 *project_modules.lock().unwrap() = result.modules;
                 includes.lock().unwrap().insert(input.clone(), result.includes);
+                let _publish = publication.lock().await;
                 let updated = diag_cache.lock().unwrap().replace_project(
                     input, result.diagnostics, result.syntax_by_module, Some(generation),
                 );
@@ -217,11 +232,54 @@ impl LanguageServer for NeraBackend {
     }
 
     async fn did_save(&self, params: DidSaveTextDocumentParams) {
-        self.run_check(Some(params.text_document.uri)).await;
+        let uri = params.text_document.uri;
+        let path = uri.to_file_path().ok();
+        let root = self.project_root_for(path.as_deref());
+        let mut projects = std::collections::HashSet::new();
+        let mut files = Vec::new();
+        if let Some(path) = path.as_ref().filter(|p| p.extension().is_some_and(|ext| ext == "hrl")) {
+            let publication = self.publish_lock.lock().await;
+            if let Ok(source) = std::fs::read_to_string(path) {
+                let saved = self.diag_cache.lock().unwrap().save_header(uri.clone(), &source);
+                publish_results(&self.client, saved.updated).await;
+                drop(publication);
+                for input in saved.full {
+                    if input.is_dir() {
+                        projects.insert(input);
+                    } else if let Ok(uri) = Url::from_file_path(input) {
+                        files.push(uri);
+                    }
+                }
+                for owner in saved.quick {
+                    let pending = {
+                        let raw = self.raw_text.lock().unwrap();
+                        raw.get(&owner).cloned().zip(self.diag_cache.lock().unwrap().pending_edit(&owner))
+                    };
+                    if let Some((source, generation)) = pending {
+                        let file = owner.to_file_path().ok();
+                        let context = self.project_root_for(file.as_deref())
+                            .and_then(|root| self.includes.lock().unwrap().get(&root).cloned());
+                        let reports = check_single_file_from_source(&owner, &source, context.as_ref());
+                        publish_quick(&self.client, &self.diag_cache, &self.publish_lock, owner, generation, reports).await;
+                    }
+                }
+            }
+        }
+        if let Some(root) = root {
+            projects.insert(root);
+        } else {
+            files.push(uri);
+        }
+        for root in projects {
+            self.run_project_check(root).await;
+        }
+        for uri in files {
+            self.run_check(Some(uri)).await;
+        }
     }
 
     async fn did_close(&self, params: DidCloseTextDocumentParams) {
-        // Clear diagnostics and cache for the closed file.
+        // Closing drops live reports and can reveal reports for the saved text.
         {
             let mut cache = self.doc_cache.lock().unwrap();
             cache.remove(&params.text_document.uri);
@@ -229,6 +287,7 @@ impl LanguageServer for NeraBackend {
         let uri = params.text_document.uri;
         let was_open = {
             let _guard = self.check_lock.lock().await;
+            let _publish = self.publish_lock.lock().await;
             let (was_open, updated) = {
                 let mut raw = self.raw_text.lock().unwrap();
                 (raw.remove(&uri).is_some(), self.diag_cache.lock().unwrap().close_buffer(uri.clone()))
@@ -1684,24 +1743,11 @@ impl LanguageServer for NeraBackend {
             found
         };
         // --- Completion: -spec / -callback function names with inferred types ---
-        let in_spec_name_context = {
-            let trimmed = line_text.trim_start();
-            if (trimmed.starts_with("-spec ") || trimmed.starts_with("-callback "))
-                && !trimmed.contains("->")
-                && !trimmed.contains('(')
-            {
-                let kw_len = if trimmed.starts_with("-spec ") { 6 } else { 10 };
-                Some(trimmed[kw_len..].to_string())
-            } else {
-                None
-            }
-        };
-
-        if let Some(prefix) = in_spec_name_context {
+        if let Some(prefix) = spec_name_prefix(line_text) {
             if let Some((ref module, ref source, _)) = cached {
                 for func in &module.functions {
                     let fname = span_text(source, func.name_span);
-                    if !fname.starts_with(&prefix) {
+                    if !fname.starts_with(prefix) {
                         continue;
                     }
                     // Skip functions that already have a spec.
@@ -2928,16 +2974,7 @@ impl LanguageServer for NeraBackend {
             return Ok(None);
         }
 
-        // Whole-document replacement — compute correct end position.
-        // `str::lines()` omits a trailing empty line for strings ending with '\n',
-        // so we must account for that to cover the full document range.
-        let end_pos = if source.ends_with('\n') {
-            Position::new(source.lines().count() as u32, 0)
-        } else {
-            let last_line = source.lines().count().saturating_sub(1) as u32;
-            let last_line_len = source.lines().last().map_or(0, |l| l.len()) as u32;
-            Position::new(last_line, last_line_len)
-        };
+        let end_pos = doc_end_position(&source);
 
         self.client
             .log_message(

@@ -438,7 +438,7 @@ impl BuildOpts {
                     if src.is_dir() { vec![src] } else { vec![] }
                 }
             } else {
-                let src = PathBuf::from("src");
+                let src = project_root.unwrap_or(Path::new("")).join("src");
                 if src.is_dir() { vec![src] } else { vec![] }
             }
         } else {
@@ -472,8 +472,8 @@ impl BuildOpts {
                 if inc.is_dir() { vec![inc] } else { vec![] }
             }
         } else {
-            // No nera.toml — try CWD-relative convention
-            let inc = PathBuf::from("include");
+            // Only CLI calls without a project root use the working directory.
+            let inc = project_root.unwrap_or(Path::new("")).join("include");
             if inc.is_dir() { vec![inc] } else { vec![] }
         };
 
