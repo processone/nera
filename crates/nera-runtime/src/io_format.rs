@@ -315,15 +315,15 @@ unsafe fn render(fmt: &str, args: &[ErlTerm]) -> Result<String, ()> {
             ' '
         };
         let mut unicode = false;
+        let mut strings = true;
         while let Some(modifier @ ('t' | 'l' | 'k' | 'K')) = chars.peek().copied() {
             chars.next();
             match modifier {
                 't' => unicode = true,
+                'l' => strings = false,
                 'K' => {
                     argument(args, &mut index)?;
                 }
-                // Basic ~p rendering already leaves printable lists as lists,
-                // so it honours ~l.
                 // Map ordering is not modelled: accept ~k/~K without sorting.
                 _ => {}
             }
@@ -337,17 +337,21 @@ unsafe fn render(fmt: &str, args: &[ErlTerm]) -> Result<String, ()> {
                 pad,
                 left,
             )?,
-            // Keep Nera's existing term rendering. Width/precision on ~p are
-            // pretty-printer line length/indentation, not term-field padding.
+            // Width/precision on ~p are pretty-printer line length/indentation,
+            // not term-field padding.
             'p' => {
                 if left {
                     return Err(());
                 }
-                bif::format_term_as(argument(args, &mut index)?, unicode)
+                let term = argument(args, &mut index)?;
+                // ~tp can interpret UTF-8 binaries, so do not quote them as Latin-1.
+                if strings && !unicode {
+                    bif::format_term_with_binary_strings(term)
+                } else {
+                    bif::format_term_as(term, unicode)
+                }
             }
-            // Depth-limited ~w and ~p. EUnit's reporter prints failures with
-            // ~tP and passes the result to io:fwrite again, so a literal
-            // placeholder here made the second call fail with badarg.
+            // ~W and ~P limit term depth but keep binary bytes numeric.
             'W' => {
                 let term = argument(args, &mut index)?;
                 let depth = argument(args, &mut index)?.as_small_int().ok_or(())?;

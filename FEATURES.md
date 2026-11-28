@@ -296,7 +296,7 @@ Supported format directives: `~w` (write term), `~p` (basic term rendering),
 `~tw`/`~tp` (Unicode term modifiers), `~d` (legacy decimal extension),
 `~b`/`~B` (integer with optional radix), `~x`/`~X` (integer with supplied
 prefix), `~+`/`~#` (integer with radix prefix), `~f`/`~e`/`~g` (float),
-`~c`/`~tc` (character), `~W`/`~P` (depth-limited `~w`/`~p`), `~n`
+`~c`/`~tc` (character), `~W`/`~P` (depth-limited term writers), `~n`
 (newline), `~~` (tilde) and `~i` (ignore).
 
 `io:format/2`, `io:fwrite/2` and `io_lib:format/2` share field parsing:
@@ -306,19 +306,23 @@ truncate/pad; floats use decimal precision and BEAM-style rounding (six digits
 by default). For example, `~.3f` prints `0.019` for `0.019`, while `~5w ~w`
 prints `    a b` for `[a,b]`. Malformed fields and missing/extra arguments raise
 `badarg` before stdout output. `~p` fields consume their arguments but do not
-implement pretty-printer line wrapping/indentation. `~W` and `~P` take a term
-and a depth and replace what lies deeper with `...`, as OTP does: `[1,2|...]`
-for `[1,2,3,4,5]` at depth 3, `...` at depth 0 and the whole term at a negative
-depth. They differ only for maps, where `~W` follows `io_lib:write/2` and `~P`
-the pretty printer.
+implement pretty-printer line wrapping/indentation. Plain `~p` quotes nonempty
+printable Latin-1 binaries as `<<"abc">>` even inside other terms. Empty
+binaries, binaries containing nonprintable bytes, and partial-byte bitstrings
+keep their numeric form. `~lp` disables binary quoting, and `~w` writes bytes
+numerically. `~tp` and `~P` still write binaries numerically.
+`~W` and `~P` take a term and a depth and replace what lies deeper with `...`,
+as OTP does: `[1,2|...]` for `[1,2,3,4,5]` at depth 3, `...` at depth 0 and the
+whole term at a negative depth. They differ only for maps, where `~W` follows
+`io_lib:write/2` and `~P` the pretty printer.
 `~w`, `~p`, `~W` and `~P` write atoms as OTP does: bare only when they start
 with a lowercase letter and hold only letters, digits, `_` and `@`, and are
 not reserved words; otherwise quoted, with escapes inside the quotes
 (`'EXIT'`, `'hello world'`, `'maybe'`, `'it\'s'`). Characters above 255 print
 as `\x{...}` unless `t` is given.
 Unicode string directives decode each binary independently as UTF-8, falling
-back to Latin-1 bytes for that entire binary if decoding fails. The `l` modifier
-accepts printable lists as numeric lists, as basic `~p` and `~P` already do.
+back to Latin-1 bytes for that entire binary if decoding fails. Printable lists
+still render as lists with or without the `l` modifier.
 The `k` and `K` map-order modifiers are accepted, and `K`
 consumes its order argument, but neither changes map output order yet.
 The separate `error_logger` renderer is unchanged.
