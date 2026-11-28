@@ -209,3 +209,15 @@ fn check_underlines_only_the_substituted_macro_name_in_the_header() {
         assert!(stderr.lines().any(|line| line.ends_with("^^^^^^^ undefined macro")), "{stderr}");
     }
 }
+
+#[test]
+fn check_reports_an_expanded_builtin_parser_error_in_a_nested_header() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    fs::write(root.join("limits.hrl"), "-include(\"timeout.hrl\").\n").unwrap();
+    fs::write(
+        root.join("timeout.hrl"),
+        "-define(INVOKE(Name), ?Name).\n-export([timeout/0]).\ntimeout() -> true ?INVOKE(LINE).\n",
+    ).unwrap();
+    assert_include_error(root, "check", "limits.hrl", "unexpected token", "timeout.hrl:3:27");
+}

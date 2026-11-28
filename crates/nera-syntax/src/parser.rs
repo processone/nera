@@ -83,6 +83,7 @@ impl ParseResult {
 /// Atom strings are interned via `string_interner::StringInterner`.
 pub struct Parser<'src> {
     source: &'src str,
+    expansions: Option<&'src crate::preproc::ExpansionSpans>,
     tokens: Vec<(Token, Span)>,
     pos: usize,
     interner: DefaultStringInterner,
@@ -109,6 +110,7 @@ impl<'src> Parser<'src> {
         };
         Self {
             source,
+            expansions: None,
             tokens,
             pos: 0,
             interner: DefaultStringInterner::default(),
@@ -131,6 +133,7 @@ impl<'src> Parser<'src> {
         };
         Self {
             source,
+            expansions: None,
             tokens,
             pos: 0,
             interner,
@@ -152,12 +155,25 @@ impl<'src> Parser<'src> {
     ) -> Self {
         Self {
             source,
+            expansions: None,
             tokens,
             pos: 0,
             interner,
             errors: vec![],
             current_function_name: None,
             current_function_arity: None,
+        }
+    }
+
+    pub fn with_expansion_spans(mut self, expansions: &'src crate::preproc::ExpansionSpans) -> Self {
+        self.expansions = Some(expansions);
+        self
+    }
+
+    fn map_error(&self, error: ParseError) -> ParseError {
+        match self.expansions {
+            Some(expansions) => expansions.map_error(error),
+            None => error,
         }
     }
 
@@ -329,7 +345,7 @@ impl<'src> Parser<'src> {
                 type_refs,
                 span: Span::new(start, end),
             },
-            errors: self.errors.clone(),
+            errors: self.errors.iter().cloned().map(|error| self.map_error(error)).collect(),
         }
     }
 
@@ -746,8 +762,8 @@ impl<'src> Parser<'src> {
             // Preserve the existing EUnit transform without interpreting arbitrary tuples.
             if let Some(t) = self.tokens.get(self.pos..self.pos + 5) {
                 flags.eunit_autoexport |= t[0].0 == Token::LBrace && t[2].0 == Token::Comma && t[4].0 == Token::RBrace
-                    && self.source[t[1].1.start..t[1].1.end].trim_matches('\'') == "parse_transform"
-                    && self.source[t[3].1.start..t[3].1.end].trim_matches('\'') == "eunit_autoexport";
+                    && self.slice_at(self.pos + 1).trim_matches('\'') == "parse_transform"
+                    && self.slice_at(self.pos + 3).trim_matches('\'') == "eunit_autoexport";
             }
             self.skip_compile_term();
         }
@@ -1136,7 +1152,7 @@ impl<'src> Parser<'src> {
     ///
     /// Parses a single expression and optionally consumes a trailing dot.
     pub fn parse_term(&mut self) -> Result<Expr, ParseError> {
-        let expr = self.parse_expr_bp(0)?;
+        let expr = self.parse_expr_bp(0).map_err(|error| self.map_error(error))?;
         // Consume optional trailing dot (`.app` files end with `Term.`)
         self.eat(&Token::Dot);
         Ok(expr)
@@ -3493,7 +3509,15 @@ impl<'src> Parser<'src> {
             if desc.starts_with('\'') {
                 desc.to_string()
             } else {
-                format!("{} '{}'", desc, self.slice_at(self.pos))
+                let span = self.tokens[self.pos].1;
+                let spelling = match self.expansions {
+                    Some(expansions) if expansions.spelling(span).is_some() => {
+                        let origin = expansions.origin(span);
+                        &self.source[origin.start..origin.end]
+                    }
+                    _ => self.slice_at(self.pos),
+                };
+                format!("{} '{}'", desc, spelling)
             }
         }
     }
@@ -3501,7 +3525,8 @@ impl<'src> Parser<'src> {
     /// Get the source slice for the token at the given position.
     fn slice_at(&self, pos: usize) -> &str {
         let span = self.tokens[pos].1;
-        &self.source[span.start..span.end]
+        let spelling = self.expansions.and_then(|expansions| expansions.spelling(span)).unwrap_or(span);
+        &self.source[spelling.start..spelling.end]
     }
 
     /// Expect an atom name (unquoted atom, quoted atom, or a keyword used as an

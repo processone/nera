@@ -113,7 +113,7 @@ impl DiagnosticCache {
         let fingerprint = source_fingerprint(source);
         let affected = |reports: &SourceDiagnostics| reports.reads.contains_key(&uri);
         let full = self.by_input.iter()
-            .filter(|(_, snapshot)| snapshot.syntax.values().any(affected))
+            .filter(|(_, snapshot)| snapshot.syntax.iter().any(|(input, reports)| input != &uri && affected(reports)))
             .map(|(input, _)| input.clone())
             .collect();
         let quick = self.quick.iter()

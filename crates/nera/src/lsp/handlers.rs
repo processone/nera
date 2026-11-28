@@ -19,7 +19,6 @@ use super::util::*;
 use super::cursor::*;
 use super::references::*;
 use super::source_map::*;
-use super::check::*;
 use super::semantic_tokens::encode_semantic_tokens;
 
 pub(super) fn spec_name_prefix(line: &str) -> Option<&str> {
@@ -186,54 +185,11 @@ impl LanguageServer for NeraBackend {
             });
 
             let Some(root) = project_root else { return };
-            // The slower check refreshes saved dependencies and checks all open modules in this project.
-            let change_gen = self.change_gen.clone();
-            let includes = self.includes.clone();
-            let client = self.client.clone();
-            let diag_cache = self.diag_cache.clone();
-            let symbol_index = self.symbol_index.clone();
-            let project_modules = self.project_modules.clone();
-            let parse_cache = self.parse_cache.clone();
-            let raw_text = self.raw_text.clone();
-            let persistent_interner = self.persistent_interner.clone();
-            let check_lock = self.check_lock.clone();
-            let publication = self.publish_lock.clone();
-
+            let backend = self.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(1500)).await;
-                if !diag_cache.lock().unwrap().needs_quick_check(&uri, gen) {
-                    return;
-                }
-                let _guard = check_lock.lock().await;
-                loop {
-                    let (open_sources, generation) = {
-                        let raw = raw_text.lock().unwrap();
-                        if !diag_cache.lock().unwrap().needs_quick_check(&uri, gen) {
-                            return;
-                        }
-                        (raw.clone(), change_gen.load(Ordering::SeqCst))
-                    };
-                    let input = root.clone();
-                    let checked_root = root.clone();
-                    let parser = parse_cache.clone();
-                    let interner = persistent_interner.clone();
-                    let revision = diag_cache.lock().unwrap().start_check();
-                    let Ok(Some(result)) = tokio::task::spawn_blocking(move || {
-                        check_project_sources(&checked_root, &parser, &interner, &open_sources)
-                    }).await else {
-                        return;
-                    };
-                    let _publish = publication.lock().await;
-                    let updated = diag_cache.lock().unwrap().replace_project(
-                        input.clone(), result.diagnostics, result.syntax_by_module, Some(generation), revision,
-                    );
-                    if let Some(updated) = updated {
-                        *symbol_index.lock().unwrap() = result.index;
-                        *project_modules.lock().unwrap() = result.modules;
-                        includes.lock().unwrap().insert(input, result.includes);
-                        publish_results(&client, updated).await;
-                        break;
-                    }
+                if backend.diag_cache.lock().unwrap().needs_quick_check(&uri, gen) {
+                    backend.run_project_check(root, Some((uri, gen))).await;
                 }
             });
         }
@@ -280,7 +236,7 @@ impl LanguageServer for NeraBackend {
             files.push(uri);
         }
         for root in projects {
-            self.run_project_check(root).await;
+            self.run_project_check(root, None).await;
         }
         for uri in files {
             self.run_check(Some(uri)).await;

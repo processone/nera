@@ -1364,6 +1364,7 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
         // spans are valid — included tokens have their spans offset to index
         // into this combined buffer.  Build a MultiSourceMap for accurate
         // error reporting across included files.
+        let expansions = preproc.take_expansion_spans();
         let (combined_source, segments, macro_locs, used_macros) = preproc.take_all();
         let multi_source_map = MultiSourceMap::new(combined_source.clone(), segments);
         let processed_tokens = processed.map_err(|errs| {
@@ -1376,7 +1377,8 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
         }
 
         // Parse (with pre-lexed, preprocessed tokens)
-        let mut parser = Parser::with_tokens(&combined_source, processed_tokens, shared_interner);
+        let mut parser = Parser::with_tokens(&combined_source, processed_tokens, shared_interner)
+            .with_expansion_spans(&expansions);
         let parse_result = parser.parse_module();
         if parse_result.has_errors() {
             let n = emit_parse_errors_multi(&parse_result.errors, &multi_source_map);

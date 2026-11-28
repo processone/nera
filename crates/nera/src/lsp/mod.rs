@@ -81,11 +81,12 @@ impl ProjectIncludes {
     }
 }
 
+#[derive(Clone)]
 struct NeraBackend {
     client: Client,
-    root_path: Mutex<Option<std::path::PathBuf>>,
+    root_path: Arc<Mutex<Option<PathBuf>>>,
     /// Per-file cache of parsed modules for semantic tokens.
-    doc_cache: Mutex<HashMap<Url, DocumentCache>>,
+    doc_cache: Arc<Mutex<HashMap<Url, DocumentCache>>>,
     diag_cache: Arc<Mutex<DiagnosticCache>>,
     /// Generation counter for debouncing did_change fast checks.
     change_gen: Arc<AtomicU64>,
@@ -116,8 +117,8 @@ impl NeraBackend {
     fn new(client: Client) -> Self {
         Self {
             client,
-            root_path: Mutex::new(None),
-            doc_cache: Mutex::new(HashMap::new()),
+            root_path: Arc::new(Mutex::new(None)),
+            doc_cache: Arc::new(Mutex::new(HashMap::new())),
             diag_cache: Arc::new(Mutex::new(DiagnosticCache::default())),
             change_gen: Arc::new(AtomicU64::new(0)),
             symbol_index: Arc::new(Mutex::new(ProjectIndex::default())),
@@ -226,6 +227,7 @@ impl NeraBackend {
         let preprocess_ok = match preproc.process(tokens) {
             Ok(processed) => {
                 let original_sm = SourceMap::new(source);
+                let expansions = preproc.take_expansion_spans();
                 let (combined, segments, macro_locs, _used_macros) = preproc.take_all();
                 let sm = SourceMap::new(&combined);
                 let display_path = file_path.to_string_lossy().to_string();
@@ -234,7 +236,7 @@ impl NeraBackend {
                     &combined,
                     processed,
                     DefaultStringInterner::default(),
-                );
+                ).with_expansion_spans(&expansions);
                 {
                     let result = parser.parse_module();
                     let no_errors = !result.has_errors();
@@ -303,7 +305,7 @@ impl NeraBackend {
         let project_root = self.project_root_for(file_path.as_deref());
 
         match project_root {
-            Some(root) => self.run_project_check(root).await,
+            Some(root) => self.run_project_check(root, None).await,
             None => {
                 // No project found — single-file fallback
                 if let Some(fp) = file_path {
@@ -353,13 +355,15 @@ impl NeraBackend {
         }
     }
 
-    async fn run_project_check(&self, root: PathBuf) {
-        self.client
-            .log_message(
-                MessageType::INFO,
-                format!("run_check: project root={}", root.display()),
-            )
-            .await;
+    async fn run_project_check(&self, root: PathBuf, pending_edit: Option<(Url, u64)>) {
+        if pending_edit.is_none() {
+            self.client
+                .log_message(
+                    MessageType::INFO,
+                    format!("run_check: project root={}", root.display()),
+                )
+                .await;
+        }
 
         // Serialize full project checks to prevent concurrent mutations
         // of the persistent interner and parse cache.
@@ -370,6 +374,11 @@ impl NeraBackend {
             let checked_root = root.clone();
             let (open_sources, generation) = {
                 let raw = self.raw_text.lock().unwrap();
+                if pending_edit.as_ref().is_some_and(|(uri, gen)|
+                    !self.diag_cache.lock().unwrap().needs_quick_check(uri, *gen)
+                ) {
+                    return;
+                }
                 (raw.clone(), self.change_gen.load(Ordering::SeqCst))
             };
             let cache = self.parse_cache.clone();

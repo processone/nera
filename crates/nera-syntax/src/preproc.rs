@@ -109,11 +109,48 @@ fn eval_condition(expr: &crate::ast::Expr, names: &HashMap<crate::ast::AtomId, S
     }
 }
 
+/// Locations for tokens whose spelling and diagnostic span come from different places.
+#[derive(Debug, Default, Hash)]
+pub struct ExpansionSpans(Vec<ExpansionSpan>);
+
+#[derive(Debug, Hash)]
+struct ExpansionSpan {
+    token: Span,
+    origin: Span,
+    spelling: Option<Span>,
+}
+
+impl ExpansionSpans {
+    pub(crate) fn origin(&self, span: Span) -> Span {
+        let index = self.0.partition_point(|entry| entry.token.end < span.start);
+        self.0.get(index).filter(|entry| entry.token.start <= span.start)
+            .map_or(span, |entry| entry.origin)
+    }
+
+    pub(crate) fn spelling(&self, span: Span) -> Option<Span> {
+        let index = self.0.binary_search_by_key(&span.start, |entry| entry.token.start).ok()?;
+        self.0[index].spelling
+    }
+
+    pub(crate) fn map_error(&self, mut error: ParseError) -> ParseError {
+        error.map_span(|span| self.origin(span));
+        error
+    }
+
+    fn append(&mut self, child: Self, offset: usize) {
+        let shift = |span: Span| Span::new(span.start + offset, span.end + offset);
+        self.0.extend(child.0.into_iter().map(|entry| ExpansionSpan {
+            token: shift(entry.token),
+            origin: shift(entry.origin),
+            spelling: entry.spelling.map(shift),
+        }));
+    }
+}
+
 /// Token-level Erlang preprocessor.
 pub struct Preprocessor<'src> {
     include_depth: usize,
-    /// Copied token text for inherited macros, with the span of its invocation.
-    foreign_tokens: Vec<(Span, Span)>,
+    expansions: ExpansionSpans,
     /// Macro definitions keyed by name and arity (`None` for object macros).
     macros: HashMap<(String, Option<usize>), MacroDef>,
     /// Source text for extracting token slices.
@@ -150,7 +187,7 @@ impl<'src> Preprocessor<'src> {
         let display_path = file_path.display().to_string();
         Self {
             include_depth: 0,
-            foreign_tokens: Vec::new(),
+            expansions: ExpansionSpans::default(),
             macros: HashMap::new(),
             source,
             file_path: file_path.to_path_buf(),
@@ -194,6 +231,11 @@ impl<'src> Preprocessor<'src> {
     /// cannot be found.
     pub fn set_include_lib_resolver(&mut self, resolver: Box<IncludeLibResolver>) {
         self.include_lib_resolver = Some(resolver.into());
+    }
+
+    /// Take the macro token locations to pass to the parser with the combined source.
+    pub fn take_expansion_spans(&mut self) -> ExpansionSpans {
+        std::mem::take(&mut self.expansions)
     }
 
     /// Return the combined source text (main source + all included files).
@@ -742,8 +784,10 @@ impl<'src> Preprocessor<'src> {
                 }
             }
             let mut parser = crate::parser::Parser::with_tokens(
-                &self.combined_source, expanded, Default::default());
-            let expr = parser.parse_condition().map_err(|error| self.map_macro_error(error))?;
+                &self.combined_source, expanded, Default::default())
+                .with_expansion_spans(&self.expansions);
+            let expr = parser.parse_condition()
+                .map_err(|error| self.expansions.map_error(error))?;
             let names = parser.atom_names();
             eval_condition(&expr, &names).ok_or(ParseError::UnexpectedToken {
                 expected: "supported constant boolean expression in -if".into(),
@@ -990,6 +1034,8 @@ impl<'src> Preprocessor<'src> {
             self.segments.push(seg);
         }
 
+        self.expansions.append(child.expansions, span_offset);
+
         let tokens = result.map_err(|errors| {
             errors
                 .into_iter()
@@ -1125,19 +1171,6 @@ impl<'src> Preprocessor<'src> {
     // Macro expansion
     // -----------------------------------------------------------------------
 
-    fn macro_origin(&self, span: Span) -> Span {
-        let index = self.foreign_tokens.partition_point(|(copied, _)| copied.end < span.start);
-        match self.foreign_tokens.get(index) {
-            Some((copied, invocation)) if copied.start <= span.start => *invocation,
-            _ => span,
-        }
-    }
-
-    fn map_macro_error(&self, mut error: ParseError) -> ParseError {
-        error.map_span(|span| self.macro_origin(span));
-        error
-    }
-
     fn expand_source_macro(
         &mut self,
         tokens: &[(Token, Span)],
@@ -1147,25 +1180,25 @@ impl<'src> Preprocessor<'src> {
         let first_nested_error = errors.len();
         let expanded = self.expand_macro(tokens, pos, errors, None);
         for error in &mut errors[first_nested_error..] {
-            error.map_span(|span| self.macro_origin(span));
+            error.map_span(|span| self.expansions.origin(span));
         }
-        expanded.map_err(|error| self.map_macro_error(error))
+        expanded.map_err(|error| self.expansions.map_error(error))
     }
 
-    fn append_expansion_text(&mut self, text: &str, invocation: Span) -> Span {
-        let invocation = self.macro_origin(invocation);
+    fn append_expansion(&mut self, text: &str, invocation: Span, spelling: Option<Span>) -> Span {
+        let invocation = self.expansions.origin(invocation);
         // The parser needs the expansion spelling, but reports errors at its use.
         self.combined_source.push(' ');
         let start = self.combined_source.len();
         self.combined_source.push_str(text);
         let span = Span::new(start, self.combined_source.len());
-        self.foreign_tokens.push((span, invocation));
+        self.expansions.0.push(ExpansionSpan { token: span, origin: invocation, spelling });
         span
     }
 
     fn copy_foreign_tokens(&mut self, body: &mut [(Token, Span)], source: &str, invocation: Span) {
         for (_, span) in body {
-            *span = self.append_expansion_text(source.get(span.start..span.end).unwrap_or(""), invocation);
+            *span = self.append_expansion(source.get(span.start..span.end).unwrap_or(""), invocation, None);
         }
     }
 
@@ -1198,9 +1231,9 @@ impl<'src> Preprocessor<'src> {
         *pos += 1; // skip the macro name
 
         let combined_span = question_span.merge(name_span);
-        let question_origin = self.macro_origin(question_span);
-        let name_origin = self.macro_origin(name_span);
-        let error_span = substituted_name.map(|span| self.macro_origin(span)).unwrap_or_else(|| match (question_origin != question_span, name_origin != name_span) {
+        let question_origin = self.expansions.origin(question_span);
+        let name_origin = self.expansions.origin(name_span);
+        let error_span = substituted_name.map(|span| self.expansions.origin(span)).unwrap_or_else(|| match (question_origin != question_span, name_origin != name_span) {
             // In a substituted macro name, prefer the actual argument to the copied punctuation.
             (true, false) => name_origin,
             (false, true) => question_origin,
@@ -1210,8 +1243,9 @@ impl<'src> Preprocessor<'src> {
         // Decode built-ins from the original spelling before attaching a diagnostic origin.
         let builtin = |this: &mut Self, token, span: Span| {
             let span = if let Some(argument) = substituted_name {
-                let spelling = this.combined_source[span.start..span.end].to_owned();
-                this.append_expansion_text(&spelling, argument)
+                // Reserve a distinct offset, but borrow the existing spelling. A
+                // substituted name can be far from the question mark it follows.
+                this.append_expansion("", argument, Some(span))
             } else {
                 span
             };
@@ -1231,7 +1265,7 @@ impl<'src> Preprocessor<'src> {
                         mod_span
                     } else {
                         let spelling = mod_name.clone();
-                        self.append_expansion_text(&spelling, name_span)
+                        self.append_expansion(&spelling, name_span, None)
                     };
                     return builtin(self, Token::Atom, span);
                 }
@@ -1239,7 +1273,7 @@ impl<'src> Preprocessor<'src> {
                 return builtin(self, Token::Atom, combined_span);
             }
             "LINE" => {
-                let line = self.line_number(self.macro_origin(question_span).start);
+                let line = self.line_number(self.expansions.origin(question_span).start);
                 return builtin(self, Token::Integer(line), combined_span);
             }
             "FILE" => {
@@ -1443,7 +1477,7 @@ impl<'src> Preprocessor<'src> {
                             Self::stringify_token(token, raw)
                         }).collect::<Vec<_>>().join(" ");
                         let quoted = Self::quote_text(&text, '"');
-                        let span = self.append_expansion_text(&quoted, invocation);
+                        let span = self.append_expansion(&quoted, invocation, None);
                         result.push((Token::String, span));
                         pos += 3;
                         continue;
@@ -1906,15 +1940,32 @@ b() -> ok.
     }
 
     #[test]
-    fn substituted_builtins_keep_the_definition_line_and_original_spelling() {
-        let source = "-define(INVOKE(Name), ?Name).\nline() -> ?INVOKE(LINE).\nfile() -> ?INVOKE(FILE).\n-module(example).\nname() -> ?INVOKE(MODULE_STRING).\n";
+    fn substituted_builtins_keep_values_without_copying_intervening_source() {
+        use crate::ast::Expr;
+        let source = concat!(
+            "-define(INVOKE(Name), ?Name).\n",
+            "line() -> {?INVOKE(LINE), ?INVOKE(LINE), ?INVOKE(LINE)}.\n",
+            "file() -> ?INVOKE(FILE).\n",
+            "-module(example).\n",
+            "name() -> ?INVOKE(MODULE_STRING).\n",
+        );
         let path = PathBuf::from("example.erl");
         let mut preproc = Preprocessor::new(source, &path);
         let tokens = preproc.process(Lexer::lex_all(source).unwrap()).unwrap();
-        assert!(tokens.iter().any(|(token, _)| *token == Token::Integer(1)));
-        let strings: Vec<_> = tokens.iter().filter(|(token, _)| *token == Token::String)
-            .map(|(_, span)| &preproc.combined_source[span.start..span.end]).collect();
-        assert_eq!(strings, ["?Name).\nline() -> ?INVOKE(LINE).\nfile() -> ?INVOKE(FILE", "?Name).\nline() -> ?INVOKE(LINE).\nfile() -> ?INVOKE(FILE).\n-module(example).\nname() -> ?INVOKE(MODULE_STRING"]);
+        let expanded = &preproc.combined_source;
+        assert!(expanded.len() <= source.len() + 5, "expanded source has {} bytes", expanded.len());
+        let mut parser = crate::parser::Parser::with_tokens(expanded, tokens, Default::default())
+            .with_expansion_spans(&preproc.expansions);
+        let parsed = parser.parse_module();
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let functions = &parsed.module.functions;
+        let Expr::Tuple(values, _) = &functions[0].clauses[0].body[0] else { panic!("expected the line tuple") };
+        assert!(matches!(values.as_slice(), [Expr::Integer(1, _), Expr::Integer(1, _), Expr::Integer(1, _)]));
+        // Keep the existing parser values even when the macro spelling spans source lines.
+        let file = "Name).\nline() -> {?INVOKE(LINE), ?INVOKE(LINE), ?INVOKE(LINE)}.\nfile() -> ?INVOKE(FIL";
+        let name = "Name).\nline() -> {?INVOKE(LINE), ?INVOKE(LINE), ?INVOKE(LINE)}.\nfile() -> ?INVOKE(FILE).\n-module(example).\nname() -> ?INVOKE(MODULE_STRIN";
+        assert!(matches!(&functions[1].clauses[0].body[0], Expr::String(value, _) if value == file));
+        assert!(matches!(&functions[2].clauses[0].body[0], Expr::String(value, _) if value == name));
     }
 
     #[test]

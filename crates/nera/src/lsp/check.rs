@@ -32,12 +32,13 @@ use super::ProjectIncludes;
 use super::diagnostics::DiagnosticMap;
 
 /// Compute a fast hash of a source string for cache comparison.
-fn hash_source(source: &str, segments: &[FileSegment]) -> u64 {
+fn hash_source(source: &str, segments: &[FileSegment], expansions: &nera_syntax::preproc::ExpansionSpans) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     source.hash(&mut hasher);
     for seg in segments {
         (seg.start, seg.end, &seg.filename).hash(&mut hasher);
     }
+    expansions.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -206,8 +207,8 @@ pub(crate) fn check_project_sources(
 
         let uri = abs_path.as_ref().and_then(|path| Url::from_file_path(path).ok());
         let open_source = uri.as_ref().and_then(|uri| open_sources.get(uri));
-        let diagnostics = match uri {
-            Some(uri) => syntax_by_module.entry(uri).or_default(),
+        let diagnostics = match &uri {
+            Some(uri) => syntax_by_module.entry(uri.clone()).or_default(),
             None => &mut diagnostics,
         };
         let source = match open_source.cloned().map_or_else(|| input.read_source(), Ok) {
@@ -231,6 +232,10 @@ pub(crate) fn check_project_sources(
                 continue;
             }
         };
+
+        if let Some(uri) = uri.filter(|_| open_source.is_none()) {
+            diagnostics.reads.insert(uri, nera_syntax::source_map::source_fingerprint(&source));
+        }
 
         // Lex
         let tokens = match Lexer::lex_all(&source) {
@@ -262,6 +267,7 @@ pub(crate) fn check_project_sources(
         let mut preproc = Preprocessor::new(&source, &preproc_path);
         includes.configure(&mut preproc);
         let processed = preproc.process(tokens);
+        let expansions = preproc.take_expansion_spans();
         let (combined_source, segments, macro_locs, used_macros) = preproc.take_all();
         let processed_tokens = match processed {
             Ok(tokens) => tokens,
@@ -277,7 +283,7 @@ pub(crate) fn check_project_sources(
                 continue;
             }
         };
-        let source_hash = hash_source(&combined_source, &segments);
+        let source_hash = hash_source(&combined_source, &segments, &expansions);
 
         // Cache key: absolute path (or synthetic path for embedded modules)
         let cache_key = abs_path.clone().unwrap_or_else(|| PathBuf::from(input.display_path()));
@@ -311,7 +317,8 @@ pub(crate) fn check_project_sources(
         let multi_source_map = MultiSourceMap::new(combined_source.clone(), segments);
         diagnostics.record_includes(&multi_source_map, root_path);
 
-        let mut parser = Parser::with_tokens(&combined_source, processed_tokens, shared_interner);
+        let mut parser = Parser::with_tokens(&combined_source, processed_tokens, shared_interner)
+            .with_expansion_spans(&expansions);
         let parse_result = parser.parse_module();
 
         // Convert and report parse errors as diagnostics
@@ -724,9 +731,19 @@ pub(crate) fn check_project_sources(
     })
 }
 
-/// Check a single .erl file standalone (lex + parse + warnings only).
-///
-/// Used as a fallback when no nera.toml project is found.
+fn configure_check_includes(
+    preproc: &mut Preprocessor<'_>,
+    root: &Path,
+    includes: Option<&ProjectIncludes>,
+) {
+    if let Some(includes) = includes {
+        includes.configure(preproc);
+    } else if let Ok(opts) = project_options(root) {
+        preproc.set_include_paths(opts.include_paths);
+    }
+}
+
+/// Check a single file when no project is found.
 pub(crate) fn check_single_file(
     file_path: &Path,
     open_source: Option<String>,
@@ -800,7 +817,9 @@ pub(crate) fn check_single_file(
 
     // Preprocess
     let mut preproc = Preprocessor::new(&source, &abs_path);
+    configure_check_includes(&mut preproc, project_root, None);
     let processed = preproc.process(tokens);
+    let expansions = preproc.take_expansion_spans();
     let (combined_source, segments) = preproc.take_combined_source_and_segments();
     let multi_source_map = MultiSourceMap::new(combined_source.clone(), segments);
     diagnostics.record_includes(&multi_source_map, project_root);
@@ -819,7 +838,8 @@ pub(crate) fn check_single_file(
 
     // Parse — always produces a (possibly partial) module
     let shared_interner = DefaultStringInterner::default();
-    let mut parser = Parser::with_tokens(&combined_source, processed_tokens, shared_interner);
+    let mut parser = Parser::with_tokens(&combined_source, processed_tokens, shared_interner)
+        .with_expansion_spans(&expansions);
     let parse_result = parser.parse_module();
 
     // Report parse errors as diagnostics
@@ -911,14 +931,10 @@ pub(crate) fn check_single_file_from_source(
         }
     };
 
-    // Preprocess — resolve include paths from nera.toml so includes work.
     let mut preproc = Preprocessor::new(source, &file_path);
-    if let Some(includes) = includes {
-        includes.configure(&mut preproc);
-    } else if let Ok(opts) = project_options(&project_root) {
-        preproc.set_include_paths(opts.include_paths);
-    }
+    configure_check_includes(&mut preproc, &project_root, includes);
     let processed = preproc.process(tokens);
+    let expansions = preproc.take_expansion_spans();
     let (combined_source, segments) = preproc.take_combined_source_and_segments();
     let multi_source_map = MultiSourceMap::new(combined_source.clone(), segments);
     diagnostics.record_includes(&multi_source_map, &project_root);
@@ -943,7 +959,8 @@ pub(crate) fn check_single_file_from_source(
     };
 
     let shared_interner = DefaultStringInterner::default();
-    let mut parser = Parser::with_tokens(&combined_source, processed_tokens, shared_interner);
+    let mut parser = Parser::with_tokens(&combined_source, processed_tokens, shared_interner)
+        .with_expansion_spans(&expansions);
 
     if is_term_file {
         if let Err(err) = parser.parse_term() {
@@ -1370,6 +1387,57 @@ mod tests {
         let updated = cache.replace_quick(Url::from_file_path(a).unwrap(), reports, revision).unwrap();
         assert!(!updated.contains_key(&uri));
         assert!(cache.current[&uri].iter().any(|report| report.message.contains("internal")));
+    }
+
+    #[test]
+    fn standalone_full_check_keeps_the_header_report_from_typing() {
+        let project = tempfile::tempdir().unwrap();
+        let module = project.path().join("service.erl");
+        let module_uri = Url::from_file_path(&module).unwrap();
+        let header = project.path().join("include/limits.hrl");
+        let header_uri = Url::from_file_path(&header).unwrap();
+        let source = "-module(service).\n-include(\"limits.hrl\").\n";
+        std::fs::create_dir(header.parent().unwrap()).unwrap();
+        std::fs::write(&header, "%% Timeout in seconds.\n-define(MAX, 1.0e309).\n").unwrap();
+        let quick = check_single_file_from_source(&module_uri, source, None);
+        std::fs::write(&module, source).unwrap();
+        let (full, _) = check_single_file(&module, None);
+        let quick = &quick.reports[&header_uri][0].diagnostic;
+        assert_eq!(quick.range.start, lsp_types::Position::new(1, 13));
+        assert!(quick.message.starts_with("illegal float"));
+        assert_eq!(full.reports.len(), 1);
+        assert_eq!(&full.reports[&header_uri][0].diagnostic, quick);
+    }
+
+    #[test]
+    fn project_recheck_replaces_a_closed_modules_saved_fingerprint() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let src = root.join("src");
+        std::fs::create_dir(&src).unwrap();
+        let module = src.join("service.erl");
+        let uri = Url::from_file_path(&module).unwrap();
+        let first = "-module(service).\n-export([timeout/0]).\ntimeout() -> unknown:duration().\n";
+        let external = "-module(service).\n-export([timeout/0]).\n%% Timeout in milliseconds.\ntimeout() -> platform:default_timeout().\n";
+        let parse_cache = Mutex::new(HashMap::new());
+        let interner = Mutex::new(DefaultStringInterner::default());
+        let mut cache = super::super::diagnostics::DiagnosticCache::default();
+        let recheck = |cache: &mut super::super::diagnostics::DiagnosticCache, open_sources: &_| {
+            let revision = cache.start_check();
+            let result = check_project_sources(root, &parse_cache, &interner, open_sources).unwrap();
+            cache.replace_project(root.into(), result.diagnostics, result.syntax_by_module, None, revision).unwrap();
+        };
+        std::fs::write(&module, first).unwrap();
+        cache.set_buffer(uri.clone(), first);
+        cache.save_header(uri.clone(), first);
+        recheck(&mut cache, &HashMap::from([(uri.clone(), first.into())]));
+        assert!(cache.current[&uri][0].message.contains("unknown:duration/0"));
+        cache.close_buffer(uri.clone());
+        std::fs::write(&module, external).unwrap();
+        recheck(&mut cache, &HashMap::new());
+        let report = &cache.current[&uri][0];
+        assert!(report.message.contains("platform:default_timeout/0"));
+        assert_eq!(report.range.start, lsp_types::Position::new(3, 13));
     }
 
     #[test]
