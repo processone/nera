@@ -1117,16 +1117,25 @@ type DiscoveredFiles = (Vec<PathBuf>, Vec<PathBuf>, app_registry::AppRegistry);
 ///
 /// Returns `(erl_files, include_paths, app_registry)`.
 pub(crate) fn discover_files(opts: &BuildOpts) -> Result<DiscoveredFiles, Box<dyn std::error::Error>> {
-    let mut erl_files: Vec<PathBuf> = opts.files.clone();
+    discover_project_inputs(opts, true)
+}
+
+pub(crate) fn discover_project_inputs(
+    opts: &BuildOpts,
+    collect_sources: bool,
+) -> Result<DiscoveredFiles, Box<dyn std::error::Error>> {
+    let mut erl_files = if collect_sources { opts.files.clone() } else { Vec::new() };
     let mut include_paths: Vec<PathBuf> = opts.include_paths.clone();
 
     // --src dirs: recursively find .erl files and add them as include paths
     for dir in &opts.src_dirs {
-        let found = glob_erl_files(dir)?;
-        if opts.verbose {
-            eprintln!("--src {}: found {} .erl files", dir.display(), found.len());
+        if collect_sources {
+            let found = glob_erl_files(dir)?;
+            if opts.verbose {
+                eprintln!("--src {}: found {} .erl files", dir.display(), found.len());
+            }
+            erl_files.extend(found);
         }
-        erl_files.extend(found);
         // Add source directories to include paths so that .hrl files
         // co-located with .erl files are found by -include("file.hrl").
         if !include_paths.contains(dir) {
@@ -1137,11 +1146,13 @@ pub(crate) fn discover_files(opts: &BuildOpts) -> Result<DiscoveredFiles, Box<dy
     // Conventional tests/ directory (see BuildOpts::resolve): include its
     // .erl files and add it to include paths.
     if let Some(tests_dir) = opts.tests_dir.as_ref().filter(|d| d.is_dir()) {
-        let found = glob_erl_files(tests_dir)?;
-        if opts.verbose {
-            eprintln!("tests {}: found {} .erl files", tests_dir.display(), found.len());
+        if collect_sources {
+            let found = glob_erl_files(tests_dir)?;
+            if opts.verbose {
+                eprintln!("tests {}: found {} .erl files", tests_dir.display(), found.len());
+            }
+            erl_files.extend(found);
         }
-        erl_files.extend(found);
         if !include_paths.contains(tests_dir) {
             include_paths.push(tests_dir.clone());
         }
@@ -1166,7 +1177,7 @@ pub(crate) fn discover_files(opts: &BuildOpts) -> Result<DiscoveredFiles, Box<dy
             let app_src = app_dir.join("src");
             let app_include = app_dir.join("include");
 
-            if app_src.is_dir() {
+            if collect_sources && app_src.is_dir() {
                 let found = glob_erl_files(&app_src)?;
                 if opts.verbose {
                     eprintln!(
@@ -1187,7 +1198,7 @@ pub(crate) fn discover_files(opts: &BuildOpts) -> Result<DiscoveredFiles, Box<dy
     erl_files.sort();
     erl_files.dedup();
 
-    if erl_files.is_empty() {
+    if collect_sources && erl_files.is_empty() {
         return Err("no .erl source files found (use positional args, --src, or --deps-dir)".into());
     }
 
@@ -1364,7 +1375,6 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
         // spans are valid — included tokens have their spans offset to index
         // into this combined buffer.  Build a MultiSourceMap for accurate
         // error reporting across included files.
-        let expansions = preproc.take_expansion_spans();
         let (combined_source, segments, macro_locs, used_macros) = preproc.take_all();
         let multi_source_map = MultiSourceMap::new(combined_source.clone(), segments);
         let processed_tokens = processed.map_err(|errs| {
@@ -1373,12 +1383,11 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
         })?;
 
         if opts.verbose {
-            eprintln!("  Preprocessed ({} tokens)", processed_tokens.len());
+            eprintln!("  Preprocessed ({} tokens)", processed_tokens.token_count());
         }
 
         // Parse (with pre-lexed, preprocessed tokens)
-        let mut parser = Parser::with_tokens(&combined_source, processed_tokens, shared_interner)
-            .with_expansion_spans(&expansions);
+        let mut parser = Parser::with_preprocessed(&combined_source, processed_tokens, shared_interner);
         let parse_result = parser.parse_module();
         if parse_result.has_errors() {
             let n = emit_parse_errors_multi(&parse_result.errors, &multi_source_map);

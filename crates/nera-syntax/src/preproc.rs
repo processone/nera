@@ -15,6 +15,24 @@ use crate::token::Token;
 
 type SubstitutedBody = (Vec<(Token, Span)>, Vec<(usize, Span)>);
 
+/// Tokens and their expansion metadata, ready for `Parser::with_preprocessed`.
+#[derive(Debug)]
+pub struct PreprocessedTokens {
+    pub(crate) tokens: Vec<(Token, Span)>,
+    pub(crate) expansions: ExpansionSpans,
+}
+
+impl PreprocessedTokens {
+    pub fn token_count(&self) -> usize {
+        self.tokens.len()
+    }
+
+    pub fn hash_expansions(&self, state: &mut impl std::hash::Hasher) {
+        std::hash::Hash::hash(&self.expansions, state);
+    }
+}
+
+
 /// Location of a `-define(NAME, ...)` macro definition, tracked for go-to-definition.
 /// The `combined_span` is in terms of the combined source so it can be resolved
 /// via `resolve_span_to_location` just like any other span.
@@ -110,10 +128,10 @@ fn eval_condition(expr: &crate::ast::Expr, names: &HashMap<crate::ast::AtomId, S
 }
 
 /// Locations for tokens whose spelling and diagnostic span come from different places.
-#[derive(Debug, Default, Hash)]
-pub struct ExpansionSpans(Vec<ExpansionSpan>);
+#[derive(Clone, Debug, Default, Hash)]
+pub(crate) struct ExpansionSpans(Vec<ExpansionSpan>);
 
-#[derive(Debug, Hash)]
+#[derive(Clone, Debug, Hash)]
 struct ExpansionSpan {
     token: Span,
     origin: Span,
@@ -150,6 +168,7 @@ impl ExpansionSpans {
 /// Token-level Erlang preprocessor.
 pub struct Preprocessor<'src> {
     include_depth: usize,
+    missing_includes: Vec<PathBuf>,
     expansions: ExpansionSpans,
     /// Macro definitions keyed by name and arity (`None` for object macros).
     macros: HashMap<(String, Option<usize>), MacroDef>,
@@ -203,6 +222,7 @@ impl<'src> Preprocessor<'src> {
             }],
             macro_locations: Vec::new(),
             used_macros: HashSet::new(),
+            missing_includes: Vec::new(),
             include_lib_resolver: None,
         }
     }
@@ -233,13 +253,13 @@ impl<'src> Preprocessor<'src> {
         self.include_lib_resolver = Some(resolver.into());
     }
 
-    /// Take the macro token locations to pass to the parser with the combined source.
-    pub fn take_expansion_spans(&mut self) -> ExpansionSpans {
-        std::mem::take(&mut self.expansions)
+    /// Paths that prevented a directive from finding or reading its header.
+    pub fn missing_includes(&self) -> &[PathBuf] {
+        &self.missing_includes
     }
 
     /// Return the combined source text (main source + all included files).
-    /// All token spans produced by `process()` are valid offsets into this string.
+    /// Pass this source and the result of `process()` to `Parser::with_preprocessed`.
     pub fn take_combined_source(self) -> String {
         self.combined_source
     }
@@ -261,10 +281,12 @@ impl<'src> Preprocessor<'src> {
     ///
     /// Returns the processed token stream ready for the parser. Both token
     /// and error spans refer to the combined source, including on failure.
-    pub fn process(
-        &mut self,
-        tokens: Vec<(Token, Span)>,
-    ) -> Result<Vec<(Token, Span)>, Vec<ParseError>> {
+    pub fn process(&mut self, tokens: Vec<(Token, Span)>) -> Result<PreprocessedTokens, Vec<ParseError>> {
+        let tokens = self.preprocess(tokens)?;
+        Ok(PreprocessedTokens { tokens, expansions: std::mem::take(&mut self.expansions) })
+    }
+
+    fn preprocess(&mut self, tokens: Vec<(Token, Span)>) -> Result<Vec<(Token, Span)>, Vec<ParseError>> {
         let mut output = Vec::new();
         let mut errors = Vec::new();
         let mut pos = 0;
@@ -1004,6 +1026,7 @@ impl<'src> Preprocessor<'src> {
     ) -> Result<Vec<(Token, Span)>, ParseError> {
         // Read the included file
         let include_source = std::fs::read_to_string(include_path).map_err(|_| {
+            self.missing_includes.push(include_path.to_path_buf());
             ParseError::IncludeError {
                 path: include_path.display().to_string(),
                 span: include_span,
@@ -1018,7 +1041,7 @@ impl<'src> Preprocessor<'src> {
             child.expansion_depth = self.expansion_depth;
             child.include_paths = self.include_paths.clone();
             child.include_lib_resolver = self.include_lib_resolver.clone();
-            child.process(tokens)
+            child.preprocess(tokens)
         });
 
         // A failed include must still contribute its source and segments so
@@ -1035,6 +1058,7 @@ impl<'src> Preprocessor<'src> {
         }
 
         self.expansions.append(child.expansions, span_offset);
+        self.missing_includes.extend(child.missing_includes);
 
         let tokens = result.map_err(|errors| {
             errors
@@ -1092,79 +1116,49 @@ impl<'src> Preprocessor<'src> {
         Ok(adjusted)
     }
 
-    /// Parse `-include("path").` and return the preprocessed tokens from the included file.
+    fn include_candidates<'a>(&'a self, path: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
+        let parent = self.file_path.parent().unwrap_or(Path::new("."));
+        let extra = self.include_paths.iter().filter(move |_| !Path::new(path).is_absolute());
+        std::iter::once(parent.join(path)).chain(extra.map(move |dir| dir.join(path)))
+    }
+
+    fn find_include(&mut self, path: &str) -> Option<PathBuf> {
+        let found = self.include_candidates(path).find(|candidate| candidate.exists());
+        if found.is_none() {
+            let missing: Vec<_> = self.include_candidates(path).collect();
+            self.missing_includes.extend(missing);
+        }
+        found
+    }
+
     fn parse_include(
         &mut self,
         tokens: &[(Token, Span)],
         pos: &mut usize,
     ) -> Result<Vec<(Token, Span)>, ParseError> {
-        let (include_path_str, include_span) =
-            self.parse_include_path(tokens, pos, "include")?;
-
-        // Resolve the include path:
-        // 1. Absolute paths are used as-is.
-        // 2. Relative paths are tried against the parent directory of the
-        //    current file first, then against each -I include path in order.
-        let include_path = if Path::new(&include_path_str).is_absolute() {
-            PathBuf::from(&include_path_str)
-        } else {
-            let parent = self.file_path.parent().unwrap_or(Path::new("."));
-            let candidate = parent.join(&include_path_str);
-            if candidate.exists() {
-                candidate
-            } else {
-                // Try each include search path
-                self.include_paths
-                    .iter()
-                    .map(|dir| dir.join(&include_path_str))
-                    .find(|p| p.exists())
-                    .unwrap_or(candidate) // fall back to original for error message
-            }
-        };
-
-        self.process_included_file(&include_path, include_span)
+        let (path, span) = self.parse_include_path(tokens, pos, "include")?;
+        let resolved = self.find_include(&path).ok_or_else(|| ParseError::IncludeError {
+            path: self.file_path.parent().unwrap_or(Path::new(".")).join(path).display().to_string(),
+            span,
+        })?;
+        self.process_included_file(&resolved, span)
     }
 
-    /// Parse `-include_lib("app/path").` and return the preprocessed tokens.
-    ///
-    /// The first path component is resolved as an OTP application name via
-    /// the `include_lib_resolver` closure.  Falls back to trying the path
-    /// as a regular include if no resolver is set.
     fn parse_include_lib(
         &mut self,
         tokens: &[(Token, Span)],
         pos: &mut usize,
     ) -> Result<Vec<(Token, Span)>, ParseError> {
-        let (include_path_str, include_span) =
-            self.parse_include_path(tokens, pos, "include_lib")?;
-
-        // Try the resolver first
-        if let Some(ref resolver) = self.include_lib_resolver {
-            if let Some(resolved) = resolver(&include_path_str) {
-                return self.process_included_file(&resolved, include_span);
-            }
+        let (path, span) = self.parse_include_path(tokens, pos, "include_lib")?;
+        let library = self.include_lib_resolver.as_ref().and_then(|resolve| resolve(&path));
+        if let Some(resolved) = library.as_ref().filter(|path| path.is_file()) {
+            return self.process_included_file(resolved, span);
         }
-
-        // Fallback: try resolving as a regular include path.
-        // This handles the case where the app directory is already on the
-        // include search path (e.g. via --deps-dir), or when the resolver
-        // is not configured.
-        let parent = self.file_path.parent().unwrap_or(Path::new("."));
-        let candidate = parent.join(&include_path_str);
-        if candidate.exists() {
-            return self.process_included_file(&candidate, include_span);
+        if let Some(resolved) = self.find_include(&path) {
+            return self.process_included_file(&resolved, span);
         }
-        for dir in &self.include_paths {
-            let p = dir.join(&include_path_str);
-            if p.exists() {
-                return self.process_included_file(&p, include_span);
-            }
-        }
-
-        Err(ParseError::IncludeError {
-            path: include_path_str,
-            span: include_span,
-        })
+        self.missing_includes.extend(library);
+        Err(ParseError::IncludeError { path, span })
     }
 
     // -----------------------------------------------------------------------
@@ -1597,7 +1591,7 @@ mod tests {
         let tokens = Lexer::lex_all(source)?;
         let path = PathBuf::from("test.erl");
         let mut pp = Preprocessor::new(source, &path);
-        pp.process(tokens)
+        pp.process(tokens).map(|result| result.tokens)
     }
 
     fn token_kinds(tokens: &[(Token, Span)]) -> Vec<Token> {
@@ -1729,7 +1723,7 @@ mod tests {
         for (release, expected) in [(24, "legacy"), (29, "modern")] {
             let mut pp = Preprocessor::new(source, &dir.join("probe.erl"));
             pp.set_otp_release(release);
-            let tokens = pp.process(Lexer::lex_all(source).unwrap()).unwrap();
+            let tokens = pp.process(Lexer::lex_all(source).unwrap()).unwrap().tokens;
             let combined = pp.take_combined_source();
             assert!(tokens.iter().any(|(t, _)| *t == Token::Integer(release.into())));
             assert!(tokens.iter().any(|(t, span)| *t == Token::Atom && &combined[span.start..span.end] == expected));
@@ -1952,10 +1946,9 @@ b() -> ok.
         let path = PathBuf::from("example.erl");
         let mut preproc = Preprocessor::new(source, &path);
         let tokens = preproc.process(Lexer::lex_all(source).unwrap()).unwrap();
-        let expanded = &preproc.combined_source;
+        let expanded = preproc.take_combined_source();
         assert!(expanded.len() <= source.len() + 5, "expanded source has {} bytes", expanded.len());
-        let mut parser = crate::parser::Parser::with_tokens(expanded, tokens, Default::default())
-            .with_expansion_spans(&preproc.expansions);
+        let mut parser = crate::parser::Parser::with_preprocessed(&expanded, tokens, Default::default());
         let parsed = parser.parse_module();
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         let functions = &parsed.module.functions;
@@ -1987,7 +1980,7 @@ b() -> ok.
         let mut pp = Preprocessor::new(source, &path);
         let result = pp.process(Lexer::lex_all(source).unwrap());
         assert!(result.is_ok(), "stringification failed: {result:?}");
-        let tokens = result.unwrap();
+        let tokens = result.unwrap().tokens;
         let (_, span) = tokens.iter().find(|(t, _)| *t == Token::String).unwrap();
         assert_eq!(&pp.combined_source[span.start..span.end], "\"missing ( 255 ) + Value\"");
     }
@@ -2024,7 +2017,7 @@ b() -> ok.
         let result = pp.process(Lexer::lex_all(source).unwrap());
         std::fs::remove_dir_all(dir).unwrap();
         assert!(result.is_ok(), "nested include failed: {result:?}");
-        assert!(token_kinds(&result.unwrap()).contains(&Token::Integer(42)));
+        assert!(token_kinds(&result.unwrap().tokens).contains(&Token::Integer(42)));
     }
 
     #[test]
@@ -2050,7 +2043,7 @@ b() -> ok.
         // Lex + preprocess
         let tokens = Lexer::lex_all(main_src).unwrap();
         let mut pp = Preprocessor::new(main_src, &erl_path);
-        let processed = pp.process(tokens).unwrap();
+        let processed = pp.process(tokens).unwrap().tokens;
         let combined = pp.take_combined_source();
 
         // Every token's span must be valid within the combined source
@@ -2102,7 +2095,7 @@ b() -> ok.
 
         let tokens = Lexer::lex_all(main_src).unwrap();
         let mut pp = Preprocessor::new(main_src, &erl_path);
-        let processed = pp.process(tokens).unwrap();
+        let processed = pp.process(tokens).unwrap().tokens;
         let combined = pp.take_combined_source();
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -2313,7 +2306,7 @@ b() -> ok.
         let mut pp = Preprocessor::new(source, &path);
         let result = pp.process(tokens).unwrap();
         let (_, _, locs, _) = pp.take_all();
-        (result, locs)
+        (result.tokens, locs)
     }
 
     #[test]

@@ -251,7 +251,7 @@ use nera_syntax::MultiSourceMap;
         let processed = preproc.process(tokens).expect("preprocess should succeed");
         let (combined, _segments) = preproc.take_combined_source_and_segments();
         let interner = DefaultStringInterner::default();
-        let mut parser = Parser::with_tokens(&combined, processed, interner);
+        let mut parser = Parser::with_preprocessed(&combined, processed, interner);
         let result = parser.parse_module();
         assert!(result.errors.is_empty(), "parse errors: {:#?}", result.errors);
         (result.module, combined)
@@ -763,7 +763,7 @@ use nera_syntax::MultiSourceMap;
 
         // Parse the combined source
         let interner = DefaultStringInterner::default();
-        let mut parser = Parser::with_tokens(&combined, processed, interner);
+        let mut parser = Parser::with_preprocessed(&combined, processed, interner);
         let result = parser.parse_module();
         assert!(result.errors.is_empty(), "parse errors: {:#?}", result.errors);
         let module = result.module;

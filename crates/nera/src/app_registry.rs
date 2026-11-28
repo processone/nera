@@ -137,7 +137,10 @@ impl AppRegistry {
     /// The returned closure resolves `-include_lib` paths using this registry.
     pub fn make_resolver(&self) -> Box<IncludeLibResolver> {
         let registry = self.clone();
-        Box::new(move |path: &str| registry.resolve_include_lib(path).ok())
+        Box::new(move |path: &str| match registry.resolve_include_lib(path) {
+            Ok(path) | Err(IncludeLibError::FileNotFound { file_path: path, .. }) => Some(path),
+            Err(_) => None,
+        })
     }
 
     /// Return a summary of where apps were searched (for diagnostics).

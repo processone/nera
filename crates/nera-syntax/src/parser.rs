@@ -83,7 +83,7 @@ impl ParseResult {
 /// Atom strings are interned via `string_interner::StringInterner`.
 pub struct Parser<'src> {
     source: &'src str,
-    expansions: Option<&'src crate::preproc::ExpansionSpans>,
+    expansions: Option<std::borrow::Cow<'src, crate::preproc::ExpansionSpans>>,
     tokens: Vec<(Token, Span)>,
     pos: usize,
     interner: DefaultStringInterner,
@@ -143,11 +143,8 @@ impl<'src> Parser<'src> {
         }
     }
 
-    /// Create a new parser from pre-lexed (and preprocessed) tokens.
-    ///
-    /// This is used when the token stream has already been produced by the
-    /// lexer and processed by the preprocessor. The parser skips internal
-    /// lexing and operates directly on the provided token vector.
+    /// Create a parser from lexer tokens whose spelling is entirely in `source`.
+    /// Use `with_preprocessed` for output from the preprocessor.
     pub fn with_tokens(
         source: &'src str,
         tokens: Vec<(Token, Span)>,
@@ -165,13 +162,24 @@ impl<'src> Parser<'src> {
         }
     }
 
-    pub fn with_expansion_spans(mut self, expansions: &'src crate::preproc::ExpansionSpans) -> Self {
-        self.expansions = Some(expansions);
+    /// Parse preprocessor output using the same combined source that produced it.
+    pub fn with_preprocessed(
+        combined_source: &'src str,
+        processed: crate::preproc::PreprocessedTokens,
+        interner: DefaultStringInterner,
+    ) -> Self {
+        let mut parser = Self::with_tokens(combined_source, processed.tokens, interner);
+        parser.expansions = Some(std::borrow::Cow::Owned(processed.expansions));
+        parser
+    }
+
+    pub(crate) fn with_expansion_spans(mut self, expansions: &'src crate::preproc::ExpansionSpans) -> Self {
+        self.expansions = Some(std::borrow::Cow::Borrowed(expansions));
         self
     }
 
     fn map_error(&self, error: ParseError) -> ParseError {
-        match self.expansions {
+        match self.expansions.as_deref() {
             Some(expansions) => expansions.map_error(error),
             None => error,
         }
@@ -3510,7 +3518,7 @@ impl<'src> Parser<'src> {
                 desc.to_string()
             } else {
                 let span = self.tokens[self.pos].1;
-                let spelling = match self.expansions {
+                let spelling = match self.expansions.as_deref() {
                     Some(expansions) if expansions.spelling(span).is_some() => {
                         let origin = expansions.origin(span);
                         &self.source[origin.start..origin.end]
@@ -3525,7 +3533,7 @@ impl<'src> Parser<'src> {
     /// Get the source slice for the token at the given position.
     fn slice_at(&self, pos: usize) -> &str {
         let span = self.tokens[pos].1;
-        let spelling = self.expansions.and_then(|expansions| expansions.spelling(span)).unwrap_or(span);
+        let spelling = self.expansions.as_deref().and_then(|expansions| expansions.spelling(span)).unwrap_or(span);
         &self.source[spelling.start..spelling.end]
     }
 

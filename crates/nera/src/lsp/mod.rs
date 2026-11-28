@@ -71,6 +71,14 @@ struct ProjectIncludes {
 }
 
 impl ProjectIncludes {
+    fn new(paths: Vec<PathBuf>, registry: &crate::app_registry::AppRegistry) -> Self {
+        Self {
+            paths,
+            resolver: Arc::new(registry.make_resolver()),
+            otp_release: registry.otp_release(),
+        }
+    }
+
     fn configure(&self, preproc: &mut Preprocessor<'_>) {
         preproc.set_include_paths(self.paths.clone());
         let resolver = self.resolver.clone();
@@ -227,16 +235,15 @@ impl NeraBackend {
         let preprocess_ok = match preproc.process(tokens) {
             Ok(processed) => {
                 let original_sm = SourceMap::new(source);
-                let expansions = preproc.take_expansion_spans();
                 let (combined, segments, macro_locs, _used_macros) = preproc.take_all();
                 let sm = SourceMap::new(&combined);
                 let display_path = file_path.to_string_lossy().to_string();
                 let offset_map = build_offset_map(source, &combined, &segments, &display_path);
-                let mut parser = Parser::with_tokens(
+                let mut parser = Parser::with_preprocessed(
                     &combined,
                     processed,
                     DefaultStringInterner::default(),
-                ).with_expansion_spans(&expansions);
+                );
                 {
                     let result = parser.parse_module();
                     let no_errors = !result.has_errors();
