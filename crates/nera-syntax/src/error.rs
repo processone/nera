@@ -88,6 +88,28 @@ impl ParseError {
         }
     }
 
+    pub(crate) fn map_span(&mut self, map: impl FnOnce(Span) -> Span) {
+        match self {
+            Self::UnexpectedEof { position } => {
+                *position = map(Span::new(*position, *position)).start;
+            }
+            Self::LexerError { position } => {
+                *position = map(Span::new(*position, *position + 1)).start;
+            }
+            Self::UnexpectedToken { span, .. }
+            | Self::InvalidInteger { span }
+            | Self::InvalidFloat { span }
+            | Self::InvalidBinaryUnit { span, .. }
+            | Self::UndefinedMacro { span, .. }
+            | Self::UnclosedConditional { span }
+            | Self::UnexpectedDirective { span, .. }
+            | Self::IncludeError { span, .. }
+            | Self::MacroRecursion { span, .. }
+            | Self::ReservedKeyword { span, .. }
+            | Self::HeadMismatch { span, .. } => *span = map(*span),
+        }
+    }
+
     /// Return a short error label (used under the caret line).
     pub fn label(&self) -> &str {
         match self {

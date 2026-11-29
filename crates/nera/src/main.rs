@@ -438,7 +438,7 @@ impl BuildOpts {
                     if src.is_dir() { vec![src] } else { vec![] }
                 }
             } else {
-                let src = PathBuf::from("src");
+                let src = project_root.unwrap_or(Path::new("")).join("src");
                 if src.is_dir() { vec![src] } else { vec![] }
             }
         } else {
@@ -459,22 +459,19 @@ impl BuildOpts {
             Some(root.join("tests"))
         };
 
-        // Resolve include_paths: CLI > nera.toml > empty
-        // Also auto-discover "include/" directory relative to project root.
+        // Resolve include paths: CLI > nera.toml > conventional directory.
         let mut include_paths = if !include_paths.is_empty() {
             include_paths
-        } else if let Some((ref root, ref cfg)) = toml_cfg {
-            if let Some(ref dirs) = cfg.project.include {
-                dirs.iter().map(|d| root.join(d)).collect()
-            } else {
-                // Convention: add "include/" if it exists
-                let inc = root.join("include");
-                if inc.is_dir() { vec![inc] } else { vec![] }
-            }
         } else {
-            // No nera.toml — try CWD-relative convention
-            let inc = PathBuf::from("include");
-            if inc.is_dir() { vec![inc] } else { vec![] }
+            let root = toml_cfg.as_ref().map(|(root, _)| root.as_path())
+                .or(project_root).unwrap_or(Path::new(""));
+            if let Some(dirs) = toml_cfg.as_ref().and_then(|(_, cfg)| cfg.project.include.as_ref()) {
+                dirs.iter().map(|dir| root.join(dir)).collect()
+            } else {
+                let include = root.join("include");
+                // Editor checks need to notice the first header saved here.
+                if project_root.is_some() || include.is_dir() { vec![include] } else { vec![] }
+            }
         };
 
         // Always ensure src dirs are in include paths — in standard Erlang
@@ -1117,16 +1114,25 @@ type DiscoveredFiles = (Vec<PathBuf>, Vec<PathBuf>, app_registry::AppRegistry);
 ///
 /// Returns `(erl_files, include_paths, app_registry)`.
 pub(crate) fn discover_files(opts: &BuildOpts) -> Result<DiscoveredFiles, Box<dyn std::error::Error>> {
-    let mut erl_files: Vec<PathBuf> = opts.files.clone();
+    discover_project_inputs(opts, true)
+}
+
+pub(crate) fn discover_project_inputs(
+    opts: &BuildOpts,
+    collect_sources: bool,
+) -> Result<DiscoveredFiles, Box<dyn std::error::Error>> {
+    let mut erl_files = if collect_sources { opts.files.clone() } else { Vec::new() };
     let mut include_paths: Vec<PathBuf> = opts.include_paths.clone();
 
     // --src dirs: recursively find .erl files and add them as include paths
     for dir in &opts.src_dirs {
-        let found = glob_erl_files(dir)?;
-        if opts.verbose {
-            eprintln!("--src {}: found {} .erl files", dir.display(), found.len());
+        if collect_sources {
+            let found = glob_erl_files(dir)?;
+            if opts.verbose {
+                eprintln!("--src {}: found {} .erl files", dir.display(), found.len());
+            }
+            erl_files.extend(found);
         }
-        erl_files.extend(found);
         // Add source directories to include paths so that .hrl files
         // co-located with .erl files are found by -include("file.hrl").
         if !include_paths.contains(dir) {
@@ -1137,11 +1143,13 @@ pub(crate) fn discover_files(opts: &BuildOpts) -> Result<DiscoveredFiles, Box<dy
     // Conventional tests/ directory (see BuildOpts::resolve): include its
     // .erl files and add it to include paths.
     if let Some(tests_dir) = opts.tests_dir.as_ref().filter(|d| d.is_dir()) {
-        let found = glob_erl_files(tests_dir)?;
-        if opts.verbose {
-            eprintln!("tests {}: found {} .erl files", tests_dir.display(), found.len());
+        if collect_sources {
+            let found = glob_erl_files(tests_dir)?;
+            if opts.verbose {
+                eprintln!("tests {}: found {} .erl files", tests_dir.display(), found.len());
+            }
+            erl_files.extend(found);
         }
-        erl_files.extend(found);
         if !include_paths.contains(tests_dir) {
             include_paths.push(tests_dir.clone());
         }
@@ -1166,7 +1174,7 @@ pub(crate) fn discover_files(opts: &BuildOpts) -> Result<DiscoveredFiles, Box<dy
             let app_src = app_dir.join("src");
             let app_include = app_dir.join("include");
 
-            if app_src.is_dir() {
+            if collect_sources && app_src.is_dir() {
                 let found = glob_erl_files(&app_src)?;
                 if opts.verbose {
                     eprintln!(
@@ -1187,7 +1195,7 @@ pub(crate) fn discover_files(opts: &BuildOpts) -> Result<DiscoveredFiles, Box<dy
     erl_files.sort();
     erl_files.dedup();
 
-    if erl_files.is_empty() {
+    if collect_sources && erl_files.is_empty() {
         return Err("no .erl source files found (use positional args, --src, or --deps-dir)".into());
     }
 
@@ -1358,10 +1366,7 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
             let resolver = include_lib_resolver.clone();
             preproc.set_include_lib_resolver(Box::new(move |path| resolver(path)));
         }
-        let processed_tokens = preproc.process(tokens).map_err(|errs| {
-            let n = emit_parse_errors(&errs, &source_map);
-            make_summary(n, total_warnings)
-        })?;
+        let processed = preproc.process(tokens);
 
         // Use the combined source (main + included files) so that all token
         // spans are valid — included tokens have their spans offset to index
@@ -1369,13 +1374,17 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
         // error reporting across included files.
         let (combined_source, segments, macro_locs, used_macros) = preproc.take_all();
         let multi_source_map = MultiSourceMap::new(combined_source.clone(), segments);
+        let processed_tokens = processed.map_err(|errs| {
+            let n = emit_parse_errors_multi(&errs, &multi_source_map);
+            make_summary(n, total_warnings)
+        })?;
 
         if opts.verbose {
-            eprintln!("  Preprocessed ({} tokens)", processed_tokens.len());
+            eprintln!("  Preprocessed ({} tokens)", processed_tokens.token_count());
         }
 
         // Parse (with pre-lexed, preprocessed tokens)
-        let mut parser = Parser::with_tokens(&combined_source, processed_tokens, shared_interner);
+        let mut parser = Parser::with_preprocessed(&combined_source, processed_tokens, shared_interner);
         let parse_result = parser.parse_module();
         if parse_result.has_errors() {
             let n = emit_parse_errors_multi(&parse_result.errors, &multi_source_map);
