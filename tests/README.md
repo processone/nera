@@ -74,10 +74,11 @@ small-integer boundary. The same fixture runs on BEAM with `erlc` and
 
 `nera test bif_send` checks ordered delivery to a pid, a bare registered name,
 and a local `{Name, Node}` through direct calls and dynamic `apply/3`. It
-also checks both return conventions, dropped messages, invalid destinations,
-and that invalid options raise `badarg` without sending. Run the same fixture
-on a non-distributed BEAM node with `erlc` and `bif_send:test/0`; both engines
-must print `bif_send_ok`.
+also checks that `priority` does not change delivery order, both return
+conventions, dropped messages, invalid destinations, and that invalid options
+raise `badarg` without sending. Run the same fixture on non-distributed BEAM
+(OTP 28 or later) with `erlc` and `bif_send:test/0`; both engines must print
+`bif_send_ok`.
 
 ## Focused runtime contracts
 

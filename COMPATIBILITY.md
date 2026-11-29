@@ -399,7 +399,7 @@ on unchanged main `40999f5`. The only removed diagnostic is the unresolved
 `erlang:send/3` in Ranch's `ranch_conns_sup:active_connections/1`, which uses
 `[noconnect]`. Other unresolved calls remain; no Cowboy build, link or execution
 is established. The standalone `bif_send` regression checks native delivery and
-return values for both arities against non-distributed Erlang/OTP 27.3.4.6;
+return values for both arities against non-distributed Erlang/OTP 29.0.5;
 see [the test instructions](tests/README.md#native-send-built-ins).
 
 Run the value-filtered dictionary regression on both engines:

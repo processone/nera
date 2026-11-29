@@ -42,6 +42,10 @@ unsafe extern "C" fn resume_garbage_collect(ctx: *mut ProcessContext, _: *const 
 /// `noconnect`, or the caller's fallback when no scheduler is running).
 type SendTarget = Result<Option<crate::process::ProcessId>, u64>;
 
+/// # Safety
+/// A non-null `ctx` and the exception state it accesses must be live and
+/// exclusive to the calling thread. The scheduler must remain live during
+/// lookup, and storage reachable from `dest` must be readable and unmoved.
 #[inline(always)]
 unsafe fn resolve_send_target(
     ctx: *mut ProcessContext,
@@ -63,6 +67,9 @@ unsafe fn resolve_send_target(
     }
 }
 
+/// # Safety
+/// This requires the same context and destination lifetimes and access as
+/// [`resolve_send_target`].
 #[cold]
 #[inline(never)]
 unsafe fn resolve_name_node_target(
@@ -86,6 +93,10 @@ unsafe fn resolve_name_node_target(
 }
 
 /// The two atoms of a `{Name, Node}` tuple; `None` for any other term.
+///
+/// # Safety
+/// Boxed storage identified by `dest` must remain readable and unmoved while
+/// this reads the header and tuple elements.
 unsafe fn name_node_pair(dest: ErlTerm) -> Option<(u32, u32)> {
     if !dest.is_tuple() {
         return None;
@@ -100,6 +111,10 @@ unsafe fn name_node_pair(dest: ErlTerm) -> Option<(u32, u32)> {
 }
 
 /// The pid registered under `name`; `None` when no scheduler is running.
+///
+/// # Safety
+/// `ctx` and its scheduler must meet the access and lifetime requirements of
+/// [`with_sched_from_ctx`].
 #[inline(always)]
 unsafe fn registered_pid(ctx: *mut ProcessContext, name: u32) -> Option<Option<crate::process::ProcessId>> {
     with_sched_from_ctx(ctx, #[inline(always)] |scheduler| {
@@ -110,11 +125,19 @@ unsafe fn registered_pid(ctx: *mut ProcessContext, name: u32) -> Option<Option<c
 /// Send a message to a pid, a registered name or `{Name, Node}`.
 /// Deep-copies the message to the receiver's heap.
 /// Returns the message term (Erlang convention: Pid ! Msg evaluates to Msg).
+///
+/// # Safety
+/// `dest` and `msg` must encode Erlang terms. They and `ctx` must meet the
+/// storage, lifetime and aliasing requirements of [`send_message`].
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_send_message(ctx: *mut ProcessContext, dest: u64, msg: u64) -> u64 {
     send_message(ctx, ErlTerm(dest), msg, msg, None)
 }
 
+/// # Safety
+/// `dest`, `msg` and `options` must encode Erlang terms. `ctx` and the send
+/// terms must meet the requirements of [`send_message`]; storage reachable
+/// from `options` must also remain readable and unmoved during validation.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_send_3(
     ctx: *mut ProcessContext,
@@ -128,15 +151,16 @@ pub unsafe extern "C" fn nera_rt_send_3(
         let atoms = global_atom_table();
         let noconnect_id = atoms.lookup_by_name("noconnect");
         let nosuspend_id = atoms.lookup_by_name("nosuspend");
-        // Local delivery has no distribution flow control, so `nosuspend`
-        // is accepted but does not change how a send is delivered.
+        let priority_id = atoms.lookup_by_name("priority");
+        // There is no distribution flow control, and priority affects only
+        // sends through priority aliases. Neither option changes local delivery.
         while let Some(cell) = tail.as_cons_ptr() {
             let Some(atom) = (*cell).head.strip_external_bit().as_atom_id() else {
                 return raise_badarg(ctx);
             };
             if Some(atom) == noconnect_id {
                 noconnect = Some(atom);
-            } else if Some(atom) != nosuspend_id {
+            } else if Some(atom) != nosuspend_id && Some(atom) != priority_id {
                 return raise_badarg(ctx);
             }
             tail = (*cell).tail;
@@ -148,6 +172,13 @@ pub unsafe extern "C" fn nera_rt_send_3(
     send_message(ctx, ErlTerm(dest), msg, ErlTerm::atom(crate::atom_table::ATOM_OK).0, noconnect)
 }
 
+/// # Safety
+/// `ctx` may be null. Otherwise, the current process must provide exclusive
+/// access to its context, exception state and any non-null mailbox on the
+/// calling thread. Any scheduler it references must remain live for the call.
+/// `dest` and `msg` must remain readable and unmoved through delivery. A
+/// self-send retains `msg` without copying, so its storage must stay valid
+/// for the receiving mailbox after the call.
 #[inline(always)]
 unsafe fn send_message(
     ctx: *mut ProcessContext,
