@@ -2,6 +2,15 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Native `erlang:send/2,3`
+
+- Direct and dynamic `erlang:send/2,3` calls now send to a pid, a registered
+  name, or `{Name, Node}`, using the same delivery path as ordinary `!` sends.
+- `send/2` returns the message; `send/3` returns `ok` for local sends and drops
+  remote sends on a non-distributed node, returning `noconnect` when requested.
+  It accepts `nosuspend` and `priority` without changing local message order.
+  Invalid options raise `badarg` before delivery.
+
 ## Included-header diagnostic locations
 
 - `nera build`, `nera check` and the language server report lexer and

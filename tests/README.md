@@ -70,6 +70,16 @@ inline tuples and messages sent by a spawned process, including the native
 small-integer boundary. The same fixture runs on BEAM with `erlc` and
 `send_negative_small_int:test/0`; it must print `send_negative_small_int_ok`.
 
+## Native send built-ins
+
+`nera test bif_send` checks ordered delivery to a pid, a bare registered name,
+and a local `{Name, Node}` through direct calls and dynamic `apply/3`. It
+also checks that `priority` does not change delivery order, both return
+conventions, dropped messages, invalid destinations, and that invalid options
+raise `badarg` without sending. Run the same fixture on non-distributed BEAM
+(OTP 28 or later) with `erlc` and `bif_send:test/0`; both engines must print
+`bif_send_ok`.
+
 ## Focused runtime contracts
 
 The [runtime contract index](../docs/RUNTIME_CONTRACTS.md) names the semantic

@@ -162,6 +162,8 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "erlang", function: "get_stacktrace", arity: 0, ffi_symbol: Some("nera_rt_get_stacktrace"), param_names: None, spec: Some("-spec get_stacktrace() -> [stack_item()].") },
     BifEntry { module: "erlang", function: "node",       arity: 0, ffi_symbol: Some("nera_rt_node"),             param_names: None, spec: Some("-spec node() -> node().") },
     BifEntry { module: "erlang", function: "node",       arity: 1, ffi_symbol: Some("nera_rt_node_1"),           param_names: None, spec: Some("-spec node(Arg) -> node() when Arg :: pid() | reference().") },
+    BifEntry { module: "erlang", function: "send",       arity: 2, ffi_symbol: Some("nera_rt_send_message"),     param_names: Some(&["Dest", "Msg"]), spec: Some("-spec send(Dest, Msg) -> Msg when Dest :: pid() | atom() | {atom(), node()}.") },
+    BifEntry { module: "erlang", function: "send",       arity: 3, ffi_symbol: Some("nera_rt_send_3"),           param_names: Some(&["Dest", "Msg", "Options"]), spec: Some("-spec send(Dest, Msg, Options) -> ok | noconnect when Dest :: pid() | atom() | {atom(), node()}, Msg :: term(), Options :: [noconnect | nosuspend | priority].") },
 
     // -------------------------------------------------------------------------
     // erlang module — time

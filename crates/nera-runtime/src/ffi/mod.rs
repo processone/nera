@@ -545,6 +545,35 @@ mod tests {
         assert_badarg(&ctx);
     }
 
+    #[test]
+    fn send_3_requires_a_proper_options_list_before_delivering() {
+        use super::process::nera_rt_send_3;
+        use crate::{atom_table, heap::ProcessHeap, process::Mailbox};
+
+        let mut stack = Vec::new();
+        let mut trace = Vec::new();
+        let mut ctx = make_test_ctx(&mut stack, &mut trace);
+        let mut heap = ProcessHeap::new();
+        let mut mailbox = Mailbox::new();
+        ctx.mailbox_ptr = &mut mailbox;
+        let dest = ErlTerm::pid(ctx.pid);
+        let msg = ErlTerm::nil();
+        let noconnect = ErlTerm::atom(atom_table::global_atom_table().intern("noconnect"));
+        let valid = heap.alloc_cons(noconnect, ErlTerm::nil());
+        let invalid = heap.alloc_cons(noconnect, ErlTerm::small_int(1));
+
+        // SAFETY: the context's pointers and both option terms remain live through the calls.
+        unsafe {
+            let result = nera_rt_send_3(&mut ctx, dest.0, msg.0, valid.0);
+            assert_eq!(result, ErlTerm::atom(atom_table::ATOM_OK).0);
+            assert_eq!(ctx.status, STATUS_OK);
+            nera_rt_send_3(&mut ctx, dest.0, msg.0, invalid.0);
+        }
+        assert_badarg(&ctx);
+        assert_eq!(mailbox.len(), 1);
+        assert_eq!(mailbox.try_match_next(), Some((0, msg)));
+    }
+
     // =======================================================================
     // ets: ets_new, ets_give_away
     // =======================================================================
