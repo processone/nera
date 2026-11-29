@@ -37,14 +37,18 @@ unsafe extern "C" fn resume_garbage_collect(ctx: *mut ProcessContext, _: *const 
     unsafe { (*ctx).result = ErlTerm::atom(crate::atom_table::ATOM_TRUE).0; }
 }
 
-/// The process a send goes to, or `None` when the message is dropped.
-/// `Err` holds the value to return at once: badarg was raised, or the
-/// caller's value when no scheduler is running.
+/// The process a send goes to, or `None` for a successful drop.
+/// `Err` is the return value when resolution stops the send (exception,
+/// `noconnect`, or the caller's fallback when no scheduler is running).
 type SendTarget = Result<Option<crate::process::ProcessId>, u64>;
 
-/// Resolve `Dest` of `Dest ! Msg`: a pid, a registered name or `{Name, Node}`.
 #[inline(always)]
-unsafe fn resolve_send_target(ctx: *mut ProcessContext, dest: ErlTerm, no_scheduler: u64) -> SendTarget {
+unsafe fn resolve_send_target(
+    ctx: *mut ProcessContext,
+    dest: ErlTerm,
+    no_scheduler: u64,
+    noconnect: Option<u32>,
+) -> SendTarget {
     if let Some(id) = dest.as_pid_id() {
         Ok(Some(id))
     } else if let Some(name) = dest.as_atom_id() {
@@ -55,21 +59,28 @@ unsafe fn resolve_send_target(ctx: *mut ProcessContext, dest: ErlTerm, no_schedu
             None => Err(no_scheduler),
         }
     } else {
-        resolve_name_node_target(ctx, dest, no_scheduler)
+        resolve_name_node_target(ctx, dest, no_scheduler, noconnect)
     }
 }
 
-/// `{Name, Node} ! Msg`. Nera is never distributed, so, as on BEAM when the
-/// node is not alive, a send to another node or to a name not registered
-/// here is dropped without an error. Any other destination is badarg.
 #[cold]
 #[inline(never)]
-unsafe fn resolve_name_node_target(ctx: *mut ProcessContext, dest: ErlTerm, no_scheduler: u64) -> SendTarget {
+unsafe fn resolve_name_node_target(
+    ctx: *mut ProcessContext,
+    dest: ErlTerm,
+    no_scheduler: u64,
+    noconnect: Option<u32>,
+) -> SendTarget {
     let Some((name, node)) = name_node_pair(dest) else {
         return Err(raise_badarg(ctx));
     };
+    // Nera is never distributed. Like non-distributed BEAM, it reports a
+    // missing connection only when requested; otherwise the send is dropped.
     if !super::misc::is_local_node(node) {
-        return Ok(None);
+        return match noconnect {
+            Some(atom) => Err(ErlTerm::atom(atom).0),
+            None => Ok(None),
+        };
     }
     registered_pid(ctx, name).ok_or(no_scheduler)
 }
@@ -100,10 +111,54 @@ unsafe fn registered_pid(ctx: *mut ProcessContext, name: u32) -> Option<Option<c
 /// Deep-copies the message to the receiver's heap.
 /// Returns the message term (Erlang convention: Pid ! Msg evaluates to Msg).
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_send_message(ctx: *mut ProcessContext, pid_term: u64, msg: u64) -> u64 {
-    let target_pid = match resolve_send_target(ctx, ErlTerm(pid_term), msg) {
+pub unsafe extern "C" fn nera_rt_send_message(ctx: *mut ProcessContext, dest: u64, msg: u64) -> u64 {
+    send_message(ctx, ErlTerm(dest), msg, msg, None)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_send_3(
+    ctx: *mut ProcessContext,
+    dest: u64,
+    msg: u64,
+    options: u64,
+) -> u64 {
+    let mut tail = ErlTerm(options);
+    let mut noconnect = None;
+    if !tail.is_nil() {
+        let atoms = global_atom_table();
+        let noconnect_id = atoms.lookup_by_name("noconnect");
+        let nosuspend_id = atoms.lookup_by_name("nosuspend");
+        // Local delivery has no distribution flow control, so `nosuspend`
+        // is accepted but does not change how a send is delivered.
+        while let Some(cell) = tail.as_cons_ptr() {
+            let Some(atom) = (*cell).head.strip_external_bit().as_atom_id() else {
+                return raise_badarg(ctx);
+            };
+            if Some(atom) == noconnect_id {
+                noconnect = Some(atom);
+            } else if Some(atom) != nosuspend_id {
+                return raise_badarg(ctx);
+            }
+            tail = (*cell).tail;
+        }
+        if !tail.is_nil() {
+            return raise_badarg(ctx);
+        }
+    }
+    send_message(ctx, ErlTerm(dest), msg, ErlTerm::atom(crate::atom_table::ATOM_OK).0, noconnect)
+}
+
+#[inline(always)]
+unsafe fn send_message(
+    ctx: *mut ProcessContext,
+    dest: ErlTerm,
+    msg: u64,
+    success: u64,
+    noconnect: Option<u32>,
+) -> u64 {
+    let target_pid = match resolve_send_target(ctx, dest, success, noconnect) {
         Ok(Some(pid)) => pid,
-        Ok(None) => return msg,
+        Ok(None) => return success,
         Err(result) => return result,
     };
 
@@ -118,7 +173,7 @@ pub unsafe extern "C" fn nera_rt_send_message(ctx: *mut ProcessContext, pid_term
                 let mailbox = unsafe { &mut *mailbox_ptr };
                 mailbox.send(ErlTerm(msg));
             }
-            return msg;
+            return success;
         }
     }
 
@@ -126,7 +181,7 @@ pub unsafe extern "C" fn nera_rt_send_message(ctx: *mut ProcessContext, pid_term
         let sched = match scheduler {
             Some(s) => s,
             None => {
-                return msg;
+                return success;
             }
         };
 
@@ -170,7 +225,7 @@ pub unsafe extern "C" fn nera_rt_send_message(ctx: *mut ProcessContext, pid_term
                     sched.runnable_count.fetch_add(1, Ordering::AcqRel);
                     sched.dispatch_to_worker(entry);
                 }
-                return msg;
+                return success;
             }
 
             // Fallback: lock-free send via SegQueue fragment
@@ -183,7 +238,7 @@ pub unsafe extern "C" fn nera_rt_send_message(ctx: *mut ProcessContext, pid_term
                 sched.dispatch_to_worker(entry);
             }
         }
-        msg
+        success
     })
 }
 
@@ -354,7 +409,7 @@ pub unsafe extern "C" fn nera_rt_send_tuple(
         unsafe { crate::message::MessageFragment::from_owned_heap(frag_heap, copied) }
     }
 
-    let target_pid = match resolve_send_target(ctx, ErlTerm(pid_term), ErlTerm::nil().0) {
+    let target_pid = match resolve_send_target(ctx, ErlTerm(pid_term), ErlTerm::nil().0, None) {
         Ok(Some(pid)) => pid,
         Ok(None) => return sender_tuple(ctx, arity, &raw_elems),
         Err(result) => return result,

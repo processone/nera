@@ -245,6 +245,7 @@ Maintainers with OTP 29.0.4 installed can verify the catalogue with
 | universaltime/0     | ✅      | UTC date/time, whole seconds; direct and dynamic calls |
 | system_time/1       | ✅      | second, millisecond   |
 | monotonic_time/1    | ✅      | second, millisecond   |
+| erlang:send/2,3     | ✅      | Direct and dynamic calls; pid, registered name, or `{Name, Node}`. `/2` returns the message; `/3` accepts `noconnect` and `nosuspend`. Nonlocal sends are dropped; `/3` returns `noconnect` if requested, otherwise `ok`. |
 | send_after/3        | ✅      | Pending delivery keeps the scheduler alive; no OS thread per pending timer |
 | start_timer/3       | ✅      | Pending delivery keeps the scheduler alive; no OS thread per pending timer |
 | cancel_timer/1,2    | ✅      | Cancels send_after/start_timer; async/info boolean options; already sent messages remain |

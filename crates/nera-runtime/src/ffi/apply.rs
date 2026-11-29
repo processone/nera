@@ -224,6 +224,8 @@ pub(super) unsafe fn apply_impl(
         (Some("erlang"), Some("system_time"), 1) => Some(nera_rt_system_time_1(ctx, arg_terms[0])),
         (Some("erlang"), Some("monotonic_time"), 0) => Some(nera_rt_monotonic_time(ctx)),
         (Some("erlang"), Some("monotonic_time"), 1) => Some(nera_rt_monotonic_time_1(ctx, arg_terms[0])),
+        (Some("erlang"), Some("send"), 2) => Some(nera_rt_send_message(ctx, arg_terms[0], arg_terms[1])),
+        (Some("erlang"), Some("send"), 3) => Some(nera_rt_send_3(ctx, arg_terms[0], arg_terms[1], arg_terms[2])),
         (Some("erlang"), Some("send_after"), 3) => Some(nera_rt_send_after(ctx, arg_terms[0], arg_terms[1], arg_terms[2])),
         (Some("erlang"), Some("start_timer"), 3) => Some(nera_rt_start_timer(ctx, arg_terms[0], arg_terms[1], arg_terms[2])),
         (Some("erlang"), Some("cancel_timer"), 1) => Some(nera_rt_cancel_timer(ctx, arg_terms[0])),

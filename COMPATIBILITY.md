@@ -392,6 +392,16 @@ escript scripts/audit-auto-imports.escript "$work/deps" crates/nera-ir/src/otp_a
 rm -rf "$work"
 ```
 
+**After native `erlang:send/3`.** With the same Cowboy, Ranch and Cowlib pins
+above, `nera check --deps-dir deps` on Linux x86-64 with locked Rust 1.100.0
+exits 1 with **70 errors and 66 warnings**, down from 71 errors and 66 warnings
+on unchanged main `40999f5`. The only removed diagnostic is the unresolved
+`erlang:send/3` in Ranch's `ranch_conns_sup:active_connections/1`, which uses
+`[noconnect]`. Other unresolved calls remain; no Cowboy build, link or execution
+is established. The standalone `bif_send` regression checks native delivery and
+return values for both arities against non-distributed Erlang/OTP 27.3.4.6;
+see [the test instructions](tests/README.md#native-send-built-ins).
+
 Run the value-filtered dictionary regression on both engines:
 
 ```sh
