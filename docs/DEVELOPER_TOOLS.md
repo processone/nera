@@ -13,6 +13,12 @@ that editors can match on.
 
 ### Parse / Syntax Errors
 
+Project and standalone checks publish lexer and preprocessor errors from an
+included header on that header, including when another header includes it.
+While you type, the language server also reports errors from headers included
+by the unsaved module and withdraws them when the module no longer includes
+that header.
+
 | Message | Severity |
 |---------|----------|
 | `unexpected token: expected {expected}, found {found}` | Error |

@@ -2,6 +2,13 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Included-header diagnostic locations
+
+- `nera build`, `nera check` and the language server report lexer and
+  preprocessor errors in the header that contains them, with that header's
+  line and column. This also applies to nested `-include` and `-include_lib`
+  directives.
+
 ## Generated MIME tables compile with less memory
 
 - The compiler reuses backend variable slots for block-local temporaries in

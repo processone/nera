@@ -3,7 +3,7 @@
 //! Records and macros defined in `.hrl` header files get inlined into every
 //! `.erl` module that includes them.  A record/macro may appear unused in one
 //! module but used in another.  This module provides shared logic for both the
-//! CLI (`check()`) and LSP (`check_for_lsp()`) paths to defer such warnings
+//! CLI and language server project checks to defer such warnings
 //! and only emit them if no module uses the record/macro.
 
 use std::collections::{HashMap, HashSet};

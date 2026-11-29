@@ -19,9 +19,9 @@ mod type_infer;
 mod tests;
 
 use std::collections::HashMap;
-use std::path::Path;
-use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tower_lsp::lsp_types::*;
 use tower_lsp::{Client, LspService, Server};
@@ -36,6 +36,7 @@ use string_interner::DefaultStringInterner;
 use crate::load_project_toml;
 
 use types::*;
+use diagnostics::{DiagnosticCache, DiagnosticMap};
 use check::find_project_root_from;
 use source_map::build_offset_map;
 
@@ -62,18 +63,67 @@ const TOKEN_MODIFIERS: &[SemanticTokenModifier] = &[
 
 // ── LSP Backend ──────────────────────────────────────────────────────
 
+#[derive(Clone)]
+struct ProjectIncludes {
+    paths: Vec<PathBuf>,
+    resolver: Arc<Box<crate::app_registry::IncludeLibResolver>>,
+    otp_release: Option<u32>,
+}
+
+impl ProjectIncludes {
+    fn new(paths: Vec<PathBuf>, registry: &crate::app_registry::AppRegistry) -> Self {
+        Self {
+            paths,
+            resolver: Arc::new(registry.make_resolver()),
+            otp_release: registry.otp_release(),
+        }
+    }
+
+    fn configure(&self, preproc: &mut Preprocessor<'_>) {
+        preproc.set_include_paths(self.paths.clone());
+        let resolver = self.resolver.clone();
+        preproc.set_include_lib_resolver(Box::new(move |path| resolver(path)));
+        if let Some(release) = self.otp_release {
+            preproc.set_otp_release(release);
+        }
+    }
+}
+
+type IncludeDiscovery = Arc<OnceLock<Option<ProjectIncludes>>>;
+
+#[derive(Default)]
+struct ProjectIncludeCache(Mutex<HashMap<PathBuf, IncludeDiscovery>>);
+
+impl ProjectIncludeCache {
+    fn get(&self, root: &Path) -> Option<ProjectIncludes> {
+        self.0.lock().unwrap().get(root)?.get()?.clone()
+    }
+
+    fn discover(&self, root: &Path) -> Option<ProjectIncludes> {
+        let pending = self.0.lock().unwrap().entry(root.to_path_buf()).or_default().clone();
+        let includes = pending.get_or_init(|| check::discover_project_includes(root));
+        let mut projects = self.0.lock().unwrap();
+        // Retry a failure on the next edit, without removing a newer full discovery.
+        if includes.is_none() && projects.get(root).is_some_and(|current| Arc::ptr_eq(current, &pending)) {
+            projects.remove(root);
+        }
+        projects.get(root).and_then(|current| current.get()).unwrap_or(includes).clone()
+    }
+
+    fn refresh(&self, root: PathBuf, includes: ProjectIncludes) {
+        self.0.lock().unwrap().insert(root, Arc::new(OnceLock::from(Some(includes))));
+    }
+}
+
+#[derive(Clone)]
 struct NeraBackend {
     client: Client,
-    root_path: Mutex<Option<std::path::PathBuf>>,
+    root_path: Arc<Mutex<Option<PathBuf>>>,
     /// Per-file cache of parsed modules for semantic tokens.
-    doc_cache: Mutex<HashMap<Url, DocumentCache>>,
-    /// Cache of last-published diagnostics per file, used by pull diagnostics.
-    diag_cache: Arc<Mutex<HashMap<Url, Vec<Diagnostic>>>>,
+    doc_cache: Arc<Mutex<HashMap<Url, DocumentCache>>>,
+    diag_cache: Arc<Mutex<DiagnosticCache>>,
     /// Generation counter for debouncing did_change fast checks.
     change_gen: Arc<AtomicU64>,
-    /// Generation at which the last full project check completed.
-    /// Used to skip redundant debounced full checks when nothing changed.
-    last_full_check_gen: Arc<AtomicU64>,
     /// Cross-file symbol index for go-to-definition.
     symbol_index: Arc<Mutex<ProjectIndex>>,
     /// Cached parsed modules for cross-file operations (find references, completion).
@@ -81,7 +131,7 @@ struct NeraBackend {
     /// Latest raw source text per file, updated on every did_change even when
     /// parsing fails.  Used by completion to read the current line text without
     /// depending on a successful parse.
-    raw_text: Mutex<HashMap<Url, String>>,
+    raw_text: Arc<Mutex<HashMap<Url, String>>>,
     /// Per-module parse cache for incremental checking.
     /// Keyed by absolute file path, stores the last parsed AST and source hash
     /// so unchanged modules can skip re-parsing.
@@ -90,52 +140,44 @@ struct NeraBackend {
     /// Atom IDs assigned by this interner are stable, so cached ASTs remain
     /// valid without remapping.
     persistent_interner: Arc<Mutex<DefaultStringInterner>>,
-    /// Serializes full project checks (`check_for_lsp`) to prevent concurrent
-    /// mutations of the persistent interner and parse cache.
+    /// Serializes analysis that updates the persistent interner and parse cache.
     check_lock: Arc<tokio::sync::Mutex<()>>,
-    /// Cached `-include_lib` resolver built from the application registry.
-    /// Updated when a full project check runs (which discovers deps and OTP).
-    include_lib_resolver: Arc<Mutex<Option<Arc<Box<crate::app_registry::IncludeLibResolver>>>>>,
-    otp_release: Arc<Mutex<Option<u32>>>,
+    /// Keep each diagnostic update and its notifications in the same order.
+    publish_lock: Arc<tokio::sync::Mutex<()>>,
+    includes: Arc<ProjectIncludeCache>,
 }
 
 impl NeraBackend {
     fn new(client: Client) -> Self {
         Self {
             client,
-            root_path: Mutex::new(None),
-            doc_cache: Mutex::new(HashMap::new()),
-            diag_cache: Arc::new(Mutex::new(HashMap::new())),
+            root_path: Arc::new(Mutex::new(None)),
+            doc_cache: Arc::new(Mutex::new(HashMap::new())),
+            diag_cache: Arc::new(Mutex::new(DiagnosticCache::default())),
             change_gen: Arc::new(AtomicU64::new(0)),
-            last_full_check_gen: Arc::new(AtomicU64::new(0)),
             symbol_index: Arc::new(Mutex::new(ProjectIndex::default())),
             project_modules: Arc::new(Mutex::new(Vec::new())),
-            raw_text: Mutex::new(HashMap::new()),
+            raw_text: Arc::new(Mutex::new(HashMap::new())),
             parse_cache: Arc::new(Mutex::new(HashMap::new())),
             persistent_interner: Arc::new(Mutex::new(DefaultStringInterner::default())),
             check_lock: Arc::new(tokio::sync::Mutex::new(())),
-            include_lib_resolver: Arc::new(Mutex::new(None)),
-            otp_release: Arc::new(Mutex::new(None)),
+            publish_lock: Arc::new(tokio::sync::Mutex::new(())),
+            includes: Arc::default(),
         }
     }
 
-    /// Resolve include paths for preprocessing a single file.
-    ///
-    /// Uses the project root (from nera.toml lookup or workspace root) to find
-    /// standard include directories (include/, src/).
-    fn resolve_include_paths(&self, file_path: &Path) -> Vec<std::path::PathBuf> {
+    fn project_root_for(&self, file: Option<&Path>) -> Option<PathBuf> {
+        file.and_then(Path::parent).and_then(find_project_root_from).or_else(|| {
+            let workspace = self.root_path.lock().unwrap();
+            workspace.as_ref().filter(|root| file.is_none_or(|file| file.starts_with(root)))
+                .and_then(|root| find_project_root_from(root))
+        })
+    }
+
+    fn resolve_include_paths(file_path: &Path, project_root: Option<&Path>) -> Vec<PathBuf> {
         let mut paths = Vec::new();
 
-        // Try to find project root from the file's location
-        let project_root = file_path
-            .parent()
-            .and_then(find_project_root_from)
-            .or_else(|| {
-                let guard = self.root_path.lock().unwrap();
-                guard.clone()
-            });
-
-        if let Some(ref root) = project_root {
+        if let Some(root) = project_root {
             // Try to read include dirs from nera.toml
             let toml_path = root.join("nera.toml");
             let mut found_toml_includes = false;
@@ -174,7 +216,7 @@ impl NeraBackend {
             }
 
             // Add the project root itself
-            paths.push(root.clone());
+            paths.push(root.to_path_buf());
         }
 
         // Always add the file's own directory
@@ -207,26 +249,14 @@ impl NeraBackend {
             .to_file_path()
             .unwrap_or_else(|_| std::path::PathBuf::from(uri.path()));
 
-        // Resolve include paths from the project root (if available).
-        let include_paths = self.resolve_include_paths(&file_path);
-
+        let project_root = self.project_root_for(Some(&file_path));
+        let includes = project_root.as_ref().and_then(|root| self.includes.get(root));
         let mut preproc = Preprocessor::new(source, &file_path);
-        if let Some(release) = *self.otp_release.lock().unwrap() { preproc.set_otp_release(release); }
-        if !include_paths.is_empty() {
-            preproc.set_include_paths(include_paths);
+        if let Some(includes) = includes {
+            includes.configure(&mut preproc);
+        } else {
+            preproc.set_include_paths(Self::resolve_include_paths(&file_path, project_root.as_deref()));
         }
-        if let Some(ref resolver) = *self.include_lib_resolver.lock().unwrap() {
-            let resolver = resolver.clone();
-            preproc.set_include_lib_resolver(Box::new(move |path| resolver(path)));
-        }
-
-        let project_root = file_path
-            .parent()
-            .and_then(find_project_root_from)
-            .or_else(|| {
-                let guard = self.root_path.lock().unwrap();
-                guard.clone()
-            });
 
         let preprocess_ok = match preproc.process(tokens) {
             Ok(processed) => {
@@ -235,7 +265,7 @@ impl NeraBackend {
                 let sm = SourceMap::new(&combined);
                 let display_path = file_path.to_string_lossy().to_string();
                 let offset_map = build_offset_map(source, &combined, &segments, &display_path);
-                let mut parser = Parser::with_tokens(
+                let mut parser = Parser::with_preprocessed(
                     &combined,
                     processed,
                     DefaultStringInterner::default(),
@@ -304,69 +334,11 @@ impl NeraBackend {
     /// location (walking up to find `nera.toml`). If no project is found,
     /// fall back to a single-file check.
     async fn run_check(&self, file_uri: Option<Url>) {
-        // Determine the project root:
-        // 1. Walk up from the saved file looking for nera.toml
-        // 2. Fall back to workspace root_path
-        // 3. If neither works, do a single-file check
-        let file_path = file_uri
-            .as_ref()
-            .and_then(|u| u.to_file_path().ok());
-
-        let project_root = file_path
-            .as_ref()
-            .and_then(|fp| fp.parent())
-            .and_then(find_project_root_from)
-            .or_else(|| {
-                let guard = self.root_path.lock().unwrap();
-                guard.as_ref().and_then(|p| find_project_root_from(p))
-            });
+        let file_path = file_uri.as_ref().and_then(|uri| uri.to_file_path().ok());
+        let project_root = self.project_root_for(file_path.as_deref());
 
         match project_root {
-            Some(root) => {
-                self.client
-                    .log_message(
-                        MessageType::INFO,
-                        format!("run_check: project root={}", root.display()),
-                    )
-                    .await;
-
-                // Serialize full project checks to prevent concurrent mutations
-                // of the persistent interner and parse cache.
-                let _guard = self.check_lock.lock().await;
-
-                let cache = self.parse_cache.clone();
-                let interner = self.persistent_interner.clone();
-                let (diagnostics, checked_uris, new_index, new_modules, new_registry) =
-                    tokio::task::spawn_blocking(move || {
-                        check::check_for_lsp(&root, &cache, &interner)
-                    })
-                        .await
-                        .unwrap_or_else(|_| Default::default());
-
-                // Update the symbol index and project module cache
-                {
-                    let mut idx = self.symbol_index.lock().unwrap();
-                    *idx = new_index;
-                }
-                {
-                    let mut modules = self.project_modules.lock().unwrap();
-                    *modules = new_modules;
-                }
-                // Update the cached include_lib resolver
-                if let Some(registry) = new_registry {
-                    *self.otp_release.lock().unwrap() = registry.otp_release();
-                    let mut resolver = self.include_lib_resolver.lock().unwrap();
-                    *resolver = Some(Arc::new(registry.make_resolver()));
-                }
-
-                self.publish_results(&diagnostics, &checked_uris).await;
-
-                // Mark this generation as fully checked so debounced
-                // did_change checks can skip redundant work.
-                let current_gen = self.change_gen.load(std::sync::atomic::Ordering::SeqCst);
-                self.last_full_check_gen
-                    .store(current_gen, std::sync::atomic::Ordering::SeqCst);
-            }
+            Some(root) => self.run_project_check(root, None).await,
             None => {
                 // No project found — single-file fallback
                 if let Some(fp) = file_path {
@@ -380,12 +352,30 @@ impl NeraBackend {
                         )
                         .await;
 
-                    let (diagnostics, checked_uris) =
-                        tokio::task::spawn_blocking(move || check::check_single_file(&fp))
-                            .await
-                            .unwrap_or_default();
-
-                    self.publish_results(&diagnostics, &checked_uris).await;
+                    let _guard = self.check_lock.lock().await;
+                    loop {
+                        let input = fp.clone();
+                        let (open_source, generation) = {
+                            let raw = self.raw_text.lock().unwrap();
+                            let open_source = file_uri.as_ref().filter(|uri| uri.path().ends_with(".erl"))
+                                .and_then(|uri| raw.get(uri)).cloned();
+                            let generation = open_source.as_ref().map(|_| self.change_gen.load(Ordering::SeqCst));
+                            (open_source, generation)
+                        };
+                        let revision = self.diag_cache.lock().unwrap().start_check();
+                        let file = input.clone();
+                        let Ok((diagnostics, checked_uris)) =
+                            tokio::task::spawn_blocking(move || check::check_single_file(&file, open_source)).await
+                        else { return };
+                        let _publish = self.publish_lock.lock().await;
+                        let updated = self.diag_cache.lock().unwrap().replace_full(
+                            input, diagnostics, checked_uris, generation, revision,
+                        );
+                        if let Some(updated) = updated {
+                            publish_results(&self.client, updated).await;
+                            break;
+                        }
+                    }
                 } else {
                     self.client
                         .log_message(
@@ -398,57 +388,93 @@ impl NeraBackend {
         }
     }
 
-    /// Publish diagnostics results to the client.
-    async fn publish_results(
-        &self,
-        diagnostics: &HashMap<Url, Vec<Diagnostic>>,
-        checked_uris: &[Url],
-    ) {
-        self.client
-            .log_message(
-                MessageType::INFO,
-                format!(
-                    "run_check: {} files checked, {} files with diagnostics",
-                    checked_uris.len(),
-                    diagnostics.len()
-                ),
-            )
-            .await;
-
-        // Update the pull-diagnostics cache.
-        {
-            let mut cache = self.diag_cache.lock().unwrap();
-            // Clear checked files that have no diagnostics.
-            for uri in checked_uris {
-                if !diagnostics.contains_key(uri) {
-                    cache.remove(uri);
-                }
-            }
-            // Store files that do have diagnostics.
-            for (uri, diags) in diagnostics {
-                cache.insert(uri.clone(), diags.clone());
-            }
-        }
-
-        // Clear diagnostics for all checked files first (push path)
-        for uri in checked_uris {
-            self.client
-                .publish_diagnostics(uri.clone(), vec![], None)
-                .await;
-        }
-
-        // Publish new diagnostics per file (push path)
-        for (uri, diags) in diagnostics {
+    async fn run_project_check(&self, root: PathBuf, pending_edit: Option<(Url, u64)>) {
+        if pending_edit.is_none() {
             self.client
                 .log_message(
                     MessageType::INFO,
-                    format!("publishing {} diagnostics for {}", diags.len(), uri),
+                    format!("run_check: project root={}", root.display()),
                 )
                 .await;
-            self.client
-                .publish_diagnostics(uri.clone(), diags.clone(), None)
-                .await;
         }
+
+        // Serialize full project checks to prevent concurrent mutations
+        // of the persistent interner and parse cache.
+        let _guard = self.check_lock.lock().await;
+
+        loop {
+            let input = root.clone();
+            let checked_root = root.clone();
+            let (open_sources, generation) = {
+                let raw = self.raw_text.lock().unwrap();
+                if pending_edit.as_ref().is_some_and(|(uri, gen)|
+                    !self.diag_cache.lock().unwrap().needs_quick_check(uri, *gen)
+                ) {
+                    return;
+                }
+                (raw.clone(), self.change_gen.load(Ordering::SeqCst))
+            };
+            let cache = self.parse_cache.clone();
+            let interner = self.persistent_interner.clone();
+            let revision = self.diag_cache.lock().unwrap().start_check();
+            let Ok(Some(result)) = tokio::task::spawn_blocking(move || {
+                check::check_project_sources(&checked_root, &cache, &interner, &open_sources)
+            }).await else {
+                return;
+            };
+            let _publish = self.publish_lock.lock().await;
+            let updated = self.diag_cache.lock().unwrap().replace_project(
+                input.clone(), result.diagnostics, result.syntax_by_module, Some(generation), revision,
+            );
+            if let Some(updated) = updated {
+                *self.symbol_index.lock().unwrap() = result.index;
+                *self.project_modules.lock().unwrap() = result.modules;
+                self.includes.refresh(input, result.includes);
+                publish_results(&self.client, updated).await;
+                break;
+            }
+        }
+    }
+
+    async fn run_quick_check(&self, uri: Url, source: String, generation: u64, root: Option<PathBuf>) {
+        let source: Arc<str> = source.into();
+        loop {
+            let revision = {
+                let mut cache = self.diag_cache.lock().unwrap();
+                if !cache.needs_quick_check(&uri, generation) {
+                    return;
+                }
+                cache.start_check()
+            };
+            let file = uri.clone();
+            let text = source.clone();
+            let project = root.clone();
+            let includes = self.includes.clone();
+            let Ok(reports) = tokio::task::spawn_blocking(move || {
+                check::check_single_file_from_source(&file, &text, || {
+                    project.as_deref().and_then(|root| includes.discover(root))
+                })
+            }).await else { return };
+            let _publish = self.publish_lock.lock().await;
+            let updated = {
+                let mut cache = self.diag_cache.lock().unwrap();
+                if !cache.needs_quick_check(&uri, generation) {
+                    return;
+                }
+                cache.replace_quick(uri.clone(), reports, revision)
+            };
+            // A save can supersede a dependency before its first check publishes.
+            if let Some(updated) = updated {
+                publish_results(&self.client, updated).await;
+                return;
+            }
+        }
+    }
+}
+
+async fn publish_results(client: &Client, updated: DiagnosticMap) {
+    for (uri, diags) in updated {
+        client.publish_diagnostics(uri, diags, None).await;
     }
 }
 

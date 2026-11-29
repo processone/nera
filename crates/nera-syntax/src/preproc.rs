@@ -6,11 +6,32 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use crate::error::ParseError;
 use crate::lexer::{illegal_floats, Lexer};
 use crate::span::Span;
 use crate::token::Token;
+
+type SubstitutedBody = (Vec<(Token, Span)>, Vec<(usize, Span)>);
+
+/// Tokens and their expansion metadata, ready for `Parser::with_preprocessed`.
+#[derive(Debug)]
+pub struct PreprocessedTokens {
+    pub(crate) tokens: Vec<(Token, Span)>,
+    pub(crate) expansions: ExpansionSpans,
+}
+
+impl PreprocessedTokens {
+    pub fn token_count(&self) -> usize {
+        self.tokens.len()
+    }
+
+    pub fn hash_expansions(&self, state: &mut impl std::hash::Hasher) {
+        std::hash::Hash::hash(&self.expansions, state);
+    }
+}
+
 
 /// Location of a `-define(NAME, ...)` macro definition, tracked for go-to-definition.
 /// The `combined_span` is in terms of the combined source so it can be resolved
@@ -48,13 +69,15 @@ enum MacroDef {
     /// Object-like: `-define(NAME, replacement tokens).`
     Object {
         body: Vec<(Token, Span)>,
-        source: String,
+        source: Rc<str>,
+        source_depth: usize,
     },
     /// Function-like: `-define(NAME(Arg1, Arg2), body tokens).`
     Function {
         params: Vec<String>,
         body: Vec<(Token, Span)>,
-        source: String,
+        source: Rc<str>,
+        source_depth: usize,
     },
 }
 
@@ -104,8 +127,49 @@ fn eval_condition(expr: &crate::ast::Expr, names: &HashMap<crate::ast::AtomId, S
     }
 }
 
+/// Locations for tokens whose spelling and diagnostic span come from different places.
+#[derive(Clone, Debug, Default, Hash)]
+pub(crate) struct ExpansionSpans(Vec<ExpansionSpan>);
+
+#[derive(Clone, Debug, Hash)]
+struct ExpansionSpan {
+    token: Span,
+    origin: Span,
+    spelling: Option<Span>,
+}
+
+impl ExpansionSpans {
+    pub(crate) fn origin(&self, span: Span) -> Span {
+        let index = self.0.partition_point(|entry| entry.token.end < span.start);
+        self.0.get(index).filter(|entry| entry.token.start <= span.start)
+            .map_or(span, |entry| entry.origin)
+    }
+
+    pub(crate) fn spelling(&self, span: Span) -> Option<Span> {
+        let index = self.0.binary_search_by_key(&span.start, |entry| entry.token.start).ok()?;
+        self.0[index].spelling
+    }
+
+    pub(crate) fn map_error(&self, mut error: ParseError) -> ParseError {
+        error.map_span(|span| self.origin(span));
+        error
+    }
+
+    fn append(&mut self, child: Self, offset: usize) {
+        let shift = |span: Span| Span::new(span.start + offset, span.end + offset);
+        self.0.extend(child.0.into_iter().map(|entry| ExpansionSpan {
+            token: shift(entry.token),
+            origin: shift(entry.origin),
+            spelling: entry.spelling.map(shift),
+        }));
+    }
+}
+
 /// Token-level Erlang preprocessor.
 pub struct Preprocessor<'src> {
+    include_depth: usize,
+    missing_includes: Vec<PathBuf>,
+    expansions: ExpansionSpans,
     /// Macro definitions keyed by name and arity (`None` for object macros).
     macros: HashMap<(String, Option<usize>), MacroDef>,
     /// Source text for extracting token slices.
@@ -113,7 +177,7 @@ pub struct Preprocessor<'src> {
     /// Path of the current file (for `?FILE` and `-include` resolution).
     file_path: PathBuf,
     /// Module name and its span (tracked from `-module(name).` for `?MODULE`).
-    module_name: Option<(String, Span)>,
+    module_name: Option<(String, Span, usize)>,
     /// Conditional compilation stack.
     cond_stack: Vec<CondState>,
     /// Current macro expansion depth (for recursion detection).
@@ -141,6 +205,8 @@ impl<'src> Preprocessor<'src> {
     pub fn new(source: &'src str, file_path: &Path) -> Self {
         let display_path = file_path.display().to_string();
         Self {
+            include_depth: 0,
+            expansions: ExpansionSpans::default(),
             macros: HashMap::new(),
             source,
             file_path: file_path.to_path_buf(),
@@ -156,6 +222,7 @@ impl<'src> Preprocessor<'src> {
             }],
             macro_locations: Vec::new(),
             used_macros: HashSet::new(),
+            missing_includes: Vec::new(),
             include_lib_resolver: None,
         }
     }
@@ -164,7 +231,8 @@ impl<'src> Preprocessor<'src> {
     pub fn set_otp_release(&mut self, release: u32) {
         self.macros.insert(("OTP_RELEASE".into(), None), MacroDef::Object {
             body: vec![(Token::Integer(release.into()), Span { start: 0, end: 0 })],
-            source: String::new(),
+            source: Rc::from(""),
+            source_depth: self.include_depth,
         });
     }
 
@@ -185,8 +253,24 @@ impl<'src> Preprocessor<'src> {
         self.include_lib_resolver = Some(resolver.into());
     }
 
+    /// Whether these lexer tokens can use the project's include paths or OTP release.
+    pub fn needs_project_inputs(&self, tokens: &[(Token, Span)]) -> bool {
+        tokens.windows(2).any(|pair| {
+            pair[0].0 == Token::Minus
+                && matches!(self.token_text(&pair[1]).as_deref(), Some("include" | "include_lib"))
+        }) || tokens.iter().any(|(token, span)| {
+            // The name can also arrive as a conditional or a macro argument, without a `?`.
+            *token == Token::Variable && &self.source[span.start..span.end] == "OTP_RELEASE"
+        })
+    }
+
+    /// Unreadable candidates that would take precedence if saved.
+    pub fn missing_includes(&self) -> &[PathBuf] {
+        &self.missing_includes
+    }
+
     /// Return the combined source text (main source + all included files).
-    /// All token spans produced by `process()` are valid offsets into this string.
+    /// Pass this source and the result of `process()` to `Parser::with_preprocessed`.
     pub fn take_combined_source(self) -> String {
         self.combined_source
     }
@@ -206,11 +290,14 @@ impl<'src> Preprocessor<'src> {
 
     /// Process a token stream, expanding macros and handling directives.
     ///
-    /// Returns the processed token stream ready for the parser.
-    pub fn process(
-        &mut self,
-        tokens: Vec<(Token, Span)>,
-    ) -> Result<Vec<(Token, Span)>, Vec<ParseError>> {
+    /// Returns the processed token stream ready for the parser. Both token
+    /// and error spans refer to the combined source, including on failure.
+    pub fn process(&mut self, tokens: Vec<(Token, Span)>) -> Result<PreprocessedTokens, Vec<ParseError>> {
+        let tokens = self.preprocess(tokens)?;
+        Ok(PreprocessedTokens { tokens, expansions: std::mem::take(&mut self.expansions) })
+    }
+
+    fn preprocess(&mut self, tokens: Vec<(Token, Span)>) -> Result<Vec<(Token, Span)>, Vec<ParseError>> {
         let mut output = Vec::new();
         let mut errors = Vec::new();
         let mut pos = 0;
@@ -356,8 +443,7 @@ impl<'src> Preprocessor<'src> {
 
             // Check if this is a macro invocation: ?NAME
             if tokens[pos].0 == Token::Question && self.is_active() {
-                let src = self.source.to_string();
-                match self.expand_macro(&tokens, &mut pos, &mut errors, &src) {
+                match self.expand_source_macro(&tokens, &mut pos, &mut errors) {
                     Ok(expanded) => {
                         output.extend(expanded);
                         continue;
@@ -429,55 +515,16 @@ impl<'src> Preprocessor<'src> {
 
     /// Get the text of a token that could be a macro name (atom, variable, or keyword).
     fn macro_name_text(&self, token_span: &(Token, Span)) -> Option<String> {
-        self.macro_name_text_in(token_span, self.source)
+        Self::macro_name_text_in(token_span, self.source)
     }
 
-    /// Get the text of a token that could be a macro name, using the given source text.
-    ///
-    /// This is needed because macro body tokens carry spans from their definition
-    /// source (which may be a different file, e.g. an included header), not from
-    /// `self.source`. When expanding nested macros inside a body, we must use the
-    /// definition source to resolve span-based token text.
-    ///
-    /// After parameter substitution, a macro body contains a mix of tokens:
-    /// body tokens (spans from definition source) and substituted arg tokens
-    /// (spans from the caller's source, i.e. `self.source`). We try the
-    /// preferred source first, validate the result looks like an identifier,
-    /// and fall back to `self.source` if needed.
-    fn macro_name_text_in(&self, token_span: &(Token, Span), source: &str) -> Option<String> {
-        let (ref tok, ref span) = token_span;
+    fn macro_name_text_in(token_span: &(Token, Span), source: &str) -> Option<String> {
+        let (tok, span) = token_span;
         match tok {
-            Token::Atom | Token::Variable => {
-                // Try the preferred source first
-                if let Some(text) = Self::extract_if_valid(span, source, tok) {
-                    return Some(text);
-                }
-                // Fall back to self.source (for arg tokens substituted from caller)
-                if let Some(text) = Self::extract_if_valid(span, self.source, tok) {
-                    return Some(text);
-                }
-                None
-            }
-            // Keywords can be macro names (e.g., ?MODULE maps to KwModule internally
-            // but macros are usually uppercase variables)
+            Token::Atom | Token::Variable => Self::extract_if_valid(span, source, tok),
             Token::KwModule => Some("module".to_string()),
             Token::KwExport => Some("export".to_string()),
-            _ => {
-                // Any other keyword or token — try to get the text if it's a simple token
-                if span.start < span.end && span.end <= source.len() {
-                    let text = &source[span.start..span.end];
-                    if !text.is_empty() {
-                        return Some(text.to_string());
-                    }
-                }
-                if span.start < span.end && span.end <= self.source.len() {
-                    let text = &self.source[span.start..span.end];
-                    if !text.is_empty() {
-                        return Some(text.to_string());
-                    }
-                }
-                None
-            }
+            _ => source.get(span.start..span.end).filter(|text| !text.is_empty()).map(str::to_owned),
         }
     }
 
@@ -535,7 +582,7 @@ impl<'src> Preprocessor<'src> {
         }
         if let Some(name) = self.token_text(&tokens[i]) {
             let name_span = tokens[i].1;
-            self.module_name = Some((name, name_span));
+            self.module_name = Some((name, name_span, self.include_depth));
         }
     }
 
@@ -614,12 +661,12 @@ impl<'src> Preprocessor<'src> {
 
             // Read body tokens until ')' '.' with proper nesting
             let body = self.read_macro_body(tokens, pos)?;
-            MacroDef::Function { params, body, source: self.source.to_string() }
+            MacroDef::Function { params, body, source: Rc::from(self.source), source_depth: self.include_depth }
         } else if *pos < tokens.len() && tokens[*pos].0 == Token::Comma {
             // Object-like macro with body: -define(NAME, Body).
             *pos += 1; // skip ','
             let body = self.read_macro_body(tokens, pos)?;
-            MacroDef::Object { body, source: self.source.to_string() }
+            MacroDef::Object { body, source: Rc::from(self.source), source_depth: self.include_depth }
         } else if *pos < tokens.len() && tokens[*pos].0 == Token::RParen {
             // Object-like macro with no body: -define(NAME).
             *pos += 1; // skip ')'
@@ -627,7 +674,7 @@ impl<'src> Preprocessor<'src> {
             if *pos < tokens.len() && tokens[*pos].0 == Token::Dot {
                 *pos += 1; // skip '.'
             }
-            MacroDef::Object { body: Vec::new(), source: self.source.to_string() }
+            MacroDef::Object { body: Vec::new(), source: Rc::from(self.source), source_depth: self.include_depth }
         } else {
             return Err(ParseError::UnexpectedToken {
                 expected: "',' or '(' or ')' after macro name".into(),
@@ -689,7 +736,7 @@ impl<'src> Preprocessor<'src> {
             *pos += 1;
         }
 
-        Err(ParseError::UnexpectedEof { position: tokens.last().map(|t| t.1.end).unwrap_or(0) })
+        Err(ParseError::UnexpectedEof { position: tokens.last().map(|t| t.1.start).unwrap_or(0) })
     }
 
     /// Parse `-undef(NAME).`
@@ -762,8 +809,7 @@ impl<'src> Preprocessor<'src> {
             while i < end {
                 if tokens[i].0 == Token::Question {
                     let mut errors = Vec::new();
-                    let source = self.source.to_string();
-                    expanded.extend(self.expand_macro(tokens, &mut i, &mut errors, &source)?);
+                    expanded.extend(self.expand_source_macro(tokens, &mut i, &mut errors)?);
                     if let Some(error) = errors.into_iter().next() { return Err(error); }
                 } else {
                     expanded.push(tokens[i].clone());
@@ -771,8 +817,10 @@ impl<'src> Preprocessor<'src> {
                 }
             }
             let mut parser = crate::parser::Parser::with_tokens(
-                &self.combined_source, expanded, Default::default());
-            let expr = parser.parse_condition()?;
+                &self.combined_source, expanded, Default::default())
+                .with_expansion_spans(&self.expansions);
+            let expr = parser.parse_condition()
+                .map_err(|error| self.expansions.map_error(error))?;
             let names = parser.atom_names();
             eval_condition(&expr, &names).ok_or(ParseError::UnexpectedToken {
                 expected: "supported constant boolean expression in -if".into(),
@@ -925,16 +973,6 @@ impl<'src> Preprocessor<'src> {
         Ok(())
     }
 
-    /// Shift all body token spans in a macro definition by `offset`.
-    fn offset_macro_body_spans(def: &mut MacroDef, offset: usize) {
-        let body = match def {
-            MacroDef::Object { body, .. } | MacroDef::Function { body, .. } => body,
-        };
-        for (_, span) in body.iter_mut() {
-            *span = Span::new(span.start + offset, span.end + offset);
-        }
-    }
-
     /// Parse the `("path").` portion of an include directive and return the
     /// raw path string and its span.  Works for both `-include` and `-include_lib`.
     fn parse_include_path(
@@ -999,40 +1037,26 @@ impl<'src> Preprocessor<'src> {
     ) -> Result<Vec<(Token, Span)>, ParseError> {
         // Read the included file
         let include_source = std::fs::read_to_string(include_path).map_err(|_| {
+            self.missing_includes.push(include_path.to_path_buf());
             ParseError::IncludeError {
                 path: include_path.display().to_string(),
                 span: include_span,
             }
         })?;
 
-        // Lex the included file
-        let include_tokens = Lexer::lex_all(&include_source).map_err(|errs| {
-            errs.into_iter().next().unwrap_or(ParseError::IncludeError {
-                path: include_path.display().to_string(),
-                span: include_span,
-            })
-        })?;
-
-        // Create a child preprocessor with the same macro table and include paths
-        let parent_macro_names: HashSet<(String, Option<usize>)> = self.macros.keys().cloned().collect();
         let mut child = Preprocessor::new(&include_source, include_path);
-        child.macros = self.macros.clone();
-        child.module_name = self.module_name.clone();
-        child.expansion_depth = self.expansion_depth;
-        child.include_paths = self.include_paths.clone();
-        child.include_lib_resolver = self.include_lib_resolver.clone();
+        child.include_depth = self.include_depth + 1;
+        let result = Lexer::lex_all(&include_source).and_then(|tokens| {
+            child.macros = self.macros.clone();
+            child.module_name = self.module_name.clone();
+            child.expansion_depth = self.expansion_depth;
+            child.include_paths = self.include_paths.clone();
+            child.include_lib_resolver = self.include_lib_resolver.clone();
+            child.preprocess(tokens)
+        });
 
-        let result = child.process(include_tokens).map_err(|errs| {
-            errs.into_iter().next().unwrap_or(ParseError::IncludeError {
-                path: include_path.display().to_string(),
-                span: include_span,
-            })
-        })?;
-
-        // Adjust included token spans so they index into our combined source.
-        // The child's combined_source contains the include file text (+ any
-        // nested includes).  We append it to our combined_source and offset
-        // every span by the insertion point.
+        // A failed include must still contribute its source and segments so
+        // diagnostics can point into it, including into any nested headers.
         let span_offset = self.combined_source.len() + 1; // +1 for newline separator
         self.combined_source.push('\n');
         self.combined_source.push_str(&child.combined_source);
@@ -1043,6 +1067,23 @@ impl<'src> Preprocessor<'src> {
             seg.end += span_offset;
             self.segments.push(seg);
         }
+
+        self.expansions.append(child.expansions, span_offset);
+        self.missing_includes.extend(child.missing_includes);
+
+        let tokens = result.map_err(|errors| {
+            errors
+                .into_iter()
+                .next()
+                .map(|mut error| {
+                    error.map_span(|span| Span::new(span.start + span_offset, span.end + span_offset));
+                    error
+                })
+                .unwrap_or_else(|| ParseError::IncludeError {
+                    path: include_path.display().to_string(),
+                    span: include_span,
+                })
+        })?;
 
         // Merge child's used macro names (for unused-macro detection).
         self.used_macros.extend(child.used_macros);
@@ -1059,20 +1100,24 @@ impl<'src> Preprocessor<'src> {
         // Adjust macro body spans for macros newly defined by the child.
         // Inherited macros already have spans valid for the parent's
         // combined_source prefix, so they don't need adjustment.
-        for (name, def) in child.macros.iter_mut() {
-            if !parent_macro_names.contains(name) {
-                Self::offset_macro_body_spans(def, span_offset);
-                match def {
-                    MacroDef::Object { source, .. }
-                    | MacroDef::Function { source, .. } => {
-                        *source = self.combined_source.clone();
-                    }
+        let mut combined = None;
+        for def in child.macros.values_mut() {
+            let (body, source, source_depth) = match def {
+                MacroDef::Object { body, source, source_depth }
+                | MacroDef::Function { body, source, source_depth, .. } => (body, source, source_depth),
+            };
+            if *source_depth == child.include_depth {
+                for (_, span) in body {
+                    span.start += span_offset;
+                    span.end += span_offset;
                 }
+                *source = Rc::clone(combined.get_or_insert_with(|| Rc::from(self.combined_source.as_str())));
+                *source_depth = self.include_depth;
             }
         }
         self.macros = child.macros;
 
-        let adjusted: Vec<(Token, Span)> = result
+        let adjusted: Vec<(Token, Span)> = tokens
             .into_iter()
             .map(|(tok, span)| {
                 (tok, Span::new(span.start + span_offset, span.end + span_offset))
@@ -1082,99 +1127,94 @@ impl<'src> Preprocessor<'src> {
         Ok(adjusted)
     }
 
-    /// Parse `-include("path").` and return the preprocessed tokens from the included file.
+    fn find_include(&mut self, path: &str) -> Option<PathBuf> {
+        let path = Path::new(path);
+        let parent = self.file_path.parent().unwrap_or(Path::new("."));
+        let extra = self.include_paths.iter().filter(|_| !path.is_absolute());
+        for candidate in std::iter::once(parent.join(path)).chain(extra.map(|dir| dir.join(path))) {
+            if candidate.exists() {
+                return Some(candidate);
+            }
+            self.missing_includes.push(candidate);
+        }
+        None
+    }
+
     fn parse_include(
         &mut self,
         tokens: &[(Token, Span)],
         pos: &mut usize,
     ) -> Result<Vec<(Token, Span)>, ParseError> {
-        let (include_path_str, include_span) =
-            self.parse_include_path(tokens, pos, "include")?;
-
-        // Resolve the include path:
-        // 1. Absolute paths are used as-is.
-        // 2. Relative paths are tried against the parent directory of the
-        //    current file first, then against each -I include path in order.
-        let include_path = if Path::new(&include_path_str).is_absolute() {
-            PathBuf::from(&include_path_str)
-        } else {
-            let parent = self.file_path.parent().unwrap_or(Path::new("."));
-            let candidate = parent.join(&include_path_str);
-            if candidate.exists() {
-                candidate
-            } else {
-                // Try each include search path
-                self.include_paths
-                    .iter()
-                    .map(|dir| dir.join(&include_path_str))
-                    .find(|p| p.exists())
-                    .unwrap_or(candidate) // fall back to original for error message
-            }
-        };
-
-        self.process_included_file(&include_path, include_span)
+        let (path, span) = self.parse_include_path(tokens, pos, "include")?;
+        let resolved = self.find_include(&path).ok_or_else(|| ParseError::IncludeError {
+            path: self.file_path.parent().unwrap_or(Path::new(".")).join(path).display().to_string(),
+            span,
+        })?;
+        self.process_included_file(&resolved, span)
     }
 
-    /// Parse `-include_lib("app/path").` and return the preprocessed tokens.
-    ///
-    /// The first path component is resolved as an OTP application name via
-    /// the `include_lib_resolver` closure.  Falls back to trying the path
-    /// as a regular include if no resolver is set.
     fn parse_include_lib(
         &mut self,
         tokens: &[(Token, Span)],
         pos: &mut usize,
     ) -> Result<Vec<(Token, Span)>, ParseError> {
-        let (include_path_str, include_span) =
-            self.parse_include_path(tokens, pos, "include_lib")?;
-
-        // Try the resolver first
-        if let Some(ref resolver) = self.include_lib_resolver {
-            if let Some(resolved) = resolver(&include_path_str) {
-                return self.process_included_file(&resolved, include_span);
-            }
+        let (path, span) = self.parse_include_path(tokens, pos, "include_lib")?;
+        let library = self.include_lib_resolver.as_ref().and_then(|resolve| resolve(&path));
+        if let Some(resolved) = library.as_ref().filter(|path| path.is_file()) {
+            return self.process_included_file(resolved, span);
         }
-
-        // Fallback: try resolving as a regular include path.
-        // This handles the case where the app directory is already on the
-        // include search path (e.g. via --deps-dir), or when the resolver
-        // is not configured.
-        let parent = self.file_path.parent().unwrap_or(Path::new("."));
-        let candidate = parent.join(&include_path_str);
-        if candidate.exists() {
-            return self.process_included_file(&candidate, include_span);
+        self.missing_includes.extend(library);
+        if let Some(resolved) = self.find_include(&path) {
+            return self.process_included_file(&resolved, span);
         }
-        for dir in &self.include_paths {
-            let p = dir.join(&include_path_str);
-            if p.exists() {
-                return self.process_included_file(&p, include_span);
-            }
-        }
-
-        Err(ParseError::IncludeError {
-            path: include_path_str,
-            span: include_span,
-        })
+        Err(ParseError::IncludeError { path, span })
     }
 
     // -----------------------------------------------------------------------
     // Macro expansion
     // -----------------------------------------------------------------------
 
+    fn expand_source_macro(
+        &mut self,
+        tokens: &[(Token, Span)],
+        pos: &mut usize,
+        errors: &mut Vec<ParseError>,
+    ) -> Result<Vec<(Token, Span)>, ParseError> {
+        let first_nested_error = errors.len();
+        let expanded = self.expand_macro(tokens, pos, errors, None);
+        for error in &mut errors[first_nested_error..] {
+            error.map_span(|span| self.expansions.origin(span));
+        }
+        expanded.map_err(|error| self.expansions.map_error(error))
+    }
+
+    fn append_expansion(&mut self, text: &str, invocation: Span, spelling: Option<Span>) -> Span {
+        let invocation = self.expansions.origin(invocation);
+        // The parser needs the expansion spelling, but reports errors at its use.
+        self.combined_source.push(' ');
+        let start = self.combined_source.len();
+        self.combined_source.push_str(text);
+        let span = Span::new(start, self.combined_source.len());
+        self.expansions.0.push(ExpansionSpan { token: span, origin: invocation, spelling });
+        span
+    }
+
+    fn copy_foreign_tokens(&mut self, body: &mut [(Token, Span)], source: &str, invocation: Span) {
+        for (_, span) in body {
+            *span = self.append_expansion(source.get(span.start..span.end).unwrap_or(""), invocation, None);
+        }
+    }
+
     /// Expand a `?MACRO` or `?MACRO(args)` invocation.
     ///
     /// `pos` points to the `?` token. On success, `pos` is advanced past the
     /// macro invocation and the expanded tokens are returned.
-    ///
-    /// `token_source` is the source text for resolving span-based token text
-    /// from the input `tokens` (which may come from a macro body defined in a
-    /// different file).
     fn expand_macro(
         &mut self,
         tokens: &[(Token, Span)],
         pos: &mut usize,
         errors: &mut Vec<ParseError>,
-        token_source: &str,
+        substituted_name: Option<Span>,
     ) -> Result<Vec<(Token, Span)>, ParseError> {
         let question_span = tokens[*pos].1;
         *pos += 1; // skip '?'
@@ -1184,8 +1224,7 @@ impl<'src> Preprocessor<'src> {
         }
 
         let name_span = tokens[*pos].1;
-        let macro_name = self
-            .macro_name_text_in(&tokens[*pos], token_source)
+        let macro_name = Self::macro_name_text_in(&tokens[*pos], &self.combined_source)
             .ok_or_else(|| ParseError::UnexpectedToken {
                 expected: "macro name after '?'".into(),
                 found: self.current_desc(tokens, *pos),
@@ -1195,35 +1234,59 @@ impl<'src> Preprocessor<'src> {
         *pos += 1; // skip the macro name
 
         let combined_span = question_span.merge(name_span);
+        let question_origin = self.expansions.origin(question_span);
+        let name_origin = self.expansions.origin(name_span);
+        let error_span = substituted_name.map(|span| self.expansions.origin(span)).unwrap_or_else(|| match (question_origin != question_span, name_origin != name_span) {
+            // In a substituted macro name, prefer the actual argument to the copied punctuation.
+            (true, false) => name_origin,
+            (false, true) => question_origin,
+            _ => question_origin.merge(name_origin),
+        });
 
-        // Handle predefined macros
+        // Decode built-ins from the original spelling before attaching a diagnostic origin.
+        let builtin = |this: &mut Self, token, span: Span| {
+            let span = if let Some(argument) = substituted_name {
+                // Reserve a distinct offset, but borrow the existing spelling. A
+                // substituted name can be far from the question mark it follows.
+                this.append_expansion("", argument, Some(span))
+            } else {
+                span
+            };
+            Ok(vec![(token, span)])
+        };
         match macro_name.as_str() {
             "MODULE" | "MODULE_STRING" => {
-                if let Some((ref _mod_name, mod_span)) = self.module_name {
+                if let Some((ref mod_name, mod_span, depth)) = self.module_name {
                     if macro_name == "MODULE_STRING" {
                         // Return as a string token — use combined_span (parser handles it)
-                        return Ok(vec![(Token::String, combined_span)]);
+                        return builtin(self, Token::String, combined_span);
                     }
                     // Return as an atom token with the span of the module name
                     // in the -module(name) declaration, so the parser slices the
                     // correct text.
-                    return Ok(vec![(Token::Atom, mod_span)]);
+                    let span = if depth == self.include_depth {
+                        mod_span
+                    } else {
+                        let spelling = mod_name.clone();
+                        self.append_expansion(&spelling, name_span, None)
+                    };
+                    return builtin(self, Token::Atom, span);
                 }
                 // MODULE not set yet — output as an atom (the parser will handle it)
-                return Ok(vec![(Token::Atom, combined_span)]);
+                return builtin(self, Token::Atom, combined_span);
             }
             "LINE" => {
-                let line = self.line_number(question_span.start);
-                return Ok(vec![(Token::Integer(line), combined_span)]);
+                let line = self.line_number(self.expansions.origin(question_span).start);
+                return builtin(self, Token::Integer(line), combined_span);
             }
             "FILE" => {
-                return Ok(vec![(Token::String, combined_span)]);
+                return builtin(self, Token::String, combined_span);
             }
             "FUNCTION_NAME" => {
-                return Ok(vec![(Token::MacroFunctionName, combined_span)]);
+                return builtin(self, Token::MacroFunctionName, combined_span);
             }
             "FUNCTION_ARITY" => {
-                return Ok(vec![(Token::MacroFunctionArity, combined_span)]);
+                return builtin(self, Token::MacroFunctionArity, combined_span);
             }
             _ => {}
         }
@@ -1242,7 +1305,7 @@ impl<'src> Preprocessor<'src> {
         let macro_def = self.macros.get(&(macro_name.clone(), arity)).cloned().ok_or_else(|| {
             ParseError::UndefinedMacro {
                 name: macro_name.clone(),
-                span: combined_span,
+                span: error_span,
             }
         })?;
 
@@ -1250,38 +1313,35 @@ impl<'src> Preprocessor<'src> {
         self.used_macros.insert(macro_name.clone());
 
         match macro_def {
-            MacroDef::Object { body, ref source } => {
-                // Recursively expand the body using the macro's definition source
+            MacroDef::Object { mut body, source, source_depth } => {
+                if source_depth != self.include_depth {
+                    self.copy_foreign_tokens(&mut body, &source, name_span);
+                }
                 if self.expansion_depth >= MAX_EXPANSION_DEPTH {
                     return Err(ParseError::MacroRecursion {
                         name: macro_name,
-                        span: combined_span,
+                        span: error_span,
                     });
                 }
                 self.expansion_depth += 1;
-                let expanded = self.expand_tokens_with_source(body, errors, source)?;
+                let expanded = self.expand_nested_tokens(body, &[], errors)?;
                 self.expansion_depth -= 1;
                 Ok(expanded)
             }
-            MacroDef::Function { params, body, ref source } => {
-                // Substitute parameters in body (use macro's definition source)
-                let substituted = self.substitute_params(&body, &params, &args, source, token_source);
+            MacroDef::Function { params, mut body, source, source_depth } => {
+                if source_depth != self.include_depth {
+                    self.copy_foreign_tokens(&mut body, &source, name_span);
+                }
+                let (substituted, origins) = self.substitute_params(&body, &params, &args, name_span);
 
-                // Recursively expand using the macro's definition source.
-                // Note: after substitution, arg tokens have spans from the caller
-                // while body tokens have spans from the definition source. Since
-                // `?MACRO` tokens in the body always consist of `?` + name from
-                // the same source (body or arg), and args are typically not `?MACRO`
-                // invocations, this is correct for the common case.
                 if self.expansion_depth >= MAX_EXPANSION_DEPTH {
                     return Err(ParseError::MacroRecursion {
                         name: macro_name,
-                        span: combined_span,
+                        span: error_span,
                     });
                 }
-                let def_source = source.clone();
                 self.expansion_depth += 1;
-                let expanded = self.expand_tokens_with_source(substituted, errors, &def_source)?;
+                let expanded = self.expand_nested_tokens(substituted, &origins, errors)?;
                 self.expansion_depth -= 1;
                 Ok(expanded)
             }
@@ -1399,10 +1459,10 @@ impl<'src> Preprocessor<'src> {
         body: &[(Token, Span)],
         params: &[String],
         args: &[Vec<(Token, Span)>],
-        body_source: &str,
-        argument_source: &str,
-    ) -> Vec<(Token, Span)> {
+        invocation: Span,
+    ) -> SubstitutedBody {
         let mut result = Vec::new();
+        let mut origins = Vec::new();
         let mut pos = 0;
         while pos < body.len() {
             // ??Parameter quotes the unexpanded argument token sequence.
@@ -1412,19 +1472,16 @@ impl<'src> Preprocessor<'src> {
                 && body[pos + 2].0 == Token::Variable
             {
                 let span = body[pos + 2].1;
-                if let Some(name) = body_source.get(span.start..span.end) {
+                if let Some(name) = self.combined_source.get(span.start..span.end) {
                     if let Some(index) = params.iter().position(|p| p == name) {
                         let text = args[index].iter().map(|(token, span)| {
-                            let raw = argument_source.get(span.start..span.end)
-                                .or_else(|| self.combined_source.get(span.start..span.end))
+                            let raw = self.combined_source.get(span.start..span.end)
                                 .unwrap_or("");
                             Self::stringify_token(token, raw)
                         }).collect::<Vec<_>>().join(" ");
                         let quoted = Self::quote_text(&text, '"');
-                        self.combined_source.push('\n');
-                        let start = self.combined_source.len();
-                        self.combined_source.push_str(&quoted);
-                        result.push((Token::String, Span::new(start, self.combined_source.len())));
+                        let span = self.append_expansion(&quoted, invocation, None);
+                        result.push((Token::String, span));
                         pos += 3;
                         continue;
                     }
@@ -1432,8 +1489,13 @@ impl<'src> Preprocessor<'src> {
             }
             let (tok, span) = &body[pos];
             if *tok == Token::Variable {
-                if let Some(name) = body_source.get(span.start..span.end) {
+                if let Some(name) = self.combined_source.get(span.start..span.end) {
                     if let Some(index) = params.iter().position(|p| p == name) {
+                        if let (Some((Token::Question, _)), Some((_, argument))) =
+                            (result.last(), args[index].first())
+                        {
+                            origins.push((result.len() - 1, *argument));
+                        }
                         result.extend(args[index].clone());
                         pos += 1;
                         continue;
@@ -1443,27 +1505,23 @@ impl<'src> Preprocessor<'src> {
             result.push(body[pos].clone());
             pos += 1;
         }
-        result
+        (result, origins)
     }
 
-    /// Recursively expand `?MACRO` invocations using a specific source text
-    /// for resolving span-based token text.
-    ///
-    /// This is used when expanding macro bodies that were defined in a different
-    /// file (e.g., an included header). The body tokens carry spans from the
-    /// definition source, not from `self.source`.
-    fn expand_tokens_with_source(
+    fn expand_nested_tokens(
         &mut self,
         tokens: Vec<(Token, Span)>,
+        origins: &[(usize, Span)],
         errors: &mut Vec<ParseError>,
-        source: &str,
     ) -> Result<Vec<(Token, Span)>, ParseError> {
         let mut output = Vec::new();
         let mut pos = 0;
 
         while pos < tokens.len() {
             if tokens[pos].0 == Token::Question {
-                match self.expand_macro(&tokens, &mut pos, errors, source) {
+                let origin = origins.binary_search_by_key(&pos, |(token, _)| *token)
+                    .ok().map(|index| origins[index].1);
+                match self.expand_macro(&tokens, &mut pos, errors, origin) {
                     Ok(expanded) => {
                         output.extend(expanded);
                         continue;
@@ -1542,7 +1600,7 @@ mod tests {
         let tokens = Lexer::lex_all(source)?;
         let path = PathBuf::from("test.erl");
         let mut pp = Preprocessor::new(source, &path);
-        pp.process(tokens)
+        pp.process(tokens).map(|result| result.tokens)
     }
 
     fn token_kinds(tokens: &[(Token, Span)]) -> Vec<Token> {
@@ -1674,7 +1732,7 @@ mod tests {
         for (release, expected) in [(24, "legacy"), (29, "modern")] {
             let mut pp = Preprocessor::new(source, &dir.join("probe.erl"));
             pp.set_otp_release(release);
-            let tokens = pp.process(Lexer::lex_all(source).unwrap()).unwrap();
+            let tokens = pp.process(Lexer::lex_all(source).unwrap()).unwrap().tokens;
             let combined = pp.take_combined_source();
             assert!(tokens.iter().any(|(t, _)| *t == Token::Integer(release.into())));
             assert!(tokens.iter().any(|(t, span)| *t == Token::Atom && &combined[span.start..span.end] == expected));
@@ -1845,84 +1903,71 @@ b() -> ok.
         assert!(kinds.contains(&Token::Integer(2)));
     }
 
-    /// Simulate `-include("header.hrl")` by processing a header source with
-    /// a child preprocessor, then transferring its macros to the main
-    /// preprocessor — exactly what `parse_include` does.
-    ///
-    /// This is a regression test for the cross-file macro expansion bug:
-    /// macro body tokens carry spans referencing the header's source text,
-    /// but `self.source` in the main preprocessor points to the .erl file.
-    /// Without the fix (tracking definition source in MacroDef), span-based
-    /// text extraction would produce garbage or panic.
-    fn preprocess_with_header(header_src: &str, main_src: &str) -> Result<Vec<(Token, Span)>, Vec<ParseError>> {
-        // 1. Process the header (like parse_include does)
-        let header_tokens = Lexer::lex_all(header_src)?;
-        let header_path = PathBuf::from("header.hrl");
-        let mut child = Preprocessor::new(header_src, &header_path);
-        let _header_output = child.process(header_tokens)?;
-
-        // 2. Process the main file, inheriting macros from the header
-        let main_tokens = Lexer::lex_all(main_src)?;
-        let main_path = PathBuf::from("main.erl");
-        let mut pp = Preprocessor::new(main_src, &main_path);
-        pp.macros = child.macros; // transfer macros (spans reference header_src)
-        pp.process(main_tokens)
+    fn preprocess_with_header(header_src: &str, body: &str) -> (Vec<(Token, Span)>, String) {
+        let source = format!("-module(test).\n-include(\"header.hrl\").\n{body}");
+        preprocess_with_include_files(&[("header.hrl", header_src)], "test.erl", &source)
     }
 
     #[test]
     fn test_cross_file_object_macro_with_atom() {
-        // Header defines a macro whose body is an atom — the span points into
-        // the header source, not the main source.
-        let header = "-define(PORT, 11211).";
-        let main = "-module(test).\nstart() -> ?PORT.";
-        let tokens = preprocess_with_header(header, main).unwrap();
-        let kinds = token_kinds(&tokens);
-        assert!(kinds.contains(&Token::Integer(11211)),
-            "Expected 11211 from cross-file macro, got: {:?}", kinds);
+        let (tokens, source) = preprocess_with_header("-define(HOST, localhost).", "host() -> ?HOST.");
+        assert!(tokens.iter().any(|(token, span)| {
+            *token == Token::Atom && source.get(span.start..span.end) == Some("localhost")
+        }));
     }
 
     #[test]
     fn test_cross_file_function_macro_with_atoms() {
-        // Function-like macro with atom body tokens from header source.
-        // The body contains `io:format(Msg)` — atoms `io` and `format` have
-        // spans into the header source, while `Msg` is a parameter that gets
-        // substituted with tokens from the main source.
-        let header = "-define(LOG(Msg), io:format(Msg)).";
-        let main = "-module(test).\nstart() -> ?LOG(hello).";
-        let tokens = preprocess_with_header(header, main).unwrap();
-        let kinds = token_kinds(&tokens);
-        // Should contain: ... -> io : format ( hello ) .
-        assert!(kinds.contains(&Token::Colon),
-            "Expected colon from io:format, got: {:?}", kinds);
-        // Verify no errors — the key assertion is that it doesn't panic
-        // or produce "undefined macro" errors from garbage span extraction.
+        let (tokens, source) = preprocess_with_header("-define(LOG(Msg), io:format(Msg)).", "start() -> ?LOG(hello).");
+        let names: Vec<_> = tokens.iter().filter(|(token, _)| *token == Token::Atom)
+            .map(|(_, span)| &source[span.start..span.end]).collect();
+        assert!(names.ends_with(&["io", "format", "hello"]));
     }
 
     #[test]
     fn test_cross_file_nested_macro_in_body() {
-        // Header defines two macros; one references the other.
-        // ?WRAPPER expands to ?PORT, which must resolve correctly even though
-        // both body tokens have spans from the header source.
-        let header = "-define(PORT, 8080).\n-define(WRAPPER, ?PORT).";
-        let main = "-module(test).\nstart() -> ?WRAPPER.";
-        let tokens = preprocess_with_header(header, main).unwrap();
-        let kinds = token_kinds(&tokens);
-        assert!(kinds.contains(&Token::Integer(8080)),
-            "Expected 8080 from nested cross-file macro, got: {:?}", kinds);
+        let (tokens, _) = preprocess_with_header(
+            "-define(PORT, 8080).\n-define(WRAPPER, ?PORT).",
+            "start() -> ?WRAPPER.",
+        );
+        assert!(token_kinds(&tokens).contains(&Token::Integer(8080)));
     }
 
     #[test]
     fn test_cross_file_function_macro_with_macro_in_arg() {
-        // Macro argument contains a ?MACRO reference from the main source.
-        // The function-like macro is from the header, but args are from main.
-        // After substitution, body tokens (header spans) mix with arg tokens
-        // (main spans) — the fallback logic must handle both.
-        let header = "-define(WRAP(X), {wrapped, X}).";
-        let main = "-module(test).\n-define(VAL, 42).\nstart() -> ?WRAP(?VAL).";
-        let tokens = preprocess_with_header(header, main).unwrap();
-        let kinds = token_kinds(&tokens);
-        assert!(kinds.contains(&Token::Integer(42)),
-            "Expected 42 from macro-in-arg, got: {:?}", kinds);
+        let (tokens, _) = preprocess_with_header(
+            "-define(WRAP(X), {wrapped, X}).",
+            "-define(VAL, 42).\nstart() -> ?WRAP(?VAL).",
+        );
+        assert!(token_kinds(&tokens).contains(&Token::Integer(42)));
+    }
+
+    #[test]
+    fn substituted_builtins_keep_values_without_copying_intervening_source() {
+        use crate::ast::Expr;
+        let source = concat!(
+            "-define(INVOKE(Name), ?Name).\n",
+            "line() -> {?INVOKE(LINE), ?INVOKE(LINE), ?INVOKE(LINE)}.\n",
+            "file() -> ?INVOKE(FILE).\n",
+            "-module(example).\n",
+            "name() -> ?INVOKE(MODULE_STRING).\n",
+        );
+        let path = PathBuf::from("example.erl");
+        let mut preproc = Preprocessor::new(source, &path);
+        let tokens = preproc.process(Lexer::lex_all(source).unwrap()).unwrap();
+        let expanded = preproc.take_combined_source();
+        assert!(expanded.len() <= source.len() + 5, "expanded source has {} bytes", expanded.len());
+        let mut parser = crate::parser::Parser::with_preprocessed(&expanded, tokens, Default::default());
+        let parsed = parser.parse_module();
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let functions = &parsed.module.functions;
+        let Expr::Tuple(values, _) = &functions[0].clauses[0].body[0] else { panic!("expected the line tuple") };
+        assert!(matches!(values.as_slice(), [Expr::Integer(1, _), Expr::Integer(1, _), Expr::Integer(1, _)]));
+        // Keep the existing parser values even when the macro spelling spans source lines.
+        let file = "Name).\nline() -> {?INVOKE(LINE), ?INVOKE(LINE), ?INVOKE(LINE)}.\nfile() -> ?INVOKE(FIL";
+        let name = "Name).\nline() -> {?INVOKE(LINE), ?INVOKE(LINE), ?INVOKE(LINE)}.\nfile() -> ?INVOKE(FILE).\n-module(example).\nname() -> ?INVOKE(MODULE_STRIN";
+        assert!(matches!(&functions[1].clauses[0].body[0], Expr::String(value, _) if value == file));
+        assert!(matches!(&functions[2].clauses[0].body[0], Expr::String(value, _) if value == name));
     }
 
     #[test]
@@ -1944,7 +1989,7 @@ b() -> ok.
         let mut pp = Preprocessor::new(source, &path);
         let result = pp.process(Lexer::lex_all(source).unwrap());
         assert!(result.is_ok(), "stringification failed: {result:?}");
-        let tokens = result.unwrap();
+        let tokens = result.unwrap().tokens;
         let (_, span) = tokens.iter().find(|(t, _)| *t == Token::String).unwrap();
         assert_eq!(&pp.combined_source[span.start..span.end], "\"missing ( 255 ) + Value\"");
     }
@@ -1981,7 +2026,7 @@ b() -> ok.
         let result = pp.process(Lexer::lex_all(source).unwrap());
         std::fs::remove_dir_all(dir).unwrap();
         assert!(result.is_ok(), "nested include failed: {result:?}");
-        assert!(token_kinds(&result.unwrap()).contains(&Token::Integer(42)));
+        assert!(token_kinds(&result.unwrap().tokens).contains(&Token::Integer(42)));
     }
 
     #[test]
@@ -2007,7 +2052,7 @@ b() -> ok.
         // Lex + preprocess
         let tokens = Lexer::lex_all(main_src).unwrap();
         let mut pp = Preprocessor::new(main_src, &erl_path);
-        let processed = pp.process(tokens).unwrap();
+        let processed = pp.process(tokens).unwrap().tokens;
         let combined = pp.take_combined_source();
 
         // Every token's span must be valid within the combined source
@@ -2059,7 +2104,7 @@ b() -> ok.
 
         let tokens = Lexer::lex_all(main_src).unwrap();
         let mut pp = Preprocessor::new(main_src, &erl_path);
-        let processed = pp.process(tokens).unwrap();
+        let processed = pp.process(tokens).unwrap().tokens;
         let combined = pp.take_combined_source();
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -2270,7 +2315,7 @@ b() -> ok.
         let mut pp = Preprocessor::new(source, &path);
         let result = pp.process(tokens).unwrap();
         let (_, _, locs, _) = pp.take_all();
-        (result, locs)
+        (result.tokens, locs)
     }
 
     #[test]
