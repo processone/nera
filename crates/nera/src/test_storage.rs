@@ -63,7 +63,7 @@ fn create(base: &Path) -> std::io::Result<tempfile::TempDir> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+    use std::os::unix::fs::{symlink, DirBuilderExt, MetadataExt, PermissionsExt};
 
     fn fixture() -> tempfile::TempDir {
         create(&std::env::temp_dir()).unwrap()
@@ -132,7 +132,11 @@ mod tests {
     fn writable_ancestors_are_rejected_and_sticky_roots_are_supported() {
         let base = fixture();
         let nested = base.path().join("nested");
-        std::fs::create_dir(&nested).unwrap();
+        // Keep the child protected so the test isolates the parent's sticky bit.
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&nested)
+            .unwrap();
         std::fs::set_permissions(base.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
         assert!(unix(&nested, None, uid()).is_err());
         std::fs::set_permissions(base.path(), std::fs::Permissions::from_mode(0o1777)).unwrap();
