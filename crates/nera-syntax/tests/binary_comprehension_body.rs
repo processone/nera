@@ -41,6 +41,29 @@ fn a_body_written_as_a_segment_is_a_syntax_error() {
 }
 
 #[test]
+fn otp_requires_parentheses_around_non_primary_bodies() {
+    for body in [
+        "id(1)",
+        "F(X)",
+        "-1",
+        "+1",
+        "-0",
+        "-1.5",
+        "-123456789012345678901234567890",
+        "#{a => 1}",
+        "#r{a = X}",
+        "#r.a",
+    ] {
+        let (source, result) = parse(body);
+        let [ParseError::UnexpectedToken { span, hint, .. }] = result.errors.as_slice() else {
+            panic!("{body} should be one syntax error, got {:?}", result.errors);
+        };
+        assert_eq!(&source[span.start..span.end], body);
+        assert!(hint.is_some(), "{body} should say how to write it");
+    }
+}
+
+#[test]
 fn a_body_of_one_expression_keeps_its_value() {
     for (body, is_expected) in [
         ("X", (|e| matches!(e, Expr::Variable(..))) as fn(&Expr) -> bool),

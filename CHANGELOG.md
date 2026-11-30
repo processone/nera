@@ -2,6 +2,14 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Bare binary comprehension bodies match `erlc`
+
+- Bare calls, signed expressions, map literals, record literals and record
+  indexes are syntax errors as binary comprehension bodies. For example, write
+  `<< (id(X)) || X <- L >>` instead of `<< id(X) || X <- L >>`.
+- `nera fmt` leaves rejected bodies as written and keeps required parentheses
+  on valid bodies.
+
 ## Native `erlang:send/2,3`
 
 - Direct and dynamic `erlang:send/2,3` calls now send to a pid, a registered
@@ -104,10 +112,10 @@ All notable milestones for the nera project are documented in this file.
   Previously it removed them. `erlc` rejects the result, and Nera read the
   remote call as a segment `erlang` with a size, so a second format deleted
   the call.
-- A body that OTP only accepts in parentheses, such as a call, an operator
-  expression, a map, a record or a signed number, is always printed with them.
-  Binaries and variables stay bare, and other bodies keep the form they were
-  written in.
+- The formatter keeps the parentheses on valid bodies that OTP requires to be
+  parenthesized, such as calls, operator expressions, maps, records and signed
+  numbers. Binaries and variables stay bare, and other bodies keep the form
+  they were written in.
 
 ## Non-boolean comprehension filters raise bad_filter
 
