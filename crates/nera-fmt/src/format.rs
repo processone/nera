@@ -1607,17 +1607,12 @@ impl<'src> Formatter<'src> {
         needs_parens_in_bin_segment(size) || self.span_text(size.span()).starts_with(['-', '+'])
     }
 
-    /// Whether a binary comprehension body is printed in parentheses.
-    ///
-    /// OTP accepts only a primary expression here, and Nera reads a bare
-    /// `M:F(...)` as a segment with a size. The AST drops source parentheses,
-    /// so a body that may stay bare keeps the ones it was written with: what
-    /// a macro expands to can depend on them.
+    /// The parser checks which bodies require parentheses, but drops them from
+    /// the AST. Keep source parentheses where a macro may expand to a body
+    /// that needs them.
     fn bin_comp_body_needs_parens(&self, comp_start: usize, body: &Expr) -> bool {
         match body {
             Expr::Variable(..) | Expr::Binary(..) | Expr::BinComp(..) => false,
-            _ if !is_primary_expr(body) => true,
-            _ if self.span_text(body.span()).starts_with(['-', '+']) => true,
             _ => {
                 // Only blanks, comments and open parentheses precede the body.
                 let before_body = Span::new(comp_start + "<<".len(), body.span().start);
@@ -1774,36 +1769,6 @@ fn needs_parens_in_bin_segment(expr: &Expr) -> bool {
             | Expr::String(_, _)
             | Expr::Nil(_)
             | Expr::Variable(_, _)
-    )
-}
-
-/// Returns true for the forms OTP's grammar calls `expr_max`, which need no
-/// parentheses where only a primary expression is allowed. A macro counts:
-/// its expansion decides, and it may expand to a binary.
-fn is_primary_expr(expr: &Expr) -> bool {
-    matches!(
-        expr,
-        Expr::Integer(..)
-            | Expr::BigInteger(..)
-            | Expr::Float(..)
-            | Expr::Atom(..)
-            | Expr::String(..)
-            | Expr::Nil(..)
-            | Expr::Variable(..)
-            | Expr::Tuple(..)
-            | Expr::Cons(..)
-            | Expr::Binary(..)
-            | Expr::ListComp(..)
-            | Expr::BinComp(..)
-            | Expr::Block(..)
-            | Expr::If(..)
-            | Expr::Case(..)
-            | Expr::Receive(..)
-            | Expr::Try { .. }
-            | Expr::Fun(..)
-            | Expr::FunRef(..)
-            | Expr::Maybe { .. }
-            | Expr::MacroCall { .. }
     )
 }
 
