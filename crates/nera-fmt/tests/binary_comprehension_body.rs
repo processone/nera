@@ -37,12 +37,13 @@ fn check(written: &str, printed: &str) {
 
 #[test]
 fn call_bodies_keep_their_parentheses() {
-    // A bare remote call would read as a segment with a size, and OTP rejects
-    // any bare call in this position.
     check("(erlang:error(boom))", "(erlang:error(boom))");
     check("(?MODULE:id(X))", "(?MODULE:id(X))");
     check("(id(1))", "(id(1))");
-    check("id(1)", "(id(1))");
+
+    // Leave an invalid call as written rather than silently fixing its syntax.
+    let source = comprehension("id(1)");
+    assert_eq!(format_source(&source, &FormatConfig::default()).unwrap(), source);
 }
 
 #[test]
@@ -87,6 +88,14 @@ fn a_parenthesis_in_a_leading_comment_is_not_a_parenthesis() {
     let source = format!("{HEADER}f(X) -> << % note (\n    1 || _ <- [a] >>.\n");
     let formatted = format_source(&source, &FormatConfig::default()).unwrap();
     assert!(formatted.contains("1 ||") && !formatted.contains("(1)"), "{formatted}");
+}
+
+#[test]
+fn bare_non_call_bodies_otp_rejects_are_left_as_written() {
+    for body in ["-1", "+1", "#{a => X}", "#r{a = X}", "#r.a"] {
+        let source = comprehension(body);
+        assert_eq!(format_source(&source, &FormatConfig::default()).unwrap(), source);
+    }
 }
 
 // OTP rejects these bodies, so the formatter has no valid form to print and

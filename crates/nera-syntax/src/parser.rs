@@ -1554,10 +1554,11 @@ impl<'src> Parser<'src> {
             // ── Binary expression or binary comprehension ──
             Token::BinOpen => {
                 self.advance();
+                let body_start = self.pos;
                 let segments = self.parse_bin_segments_expr()?;
                 // Check for binary comprehension: << Body || Qualifiers >>
                 if self.check(&Token::DoublePipe) {
-                    let body_expr = self.bin_comp_body(segments)?;
+                    let body_expr = self.bin_comp_body(body_start, segments)?;
                     self.advance(); // consume '||'
                     let qualifiers = self.parse_lc_qualifiers()?;
                     self.expect(&Token::BinClose)?;
@@ -2547,13 +2548,35 @@ impl<'src> Parser<'src> {
         Ok(segments)
     }
 
-    /// The body of a binary comprehension, read from the segments before `||`.
-    ///
-    /// OTP's grammar takes one expression here, not a segment, so a size, a
-    /// type or a second segment is a syntax error rather than a part to drop.
-    fn bin_comp_body(&self, mut segments: Vec<BinSegment<Expr>>) -> Result<Expr, ParseError> {
+    /// OTP takes one primary expression (`expr_max`) before `||`, not a segment.
+    fn bin_comp_body(
+        &self,
+        body_start: usize,
+        mut segments: Vec<BinSegment<Expr>>,
+    ) -> Result<Expr, ParseError> {
         if let [segment] = segments.as_slice() {
             if segment.size.is_none() && !segment.type_spec.explicit {
+                // The AST drops parentheses and can fold a leading sign into a literal.
+                let first = &self.tokens[body_start].0;
+                if !matches!(first, Token::LParen)
+                    && (matches!(first, Token::Minus | Token::Plus)
+                        || matches!(
+                            segment.value,
+                            Expr::Call(..)
+                                | Expr::Map(..)
+                                | Expr::RecordCreate { .. }
+                                | Expr::RecordIndex { .. }
+                        ))
+                {
+                    return Err(ParseError::UnexpectedToken {
+                        expected: "parentheses around this binary comprehension body".into(),
+                        found: "a bare expression".into(),
+                        span: segment.span,
+                        hint: Some(
+                            "wrap the body in parentheses, as in `<< (id(X)) || X <- L >>`".into(),
+                        ),
+                    });
+                }
                 return Ok(segments.remove(0).value);
             }
         }
