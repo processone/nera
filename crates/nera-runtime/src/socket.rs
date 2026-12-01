@@ -895,7 +895,16 @@ pub(crate) fn recv_passive_line(
         if let Some(deadline) = deadline {
             set_recv_deadline(&stream, deadline)?;
         }
-        recv_into_with_packet(handle, chunk, PacketMode::Line)
+        let result = recv_into_with_packet(handle, chunk, PacketMode::Line);
+        #[cfg(windows)]
+        {
+            // A reader may still hold the stream after local close shuts it down.
+            const WSAESHUTDOWN: i32 = 10058;
+            if matches!(&result, Err(e) if e.raw_os_error() == Some(WSAESHUTDOWN)) {
+                return Ok(0);
+            }
+        }
+        result
     })
     .unwrap_or_else(|| {
         // Blocking socket timeouts may report WouldBlock instead of TimedOut.
