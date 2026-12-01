@@ -271,7 +271,7 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_accept(
     }
 }
 
-/// gen_tcp:recv/2 uses the same validated length and exact-read path as recv/3.
+/// gen_tcp:recv/2 is recv/3 with an infinite timeout.
 ///
 /// # Safety
 /// Requires the context and live-term invariants of nera_rt_gen_tcp_recv_3.
@@ -586,8 +586,8 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_close(
 
 /// gen_tcp:recv/3 — receive data from a socket with timeout (ms).
 /// Finite timeouts use a monotonic deadline shared by all partial reads.
-/// If length > 0, reads exactly that many bytes. If length == 0, reads
-/// any available data (same as recv/2).
+/// A zero-length read returns one complete line in line mode, or whatever
+/// data is available in raw mode. A positive length requests an exact read.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
     ctx: *mut ProcessContext,
@@ -610,14 +610,41 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
         };
         Some(std::time::Instant::now() + std::time::Duration::from_millis(u64::from(ms)))
     };
+    let poll_only = timeout.as_small_int() == Some(0);
+    #[cfg(mio_supported)]
+    let self_pid = if !ctx.is_null() { unsafe { (*ctx).pid } } else { crate::process::ProcessId::new(0) };
+
+    if length == 0
+        && crate::socket::with_entry_opts(handle, |opts| opts.packet) == Some(PacketMode::Line)
+    {
+        #[cfg(mio_supported)]
+        {
+            let mut buf = Vec::new();
+            if let Some(result) = crate::socket::try_recv_line(handle, &mut buf, deadline, poll_only) {
+                return with_ctx_heap(ctx, |heap| crate::io_pool::io_result_to_term(heap, result).0);
+            }
+            return submit_to_reactor_and_wait(
+                ctx,
+                crate::reactor::PendingOp::RecvLine {
+                    pid: self_pid,
+                    stream_handle: handle,
+                    buf,
+                    deadline,
+                },
+            );
+        }
+        #[cfg(not(mio_supported))]
+        return submit_io_and_wait(ctx, Box::new(move || {
+            crate::socket::recv_passive_line(handle, deadline, poll_only)
+        }));
+    }
+
     #[cfg(not(mio_supported))]
     if let Some(deadline) = deadline {
-        let poll_only = timeout.as_small_int() == Some(0);
         return submit_io_and_wait(ctx, Box::new(move || {
             crate::socket::recv_with_deadline(handle, length, deadline, poll_only)
         }));
     }
-    let self_pid = if !ctx.is_null() { unsafe { (*ctx).pid } } else { crate::process::ProcessId::new(0) };
 
     if length > 0 {
         let len = length;
@@ -639,13 +666,13 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
                             });
                         }
                         // A zero-timeout poll drains all currently available chunks, not just 4096 bytes.
-                        if timeout.as_small_int() == Some(0) { continue; }
+                        if poll_only { continue; }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
                     Err(e) => return socket_error(ctx, io_error_to_atom_id(&e)),
                 }
                 if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
-                    crate::socket::restore_recv_buffer(handle, buf);
+                    crate::socket::restore_recv_buffer(handle, &buf);
                     return socket_error(ctx, global_atom_table().intern("timeout"));
                 }
                 return submit_to_reactor_and_wait(ctx, crate::reactor::PendingOp::RecvExact {
@@ -665,7 +692,6 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
             }));
         }
     } else {
-        // length == 0: read any available data (same as recv/2)
         #[cfg(mio_supported)]
         {
             match crate::socket::try_recv(handle) {

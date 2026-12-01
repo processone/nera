@@ -909,6 +909,8 @@ pub enum IoResult {
     Closed,
     /// A TCP receive deadline elapsed without completing the read.
     Timeout,
+    /// A framed receive exceeded its packet limit.
+    MessageTooLarge,
     /// I/O error.
     Err(std::io::Error),
 }

@@ -262,6 +262,7 @@ pub(crate) fn wake_process_with_result(pid: ProcessId, result: IoResult) {
 /// - `OkHandle(h)`  → `{ok, H}`  (small int)
 /// - `Closed`       → `{error, closed}`
 /// - `Timeout`      → `{error, timeout}`
+/// - `MessageTooLarge` → `{error, emsgsize}`
 /// - `Err(e)`       → `{error, Reason}` where Reason is a POSIX atom
 pub(crate) fn io_result_to_term(heap: &mut crate::heap::ProcessHeap, result: IoResult) -> ErlTerm {
     match result {
@@ -283,6 +284,10 @@ pub(crate) fn io_result_to_term(heap: &mut crate::heap::ProcessHeap, result: IoR
         IoResult::Timeout => heap.alloc_tuple(&[
             ErlTerm::atom(ATOM_ERROR),
             ErlTerm::atom(crate::atom_table::global_atom_table().intern("timeout")),
+        ]),
+        IoResult::MessageTooLarge => heap.alloc_tuple(&[
+            ErlTerm::atom(ATOM_ERROR),
+            ErlTerm::atom(crate::atom_table::global_atom_table().intern("emsgsize")),
         ]),
         IoResult::Err(e) => {
             let error_atom = ErlTerm::atom(ATOM_ERROR);

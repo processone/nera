@@ -84,9 +84,10 @@ platform and scope.
   incomplete last line at peer close, as BEAM does. Without the reactor, the
   active reader handles only one packet per activation and cannot report a
   close after a complete line without another activation. In `{packet, line}`
-  mode, a passive `gen_tcp:recv/2,3` returns every byte waiting, not one line.
-  The start of a line read in active mode is lost if the socket is then
-  re-armed or read passively before the line ends.
+  mode a passive `gen_tcp:recv/2,3` with length zero returns one complete line.
+  A positive length still requests that many bytes; BEAM rejects it with
+  `{error, einval}`. The start of a line read in active mode is lost if the
+  socket is then re-armed or read passively before the line ends.
 - **Late replies:** after a `gen_server:call` times out, the late reply still
   arrives in the caller's mailbox. OTP's process aliases prevent that, and
   Nera does not use them.
