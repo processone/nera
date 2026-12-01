@@ -1606,15 +1606,12 @@ impl IrBuilder {
             );
             self.patch_block_terminator(else_dispatch, Terminator::Jump(match_entry, vec![]));
         } else {
-            // No else clauses: raise {else_clause, Value}
-            self.emit_set_line(span);
-            let ec_atom = self.atom_id_for("else_clause");
-            let reason_atom = self.emit_const(Literal::Atom(ec_atom));
-            let reason_tuple = self.fresh_var();
-            self.emit(Instruction::MakeTuple(reason_tuple, vec![reason_atom, else_scrutinee]));
-            let exc_result = self.fresh_var();
-            self.emit(Instruction::RaiseException(exc_result, ExceptionClass::Error, reason_tuple));
-            self.set_raise_terminator(exc_result);
+            if is_tail {
+                self.set_terminator(Terminator::Return(else_scrutinee));
+            } else {
+                self.emit(Instruction::Move(result_var, else_scrutinee));
+                self.set_terminator(Terminator::Jump(join_block, vec![]));
+            }
             self.close_current_block();
         }
         self.match_contexts = outer_match_contexts;

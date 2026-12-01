@@ -2,6 +2,11 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Failed conditional matches in `maybe` without `else`
+
+- A failed `?=` in a native `maybe` block without `else` now returns the
+  unmatched value instead of raising `else_clause`, as on BEAM.
+
 ## Passive TCP receives return one line at a time
 
 - On a passive `{packet, line}` socket, `gen_tcp:recv(Socket, 0)` and its
