@@ -2,6 +2,13 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Passive TCP receives return one line at a time
+
+- On a passive `{packet, line}` socket, `gen_tcp:recv(Socket, 0)` and its
+  timeout form return one complete line, including `\n` or `\r\n`, even when
+  several lines are waiting. An unfinished line survives a timeout and is
+  discarded if the peer closes before completing it.
+
 ## Bare binary comprehension bodies match `erlc`
 
 - Bare calls, signed expressions, map literals, record literals and record

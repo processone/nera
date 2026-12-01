@@ -546,10 +546,18 @@ pub(crate) fn has_recv_buffer(handle: SocketHandle) -> bool {
     with_entry_opts(handle, |opts| !opts.recv_buffer.lock().is_empty()).unwrap_or(false)
 }
 
-fn consume_recv_buffer(handle: SocketHandle, dest: &mut [u8]) -> usize {
+fn consume_recv_buffer(handle: SocketHandle, dest: &mut [u8], packet: PacketMode) -> usize {
     with_entry_opts(handle, |opts| {
         let mut buffer = opts.recv_buffer.lock();
-        let n = dest.len().min(buffer.len());
+        let mut n = dest.len().min(buffer.len());
+        // Avoid pulling out and reinserting the queued tail on every line read.
+        if packet == PacketMode::Line {
+            n = buffer
+                .iter()
+                .take(n)
+                .position(|&b| b == b'\n')
+                .map_or(n, |i| i + 1);
+        }
         for (dest, byte) in dest.iter_mut().zip(buffer.drain(..n)) {
             *dest = byte;
         }
@@ -558,8 +566,16 @@ fn consume_recv_buffer(handle: SocketHandle, dest: &mut [u8]) -> usize {
 }
 
 pub(crate) fn recv_into(handle: SocketHandle, dest: &mut [u8]) -> io::Result<usize> {
+    recv_into_with_packet(handle, dest, PacketMode::Raw)
+}
+
+fn recv_into_with_packet(
+    handle: SocketHandle,
+    dest: &mut [u8],
+    packet: PacketMode,
+) -> io::Result<usize> {
     let stream = get_stream(handle)?;
-    let buffered = consume_recv_buffer(handle, dest);
+    let buffered = consume_recv_buffer(handle, dest, packet);
     if buffered > 0 {
         return Ok(buffered);
     }
@@ -716,7 +732,7 @@ pub(crate) fn consume_exact_fd(
     fd: std::os::unix::io::RawFd,
     dest: &mut [u8],
 ) -> io::Result<()> {
-    let mut offset = consume_recv_buffer(handle, dest);
+    let mut offset = consume_recv_buffer(handle, dest, PacketMode::Raw);
     while offset < dest.len() {
         let n = unsafe {
             libc::recv(
@@ -783,6 +799,101 @@ pub fn recv_line(stream_handle: SocketHandle) -> io::Result<Vec<u8>> {
     }
 }
 
+/// None means the nonblocking reader needs another readiness event. The
+/// partial line stays with that receive until it completes or times out.
+fn read_passive_line(
+    handle: SocketHandle,
+    line: &mut Vec<u8>,
+    deadline: Option<std::time::Instant>,
+    poll_only: bool,
+    mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
+) -> Option<crate::process::IoResult> {
+    use crate::process::IoResult;
+
+    let mut chunk = [0; 4096];
+    loop {
+        match read(&mut chunk) {
+            Ok(0) => return Some(IoResult::Closed),
+            Ok(n) => {
+                let bytes = &chunk[..n];
+                if let Some(newline) = bytes.iter().position(|&b| b == b'\n') {
+                    line.extend_from_slice(&bytes[..=newline]);
+                    if newline + 1 < n {
+                        restore_recv_buffer(handle, bytes[newline + 1..].to_vec());
+                    }
+                    return Some(IoResult::OkBytes(std::mem::take(line)));
+                }
+                line.extend_from_slice(bytes);
+                if poll_only {
+                    continue;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                if deadline.is_none_or(|at| std::time::Instant::now() < at) {
+                    return None;
+                }
+                break;
+            }
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => break,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                if poll_only {
+                    continue;
+                }
+            }
+            Err(e) => return Some(IoResult::Err(e)),
+        }
+        if deadline.is_some_and(|at| std::time::Instant::now() >= at) {
+            break;
+        }
+    }
+    restore_recv_buffer(handle, std::mem::take(line));
+    Some(IoResult::Timeout)
+}
+
+#[cfg(mio_supported)]
+pub(crate) fn try_recv_line(
+    handle: SocketHandle,
+    line: &mut Vec<u8>,
+    deadline: Option<std::time::Instant>,
+    poll_only: bool,
+) -> Option<crate::process::IoResult> {
+    read_passive_line(handle, line, deadline, poll_only, |chunk| {
+        recv_into_with_packet(handle, chunk, PacketMode::Line)
+    })
+}
+
+#[cfg(not(mio_supported))]
+pub(crate) fn recv_passive_line(
+    handle: SocketHandle,
+    deadline: Option<std::time::Instant>,
+    poll_only: bool,
+) -> crate::process::IoResult {
+    use crate::process::IoResult;
+
+    let stream = match get_stream(handle) {
+        Ok(stream) => stream,
+        Err(e) => return IoResult::Err(e),
+    };
+    let mut line = Vec::new();
+    let result = read_passive_line(handle, &mut line, deadline, poll_only, |chunk| {
+        if let Some(deadline) = deadline {
+            set_recv_deadline(&stream, deadline)?;
+        }
+        recv_into_with_packet(handle, chunk, PacketMode::Line)
+    })
+    .unwrap_or_else(|| {
+        // Blocking socket timeouts may report WouldBlock instead of TimedOut.
+        restore_recv_buffer(handle, line);
+        IoResult::Timeout
+    });
+    if deadline.is_some() {
+        if let Err(e) = clear_recv_deadline(&stream) {
+            return IoResult::Err(e);
+        }
+    }
+    result
+}
+
 /// Read exactly `length` bytes from a stream socket.
 pub fn recv_exact(stream_handle: SocketHandle, length: usize) -> io::Result<Vec<u8>> {
     struct SocketReader(SocketHandle);
@@ -792,6 +903,22 @@ pub fn recv_exact(stream_handle: SocketHandle, length: usize) -> io::Result<Vec<
         }
     }
     read_exact_bytes(&mut SocketReader(stream_handle), length)
+}
+
+#[cfg(not(mio_supported))]
+fn set_recv_deadline(stream: &TcpStream, deadline: std::time::Instant) -> io::Result<()> {
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    // std rejects a zero SO_RCVTIMEO; nonblocking mode implements the poll instead.
+    if remaining.is_zero() {
+        stream.set_nonblocking(true)
+    } else {
+        stream.set_read_timeout(Some(remaining))
+    }
+}
+
+#[cfg(not(mio_supported))]
+fn clear_recv_deadline(stream: &TcpStream) -> io::Result<()> {
+    stream.set_nonblocking(false).and_then(|_| stream.set_read_timeout(None))
 }
 
 #[cfg(not(mio_supported))]
@@ -808,14 +935,7 @@ pub(crate) fn recv_with_deadline(
     };
     let mut buf = Vec::new();
     let result = loop {
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        // std rejects a zero SO_RCVTIMEO; nonblocking mode implements the poll instead.
-        let setup = if remaining.is_zero() {
-            stream.set_nonblocking(true)
-        } else {
-            stream.set_read_timeout(Some(remaining))
-        };
-        if let Err(e) = setup { break IoResult::Err(e); }
+        if let Err(e) = set_recv_deadline(&stream, deadline) { break IoResult::Err(e); }
         let mut tmp = [0u8; 4096];
         let amount = if length == 0 { tmp.len() } else { (length - buf.len()).min(tmp.len()) };
         match recv_into(handle, &mut tmp[..amount]) {
@@ -838,7 +958,7 @@ pub(crate) fn recv_with_deadline(
             Err(e) => break IoResult::Err(e),
         }
     };
-    if let Err(e) = stream.set_nonblocking(false).and_then(|_| stream.set_read_timeout(None)) {
+    if let Err(e) = clear_recv_deadline(&stream) {
         return IoResult::Err(e);
     }
     result
@@ -1142,6 +1262,35 @@ mod tests {
         let eof = recv_line(handle);
         assert!(remove(handle));
         assert_eq!(eof.unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
+    }
+
+    #[test]
+    fn passive_line_preserves_binary_body_for_raw_recv() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        client
+            .write_all(b"VALUE cfg 0 6\r\n\x01\x00\n\xff\x02\x03\r\n")
+            .unwrap();
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+
+        #[cfg(mio_supported)]
+        let server = mio::net::TcpStream::from_std(server);
+        let handle = register(Socket::Stream(Arc::new(server))).unwrap();
+        // Line framing must leave the following binary body for a raw exact read.
+        #[cfg(mio_supported)]
+        let header = try_recv_line(handle, &mut Vec::new(), None, false).unwrap();
+        #[cfg(not(mio_supported))]
+        let header = recv_passive_line(handle, None, false);
+        let body = recv_exact(handle, 8);
+        assert!(remove(handle));
+
+        let crate::process::IoResult::OkBytes(header) = header else {
+            panic!("expected a complete header");
+        };
+        assert_eq!(header, b"VALUE cfg 0 6\r\n");
+        assert_eq!(body.unwrap(), b"\x01\x00\n\xff\x02\x03\r\n");
     }
 
     // ---------------------------------------------------------------

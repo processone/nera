@@ -108,6 +108,7 @@ pub enum PendingOp {
         pid: ProcessId,
         stream_handle: crate::socket::SocketHandle,
         buf: Vec<u8>,
+        deadline: Option<Instant>,
     },
     /// Waiting to write remaining bytes.
     Send {
@@ -121,7 +122,9 @@ pub enum PendingOp {
 impl PendingOp {
     fn deadline(&self) -> Option<Instant> {
         match self {
-            Self::Recv { deadline, .. } | Self::RecvExact { deadline, .. } => *deadline,
+            Self::Recv { deadline, .. }
+            | Self::RecvExact { deadline, .. }
+            | Self::RecvLine { deadline, .. } => *deadline,
             _ => None,
         }
     }
@@ -431,8 +434,8 @@ impl IoReactor {
             PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
             let pid = op.pid();
             let handle = op.socket_handle();
-            if let PendingOp::RecvExact { buf, .. } = op {
-                // A timed-out exact read must leave its consumed prefix for the next receive.
+            if let PendingOp::RecvExact { buf, .. } | PendingOp::RecvLine { buf, .. } = op {
+                // A timed-out framed read must leave its consumed prefix for the next receive.
                 crate::socket::restore_recv_buffer(handle, buf);
             }
             self.deregister_fd(handle);
@@ -909,95 +912,29 @@ impl IoReactor {
     }
 
     fn handle_recv_line(&mut self, token: Token) {
-        let op = match self.pending.remove(&token) {
-            Some(op) => op,
-            None => return,
+        let Some(PendingOp::RecvLine {
+            pid,
+            stream_handle,
+            mut buf,
+            deadline,
+        }) = self.pending.remove(&token)
+        else {
+            return;
         };
-        PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
-
-        if let PendingOp::RecvLine { pid, stream_handle, mut buf } = op {
-            // Hold Arc<TcpStream> alive so the fd cannot be closed/reused
-            // while we operate on the raw fd in the hot loop.
-            let stream = match crate::socket::get_stream(stream_handle) {
-                Ok(s) => s,
-                Err(e) => {
-                    self.deregister_fd(stream_handle);
-                    wake_process_with_result(pid, IoResult::Err(e));
-                    return;
-                }
-            };
-            let fd = {
-                use std::os::unix::io::AsRawFd;
-                stream.as_raw_fd()
-            };
-
-            // Peek + consume_exact using cached fd: peek to find newline,
-            // then consume_exact to guarantee all bytes are removed from kernel.
-            const MAX_LINE: usize = 300_000;
-            let mut peek_buf = [0u8; 4096];
-            loop {
-                match crate::socket::peek_recv_fd(stream_handle, fd, &mut peek_buf) {
-                    Ok(0) => {
-                        self.deregister_fd(stream_handle);
-                        if buf.is_empty() {
-                            let e = io::Error::new(io::ErrorKind::ConnectionAborted, "closed");
-                            wake_process_with_result(pid, IoResult::Err(e));
-                        } else {
-                            wake_process_with_result(pid, IoResult::OkBytes(buf));
-                        }
-                        return;
-                    }
-                    Ok(n) => {
-                        if let Some(pos) = peek_buf[..n].iter().position(|&b| b == b'\n') {
-                            // Leave bytes after this newline available for the next receive.
-                            match crate::socket::consume_exact_fd(stream_handle, fd, &mut peek_buf[..pos + 1]) {
-                                Ok(()) => {
-                                    buf.extend_from_slice(&peek_buf[..pos]);
-                                    if buf.last() == Some(&b'\r') {
-                                        buf.pop();
-                                    }
-                                    self.deregister_fd(stream_handle);
-                                    wake_process_with_result(pid, IoResult::OkBytes(buf));
-                                }
-                                Err(e) => {
-                                    self.deregister_fd(stream_handle);
-                                    wake_process_with_result(pid, IoResult::Err(e));
-                                }
-                            }
-                            return;
-                        }
-                        // No newline — consume_exact all peeked bytes, append to buf.
-                        match crate::socket::consume_exact_fd(stream_handle, fd, &mut peek_buf[..n]) {
-                            Ok(()) => {
-                                buf.extend_from_slice(&peek_buf[..n]);
-                            }
-                            Err(e) => {
-                                self.deregister_fd(stream_handle);
-                                wake_process_with_result(pid, IoResult::Err(e));
-                                return;
-                            }
-                        }
-                        if buf.len() >= MAX_LINE {
-                            self.deregister_fd(stream_handle);
-                            wake_process_with_result(pid, IoResult::OkBytes(buf));
-                            return;
-                        }
-                        // Continue looping — more data might be available.
-                    }
-                    Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        self.pending.insert(token, PendingOp::RecvLine {
-                            pid, stream_handle, buf,
-                        });
-                        PENDING_COUNT.fetch_add(1, Ordering::Relaxed);
-                        return;
-                    }
-                    Err(e) => {
-                        self.deregister_fd(stream_handle);
-                        wake_process_with_result(pid, IoResult::Err(e));
-                        return;
-                    }
-                }
-            }
+        if let Some(result) = crate::socket::try_recv_line(stream_handle, &mut buf, deadline, false) {
+            PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
+            self.deregister_fd(stream_handle);
+            wake_process_with_result(pid, result);
+        } else {
+            self.pending.insert(
+                token,
+                PendingOp::RecvLine {
+                    pid,
+                    stream_handle,
+                    buf,
+                    deadline,
+                },
+            );
         }
     }
 
