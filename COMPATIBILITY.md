@@ -87,7 +87,8 @@ passive `{packet, line}` socket. The unchanged native Linux x86_64 runtime
 returned `STATUS\r\nQUIT\n\n` in one binary. On Erlang/OTP 27.3.4.6,
 both `inet` and `socket` return three lines with their original terminators.
 The fixture also checks that a partial line survives a poll and a finite
-timeout, and that an unfinished tail at peer close returns `{error, closed}`.
+timeout, that a pending read completes when its line arrives, and that peer
+and local close return `{error, closed}` rather than an unfinished line.
 
 Reproduce with a freshly built runtime and compiler (Rust 1.100.0):
 
@@ -103,9 +104,15 @@ rm -rf "$beam_dir"
 ```
 
 Compare the printed receive results and the final `tcp_recv_line_ok` marker.
-This does not cover oversized packets, bytes already read in active mode, or
-positive lengths. Both BEAM backends reject a positive length with
-`{error, einval}` in line mode; Nera still requests an exact byte count.
+This comparison does not cover bytes already read in active mode or positive
+lengths. Both BEAM backends reject a positive length with `{error, einval}`
+in line mode; Nera still requests an exact byte count.
+
+`./target/release/nera test tcp_recv_line_limit -j 1 --timeout 30` checks
+Nera's separate size policy: a 300,000-byte line succeeds and a 300,001-byte
+unfinished line returns `{error, emsgsize}` without delivery. Switching to
+raw mode can recover the original bytes. BEAM's `inet` and `socket`
+backends already differ on large lines, so this is not a BEAM comparison.
 
 ## proc_lib startup failure regression
 

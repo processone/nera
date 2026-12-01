@@ -672,7 +672,7 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
                     Err(e) => return socket_error(ctx, io_error_to_atom_id(&e)),
                 }
                 if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
-                    crate::socket::restore_recv_buffer(handle, buf);
+                    crate::socket::restore_recv_buffer(handle, &buf);
                     return socket_error(ctx, global_atom_table().intern("timeout"));
                 }
                 return submit_to_reactor_and_wait(ctx, crate::reactor::PendingOp::RecvExact {

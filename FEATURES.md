@@ -406,9 +406,11 @@ CPU-bound process reductions. Active-mode sockets (`{active, once}`) deliver
 mode each complete line keeps its `"\r\n"` or `"\n"`, as on BEAM. Passive
 `gen_tcp:recv/2,3` with length zero returns one complete line at a time.
 A timeout preserves any incomplete line for the next receive; a passive
-line read discards an unfinished tail at peer close. On the reactor path,
-an active line socket sends `{tcp_closed, Socket}` at peer close without
-also delivering an unterminated tail.
+line read discards an unfinished tail at peer close. Lines longer than
+300,000 bytes including the terminator return `{error, emsgsize}` rather
+than a truncated line. Switch to raw mode to recover the buffered bytes.
+On the reactor path, an active line socket sends `{tcp_closed, Socket}` at
+peer close without also delivering an unterminated tail.
 On the mio reactor path, queued and in-flight registration commands keep the
 scheduler alive until registration completes or fails. This includes active
 TCP registration before any readiness event exists.

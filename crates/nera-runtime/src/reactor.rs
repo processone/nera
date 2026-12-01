@@ -120,6 +120,10 @@ pub enum PendingOp {
 }
 
 impl PendingOp {
+    fn completes_on_close(&self) -> bool {
+        matches!(self, Self::Accept { .. } | Self::RecvLine { .. })
+    }
+
     fn deadline(&self) -> Option<Instant> {
         match self {
             Self::Recv { deadline, .. }
@@ -436,7 +440,7 @@ impl IoReactor {
             let handle = op.socket_handle();
             if let PendingOp::RecvExact { buf, .. } | PendingOp::RecvLine { buf, .. } = op {
                 // A timed-out framed read must leave its consumed prefix for the next receive.
-                crate::socket::restore_recv_buffer(handle, buf);
+                crate::socket::restore_recv_buffer(handle, &buf);
             }
             self.deregister_fd(handle);
             wake_process_with_result(pid, IoResult::Timeout);
@@ -560,8 +564,12 @@ impl IoReactor {
                 // the poll, so we'd never get an event.  Wake the process
                 // with an error so it doesn't hang in IO_WAIT forever.
                 let pid = op.pid();
-                let result = if matches!(&op, PendingOp::Accept { .. })
-                    && crate::socket::get_listener(handle).is_err() {
+                let closed = match &op {
+                    PendingOp::Accept { .. } => crate::socket::get_listener(handle).is_err(),
+                    PendingOp::RecvLine { .. } => crate::socket::get_entry(handle).is_none(),
+                    _ => false,
+                };
+                let result = if closed {
                     IoResult::Closed
                 } else {
                     IoResult::Err(io::Error::new(e.kind(), format!("reactor register: {}", e)))
@@ -572,7 +580,7 @@ impl IoReactor {
         } else {
             // No fd available (socket already closed?). Don't register.
             let pid = op.pid();
-            let result = if matches!(&op, PendingOp::Accept { .. }) {
+            let result = if op.completes_on_close() {
                 IoResult::Closed
             } else {
                 IoResult::Err(io::Error::new(io::ErrorKind::NotFound, "socket fd not found"))
@@ -638,8 +646,8 @@ impl IoReactor {
         for tok in to_remove {
             let op = self.pending.remove(&tok).expect("pending socket operation");
             PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
-            if let PendingOp::Accept { pid, .. } = op {
-                wake_process_with_result(pid, IoResult::Closed);
+            if op.completes_on_close() {
+                wake_process_with_result(op.pid(), IoResult::Closed);
             }
         }
 
@@ -686,7 +694,11 @@ impl IoReactor {
                         self.handle_accept(tok);
                     }
                 } else {
-                    self.deregister_fd(op.socket_handle());
+                    let handle = op.socket_handle();
+                    if let PendingOp::RecvLine { buf, .. } = op {
+                        crate::socket::restore_recv_buffer(handle, &buf);
+                    }
+                    self.deregister_fd(handle);
                 }
             }
         }
@@ -887,7 +899,7 @@ impl IoReactor {
                             return;
                         }
                         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                            crate::socket::restore_recv_buffer(stream_handle, buf);
+                            crate::socket::restore_recv_buffer(stream_handle, &buf);
                             self.deregister_fd(stream_handle);
                             wake_process_with_result(pid, IoResult::Timeout);
                             return;
@@ -1256,6 +1268,38 @@ mod tests {
     }
 
     #[test]
+    fn canceled_passive_line_read_preserves_prefix() {
+        if crate::socket::isolate_socket_test("reactor::tests::canceled_passive_line_read_preserves_prefix") {
+            return;
+        }
+        use std::io::Write;
+        let (_handle, mut reactor) = active_registration_fixture();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let socket = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        let reader = ProcessId::new(1);
+        let token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
+        reactor.register_pending(token, PendingOp::RecvLine {
+            pid: reader,
+            stream_handle: socket,
+            buf: Vec::new(),
+            deadline: None,
+        });
+        peer.write_all(b"STATUS\r").unwrap();
+        drive_until(&mut reactor, |r| {
+            matches!(r.pending.get(&token), Some(PendingOp::RecvLine { buf, .. }) if buf == b"STATUS\r")
+        });
+
+        // The socket stays open when a reader other than the owner exits.
+        reactor.cancel_for_pid(reader);
+        let mut bytes = [0; 7];
+        let received = crate::socket::recv_into(socket, &mut bytes);
+        assert!(crate::socket::remove(socket));
+        assert_eq!(received.unwrap(), 7);
+        assert_eq!(&bytes, b"STATUS\r");
+    }
+
+    #[test]
     fn active_registration_is_pending_until_published() {
         if isolate_active_registration("active_registration_is_pending_until_published") { return; }
         let (handle, mut reactor) = active_registration_fixture();
@@ -1546,7 +1590,7 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         let mut events = Events::with_capacity(16);
         while !done(reactor) {
-            assert!(std::time::Instant::now() < deadline, "pending accept was never completed");
+            assert!(std::time::Instant::now() < deadline, "socket did not reach the expected reactor state");
             reactor.poll.poll(&mut events, Some(std::time::Duration::from_millis(10))).unwrap();
             for event in events.iter() {
                 reactor.handle_event(event.token());

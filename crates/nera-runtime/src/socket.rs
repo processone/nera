@@ -532,10 +532,13 @@ pub fn try_accept(listener_handle: SocketHandle) -> io::Result<SocketHandle> {
     Ok(stream_handle)
 }
 
-pub(crate) fn restore_recv_buffer(handle: SocketHandle, bytes: Vec<u8>) {
+pub(crate) fn restore_recv_buffer(handle: SocketHandle, bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
     with_entry_opts(handle, |opts| {
         let mut buffer = opts.recv_buffer.lock();
-        for byte in bytes.into_iter().rev() {
+        for &byte in bytes.iter().rev() {
             buffer.push_front(byte);
         }
     });
@@ -778,6 +781,8 @@ pub fn send(stream_handle: SocketHandle, data: &[u8]) -> io::Result<()> {
     (&*stream).write_all(data)
 }
 
+const MAX_LINE_BYTES: usize = 300_000;
+
 /// Read from a stream socket up to and including the next newline (`\n`).
 /// Keep the line terminator and discard an unterminated tail at EOF, as
 /// BEAM does. Safety limit: stops after 300,000 bytes to prevent unbounded
@@ -785,7 +790,6 @@ pub fn send(stream_handle: SocketHandle, data: &[u8]) -> io::Result<()> {
 pub fn recv_line(stream_handle: SocketHandle) -> io::Result<Vec<u8>> {
     let mut line = Vec::new();
     let mut byte = [0u8; 1];
-    const MAX_LINE: usize = 300_000;
 
     loop {
         let n = recv_into(stream_handle, &mut byte)?;
@@ -793,7 +797,7 @@ pub fn recv_line(stream_handle: SocketHandle) -> io::Result<Vec<u8>> {
             return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "closed"));
         }
         line.push(byte[0]);
-        if byte[0] == b'\n' || line.len() >= MAX_LINE {
+        if byte[0] == b'\n' || line.len() >= MAX_LINE_BYTES {
             return Ok(line);
         }
     }
@@ -812,18 +816,24 @@ fn read_passive_line(
 
     let mut chunk = [0; 4096];
     loop {
-        match read(&mut chunk) {
+        // Read at most one byte past the limit, including the line ending.
+        let amount = (MAX_LINE_BYTES + 1 - line.len()).min(chunk.len());
+        match read(&mut chunk[..amount]) {
             Ok(0) => return Some(IoResult::Closed),
             Ok(n) => {
                 let bytes = &chunk[..n];
-                if let Some(newline) = bytes.iter().position(|&b| b == b'\n') {
-                    line.extend_from_slice(&bytes[..=newline]);
-                    if newline + 1 < n {
-                        restore_recv_buffer(handle, bytes[newline + 1..].to_vec());
-                    }
+                let newline = bytes.iter().position(|&b| b == b'\n');
+                let end = newline.map_or(n, |i| i + 1);
+                line.extend_from_slice(&bytes[..end]);
+                if line.len() > MAX_LINE_BYTES {
+                    // A retry must not treat a suffix of the rejected line as a new packet.
+                    restore_recv_buffer(handle, line);
+                    return Some(IoResult::MessageTooLarge);
+                }
+                if newline.is_some() {
+                    restore_recv_buffer(handle, &bytes[end..]);
                     return Some(IoResult::OkBytes(std::mem::take(line)));
                 }
-                line.extend_from_slice(bytes);
                 if poll_only {
                     continue;
                 }
@@ -833,6 +843,9 @@ fn read_passive_line(
                     return None;
                 }
                 break;
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound && get_entry(handle).is_none() => {
+                return Some(IoResult::Closed);
             }
             Err(e) if e.kind() == io::ErrorKind::TimedOut => break,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {
@@ -846,7 +859,7 @@ fn read_passive_line(
             break;
         }
     }
-    restore_recv_buffer(handle, std::mem::take(line));
+    restore_recv_buffer(handle, line);
     Some(IoResult::Timeout)
 }
 
@@ -872,6 +885,9 @@ pub(crate) fn recv_passive_line(
 
     let stream = match get_stream(handle) {
         Ok(stream) => stream,
+        Err(e) if e.kind() == io::ErrorKind::NotFound && get_entry(handle).is_none() => {
+            return IoResult::Closed;
+        }
         Err(e) => return IoResult::Err(e),
     };
     let mut line = Vec::new();
@@ -883,7 +899,7 @@ pub(crate) fn recv_passive_line(
     })
     .unwrap_or_else(|| {
         // Blocking socket timeouts may report WouldBlock instead of TimedOut.
-        restore_recv_buffer(handle, line);
+        restore_recv_buffer(handle, &line);
         IoResult::Timeout
     });
     if deadline.is_some() {
@@ -946,12 +962,12 @@ pub(crate) fn recv_with_deadline(
                     break IoResult::OkBytes(std::mem::take(&mut buf));
                 }
                 if !poll_only && std::time::Instant::now() >= deadline {
-                    restore_recv_buffer(handle, std::mem::take(&mut buf));
+                    restore_recv_buffer(handle, &buf);
                     break IoResult::Timeout;
                 }
             }
             Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
-                restore_recv_buffer(handle, std::mem::take(&mut buf));
+                restore_recv_buffer(handle, &buf);
                 break IoResult::Timeout;
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -1028,6 +1044,27 @@ pub fn listener_local_addr(handle: SocketHandle) -> Option<std::net::SocketAddr>
         Socket::Listener(l) => l.local_addr().ok(),
         _ => None,
     }
+}
+
+/// The scheduler's other tests can shut down the process-global socket registry.
+#[cfg(test)]
+pub(crate) fn isolate_socket_test(test: &str) -> bool {
+    const CHILD: &str = "NERA_TEST_ISOLATED_SOCKET";
+    if std::env::var(CHILD).ok().as_deref() == Some(test) {
+        return false;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env(CHILD, test)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    true
 }
 
 #[cfg(test)]
@@ -1266,6 +1303,9 @@ mod tests {
 
     #[test]
     fn passive_line_preserves_binary_body_for_raw_recv() {
+        if isolate_socket_test("socket::tests::passive_line_preserves_binary_body_for_raw_recv") {
+            return;
+        }
         use std::io::Write;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let mut client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();

@@ -7,7 +7,8 @@ All notable milestones for the nera project are documented in this file.
 - On a passive `{packet, line}` socket, `gen_tcp:recv(Socket, 0)` and its
   timeout form return one complete line, including `\n` or `\r\n`, even when
   several lines are waiting. An unfinished line survives a timeout and is
-  discarded if the peer closes before completing it.
+  discarded if the peer closes before completing it. Lines above 300,000
+  bytes, including the terminator, return `{error, emsgsize}`.
 
 ## Bare binary comprehension bodies match `erlc`
 
