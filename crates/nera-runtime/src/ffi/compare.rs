@@ -156,19 +156,21 @@ pub(crate) unsafe fn compare_terms(a: ErlTerm, b: ErlTerm) -> i64 {
 pub(crate) const FLATMAP_MAX_KEYS: usize = 32;
 
 /// Pair indices of the map at `ptr` (header word pointer) in BEAM iteration
-/// order: maps of up to 32 keys iterate in ascending exact key order.
+/// order: maps of up to 32 keys iterate in ascending exact key order, except
+/// that atom keys follow `map_key_rank` among themselves.
 /// # Safety
 /// `ptr` must point at a live map with `npairs` complete pairs, unmoved by GC.
 pub(crate) unsafe fn map_iteration_order(ptr: *const u64, npairs: usize) -> Vec<usize> {
+    use crate::atom_table::map_key_rank;
     let mut order: Vec<usize> = (0..npairs).collect();
     if npairs > 1 && npairs <= FLATMAP_MAX_KEYS {
         order.sort_by(|&a, &b| {
             let ka = ErlTerm(*ptr.add(1 + a * 2));
             let kb = ErlTerm(*ptr.add(1 + b * 2));
-            // BEAM sorts flat-map atom keys by atom-table index (creation
-            // order), not by name; every other pair uses exact term order.
+            // BEAM sorts flat-map atom keys by atom-table index, not by
+            // name; every other pair uses exact term order.
             match (ka.as_atom_id(), kb.as_atom_id()) {
-                (Some(x), Some(y)) => x.cmp(&y),
+                (Some(x), Some(y)) => map_key_rank(x).cmp(&map_key_rank(y)),
                 _ => compare_terms_mode(ka, kb, true).cmp(&0),
             }
         });
