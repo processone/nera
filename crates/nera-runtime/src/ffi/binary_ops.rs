@@ -1284,7 +1284,7 @@ pub unsafe extern "C" fn nera_rt_float_to_binary(ctx: *mut ProcessContext, term:
     } else {
         return raise_error(ctx, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0);
     };
-    let s = format!("{:.20e}", val);
+    let s = crate::float_format::scientific(val, 20);
     with_ctx_heap(ctx, |heap| heap.alloc_binary_auto(s.as_bytes()).0)
 }
 
@@ -1363,7 +1363,7 @@ pub unsafe extern "C" fn nera_rt_float_to_binary_2(
     let s = if short {
         format_short_float(val)
     } else if let Some(d) = scientific {
-        format!("{:.prec$e}", val, prec = d)
+        crate::float_format::scientific(val, d)
     } else if let Some(d) = decimals {
         let s = format!("{:.prec$}", val, prec = d);
         if compact {
@@ -1374,7 +1374,7 @@ pub unsafe extern "C" fn nera_rt_float_to_binary_2(
         }
     } else {
         // Default: scientific notation with 20 decimal places.
-        format!("{:.20e}", val)
+        crate::float_format::scientific(val, 20)
     };
 
     with_ctx_heap(ctx, |heap| heap.alloc_binary_auto(s.as_bytes()).0)

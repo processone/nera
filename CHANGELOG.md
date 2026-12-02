@@ -2,6 +2,13 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `float_to_binary/1,2` exponents match BEAM
+
+- `float_to_binary/1` and `float_to_binary/2` with `[]` or `{scientific, N}`
+  write exponent signs and at least two digits, such as `e+15`, `e+00` and
+  `e-03`, instead of `e15`, `e0` and `e-3`.
+- `float_to_binary_text` checks the same output natively and on BEAM.
+
 ## Built-in atom keys of small maps iterate in BEAM's order
 
 - A map of up to 32 keys now lists its built-in atom keys as BEAM does:

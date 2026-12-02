@@ -505,6 +505,7 @@ These are automatically skipped by the runner and show up as SKIP in output.
 | `io_format.erl`     | io:format with ~w, ~p, ~s, ~n       | ~5         |
 | `io_format_printable_binary.erl` | Exact `~p` output for printable Latin-1 binaries alone and in lists and tuples, escapes, a sub-binary, numeric fallbacks and `~w`/`~lp` controls; same fixture on native and BEAM | 15 cases and stdout |
 | `float_text.erl` | BEAM float text for ~w/~p and float_to_list/1,2: shortest notation boundaries, signed and padded exponents, option ordering, rounding, size limits, badarg, direct/apply/fun calls and stdout completion; runs unchanged on native and BEAM | Table-driven |
+| `float_to_binary_text.erl` | BEAM exponent text for float_to_binary/1,2: signed exponents of at least two digits by default and with `{scientific, N}`, direct/apply/fun calls and stdout completion; runs unchanged on native and BEAM | Table-driven |
 | `io_lib_format.erl` | io_lib:format/2 directives          | ~8         |
 | `io_format_atom_quoting.erl` | Atoms quoted as OTP writes them under ~w, ~p, ~W and ~P: uppercase, empty and punctuated names, reserved words, escapes, Latin-1 letters, characters above 255 with and without ~t, nesting, field widths; io:format output matches; also run on BEAM | 36 |
 | `io_concurrent.erl` | Concurrent io:format from processes | ~4         |
