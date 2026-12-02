@@ -757,14 +757,16 @@ pub unsafe fn bif_list_to_integer(heap: &mut ProcessHeap, args: &[ErlTerm]) -> R
     }
 }
 
-/// `erlang:float_to_list/1,2` -- convert float to list of codepoints.
+/// Text of `erlang:float_to_list/1,2` and `erlang:float_to_binary/1,2`.
 ///
-/// Uses Erlang's default scientific notation format.
+/// BEAM formats both with one converter, so the list and the binary of one
+/// float and option list always hold the same characters. One argument uses
+/// twenty-decimal scientific notation.
 /// # Safety
 /// Every reachable input object must have the runtime layout and remain live,
 /// immutable and unmoved throughout this call, including externally owned
 /// storage. No moving GC or reentrant mutation may occur during graph access.
-pub unsafe fn bif_float_to_list(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<ErlTerm, ErlTerm> {
+pub(crate) unsafe fn float_conversion_text(args: &[ErlTerm]) -> Result<String, ErlTerm> {
     if args.is_empty() || args.len() > 2 {
         return Err(ErlTerm::atom(ATOM_BADARG));
     }
@@ -783,12 +785,18 @@ pub unsafe fn bif_float_to_list(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Res
     } else {
         return Err(ErlTerm::atom(ATOM_BADARG));
     };
-    let s = if args.len() == 2 {
-        crate::float_format::with_options(val, args[1])
-            .map_err(|()| ErlTerm::atom(ATOM_BADARG))?
+    if args.len() == 2 {
+        crate::float_format::with_options(val, args[1]).map_err(|()| ErlTerm::atom(ATOM_BADARG))
     } else {
-        crate::float_format::scientific(val, 20)
-    };
+        Ok(crate::float_format::scientific(val, 20))
+    }
+}
+
+/// `erlang:float_to_list/1,2` -- convert float to list of codepoints.
+/// # Safety
+/// As for [`float_conversion_text`].
+pub unsafe fn bif_float_to_list(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<ErlTerm, ErlTerm> {
+    let s = float_conversion_text(args)?;
     let codepoints: Vec<ErlTerm> = s.chars().map(|c| ErlTerm::small_int(c as i64)).collect();
     Ok(heap.alloc_list_from_slice(&codepoints))
 }

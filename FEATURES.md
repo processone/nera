@@ -255,7 +255,7 @@ Maintainers with OTP 29.0.4 installed can verify the catalogue with
 | halt/0,1            | ✅      | Immediate termination |
 | make_tuple/2,3      | ✅      |                       |
 | atom_to_binary/1,2  | ✅      | /1: UTF-8; /2: latin1, unicode or utf8; latin1 rejects characters above 255 |
-| float_to_binary/1,2 | ✅     | /2: [short], {decimals,N}, {scientific,N} |
+| float_to_binary/1,2 | ✅      | Same text and options as float_to_list/1,2 |
 | binary_to_atom/1,2  | ✅      | /2: latin1, unicode or utf8; 255-character limit |
 | round/1             | ✅      |                       |
 | trunc/1             | ✅      |                       |

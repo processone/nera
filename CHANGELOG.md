@@ -2,6 +2,22 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `float_to_binary/1,2` text matches BEAM
+
+- `float_to_binary/1` and scientific `float_to_binary/2` write exponent signs
+  and at least two digits, such as `e+15`, `e+00` and `e-03`, instead of
+  `e15`, `e0` and `e-3`.
+- `float_to_binary/2` now reads its options exactly as `float_to_list/2`
+  does, as on BEAM: the last `short`, `{decimals, N}` or `{scientific, N}`
+  option selects the format, a negative scientific precision means six
+  decimals, and fixed halves round away from zero (`1.25` with
+  `{decimals, 1}` is `1.3`).
+- Invalid options, `{decimals, N}` above 253, `{scientific, N}` above 249 and
+  text longer than 255 bytes raise `badarg` instead of being formatted or
+  ignored.
+- `float_to_binary_text` checks the same output and error assertions natively
+  and on BEAM.
+
 ## Built-in atom keys of small maps iterate in BEAM's order
 
 - A map of up to 32 keys now lists its built-in atom keys as BEAM does:
