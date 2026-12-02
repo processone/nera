@@ -758,7 +758,11 @@ order. Non-atom keys follow Erlang term order and match BEAM exactly
 (`tests/map_iteration_order.erl`, run on both). **Atom keys do not match BEAM
 yet:** BEAM orders them by atom-table index, which depends on the order in
 which erlc and the loader first saw each atom; Nera orders them by its own
-atom-table index (first appearance in the compiled program). On the Cowlib
+atom-table index (first appearance in the compiled program). Since
+2026-12-02 the 32 atoms that are built into Nera's runtime and that BEAM
+creates at startup, such as `false`, `true`, `error`, `undefined` and `ok`,
+are the exception: they iterate in the order OTP 29 gives them, before every
+other atom (`tests/map_builtin_atom_order.erl`, run on both). On the Cowlib
 2.22.0 example (`examples/cowlib_demo`) this fixes the HTTP/2 SETTINGS frame
 order, while the `set-cookie` attribute order, the HTTP/2 pseudo-header order
 and several printed map orders still differ from OTP 29.1.2. Maps of 33 or
