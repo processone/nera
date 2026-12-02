@@ -73,11 +73,14 @@ pub const ATOM_SYSTEM_LIMIT: u32 = 41;     // "system_limit"
 /// Number of built-in atoms: they hold the indices below it.
 const BUILTIN_COUNT: usize = 44;
 
-/// The built-in atoms that exist when BEAM starts, in the order of BEAM's
-/// atom table, read from an Erlang/OTP 29 boot. BEAM iterates the atom keys
-/// of a map of up to 32 keys in that order, so `false` comes before `true`
-/// and `error` before `ok`. BEAM creates the other built-ins, like every
-/// other atom of a program, when a module that names them is loaded.
+/// The built-in atoms that BEAM has before it loads a program, in the order
+/// of BEAM's atom table, read from a default Erlang/OTP 29 start. BEAM
+/// iterates the atom keys of a map of up to 32 keys in that order, so `false`
+/// comes before `true` and `error` before `ok`. BEAM compiles in the 29 up
+/// to `hibernate`; its preloaded modules create `enoent` and `emfile`, and a
+/// module loaded later during the start creates `enotconn`. The other
+/// built-ins have no stable place on BEAM: a module that names them creates
+/// them, in an order that depends on the program and on how BEAM is started.
 const BEAM_BOOT_ORDER: &[u32] = &[
     ATOM_FALSE,
     ATOM_TRUE,
@@ -140,8 +143,8 @@ const BUILTIN_MAP_KEY_RANK: [u8; BUILTIN_COUNT] = {
 };
 
 /// Where an atom sorts among the atom keys of a map of up to 32 keys, which
-/// BEAM iterates by atom-table index: built-ins in BEAM's order, then every
-/// other atom in creation order.
+/// BEAM iterates by atom-table index: the built-ins of `BEAM_BOOT_ORDER` in
+/// that order, then the other built-ins and every other atom by index.
 pub(crate) fn map_key_rank(id: u32) -> u32 {
     match BUILTIN_MAP_KEY_RANK.get(id as usize) {
         Some(&rank) => u32::from(rank),

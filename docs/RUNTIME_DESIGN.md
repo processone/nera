@@ -230,10 +230,11 @@ fall back to comparing the full names.
 
 Iteration over a map of up to 32 keys is the one place that follows indices:
 BEAM visits the atom keys of such a map by atom-table index, not by name.
-BEAM's indices for the atoms it creates at startup are fixed, `false` and
-`true` first. The 32 built-in atoms among them therefore iterate in BEAM's
-order, through a rank table beside the built-in indices (`map_key_rank`);
-every other atom iterates by its own index.
+The atoms BEAM has before it loads a program keep the same indices on every
+default start, `false` and `true` first. The 32 built-in atoms among them
+therefore iterate in BEAM's order among themselves, through a rank table
+beside the built-in indices (`map_key_rank`). The other built-in atoms and
+every program atom iterate after them, by their own index.
 
 ### 5.5 Future: Atom Limit
 

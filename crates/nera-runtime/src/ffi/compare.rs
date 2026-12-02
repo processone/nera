@@ -156,7 +156,8 @@ pub(crate) unsafe fn compare_terms(a: ErlTerm, b: ErlTerm) -> i64 {
 pub(crate) const FLATMAP_MAX_KEYS: usize = 32;
 
 /// Pair indices of the map at `ptr` (header word pointer) in BEAM iteration
-/// order: maps of up to 32 keys iterate in ascending exact key order.
+/// order: maps of up to 32 keys iterate in ascending exact key order, except
+/// that atom keys follow `map_key_rank` among themselves.
 /// # Safety
 /// `ptr` must point at a live map with `npairs` complete pairs, unmoved by GC.
 pub(crate) unsafe fn map_iteration_order(ptr: *const u64, npairs: usize) -> Vec<usize> {

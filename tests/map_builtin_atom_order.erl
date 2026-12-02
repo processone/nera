@@ -1,7 +1,7 @@
-%% EXPECT: map_builtin_atom_order_ok
+%% EXPECT: map_builtin_atom_order_ok #{false => 2,true => 1}
 %% Regression: on BEAM a map of up to 32 keys iterates its atom keys by
-%% atom-table index, and the atoms BEAM creates at startup have fixed
-%% indices: false, then true, and error long before ok. Natively those
+%% atom-table index, and the atoms BEAM has before it loads a program have
+%% fixed indices: false, then true, and error long before ok. Natively those
 %% built-in atoms were numbered in Nera's own order, so
 %% maps:keys(#{true => 1, false => 2}) returned [true, false], and values,
 %% to_list, fold, iterators, printing and term_to_binary listed true first.
@@ -18,8 +18,9 @@ test() ->
     [{false, 2}, {true, 1}] = maps:to_list(M),
     [{true, 1}, {false, 2}] = maps:fold(fun(K, V, Acc) -> [{K, V} | Acc] end, [], M),
     [{false, 2}, {true, 1}] = drain(maps:iterator(M)),
-    [{false, 20}, {true, 10}] = maps:to_list(maps:map(fun(_, V) -> V * 10 end, M)),
-    [{false, 2}, {true, 1}] = maps:to_list(maps:filter(fun(_, _) -> true end, M)),
+    [false, true] = visits(fun(Note) -> maps:map(fun(K, V) -> Note(K), V end, M) end),
+    [false, true] = visits(fun(Note) -> maps:filter(fun(K, _) -> Note(K), true end, M) end),
+    [false, true] = visits(fun(Note) -> maps:foreach(fun(K, _) -> Note(K) end, M) end),
     "#{false => 2,true => 1}" = lists:flatten(io_lib:format("~w", [M])),
     "#{false => 2,true => 1}" = lists:flatten(io_lib:format("~p", [M])),
     <<131, 116, 0, 0, 0, 2, 119, 5, "false", 97, 2, 119, 4, "true", 97, 1>> =
@@ -35,32 +36,50 @@ test() ->
     [false, true] = apply(maps, keys, [M]),
     [{false, 2}, {true, 1}] = (fun maps:to_list/1)(M),
 
-    %% The other built-in atoms that BEAM has at startup follow BEAM's order.
-    %% The first 29 of Startup are compiled into BEAM, in this relative order
-    %% from OTP 26 to 29; modules loaded during startup create the last three.
+    %% The other built-in atoms that BEAM has before it loads a program
+    %% follow BEAM's order.
     [error, ok] = maps:keys(id(#{ok => 1, error => 2})),
     [undefined, ok] = maps:keys(id(#{ok => 1, undefined => 2})),
     [infinity, normal, badarg] = maps:keys(id(#{badarg => 1, normal => 2, infinity => 3})),
-    Startup = [false, true, infinity, normal, error, undefined, 'DOWN', 'EXIT',
-               badarg, badarith, badmatch, closed, einval, fullsweep_after,
-               function_clause, kill, killed, max_heap_size, message_queue_len,
-               min_heap_size, monitor, noproc, ok, process, system_limit,
-               timeout_value, trap_exit, link, hibernate, enoent, emfile,
-               enotconn],
-    32 = length(Startup),
-    Startup = maps:keys(maps:from_list([{A, 0} || A <- lists:reverse(Startup)])),
+    %% All 32 of them, typed last first: an atom that BEAM only created for
+    %% this module would sort in the order typed here and fail the match.
+    %% BEAM compiles in the 29 up to hibernate, in this relative order in the
+    %% OTP 26 to 29 sources; modules it loads while starting create the rest.
+    LastFirst = [enotconn, emfile, enoent, hibernate, link, trap_exit,
+                 timeout_value, system_limit, process, ok, noproc, monitor,
+                 min_heap_size, message_queue_len, max_heap_size, killed, kill,
+                 function_clause, fullsweep_after, einval, closed, badmatch,
+                 badarith, badarg, 'EXIT', 'DOWN', undefined, error, normal,
+                 infinity, true, false],
+    32 = length(LastFirst),
+    Startup = lists:reverse(LastFirst),
+    Startup = maps:keys(maps:from_list([{A, 0} || A <- LastFirst])),
     Startup = maps:keys(maps:from_list([{A, 0} || A <- Startup])),
-    %% They come after other key types and before atoms created later, such
-    %% as eacces, which BEAM creates when this module is loaded.
+    %% They come after other key types and before atoms created later: the
+    %% atom only this module names, and eacces, a built-in that BEAM creates
+    %% after emfile however it is started.
     [1, false, true, error, undefined, ok, map_builtin_atom_order_last] =
         maps:keys(id(#{map_builtin_atom_order_last => 0, ok => 1, true => 3,
                        1 => 4, error => 2, false => 5, undefined => 6})),
-    [enotconn, eacces] = maps:keys(id(#{eacces => 1, enotconn => 2})),
-    io:format("map_builtin_atom_order_ok~n"),
+    [emfile, eacces] = maps:keys(id(#{eacces => 1, emfile => 2})),
+    io:format("map_builtin_atom_order_ok ~w~n", [M]),
     ok.
 
 drain(It) -> drain(maps:next(It), []).
 drain(none, Acc) -> lists:reverse(Acc);
 drain({K, V, Next}, Acc) -> drain(maps:next(Next), [{K, V} | Acc]).
+
+%% The keys Walk passes to its argument, in call order.
+visits(Walk) ->
+    Self = self(),
+    Ref = make_ref(),
+    Walk(fun(K) -> Self ! {Ref, K} end),
+    visited(Ref).
+
+visited(Ref) ->
+    receive
+        {Ref, K} -> [K | visited(Ref)]
+    after 0 -> []
+    end.
 
 id(X) -> X.

@@ -8,14 +8,17 @@ All notable milestones for the nera project are documented in this file.
   `maps:keys(#{true => 1, false => 2})` returns `[false, true]` and
   `maps:keys(#{ok => 1, error => 2})` returns `[error, ok]`. Natively `true`
   and `ok` came first.
-- This holds wherever such a map is walked: `maps:keys/1`, `values/1`,
-  `to_list/1`, `fold/3`, `map/2`, `filter/2`, iterators, `~w` and `~p`
-  printing and `term_to_binary/1`.
-- It covers the 32 atoms that are built into Nera's runtime and that BEAM
-  creates at startup, in the order Erlang/OTP 29 gives them, which begins
-  `false`, `true`, `infinity`, `normal`, `error`, `undefined`. Other atom
-  keys still follow the order in which the program first names them, which
-  can differ from BEAM.
+- This holds for `maps:keys/1`, `values/1`, `to_list/1`, `fold/3`, `map/2`,
+  `filter/2`, `foreach/2`, iterators, `io:format` and `io_lib:format` with
+  `~w` and `~p`, and `term_to_binary/1`.
+- It covers the 32 atoms that are built into Nera's runtime and that BEAM has
+  before it loads a program. They keep the order Erlang/OTP 29 gives them
+  among themselves, which begins `false`, `true`, `infinity`, `normal`,
+  `error`, `undefined`.
+- Other atom keys are unchanged and can still differ from BEAM: the 12 other
+  built-in atoms come next, then the program's atoms in the order of Nera's
+  atom table. BEAM places some of its own atoms, such as `timeout`, between
+  the built-in ones; natively they come after all of them.
 - The `map_builtin_atom_order` fixture checks this natively and on BEAM.
 
 ## Failed conditional matches in `maybe` without `else`
