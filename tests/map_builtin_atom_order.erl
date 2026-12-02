@@ -74,12 +74,12 @@ visits(Walk) ->
     Self = self(),
     Ref = make_ref(),
     Walk(fun(K) -> Self ! {Ref, K} end),
-    visited(Ref).
+    visited(Ref, []).
 
-visited(Ref) ->
+visited(Ref, Acc) ->
     receive
-        {Ref, K} -> [K | visited(Ref)]
-    after 0 -> []
+        {Ref, K} -> visited(Ref, [K | Acc])
+    after 0 -> lists:reverse(Acc)
     end.
 
 id(X) -> X.
