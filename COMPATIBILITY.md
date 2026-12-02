@@ -763,3 +763,12 @@ atom-table index (first appearance in the compiled program). On the Cowlib
 order, while the `set-cookie` attribute order, the HTTP/2 pseudo-header order
 and several printed map orders still differ from OTP 29.1.2. Maps of 33 or
 more keys iterate in insertion order; BEAM uses hash order there.
+
+Since 2026-12-02, 32 atoms that are built into Nera's runtime and that BEAM
+has before it loads a program, such as `false`, `true`, `error`, `undefined`
+and `ok`, iterate in the order OTP 29.1.2 gives them among themselves:
+`maps:keys(#{true => 1, false => 2})` is `[false, true]` on both
+(`tests/map_builtin_atom_order.erl`, run on both). Natively they still come
+before every other atom, while BEAM places some of its own atoms, such as
+`timeout`, between them: `#{timeout => 1, normal => 2}` lists `timeout` first
+on BEAM and `normal` first natively.

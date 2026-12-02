@@ -70,6 +70,88 @@ pub const ATOM_INFINITY: u32 = 42;
 pub const ATOM_TIMEOUT_VALUE: u32 = 43;
 pub const ATOM_SYSTEM_LIMIT: u32 = 41;     // "system_limit"
 
+/// Number of built-in atoms: they hold the indices below it.
+const BUILTIN_COUNT: usize = 44;
+
+/// The built-in atoms that BEAM has before it loads a program, in the order
+/// of BEAM's atom table, read from a default Erlang/OTP 29 start. BEAM
+/// iterates the atom keys of a map of up to 32 keys in that order, so `false`
+/// comes before `true` and `error` before `ok`. BEAM compiles in the 29 up
+/// to `hibernate`; its preloaded modules create `enoent` and `emfile`, and a
+/// module loaded later during the start creates `enotconn`. The other
+/// built-ins have no stable place on BEAM: a module that names them creates
+/// them, in an order that depends on the program and on how BEAM is started.
+const BEAM_BOOT_ORDER: &[u32] = &[
+    ATOM_FALSE,
+    ATOM_TRUE,
+    ATOM_INFINITY,
+    ATOM_NORMAL,
+    ATOM_ERROR,
+    ATOM_UNDEFINED,
+    ATOM_DOWN,
+    ATOM_EXIT_SIGNAL,
+    ATOM_BADARG,
+    ATOM_BADARITH,
+    ATOM_BADMATCH,
+    ATOM_CLOSED,
+    ATOM_EINVAL,
+    ATOM_FULLSWEEP_AFTER,
+    ATOM_FUNCTION_CLAUSE,
+    ATOM_KILL,
+    ATOM_KILLED,
+    ATOM_MAX_HEAP_SIZE,
+    ATOM_MESSAGE_QUEUE_LEN,
+    ATOM_MIN_HEAP_SIZE,
+    ATOM_MONITOR_OPT,
+    ATOM_NOPROC,
+    ATOM_OK,
+    ATOM_PROCESS,
+    ATOM_SYSTEM_LIMIT,
+    ATOM_TIMEOUT_VALUE,
+    ATOM_TRAP_EXIT,
+    ATOM_LINK,
+    ATOM_HIBERNATE,
+    ATOM_ENOENT,
+    ATOM_EMFILE,
+    ATOM_ENOTCONN,
+];
+
+/// Rank of each built-in atom among map keys: `BEAM_BOOT_ORDER` first, then
+/// the other built-ins by index. The ranks are a permutation of the built-in
+/// indices, so every built-in still precedes every atom created later.
+const BUILTIN_MAP_KEY_RANK: [u8; BUILTIN_COUNT] = {
+    const UNRANKED: u8 = u8::MAX;
+    let mut rank = [UNRANKED; BUILTIN_COUNT];
+    let mut next = 0;
+    let mut i = 0;
+    while i < BEAM_BOOT_ORDER.len() {
+        let id = BEAM_BOOT_ORDER[i] as usize;
+        assert!(rank[id] == UNRANKED, "an atom is listed twice in BEAM_BOOT_ORDER");
+        rank[id] = next;
+        next += 1;
+        i += 1;
+    }
+    let mut id = 0;
+    while id < BUILTIN_COUNT {
+        if rank[id] == UNRANKED {
+            rank[id] = next;
+            next += 1;
+        }
+        id += 1;
+    }
+    rank
+};
+
+/// Where an atom sorts among the atom keys of a map of up to 32 keys, which
+/// BEAM iterates by atom-table index: the built-ins of `BEAM_BOOT_ORDER` in
+/// that order, then the other built-ins and every other atom by index.
+pub(crate) fn map_key_rank(id: u32) -> u32 {
+    match BUILTIN_MAP_KEY_RANK.get(id as usize) {
+        Some(&rank) => u32::from(rank),
+        None => id,
+    }
+}
+
 /// Maximum number of atoms allowed. Matches the BEAM VM default.
 /// Atoms are never garbage-collected, so this prevents unbounded growth.
 pub const ATOM_LIMIT: u32 = 1_048_576;
@@ -233,7 +315,7 @@ impl AtomTable {
 
     /// Pre-register the standard built-in atoms at their well-known indices.
     pub fn register_builtins(&self) {
-        let builtins = [
+        let builtins: [&str; BUILTIN_COUNT] = [
             "ok",              // 0
             "error",           // 1
             "true",            // 2
