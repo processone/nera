@@ -113,9 +113,8 @@ fn decimals(value: f64, precision: usize) -> String {
     String::from_utf8(text).unwrap()
 }
 
-/// Format float_to_list/2 and float_to_binary/2 options. The last
-/// short/decimals/scientific option selects the format; compact affects
-/// only fixed conversion.
+/// Format float_to_list/2 options. The last short/decimals/scientific option
+/// selects the format; compact affects only fixed conversion.
 /// # Safety
 /// The option graph must be live, immutable and unmoved; no GC occurs here.
 pub(crate) unsafe fn with_options(

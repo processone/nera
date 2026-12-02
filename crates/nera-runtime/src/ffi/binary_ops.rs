@@ -2,6 +2,7 @@
 
 #![allow(unused_unsafe)]
 
+use crate::float_format::format_short_float;
 use crate::binary::BinaryData;
 use crate::binary::bit_copy::copy_bits;
 use crate::match_context::MatchContext;
@@ -1265,29 +1266,132 @@ pub unsafe extern "C" fn nera_rt_atom_to_binary_2(
     }
 }
 
-/// erlang:float_to_binary/1 — twenty-decimal scientific notation.
+/// erlang:float_to_binary/1 — convert float to binary using default formatting.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_float_to_binary(ctx: *mut ProcessContext, term: u64) -> u64 {
-    float_to_binary_with(ctx, &[ErlTerm(term)])
+    let val = if ErlTerm(term).is_boxed() {
+        unsafe {
+            let ptr = match ErlTerm(term).as_boxed_ptr() {
+                Some(p) => p,
+                None => return raise_error(ctx, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0),
+            };
+            let header = crate::term::BoxedHeader(*ptr);
+            if header.subtype() != crate::term::BOXED_FLOAT {
+                return raise_error(ctx, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0);
+            }
+            f64::from_bits(*ptr.add(1))
+        }
+    } else {
+        return raise_error(ctx, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0);
+    };
+    let s = crate::float_format::scientific(val, 20);
+    with_ctx_heap(ctx, |heap| heap.alloc_binary_auto(s.as_bytes()).0)
 }
 
-/// erlang:float_to_binary/2 — `short`, `compact`, `{decimals, N}` and
-/// `{scientific, N}`, exactly as `float_to_list/2` reads them.
+/// erlang:float_to_binary/2 — convert float to binary with formatting options.
+/// Supports: [short], [{decimals, N}], [{scientific, N}], [compact].
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_float_to_binary_2(
     ctx: *mut ProcessContext,
     term: u64,
     opts_term: u64,
 ) -> u64 {
-    float_to_binary_with(ctx, &[ErlTerm(term), ErlTerm(opts_term)])
+    let val = if ErlTerm(term).is_boxed() {
+        unsafe {
+            let ptr = match ErlTerm(term).as_boxed_ptr() {
+                Some(p) => p,
+                None => return raise_error(ctx, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0),
+            };
+            let header = crate::term::BoxedHeader(*ptr);
+            if header.subtype() != crate::term::BOXED_FLOAT {
+                return raise_error(ctx, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0);
+            }
+            f64::from_bits(*ptr.add(1))
+        }
+    } else {
+        return raise_error(ctx, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0);
+    };
+
+    // Parse options list to determine formatting.
+    // Options: short | compact | {decimals, N} | {scientific, N}
+    let mut short = false;
+    let mut compact = false;
+    let mut decimals: Option<usize> = None;
+    let mut scientific: Option<usize> = None;
+
+    let mut cur = ErlTerm(opts_term);
+    while !cur.is_nil() {
+        if let Some(cell_ptr) = cur.as_cons_ptr() {
+            let cell = unsafe { &*cell_ptr };
+            let hd = cell.head;
+            let tl = cell.tail;
+            // Check for atom options: short, compact
+            if let Some(atom_id) = hd.as_atom_id() {
+                if let Some(name) = global_atom_table().resolve(atom_id) {
+                    match name.as_str() {
+                        "short" => short = true,
+                        "compact" => compact = true,
+                        _ => {}
+                    }
+                }
+            }
+            // Check for tuple options: {decimals, N}, {scientific, N}
+            if hd.is_boxed() {
+                if let Some(ptr) = hd.as_boxed_ptr() {
+                    let header = unsafe { crate::term::BoxedHeader(*ptr) };
+                    if header.subtype() == crate::term::BOXED_TUPLE && header.arity() == 2 {
+                        let key = unsafe { ErlTerm(*ptr.add(1)) };
+                        let value = unsafe { ErlTerm(*ptr.add(2)) };
+                        if let (Some(kid), Some(n)) = (key.as_atom_id(), value.as_small_int()) {
+                            if let Some(kname) = global_atom_table().resolve(kid) {
+                                match kname.as_str() {
+                                    "decimals" if n >= 0 => decimals = Some(n as usize),
+                                    "scientific" if n >= 0 => scientific = Some(n as usize),
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            cur = tl;
+        } else {
+            break;
+        }
+    }
+
+    let s = if short {
+        format_short_float(val)
+    } else if let Some(d) = scientific {
+        crate::float_format::scientific(val, d)
+    } else if let Some(d) = decimals {
+        let s = format!("{:.prec$}", val, prec = d);
+        if compact {
+            // Remove trailing zeros after decimal point, but keep at least one digit
+            trim_trailing_zeros(&s)
+        } else {
+            s
+        }
+    } else {
+        // Default: scientific notation with 20 decimal places.
+        crate::float_format::scientific(val, 20)
+    };
+
+    with_ctx_heap(ctx, |heap| heap.alloc_binary_auto(s.as_bytes()).0)
 }
 
-/// Shared body of `float_to_binary/1,2`: the text of `float_to_list` with
-/// the same arguments, as a binary.
-unsafe fn float_to_binary_with(ctx: *mut ProcessContext, args: &[ErlTerm]) -> u64 {
-    match bif::float_conversion_text(args) {
-        Ok(text) => with_ctx_heap(ctx, |heap| heap.alloc_binary_auto(text.as_bytes()).0),
-        Err(reason) => raise_error(ctx, reason.0),
+/// Trim trailing zeros from a decimal number string, keeping at least one digit after the dot.
+fn trim_trailing_zeros(s: &str) -> String {
+    if let Some(dot_pos) = s.find('.') {
+        let trimmed = s.trim_end_matches('0');
+        // Keep at least one digit after the dot
+        if trimmed.len() <= dot_pos + 1 {
+            s[..dot_pos + 2].to_string()
+        } else {
+            trimmed.to_string()
+        }
+    } else {
+        s.to_string()
     }
 }
 
