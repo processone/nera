@@ -2,6 +2,19 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `catch Expr` as a call argument or tuple element
+
+- A bare `catch Expr` now compiles as the first argument of a call and as
+  the first element of a tuple, as `erlc` accepts: `id(catch error(badarg))`,
+  `F(catch throw(x))` and `{catch exit(e), 1}`. Natively these failed with
+  "expected ')', found 'catch'" or "expected '}', found 'catch'" and needed
+  extra parentheses, such as `id((catch X))`.
+- `nera fmt` removes those parentheses, so code it formatted now compiles.
+- A catch in a later argument or element, and list elements such as
+  `[catch error(x)]`, already compiled.
+- `catch_argument_element` checks call arguments, list and tuple elements
+  natively and on BEAM.
+
 ## A value thrown by a `gen_server` callback is its return value
 
 - When `handle_call/3`, `handle_cast/2` or `handle_info/2` throws a value,

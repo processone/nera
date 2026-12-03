@@ -55,7 +55,7 @@ and known differences from BEAM.
 | Try/catch/after                             | 🔶      | throw/error/exit; bound pattern variables compare with `=:=`; resumed outer handlers regression-tested (P0-1 repaired) |
 | Throw/exit/error                            | ✅      | Via ProcessContext status     |
 | Binary comprehensions                       | ✅      | List + pattern-sized binary generators; bodies of any bit length; non-bitstring bodies raise badarg; bad generator sources raise `{bad_generator, Term}`; non-boolean filters raise `{bad_filter, Value}` as in list comprehensions |
-| Catch expression                            | 🔶      | Immediate and resumed catch cases regression-tested (P0-1 repaired) |
+| Catch expression                            | 🔶      | Immediate and resumed catch cases regression-tested (P0-1 repaired); bare `catch Expr` as a call argument, list or tuple element |
 | Implicit string concatenation               | ✅      | Adjacent strings merged       |
 | Record index (#rec.field)                   | ✅      | Returns 1-based field index   |
 | Named funs (fun Name(...) -> ... end)       | ✅      | With self-recursion           |
