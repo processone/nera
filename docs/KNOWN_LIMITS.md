@@ -83,7 +83,9 @@ platform and scope.
   socket keeps each complete line's `"\r\n"` or `"\n"`. The reactor drops an
   incomplete last line at peer close, as BEAM does. Without the reactor, the
   active reader handles only one packet per activation and cannot report a
-  close after a complete line without another activation. In `{packet, line}`
+  close after a complete line without another activation. It also keeps
+  reading a line it has begun after `{active, false}` and delivers it as a
+  message. In `{packet, line}`
   mode a passive `gen_tcp:recv/2,3` with length zero returns one complete line.
   A positive length still requests that many bytes; BEAM rejects it with
   `{error, einval}`.
