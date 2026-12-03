@@ -96,6 +96,10 @@ pub struct SocketOpts {
     /// buffer into this buffer so the fd is no longer readable (preventing
     /// edge-triggered kqueue spin). On the next readability event, this
     /// buffer is prepended to newly read data before scanning for newline.
+    /// It stays apart from `recv_buffer` while the socket is active: the
+    /// reactor dispatches at once for retained bytes, which would spin on a
+    /// line that cannot complete yet. `requeue_line_buffer` moves it there
+    /// when active line reading stops.
     pub line_buffer: Vec<u8>,
     /// Retained read prefixes are shared across option snapshots, not copied with them.
     pub recv_buffer: Arc<Mutex<VecDeque<u8>>>,
@@ -536,12 +540,24 @@ pub(crate) fn restore_recv_buffer(handle: SocketHandle, bytes: &[u8]) {
     if bytes.is_empty() {
         return;
     }
-    with_entry_opts(handle, |opts| {
-        let mut buffer = opts.recv_buffer.lock();
-        for &byte in bytes.iter().rev() {
-            buffer.push_front(byte);
-        }
-    });
+    with_entry_opts(handle, |opts| push_front_recv_buffer(opts, bytes));
+}
+
+fn push_front_recv_buffer(opts: &SocketOpts, bytes: &[u8]) {
+    let mut buffer = opts.recv_buffer.lock();
+    for &byte in bytes.iter().rev() {
+        buffer.push_front(byte);
+    }
+}
+
+/// Only active line reads consult `line_buffer`. When they stop, its partial
+/// line must lead whatever reads next: a passive receive, raw mode or a
+/// later activation, as on BEAM.
+pub(crate) fn requeue_line_buffer(opts: &mut SocketOpts) {
+    let partial = std::mem::take(&mut opts.line_buffer);
+    if !partial.is_empty() {
+        push_front_recv_buffer(opts, &partial);
+    }
 }
 
 #[cfg(mio_supported)]

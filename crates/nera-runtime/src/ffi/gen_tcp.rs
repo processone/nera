@@ -922,6 +922,9 @@ pub unsafe extern "C" fn nera_rt_inet_setopts(
             if let Some(p) = new_packet {
                 opts.packet = p;
             }
+            if matches!(new_active, Some(ActiveMode::Passive)) || opts.packet != PacketMode::Line {
+                crate::socket::requeue_line_buffer(opts);
+            }
             if matches!(new_active, Some(ActiveMode::Passive)) {
                 opts.active = ActiveMode::Passive;
                 if opts.reactor_registered {
@@ -982,76 +985,75 @@ pub unsafe extern "C" fn nera_rt_inet_setopts(
                     let fd = stream.as_raw_fd();
 
                     if packet_mode == PacketMode::Line {
-                        // Line mode: peek for newline. If a complete line
-                        // is found, consume and deliver it inline (fast path).
-                        // If only partial data exists, consume it into the
-                        // per-socket line buffer so the kernel buffer drains
-                        // (preventing edge-triggered kqueue spin when the
-                        // reactor registers the fd).
+                        // Line mode: a partial line read by an earlier
+                        // activation starts this one. Consume bytes until a
+                        // newline completes the line and deliver it inline
+                        // (fast path). A partial line drains the kernel
+                        // buffer into the per-socket line buffer, preventing
+                        // edge-triggered kqueue spin when the reactor
+                        // registers the fd.
+                        let mut line = crate::socket::take_line_buffer(handle);
                         let mut peek_buf = [0u8; 4096];
-                        match crate::socket::peek_recv_fd(handle, fd, &mut peek_buf) {
-                            Ok(0) => {
-                                // Connection closed — fast path, no reactor involved
-                                deliver_tcp_closed_to_self(ctx, handle);
-                                crate::socket::set_active_local(handle, ActiveMode::Passive);
-                                fastpath_done = true;
-                            }
-                            Ok(n) => {
-                                if let Some(pos) = peek_buf[..n].iter().position(|&b| b == b'\n') {
-                                    // Complete line available — consume and deliver it
-                                    // with its "\n" or "\r\n" terminator, as BEAM does.
-                                    let line_len = pos + 1;
-                                    if crate::socket::consume_exact_fd(handle, fd, &mut peek_buf[..line_len]).is_ok() {
-                                        crate::reactor::COUNTER_SETOPTS_FASTPATH.fetch_add(
-                                            1, std::sync::atomic::Ordering::Relaxed,
-                                        );
-                                        deliver_tcp_data_to_self(ctx, handle, &peek_buf[..line_len]);
-                                        if active == ActiveMode::Once {
-                                            // Fast path once — no reactor involved
-                                            crate::socket::set_active_local(handle, ActiveMode::Passive);
-                                        } else {
-                                            // Continuous — set active and register for persistent readiness
-                                            crate::socket::set_active_local(handle, active);
-                                            crate::socket::mark_reactor_registered(handle, true);
-                                            if let Some(reactor) = crate::reactor::global_reactor() {
-                                                reactor.send_command(crate::reactor::ReactorCommand::RegisterActive {
-                                                    stream_handle: handle,
-                                                    controlling_pid,
-                                                });
-                                            }
-                                        }
-                                        fastpath_done = true;
+                        loop {
+                            match crate::socket::peek_recv_fd(handle, fd, &mut peek_buf) {
+                                Ok(0) => {
+                                    // BEAM discards an unterminated line at close.
+                                    line.clear();
+                                    deliver_tcp_closed_to_self(ctx, handle);
+                                    crate::socket::set_active_local(handle, ActiveMode::Passive);
+                                    fastpath_done = true;
+                                    break;
+                                }
+                                Ok(n) => {
+                                    let newline = peek_buf[..n].iter().position(|&b| b == b'\n');
+                                    let take = newline.map_or(n, |pos| pos + 1);
+                                    if crate::socket::consume_exact_fd(handle, fd, &mut peek_buf[..take]).is_err() {
+                                        // Fall through to the reactor.
+                                        break;
                                     }
-                                    // consume_exact failed — fall through to reactor
-                                } else {
-                                    // No complete line — consume the partial data
-                                    // into the line buffer so the kernel buffer
-                                    // drains (avoids kqueue spin on re-register).
-                                    let mut consume_buf = vec![0u8; n];
-                                    let _ = crate::socket::consume_exact_fd(handle, fd, &mut consume_buf);
-                                    crate::socket::set_line_buffer(handle, peek_buf[..n].to_vec());
-                                    // Register with reactor for more data.
-                                    crate::socket::set_active_local(handle, active);
-                                    crate::socket::mark_reactor_registered(handle, true);
-                                    if let Some(reactor) = crate::reactor::global_reactor() {
-                                        reactor.send_command(crate::reactor::ReactorCommand::RegisterActive {
-                                            stream_handle: handle,
-                                            controlling_pid,
-                                        });
+                                    line.extend_from_slice(&peek_buf[..take]);
+                                    if newline.is_none() {
+                                        continue;
+                                    }
+                                    // Deliver the line with its "\n" or "\r\n"
+                                    // terminator, as BEAM does.
+                                    crate::reactor::COUNTER_SETOPTS_FASTPATH.fetch_add(
+                                        1, std::sync::atomic::Ordering::Relaxed,
+                                    );
+                                    deliver_tcp_data_to_self(ctx, handle, &line);
+                                    line.clear();
+                                    if active == ActiveMode::Once {
+                                        // Fast path once — no reactor involved
+                                        crate::socket::set_active_local(handle, ActiveMode::Passive);
+                                    } else {
+                                        // Continuous — set active and register for persistent readiness
+                                        crate::socket::set_active_local(handle, active);
+                                        crate::socket::mark_reactor_registered(handle, true);
+                                        if let Some(reactor) = crate::reactor::global_reactor() {
+                                            reactor.send_command(crate::reactor::ReactorCommand::RegisterActive {
+                                                stream_handle: handle,
+                                                controlling_pid,
+                                            });
+                                        }
                                     }
                                     fastpath_done = true;
+                                    break;
+                                }
+                                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                                    // No complete line yet — the reactor registration
+                                    // below waits for more data.
+                                    break;
+                                }
+                                Err(e) => {
+                                    // Error — fast path, no reactor involved
+                                    deliver_tcp_error_to_self(ctx, handle, e);
+                                    crate::socket::set_active_local(handle, ActiveMode::Passive);
+                                    fastpath_done = true;
+                                    break;
                                 }
                             }
-                            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                                // No data — fall through to reactor registration
-                            }
-                            Err(e) => {
-                                // Error — fast path, no reactor involved
-                                deliver_tcp_error_to_self(ctx, handle, e);
-                                crate::socket::set_active_local(handle, ActiveMode::Passive);
-                                fastpath_done = true;
-                            }
                         }
+                        crate::socket::set_line_buffer(handle, line);
                     } else {
                         // Raw mode: try single read
                         let mut read_buf = [0u8; 4096];
