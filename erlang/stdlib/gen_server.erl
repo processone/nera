@@ -7,6 +7,7 @@
 %% - reply/2
 %% - handle_call, handle_cast, handle_info callbacks
 %% - terminate callback, optional as in OTP
+%% - a value a callback throws is read as its return value, as in OTP
 %% - a server that traps exits stops when its parent exits, as in OTP
 %%
 %% Not supported: sys protocol, code_change, format_status, hibernate.
@@ -163,7 +164,7 @@ flush_exit(Pid) ->
 loop(Parent, Mod, State) ->
     receive
         {'$gen_call', From, Request} ->
-            case Mod:handle_call(Request, From, State) of
+            case try_handle_call(Mod, Request, From, State) of
                 {reply, Reply, NewState} ->
                     reply(From, Reply),
                     loop(Parent, Mod, NewState);
@@ -181,7 +182,7 @@ loop(Parent, Mod, State) ->
                     do_terminate(Mod, Reason, NewState)
             end;
         {'$gen_cast', Msg} ->
-            case Mod:handle_cast(Msg, State) of
+            case try_dispatch(Mod, handle_cast, Msg, State) of
                 {noreply, NewState} ->
                     loop(Parent, Mod, NewState);
                 {noreply, NewState, _Timeout} ->
@@ -194,7 +195,7 @@ loop(Parent, Mod, State) ->
             %% in OTP; one that does not is stopped by the link itself.
             do_terminate(Mod, Reason, State);
         Info ->
-            case Mod:handle_info(Info, State) of
+            case try_dispatch(Mod, handle_info, Info, State) of
                 {noreply, NewState} ->
                     loop(Parent, Mod, NewState);
                 {noreply, NewState, _Timeout} ->
@@ -204,10 +205,31 @@ loop(Parent, Mod, State) ->
             end
     end.
 
-%% terminate/2 is optional, as in OTP.
+%% The try stays out of loop/3 so that its recursive calls remain tail calls.
+try_handle_call(Mod, Request, From, State) ->
+    try
+        Mod:handle_call(Request, From, State)
+    catch
+        throw:Return -> Return
+    end.
+
+try_dispatch(Mod, Callback, Msg, State) ->
+    try
+        Mod:Callback(Msg, State)
+    catch
+        throw:Return -> Return
+    end.
+
+%% terminate/2 is optional, as in OTP. Its value, returned or thrown, is
+%% ignored: the server exits with Reason.
 do_terminate(Mod, Reason, State) ->
     case lists:member({terminate, 2}, Mod:module_info(exports)) of
-        true -> Mod:terminate(Reason, State);
+        true ->
+            try
+                Mod:terminate(Reason, State)
+            catch
+                throw:_ -> ok
+            end;
         false -> ok
     end,
     case Reason of
@@ -228,7 +250,9 @@ call(ServerRef, Request, Timeout) ->
     Pid ! {'$gen_call', {self(), Ref}, Request},
     receive
         {Ref, Reply} ->
-            demonitor(Ref),
+            %% A server that stops right after replying may already have sent
+            %% 'DOWN'; drop it, as OTP does.
+            demonitor_flush(Ref),
             Reply;
         {'DOWN', Ref, process, _Pid, Reason} ->
             exit({Reason, {gen_server, call, [ServerRef, Request]}})
