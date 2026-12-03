@@ -531,6 +531,7 @@ rm -rf "$work"
 | `tcp_recv_line.erl` | Passive zero-length `gen_tcp:recv/2,3` keeps CRLF, LF and empty lines, retains a partial line across a poll and a measured finite wait, discards an unfinished tail at close, and wakes a waiting reader on line completion or local close; also runnable on BEAM | 4 cases |
 | `tcp_recv_line_limit.erl` | Passive line reads accept exactly 300,000 bytes, reject larger lines without returning a prefix, and preserve the rejected bytes for a raw read | Boundary and recovery |
 | `tcp_line_terminator.erl` | An active `{packet, line}` socket delivers each line with its `"\r\n"` or `"\n"`: `{active, once}` armed before the data arrives and while it is waiting, then a passive recv of the rest; `{active, true}` with several lines and empty lines in one write, and lines split across writes, one between `"\r"` and `"\n"`; a partial line completed by a later write; also run on BEAM | 5 cases |
+| `tcp_line_partial.erl` | Bytes of a line already read by an active `{packet, line}` socket start the next line after `{active, false}`: re-armed with `{active, once}`, read by a passive recv after `{active, once}` or `{active, true}`, read over two activations, and re-armed before the line ends; re-armed while still armed, just after the line ends (on ten connections); a later line arrives without the old start; after `{packet, raw}` a passive recv returns the start first; peer close still drops the unfinished line; also run on BEAM | 9 cases |
 
 ### OTP Behaviours
 
