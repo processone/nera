@@ -2,6 +2,18 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Active TCP lines keep their start across a mode change
+
+- When an active `{packet, line}` socket on the reactor path (macOS, Linux
+  and the BSDs) has read part of a line, those bytes now start the next
+  line, as on BEAM. This holds when the socket is set
+  `{active, false}` and then re-armed with `{active, once}`, or read with
+  `gen_tcp:recv(Socket, 0)`. Natively the line arrived without its start,
+  for example `<<"def\n">>` instead of `<<"abcdef\n">>`, and the missing
+  bytes could start a later line instead.
+- After `{packet, raw}`, a passive receive returns those bytes first.
+- The `tcp_line_partial` fixture checks this natively and on BEAM.
+
 ## `catch Expr` as a call argument or tuple element
 
 - A bare `catch Expr` now compiles as the first argument of a call and as
