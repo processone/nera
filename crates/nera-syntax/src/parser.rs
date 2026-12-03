@@ -1958,6 +1958,7 @@ impl<'src> Parser<'src> {
                 | Token::KwReceive
                 | Token::KwNot
                 | Token::KwBnot
+                | Token::KwCatch
                 | Token::KwFun
                 | Token::KwModule
                 | Token::KwExport
