@@ -114,6 +114,37 @@ unfinished line returns `{error, emsgsize}` without delivery. Switching to
 raw mode can recover the original bytes. BEAM's `inet` and `socket`
 backends already differ on large lines, so this is not a BEAM comparison.
 
+## Active TCP partial line regression
+
+`tests/tcp_line_partial.erl` checks bytes of a line that an active
+`{packet, line}` socket read before the line ended. On macOS arm64 with
+Erlang/OTP 29.1.2, both the `inet` and `socket` backends deliver
+`<<"abcdef\n">>` when `abc` was read actively, the socket was set
+`{active, false}`, and `def\n` arrived later: after re-arming with
+`{active, once}` and from a passive `gen_tcp:recv(Socket, 0)` alike.
+The unchanged native runtime returned `<<"def\n">>` in both cases, and the
+missing `abc` began the next line delivered. After `{packet, raw}`, BEAM
+returns `<<"abc">>` first; the unchanged runtime returned `<<"def\n">>`.
+With the fix, the native results match BEAM in all nine fixture cases,
+including a re-arm while the socket is still armed and peer close, where
+both drop the unfinished line.
+
+Reproduce with a freshly built runtime and compiler (Rust 1.100.0):
+
+```sh
+./target/release/nera test tcp_line_partial -j 1 --timeout 30
+beam_dir=$(mktemp -d)
+erlc -o "$beam_dir" tests/tcp_line_partial.erl
+for backend in inet socket; do
+    erl -kernel inet_backend "$backend" -noshell -pa "$beam_dir" \
+        -eval 'ok = tcp_line_partial:test(), halt().'
+done
+rm -rf "$beam_dir"
+```
+
+Every successful run prints `tcp_line_partial_ok`. The comparison covers the
+reactor path only; the reader used without the reactor was not run.
+
 ## proc_lib startup failure regression
 
 On macOS arm64 with Rust 1.99.0 and Erlang/OTP 29.1.2, the same
