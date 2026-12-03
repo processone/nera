@@ -2,6 +2,23 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## A value thrown by a `gen_server` callback is its return value
+
+- When `handle_call/3`, `handle_cast/2` or `handle_info/2` throws a value,
+  such as `throw({reply, Reply, State})` or `throw({noreply, State})`, the
+  `gen_server` now handles it as if the callback had returned it, as in OTP:
+  the caller gets its reply, and the server keeps running with the new state
+  or stops through `terminate/2`. Natively the throw ended the server with
+  `{{nocatch, Value}, Stacktrace}`, so the caller got that exit and later
+  calls got `noproc`.
+- A value thrown by `terminate/2` is ignored like a returned one, so the
+  server exits with its stop reason instead of `{{nocatch, Value}, Stacktrace}`.
+- `gen_server:call/2,3` now drops the `'DOWN'` message of a server that stops
+  right after it replies, as OTP does. Natively the caller kept it in its
+  mailbox.
+- An error or exit in a callback still ends the server, as before.
+- The new `gen_server_thrown_return` fixture runs natively and on BEAM.
+
 ## `float_to_binary/1,2` exponents match BEAM
 
 - `float_to_binary/1` and `float_to_binary/2` with `[]` or `{scientific, N}`
