@@ -55,6 +55,41 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "erlang", function: "min",   arity: 2, ffi_symbol: Some("nera_rt_min"), param_names: Some(&["First", "Second"]), spec: Some("-spec min(Term1, Term2) -> Minimum.") },
 
     // -------------------------------------------------------------------------
+    // erlang module — operators called as functions (erlang:'+'(1, 2),
+    // fun erlang:'+'/2). OTP 29 exports these 29; andalso and orelse are not
+    // functions. Each symbol is the runtime routine behind the operator.
+    // -------------------------------------------------------------------------
+    BifEntry { module: "erlang", function: "+",    arity: 1, ffi_symbol: Some("nera_rt_unary_plus"), param_names: None, spec: Some("-spec '+'(Number) -> number().") },
+    BifEntry { module: "erlang", function: "-",    arity: 1, ffi_symbol: Some("nera_rt_negate"),     param_names: None, spec: Some("-spec '-'(Number) -> number().") },
+    BifEntry { module: "erlang", function: "+",    arity: 2, ffi_symbol: Some("nera_rt_add"),        param_names: None, spec: Some("-spec '+'(Number1, Number2) -> number().") },
+    BifEntry { module: "erlang", function: "-",    arity: 2, ffi_symbol: Some("nera_rt_sub"),        param_names: None, spec: Some("-spec '-'(Number1, Number2) -> number().") },
+    BifEntry { module: "erlang", function: "*",    arity: 2, ffi_symbol: Some("nera_rt_mul"),        param_names: None, spec: Some("-spec '*'(Number1, Number2) -> number().") },
+    BifEntry { module: "erlang", function: "/",    arity: 2, ffi_symbol: Some("nera_rt_fdiv"),       param_names: None, spec: Some("-spec '/'(Number1, Number2) -> float().") },
+    BifEntry { module: "erlang", function: "div",  arity: 2, ffi_symbol: Some("nera_rt_int_div"),    param_names: None, spec: Some("-spec 'div'(Int1, Int2) -> integer().") },
+    BifEntry { module: "erlang", function: "rem",  arity: 2, ffi_symbol: Some("nera_rt_int_rem"),    param_names: None, spec: Some("-spec 'rem'(Int1, Int2) -> integer().") },
+    BifEntry { module: "erlang", function: "band", arity: 2, ffi_symbol: Some("nera_rt_band"),       param_names: None, spec: Some("-spec 'band'(Int1, Int2) -> integer().") },
+    BifEntry { module: "erlang", function: "bor",  arity: 2, ffi_symbol: Some("nera_rt_bor"),        param_names: None, spec: Some("-spec 'bor'(Int1, Int2) -> integer().") },
+    BifEntry { module: "erlang", function: "bxor", arity: 2, ffi_symbol: Some("nera_rt_bxor"),       param_names: None, spec: Some("-spec 'bxor'(Int1, Int2) -> integer().") },
+    BifEntry { module: "erlang", function: "bsl",  arity: 2, ffi_symbol: Some("nera_rt_bsl"),        param_names: None, spec: Some("-spec 'bsl'(Int, Shift) -> integer().") },
+    BifEntry { module: "erlang", function: "bsr",  arity: 2, ffi_symbol: Some("nera_rt_bsr"),        param_names: None, spec: Some("-spec 'bsr'(Int, Shift) -> integer().") },
+    BifEntry { module: "erlang", function: "bnot", arity: 1, ffi_symbol: Some("nera_rt_bnot"),       param_names: None, spec: Some("-spec 'bnot'(Int) -> integer().") },
+    BifEntry { module: "erlang", function: "not",  arity: 1, ffi_symbol: Some("nera_rt_bool_not"),   param_names: None, spec: Some("-spec 'not'(Bool) -> boolean().") },
+    BifEntry { module: "erlang", function: "and",  arity: 2, ffi_symbol: Some("nera_rt_bool_and"),   param_names: None, spec: Some("-spec 'and'(Bool1, Bool2) -> boolean().") },
+    BifEntry { module: "erlang", function: "or",   arity: 2, ffi_symbol: Some("nera_rt_bool_or"),    param_names: None, spec: Some("-spec 'or'(Bool1, Bool2) -> boolean().") },
+    BifEntry { module: "erlang", function: "xor",  arity: 2, ffi_symbol: Some("nera_rt_bool_xor"),   param_names: None, spec: Some("-spec 'xor'(Bool1, Bool2) -> boolean().") },
+    BifEntry { module: "erlang", function: "==",   arity: 2, ffi_symbol: Some("nera_rt_compare_eq"), param_names: None, spec: Some("-spec '=='(Term1, Term2) -> boolean().") },
+    BifEntry { module: "erlang", function: "/=",   arity: 2, ffi_symbol: Some("nera_rt_compare_neq"), param_names: None, spec: Some("-spec '/='(Term1, Term2) -> boolean().") },
+    BifEntry { module: "erlang", function: "=<",   arity: 2, ffi_symbol: Some("nera_rt_compare_lte"), param_names: None, spec: Some("-spec '=<'(Term1, Term2) -> boolean().") },
+    BifEntry { module: "erlang", function: "<",    arity: 2, ffi_symbol: Some("nera_rt_compare_lt"), param_names: None, spec: Some("-spec '<'(Term1, Term2) -> boolean().") },
+    BifEntry { module: "erlang", function: ">=",   arity: 2, ffi_symbol: Some("nera_rt_compare_gte"), param_names: None, spec: Some("-spec '>='(Term1, Term2) -> boolean().") },
+    BifEntry { module: "erlang", function: ">",    arity: 2, ffi_symbol: Some("nera_rt_compare_gt"), param_names: None, spec: Some("-spec '>'(Term1, Term2) -> boolean().") },
+    BifEntry { module: "erlang", function: "=:=",  arity: 2, ffi_symbol: Some("nera_rt_exact_eq"),   param_names: None, spec: Some("-spec '=:='(Term1, Term2) -> boolean().") },
+    BifEntry { module: "erlang", function: "=/=",  arity: 2, ffi_symbol: Some("nera_rt_exact_neq"),  param_names: None, spec: Some("-spec '=/='(Term1, Term2) -> boolean().") },
+    BifEntry { module: "erlang", function: "++",   arity: 2, ffi_symbol: Some("nera_rt_list_append"), param_names: None, spec: Some("-spec '++'(List1, Term) -> term().") },
+    BifEntry { module: "erlang", function: "--",   arity: 2, ffi_symbol: Some("nera_rt_list_subtract"), param_names: None, spec: Some("-spec '--'(List1, List2) -> list().") },
+    BifEntry { module: "erlang", function: "!",    arity: 2, ffi_symbol: Some("nera_rt_send_message"), param_names: None, spec: Some("-spec '!'(Dest, Msg) -> Msg.") },
+
+    // -------------------------------------------------------------------------
     // erlang module — list operations
     // -------------------------------------------------------------------------
     BifEntry { module: "erlang", function: "length", arity: 1, ffi_symbol: Some("nera_rt_length"), param_names: None, spec: Some("-spec length(List) -> non_neg_integer().") },

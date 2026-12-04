@@ -2,6 +2,27 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Operators called as `erlang` functions
+
+- The 29 operator functions that OTP 29's `erlang` module exports now work
+  natively, as on BEAM: `erlang:'+'(1, 2)` returns 3, and
+  `lists:foldl(fun erlang:'+'/2, 0, Xs)`, `apply(erlang, '+', [1, 2])` and a
+  computed `M:F(1, 2)` behave the same way. This covers the arithmetic,
+  bitwise, boolean, comparison, list (`'++'`, `'--'`) and send (`'!'`)
+  operators. Natively, a direct call failed to build with "unresolved
+  function `erlang:+/2`", and `apply/3` raised `undef`.
+- Arithmetic, boolean and comparison operator functions are accepted in
+  guards, such as `when erlang:'+'(X, 1) > 3`, and a guard where one raises
+  fails, as erlc allows. `'++'`, `'--'` and `'!'` stay illegal in guards.
+- A fun reference to a quoted function name, such as `fun erlang:'+'/2` or
+  `fun lists:'reverse'/1`, now names the function without its quotes.
+  Natively it failed to build, and `nera fmt` rewrote it to
+  `fun lists:'\'reverse\''/1`.
+- Editor completion after `erlang:` offers the operator functions and
+  inserts their names quoted, such as `'div'`, so the call parses.
+- `erlang_operator_functions` checks every operator function natively and on
+  BEAM.
+
 ## `list_to_float/1` is available natively
 
 - A module that calls `erlang:list_to_float/1` now builds natively instead

@@ -27,6 +27,27 @@ pub(super) fn spec_name_prefix(line: &str) -> Option<&str> {
     (!prefix.contains("->") && !prefix.contains('(')).then_some(prefix)
 }
 
+/// Completions for the built-ins of `module` whose names start with `prefix`.
+/// The inserted name is quoted when Erlang needs it: `erlang:div(` does not
+/// parse, `erlang:'div'(` does.
+pub(super) fn bif_remote_completions(module: &str, prefix: &str) -> Vec<CompletionItem> {
+    nera_ir::bif_table::BIF_TABLE
+        .iter()
+        .filter(|bif| bif.module == module && bif.function.starts_with(prefix))
+        .map(|bif| CompletionItem {
+            label: format!("{}/{}", bif.function, bif.arity),
+            kind: Some(CompletionItemKind::FUNCTION),
+            detail: Some(format!("{}:{}/{} (built-in)", bif.module, bif.function, bif.arity)),
+            insert_text: Some(if nera_syntax::token::atom_needs_quoting(bif.function) {
+                format!("'{}'", bif.function)
+            } else {
+                bif.function.to_string()
+            }),
+            ..Default::default()
+        })
+        .collect()
+}
+
 pub(super) fn doc_end_position(source: &str) -> Position {
     // `lines` omits the empty line after a trailing newline.
     if source.ends_with('\n') {
@@ -1761,17 +1782,7 @@ impl LanguageServer for NeraBackend {
                     }
                 }
                 // Also check BIF table for that module
-                for bif in nera_ir::bif_table::BIF_TABLE {
-                    if bif.module == mod_name && bif.function.starts_with(after_colon) {
-                        items.push(CompletionItem {
-                            label: format!("{}/{}", bif.function, bif.arity),
-                            kind: Some(CompletionItemKind::FUNCTION),
-                            detail: Some(format!("{}:{}/{} (built-in)", bif.module, bif.function, bif.arity)),
-                            insert_text: Some(bif.function.to_string()),
-                            ..Default::default()
-                        });
-                    }
-                }
+                items.extend(bif_remote_completions(mod_name, after_colon));
                 // Complete remote types when in type context
                 if in_type_context {
                     for key in idx.types.keys() {

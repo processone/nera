@@ -2908,9 +2908,7 @@ impl<'src> Parser<'src> {
     fn parse_fun_ref_component(&mut self) -> Result<Expr, ParseError> {
         match &self.tokens[self.pos].0 {
             Token::Atom | Token::QuotedAtom => {
-                let text = self.slice_at(self.pos).to_owned();
-                let id = self.intern(&text);
-                self.advance();
+                let id = self.expect_atom_name()?;
                 Ok(Expr::Atom(id, self.prev_span()))
             }
             Token::Variable => {
@@ -6075,6 +6073,34 @@ Example "name" \_test, 1.0.
         match &body[0] {
             Expr::FunRef(FunRefTarget::Remote(_, _, 1), _) => {}
             other => panic!("expected static Remote FunRef, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_fun_ref_unquotes_function_name() {
+        // `fun erlang:'+'/2` names the function `+`, as `erlang:'+'(1, 2)` does;
+        // keeping the quotes made it unresolvable and `nera fmt` re-quoted them.
+        let src = r#"
+            -module(test).
+            f(M) -> {fun erlang:'+'/2, fun M:'rem'/2}.
+        "#;
+        let (module, parser) = parse_ok(src);
+        let Expr::Tuple(elements, _) = &module.functions[0].clauses[0].body[0] else {
+            panic!("expected a tuple of fun references");
+        };
+        match &elements[0] {
+            Expr::FunRef(FunRefTarget::Remote(m, f, 2), _) => {
+                assert_eq!(resolve(&parser, *m), "erlang");
+                assert_eq!(resolve(&parser, *f), "+");
+            }
+            other => panic!("expected static Remote FunRef, got {:?}", other),
+        }
+        match &elements[1] {
+            Expr::FunRef(FunRefTarget::DynamicRemote(_, f, _), _) => match f.as_ref() {
+                Expr::Atom(id, _) => assert_eq!(resolve(&parser, *id), "rem"),
+                other => panic!("expected Atom for fun, got {:?}", other),
+            },
+            other => panic!("expected DynamicRemote FunRef, got {:?}", other),
         }
     }
 
