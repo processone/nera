@@ -51,7 +51,7 @@ and known differences from BEAM.
 | Block expressions (begin...end)             | ✅      |                               |
 | List comprehensions                         | ✅      | Generator patterns checked before filters/body; filters stop at the first `false`; a filter that is not a guard test and returns neither `true` nor `false` raises `{bad_filter, Value}`; keys/sizes read outer or earlier-generator inputs; a non-list source or improper tail raises `{bad_generator, Term}` |
 | Fun expressions (fun(...) -> ... end)       | ✅      | Closure capture includes head keys/sizes and nested callee expressions |
-| Fun references (fun F/A, fun M:F/A)         | ✅      | Local and remote; imported functions require `fun M:F/A`, as on BEAM |
+| Fun references (fun F/A, fun M:F/A)         | ✅      | Local and remote, including quoted names such as `fun erlang:'+'/2`; imported functions require `fun M:F/A`, as on BEAM |
 | Try/catch/after                             | 🔶      | throw/error/exit; bound pattern variables compare with `=:=`; resumed outer handlers regression-tested (P0-1 repaired) |
 | Throw/exit/error                            | ✅      | Via ProcessContext status     |
 | Binary comprehensions                       | ✅      | List + pattern-sized binary generators; bodies of any bit length; non-bitstring bodies raise badarg; bad generator sources raise `{bad_generator, Term}`; non-boolean filters raise `{bad_filter, Value}` as in list comprehensions |
@@ -268,6 +268,7 @@ Maintainers with OTP 29.0.4 installed can verify the catalogue with
 | binary_to_term/1    | ✅      | ETF v131 decoding; `badarg` for an infinite or NaN float |
 | size/1              | ✅      | Deprecated but common |
 | raise/3             | ✅      | Re-raise with trace; keeps its first 8 frames |
+| Operator functions  | ✅      | The 29 operators OTP 29 exports as functions, such as `erlang:'+'/1,2`, `'=:='/2`, `'++'/2` and `'!'/2`: direct, last, apply, variable module/function and fun reference calls; arithmetic, boolean and comparison ones in guards. A raised error's top stacktrace frame is the caller, as for the operator, not `erlang:'+'/2` as on BEAM |
 | process_info/1      | ✅      | All-info form         |
 
 process_info items supported: `registered_name`, `message_queue_len`,
