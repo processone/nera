@@ -520,7 +520,9 @@ fn validate_guard_call(
                     None => return,
                 };
 
-                if is_guard_bif(mod_name, fun_name, arity) {
+                if is_guard_bif(mod_name, fun_name, arity)
+                    || is_guard_operator_function(mod_name, fun_name, arity)
+                {
                     for arg in args {
                         validate_guard_expr(arg, atom_names, policy, diagnostics, records);
                     }
@@ -560,6 +562,25 @@ fn is_guard_bif(module: &str, function: &str, arity: u32) -> bool {
     GUARD_BIFS
         .iter()
         .any(|&(m, f, a)| m == module && f == function && a == arity)
+}
+
+/// Whether `module:function/arity` is an arithmetic, boolean or comparison
+/// operator called by name, such as `erlang:'+'(X, 1)`. OTP accepts these in
+/// guards only fully qualified; `++`, `--` and `!` stay illegal, as do
+/// unqualified or imported operator names.
+fn is_guard_operator_function(module: &str, function: &str, arity: u32) -> bool {
+    module == "erlang"
+        && match arity {
+            1 => matches!(function, "+" | "-" | "bnot" | "not"),
+            2 => matches!(
+                function,
+                "+" | "-" | "*" | "/" | "div" | "rem"
+                    | "band" | "bor" | "bxor" | "bsl" | "bsr"
+                    | "and" | "or" | "xor"
+                    | "==" | "/=" | "=<" | "<" | ">=" | ">" | "=:=" | "=/="
+            ),
+            _ => false,
+        }
 }
 
 /// Emit a generic "illegal guard expression" error.

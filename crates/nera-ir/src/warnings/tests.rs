@@ -2857,6 +2857,40 @@ fn legal_guard_remote_erlang_bif() {
     );
 }
 
+/// OTP 29's erlc accepts arithmetic, boolean and comparison operators called
+/// as erlang functions in guards, and rejects the list and send operators and
+/// andalso, which is not a function.
+#[test]
+fn guard_operator_functions_follow_otp() {
+    let guard_errors = |test: &str| {
+        let src = format!("-module(test).\n-export([f/1]).\nf(X) when {test} -> ok.\n");
+        let (module, names) = parse_module(&src);
+        analyze_module(&module, &names, None)
+            .iter()
+            .filter(|w| w.code.as_deref() == Some("illegal_guard_expr"))
+            .count()
+    };
+    for legal in [
+        "erlang:'+'(X, 1) > 3",
+        "erlang:'-'(X) > 0",
+        "erlang:'/'(X, 2) > 0",
+        "erlang:'bnot'(X) > 0",
+        "erlang:'not'(X)",
+        "erlang:'and'(X, true)",
+        "erlang:'=:='(X, 1)",
+    ] {
+        assert_eq!(guard_errors(legal), 0, "{legal} should be legal in a guard");
+    }
+    for illegal in [
+        "erlang:'++'(X, []) == []",
+        "erlang:'--'(X, []) == []",
+        "erlang:'!'(X, a) == a",
+        "erlang:'andalso'(X, true)",
+    ] {
+        assert_eq!(guard_errors(illegal), 1, "{illegal} should be illegal in a guard");
+    }
+}
+
 #[test]
 fn legal_guard_comparison_with_tuple() {
     let src = r#"

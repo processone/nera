@@ -1,6 +1,9 @@
 use super::*;
 use super::diagnostics::convert_diagnostic;
-use super::handlers::{collect_expr_folds, collect_attribute_folds, doc_end_position, spec_name_prefix};
+use super::handlers::{
+    bif_remote_completions, collect_expr_folds, collect_attribute_folds, doc_end_position,
+    spec_name_prefix,
+};
 use super::util::{
     extract_variable_name, extract_mismatch_names, extract_function_name_arity,
     find_line_after_module_attr, find_include_at_offset, find_export_entry_at_offset,
@@ -2586,6 +2589,20 @@ foo(_, _) -> ok.
     #[test]
     fn callback_completion_context_detected() {
         assert_eq!(spec_name_prefix("-callback hand"), Some("hand"));
+    }
+
+    #[test]
+    fn bif_completion_quotes_operator_names() {
+        // `erlang:div(7, 2)` does not parse; the operator function is `erlang:'div'(7, 2)`.
+        let insert_text = |prefix: &str, label: &str| {
+            bif_remote_completions("erlang", prefix)
+                .into_iter()
+                .find(|item| item.label == label)
+                .and_then(|item| item.insert_text)
+        };
+        assert_eq!(insert_text("d", "div/2").as_deref(), Some("'div'"));
+        assert_eq!(insert_text("=", "=:=/2").as_deref(), Some("'=:='"));
+        assert_eq!(insert_text("e", "element/2").as_deref(), Some("element"));
     }
 
     #[test]
