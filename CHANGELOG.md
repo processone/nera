@@ -6,12 +6,12 @@ All notable milestones for the nera project are documented in this file.
 
 - A module that calls `erlang:list_to_float/1` now builds natively instead
   of failing with "unresolved function `erlang:list_to_float/1`".
-- It reads the same text as BEAM: `list_to_float("1.5")` returns `1.5`, a
-  `,` radix reads like a `.`, and the text ends at a NUL. Text without
-  digits on both sides of the radix, such as `"1"`, `".5"` or `"1_0.0"`, a
-  value beyond the float range such as `"1.0e309"`, and an argument that is
+- It reads the same text as BEAM: `list_to_float("1.5")` returns `1.5`,
+  `"1,5"` also returns `1.5`, and the text ends at a NUL. Other text, such
+  as `"1"`, `".5"` or `"1_0.0"`, a value beyond the float range such as
+  `"1.0e309"`, digits beyond it before a `,` radix, and an argument that is
   not a list of bytes raise `badarg`. A value below the float range, such as
-  `"1.0e-400"`, returns `0.0`.
+  `"1.0e-400"`, returns a zero of its sign.
 - `list_to_float_text` checks this natively and on BEAM through direct,
   `apply` and fun reference calls.
 
