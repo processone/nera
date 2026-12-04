@@ -95,6 +95,60 @@ pub unsafe extern "C" fn nera_rt_list_to_integer(ctx: *mut ProcessContext, term:
     }
 }
 
+/// erlang:list_to_float/1 — every element must be a byte, as BEAM copies the
+/// whole list into a C string before parsing it with `parse_float_text`.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_list_to_float(ctx: *mut ProcessContext, term: u64) -> u64 {
+    let mut bytes = Vec::new();
+    let mut cursor = ErlTerm(term);
+    while let Some(ptr) = cursor.as_cons_ptr() {
+        match unsafe { (*ptr).head.as_small_int() } {
+            Some(byte @ 0..=255) => bytes.push(byte as u8),
+            _ => return raise_badarg(ctx),
+        }
+        cursor = unsafe { (*ptr).tail };
+    }
+    if !cursor.is_nil() { return raise_badarg(ctx); }
+    match parse_float_text(&bytes) {
+        Some(value) => with_ctx_heap(ctx, |heap| heap.alloc_float(value).0),
+        None => raise_badarg(ctx),
+    }
+}
+
+/// Reads text with the grammar of BEAM's `sys_chars_to_double`: an optional
+/// sign, digits, a `.` or `,` radix, digits and an optional exponent, with
+/// nothing around them. BEAM reads the text as a C string, so it ends at the
+/// first NUL byte. A value beyond the float range is `None`; one below it
+/// becomes a subnormal or zero, as `strtod` returns it.
+pub(crate) fn parse_float_text(text: &[u8]) -> Option<f64> {
+    let end = text.iter().position(|&byte| byte == 0).unwrap_or(text.len());
+    let text = &text[..end];
+    let mut at = 0;
+    let digits = |at: &mut usize| {
+        let start = *at;
+        while text.get(*at).is_some_and(u8::is_ascii_digit) { *at += 1; }
+        *at > start
+    };
+    if matches!(text.first(), Some(b'+' | b'-')) { at += 1; }
+    if !digits(&mut at) { return None; }
+    let radix = at;
+    if !matches!(text.get(radix), Some(b'.' | b',')) { return None; }
+    at += 1;
+    if !digits(&mut at) { return None; }
+    if matches!(text.get(at), Some(b'e' | b'E')) {
+        at += 1;
+        if matches!(text.get(at), Some(b'+' | b'-')) { at += 1; }
+        if !digits(&mut at) { return None; }
+    }
+    if at != text.len() { return None; }
+    let mut text = text.to_vec();
+    text[radix] = b'.';
+    // Rust's parser rounds correctly like strtod and saturates a long
+    // exponent to infinity or zero instead of failing.
+    let value: f64 = std::str::from_utf8(&text).ok()?.parse().ok()?;
+    value.is_finite().then_some(value)
+}
+
 /// erlang:float_to_list/1
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_float_to_list(ctx: *mut ProcessContext, term: u64) -> u64 {
