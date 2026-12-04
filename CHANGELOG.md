@@ -18,6 +18,8 @@ All notable milestones for the nera project are documented in this file.
   `fun lists:'reverse'/1`, now names the function without its quotes.
   Natively it failed to build, and `nera fmt` rewrote it to
   `fun lists:'\'reverse\''/1`.
+- Editor completion after `erlang:` offers the operator functions and
+  inserts their names quoted, such as `'div'`, so the call parses.
 - `erlang_operator_functions` checks every operator function natively and on
   BEAM.
 
