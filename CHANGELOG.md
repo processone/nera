@@ -2,6 +2,16 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `fun erlang:throw/1` builds natively
+
+- A fun reference to `throw`, such as `fun erlang:throw/1` or
+  `fun M:throw/1`, now builds natively, as erlc accepts it, and calling the
+  fun throws its argument. Natively it failed to build with "unexpected
+  token: expected atom, variable, integer, or '(', found 'throw'".
+- `throw_fun_ref` checks the plain and quoted names, a computed module,
+  `fun throw/1`, and calls through `apply/2` and `lists:map/2`, natively and
+  on BEAM.
+
 ## Operators called as `erlang` functions
 
 - The 29 operator functions that OTP 29's `erlang` module exports now work
