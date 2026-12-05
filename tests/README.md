@@ -508,6 +508,7 @@ These are automatically skipped by the runner and show up as SKIP in output.
 |---------------------|-------------------------------------|------------|
 | `io_format.erl`     | io:format with ~w, ~p, ~s, ~n       | ~5         |
 | `io_format_printable_binary.erl` | Exact `~p` output for printable Latin-1 binaries alone and in lists and tuples, escapes, a sub-binary, numeric fallbacks and `~w`/`~lp` controls; same fixture on native and BEAM | 15 cases and stdout |
+| `io_format_printable_list.erl` | Exact `~p` output for printable Latin-1 lists: escapes, the printable range edges, numeric fallbacks for other codes, improper lists and non-integers, nesting in lists, tuples and maps, and `~tp`/`~lp`/`~w` controls; same fixture on native and BEAM | 33 cases and stdout |
 | `float_text.erl` | BEAM float text for ~w/~p and float_to_list/1,2: shortest notation boundaries, signed and padded exponents, option ordering, rounding, size limits, badarg, direct/apply/fun calls and stdout completion; runs unchanged on native and BEAM | Table-driven |
 | `float_to_binary_text.erl` | BEAM exponent text for float_to_binary/1,2: signed exponents of at least two digits by default and with `{scientific, N}`, direct/apply/fun calls and stdout completion; runs unchanged on native and BEAM | Table-driven |
 | `io_lib_format.erl` | io_lib:format/2 directives          | ~8         |
@@ -525,6 +526,9 @@ erlc -o "$work" tests/io_format_printable_binary.erl
 erl +S 1 -noshell -pa "$work" -eval 'ok = io_format_printable_binary:test(), halt().'
 rm -rf "$work"
 ```
+
+The printable list regression `io_format_printable_list` runs the same way and
+must print `io_format_printable_list_ok`.
 
 ### Sockets
 
