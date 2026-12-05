@@ -344,9 +344,8 @@ unsafe fn render(fmt: &str, args: &[ErlTerm]) -> Result<String, ()> {
                     return Err(());
                 }
                 let term = argument(args, &mut index)?;
-                // ~tp can interpret UTF-8 binaries, so do not quote them as Latin-1.
-                if strings && !unicode {
-                    bif::format_term_with_binary_strings(term)
+                if strings {
+                    bif::format_term_with_strings(term, unicode)
                 } else {
                     bif::format_term_as(term, unicode)
                 }
