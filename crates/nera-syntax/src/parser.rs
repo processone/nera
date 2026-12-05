@@ -2907,7 +2907,13 @@ impl<'src> Parser<'src> {
     /// Accepts: atom, variable, integer, or parenthesized expression.
     fn parse_fun_ref_component(&mut self) -> Result<Expr, ParseError> {
         match &self.tokens[self.pos].0 {
-            Token::Atom | Token::QuotedAtom => {
+            // `throw`, `true` and `false` are lexed as keywords but Erlang does
+            // not reserve them, so they name functions, as in
+            // `fun erlang:throw/1`. `maybe` and `else` stay out: OTP 27 and
+            // later reserve them.
+            tok if matches!(tok, Token::Atom | Token::QuotedAtom)
+                || self.is_callable_keyword(tok) =>
+            {
                 let id = self.expect_atom_name()?;
                 Ok(Expr::Atom(id, self.prev_span()))
             }
