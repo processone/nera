@@ -6,12 +6,12 @@ All notable milestones for the nera project are documented in this file.
 
 - `io:format/2` and `io_lib:format/2` with `~p` or `~tp` now write a list as
   a double-quoted string when BEAM does: `"abc"` instead of `[97,98,99]`, and
-  `"hi\n"` instead of `[104,105,10]`. A list qualifies when every element is
-  a printable Latin-1 code (32 to 126 or 160 to 255) or `\n`, `\r`, `\t`,
-  `\v`, `\b`, `\f` or `\e`, which print escaped, as do `"` and `\`. Lists
-  inside tuples, maps and other lists are judged one by one. Any other
-  element, such as 7, 127, 256 or an atom, keeps the list numeric, and `~lp`
-  and `~w` still write lists numerically.
+  `"hi\n"` instead of `[104,105,10]`. A nonempty list qualifies when every
+  element is a printable Latin-1 code (32 to 126 or 160 to 255) or `\n`,
+  `\r`, `\t`, `\v`, `\b`, `\f` or `\e`, which print escaped, as do `"` and
+  `\`. Lists inside tuples, maps and other lists are judged one by one. Any
+  other element, such as 7, 127, 256 or an atom, keeps the list numeric, and
+  `~lp` and `~w` still write lists numerically.
 - `io_format_printable_list` checks this natively and on BEAM.
 
 ## `fun erlang:throw/1` builds natively

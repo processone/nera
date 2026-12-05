@@ -1296,7 +1296,8 @@ unsafe fn format_term_inner(term: ErlTerm, style: TermStyle) -> String {
 }
 
 /// Format a cons-cell chain as an Erlang list: `[1,2,3]` for proper
-/// lists or `[1,2|3]` for improper lists.
+/// lists or `[1,2|3]` for improper lists, or as `"abc"` when the style
+/// writes printable lists as strings.
 /// # Safety
 /// Source graphs obey the enclosing BIF live, immutable, unmoved input contract.
 unsafe fn format_list(term: ErlTerm, style: TermStyle) -> String {

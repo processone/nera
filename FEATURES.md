@@ -310,10 +310,10 @@ by default). For example, `~.3f` prints `0.019` for `0.019`, while `~5w ~w`
 prints `    a b` for `[a,b]`. Malformed fields and missing/extra arguments raise
 `badarg` before stdout output. `~p` fields consume their arguments but do not
 implement pretty-printer line wrapping/indentation. `~p` and `~tp` write a
-proper list as a string, as OTP does with its default Latin-1 printable range,
-when every element is a code from 32 to 126 or 160 to 255, or `\n`, `\r`,
-`\t`, `\v`, `\b`, `\f` or `\e`: `[104,105,10]` prints as `"hi\n"`, while
-`[104,105,7]` and `[8364]` stay numeric. Plain `~p` also quotes nonempty
+nonempty proper list as a string, as OTP does with its default Latin-1
+printable range, when every element is a code from 32 to 126 or 160 to 255,
+or `\n`, `\r`, `\t`, `\v`, `\b`, `\f` or `\e`: `[104,105,10]` prints as
+`"hi\n"`, while `[104,105,7]` and `[8364]` stay numeric. Plain `~p` also quotes nonempty
 printable Latin-1 binaries as `<<"abc">>`. Both apply inside other terms.
 Empty binaries, binaries containing nonprintable bytes, and partial-byte
 bitstrings keep their numeric form. `~lp` disables both, and `~w` writes
