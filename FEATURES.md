@@ -308,8 +308,8 @@ widths for left adjustment. Term/integer overflow prints stars; string fields
 truncate/pad; floats use decimal precision and BEAM-style rounding (six digits
 by default). For example, `~.3f` prints `0.019` for `0.019`, while `~5w ~w`
 prints `    a b` for `[a,b]`. Malformed fields and missing/extra arguments raise
-`badarg` before stdout output. `~p` fields consume their arguments but do not
-implement pretty-printer line wrapping/indentation. `~p` and `~tp` write a
+`badarg` before stdout output. `~p` and `~P` fields consume their arguments but
+do not implement pretty-printer line wrapping/indentation. `~p` and `~tp` write a
 nonempty proper list as a string, as OTP does with its default Latin-1
 printable range, when every element is a code from 32 to 126 or 160 to 255,
 or `\n`, `\r`, `\t`, `\v`, `\b`, `\f` or `\e`: `[104,105,10]` prints as

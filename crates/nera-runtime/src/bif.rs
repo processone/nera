@@ -1127,7 +1127,7 @@ fn format_binary_string(bytes: &[u8]) -> Option<String> {
 
 /// Write a proper list as a double-quoted string when every element is a
 /// printable Latin-1 code, as OTP's pretty printer does under the default
-/// `+pc latin1` printable range for both `~p` and `~tp`.
+/// `+pc latin1` printable range for `~p`, `~tp`, `~P` and `~tP`.
 /// # Safety
 /// Source graphs obey the enclosing BIF live, immutable, unmoved input contract.
 unsafe fn format_list_string(term: ErlTerm) -> Option<String> {

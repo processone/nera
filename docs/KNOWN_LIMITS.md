@@ -115,8 +115,8 @@ These are real differences from the BEAM that we have reproduced.
   BEAM-compatible. Process and reference identities are local to each runtime.
 - `~p`, `~tp`, `~P` and `~tP` write printable Latin-1 lists as strings, and
   plain `~p` quotes printable Latin-1 binaries as `<<"b">>`. Unlike BEAM,
-  `~tp` and `~P` still render those binaries numerically, and `~p` does not
-  wrap long terms.
+  `~tp` and `~P` still render those binaries numerically, and `~p` and `~P`
+  do not wrap long terms.
 
 ## Reliability and performance
 
