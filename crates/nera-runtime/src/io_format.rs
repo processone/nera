@@ -355,7 +355,15 @@ unsafe fn render(fmt: &str, args: &[ErlTerm]) -> Result<String, ()> {
                 let term = argument(args, &mut index)?;
                 let depth = argument(args, &mut index)?.as_small_int().ok_or(())?;
                 term_field(
-                    bif::format_term_limited(term, depth, false, unicode),
+                    bif::format_term_limited(
+                        term,
+                        depth,
+                        bif::LimitedStyle {
+                            pretty: false,
+                            unicode,
+                            list_strings: false,
+                        },
+                    ),
                     width,
                     precision,
                     pad,
@@ -368,7 +376,15 @@ unsafe fn render(fmt: &str, args: &[ErlTerm]) -> Result<String, ()> {
                 }
                 let term = argument(args, &mut index)?;
                 let depth = argument(args, &mut index)?.as_small_int().ok_or(())?;
-                bif::format_term_limited(term, depth, true, unicode)
+                bif::format_term_limited(
+                    term,
+                    depth,
+                    bif::LimitedStyle {
+                        pretty: true,
+                        unicode,
+                        list_strings: strings,
+                    },
+                )
             }
             's' => {
                 let term = argument(args, &mut index)?;

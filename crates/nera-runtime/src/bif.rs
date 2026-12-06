@@ -1393,39 +1393,55 @@ unsafe fn format_boxed(term: ErlTerm, style: TermStyle) -> String {
     }
 }
 
-/// Format a term with a depth limit, as `~W` (`pretty = false`) or `~P`
-/// (`pretty = true`) do. A negative depth is unlimited. Terms deeper than
-/// the limit become `...`, following OTP's `io_lib:write/2` for `~W` and
-/// `io_lib_pretty` for `~P`; the two differ only for maps. Both retain
-/// numeric binary rendering. `unicode` is the `t` modifier.
+/// How `~W` and `~P` write a term within its depth limit.
+#[derive(Clone, Copy)]
+pub(crate) struct LimitedStyle {
+    /// `~P`, following `io_lib_pretty`, rather than `~W`, following
+    /// `io_lib:write/2`.
+    pub(crate) pretty: bool,
+    /// The `t` modifier: keep atom characters above 255 unescaped.
+    pub(crate) unicode: bool,
+    /// Write printable Latin-1 lists as strings, as `~P` does without the
+    /// `l` modifier.
+    pub(crate) list_strings: bool,
+}
+
+/// Format a term with a depth limit, as `~W` and `~P` do. A negative depth
+/// is unlimited. Terms deeper than the limit become `...`, following OTP's
+/// `io_lib:write/2` for `~W` and `io_lib_pretty` for `~P`; the two differ for
+/// maps and, with `list_strings`, for printable lists. Both retain numeric
+/// binary rendering.
 /// # Safety
 /// Source graphs obey the enclosing BIF live, immutable, unmoved input contract.
-pub(crate) unsafe fn format_term_limited(
-    term: ErlTerm,
-    depth: i64,
-    pretty: bool,
-    unicode: bool,
-) -> String {
+pub(crate) unsafe fn format_term_limited(term: ErlTerm, depth: i64, style: LimitedStyle) -> String {
     let mut out = String::new();
-    write_limited(&mut out, term, depth, pretty, unicode);
+    write_limited(&mut out, term, depth, style);
     out
 }
 
 /// # Safety
 /// Source graphs obey the enclosing BIF live, immutable, unmoved input contract.
-unsafe fn write_limited(out: &mut String, term: ErlTerm, depth: i64, pretty: bool, unicode: bool) {
+unsafe fn write_limited(out: &mut String, term: ErlTerm, depth: i64, style: LimitedStyle) {
     if depth == 0 {
         out.push_str("...");
         return;
     }
     let below = depth.saturating_sub(1);
     if let Some(cell) = term.as_cons_ptr() {
+        // io_lib_pretty's printable_list/4 rejects only depth 1; at any other
+        // depth a printable list is written whole, however long it is.
         if depth == 1 {
             out.push_str("[...]");
             return;
         }
+        if style.list_strings {
+            if let Some(text) = format_list_string(term) {
+                out.push_str(&text);
+                return;
+            }
+        }
         out.push('[');
-        write_limited(out, (*cell).head, below, pretty, unicode);
+        write_limited(out, (*cell).head, below, style);
         let (mut tail, mut d) = ((*cell).tail, below);
         loop {
             if tail.is_nil() {
@@ -1437,12 +1453,12 @@ unsafe fn write_limited(out: &mut String, term: ErlTerm, depth: i64, pretty: boo
             }
             if let Some(next) = tail.as_cons_ptr() {
                 out.push(',');
-                write_limited(out, (*next).head, d.saturating_sub(1), pretty, unicode);
+                write_limited(out, (*next).head, d.saturating_sub(1), style);
                 tail = (*next).tail;
                 d = d.saturating_sub(1);
             } else {
                 out.push('|');
-                write_limited(out, tail, d.saturating_sub(1), pretty, unicode);
+                write_limited(out, tail, d.saturating_sub(1), style);
                 break;
             }
         }
@@ -1450,7 +1466,7 @@ unsafe fn write_limited(out: &mut String, term: ErlTerm, depth: i64, pretty: boo
         return;
     }
     let Some(ptr) = term.as_boxed_ptr() else {
-        out.push_str(&format_term_as(term, unicode));
+        out.push_str(&format_term_as(term, style.unicode));
         return;
     };
     let header = BoxedHeader(*ptr);
@@ -1462,7 +1478,7 @@ unsafe fn write_limited(out: &mut String, term: ErlTerm, depth: i64, pretty: boo
                 return;
             }
             out.push('{');
-            write_limited(out, ErlTerm(*ptr.add(1)), below, pretty, unicode);
+            write_limited(out, ErlTerm(*ptr.add(1)), below, style);
             let mut d = below;
             for i in 1..arity {
                 if d == 1 {
@@ -1470,14 +1486,14 @@ unsafe fn write_limited(out: &mut String, term: ErlTerm, depth: i64, pretty: boo
                     break;
                 }
                 out.push(',');
-                write_limited(out, ErlTerm(*ptr.add(1 + i)), d.saturating_sub(1), pretty, unicode);
+                write_limited(out, ErlTerm(*ptr.add(1 + i)), d.saturating_sub(1), style);
                 d = d.saturating_sub(1);
             }
             out.push('}');
         }
         BOXED_MAP if arity > 0 => {
             if depth == 1 {
-                out.push_str(if pretty { "#{...}" } else { "#{}" });
+                out.push_str(if style.pretty { "#{...}" } else { "#{}" });
                 return;
             }
             out.push_str("#{");
@@ -1496,12 +1512,12 @@ unsafe fn write_limited(out: &mut String, term: ErlTerm, depth: i64, pretty: boo
                 if n > 0 {
                     out.push(',');
                 }
-                write_limited(out, ErlTerm(*ptr.add(1 + i * 2)), below, pretty, unicode);
+                write_limited(out, ErlTerm(*ptr.add(1 + i * 2)), below, style);
                 out.push_str(" => ");
-                write_limited(out, ErlTerm(*ptr.add(2 + i * 2)), below, pretty, unicode);
+                write_limited(out, ErlTerm(*ptr.add(2 + i * 2)), below, style);
                 left = left.saturating_sub(1);
             }
-            if cut || (!pretty && left == 1) {
+            if cut || (!style.pretty && left == 1) {
                 out.push_str(",...");
             }
             out.push('}');
@@ -1533,7 +1549,7 @@ unsafe fn write_limited(out: &mut String, term: ErlTerm, depth: i64, pretty: boo
             }
             out.push_str(">>");
         }
-        _ => out.push_str(&format_term_as(term, unicode)),
+        _ => out.push_str(&format_term_as(term, style.unicode)),
     }
 }
 
