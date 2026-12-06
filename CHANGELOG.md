@@ -2,6 +2,17 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `~P` writes printable lists as strings
+
+- `io:format/2` and `io_lib:format/2` with `~P` or `~tP` now write a
+  printable list as a double-quoted string when BEAM does:
+  `io:format("~P", ["hi\n", 5])` prints `"hi\n"` instead of `[104,105,10]`.
+  The list qualifies as it does under `~p`. It is written whole whenever more
+  than one level of depth remains, and as `[...]` at depth 1, so
+  `["abc","def","ghi"]` at depth 3 prints `["abc",[...]|...]`. `~lP` and `~W`
+  still write lists numerically.
+- `io_format_depth_printable_list` checks this natively and on BEAM.
+
 ## `~p` writes printable lists as strings
 
 - `io:format/2` and `io_lib:format/2` with `~p` or `~tp` now write a list as

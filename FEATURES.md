@@ -308,8 +308,8 @@ widths for left adjustment. Term/integer overflow prints stars; string fields
 truncate/pad; floats use decimal precision and BEAM-style rounding (six digits
 by default). For example, `~.3f` prints `0.019` for `0.019`, while `~5w ~w`
 prints `    a b` for `[a,b]`. Malformed fields and missing/extra arguments raise
-`badarg` before stdout output. `~p` fields consume their arguments but do not
-implement pretty-printer line wrapping/indentation. `~p` and `~tp` write a
+`badarg` before stdout output. `~p` and `~P` fields consume their arguments but
+do not implement pretty-printer line wrapping/indentation. `~p` and `~tp` write a
 nonempty proper list as a string, as OTP does with its default Latin-1
 printable range, when every element is a code from 32 to 126 or 160 to 255,
 or `\n`, `\r`, `\t`, `\v`, `\b`, `\f` or `\e`: `[104,105,10]` prints as
@@ -317,12 +317,15 @@ or `\n`, `\r`, `\t`, `\v`, `\b`, `\f` or `\e`: `[104,105,10]` prints as
 printable Latin-1 binaries as `<<"abc">>`. Both apply inside other terms.
 Empty binaries, binaries containing nonprintable bytes, and partial-byte
 bitstrings keep their numeric form. `~lp` disables both, and `~w` writes
-lists and bytes numerically. `~tp` and `~P` still write binaries numerically,
-and `~P` still writes printable lists numerically.
+lists and bytes numerically. `~tp` and `~P` still write binaries numerically.
 `~W` and `~P` take a term and a depth and replace what lies deeper with `...`,
 as OTP does: `[1,2|...]` for `[1,2,3,4,5]` at depth 3, `...` at depth 0 and the
-whole term at a negative depth. They differ only for maps, where `~W` follows
-`io_lib:write/2` and `~P` the pretty printer.
+whole term at a negative depth. They differ for maps, where `~W` follows
+`io_lib:write/2` and `~P` the pretty printer, and for printable lists:
+`~P` and `~tP` write one as a string, whole, at depth 2 or more and at a
+negative depth; at depth 1 it is `[...]`. `"hi\n"` at depth 5 prints as
+`"hi\n"`, and `["abc","def","ghi"]` at depth 3 as `["abc",[...]|...]`.
+`~lP` and `~W` keep lists numeric.
 `~w`, `~p`, `~W` and `~P` write atoms as OTP does: bare only when they start
 with a lowercase letter and hold only letters, digits, `_` and `@`, and are
 not reserved words; otherwise quoted, with escapes inside the quotes
