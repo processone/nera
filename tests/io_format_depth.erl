@@ -28,7 +28,8 @@ test() ->
     "<<5,5,...>>" = f("~W", [Large, 3]),
     <<_:8, Rest/binary>> = Large,
     "<<5,...>>" = f("~P", [Rest, 2]),
-    %% ~W and ~P differ only for maps.
+    %% ~W and ~P differ for maps, and for printable lists, which
+    %% io_format_depth_printable_list covers.
     "#{}" = f("~W", [#{1 => a, 2 => [1,2,3]}, 1]),
     "#{...}" = f("~P", [#{1 => a, 2 => [1,2,3]}, 1]),
     "#{1 => a,2 => [1|...],...}" = f("~W", [#{1 => a, 2 => [1,2,3]}, 3]),
