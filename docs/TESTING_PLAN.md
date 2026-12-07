@@ -61,7 +61,7 @@ fuzz_target!(|data: &[u8]| {
 
 **Run**: `cargo fuzz run fuzz_parse -- -max_len=4096 -jobs=4`
 
-**Likely bugs**: Stack overflows on deep nesting, index panics in lookahead, escape sequence handling in `unescape_erlang_string()`.
+**Likely bugs**: Stack overflows on deep nesting, index panics in lookahead, escape sequence handling in `escape::unescape()`.
 
 **Bonus** — Add `fuzz_lex.rs` targeting `Lexer::lex_all()` the same day.
 

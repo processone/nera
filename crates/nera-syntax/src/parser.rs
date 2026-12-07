@@ -4,62 +4,10 @@ use string_interner::{DefaultStringInterner, DefaultSymbol, Symbol};
 
 use crate::ast::*;
 use crate::error::ParseError;
+use crate::escape::unescape;
 use crate::lexer::Lexer;
 use crate::span::Span;
 use crate::token::Token;
-
-/// Process Erlang escape sequences in a string literal.
-///
-/// Handles: \n \t \r \b \f \e \s \v \\ \' \" and passthrough for unknown.
-pub(crate) fn unescape_erlang_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            match chars.next() {
-                Some('n') => out.push('\n'),
-                Some('t') => out.push('\t'),
-                Some('r') => out.push('\r'),
-                Some('b') => out.push('\x08'),
-                Some('f') => out.push('\x0C'),
-                Some('e') => out.push('\x1B'),
-                Some('s') => out.push(' '),
-                Some('v') => out.push('\x0B'),
-                Some('\\') => out.push('\\'),
-                Some('\'') => out.push('\''),
-                Some('"') => out.push('"'),
-                Some(d) if ('0'..='7').contains(&d) => {
-                    // Octal escape: up to 3 octal digits
-                    let mut val = (d as u32) - ('0' as u32);
-                    for _ in 0..2 {
-                        // Clone the iterator to peek
-                        let mut peek = chars.clone();
-                        if let Some(ch) = peek.next() {
-                            if ('0'..='7').contains(&ch) {
-                                val = val * 8 + ((ch as u32) - ('0' as u32));
-                                chars = peek;
-                            } else {
-                                break;
-                            }
-                        } else {
-                            break;
-                        }
-                    }
-                    // Three octal digits cover 0..=511, all valid codepoints.
-                    out.push(char::from_u32(val).unwrap());
-                }
-                Some(other) => {
-                    out.push('\\');
-                    out.push(other);
-                }
-                None => out.push('\\'),
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
 
 /// Result of parsing a module. Always contains a (possibly partial) AST,
 /// plus any errors encountered during parsing. When `errors` is non-empty,
@@ -1426,13 +1374,13 @@ impl<'src> Parser<'src> {
             Token::String => {
                 let raw = self.slice_at(self.pos);
                 let content = &raw[1..raw.len() - 1];
-                let mut s = unescape_erlang_string(content);
+                let mut s = unescape(content);
                 self.advance();
                 // Adjacent string literals are concatenated (Erlang standard)
                 while self.check(&Token::String) {
                     let raw = self.slice_at(self.pos);
                     let next = &raw[1..raw.len() - 1];
-                    s.push_str(&unescape_erlang_string(next));
+                    s.push_str(&unescape(next));
                     self.advance();
                 }
                 let full_span = span.merge(self.prev_span());
@@ -1466,7 +1414,7 @@ impl<'src> Parser<'src> {
             Token::Atom | Token::KwTrue | Token::KwFalse | Token::KwThrow | Token::QuotedAtom => {
                 let raw = self.slice_at(self.pos);
                 let atom_text = if self.check(&Token::QuotedAtom) {
-                    unescape_erlang_string(&raw[1..raw.len() - 1])
+                    unescape(&raw[1..raw.len() - 1])
                 } else {
                     raw.to_owned()
                 };
@@ -2126,7 +2074,7 @@ impl<'src> Parser<'src> {
             }
             Token::QuotedAtom => {
                 let raw = self.slice_at(self.pos);
-                let content = unescape_erlang_string(&raw[1..raw.len() - 1]);
+                let content = unescape(&raw[1..raw.len() - 1]);
                 let id = self.intern(&content);
                 self.advance();
                 Ok(Pattern::Atom(id, span))
@@ -2175,13 +2123,13 @@ impl<'src> Parser<'src> {
             }
             Token::String => {
                 let raw = self.slice_at(self.pos);
-                let mut content = unescape_erlang_string(&raw[1..raw.len() - 1]);
+                let mut content = unescape(&raw[1..raw.len() - 1]);
                 self.advance();
                 // Adjacent string literals are concatenated (Erlang standard)
                 while self.check(&Token::String) {
                     let raw = self.slice_at(self.pos);
                     let next = &raw[1..raw.len() - 1];
-                    content.push_str(&unescape_erlang_string(next));
+                    content.push_str(&unescape(next));
                     self.advance();
                 }
                 let str_span = span.merge(self.prev_span());
@@ -3017,7 +2965,7 @@ impl<'src> Parser<'src> {
             }
             Token::QuotedAtom => {
                 let raw = self.slice_at(self.pos);
-                let content = unescape_erlang_string(&raw[1..raw.len() - 1]);
+                let content = unescape(&raw[1..raw.len() - 1]);
                 self.advance();
                 Ok(self.intern(&content))
             }
@@ -3579,7 +3527,7 @@ impl<'src> Parser<'src> {
             }
             Token::QuotedAtom => {
                 let raw = self.slice_at(self.pos);
-                let content = unescape_erlang_string(&raw[1..raw.len() - 1]);
+                let content = unescape(&raw[1..raw.len() - 1]);
                 self.advance();
                 Ok(self.intern(&content))
             }
@@ -3621,7 +3569,7 @@ impl<'src> Parser<'src> {
             }
             Token::QuotedAtom => {
                 let raw = self.slice_at(self.pos);
-                let content = unescape_erlang_string(&raw[1..raw.len() - 1]);
+                let content = unescape(&raw[1..raw.len() - 1]);
                 self.advance();
                 Ok(self.intern(&content))
             }
@@ -3691,7 +3639,7 @@ impl<'src> Parser<'src> {
         match &self.tokens[self.pos].0 {
             Token::QuotedAtom => {
                 let raw = self.slice_at(self.pos);
-                let content = unescape_erlang_string(&raw[1..raw.len() - 1]);
+                let content = unescape(&raw[1..raw.len() - 1]);
                 self.intern(&content)
             }
             _ => {
@@ -5778,36 +5726,36 @@ Example "name" \_test, 1.0.
 
     #[test]
     fn unescape_basic_escapes() {
-        assert_eq!(unescape_erlang_string(r"\n"), "\n");
-        assert_eq!(unescape_erlang_string(r"\t"), "\t");
-        assert_eq!(unescape_erlang_string(r"\r"), "\r");
-        assert_eq!(unescape_erlang_string(r"\r\n"), "\r\n");
-        assert_eq!(unescape_erlang_string(r"\\"), "\\");
-        assert_eq!(unescape_erlang_string(r"\b"), "\x08");
-        assert_eq!(unescape_erlang_string(r"\f"), "\x0C");
-        assert_eq!(unescape_erlang_string(r"\e"), "\x1B");
-        assert_eq!(unescape_erlang_string(r"\s"), " ");
-        assert_eq!(unescape_erlang_string(r"\v"), "\x0B");
-        assert_eq!(unescape_erlang_string(r#"\""#), "\"");
-        assert_eq!(unescape_erlang_string(r"\'"), "'");
+        assert_eq!(unescape(r"\n"), "\n");
+        assert_eq!(unescape(r"\t"), "\t");
+        assert_eq!(unescape(r"\r"), "\r");
+        assert_eq!(unescape(r"\r\n"), "\r\n");
+        assert_eq!(unescape(r"\\"), "\\");
+        assert_eq!(unescape(r"\b"), "\x08");
+        assert_eq!(unescape(r"\f"), "\x0C");
+        assert_eq!(unescape(r"\e"), "\x1B");
+        assert_eq!(unescape(r"\s"), " ");
+        assert_eq!(unescape(r"\v"), "\x0B");
+        assert_eq!(unescape(r#"\""#), "\"");
+        assert_eq!(unescape(r"\'"), "'");
     }
 
     #[test]
     fn unescape_no_escape() {
-        assert_eq!(unescape_erlang_string("hello"), "hello");
-        assert_eq!(unescape_erlang_string(""), "");
-        assert_eq!(unescape_erlang_string("abc def"), "abc def");
+        assert_eq!(unescape("hello"), "hello");
+        assert_eq!(unescape(""), "");
+        assert_eq!(unescape("abc def"), "abc def");
     }
 
     #[test]
     fn unescape_mixed_content() {
-        assert_eq!(unescape_erlang_string(r"hello\nworld"), "hello\nworld");
+        assert_eq!(unescape(r"hello\nworld"), "hello\nworld");
         assert_eq!(
-            unescape_erlang_string(r"STORED\r\n"),
+            unescape(r"STORED\r\n"),
             "STORED\r\n"
         );
         assert_eq!(
-            unescape_erlang_string(r"line1\nline2\nline3"),
+            unescape(r"line1\nline2\nline3"),
             "line1\nline2\nline3"
         );
     }
@@ -5815,11 +5763,11 @@ Example "name" \_test, 1.0.
     #[test]
     fn unescape_octal_escapes() {
         // \012 = 10 = newline
-        assert_eq!(unescape_erlang_string(r"\012"), "\n");
+        assert_eq!(unescape(r"\012"), "\n");
         // \101 = 65 = 'A'
-        assert_eq!(unescape_erlang_string(r"\101"), "A");
+        assert_eq!(unescape(r"\101"), "A");
         // \0 = null
-        assert_eq!(unescape_erlang_string(r"\0"), "\0");
+        assert_eq!(unescape(r"\0"), "\0");
     }
 
     #[test]

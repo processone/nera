@@ -1710,34 +1710,12 @@ fn needs_quoting(s: &str) -> bool {
 
 /// Escape a string for output.
 fn escape_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            _ => out.push(c),
-        }
-    }
-    out
+    nera_syntax::escape::escape_literal(s, Some('"'))
 }
 
 /// Escape a quoted atom for output (single-quote delimited).
 fn escape_atom(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            '\\' => out.push_str("\\\\"),
-            '\'' => out.push_str("\\'"),
-            _ => out.push(c),
-        }
-    }
-    out
+    nera_syntax::escape::escape_literal(s, Some('\''))
 }
 
 /// Returns the precedence level of a binary operator (higher = tighter binding).

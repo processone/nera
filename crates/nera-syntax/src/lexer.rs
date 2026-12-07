@@ -2,7 +2,7 @@ use logos::Logos;
 
 use crate::error::ParseError;
 use crate::span::Span;
-use crate::token::Token;
+use crate::token::{LexError, Token};
 
 /// A thin wrapper around the `logos` lexer that produces `(Token, Span)` pairs
 /// and converts lexer errors into `ParseError::LexerError`.
@@ -39,9 +39,7 @@ impl<'src> Lexer<'src> {
             match result {
                 Ok(Token::Comment) => {} // filter out comments
                 Ok(tok) => tokens.push((tok.normalized(), span)),
-                Err(()) => errors.push(ParseError::LexerError {
-                    position: span_range.start,
-                }),
+                Err(error) => errors.push(lex_error(error, span)),
             }
         }
 
@@ -69,9 +67,7 @@ impl<'src> Lexer<'src> {
                     comments.push((text, span));
                 }
                 Ok(tok) => tokens.push((tok.normalized(), span)),
-                Err(()) => errors.push(ParseError::LexerError {
-                    position: span_range.start,
-                }),
+                Err(error) => errors.push(lex_error(error, span)),
             }
         }
 
@@ -80,6 +76,13 @@ impl<'src> Lexer<'src> {
         } else {
             Err(errors)
         }
+    }
+}
+
+fn lex_error(error: LexError, span: Span) -> ParseError {
+    match error {
+        LexError::IllegalEscape => ParseError::IllegalCharacter { span },
+        LexError::Unrecognized => ParseError::LexerError { position: span.start },
     }
 }
 
@@ -110,9 +113,7 @@ impl<'src> Iterator for Lexer<'src> {
                     match result {
                         Ok(Token::Comment) => continue, // skip comments in iterator
                         Ok(tok) => return Some(Ok((tok.normalized(), span))),
-                        Err(()) => return Some(Err(ParseError::LexerError {
-                            position: span_range.start,
-                        })),
+                        Err(error) => return Some(Err(lex_error(error, span))),
                     }
                 }
                 None => {
@@ -352,6 +353,50 @@ mod tests {
                 (Token::Integer(following), Span::new(end, source.len())),
             ]);
         }
+    }
+
+    /// OTP 29 `erl_scan:string/1` readings of hexadecimal, control, delete
+    /// and newline escapes in character literals.
+    #[test]
+    fn lex_char_hex_control_and_delete_escapes() {
+        for (source, value) in [(r"$\x41", 65), (r"$\x{41}", 65), (r"$\x{3b1}", 945),
+            (r"$\x{10FFFF}", 0x10FFFF), (r"$\^A", 1), (r"$\^a", 1), (r"$\^@", 0), (r"$\^?", 127),
+            (r"$\^\", 28), (r"$\d", 127), (r"$\q", 113), ("$\\\n", 10), ("$\\\r", 13)] {
+            assert_eq!(Lexer::lex_all(source).unwrap(),
+                vec![(Token::Integer(value), Span::new(0, source.len()))], "{source}");
+        }
+        assert_eq!(Lexer::lex_all(r"$\x414").unwrap(), vec![
+            (Token::Integer(65), Span::new(0, 5)),
+            (Token::Integer(4), Span::new(5, 6)),
+        ]);
+    }
+
+    /// OTP 29's scanner calls each of these escapes an illegal character.
+    #[test]
+    fn lex_illegal_escapes_are_illegal_characters() {
+        for source in [r#""\x4g""#, r#""\x{}""#, r"'\x{110000}'", r"'\^1'", r#""ok\^ ""#,
+            "\"\\^\n\"", "'\\^\n'", r"$\x{D800}", r"$\x{110000}", r"$\^1", r"$\^{"] {
+            let errors = Lexer::lex_all(source).unwrap_err();
+            let expected = ParseError::IllegalCharacter { span: Span::new(0, source.len()) };
+            assert_eq!(format!("{errors:?}"), format!("{:?}", [expected]), "{source}");
+            assert_eq!(errors[0].to_string(), "illegal character");
+        }
+        for source in [r"$\x4g", r"$\x{4g}", r"$\x{}", r"$\x"] {
+            let errors = Lexer::lex_all(source).unwrap_err();
+            let expected = ParseError::IllegalCharacter { span: Span::new(0, 3) };
+            assert_eq!(format!("{errors:?}"), format!("{:?}", [expected]), "{source}");
+        }
+    }
+
+    /// In OTP's scanner `\^\` is one escape (28), so the quote after it
+    /// closes the string instead of being escaped.
+    #[test]
+    fn lex_caret_backslash_ends_before_quote() {
+        let source = r#""\^\" ok"#;
+        assert_eq!(Lexer::lex_all(source).unwrap(), vec![
+            (Token::String, Span::new(0, 5)),
+            (Token::Atom, Span::new(6, 8)),
+        ]);
     }
 
     #[test]

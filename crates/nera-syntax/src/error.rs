@@ -27,6 +27,10 @@ pub enum ParseError {
     #[error("illegal float")]
     InvalidFloat { span: Span },
 
+    /// An escape sequence OTP's scanner rejects; it gives this text.
+    #[error("illegal character")]
+    IllegalCharacter { span: Span },
+
     #[error("bit type {{unit,{value}}} undefined")]
     InvalidBinaryUnit { value: String, span: Span },
 
@@ -71,6 +75,7 @@ impl ParseError {
             ParseError::UnexpectedToken { span, .. } => Some(*span),
             ParseError::InvalidInteger { span } => Some(*span),
             ParseError::InvalidFloat { span } => Some(*span),
+            ParseError::IllegalCharacter { span } => Some(*span),
             ParseError::InvalidBinaryUnit { span, .. } => Some(*span),
             ParseError::LexerError { position } => {
                 Some(Span::new(*position, *position + 1))
@@ -99,6 +104,7 @@ impl ParseError {
             Self::UnexpectedToken { span, .. }
             | Self::InvalidInteger { span }
             | Self::InvalidFloat { span }
+            | Self::IllegalCharacter { span }
             | Self::InvalidBinaryUnit { span, .. }
             | Self::UndefinedMacro { span, .. }
             | Self::UnclosedConditional { span }
@@ -117,6 +123,7 @@ impl ParseError {
             ParseError::UnexpectedEof { .. } => "unexpected end of file",
             ParseError::InvalidInteger { .. } => "invalid integer literal",
             ParseError::InvalidFloat { .. } => "beyond the float range",
+            ParseError::IllegalCharacter { .. } => "illegal escape sequence",
             ParseError::InvalidBinaryUnit { .. } => "binary segment unit must be in 1..=256",
             ParseError::LexerError { .. } => "unrecognized token",
             ParseError::UndefinedMacro { .. } => "undefined macro",
