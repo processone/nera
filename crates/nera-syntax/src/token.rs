@@ -7,12 +7,23 @@ pub enum IntegerValue {
     Large(String),
 }
 
+/// Why the lexer could not read a token.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum LexError {
+    #[default]
+    Unrecognized,
+    /// An escape sequence OTP's scanner rejects as an illegal character,
+    /// such as `\x4g`, `\x{110000}` or `\^1`.
+    IllegalEscape,
+}
+
 /// Tokens produced by the Erlang lexer.
 ///
 /// Logos resolves conflicts by giving priority to literal `#[token(...)]` matches
 /// over regex `#[regex(...)]` matches. This means keywords like `module` are
 /// matched by their dedicated token variant rather than the `Atom` regex.
 #[derive(Logos, Debug, Clone, PartialEq)]
+#[logos(error = LexError)]
 #[logos(skip r"[ \t\r\n\f]+")]       // skip whitespace
 pub enum Token {
     // ── Comments ─────────────────────────────────────────────
@@ -23,10 +34,12 @@ pub enum Token {
 
     /// Integer literal, e.g. `42`, `0`, `-3` (negation handled in parser).
     /// Also handles character literals (`$a`, `$\n`) and base-N integers (`16#FF`).
-    // Ordinary escapes denote the escaped character itself. Keep octal,
-    // hexadecimal and control-prefix syntax out of this fallback.
-    #[regex(r"\$\\[^0-7x^\r\n]", parse_char_escape)]
-    #[regex(r"\$\\[0-7]{1,3}", |lex| i64::from_str_radix(&lex.slice()[2..], 8).ok())]
+    // Each alternative spans exactly one escape sequence: ordinary, octal,
+    // two hexadecimal digits, braced hexadecimal or control. `parse_char_escape`
+    // decodes it or rejects it as OTP does (`$\x{110000}`, `$\^1`).
+    #[regex(r"\$\\([^0-7x^]|[0-7]{1,3}|x[0-9a-fA-F]{2}|x\{[0-9a-fA-F]+\}|\^.)", parse_char_escape)]
+    // A `$\x` or `$\^` that no escape above completes, such as `$\x4g`.
+    #[regex(r"\$\\[x^]", illegal_char_escape)]
     #[regex(r"\$(?:[^\\\s]|[ \t])", parse_char_literal)]
     Integer(i64),
 
@@ -43,12 +56,14 @@ pub enum Token {
 
     /// Quoted atom, e.g. `'hello world'`. Source slice includes quotes.
     /// Allows backslash escape sequences inside quoted atoms.
-    #[regex(r"'([^'\\]|\\.)*'")]
+    // `\^` takes the next character whatever it is, a newline included, so
+    // `\^\` ends before a quote that follows it, as in OTP's scanner.
+    #[regex(r"'([^'\\]|\\(\^(.|\n)|[^^]))*'", legal_escapes)]
     QuotedAtom,
 
     /// Double-quoted string literal. Source slice includes quotes.
     /// Allows backslash escape sequences inside strings.
-    #[regex(r#""([^"\\]|\\.)*""#)]
+    #[regex(r#""([^"\\]|\\(\^(.|\n)|[^^]))*""#, legal_escapes)]
     String,
 
     /// Triple-quoted literals are scanned as a whole for ignored documentation
@@ -250,22 +265,26 @@ fn parse_char_literal(lex: &mut logos::Lexer<'_, Token>) -> Option<i64> {
     slice.chars().nth(1).map(|c| c as i64)
 }
 
-/// Parse a named or ordinary escaped character literal (`$\n` → 10, `$\#` → 35).
-fn parse_char_escape(lex: &mut logos::Lexer<'_, Token>) -> Option<i64> {
+/// Parse an escaped character literal (`$\n` → 10, `$\x41` → 65, `$\#` → 35).
+fn parse_char_escape(lex: &mut logos::Lexer<'_, Token>) -> Result<i64, LexError> {
+    let sequence = &lex.slice()[2..];
+    match crate::escape::decode_escape(sequence) {
+        Some((c, len)) if len == sequence.len() => Ok(i64::from(u32::from(c))),
+        _ => Err(LexError::IllegalEscape),
+    }
+}
+
+fn illegal_char_escape(_: &mut logos::Lexer<'_, Token>) -> Result<i64, LexError> {
+    Err(LexError::IllegalEscape)
+}
+
+/// Accept a string or quoted atom only when each of its escapes is legal.
+fn legal_escapes(lex: &mut logos::Lexer<'_, Token>) -> Result<(), LexError> {
     let slice = lex.slice();
-    match slice.chars().nth(2)? {
-        'n' => Some(10),
-        't' => Some(9),
-        'r' => Some(13),
-        'b' => Some(8),
-        'f' => Some(12),
-        'e' => Some(27),
-        's' => Some(32),
-        'v' => Some(11),
-        '\\' => Some(92),
-        '\'' => Some(39),
-        '"' => Some(34),
-        c => Some(c as i64),
+    if crate::escape::escapes_are_legal(&slice[1..slice.len() - 1]) {
+        Ok(())
+    } else {
+        Err(LexError::IllegalEscape)
     }
 }
 
@@ -423,8 +442,8 @@ pub fn is_variable_name(text: &str) -> bool {
     matches!(lexer.next(), Some(Ok(Token::Variable))) && lexer.next().is_none()
 }
 
-fn scan_triple_string(lex: &mut logos::Lexer<'_, Token>) -> Result<(), ()> {
-    let end = lex.remainder().find("\"\"\"").ok_or(())?;
+fn scan_triple_string(lex: &mut logos::Lexer<'_, Token>) -> Result<(), LexError> {
+    let end = lex.remainder().find("\"\"\"").ok_or(LexError::Unrecognized)?;
     lex.bump(end + 3);
     Ok(())
 }

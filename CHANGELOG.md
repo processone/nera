@@ -2,6 +2,27 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Hexadecimal, control and unknown escapes decode as on BEAM
+
+- Strings, quoted atoms, binaries and character literals now read every
+  escape as OTP 29's scanner does. `"\x41bc"` and `"\x{41}bc"` are `"Abc"`,
+  `'\x41bc'` is `'Abc'`, `'\^A'` is `'\001'`, `<<"\x00\x7f">>` is
+  `<<0,127>>`, `$\d` is 127, `"\q"` drops the backslash and `$\x41` and
+  `$\x{41}` build. Natively the backslash was kept, so `"\x41bc"` was
+  `[92,120,52,49,98,99]`, a call such as `fun m:'\x41bc'/0` raised `undef`,
+  and `$\x41` and `$\^A` did not build.
+- An escape OTP rejects, such as `"\x4g"`, `'\x{110000}'` or `$\^1`, is now
+  the compile error `illegal character` instead of literal text.
+- `nera fmt` writes control characters in strings and quoted atoms as
+  escapes (`\000`, `\d`, `\e`), as `io_lib:write_string/1` does, instead of
+  raw bytes.
+- `??Arg` in a macro writes delete as `\d` and a NUL character literal as
+  `$\000`, as on BEAM, instead of `\177` and a raw NUL.
+- The language server's folding and type lookup end a string or quoted atom
+  after `\^\` at the next quote, as the compiler does.
+- `escape_sequences` checks this natively and on BEAM, and `illegal_escape`
+  checks the compile error.
+
 ## `~P` writes printable lists as strings
 
 - `io:format/2` and `io_lib:format/2` with `~P` or `~tP` now write a

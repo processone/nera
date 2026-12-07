@@ -9,7 +9,7 @@ use super::util::{
     find_line_after_module_attr, find_include_at_offset, find_export_entry_at_offset,
     find_macro_at_offset, pattern_span, span_text, in_span,
     collect_pattern_bindings, collect_body_bindings, extract_funref_local_name,
-    extract_funref_remote_names, is_valid_variable_name,
+    extract_funref_remote_names, is_valid_variable_name, find_type_ref_at_offset,
 };
 use super::cursor::find_cursor_target;
 use super::references::{
@@ -1995,6 +1995,27 @@ baz(_, _) -> ok.
         // The export spans lines 1-5 (0-indexed)
         let (_, end) = export_fold.unwrap();
         assert_eq!(*end, 5, "export fold should end on the closing line");
+    }
+
+    /// OTP's scanner reads `"\^\"` as a whole string whose one character is
+    /// `\^\`, so the attribute ends on its own line and the `$"` below opens
+    /// nothing.
+    #[test]
+    fn folding_range_caret_backslash_ends_string() {
+        let src = "-module(test).\n-define(FS, \"\\^\\\").\n-define(Q, $\").\n";
+        let folds = collect_folding_ranges(src);
+        assert!(folds.is_empty(), "single-line defines should not fold: {folds:?}");
+    }
+
+    /// A type attribute ending in the quoted atom `'\^\'` ends at its own
+    /// dot, so a call on the next line is not a type reference.
+    #[test]
+    fn type_ref_caret_backslash_ends_quoted_atom() {
+        let src = "-type sep() :: '\\^\\'.\nfoo() -> bar(1).\n";
+        let offset = src.find("bar").unwrap();
+        assert!(find_type_ref_at_offset(src, offset).is_none());
+        let inside = src.find("sep").unwrap();
+        assert_eq!(find_type_ref_at_offset(src, inside).map(|r| r.name).as_deref(), Some("sep"));
     }
 
     #[test]

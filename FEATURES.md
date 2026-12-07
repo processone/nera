@@ -23,12 +23,12 @@ and known differences from BEAM.
 | Tuples                  | ✅      | Heap-allocated boxed             |
 | Binaries                | ✅      | Byte-aligned, heap-allocated     |
 | Maps                    | ✅      | Flat layout, O(n) lookup         |
-| Strings                 | ✅      | As lists of Unicode codepoints, including non-ASCII literals and 1–3 digit octal escapes |
+| Strings                 | ✅      | As lists of Unicode codepoints, including non-ASCII literals; escapes as OTP's scanner reads them in strings, quoted atoms and binaries: named, 1–3 digit octal, `\x41`, `\x{3b1}`, control (`\^A`) and delete (`\d`); an unknown escape such as `\q` drops the backslash, and an illegal one such as `\x4g` is a compile error |
 | Pids                    | ✅      | Tagged immediate                 |
 | References              | ✅      | Unique per process               |
 | Funs/closures           | ✅      | Heap-allocated with captured env |
 | Records                 | ✅      | Desugared to tuples at IR level  |
-| Char literals           | ✅      | $a, $\n, ordinary escapes ($\#), named escapes and 1–3 digit octal escapes ($\013) |
+| Char literals           | ✅      | $a, $\n, ordinary escapes ($\#), named escapes, 1–3 digit octal escapes ($\013), hexadecimal ($\x41, $\x{3b1}), control ($\^A) and delete ($\d) |
 | Base-N integers         | ✅      | 16#FF, 2#1010, etc.              |
 | Numeric digit separators | ✅     | Underscores between digits in decimal/base-N integers and float components; formatter preserves numeric lexemes in expressions and patterns |
 | Ports                   | ❌      |                                  |

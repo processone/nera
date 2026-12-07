@@ -187,6 +187,8 @@ These are automatically skipped by the runner and show up as SKIP in output.
 | `base_n_integer.erl`   | Base-N integer literals (16#FF, 2#101) | ~8         |
 | `number_separators.erl` | Decimal/base-N/big integer and float separators, macros, patterns and binaries | 11 |
 | `char_literal.erl`     | Character literals ($a, $\n, etc.)     | ~6         |
+| `escape_sequences.erl` | Hexadecimal (`\x41`, `\x{41}`), control (`\^A`), delete (`\d`) and unknown (`\q`) escapes in strings, quoted atoms, character literals and binaries: expressions, patterns, guards, adjacent strings, binary segments and the names of local, remote, fun reference and `apply/3` calls; also run on BEAM | Table-driven |
+| `illegal_escape.erl`   | Reject an escape OTP's scanner rejects (`"\x4g"`) with its illegal-character diagnostic | (compile error) |
 | `bigint_arith.erl`     | Arbitrary precision integer arithmetic | ~10        |
 | `bigint_bitwise.erl`   | Big integer bitwise operations         | ~8         |
 | `bigint_factorial.erl` | Big integer factorial computation      | ~4         |
