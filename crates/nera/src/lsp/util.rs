@@ -393,6 +393,14 @@ pub(crate) fn extract_mismatch_names(message: &str) -> Option<(&str, &str)> {
     Some((module_name, file_stem))
 }
 
+/// How many bytes after the backslash at `at` belong to its escape sequence
+/// as far as finding the closing quote goes: one, or two for `\^` and the
+/// character it takes whatever that is. OTP's scanner reads `"\^\"` as one
+/// string, so the backslash before its last quote does not escape it.
+pub(crate) fn escape_tail(bytes: &[u8], at: usize) -> usize {
+    if bytes.get(at + 1) == Some(&b'^') { 2 } else { 1 }
+}
+
 /// A type reference found at the cursor position (text-based detection).
 pub(crate) struct TypeRefAtCursor {
     pub(crate) name: String,
@@ -464,7 +472,7 @@ pub(crate) fn find_type_ref_at_offset(source: &str, offset: usize) -> Option<Typ
             b'"' => {
                 i += 1;
                 while i < source.len() {
-                    if bytes[i] == b'\\' { i += 2; }
+                    if bytes[i] == b'\\' { i += 1 + escape_tail(bytes, i); }
                     else if bytes[i] == b'"' { i += 1; break; }
                     else { i += 1; }
                 }
@@ -472,7 +480,7 @@ pub(crate) fn find_type_ref_at_offset(source: &str, offset: usize) -> Option<Typ
             b'\'' => {
                 i += 1;
                 while i < source.len() {
-                    if bytes[i] == b'\\' { i += 2; }
+                    if bytes[i] == b'\\' { i += 1 + escape_tail(bytes, i); }
                     else if bytes[i] == b'\'' { i += 1; break; }
                     else { i += 1; }
                 }

@@ -1289,6 +1289,20 @@ fn regression_atom_with_backslash() {
     assert_eq!(result, second, "backslash atom escaping not idempotent:\n{}", result);
 }
 
+/// Escapes decode to control characters, which the formatter writes back as
+/// escapes, the way OTP 29's `io_lib:write_string/1` writes them, never as
+/// raw bytes in the source file.
+#[test]
+fn control_characters_are_written_as_escapes() {
+    let src = "-module(t).\n-export([f/0]).\nf() -> {\"\\x41\\x00\\^A\\d\\e\\q\\x80\", '\\x41bc', '\\^A', <<\"\\x00\\x7f\">>}.\n";
+    let result = format(src);
+    assert_eq!(
+        result,
+        "-module(t).\n-export([f/0]).\nf() -> {\"A\\000\\001\\d\\eq\\200\", 'Abc', '\\001', <<\"\\000\\d\">>}.\n",
+    );
+    assert_eq!(format(&result), result, "control character escapes not idempotent");
+}
+
 #[test]
 fn regression_normal_quoted_atom_unchanged() {
     // Quoted atoms that don't need escaping should pass through cleanly.

@@ -1401,25 +1401,7 @@ impl<'src> Preprocessor<'src> {
     }
 
     fn quote_text(text: &str, delimiter: char) -> String {
-        let mut result = String::new();
-        result.push(delimiter);
-        for c in text.chars() {
-            match c {
-                '\\' => result.push_str("\\\\"),
-                '\n' => result.push_str("\\n"),
-                '\r' => result.push_str("\\r"),
-                '\t' => result.push_str("\\t"),
-                '\u{8}' => result.push_str("\\b"),
-                '\u{c}' => result.push_str("\\f"),
-                '\u{1b}' => result.push_str("\\e"),
-                '\u{b}' => result.push_str("\\v"),
-                c if c == delimiter => { result.push('\\'); result.push(c); }
-                c if c.is_control() => result.push_str(&format!("\\{:03o}", c as u32)),
-                c => result.push(c),
-            }
-        }
-        result.push(delimiter);
-        result
+        format!("{delimiter}{}{delimiter}", crate::escape::escape_literal(text, Some(delimiter)))
     }
 
     fn stringify_token(token: &Token, raw: &str) -> String {
@@ -1427,8 +1409,7 @@ impl<'src> Preprocessor<'src> {
             Token::Integer(value) if raw.starts_with('$') => {
                 let c = char::from_u32(*value as u32).unwrap();
                 if c == ' ' { return "$\\s".into(); }
-                let quoted = Self::quote_text(&c.to_string(), '\0');
-                format!("${}", &quoted[1..quoted.len() - 1])
+                format!("${}", crate::escape::escape_literal(&c.to_string(), None))
             }
             Token::Integer(value) => value.to_string(),
             Token::BigInteger(value) => value.clone(),
@@ -1443,7 +1424,7 @@ impl<'src> Preprocessor<'src> {
                 if value.abs() >= 9_007_199_254_740_992.0 || scientific.len() < fixed.len() { scientific } else { fixed }
             }
             Token::String | Token::QuotedAtom => {
-                let text = crate::parser::unescape_erlang_string(&raw[1..raw.len() - 1]);
+                let text = crate::escape::unescape(&raw[1..raw.len() - 1]);
                 if *token == Token::QuotedAtom && !crate::token::atom_needs_quoting(&text) {
                     return text;
                 }

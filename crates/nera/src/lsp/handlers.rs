@@ -3211,7 +3211,7 @@ fn find_attribute_end(source: &str, start: usize) -> Option<usize> {
                 // Skip string literal
                 i += 1;
                 while i < bytes.len() {
-                    if bytes[i] == b'\\' { i += 1; } // skip escaped char
+                    if bytes[i] == b'\\' { i += escape_tail(bytes, i); }
                     else if bytes[i] == b'"' { break; }
                     i += 1;
                 }
@@ -3220,7 +3220,7 @@ fn find_attribute_end(source: &str, start: usize) -> Option<usize> {
                 // Skip quoted atom
                 i += 1;
                 while i < bytes.len() {
-                    if bytes[i] == b'\\' { i += 1; }
+                    if bytes[i] == b'\\' { i += escape_tail(bytes, i); }
                     else if bytes[i] == b'\'' { break; }
                     i += 1;
                 }

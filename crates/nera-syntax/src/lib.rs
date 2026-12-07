@@ -1,4 +1,5 @@
 pub mod token;
+pub mod escape;
 pub mod lexer;
 pub mod ast;
 pub mod parser;
