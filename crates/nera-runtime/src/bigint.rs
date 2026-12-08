@@ -61,8 +61,8 @@ pub unsafe fn term_to_bigint(term: ErlTerm) -> Option<BigInt> {
     None
 }
 
-/// Extract a numeric value as f64 from a bigint term (lossy).
-/// Used for mixed int/float comparisons.
+/// Round an integer term to the nearest float, as [`round_to_f64`] does.
+/// Returns `None` if the term is not an integer.
 /// # Safety
 /// The same storage requirements as [`term_to_bigint`] apply.
 ///
@@ -71,8 +71,38 @@ pub unsafe fn term_to_bigint(term: ErlTerm) -> Option<BigInt> {
 /// let _ = bigint_to_f64(ErlTerm::small_int(1));
 /// ```
 pub unsafe fn bigint_to_f64(term: ErlTerm) -> Option<f64> {
+    term_to_bigint(term).map(|b| round_to_f64(&b))
+}
+
+/// Round an integer to the nearest float, ties to even, as BEAM does.
+/// Magnitudes that round to 2^1024 or more give infinity, which callers
+/// reject.
+///
+/// num-bigint's `to_f64` is not used: through 0.4.8, when the top limb is
+/// partly filled, it reads only the low bits of each limb past the second,
+/// so a value just above a halfway point can round toward zero.
+pub fn round_to_f64(value: &BigInt) -> f64 {
     use num_traits::ToPrimitive;
-    term_to_bigint(term).and_then(|b| b.to_f64())
+    let magnitude = value.magnitude();
+    let bits = magnitude.bits();
+    let rounded = if bits <= 64 {
+        // u64 to f64 conversion rounds to nearest, ties to even.
+        magnitude.to_u64().expect("at most 64 bits") as f64
+    } else if bits > 1024 {
+        f64::INFINITY
+    } else {
+        // Keep the top 64 bits and round them to odd: setting the lowest
+        // bit when any dropped bit is set. With at least two bits beyond
+        // the float's 53, rounding that gives the same result as rounding
+        // the whole value once. A 1024-bit value that rounds up to 2^1024
+        // overflows to infinity in the multiply.
+        let dropped = bits - 64;
+        let top = (magnitude >> dropped).to_u64().expect("64 bits remain");
+        let inexact = magnitude.trailing_zeros().is_some_and(|zeros| zeros < dropped);
+        let scale = f64::from_bits((1023 + dropped) << 52);
+        (top | u64::from(inexact)) as f64 * scale
+    };
+    if value.sign() == Sign::Minus { -rounded } else { rounded }
 }
 
 // ---------------------------------------------------------------------------
