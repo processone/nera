@@ -1,3 +1,7 @@
+import os
+import subprocess
+import tempfile
+import time
 import unittest
 from runner import compare_outcome, parse_output, external_workdir
 from pathlib import Path
@@ -195,6 +199,67 @@ class BeamBuildTests(unittest.TestCase):
             ebin = Path(directory)
             (ebin / 'cow_qs.beam').write_bytes(b'fixture')
             verify_beam_modules(ebin, ['cow_qs', 'cow_qs'])
+
+class BeamReferenceBuildTests(unittest.TestCase):
+    """The runner's BEAM reference build compiled nothing or stopped on macOS.
+
+    The Makefile stands in for erlang.mk, which is Cowlib's file, with its two
+    rules involved: an app file whose rule compiles only the sources newer than
+    it, and an optional include named after $(CURDIR) that also has a rule
+    creating that directory. With a space in the path, make creates and then
+    reads the path's first word as a makefile, and stops on a directory.
+    """
+    MAKEFILE = (
+        'ERLANG_MK_TMP = $(CURDIR)/.erlang.mk\n'
+        'all: ebin/cow_qs_stand_in.app\n'
+        '$(ERLANG_MK_TMP):\n'
+        '\tmkdir -p $(ERLANG_MK_TMP)\n'
+        '-include $(ERLANG_MK_TMP)/c_src.mk\n'
+        'ebin/cow_qs_stand_in.app: $(wildcard src/*.erl)\n'
+        '\tmkdir -p ebin\n'
+        '\terlc -o ebin $?\n'
+        "\tprintf '{application, cow_qs_stand_in, []}.\\n' > $@\n")
+
+    def checkout(self, parent, app_mtime_ns, source_mtime_ns):
+        upstream = parent / 'upstream'
+        (upstream / 'src').mkdir(parents=True)
+        (upstream / 'ebin').mkdir()
+        (upstream / 'Makefile').write_text(self.MAKEFILE)
+        source = upstream / 'src' / 'cow_qs_stand_in.erl'
+        source.write_text('-module(cow_qs_stand_in).\n-export([qs/1]).\n'
+                          'qs(L) -> iolist_to_binary(L).\n')
+        app = upstream / 'ebin' / 'cow_qs_stand_in.app'
+        app.write_text('{application, cow_qs_stand_in, []}.\n')
+        os.utime(app, ns=(app_mtime_ns, app_mtime_ns))
+        os.utime(source, ns=(source_mtime_ns, source_mtime_ns))
+        return upstream
+
+    @staticmethod
+    def build(argv, cwd):
+        result = subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
+        if result.returncode:
+            raise AssertionError(f'{argv} failed:\n{result.stdout}{result.stderr}')
+
+    def test_shipped_app_file_from_the_same_second_compiles_every_module(self):
+        # GNU Make 3.81 on macOS compares whole seconds: a checkout written in
+        # one second leaves the shipped app file no older than the sources.
+        from runner import build_beam_reference
+        second = int(time.time()) * 10**9
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory).resolve()
+            upstream = self.checkout(work, second, second)
+            build_beam_reference(upstream, work / 'beam-source', self.build)
+            self.assertTrue((work / 'beam-source/ebin/cow_qs_stand_in.beam').is_file())
+            self.assertTrue((upstream / 'ebin/cow_qs_stand_in.app').is_file())
+
+    def test_work_directory_with_spaces_builds(self):
+        from runner import build_beam_reference
+        now = time.time_ns()
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory).resolve() / 'cowlib work dir'
+            upstream = self.checkout(work, now - 60 * 10**9, now)
+            build_beam_reference(upstream, work / 'beam-source', self.build)
+            self.assertTrue((work / 'beam-source/ebin/cow_qs_stand_in.beam').is_file())
 
 class PinTests(unittest.TestCase):
     def test_cookie_date_pin_follows_the_release_the_example_builds(self):
