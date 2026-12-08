@@ -85,8 +85,8 @@ test() ->
     true = lists:any(fun({M, F, A, _}) ->
         M =:= ?MODULE andalso F =:= handle_call andalso A =:= 3
     end, CallStack),
-    %% BEAM also runs terminate/2 after a callback crash; the bundled
-    %% gen_server does not, which this fixture does not cover.
+    %% terminate/2 also runs after the crash, which gen_server_callback_crash
+    %% covers; its message arrives before 'DOWN'.
     receive {terminated, Crash, _, _} -> ok after 0 -> ok end,
 
     no_messages(),
