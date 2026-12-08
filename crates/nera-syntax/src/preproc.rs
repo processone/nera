@@ -1258,8 +1258,13 @@ impl<'src> Preprocessor<'src> {
             "MODULE" | "MODULE_STRING" => {
                 if let Some((ref mod_name, mod_span, depth)) = self.module_name {
                     if macro_name == "MODULE_STRING" {
-                        // Return as a string token — use combined_span (parser handles it)
-                        return builtin(self, Token::String, combined_span);
+                        // The parser reads a string token's value from its
+                        // spelling between the quotes, so spell the module
+                        // name as a string literal. A quoted module name is
+                        // stored with its escapes; an unquoted one has none.
+                        let literal = format!("\"{}\"", crate::escape::escape_literal(&crate::escape::unescape(mod_name), Some('"')));
+                        let span = self.append_expansion(&literal, combined_span, None);
+                        return builtin(self, Token::String, span);
                     }
                     // Return as an atom token with the span of the module name
                     // in the -module(name) declaration, so the parser slices the
@@ -1937,18 +1942,37 @@ b() -> ok.
         let mut preproc = Preprocessor::new(source, &path);
         let tokens = preproc.process(Lexer::lex_all(source).unwrap()).unwrap();
         let expanded = preproc.take_combined_source();
-        assert!(expanded.len() <= source.len() + 5, "expanded source has {} bytes", expanded.len());
+        // Each substituted built-in reserves one byte; ?MODULE_STRING also
+        // spells its string literal, after a separating space.
+        let module_string = " \"example\"".len();
+        assert!(expanded.len() <= source.len() + 5 + module_string, "expanded source has {} bytes", expanded.len());
         let mut parser = crate::parser::Parser::with_preprocessed(&expanded, tokens, Default::default());
         let parsed = parser.parse_module();
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         let functions = &parsed.module.functions;
         let Expr::Tuple(values, _) = &functions[0].clauses[0].body[0] else { panic!("expected the line tuple") };
         assert!(matches!(values.as_slice(), [Expr::Integer(1, _), Expr::Integer(1, _), Expr::Integer(1, _)]));
-        // Keep the existing parser values even when the macro spelling spans source lines.
+        // ?FILE's value is still read from the spelling of its invocation,
+        // which here spans source lines.
         let file = "Name).\nline() -> {?INVOKE(LINE), ?INVOKE(LINE), ?INVOKE(LINE)}.\nfile() -> ?INVOKE(FIL";
-        let name = "Name).\nline() -> {?INVOKE(LINE), ?INVOKE(LINE), ?INVOKE(LINE)}.\nfile() -> ?INVOKE(FILE).\n-module(example).\nname() -> ?INVOKE(MODULE_STRIN";
         assert!(matches!(&functions[1].clauses[0].body[0], Expr::String(value, _) if value == file));
-        assert!(matches!(&functions[2].clauses[0].body[0], Expr::String(value, _) if value == name));
+        assert!(matches!(&functions[2].clauses[0].body[0], Expr::String(value, _) if value == "example"));
+    }
+
+    #[test]
+    fn module_string_is_the_quoted_module_name_decoded() {
+        use crate::ast::Expr;
+        // OTP 29 reads ?MODULE_STRING here as "qA\"b", atom_to_list('qA"b').
+        let source = "-module('q\\x41\"b').\nname() -> ?MODULE_STRING.\n";
+        let path = PathBuf::from("example.erl");
+        let mut preproc = Preprocessor::new(source, &path);
+        let tokens = preproc.process(Lexer::lex_all(source).unwrap()).unwrap();
+        let expanded = preproc.take_combined_source();
+        let mut parser = crate::parser::Parser::with_preprocessed(&expanded, tokens, Default::default());
+        let parsed = parser.parse_module();
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let body = &parsed.module.functions[0].clauses[0].body[0];
+        assert!(matches!(body, Expr::String(value, _) if value == "qA\"b"), "{body:?}");
     }
 
     #[test]
