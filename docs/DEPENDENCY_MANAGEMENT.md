@@ -143,7 +143,9 @@ runtime-specific optimisations.
 ### Non-fatal compilation for dependency modules
 
 Not all OTP modules will compile with Nera. Modules that use
-`-on_load` (NIF loading), `erts_internal:*` BIFs, parse transforms,
+`-on_load` (NIF loading), `erts_internal:*` BIFs, parse transforms other
+than those Nera applies itself (EUnit's `eunit_autoexport`, PropEr's `vararg`
+and `proper_transformer`),
 distribution primitives (`net_kernel`, `rpc`), hot code loading (`code`),
 or `erl_eval` (dynamic code evaluation) will fail.
 

@@ -320,7 +320,8 @@ pub(crate) fn check_project_sources(
         diagnostics.record_includes(&multi_source_map, root_path);
 
         let mut parser = Parser::with_preprocessed(&combined_source, processed_tokens, shared_interner);
-        let parse_result = parser.parse_module();
+        let mut parse_result = parser.parse_module();
+        parser.apply_parse_transforms(&mut parse_result.module, &nera_ir::bif_table::is_auto_import);
 
         // Convert and report parse errors as diagnostics
         let mut parse_error_diags = Vec::new();
@@ -841,7 +842,8 @@ pub(crate) fn check_single_file(
     // Parse — always produces a (possibly partial) module
     let shared_interner = DefaultStringInterner::default();
     let mut parser = Parser::with_preprocessed(&combined_source, processed_tokens, shared_interner);
-    let parse_result = parser.parse_module();
+    let mut parse_result = parser.parse_module();
+    parser.apply_parse_transforms(&mut parse_result.module, &nera_ir::bif_table::is_auto_import);
 
     // Report parse errors as diagnostics
     for err in &parse_result.errors {

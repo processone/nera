@@ -100,10 +100,65 @@ source/binary hashes, seeds, trace digests, shrink results and regression checks
 This is a bounded native-engine milestone, not full PropEr compatibility or a
 native rerun of the Cowlib property suites.
 
+## Native parse transforms — 2026-12-08
+
+Nera now applies PropEr's `vararg` and `proper_transformer` parse transforms
+itself, without running their modules or BEAM. The original PropEr sources at
+the pin above build natively as an ordinary path dependency, with no
+preparation step.
+
+A project-owned probe includes `proper.hrl`, finds its properties as
+erlang.mk's `proper` target does (zero-arity exported `prop_` functions, which
+`proper_transformer` exports) and runs `proper:quickcheck/2` with 100 tests on
+generated functions. The five verdicts are the same on BEAM (OTP 29, PropEr
+built by `erlc`) and natively on macOS arm64:
+
+| Property | BEAM | Nera |
+| --- | --- | --- |
+| `function0(atom())` returns an atom | `true` | `true` |
+| `function2(integer())` is pure | `true` | `true` |
+| `function(20, boolean())` takes 20 arguments | `true` | `true` |
+| `function1(integer())` never returns a negative (deliberately false) | `false` | `false` |
+| `function(21, integer())`, past PropEr's arity limit | `{error,arity_limit}` | `{error,arity_limit}` |
+
+Before this change, the same native build stopped on the untransformed
+`'MAKE_FUN'/3` call in `proper_gen`. A Nera test, `parse_transform_vararg`,
+checks the expansion at arities 0, 2, 20 and 21 and with a named handler.
+
+The probe is [`proper_fun_probe.erl`](proper_fun_probe.erl).
+[`original_sources.py`](original_sources.py) compiles the pinned, pristine
+checkout for BEAM into its work directory, builds the probe natively with the
+checkout as a path dependency, and passes only when both engines give the five
+verdicts above. Its report holds the pin, platform, OTP release, Nera commit,
+every command with its output, and the verdicts; the recorded run is
+[`native-transforms-evidence.json`](native-transforms-evidence.json) (OTP 29,
+erts 17.1.2).
+
+```sh
+git clone https://github.com/proper-testing/proper.git /tmp/proper-1.5.0
+git -C /tmp/proper-1.5.0 checkout --detach 5640d0715d4b346676267504d8e84398e2a29f75
+cargo build --release --locked
+python3 tests/integration/proper/original_sources.py --proper /tmp/proper-1.5.0 \
+  --nera target/release/nera --work-dir /tmp/nera-proper-transforms
+```
+
+`proper_transformer` also turns a local call in a `?FORALL`, `?LET` or
+`?LETSHRINK` type that names no function, import or auto-imported BIF into
+`proper_types:native_type/2`, as on BEAM. Natively, PropEr's type server cannot
+resolve such a type yet: it calls `erl_scan:string/1` and `erl_parse:parse_form/1`
+and reads the module's types from its BEAM abstract code. Remote calls to
+exported types are not rewritten. Cowlib's run of all its properties from
+original sources is recorded in the
+[Cowlib validation](../cowlib/README.md#all-proper-properties-from-original-sources--2026-12-08).
+
+The seeded generation and shrinking results above used prepared sources and
+were not rerun from original sources.
+
 ## Explicit BEAM preparation
 
 PropEr's `proper_gen` uses the `vararg` parse transform to generate functions of
-variable arity. Nera does not execute arbitrary OTP parse transforms itself.
+variable arity. Nera applies that transform itself since 2026-12-08 (see above),
+but does not execute arbitrary OTP parse transforms.
 The explicit, generic build helper
 [`prepare_erlang_dependency.py`](../../../scripts/prepare_erlang_dependency.py)
 uses standard **`erlc -P`** after building the original transform modules on
@@ -114,8 +169,8 @@ Nera consumes that directory as an ordinary project path dependency.
 This requires BEAM **at build time**. The generated executable runs on Nera.
 Preparation is opt-in (`--beam-parse-transforms` in the integration runner);
 ordinary Nera builds do not silently invoke BEAM. The raw-source attempt is
-also recorded: it still stops on untransformed `'MAKE_FUN'/3`. That failure is
-not suppressed or passed off as a successful raw-source compilation.
+also recorded; before Nera applied `vararg` itself, it stopped on untransformed
+`'MAKE_FUN'/3`.
 The explicit `defer_undefined = true` mode remains necessary for unused remote
 APIs in dependency modules. Missing local calls remain compilation errors.
 
@@ -267,3 +322,6 @@ and [evidence](../cowlib/native-http-hd-proper-evidence.json).
 3. Assess additional runtime APIs only when an executed property needs them.
    Successful compilation with deferred remote calls does not prove those
    unused paths work.
+4. Resolve native types such as `iolist()` in a property's type at run time:
+   PropEr's type server needs `erl_scan:string/1`, `erl_parse:parse_form/1` and
+   the module's type declarations, which it reads from BEAM abstract code.
