@@ -2,6 +2,28 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## PropEr's parse transforms apply in native builds
+
+- A module that names PropEr's `vararg` transform in
+  `-compile({parse_transform, vararg})` now has each local
+  `'MAKE_FUN'(Arity, Handler, Err)` call expanded as PropEr does: a fun of
+  arity 0 to 20 that passes its arguments to `Handler` as a list, or `Err()`
+  past arity 20. The original PropEr sources therefore build natively without
+  BEAM preparation; before, `proper_gen` stopped on an undefined
+  `'MAKE_FUN'/3`.
+- A module that includes `proper.hrl` (which names `proper_transformer`) now
+  exports its zero-arity `prop_` functions, and a local call in a `?FORALL`,
+  `?LET` or `?LETSHRINK` type that names no function, import or auto-imported
+  BIF becomes `proper_types:native_type/2`, as on BEAM. Before, such a call,
+  like `iolist()` in Cowlib's `cow_iolists`, was an undefined function.
+- Cowlib 2.22.0 now builds natively with all its properties from original
+  sources, and 31 of its 32 properties pass. The last uses `iolist()`, which
+  PropEr's type server cannot resolve natively yet.
+- The formatter and editor highlighting still show the code as written; the
+  language server's diagnostics see the transformed code, so it no longer
+  reports `'MAKE_FUN'/3` as undefined.
+- `parse_transform_vararg` checks the expansion natively.
+
 ## `binary:first/1` builds natively
 
 - `binary:first/1` now returns the first byte of a binary, directly, through

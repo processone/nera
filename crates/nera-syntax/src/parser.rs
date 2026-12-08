@@ -200,7 +200,7 @@ impl<'src> Parser<'src> {
                     Ok(Attr::Compile(suppression, compile)) => {
                         no_auto_import.all |= suppression.all;
                         no_auto_import.functions.extend(suppression.functions);
-                        flags.eunit_autoexport |= compile.eunit_autoexport;
+                        flags.parse_transforms.extend(compile.parse_transforms);
                         flags.export_all |= compile.export_all;
                     }
                     Ok(Attr::Unknown) => {} // silently skip unknown attributes
@@ -239,15 +239,21 @@ impl<'src> Parser<'src> {
             }
         }
 
-        // Implement the export part of the standard EUnit autoexport transform.
-        // Other parse transforms are not executed by Nera.
-        if flags.eunit_autoexport {
-            for function in &functions {
-                let name = self.resolve(function.name).unwrap_or("");
-                if function.arity == 0 && (name.ends_with("_test") || name.ends_with("_test_"))
-                    && !exports.iter().any(|f| f.name == function.name && f.arity == 0) {
-                    exports.push(FunArity { name: function.name, arity: 0, span: function.name_span });
-                }
+        // Nera implements known parse transforms itself and runs no transform
+        // module. Those that only add exports act here, so every reader of the
+        // module sees them: EUnit's eunit_autoexport and the export part of
+        // PropEr's proper_transformer. Body rewrites wait for
+        // `apply_parse_transforms`.
+        let declared = |name: &str| flags.parse_transforms.iter().any(|&t| self.resolve(t) == Some(name));
+        let eunit_autoexport = declared("eunit_autoexport");
+        let proper_transformer = declared("proper_transformer");
+        for function in &functions {
+            let name = self.resolve(function.name).unwrap_or("");
+            let exported = (eunit_autoexport && (name.ends_with("_test") || name.ends_with("_test_")))
+                || (proper_transformer && name.starts_with("prop_"));
+            if function.arity == 0 && exported
+                && !exports.iter().any(|f| f.name == function.name && f.arity == 0) {
+                exports.push(FunArity { name: function.name, arity: 0, span: function.name_span });
             }
         }
 
@@ -299,6 +305,7 @@ impl<'src> Parser<'src> {
                 specs,
                 behaviours,
                 type_refs,
+                parse_transforms: flags.parse_transforms,
                 span: Span::new(start, end),
             },
             errors: self.errors.iter().cloned().map(|error| self.map_error(error)).collect(),
@@ -310,11 +317,56 @@ impl<'src> Parser<'src> {
         &self.interner
     }
 
+    /// Apply the parse transforms that rewrite function bodies, which Nera
+    /// implements itself, to a module this parser produced. Call it before
+    /// lowering. `parse_module` leaves bodies as written because the
+    /// formatter and editor highlighting read them. `is_auto_import` is OTP's
+    /// `erl_internal:bif/2`, which lives with the lowering tables.
+    pub fn apply_parse_transforms(&mut self, module: &mut Module, is_auto_import: &dyn Fn(&str, u32) -> bool) {
+        let (source, tokens, expansions) = (self.source, &self.tokens, self.expansions.as_deref());
+        let written = |name: Span| written_call(source, expansions, tokens, name);
+        crate::parse_transform::apply(module, &mut self.interner, &written, is_auto_import);
+    }
+
     /// Resolve an `AtomId` back to its string.
     pub fn resolve(&self, id: AtomId) -> Option<&str> {
         let sym = DefaultSymbol::try_from_usize(id.0 as usize)?;
         self.interner.resolve(sym)
     }
+}
+
+/// The text of the call whose function name is the token at `name`, through
+/// its closing parenthesis. Tokens a macro produced are spelled where the
+/// preprocessor wrote them, so the text reads back as the parsed call.
+fn written_call(
+    source: &str,
+    expansions: Option<&crate::preproc::ExpansionSpans>,
+    tokens: &[(Token, Span)],
+    name: Span,
+) -> Option<String> {
+    let first = tokens.iter().position(|(_, span)| *span == name)?;
+    let mut text = String::new();
+    let mut depth = 0usize;
+    let mut previous_end = None;
+    for (token, span) in &tokens[first..] {
+        let spelling = expansions.and_then(|expansions| expansions.spelling(*span)).unwrap_or(*span);
+        if previous_end.is_some_and(|end| end != spelling.start) {
+            text.push(' ');
+        }
+        text.push_str(source.get(spelling.start..spelling.end)?);
+        previous_end = Some(spelling.end);
+        match token {
+            Token::LParen => depth += 1,
+            Token::RParen => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(text);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -344,8 +396,8 @@ enum Attr {
 /// Compile options Nera acts on, beyond auto-import suppression.
 #[derive(Default)]
 struct CompileFlags {
-    /// `{parse_transform, eunit_autoexport}`
-    eunit_autoexport: bool,
+    /// Modules named by `{parse_transform, Module}`, in source order.
+    parse_transforms: Vec<AtomId>,
     /// `export_all`
     export_all: bool,
 }
@@ -714,12 +766,17 @@ impl<'src> Parser<'src> {
                 _ => {}
             }
         } else {
-            // Other options remain opaque, including their nested atoms.
-            // Preserve the existing EUnit transform without interpreting arbitrary tuples.
+            // Other options remain opaque, including their nested atoms;
+            // only a `{parse_transform, Module}` tuple is read.
             if let Some(t) = self.tokens.get(self.pos..self.pos + 5) {
-                flags.eunit_autoexport |= t[0].0 == Token::LBrace && t[2].0 == Token::Comma && t[4].0 == Token::RBrace
+                let atom = |token: &Token| matches!(token, Token::Atom | Token::QuotedAtom);
+                if t[0].0 == Token::LBrace && atom(&t[1].0) && t[2].0 == Token::Comma
+                    && atom(&t[3].0) && t[4].0 == Token::RBrace
                     && self.slice_at(self.pos + 1).trim_matches('\'') == "parse_transform"
-                    && self.slice_at(self.pos + 3).trim_matches('\'') == "eunit_autoexport";
+                {
+                    let transform = self.slice_at(self.pos + 3).trim_matches('\'').to_owned();
+                    flags.parse_transforms.push(self.intern(&transform));
+                }
             }
             self.skip_compile_term();
         }
@@ -3795,6 +3852,17 @@ Example "name" \_test, 1.0.
         assert!(!result.has_errors());
         let exports: Vec<_> = result.module.exports.iter().map(|f| (parser.atom_names()[&f.name].clone(), f.arity)).collect();
         assert_eq!(exports, vec![("pass_test".into(), 0), ("values_test_".into(), 0)]);
+    }
+
+    /// PropEr's proper.hrl applies proper_transformer, which exports every
+    /// zero-arity prop_ function so property runners can find it.
+    #[test]
+    fn proper_transformer_exports_only_zero_arity_properties() {
+        let mut parser = Parser::new("-module(probe). -compile({parse_transform,proper_transformer}). -export([prop_listed/0]). prop_listed() -> true. prop_found() -> true. prop_with_arg(X) -> X. helper() -> ok. other_prop() -> ok.");
+        let result = parser.parse_module();
+        assert!(!result.has_errors());
+        let exports: Vec<_> = result.module.exports.iter().map(|f| (parser.atom_names()[&f.name].clone(), f.arity)).collect();
+        assert_eq!(exports, vec![("prop_listed".into(), 0), ("prop_found".into(), 0)]);
     }
 
     use super::*;

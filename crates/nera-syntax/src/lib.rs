@@ -3,6 +3,7 @@ pub mod escape;
 pub mod lexer;
 pub mod ast;
 pub mod parser;
+mod parse_transform;
 pub mod preproc;
 pub mod span;
 pub mod error;
