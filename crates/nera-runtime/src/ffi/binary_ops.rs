@@ -1744,6 +1744,16 @@ pub unsafe extern "C" fn nera_rt_binary_at(
     ErlTerm::small_int(bytes[pos] as i64).0
 }
 
+/// binary:first/1 — the leading byte of a nonempty binary.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_binary_first(ctx: *mut ProcessContext, subject: u64) -> u64 {
+    let subject = ErlTerm(subject);
+    if !subject.is_binary() { return raise_badarg(ctx); }
+    let (data, len) = binary_data(subject).unwrap();
+    if len == 0 { return raise_badarg(ctx); }
+    ErlTerm::small_int(*data as i64).0
+}
+
 /// binary:last/1 — the final byte of a nonempty binary.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_binary_last(ctx: *mut ProcessContext, subject: u64) -> u64 {

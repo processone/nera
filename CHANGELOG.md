@@ -2,6 +2,15 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `binary:first/1` builds natively
+
+- `binary:first/1` now returns the first byte of a binary, directly, through
+  `fun binary:first/1` and through `apply/3`, and raises `badarg` for an empty
+  binary, a bitstring or any other term, as on OTP 29. Natively a call failed
+  to build with "unresolved function", and Cowlib's HTTP/2 state machine tests
+  call it.
+- `binary_first` checks this natively and on BEAM.
+
 ## `?MODULE_STRING` is the module name as a string
 
 - `?MODULE_STRING` now evaluates to the module name as a string, as on BEAM:

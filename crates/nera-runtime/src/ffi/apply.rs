@@ -418,6 +418,7 @@ pub(super) unsafe fn apply_impl(
         (Some("string"), Some("lowercase"), 1) => Some(nera_rt_string_lowercase(ctx, arg_terms[0])),
         (Some("string"), Some("slice"), 3) => Some(nera_rt_string_slice(ctx, arg_terms[0], arg_terms[1], arg_terms[2])),
         (Some("string"), Some("trim"), 3) => Some(nera_rt_string_trim(ctx, arg_terms[0], arg_terms[1], arg_terms[2])),
+        (Some("binary"), Some("first"), 1) => Some(nera_rt_binary_first(ctx, arg_terms[0])),
         (Some("binary"), Some("last"), 1) => Some(nera_rt_binary_last(ctx, arg_terms[0])),
         (Some("binary"), Some("longest_common_prefix"), 1) => Some(nera_rt_binary_longest_common_prefix(ctx, arg_terms[0])),
         (Some("binary"), Some("match"), 3) => Some(nera_rt_binary_match_3(ctx, arg_terms[0], arg_terms[1], arg_terms[2])),
