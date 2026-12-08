@@ -1,0 +1,581 @@
+{
+  "status": "failed",
+  "scope": "Every Cowlib property, found as erlang.mk does and checked with proper:quickcheck/2 at 100 tests, from original Cowlib and PropEr sources",
+  "commands": [
+    {
+      "label": "cowlib-revision",
+      "argv": [
+        "git",
+        "-C",
+        "$COWLIB",
+        "rev-parse",
+        "HEAD"
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "b92326f02df30dd62045d622a17f6ba52d96d53a\n",
+      "stderr": ""
+    },
+    {
+      "label": "cowlib-status",
+      "argv": [
+        "git",
+        "-C",
+        "$COWLIB",
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--ignored"
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "proper-revision",
+      "argv": [
+        "git",
+        "-C",
+        "$PROPER",
+        "rev-parse",
+        "HEAD"
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "5640d0715d4b346676267504d8e84398e2a29f75\n",
+      "stderr": ""
+    },
+    {
+      "label": "proper-status",
+      "argv": [
+        "git",
+        "-C",
+        "$PROPER",
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--ignored"
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "otp-version",
+      "argv": [
+        "erl",
+        "-noshell",
+        "-eval",
+        "io:format(\"~s\", [erlang:system_info(system_version)]), halt()."
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "Erlang/OTP 29 [erts-17.1.2] [source] [64-bit] [smp:36:36] [ds:36:36:10] [async-threads:1] [jit]\n",
+      "stderr": ""
+    },
+    {
+      "label": "nera-commit",
+      "argv": [
+        "git",
+        "-C",
+        "$NERA_SOURCE",
+        "rev-parse",
+        "HEAD"
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "6c495472bc89dfa51a6942850f54eff5e3ef91a5\n",
+      "stderr": ""
+    },
+    {
+      "label": "nera-status",
+      "argv": [
+        "git",
+        "-C",
+        "$NERA_SOURCE",
+        "status",
+        "--porcelain"
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "nera-version",
+      "argv": [
+        "$NERA",
+        "--version"
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "nera 0.1.0\n",
+      "stderr": ""
+    },
+    {
+      "label": "beam-proper-vararg",
+      "argv": [
+        "erlc",
+        "-W0",
+        "-I",
+        "$PROPER/include",
+        "-o",
+        "$WORK/lib/proper/ebin",
+        "$PROPER/src/vararg.erl"
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "beam-proper",
+      "argv": [
+        "erlc",
+        "-W0",
+        "+debug_info",
+        "-I",
+        "$PROPER/include",
+        "-pa",
+        "$WORK/lib/proper/ebin",
+        "-o",
+        "$WORK/lib/proper/ebin",
+        "$PROPER/src/proper.erl",
+        "$PROPER/src/proper_arith.erl",
+        "$PROPER/src/proper_array.erl",
+        "$PROPER/src/proper_dict.erl",
+        "$PROPER/src/proper_erlang_abstract_code.erl",
+        "$PROPER/src/proper_fsm.erl",
+        "$PROPER/src/proper_gb_sets.erl",
+        "$PROPER/src/proper_gb_trees.erl",
+        "$PROPER/src/proper_gen.erl",
+        "$PROPER/src/proper_gen_next.erl",
+        "$PROPER/src/proper_orddict.erl",
+        "$PROPER/src/proper_ordsets.erl",
+        "$PROPER/src/proper_prop_remover.erl",
+        "$PROPER/src/proper_queue.erl",
+        "$PROPER/src/proper_sa.erl",
+        "$PROPER/src/proper_sets.erl",
+        "$PROPER/src/proper_shrink.erl",
+        "$PROPER/src/proper_statem.erl",
+        "$PROPER/src/proper_symb.erl",
+        "$PROPER/src/proper_target.erl",
+        "$PROPER/src/proper_transformer.erl",
+        "$PROPER/src/proper_types.erl",
+        "$PROPER/src/proper_typeserver.erl",
+        "$PROPER/src/proper_unicode.erl",
+        "$PROPER/src/proper_unused_imports_remover.erl",
+        "$PROPER/src/vararg.erl"
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "beam-cowlib",
+      "argv": [
+        "erlc",
+        "-W0",
+        "+debug_info",
+        "-DTEST=1",
+        "-I",
+        "$COWLIB/include",
+        "-I",
+        "$COWLIB/src",
+        "-o",
+        "$WORK/beam",
+        "$COWLIB/src/cow_base64url.erl",
+        "$COWLIB/src/cow_capsule.erl",
+        "$COWLIB/src/cow_cookie.erl",
+        "$COWLIB/src/cow_date.erl",
+        "$COWLIB/src/cow_deflate.erl",
+        "$COWLIB/src/cow_hpack.erl",
+        "$COWLIB/src/cow_http.erl",
+        "$COWLIB/src/cow_http1.erl",
+        "$COWLIB/src/cow_http2.erl",
+        "$COWLIB/src/cow_http2_machine.erl",
+        "$COWLIB/src/cow_http3.erl",
+        "$COWLIB/src/cow_http3_machine.erl",
+        "$COWLIB/src/cow_http_hd.erl",
+        "$COWLIB/src/cow_http_struct_hd.erl",
+        "$COWLIB/src/cow_http_te.erl",
+        "$COWLIB/src/cow_iolists.erl",
+        "$COWLIB/src/cow_link.erl",
+        "$COWLIB/src/cow_mimetypes.erl",
+        "$COWLIB/src/cow_multipart.erl",
+        "$COWLIB/src/cow_qpack.erl",
+        "$COWLIB/src/cow_qs.erl",
+        "$COWLIB/src/cow_sse.erl",
+        "$COWLIB/src/cow_uri.erl",
+        "$COWLIB/src/cow_uri_template.erl",
+        "$COWLIB/src/cow_ws.erl",
+        "$NERA_SOURCE/tests/integration/cowlib/cowlib_properties.erl"
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "beam-run",
+      "argv": [
+        "erl",
+        "-noshell",
+        "-pa",
+        "$WORK/beam",
+        "-eval",
+        "cowlib_properties:start(), halt()."
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "Testing cow_base64url:prop_identity/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_base64url:prop_identity:true\nTesting cow_base64url:prop_identity_no_padding/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_base64url:prop_identity_no_padding:true\nTesting cow_date:prop_parse_date/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_date:prop_parse_date:true\nTesting cow_hpack:prop_str_raw/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_hpack:prop_str_raw:true\nTesting cow_hpack:prop_str_huffman/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_hpack:prop_str_huffman:true\nTesting cow_http_hd:prop_parse_accept/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_accept:true\nTesting cow_http_hd:prop_parse_accept_charset/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_accept_charset:true\nTesting cow_http_hd:prop_parse_accept_encoding/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_accept_encoding:true\nTesting cow_http_hd:prop_parse_accept_language/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_accept_language:true\nTesting cow_http_hd:prop_parse_access_control_request_headers/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_access_control_request_headers:true\nTesting cow_http_hd:prop_parse_allow/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_allow:true\nTesting cow_http_hd:prop_parse_cache_control/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_cache_control:true\nTesting cow_http_hd:prop_parse_connection/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_connection:true\nTesting cow_http_hd:prop_parse_content_language/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_content_language:true\nTesting cow_http_hd:prop_parse_content_length/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_content_length:true\nTesting cow_http_hd:prop_parse_content_range/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_content_range:true\nTesting cow_http_hd:prop_parse_content_type/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_content_type:true\nTesting cow_http_hd:prop_parse_etag/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_etag:true\nTesting cow_http_hd:prop_parse_expect/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_expect:true\nTesting cow_http_hd:prop_parse_host/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_host:true\nTesting cow_http_hd:prop_parse_if_match/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_if_match:true\nTesting cow_http_hd:prop_parse_max_forwards/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_max_forwards:true\nTesting cow_http_hd:prop_parse_origin/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_origin:true\nTesting cow_http_hd:prop_parse_range/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_range:true\nTesting cow_http_hd:prop_parse_sec_websocket_extensions/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_sec_websocket_extensions:true\nTesting cow_http_hd:prop_parse_sec_websocket_protocol_resp/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_sec_websocket_protocol_resp:true\nTesting cow_http_hd:prop_parse_sec_websocket_version_req/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_sec_websocket_version_req:true\nTesting cow_http_hd:prop_parse_sec_websocket_version_resp/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_sec_websocket_version_resp:true\nTesting cow_http_hd:prop_parse_te/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_te:true\nTesting cow_http_hd:prop_parse_transfer_encoding/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_transfer_encoding:true\nTesting cow_http_hd:prop_parse_upgrade/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_upgrade:true\nTesting cow_iolists:prop_split_test/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_iolists:prop_split_test:true\nCOWLIB_PROPERTIES_DONE\n",
+      "stderr": ""
+    },
+    {
+      "label": "native-dependencies",
+      "argv": [
+        "$NERA",
+        "deps",
+        "get"
+      ],
+      "cwd": "$WORK/native",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": "  Linking proper -> $PROPER\nDependencies: 1 fetched, 0 already present\n"
+    },
+    {
+      "label": "native-build",
+      "argv": [
+        "$NERA",
+        "build",
+        "--no-warnings"
+      ],
+      "cwd": "$WORK/native",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": "Linking with runtime: $NERA_SOURCE/target/release/libnera_runtime.a\n"
+    },
+    {
+      "label": "native-run",
+      "argv": [
+        "$WORK/native/cowlib_properties"
+      ],
+      "cwd": "$WORK/native",
+      "returncode": 1,
+      "stdout": "Testing cow_base64url:prop_identity/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_base64url:prop_identity:true\nTesting cow_base64url:prop_identity_no_padding/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_base64url:prop_identity_no_padding:true\nTesting cow_date:prop_parse_date/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_date:prop_parse_date:true\nTesting cow_hpack:prop_str_raw/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_hpack:prop_str_raw:true\nTesting cow_hpack:prop_str_huffman/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_hpack:prop_str_huffman:true\nTesting cow_http_hd:prop_parse_accept/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_accept:true\nTesting cow_http_hd:prop_parse_accept_charset/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_accept_charset:true\nTesting cow_http_hd:prop_parse_accept_encoding/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_accept_encoding:true\nTesting cow_http_hd:prop_parse_accept_language/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_accept_language:true\nTesting cow_http_hd:prop_parse_access_control_request_headers/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_access_control_request_headers:true\nTesting cow_http_hd:prop_parse_allow/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_allow:true\nTesting cow_http_hd:prop_parse_cache_control/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_cache_control:true\nTesting cow_http_hd:prop_parse_connection/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_connection:true\nTesting cow_http_hd:prop_parse_content_language/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_content_language:true\nTesting cow_http_hd:prop_parse_content_length/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_content_length:true\nTesting cow_http_hd:prop_parse_content_range/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_content_range:true\nTesting cow_http_hd:prop_parse_content_type/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_content_type:true\nTesting cow_http_hd:prop_parse_etag/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_etag:true\nTesting cow_http_hd:prop_parse_expect/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_expect:true\nTesting cow_http_hd:prop_parse_host/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_host:true\nTesting cow_http_hd:prop_parse_if_match/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_if_match:true\nTesting cow_http_hd:prop_parse_max_forwards/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_max_forwards:true\nTesting cow_http_hd:prop_parse_origin/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_origin:true\nTesting cow_http_hd:prop_parse_range/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_range:true\nTesting cow_http_hd:prop_parse_sec_websocket_extensions/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_sec_websocket_extensions:true\nTesting cow_http_hd:prop_parse_sec_websocket_protocol_resp/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_sec_websocket_protocol_resp:true\nTesting cow_http_hd:prop_parse_sec_websocket_version_req/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_sec_websocket_version_req:true\nTesting cow_http_hd:prop_parse_sec_websocket_version_resp/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_sec_websocket_version_resp:true\nTesting cow_http_hd:prop_parse_te/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_te:true\nTesting cow_http_hd:prop_parse_transfer_encoding/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_transfer_encoding:true\nTesting cow_http_hd:prop_parse_upgrade/0\n....................................................................................................\nOK: Passed 100 test(s).\nRESULT:cow_http_hd:prop_parse_upgrade:true\nTesting cow_iolists:prop_split_test/0\n",
+      "stderr": "Error in process <0.206.0>: error:undef\nStacktrace (most recent call first):\n  proper_typeserver:parse_type/1 (proper_typeserver.erl, line 615)\n  proper_typeserver:translate_type/2 (proper_typeserver.erl, line 590)\n  proper_typeserver:handle_call/3 (proper_typeserver.erl, line 438)\n  gen_server:try_handle_call/4 (gen_server.erl, line 211)\n  gen_server:loop/3 (gen_server.erl, line 167)\n"
+    },
+    {
+      "label": "cowlib-after-revision",
+      "argv": [
+        "git",
+        "-C",
+        "$COWLIB",
+        "rev-parse",
+        "HEAD"
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "b92326f02df30dd62045d622a17f6ba52d96d53a\n",
+      "stderr": ""
+    },
+    {
+      "label": "cowlib-after-status",
+      "argv": [
+        "git",
+        "-C",
+        "$COWLIB",
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--ignored"
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "proper-after-revision",
+      "argv": [
+        "git",
+        "-C",
+        "$PROPER",
+        "rev-parse",
+        "HEAD"
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "5640d0715d4b346676267504d8e84398e2a29f75\n",
+      "stderr": ""
+    },
+    {
+      "label": "proper-after-status",
+      "argv": [
+        "git",
+        "-C",
+        "$PROPER",
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--ignored"
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": ""
+    }
+  ],
+  "cowlib_pin": {
+    "name": "cowlib",
+    "version": "2.22.0",
+    "url": "https://github.com/ninenines/cowlib.git",
+    "commit": "b92326f02df30dd62045d622a17f6ba52d96d53a"
+  },
+  "proper_pin": "5640d0715d4b346676267504d8e84398e2a29f75",
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "otp": "Erlang/OTP 29 [erts-17.1.2] [source] [64-bit] [smp:36:36] [ds:36:36:10] [async-threads:1] [jit]",
+  "nera_commit": "6c495472bc89dfa51a6942850f54eff5e3ef91a5",
+  "nera_worktree_status": "",
+  "nera_version": "nera 0.1.0",
+  "nera_sha256": "4fcdf276770dcf24f0e97a23013b9eb977222cca184d390db91ab21098956148",
+  "harness_sha256": {
+    "original_sources.py": "7b5bec1efbada4b38f1683f117b0647fef501a426b619f0b03eaaa4bd69659a7",
+    "cowlib_properties.erl": "949e8de425666e862688b7d6a3935779038fb21dc665eee2e9f820be77a3eb76",
+    "native_properties.py": "d972982a6422d49d0c6824b15d4bce984e13e8a1ee7383f7c6d6259f3a47cea3"
+  },
+  "cowlib_sources": {
+    "cow_base64url.erl": "3d68bd7d9d03230c99c298688bb9c804fe8ebdcf1ced3e64683de3b72a9436a2",
+    "cow_capsule.erl": "b94fa3ee9242be4812ab631e30b71ff79b24112b538cbf304c735238e0683e80",
+    "cow_cookie.erl": "a9aa73b62dedc2d299081ee62ec143afe4ed0e4d1ec10b6dea9f6df039a3ce61",
+    "cow_date.erl": "15b155bc853195ceb883636663a500803d2308b87b96e700885dc37459d397de",
+    "cow_deflate.erl": "ba3b1bf977f0fda687c12d7195b6f143bae4f7ce26437736077c7b180a1261e8",
+    "cow_hpack.erl": "6c9d5714790d8951fa57b793bb8f6c0f0433f7bbc15f33284e3b289b264bfa4d",
+    "cow_http.erl": "838f03746c3c669ef559cf3f0cfd293959781a26581b98b68f97f2ee0aa0807a",
+    "cow_http1.erl": "e5851d0ad97a639458416d26f3b9d23ddfd09afe0dda8a356f33627ccc5b377c",
+    "cow_http2.erl": "26a54d8f544afe7af4305d78adfd452c89744cba1e0a2644677ad825c8ebf04b",
+    "cow_http2_machine.erl": "691eafb04d895193402d1d9b86a2213e080424c83d406c7c4042ad9a03f5fc43",
+    "cow_http3.erl": "cb8426277588906b49c78a42bfd8e2d214efd319d5cad6b4627b2cc94242a372",
+    "cow_http3_machine.erl": "a0e489819c72fb418920dbe2594b4ecbcc8aab72b5b2fdd809b419091ca2ba2d",
+    "cow_http_hd.erl": "d624e4435b0b046b5354e5d2cc518fb8a5fcc0fa88365c1e58f12875c85c4d9b",
+    "cow_http_struct_hd.erl": "8bea38f7ede96e4a404e37d53e27613f1ce6ed4a3b967674a5ca7d3019dc30aa",
+    "cow_http_te.erl": "f970c71f6fd73dd82ef1dd1120e3dfbe5ee2bfa39ec7aac2a5190c6e611a34e3",
+    "cow_iolists.erl": "ae976127c029af3e6a38dc5f406861a41f102c355d9077b1142abf3bba863df3",
+    "cow_link.erl": "bcfec544ae3ca6796fece4c82a0c5061c282864c6e515ed89492238e02682c8c",
+    "cow_mimetypes.erl": "bbdd5d794a0c970cdd0420109ceaf2aaeb4ec70294a5c8a053737e67e3e3779b",
+    "cow_multipart.erl": "2d684ed2229fd9d15d8941ad5cc1abd83a41f8bab0a7705e6093a7e112555d90",
+    "cow_qpack.erl": "fe9adc05008b3b9e68bdb973b4486593bbaac665fcfb4de4679555a76d9ec99f",
+    "cow_qs.erl": "9d45e09874dd83ed42b02cdc7ce1aff5737f3ed968d7682c8b304ec853b61c91",
+    "cow_sse.erl": "180f35d763c003fc9b2304fed9da5244b6aa4497571dd6b73c92451e7e85f5ff",
+    "cow_uri.erl": "8a8627ec975e5597499385ce481760b751f80888aa7c55e915eedd31481da664",
+    "cow_uri_template.erl": "589a363068a9f4bf77e29ef860792205d85541c71d76cd68ff5bd35686aca28b",
+    "cow_ws.erl": "f2a640efb0111086acfa00050236b336aeefdfb4033b4cd0811e7cda7a394d2e"
+  },
+  "inventory": {
+    "cow_base64url": [
+      "prop_identity",
+      "prop_identity_no_padding"
+    ],
+    "cow_capsule": [],
+    "cow_cookie": [],
+    "cow_date": [
+      "prop_parse_date"
+    ],
+    "cow_deflate": [],
+    "cow_hpack": [
+      "prop_str_raw",
+      "prop_str_huffman"
+    ],
+    "cow_http": [],
+    "cow_http1": [],
+    "cow_http2": [],
+    "cow_http2_machine": [],
+    "cow_http3": [],
+    "cow_http3_machine": [],
+    "cow_http_hd": [
+      "prop_parse_accept",
+      "prop_parse_accept_charset",
+      "prop_parse_accept_encoding",
+      "prop_parse_accept_language",
+      "prop_parse_access_control_request_headers",
+      "prop_parse_allow",
+      "prop_parse_cache_control",
+      "prop_parse_connection",
+      "prop_parse_content_language",
+      "prop_parse_content_length",
+      "prop_parse_content_range",
+      "prop_parse_content_type",
+      "prop_parse_etag",
+      "prop_parse_expect",
+      "prop_parse_host",
+      "prop_parse_if_match",
+      "prop_parse_max_forwards",
+      "prop_parse_origin",
+      "prop_parse_range",
+      "prop_parse_sec_websocket_extensions",
+      "prop_parse_sec_websocket_protocol_resp",
+      "prop_parse_sec_websocket_version_req",
+      "prop_parse_sec_websocket_version_resp",
+      "prop_parse_te",
+      "prop_parse_transfer_encoding",
+      "prop_parse_upgrade"
+    ],
+    "cow_http_struct_hd": [],
+    "cow_http_te": [],
+    "cow_iolists": [
+      "prop_split_test"
+    ],
+    "cow_link": [],
+    "cow_mimetypes": [],
+    "cow_multipart": [],
+    "cow_qpack": [],
+    "cow_qs": [],
+    "cow_sse": [],
+    "cow_uri": [],
+    "cow_uri_template": [],
+    "cow_ws": []
+  },
+  "beam_complete": true,
+  "native_complete": false,
+  "verdicts": {
+    "cow_base64url:prop_identity": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_base64url:prop_identity_no_padding": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_date:prop_parse_date": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_hpack:prop_str_huffman": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_hpack:prop_str_raw": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_accept": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_accept_charset": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_accept_encoding": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_accept_language": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_access_control_request_headers": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_allow": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_cache_control": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_connection": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_content_language": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_content_length": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_content_range": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_content_type": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_etag": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_expect": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_host": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_if_match": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_max_forwards": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_origin": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_range": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_sec_websocket_extensions": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_sec_websocket_protocol_resp": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_sec_websocket_version_req": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_sec_websocket_version_resp": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_te": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_transfer_encoding": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_http_hd:prop_parse_upgrade": {
+      "beam": "true",
+      "native": "true"
+    },
+    "cow_iolists:prop_split_test": {
+      "beam": "true",
+      "native": "stopped"
+    }
+  },
+  "summary": {
+    "properties": 32,
+    "beam_true": 32,
+    "native_true": 31,
+    "differing": [
+      "cow_iolists:prop_split_test"
+    ]
+  }
+}

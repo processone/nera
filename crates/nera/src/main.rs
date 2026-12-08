@@ -1391,6 +1391,7 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
             return Err(make_summary(n, total_warnings).into());
         }
         let mut module = parse_result.module;
+        parser.apply_parse_transforms(&mut module, &nera_ir::bif_table::is_auto_import);
 
         if opts.verbose {
             eprintln!(
