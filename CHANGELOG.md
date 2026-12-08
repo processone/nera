@@ -2,6 +2,18 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Big integers convert to the nearest float
+
+- `float/1`, float arithmetic such as `N + 0.0` or `N / 1`, `math`
+  functions and `/float` binary segments now round a big integer to the
+  nearest float, ties to even, as BEAM does. Previously, when the top
+  64-bit word of an integer was partly filled, set bits in its third word or
+  below could be lost, so an integer just above halfway between two floats
+  rounded toward zero: `float((1 bsl 200) + (1 bsl 147) + (1 bsl 60))` gave
+  `1.6069380442589903e60` instead of `1.6069380442589906e60`.
+- The `float_bigint_rounding` fixture checks these conversions, with
+  `math:pow/2` for the `math` functions, natively and on BEAM.
+
 ## A crashing `gen_server` callback runs `terminate/2`
 
 - When `handle_call/3`, `handle_cast/2` or `handle_info/2` raises an error or
