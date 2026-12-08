@@ -206,18 +206,27 @@ handle_common_reply(Result, Parent, Mod, Msg, State) ->
         {'EXIT', Class, Reason, Stacktrace} ->
             crash(Mod, Class, Reason, Stacktrace, State);
         {ok, BadReturn} ->
-            Reason = {bad_return_value, BadReturn},
-            report_bad_return(Msg, State, Reason),
-            do_terminate(Mod, Reason, State)
+            bad_return(Mod, {bad_return_value, BadReturn}, Msg, State)
     end.
 
-%% OTP logs this stop as an error. Natively an exit prints nothing, so without
-%% this report a bad return would end the server silently.
-report_bad_return(Msg, State, Reason) ->
+%% OTP logs this stop as an error once terminate/2 has returned. Natively an
+%% exit prints nothing, so without this report a bad return would end the
+%% server silently.
+bad_return(Mod, Reason, Msg, State) ->
+    terminate_callback(Mod, Reason, State),
     error_logger:error_msg(
       "** Generic server ~p terminating~n** Last message in was ~p~n"
       "** When Server state == ~p~n** Reason for termination ==~n** ~p~n",
-      [self(), Msg, State, Reason]).
+      [server_name(), Msg, State, Reason]),
+    exit(Reason).
+
+%% Natively an unregistered process gets {registered_name, []} rather than
+%% BEAM's [], so only an atom is a name.
+server_name() ->
+    case process_info(self(), registered_name) of
+        {registered_name, Name} when is_atom(Name) -> Name;
+        _ -> self()
+    end.
 
 %% The try stays out of loop/3 so that its recursive calls remain tail calls.
 %% A thrown value is the callback's return value, as in OTP.
