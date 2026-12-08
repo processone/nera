@@ -17,6 +17,9 @@ All notable milestones for the nera project are documented in this file.
   `gen_server:call/2,3` exits with
   `{{bad_return_value, Value}, {gen_server, call, Args}}`. Natively the server
   ended with `{{case_clause, Value}, Stacktrace}` and skipped `terminate/2`.
+  The server logs the stop as an error, with the first lines of OTP's
+  "Generic server terminating" report: the last message, the state and the
+  reason.
 - As in OTP, an exception raised by `terminate/2` then becomes the server's
   exit reason.
 - The new `gen_server_callback_crash` fixture runs natively and on BEAM.

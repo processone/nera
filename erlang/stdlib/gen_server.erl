@@ -8,8 +8,9 @@
 %% - handle_call, handle_cast, handle_info callbacks
 %% - terminate callback, optional as in OTP
 %% - a value a callback throws is read as its return value, as in OTP
-%% - a callback that raises, exits or returns a bad value stops the server
-%%   through terminate/2, with OTP's reason
+%% - a callback that raises, exits or returns an unknown value stops the
+%%   server through terminate/2, with OTP's reason; timeouts and other
+%%   actions in a return are ignored
 %% - a server that traps exits stops when its parent exits, as in OTP
 %%
 %% Not supported: sys protocol, code_change, format_status, hibernate.
@@ -177,24 +178,24 @@ loop(Parent, Mod, State) ->
                     reply(From, Reply),
                     do_terminate(Mod, Reason, NewState);
                 Result ->
-                    handle_common_reply(Result, Parent, Mod, State)
+                    handle_common_reply(Result, Parent, Mod, Request, State)
             end;
-        {'$gen_cast', Msg} ->
+        {'$gen_cast', Msg} = Cast ->
             handle_common_reply(try_dispatch(Mod, handle_cast, Msg, State),
-                                Parent, Mod, State);
+                                Parent, Mod, Cast, State);
         {'EXIT', Parent, Reason} ->
             %% A server that traps exits stops with its parent's reason, as
             %% in OTP; one that does not is stopped by the link itself.
             do_terminate(Mod, Reason, State);
         Info ->
             handle_common_reply(try_dispatch(Mod, handle_info, Info, State),
-                                Parent, Mod, State)
+                                Parent, Mod, Info, State)
     end.
 
 %% As in OTP, a callback that raises or returns a value gen_server does not
 %% accept stops the server through terminate/2, which gets the state from
 %% before that callback ran.
-handle_common_reply(Result, Parent, Mod, State) ->
+handle_common_reply(Result, Parent, Mod, Msg, State) ->
     case Result of
         {ok, {noreply, NewState}} ->
             loop(Parent, Mod, NewState);
@@ -205,8 +206,18 @@ handle_common_reply(Result, Parent, Mod, State) ->
         {'EXIT', Class, Reason, Stacktrace} ->
             crash(Mod, Class, Reason, Stacktrace, State);
         {ok, BadReturn} ->
-            do_terminate(Mod, {bad_return_value, BadReturn}, State)
+            Reason = {bad_return_value, BadReturn},
+            report_bad_return(Msg, State, Reason),
+            do_terminate(Mod, Reason, State)
     end.
+
+%% OTP logs this stop as an error. Natively an exit prints nothing, so without
+%% this report a bad return would end the server silently.
+report_bad_return(Msg, State, Reason) ->
+    error_logger:error_msg(
+      "** Generic server ~p terminating~n** Last message in was ~p~n"
+      "** When Server state == ~p~n** Reason for termination ==~n** ~p~n",
+      [self(), Msg, State, Reason]).
 
 %% The try stays out of loop/3 so that its recursive calls remain tail calls.
 %% A thrown value is the callback's return value, as in OTP.
