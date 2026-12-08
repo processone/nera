@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -29,6 +30,7 @@ HTTP_DEPENDENCIES = ('cow_http1', 'cow_http_hd', 'cow_cookie', 'cow_date',
 # suites also run on 2.22.0, the release examples/cowlib_demo builds.
 PIN_FILES = {'2.20.0': 'upstream.json', '2.22.0': 'upstream-2.22.0.json'}
 DEFAULT_PIN = '2.20.0'
+MAKE_SAFE_PATH = re.compile(r'[A-Za-z0-9_./+-]+')
 
 
 def load_pin(version=DEFAULT_PIN):
@@ -43,6 +45,34 @@ def verify_beam_modules(ebin, modules):
                      if not (ebin / (module + '.beam')).is_file())
     if missing:
         raise ValueError('BEAM build did not produce modules: ' + ', '.join(missing))
+
+
+def build_beam_reference(upstream, destination, build):
+    """Build a copy of the pristine checkout with its own make into destination.
+
+    build(argv, cwd) runs one command and raises when it fails.
+    """
+    make = shutil.which('gmake') or shutil.which('make')
+    if make is None:
+        raise ValueError('GNU Make is required for the upstream BEAM build')
+    # erlang.mk names make targets after $(CURDIR), so make stops in a
+    # directory whose path holds a space or a make metacharacter. Build in a
+    # private temporary directory instead and keep the result in destination.
+    with tempfile.TemporaryDirectory(prefix='nera-cowlib-beam-') as scratch:
+        tree = Path(scratch).resolve() / 'beam-source'
+        if not MAKE_SAFE_PATH.fullmatch(str(tree)):
+            raise ValueError(f'GNU Make cannot build in {tree}; set TMPDIR to a '
+                             'path of letters, digits and ._+/- only')
+        shutil.copytree(upstream, tree, ignore=shutil.ignore_patterns('.git'))
+        # Cowlib ships ebin/cowlib.app, and erlang.mk compiles only sources
+        # newer than it. GNU Make 3.81 (macOS) compares whole seconds, so a
+        # checkout written in the same second as the build compiled nothing.
+        # Without the shipped file, make compiles every source.
+        shutil.rmtree(tree / 'ebin', ignore_errors=True)
+        build([make, '-j2', 'all'], tree)
+        if destination.exists():
+            shutil.rmtree(destination)
+        shutil.copytree(tree, destination)
 
 
 def external_workdir(path):
@@ -217,14 +247,9 @@ def main():
             harness_sha256={p.name:sha(p) for p in HERE.iterdir() if p.is_file()},etf_decoder_sha256=sha(ETF_SOURCE),
             source_sha256={str(p.relative_to(upstream)):sha(p) for folder in ('src','include') for p in (upstream/folder).rglob('*') if p.is_file()})
         report['otp_version']=required(['erl','-noshell','-eval','io:format("~s",[erlang:system_info(system_version)]),halt().'],'otp').strip()
-        # Follow the upstream build instructions in an external disposable copy.
         beam_source=work/'beam-source'
-        if beam_source.exists(): shutil.rmtree(beam_source)
-        shutil.copytree(upstream,beam_source,ignore=shutil.ignore_patterns('.git'))
-        make = shutil.which('gmake') or shutil.which('make')
-        if make is None:
-            raise ValueError('GNU Make is required for the upstream BEAM build')
-        required([make,'-j2','all'],'beam-build',beam_source,300)
+        build_beam_reference(upstream, beam_source,
+                             lambda cmd, cwd: required(cmd, 'beam-build', cwd, 300))
         verify_beam_modules(beam_source/'ebin', MODULES + HTTP_DEPENDENCIES)
         for module in a.module or DEFAULT_MODULES:
             selected=[c for c in cases if c['module']==module]

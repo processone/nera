@@ -2995,6 +2995,14 @@ section is historical, not a statement that cow_qs is still blocked.
 
 Requires Python 3.9+, Git, Make, Erlang/OTP 29 (reference run: 29.0.5), a C
 linker and a freshly built Nera compiler with its matching runtime archive.
+Any GNU Make works, including the 3.81 that macOS ships. The runner builds
+the BEAM reference with Cowlib's own `make all` in a private temporary
+directory and keeps the result in `<work-dir>/beam-source`, so the work
+directory may contain spaces. The temporary directory's path (`TMPDIR`) must
+hold only letters, digits and `._+/-`, as the default on macOS and Linux does.
+That build discards the copy's shipped `ebin/cowlib.app`. Otherwise erlang.mk
+compiles only sources newer than it, and Make 3.81, which compares whole
+seconds, compiled nothing from a checkout made in the same second.
 From the Nera repository root:
 
 ```sh
