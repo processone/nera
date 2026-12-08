@@ -432,6 +432,13 @@ TCP registration before any readiness event exists.
 |----------------|--------|---------------------------------|
 | read_file/1    | ✅      | Returns `{ok, Binary}` or error |
 | write_file/2   | ✅      | Writes binary data to file      |
+| list_dir/1     | ✅      | Returns `{ok, Filenames}` or error, in no set order; leaves out names that are not UTF-8. Like the two above, a filename that is neither a binary nor a flat list raises `badarg`. |
+
+### filelib module
+
+| Function | Status | Notes |
+|----------|--------|-------|
+| wildcard/1 | ✅ | Project-owned Erlang stdlib; Unix paths. `*` and `?` only: `**`, `[...]`, `{...}` and `\` raise `{unsupported_wildcard, Pattern}`. |
 
 ### lists module
 
@@ -486,6 +493,7 @@ functions as compiled Erlang in `erlang/stdlib/lists.erl`.
 | sqrt/1 | ✅ | Rust runtime BIF; nonnegative numbers to float, preserves negative zero; direct/dynamic/remote-fun calls |
 | exp/1 | ✅ | Rust runtime BIF; overflow raises `badarith` |
 | log/1 | ✅ | Rust runtime BIF; zero and negative numbers raise `badarith` |
+| log10/1 | ✅ | Rust runtime BIF; zero and negative numbers raise `badarith` |
 | pow/2 | ✅ | Rust runtime BIF; both arguments as floats; overflow, a complex result and zero to a negative power raise `badarith` |
 
 Nonnumbers raise `badarg`. Numbers outside the float range, and results that
@@ -504,9 +512,19 @@ are not finite real numbers (such as a negative number's square root), raise
 
 | Function | Status | Notes |
 |----------|--------|-------|
+| basename/1 | ✅ | Final path component; Unix semantics. Binary in gives binary; atoms and nested lists give a list. |
 | extension/1 | ✅ | Project-owned Erlang stdlib; Unix semantics (`/` separator, no Windows backslash handling). Binary in gives binary; atoms and nested lists give a list. |
 | flatten/1 | ✅ | Atoms and nested lists become one flat character list; a binary is returned unchanged, and binaries inside a list are kept. |
 
+
+### json module
+
+| Function | Status | Notes |
+|----------|--------|-------|
+| decode/1,3 | ✅ | Project-owned Erlang stdlib with OTP's values, decoder callbacks and error reasons. Stack traces carry no `error_info`. |
+
+Encoding and the streaming `decode_start/3` and `decode_continue/2` are not
+available.
 
 ### binary module
 
@@ -708,7 +726,7 @@ optimization as counters — on par with BEAM performance.
 | Module      | Notes                                        |
 |-------------|----------------------------------------------|
 | string      | String manipulation functions                |
-| math        | pi, sin, cos, etc. (sqrt, exp, log and pow are available) |
+| math        | pi, sin, cos, etc. (sqrt, exp, log, log10 and pow are available) |
 | os          | cmd, getenv, type, timestamp                 |
 | re          | Regular expressions                          |
 | crypto      | Cryptographic functions                      |

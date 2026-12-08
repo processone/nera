@@ -180,6 +180,7 @@ pub(super) unsafe fn apply_impl(
         (Some("math"), Some("sqrt"), 1) => Some(super::arith::nera_rt_math_sqrt(ctx, arg_terms[0])),
         (Some("math"), Some("exp"), 1) => Some(super::arith::nera_rt_math_exp(ctx, arg_terms[0])),
         (Some("math"), Some("log"), 1) => Some(super::arith::nera_rt_math_log(ctx, arg_terms[0])),
+        (Some("math"), Some("log10"), 1) => Some(super::arith::nera_rt_math_log10(ctx, arg_terms[0])),
         (Some("math"), Some("pow"), 2) => Some(super::arith::nera_rt_math_pow(ctx, arg_terms[0], arg_terms[1])),
         (Some("erlang"), Some("round"), 1) => Some(nera_rt_round(ctx, arg_terms[0])),
         (Some("erlang"), Some("trunc"), 1) => Some(nera_rt_trunc(ctx, arg_terms[0])),

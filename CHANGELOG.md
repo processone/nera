@@ -2,6 +2,20 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## JSON decoding, file wildcards and directory listing
+
+- `json:decode/1,3`, `filelib:wildcard/1`, `file:list_dir/1` and
+  `filename:basename/1` are available natively. Cowlib's structured-header and
+  URI-template tests build their cases with them, so EUnit cancelled both
+  groups; they now run.
+- `filelib:wildcard/1` supports `*` and `?`; other pattern syntax raises.
+  JSON encoding is not provided.
+- `math:log10/1` is available; the decimal library that Cowlib's
+  structured-header tests use calls it.
+- A file operation on a path that goes through a regular file now returns
+  `{error, enotdir}` instead of `{error, einval}`.
+- `filelib_wildcard` and `json_decode` check this natively and on BEAM.
+
 ## PropEr's parse transforms apply in native builds
 
 - A module that names PropEr's `vararg` transform in

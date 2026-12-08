@@ -1,7 +1,21 @@
 %% Project-owned subset of filename for Unix path semantics. No OTP
 %% implementation is vendored.
 -module(filename).
--export([extension/1, flatten/1]).
+-export([basename/1, extension/1, flatten/1]).
+
+%% The final path component. A binary drops every empty component; a string
+%% drops only one trailing slash, so "a//" gives [] while <<"a//">> gives <<"a">>.
+basename(Name) when is_binary(Name) ->
+    case [Part || Part <- binary:split(Name, <<"/">>, [global]), Part =/= <<>>] of
+        [] -> <<>>;
+        Parts -> lists:last(Parts)
+    end;
+basename(Name) ->
+    list_component(drop_trailing_slash(flatten(Name)), []).
+
+drop_trailing_slash([$/]) -> [];
+drop_trailing_slash([C | Rest]) -> [C | drop_trailing_slash(Rest)];
+drop_trailing_slash([]) -> [].
 
 %% The extension is the text from the last dot of the final path component,
 %% unless that dot starts the component. Binaries give binaries; any other

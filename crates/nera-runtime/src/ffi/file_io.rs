@@ -1,4 +1,4 @@
-//! File I/O operations: read_file, write_file.
+//! File I/O operations: read_file, write_file, list_dir.
 
 #![allow(unused_unsafe)]
 
@@ -85,3 +85,31 @@ pub unsafe extern "C" fn nera_rt_file_write_file(
     }))
 }
 
+
+/// file:list_dir(Dir) -> {ok, [Filename]} | {error, Reason}
+///
+/// Names that are not valid UTF-8 are left out, as OTP's `list_dir/1` does.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_file_list_dir(
+    ctx: *mut ProcessContext,
+    dir_term: u64,
+) -> u64 {
+    use crate::process::IoResult;
+    let dir = match term_to_filename(ErlTerm(dir_term)) {
+        Some(d) => d,
+        None => return raise_badarg(ctx),
+    };
+
+    submit_io_and_wait(ctx, Box::new(move || {
+        let names = std::fs::read_dir(&dir).and_then(|entries| {
+            entries
+                .map(|entry| entry.map(|e| e.file_name().into_string().ok()))
+                .filter_map(Result::transpose)
+                .collect::<std::io::Result<Vec<_>>>()
+        });
+        match names {
+            Ok(names) => IoResult::OkNames(names),
+            Err(e) => IoResult::Err(e),
+        }
+    }))
+}

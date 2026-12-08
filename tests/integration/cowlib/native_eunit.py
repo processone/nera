@@ -14,7 +14,16 @@ from upstream_cookie_date import PROPER_COMMIT
 
 
 DEFAULT_SUITES = ('cow_http', 'cow_http_hd')
-SUPPORTED_SUITES = DEFAULT_SUITES + ('cow_cookie', 'cow_date', 'cow_http1', 'cow_http_te', 'cow_hpack', 'cow_http2', 'cow_http2_machine')
+# Their generators read JSON files relative to the working directory.
+FIXTURE_SUITES = ('cow_http_struct_hd', 'cow_uri_template')
+SUPPORTED_SUITES = DEFAULT_SUITES + ('cow_cookie', 'cow_date', 'cow_http1', 'cow_http_te', 'cow_hpack', 'cow_http2', 'cow_http2_machine') + FIXTURE_SUITES
+# Cowlib's Makefile pins the structured-header files; it takes the URI-template
+# files from a moving branch, so the commit validated here is fixed instead.
+FIXTURES = {'structured-header-tests': '00462dd7938b43bf596cb2af6a373d9c928a6cbe',
+            'uritemplate-tests': '4171dac22aa67fc710b3f6df308a50bd08552986'}
+# Libraries the structured-header assertions call, at the Makefile's tags.
+FIXTURE_LIBRARIES = {'base32': ('31e4d4bed861196bad116096a90c0b8670ff75ae', ('base32',)),
+                     'decimal': ('16aa7b5411b0ae6429d0dcbe99c24976fc51443f', ('decimal', 'decimal_conv'))}
 
 
 def production_dependencies(modules):
@@ -80,6 +89,11 @@ def controls_passed(code, output, stderr):
 
 
 def native_source(source, module):
+    if module in FIXTURE_SUITES:
+        # The generators need their own helpers and OTP_RELEASE conditionals,
+        # so the whole upstream source is kept.
+        return source.replace(f'-module({module}).',
+            f'-module({module}).\n-define(TEST, true).\n-compile({{parse_transform,eunit_autoexport}}).', 1), []
     # Preserve the helpers the original tests call, including every clause.
     helpers = {'cow_http_te': ('dripfeed', 'do_body_to_chunks'),
                'cow_hpack': ('encode_indexed_names', 'dyn_field_names'),
@@ -99,10 +113,15 @@ def main():
         parser.add_argument('--'+name, type=Path, required=True)
     parser.add_argument('--modules', nargs='+', choices=SUPPORTED_SUITES,
                         default=DEFAULT_SUITES, help='functional EUnit suites (default: HTTP)')
+    parser.add_argument('--fixtures', type=Path,
+                        help='directory of '+', '.join((*FIXTURES, *FIXTURE_LIBRARIES))+' checkouts, for '+' and '.join(FIXTURE_SUITES))
     parser.add_argument('--pin', choices=sorted(PIN_FILES), default=DEFAULT_PIN,
                         help='Cowlib pin the --upstream checkout must match (default: '+DEFAULT_PIN+')')
     args = parser.parse_args()
     modules = list(dict.fromkeys(args.modules))
+    fixture_modules = [m for m in modules if m in FIXTURE_SUITES]
+    if fixture_modules and not args.fixtures:
+        parser.error('--fixtures is required for '+', '.join(fixture_modules))
     work = external_workdir(args.work_dir)
     work.mkdir(parents=True, exist_ok=True)
     upstream, proper, nera, eunit, tree = (p.resolve() for p in
@@ -163,6 +182,26 @@ def main():
         require(['erlc', '-DTEST', '+export_all', '+{parse_transform,eunit_autoexport}', '-I', upstream/'include', '-o', beam,
                  *[upstream/'src'/f'{m}.erl' for m in modules]], 'beam-suites')
         project = work/'project'; src = project/'src'; src.mkdir(parents=True, exist_ok=True)
+        libraries = []
+        if fixture_modules:
+            checkouts = args.fixtures.resolve()
+            pins = {**FIXTURES, **{name: commit for name, (commit, _) in FIXTURE_LIBRARIES.items()}}
+            for name, commit in pins.items():
+                if require(['git', '-C', checkouts/name, 'rev-parse', 'HEAD'], name+'-head') != commit:
+                    raise ValueError('wrong '+name+' revision')
+                if require(['git', '-C', checkouts/name, 'status', '--porcelain', '--untracked-files=all'], name+'-clean'):
+                    raise ValueError('dirty '+name+' checkout')
+            report['fixtures'] = pins
+            # BEAM runs in the work directory and nera test in the project.
+            for root in (work, project):
+                (root/'deps').mkdir(exist_ok=True)
+                for name in FIXTURES:
+                    if not (root/'deps'/name).exists():
+                        (root/'deps'/name).symlink_to(checkouts/name, target_is_directory=True)
+            libraries = [checkouts/name/'src'/f'{m}.erl' for name, (_, ms) in FIXTURE_LIBRARIES.items() for m in ms]
+            require(['erlc', '-o', beam, *libraries], 'beam-libraries')
+            for library in libraries:
+                shutil.copy2(library, src)
         deps = project/'.nera/deps'; deps.mkdir(parents=True, exist_ok=True)
         if (deps/'eunit').exists() and (deps/'eunit').resolve() != eunit:
             raise ValueError('work directory contains a different EUnit dependency')

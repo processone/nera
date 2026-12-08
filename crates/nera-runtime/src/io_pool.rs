@@ -259,6 +259,7 @@ pub(crate) fn wake_process_with_result(pid: ProcessId, result: IoResult) {
 /// Mapping:
 /// - `Ok`           → atom `ok`
 /// - `OkBytes(b)`   → `{ok, <<binary>>}`
+/// - `OkNames(n)`   → `{ok, [string()]}`
 /// - `OkHandle(h)`  → `{ok, H}`  (small int)
 /// - `Closed`       → `{error, closed}`
 /// - `Timeout`      → `{error, timeout}`
@@ -271,6 +272,18 @@ pub(crate) fn io_result_to_term(heap: &mut crate::heap::ProcessHeap, result: IoR
             let ok_atom = ErlTerm::atom(ATOM_OK);
             let binary = heap.alloc_binary_auto(&bytes);
             ErlTerm(heap.alloc_tuple(&[ok_atom, binary]).0)
+        }
+        IoResult::OkNames(names) => {
+            let names: Vec<ErlTerm> = names
+                .iter()
+                .map(|name| {
+                    let chars: Vec<ErlTerm> =
+                        name.chars().map(|c| ErlTerm::small_int(i64::from(u32::from(c)))).collect();
+                    heap.alloc_list_from_slice(&chars)
+                })
+                .collect();
+            let list = heap.alloc_list_from_slice(&names);
+            heap.alloc_tuple(&[ErlTerm::atom(ATOM_OK), list])
         }
         IoResult::OkHandle(h) => {
             let ok_atom = ErlTerm::atom(ATOM_OK);
@@ -319,6 +332,7 @@ fn io_error_to_atom(e: std::io::Error) -> u32 {
         ErrorKind::TimedOut           => ATOM_ETIMEDOUT,
         ErrorKind::NotFound           => ATOM_ENOENT,
         ErrorKind::AlreadyExists      => ATOM_EEXIST,
+        ErrorKind::NotADirectory      => crate::atom_table::global_atom_table().intern("enotdir"),
         _ => {
             match e.raw_os_error() {
                 Some(21) => ATOM_EISDIR,
