@@ -55,6 +55,45 @@ Scope: compilation, linking and all literal MIME table entries, not full
 Cowlib EUnit/PropEr, protocol compliance, exhaustive filename inputs or native
 macOS/Windows validation. No allocator defaults or upstream sources change.
 
+## Structured-header / URI-template upstream EUnit — 2026-12-08
+
+Starting point: main **`59cba20`**, macOS 27 arm64, Rust 1.100.0, OTP
+**29.1.3** / EUnit 2.11, Cowlib **2.22.0**. Both suites build their cases from
+JSON files, with `filelib:wildcard/1`, `filename:basename/1` and
+`json:decode/1,3`.
+
+| Original upstream suite | BEAM | Native before | Native after |
+| --- | ---: | ---: | ---: |
+| `cow_http_struct_hd` | **3,738/3,738** | 40, then cancelled | **3,738/3,738** |
+| `cow_uri_template` | **270/270** | 0, then cancelled | **270/270** |
+
+The whole upstream source is compiled: nothing is removed or normalized. Once
+the generators ran, 495 structured-header cases raised `undef` until
+`math:log10/1`, which the `decimal` library calls, was added.
+
+`--fixtures` names a directory with these clean checkouts, which stay outside
+the repository:
+
+| Directory | Source | Commit |
+| --- | --- | --- |
+| `structured-header-tests` | `httpwg/structured-header-tests` | `00462dd7938b43bf596cb2af6a373d9c928a6cbe` |
+| `uritemplate-tests` | `uri-templates/uritemplate-test` | `4171dac22aa67fc710b3f6df308a50bd08552986` |
+| `base32` | `dnsimple/base32_erlang` (v1.0.0) | `31e4d4bed861196bad116096a90c0b8670ff75ae` |
+| `decimal` | `egobrain/decimal` (0.6.2) | `16aa7b5411b0ae6429d0dcbe99c24976fc51443f` |
+
+```bash
+python3 tests/integration/cowlib/native_eunit.py \
+  --pin 2.22.0 --modules cow_http_struct_hd cow_uri_template \
+  --upstream /path/to/cowlib --fixtures /path/to/fixtures \
+  --proper /path/to/proper --eunit /path/to/otp/lib/eunit \
+  --gb-trees /path/to/otp/lib/stdlib/src/gb_trees.erl \
+  --nera "$PWD/target/release/nera" --work-dir /external/scratch
+```
+
+Not established: other platforms, JSON encoding, `filelib:wildcard/1` pattern
+syntax beyond `*` and `?`, and the other Cowlib suites. CI does not run these
+two.
+
 ## All PropEr properties from original sources — 2026-12-08
 
 Nera now applies PropEr's `vararg` and `proper_transformer` parse transforms

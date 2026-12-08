@@ -441,7 +441,7 @@ Native BIF capability, FFI symbols and editor metadata live in `nera-ir/src/bif_
 
 ### Standard Library
 
-Seven Erlang modules in `erlang/stdlib/`, auto-compiled with user code (disable with `--no-stdlib`):
+Erlang modules in `erlang/stdlib/` are auto-compiled with user code (disable with `--no-stdlib`). The main ones:
 
 | Module        | Description                                                                                                                |
 |---------------|----------------------------------------------------------------------------------------------------------------------------|
@@ -452,6 +452,8 @@ Seven Erlang modules in `erlang/stdlib/`, auto-compiled with user code (disable 
 | `application` | OTP application behaviour stub                                                                                             |
 | `proc_lib`    | Process library helpers                                                                                                    |
 | `timer`       | Timer module (send_after, cancel, etc.)                                                                                    |
+| `json`        | JSON decoding (`decode/1,3`)                                                                                               |
+| `filelib`     | `wildcard/1` over `file:list_dir/1`                                                                                        |
 
 Stdlib discovery: checks installed layout (`<exe>/../lib/nera/erlang/stdlib/`), workspace layout (`<exe>/../../erlang/stdlib/`), and CWD fallback. User modules shadow stdlib by name.
 
