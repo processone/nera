@@ -260,7 +260,7 @@ Maintainers with OTP 29.0.4 installed can verify the catalogue with
 | binary_to_atom/1,2  | ✅      | /2: latin1, unicode or utf8; 255-character limit |
 | round/1             | ✅      |                       |
 | trunc/1             | ✅      |                       |
-| float/1             | ✅      | `badarg` for an integer beyond the float range |
+| float/1             | ✅      | Rounds to the nearest float, ties to even; `badarg` for an integer beyond the float range |
 | ceil/1              | ✅      | OTP 20+              |
 | floor/1             | ✅      | OTP 20+              |
 | phash2/1,2          | ✅      |                       |

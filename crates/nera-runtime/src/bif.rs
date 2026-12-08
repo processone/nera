@@ -552,9 +552,8 @@ pub unsafe fn bif_float(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<ErlT
 
     // Bigint → float. An integer that rounds beyond the float range converts
     // to infinity, which is not an Erlang float: badarg, as on BEAM.
-    if let Some(big) = crate::bigint::term_to_bigint(term) {
-        use num_traits::ToPrimitive;
-        if let Some(f) = big.to_f64().filter(|f| f.is_finite()) {
+    if let Some(f) = crate::bigint::bigint_to_f64(term) {
+        if f.is_finite() {
             return Ok(heap.alloc_float(f));
         }
         return Err(ErlTerm::atom(ATOM_BADARG));
