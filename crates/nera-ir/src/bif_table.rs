@@ -45,6 +45,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "math", function: "sqrt", arity: 1, ffi_symbol: Some("nera_rt_math_sqrt"), param_names: Some(&["Number"]), spec: Some("-spec sqrt(Number :: number()) -> float().") },
     BifEntry { module: "math", function: "exp", arity: 1, ffi_symbol: Some("nera_rt_math_exp"), param_names: Some(&["X"]), spec: Some("-spec exp(X :: number()) -> float().") },
     BifEntry { module: "math", function: "log", arity: 1, ffi_symbol: Some("nera_rt_math_log"), param_names: Some(&["X"]), spec: Some("-spec log(X :: number()) -> float().") },
+    BifEntry { module: "math", function: "log10", arity: 1, ffi_symbol: Some("nera_rt_math_log10"), param_names: Some(&["X"]), spec: Some("-spec log10(X :: number()) -> float().") },
     BifEntry { module: "math", function: "pow", arity: 2, ffi_symbol: Some("nera_rt_math_pow"), param_names: Some(&["X", "Y"]), spec: Some("-spec pow(X :: number(), Y :: number()) -> float().") },
     BifEntry { module: "erlang", function: "round", arity: 1, ffi_symbol: Some("nera_rt_round"), param_names: None, spec: Some("-spec round(Number) -> integer().") },
     BifEntry { module: "erlang", function: "trunc", arity: 1, ffi_symbol: Some("nera_rt_trunc"), param_names: None, spec: Some("-spec trunc(Number) -> integer().") },
@@ -446,6 +447,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     // file module (file I/O)
     // -------------------------------------------------------------------------
     BifEntry { module: "file", function: "read_file",  arity: 1, ffi_symbol: Some("nera_rt_file_read_file"),  param_names: None, spec: Some("-spec read_file(Filename) -> {ok, Binary} | {error, Reason}.") },
+    BifEntry { module: "file", function: "list_dir",   arity: 1, ffi_symbol: Some("nera_rt_file_list_dir"),   param_names: Some(&["Dir"]), spec: Some("-spec list_dir(Dir) -> {ok, Filenames} | {error, Reason}.") },
     BifEntry { module: "file", function: "write_file", arity: 2, ffi_symbol: Some("nera_rt_file_write_file"), param_names: Some(&["Filename", "Bytes"]), spec: Some("-spec write_file(Filename, Bytes) -> ok | {error, Reason}.") },
 
     // -------------------------------------------------------------------------

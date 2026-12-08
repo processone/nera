@@ -74,6 +74,29 @@ class NativeEUnitTests(unittest.TestCase):
                                  '--modules', 'cow_http2_machine', '--help'], text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_fixture_preparation_keeps_generator_helpers_and_conditionals(self):
+        # The captain asked for cowlib's fixture generators to run: they call
+        # helpers that the TEST-section filter used for other suites removes,
+        # inside nested conditionals it rejects. Excerpt of cow_http_struct_hd.
+        source = '''-module(cow_http_struct_hd).
+-ifdef(TEST).
+-if(?OTP_RELEASE >= 29).
+sh_suite_files(Wildcard) ->
+\tfilelib:wildcard(Wildcard).
+-else.
+sh_suite_files(Wildcard) ->
+\t[File || File <- filelib:wildcard(Wildcard),
+\t\tfilename:basename(File) =/= "date.json"].
+-endif.
+
+parse_struct_hd_test_() ->
+\tsh_suite_files("deps/structured-header-tests/*.json").
+-endif.
+'''
+        adapted, removed = native_source(source, 'cow_http_struct_hd')
+        self.assertEqual(removed, [])
+        self.assertEqual(adapted.replace('-define(TEST, true).\n-compile({parse_transform,eunit_autoexport}).\n', ''), source)
+
     def test_machine_preparation_keeps_callable_mailbox_helper(self):
         # Minimal project-owned reproduction of the upstream termination test's dependency.
         source = '''-module(cow_http2_machine).
