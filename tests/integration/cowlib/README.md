@@ -55,6 +55,64 @@ Scope: compilation, linking and all literal MIME table entries, not full
 Cowlib EUnit/PropEr, protocol compliance, exhaustive filename inputs or native
 macOS/Windows validation. No allocator defaults or upstream sources change.
 
+## All PropEr properties from original sources — 2026-12-08
+
+Nera now applies PropEr's `vararg` and `proper_transformer` parse transforms
+itself. All 25 modules of Cowlib **2.22.0** (pin above) then build natively
+from their original sources, against the original PropEr 1.5.0 sources
+([pin](../proper/README.md)) as a path dependency, with no BEAM preparation.
+`TEST` is defined by a `-define(TEST, 1).` line after each module attribute,
+standing in for erlang.mk's `-DTEST`, because `nera.toml` has no define option.
+
+A project-owned driver, [`cowlib_properties.erl`](cowlib_properties.erl),
+finds each module's exported zero-arity `prop_` functions, as erlang.mk's
+`proper` target does, and runs `proper:quickcheck/2` with PropEr's default 100
+tests. The BEAM reference compiles the same modules with
+`erlc +debug_info -DTEST=1` and the original transforms.
+
+| Engine | Properties passed | Not passed |
+| --- | --- | --- |
+| BEAM, OTP 29 | **32/32** | none |
+| Nera, macOS arm64 | **31/32** | `cow_iolists:prop_split_test/0` |
+
+The 31 native passes are both Base64url properties, the date property, both
+HPACK string properties and all 26 HTTP header properties.
+`cow_iolists:prop_split_test/0` draws from `{non_neg_integer(), iolist()}`.
+`iolist()` is not a PropEr generator, so `proper_transformer` turns it into
+`proper_types:native_type(cow_iolists, "iolist()")`, as on BEAM. When the
+property runs, PropEr's type server calls `erl_scan:string/1`, which Nera does
+not provide (`undef`), and would next read the module's types from its BEAM
+abstract code. That crash ends the native run.
+
+Before this change, the native build stopped on `'MAKE_FUN'/3` in PropEr's
+`proper_gen`. With `vararg` alone, it stopped on `iolist/0` as an undefined
+function in `cow_iolists`.
+
+Scope: one run per engine with PropEr's own random seeds, on macOS arm64. It
+records no seed-matched traces, shrinking or false controls; the dated sections
+below do so for the Base64url, date, HPACK and HTTP header properties. CI does
+not run it.
+
+[`native_properties.py`](native_properties.py) runs both engines from pristine
+checkouts of both pins. It compiles PropEr for BEAM into its work directory,
+builds the native project, and checks that the driver's module list and the
+properties run match the Cowlib sources. Its report holds the pins, platform,
+OTP release, Nera commit, every command with its output, and each property's
+verdict on both engines; a property whose run crashed reads `stopped`. The
+recorded run is [`native-properties-evidence.json`](native-properties-evidence.json)
+(OTP 29, erts 17.1.2). The script exits 1 until every property passes natively.
+
+```sh
+git clone https://github.com/ninenines/cowlib.git /tmp/cowlib-2.22.0
+git -C /tmp/cowlib-2.22.0 checkout --detach b92326f02df30dd62045d622a17f6ba52d96d53a
+git clone https://github.com/proper-testing/proper.git /tmp/proper-1.5.0
+git -C /tmp/proper-1.5.0 checkout --detach 5640d0715d4b346676267504d8e84398e2a29f75
+cargo build --release --locked
+python3 tests/integration/cowlib/native_properties.py \
+  --upstream /tmp/cowlib-2.22.0 --proper /tmp/proper-1.5.0 \
+  --nera target/release/nera --work-dir /tmp/nera-cowlib-properties
+```
+
 ## cow_cookie / cow_date upstream EUnit on Cowlib 2.22.0 — 2026-11-12
 
 Starting point: main **`3b2abf2`**, macOS 27 arm64, Rust 1.99.0, OTP
@@ -1179,8 +1237,10 @@ minimum and the original property to accept it. Crashes/timeouts never count
 as property rejection. The original RFC 7515 assertion also executes unchanged.
 
 Both engines load the same original **OTP 27.3 `rand` and `ordsets`** sources,
-pinned and hashed in the [PropEr setup](../proper/README.md). Generic explicit
-BEAM preparation remains a build-time requirement for PropEr's parse transforms.
+pinned and hashed in the [PropEr setup](../proper/README.md). This campaign
+used generic explicit BEAM preparation for PropEr's parse transforms, which Nera
+applies itself since
+[2026-12-08](#all-proper-properties-from-original-sources--2026-12-08).
 Cowlib's original module is preprocessed/transformed by ordinary `erlc -P`
 with `TEST`; the external listing receives only exports for the two properties
 and the RFC test. Both engines compile that same prepared listing. No property

@@ -756,12 +756,12 @@ applications with supervision trees (validated with OneCached).
 | Multi-module compilation      | ✅      | Direct cross-module linking                           |
 | -if constant conditions      | Partial | Integer-literal comparisons and boolean operators, including macro expansion; unsupported guards and `-elif` remain unsupported |
 | ?OTP_RELEASE                 | ✅      | Major release from the selected external OTP installation's `releases/start_erl.data`; undefined when unavailable |
-| BEAM parse-transform preparation | External build step | Explicit generic helper prepares external dependency sources; BEAM is required at build time only |
+| Parse transforms              | 🔶     | Nera applies EUnit's `eunit_autoexport` and PropEr's `vararg` and `proper_transformer` itself; other transforms need the explicit BEAM preparation helper, so BEAM is required at build time only |
 | ?MODULE / ?MODULE_STRING      | ✅      | Built-in preprocessor macros                          |
 | ?LINE / ?FILE                 | ✅      | Built-in preprocessor macros                          |
 | ?FUNCTION_NAME / ?FUNCTION_ARITY | ✅   | OTP 19+ macros                                        |
 | -import declaration           | ✅      | Explicit module/function/arity resolution for ordinary and tail calls; see rules below |
-| -compile                      | 🔶     | `export_all`, `no_auto_import` and the `eunit_autoexport` transform; other options are ignored |
+| -compile                      | 🔶     | `export_all`, `no_auto_import` and the parse transforms Nera applies; other options are ignored |
 | -on_load / -vsn               | 🔶     | Parsed but silently ignored                           |
 | -type / -spec declarations    | 🔶     | Parsed but ignored                                    |
 | -behaviour / -callback        | ✅      | Parsed; callback validation for OTP behaviours        |
@@ -773,10 +773,27 @@ through `apply/3` or a remote fun, and spawn them with `spawn/3`.
 An explicit `-import(Module, [Name/Arity])` makes that signature available
 without a module qualifier. Duplicate imports and conflicts with local function
 definitions are rejected. Imported functions from modules other than `erlang`
-cannot be used as guard BIFs. Imports do not enable arbitrary `-compile` options
-or general parse transforms. The explicit `eunit_autoexport` transform is
-recognized for zero-arity `_test`/`_test_` functions with the default suffixes;
-it does not execute arbitrary transforms or implement custom transform options.
+cannot be used as guard BIFs. Imports do not enable arbitrary `-compile` options.
+
+Nera runs no parse transform module. It reproduces three known transforms when
+a module names them in `-compile({parse_transform, Module})`, and ignores any
+other transform:
+
+- `eunit_autoexport` exports zero-arity `_test`/`_test_` functions with the
+  default suffixes.
+- PropEr's `vararg` expands each local `'MAKE_FUN'(Arity, Handler, Err)` call
+  into a fun of arity 0 to 20 that passes its arguments to `Handler` as a list,
+  or calls `Err()` past arity 20, as `proper_gen` needs.
+- PropEr's `proper_transformer` exports zero-arity `prop_` functions. In the
+  type argument of `?FORALL`, `?LET` and `?LETSHRINK`, a local call that names
+  no function, import or auto-imported BIF of the module becomes
+  `proper_types:native_type(Module, "Call")`. Remote calls to exported types
+  stay calls, and PropEr's type server cannot yet resolve native types natively,
+  because it reads them from BEAM abstract code.
+
+Custom transform options are not implemented. The formatter and editor
+highlighting show the code as written; compilation and editor diagnostics see
+the transformed code.
 Native OTP EUnit now runs both Cowlib HTTP suites
 ([validation](tests/integration/cowlib/README.md#native-otp-eunit--2026-10-14)).
 Thoas native framework execution has not been rerun in this validation. The Thoas test module compiles, but direct execution through
@@ -930,8 +947,11 @@ encoding oracle. The original Cowlib date property also passes with native
 generation, three date formats, exact field checks and false-control shrinking.
 All 26 original Cowlib HTTP header properties also pass with seeded native
 generation and false-control replays. Generic PropEr compatibility and the
-remaining Cowlib modules are outside this bounded scope. BEAM remains a build-time
-requirement for parse transforms; native execution uses no BEAM process.
+remaining Cowlib modules are outside this bounded scope. Nera now applies PropEr's
+parse transforms itself, so the original PropEr sources build natively without
+BEAM preparation, and 31 of Cowlib 2.22.0's 32 properties pass natively from its
+original sources; the last uses a native type that PropEr's type server cannot
+resolve natively yet. Native execution uses no BEAM process.
 See [scope and reproduction](tests/integration/proper/README.md).
 
 ## Compiler Diagnostics

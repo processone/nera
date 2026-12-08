@@ -1,0 +1,293 @@
+{
+  "status": "passed",
+  "scope": "PropEr generated functions at arities 0, 1, 2, 20 and 21, from original PropEr sources",
+  "commands": [
+    {
+      "label": "proper-revision",
+      "argv": [
+        "git",
+        "-C",
+        "$PROPER",
+        "rev-parse",
+        "HEAD"
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "5640d0715d4b346676267504d8e84398e2a29f75\n",
+      "stderr": ""
+    },
+    {
+      "label": "proper-status",
+      "argv": [
+        "git",
+        "-C",
+        "$PROPER",
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--ignored"
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "otp-version",
+      "argv": [
+        "erl",
+        "-noshell",
+        "-eval",
+        "io:format(\"~s\", [erlang:system_info(system_version)]), halt()."
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "Erlang/OTP 29 [erts-17.1.2] [source] [64-bit] [smp:36:36] [ds:36:36:10] [async-threads:1] [jit]\n",
+      "stderr": ""
+    },
+    {
+      "label": "nera-commit",
+      "argv": [
+        "git",
+        "-C",
+        "$NERA_SOURCE",
+        "rev-parse",
+        "HEAD"
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "6c495472bc89dfa51a6942850f54eff5e3ef91a5\n",
+      "stderr": ""
+    },
+    {
+      "label": "nera-status",
+      "argv": [
+        "git",
+        "-C",
+        "$NERA_SOURCE",
+        "status",
+        "--porcelain"
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "nera-version",
+      "argv": [
+        "$NERA",
+        "--version"
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "nera 0.1.0\n",
+      "stderr": ""
+    },
+    {
+      "label": "beam-proper-vararg",
+      "argv": [
+        "erlc",
+        "-W0",
+        "-I",
+        "$PROPER/include",
+        "-o",
+        "$WORK/lib/proper/ebin",
+        "$PROPER/src/vararg.erl"
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "beam-proper",
+      "argv": [
+        "erlc",
+        "-W0",
+        "+debug_info",
+        "-I",
+        "$PROPER/include",
+        "-pa",
+        "$WORK/lib/proper/ebin",
+        "-o",
+        "$WORK/lib/proper/ebin",
+        "$PROPER/src/proper.erl",
+        "$PROPER/src/proper_arith.erl",
+        "$PROPER/src/proper_array.erl",
+        "$PROPER/src/proper_dict.erl",
+        "$PROPER/src/proper_erlang_abstract_code.erl",
+        "$PROPER/src/proper_fsm.erl",
+        "$PROPER/src/proper_gb_sets.erl",
+        "$PROPER/src/proper_gb_trees.erl",
+        "$PROPER/src/proper_gen.erl",
+        "$PROPER/src/proper_gen_next.erl",
+        "$PROPER/src/proper_orddict.erl",
+        "$PROPER/src/proper_ordsets.erl",
+        "$PROPER/src/proper_prop_remover.erl",
+        "$PROPER/src/proper_queue.erl",
+        "$PROPER/src/proper_sa.erl",
+        "$PROPER/src/proper_sets.erl",
+        "$PROPER/src/proper_shrink.erl",
+        "$PROPER/src/proper_statem.erl",
+        "$PROPER/src/proper_symb.erl",
+        "$PROPER/src/proper_target.erl",
+        "$PROPER/src/proper_transformer.erl",
+        "$PROPER/src/proper_types.erl",
+        "$PROPER/src/proper_typeserver.erl",
+        "$PROPER/src/proper_unicode.erl",
+        "$PROPER/src/proper_unused_imports_remover.erl",
+        "$PROPER/src/vararg.erl"
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "beam-probe-build",
+      "argv": [
+        "erlc",
+        "-o",
+        "$WORK/beam",
+        "$NERA_SOURCE/tests/integration/proper/proper_fun_probe.erl"
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "beam-run",
+      "argv": [
+        "erl",
+        "-noshell",
+        "-pa",
+        "$WORK/beam",
+        "-eval",
+        "proper_fun_probe:start(), halt()."
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "RESULT:proper_fun_probe:prop_function0_returns_atom:true\nRESULT:proper_fun_probe:prop_function1_never_negative:false\nRESULT:proper_fun_probe:prop_function20_takes_twenty:true\nRESULT:proper_fun_probe:prop_function21_past_limit:{error,arity_limit}\nRESULT:proper_fun_probe:prop_function2_is_pure:true\nPROBE_DONE\n",
+      "stderr": ""
+    },
+    {
+      "label": "native-dependencies",
+      "argv": [
+        "$NERA",
+        "deps",
+        "get"
+      ],
+      "cwd": "$WORK/native",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": "  Linking proper -> $PROPER\nDependencies: 1 fetched, 0 already present\n"
+    },
+    {
+      "label": "native-build",
+      "argv": [
+        "$NERA",
+        "build",
+        "proper_fun_probe.erl",
+        "-e",
+        "proper_fun_probe:start",
+        "-o",
+        "proper_fun_probe",
+        "--no-warnings"
+      ],
+      "cwd": "$WORK/native",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": "Linking with runtime: $NERA_SOURCE/target/release/libnera_runtime.a\n"
+    },
+    {
+      "label": "native-run",
+      "argv": [
+        "$WORK/native/proper_fun_probe"
+      ],
+      "cwd": "$WORK/native",
+      "returncode": 0,
+      "stdout": "RESULT:proper_fun_probe:prop_function0_returns_atom:true\nRESULT:proper_fun_probe:prop_function1_never_negative:false\nRESULT:proper_fun_probe:prop_function20_takes_twenty:true\nRESULT:proper_fun_probe:prop_function21_past_limit:{error,arity_limit}\nRESULT:proper_fun_probe:prop_function2_is_pure:true\nPROBE_DONE\n",
+      "stderr": ""
+    },
+    {
+      "label": "proper-after-revision",
+      "argv": [
+        "git",
+        "-C",
+        "$PROPER",
+        "rev-parse",
+        "HEAD"
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "5640d0715d4b346676267504d8e84398e2a29f75\n",
+      "stderr": ""
+    },
+    {
+      "label": "proper-after-status",
+      "argv": [
+        "git",
+        "-C",
+        "$PROPER",
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--ignored"
+      ],
+      "cwd": "$WORK",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": ""
+    }
+  ],
+  "proper_pin": "5640d0715d4b346676267504d8e84398e2a29f75",
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "otp": "Erlang/OTP 29 [erts-17.1.2] [source] [64-bit] [smp:36:36] [ds:36:36:10] [async-threads:1] [jit]",
+  "nera_commit": "6c495472bc89dfa51a6942850f54eff5e3ef91a5",
+  "nera_worktree_status": "",
+  "nera_version": "nera 0.1.0",
+  "nera_sha256": "4fcdf276770dcf24f0e97a23013b9eb977222cca184d390db91ab21098956148",
+  "harness_sha256": {
+    "original_sources.py": "7b5bec1efbada4b38f1683f117b0647fef501a426b619f0b03eaaa4bd69659a7",
+    "proper_fun_probe.erl": "1abcc3b2e1e5ba5d09bd6973e45d288b523adaceb0afd30d52f0d78081aa60bb"
+  },
+  "beam_complete": true,
+  "native_complete": true,
+  "verdicts": {
+    "proper_fun_probe:prop_function0_returns_atom": {
+      "beam": "true",
+      "native": "true"
+    },
+    "proper_fun_probe:prop_function1_never_negative": {
+      "beam": "false",
+      "native": "false"
+    },
+    "proper_fun_probe:prop_function20_takes_twenty": {
+      "beam": "true",
+      "native": "true"
+    },
+    "proper_fun_probe:prop_function21_past_limit": {
+      "beam": "{error,arity_limit}",
+      "native": "{error,arity_limit}"
+    },
+    "proper_fun_probe:prop_function2_is_pure": {
+      "beam": "true",
+      "native": "true"
+    }
+  },
+  "summary": {
+    "properties": 5,
+    "beam_true": 3,
+    "native_true": 3,
+    "differing": []
+  },
+  "expected": {
+    "proper_fun_probe:prop_function0_returns_atom": "true",
+    "proper_fun_probe:prop_function1_never_negative": "false",
+    "proper_fun_probe:prop_function20_takes_twenty": "true",
+    "proper_fun_probe:prop_function21_past_limit": "{error,arity_limit}",
+    "proper_fun_probe:prop_function2_is_pure": "true"
+  }
+}

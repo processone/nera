@@ -28,6 +28,8 @@ pub struct Module {
     /// Type names referenced in `-spec`, `-callback`, and `-type`/`-opaque` bodies.
     /// Collected during parsing as atoms followed by `(` in type contexts.
     pub type_refs: HashSet<AtomId>,
+    /// Modules named by `-compile({parse_transform, Module})`, in source order.
+    pub parse_transforms: Vec<AtomId>,
     pub span: Span,
 }
 
