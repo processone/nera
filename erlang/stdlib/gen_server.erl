@@ -8,6 +8,9 @@
 %% - handle_call, handle_cast, handle_info callbacks
 %% - terminate callback, optional as in OTP
 %% - a value a callback throws is read as its return value, as in OTP
+%% - a callback that raises, exits or returns an unknown value stops the
+%%   server through terminate/2, with OTP's reason; timeouts and other
+%%   actions in a return are ignored
 %% - a server that traps exits stops when its parent exits, as in OTP
 %%
 %% Not supported: sys protocol, code_change, format_status, hibernate.
@@ -165,64 +168,106 @@ loop(Parent, Mod, State) ->
     receive
         {'$gen_call', From, Request} ->
             case try_handle_call(Mod, Request, From, State) of
-                {reply, Reply, NewState} ->
+                {ok, {reply, Reply, NewState}} ->
                     reply(From, Reply),
                     loop(Parent, Mod, NewState);
-                {reply, Reply, NewState, _Timeout} ->
+                {ok, {reply, Reply, NewState, _Timeout}} ->
                     reply(From, Reply),
                     loop(Parent, Mod, NewState);
-                {noreply, NewState} ->
-                    loop(Parent, Mod, NewState);
-                {noreply, NewState, _Timeout} ->
-                    loop(Parent, Mod, NewState);
-                {stop, Reason, Reply, NewState} ->
+                {ok, {stop, Reason, Reply, NewState}} ->
                     reply(From, Reply),
                     do_terminate(Mod, Reason, NewState);
-                {stop, Reason, NewState} ->
-                    do_terminate(Mod, Reason, NewState)
+                Result ->
+                    handle_common_reply(Result, Parent, Mod, Request, State)
             end;
-        {'$gen_cast', Msg} ->
-            case try_dispatch(Mod, handle_cast, Msg, State) of
-                {noreply, NewState} ->
-                    loop(Parent, Mod, NewState);
-                {noreply, NewState, _Timeout} ->
-                    loop(Parent, Mod, NewState);
-                {stop, Reason, NewState} ->
-                    do_terminate(Mod, Reason, NewState)
-            end;
+        {'$gen_cast', Msg} = Cast ->
+            handle_common_reply(try_dispatch(Mod, handle_cast, Msg, State),
+                                Parent, Mod, Cast, State);
         {'EXIT', Parent, Reason} ->
             %% A server that traps exits stops with its parent's reason, as
             %% in OTP; one that does not is stopped by the link itself.
             do_terminate(Mod, Reason, State);
         Info ->
-            case try_dispatch(Mod, handle_info, Info, State) of
-                {noreply, NewState} ->
-                    loop(Parent, Mod, NewState);
-                {noreply, NewState, _Timeout} ->
-                    loop(Parent, Mod, NewState);
-                {stop, Reason, NewState} ->
-                    do_terminate(Mod, Reason, NewState)
-            end
+            handle_common_reply(try_dispatch(Mod, handle_info, Info, State),
+                                Parent, Mod, Info, State)
+    end.
+
+%% As in OTP, a callback that raises or returns a value gen_server does not
+%% accept stops the server through terminate/2, which gets the state from
+%% before that callback ran.
+handle_common_reply(Result, Parent, Mod, Msg, State) ->
+    case Result of
+        {ok, {noreply, NewState}} ->
+            loop(Parent, Mod, NewState);
+        {ok, {noreply, NewState, _Timeout}} ->
+            loop(Parent, Mod, NewState);
+        {ok, {stop, Reason, NewState}} ->
+            do_terminate(Mod, Reason, NewState);
+        {'EXIT', Class, Reason, Stacktrace} ->
+            crash(Mod, Class, Reason, Stacktrace, State);
+        {ok, BadReturn} ->
+            bad_return(Mod, {bad_return_value, BadReturn}, Msg, State)
+    end.
+
+%% OTP logs this stop as an error once terminate/2 has returned. Natively an
+%% exit prints nothing, so without this report a bad return would end the
+%% server silently.
+bad_return(Mod, Reason, Msg, State) ->
+    terminate_callback(Mod, Reason, State),
+    error_logger:error_msg(
+      "** Generic server ~p terminating~n** Last message in was ~p~n"
+      "** When Server state == ~p~n** Reason for termination ==~n** ~p~n",
+      [server_name(), Msg, State, Reason]),
+    exit(Reason).
+
+%% Natively an unregistered process gets {registered_name, []} rather than
+%% BEAM's [], so only an atom is a name.
+server_name() ->
+    case process_info(self(), registered_name) of
+        {registered_name, Name} when is_atom(Name) -> Name;
+        _ -> self()
     end.
 
 %% The try stays out of loop/3 so that its recursive calls remain tail calls.
+%% A thrown value is the callback's return value, as in OTP.
 try_handle_call(Mod, Request, From, State) ->
     try
-        Mod:handle_call(Request, From, State)
+        {ok, Mod:handle_call(Request, From, State)}
     catch
-        throw:Return -> Return
+        throw:Return -> {ok, Return};
+        Class:Reason:Stacktrace -> {'EXIT', Class, Reason, Stacktrace}
     end.
 
 try_dispatch(Mod, Callback, Msg, State) ->
     try
-        Mod:Callback(Msg, State)
+        {ok, Mod:Callback(Msg, State)}
     catch
-        throw:Return -> Return
+        throw:Return -> {ok, Return};
+        Class:Reason:Stacktrace -> {'EXIT', Class, Reason, Stacktrace}
     end.
 
-%% terminate/2 is optional, as in OTP. Its value, returned or thrown, is
-%% ignored: the server exits with Reason.
 do_terminate(Mod, Reason, State) ->
+    terminate_callback(Mod, Reason, State),
+    case Reason of
+        normal -> exit(normal);
+        shutdown -> exit(shutdown);
+        {shutdown, _} -> exit(Reason);
+        _ -> exit(Reason)
+    end.
+
+%% As in OTP, terminate/2 gets {Reason, Stacktrace} after an error and Reason
+%% after an exit. Raising the exception again keeps the callback's reason and
+%% stack trace as the server's exit reason.
+crash(Mod, Class, Reason, Stacktrace, State) ->
+    terminate_callback(Mod, terminate_reason(Class, Reason, Stacktrace), State),
+    erlang:raise(Class, Reason, Stacktrace).
+
+terminate_reason(error, Reason, Stacktrace) -> {Reason, Stacktrace};
+terminate_reason(exit, Reason, _Stacktrace) -> Reason.
+
+%% terminate/2 is optional, as in OTP. Its value, returned or thrown, is
+%% ignored, and an exception it raises ends the server with that exception.
+terminate_callback(Mod, Reason, State) ->
     case lists:member({terminate, 2}, Mod:module_info(exports)) of
         true ->
             try
@@ -231,12 +276,6 @@ do_terminate(Mod, Reason, State) ->
                 throw:_ -> ok
             end;
         false -> ok
-    end,
-    case Reason of
-        normal -> exit(normal);
-        shutdown -> exit(shutdown);
-        {shutdown, _} -> exit(Reason);
-        _ -> exit(Reason)
     end.
 
 %% call/2 — synchronous call with default timeout (5000ms).
