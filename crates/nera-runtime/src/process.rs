@@ -901,6 +901,8 @@ pub enum WaitReason {
 pub enum IoResult {
     /// Successful read: raw bytes (for recv, read_file).
     OkBytes(Vec<u8>),
+    /// Successful directory listing: entry names (for list_dir).
+    OkNames(Vec<String>),
     /// Successful operation that produced a handle (for accept).
     OkHandle(crate::socket::SocketHandle),
     /// Successful write/send with no payload.
