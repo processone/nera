@@ -160,6 +160,34 @@ Use a pristine checkout of the pinned commit and the pinned
 [PropEr setup](../proper/README.md); the work directory must be fresh and
 outside the repository.
 
+## cow_http2_machine upstream EUnit on Cowlib 2.22.0 — 2026-12-08
+
+macOS 27 arm64, Rust 1.100.0, Erlang/OTP **29** (erts 17.1.2) / EUnit 2.11,
+Cowlib **2.22.0** at `b92326f02df30dd62045d622a17f6ba52d96d53a`.
+
+| Original upstream suite | BEAM | Native `nera test` |
+| --- | ---: | ---: |
+| Without `binary:first/1` | **36/36** | **35/36** |
+| With `binary:first/1` | **36/36** | **36/36** |
+
+The one failure was `header_list_size_indexed_test`, which ended in `undef` on
+its `binary:first/1` call. The harness now also keeps the suite's
+`linger_machine`, `linger_locals` and `linger_remotes` helpers; without them the
+2.22.0 suite does not compile.
+
+```sh
+python3 tests/integration/cowlib/native_eunit.py --pin 2.22.0 \
+  --modules cow_http2_machine \
+  --upstream /external/cowlib --proper /external/proper \
+  --nera target/release/nera \
+  --eunit /path/to/otp/lib/eunit-2.11 \
+  --gb-trees /path/to/otp/lib/stdlib-8.1.2/src/gb_trees.erl \
+  --work-dir /external/http2-machine-eunit
+```
+
+Scope: this one functional suite on macOS arm64, not the other Cowlib suites,
+properties or platforms.
+
 ## cow_http2_machine upstream EUnit — 2026-10-19
 
 Starting point: freshly fetched merged main **`9d0cbd87116da9d056921d479c84a0236aba0e84`**

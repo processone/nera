@@ -80,10 +80,11 @@ def controls_passed(code, output, stderr):
 
 
 def native_source(source, module):
-    # Preserve the original fragmentation helpers, including every clause.
+    # Preserve the helpers the original tests call, including every clause.
     helpers = {'cow_http_te': ('dripfeed', 'do_body_to_chunks'),
                'cow_hpack': ('encode_indexed_names', 'dyn_field_names'),
-               'cow_http2_machine': ('collect_timeout_messages',),
+               'cow_http2_machine': ('collect_timeout_messages', 'linger_machine',
+                                     'linger_locals', 'linger_remotes'),
                # Cowlib 2.22.0's Max-Age/Expires limit test calls it.
                'cow_cookie': ('expiry_in_window',)}.get(module, ())
     adapted, removed = adapt_source(source, module, test_helpers=helpers)
