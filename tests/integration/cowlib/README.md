@@ -64,10 +64,11 @@ from their original sources, against the original PropEr 1.5.0 sources
 `TEST` is defined by a `-define(TEST, 1).` line after each module attribute,
 standing in for erlang.mk's `-DTEST`, because `nera.toml` has no define option.
 
-A project-owned driver finds each module's exported zero-arity `prop_`
-functions, as erlang.mk's `proper` target does, and runs
-`proper:quickcheck/2` with PropEr's default 100 tests. The BEAM reference
-compiles the same modules with `erlc +debug_info` and the original transforms.
+A project-owned driver, [`cowlib_properties.erl`](cowlib_properties.erl),
+finds each module's exported zero-arity `prop_` functions, as erlang.mk's
+`proper` target does, and runs `proper:quickcheck/2` with PropEr's default 100
+tests. The BEAM reference compiles the same modules with
+`erlc +debug_info -DTEST=1` and the original transforms.
 
 | Engine | Properties passed | Not passed |
 | --- | --- | --- |
@@ -91,6 +92,26 @@ Scope: one run per engine with PropEr's own random seeds, on macOS arm64. It
 records no seed-matched traces, shrinking or false controls; the dated sections
 below do so for the Base64url, date, HPACK and HTTP header properties. CI does
 not run it.
+
+[`native_properties.py`](native_properties.py) runs both engines from pristine
+checkouts of both pins. It compiles PropEr for BEAM into its work directory,
+builds the native project, and checks that the driver's module list and the
+properties run match the Cowlib sources. Its report holds the pins, platform,
+OTP release, Nera commit, every command with its output, and each property's
+verdict on both engines; a property whose run crashed reads `stopped`. The
+recorded run is [`native-properties-evidence.json`](native-properties-evidence.json)
+(OTP 29, erts 17.1.2). The script exits 1 until every property passes natively.
+
+```sh
+git clone https://github.com/ninenines/cowlib.git /tmp/cowlib-2.22.0
+git -C /tmp/cowlib-2.22.0 checkout --detach b92326f02df30dd62045d622a17f6ba52d96d53a
+git clone https://github.com/proper-testing/proper.git /tmp/proper-1.5.0
+git -C /tmp/proper-1.5.0 checkout --detach 5640d0715d4b346676267504d8e84398e2a29f75
+cargo build --release --locked
+python3 tests/integration/cowlib/native_properties.py \
+  --upstream /tmp/cowlib-2.22.0 --proper /tmp/proper-1.5.0 \
+  --nera target/release/nera --work-dir /tmp/nera-cowlib-properties
+```
 
 ## cow_cookie / cow_date upstream EUnit on Cowlib 2.22.0 — 2026-11-12
 

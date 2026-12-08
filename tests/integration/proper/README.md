@@ -125,6 +125,23 @@ Before this change, the same native build stopped on the untransformed
 `'MAKE_FUN'/3` call in `proper_gen`. A Nera test, `parse_transform_vararg`,
 checks the expansion at arities 0, 2, 20 and 21 and with a named handler.
 
+The probe is [`proper_fun_probe.erl`](proper_fun_probe.erl).
+[`original_sources.py`](original_sources.py) compiles the pinned, pristine
+checkout for BEAM into its work directory, builds the probe natively with the
+checkout as a path dependency, and passes only when both engines give the five
+verdicts above. Its report holds the pin, platform, OTP release, Nera commit,
+every command with its output, and the verdicts; the recorded run is
+[`native-transforms-evidence.json`](native-transforms-evidence.json) (OTP 29,
+erts 17.1.2).
+
+```sh
+git clone https://github.com/proper-testing/proper.git /tmp/proper-1.5.0
+git -C /tmp/proper-1.5.0 checkout --detach 5640d0715d4b346676267504d8e84398e2a29f75
+cargo build --release --locked
+python3 tests/integration/proper/original_sources.py --proper /tmp/proper-1.5.0 \
+  --nera target/release/nera --work-dir /tmp/nera-proper-transforms
+```
+
 `proper_transformer` also turns a local call in a `?FORALL`, `?LET` or
 `?LETSHRINK` type that names no function, import or auto-imported BIF into
 `proper_types:native_type/2`, as on BEAM. Natively, PropEr's type server cannot
