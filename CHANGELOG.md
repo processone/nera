@@ -2,6 +2,16 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `?MODULE_STRING` is the module name as a string
+
+- `?MODULE_STRING` now evaluates to the module name as a string, as on BEAM:
+  `"ms"` in module `ms`. Natively it was the macro's own text without its
+  first and last characters, `"MODULE_STRIN"`, and through a macro that
+  substitutes its name, such as `?INVOKE(MODULE_STRING)`, the source text
+  around the call. Adjacent strings (`?MODULE_STRING ": "`), binaries
+  (`<<?MODULE_STRING>>`) and patterns read it the same way.
+- `preproc_predefined` checks this natively and on BEAM.
+
 ## Hexadecimal, control and unknown escapes decode as on BEAM
 
 - Strings, quoted atoms, binaries and character literals now read every
