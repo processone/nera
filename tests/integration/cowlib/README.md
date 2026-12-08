@@ -57,7 +57,7 @@ macOS/Windows validation. No allocator defaults or upstream sources change.
 
 ## Structured-header / URI-template upstream EUnit — 2026-12-08
 
-Starting point: main **`59cba20`**, macOS 27 arm64, Rust 1.100.0, OTP
+Starting point: main **`44338a6`**, macOS 27 arm64, Rust 1.100.0, OTP
 **29.1.3** / EUnit 2.11, Cowlib **2.22.0**. Both suites build their cases from
 JSON files, with `filelib:wildcard/1`, `filename:basename/1` and
 `json:decode/1,3`.
