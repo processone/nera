@@ -75,9 +75,9 @@ class NativeEUnitTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_fixture_preparation_keeps_generator_helpers_and_conditionals(self):
-        # The captain asked for cowlib's fixture generators to run: they call
-        # helpers that the TEST-section filter used for other suites removes,
-        # inside nested conditionals it rejects. Excerpt of cow_http_struct_hd.
+        # Cowlib's fixture generators must run: they call helpers that the
+        # TEST-section filter used for other suites removes, inside nested
+        # conditionals it rejects. Excerpt of cow_http_struct_hd.
         source = '''-module(cow_http_struct_hd).
 -ifdef(TEST).
 -if(?OTP_RELEASE >= 29).
