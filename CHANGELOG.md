@@ -2,6 +2,25 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## A crashing `gen_server` callback runs `terminate/2`
+
+- When `handle_call/3`, `handle_cast/2` or `handle_info/2` raises an error or
+  exits, the `gen_server` now runs `terminate/2` before it exits, as in OTP.
+  `terminate/2` gets `{Reason, Stacktrace}` after an error and the exit reason
+  after an exit, with the state from before the callback, and the server
+  still exits with the callback's reason and stack trace. Natively
+  `terminate/2` did not run, so cleanup there, such as closing sockets, files
+  or ETS tables, was skipped.
+- A callback that returns a value `gen_server` does not accept, such as `bad`,
+  or a `{reply, ...}` from `handle_cast/2`, now stops the server through
+  `terminate/2` with `{bad_return_value, Value}`, and a caller of
+  `gen_server:call/2,3` exits with
+  `{{bad_return_value, Value}, {gen_server, call, Args}}`. Natively the server
+  ended with `{{case_clause, Value}, Stacktrace}` and skipped `terminate/2`.
+- As in OTP, an exception raised by `terminate/2` then becomes the server's
+  exit reason.
+- The new `gen_server_callback_crash` fixture runs natively and on BEAM.
+
 ## JSON decoding, file wildcards and directory listing
 
 - `json:decode/1,3`, `filelib:wildcard/1`, `file:list_dir/1` and
