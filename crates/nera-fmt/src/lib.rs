@@ -3,8 +3,24 @@ pub mod comment;
 pub mod doc;
 pub mod format;
 pub(crate) mod spec_format;
+mod syntax;
 
 use config::FormatConfig;
+use nera_syntax::error::ParseError;
+
+/// The syntax errors that stop an Erlang source file from compiling.
+///
+/// [`format_source`] copies a form it cannot parse as written, so call this
+/// first to refuse such a file. Forms that use a macro are not checked: read
+/// before preprocessing, they may parse only once the macro is expanded.
+pub fn syntax_errors(source: &str) -> Vec<ParseError> {
+    syntax::module_errors(source)
+}
+
+/// The syntax errors in a term file (`.app` / `.app.src`).
+pub fn term_syntax_errors(source: &str) -> Vec<ParseError> {
+    syntax::term_file_errors(source)
+}
 
 /// Format Erlang source code.
 ///

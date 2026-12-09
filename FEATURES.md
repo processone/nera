@@ -1001,6 +1001,11 @@ fixed, with deterministic regressions and BEAM comparisons. See P0-2 in project
 status for the scope and evidence; this inventory is not a guarantee of full
 Erlang formatter equivalence.
 
+**Syntax errors:** `nera fmt` (every mode, `--check` included) reports a
+file's syntax errors, leaves it unchanged and exits 1. Forms that use a macro
+are not checked, since they may parse only after preprocessing. Editor
+formatting still formats the other forms of such a file.
+
 ### Matches erlfmt
 
 | Decision                                   | Notes                                  |
