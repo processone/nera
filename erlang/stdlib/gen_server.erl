@@ -5,10 +5,9 @@
 %% - call/2, call/3
 %% - cast/2
 %% - reply/2
-%% - handle_call, handle_cast, handle_info callbacks
-%% - terminate callback, optional as in OTP
-%% - handle_info callback, optional as in OTP: without it a message is logged
-%%   as a warning and dropped
+%% - handle_call, handle_cast callbacks
+%% - handle_info and terminate callbacks, optional as in OTP; without
+%%   handle_info a message is logged as a warning and dropped
 %% - a value a callback throws is read as its return value, as in OTP
 %% - a callback that raises, exits or returns an unknown value stops the
 %%   server through terminate/2, with OTP's reason; timeouts and other

@@ -51,6 +51,7 @@ test() ->
     {ok,
      {terminated, {undef, UndefStack}, before_callback},
      {undef, UndefStack}} = run({info, undef}),
+    true = in_stack(handle_info, 2, UndefStack),
     {ok,
      {terminated, {bad_return_value, {stop, normal, r, s}}, before_callback},
      {bad_return_value, {stop, normal, r, s}}} =
