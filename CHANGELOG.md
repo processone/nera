@@ -2,6 +2,21 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `lists:sort/1` and `lists:sort/2` keep equal elements in input order
+
+- `lists:sort/1` and `lists:sort/2` are now stable, as on BEAM: elements
+  that compare equal keep their input order. Sorting records by one field
+  with `lists:sort(fun({A, _}, {B, _}) -> A =< B end, L)` returned
+  `[{1,y},{1,z},{1,x},{2,a}]` for `[{2,a},{1,x},{1,y},{1,z}]` instead of
+  `[{1,x},{1,y},{1,z},{2,a}]`, and `lists:sort([1.0,2,1,1.0,0,1])` swapped
+  the equal `1` and `1.0`. Both sorts split the list by alternate elements;
+  they now sort its first and second halves, as `lists:keysort/2` already
+  did, and `keysort/2` shares the same code.
+- `lists:usort/1` keeps only the first of the elements that compare equal,
+  as on BEAM, so `lists:usort([1,1.0,1,2.0,2])` returns `[1,2.0]`. It
+  removed only identical neighbours and returned `[1,1.0,2,2.0]`.
+- `lists_sort_stable` checks this natively and on BEAM.
+
 ## Formatter keeps comments in patterns and after comprehension qualifiers
 
 - `nera fmt` now keeps a comment written on its own line inside a list, tuple

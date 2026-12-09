@@ -462,7 +462,7 @@ functions as compiled Erlang in `erlang/stdlib/lists.erl`.
 | filter/2          | ✅      | Erlang stdlib       |
 | foldl/3           | ✅      | Erlang stdlib       |
 | foldr/3           | ✅      | Erlang stdlib       |
-| sort/1,2          | ✅      | Erlang stdlib       |
+| sort/1,2          | ✅      | Erlang stdlib; stable: equal elements keep input order, including numeric-equal ones |
 | foreach/2         | ✅      | Erlang stdlib       |
 | flatten/1,2       | ✅      | Erlang stdlib       |
 | zip/2             | ✅      | Erlang stdlib       |
