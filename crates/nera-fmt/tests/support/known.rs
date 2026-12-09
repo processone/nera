@@ -38,10 +38,6 @@ fn record_op_base(e: &E) -> Option<&E> {
     }
 }
 
-fn char_literal_leaf(c: &Case, _: Fail) -> bool {
-    has(c, &|e| matches!(e, E::Leaf(l) if ["$\"", "$'", "$%", "$."].contains(l)))
-}
-
 fn catch_operand(c: &Case, _: Fail) -> bool {
     has(c, &|e| match e {
         E::Send(l, _) => matches!(**l, E::Catch(_)),
@@ -90,15 +86,6 @@ fn short_circuit_grouping(c: &Case, _: Fail) -> bool {
 }
 
 pub const GENERATED: &[Known] = &[
-    Known {
-        task: "NERA-394",
-        shape: "a $\", $', $% or $. character literal makes a second format differ",
-        applies: char_literal_leaf,
-        body: "$\"",
-        define: "ok",
-        fails_as: Fail::NotIdempotent,
-        otp_only: false,
-    },
     Known {
         task: "NERA-346",
         shape: "parentheses dropped around a catch used as `!` target or record/map base",
@@ -157,7 +144,6 @@ pub const GENERATED: &[Known] = &[
 
 /// Tracked files that fail the sweep today: (path, task, failure).
 pub const FILES: &[(&str, &str, Fail)] = &[
-    ("erlang/stdlib/json.erl", "NERA-394", Fail::NotIdempotent),
     ("tests/list_append.erl", "NERA-399", Fail::MeaningChanged),
 ];
 
