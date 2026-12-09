@@ -14,3 +14,4 @@ cc 6ff64d89c59e58445d7cd10b12da0ed7a2a6e0e0676731b3892489e711e4c048 # shrinks to
 cc 9ed27039a173d2b513f4f59fc38af95dd131b0cb8eff90d74595bd00a6f7b597 # shrinks to c = Case { body: RecUpd(Call(Leaf("A")), Leaf("A")), define: Leaf("A") }
 cc 3bec3effc3d4bcdda0e1807386ba13558ce46894c54200b462e2b4d8a6d9e03a # shrinks to c = Case { body: MapUpd(Bin("+", Leaf("A"), Leaf("A")), Leaf("A")), define: Leaf("A") }
 cc 53a4c890c237cfc0791e0df73a79f4529ee5630122d79895c5eb5b2a03698b13 # shrinks to c = Case { body: Bin("+", Leaf("A"), Leaf("A")), define: RecAcc(Remote(Leaf("A"))) }
+cc edb79bb6dbfce2f3c0ef5c2e55fcf3bfc3afe948bd811fe173987aa27ce2a2e6 # shrinks to c = Case { body: Un("-", Cons(Call(Leaf("$\"")), Leaf("A"))), define: Call(Bin("+", Leaf("$."), Leaf("$\""))) }

@@ -2,6 +2,16 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `nera fmt` reads a character literal as one character
+
+- `nera fmt` no longer reads the character in `$"`, `$'` or `$%` as the start
+  of a string, quoted atom or comment, or the dot in `$.` as the end of a
+  form. Previously, such a literal in one function moved the comment above the
+  next function to the end of the earlier one, and formatting again added a
+  second blank line below it. A `$.` followed by a space broke its line after
+  the dot.
+- Formatting `erlang/stdlib/json.erl` a second time now changes nothing.
+
 ## Field access and update on a record with a quoted name
 
 - `R#'Rec'.fld` now builds and returns the field, and `R#'Rec'{fld = 2}`

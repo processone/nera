@@ -1946,6 +1946,18 @@ fn split_into_forms(source: &str) -> Vec<RawForm> {
         }
 
         match ch {
+            // A character literal such as `$"`, `$%`, `$.` or `$\'` is one
+            // character, never the start of a string, comment or form end.
+            // Only the character after `\`, or after `\^`, can be misread: the
+            // rest of an escape such as `$\x{22}` or `$\042` holds no quote,
+            // percent sign or unbalanced bracket.
+            '$' => {
+                if take_char(&mut chars, &mut current) == Some('\\')
+                    && take_char(&mut chars, &mut current) == Some('^')
+                {
+                    take_char(&mut chars, &mut current);
+                }
+            }
             '%' => in_comment = true,
             '"' => in_string = true,
             '\'' => in_quoted_atom = true,
@@ -2004,6 +2016,15 @@ fn split_into_forms(source: &str) -> Vec<RawForm> {
     }
 
     forms
+}
+
+fn take_char(
+    chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
+    current: &mut String,
+) -> Option<char> {
+    let (_, c) = chars.next()?;
+    current.push(c);
+    Some(c)
 }
 
 /// Check if the raw form text starts with a blank line (two newlines with only
