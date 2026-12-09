@@ -9,6 +9,8 @@ All notable milestones for the nera project are documented in this file.
   unchanged, and exit with status 1. Previously the formatter kept a form it
   could not parse as written and exited 0, so `--check` passed a file the
   compiler rejects. Other files given in the same run are still formatted.
+  Syntax Nera does not support yet, such as map comprehensions, is reported
+  the same way.
 - A form that uses a macro is not checked: the formatter reads source before
   preprocessing, and such a form may parse only once its macros expand.
 - An `.app` or `.app.src` file with anything after its term, such as a second
