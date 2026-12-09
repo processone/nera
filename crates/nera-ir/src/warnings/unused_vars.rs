@@ -42,9 +42,10 @@ pub(super) fn check_unused_variables_fn(
 ///
 /// `outer_scope` holds the names bound before the clause. `compared` holds
 /// the names its patterns compare against instead of binding: the outer
-/// scope for case, receive, try and maybe arms, and nothing for function and
-/// fun heads, which shadow outer names. `used_after` contains reads after the
-/// enclosing expression, restricted to names that expression exports.
+/// scope for case, receive, try and maybe arms (with the class name for a
+/// catch arm), and nothing for function and fun heads, which shadow outer
+/// names. `used_after` contains reads after the enclosing expression,
+/// restricted to names that expression exports.
 #[expect(
     clippy::too_many_arguments,
     reason = "Clause patterns, scope and later reads are distinct inputs to unused-variable analysis"
@@ -254,13 +255,16 @@ fn check_unused_in_expr(
                 );
             }
             for clause in catch_clauses {
-                // The class and stacktrace names are bound in the body.
-                let mut catch_scope = outer_scope.clone();
+                // Class and reason form one pattern, so a reason repeating
+                // the class name (`C:C`) compares against it.
+                let mut class_scope = outer_scope.clone();
                 if let ast::CatchClass::Variable(id, _) = clause.class {
                     if atom_names.get(&id).is_some_and(|name| name != "_") {
-                        catch_scope.insert(id);
+                        class_scope.insert(id);
                     }
                 }
+                // The class and stacktrace names are bound in the body.
+                let mut catch_scope = class_scope.clone();
                 if let Some(stacktrace) = &clause.stacktrace {
                     collect_pattern_bindings(stacktrace, &mut catch_scope);
                 }
@@ -270,7 +274,7 @@ fn check_unused_in_expr(
                     &clause.body,
                     atom_names,
                     warnings,
-                    outer_scope,
+                    &class_scope,
                     &catch_scope,
                     used_after,
                 );

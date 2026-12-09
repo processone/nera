@@ -166,14 +166,16 @@ fn check_unreachable_in_expr(
                         clause.span,
                     ).with_code("unreachable_clause"));
                 }
-                if clause.guard.is_none() && is_catch_all(&clause.pattern, scope) {
-                    caught.push(classes);
-                }
+                // Class and reason form one pattern, so a reason repeating
+                // the class name (`C:C`) compares against it.
                 let mut clause_scope = scope.clone();
                 if let ast::CatchClass::Variable(id, _) = clause.class {
                     if !is_wildcard_name(id, atom_names) {
                         clause_scope.insert(id);
                     }
+                }
+                if clause.guard.is_none() && is_catch_all(&clause.pattern, &clause_scope) {
+                    caught.push(classes);
                 }
                 if let Some(stacktrace) = &clause.stacktrace {
                     collect_pattern_bindings(stacktrace, &mut clause_scope);

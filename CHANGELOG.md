@@ -2,6 +2,13 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## A catch reason repeating its class name is a comparison
+
+- In `catch C:C -> a; _:_ -> b`, the reason `C` compares against the class
+  `C`, as in erlc: the clause catches only `throw(throw)`, `error(error)` and
+  `exit(exit)`. `nera check` no longer warns that `C` is unused or that the
+  `_:_` clause, or an `error:_` clause, cannot be reached.
+
 ## `nera fmt` reads a character literal as one character
 
 - `nera fmt` no longer reads the character in `$"`, `$'` or `$%` as the start
