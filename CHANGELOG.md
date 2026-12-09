@@ -2,6 +2,17 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `nera lsp` checks every Cowlib module without crashing
+
+- A module whose included header defines functions, such as Cowlib's
+  `cow_hpack` and `cow_qpack`, no longer makes the editor check panic. The
+  panic dropped the diagnostics of every module in the project.
+- A function with thousands of clauses, such as the 4,096-clause
+  `dec_huffman_lookup/2` that those modules include, no longer overflows the
+  stack of the thread the server checks on, which aborted the server.
+- All 25 Cowlib 2.22.0 modules now get their diagnostics, with and without
+  `TEST` defined. Compiled code is unchanged.
+
 ## The language server checks files outside a project like `nera build`
 
 - A module opened in the language server with no `nera.toml` and no `src/`
