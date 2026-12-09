@@ -299,6 +299,21 @@ fn catch_clause_class_limits_catch_all() {
     }
 }
 
+#[test]
+fn catch_reason_repeating_class_name_is_a_comparison() {
+    // Class and reason form one pattern: `C:C` catches only throw(throw),
+    // error(error) and exit(exit), and its reason reads the class. erlc
+    // -Wall reports neither an unreachable clause nor an unused variable.
+    for expr in [
+        "try id(0) catch C:C -> a; _:_ -> b end",
+        "try id(0) catch C:C -> a; error:_ -> b end",
+        "try id(0) catch C:C:S -> S; _:_ -> b end",
+    ] {
+        let (source, diagnostics) = diagnostics_for_body(expr);
+        assert!(diagnostics.is_empty(), "{source}\n{:?}", warning_messages(&diagnostics));
+    }
+}
+
 // ── Shadowed variable tests ─────────────────────────────
 
 #[test]
