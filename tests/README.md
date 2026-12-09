@@ -437,6 +437,7 @@ These are automatically skipped by the runner and show up as SKIP in output.
 | `preproc_function_macro.erl` | Function-like macro expansion     | ~6         |
 | `preproc_ifdef.erl`          | -ifdef/-ifndef/-else/-endif       | ~8         |
 | `preproc_predefined.erl`     | ?MODULE, ?LINE and ?MODULE_STRING in expressions, adjacent strings, binaries, patterns and a substituting macro; also run on BEAM | ~9 |
+| `preproc_quoted_module.erl`  | ?MODULE in a module declared with a quoted name: expressions, patterns, remote calls, fun references, `apply/3` and `register/2`; also run on BEAM | ~9 |
 
 ### Process Management
 
