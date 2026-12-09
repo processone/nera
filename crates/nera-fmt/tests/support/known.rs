@@ -3,7 +3,7 @@
 //! pin in `known_failures.rs` fails once the shape is fixed, and the fix
 //! removes the entry here.
 
-use super::gen::{Case, E, COMPARISONS};
+use super::gen::{Case, E};
 use super::Fail;
 
 pub struct Known {
@@ -23,10 +23,6 @@ fn has(c: &Case, f: &dyn Fn(&E) -> bool) -> bool {
     c.body.any(f) || c.define.any(f)
 }
 
-fn is_cmp(e: &E) -> bool {
-    matches!(e, E::Bin(op, ..) if COMPARISONS.contains(op))
-}
-
 fn is_append(e: &E) -> bool {
     matches!(e, E::Bin(op, ..) if *op == "++" || *op == "--")
 }
@@ -36,29 +32,6 @@ fn record_op_base(e: &E) -> Option<&E> {
         E::RecAcc(b) | E::RecUpd(b, _) | E::MapUpd(b, _) => Some(b),
         _ => None,
     }
-}
-
-fn catch_operand(c: &Case, _: Fail) -> bool {
-    has(c, &|e| match e {
-        E::Send(l, _) => matches!(**l, E::Catch(_)),
-        _ => record_op_base(e).is_some_and(|b| matches!(b, E::Catch(_))),
-    })
-}
-
-fn update_base_or_target(c: &Case, _: Fail) -> bool {
-    has(c, &|e| match e {
-        E::Send(l, _) => matches!(**l, E::Match(..) | E::Send(..)),
-        _ => record_op_base(e)
-            .is_some_and(|b| !b.is_record_base() && !matches!(b, E::Call(_) | E::Remote(_) | E::MacroCall(_))),
-    })
-}
-
-fn comparison_chain_or_call_base(c: &Case, _: Fail) -> bool {
-    has(c, &|e| match e {
-        E::Bin(_, l, r) if is_cmp(e) => is_cmp(l) || is_cmp(r),
-        _ => record_op_base(e)
-            .is_some_and(|b| matches!(b, E::Call(_) | E::Remote(_) | E::MacroCall(_))),
-    })
 }
 
 fn append_grouping(c: &Case, _: Fail) -> bool {
@@ -86,33 +59,6 @@ fn short_circuit_grouping(c: &Case, _: Fail) -> bool {
 }
 
 pub const GENERATED: &[Known] = &[
-    Known {
-        task: "NERA-346",
-        shape: "parentheses dropped around a catch used as `!` target or record/map base",
-        applies: catch_operand,
-        body: "(catch A) ! A",
-        define: "ok",
-        fails_as: Fail::MeaningChanged,
-        otp_only: false,
-    },
-    Known {
-        task: "NERA-401",
-        shape: "parentheses dropped around an operator, match or send used as `!` target or record/map base",
-        applies: update_base_or_target,
-        body: "(A + 1)#r.a",
-        define: "ok",
-        fails_as: Fail::OutputUnparsable,
-        otp_only: false,
-    },
-    Known {
-        task: "NERA-298",
-        shape: "parentheses dropped around comparison operands and around a call used as record/map base",
-        applies: comparison_chain_or_call_base,
-        body: "(A < B) < C",
-        define: "ok",
-        fails_as: Fail::MeaningChanged,
-        otp_only: true,
-    },
     Known {
         task: "NERA-399",
         shape: "parentheses dropped around the left operand of `++` and `--`, which are right-associative",
