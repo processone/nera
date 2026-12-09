@@ -167,6 +167,10 @@ enum Command {
         /// Verbose output
         #[arg(short, long)]
         verbose: bool,
+
+        /// Number of threads generating machine code (default: core count, at most 8)
+        #[arg(short = 'j', long = "jobs", value_parser = clap::value_parser!(usize))]
+        jobs: Option<usize>,
     },
 
     /// Build and run the current project
@@ -286,6 +290,14 @@ enum Command {
     Version,
 }
 
+/// Code generation stops getting faster past 8 threads (one function bounds a
+/// Cowlib build) while peak memory keeps growing, so builds cap their default.
+const MAX_DEFAULT_CODEGEN_JOBS: usize = 8;
+
+fn default_codegen_jobs() -> usize {
+    default_jobs().min(MAX_DEFAULT_CODEGEN_JOBS)
+}
+
 fn default_jobs() -> usize {
     std::thread::available_parallelism()
         .map(|n| n.get())
@@ -393,6 +405,8 @@ pub(crate) struct BuildOpts {
     verbose: bool,
     /// Explicit OTP root directory (from `nera.toml` `[otp] root`).
     otp_root: Option<PathBuf>,
+    /// Threads used for per-module code generation; at least 1.
+    jobs: usize,
 }
 
 impl BuildOpts {
@@ -552,6 +566,7 @@ impl BuildOpts {
             linker,
             verbose,
             otp_root,
+            jobs: default_codegen_jobs(),
             defer_undefined: toml_cfg.as_ref().is_some_and(|(_, cfg)| cfg.project.defer_undefined),
         })
     }
@@ -569,7 +584,7 @@ fn main() {
         Command::Build {
             files, src_dirs, include_paths, deps_dirs,
             output, entry, emit_ir, emit_obj, no_stdlib, no_warnings,
-            target, linker, verbose,
+            target, linker, verbose, jobs,
         } => {
             let opts = BuildOpts::resolve(
                 files, src_dirs, include_paths, deps_dirs,
@@ -577,7 +592,12 @@ fn main() {
                 target, linker, verbose, None,
             );
             match opts {
-                Ok(opts) => cmd_build(&opts),
+                Ok(mut opts) => {
+                    if let Some(jobs) = jobs {
+                        opts.jobs = jobs.max(1);
+                    }
+                    cmd_build(&opts)
+                }
                 Err(e) => Err(e),
             }
         }
@@ -1664,6 +1684,86 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
     })
 }
 
+/// Generates one object file per module, spreading modules over `jobs` threads.
+///
+/// Object bytes depend only on the module and the shared read-only inputs, so
+/// the files are identical for any `jobs`. Larger modules start first (the
+/// slowest one bounds the build), and the error reported is that of the first
+/// failing module in source order, as in a one-thread build. Returns the object
+/// paths in module order; the last module carries `main`.
+fn generate_module_objects(
+    compiler: &ModuleCompiler,
+    ir_modules: &[nera_ir::ir::IrModule],
+    atom_table: &std::collections::HashMap<u32, String>,
+    all_modules: &[&nera_ir::ir::IrModule],
+    entry_mod_fun: Option<(&str, &str)>,
+    jobs: usize,
+    verbose: bool,
+) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let total = ir_modules.len();
+    let paths: Vec<PathBuf> = ir_modules
+        .iter()
+        .enumerate()
+        .map(|(idx, m)| {
+            let name = atom_table
+                .get(&m.name.0)
+                .cloned()
+                .unwrap_or_else(|| format!("module_{}", idx));
+            PathBuf::from(format!("{}.o", name))
+        })
+        .collect();
+
+    let jobs = jobs.clamp(1, total.max(1));
+    let mut order: Vec<usize> = (0..total).collect();
+    if jobs > 1 {
+        let weight = |m: &nera_ir::ir::IrModule| -> usize {
+            m.functions
+                .iter()
+                .flat_map(|f| f.blocks.iter())
+                .map(|b| b.instructions.len() + 1)
+                .sum()
+        };
+        // Stable sort keeps source order among equal sizes.
+        order.sort_by_key(|&i| std::cmp::Reverse(weight(&ir_modules[i])));
+    }
+
+    let next = AtomicUsize::new(0);
+    let work = || -> Vec<(usize, Result<(), String>)> {
+        let mut done = Vec::new();
+        loop {
+            let k = next.fetch_add(1, Ordering::Relaxed);
+            let Some(&idx) = order.get(k) else { break };
+            if verbose {
+                eprintln!("Compiling module {} to {}...", ir_modules[idx].name.0, paths[idx].display());
+            }
+            let result = compiler
+                .compile_to_file(&ir_modules[idx], &paths[idx], idx == total - 1, all_modules, entry_mod_fun)
+                .map_err(|e| e.to_string());
+            done.push((idx, result));
+        }
+        done
+    };
+
+    let mut results: Vec<(usize, Result<(), String>)> = if jobs == 1 {
+        work()
+    } else {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..jobs).map(|_| scope.spawn(&work)).collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+                .collect()
+        })
+    };
+    results.sort_by_key(|(idx, _)| *idx);
+    for (_, result) in results {
+        result?;
+    }
+    Ok(paths)
+}
+
 fn compile(opts: &BuildOpts) -> Result<(), Box<dyn std::error::Error>> {
     let CheckResult { ir_modules, atom_table, warning_count, .. } = check(opts)?;
 
@@ -1692,26 +1792,16 @@ fn compile(opts: &BuildOpts) -> Result<(), Box<dyn std::error::Error>> {
         None
     };
 
-    let mut object_files = Vec::new();
-    let total_modules = ir_modules.len();
     let all_modules_refs: Vec<&nera_ir::ir::IrModule> = ir_modules.iter().collect();
-
-    for (idx, ir_module) in ir_modules.iter().enumerate() {
-        // Use module name string for the object file, falling back to index
-        let mod_name = atom_table.get(&ir_module.name.0)
-            .cloned()
-            .unwrap_or_else(|| format!("module_{}", idx));
-        let obj_path = PathBuf::from(format!("{}.o", mod_name));
-        // Generate main() in the last (or only) module
-        let generate_main = idx == total_modules - 1;
-
-        if opts.verbose {
-            eprintln!("Compiling module {} to {}...", ir_module.name.0, obj_path.display());
-        }
-
-        compiler.compile_to_file(ir_module, &obj_path, generate_main, &all_modules_refs, entry_mod_fun)?;
-        object_files.push(obj_path);
-    }
+    let mut object_files = generate_module_objects(
+        &compiler,
+        &ir_modules,
+        &atom_table,
+        &all_modules_refs,
+        entry_mod_fun,
+        opts.jobs,
+        opts.verbose,
+    )?;
 
     // Generate metadata object with compiler version and compilation date
     let meta_path = PathBuf::from("__nera_metadata.o");

@@ -517,6 +517,8 @@ fn run_single_test(
     for m in &abs_extra {
         cmd.arg(m);
     }
+    // Tests already build one per core; extra codegen threads would oversubscribe.
+    cmd.arg("-j").arg("1");
     cmd.arg("-o");
     cmd.arg(&binary);
     cmd.arg("-e");
