@@ -176,7 +176,8 @@ pub struct Preprocessor<'src> {
     source: &'src str,
     /// Path of the current file (for `?FILE` and `-include` resolution).
     file_path: PathBuf,
-    /// Module name and its span (tracked from `-module(name).` for `?MODULE`).
+    /// Module name, its span and the include depth that declared it (tracked
+    /// from `-module(name).` for `?MODULE`). A quoted name is stored decoded.
     module_name: Option<(String, Span, usize)>,
     /// Conditional compilation stack.
     cond_stack: Vec<CondState>,
@@ -581,6 +582,7 @@ impl<'src> Preprocessor<'src> {
             return;
         }
         if let Some(name) = self.token_text(&tokens[i]) {
+            let name = if tokens[i].0 == Token::QuotedAtom { crate::escape::unescape(&name) } else { name };
             let name_span = tokens[i].1;
             self.module_name = Some((name, name_span, self.include_depth));
         }
@@ -1260,22 +1262,35 @@ impl<'src> Preprocessor<'src> {
                     if macro_name == "MODULE_STRING" {
                         // The parser reads a string token's value from its
                         // spelling between the quotes, so spell the module
-                        // name as a string literal. A quoted module name is
-                        // stored with its escapes; an unquoted one has none.
-                        let literal = format!("\"{}\"", crate::escape::escape_literal(&crate::escape::unescape(mod_name), Some('"')));
+                        // name as a string literal.
+                        let literal = Self::quote_text(mod_name, '"');
                         let span = self.append_expansion(&literal, combined_span, None);
                         return builtin(self, Token::String, span);
                     }
-                    // Return as an atom token with the span of the module name
-                    // in the -module(name) declaration, so the parser slices the
-                    // correct text.
-                    let span = if depth == self.include_depth {
-                        mod_span
+                    // The parser reads an atom token's spelling literally and
+                    // decodes a quoted one, so spell the name as the atom epp
+                    // substitutes: bare when it can be, quoted otherwise.
+                    let (token, spelling) = if crate::token::atom_needs_quoting(mod_name) {
+                        (Token::QuotedAtom, Self::quote_text(mod_name, '\''))
                     } else {
-                        let spelling = mod_name.clone();
-                        self.append_expansion(&spelling, name_span, None)
+                        (Token::Atom, mod_name.clone())
                     };
-                    return builtin(self, Token::Atom, span);
+                    // Borrow the declaration's spelling where it reads the same,
+                    // so diagnostics point at the -module attribute; a bare
+                    // spelling may sit inside the declaration's quotes.
+                    let declared = if depth == self.include_depth { self.combined_source.get(mod_span.start..mod_span.end) } else { None };
+                    let borrowed = match declared {
+                        Some(text) if text == spelling => Some(mod_span),
+                        Some(text) if text.strip_prefix('\'').and_then(|text| text.strip_suffix('\'')) == Some(spelling.as_str()) => {
+                            Some(Span::new(mod_span.start + 1, mod_span.end - 1))
+                        }
+                        _ => None,
+                    };
+                    let span = match borrowed {
+                        Some(span) => span,
+                        None => self.append_expansion(&spelling, name_span, None),
+                    };
+                    return builtin(self, token, span);
                 }
                 // MODULE not set yet — output as an atom (the parser will handle it)
                 return builtin(self, Token::Atom, combined_span);
@@ -1973,6 +1988,32 @@ b() -> ok.
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         let body = &parsed.module.functions[0].clauses[0].body[0];
         assert!(matches!(body, Expr::String(value, _) if value == "qA\"b"), "{body:?}");
+    }
+
+    #[test]
+    fn module_is_the_quoted_module_name_decoded() {
+        use crate::ast::Expr;
+        // OTP 29 reads ?MODULE as qm in -module('qm') and as 'qA"b' in
+        // -module('q\x41"b'), in the module and in a header it includes.
+        let dir = std::env::temp_dir().join(format!("nera_test_quoted_module_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("name.hrl"), "included() -> ?MODULE.\n").unwrap();
+        for (declared, expected) in [("'qm'", "qm"), ("'q\\x41\"b'", "qA\"b")] {
+            let source = format!("-module({declared}).\n-include(\"name.hrl\").\nname() -> ?MODULE.\n");
+            let path = dir.join("example.erl");
+            let mut preproc = Preprocessor::new(&source, &path);
+            let tokens = preproc.process(Lexer::lex_all(&source).unwrap()).unwrap();
+            let expanded = preproc.take_combined_source();
+            let mut parser = crate::parser::Parser::with_preprocessed(&expanded, tokens, Default::default());
+            let parsed = parser.parse_module();
+            assert!(parsed.errors.is_empty(), "{declared}: {:?}", parsed.errors);
+            assert_eq!(parsed.module.functions.len(), 2, "{declared}");
+            for function in &parsed.module.functions {
+                let body = &function.clauses[0].body[0];
+                assert!(matches!(body, Expr::Atom(id, _) if parser.resolve(*id) == Some(expected)), "{declared}: {body:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
