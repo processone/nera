@@ -216,7 +216,9 @@ pull request changes need them:
 3. **Rust checks** (clippy, `cargo test`), **End-to-end** (three parts per
    system, `nera test --shard K/3`, each with `-j 1`), **Cowlib**, **Thoas**,
    **Poolboy** (allowed to fail), **Integration (macOS)** and **Cross-compile**
-   use that compiler. **VS Code plugin**, **JetBrains plugin** and the
+   use that compiler. **Formatter checks against OTP's parser** runs with
+   Rust checks: it installs Erlang/OTP and reruns the `nera-fmt` tests with
+   `NERA_FMT_REQUIRE_OTP=1`, so the OTP parser comparison cannot silently skip. **VS Code plugin**, **JetBrains plugin** and the
    **Packaging trial** (Linux x86_64, publishes nothing) build on their own.
 4. **CI result** always runs last and fails if any started job failed. Jobs the
    change map skips count as passed.
@@ -234,6 +236,16 @@ map or its tests, starts every job; so does every push to `main` and every
 manual start. The release target file and the **Release milestone** workflow
 are the exception: they start nothing. When you add a new kind of file or job, add its rule to
 `scripts/ci/changes.py` and a case to its test.
+
+The `nera-fmt` property tests (`crates/nera-fmt/tests/`) check that `nera fmt`
+keeps what code means: the output parses, the parsed tree is unchanged, and a
+second format changes nothing. They sweep every tracked `.erl` file, format
+generated expressions (against Nera's parser and, when `escript` is installed,
+OTP's `erl_parse`) and insert comments into the tracked files. Formatter
+failures not yet fixed are listed in `tests/support/known.rs` and
+`tests/fmt_comments.rs` with the open task that fixes each; a fix removes its
+entry, and `known_failures.rs` fails when an entry is stale. `NERA_FMT_STRICT=1`
+ignores the lists and `NERA_FMT_CASES=N` sets the generated case count.
 
 Pull requests restore the Cargo caches saved by runs on `main` and save none.
 A newer push to a pull request cancels its older run.
