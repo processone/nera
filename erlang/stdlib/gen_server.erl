@@ -7,6 +7,8 @@
 %% - reply/2
 %% - handle_call, handle_cast, handle_info callbacks
 %% - terminate callback, optional as in OTP
+%% - handle_info callback, optional as in OTP: without it a message is logged
+%%   as a warning and dropped
 %% - a value a callback throws is read as its return value, as in OTP
 %% - a callback that raises, exits or returns an unknown value stops the
 %%   server through terminate/2, with OTP's reason; timeouts and other
@@ -243,7 +245,24 @@ try_dispatch(Mod, Callback, Msg, State) ->
         {ok, Mod:Callback(Msg, State)}
     catch
         throw:Return -> {ok, Return};
+        error:undef:Stacktrace when Callback =:= handle_info ->
+            no_handle_info(Mod, Msg, State, Stacktrace);
         Class:Reason:Stacktrace -> {'EXIT', Class, Reason, Stacktrace}
+    end.
+
+%% handle_info/2 is optional, as in OTP: a module without it logs the message
+%% as a warning and keeps its state. The export is checked only after undef,
+%% as OTP does, so an undef raised inside an exported handle_info/2 still
+%% stops the server.
+no_handle_info(Mod, Msg, State, Stacktrace) ->
+    case is_exported(Mod, handle_info, 2) of
+        false ->
+            error_logger:warning_msg(
+              "** Undefined handle_info in ~p~n** Unhandled message: ~p~n",
+              [Mod, Msg]),
+            {ok, {noreply, State}};
+        true ->
+            {'EXIT', error, undef, Stacktrace}
     end.
 
 do_terminate(Mod, Reason, State) ->
@@ -268,7 +287,7 @@ terminate_reason(exit, Reason, _Stacktrace) -> Reason.
 %% terminate/2 is optional, as in OTP. Its value, returned or thrown, is
 %% ignored, and an exception it raises ends the server with that exception.
 terminate_callback(Mod, Reason, State) ->
-    case lists:member({terminate, 2}, Mod:module_info(exports)) of
+    case is_exported(Mod, terminate, 2) of
         true ->
             try
                 Mod:terminate(Reason, State)
@@ -277,6 +296,9 @@ terminate_callback(Mod, Reason, State) ->
             end;
         false -> ok
     end.
+
+is_exported(Mod, Function, Arity) ->
+    lists:member({Function, Arity}, Mod:module_info(exports)).
 
 %% call/2 — synchronous call with default timeout (5000ms).
 call(ServerRef, Request) ->

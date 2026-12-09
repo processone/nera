@@ -46,6 +46,11 @@ test() ->
      {{badmatch, 2}, InfoStack}} = run({info, error}),
     true = in_stack(handle_info, 2, InfoStack),
     {ok, {terminated, boom, before_callback}, boom} = run({info, exit}),
+    %% An undef raised inside an exported handle_info/2 is a crash, unlike a
+    %% missing handle_info/2 (gen_server_no_handle_info).
+    {ok,
+     {terminated, {undef, UndefStack}, before_callback},
+     {undef, UndefStack}} = run({info, undef}),
     {ok,
      {terminated, {bad_return_value, {stop, normal, r, s}}, before_callback},
      {bad_return_value, {stop, normal, r, s}}} =
@@ -144,6 +149,10 @@ handle_info(error, State) ->
     {noreply, State};
 handle_info(exit, _State) ->
     exit(boom);
+handle_info(undef, State) ->
+    Missing = id(gen_server_callback_crash_missing),
+    Missing:f(),
+    {noreply, State};
 handle_info({return, Value}, _State) ->
     Value.
 
