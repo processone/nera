@@ -2,6 +2,15 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Field access and update on a record with a quoted name
+
+- `R#'Rec'.fld` now builds and returns the field, and `R#'Rec'{fld = 2}`
+  updates it, as on BEAM. Previously, Nera rejected both with "unexpected
+  token" when the record name after a variable or expression was a quoted
+  atom. Record creation `#'Rec'{}`, the index `#'Rec'.fld` and `#'Rec'{...}`
+  patterns already built.
+- The `record_quoted_name` fixture checks this natively and on BEAM.
+
 ## `nera fmt --stdout` prints files that are already formatted
 
 - `nera fmt --stdout` now prints the whole formatted source of every file it
