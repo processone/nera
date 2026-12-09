@@ -184,7 +184,10 @@ impl<'src> Parser<'src> {
                     Ok(Attr::Export(funs)) => exports.extend(funs),
                     Ok(Attr::ExportType(funs)) => type_exports.extend(funs),
                     Ok(Attr::Deprecated(funs)) => deprecated_specs.extend(funs),
-                    Ok(Attr::Record(def)) => records.push(def),
+                    Ok(Attr::Record(def, refs)) => {
+                        records.push(def);
+                        type_refs.extend(refs);
+                    }
                     Ok(Attr::TypeDef(def, refs)) => {
                         type_defs.push(def);
                         type_refs.extend(refs);
@@ -384,7 +387,7 @@ enum Attr {
     Export(Vec<FunArity>),
     ExportType(Vec<FunArity>),
     Deprecated(Vec<DeprecatedSpec>),
-    Record(RecordDef),
+    Record(RecordDef, Vec<AtomId>),
     TypeDef(TypeDef, Vec<AtomId>),
     Spec(SpecDef, Vec<AtomId>),
     Behaviour(AtomId, Span),
@@ -455,7 +458,8 @@ impl<'src> Parser<'src> {
             let record_name = self.expect_atom_name()?;
             self.expect(&Token::Comma)?;
             self.expect(&Token::LBrace)?;
-            let fields = self.parse_record_field_defs()?;
+            let mut field_type_refs: Vec<AtomId> = Vec::new();
+            let fields = self.parse_record_field_defs(&mut field_type_refs)?;
             self.expect(&Token::RBrace)?;
             self.expect(&Token::RParen)?;
             let end = self.prev_span();
@@ -465,7 +469,7 @@ impl<'src> Parser<'src> {
                 name_span,
                 fields,
                 span: name_span.merge(end),
-            }))
+            }, field_type_refs))
         } else if self.check(&Token::KwImport) {
             self.advance();
             self.expect(&Token::LParen)?;
@@ -490,6 +494,7 @@ impl<'src> Parser<'src> {
             // Expect function name (may be in parens for callback)
             let name_span = self.current_span();
             let func_name = self.expect_atom_name()?;
+            let mut collected_type_refs: Vec<AtomId> = Vec::new();
             // Count parameters in first (...) group
             let arity = if self.check(&Token::LParen) {
                 self.advance(); // consume '('
@@ -500,6 +505,9 @@ impl<'src> Parser<'src> {
                 }
                 while !self.at_end() && depth > 0 {
                     match &self.tokens[self.pos].0 {
+                        Token::Atom | Token::QuotedAtom => {
+                            self.advance_atom_in_type(&mut collected_type_refs);
+                        }
                         Token::LParen | Token::LBracket | Token::LBrace | Token::BinOpen => {
                             depth += 1;
                             self.advance();
@@ -527,15 +535,10 @@ impl<'src> Parser<'src> {
             };
             // Skip to terminating dot, collecting type references (atom followed by '(').
             let mut depth: u32 = 0;
-            let mut collected_type_refs: Vec<AtomId> = Vec::new();
             while !self.at_end() {
                 match &self.tokens[self.pos].0 {
                     Token::Atom | Token::QuotedAtom => {
-                        let atom_name = self.intern_current_atom();
-                        self.advance();
-                        if !self.at_end() && self.tokens[self.pos].0 == Token::LParen {
-                            collected_type_refs.push(atom_name);
-                        }
+                        self.advance_atom_in_type(&mut collected_type_refs);
                     }
                     Token::LParen | Token::LBracket | Token::LBrace | Token::BinOpen => {
                         depth += 1;
@@ -615,11 +618,7 @@ impl<'src> Parser<'src> {
             while !self.at_end() {
                 match &self.tokens[self.pos].0 {
                     Token::Atom | Token::QuotedAtom => {
-                        let atom_name = self.intern_current_atom();
-                        self.advance();
-                        if !self.at_end() && self.tokens[self.pos].0 == Token::LParen {
-                            collected_type_refs.push(atom_name);
-                        }
+                        self.advance_atom_in_type(&mut collected_type_refs);
                     }
                     Token::LParen | Token::LBracket | Token::LBrace | Token::BinOpen => {
                         depth += 1;
@@ -889,23 +888,31 @@ impl<'src> Parser<'src> {
         Ok(FunArity { name, arity, span })
     }
 
-    /// Parse comma-separated record field definitions (stops at `}`).
-    fn parse_record_field_defs(&mut self) -> Result<Vec<RecordFieldDef>, ParseError> {
+    /// Parse comma-separated record field definitions (stops at `}`),
+    /// adding the types their annotations name to `type_refs`.
+    fn parse_record_field_defs(
+        &mut self,
+        type_refs: &mut Vec<AtomId>,
+    ) -> Result<Vec<RecordFieldDef>, ParseError> {
         let mut fields = Vec::new();
         if self.check(&Token::RBrace) {
             return Ok(fields);
         }
-        fields.push(self.parse_record_field_def()?);
+        fields.push(self.parse_record_field_def(type_refs)?);
         while self.eat(&Token::Comma) {
-            fields.push(self.parse_record_field_def()?);
+            fields.push(self.parse_record_field_def(type_refs)?);
         }
         Ok(fields)
     }
 
     /// Parse a single record field definition: `name`, `name = default_expr`,
     /// `name :: Type`, or `name = default_expr :: Type`.
-    /// Type annotations are parsed and discarded (Nera is type-erased).
-    fn parse_record_field_def(&mut self) -> Result<RecordFieldDef, ParseError> {
+    /// Type annotations are discarded (Nera is type-erased) except for the
+    /// type names they reference, which go to `type_refs`.
+    fn parse_record_field_def(
+        &mut self,
+        type_refs: &mut Vec<AtomId>,
+    ) -> Result<RecordFieldDef, ParseError> {
         let name_span = self.current_span();
         let name = self.expect_atom_name()?;
         let default = if self.eat(&Token::Equals) {
@@ -920,7 +927,7 @@ impl<'src> Parser<'src> {
         {
             self.advance();
             self.advance();
-            self.skip_record_field_type();
+            self.skip_record_field_type(type_refs);
         }
         let end = self.prev_span();
         Ok(RecordFieldDef {
@@ -934,11 +941,13 @@ impl<'src> Parser<'src> {
     /// Skip a record field type annotation. Consumes tokens until a `,` or `}`
     /// at depth 0. Tracks ()[]{}<<>> nesting so types like `[pid()]`,
     /// `{atom(), integer()}`, and `#{atom() => term()}` parse correctly.
-    fn skip_record_field_type(&mut self) {
+    /// Adds the type names it passes to `type_refs`.
+    fn skip_record_field_type(&mut self, type_refs: &mut Vec<AtomId>) {
         let mut depth: u32 = 0;
         while !self.at_end() {
             let tok = &self.tokens[self.pos].0;
             match tok {
+                Token::Atom | Token::QuotedAtom => self.advance_atom_in_type(type_refs),
                 Token::LParen | Token::LBracket | Token::LBrace | Token::BinOpen => {
                     depth += 1;
                     self.advance();
@@ -3704,6 +3713,17 @@ impl<'src> Parser<'src> {
                 let text = self.slice_at(self.pos).to_owned();
                 self.intern(&text)
             }
+        }
+    }
+
+    /// Consume the current atom inside type syntax, recording it in `refs`
+    /// when `(` follows it, as in `t()` or `t(A)`. The unused-type warning
+    /// reads these names.
+    fn advance_atom_in_type(&mut self, refs: &mut Vec<AtomId>) {
+        let atom_name = self.intern_current_atom();
+        self.advance();
+        if !self.at_end() && self.tokens[self.pos].0 == Token::LParen {
+            refs.push(atom_name);
         }
     }
 

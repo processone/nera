@@ -4701,6 +4701,71 @@ fn type_used_in_callback_no_warning() {
     );
 }
 
+// erlc counts a type as used wherever a spec or record definition names it.
+// Cowlib 2.22.0 has these shapes (cow_link, cow_http2_machine) and builds
+// with no unused-type warning on erlc.
+
+#[test]
+fn type_used_only_in_spec_arguments_no_warning() {
+    let src = r#"
+        -module(test).
+        -export([resolve_link/3]).
+        -type uri() :: binary() | undefined.
+        -type resolve_opts() :: #{allow_anchor => boolean()}.
+        -spec resolve_link(map(), uri(), resolve_opts()) -> map() | false.
+        resolve_link(Link, _Base, _Opts) -> Link.
+    "#;
+    let (module, names) = parse_module(src);
+    let ws = analyze_module(&module, &names, None);
+    assert!(
+        unused_type_warnings(&ws).is_empty(),
+        "types named only in spec arguments should not warn, got: {:?}",
+        warning_messages(&ws)
+    );
+}
+
+#[test]
+fn type_used_only_in_spec_when_constraint_no_warning() {
+    let src = r#"
+        -module(test).
+        -export([resolve_link/1]).
+        -type link() :: #{target := binary()}.
+        -spec resolve_link(Link) -> Link | false when Link::link().
+        resolve_link(Link) -> Link.
+    "#;
+    let (module, names) = parse_module(src);
+    let ws = analyze_module(&module, &names, None);
+    assert!(
+        unused_type_warnings(&ws).is_empty(),
+        "type named only in a when constraint should not warn, got: {:?}",
+        warning_messages(&ws)
+    );
+}
+
+#[test]
+fn type_used_only_in_record_field_annotation_no_warning() {
+    let src = r#"
+        -module(test).
+        -export([new/0]).
+        -type stream() :: {stream, non_neg_integer()}.
+        -type linger_gens() :: {#{}, #{}}.
+        -type window() :: integer().
+        -record(state, {
+            streams = #{} :: #{non_neg_integer() => stream()},
+            local_lingering_streams = {#{}, #{}} :: linger_gens(),
+            local_window :: window()
+        }).
+        new() -> #state{}.
+    "#;
+    let (module, names) = parse_module(src);
+    let ws = analyze_module(&module, &names, None);
+    assert!(
+        unused_type_warnings(&ws).is_empty(),
+        "types named only in record field annotations should not warn, got: {:?}",
+        warning_messages(&ws)
+    );
+}
+
 // ── Attributes after functions ──────────────────────────────
 
 #[test]

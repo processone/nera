@@ -25,8 +25,10 @@ pub struct Module {
     pub type_defs: Vec<TypeDef>,
     pub specs: Vec<SpecDef>,
     pub behaviours: Vec<BehaviourAttr>,
-    /// Type names referenced in `-spec`, `-callback`, and `-type`/`-opaque` bodies.
-    /// Collected during parsing as atoms followed by `(` in type contexts.
+    /// Type names referenced in `-spec` and `-callback` attributes (arguments,
+    /// results and `when` constraints), `-type`/`-opaque` bodies and record
+    /// field annotations. Collected during parsing as atoms followed by `(`
+    /// in type contexts.
     pub type_refs: HashSet<AtomId>,
     /// Modules named by `-compile({parse_transform, Module})`, in source order.
     pub parse_transforms: Vec<AtomId>,

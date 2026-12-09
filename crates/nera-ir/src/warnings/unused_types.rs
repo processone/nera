@@ -1,8 +1,9 @@
 //! Unused type detection.
 //!
 //! A type defined via `-type` or `-opaque` that is never referenced in the
-//! module (not exported via `-export_type`, not referenced in any `-spec`,
-//! `-callback`, or other `-type`/`-opaque` body) is dead code.
+//! module (not exported via `-export_type`, not referenced in any `-spec` or
+//! `-callback`, other `-type`/`-opaque` body or record field annotation) is
+//! dead code.
 
 use std::collections::HashMap;
 
