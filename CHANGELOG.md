@@ -2,6 +2,14 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `nera fmt --stdout` prints files that are already formatted
+
+- `nera fmt --stdout` now prints the whole formatted source of every file it
+  is given. Previously it printed only files that formatting changed, so an
+  already formatted file gave empty output, and an editor or script that
+  replaced the file's text with that output emptied it.
+- The `fmt_stdout` CLI test checks this with an already formatted module.
+
 ## Formatter keeps the parentheses in `-define` bodies
 
 - `nera fmt` no longer drops parentheses from a macro body, so a macro gives
