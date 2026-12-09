@@ -1750,7 +1750,7 @@ fn generate_module_objects(
         work()
     } else {
         std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..jobs).map(|_| scope.spawn(&work)).collect();
+            let handles: Vec<_> = (0..jobs).map(|_| scope.spawn(work)).collect();
             handles
                 .into_iter()
                 .flat_map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
