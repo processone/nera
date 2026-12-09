@@ -1744,8 +1744,8 @@ impl<'src> Parser<'src> {
                         Token::Integer(_) | Token::BigInteger(_) | Token::Float(_) | Token::Atom | Token::QuotedAtom
                         | Token::Variable | Token::String | Token::KwTrue | Token::KwFalse
                         | Token::KwCase | Token::KwIf | Token::KwReceive | Token::KwNot
-                        | Token::KwBnot | Token::KwFun | Token::KwModule | Token::KwExport
-                        | Token::KwImport | Token::KwThrow | Token::KwBegin | Token::KwMaybe
+                        | Token::KwBnot | Token::KwCatch | Token::KwFun | Token::KwModule
+                        | Token::KwExport | Token::KwImport | Token::KwThrow | Token::KwBegin | Token::KwMaybe
                         | Token::KwTry | Token::LParen | Token::LBrace | Token::LBracket
                         | Token::BinOpen | Token::Hash | Token::Minus | Token::Plus
                         | Token::MacroFunctionName | Token::MacroFunctionArity)
@@ -6213,6 +6213,23 @@ Example "name" \_test, 1.0.
             }
             other => panic!("expected Maybe, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn parse_maybe_with_leading_catch() {
+        let src = "handle(Reply) -> maybe catch throw(expired), {ok, Value} ?= Reply, Value end.";
+        let (module, _) = parse_ok(src);
+        let [Expr::Maybe { body, .. }] = module.functions[0].clauses[0].body.as_slice() else {
+            panic!("expected a maybe expression");
+        };
+        assert!(matches!(
+            body.as_slice(),
+            [
+                MaybeExpr::Expr(Expr::Catch(..)),
+                MaybeExpr::CondMatch(..),
+                MaybeExpr::Expr(Expr::Variable(..))
+            ]
+        ));
     }
 
     #[test]
