@@ -2,6 +2,11 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## A `maybe` body can start with `catch`
+
+- `maybe catch throw(Reason) end` now builds and returns `Reason`, as on
+  BEAM. Previously, Nera read `maybe` as an atom and rejected `catch`.
+
 ## Big integers convert to the nearest float
 
 - `float/1`, float arithmetic such as `N + 0.0` or `N / 1`, `math`

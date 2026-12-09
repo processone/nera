@@ -60,7 +60,7 @@ and known differences from BEAM.
 | Record index (#rec.field)                   | ✅      | Returns 1-based field index   |
 | Named funs (fun Name(...) -> ... end)       | ✅      | With self-recursion           |
 | 3-part catch (Class:Reason:Stacktrace)      | ✅      | OTP 21+ binding; raising function first, then callers, 8 frames at most, as on BEAM |
-| maybe expression (OTP 25+)                  | ✅      | `?=` cond match, else clauses |
+| maybe expression (OTP 25+)                  | ✅      | `?=` cond match, else clauses, bare `catch Expr` at the start of the body |
 | Map comprehensions (OTP 26+)                | ❌      |                               |
 | Sigils / triple-quoted strings (OTP 27+)    | ❌      |                               |
 
