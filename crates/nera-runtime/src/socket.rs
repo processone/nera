@@ -1307,6 +1307,9 @@ mod tests {
     /// an unterminated tail at peer EOF, as BEAM does.
     #[test]
     fn recv_line_delivers_only_complete_lines_at_eof() {
+        if isolate_socket_test("socket::tests::recv_line_delivers_only_complete_lines_at_eof") {
+            return;
+        }
         use std::io::Write;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let mut client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
