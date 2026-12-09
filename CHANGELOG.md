@@ -2,6 +2,16 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `?MODULE` in a module with a quoted name is the module's atom
+
+- In a module declared with a quoted name, such as `-module('qm').`,
+  `?MODULE` now evaluates to the atom `qm`, as on BEAM. Natively the quotes
+  became part of the atom, `'\'qm\''`, so `?MODULE:f()`, `fun ?MODULE:f/0`
+  and `{local, ?MODULE}` named a module or process that did not exist, and
+  escapes such as `\x41` were left undecoded. Names that need quotes, such
+  as `'q-m'`, now read the same way.
+- `preproc_quoted_module` checks this natively and on BEAM.
+
 ## A `maybe` body can start with `catch`
 
 - `maybe catch throw(Reason) end` now builds and returns `Reason`, as on
