@@ -418,6 +418,7 @@ These are automatically skipped by the runner and show up as SKIP in output.
 | Test File            | Feature Category                    | Assertions |
 |----------------------|-------------------------------------|------------|
 | `record_basic.erl`   | Record create/update/access/pattern | ~15        |
+| `record_quoted_name.erl` | Field access `R#'Rec'.fld` and update `R#'Rec'{...}` on records named by quoted atoms: after a variable, a parenthesized expression and another field access, an escaped name, a quoted field name and guards; also run on BEAM | 16 and stdout |
 | `record_nested_patterns.erl` | Cowboy-style map/record nesting, aliases, mismatches, repeated bindings and string-prefix tails | 20+ |
 | `include_record.erl` | -include with record definitions    | ~4         |
 
