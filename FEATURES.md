@@ -27,7 +27,7 @@ and known differences from BEAM.
 | Pids                    | ✅      | Tagged immediate                 |
 | References              | ✅      | Unique per process               |
 | Funs/closures           | ✅      | Heap-allocated with captured env |
-| Records                 | ✅      | Desugared to tuples at IR level  |
+| Records                 | ✅      | Desugared to tuples at IR level; quoted record names such as `'Rec'` in creation, field access, update, index and patterns |
 | Char literals           | ✅      | $a, $\n, ordinary escapes ($\#), named escapes, 1–3 digit octal escapes ($\013), hexadecimal ($\x41, $\x{3b1}), control ($\^A) and delete ($\d) |
 | Base-N integers         | ✅      | 16#FF, 2#1010, etc.              |
 | Numeric digit separators | ✅     | Underscores between digits in decimal/base-N integers and float components; formatter preserves numeric lexemes in expressions and patterns |

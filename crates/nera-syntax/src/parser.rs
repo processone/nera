@@ -1343,6 +1343,7 @@ impl<'src> Parser<'src> {
                 let span = expr_span(&expr).merge(end);
                 expr = Expr::MapUpdate(Box::new(expr), fields, span);
             } else if *next_tok == Token::Atom
+                || *next_tok == Token::QuotedAtom
                 || self.is_keyword_atom(next_tok)
                 || self.is_callable_keyword(next_tok)
             {
