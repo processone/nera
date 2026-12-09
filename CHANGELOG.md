@@ -2,6 +2,16 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Formatter keeps the parentheses in `-define` bodies
+
+- `nera fmt` no longer drops parentheses from a macro body, so a macro gives
+  the same value before and after formatting. Previously
+  `-define(TWICE(X), ((X) * 2)).` became `-define(TWICE(X), X * 2).`, and
+  `?TWICE(1 + 1)` then gave 3 instead of 4. Formatting `rand.erl` this way
+  changed its compiled code.
+- A `-define` that the formatter cannot lay out with the same tokens it was
+  written with keeps the text it was written with.
+
 ## `?MODULE` in a module with a quoted name is the module's atom
 
 - In a module declared with a quoted name, such as `-module('qm').`,
