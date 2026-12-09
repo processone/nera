@@ -30,6 +30,18 @@ All notable milestones for the nera project are documented in this file.
   as `'q-m'`, now read the same way.
 - `preproc_quoted_module` checks this natively and on BEAM.
 
+## `nera build` generates code on several cores
+
+- `nera build` now generates each module's machine code in parallel, on up
+  to 8 threads by default; `-j N` sets the count and `-j 1` restores the
+  one-thread build. A Cowlib 2.22.0 build with the standard library, 46
+  object files, drops from about 16 s to about 4.7 s at 8 threads. Peak
+  memory rises from about 2.5 GiB to about 3.6 GiB.
+- Object files are byte-identical for every `-j`. The floor is the single
+  largest function, `cow_mimetypes:all_ext/1`, which takes about 3.6 s alone.
+- `nera test` runs its per-test builds with `-j 1`, since it already builds
+  one test per core.
+
 ## A `maybe` body can start with `catch`
 
 - `maybe catch throw(Reason) end` now builds and returns `Reason`, as on

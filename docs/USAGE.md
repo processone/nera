@@ -124,6 +124,7 @@ Use these options to choose inputs or inspect a build:
 | `-o NAME` | Name the executable; default `a.out`. |
 | `-e MODULE:FUNCTION` | Select the zero-argument entry point. |
 | `--no-stdlib` | Disable automatic standard-library inclusion. |
+| `-j N` | Generate machine code on `N` threads; default is the core count, at most 8. The executable is the same for any `N`; more threads use more memory. |
 | `-v` | Show compilation phases. |
 
 Run `nera build --help` for the full option list. User modules shadow

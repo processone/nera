@@ -160,7 +160,9 @@ pub(crate) fn run(
         .arg("-e")
         .arg("nera_eunit_driver:start")
         .arg("-o")
-        .arg(&binary);
+        .arg(&binary)
+        .arg("-j")
+        .arg("1");
     for dir in &build.src_dirs {
         command.arg("--src").arg(dir);
     }
