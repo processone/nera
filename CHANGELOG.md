@@ -16,6 +16,8 @@ All notable milestones for the nera project are documented in this file.
 - A match, send or `catch` used as the target of `!` keeps its parentheses, so
   `(A = B) ! M` no longer becomes `A = B ! M`, which sends to `B` and matches
   `A` against the message.
+- A macro written in parentheses as the target of `!`, such as
+  `(?CATCH(X)) ! M`, keeps them, since it may expand to `catch` or a match.
 
 ## A catch reason repeating its class name is a comparison
 

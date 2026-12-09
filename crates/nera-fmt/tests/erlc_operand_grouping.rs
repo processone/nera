@@ -1,4 +1,5 @@
 use nera_fmt::{config::FormatConfig, format_source};
+use nera_syntax::parser::Parser;
 
 fn format(source: &str) -> String {
     format_source(source, &FormatConfig::default()).unwrap()
@@ -6,6 +7,9 @@ fn format(source: &str) -> String {
 
 fn assert_kept(expression: &str) {
     let source = format!("f(A, B, R, M) -> {expression}.\n");
+    // The formatter leaves a function it cannot parse as written.
+    let parsed = Parser::new(&source).parse_module();
+    assert!(!parsed.has_errors(), "{expression}: {:?}", parsed.errors);
     let formatted = format(&source);
     assert_eq!(formatted, source, "lost grouping of {expression}");
 }
@@ -67,16 +71,26 @@ fn update_and_access_bases_keep_parentheses() {
         "(1)#{a => 1}",
         "(-1.5)#{a => 1}",
         "(?M)#r{a = 1}",
+        // `catch` takes the whole access or update: `catch R#r.a`.
+        "(catch R)#r.a",
+        "(catch R)#r{a = 1}",
+        "(catch M)#{a => 1}",
     ] {
         assert_kept(expression);
     }
 }
 
 // `=`, `!` and `catch` take everything to their right, so they keep their
-// parentheses as the target of a send.
+// parentheses as the target of a send, as does a macro that may expand to one.
 #[test]
 fn send_targets_keep_parentheses() {
-    for expression in ["(A = B) ! M", "(A ! B) ! M", "(catch A) ! M"] {
+    for expression in [
+        "(A = B) ! M",
+        "(A ! B) ! M",
+        "(catch A) ! M",
+        "(?M) ! M",
+        "(?M(A)) ! M",
+    ] {
         assert_kept(expression);
     }
 }

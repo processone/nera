@@ -755,12 +755,17 @@ impl<'src> Formatter<'src> {
             Expr::Send(dest, msg, _) => {
                 // `=`, `!` and `catch` take everything to their right:
                 // `A = B ! M` parses as `A = (B ! M)`, not `(A = B) ! M`.
+                // A macro written in parentheses may expand to one of them.
                 let dest_doc = self.format_expr(dest);
-                let dest_doc = match dest.as_ref() {
-                    Expr::Match(..) | Expr::Send(..) | Expr::Catch(..) => {
-                        concat_all(vec![text("("), dest_doc, text(")")])
-                    }
-                    _ => dest_doc,
+                let needs_parens = match dest.as_ref() {
+                    Expr::Match(..) | Expr::Send(..) | Expr::Catch(..) => true,
+                    Expr::MacroCall { span, .. } => self.followed_by_rparen(span.end),
+                    _ => false,
+                };
+                let dest_doc = if needs_parens {
+                    concat_all(vec![text("("), dest_doc, text(")")])
+                } else {
+                    dest_doc
                 };
                 concat(dest_doc, concat(text(" ! "), self.format_expr(msg)))
             }
