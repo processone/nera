@@ -188,11 +188,6 @@ fn in_guard_shape(i: &Injection) -> bool {
     i.guard
 }
 
-fn around_brackets(i: &Injection) -> bool {
-    i.outcome == Outcome::Moved
-        && ["[", "{", "]", "}", "|", "<<", ">>", "#"].iter().any(|b| i.prev == *b || i.next == *b)
-}
-
 fn between_arguments(i: &Injection) -> bool {
     i.outcome == Outcome::Moved
 }
@@ -219,13 +214,6 @@ const COMMENT_SHAPES: &[Shape] = &[
         what: "a comment written before end, after, catch or else moves",
         applies: at_keyword,
         repro: "-module(c).\nf4(M) ->\n    receive\n        0 -> ok\n    %% nera-fmt-probe\n    end.\n",
-        outcome: Outcome::Moved,
-    },
-    Shape {
-        task: "NERA-398",
-        what: "a comment next to a bracket of a list or tuple pattern, or of a list comprehension, moves",
-        applies: around_brackets,
-        repro: "-module(c).\nf1([\n    %% nera-fmt-probe\n    a,\n    b]) -> ok.\n",
         outcome: Outcome::Moved,
     },
     Shape {
