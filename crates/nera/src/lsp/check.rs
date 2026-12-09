@@ -1932,4 +1932,40 @@ hello() -> ok.
         );
     }
 
+    /// Cowlib's cow_hpack_dec_huffman_lookup.hrl defines a 4,096-clause
+    /// function. Checking it overflowed the stack of the thread the server
+    /// checks on, which aborted the whole server.
+    #[test]
+    fn module_with_a_4096_clause_function_is_checked_on_a_server_thread() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        std::fs::create_dir(root.join("src")).unwrap();
+        let mut source = String::from("-module(lookup).\n-export([lookup/1, run/1]).\n");
+        for state in 0..4096 {
+            let end = if state == 4095 { '.' } else { ';' };
+            source.push_str(&format!("lookup({state}) -> {{ok, {}}}{end}\n", state + 1));
+        }
+        source.push_str("run(Unused) -> lookup(0).\n");
+        let module = root.join("src/lookup.erl");
+        std::fs::write(&module, source).unwrap();
+
+        // Tokio's blocking threads, which run the server's checks, get
+        // Rust's default 2 MiB stack.
+        let diagnostics = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || {
+                let cache = Mutex::new(HashMap::new());
+                let interner = Mutex::new(DefaultStringInterner::default());
+                check_for_lsp(&root, &cache, &interner).0
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let module_diags = diagnostics.get(&Url::from_file_path(&module).unwrap())
+            .expect("no diagnostics for the module");
+        assert!(
+            module_diags.iter().any(|d| d.message == "variable 'Unused' is unused" && d.range.start.line == 4098),
+            "missing the unused variable warning: {module_diags:?}",
+        );
+    }
 }
