@@ -28,14 +28,21 @@ pub(super) fn collect_function_pragmas(
 ) -> HashMap<usize, HashSet<String>> {
     let mut result: HashMap<usize, HashSet<String>> = HashMap::new();
 
+    // The preprocessor appends each included file after the main file, so a
+    // header's functions lie past every main-file function while appearing
+    // among them in `module.functions`. Walk the spans in offset order so each
+    // preamble is a forward range; spans that overlap get an empty preamble.
+    let mut spans: Vec<_> = module.functions.iter().map(|func| func.span).collect();
+    spans.sort_by_key(|span| span.start);
     let mut prev_end = 0;
-    for func in &module.functions {
-        let preamble = &source[prev_end..func.span.start.min(source.len())];
+    for span in spans {
+        let start = span.start.min(source.len());
+        let preamble = source.get(prev_end.min(start)..start).unwrap_or("");
         let codes = extract_nowarn_codes(preamble);
         if !codes.is_empty() {
-            result.insert(func.span.start, codes);
+            result.insert(span.start, codes);
         }
-        prev_end = func.span.end.min(source.len());
+        prev_end = prev_end.max(span.end.min(source.len()));
     }
 
     result

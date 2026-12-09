@@ -1904,4 +1904,32 @@ hello() -> ok.
             diagnostics.values().flat_map(|d| d.iter().map(|d| &d.message)).collect::<Vec<_>>()
         );
     }
+
+    /// Cowlib's cow_hpack and cow_qpack include cow_hpack_common.hrl, which
+    /// defines functions, before their own functions. The project check
+    /// panicked on such modules, so the editor received no diagnostics.
+    #[test]
+    fn module_after_a_header_that_defines_functions_gets_its_warnings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join("src/common.hrl"), "huffman(Bin) -> Bin.\n").unwrap();
+        let module = root.join("src/codec.erl");
+        std::fs::write(
+            &module,
+            "-module(codec).\n-export([decode/1]).\n-include(\"common.hrl\").\ndecode(Unused) -> huffman(<<>>).\n",
+        )
+        .unwrap();
+
+        let cache = Mutex::new(HashMap::new());
+        let interner = Mutex::new(DefaultStringInterner::default());
+        let (diagnostics, ..) = check_for_lsp(root, &cache, &interner);
+        let module_diags = diagnostics.get(&Url::from_file_path(&module).unwrap())
+            .expect("no diagnostics for the module");
+        assert!(
+            module_diags.iter().any(|d| d.message == "variable 'Unused' is unused" && d.range.start.line == 3),
+            "missing the unused variable warning: {module_diags:?}",
+        );
+    }
+
 }
