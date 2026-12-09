@@ -2104,6 +2104,12 @@ fn try_format_define_form(source: &str, config: &FormatConfig) -> Option<String>
             let formatted_body = try_format_define_body(&wrapper, config);
 
             let body_str = match &formatted_body {
+                // A macro body is pasted token by token where the macro is
+                // used, so a reprint that adds or drops a token can change
+                // the value: `((X) * 2)` reprinted from the AST, which keeps
+                // no source parentheses, becomes `X * 2`, and `?TWICE(1 + 1)`
+                // then gives 3 instead of 4. Such a define keeps its text.
+                Some(s) if !same_tokens(body_text, s) => return None,
                 Some(s) => s.as_str(),
                 None => body_text,
             };
@@ -2215,6 +2221,23 @@ fn try_format_define_body(wrapper_source: &str, config: &FormatConfig) -> Option
         }
     }
     None
+}
+
+/// True when two pieces of source hold the same tokens, written the same
+/// way, whatever their spacing, line breaks and comments.
+fn same_tokens(a: &str, b: &str) -> bool {
+    use nera_syntax::lexer::Lexer;
+
+    match (Lexer::lex_all(a), Lexer::lex_all(b)) {
+        (Ok(ta), Ok(tb)) => {
+            ta.len() == tb.len()
+                && ta
+                    .iter()
+                    .zip(&tb)
+                    .all(|((_, sa), (_, sb))| a[sa.start..sa.end] == b[sb.start..sb.end])
+        }
+        _ => false,
+    }
 }
 
 /// Indent a multi-line body string by the given number of spaces.
