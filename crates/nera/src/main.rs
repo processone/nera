@@ -811,17 +811,20 @@ fn cmd_fmt(
         }
         .map_err(|e| format!("{}: {}", path.display(), e))?;
 
-        if formatted != source {
-            any_changed = true;
-            if check {
+        let changed = formatted != source;
+        any_changed |= changed;
+        if check {
+            if changed {
                 eprintln!("{}: needs formatting", path.display());
-            } else if stdout {
-                print!("{}", formatted);
-            } else {
-                std::fs::write(path, &formatted)
-                    .map_err(|e| format!("cannot write {}: {}", path.display(), e))?;
-                eprintln!("formatted {}", path.display());
             }
+        } else if stdout {
+            // Editors and scripts replace the buffer with this output, so an
+            // already formatted file is printed too, never left empty.
+            print!("{}", formatted);
+        } else if changed {
+            std::fs::write(path, &formatted)
+                .map_err(|e| format!("cannot write {}: {}", path.display(), e))?;
+            eprintln!("formatted {}", path.display());
         }
     }
 
