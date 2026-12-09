@@ -69,16 +69,6 @@ fn append_grouping(c: &Case, _: Fail) -> bool {
     has(c, &|e| matches!(e, E::Bin(_, l, _) if is_append(e) && is_append(l)))
 }
 
-fn define_parentheses(c: &Case, _: Fail) -> bool {
-    c.body.any(&|e| matches!(e, E::Leaf("?D")))
-        && !matches!(
-            c.define,
-            E::Leaf(_) | E::Tuple(_) | E::List(_) | E::Cons(..) | E::Begin(_) | E::Fun(_)
-                | E::NamedFun(_) | E::Case(..) | E::Map(_) | E::BinComp(_) | E::ListComp(_)
-                | E::Call(_) | E::Remote(_) | E::MacroCall(_)
-        )
-}
-
 fn signed_number_base(c: &Case, _: Fail) -> bool {
     has(c, &|e| match e {
         E::Un(op, a) => {
@@ -144,15 +134,6 @@ pub const GENERATED: &[Known] = &[
         define: "ok",
         fails_as: Fail::MeaningChanged,
         otp_only: true,
-    },
-    Known {
-        task: "NERA-296",
-        shape: "parentheses dropped from a -define body",
-        applies: define_parentheses,
-        body: "A * ?D",
-        define: "(A + 1)",
-        fails_as: Fail::MeaningChanged,
-        otp_only: false,
     },
     Known {
         task: "NERA-406",
