@@ -1,0 +1,75 @@
+name: Branch check
+
+# A light check for each task branch (inf/**), run on every push to it. It
+# runs only the Linux Rust checks (clippy and cargo test) and only when the
+# change map says the branch's files need them. The full suite still runs once
+# per batch pull request in ci.yml; this check does not replace it. See
+# CONTRIBUTING.md.
+
+on:
+  push:
+    branches: ["inf/**"]
+  workflow_dispatch:
+
+# A newer push to the same branch replaces its older run.
+concurrency:
+  group: branch-check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: "1.100.0"
+
+jobs:
+  branch-check:
+    # One job, always run, so the branch always reports a reading. Steps that
+    # the change map does not select are skipped; the job still succeeds.
+    name: Branch check (Linux x86_64)
+    runs-on: ubuntu-26.04
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The change map diffs against main, so the history must reach it.
+          fetch-depth: 0
+
+      - name: Map changed files to jobs
+        id: map
+        run: |
+          set -euo pipefail
+          git diff --name-only "origin/main...HEAD" | tee /dev/stderr \
+            | python3 scripts/ci/changes.py --event pull_request
+
+      - name: Install Rust
+        if: steps.map.outputs.rust == 'true'
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: clippy
+
+      - name: Restore cargo cache
+        if: steps.map.outputs.rust == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-rust-${{ env.RUST_VERSION }}-check-${{ hashFiles('**/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-rust-${{ env.RUST_VERSION }}-check-${{ hashFiles('**/Cargo.lock') }}-
+
+      - name: Clippy (workspace and tests)
+        if: steps.map.outputs.rust == 'true'
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Unit tests
+        if: steps.map.outputs.rust == 'true'
+        run: cargo test --locked
+
+      - name: No Rust checks selected
+        if: steps.map.outputs.rust != 'true'
+        run: echo "The change map selects no Rust checks for this branch."

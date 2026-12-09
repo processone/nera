@@ -221,6 +221,13 @@ pull request changes need them:
 4. **CI result** always runs last and fails if any started job failed. Jobs the
    change map skips count as passed.
 
+A task branch (`inf/**`) runs a separate light check, `.github/workflows/branch-check.yml`,
+on each push to it. It uses the same change map against `main` and runs only the
+Linux x86_64 Rust checks (clippy and `cargo test --locked`) when the branch's files
+need them. It does not run the end-to-end, cross-compile, Cowlib, Thoas, Poolboy,
+macOS or packaging jobs, which run once on the batch pull request. A batch pull
+request still runs the full suite above.
+
 Documentation, examples and benchmarks start no job beyond the change map and
 CI result. A file that no rule names, and any change to `ci.yml`, the change
 map or its tests, starts every job; so does every push to `main` and every
