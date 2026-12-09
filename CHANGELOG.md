@@ -2,6 +2,19 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## A `gen_server` without `handle_info/2` keeps running
+
+- `handle_info/2` is optional, as in OTP. When a `gen_server` whose module
+  does not export it gets a message that is not a call or a cast, it logs a
+  warning, `** Undefined handle_info in Module` followed by
+  `** Unhandled message: Msg`, and keeps running with the same state.
+  Natively the server crashed with `undef`, so a later
+  `gen_server:call/2,3` exited.
+- An `undef` raised inside an exported `handle_info/2`, such as a call to a
+  missing function, still stops the server through `terminate/2`, as in OTP.
+- The new `gen_server_no_handle_info` fixture runs natively and on BEAM, and
+  `gen_server_callback_crash` checks the `undef` case.
+
 ## A catch reason repeating its class name is a comparison
 
 - In `catch C:C -> a; _:_ -> b`, the reason `C` compares against the class
