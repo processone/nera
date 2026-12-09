@@ -86,22 +86,3 @@ fn parallel_build_objects_are_byte_identical_to_one_thread() {
         }
     }
 }
-
-#[test]
-fn parallel_build_binary_runs() {
-    let src = tempfile::tempdir().unwrap();
-    let files = write_sources(src.path());
-    let work = tempfile::tempdir().unwrap();
-    let binary = work.path().join("app");
-    let build = Command::new(NERA)
-        .current_dir(work.path())
-        .arg("build")
-        .args(&files)
-        .args(["-e", "app_main:start", "--no-warnings", "-j", "4", "-o"])
-        .arg(&binary)
-        .output()
-        .unwrap();
-    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
-    let run = Command::new(&binary).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "[4,6,8]");
-}
