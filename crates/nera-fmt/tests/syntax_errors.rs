@@ -18,7 +18,11 @@ small(Bin) ->
     [?VERSION_MAGIC, ?SMALL_INTEGER_EXT, N] = binary_to_list(Bin),
     N.
 ";
-    assert!(syntax_errors(source).is_empty(), "{:?}", syntax_errors(source));
+    assert!(
+        syntax_errors(source).is_empty(),
+        "{:?}",
+        syntax_errors(source)
+    );
 }
 
 #[test]
@@ -32,5 +36,9 @@ fn a_spec_ellipsis_followed_by_a_space_does_not_end_the_form() {
 -spec init([Name :: atom(), ... ]) -> {ok, atom()}.
 init([Notify, _Options]) -> {ok, Notify}.
 ";
-    assert!(syntax_errors(source).is_empty(), "{:?}", syntax_errors(source));
+    assert!(
+        syntax_errors(source).is_empty(),
+        "{:?}",
+        syntax_errors(source)
+    );
 }

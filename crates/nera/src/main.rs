@@ -833,7 +833,8 @@ fn cmd_fmt(
             nera_fmt::syntax_errors(&source)
         };
         if !syntax_errors.is_empty() {
-            emit_parse_errors(&syntax_errors, &SourceMap::with_filename(&source, path.display().to_string()));
+            let source_map = SourceMap::with_filename(&source, path.display().to_string());
+            emit_parse_errors(&syntax_errors, &source_map);
             unparsable += 1;
             continue;
         }

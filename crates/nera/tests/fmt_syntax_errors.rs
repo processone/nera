@@ -18,9 +18,19 @@ fn assert_refused(output: &Output, message: &str, location: &str) {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains(&format!("error: {message}")), "{stderr}");
-    assert!(stderr.lines().any(|line| line.ends_with(location)), "{stderr}");
-    assert!(stderr.contains("cannot format 1 file with syntax errors"), "{stderr}");
-    assert!(output.stdout.is_empty(), "printed {:?}", String::from_utf8_lossy(&output.stdout));
+    assert!(
+        stderr.lines().any(|line| line.ends_with(location)),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("cannot format 1 file with syntax errors"),
+        "{stderr}"
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "printed {:?}",
+        String::from_utf8_lossy(&output.stdout)
+    );
 }
 
 #[test]
@@ -44,8 +54,16 @@ discount(Total) -> Total.
 
     for mode in [&["--check"][..], &["--stdout"], &[]] {
         let output = fmt(dir.path(), &[mode, &["orders.erl"]].concat());
-        assert_refused(&output, "unexpected token: expected '.', found atom 'round'", "orders.erl:6:5");
-        assert_eq!(fs::read_to_string(&path).unwrap(), source, "{mode:?} rewrote the file");
+        assert_refused(
+            &output,
+            "unexpected token: expected '.', found atom 'round'",
+            "orders.erl:6:5",
+        );
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            source,
+            "{mode:?} rewrote the file"
+        );
     }
 }
 
@@ -65,6 +83,10 @@ fn a_second_term_in_an_application_resource_file_is_refused() {
     fs::write(&path, source).unwrap();
 
     let output = fmt(dir.path(), &["shop.app.src"]);
-    assert_refused(&output, "unexpected token: expected end of file, found '{'", "shop.app.src:6:1");
+    assert_refused(
+        &output,
+        "unexpected token: expected end of file, found '{'",
+        "shop.app.src:6:1",
+    );
     assert_eq!(fs::read_to_string(&path).unwrap(), source);
 }
