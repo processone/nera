@@ -1,101 +1,48 @@
-use nera_fmt::{config::FormatConfig, format_source};
-use nera_syntax::parser::Parser;
-use proptest::prelude::*;
-use std::fs;
-use std::path::PathBuf;
+//! Meaning-preservation sweep: every `.erl` file tracked in the repository
+//! must come out of `nera fmt` parsing, with the same tree, and stable on a
+//! second format. Deterministic: no random sampling, so a failure names a file.
+//! Files that fail today are listed in `support/known.rs`.
 
-/// Collect all .erl test fixtures as seed sources for proptest.
-fn test_fixture_sources() -> Vec<(PathBuf, String)> {
-    let manifest = env!("CARGO_MANIFEST_DIR");
-    let tests_dir = PathBuf::from(manifest).join("../../tests");
-    let mut sources = Vec::new();
-    if let Ok(entries) = fs::read_dir(&tests_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().is_some_and(|ext| ext == "erl") {
-                if let Ok(content) = fs::read_to_string(&path) {
-                    // Only keep files that parse without errors.
-                    let mut parser = Parser::new(&content);
-                    let result = parser.parse_module();
-                    if !result.has_errors() {
-                        sources.push((path, content));
-                    }
+mod support;
+
+use support::known::{strict, FILES};
+use support::{check_nera, par_map, tracked_erl_files};
+
+#[test]
+fn every_tracked_erl_file_keeps_its_meaning() {
+    let files = tracked_erl_files();
+    let results = par_map(&files, |(path, src)| (path.clone(), check_nera(src)));
+    let mut checked = 0;
+    let mut failures = Vec::new();
+    for (path, result) in results {
+        match result {
+            Ok(true) => checked += 1,
+            Ok(false) => {}
+            Err((kind, detail)) => {
+                let known = FILES.iter().any(|(p, _, k)| p == &path && *k == kind);
+                if strict() || !known {
+                    let first = detail.lines().next().unwrap_or("").to_string();
+                    failures.push(format!("{path}: {kind:?}: {first}"));
                 }
             }
         }
     }
-    assert!(!sources.is_empty(), "no .erl test fixtures found");
-    sources
+    eprintln!("swept {checked} of {} tracked .erl files", files.len());
+    assert!(checked > 500, "only {checked} files were parseable");
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 
-/// Strategy that picks a random test fixture source.
-fn valid_erlang_source() -> impl Strategy<Value = String> {
-    let sources = test_fixture_sources();
-    let len = sources.len();
-    (0..len).prop_map(move |i| sources[i].1.clone())
-}
-
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
-
-    /// format(format(x)) == format(x) for all valid sources.
-    #[test]
-    fn idempotent(src in valid_erlang_source()) {
-        let config = FormatConfig::default();
-        if let Ok(first) = format_source(&src, &config) {
-            let second = format_source(&first, &config)
-                .expect("formatting already-formatted code should not fail");
-            prop_assert_eq!(first, second, "formatter is not idempotent");
-        }
-    }
-
-    /// Formatting must preserve the AST structure — same number of functions.
-    #[test]
-    fn preserves_function_count(src in valid_erlang_source()) {
-        let config = FormatConfig::default();
-        if let Ok(formatted) = format_source(&src, &config) {
-            let orig = Parser::new(&src).parse_module();
-            let fmt = Parser::new(&formatted).parse_module();
-            prop_assert!(
-                !fmt.has_errors(),
-                "formatted code has parse errors"
-            );
-            prop_assert_eq!(
-                orig.module.functions.len(),
-                fmt.module.functions.len(),
-                "formatting changed function count"
-            );
-        }
-    }
-
-    /// Formatting must preserve exports.
-    #[test]
-    fn preserves_exports(src in valid_erlang_source()) {
-        let config = FormatConfig::default();
-        if let Ok(formatted) = format_source(&src, &config) {
-            let orig = Parser::new(&src).parse_module();
-            let fmt = Parser::new(&formatted).parse_module();
-            if !fmt.has_errors() {
-                prop_assert_eq!(
-                    orig.module.exports.len(),
-                    fmt.module.exports.len(),
-                    "formatting changed export count"
-                );
-            }
-        }
-    }
-
-    /// Formatted output must itself parse without errors.
-    #[test]
-    fn output_is_valid_erlang(src in valid_erlang_source()) {
-        let config = FormatConfig::default();
-        if let Ok(formatted) = format_source(&src, &config) {
-            let result = Parser::new(&formatted).parse_module();
-            prop_assert!(
-                !result.has_errors(),
-                "formatted output has parse errors: {:?}",
-                result.errors
-            );
+/// Each listed file must still fail the way its task says; a file that now
+/// passes is fixed, and its entry in `support/known.rs` must go.
+#[test]
+fn known_failing_files_still_fail() {
+    for (path, task, kind) in FILES {
+        let src = std::fs::read_to_string(support::repo_root().join(path))
+            .unwrap_or_else(|e| panic!("{path} ({task}) is listed but unreadable: {e}"));
+        match support::check_nera(&src) {
+            Err((got, _)) if got == *kind => {}
+            Err((got, _)) => panic!("{path} ({task}) now fails as {got:?}, listed as {kind:?}"),
+            Ok(_) => panic!("{path} passes now: {task} is fixed, remove its entry from FILES"),
         }
     }
 }
