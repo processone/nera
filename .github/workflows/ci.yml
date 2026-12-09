@@ -113,6 +113,29 @@ jobs:
             target
           key: ${{ runner.os }}-rust-${{ env.RUST_VERSION }}-check-${{ hashFiles('**/Cargo.lock') }}-${{ github.sha }}
 
+  fmt-otp:
+    name: Formatter checks against OTP's parser
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+
+      - uses: ./.github/actions/setup-otp
+
+      # The property tests in crates/nera-fmt compare Nera's tree with
+      # erl_parse's through one escript. Without OTP they skip those checks;
+      # NERA_FMT_REQUIRE_OTP makes a missing escript fail here instead.
+      - name: Formatter tests with the OTP parser check
+        env:
+          NERA_FMT_REQUIRE_OTP: "1"
+        run: cargo test --locked -p nera-fmt
+
   build:
     name: Build compiler (${{ matrix.name }})
     needs: changes
@@ -618,7 +641,7 @@ jobs:
 
   result:
     name: CI result
-    needs: [changes, rust, build, e2e, cowlib, thoas, poolboy, integration-macos, cross, vscode, jetbrains, packaging]
+    needs: [changes, rust, fmt-otp, build, e2e, cowlib, thoas, poolboy, integration-macos, cross, vscode, jetbrains, packaging]
     if: always()
     runs-on: ubuntu-26.04
     steps:
