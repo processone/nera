@@ -2,6 +2,11 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Macros defined with quoted names expand natively
+
+- `-define('M', 1)` now defines `M` for both `?M` and `?'M'`.
+  Function-like macros such as `-define('N'(X), X + 1)` also expand as on BEAM.
+
 ## Byte-only binary functions reject partial bytes
 
 - `binary_to_integer/1`, `binary:at/2` and `binary:copy/1` now raise

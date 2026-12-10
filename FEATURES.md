@@ -767,7 +767,7 @@ applications with supervision trees (validated with OneCached).
 | Auto-imported BIFs            | ✅      | BIFs marked auto-imported in the BIF table; explicit imports take precedence |
 | Remote calls (M:F(Args))      | ✅      | Static resolution via BIF table                       |
 | Dynamic apply (M:F/A)         | ✅      | Via runtime function table lookup                     |
-| -define / -ifdef preprocessor | ✅      | Object-like/function-like macros and arity overloads; argument grouping handles keyword blocks and distinguishes fun references |
+| -define / -ifdef preprocessor | ✅      | Object-like/function-like macros, quoted names and arity overloads; argument grouping handles keyword blocks and distinguishes fun references |
 | Macro argument text (`??Parameter`) | ✅ | Unexpanded argument tokens converted to a string; nested-header forwarding supported |
 | -include                      | ✅      | Include search paths                                  |
 | -include_lib                  | ✅      | Resolves via app registry (OTP + deps + project apps), including nested headers |
