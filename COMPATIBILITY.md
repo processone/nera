@@ -658,6 +658,30 @@ them. A successful cross-build is not execution on the target platform.
 General compiler readiness remains in [project status](docs/PROJECT_STATUS.md);
 this file is the entry point for compatibility of named external projects.
 
+### Thoas differential corpus after shared float options — 2026-12-10
+
+On macOS 27.2.1 arm64 with Rust 1.100.0 and OTP 29.1.3, a fresh Nera build from
+main `498d9ed2` with the float conversion change applied agreed with BEAM on
+**80/80** cases: 30 valid, 30 error, 14 boundary and 6 option cases, with no
+failures or skips. The runner compiled unchanged Thoas 1.2.1
+(`7cdcec7e52b80d2869900893b2acf47199d84190`), which has no runtime dependencies.
+
+```sh
+cargo build --release --locked -p nera-runtime
+cargo build --release --locked -p nera
+python3 tests/integration/thoas/differential/runner.py
+```
+
+This record keeps the results and reproduction commands, not the raw runner
+report. The tested compiler and runtime had these SHA-256 digests:
+
+- Compiler: `3cc7b859452ba326f3ae3635c15256bef52189b9fb5fc2aab9939d4774bbd6b8`
+- Runtime archive: `4b5f001128048024926457bc77d0db13c38c10e8d0cc5abe4fe649a9b54a5f54`
+
+This rechecks the
+[differential corpus](tests/integration/thoas/README.md#reproducible-beamnera-differential-validation),
+not the full upstream suites or binary-sharing behavior.
+
 ### Thoas memory sharing — 2026-10-11
 
 The pinned Thoas 1.2.1 source is compiled unchanged on BEAM (OTP 29.0.5) and
