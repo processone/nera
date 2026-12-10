@@ -592,11 +592,8 @@ impl<'src> Formatter<'src> {
                     self.format_binop_chain(chain_op, &operands)
                 } else {
                     let op_str = binop_str(*op);
-                    let prec = binop_precedence(*op);
-                    let lhs_doc = self.format_binop_child(lhs, prec);
-                    // Keep a right-nested expression grouped for left-associative
-                    // operators; otherwise re-parsing changes the expression tree.
-                    let rhs_prec = if *op == BinOp::ListAppend { prec } else { prec + 1 };
+                    let (lhs_prec, rhs_prec) = operand_precedences(*op);
+                    let lhs_doc = self.format_binop_child(lhs, lhs_prec);
                     let rhs_doc = self.format_binop_child(rhs, rhs_prec);
                     group(concat_all(vec![
                         lhs_doc,
@@ -756,10 +753,16 @@ impl<'src> Formatter<'src> {
                 }
             }
             Expr::Send(dest, msg, _) => {
-                concat(
-                    self.format_expr(dest),
-                    concat(text(" ! "), self.format_expr(msg)),
-                )
+                // `=`, `!` and `catch` take everything to their right:
+                // `A = B ! M` parses as `A = (B ! M)`, not `(A = B) ! M`.
+                let dest_doc = self.format_expr(dest);
+                let dest_doc = match dest.as_ref() {
+                    Expr::Match(..) | Expr::Send(..) | Expr::Catch(..) => {
+                        concat_all(vec![text("("), dest_doc, text(")")])
+                    }
+                    _ => dest_doc,
+                };
+                concat(dest_doc, concat(text(" ! "), self.format_expr(msg)))
             }
             Expr::Block(exprs, _) => {
                 let keyword_comment = match exprs.first() {
@@ -786,7 +789,7 @@ impl<'src> Formatter<'src> {
                 self.hanging_container_with_comments("#{", items, "}")
             }
             Expr::MapUpdate(base, fields, _) => {
-                let base_doc = self.format_expr(base);
+                let base_doc = self.format_update_base(base, true);
                 let items = fields
                     .iter()
                     .map(|f| self.container_item(f.span, |s| s.format_map_update_field(f)))
@@ -920,7 +923,7 @@ impl<'src> Formatter<'src> {
                 concat(name_doc, self.hanging_container_with_comments("{", items, "}"))
             }
             Expr::RecordUpdate { base, record_name, fields, .. } => {
-                let base_doc = self.format_expr(base);
+                let base_doc = self.format_update_base(base, false);
                 let items = fields
                     .iter()
                     .map(|f| self.container_item(f.span, |s| s.format_record_field(f)))
@@ -934,7 +937,7 @@ impl<'src> Formatter<'src> {
             }
             Expr::RecordAccess { base, record_name, field_name, .. } => {
                 concat_all(vec![
-                    self.format_expr(base),
+                    self.format_update_base(base, false),
                     text("#"),
                     self.format_atom(*record_name),
                     text("."),
@@ -1034,6 +1037,64 @@ impl<'src> Formatter<'src> {
         }
     }
 
+    /// Format the expression before a map update's `#{` (`map` true) or a
+    /// record update's or access's `#name`. The parser drops the parentheses
+    /// a base was written with, but erlc accepts only a primary expression or
+    /// an update of the same kind there: it rejects `f(X)#r{}`, `#{}#r{}` and
+    /// `X#r{}#{}`.
+    fn format_update_base(&mut self, base: &Expr, map: bool) -> Doc {
+        let needs_parens = match base {
+            Expr::Variable(..)
+            | Expr::Atom(..)
+            | Expr::String(..)
+            | Expr::Nil(..)
+            | Expr::Tuple(..)
+            | Expr::Cons(..)
+            | Expr::Binary(..)
+            | Expr::ListComp(..)
+            | Expr::BinComp(..)
+            | Expr::Block(..)
+            | Expr::Case(..)
+            | Expr::If(..)
+            | Expr::Receive(..)
+            | Expr::Try { .. }
+            | Expr::Maybe { .. }
+            | Expr::Fun(..) => false,
+            // A digit before `#` starts a based integer such as 16#FF.
+            Expr::Integer(_, span) | Expr::BigInteger(_, span) => {
+                !self.span_text(*span).starts_with('$')
+            }
+            // A signed float is a folded unary operator: -1.0#{} negates the update.
+            Expr::Float(_, span) => self.span_text(*span).starts_with(['-', '+']),
+            Expr::Map(..) | Expr::MapUpdate(..) => !map,
+            Expr::RecordCreate { .. }
+            | Expr::RecordUpdate { .. }
+            | Expr::RecordAccess { .. }
+            | Expr::RecordIndex { .. } => map,
+            // A macro may expand to an expression that needs them.
+            Expr::MacroCall { span, .. } => self.followed_by_rparen(span.end),
+            // Calls, operators, `=`, `!`, `catch` and fun references.
+            _ => true,
+        };
+        if needs_parens {
+            concat_all(vec![text("("), self.format_expr(base), text(")")])
+        } else {
+            self.format_expr(base)
+        }
+    }
+
+    /// True when the next token after `offset`, past blanks and comments, is `)`.
+    fn followed_by_rparen(&self, offset: usize) -> bool {
+        let mut rest = &self.source[offset..];
+        loop {
+            rest = rest.trim_start();
+            match rest.strip_prefix('%') {
+                Some(comment) => rest = comment.split_once('\n').map_or("", |(_, next)| next),
+                None => return rest.starts_with(')'),
+            }
+        }
+    }
+
     // ── Helper formatters ───────────────────────────────────────────
 
     /// Walk the left spine of same-operator `BinOp` nodes, collecting
@@ -1041,6 +1102,9 @@ impl<'src> Formatter<'src> {
     /// fewer than 3 operands (i.e. a single `A op B`).
     fn collect_binop_chain(expr: &Expr) -> Option<(BinOp, Vec<&Expr>)> {
         if let Expr::BinOp(op, lhs, _, _) = expr {
+            if is_comparison(*op) {
+                return None;
+            }
             if let Expr::BinOp(inner_op, _, _, _) = lhs.as_ref() {
                 if inner_op == op {
                     let mut operands = Vec::new();
@@ -1068,12 +1132,11 @@ impl<'src> Formatter<'src> {
     /// Broken: `A\nop B\nop C\nop D`  (all continuations aligned)
     fn format_binop_chain(&mut self, op: BinOp, operands: &[&Expr]) -> Doc {
         let op_str = binop_str(op);
-        let prec = binop_precedence(op);
-        let mut parts = vec![self.format_binop_child(operands[0], prec)];
+        let (lhs_prec, rhs_prec) = operand_precedences(op);
+        let mut parts = vec![self.format_binop_child(operands[0], lhs_prec)];
         for operand in &operands[1..] {
             parts.push(line());
             parts.push(text(format!("{} ", op_str)));
-            let rhs_prec = if op == BinOp::ListAppend { prec } else { prec + 1 };
             parts.push(self.format_binop_child(operand, rhs_prec));
         }
         group(concat_all(parts))
@@ -1731,6 +1794,26 @@ fn binop_precedence(op: BinOp) -> u8 {
         | BinOp::Bsl | BinOp::Bsr | BinOp::Or | BinOp::Xor => 10,
         BinOp::Mul | BinOp::Div | BinOp::IntDiv | BinOp::Rem
         | BinOp::Band | BinOp::And => 12,
+    }
+}
+
+fn is_comparison(op: BinOp) -> bool {
+    binop_precedence(op) == binop_precedence(BinOp::Eq)
+}
+
+/// The lowest precedence each operand of `op` may have without parentheses.
+fn operand_precedences(op: BinOp) -> (u8, u8) {
+    let prec = binop_precedence(op);
+    if is_comparison(op) {
+        // Comparisons do not associate: erlc rejects `A < B =:= C`, so a
+        // comparison on either side keeps its parentheses.
+        (prec + 1, prec + 1)
+    } else if op == BinOp::ListAppend {
+        (prec, prec)
+    } else {
+        // Keep a right-nested expression grouped for left-associative
+        // operators; otherwise re-parsing changes the expression tree.
+        (prec, prec + 1)
     }
 }
 
