@@ -309,6 +309,7 @@ impl Vararg {
                 let call = Expr::Call(call_target(handler.clone()), vec![args], span);
                 let fun = Expr::Fun(None, vec![FunctionClause {
                     name_span: span,
+                    params_span: span,
                     patterns: params.iter().rev().map(|&param| Pattern::Variable(param, span)).collect(),
                     guard: None,
                     body: vec![call],

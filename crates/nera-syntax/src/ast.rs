@@ -100,6 +100,8 @@ pub struct Function {
 pub struct FunctionClause {
     /// Span covering the function name atom for this clause.
     pub name_span: Span,
+    /// Span of the parameter list, including its parentheses.
+    pub params_span: Span,
     pub patterns: Vec<Pattern>,
     pub guard: Option<Guard>,
     pub body: Vec<Expr>,

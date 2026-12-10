@@ -443,13 +443,7 @@ impl<'src> Formatter<'src> {
             // function name
             parts.push(self.format_atom(func.name));
 
-            // parameters
-            let params: Vec<Doc> = clause
-                .patterns
-                .iter()
-                .map(|p| self.format_pattern(p))
-                .collect();
-            parts.push(self.hanging_container("(", params, ")"));
+            parts.push(self.format_clause_parameters(clause));
 
             // guard
             if let Some(guard) = &clause.guard {
@@ -469,6 +463,35 @@ impl<'src> Formatter<'src> {
             parts.push(rest);
         }
         concat_all(parts)
+    }
+
+    fn format_clause_parameters(&mut self, clause: &FunctionClause) -> Doc {
+        let comments = &self.comments[self.comment_cursor..];
+        let has_comment_between_parameters = !comments.is_empty()
+            && clause.patterns.windows(2).any(|pair| {
+                let start = pattern_span(&pair[0]).end;
+                let end = pattern_span(&pair[1]).start;
+                let first = comments.partition_point(|comment| comment.span.start < start);
+                comments[first..]
+                    .iter()
+                    .take_while(|comment| comment.span.start < end)
+                    .any(|comment| !comment.is_trailing)
+            });
+        if !has_comment_between_parameters {
+            let params = clause.patterns.iter().map(|p| self.format_pattern(p)).collect();
+            return self.hanging_container("(", params, ")");
+        }
+
+        // The last pattern must not take a comment from beyond the head's `)`.
+        let end = clause.params_span.end;
+        self.enclosing_ends.push(end);
+        let items = clause
+            .patterns
+            .iter()
+            .map(|p| self.container_item(pattern_span(p), |f| f.format_pattern(p)))
+            .collect();
+        self.enclosing_ends.pop();
+        self.hanging_container_with_comments("(", items, ")", end)
     }
 
     // ── Guard ───────────────────────────────────────────────────────
@@ -1664,12 +1687,7 @@ impl<'src> Formatter<'src> {
         if let Some(name_id) = name {
             parts.push(self.format_fun_name(*name_id));
         }
-        let params: Vec<Doc> = clause
-            .patterns
-            .iter()
-            .map(|p| self.format_pattern(p))
-            .collect();
-        parts.push(self.hanging_container("(", params, ")"));
+        parts.push(self.format_clause_parameters(clause));
         if let Some(guard) = &clause.guard {
             parts.push(self.when_guard(guard));
         }
