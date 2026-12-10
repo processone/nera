@@ -2,6 +2,17 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Types named in spec arguments and record fields count as used
+
+- `nera check` and `nera build` no longer warn that a type is unused when a
+  `-spec` or `-callback` names it only among its arguments, or a record field
+  names it only in its type annotation, as erlc gives no warning. Previously
+  Nera counted a type as used only in a spec's result or `when` constraints,
+  or in another type definition, so `-type opts() :: map().` with
+  `-spec init(opts()) -> ok.` warned `type 'opts/0' is unused`. Cowlib 2.22.0
+  had 9 such warnings, in `cow_http2_machine`, `cow_http3_machine`, `cow_link`
+  and `cow_uri_template`; it now has none, like erlc.
+
 ## Formatter keeps parentheses around comparisons, `#` bases and `!` targets
 
 - `nera fmt` now keeps the parentheses around a comparison used as an operand
