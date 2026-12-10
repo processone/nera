@@ -52,13 +52,6 @@ a dependency, or using the editor tools does not establish runtime compatibility
 Dated Thoas sections below preserve historical evidence; the table above and
 the integration README summary define the current verdict.
 
-The shared float-option change was checked on macOS arm64 with OTP 29.1.3 and
-pinned Thoas 1.2.1 (`7cdcec7e52b80d2869900893b2acf47199d84190`). After a release
-build, `python3 tests/integration/thoas/differential/runner.py` reported **80/80**
-cases agreeing on BEAM and Nera. This rechecks the
-[differential corpus](tests/integration/thoas/README.md#reproducible-beamnera-differential-validation),
-not the full upstream suites or binary-sharing behavior.
-
 ## Active TCP line close regression
 
 `tests/tcp_line_close.erl` compares the Erlang mailbox messages when a peer
@@ -664,6 +657,30 @@ them. A successful cross-build is not execution on the target platform.
 
 General compiler readiness remains in [project status](docs/PROJECT_STATUS.md);
 this file is the entry point for compatibility of named external projects.
+
+### Thoas differential corpus after shared float options — 2026-12-10
+
+On macOS 27.2.1 arm64 with Rust 1.100.0 and OTP 29.1.3, a fresh Nera build from
+main `498d9ed2` with the float conversion change applied agreed with BEAM on
+**80/80** cases: 30 valid, 30 error, 14 boundary and 6 option cases, with no
+failures or skips. The runner compiled unchanged Thoas 1.2.1
+(`7cdcec7e52b80d2869900893b2acf47199d84190`), which has no runtime dependencies.
+
+```sh
+cargo build --release --locked -p nera-runtime
+cargo build --release --locked -p nera
+python3 tests/integration/thoas/differential/runner.py
+```
+
+This record keeps the results and reproduction commands, not the raw runner
+report. The tested compiler and runtime had these SHA-256 digests:
+
+- Compiler: `3cc7b859452ba326f3ae3635c15256bef52189b9fb5fc2aab9939d4774bbd6b8`
+- Runtime archive: `4b5f001128048024926457bc77d0db13c38c10e8d0cc5abe4fe649a9b54a5f54`
+
+This rechecks the
+[differential corpus](tests/integration/thoas/README.md#reproducible-beamnera-differential-validation),
+not the full upstream suites or binary-sharing behavior.
 
 ### Thoas memory sharing — 2026-10-11
 
