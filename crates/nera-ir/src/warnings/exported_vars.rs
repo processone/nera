@@ -64,30 +64,33 @@ fn check_exported_in_body(
                 collect_enclosing_refs(later_expr, &mut later_refs);
             }
 
-            for (var_id, construct, construct_span) in &exported_vars {
-                if later_refs.contains(var_id) {
-                    let name = match atom_names.get(var_id) {
-                        Some(s) => s.as_str(),
-                        None => continue,
-                    };
-                    // Skip underscore-prefixed variables.
-                    if name == "_" || name.starts_with('_') {
-                        continue;
-                    }
-                    diagnostics.push(
-                        Diagnostic::warning_at(
-                            format!("variable '{}' exported from '{}'", name, construct),
-                            *construct_span,
-                        )
-                        .with_code("exported_var".to_string())
-                        .with_label(format!("'{}' is bound in all branches of this '{}'", name, construct))
-                        .with_hint(format!(
-                            "consider binding the result of the '{}' expression directly \
-                             instead of binding '{}' in each branch",
-                            construct, name
-                        )),
-                    );
-                }
+            let mut used_exports: Vec<_> = exported_vars
+                .into_iter()
+                .filter(|(var_id, _, _)| later_refs.contains(var_id))
+                .filter_map(|(var_id, construct, span)| {
+                    let name = atom_names.get(&var_id)?.as_str();
+                    (!name.starts_with('_')).then_some((name, construct, span))
+                })
+                .collect();
+            // Hash-set iteration order must not leak into same-location diagnostics.
+            used_exports.sort_unstable_by_key(|&(name, _, _)| name);
+            for (name, construct, span) in used_exports {
+                diagnostics.push(
+                    Diagnostic::warning_at(
+                        format!("variable '{}' exported from '{}'", name, construct),
+                        span,
+                    )
+                    .with_code("exported_var".to_string())
+                    .with_label(format!(
+                        "'{}' is bound in all branches of this '{}'",
+                        name, construct
+                    ))
+                    .with_hint(format!(
+                        "consider binding the result of the '{}' expression directly \
+                         instead of binding '{}' in each branch",
+                        construct, name
+                    )),
+                );
             }
         }
 
@@ -203,14 +206,10 @@ fn find_exported_vars(
     }
 
     // Intersection: variables bound in every branch.
-    let exported_vars: HashSet<AtomId> = branch_bindings[0]
+    branch_bindings[0]
         .iter()
         .copied()
         .filter(|v| branch_bindings[1..].iter().all(|b| b.contains(v)))
-        .collect();
-
-    exported_vars
-        .into_iter()
         .map(|v| (v, construct, span))
         .collect()
 }
