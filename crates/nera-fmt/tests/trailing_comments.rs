@@ -74,6 +74,55 @@ fn every_element_keeps_its_comment() {
     );
 }
 
+// A comment between a list's last element and its closing bracket describes
+// that list, so it stays before the bracket instead of moving into later code.
+#[test]
+fn comment_after_the_last_element_stays_in_the_list() {
+    assert_eq!(
+        format(
+            "cases() ->
+    run([{integer, 1},
+         {byte_list, [1, 2]}
+         %% Add new cases above this line.
+        ], {timeout, 5000}).
+",
+        ),
+        "cases() ->
+    run(
+        [
+            {integer, 1},
+            {byte_list, [1, 2]}
+            %% Add new cases above this line.
+        ],
+        {timeout, 5000}
+    ).
+",
+    );
+}
+
+#[test]
+fn comment_on_the_last_element_stays_before_the_bracket() {
+    assert_unchanged(
+        "modes() ->
+    [
+        read,
+        write % append is not supported
+    ].
+",
+    );
+}
+
+#[test]
+fn comment_in_an_empty_list_stays_in_it() {
+    assert_unchanged(
+        "pending() ->
+    [
+        %% Nothing is pending yet.
+    ].
+",
+    );
+}
+
 #[test]
 fn commented_binary_keeps_its_lines() {
     assert_unchanged(

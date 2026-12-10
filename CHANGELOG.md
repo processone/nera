@@ -2,6 +2,17 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Formatter keeps comments after a list's last element in the list
+
+- `nera fmt` now keeps a comment written between a list's last element and
+  its closing bracket inside the list, before the bracket. Previously the
+  comment moved out of the list: after the form, or into the next argument
+  of a call, such as inside a tuple that followed the list.
+- A comment on the line of the last element, with the bracket on the next
+  line, also stays inside the list, and a comment in an empty list stays in it.
+- Tuples, maps, records and binaries keep a comment after their last element
+  the same way.
+
 ## A `gen_server` without `handle_info/2` keeps running
 
 - `handle_info/2` is optional, as in OTP. When a `gen_server` whose module
