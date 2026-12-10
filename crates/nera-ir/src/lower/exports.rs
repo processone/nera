@@ -363,8 +363,8 @@ impl LaterUses {
             }
             ast::Expr::RecordCreate { fields, .. } => self.record_fields(fields, live),
             ast::Expr::RecordUpdate { base, fields, .. } => {
-                self.record_fields(fields, live);
                 self.expr(base, live);
+                self.record_fields(fields, live);
             }
             // The `else` clauses do not see the body's names.
             ast::Expr::Maybe { body, else_clauses, .. } => {

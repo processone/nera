@@ -135,23 +135,14 @@ impl IrBuilder {
         span: Span,
     ) -> Result<VarId, LowerError> {
         let rec_def = self.get_record_def(record_name, span)?;
-        let base_var = self.lower_expr(base, false)?;
-
-        // Build a map of field_name -> expression for updated fields
-        let field_map: HashMap<AtomId, &ast::Expr> = fields.iter()
-            .map(|f| (f.field_name, &f.value))
-            .collect();
-
-        // The new values run before the record check, as on BEAM: their
-        // effects happen, and their own errors win, even when the update
-        // then fails with badrecord.
-        let mut new_values = HashMap::new();
-        for field_def in &rec_def.fields {
-            if let Some(expr) = field_map.get(&field_def.name) {
-                let value = self.lower_expr(expr, false)?;
-                new_values.insert(field_def.name, value);
-            }
+        // OTP evaluates values in written order before evaluating the base;
+        // the definition order only determines where they go in the tuple.
+        let mut new_values = HashMap::with_capacity(fields.len());
+        for field in fields {
+            let value = self.lower_expr(&field.value, false)?;
+            new_values.insert(field.field_name, value);
         }
+        let base_var = self.lower_expr(base, false)?;
 
         self.check_record(base_var, record_name, rec_def.fields.len(), span);
 

@@ -68,6 +68,12 @@ All notable milestones for the nera project are documented in this file.
   values of an update are still computed before the check.
 - The `record_badrecord` fixture checks this natively and on BEAM.
 
+## Record updates evaluate their field values before the base
+
+- Native record updates evaluate field values in the order written, then
+  evaluate the base expression once, as on BEAM OTP 29. If a field value
+  raises, the remaining values and base are not evaluated.
+
 ## `lists:prefix/2` builds natively
 
 - Native builds can use `lists:prefix/2` to discover exported `prop_` functions.
