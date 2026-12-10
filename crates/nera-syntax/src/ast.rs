@@ -430,6 +430,8 @@ pub enum CatchClass {
     Throw,
     Error,
     Exit,
+    /// A literal atom outside the three runtime exception classes.
+    OtherAtom(AtomId, Span),
     /// Variable binding for the class, e.g. `Class:Pattern`.
     Variable(AtomId, Span),
 }

@@ -3161,8 +3161,6 @@ impl<'src> Parser<'src> {
     fn parse_catch_clause(&mut self) -> Result<CatchClause, ParseError> {
         let start = self.current_span();
 
-        // Parse the exception class (optional: defaults to throw)
-        // Form: `throw:Pattern`, `error:Pattern`, `exit:Pattern`, `_:Pattern`
         let class = self.parse_catch_class()?;
 
         let pattern = self.parse_pattern()?;
@@ -3196,12 +3194,9 @@ impl<'src> Parser<'src> {
         })
     }
 
-    /// Parse the exception class prefix of a catch clause.
-    /// Looks for `throw:`, `error:`, `exit:`, `Var:`, or `_:`.
-    /// If no class prefix, defaults to `throw`.
+    /// An atom or variable followed by `:` is the class, not the reason.
+    /// A clause without a class prefix defaults to `throw`.
     fn parse_catch_class(&mut self) -> Result<CatchClass, ParseError> {
-        // Try to identify if there's a `Class:` prefix by looking ahead.
-        // We need: (atom_or_var) followed by `:` (not `:=` or `::`)
         let saved_pos = self.pos;
 
         let current = if !self.at_end() { Some(self.tokens[self.pos].0.clone()) } else { None };
@@ -3228,11 +3223,9 @@ impl<'src> Parser<'src> {
                         "error" => Some(CatchClass::Error),
                         "exit" => Some(CatchClass::Exit),
                         "throw" => Some(CatchClass::Throw),
-                        _ if quoted => None,
                         _ => {
-                            // Treat as a variable-like class binding
                             let id = self.intern(&text);
-                            Some(CatchClass::Variable(id, self.tokens[saved_pos].1))
+                            Some(CatchClass::OtherAtom(id, self.tokens[saved_pos].1))
                         }
                     }
                 } else {
