@@ -112,9 +112,22 @@ test() ->
         {'DOWN', Ref, process, Pid, normal} -> ok
     after 5000 -> erlang:error(worker_exit_timeout)
     end,
+    %% Nera sends DOWN before removing the process table entry. Observe
+    %% removal separately so the assertions below only test a retired PID.
+    await_removal(Pid, erlang:monotonic_time(millisecond) + 5000),
     undefined = process_info(Pid, message_queue_len),
     undefined = erlang:process_info(Pid, registered_name),
     undefined = process_info(Pid),
 
     io:format("process_info_ok~n"),
     ok.
+
+await_removal(Pid, Deadline) ->
+    case erlang:process_info(Pid, status) of
+        undefined -> ok;
+        {status, exiting} ->
+            case erlang:monotonic_time(millisecond) < Deadline of
+                true -> await_removal(Pid, Deadline);
+                false -> erlang:error(process_removal_timeout)
+            end
+    end.
