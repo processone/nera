@@ -756,38 +756,33 @@ pub unsafe fn bif_list_to_integer(heap: &mut ProcessHeap, args: &[ErlTerm]) -> R
     }
 }
 
-/// `erlang:float_to_list/1,2` -- convert float to list of codepoints.
-///
-/// Uses Erlang's default scientific notation format.
+/// Parse and format before allocating either representation of the float text.
 /// # Safety
 /// Every reachable input object must have the runtime layout and remain live,
 /// immutable and unmoved throughout this call, including externally owned
 /// storage. No moving GC or reentrant mutation may occur during graph access.
-pub unsafe fn bif_float_to_list(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<ErlTerm, ErlTerm> {
-    if args.is_empty() || args.len() > 2 {
-        return Err(ErlTerm::atom(ATOM_BADARG));
+pub(crate) unsafe fn float_conversion_text(
+    term: ErlTerm,
+    options: ErlTerm,
+) -> Result<String, ErlTerm> {
+    let badarg = ErlTerm::atom(ATOM_BADARG);
+    let ptr = term.as_boxed_ptr().ok_or(badarg)?;
+    if BoxedHeader(*ptr).subtype() != BOXED_FLOAT {
+        return Err(badarg);
     }
-    let val = if args[0].is_boxed() {
-        unsafe {
-            let ptr = match args[0].as_boxed_ptr() {
-                Some(p) => p,
-                None => return Err(ErlTerm::atom(ATOM_BADARG)),
-            };
-            let header = BoxedHeader(*ptr);
-            if header.subtype() != BOXED_FLOAT {
-                return Err(ErlTerm::atom(ATOM_BADARG));
-            }
-            f64::from_bits(*ptr.add(1))
-        }
-    } else {
-        return Err(ErlTerm::atom(ATOM_BADARG));
+    crate::float_format::with_options(f64::from_bits(*ptr.add(1)), options).map_err(|()| badarg)
+}
+
+/// `erlang:float_to_list/1,2` -- convert float to list of codepoints.
+/// # Safety
+/// As for [`float_conversion_text`].
+pub unsafe fn bif_float_to_list(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<ErlTerm, ErlTerm> {
+    let (term, options) = match args {
+        [term] => (*term, ErlTerm::nil()),
+        [term, options] => (*term, *options),
+        _ => return Err(ErlTerm::atom(ATOM_BADARG)),
     };
-    let s = if args.len() == 2 {
-        crate::float_format::with_options(val, args[1])
-            .map_err(|()| ErlTerm::atom(ATOM_BADARG))?
-    } else {
-        crate::float_format::scientific(val, 20)
-    };
+    let s = float_conversion_text(term, options)?;
     let codepoints: Vec<ErlTerm> = s.chars().map(|c| ErlTerm::small_int(c as i64)).collect();
     Ok(heap.alloc_list_from_slice(&codepoints))
 }
