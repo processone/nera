@@ -18,14 +18,15 @@
          all/2, any/2, flatmap/2, partition/2,
          takewhile/2, dropwhile/2,
          sort/1, sort/2, keysort/2,
+         merge/2, merge/3, keymerge/3,
          flatten/1, flatten/2,
          zip/2, unzip/1,
          seq/2, seq/3,
          duplicate/2,
          append/2, subtract/2, delete/2, join/2, suffix/2,
          keytake/3, keydelete/3, keyreplace/4, keystore/4,
-         ukeymerge/3,
-         usort/1,
+         ukeymerge/3, ukeysort/2,
+         usort/1, usort/2,
          max/1, min/1,
          sum/1,
          split/2, sublist/2,
@@ -127,15 +128,17 @@ sort_n(N, L) when N < 2 -> L;
 sort_n(N, L) ->
     Half = N div 2,
     {A, B} = split(Half, L),
-    merge(sort_n(Half, A), sort_n(N - Half, B)).
+    merge_loop(sort_n(Half, A), sort_n(N - Half, B), []).
 
 sort(Fun, L) -> sort_n(Fun, sort_length(L, 0), L).
 
+%% Calls the merge loop rather than merge/3, so a non-fun still fails at its
+%% first call (badfun), as on OTP, not at merge/3's is_function guard.
 sort_n(_Fun, N, L) when N < 2 -> L;
 sort_n(Fun, N, L) ->
     Half = N div 2,
     {A, B} = split(Half, L),
-    merge_fun(Fun, sort_n(Fun, Half, A), sort_n(Fun, N - Half, B)).
+    merge_fun(Fun, sort_n(Fun, Half, A), sort_n(Fun, N - Half, B), []).
 
 %% length/1 would raise badarg; OTP's sort raises function_clause for a
 %% non-list or improper list, and so does this count.
@@ -145,6 +148,48 @@ sort_length([_|T], N) -> sort_length(T, N + 1).
 %% keysort/2 — stable ascending order by the Nth tuple element.
 keysort(N, L) when is_integer(N), N > 0 ->
     sort(fun(A, B) -> element(N, A) =< element(N, B) end, L).
+
+%% ukeysort/2 — keysort/2, then keep only the first of the tuples whose Nth
+%% elements compare equal (==). The case mirrors OTP's, so a non-list raises
+%% {case_clause, L} there as it does on OTP.
+ukeysort(N, L) when is_integer(N), N > 0 ->
+    case L of
+        [] -> L;
+        [_] -> L;
+        [_, _ | _] -> ukeysort_dedup(N, keysort(N, L))
+    end.
+
+ukeysort_dedup(N, [X | T]) -> ukeysort_dedup(N, element(N, X), T, [X]).
+
+ukeysort_dedup(_N, _EX, [], Acc) -> lists:reverse(Acc);
+ukeysort_dedup(N, EX, [Y | T], Acc) ->
+    case element(N, Y) of
+        EY when EY == EX -> ukeysort_dedup(N, EX, T, Acc);
+        EY -> ukeysort_dedup(N, EY, T, [Y | Acc])
+    end.
+
+%% merge/2, merge/3 and keymerge/3 — merge two lists sorted in the same
+%% order; of two equal elements the one from the first list comes first.
+%% As on OTP, a list merged with [] comes back unchanged, any other argument
+%% that is not a list raises function_clause, and the part of one list left
+%% when the other runs out is walked, so an improper tail raises badarg.
+merge([_|_] = A, [_|_] = B) -> merge_loop(A, B, []);
+merge([_|_] = A, []) -> A;
+merge([], [_|_] = B) -> B;
+merge([], []) -> [].
+
+merge(Fun, [_|_] = A, [_|_] = B) when is_function(Fun, 2) ->
+    merge_fun(Fun, A, B, []);
+merge(Fun, [_|_] = A, []) when is_function(Fun, 2) -> A;
+merge(Fun, [], [_|_] = B) when is_function(Fun, 2) -> B;
+merge(Fun, [], []) when is_function(Fun, 2) -> [].
+
+keymerge(N, L1, L2) when is_integer(N), N > 0 -> keymerge_1(N, L1, L2).
+
+keymerge_1(N, [_|_] = A, [_|_] = B) -> keymerge_loop(N, A, B, []);
+keymerge_1(_N, [_|_] = A, []) -> A;
+keymerge_1(_N, [], [_|_] = B) -> B;
+keymerge_1(_N, [], []) -> [].
 
 %% flatten/1 — flatten arbitrarily nested lists
 %% Uses explicit continuation stack to avoid stack overflow on long lists.
@@ -291,6 +336,25 @@ usort_dedup([X], Acc) -> lists:reverse([X|Acc]);
 usort_dedup([X, Y | T], Acc) when X == Y -> usort_dedup([X | T], Acc);
 usort_dedup([X, Y | T], Acc) -> usort_dedup([Y | T], [X|Acc]).
 
+%% usort/2 — sort/2, then keep only the first of the elements that compare
+%% equal under Fun: Fun(A, B) and Fun(B, A) both true, as OTP defines it.
+usort(Fun, [] = L) when is_function(Fun, 2) -> L;
+usort(Fun, [_] = L) when is_function(Fun, 2) -> L;
+usort(Fun, [_, _ | _] = L) when is_function(Fun, 2) ->
+    [X | T] = sort(Fun, L),
+    usort_fun_dedup(Fun, X, T, [X]).
+
+usort_fun_dedup(_Fun, _X, [], Acc) -> lists:reverse(Acc);
+usort_fun_dedup(Fun, X, [Y | T], Acc) ->
+    case Fun(X, Y) of
+        true ->
+            case Fun(Y, X) of
+                true -> usort_fun_dedup(Fun, X, T, Acc);
+                false -> usort_fun_dedup(Fun, Y, T, [Y | Acc])
+            end;
+        false -> usort_fun_dedup(Fun, Y, T, [Y | Acc])
+    end.
+
 %% max/1 — maximum element of a non-empty list
 max([H|T]) -> max(T, H).
 max([], Max) -> Max;
@@ -353,25 +417,37 @@ mapfoldl(F, Acc, [H|T], MappedAcc) ->
 
 %% --- internal helpers ---
 
-%% Merge two sorted lists (for sort/1) — tail-recursive
-merge(A, B) -> merge(A, B, []).
-merge([], B, Acc) -> lists:reverse(Acc) ++ B;
-merge(A, [], Acc) -> lists:reverse(Acc) ++ A;
-merge([HA|TA] = A, [HB|TB] = B, Acc) ->
+%% Merge loops for sort/1,2, merge/2,3 and keymerge/3 — tail-recursive.
+%% The head of the first list goes first unless it sorts after the other's.
+merge_loop([], B, Acc) -> merge_rest(B, Acc);
+merge_loop(A, [], Acc) -> merge_rest(A, Acc);
+merge_loop([HA|TA] = A, [HB|TB] = B, Acc) ->
     case HA =< HB of
-        true -> merge(TA, B, [HA|Acc]);
-        false -> merge(A, TB, [HB|Acc])
+        true -> merge_loop(TA, B, [HA|Acc]);
+        false -> merge_loop(A, TB, [HB|Acc])
     end.
 
-%% Merge two sorted lists with custom comparison (for sort/2) — tail-recursive
-merge_fun(Fun, A, B) -> merge_fun(Fun, A, B, []).
-merge_fun(_Fun, [], B, Acc) -> lists:reverse(Acc) ++ B;
-merge_fun(_Fun, A, [], Acc) -> lists:reverse(Acc) ++ A;
+merge_fun(_Fun, [], B, Acc) -> merge_rest(B, Acc);
+merge_fun(_Fun, A, [], Acc) -> merge_rest(A, Acc);
 merge_fun(Fun, [HA|TA] = A, [HB|TB] = B, Acc) ->
     case Fun(HA, HB) of
         true -> merge_fun(Fun, TA, B, [HA|Acc]);
         false -> merge_fun(Fun, A, TB, [HB|Acc])
     end.
+
+keymerge_loop(_N, [], B, Acc) -> merge_rest(B, Acc);
+keymerge_loop(_N, A, [], Acc) -> merge_rest(A, Acc);
+keymerge_loop(N, [HA|TA] = A, [HB|TB] = B, Acc) ->
+    case element(N, HA) =< element(N, HB) of
+        true -> keymerge_loop(N, TA, B, [HA|Acc]);
+        false -> keymerge_loop(N, A, TB, [HB|Acc])
+    end.
+
+%% OTP's merges walk the rest of the unfinished list and raise badarg if it
+%% is improper; length/1 checks that without copying it.
+merge_rest(Rest, Acc) ->
+    _ = length(Rest),
+    lists:reverse(Acc, Rest).
 
 %% Checking only the current tail preserves OTP's short-circuiting on improper lists.
 prefix([Head | Prefix], [Candidate | List]) when Head =:= Candidate ->

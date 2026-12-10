@@ -484,7 +484,10 @@ functions as compiled Erlang in `erlang/stdlib/lists.erl`.
 | keyreplace/4      | ✅      | Erlang stdlib; first match, numeric (`==`) equality; tuple replacement only (`function_clause`) |
 | keystore/4        | ✅      | Erlang stdlib; numeric (`==`) equality, replaces first match or appends; tuple replacement only (`function_clause`) |
 | keysort/2         | ✅      | Erlang stdlib; stable ascending order by the Nth tuple element, including numeric-equal keys |
-| usort/1,2         | ✅      | Erlang stdlib       |
+| ukeysort/2        | ✅      | Erlang stdlib; keysort/2 keeping the first of the tuples whose keys compare equal (`==`) |
+| usort/1,2         | ✅      | Erlang stdlib; keeps the first of equal elements: `==` for usort/1, `Fun(A, B)` and `Fun(B, A)` both true for usort/2 |
+| merge/2,3         | ✅      | Erlang stdlib; of equal elements, the first list's come first |
+| keymerge/3        | ✅      | Erlang stdlib; of equal keys, the first list's tuples come first |
 | max/1             | ✅      | Erlang stdlib       |
 | min/1             | ✅      | Erlang stdlib       |
 | sum/1             | ✅      | Erlang stdlib       |
