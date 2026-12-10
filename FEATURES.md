@@ -485,7 +485,7 @@ functions as compiled Erlang in `erlang/stdlib/lists.erl`.
 | min/1             | ✅      | Erlang stdlib       |
 | sum/1             | ✅      | Erlang stdlib       |
 | subtract/2        | ✅      | Erlang stdlib       |
-| delete/2          | ✅      | Erlang stdlib       |
+| delete/2          | ✅      | Erlang stdlib; removes the first exact match |
 
 ### math module
 
