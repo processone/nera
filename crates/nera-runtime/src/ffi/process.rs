@@ -836,9 +836,11 @@ pub unsafe extern "C" fn nera_rt_monitor(ctx: *mut ProcessContext, _type_term: u
             }
         };
 
-        // Register in self
-        let otp = unsafe { &mut *(*ctx).otp_ptr };
-        otp.monitors_outgoing.insert(mon_ref_id, target_pid);
+        // A locally queued noproc notification already ended this monitor.
+        if target_alive {
+            let otp = unsafe { &mut *(*ctx).otp_ptr };
+            otp.monitors_outgoing.insert(mon_ref_id, target_pid);
+        }
 
         // Allocate the reference term on caller's heap
         let ref_term = with_ctx_heap(ctx, |heap| {
@@ -867,58 +869,100 @@ pub unsafe extern "C" fn nera_rt_monitor(ctx: *mut ProcessContext, _type_term: u
     })
 }
 
-/// `demonitor(Ref, Options)` — remove a monitor with options.
-///
-/// Options like `flush` and `info` are accepted but currently ignored:
-/// the underlying monitor is removed regardless. Flushing pending DOWN
-/// messages from the mailbox is a TODO — poolboy and most callers use
-/// `[flush]` defensively against the case where the demonitored process
-/// died between the monitor and demonitor calls. When that race doesn't
-/// happen (the common path), flush is a no-op anyway.
+/// `demonitor(Ref, Options)` — remove a monitor, optionally flushing its
+/// notification or reporting whether the monitor was still active.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_demonitor_2(
     ctx: *mut ProcessContext,
     ref_term: u64,
-    _options: u64,
+    options: u64,
 ) -> u64 {
-    unsafe { nera_rt_demonitor(ctx, ref_term) }
+    use crate::atom_table::{ATOM_FALSE, ATOM_TRUE};
+
+    let Some(ref_id) = monitor_ref_id(ErlTerm(ref_term)) else {
+        return raise_badarg(ctx);
+    };
+    let (mut flush, mut info) = (false, false);
+    let mut tail = ErlTerm(options);
+    if !tail.is_nil() {
+        let atoms = global_atom_table();
+        let flush_atom = atoms.lookup_by_name("flush");
+        let info_atom = atoms.lookup_by_name("info");
+        while let Some(cell) = tail.as_cons_ptr() {
+            let Some(atom) = (*cell).head.strip_external_bit().as_atom_id() else {
+                return raise_badarg(ctx);
+            };
+            if Some(atom) == flush_atom {
+                flush = true;
+            } else if Some(atom) == info_atom {
+                info = true;
+            } else {
+                return raise_badarg(ctx);
+            }
+            tail = (*cell).tail;
+        }
+        if !tail.is_nil() {
+            return raise_badarg(ctx);
+        }
+    }
+
+    let removed = remove_monitor(ctx, ref_id);
+    if flush && !removed {
+        // Exit propagation removes the monitor and pushes the DOWN under the
+        // owner's lock. Compiled code runs under that same lock after draining
+        // the inbox, so an already generated DOWN is now in the mailbox.
+        let mailbox = &mut *(*ctx).mailbox_ptr;
+        mailbox.remove_first_matching(|message| {
+            // BEAM flushes the first five-tuple with this reference in the
+            // second field, regardless of the notification tag.
+            let Some(ptr) = message.as_boxed_ptr() else {
+                return false;
+            };
+            let header = BoxedHeader(*ptr);
+            header.subtype() == BOXED_TUPLE
+                && header.arity() == 5
+                && monitor_ref_id(ErlTerm(*ptr.add(2))) == Some(ref_id)
+        });
+    }
+    ErlTerm::atom(if info && !removed { ATOM_FALSE } else { ATOM_TRUE }).0
 }
 
 /// `demonitor(Ref)` — remove a monitor.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_demonitor(ctx: *mut ProcessContext, ref_term: u64) -> u64 {
-    use crate::term::{BoxedHeader, BOXED_REFERENCE, REFERENCE_ID_WORD_INDEX};
+    let Some(ref_id) = monitor_ref_id(ErlTerm(ref_term)) else {
+        return raise_badarg(ctx);
+    };
+    remove_monitor(ctx, ref_id);
+    ErlTerm::atom(crate::atom_table::ATOM_TRUE).0
+}
 
-    let term = ErlTerm(ref_term);
-    let mon_ref_id = match term.as_boxed_ptr() {
-        Some(ptr) => {
-            let header = unsafe { BoxedHeader(*ptr) };
-            if header.subtype() != BOXED_REFERENCE {
-                return raise_badarg(ctx);
-            }
-            unsafe { *ptr.add(REFERENCE_ID_WORD_INDEX) }
-        }
-        None => return raise_badarg(ctx),
+/// # Safety
+/// Boxed storage reachable from `term` must be live and unmoved for this read.
+unsafe fn monitor_ref_id(term: ErlTerm) -> Option<crate::process::MonitorRef> {
+    let ptr = term.as_boxed_ptr()?;
+    (BoxedHeader(*ptr).subtype() == BOXED_REFERENCE).then(|| *ptr.add(REFERENCE_ID_WORD_INDEX))
+}
+
+/// # Safety
+/// `ctx` must own the caller's live OTP state and meet the scheduler accessor's
+/// lifetime requirements.
+#[inline]
+unsafe fn remove_monitor(ctx: *mut ProcessContext, ref_id: crate::process::MonitorRef) -> bool {
+    let otp = &mut *(*ctx).otp_ptr;
+    let Some(target_pid) = otp.monitors_outgoing.remove(&ref_id) else {
+        return false;
     };
 
-    // Remove from self's outgoing monitors
-    let otp = unsafe { &mut *(*ctx).otp_ptr };
-    let target_pid = otp.monitors_outgoing.remove(&mon_ref_id);
-
-    // Remove from target's incoming monitors
-    if let Some(target_pid) = target_pid {
-        with_sched_from_ctx(ctx, #[inline(always)] |scheduler| {
-            if let Some(sched) = scheduler {
-                let proc_arc = sched.process_table.get(&target_pid).map(|r| r.clone());
-                if let Some(arc) = proc_arc {
-                    let mut proc = arc.lock_for_runtime();
-                    proc.otp.monitors_incoming.remove(&mon_ref_id);
-                }
+    with_sched_from_ctx(ctx, #[inline(always)] |scheduler| {
+        if let Some(sched) = scheduler {
+            let proc_arc = sched.process_table.get(&target_pid).map(|r| r.clone());
+            if let Some(arc) = proc_arc {
+                arc.lock_for_runtime().otp.monitors_incoming.remove(&ref_id);
             }
-        });
-    }
-
-    ErlTerm::atom(crate::atom_table::ATOM_TRUE).0
+        }
+    });
+    true
 }
 
 /// `process_flag(Flag, Value)` — set a process flag.

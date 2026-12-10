@@ -2508,6 +2508,18 @@ impl Mailbox {
         msg
     }
 
+    /// Remove the first matching live message without advancing the receive cursor.
+    pub(crate) fn remove_first_matching(
+        &mut self,
+        mut matches: impl FnMut(ErlTerm) -> bool,
+    ) -> Option<ErlTerm> {
+        let index = (0..self.len as usize).find(|&index| {
+            let message = self.get(index);
+            !message.is_tombstone() && matches(message)
+        })?;
+        Some(self.remove_at(index))
+    }
+
     /// Tombstone a live physical slot already established by a bounded scan.
     /// # Safety
     /// `physical` must identify an occupied, non-tombstone slot in the current
@@ -3290,6 +3302,31 @@ mod tests {
         assert_eq!(m0.as_small_int(), Some(1));
         let (_, m1) = mb.try_match_next().unwrap();
         assert_eq!(m1.as_small_int(), Some(3));
+    }
+
+    // A demonitor flush must use slot indices through holes without consuming
+    // surrounding messages or advancing the selective receive cursor.
+    #[test]
+    fn mailbox_remove_first_matching_skips_tombstones() {
+        let atoms = crate::atom_table::global_atom_table();
+        let ready = ErlTerm::atom(atoms.intern("ready"));
+        let reply = ErlTerm::atom(atoms.intern("reply"));
+        let down = ErlTerm::atom(atoms.intern("DOWN"));
+        let done = ErlTerm::atom(atoms.intern("done"));
+        let mut mailbox = Mailbox::new();
+        for message in [ready, reply, down, done, down] {
+            mailbox.send(message);
+        }
+        assert_eq!(mailbox.remove_at(1), reply);
+        assert_eq!(mailbox.try_match_next(), Some((0, ready)));
+
+        assert_eq!(
+            mailbox.remove_first_matching(|message| message == down),
+            Some(down)
+        );
+        assert_eq!(mailbox.try_match_next(), Some((3, done)));
+        assert_eq!(mailbox.try_match_next(), Some((4, down)));
+        assert_eq!(mailbox.try_match_next(), None);
     }
 
     #[test]
