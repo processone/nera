@@ -75,35 +75,27 @@ fn count_format_args(format: &str) -> Option<usize> {
             return None;
         }
 
-        // Skip optional padding char modifier
         if bytes[i] == b'.' {
-            i += 1;
-            if i >= len {
+            let pad = format[i + 1..].chars().next()?;
+            if pad == '*' {
                 return None;
             }
-            // The padding character itself
-            i += 1;
-            if i >= len {
-                return None;
-            }
+            i += 1 + pad.len_utf8();
         }
 
-        // Now we should be at the directive character.
-        let directive = bytes[i];
+        // K is the only modifier that consumes its own argument.
+        while matches!(bytes.get(i), Some(b't' | b'l' | b'k' | b'K')) {
+            count += usize::from(bytes[i] == b'K');
+            i += 1;
+        }
+        let directive = *bytes.get(i)?;
         i += 1;
 
         match directive {
-            // Consumes 1 argument
-            b'c' | b'd' | b'e' | b'f' | b'g' | b'p' | b's' | b'w' | b'b' | b'B' | b'x'
-            | b'X' | b'+' | b'#' | b'i' => {
-                count += 1;
-            }
-            // Consumes 2 arguments (term + depth)
-            b'P' | b'W' => {
-                count += 2;
-            }
-            // Consumes 0 arguments
-            b'n' | b'~' | b't' | b'l' => {}
+            b'c' | b'd' | b'e' | b'f' | b'g' | b'p' | b's' | b'w' | b'b' | b'B' | b'+' | b'#'
+            | b'i' => count += 1,
+            b'P' | b'W' | b'x' | b'X' => count += 2,
+            b'n' | b'~' => {}
             // Unknown directive — bail out to avoid false positives
             _ => return None,
         }
@@ -473,5 +465,27 @@ mod tests {
     fn count_no_arg_directives() {
         assert_eq!(count_format_args("~n~n~n"), Some(0));
         assert_eq!(count_format_args("~t~l"), Some(0));
+    }
+
+    // OTP consumes arguments for the control character, not for each flag.
+    #[test]
+    fn count_after_modifiers() {
+        assert_eq!(count_format_args("~t~|~ln"), Some(0));
+        assert_eq!(count_format_args("~-6.3.·ts"), Some(1));
+        assert_eq!(count_format_args("~lkp|~Kp"), Some(3));
+        assert_eq!(count_format_args("~tX"), Some(2));
+    }
+
+    // Incomplete or unknown controls do not establish an argument count.
+    #[test]
+    fn count_requires_a_control_after_modifiers() {
+        assert_eq!(count_format_args("~tl"), None);
+        assert_eq!(count_format_args("~tlz"), None);
+    }
+
+    // As with dynamic width and precision, defer dynamic padding to runtime.
+    #[test]
+    fn count_star_padding_bails() {
+        assert_eq!(count_format_args("~6..*ts"), None);
     }
 }
