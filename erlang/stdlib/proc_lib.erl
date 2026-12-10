@@ -100,8 +100,7 @@ start_link(Mod, Fun, Args, Timeout, _Opts) ->
     end, [link, monitor]),
     receive
         {init_ack, Pid, Return} ->
-            erlang:demonitor(MRef),
-            receive {'DOWN', MRef, process, Pid, _} -> ok after 0 -> ok end,
+            erlang:demonitor(MRef, [flush]),
             Return;
         {'DOWN', MRef, process, Pid, Reason} ->
             %% The link's EXIT precedes DOWN. Consume only this child's exit,

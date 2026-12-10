@@ -2002,11 +2002,10 @@ mod tests {
         assert!(woke, "shutdown must unpark all of this run's workers");
     }
 
-    // gen_server and supervisor start (demonitor, then flush any 'DOWN'
-    // without waiting): a monitor its owner already removed with demonitor
-    // must deliver no 'DOWN' when the monitored process exits, as on BEAM.
-    // Otherwise the stray 'DOWN' lands in the owner's mailbox after the
-    // flush.
+    // demonitor/2 with flush removes only a 'DOWN' already delivered: a
+    // monitor its owner removed must deliver none when the monitored process
+    // exits, as on BEAM, or the stray 'DOWN' lands in the owner's mailbox
+    // after the flush.
     #[test]
     fn exit_delivers_down_only_for_monitors_still_held() {
         let scheduler = Scheduler::new(1);
