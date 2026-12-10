@@ -28,7 +28,14 @@ are single-run RSS observations, not a maximum-memory or throughput guarantee;
 the enforced address-space limit is the regression contract.
 
 The regression compiles the original module to objects and links a native
-probe under that limit. It extracts the **1,009** literal expectations directly
+probe under that limit, generating code on one thread (`-j 1`), as when the
+limit was set. Since `nera build` generates code on several threads by
+default, the link build's peak address space on a four-core GitHub Linux
+runner varied from **6,282,416** to **6,896,820 KiB** between identical builds
+and crossed the limit in 7 of 10, while peak RSS stayed between **2,626,468**
+and **2,717,652 KiB**. With `-j 1` it peaked at **5,867,680** to
+**5,877,920 KiB** and passed 10 of 10 (2026-12-09, main `70ca1ce`).
+It extracts the **1,009** literal expectations directly
 from the pinned upstream tables, then checks every public `all/1` or `web/1`
 lookup using a filename with that extension. It also checks no extension,
 unknown extension, trailing dot and uppercase HTML paths for each API:
@@ -48,8 +55,8 @@ command output and a JSON verdict in `--out`, and deletes its temporary source,
 probe, objects and executable. `--source /external/cow_mimetypes.erl` reuses an
 already downloaded file with the same digest. The Linux Cowlib CI job runs it
 and retains its logs. Object-build RSS can be measured separately with
-`/usr/bin/time -v nera build cow_mimetypes.erl --emit-obj` in a disposable
-folder after `ulimit -v 6800000`.
+`/usr/bin/time -v nera build cow_mimetypes.erl --emit-obj -j 1` in a
+disposable folder after `ulimit -v 6800000`.
 
 Scope: compilation, linking and all literal MIME table entries, not full
 Cowlib EUnit/PropEr, protocol compliance, exhaustive filename inputs or native
