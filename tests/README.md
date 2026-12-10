@@ -446,6 +446,7 @@ These are automatically skipped by the runner and show up as SKIP in output.
 | `record_quoted_name.erl` | Field access `R#'Rec'.fld` and update `R#'Rec'{...}` on records named by quoted atoms: after a variable, a parenthesized expression and another field access, an escaped name, a quoted field name and guards; also run on BEAM | 16 and stdout |
 | `record_badrecord.erl` | Field access `Expr#rec.fld` and update `Expr#rec{...}` on another record, a tuple of the wrong size or a value that is not a tuple raise `{badrecord, Value}`: nested access, `catch`, update values computed first, guards, comprehension guard filters and uncaught exits; also run on BEAM | Table-driven |
 | `record_nested_patterns.erl` | Cowboy-style map/record nesting, aliases, mismatches, repeated bindings and string-prefix tails | 20+ |
+| `record_update_order.erl` | Written-order field values before the base, including when evaluation raises; also run with `erlc` and `record_update_order:test/0` on BEAM | 5 traces and results |
 | `include_record.erl` | -include with record definitions    | ~4         |
 
 ### Recursion & TCO
