@@ -52,6 +52,13 @@ a dependency, or using the editor tools does not establish runtime compatibility
 Dated Thoas sections below preserve historical evidence; the table above and
 the integration README summary define the current verdict.
 
+The shared float-option change was checked on macOS arm64 with OTP 29.1.3 and
+pinned Thoas 1.2.1 (`7cdcec7e52b80d2869900893b2acf47199d84190`). After a release
+build, `python3 tests/integration/thoas/differential/runner.py` reported **80/80**
+cases agreeing on BEAM and Nera. This rechecks the
+[differential corpus](tests/integration/thoas/README.md#reproducible-beamnera-differential-validation),
+not the full upstream suites or binary-sharing behavior.
+
 ## Active TCP line close regression
 
 `tests/tcp_line_close.erl` compares the Erlang mailbox messages when a peer

@@ -54,7 +54,7 @@ pub(crate) fn format_short_float(value: f64) -> String {
 
 /// Legacy scientific spelling: twenty decimals by default, with an explicit
 /// exponent sign and at least two exponent digits, unlike shortest spelling.
-pub(crate) fn scientific(value: f64, precision: usize) -> String {
+fn scientific(value: f64, precision: usize) -> String {
     // No Erlang float is infinite or NaN. Should one reach this conversion,
     // keep its native text: it has no exponent separator and must not panic
     // across the C ABI.
@@ -67,54 +67,46 @@ pub(crate) fn scientific(value: f64, precision: usize) -> String {
     format!("{mantissa}e{exponent:+03}")
 }
 
-/// Fixed conversion rounds exact halfway values away from zero; scientific
-/// conversion uses ties-to-even. Rust already handles all non-halfway cases.
-fn decimals(value: f64, precision: usize) -> String {
-    let bits = value.to_bits();
-    let fraction = bits & ((1_u64 << 52) - 1);
-    let exponent = ((bits >> 52) & 0x7ff) as i32;
-    let (significand, binary_exponent) = if exponent == 0 {
-        (fraction, -1074)
+const MAX_FLOAT_TEXT_BYTES: usize = 255;
+
+// OTP 29's sys_double_to_chars_fast splits and scales in binary64 through
+// 18 decimals and 2^53 inclusive. The printf fallback rounds to even.
+fn decimals(value: f64, precision: usize, compact: bool) -> Result<String, ()> {
+    let magnitude = value.abs();
+    let fast = magnitude <= 9_007_199_254_740_992.0 && precision <= 18;
+    let mut output = if !fast {
+        format!("{value:.precision$}")
     } else {
-        (fraction | (1_u64 << 52), exponent - 1023 - 52)
-    };
-    // Multiplication by 10^precision adds precision powers of two and an
-    // odd factor. The scaled value is halfway exactly when one factor of
-    // two remains in its denominator after reducing the significand.
-    let halfway = significand != 0
-        && binary_exponent + precision as i32 + significand.trailing_zeros() as i32 == -1;
-    if !halfway {
-        return format!("{value:.precision$}");
-    }
-    let mut text = format!("{:.digits$}", value.abs(), digits = precision + 1).into_bytes();
-    text.pop(); // the exact final 5
-    if text.last() == Some(&b'.') {
-        text.pop();
-    }
-    let mut carry = true;
-    for digit in text.iter_mut().rev() {
-        if *digit == b'.' {
-            continue;
-        }
-        if *digit == b'9' {
-            *digit = b'0';
+        let sign = if value.is_sign_negative() { "-" } else { "" };
+        if precision == 0 {
+            format!("{sign}{}", magnitude.round() as u64)
         } else {
-            *digit += 1;
-            carry = false;
-            break;
+            let integer = magnitude.floor();
+            // Every power of ten used here is exactly representable in binary64.
+            let scale = 10_u64.pow(precision as u32);
+            let fraction = ((magnitude - integer) * scale as f64).round() as u64;
+            let (whole, fraction) = if fraction >= scale {
+                (integer as u64 + 1, 0)
+            } else {
+                (integer as u64, fraction)
+            };
+            format!("{sign}{whole}.{fraction:0precision$}")
         }
+    };
+    // OTP rejects an overlong result before compact can shorten it.
+    if output.len() > MAX_FLOAT_TEXT_BYTES {
+        return Err(());
     }
-    if carry {
-        text.insert(0, b'1');
+    // Only the fallback strips integer zeroes when precision is zero.
+    if compact && (!fast || precision > 0) {
+        let trimmed = output.trim_end_matches('0');
+        output.truncate(trimmed.len() + usize::from(trimmed.ends_with('.')));
     }
-    if value.is_sign_negative() {
-        text.insert(0, b'-');
-    }
-    String::from_utf8(text).unwrap()
+    Ok(output)
 }
 
-/// Format float_to_list/2 options. The last short/decimals/scientific option
-/// selects the format; compact affects only fixed conversion.
+/// The last short/decimals/scientific option selects the format for both float
+/// conversions. Compact affects only fixed conversion.
 /// # Safety
 /// The option graph must be live, immutable and unmoved; no GC occurs here.
 pub(crate) unsafe fn with_options(
@@ -125,8 +117,8 @@ pub(crate) unsafe fn with_options(
     use crate::term::{BoxedHeader, ErlTerm, BOXED_TUPLE};
     enum Format {
         Short,
-        Decimals(i64),
-        Scientific(i64),
+        Decimals(i32),
+        Scientific(i32),
     }
     let mut format = Format::Scientific(20);
     let mut compact = false;
@@ -147,7 +139,13 @@ pub(crate) unsafe fn with_options(
                 return Err(());
             }
             let key = ErlTerm(*ptr.add(1)).as_atom_id().ok_or(())?;
-            let precision = ErlTerm(*ptr.add(2)).as_small_int().ok_or(())?;
+            // A 64-bit BEAM small integer has one fewer payload bit than
+            // Nera's. OTP narrows it to C int before selecting the format.
+            const OTP_SMALL_LIMIT: i64 = 1 << 59;
+            let precision = ErlTerm(*ptr.add(2))
+                .as_small_int()
+                .filter(|n| (-OTP_SMALL_LIMIT..OTP_SMALL_LIMIT).contains(n))
+                .ok_or(())? as i32;
             format = match global_atom_table().resolve(key).ok_or(())?.as_str() {
                 "decimals" => Format::Decimals(precision),
                 "scientific" => Format::Scientific(precision),
@@ -155,28 +153,19 @@ pub(crate) unsafe fn with_options(
             };
         }
     }
-    let (mut output, fixed) = match format {
-        Format::Short => (format_short_float(value), false),
+    match format {
+        Format::Short => Ok(format_short_float(value)),
         Format::Scientific(n) if n <= 249 => {
-            // OTP's scientific formatter uses the default six decimals for
-            // negative precision, just as its underlying printf does.
-            (scientific(value, if n < 0 { 6 } else { n as usize }), false)
+            // A negative printf precision selects the default of six.
+            let output = scientific(value, if n < 0 { 6 } else { n as usize });
+            if output.len() > MAX_FLOAT_TEXT_BYTES {
+                return Err(());
+            }
+            Ok(output)
         }
-        Format::Decimals(n) if (0..=253).contains(&n) => (decimals(value, n as usize), true),
-        _ => return Err(()),
-    };
-    // OTP's conversion buffer holds at most 255 bytes, including the sign
-    // and exponent. Check before compact removes any trailing zeroes.
-    if output.len() > 255 {
-        return Err(());
+        Format::Decimals(n) if (0..=253).contains(&n) => decimals(value, n as usize, compact),
+        _ => Err(()),
     }
-    if compact && fixed {
-        if let Some(dot) = output.find('.') {
-            let end = output.trim_end_matches('0').len().max(dot + 2);
-            output.truncate(end);
-        }
-    }
-    Ok(output)
 }
 
 #[cfg(test)]
@@ -198,8 +187,8 @@ mod tests {
         }
     }
 
-    /// OTP 29 readings: negative halves, carry through the integer part,
-    /// multiple decimal places, and a non-halfway predecessor of 1.25.
+    /// OTP 29 readings check the rounded product, integer carry, and the
+    /// precision boundary where formatting starts using exact digits.
     #[test]
     fn fixed_rounding_matches_beam() {
         for (value, precision, expected) in [
@@ -209,8 +198,12 @@ mod tests {
             (1.125, 2, "1.13"),
             (-1.125, 2, "-1.13"),
             (1.2499999999999998, 1, "1.2"),
+            (0.15, 1, "0.2"),
+            (0.35, 1, "0.4"),
+            (0.1, 18, "0.100000000000000000"),
+            (0.1, 19, "0.1000000000000000056"),
         ] {
-            assert_eq!(decimals(value, precision), expected);
+            assert_eq!(decimals(value, precision, false).unwrap(), expected);
         }
     }
 

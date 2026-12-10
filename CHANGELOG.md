@@ -36,6 +36,15 @@ All notable milestones for the nera project are documented in this file.
   two-argument form omits `Timeout`. This does not change delivery of late
   replies.
 
+## Float conversion accepts the same options and rounds as OTP 29
+
+- `float_to_binary/2` and `float_to_list/2` share option handling. The last
+  format option wins, and malformed options or text over 255 bytes raise
+  `badarg`. Oversized precisions such as `65536` no longer abort the process.
+- Both conversions match OTP 29’s fixed-decimal rounding and `compact`
+  behavior. For example, `0.15` at one decimal becomes `0.2`, while exact
+  halfway values at 19 or more decimals round to even.
+
 ## Formatter keeps comments in patterns and after comprehension qualifiers
 
 - `nera fmt` now keeps a comment written on its own line inside a list, tuple
