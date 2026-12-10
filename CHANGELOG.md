@@ -2,6 +2,13 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Format argument warnings account for modifiers
+
+- `nera build` and `nera check` no longer warn on valid literal `io:format` and
+  `io_lib:format` calls using modifiers such as `~ts`, `~tp`, `~tw`, and `~lp`.
+  The check counts the control character's arguments and any extra map-order
+  argument supplied by `K`, so real count mismatches still warn.
+
 ## `process_info/2` returns `[]` for an unnamed process
 
 - `erlang:process_info(Pid, registered_name)` now returns `[]` rather than
