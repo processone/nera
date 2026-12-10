@@ -28,6 +28,12 @@ pub enum UnresolvedKind {
     NotExported,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum UnresolvedSite {
+    Call(u32),
+    Spawn(Option<Span>),
+}
+
 /// A single unresolved call site.
 #[derive(Debug, Clone)]
 pub struct UnresolvedCall {
@@ -37,10 +43,35 @@ pub struct UnresolvedCall {
     pub target_module: String,
     /// Target function name.
     pub target_function: String,
-    /// Arity.
-    pub arity: u32,
+    site: UnresolvedSite,
     /// Why the call could not be resolved.
     pub kind: UnresolvedKind,
+}
+
+impl UnresolvedCall {
+    pub fn arity(&self) -> Option<u32> {
+        match self.site {
+            UnresolvedSite::Call(arity) => Some(arity),
+            UnresolvedSite::Spawn(_) => None,
+        }
+    }
+
+    pub fn source_span(
+        &self,
+        module: &ast::Module,
+        atom_names: &HashMap<AtomId, String>,
+    ) -> Option<Span> {
+        match self.site {
+            UnresolvedSite::Call(arity) => find_call_site(
+                module,
+                atom_names,
+                &self.target_module,
+                &self.target_function,
+                arity,
+            ),
+            UnresolvedSite::Spawn(span) => span,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -83,8 +114,7 @@ pub fn check_unresolved_calls(
     }
 
     let mut unresolved = Vec::new();
-    // Track unique (mod, fun, arity) to avoid duplicate reports.
-    let mut seen: HashSet<(u32, u32, u32)> = HashSet::new();
+    let mut seen = HashSet::new();
 
     for module in modules {
         let caller_mod_name = atom_names
@@ -124,15 +154,15 @@ pub fn check_unresolved_calls(
                                 );
                             }
                         }
-                        Instruction::Spawn(_result, mod_id, fun_id, _args)
+                        Instruction::Spawn(_, mod_id, fun_id, _, span)
                             // Spawn passes an args list variable whose length
                             // is only known at runtime, so we can only check
                             // that the target module has *any* function with
                             // this name (ignoring arity).
                             if mod_id.0 != module.name.0 => {
                                 check_spawn_target(
-                                    mod_id.0,
-                                    fun_id.0,
+                                    (mod_id.0, fun_id.0),
+                                    *span,
                                     &caller_mod_name,
                                     &targets,
                                     atom_names,
@@ -168,7 +198,11 @@ pub fn check_unresolved_calls(
         a.target_module
             .cmp(&b.target_module)
             .then_with(|| a.target_function.cmp(&b.target_function))
-            .then_with(|| a.arity.cmp(&b.arity))
+            .then_with(|| {
+                let a = a.arity();
+                let b = b.arity();
+                (a.is_none(), a).cmp(&(b.is_none(), b))
+            })
     });
 
     unresolved
@@ -179,11 +213,12 @@ fn check_target(
     caller_mod_name: &str,
     targets: &RemoteTargets,
     atom_names: &HashMap<AtomId, String>,
-    seen: &mut HashSet<(u32, u32, u32)>,
+    seen: &mut HashSet<(u32, u32, Option<u32>)>,
     unresolved: &mut Vec<UnresolvedCall>,
 ) {
     let (mod_id, fun_id, arity) = key;
-    if seen.contains(&key) {
+    let seen_key = (mod_id, fun_id, Some(arity));
+    if seen.contains(&seen_key) {
         return;
     }
 
@@ -209,12 +244,12 @@ fn check_target(
     } else {
         targets.missing_kind(mod_id, &mod_name)
     };
-    seen.insert(key);
+    seen.insert(seen_key);
     unresolved.push(UnresolvedCall {
         caller_module: caller_mod_name.to_string(),
         target_module: mod_name,
         target_function: fun_name,
-        arity,
+        site: UnresolvedSite::Call(arity),
         kind,
     });
 }
@@ -225,16 +260,15 @@ fn check_target(
 /// (it's the length of ArgsList), so we check that *some* function with
 /// that name exists in the target module, regardless of arity.
 fn check_spawn_target(
-    mod_id: u32,
-    fun_id: u32,
+    (mod_id, fun_id): (u32, u32),
+    span: Option<Span>,
     caller_mod_name: &str,
     targets: &RemoteTargets,
     atom_names: &HashMap<AtomId, String>,
-    seen: &mut HashSet<(u32, u32, u32)>,
+    seen: &mut HashSet<(u32, u32, Option<u32>)>,
     unresolved: &mut Vec<UnresolvedCall>,
 ) {
-    // Use a sentinel arity (u32::MAX) for dedup of spawn checks.
-    let key = (mod_id, fun_id, u32::MAX);
+    let key = (mod_id, fun_id, None);
     if seen.contains(&key) {
         return;
     }
@@ -269,7 +303,7 @@ fn check_spawn_target(
         caller_module: caller_mod_name.to_string(),
         target_module: mod_name,
         target_function: fun_name,
-        arity: u32::MAX,
+        site: UnresolvedSite::Spawn(span),
         kind,
     });
 }
@@ -278,11 +312,8 @@ fn check_spawn_target(
 // AST call-site finder — used for rich error reporting
 // ---------------------------------------------------------------------------
 
-/// Find the source span of the first matching call or remote fun reference.
-///
-/// `u32::MAX` selects a static `spawn(Mod, Fun, Args)` site whose target arity
-/// is unknown, not an ordinary call to the same module and function.
-pub fn find_call_site(
+/// Find the first ordinary call or remote fun reference of the exact arity.
+fn find_call_site(
     module: &ast::Module,
     atom_names: &HashMap<AtomId, String>,
     target_module: &str,
@@ -326,31 +357,16 @@ fn find_in_expr(
     tf: &str,
     ta: u32,
 ) -> Option<Span> {
-    let matches_target = |mod_id: &AtomId, fun_id: &AtomId| {
-        atoms.get(mod_id).is_some_and(|m| m == tm) && atoms.get(fun_id).is_some_and(|f| f == tf)
-    };
     match expr {
-        // Only auto-imported spawn/3 produces this lookup. Local and import
-        // overrides are module-wide, so they cannot shadow a matching site.
-        ast::Expr::Call(ast::CallTarget::Local(name, _), args, span)
-            if ta == u32::MAX
-                && atoms.get(name).is_some_and(|name| name == "spawn")
-                && matches!(
-                    args.as_slice(),
-                    [ast::Expr::Atom(mod_id, _), ast::Expr::Atom(fun_id, _), _] if matches_target(mod_id, fun_id)
-                ) =>
-        {
-            Some(*span)
-        }
         ast::Expr::Call(ast::CallTarget::Remote(mod_expr, fun_expr), args, span) => {
-            if ta != u32::MAX
-                && args.len() as u32 == ta
-                && matches!(
-                    (mod_expr.as_ref(), fun_expr.as_ref()),
-                    (ast::Expr::Atom(mod_id, _), ast::Expr::Atom(fun_id, _)) if matches_target(mod_id, fun_id)
-                )
+            if let (ast::Expr::Atom(mod_id, _), ast::Expr::Atom(fun_id, _)) =
+                (mod_expr.as_ref(), fun_expr.as_ref())
             {
-                return Some(*span);
+                let m = atoms.get(mod_id).map(|s| s.as_str()).unwrap_or("");
+                let f = atoms.get(fun_id).map(|s| s.as_str()).unwrap_or("");
+                if m == tm && f == tf && args.len() as u32 == ta {
+                    return Some(*span);
+                }
             }
             // Also recurse into module/function expressions and arguments
             if let Some(s) = find_in_expr(mod_expr, atoms, tm, tf, ta) {
@@ -362,7 +378,9 @@ fn find_in_expr(
             find_in_exprs(args, atoms, tm, tf, ta)
         }
         ast::Expr::FunRef(ast::FunRefTarget::Remote(mod_id, fun_id, arity), span) => {
-            if ta != u32::MAX && *arity == ta && matches_target(mod_id, fun_id) {
+            let m = atoms.get(mod_id).map(|s| s.as_str()).unwrap_or("");
+            let f = atoms.get(fun_id).map(|s| s.as_str()).unwrap_or("");
+            if m == tm && f == tf && *arity == ta {
                 return Some(*span);
             }
             None
@@ -684,7 +702,7 @@ mod tests {
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].target_module, "missing");
         assert_eq!(result[0].target_function, "bar");
-        assert_eq!(result[0].arity, 2);
+        assert_eq!(result[0].arity(), Some(2));
     }
 
     #[test]
@@ -748,7 +766,7 @@ mod tests {
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].target_module, "unknown");
         assert_eq!(result[0].target_function, "baz");
-        assert_eq!(result[0].arity, 2);
+        assert_eq!(result[0].arity(), Some(2));
     }
 
     #[test]
@@ -765,6 +783,7 @@ mod tests {
                 AtomId(2),
                 AtomId(3),
                 vec![VarId(0)], // args list (runtime length)
+                None,
             )],
         );
         let mod_b = make_exported_module(2, 3, 0, vec![]);
@@ -787,6 +806,7 @@ mod tests {
                 AtomId(2),
                 AtomId(3),
                 vec![VarId(0)],
+                None,
             )],
         );
 
@@ -794,7 +814,7 @@ mod tests {
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].target_module, "nonexistent");
         assert_eq!(result[0].target_function, "go");
-        assert_eq!(result[0].arity, u32::MAX); // sentinel
+        assert_eq!(result[0].arity(), None);
     }
 
     #[test]
@@ -865,7 +885,7 @@ mod tests {
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].target_module, "mod_b");
         assert_eq!(result[0].target_function, "foo");
-        assert_eq!(result[0].arity, 1);
+        assert_eq!(result[0].arity(), Some(1));
         assert_eq!(result[0].kind, UnresolvedKind::NotExported);
     }
 
@@ -923,6 +943,7 @@ mod tests {
                 AtomId(2),
                 AtomId(3),
                 vec![VarId(0)],
+                None,
             )],
         );
         let mod_b = make_module(2, 3, 0, vec![]); // defined but NOT exported

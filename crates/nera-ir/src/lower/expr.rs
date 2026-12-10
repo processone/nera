@@ -1,6 +1,7 @@
 //! Expression lowering: the main lower_expr dispatcher and sub-expression handlers.
 
 use nera_syntax::ast::{self, BinOp, BinSegmentKind};
+use nera_syntax::{lexer::Lexer, span::Span, token::Token};
 use crate::ir::*;
 use crate::pattern::{self, MatchClause};
 use super::{IrBuilder, LowerError};
@@ -22,6 +23,20 @@ impl IrBuilder {
             self.bind_var(name, value);
             value
         } else { var_id }
+    }
+
+    fn written_spawn_span(&self, name: Span, call: Span) -> Option<Span> {
+        // A macro alias can join a callee token from its definition to the
+        // invocation's arguments. Don't underline that joined range.
+        if let Some(source) = &self.source_map {
+            let after_name = source.source().get(name.end..call.end)?;
+            if call.start != name.start
+                || !matches!(Lexer::new(after_name).next(), Some(Ok((Token::LParen, _))))
+            {
+                return None;
+            }
+        }
+        Some(call)
     }
 
     /// Lower a single expression to IR, returning the VarId holding the result.
@@ -334,7 +349,7 @@ impl IrBuilder {
                     arg_vars.push(self.lower_expr(arg, false)?);
                 }
 
-                if let ast::CallTarget::Local(name, _) = target {
+                if let ast::CallTarget::Local(name, name_span) = target {
                     if resolved == crate::resolution::Resolution::AutoImport {
                         // Only spawn/3 uses the unlinked Spawn instruction.
                         // spawn_link/3 must keep its atomic linking BIF call.
@@ -345,11 +360,13 @@ impl IrBuilder {
                                     (&args[0], &args[1])
                                 {
                                     let result = self.fresh_var();
+                                    let span = self.written_spawn_span(*name_span, expr.span());
                                     self.emit(Instruction::Spawn(
                                         result,
                                         *mod_atom,
                                         *fun_atom,
                                         vec![arg_vars[2]],
+                                        span,
                                     ));
                                     self.branch_on_pending_exception();
                                     return Ok(result);

@@ -1292,10 +1292,9 @@ fn unresolved_call_diagnostic(call: &nera_ir::validate::UnresolvedCall) -> Diagn
     use nera_ir::validate::UnresolvedKind;
 
     let module = &call.target_module;
-    let function = if call.arity == u32::MAX {
-        call.target_function.clone()
-    } else {
-        format!("{}/{}", call.target_function, call.arity)
+    let function = match call.arity() {
+        Some(arity) => format!("{}/{arity}", call.target_function),
+        None => call.target_function.clone(),
     };
     let target = format!("{module}:{function}");
     match call.kind {
@@ -1305,8 +1304,12 @@ fn unresolved_call_diagnostic(call: &nera_ir::validate::UnresolvedCall) -> Diagn
         }
         UnresolvedKind::NotDefined => Diagnostic::error(format!("function `{target}` is not defined")),
         UnresolvedKind::NotExported => {
-            Diagnostic::error(format!("function `{target}` is not exported"))
-                .with_label(format!("add `{function}` to -export([...]) in module `{module}`"))
+            let label = if call.arity().is_some() {
+                format!("add `{function}` to -export([...]) in module `{module}`")
+            } else {
+                format!("export `{function}` at the intended arity in module `{module}` using `name/arity`")
+            };
+            Diagnostic::error(format!("function `{target}` is not exported")).with_label(label)
         }
     }
 }
@@ -1662,13 +1665,7 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
             for u in &unresolved {
                 let mut diagnostic = unresolved_call_diagnostic(u);
                 if let Some((ast_mod, multi_sm)) = module_sources.get(&u.caller_module) {
-                    if let Some(span) = nera_ir::validate::find_call_site(
-                        ast_mod,
-                        &atom_names,
-                        &u.target_module,
-                        &u.target_function,
-                        u.arity,
-                    ) {
+                    if let Some(span) = u.source_span(ast_mod, &atom_names) {
                         diagnostic.span = Some(span);
                         diagnostic.emit_multi(multi_sm);
                         continue;

@@ -55,7 +55,11 @@ fn check_underlines_unresolved_spawn_without_an_arity() {
     let call = "spawn(job_queue, send_job, Args)";
     fs::write(
         project.path().join("dispatch.erl"),
-        format!("-module(dispatch).\n-export([enqueue/1]).\nenqueue(Args) ->\n    {call}.\n"),
+        format!(
+            "-module(dispatch).\n-export([enqueue/1, retry/1]).\n-define(START, spawn).\n\
+             enqueue(Args) ->\n    {call}.\n\
+             retry(Args) -> ?START(job_queue, retry_job, Args).\n"
+        ),
     )
     .unwrap();
     fs::write(
@@ -78,9 +82,13 @@ fn check_underlines_unresolved_spawn_without_an_arity() {
         "{stderr}"
     );
     assert!(
-        stderr.lines().any(|line| line.ends_with("dispatch.erl:4:5")),
+        stderr.lines().any(|line| line.ends_with("dispatch.erl:5:5")),
         "{stderr}"
     );
     let underline = format!("  │     {}", "^".repeat(call.len()));
     assert!(stderr.lines().any(|line| line == underline), "{stderr}");
+    assert!(
+        stderr.contains("error: function `job_queue:retry_job` is not defined (in module dispatch)"),
+        "the macro alias must not underline from the definition through its invocation:\n{stderr}"
+    );
 }

@@ -13,7 +13,7 @@ use nera_syntax::preproc::{FileSegment, Preprocessor};
 use nera_syntax::MultiSourceMap;
 use nera_syntax::ast::AtomId;
 
-use nera_ir::lower::IrBuilder;
+use nera_ir::{lower::IrBuilder, validate::UnresolvedKind};
 
 use string_interner::{DefaultStringInterner, Symbol};
 
@@ -539,14 +539,11 @@ pub(crate) fn check_project_sources(
                 .collect();
 
         for u in &unresolved {
+            if opts.defer_undefined && u.arity().is_none() && u.kind != UnresolvedKind::NotExported {
+                continue;
+            }
             if let Some((ast_mod, multi_sm)) = module_sources.get(&u.caller_module) {
-                if let Some(span) = nera_ir::validate::find_call_site(
-                    ast_mod,
-                    &atom_names,
-                    &u.target_module,
-                    &u.target_function,
-                    u.arity,
-                ) {
+                if let Some(span) = u.source_span(ast_mod, &atom_names) {
                     let mut diag = crate::unresolved_call_diagnostic(u);
                     diag.span = Some(span);
                     if let Some(fd) = convert_diagnostic(&diag, multi_sm, root_path) {
@@ -1103,44 +1100,107 @@ mod tests {
         assert_eq!(items[0].message, "function `lists:has_suffix/2` is not defined");
     }
 
-    /// Regression: a direct call to the same missing function hid the spawn range.
-    #[test]
-    fn project_check_underlines_the_unresolved_spawn_not_the_direct_call() {
+    fn diagnostics_for_dispatch(source: &str, defer: bool) -> Vec<lsp_types::Diagnostic> {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         std::fs::create_dir(root.join("src")).unwrap();
-        let module = root.join("src/dispatch.erl");
-        let direct = "job_queue:send_job(Job)";
-        let spawn = "spawn(job_queue, send_job, Args)";
         std::fs::write(
-            &module,
-            format!(
-                "-module(dispatch).\n-export([direct/1, enqueue/1, valid/1, dynamic/2]).\n\
-                 direct(Job) -> {direct}.\n\
-                 enqueue(Args) -> {{started, {spawn}}}.\n\
-                 valid(Args) -> spawn(job_queue, deliver, Args).\n\
-                 dynamic(Function, Args) -> spawn(job_queue, Function, Args).\n",
-            ),
+            root.join("nera.toml"),
+            format!("[project]\nname = \"dispatch\"\nsrc = [\"src\"]\ndefer_undefined = {defer}\n"),
         )
         .unwrap();
+        let module = root.join("src/dispatch.erl");
+        std::fs::write(&module, source).unwrap();
         std::fs::write(
             root.join("src/job_queue.erl"),
-            "-module(job_queue).\n-export([deliver/1]).\ndeliver(Job) -> io:format(\"Delivered ~p~n\", [Job]).\n",
+            r#"-module(job_queue).
+-export([deliver/1]).
+deliver(Job) -> prepare(Job).
+prepare(Job) -> io:format("Delivering ~p~n", [Job]).
+"#,
         )
         .unwrap();
+        let (mut diagnostics, ..) = check_for_lsp(root, &Mutex::default(), &Mutex::default());
+        diagnostics
+            .remove(&Url::from_file_path(module).unwrap())
+            .unwrap_or_default()
+    }
 
-        let (diagnostics, ..) = check_for_lsp(root, &Mutex::default(), &Mutex::default());
-        let uri = Url::from_file_path(module).unwrap();
-        let items = &diagnostics[&uri];
-        let mut ranges: Vec<_> = items.iter().map(|item| item.range).collect();
-        ranges.sort_unstable_by_key(|range| range.start);
-        let range = |line, column, call: &str| {
-            Range::new(
-                lsp_types::Position::new(line, column),
-                lsp_types::Position::new(line, column + call.len() as u32),
-            )
-        };
-        assert_eq!(ranges, [range(2, 15, direct), range(3, 27, spawn)], "{items:?}");
+    fn diagnostic_sites(diagnostics: &[lsp_types::Diagnostic]) -> Vec<(Range, &str)> {
+        let mut sites: Vec<_> = diagnostics.iter().map(|d| (d.range, d.message.as_str())).collect();
+        sites.sort_unstable_by_key(|(range, _)| range.start);
+        sites
+    }
+
+    fn range_of(source: &str, text: &str) -> Range {
+        let (line, start) = source
+            .lines()
+            .enumerate()
+            .find_map(|(line, content)| content.find(text).map(|start| (line as u32, start as u32)))
+            .unwrap();
+        Range::new(
+            lsp_types::Position::new(line, start),
+            lsp_types::Position::new(line, start + text.len() as u32),
+        )
+    }
+
+    /// Regression: the diagnostic must use the emitted spawn's range, not a matching AST call.
+    #[test]
+    fn project_check_underlines_each_unresolved_spawn_at_its_own_site() {
+        let source = r#"-module(dispatch).
+-export([worker/0, direct/1, enqueue/1, indirect/1, callback/1, callback_arity/1, valid/1, dynamic/2]).
+-record(worker, {pid = spawn(job_queue, boot, [])}).
+worker() -> #worker{}.
+direct(Job) -> job_queue:send_job(Job).
+enqueue(Args) -> {started, spawn(job_queue, send_job, Args)}.
+indirect(Args) -> (begin spawn(job_queue, subscribe, Args), fun() -> ok end end)().
+callback(Args) -> fun job_queue:(begin spawn(job_queue, register_driver, Args), deliver end)/1.
+callback_arity(Args) -> fun job_queue:deliver/(begin spawn(job_queue, trace, Args), 1 end).
+valid(Args) -> spawn(job_queue, deliver, Args).
+dynamic(Function, Args) -> spawn(job_queue, Function, Args).
+"#;
+        let diagnostics = diagnostics_for_dispatch(source, false);
+        let expected = [
+            ("spawn(job_queue, boot, [])", "function `job_queue:boot` is not defined"),
+            ("job_queue:send_job(Job)", "function `job_queue:send_job/1` is not defined"),
+            ("spawn(job_queue, send_job, Args)", "function `job_queue:send_job` is not defined"),
+            ("spawn(job_queue, subscribe, Args)", "function `job_queue:subscribe` is not defined"),
+            (
+                "spawn(job_queue, register_driver, Args)",
+                "function `job_queue:register_driver` is not defined",
+            ),
+            ("spawn(job_queue, trace, Args)", "function `job_queue:trace` is not defined"),
+        ];
+        assert_eq!(
+            diagnostic_sites(&diagnostics),
+            expected.map(|(call, message)| (range_of(source, call), message)),
+        );
+    }
+
+    /// Regression: an explicit deferral applies to unresolved spawn targets, not private targets.
+    #[test]
+    fn project_check_defers_missing_spawn_targets_but_rejects_private_targets() {
+        let source = r#"-module(dispatch).
+-export([enqueue/1, forward/1, private/1, direct/1]).
+enqueue(Args) -> spawn(job_queue, send_job, Args).
+forward(Args) -> spawn(job_router, dispatch, Args).
+private(Args) -> spawn(job_queue, prepare, Args).
+direct(Job) -> job_queue:send_job(Job).
+"#;
+        let diagnostics = diagnostics_for_dispatch(source, true);
+        assert_eq!(
+            diagnostic_sites(&diagnostics),
+            [
+                (
+                    range_of(source, "spawn(job_queue, prepare, Args)"),
+                    "function `job_queue:prepare` is not exported\nexport `prepare` at the intended arity in module `job_queue` using `name/arity`",
+                ),
+                (
+                    range_of(source, "job_queue:send_job(Job)"),
+                    "function `job_queue:send_job/1` is not defined",
+                ),
+            ]
+        );
     }
 
     #[test]

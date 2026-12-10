@@ -5,6 +5,7 @@
 //! Cranelift constructs SSA later. See docs/IR_CONTRACT.md for the contract.
 
 use nera_syntax::ast::{AtomId, BinOp, UnaryOp};
+use nera_syntax::span::Span;
 
 /// A compiled module in IR form.
 #[derive(Debug, Clone)]
@@ -172,8 +173,8 @@ pub enum Instruction {
     /// result = self()
     GetSelf(VarId),
 
-    /// result = spawn(mod, fun, args_list)
-    Spawn(VarId, AtomId, AtomId, Vec<VarId>),
+    /// result = spawn(mod, fun, args_list); the span is diagnostic metadata.
+    Spawn(VarId, AtomId, AtomId, Vec<VarId>, Option<Span>),
 
     /// pid ! message (result = message)
     Send(VarId, VarId, VarId),
