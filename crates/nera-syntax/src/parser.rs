@@ -1032,10 +1032,7 @@ impl<'src> Parser<'src> {
         _name: AtomId,
         name_span: Span,
     ) -> Result<FunctionClause, ParseError> {
-        let start_span = self.current_span();
-        self.expect(&Token::LParen)?;
-        let patterns = self.parse_pattern_list()?;
-        self.expect_rparen_after_args()?;
+        let (patterns, params_span) = self.parse_clause_parameters()?;
 
         // Set arity context for ?FUNCTION_ARITY (available in guard and body)
         self.current_function_arity = Some(patterns.len() as u32);
@@ -1052,11 +1049,20 @@ impl<'src> Parser<'src> {
 
         Ok(FunctionClause {
             name_span,
+            params_span,
             patterns,
             guard,
             body,
-            span: start_span.merge(end_span),
+            span: params_span.merge(end_span),
         })
+    }
+
+    fn parse_clause_parameters(&mut self) -> Result<(Vec<Pattern>, Span), ParseError> {
+        let open = self.current_span();
+        self.expect(&Token::LParen)?;
+        let patterns = self.parse_pattern_list()?;
+        self.expect_rparen_after_args()?;
+        Ok((patterns, open.merge(self.prev_span())))
     }
 }
 
@@ -2985,10 +2991,8 @@ impl<'src> Parser<'src> {
     }
 
     fn parse_fun_clause(&mut self) -> Result<FunctionClause, ParseError> {
-        let start = self.current_span();
-        self.expect(&Token::LParen)?;
-        let patterns = self.parse_pattern_list()?;
-        self.expect_rparen_after_args()?;
+        let name_span = self.current_span();
+        let (patterns, params_span) = self.parse_clause_parameters()?;
 
         let guard = if self.eat(&Token::KwWhen) {
             Some(self.parse_guard()?)
@@ -3001,11 +3005,12 @@ impl<'src> Parser<'src> {
         let end = self.prev_span();
 
         Ok(FunctionClause {
-            name_span: start,
+            name_span,
+            params_span,
             patterns,
             guard,
             body,
-            span: start.merge(end),
+            span: params_span.merge(end),
         })
     }
 
@@ -3059,10 +3064,8 @@ impl<'src> Parser<'src> {
     /// Parse a single named fun clause: `(Patterns) [when Guard] -> Body`.
     /// The name has already been consumed; we expect `(` next.
     fn parse_named_fun_clause(&mut self, _name: AtomId) -> Result<FunctionClause, ParseError> {
-        let start = self.current_span();
-        self.expect(&Token::LParen)?;
-        let patterns = self.parse_pattern_list()?;
-        self.expect_rparen_after_args()?;
+        let name_span = self.current_span();
+        let (patterns, params_span) = self.parse_clause_parameters()?;
 
         let guard = if self.eat(&Token::KwWhen) {
             Some(self.parse_guard()?)
@@ -3075,11 +3078,12 @@ impl<'src> Parser<'src> {
         let end = self.prev_span();
 
         Ok(FunctionClause {
-            name_span: start,
+            name_span,
+            params_span,
             patterns,
             guard,
             body,
-            span: start.merge(end),
+            span: params_span.merge(end),
         })
     }
 
