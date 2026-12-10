@@ -2,6 +2,14 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Byte-only binary functions reject partial bytes
+
+- `binary_to_integer/1`, `binary:at/2` and `binary:copy/1` now raise
+  `badarg` for bitstrings with a partial last byte, as on OTP 29.
+- `binary_to_integer(<<"1_0">>)` now raises `badarg` instead of returning
+  `10`. Signed decimal integers without separators still parse normally.
+- `binary_byte_arguments` checks these cases natively and on BEAM.
+
 ## `binary_to_float/1` follows OTP's float text rules
 
 - Native `erlang:binary_to_float/1` uses the same parser as `list_to_float/1`.
