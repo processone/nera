@@ -11,6 +11,7 @@ use crate::bif;
 use crate::heap::{clone_arc_from_raw, REFC_BINARY_THRESHOLD};
 use crate::process::ProcessContext;
 use crate::term::*;
+use super::convert::parse_float_text;
 use super::helpers::*;
 
 mod bit_window;
@@ -1529,29 +1530,19 @@ pub unsafe extern "C" fn nera_rt_binary_to_existing_atom(
     }
 }
 
-/// erlang:binary_to_float/1 — parse a binary string as a float.
-/// The binary must represent a valid Erlang float literal (must contain a dot).
-/// E.g. <<"3.14">> → 3.14, <<"1.0e10">> → 1.0e10.
-/// Raises `badarg` if the binary is not a valid float representation.
+/// erlang:binary_to_float/1 — read a binary with the same float text grammar
+/// as `list_to_float/1`.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_binary_to_float(ctx: *mut ProcessContext, term: u64) -> u64 {
-    let bytes = match unsafe { binary_data(ErlTerm(term)) } {
-        Some((ptr, len)) => unsafe { std::slice::from_raw_parts(ptr, len) },
-        None => return raise_error(ctx, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0),
+    let bytes = match unsafe { binary_data_bits(ErlTerm(term)) } {
+        Some((data, bits)) if bits.is_multiple_of(8) => unsafe {
+            std::slice::from_raw_parts(data, bits / 8)
+        },
+        _ => return raise_badarg(ctx),
     };
-    let s = match std::str::from_utf8(bytes) {
-        Ok(s) => s,
-        Err(_) => return raise_error(ctx, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0),
-    };
-    // Erlang requires the string to contain a decimal point (pure integers raise badarg).
-    if !s.contains('.') {
-        return raise_error(ctx, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0);
-    }
-    match s.parse::<f64>() {
-        Ok(val) if val.is_finite() => {
-            with_ctx_heap(ctx, |heap| heap.alloc_float(val).0)
-        }
-        _ => raise_error(ctx, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0),
+    match parse_float_text(bytes) {
+        Some(value) => with_ctx_heap(ctx, |heap| heap.alloc_float(value).0),
+        None => raise_badarg(ctx),
     }
 }
 
