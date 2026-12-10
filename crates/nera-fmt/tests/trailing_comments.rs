@@ -61,6 +61,48 @@ fn comment_after_a_clause_separator_stays_on_its_clause() {
     );
 }
 
+// A comment after a comma in a guard describes the test before it. It used to
+// wait for the next line break, inside a later test's call, and a second
+// format then moved that call's layout again.
+#[test]
+fn comment_after_a_guard_comma_stays_on_its_test() {
+    let expected = "f(T)
+    when element(1, T) =:= 1, %% why
+         element(2, T) =:= 2 -> ok.
+";
+    assert_eq!(
+        format(
+            "f(T) when element(1, T) =:= 1, %% why
+       element(2, T) =:= 2 ->
+    ok.
+",
+        ),
+        expected,
+    );
+    assert_unchanged(expected);
+}
+
+#[test]
+fn guard_comments_keep_their_lines_between_alternatives() {
+    assert_unchanged(
+        "kind(X)
+    when is_integer(X), X > 0; % positive integers
+         %% floats count when they are whole
+         is_float(X), X == trunc(X) -> number.
+",
+    );
+}
+
+#[test]
+fn comment_after_when_stays_before_the_first_test() {
+    assert_unchanged(
+        "handle(Msg, State)
+    when % only while connected
+         State =:= connected -> send(Msg).
+",
+    );
+}
+
 #[test]
 fn every_element_keeps_its_comment() {
     assert_unchanged(
