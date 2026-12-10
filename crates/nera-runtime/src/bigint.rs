@@ -8,6 +8,26 @@ use num_bigint::{BigInt, Sign};
 use crate::heap::ProcessHeap;
 use crate::term::*;
 
+/// Parse an optionally signed run of ASCII digits in `base` (2..=36).
+/// Validate first because `BigInt::parse_bytes` can ignore underscores.
+pub(crate) fn parse_integer_in_base(bytes: &[u8], base: u32) -> Option<BigInt> {
+    let digits = match bytes.first() {
+        Some(b'+' | b'-') => &bytes[1..],
+        _ => bytes,
+    };
+    if digits.is_empty()
+        || !digits.iter().all(|byte| match byte {
+            b'0'..=b'9' => u32::from(byte - b'0') < base,
+            b'a'..=b'z' => u32::from(byte - b'a') + 10 < base,
+            b'A'..=b'Z' => u32::from(byte - b'A') + 10 < base,
+            _ => false,
+        })
+    {
+        return None;
+    }
+    BigInt::parse_bytes(bytes, base)
+}
+
 // ---------------------------------------------------------------------------
 // Term → BigInt extraction
 // ---------------------------------------------------------------------------

@@ -2,6 +2,7 @@
 
 #![allow(unused_unsafe)]
 
+use crate::bigint::parse_integer_in_base;
 use crate::binary::BinaryData;
 use crate::binary::bit_copy::copy_bits;
 use crate::match_context::MatchContext;
@@ -941,18 +942,6 @@ pub(super) fn radix_fmt(mut val: u128, base: u32) -> String {
     }
     buf.reverse();
     String::from_utf8(buf).unwrap()
-}
-
-/// Parse an optionally signed run of ASCII digits in `base` (2..=36).
-pub(super) fn parse_integer_in_base(bytes: &[u8], base: u32) -> Option<num_bigint::BigInt> {
-    let digits = match bytes.first() { Some(b'+' | b'-') => &bytes[1..], _ => bytes };
-    if digits.is_empty() || !digits.iter().all(|byte| match byte {
-        b'0'..=b'9' => u32::from(byte - b'0') < base,
-        b'a'..=b'z' => u32::from(byte - b'a') + 10 < base,
-        b'A'..=b'Z' => u32::from(byte - b'A') + 10 < base,
-        _ => false,
-    }) { return None; }
-    num_bigint::BigInt::parse_bytes(bytes, base)
 }
 
 /// erlang:binary_to_integer/2 — parse a binary with an explicit base.
