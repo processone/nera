@@ -1,5 +1,6 @@
 -module(process_info).
 -export([test/0]).
+%% EXPECT: process_info_ok
 
 %% Tests for process_info/1 and process_info/2.
 
@@ -59,13 +60,14 @@ test() ->
     true = id(is_pid(GL)),
     {priority, normal} = process_info(self(), priority),
 
-    %% registered_name on an unnamed process: [] per OTP
-    {registered_name, []} = process_info(self(), registered_name),
+    %% OTP's single-item query must not look like a name tuple when unset.
+    [] = erlang:process_info(self(), registered_name),
 
     %% ---- List-arg /2 form ----
 
     L1 = process_info(self(), [message_queue_len, status, trap_exit]),
     [{message_queue_len, 0}, {status, running}, {trap_exit, false}] = L1,
+    [{registered_name, []}] = erlang:process_info(self(), [registered_name]),
 
     %% Empty item list → empty result
     [] = process_info(self(), []),
@@ -80,14 +82,6 @@ test() ->
     %% registered_name is omitted from /1 when unset
     false = id(lists:keyfind(registered_name, 1, Info)),
 
-    %% ---- Dead process returns undefined ----
-
-    DeadPid = spawn(fun() -> ok end),
-    %% Wait for child to exit
-    receive after 100 -> ok end,
-    undefined = process_info(DeadPid, message_queue_len),
-    undefined = process_info(DeadPid),
-
     %% ---- Unknown item raises badarg ----
 
     try process_info(self(), totally_bogus_item) of
@@ -99,7 +93,7 @@ test() ->
     %% ---- Query another live process ----
 
     Parent = self(),
-    Pid = spawn(fun() ->
+    {Pid, Ref} = spawn_monitor(fun() ->
         Parent ! id(ready),
         receive
             check -> Parent ! id(checked)
@@ -107,13 +101,33 @@ test() ->
         end
     end),
     ready = receive R -> R after 5000 -> timeout end,
-    %% Target is alive but has nothing queued (consumed by worker loop)
-    {message_queue_len, _} = process_info(Pid, message_queue_len),
-    %% Can query info items on another process
-    {links, _} = process_info(Pid, links),
+    {message_queue_len, 0} = process_info(Pid, message_queue_len),
+    {links, []} = process_info(Pid, links),
+    [] = erlang:process_info(Pid, registered_name),
+    true = register(process_info_worker, Pid),
+    {registered_name, process_info_worker} = erlang:process_info(Pid, registered_name),
     Pid ! id(check),
-    receive after 50 -> ok end,
     checked = receive R2 -> R2 after 5000 -> timeout end,
+    receive
+        {'DOWN', Ref, process, Pid, normal} -> ok
+    after 5000 -> erlang:error(worker_exit_timeout)
+    end,
+    %% Nera sends DOWN before removing the process table entry. Observe
+    %% removal separately so the assertions below only test a retired PID.
+    await_removal(Pid, erlang:monotonic_time(millisecond) + 5000),
+    undefined = process_info(Pid, message_queue_len),
+    undefined = erlang:process_info(Pid, registered_name),
+    undefined = process_info(Pid),
 
-    io:format("ok~n"),
+    io:format("process_info_ok~n"),
     ok.
+
+await_removal(Pid, Deadline) ->
+    case erlang:process_info(Pid, status) of
+        undefined -> ok;
+        {status, exiting} ->
+            case erlang:monotonic_time(millisecond) < Deadline of
+                true -> await_removal(Pid, Deadline);
+                false -> erlang:error(process_removal_timeout)
+            end
+    end.
