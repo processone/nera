@@ -67,7 +67,7 @@ spawn_server(Mod, Args, Link, MaybeName) ->
                             SpawnOpts),
     receive
         {ack, Ref, ok} ->
-            demonitor_flush(MRef),
+            erlang:demonitor(MRef, [flush]),
             {ok, Pid};
         {nack, Ref, Return} ->
             %% The server exits normally right after this answer.
@@ -154,10 +154,6 @@ unregister_name(Name) ->
 
 loop_parent(Parent, true) -> Parent;
 loop_parent(_Starter, false) -> self().
-
-demonitor_flush(MRef) ->
-    demonitor(MRef),
-    receive {'DOWN', MRef, process, _, _} -> ok after 0 -> ok end.
 
 %% A caller that traps exits gets {'EXIT', Pid, Reason} through the link before
 %% the 'DOWN' message; consume it, as OTP's proc_lib does.
@@ -316,17 +312,20 @@ call(ServerRef, Request, Timeout, Args) ->
         Resolved -> Resolved
     end,
     Ref = monitor(process, Pid),
-    Pid ! {'$gen_call', {self(), Ref}, Request},
+    %% The callback holds the reply tag, and the flush below takes any
+    %% five-tuple with the monitor reference second, so the two must differ.
+    Tag = make_ref(),
+    Pid ! {'$gen_call', {self(), Tag}, Request},
     receive
-        {Ref, Reply} ->
+        {Tag, Reply} ->
             %% A server that stops right after replying may already have sent
             %% 'DOWN'; drop it, as OTP does.
-            demonitor_flush(Ref),
+            erlang:demonitor(Ref, [flush]),
             Reply;
         {'DOWN', Ref, process, _Pid, Reason} ->
             exit({Reason, {?MODULE, call, Args}})
     after Timeout ->
-        demonitor_flush(Ref),
+        erlang:demonitor(Ref, [flush]),
         exit({timeout, {?MODULE, call, Args}})
     end.
 

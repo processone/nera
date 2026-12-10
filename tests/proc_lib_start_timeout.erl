@@ -36,6 +36,7 @@ test() ->
         in_caller(true, fun() ->
             {ok, Child} = proc_lib:start_link(?MODULE, init, [self(), ack], Timeout, []),
             true = is_process_alive(Child),
+            {monitors, []} = process_info(self(), monitors),
             Child ! stop,
             receive {'EXIT', Child, normal} -> ok
             after 5000 -> error(link_not_preserved)

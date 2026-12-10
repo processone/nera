@@ -104,6 +104,8 @@ test() ->
     %% A name that is already registered: init/1 is not run.
     {ok, Sup} = supervisor:start_link({local, supervisor_init_crash_name},
                                       ?MODULE, {sup, ok}),
+    true = is_process_alive(Sup),
+    {monitors, []} = process_info(self(), monitors),
     {error, {already_started, Sup}} =
         supervisor:start_link({local, supervisor_init_crash_name}, ?MODULE,
                               {sup, error}),
