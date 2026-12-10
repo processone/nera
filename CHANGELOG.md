@@ -2,6 +2,21 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Formatter keeps parentheses around comparisons, `#` bases and `!` targets
+
+- `nera fmt` now keeps the parentheses around a comparison used as an operand
+  of another comparison, as in `(A < B) =:= (C < D)`. Previously it printed
+  `A < B =:= (C < D)`, which `erlc` rejects, because comparisons do not
+  associate.
+- The expression before a map update, record update or record access keeps
+  its parentheses unless `erlc` accepts it bare, such as a variable, a literal
+  or an update of the same kind. Previously the formatter printed
+  `id(X)#{a => 1}` and `#{}#r{a = 1}`, which `erlc` rejects, and turned
+  `(A + B)#{a => 1}` into `A + B#{a => 1}`, which updates `B` instead.
+- A match, send or `catch` used as the target of `!` keeps its parentheses, so
+  `(A = B) ! M` no longer becomes `A = B ! M`, which sends to `B` and matches
+  `A` against the message.
+
 ## A catch reason repeating its class name is a comparison
 
 - In `catch C:C -> a; _:_ -> b`, the reason `C` compares against the class
