@@ -278,6 +278,10 @@ process_info items supported: `registered_name`, `message_queue_len`,
 `group_leader` (stored leader, inherited on spawn), `priority` (`normal` or
 `low`). Unknown items raise `badarg`; a dead pid returns `undefined`.
 
+For a live unnamed process, `process_info(Pid, registered_name)` returns `[]`,
+`process_info(Pid, [registered_name])` returns `[{registered_name, []}]`, and
+`process_info(Pid)` omits `registered_name`.
+
 `current_stacktrace` limitation: `process_info(self(), current_stacktrace)`
 reads the caller's current compact call stack, innermost frame first. For another
 live process, `process_info(Pid, current_stacktrace)` instead reads the target's

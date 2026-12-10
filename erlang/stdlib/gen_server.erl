@@ -219,8 +219,6 @@ bad_return(Mod, Reason, Msg, State) ->
       [server_name(), Msg, State, Reason]),
     exit(Reason).
 
-%% Natively an unregistered process gets {registered_name, []} rather than
-%% BEAM's [], so only an atom is a name.
 server_name() ->
     case process_info(self(), registered_name) of
         {registered_name, Name} when is_atom(Name) -> Name;
