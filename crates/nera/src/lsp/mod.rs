@@ -250,7 +250,9 @@ impl NeraBackend {
             .unwrap_or_else(|_| std::path::PathBuf::from(uri.path()));
 
         let project_root = self.project_root_for(Some(&file_path));
-        let includes = project_root.as_ref().and_then(|root| self.includes.get(root));
+        // A file outside any project shares its folder's settings with its checks.
+        let includes = project_root.as_deref().or_else(|| file_path.parent())
+            .and_then(|root| self.includes.get(root));
         let mut preproc = Preprocessor::new(source, &file_path);
         if let Some(includes) = includes {
             includes.configure(&mut preproc);
@@ -364,14 +366,18 @@ impl NeraBackend {
                         };
                         let revision = self.diag_cache.lock().unwrap().start_check();
                         let file = input.clone();
-                        let Ok((diagnostics, checked_uris)) =
+                        let Ok(result) =
                             tokio::task::spawn_blocking(move || check::check_single_file(&file, open_source)).await
                         else { return };
                         let _publish = self.publish_lock.lock().await;
+                        let folder = input.parent().map(Path::to_path_buf);
                         let updated = self.diag_cache.lock().unwrap().replace_full(
-                            input, diagnostics, checked_uris, generation, revision,
+                            input, result.diagnostics, result.checked, generation, revision,
                         );
                         if let Some(updated) = updated {
+                            if let Some((folder, includes)) = folder.zip(result.includes) {
+                                self.includes.refresh(folder, includes);
+                            }
                             publish_results(&self.client, updated).await;
                             break;
                         }
@@ -452,7 +458,9 @@ impl NeraBackend {
             let includes = self.includes.clone();
             let Ok(reports) = tokio::task::spawn_blocking(move || {
                 check::check_single_file_from_source(&file, &text, || {
-                    project.as_deref().and_then(|root| includes.discover(root))
+                    // Outside a project, the full check keeps its settings under the file's folder.
+                    let path = file.to_file_path().ok();
+                    includes.discover(project.as_deref().or_else(|| path.as_deref()?.parent())?)
                 })
             }).await else { return };
             let _publish = self.publish_lock.lock().await;

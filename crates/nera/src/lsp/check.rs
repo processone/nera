@@ -746,14 +746,15 @@ fn configure_check_includes(
     }
 }
 
-/// Check a single file when no project is found.
-pub(crate) fn check_single_file(
-    file_path: &Path,
-    open_source: Option<String>,
-) -> (SourceDiagnostics, Vec<Url>) {
-    let mut diagnostics = SourceDiagnostics::new();
-    let mut checked_uris: Vec<Url> = Vec::new();
+pub(crate) struct SingleFileCheck {
+    pub(crate) diagnostics: SourceDiagnostics,
+    pub(crate) checked: Vec<Url>,
+    /// Settings discovered for the file's folder, which stands in for a project root.
+    pub(crate) includes: Option<ProjectIncludes>,
+}
 
+/// Check a single file when no project is found.
+pub(crate) fn check_single_file(file_path: &Path, open_source: Option<String>) -> SingleFileCheck {
     let abs_path = if file_path.is_absolute() {
         file_path.to_path_buf()
     } else {
@@ -761,15 +762,29 @@ pub(crate) fn check_single_file(
             .unwrap_or_default()
             .join(file_path)
     };
+    // The folder stands in for a project root, so the file sees the selected
+    // OTP installation's release and library headers, as `nera build` does.
+    let includes = abs_path.parent().and_then(discover_project_includes);
+    let (diagnostics, checked) = check_file_alone(&abs_path, open_source, includes.as_ref());
+    SingleFileCheck { diagnostics, checked, includes }
+}
 
-    let uri = match Url::from_file_path(&abs_path) {
+fn check_file_alone(
+    abs_path: &Path,
+    open_source: Option<String>,
+    includes: Option<&ProjectIncludes>,
+) -> (SourceDiagnostics, Vec<Url>) {
+    let mut diagnostics = SourceDiagnostics::new();
+    let mut checked_uris: Vec<Url> = Vec::new();
+
+    let uri = match Url::from_file_path(abs_path) {
         Ok(u) => u,
         Err(_) => return (diagnostics, checked_uris),
     };
     checked_uris.push(uri.clone());
 
     let using_disk = open_source.is_none();
-    let source = match open_source.map_or_else(|| std::fs::read_to_string(&abs_path), Ok) {
+    let source = match open_source.map_or_else(|| std::fs::read_to_string(abs_path), Ok) {
         Ok(s) => s,
         Err(e) => {
             diagnostics.reports.entry(uri).or_default().push(SourceDiagnostic {
@@ -787,7 +802,7 @@ pub(crate) fn check_single_file(
     };
 
     if using_disk {
-        diagnostics.record_read(&abs_path, Some(nera_syntax::source_map::source_fingerprint(&source)));
+        diagnostics.record_read(abs_path, Some(nera_syntax::source_map::source_fingerprint(&source)));
     }
     let display_path = abs_path.to_string_lossy().to_string();
     let project_root = abs_path.parent().unwrap_or(Path::new("/"));
@@ -819,8 +834,8 @@ pub(crate) fn check_single_file(
     };
 
     // Preprocess
-    let mut preproc = Preprocessor::new(&source, &abs_path);
-    configure_check_includes(&mut preproc, project_root, None);
+    let mut preproc = Preprocessor::new(&source, abs_path);
+    configure_check_includes(&mut preproc, project_root, includes);
     let processed = preproc.process(tokens);
     diagnostics.record_missing(preproc.missing_includes(), project_root);
     let (combined_source, segments) = preproc.take_combined_source_and_segments();
