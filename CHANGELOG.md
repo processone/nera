@@ -41,6 +41,14 @@ All notable milestones for the nera project are documented in this file.
 - The same files also resolve `-include_lib` headers from OTP applications,
   such as `stdlib/include/assert.hrl`, instead of reporting them unreadable.
 
+## Undefined functions no longer look like unavailable modules
+
+- `nera build`, `nera check`, and the language server name the missing
+  function and arity when a module is available. For example, a call to
+  `lists:suffix/1` reports that the function is not defined, even though
+  `lists:suffix/2` is available. Calls to unavailable modules and private
+  functions still get distinct diagnostics.
+
 ## `lists:usort/2`, `merge/2,3`, `keymerge/3` and `ukeysort/2` build natively
 
 - A module calling `lists:usort/2`, `lists:merge/2`, `lists:merge/3`,

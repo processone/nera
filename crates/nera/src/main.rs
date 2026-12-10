@@ -1288,6 +1288,29 @@ struct CheckResult {
     warning_count: usize,
 }
 
+fn unresolved_call_diagnostic(call: &nera_ir::validate::UnresolvedCall) -> Diagnostic {
+    use nera_ir::validate::UnresolvedKind;
+
+    let module = &call.target_module;
+    let function = if call.arity == u32::MAX {
+        call.target_function.clone()
+    } else {
+        format!("{}/{}", call.target_function, call.arity)
+    };
+    let target = format!("{module}:{function}");
+    match call.kind {
+        UnresolvedKind::ModuleUnavailable => {
+            Diagnostic::error(format!("unresolved function `{target}`"))
+                .with_label(format!("module `{module}` is not available"))
+        }
+        UnresolvedKind::NotDefined => Diagnostic::error(format!("function `{target}` is not defined")),
+        UnresolvedKind::NotExported => {
+            Diagnostic::error(format!("function `{target}` is not exported"))
+                .with_label(format!("add `{function}` to -export([...]) in module `{module}`"))
+        }
+    }
+}
+
 fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
     use string_interner::{DefaultStringInterner, Symbol};
     use nera_syntax::ast::AtomId;
@@ -1622,7 +1645,7 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
         if opts.defer_undefined {
             // Undefined remote targets already dispatch through runtime apply.
             // Keep private functions rejected: the runtime registry is not an export table.
-            unresolved.retain(|call| call.kind != nera_ir::validate::UnresolvedKind::NotDefined);
+            unresolved.retain(|call| call.kind == nera_ir::validate::UnresolvedKind::NotExported);
         }
         if !unresolved.is_empty() {
             // Build module name → (AST, MultiSourceMap) lookup for rich diagnostics.
@@ -1637,45 +1660,7 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
                     .collect();
 
             for u in &unresolved {
-                use nera_ir::validate::UnresolvedKind;
-
-                let (msg, label) = match u.kind {
-                    UnresolvedKind::NotExported => {
-                        let msg = if u.arity == u32::MAX {
-                            format!(
-                                "function `{}:{}` is not exported",
-                                u.target_module, u.target_function,
-                            )
-                        } else {
-                            format!(
-                                "function `{}:{}/{}` is not exported",
-                                u.target_module, u.target_function, u.arity,
-                            )
-                        };
-                        let label = if u.arity == u32::MAX {
-                            format!("add `{}` to -export([...]) in module `{}`", u.target_function, u.target_module)
-                        } else {
-                            format!("add `{}/{}` to -export([...]) in module `{}`", u.target_function, u.arity, u.target_module)
-                        };
-                        (msg, label)
-                    }
-                    UnresolvedKind::NotDefined => {
-                        let msg = if u.arity == u32::MAX {
-                            format!(
-                                "unresolved function `{}:{}`",
-                                u.target_module, u.target_function,
-                            )
-                        } else {
-                            format!(
-                                "unresolved function `{}:{}/{}`",
-                                u.target_module, u.target_function, u.arity,
-                            )
-                        };
-                        let label = format!("module `{}` is not available", u.target_module);
-                        (msg, label)
-                    }
-                };
-
+                let mut diagnostic = unresolved_call_diagnostic(u);
                 if let Some((ast_mod, multi_sm)) = module_sources.get(&u.caller_module) {
                     if let Some(span) = nera_ir::validate::find_call_site(
                         ast_mod,
@@ -1684,14 +1669,13 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
                         &u.target_function,
                         u.arity,
                     ) {
-                        Diagnostic::error_at(&msg, span)
-                            .with_label(label)
-                            .emit_multi(multi_sm);
+                        diagnostic.span = Some(span);
+                        diagnostic.emit_multi(multi_sm);
                         continue;
                     }
                 }
                 // Fallback: no source context available
-                eprintln!("error: {} (in module {})", msg, u.caller_module);
+                eprintln!("error: {} (in module {})", diagnostic.message, u.caller_module);
             }
             return Err(make_summary(unresolved.len(), total_warnings).into());
         }

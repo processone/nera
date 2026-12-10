@@ -539,33 +539,6 @@ pub(crate) fn check_project_sources(
                 .collect();
 
         for u in &unresolved {
-            use nera_ir::validate::UnresolvedKind;
-
-            let (msg, label) = match u.kind {
-                UnresolvedKind::NotExported => {
-                    let msg = if u.arity == u32::MAX {
-                        format!("function `{}:{}` is not exported", u.target_module, u.target_function)
-                    } else {
-                        format!("function `{}:{}/{}` is not exported", u.target_module, u.target_function, u.arity)
-                    };
-                    let label = if u.arity == u32::MAX {
-                        format!("add `{}` to -export([...]) in module `{}`", u.target_function, u.target_module)
-                    } else {
-                        format!("add `{}/{}` to -export([...]) in module `{}`", u.target_function, u.arity, u.target_module)
-                    };
-                    (msg, label)
-                }
-                UnresolvedKind::NotDefined => {
-                    let msg = if u.arity == u32::MAX {
-                        format!("unresolved function `{}:{}`", u.target_module, u.target_function)
-                    } else {
-                        format!("unresolved function `{}:{}/{}`", u.target_module, u.target_function, u.arity)
-                    };
-                    let label = format!("module `{}` is not available", u.target_module);
-                    (msg, label)
-                }
-            };
-
             if let Some((ast_mod, multi_sm)) = module_sources.get(&u.caller_module) {
                 if let Some(span) = nera_ir::validate::find_call_site(
                     ast_mod,
@@ -574,7 +547,8 @@ pub(crate) fn check_project_sources(
                     &u.target_function,
                     u.arity,
                 ) {
-                    let diag = NeraDiagnostic::error_at(&msg, span).with_label(label);
+                    let mut diag = crate::unresolved_call_diagnostic(u);
+                    diag.span = Some(span);
                     if let Some(fd) = convert_diagnostic(&diag, multi_sm, root_path) {
                         fd.record(&mut diagnostics);
                     }
@@ -1104,6 +1078,29 @@ mod tests {
             !diags.reports.is_empty(),
             "expected diagnostics when parsing a term as .erl"
         );
+    }
+
+    /// A missing function should identify the target without treating its module as absent.
+    #[test]
+    fn project_check_reports_undefined_function_in_available_module() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join("src")).unwrap();
+        let module = root.join("src/path_filter.erl");
+        std::fs::write(
+            &module,
+            "-module(path_filter).\n-export([matches/2, by_suffix/2]).\n\
+             matches(Suffix, Path) -> lists:suffix(Suffix, Path).\n\
+             by_suffix(Suffix, Paths) -> lists:has_suffix(Suffix, Paths).\n",
+        )
+        .unwrap();
+        let (diagnostics, ..) = check_for_lsp(root, &Mutex::default(), &Mutex::default());
+        let uri = Url::from_file_path(module).unwrap();
+        let items = &diagnostics[&uri];
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].severity, Some(DiagnosticSeverity::ERROR));
+        assert_eq!(items[0].range.start.line, 3);
+        assert_eq!(items[0].message, "function `lists:has_suffix/2` is not defined");
     }
 
     #[test]
