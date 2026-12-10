@@ -2,6 +2,12 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `nera check` lists exported-variable warnings in name order
+
+- When one branching expression exports several variables that are used later,
+  `nera check` lists their warnings by variable name. The warnings and their
+  locations are unchanged, so the order no longer adds noise to diffs between runs.
+
 ## `nera fmt` keeps standalone comments between clause parameters
 
 - A comment on its own line between parameters of a function or `fun`
