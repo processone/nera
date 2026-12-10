@@ -43,6 +43,12 @@ All notable milestones for the nera project are documented in this file.
   values of an update are still computed before the check.
 - The `record_badrecord` fixture checks this natively and on BEAM.
 
+## `lists:prefix/2` builds natively
+
+- Native builds can use `lists:prefix/2` to discover exported `prop_` functions.
+  The function uses OTP's exact term equality and stops without walking the
+  remaining list after a mismatch or a complete prefix.
+
 ## Formatter keeps a comment between guard tests on its line
 
 - `nera fmt` now keeps a comment written after a `,` or `;` in a guard at the

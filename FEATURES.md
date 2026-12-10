@@ -458,6 +458,7 @@ functions as compiled Erlang in `erlang/stdlib/lists.erl`.
 | keysearch/3       | ✅      | BIF; same argument checks as keyfind/3 |
 | append/1          | ✅      | BIF                 |
 | join/2            | ✅      | Erlang stdlib; preserves separator terms |
+| prefix/2          | ✅      | Erlang stdlib; exact element equality and OTP's short-circuiting on improper lists |
 | suffix/2          | ✅      | Exact suffix equality, including nested integer/float distinctions |
 | last/1            | ✅      | BIF                 |
 | nth/2             | ✅      | BIF                 |
