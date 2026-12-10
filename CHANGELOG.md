@@ -2,6 +2,11 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `nera fmt` keeps standalone comments between clause parameters
+
+- A comment on its own line between parameters of a function or `fun`
+  clause stays between those parameters instead of moving into the body.
+
 ## `nera lsp` checks every Cowlib module without crashing
 
 - A module whose included header defines functions, such as Cowlib's

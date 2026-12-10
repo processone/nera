@@ -26,7 +26,7 @@ pub(crate) fn add_exports_info(module: &mut Module, atoms: &mut DefaultStringInt
     let exports_value = entries.into_iter().rev().fold(Expr::Nil(span), |tail, head|
         Expr::Cons(Box::new(head), Box::new(tail), span));
     let clause = |pattern, value| FunctionClause {
-        name_span: span, patterns: vec![pattern], guard: None, body: vec![value], span,
+        name_span: span, params_span: span, patterns: vec![pattern], guard: None, body: vec![value], span,
     };
     module.functions.push(Function {
         name: info, name_span: span, arity: 1, span,

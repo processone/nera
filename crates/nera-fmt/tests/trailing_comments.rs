@@ -103,6 +103,60 @@ fn comment_after_when_stays_before_the_first_test() {
     );
 }
 
+fn assert_comment_between_parameters(source: &str, before: &str, comment: &str, after: &str) {
+    let output = format(source);
+    let lines: Vec<_> = output.lines().map(str::trim).collect();
+    assert!(
+        lines.windows(3).any(|lines| lines[0].ends_with(before)
+            && lines[1] == comment
+            && lines[2].starts_with(after)),
+        "expected {comment} on its own line between {before} and {after}:\n{output}"
+    );
+    assert_unchanged(&output);
+}
+
+// A standalone comment between clause parameters describes the head, not
+// the guard or body that happens to be formatted next.
+#[test]
+fn standalone_comment_between_function_parameters_stays_in_the_head() {
+    assert_comment_between_parameters(
+        "params(A,
+       %% B is optional
+       B) -> {A, B}.\n",
+        "A,",
+        "%% B is optional",
+        "B",
+    );
+}
+
+#[test]
+fn standalone_comment_between_anonymous_fun_parameters_stays_in_the_head() {
+    assert_comment_between_parameters(
+        "pair_builder() ->
+    fun(Key,
+        %% Value comes from the cache
+        Value) -> {Key, Value} end.\n",
+        "Key,",
+        "%% Value comes from the cache",
+        "Value",
+    );
+}
+
+#[test]
+fn standalone_comment_between_named_fun_parameters_stays_in_the_head() {
+    assert_comment_between_parameters(
+        "counter() ->
+    fun Step(Total, 0) -> Total;
+        Step(Total,
+             %% Steps remaining
+             Left) when Left > 0 -> Step(Total + 1, Left - 1)
+    end.\n",
+        "Total,",
+        "%% Steps remaining",
+        "Left",
+    );
+}
+
 #[test]
 fn every_element_keeps_its_comment() {
     assert_unchanged(
