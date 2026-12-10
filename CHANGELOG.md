@@ -2,6 +2,13 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `demonitor/2` honors `flush` and `info`
+
+- `[flush]` removes a queued `'DOWN'` notification for the given reference
+  without disturbing other messages. `[info]` returns `false` if no active
+  monitor was removed. The options can be combined, and invalid option
+  lists raise `badarg`, as on BEAM.
+
 ## `lists:sort/1` and `lists:sort/2` keep equal elements in input order
 
 - `lists:sort/1` and `lists:sort/2` are now stable, as on BEAM: elements
