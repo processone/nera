@@ -2,6 +2,14 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `nera fmt` formats a `maybe` body that starts with a macro
+
+- `nera fmt` now formats a function whose `maybe` body starts with a macro,
+  such as `maybe ?M(1) end` or `maybe ?READY ?= Reply, ready end`, and keeps
+  the macro as written. Previously, the formatter read `maybe` as an atom
+  before the unexpanded `?`, failed to parse the function and left it
+  unchanged. Building such code already worked and is unchanged.
+
 ## Types named in spec arguments and record fields count as used
 
 - `nera check` and `nera build` no longer warn that a type is unused when a
