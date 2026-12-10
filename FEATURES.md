@@ -234,7 +234,7 @@ Maintainers with OTP 29.0.4 installed can verify the catalogue with
 | append_element/2    | ✅      |                       |
 | integer_to_binary/1,2 | ✅    | Base 2..36 for /2     |
 | binary_to_integer/1,2 | ✅      |                       |
-| binary_to_float/1   | ✅      |                       |
+| binary_to_float/1   | ✅      | Same float text grammar as `list_to_float/1`: `.` or `,` radix, stops at NUL; partial-byte bitstrings raise `badarg` |
 | list_to_binary/1    | ✅      |                       |
 | bitstring_to_list/1 | ✅      | Full bytes plus an optional short bitstring tail |
 | crypto:hash/2       | ✅      | md5, sha, sha224, sha256, sha384, sha512 over iodata; other types badarg (plain, not OTP's `{badarg, Where, Text}`); direct, apply and fun calls |

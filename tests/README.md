@@ -80,6 +80,24 @@ raise `badarg` without sending. Run the same fixture on non-distributed BEAM
 (OTP 28 or later) with `erlc` and `bif_send:test/0`; both engines must print
 `bif_send_ok`.
 
+## Binary float text regression
+
+`nera test binary_to_float_text` checks OTP 29's `binary_to_float/1` rules
+for radix digits, comma radix, text ending at a NUL and non-binary inputs.
+On BEAM OTP 29, run the same fixture:
+
+```sh
+(
+  set -e
+  beam_dir=$(mktemp -d)
+  trap 'rm -r "$beam_dir"' EXIT
+  erlc -o "$beam_dir" tests/binary_to_float_text.erl
+  erl -noshell -pa "$beam_dir" -eval 'ok = binary_to_float_text:test(), halt().'
+)
+```
+
+Both engines must print `binary_to_float_text_ok`.
+
 ## Focused runtime contracts
 
 The [runtime contract index](../docs/RUNTIME_CONTRACTS.md) names the semantic
@@ -184,6 +202,7 @@ These are automatically skipped by the runner and show up as SKIP in output.
 | `float_conversion_badarg.erl` | `float/1` of an integer that rounds beyond the float range and `binary_to_term/1` of an encoded infinite or NaN float raise `badarg`: direct, `apply` and fun reference calls, guards, inside a list and in an uncaught process; conversions at the edge of the float range unchanged; also run on BEAM | Table-driven |
 | `float_bigint_rounding.erl` | `float/1`, guards, float arithmetic, `math:pow/2` and `/float` segments round a big integer just above or exactly halfway between two floats to the nearest float, ties to even, including set bits in the third 64-bit word or below and 65-bit integers: direct, `erlang:`, `apply` and fun reference calls; also run on BEAM | Table-driven |
 | `list_to_float_text.erl` | `list_to_float/1` reads BEAM's float text: signs, `.` and `,` radixes, exponents, the edges of the float range, underflow to zero, signed zero, long digits against long exponents, text ending at a NUL and `float_to_list/1,2` output; other text, digits beyond the float range before a `,` radix, non-byte elements, improper lists and non-lists raise `badarg`: direct, `apply` and fun reference calls and an uncaught process; also run on BEAM | Table-driven |
+| `binary_to_float_text.erl` | `binary_to_float/1` reads BEAM's float text, including comma radix and text ending at a NUL; tests binary slices, partial bytes, bad grammar, overflow and signed underflow on Nera and BEAM | Table-driven |
 | `float_literal_out_of_range.erl` | Reject a float literal beyond the float range with OTP's `illegal float` message | (compile error) |
 | `base_n_integer.erl`   | Base-N integer literals (16#FF, 2#101) | ~8         |
 | `number_separators.erl` | Decimal/base-N/big integer and float separators, macros, patterns and binaries | 11 |
