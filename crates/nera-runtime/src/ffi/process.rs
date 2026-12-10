@@ -1340,19 +1340,25 @@ unsafe fn gather_process_info_snapshot(
         let sched = scheduler?;
         let arc = sched.process_table.get(&target_pid).map(|r| r.clone())?;
         let proc = arc.lock_for_runtime();
-        let mut snapshot = snapshot_remote_process(&proc, copy_messages, copy_dictionary);
+        let mut snapshot = snapshot_remote_process(&proc, copy_messages, copy_dictionary)?;
         snapshot.group_leader = arc.group_leader();
         Some(snapshot)
     })
 }
 
 #[inline]
-fn snapshot_remote_process(proc: &Process, copy_messages: bool, copy_dictionary: bool) -> ProcInfoSnapshot {
+fn snapshot_remote_process(
+    proc: &Process,
+    copy_messages: bool,
+    copy_dictionary: bool,
+) -> Option<ProcInfoSnapshot> {
+    use crate::process::ProcessStatus;
+
     let status = match proc.status() {
-        crate::process::ProcessStatus::Ready => "running",
-        crate::process::ProcessStatus::Running => "running",
-        crate::process::ProcessStatus::Waiting => "waiting",
-        crate::process::ProcessStatus::Exited => "exiting",
+        ProcessStatus::Ready | ProcessStatus::Running => "running",
+        ProcessStatus::Waiting => "waiting",
+        // A monitor can receive DOWN before cleanup removes this entry.
+        ProcessStatus::Exited => return None,
     };
     let mut source_heap = None;
     let mut copy = |term: ErlTerm| {
@@ -1369,7 +1375,7 @@ fn snapshot_remote_process(proc: &Process, copy_messages: bool, copy_dictionary:
     let dictionary = if copy_dictionary {
         proc.dictionary.iter().map(|&(key, value)| (copy(key), copy(value))).collect()
     } else { Vec::new() };
-    ProcInfoSnapshot {
+    Some(ProcInfoSnapshot {
         source_heap,
         group_leader: proc.id,
         low_priority: proc.otp.low_priority,
@@ -1385,7 +1391,7 @@ fn snapshot_remote_process(proc: &Process, copy_messages: bool, copy_dictionary:
         heap_bytes: proc.heap.bytes_allocated(),
         dictionary,
         stacktrace: proc.exception_trace.clone(),
-    }
+    })
 }
 
 /// Build the value side of `{Item, Value}` for one item. Returns `None`
@@ -1394,7 +1400,6 @@ fn build_process_info_value(
     heap: &mut ProcessHeap,
     item_name: &str,
     snap: &ProcInfoSnapshot,
-    _target_pid: crate::process::ProcessId,
 ) -> Option<ErlTerm> {
     use crate::atom_table::{ATOM_FALSE, ATOM_NORMAL, ATOM_PROCESS, ATOM_TRUE};
     let atom_table = crate::atom_table::global_atom_table();
@@ -1476,32 +1481,53 @@ fn build_process_info_value(
     })
 }
 
-/// Select only requested term graphs; scalar introspection should not copy a mailbox.
-unsafe fn snapshot_term_fields(mut items: ErlTerm) -> (bool, bool) {
-    static FIELD_ATOMS: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
-    let &(messages_id, dictionary_id) = FIELD_ATOMS.get_or_init(|| {
-        let atoms = global_atom_table();
-        (atoms.intern("messages"), atoms.intern("dictionary"))
-    });
-    let mut messages = false;
-    let mut dictionary = false;
-    loop {
-        let item = if let Some(ptr) = items.as_cons_ptr() {
-            // SAFETY: the FFI caller keeps the item list live and immutable.
-            let cell = unsafe { &*ptr };
-            items = cell.tail;
-            cell.head
-        } else {
-            let item = items;
-            items = ErlTerm::nil();
-            item
-        };
-        if let Some(id) = item.as_atom_id() {
-            messages |= id == messages_id;
-            dictionary |= id == dictionary_id;
-        }
-        if items.is_nil() { return (messages, dictionary); }
+const PROCESS_INFO_ITEMS: &[&str] = &[
+    "registered_name",
+    "message_queue_len",
+    "messages",
+    "links",
+    "monitors",
+    "monitored_by",
+    "trap_exit",
+    "status",
+    "reductions",
+    "heap_size",
+    "memory",
+    "dictionary",
+    "current_stacktrace",
+    "group_leader",
+    "priority",
+];
+
+struct ProcessInfoKey {
+    atom: ErlTerm,
+    name: &'static str,
+}
+
+fn resolve_process_info_key(atom: ErlTerm) -> Option<ProcessInfoKey> {
+    let name = global_atom_table().resolve(atom.as_atom_id()?)?;
+    let name = PROCESS_INFO_ITEMS.iter().copied().find(|&item| item == name)?;
+    Some(ProcessInfoKey { atom, name })
+}
+
+enum ProcessInfoQuery {
+    Scalar(ProcessInfoKey),
+    List(Vec<ProcessInfoKey>),
+}
+
+unsafe fn parse_process_info_query(mut term: ErlTerm) -> Option<ProcessInfoQuery> {
+    if !(term.is_nil() || term.is_cons()) {
+        return resolve_process_info_key(term).map(ProcessInfoQuery::Scalar);
     }
+
+    let mut keys = Vec::new();
+    while let Some(ptr) = term.as_cons_ptr() {
+        // SAFETY: the FFI caller keeps the item list live and immutable.
+        let cell = unsafe { &*ptr };
+        keys.push(resolve_process_info_key(cell.head)?);
+        term = cell.tail;
+    }
+    term.is_nil().then_some(ProcessInfoQuery::List(keys))
 }
 
 /// `process_info(Pid, Item)` or `process_info(Pid, [Item, ...])`.
@@ -1509,114 +1535,53 @@ unsafe fn snapshot_term_fields(mut items: ErlTerm) -> (bool, bool) {
 /// - Returns `{Item, Value}` for a single item, except that `registered_name`
 ///   returns `[]` for a live unnamed process.
 /// - Returns a list of `{Item, Value}` when called with a list of items.
-/// - Returns `undefined` if the process is dead or unknown.
-/// - Raises `badarg` if `Pid` is not a pid, or if any `Item` is not a
-///   recognised atom.
+/// - Returns `undefined` if the process is dead or unknown and the query is valid.
+/// - Raises `badarg` if `Pid` is not a pid or the item specification is invalid.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_process_info(ctx: *mut ProcessContext, pid_term: u64, item: u64) -> u64 {
     use crate::atom_table::ATOM_UNDEFINED;
 
-    let pid_erl = ErlTerm(pid_term);
-    let item_erl = ErlTerm(item);
-
-    let target_pid = match pid_erl.as_pid_id() {
-        Some(id) => id,
-        None => return raise_badarg(ctx),
+    let Some(target_pid) = ErlTerm(pid_term).as_pid_id() else {
+        return raise_badarg(ctx);
     };
-
-    let atom_table = crate::atom_table::global_atom_table();
-
-    // Gather under the source lock, copying only requested term graphs.
-    // Reuse the scalar name during result construction instead of resolving it twice.
-    let scalar_name = item_erl.as_atom_id().and_then(|id| atom_table.resolve(id));
-    let (copy_messages, copy_dictionary) = if let Some(name) = scalar_name.as_deref() {
-        (name == "messages", name == "dictionary")
-    } else {
-        unsafe { snapshot_term_fields(item_erl) }
+    // Invalid items are errors even if the target has already exited.
+    let Some(query) = (unsafe { parse_process_info_query(ErlTerm(item)) }) else {
+        return raise_badarg(ctx);
     };
-    let mut snap = match unsafe { gather_process_info_snapshot(ctx, target_pid, copy_messages, copy_dictionary) } {
-        Some(s) => s,
-        None => return ErlTerm::atom(ATOM_UNDEFINED).0,
+    let keys = match &query {
+        ProcessInfoQuery::Scalar(key) => std::slice::from_ref(key),
+        ProcessInfoQuery::List(keys) => keys.as_slice(),
     };
-
-    // Decide list-arg vs single-atom form.
-    if item_erl.is_nil() {
-        // process_info(Pid, []) → []
-        return ErlTerm::nil().0;
-    }
-
-    if item_erl.is_cons() {
-        // Walk the list, resolving atom names first so we can bail out with
-        // badarg without allocating.
-        let mut names: Vec<String> = Vec::new();
-        let mut cur = item_erl;
-        while cur.is_cons() {
-            let cons_ptr = match cur.as_cons_ptr() {
-                Some(p) => p,
-                None => return raise_badarg(ctx),
-            };
-            let head = unsafe { (*cons_ptr).head };
-            let tail = unsafe { (*cons_ptr).tail };
-            let aid = match head.as_atom_id() {
-                Some(id) => id,
-                None => return raise_badarg(ctx),
-            };
-            let name = match atom_table.resolve(aid) {
-                Some(s) => s,
-                None => return raise_badarg(ctx),
-            };
-            names.push(name);
-            cur = tail;
-        }
-        if !cur.is_nil() {
-            return raise_badarg(ctx); // improper list
-        }
-
-        // Build the result list. Validate every item name against the known
-        // set first; unknown item → badarg.
-        return with_ctx_heap(ctx, |heap| {
-            snap.adopt_into(heap);
-            let mut tuples: Vec<ErlTerm> = Vec::with_capacity(names.len());
-            for name in &names {
-                let value = match build_process_info_value(heap, name, &snap, target_pid) {
-                    Some(v) => v,
-                    None => {
-                        // Unwind via the same raise path.
-                        return raise_badarg(ctx);
-                    }
-                };
-                let key_atom = ErlTerm::atom(atom_table.intern(name));
-                tuples.push(heap.alloc_tuple(&[key_atom, value]));
-            }
-            let mut list = ErlTerm::nil();
-            for t in tuples.into_iter().rev() {
-                list = heap.alloc_cons(t, list);
-            }
-            list.0
-        });
-    }
-
-    // Single-atom form.
-    let item_atom = match item_erl.as_atom_id() {
-        Some(id) => id,
-        None => return raise_badarg(ctx),
+    let (copy_messages, copy_dictionary) = keys.iter().fold((false, false), |(msgs, dict), key| {
+        (msgs || key.name == "messages", dict || key.name == "dictionary")
+    });
+    let Some(mut snap) = (unsafe {
+        gather_process_info_snapshot(ctx, target_pid, copy_messages, copy_dictionary)
+    }) else {
+        return ErlTerm::atom(ATOM_UNDEFINED).0;
     };
-    let name = match scalar_name {
-        Some(s) => s,
-        None => return raise_badarg(ctx),
-    };
-    if name == "registered_name" && snap.registered_name.is_none() {
-        return ErlTerm::nil().0;
-    }
 
     with_ctx_heap(ctx, |heap| {
         snap.adopt_into(heap);
-        match build_process_info_value(heap, &name, &snap, target_pid) {
-            Some(value) => {
-                let key_atom = ErlTerm::atom(item_atom);
-                heap.alloc_tuple(&[key_atom, value]).0
+        match query {
+            ProcessInfoQuery::Scalar(key) => {
+                if key.name == "registered_name" && snap.registered_name.is_none() {
+                    return ErlTerm::nil().0;
+                }
+                let value = build_process_info_value(heap, key.name, &snap)
+                    .expect("process info key has been validated");
+                heap.alloc_tuple(&[key.atom, value]).0
             }
-            None => raise_badarg(ctx),
+            ProcessInfoQuery::List(keys) => {
+                let mut result = ErlTerm::nil();
+                for key in keys.into_iter().rev() {
+                    let value = build_process_info_value(heap, key.name, &snap)
+                        .expect("process info key has been validated");
+                    let tuple = heap.alloc_tuple(&[key.atom, value]);
+                    result = heap.alloc_cons(tuple, result);
+                }
+                result.0
+            }
         }
     })
 }
@@ -1643,36 +1608,17 @@ pub unsafe extern "C" fn nera_rt_process_info_1(ctx: *mut ProcessContext, pid_te
         None => return ErlTerm::atom(ATOM_UNDEFINED).0,
     };
 
-    // The set of items /1 reports. registered_name is filtered out when
-    // the process has no name (OTP behaviour).
-    let items_all: &[&str] = &[
-        "registered_name",
-        "message_queue_len",
-        "messages",
-        "links",
-        "monitors",
-        "monitored_by",
-        "trap_exit",
-        "status",
-        "reductions",
-        "heap_size",
-        "memory",
-        "dictionary",
-        "current_stacktrace",
-        "group_leader",
-        "priority",
-    ];
     let include_reg_name = snap.registered_name.is_some();
     let atom_table = crate::atom_table::global_atom_table();
 
     with_ctx_heap(ctx, |heap| {
         snap.adopt_into(heap);
-        let mut tuples: Vec<ErlTerm> = Vec::with_capacity(items_all.len());
-        for &name in items_all {
+        let mut tuples: Vec<ErlTerm> = Vec::with_capacity(PROCESS_INFO_ITEMS.len());
+        for &name in PROCESS_INFO_ITEMS {
             if name == "registered_name" && !include_reg_name {
                 continue;
             }
-            let value = build_process_info_value(heap, name, &snap, target_pid)
+            let value = build_process_info_value(heap, name, &snap)
                 .expect("process_info/1 item names are all known to build_process_info_value");
             let key_atom = ErlTerm::atom(atom_table.intern(name));
             tuples.push(heap.alloc_tuple(&[key_atom, value]));
@@ -2397,7 +2343,7 @@ mod snapshot_tests {
         let term = source.heap.alloc_binary(b"snapshot payload");
         source.mailbox.send(term);
         source.dictionary.push((ErlTerm::atom(0), term));
-        let mut snapshot = snapshot_remote_process(&source, true, true);
+        let mut snapshot = snapshot_remote_process(&source, true, true).unwrap();
         assert_ne!(snapshot.messages[0], term);
         unsafe { source.heap.collect_full(&mut []) };
         drop(source);

@@ -492,9 +492,12 @@ test "$result" -eq 0
 
 `nera test process_info` checks the same `registered_name` results as BEAM:
 `[]` for an unnamed process in the single-item form, `{registered_name, []}`
-inside the list form, and no item in the all-info form. It also checks named
-and exited processes. To run the fixture on BEAM, clear the `-eval` process's
-`trap_exit` flag so it starts in the same state as the native test process:
+inside the list form, and no item in the all-info form. It also checks a named
+worker before exit and queries its PID immediately after the matching `DOWN`.
+The all-info, scalar, list and empty-list forms must all return `undefined`
+without polling for process table removal, and invalid items still raise
+`badarg`. To run the fixture on BEAM, clear the `-eval` process's `trap_exit`
+flag so it starts in the same state as the native test process:
 
 ```sh
 (
@@ -522,7 +525,7 @@ Both engines must complete with `process_info_ok`.
 | `process_dict_get_keys.erl` | get_keys/1 exact value filtering, auto-import/qualified/dynamic/fun calls, dictionary preservation, arbitrary keys, updates/erase and Ranch child-state lookup; also run on BEAM | Table-driven |
 | `process_flag_basic.erl`    | process_flag(trap_exit, true)      | ~4         |
 | `exit_self.erl` | Fatal `exit(self(), Reason)` stops before later effects, catch handlers or after bodies: kill with either trap setting, untrapped normal and other term reasons, direct/apply/computed/fun/tail calls and receive resumption; trapped non-kill messages, a pending self-normal signal across disabling trapping, external normal and ordinary/already-trapped EXIT tuple provenance controls; same fixture on BEAM | Table-driven |
-| `process_info.erl` | `process_info/1,2`, including scalar, list, and all-info `registered_name` results; also run on BEAM | Multiple |
+| `process_info.erl` | `process_info/1,2`, including `registered_name` for live processes, `undefined` immediately after `DOWN`, and `badarg` for invalid items; also run on BEAM | Live and exited PID queries |
 | `reference.erl`             | make_ref, is_reference             | ~6         |
 | `scheduler_yield.erl`       | Preemptive yield in tight loops    | ~4         |
 | `spawn_link_basic.erl`      | spawn_link/1,3                     | ~6         |

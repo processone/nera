@@ -2276,15 +2276,15 @@ mod tests {
         }
     }
 
-    // supervisor_shutdown sometimes found a stopped child still alive: the
-    // supervisor got the child's 'DOWN' and exited, and the test got the
-    // supervisor's 'DOWN' and called is_process_alive/1 on the child, all
-    // before the child's worker removed it from the process table. On BEAM
-    // an exiting process is not alive, so once its 'DOWN' is out the answer
-    // is false. This replays the child's exit up to that point: published,
-    // its 'DOWN' delivered, its table entry not yet removed.
+    // The supervisor_shutdown fixture could learn of a child's exit before
+    // the child's worker removed its table entry. Replay DOWN delivery with
+    // the entry still present so an introspection check cannot pass merely
+    // because the table lookup missed.
     #[test]
-    fn exiting_process_is_not_alive_once_its_down_is_out() {
+    fn exited_process_is_not_alive_or_queryable_after_down() {
+        use crate::atom_table::{global_atom_table, ATOM_BADARG, ATOM_UNDEFINED};
+        use crate::ffi::process::{nera_rt_process_info, nera_rt_process_info_1};
+
         let scheduler = Scheduler::new(1);
         let supervisor_pid = scheduler.spawn_process(Process::new(scheduler.next_pid()));
         let child_pid = scheduler.spawn_process(Process::new(scheduler.next_pid()));
@@ -2369,6 +2369,25 @@ mod tests {
         );
         assert!(!is_alive(child_pid), "a child whose 'DOWN' is out is not alive");
         assert!(is_alive(supervisor_pid), "the supervisor is still alive");
+
+        let mut heap = crate::heap::ProcessHeap::new();
+        let status = ErlTerm::atom(global_atom_table().intern("status"));
+        let items = heap.alloc_cons(status, ErlTerm::nil());
+        let improper_items = heap.alloc_cons(status, status);
+        observer.heap_ptr = &mut heap;
+        let pid = ErlTerm::pid(child_pid).0;
+        let undefined = ErlTerm::atom(ATOM_UNDEFINED).0;
+        // SAFETY: observer, its scheduler and the heap owning both lists
+        // remain live through these calls; the terms are not moved by GC.
+        unsafe {
+            assert_eq!(nera_rt_process_info_1(&mut observer, pid), undefined);
+            for item in [status, items, ErlTerm::nil()] {
+                assert_eq!(nera_rt_process_info(&mut observer, pid, item.0), undefined);
+            }
+            nera_rt_process_info(&mut observer, pid, improper_items.0);
+        }
+        assert_eq!(observer.status, crate::process::STATUS_EXCEPTION);
+        assert_eq!(observer.result, ErlTerm::atom(ATOM_BADARG).0);
     }
 
     #[test]

@@ -14,6 +14,12 @@ All notable milestones for the nera project are documented in this file.
   The check counts the control character's arguments and any extra map-order
   argument supplied by `K`, so real count mismatches still warn.
 
+## `process_info/1,2` returns `undefined` after `DOWN`
+
+- Valid `erlang:process_info/1,2` queries for a local PID return `undefined`
+  as soon as its monitor receives `DOWN`, even if runtime cleanup still
+  holds the process table entry. Invalid items still raise `badarg`.
+
 ## `process_info/2` returns `[]` for an unnamed process
 
 - `erlang:process_info(Pid, registered_name)` now returns `[]` rather than
