@@ -2,6 +2,11 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `lists:delete/2` builds natively
+
+- `lists:delete/2` now removes the first exactly matching element, as on
+  OTP 29. For example, `lists:delete(b, [a,b,c,b])` returns `[a,c,b]`.
+
 ## Record field access and update check the record
 
 - `Expr#rec.fld` and `Expr#rec{...}` now raise `error:{badrecord, Value}`
