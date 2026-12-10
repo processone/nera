@@ -1402,7 +1402,6 @@ fn build_process_info_value(
     Some(match item_name {
         "registered_name" => match snap.registered_name {
             Some(n) => ErlTerm::atom(n),
-            // OTP returns [] when queried via /2 and no name is set.
             None => ErlTerm::nil(),
         },
         "message_queue_len" => ErlTerm::small_int(snap.message_queue_len as i64),
@@ -1507,7 +1506,8 @@ unsafe fn snapshot_term_fields(mut items: ErlTerm) -> (bool, bool) {
 
 /// `process_info(Pid, Item)` or `process_info(Pid, [Item, ...])`.
 ///
-/// - Returns `{Item, Value}` for a single item.
+/// - Returns `{Item, Value}` for a single item, except that `registered_name`
+///   returns `[]` for a live unnamed process.
 /// - Returns a list of `{Item, Value}` when called with a list of items.
 /// - Returns `undefined` if the process is dead or unknown.
 /// - Raises `badarg` if `Pid` is not a pid, or if any `Item` is not a
@@ -1605,6 +1605,9 @@ pub unsafe extern "C" fn nera_rt_process_info(ctx: *mut ProcessContext, pid_term
         Some(s) => s,
         None => return raise_badarg(ctx),
     };
+    if name == "registered_name" && snap.registered_name.is_none() {
+        return ErlTerm::nil().0;
+    }
 
     with_ctx_heap(ctx, |heap| {
         snap.adopt_into(heap);

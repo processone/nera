@@ -2,6 +2,12 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `process_info/2` returns `[]` for an unnamed process
+
+- `erlang:process_info(Pid, registered_name)` now returns `[]` rather than
+  `{registered_name, []}` for a live unnamed process, as on BEAM. The list
+  and all-info forms are unchanged.
+
 ## `nera check` lists exported-variable warnings in name order
 
 - When one branching expression exports several variables that are used later,
