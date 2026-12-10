@@ -269,7 +269,7 @@ enum Command {
         /// Input .erl/.app/.app.src files (if empty, discovers files in src/)
         files: Vec<PathBuf>,
 
-        /// Check formatting without modifying files (exit 1 if changes needed)
+        /// Check formatting without modifying files (exit 1 if changes needed or a file does not parse)
         #[arg(long)]
         check: bool,
 
@@ -819,10 +819,25 @@ fn cmd_fmt(
     }
 
     let mut any_changed = false;
+    let mut unparsable = 0;
 
     for path in &file_list {
         let source = std::fs::read_to_string(path)
             .map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
+
+        // The formatter keeps what it cannot parse as written, which would let
+        // `--check` pass a file the compiler rejects.
+        let syntax_errors = if is_app_file(path) {
+            nera_fmt::term_syntax_errors(&source)
+        } else {
+            nera_fmt::syntax_errors(&source)
+        };
+        if !syntax_errors.is_empty() {
+            let source_map = SourceMap::with_filename(&source, path.display().to_string());
+            emit_parse_errors(&syntax_errors, &source_map);
+            unparsable += 1;
+            continue;
+        }
 
         let formatted = if is_app_file(path) {
             nera_fmt::format_term_source(&source, &config)
@@ -848,6 +863,10 @@ fn cmd_fmt(
         }
     }
 
+    if unparsable > 0 {
+        let files = if unparsable == 1 { "file" } else { "files" };
+        return Err(format!("cannot format {unparsable} {files} with syntax errors").into());
+    }
     if check && any_changed {
         std::process::exit(1);
     }

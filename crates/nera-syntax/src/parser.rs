@@ -1172,11 +1172,20 @@ impl<'src> Parser<'src> {
 
     /// Parse a standalone Erlang term (for `.app` / `.app.src` files).
     ///
-    /// Parses a single expression and optionally consumes a trailing dot.
+    /// Parses a single expression, an optional trailing dot, then the end of
+    /// the input: OTP reads exactly one term from these files.
     pub fn parse_term(&mut self) -> Result<Expr, ParseError> {
         let expr = self.parse_expr_bp(0).map_err(|error| self.map_error(error))?;
         // Consume optional trailing dot (`.app` files end with `Term.`)
         self.eat(&Token::Dot);
+        if !self.at_end() {
+            return Err(self.map_error(ParseError::UnexpectedToken {
+                expected: "end of file".into(),
+                found: self.current_description(),
+                span: self.current_span(),
+                hint: Some("an application resource file holds a single term".into()),
+            }));
+        }
         Ok(expr)
     }
 

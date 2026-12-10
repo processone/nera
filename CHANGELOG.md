@@ -2,6 +2,21 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `nera fmt` refuses a file it cannot parse
+
+- `nera fmt`, `nera fmt --check` and `nera fmt --stdout` now print the
+  compiler's syntax errors with their file, line and column, leave the file
+  unchanged, and exit with status 1. Previously the formatter kept a form it
+  could not parse as written and exited 0, so `--check` passed a file the
+  compiler rejects. Other files given in the same run are still formatted.
+  Syntax Nera does not support yet, such as map comprehensions, is reported
+  the same way.
+- A form that uses a macro is not checked: the formatter reads source before
+  preprocessing, and such a form may parse only once its macros expand.
+- An `.app` or `.app.src` file with anything after its term, such as a second
+  term, is now a syntax error. `nera fmt` used to delete the rest of the file;
+  the language server now reports the error in the editor.
+
 ## `lists:delete/2` builds natively
 
 - `lists:delete/2` now removes the first exactly matching element, as on
