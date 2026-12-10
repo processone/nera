@@ -123,6 +123,108 @@ fn comment_in_an_empty_list_stays_in_it() {
     );
 }
 
+// A comment between the elements of a list or tuple pattern describes that
+// pattern, so it stays in it instead of moving into the clause body.
+#[test]
+fn comment_between_list_pattern_elements_stays_in_the_pattern() {
+    assert_eq!(
+        format(
+            "route([<<\"api\">>, % versioned API
+       %% the version segment
+       Version | Rest], Req) ->
+    dispatch(Version, Rest, Req).
+",
+        ),
+        "route(
+    [
+        <<\"api\">>, % versioned API
+        %% the version segment
+        Version | Rest
+    ],
+    Req
+) -> dispatch(Version, Rest, Req).
+",
+    );
+}
+
+#[test]
+fn comment_before_a_list_pattern_tail_stays_before_the_bar() {
+    assert_unchanged(
+        "parse_args(
+    [
+        Command
+        %% options follow the command
+        | Options
+    ]
+) -> {Command, Options}.
+",
+    );
+}
+
+#[test]
+fn comment_between_tuple_pattern_elements_stays_in_the_pattern() {
+    assert_unchanged(
+        "status(Reply) ->
+    case Reply of
+        {
+            ok,
+            %% the body is already decoded
+            Body
+        } -> Body;
+        {error, Reason} -> erlang:error(Reason)
+    end.
+",
+    );
+}
+
+#[test]
+fn comment_after_the_last_pattern_element_stays_before_the_bracket() {
+    assert_unchanged(
+        "header(
+    [
+        Version,
+        Flags
+        %% no payload in a header-only frame
+    ]
+) -> {Version, Flags}.
+",
+    );
+}
+
+// A comment after a list comprehension's last qualifier describes the
+// qualifiers, so it stays before the closing bracket instead of moving after
+// the form.
+#[test]
+fn comment_after_the_last_qualifier_stays_in_the_comprehension() {
+    assert_eq!(
+        format(
+            "active_users(Users) ->
+    [Name || #{name := Name, active := true} <- Users
+     %% suspended accounts are filtered by the caller
+    ].
+",
+        ),
+        "active_users(Users) ->
+    [Name ||
+        #{name := Name, active := true} <- Users
+        %% suspended accounts are filtered by the caller
+    ].
+",
+    );
+}
+
+#[test]
+fn comment_on_the_last_qualifier_stays_before_the_bracket() {
+    assert_unchanged(
+        "evens(L) ->
+    [X ||
+        X <- L,
+        X rem 2 =:= 0 % zero counts as even
+    ].
+",
+    );
+}
+
 #[test]
 fn commented_binary_keeps_its_lines() {
     assert_unchanged(

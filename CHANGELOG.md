@@ -2,6 +2,17 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Formatter keeps comments in patterns and after comprehension qualifiers
+
+- `nera fmt` now keeps a comment written on its own line inside a list, tuple
+  or map pattern, such as one between the elements of a function head's list
+  argument, in that pattern. Previously the comment moved into the clause
+  body.
+- A comment after a list or binary comprehension's last qualifier, on its own
+  line or on the qualifier's line, now stays before the closing bracket, which
+  then starts its own line. Previously the comment moved after the form's
+  final dot.
+
 ## Formatter keeps comments after a list's last element in the list
 
 - `nera fmt` now keeps a comment written between a list's last element and
