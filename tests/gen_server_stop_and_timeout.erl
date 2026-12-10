@@ -1,17 +1,32 @@
 %% EXPECT: gen_server_stop_and_timeout_ok
 %% OTP parity: a stop reply follows terminate/2, even if cleanup exits.
-%% call/3 reports the original arguments on timeout or server exit, and a
-%% timeout leaves no call 'DOWN'.
+%% call/2 and call/3 report the original arguments on timeout or server exit,
+%% and neither a start, a reply nor a timeout leaves a monitor or 'DOWN'.
+%% A reply sent after the timeout still reaches a native caller, a known limit
+%% (docs/KNOWN_LIMITS.md); OTP's alias drops it.
 -module(gen_server_stop_and_timeout).
 -export([test/0, init/1, handle_call/3, handle_cast/2, terminate/2]).
 
 test() ->
+    live_server_leaves_no_monitor(),
     stop_reply_order(),
     stop_reply_when_cleanup_exits(),
     call_timeout(),
+    call2_timeout_and_late_reply(),
     call_server_stops(),
     io:format("gen_server_stop_and_timeout_ok~n"),
     ok.
+
+live_server_leaves_no_monitor() ->
+    {ok, Server} = gen_server:start(?MODULE, idle, []),
+    {monitors, []} = process_info(self(), monitors),
+    pong = gen_server:call(Server, ping),
+    {monitors, []} = process_info(self(), monitors),
+    true = is_process_alive(Server),
+    Ref = monitor(process, Server),
+    ok = gen_server:cast(Server, stop),
+    normal = down(Server, Ref),
+    io:format("start and reply leave no monitor on a live server~n").
 
 stop_reply_order() ->
     {ok, Server} = gen_server:start(?MODULE, idle, []),
@@ -58,6 +73,34 @@ call_timeout() ->
     end,
     io:format("call/3 timeout includes original arguments and leaves no DOWN~n").
 
+call2_timeout_and_late_reply() ->
+    {ok, Server} = gen_server:start(?MODULE, idle, []),
+    Request = {defer_reply, self()},
+    {exit, {timeout, {gen_server, call, [Server, Request]}}} =
+        try gen_server:call(Server, Request) of
+            Reply -> {reply, Reply}
+        catch
+            exit:Reason -> {exit, Reason}
+        end,
+    {monitors, []} = process_info(self(), monitors),
+    From = receive {deferred, Server, Deferred} -> Deferred
+           after 5000 -> error(request_not_seen)
+           end,
+    %% The server sends the late reply before 'replied', so a reply that is
+    %% delivered at all is already queued when 'replied' arrives.
+    ok = gen_server:cast(Server, {reply_late, From}),
+    receive {replied, Server} -> ok after 5000 -> error(late_reply_not_sent) end,
+    case From of
+        {_, [alias | _]} -> ok;
+        {_, Tag} ->
+            receive {Tag, late} -> ok after 0 -> error(late_reply_dropped) end
+    end,
+    Ref = monitor(process, Server),
+    ok = gen_server:cast(Server, stop),
+    normal = down(Server, Ref),
+    receive Message -> error({unexpected_message, Message}) after 0 -> ok end,
+    io:format("call/2 timeout keeps two arguments and the late reply limit~n").
+
 call_server_stops() ->
     {ok, Server} = gen_server:start(?MODULE, idle, []),
     Timeout = 5000,
@@ -83,12 +126,21 @@ init(State) -> {ok, State}.
 
 handle_call({stop, Action}, {Caller, _Tag}, idle) ->
     {stop, normal, stopped, {cleanup, Caller, Action}};
+handle_call(ping, _From, idle) ->
+    {reply, pong, idle};
+handle_call({defer_reply, Caller}, From, idle) ->
+    Caller ! {deferred, self(), From},
+    {noreply, idle};
 handle_call({defer, Caller}, _From, idle) ->
     Caller ! {request_seen, self()},
     {noreply, idle};
 handle_call(stop_without_reply, _From, idle) ->
     {stop, {shutdown, no_reply}, idle}.
 
+handle_cast({reply_late, {Caller, _Tag} = From}, State) ->
+    gen_server:reply(From, late),
+    Caller ! {replied, self()},
+    {noreply, State};
 handle_cast(stop, State) -> {stop, normal, State}.
 
 terminate(Reason, {cleanup, Caller, Action}) ->

@@ -103,7 +103,7 @@ These primitives are all fully operational, enabling OTP behaviours (Tier 3):
 | `link/1`, `unlink/1`                      | Bidirectional link sets on each process, checked at exit |
 | `process_flag(trap_exit, true)`           | Per-process flag, changes exit signal behavior           |
 | EXIT signal propagation                   | Scheduler must deliver signals when a process dies       |
-| `monitor/2`, `demonitor/1`                | Unidirectional monitoring with `DOWN` message delivery   |
+| `monitor/2`, `demonitor/1,2`              | Unidirectional monitoring; `[flush]` drops a queued `DOWN` for `gen_server`, `proc_lib` and `supervisor` |
 | `process_info/1,2`                        | Introspection into process internals                     |
 | `put/2`, `get/1` (process dictionary)     | Per-process mutable state, needs GC root tracking        |
 | `erlang:send_after/3`, timers             | Timer wheel integrated with scheduler wake-up            |
