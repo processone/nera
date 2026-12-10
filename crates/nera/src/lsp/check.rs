@@ -1215,10 +1215,16 @@ direct(Job) -> job_queue:send_job(Job).
         let source = r#"-module(dispatch).
 -include("startup.hrl").
 -define(LOCAL, spawn).
--export([enqueue/1, retry/1, forward/1, valid/1]).
+-define(ROUTE(Expr), Expr).
+-define(RELAY(Expr), ?ROUTE(Expr)).
+-define(BOOT(Args), ?LOCAL(job_queue, boot, Args)).
+-export([enqueue/1, retry/1, forward/1, route/1, relay/1, boot/1, valid/1]).
 enqueue(Args) -> ?LOCAL(job_queue, enqueue, Args).
 retry(Args) -> ?LOCAL(job_queue, retry, Args).
 forward(Args) -> ?SHARED(job_queue, forward, Args).
+route(Args) -> ?ROUTE(?LOCAL(job_queue, route, Args)).
+relay(Args) -> ?RELAY(?SHARED(job_queue, relay, Args)).
+boot(Args) -> ?BOOT(Args).
 valid(Args) -> ?SHARED(job_queue, deliver, Args).
 "#;
         let diagnostics = diagnostics_for_dispatch(source, false, Some("-define(SHARED, 'spawn').\n"));
@@ -1226,6 +1232,8 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
             ("?LOCAL(job_queue, enqueue, Args)", "function `job_queue:enqueue` is not defined"),
             ("?LOCAL(job_queue, retry, Args)", "function `job_queue:retry` is not defined"),
             ("?SHARED(job_queue, forward, Args)", "function `job_queue:forward` is not defined"),
+            ("?LOCAL(job_queue, route, Args)", "function `job_queue:route` is not defined"),
+            ("?SHARED(job_queue, relay, Args)", "function `job_queue:relay` is not defined"),
         ];
         assert_eq!(
             diagnostic_sites(&diagnostics),

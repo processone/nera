@@ -1201,17 +1201,9 @@ impl<'src> Preprocessor<'src> {
         pos: &mut usize,
         errors: &mut Vec<ParseError>,
     ) -> Result<Vec<(Token, Span)>, ParseError> {
-        let invocation_start = *pos;
+        let source_tokens = &tokens[*pos..];
         let first_nested_error = errors.len();
-        let expanded = self.expand_macro(tokens, pos, errors, None);
-        if let (
-            Ok([(Token::Atom | Token::QuotedAtom | Token::KwThrow | Token::KwTrue | Token::KwFalse, _)]),
-            Some((Token::LParen, open)),
-        ) = (expanded.as_deref(), tokens.get(*pos))
-        {
-            let source = Span::new(tokens[invocation_start].1.start, self.source.len());
-            self.expansions.call_aliases.insert(open.start, source);
-        }
+        let expanded = self.expand_macro(tokens, pos, errors, None, source_tokens);
         for error in &mut errors[first_nested_error..] {
             error.map_span(|span| self.expansions.origin(span));
         }
@@ -1235,16 +1227,46 @@ impl<'src> Preprocessor<'src> {
         }
     }
 
-    /// Expand a `?MACRO` or `?MACRO(args)` invocation.
-    ///
-    /// `pos` points to the `?` token. On success, `pos` is advanced past the
-    /// macro invocation and the expanded tokens are returned.
     fn expand_macro(
         &mut self,
         tokens: &[(Token, Span)],
         pos: &mut usize,
         errors: &mut Vec<ParseError>,
         substituted_name: Option<Span>,
+        source_tokens: &[(Token, Span)],
+    ) -> Result<Vec<(Token, Span)>, ParseError> {
+        let start = *pos;
+        let expanded = self.expand_macro_tokens(tokens, pos, errors, substituted_name, source_tokens)?;
+        if let (
+            [(Token::Atom | Token::QuotedAtom | Token::KwThrow | Token::KwTrue | Token::KwFalse, _)],
+            Some((Token::LParen, open)),
+        ) = (expanded.as_slice(), tokens.get(*pos))
+        {
+            // Substitution preserves the spans of written arguments. A run of
+            // those original tokens distinguishes an invocation from a call
+            // assembled out of macro body tokens or separate arguments.
+            let invocation = &tokens[start..=*pos];
+            let question = invocation[0].1.start;
+            let written = source_tokens.binary_search_by_key(&question, |(_, span)| span.start)
+                .ok().and_then(|index| source_tokens.get(index..index + invocation.len()));
+            if written.is_some_and(|written| written == invocation) {
+                self.expansions.call_aliases.insert(open.start, Span::new(question, self.source.len()));
+            }
+        }
+        Ok(expanded)
+    }
+
+    /// Expand a `?MACRO` or `?MACRO(args)` invocation.
+    ///
+    /// `pos` points to the `?` token. On success, `pos` is advanced past the
+    /// macro invocation and the expanded tokens are returned.
+    fn expand_macro_tokens(
+        &mut self,
+        tokens: &[(Token, Span)],
+        pos: &mut usize,
+        errors: &mut Vec<ParseError>,
+        substituted_name: Option<Span>,
+        source_tokens: &[(Token, Span)],
     ) -> Result<Vec<(Token, Span)>, ParseError> {
         let question_span = tokens[*pos].1;
         *pos += 1; // skip '?'
@@ -1374,7 +1396,7 @@ impl<'src> Preprocessor<'src> {
                     });
                 }
                 self.expansion_depth += 1;
-                let expanded = self.expand_nested_tokens(body, &[], errors)?;
+                let expanded = self.expand_nested_tokens(body, &[], errors, source_tokens)?;
                 self.expansion_depth -= 1;
                 Ok(expanded)
             }
@@ -1391,7 +1413,7 @@ impl<'src> Preprocessor<'src> {
                     });
                 }
                 self.expansion_depth += 1;
-                let expanded = self.expand_nested_tokens(substituted, &origins, errors)?;
+                let expanded = self.expand_nested_tokens(substituted, &origins, errors, source_tokens)?;
                 self.expansion_depth -= 1;
                 Ok(expanded)
             }
@@ -1565,6 +1587,7 @@ impl<'src> Preprocessor<'src> {
         tokens: Vec<(Token, Span)>,
         origins: &[(usize, Span)],
         errors: &mut Vec<ParseError>,
+        source_tokens: &[(Token, Span)],
     ) -> Result<Vec<(Token, Span)>, ParseError> {
         let mut output = Vec::new();
         let mut pos = 0;
@@ -1573,7 +1596,7 @@ impl<'src> Preprocessor<'src> {
             if tokens[pos].0 == Token::Question {
                 let origin = origins.binary_search_by_key(&pos, |(token, _)| *token)
                     .ok().map(|index| origins[index].1);
-                match self.expand_macro(&tokens, &mut pos, errors, origin) {
+                match self.expand_macro(&tokens, &mut pos, errors, origin, source_tokens) {
                     Ok(expanded) => {
                         output.extend(expanded);
                         continue;
