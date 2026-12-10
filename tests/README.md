@@ -435,10 +435,30 @@ These are automatically skipped by the runner and show up as SKIP in output.
 | Test File                    | Feature Category                  | Assertions |
 |------------------------------|-----------------------------------|------------|
 | `preproc_define.erl`         | -define/-undef object-like macros | ~8         |
+| `preproc_file.erl`           | ?FILE as the source path, directly and through a substituting macro; also runs on BEAM | 2 |
 | `preproc_function_macro.erl` | Function-like macro expansion     | ~6         |
 | `preproc_ifdef.erl`          | -ifdef/-ifndef/-else/-endif       | ~8         |
 | `preproc_predefined.erl`     | ?MODULE, ?LINE and ?MODULE_STRING in expressions, adjacent strings, binaries, patterns and a substituting macro; also run on BEAM | ~9 |
 | `preproc_quoted_module.erl`  | ?MODULE in a module declared with a quoted name: expressions, patterns, remote calls, fun references, `apply/3` and `register/2`; also run on BEAM | ~9 |
+
+Run `nera test preproc_file` for the native regression. To check the spelling
+of a bare source argument on either engine, run these from the repository root:
+
+```sh
+probe=$(mktemp -d)
+cp tests/preproc_file.erl "$probe/"
+nera="$PWD/target/release/nera"
+(
+    cd "$probe" &&
+    "$nera" build preproc_file.erl -e preproc_file:test -o native &&
+    test "$(./native)" = 'preproc_file_ok preproc_file.erl' &&
+    erlc preproc_file.erl &&
+    test "$(erl -noshell -eval 'ok = preproc_file:test(), halt().')" = 'preproc_file_ok preproc_file.erl'
+)
+result=$?
+rm -rf "$probe"
+test "$result" -eq 0
+```
 
 ### Process Management
 

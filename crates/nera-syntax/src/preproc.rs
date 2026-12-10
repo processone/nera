@@ -5,7 +5,7 @@
 //! produced by the lexer, before the parser sees it.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use crate::error::ParseError;
@@ -1300,7 +1300,9 @@ impl<'src> Preprocessor<'src> {
                 return builtin(self, Token::Integer(line), combined_span);
             }
             "FILE" => {
-                return builtin(self, Token::String, combined_span);
+                let literal = Self::quote_text(&self.file_macro_value(), '"');
+                let span = self.append_expansion(&literal, combined_span, None);
+                return builtin(self, Token::String, span);
             }
             "FUNCTION_NAME" => {
                 return builtin(self, Token::MacroFunctionName, combined_span);
@@ -1418,6 +1420,27 @@ impl<'src> Preprocessor<'src> {
         }
 
         Err(ParseError::UnexpectedEof { position: tokens.last().map(|t| t.1.end).unwrap_or(0) })
+    }
+
+    fn file_macro_value(&self) -> String {
+        let path = self.file_path.as_path();
+        // erlc shortens paths under its working directory without resolving
+        // symlinks or `..`. Keep this spelling separate from include lookup.
+        let relative = if path.is_absolute() {
+            std::env::current_dir().ok().and_then(|cwd| path.strip_prefix(cwd).ok())
+        } else {
+            None
+        };
+        let normalized: PathBuf = relative
+            .unwrap_or(path)
+            .components()
+            .filter(|part| *part != Component::CurDir)
+            .collect();
+        if cfg!(windows) {
+            normalized.to_string_lossy().replace('\\', "/")
+        } else {
+            normalized.to_string_lossy().into_owned()
+        }
     }
 
     fn quote_text(text: &str, delimiter: char) -> String {
@@ -1953,24 +1976,23 @@ b() -> ok.
             "-module(example).\n",
             "name() -> ?INVOKE(MODULE_STRING).\n",
         );
-        let path = PathBuf::from("example.erl");
+        let path = std::env::current_dir().unwrap().join("./src//example.erl");
         let mut preproc = Preprocessor::new(source, &path);
         let tokens = preproc.process(Lexer::lex_all(source).unwrap()).unwrap();
         let expanded = preproc.take_combined_source();
-        // Each substituted built-in reserves one byte; ?MODULE_STRING also
-        // spells its string literal, after a separating space.
-        let module_string = " \"example\"".len();
-        assert!(expanded.len() <= source.len() + 5 + module_string, "expanded source has {} bytes", expanded.len());
+        // Each substituted built-in reserves one byte. ?FILE and
+        // ?MODULE_STRING also spell their literals after a separating space.
+        let literals = " \"src/example.erl\" \"example\"".len();
+        assert!(expanded.len() <= source.len() + 5 + literals, "expanded source has {} bytes", expanded.len());
         let mut parser = crate::parser::Parser::with_preprocessed(&expanded, tokens, Default::default());
         let parsed = parser.parse_module();
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         let functions = &parsed.module.functions;
         let Expr::Tuple(values, _) = &functions[0].clauses[0].body[0] else { panic!("expected the line tuple") };
         assert!(matches!(values.as_slice(), [Expr::Integer(1, _), Expr::Integer(1, _), Expr::Integer(1, _)]));
-        // ?FILE's value is still read from the spelling of its invocation,
-        // which here spans source lines.
-        let file = "Name).\nline() -> {?INVOKE(LINE), ?INVOKE(LINE), ?INVOKE(LINE)}.\nfile() -> ?INVOKE(FIL";
-        assert!(matches!(&functions[1].clauses[0].body[0], Expr::String(value, _) if value == file));
+        // erlc spells an absolute path under the working directory relative to it.
+        let file = &functions[1].clauses[0].body[0];
+        assert!(matches!(file, Expr::String(value, _) if value == "src/example.erl"), "{file:?}");
         assert!(matches!(&functions[2].clauses[0].body[0], Expr::String(value, _) if value == "example"));
     }
 
