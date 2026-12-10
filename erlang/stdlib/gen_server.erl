@@ -312,9 +312,12 @@ call(ServerRef, Request, Timeout, Args) ->
         Resolved -> Resolved
     end,
     Ref = monitor(process, Pid),
-    Pid ! {'$gen_call', {self(), Ref}, Request},
+    %% The callback holds the reply tag, and the flush below takes any
+    %% five-tuple with the monitor reference second, so the two must differ.
+    Tag = make_ref(),
+    Pid ! {'$gen_call', {self(), Tag}, Request},
     receive
-        {Ref, Reply} ->
+        {Tag, Reply} ->
             %% A server that stops right after replying may already have sent
             %% 'DOWN'; drop it, as OTP does.
             erlang:demonitor(Ref, [flush]),
