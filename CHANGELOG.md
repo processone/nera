@@ -43,9 +43,9 @@ All notable milestones for the nera project are documented in this file.
 
 ## Undefined functions no longer look like unavailable modules
 
-- `nera build`, `nera check`, and the language server name the missing
-  function and arity when a module is available. For example, a call to
-  `lists:suffix/1` reports that the function is not defined, even though
+- `nera build`, `nera check`, and language-server project checks name the
+  missing function in an available module, including its arity when known
+  statically. For example, `lists:suffix/1` is not defined, even though
   `lists:suffix/2` is available. Calls to unavailable modules and private
   functions still get distinct diagnostics.
 

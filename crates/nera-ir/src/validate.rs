@@ -857,32 +857,44 @@ mod tests {
         assert_eq!(result[0].kind, UnresolvedKind::NotExported);
     }
 
-    /// The missing dependency fixture must remain distinct from an undefined function.
+    /// The same call needs a function-level diagnosis once its dependency is included.
     #[test]
-    fn test_call_to_missing_has_module_unavailable_kind() {
-        let mut parser = nera_syntax::parser::Parser::new(include_str!("../../../tests/unresolved_call.erl"));
-        let parsed = parser.parse_module();
-        assert!(!parsed.has_errors(), "{:?}", parsed.errors);
-        let mut names = parser.atom_names();
-        let mut ids = names.keys().map(|atom| atom.0).max().unwrap() + 1..;
-        let [true_id, false_id, self_id] = ["true", "false", "self"].map(|name| {
-            let id = AtomId(ids.next().unwrap());
-            names.insert(id, name.to_owned());
-            id
-        });
-        let (module, names) = crate::lower::IrBuilder::lower_module(
-            &parsed.module,
-            true_id,
-            false_id,
-            self_id,
-            names,
-            None,
-        )
-        .unwrap();
+    fn test_missing_arity_distinguishes_cocompiled_and_unavailable_modules() {
+        let names = atom_map(&[
+            (0, "job_router"),
+            (1, "job_queue"),
+            (2, "dispatch"),
+            (3, "pending"),
+            (4, "urgent"),
+        ]);
+        let caller = make_exported_module(
+            0,
+            2,
+            0,
+            vec![
+                Instruction::Const(VarId(1), Literal::Atom(AtomId(4))),
+                Instruction::Call(
+                    VarId(0),
+                    CallTarget::Remote(AtomId(1), AtomId(3)),
+                    vec![VarId(1)],
+                ),
+            ],
+        );
+        let callee = make_exported_module(
+            1,
+            3,
+            0,
+            vec![Instruction::Const(VarId(0), Literal::Integer(0))],
+        );
 
-        let result = check_unresolved_calls(&[module], &names);
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].kind, UnresolvedKind::ModuleUnavailable);
+        for (modules, expected) in [
+            (vec![caller.clone()], UnresolvedKind::ModuleUnavailable),
+            (vec![caller, callee], UnresolvedKind::NotDefined),
+        ] {
+            let errors = check_unresolved_calls(&modules, &names);
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert_eq!(errors[0].kind, expected);
+        }
     }
 
     #[test]
