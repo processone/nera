@@ -8,6 +8,13 @@ test() ->
     check(foo, fun catch_unquoted/2),
     check(foo, fun catch_quoted/2),
     check('_', fun catch_quoted_underscore/2),
+    lists:foreach(
+        fun(Reason) ->
+            check(Reason, fun catch_bare_keyword_atoms/2),
+            check(Reason, fun catch_quoted_keyword_atoms/2)
+        end,
+        [true, false, module, export, import]
+    ),
     io:format("nonstandard_catch_classes_ok~n"),
     ok.
 
@@ -34,5 +41,27 @@ catch_quoted_underscore(Class, Reason) ->
     try erlang:raise(Class, Reason, [])
     catch
         '_':Caught -> {wrong_handler, Caught};
+        Other:Caught -> {Other, Caught}
+    end.
+
+catch_bare_keyword_atoms(Class, Reason) ->
+    try erlang:raise(Class, Reason, [])
+    catch
+        true:Caught -> {wrong_handler, Caught};
+        false:Caught -> {wrong_handler, Caught};
+        module:Caught -> {wrong_handler, Caught};
+        export:Caught -> {wrong_handler, Caught};
+        import:Caught -> {wrong_handler, Caught};
+        Other:Caught -> {Other, Caught}
+    end.
+
+catch_quoted_keyword_atoms(Class, Reason) ->
+    try erlang:raise(Class, Reason, [])
+    catch
+        'true':Caught -> {wrong_handler, Caught};
+        'false':Caught -> {wrong_handler, Caught};
+        'module':Caught -> {wrong_handler, Caught};
+        'export':Caught -> {wrong_handler, Caught};
+        'import':Caught -> {wrong_handler, Caught};
         Other:Caught -> {Other, Caught}
     end.
