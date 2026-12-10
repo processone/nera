@@ -37,7 +37,7 @@ impl FuncTranslator {
                 | Instruction::BinaryPutUtf32(v, _, _, _, _)
                 | Instruction::Send(v, _, _)
                 | Instruction::SendDirect(v, _, _)
-                | Instruction::Spawn(v, _, _, _) => Some(v),
+                | Instruction::Spawn(v, ..) => Some(v),
             _ => None,
         };
         let is_try_protected = protected_result.is_some_and(|v| self.current_try_protected_values.contains(v));
@@ -455,7 +455,7 @@ impl FuncTranslator {
                 if !is_try_protected { self.emit_ffi_exception_check(module, builder, ctx_var)?; }
             }
 
-            Instruction::Spawn(result, mod_atom, fun_atom, args) => {
+            Instruction::Spawn(result, mod_atom, fun_atom, args, _) => {
                 let fid = declare_runtime_func(module, "nera_rt_spawn", 3, &mut self.runtime_funcs, self.c_call_conv)?;
                 let func_ref = module.declare_func_in_func(fid, builder.func);
                 let ctx_val = builder.use_var(ctx_var);

@@ -113,9 +113,10 @@ mechanism are unchanged; arithmetic does not use protected-result routing.
 computations. Do not remove or reorder them merely because they have no result.
 
 `IrFunction::line` and `SetLine` supply stack-trace locations; zero means unknown
-for the function line. The IR does not currently retain a source span on every
-instruction. Verifier locations should therefore identify the function, block
-and instruction index rather than inventing a precise source span.
+for the function line. `Spawn` can also retain its source span for unresolved
+target diagnostics; it does not affect execution. The IR does not retain a
+source span on every instruction. Verifier locations should identify the
+function, block and instruction index rather than inventing a precise span.
 
 ## Verification boundary
 

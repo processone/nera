@@ -274,7 +274,7 @@ fn missing_auto_import_reaches_remote_capability_validation() {
     assert_eq!(unresolved.len(), 1);
     assert_eq!(unresolved[0].target_module, "erlang");
     assert_eq!(unresolved[0].target_function, "alias");
-    assert_eq!(unresolved[0].arity, 0);
+    assert_eq!(unresolved[0].arity(), Some(0));
 }
 
 #[test]
