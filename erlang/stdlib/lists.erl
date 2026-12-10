@@ -31,6 +31,7 @@
          split/2, sublist/2,
          splitwith/2,
          mapfoldl/3]).
+-export([prefix/2]).
 
 %% map(Fun, List) -> [Fun(Elem) || Elem <- List]
 %% Tail-recursive with accumulator to avoid stack overflow on large lists.
@@ -371,6 +372,12 @@ merge_fun(Fun, [HA|TA] = A, [HB|TB] = B, Acc) ->
         true -> merge_fun(Fun, TA, B, [HA|Acc]);
         false -> merge_fun(Fun, A, TB, [HB|Acc])
     end.
+
+%% Checking only the current tail preserves OTP's short-circuiting on improper lists.
+prefix([Head | Prefix], [Candidate | List]) when Head =:= Candidate ->
+    prefix(Prefix, List);
+prefix([], List) when is_list(List) -> true;
+prefix([_ | _], List) when is_list(List) -> false.
 
 %% Compare a suffix with exact term equality; validate both lists first.
 suffix(Suffix, List) ->
