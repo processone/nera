@@ -17,6 +17,16 @@ All notable milestones for the nera project are documented in this file.
   removed only identical neighbours and returned `[1,1.0,2,2.0]`.
 - `lists_sort_stable` checks this natively and on BEAM.
 
+## `gen_server` runs cleanup before replying on stop and reports call timeouts
+
+- When `handle_call/3` returns `{stop, Reason, Reply, State}`, the bundled
+  `gen_server` runs `terminate/2` before sending `Reply`, as in OTP. The
+  reply is still sent if `terminate/2` exits or raises.
+- `gen_server:call(Server, Request, Timeout)` now exits on timeout with
+  `{timeout, {gen_server, call, [Server, Request, Timeout]}}` and leaves no
+  `'DOWN'` from the call monitor. The two-argument form omits `Timeout`
+  from that list. This does not change delivery of late replies.
+
 ## Formatter keeps comments in patterns and after comprehension qualifiers
 
 - `nera fmt` now keeps a comment written on its own line inside a list, tuple

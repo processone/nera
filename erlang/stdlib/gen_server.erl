@@ -176,8 +176,10 @@ loop(Parent, Mod, State) ->
                     reply(From, Reply),
                     loop(Parent, Mod, NewState);
                 {ok, {stop, Reason, Reply, NewState}} ->
-                    reply(From, Reply),
-                    do_terminate(Mod, Reason, NewState);
+                    %% OTP replies after cleanup, even when terminate/2 raises.
+                    try do_terminate(Mod, Reason, NewState)
+                    after reply(From, Reply)
+                    end;
                 Result ->
                     handle_common_reply(Result, Parent, Mod, Request, State)
             end;
@@ -301,10 +303,13 @@ is_exported(Mod, Function, Arity) ->
 
 %% call/2 — synchronous call with default timeout (5000ms).
 call(ServerRef, Request) ->
-    call(ServerRef, Request, 5000).
+    call(ServerRef, Request, 5000, default).
 
 %% call/3 — synchronous call with timeout.
 call(ServerRef, Request, Timeout) ->
+    call(ServerRef, Request, Timeout, explicit).
+
+call(ServerRef, Request, Timeout, TimeoutKind) ->
     Pid = resolve_name(ServerRef),
     Ref = monitor(process, Pid),
     Pid ! {'$gen_call', {self(), Ref}, Request},
@@ -317,8 +322,12 @@ call(ServerRef, Request, Timeout) ->
         {'DOWN', Ref, process, _Pid, Reason} ->
             exit({Reason, {gen_server, call, [ServerRef, Request]}})
     after Timeout ->
-        demonitor(Ref),
-        exit(timeout)
+        demonitor_flush(Ref),
+        Args = case TimeoutKind of
+            default -> [ServerRef, Request];
+            explicit -> [ServerRef, Request, Timeout]
+        end,
+        exit({timeout, {?MODULE, call, Args}})
     end.
 
 %% cast/2 — asynchronous message.
