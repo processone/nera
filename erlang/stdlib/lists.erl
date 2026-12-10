@@ -22,7 +22,7 @@
          zip/2, unzip/1,
          seq/2, seq/3,
          duplicate/2,
-         append/2, subtract/2, join/2, suffix/2,
+         append/2, subtract/2, delete/2, join/2, suffix/2,
          keytake/3, keydelete/3, keyreplace/4, keystore/4,
          ukeymerge/3,
          usort/1,
@@ -204,6 +204,17 @@ append(L1, L2) -> L1 ++ L2.
 
 %% subtract/2 — same as --
 subtract(L1, L2) -> L1 -- L2.
+
+delete(Item, [Item|Tail]) -> Tail;
+delete(Item, [Head|Tail]) -> delete(Item, Tail, [Head]);
+delete(_, []) -> [].
+
+%% Accumulate the prefix to keep the scan within the native stack limit.
+delete(Item, [Item|Tail], Prefix) -> lists:reverse(Prefix, Tail);
+delete(Item, [Head|Tail], Prefix) -> delete(Item, Tail, [Head|Prefix]);
+delete(_, [], Prefix) -> lists:reverse(Prefix);
+%% Attribute an improper-tail error to the public entry, as OTP does.
+delete(Item, Tail, _Prefix) -> delete(Item, Tail).
 
 %% keytake/3 — remove the first tuple whose Nth element equals Key.
 %% A guard skips non-tuples and short tuples; == preserves numeric equality.
