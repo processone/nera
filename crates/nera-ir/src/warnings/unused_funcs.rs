@@ -7,7 +7,6 @@ use std::collections::{HashMap, HashSet};
 
 use nera_syntax::ast::{self, AtomId};
 use nera_syntax::error::Diagnostic;
-use nera_syntax::span::Span;
 
 /// Check for functions that are neither exported nor called locally.
 pub(super) fn check_unused_functions(
@@ -20,21 +19,20 @@ pub(super) fn check_unused_functions(
         return;
     }
 
-    // 1. Build set of exported function signatures.
     let exported: HashSet<(AtomId, u32)> = module
         .exports
         .iter()
         .map(|fa| (fa.name, fa.arity))
         .collect();
 
-    // 2. Build set of all defined function signatures.
-    let defined: HashMap<(AtomId, u32), Span> = module
+    // Duplicate signatures still get one unused warning at the last definition.
+    let last_definition: HashMap<_, _> = module
         .functions
         .iter()
-        .map(|f| ((f.name, f.arity), f.span))
+        .enumerate()
+        .map(|(index, f)| ((f.name, f.arity), index))
         .collect();
 
-    // 3. Collect all local call targets across all function bodies.
     let mut called: HashSet<(AtomId, u32)> = HashSet::new();
     for func in &module.functions {
         for clause in &func.clauses {
@@ -47,23 +45,22 @@ pub(super) fn check_unused_functions(
         }
     }
 
-    // 4. Emit warnings for defined functions that are neither exported
-    //    nor called locally.
-    for ((name, arity), span) in &defined {
-        if exported.contains(&(*name, *arity)) {
+    for (index, func) in module.functions.iter().enumerate() {
+        let signature = (func.name, func.arity);
+        if last_definition[&signature] != index
+            || exported.contains(&signature)
+            || called.contains(&signature)
+        {
             continue;
         }
-        if called.contains(&(*name, *arity)) {
-            continue;
-        }
-        let func_name = atom_names
-            .get(name)
-            .map(|s| s.as_str())
-            .unwrap_or("?");
-        warnings.push(Diagnostic::warning_at(
-            format!("function '{}/{}' is unused", func_name, arity),
-            *span,
-        ).with_code("unused_function"));
+        let func_name = atom_names.get(&func.name).map(String::as_str).unwrap_or("?");
+        warnings.push(
+            Diagnostic::warning_at(
+                format!("function '{}/{}' is unused", func_name, func.arity),
+                func.span,
+            )
+            .with_code("unused_function"),
+        );
     }
 }
 
