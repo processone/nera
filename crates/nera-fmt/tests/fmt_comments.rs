@@ -222,10 +222,10 @@ const COMMENT_SHAPES: &[Shape] = &[
         outcome: Outcome::Moved,
     },
     Shape {
-        task: "NERA-128",
-        what: "a comment before a list or tuple's closing bracket, or next to an opening one, moves",
+        task: "NERA-398",
+        what: "a comment next to a bracket of a list or tuple pattern, or of a list comprehension, moves",
         applies: around_brackets,
-        repro: "-module(c).\nf1() ->\n    [1,\n     2\n     %% nera-fmt-probe\n    ].\n",
+        repro: "-module(c).\nf1([\n    %% nera-fmt-probe\n    a,\n    b]) -> ok.\n",
         outcome: Outcome::Moved,
     },
     Shape {

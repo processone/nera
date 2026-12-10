@@ -87,24 +87,34 @@ impl<'src> Formatter<'src> {
 
     /// Build a hanging-bracket container whose elements may carry comments.
     /// A commented container keeps its written line structure, because the
-    /// comments describe those lines.
+    /// comments describe those lines. `end` is the offset just past `close`;
+    /// call this after formatting `items`, so only the comments after the
+    /// last element are left before it.
     fn hanging_container_with_comments(
         &mut self,
         open: &str,
         items: Vec<ContainerItem>,
         close: &str,
+        end: usize,
     ) -> Doc {
+        let closing = self.closing_comments(end);
+        // The last element's doc already holds a comment written on its line,
+        // so only the source still shows that it precedes the closing bracket.
+        let comment_after_last =
+            items.last().is_some_and(|item| holds_comment(&self.source[item.span.end..end]));
+        let last = items.len().saturating_sub(1);
+        let has_comments = !matches!(closing, Doc::Nil)
+            || comment_after_last
+            || items.iter().enumerate().any(|(i, item)| {
+                !matches!(item.leading, Doc::Nil)
+                    || !matches!(item.trailing, Doc::Nil)
+                    || (i < last && contains_line_comment(&item.doc))
+            });
+        if has_comments {
+            return self.commented_container(open, items, closing, close);
+        }
         if items.is_empty() {
             return text(format!("{}{}", open, close));
-        }
-        let last = items.len() - 1;
-        let has_comments = items.iter().enumerate().any(|(i, item)| {
-            !matches!(item.leading, Doc::Nil)
-                || !matches!(item.trailing, Doc::Nil)
-                || (i < last && contains_line_comment(&item.doc))
-        });
-        if has_comments {
-            return self.commented_container(open, items, close);
         }
         let indent = self.config.indent_size as i32;
         let docs = items.into_iter().map(|item| item.doc).collect();
@@ -123,14 +133,24 @@ impl<'src> Formatter<'src> {
     }
 
     /// Lay out a container that holds comments: the brackets on their own
-    /// lines, and elements broken where the source breaks them.
-    fn commented_container(&self, open: &str, items: Vec<ContainerItem>, close: &str) -> Doc {
+    /// lines, and elements broken where the source breaks them. `closing`
+    /// holds the comments after the last element, from `closing_comments`.
+    fn commented_container(
+        &self,
+        open: &str,
+        items: Vec<ContainerItem>,
+        closing: Doc,
+        close: &str,
+    ) -> Doc {
         let mut opening_comment = nil();
         let mut body = Vec::new();
         let mut prev_end = None;
         for item in items {
             match prev_end {
-                None => opening_comment = item.trailing,
+                None => {
+                    opening_comment = item.trailing;
+                    body.push(hardline());
+                }
                 Some(end) => {
                     body.push(text(","));
                     body.push(item.trailing);
@@ -143,14 +163,12 @@ impl<'src> Formatter<'src> {
             body.push(item.doc);
             prev_end = Some(item.span.end);
         }
+        body.push(closing);
         concat_all(vec![
             break_parent(),
             text(open.to_string()),
             opening_comment,
-            nest(
-                self.config.indent_size as i32,
-                concat(hardline(), concat_all(body)),
-            ),
+            nest(self.config.indent_size as i32, concat_all(body)),
             hardline(),
             text(close.to_string()),
         ])
@@ -290,6 +308,29 @@ impl<'src> Formatter<'src> {
             }
         }
         concat(trailing, concat_all(docs))
+    }
+
+    /// Take the comments left before `end`, the offset just past a container's
+    /// closing bracket. Each standalone comment starts its own line, so the
+    /// bracket follows on the next. Blank lines between them are kept.
+    fn closing_comments(&mut self, end: usize) -> Doc {
+        let mut docs = vec![self.take_trailing_before(end)];
+        let mut prev_end: Option<usize> = None;
+        while self.comment_cursor < self.comments.len()
+            && self.comments[self.comment_cursor].span.start < end
+        {
+            let comment = &self.comments[self.comment_cursor];
+            if let Some(pe) = prev_end {
+                if self.has_blank_line_between(pe, comment.span.start) {
+                    docs.push(hardline());
+                }
+            }
+            prev_end = Some(comment.span.end);
+            docs.push(hardline());
+            docs.push(text(comment.text.clone()));
+            self.comment_cursor += 1;
+        }
+        concat_all(docs)
     }
 
     /// Start clause `index` of a clause list: the `;` that ends the previous
@@ -574,17 +615,17 @@ impl<'src> Formatter<'src> {
             }
             Expr::Atom(id, _) => self.format_atom(*id),
             Expr::String(s, _) => text(format!("\"{}\"", escape_string(s))),
-            Expr::Nil(_) => text("[]"),
+            Expr::Nil(span) => self.hanging_container_with_comments("[", Vec::new(), "]", span.end),
             Expr::Variable(id, _) => text(self.atom_str(*id).to_string()),
-            Expr::Tuple(elems, _) => {
+            Expr::Tuple(elems, span) => {
                 let items = elems
                     .iter()
                     .map(|e| self.container_item(e.span(), |f| f.format_expr(e)))
                     .collect();
-                self.hanging_container_with_comments("{", items, "}")
+                self.hanging_container_with_comments("{", items, "}", span.end)
             }
-            Expr::Cons(head, tail, _) => {
-                self.format_list_expr(head, tail)
+            Expr::Cons(head, tail, span) => {
+                self.format_list_expr(head, tail, span.end)
             }
             Expr::BinOp(op, lhs, rhs, _) => {
                 // Flatten chains of the same operator (3+ operands)
@@ -786,20 +827,20 @@ impl<'src> Formatter<'src> {
                 ])
             }
             Expr::Binary(segments, span) => self.format_bin_segments_expr(segments, *span),
-            Expr::Map(fields, _) => {
+            Expr::Map(fields, span) => {
                 let items = fields
                     .iter()
                     .map(|f| self.container_item(f.span, |s| s.format_map_field(f)))
                     .collect();
-                self.hanging_container_with_comments("#{", items, "}")
+                self.hanging_container_with_comments("#{", items, "}", span.end)
             }
-            Expr::MapUpdate(base, fields, _) => {
+            Expr::MapUpdate(base, fields, span) => {
                 let base_doc = self.format_update_base(base, true);
                 let items = fields
                     .iter()
                     .map(|f| self.container_item(f.span, |s| s.format_map_update_field(f)))
                     .collect();
-                concat(base_doc, self.hanging_container_with_comments("#{", items, "}"))
+                concat(base_doc, self.hanging_container_with_comments("#{", items, "}", span.end))
             }
             Expr::ListComp(body, quals, _) => {
                 let body_doc = self.format_expr(body);
@@ -919,15 +960,15 @@ impl<'src> Formatter<'src> {
                 concat_all(parts)
             }
             Expr::FunRef(target, _) => self.format_fun_ref(target),
-            Expr::RecordCreate { record_name, fields, .. } => {
+            Expr::RecordCreate { record_name, fields, span } => {
                 let items = fields
                     .iter()
                     .map(|f| self.container_item(f.span, |s| s.format_record_field(f)))
                     .collect();
                 let name_doc = concat(text("#"), self.format_atom(*record_name));
-                concat(name_doc, self.hanging_container_with_comments("{", items, "}"))
+                concat(name_doc, self.hanging_container_with_comments("{", items, "}", span.end))
             }
-            Expr::RecordUpdate { base, record_name, fields, .. } => {
+            Expr::RecordUpdate { base, record_name, fields, span } => {
                 let base_doc = self.format_update_base(base, false);
                 let items = fields
                     .iter()
@@ -937,7 +978,7 @@ impl<'src> Formatter<'src> {
                     base_doc,
                     text("#"),
                     self.format_atom(*record_name),
-                    self.hanging_container_with_comments("{", items, "}"),
+                    self.hanging_container_with_comments("{", items, "}", span.end),
                 ])
             }
             Expr::RecordAccess { base, record_name, field_name, .. } => {
@@ -1147,7 +1188,7 @@ impl<'src> Formatter<'src> {
         group(concat_all(parts))
     }
 
-    fn format_list_expr(&mut self, head: &Expr, tail: &Expr) -> Doc {
+    fn format_list_expr(&mut self, head: &Expr, tail: &Expr, end: usize) -> Doc {
         let mut items = vec![self.container_item(head.span(), |f| f.format_expr(head))];
         let mut current: &Expr = tail;
         loop {
@@ -1171,7 +1212,7 @@ impl<'src> Formatter<'src> {
                 }
             }
         }
-        self.hanging_container_with_comments("[", items, "]")
+        self.hanging_container_with_comments("[", items, "]", end)
     }
 
     /// True for expressions that always render across multiple lines
@@ -1580,7 +1621,8 @@ impl<'src> Formatter<'src> {
                 .iter()
                 .map(|s| self.container_item(s.span, |f| f.format_bin_segment_expr(s)))
                 .collect();
-            return self.commented_container("<<", items, ">>");
+            let closing = self.closing_comments(span.end);
+            return self.commented_container("<<", items, closing, ">>");
         }
         let docs: Vec<Doc> = segments.iter().map(|s| self.format_bin_segment_expr(s)).collect();
         group(concat_all(vec![
@@ -1632,7 +1674,8 @@ impl<'src> Formatter<'src> {
                 .iter()
                 .map(|s| self.container_item(s.span, |f| f.format_bin_segment_pat(s)))
                 .collect();
-            return self.commented_container("<<", items, ">>");
+            let closing = self.closing_comments(span.end);
+            return self.commented_container("<<", items, closing, ">>");
         }
         let docs: Vec<Doc> = segments.iter().map(|s| self.format_bin_segment_pat(s)).collect();
         group(concat_all(vec![
@@ -1746,6 +1789,11 @@ fn only_continuation_tokens(text: &str) -> bool {
                 )
             })
     })
+}
+
+fn holds_comment(text: &str) -> bool {
+    nera_syntax::lexer::Lexer::lex_all_with_comments(text)
+        .is_ok_and(|lexed| !lexed.comments.is_empty())
 }
 
 /// True when a comment sits between a form's first and last tokens.
