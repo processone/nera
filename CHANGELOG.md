@@ -2,6 +2,20 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `lists:usort/2`, `merge/2,3`, `keymerge/3` and `ukeysort/2` build natively
+
+- A module calling `lists:usort/2`, `lists:merge/2`, `lists:merge/3`,
+  `lists:keymerge/3` or `lists:ukeysort/2` failed to build natively with
+  "module `lists` is not available" or "not exported", although
+  `FEATURES.md` listed `usort/2` as supported. The five functions now exist
+  and return what OTP 29 returns: of equal elements, a merge takes the first
+  list's first, and `usort/2` and `ukeysort/2` keep the first.
+- Their argument errors follow OTP's: `function_clause` for an argument that
+  is not a list, a non-fun or a bad key position, `{case_clause, L}` from
+  `ukeysort/2` for a non-list `L`, and `badarg` for an improper tail left
+  after the other list runs out. The `lists_merge_usort` fixture runs on Nera
+  and BEAM.
+
 ## `error_logger` uses the native I/O formatter
 
 - `info_msg/2`, `warning_msg/2` and `error_msg/2` now use the same directives
