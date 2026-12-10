@@ -1,6 +1,7 @@
 %% EXPECT: gen_server_stop_and_timeout_ok
-%% OTP parity: a stop reply follows terminate/2, even if cleanup exits, and
-%% call/3 reports its timeout with the original arguments and no call 'DOWN'.
+%% OTP parity: a stop reply follows terminate/2, even if cleanup exits.
+%% call/3 reports the original arguments on timeout or server exit, and a
+%% timeout leaves no call 'DOWN'.
 -module(gen_server_stop_and_timeout).
 -export([test/0, init/1, handle_call/3, handle_cast/2, terminate/2]).
 
@@ -8,6 +9,7 @@ test() ->
     stop_reply_order(),
     stop_reply_when_cleanup_exits(),
     call_timeout(),
+    call_server_stops(),
     io:format("gen_server_stop_and_timeout_ok~n"),
     ok.
 
@@ -42,12 +44,8 @@ call_timeout() ->
     Request = {defer, self()},
     Keep = make_ref(),
     self() ! {keep, Keep},
-    Exit = try gen_server:call(Name, Request, Timeout) of
-        Reply -> {reply, Reply}
-    catch
-        exit:Reason -> {exit, Reason}
-    end,
-    {exit, {timeout, {gen_server, call, [Name, Request, Timeout]}}} = Exit,
+    {exit, {timeout, {gen_server, call, [Name, Request, Timeout]}}} =
+        call_result(Name, Request, Timeout),
     {monitors, []} = process_info(self(), monitors),
     receive {keep, Keep} -> ok after 0 -> error(unrelated_message_lost) end,
     receive {request_seen, Server} -> ok after 5000 -> error(request_not_seen) end,
@@ -59,6 +57,21 @@ call_timeout() ->
     after 0 -> ok
     end,
     io:format("call/3 timeout includes original arguments and leaves no DOWN~n").
+
+call_server_stops() ->
+    {ok, Server} = gen_server:start(?MODULE, idle, []),
+    Timeout = 5000,
+    Request = stop_without_reply,
+    {exit, {{shutdown, no_reply}, {gen_server, call, [Server, Request, Timeout]}}} =
+        call_result(Server, Request, Timeout),
+    io:format("call/3 server exit includes original arguments~n").
+
+call_result(Server, Request, Timeout) ->
+    try gen_server:call(Server, Request, Timeout) of
+        Reply -> {reply, Reply}
+    catch
+        exit:Reason -> {exit, Reason}
+    end.
 
 down(Server, Ref) ->
     receive
@@ -72,7 +85,9 @@ handle_call({stop, Action}, {Caller, _Tag}, idle) ->
     {stop, normal, stopped, {cleanup, Caller, Action}};
 handle_call({defer, Caller}, _From, idle) ->
     Caller ! {request_seen, self()},
-    {noreply, idle}.
+    {noreply, idle};
+handle_call(stop_without_reply, _From, idle) ->
+    {stop, {shutdown, no_reply}, idle}.
 
 handle_cast(stop, State) -> {stop, normal, State}.
 

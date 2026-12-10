@@ -24,8 +24,10 @@ All notable milestones for the nera project are documented in this file.
   reply is still sent if `terminate/2` exits or raises.
 - `gen_server:call(Server, Request, Timeout)` now exits on timeout with
   `{timeout, {gen_server, call, [Server, Request, Timeout]}}` and leaves no
-  `'DOWN'` from the call monitor. The two-argument form omits `Timeout`
-  from that list. This does not change delivery of late replies.
+  `'DOWN'` from the call monitor. If the server exits before replying,
+  `call/3` reports the server's reason with the same argument list. The
+  two-argument form omits `Timeout`. This does not change delivery of late
+  replies.
 
 ## Formatter keeps comments in patterns and after comprehension qualifiers
 

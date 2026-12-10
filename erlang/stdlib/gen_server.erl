@@ -303,13 +303,13 @@ is_exported(Mod, Function, Arity) ->
 
 %% call/2 — synchronous call with default timeout (5000ms).
 call(ServerRef, Request) ->
-    call(ServerRef, Request, 5000, default).
+    call(ServerRef, Request, 5000, [ServerRef, Request]).
 
 %% call/3 — synchronous call with timeout.
 call(ServerRef, Request, Timeout) ->
-    call(ServerRef, Request, Timeout, explicit).
+    call(ServerRef, Request, Timeout, [ServerRef, Request, Timeout]).
 
-call(ServerRef, Request, Timeout, TimeoutKind) ->
+call(ServerRef, Request, Timeout, Args) ->
     Pid = resolve_name(ServerRef),
     Ref = monitor(process, Pid),
     Pid ! {'$gen_call', {self(), Ref}, Request},
@@ -320,13 +320,9 @@ call(ServerRef, Request, Timeout, TimeoutKind) ->
             demonitor_flush(Ref),
             Reply;
         {'DOWN', Ref, process, _Pid, Reason} ->
-            exit({Reason, {gen_server, call, [ServerRef, Request]}})
+            exit({Reason, {?MODULE, call, Args}})
     after Timeout ->
         demonitor_flush(Ref),
-        Args = case TimeoutKind of
-            default -> [ServerRef, Request];
-            explicit -> [ServerRef, Request, Timeout]
-        end,
         exit({timeout, {?MODULE, call, Args}})
     end.
 
