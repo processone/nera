@@ -2,6 +2,17 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## The language server checks files outside a project like `nera build`
+
+- A module opened in the language server with no `nera.toml` and no `src/`
+  folder now gets `?OTP_RELEASE` from the selected OTP installation, as
+  `nera build` does. `-if(?OTP_RELEASE >= N)` blocks no longer report
+  `undefined macro: OTP_RELEASE` and unmatched `-else` and `-endif` errors,
+  when the file opens, is saved or is edited. Cowlib 2.22.0's
+  `cow_http_struct_hd.erl` opened alone now shows its own warnings.
+- The same files also resolve `-include_lib` headers from OTP applications,
+  such as `stdlib/include/assert.hrl`, instead of reporting them unreadable.
+
 ## `lists:usort/2`, `merge/2,3`, `keymerge/3` and `ukeysort/2` build natively
 
 - A module calling `lists:usort/2`, `lists:merge/2`, `lists:merge/3`,
