@@ -4293,6 +4293,44 @@ fn exported_var_read_inside_fun_or_comprehension() {
 }
 
 #[test]
+fn exported_var_warnings_are_ordered_by_name_within_each_expression() {
+    // Regression for NERA-411: `nera check` reordered same-location warnings across runs.
+    let src = r#"
+        -module(delivery).
+        -export([quote/2]).
+        quote(Method, Weight) ->
+            case Method of
+                pickup -> {Zone, Fee, Carrier, Route} = {local, 0, store, direct};
+                courier -> {Zone, Fee, Carrier, Route} = {regional, 12, parcel, depot}
+            end,
+            if
+                Weight > 20 -> {Units, Surcharge, Package, Handling} = {2, 5, crate, freight};
+                true -> {Units, Surcharge, Package, Handling} = {1, 0, box, standard}
+            end,
+            {Zone, Fee, Carrier, Route, Units, Surcharge, Package, Handling}.
+    "#;
+    let (module, names) = parse_module(src);
+    let diagnostics = analyze_module(&module, &names, None);
+    let messages: Vec<_> = exported_var_warnings(&diagnostics)
+        .into_iter()
+        .map(|w| w.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "variable 'Carrier' exported from 'case'",
+            "variable 'Fee' exported from 'case'",
+            "variable 'Route' exported from 'case'",
+            "variable 'Zone' exported from 'case'",
+            "variable 'Handling' exported from 'if'",
+            "variable 'Package' exported from 'if'",
+            "variable 'Surcharge' exported from 'if'",
+            "variable 'Units' exported from 'if'",
+        ]
+    );
+}
+
+#[test]
 fn exported_var_from_case() {
     // Y is bound in every branch and used after — exported warning.
     let src = r#"
