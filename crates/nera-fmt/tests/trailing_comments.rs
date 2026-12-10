@@ -155,6 +155,48 @@ fn comment_on_the_last_element_stays_before_the_bracket() {
 }
 
 #[test]
+fn comment_before_a_list_expression_tail_stays_before_the_bar() {
+    let expected = "expr_tail(A, T) ->
+    [
+        A
+        %% the rest
+        | T
+    ].
+";
+    assert_eq!(
+        format(
+            "expr_tail(A, T) ->
+    [A
+     %% the rest
+     | T].
+",
+        ),
+        expected,
+    );
+    assert_unchanged(expected);
+}
+
+#[test]
+fn comment_before_an_explicit_list_tail_keeps_the_bar() {
+    assert_unchanged(
+        "add_header(Header, Value) ->
+    [
+        Header
+        %% | starts the optional fields
+        | [Value]
+    ].
+
+finish(Marker) ->
+    [
+        Marker
+        %% End of the current frame
+        | []
+    ].
+",
+    );
+}
+
+#[test]
 fn comment_in_an_empty_list_stays_in_it() {
     assert_unchanged(
         "pending() ->
