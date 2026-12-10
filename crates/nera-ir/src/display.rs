@@ -93,7 +93,7 @@ impl fmt::Display for Instruction {
                 write!(f, ")")
             }
             Instruction::GetSelf(v) => write!(f, "v{} = self()", v.0),
-            Instruction::Spawn(v, m, fun, args) => {
+            Instruction::Spawn(v, m, fun, args, _) => {
                 write!(f, "v{} = spawn({:?}, {:?}, [", v.0, m, fun)?;
                 for (i, a) in args.iter().enumerate() {
                     if i > 0 { write!(f, ", ")?; }

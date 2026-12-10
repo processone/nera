@@ -260,7 +260,7 @@ pub(super) fn collect_instruction_defs(inst: &Instruction, defs: &mut HashSet<Va
         | Instruction::ListTail(v, _)
         | Instruction::Call(v, _, _)
         | Instruction::GetSelf(v)
-        | Instruction::Spawn(v, _, _, _)
+        | Instruction::Spawn(v, ..)
         | Instruction::Send(v, _, _)
         | Instruction::SendDirect(v, _, _)
         | Instruction::TypeTest(v, _, _)
@@ -360,7 +360,7 @@ pub(super) fn collect_instruction_uses(inst: &Instruction, uses: &mut HashSet<Va
             }
         }
         Instruction::GetSelf(_) => {}
-        Instruction::Spawn(_, _, _, args) => { for a in args { uses.insert(*a); } }
+        Instruction::Spawn(_, _, _, args, _) => { for a in args { uses.insert(*a); } }
         Instruction::Send(_, pid, msg) => { uses.insert(*pid); uses.insert(*msg); }
         Instruction::SendDirect(_, pid, elems) => {
             uses.insert(*pid);

@@ -56,7 +56,7 @@ pub(super) fn instruction_reads(inst: &Instruction) -> Vec<VarId> {
             }
         }
         Instruction::GetSelf(_) => {}
-        Instruction::Spawn(_, _, _, args) => {
+        Instruction::Spawn(_, _, _, args, _) => {
             for a in args {
                 uses.push(*a);
             }

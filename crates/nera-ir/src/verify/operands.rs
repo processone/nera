@@ -29,7 +29,7 @@ pub(super) fn instruction_operands(inst: &Instruction) -> (Vec<VarId>, Vec<VarId
         | BinarySize(dst, a)
         | RaiseException(dst, _, a) => (vec![*dst], vec![*a]),
         MakeTuple(dst, args)
-        | Spawn(dst, _, _, args)
+        | Spawn(dst, _, _, args, _)
         | MakeMap(dst, args)
         | MakeClosure(dst, _, _, args) => (vec![*dst], args.clone()),
         Call(dst, target, args) => {
