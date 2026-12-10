@@ -3,6 +3,7 @@
 
 Intent: compile the unchanged upstream module within 6,800,000 KiB of virtual
 address space and preserve every literal lookup in its two generated tables.
+The capped builds generate code on one thread (-j 1), as when the limit was set.
 Third-party sources and generated probes stay outside the working copy.
 Run on Linux, with a release compiler and OTP, when compiler coverage changes.
 """
@@ -98,10 +99,14 @@ def main():
                         "mime_probe:start(), halt()."], "beam", work)
             if beam != marker:
                 raise ValueError("BEAM did not complete every assertion")
-            run([nera, "build", module, "--emit-obj"], "capped-object", work, True)
+            # One thread keeps peak address space repeatable on Linux: at most
+            # 5,877,920 KiB in 10 link builds. With four threads it varied from
+            # 6,282,416 to 6,896,820 KiB between identical builds, while peak RSS
+            # stayed between 2,626,468 and 2,717,652 KiB.
+            run([nera, "build", module, "--emit-obj", "-j", "1"], "capped-object", work, True)
             executable = work / "mime-probe"
-            run([nera, "build", module, probe, "-e", "mime_probe:start", "-o", executable],
-                "capped-link", work, True)
+            run([nera, "build", module, probe, "-e", "mime_probe:start", "-o", executable,
+                 "-j", "1"], "capped-link", work, True)
             native = run([executable], "native", work)
             if native != marker:
                 raise ValueError("native execution did not complete every assertion")
