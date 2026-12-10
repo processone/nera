@@ -1,6 +1,7 @@
 use string_interner::DefaultStringInterner;
 
 use nera_syntax::ast::*;
+use nera_syntax::parser::pattern_span;
 use nera_syntax::span::Span;
 
 use crate::comment::Comment;
@@ -489,7 +490,7 @@ impl<'src> Formatter<'src> {
     // ── Pattern ─────────────────────────────────────────────────────
 
     fn format_pattern(&mut self, pat: &Pattern) -> Doc {
-        let span = nera_syntax::parser::pattern_span(pat);
+        let span = pattern_span(pat);
         let before = self.take_trailing_before(span.start);
         self.enclosing_ends.push(span.end);
         let doc = self.format_pattern_inner(pat);
@@ -507,31 +508,15 @@ impl<'src> Formatter<'src> {
             }
             Pattern::Atom(id, _) => self.format_atom(*id),
             Pattern::String(s, _) => text(format!("\"{}\"", escape_string(s))),
-            Pattern::Tuple(elems, _) => {
-                let docs: Vec<Doc> = elems.iter().map(|p| self.format_pattern(p)).collect();
-                self.hanging_container("{", docs, "}")
+            Pattern::Tuple(elems, span) => {
+                let items = elems
+                    .iter()
+                    .map(|p| self.container_item(pattern_span(p), |f| f.format_pattern(p)))
+                    .collect();
+                self.hanging_container_with_comments("{", items, "}", span.end)
             }
-            Pattern::Cons(head, tail, _) => {
-                let mut elems = vec![self.format_pattern(head)];
-                let mut current = tail.as_ref();
-                loop {
-                    match current {
-                        Pattern::Cons(h, t, _) => {
-                            elems.push(self.format_pattern(h));
-                            current = t.as_ref();
-                        }
-                        Pattern::Nil(_) => break,
-                        _ => {
-                            // Improper list
-                            let last = elems.pop().unwrap();
-                            elems.push(concat(last, concat(text(" | "), self.format_pattern(current))));
-                            break;
-                        }
-                    }
-                }
-                self.hanging_container("[", elems, "]")
-            }
-            Pattern::Nil(_) => text("[]"),
+            Pattern::Cons(head, tail, span) => self.format_list_pattern(head, tail, span.end),
+            Pattern::Nil(span) => self.hanging_container_with_comments("[", Vec::new(), "]", span.end),
             Pattern::Match(lhs, rhs, _) => {
                 concat(
                     self.format_pattern(lhs),
@@ -539,17 +524,19 @@ impl<'src> Formatter<'src> {
                 )
             }
             Pattern::Binary(segments, span) => self.format_bin_segments_pat(segments, *span),
-            Pattern::Map(fields, _) => {
-                let docs: Vec<Doc> = fields
+            Pattern::Map(fields, span) => {
+                let items = fields
                     .iter()
                     .map(|f| {
-                        concat(
-                            self.format_expr(&f.key),
-                            concat(text(" := "), self.format_pattern(&f.value)),
-                        )
+                        self.container_item(f.span, |s| {
+                            concat(
+                                s.format_expr(&f.key),
+                                concat(text(" := "), s.format_pattern(&f.value)),
+                            )
+                        })
                     })
                     .collect();
-                self.hanging_container("#{", docs, "}")
+                self.hanging_container_with_comments("#{", items, "}", span.end)
             }
             Pattern::Record { record_name, fields, .. } => {
                 let field_docs: Vec<Doc> = fields
@@ -842,44 +829,18 @@ impl<'src> Formatter<'src> {
                     .collect();
                 concat(base_doc, self.hanging_container_with_comments("#{", items, "}", span.end))
             }
-            Expr::ListComp(body, quals, _) => {
+            Expr::ListComp(body, quals, span) => {
                 let body_doc = self.format_expr(body);
-                let (brk, qual_parts) = self.format_qualifiers(quals);
-                group(concat_all(vec![
-                    text("["),
-                    nest(
-                        self.config.indent_size as i32,
-                        concat_all(vec![
-                            body_doc,
-                            text(" ||"),
-                            brk,
-                            qual_parts,
-                        ]),
-                    ),
-                    text("]"),
-                ]))
+                self.format_comprehension("[", body_doc, quals, "]", span.end)
             }
             Expr::BinComp(body, quals, span) => {
                 let body_doc = self.format_expr(body);
-                let (brk, qual_parts) = self.format_qualifiers(quals);
                 let body_doc = if self.bin_comp_body_needs_parens(span.start, body) {
                     concat_all(vec![text("("), body_doc, text(")")])
                 } else {
                     body_doc
                 };
-                group(concat_all(vec![
-                    text("<< "),
-                    nest(
-                        self.config.indent_size as i32,
-                        concat_all(vec![
-                            body_doc,
-                            text(" ||"),
-                            brk,
-                            qual_parts,
-                        ]),
-                    ),
-                    text(" >>"),
-                ]))
+                self.format_comprehension("<< ", body_doc, quals, " >>", span.end)
             }
             Expr::Try { body, of_clauses, catch_clauses, after_body, .. } => {
                 let mut parts = vec![text("try")];
@@ -1213,6 +1174,77 @@ impl<'src> Formatter<'src> {
             }
         }
         self.hanging_container_with_comments("[", items, "]", end)
+    }
+
+    fn format_list_pattern(&mut self, head: &Pattern, tail: &Pattern, end: usize) -> Doc {
+        let mut items = vec![self.container_item(pattern_span(head), |f| f.format_pattern(head))];
+        let mut current = tail;
+        loop {
+            match current {
+                Pattern::Cons(h, t, _) => {
+                    items.push(self.container_item(pattern_span(h), |f| f.format_pattern(h)));
+                    current = t.as_ref();
+                }
+                Pattern::Nil(_) => break,
+                _ => {
+                    // Improper list: last elem | tail. A comment before the
+                    // tail stays before its `|`, which then starts a line.
+                    let last = items.pop().unwrap();
+                    let tail_span = pattern_span(current);
+                    let before_tail = self.drain_comments_before(tail_span.start);
+                    let bar = if matches!(before_tail, Doc::Nil) && !contains_line_comment(&last.doc) {
+                        text(" | ")
+                    } else {
+                        concat_all(vec![break_parent(), hardline(), before_tail, text("| ")])
+                    };
+                    let tail_doc = self.format_pattern(current);
+                    items.push(ContainerItem {
+                        span: Span::new(last.span.start, tail_span.end),
+                        trailing: last.trailing,
+                        leading: last.leading,
+                        doc: concat_all(vec![last.doc, bar, tail_doc]),
+                    });
+                    break;
+                }
+            }
+        }
+        self.hanging_container_with_comments("[", items, "]", end)
+    }
+
+    /// Lay out a list or binary comprehension. `end` is the offset just past
+    /// `close`; a comment between the last qualifier and `close` keeps its
+    /// place, so `close` then starts its own line.
+    fn format_comprehension(
+        &mut self,
+        open: &str,
+        body_doc: Doc,
+        quals: &[LcQualifier],
+        close: &str,
+        end: usize,
+    ) -> Doc {
+        let (brk, qual_parts) = self.format_qualifiers(quals);
+        let closing = self.closing_comments(end);
+        // A comment on the last qualifier's line is already in its doc; only
+        // the source shows that the closing bracket comes after it.
+        let comment_after_last = quals
+            .last()
+            .is_some_and(|q| holds_comment(&self.source[qualifier_span(q).end..end]));
+        let commented = !matches!(closing, Doc::Nil) || comment_after_last;
+        let inner = nest(
+            self.config.indent_size as i32,
+            concat_all(vec![body_doc, text(" ||"), brk, qual_parts, closing]),
+        );
+        if commented {
+            group(concat_all(vec![
+                break_parent(),
+                text(open.to_string()),
+                inner,
+                hardline(),
+                text(close.trim_start().to_string()),
+            ]))
+        } else {
+            group(concat_all(vec![text(open.to_string()), inner, text(close.to_string())]))
+        }
     }
 
     /// True for expressions that always render across multiple lines
