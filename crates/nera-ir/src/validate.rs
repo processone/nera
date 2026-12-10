@@ -20,7 +20,9 @@ use crate::ir::{CallTarget, IrModule, Instruction, Terminator};
 /// Why a call could not be resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnresolvedKind {
-    /// The target function is not defined anywhere.
+    /// Neither the compiled inputs nor the built-in function table provide the target module.
+    ModuleUnavailable,
+    /// The target module is available, but the requested function is not defined.
     NotDefined,
     /// The target function is defined in the module but not exported.
     NotExported,
@@ -41,6 +43,25 @@ pub struct UnresolvedCall {
     pub kind: UnresolvedKind,
 }
 
+#[derive(Default)]
+struct RemoteTargets {
+    modules: HashSet<u32>,
+    defined: HashSet<(u32, u32, u32)>,
+    exported: HashSet<(u32, u32, u32)>,
+}
+
+impl RemoteTargets {
+    fn missing_kind(&self, module_id: u32, module_name: &str) -> UnresolvedKind {
+        if self.modules.contains(&module_id)
+            || bif_table::BIF_TABLE.iter().any(|entry| entry.module == module_name)
+        {
+            UnresolvedKind::NotDefined
+        } else {
+            UnresolvedKind::ModuleUnavailable
+        }
+    }
+}
+
 /// Validate that all remote calls across `modules` resolve to a known target.
 ///
 /// `atom_names` maps AtomId → string for resolving symbolic names.
@@ -50,19 +71,17 @@ pub fn check_unresolved_calls(
     modules: &[IrModule],
     atom_names: &HashMap<AtomId, String>,
 ) -> Vec<UnresolvedCall> {
-    // 1. Collect every defined function: (module_atom_id, function_atom_id, arity)
-    let mut defined: HashSet<(u32, u32, u32)> = HashSet::new();
-    let mut exported: HashSet<(u32, u32, u32)> = HashSet::new();
+    let mut targets = RemoteTargets::default();
     for module in modules {
+        targets.modules.insert(module.name.0);
         for func in &module.functions {
-            defined.insert((module.name.0, func.name.0, func.arity));
+            targets.defined.insert((module.name.0, func.name.0, func.arity));
         }
         for exp in &module.exports {
-            exported.insert((module.name.0, exp.name.0, exp.arity));
+            targets.exported.insert((module.name.0, exp.name.0, exp.arity));
         }
     }
 
-    // 2. Scan all instructions for remote calls and fun refs.
     let mut unresolved = Vec::new();
     // Track unique (mod, fun, arity) to avoid duplicate reports.
     let mut seen: HashSet<(u32, u32, u32)> = HashSet::new();
@@ -84,12 +103,9 @@ pub fn check_unresolved_calls(
                             // BIFs also share the module atom ID.
                             if mod_id.0 != module.name.0 {
                                 check_target(
-                                    mod_id.0,
-                                    fun_id.0,
-                                    arity,
+                                    (mod_id.0, fun_id.0, arity),
                                     &caller_mod_name,
-                                    &defined,
-                                    &exported,
+                                    &targets,
                                     atom_names,
                                     &mut seen,
                                     &mut unresolved,
@@ -99,12 +115,9 @@ pub fn check_unresolved_calls(
                         Instruction::MakeRemoteFunRef(_result, mod_id, fun_id, arity) => {
                             if mod_id.0 != module.name.0 {
                                 check_target(
-                                    mod_id.0,
-                                    fun_id.0,
-                                    *arity,
+                                    (mod_id.0, fun_id.0, *arity),
                                     &caller_mod_name,
-                                    &defined,
-                                    &exported,
+                                    &targets,
                                     atom_names,
                                     &mut seen,
                                     &mut unresolved,
@@ -121,8 +134,7 @@ pub fn check_unresolved_calls(
                                     mod_id.0,
                                     fun_id.0,
                                     &caller_mod_name,
-                                    &defined,
-                                    &exported,
+                                    &targets,
                                     atom_names,
                                     &mut seen,
                                     &mut unresolved,
@@ -137,12 +149,9 @@ pub fn check_unresolved_calls(
                         let arity = args.len() as u32;
                         if mod_id.0 != module.name.0 {
                             check_target(
-                                mod_id.0,
-                                fun_id.0,
-                                arity,
+                                (mod_id.0, fun_id.0, arity),
                                 &caller_mod_name,
-                                &defined,
-                                &exported,
+                                &targets,
                                 atom_names,
                                 &mut seen,
                                 &mut unresolved,
@@ -165,19 +174,15 @@ pub fn check_unresolved_calls(
     unresolved
 }
 
-#[expect(clippy::too_many_arguments, reason = "Explicit compiler state and continuation operands are kept aligned with the existing lowering interface")]
 fn check_target(
-    mod_id: u32,
-    fun_id: u32,
-    arity: u32,
+    key: (u32, u32, u32),
     caller_mod_name: &str,
-    defined: &HashSet<(u32, u32, u32)>,
-    exported: &HashSet<(u32, u32, u32)>,
+    targets: &RemoteTargets,
     atom_names: &HashMap<AtomId, String>,
     seen: &mut HashSet<(u32, u32, u32)>,
     unresolved: &mut Vec<UnresolvedCall>,
 ) {
-    let key = (mod_id, fun_id, arity);
+    let (mod_id, fun_id, arity) = key;
     if seen.contains(&key) {
         return;
     }
@@ -196,31 +201,21 @@ fn check_target(
         return;
     }
 
-    // Check co-compiled modules: defined AND exported.
-    if defined.contains(&key) {
-        if exported.contains(&key) {
-            return; // Defined and exported — all good.
+    let kind = if targets.defined.contains(&key) {
+        if targets.exported.contains(&key) {
+            return;
         }
-        // Defined but not exported.
-        seen.insert(key);
-        unresolved.push(UnresolvedCall {
-            caller_module: caller_mod_name.to_string(),
-            target_module: mod_name,
-            target_function: fun_name,
-            arity,
-            kind: UnresolvedKind::NotExported,
-        });
-        return;
-    }
-
-    // Not defined at all in co-compiled modules (and not a BIF).
+        UnresolvedKind::NotExported
+    } else {
+        targets.missing_kind(mod_id, &mod_name)
+    };
     seen.insert(key);
     unresolved.push(UnresolvedCall {
         caller_module: caller_mod_name.to_string(),
         target_module: mod_name,
         target_function: fun_name,
         arity,
-        kind: UnresolvedKind::NotDefined,
+        kind,
     });
 }
 
@@ -229,13 +224,11 @@ fn check_target(
 /// For `spawn(Mod, Fun, ArgsList)`, the arity is only known at runtime
 /// (it's the length of ArgsList), so we check that *some* function with
 /// that name exists in the target module, regardless of arity.
-#[expect(clippy::too_many_arguments, reason = "Explicit compiler state and continuation operands are kept aligned with the existing lowering interface")]
 fn check_spawn_target(
     mod_id: u32,
     fun_id: u32,
     caller_mod_name: &str,
-    defined: &HashSet<(u32, u32, u32)>,
-    exported: &HashSet<(u32, u32, u32)>,
+    targets: &RemoteTargets,
     atom_names: &HashMap<AtomId, String>,
     seen: &mut HashSet<(u32, u32, u32)>,
     unresolved: &mut Vec<UnresolvedCall>,
@@ -263,34 +256,21 @@ fn check_spawn_target(
         return;
     }
 
-    // Check if any function with this (module, function) pair exists at any arity.
-    let has_any_defined = defined.iter().any(|(m, f, _)| *m == mod_id && *f == fun_id);
-    if has_any_defined {
-        // Check if any of those are exported.
-        let has_any_exported = exported.iter().any(|(m, f, _)| *m == mod_id && *f == fun_id);
-        if has_any_exported {
+    let kind = if targets.defined.iter().any(|(m, f, _)| *m == mod_id && *f == fun_id) {
+        if targets.exported.iter().any(|(m, f, _)| *m == mod_id && *f == fun_id) {
             return;
         }
-        // Defined but none exported.
-        seen.insert(key);
-        unresolved.push(UnresolvedCall {
-            caller_module: caller_mod_name.to_string(),
-            target_module: mod_name,
-            target_function: fun_name,
-            arity: u32::MAX,
-            kind: UnresolvedKind::NotExported,
-        });
-        return;
-    }
-
-    // Not defined at all.
+        UnresolvedKind::NotExported
+    } else {
+        targets.missing_kind(mod_id, &mod_name)
+    };
     seen.insert(key);
     unresolved.push(UnresolvedCall {
         caller_module: caller_mod_name.to_string(),
         target_module: mod_name,
         target_function: fun_name,
-        arity: u32::MAX, // sentinel: arity unknown
-        kind: UnresolvedKind::NotDefined,
+        arity: u32::MAX,
+        kind,
     });
 }
 
@@ -877,30 +857,44 @@ mod tests {
         assert_eq!(result[0].kind, UnresolvedKind::NotExported);
     }
 
+    /// The same call needs a function-level diagnosis once its dependency is included.
     #[test]
-    fn test_call_to_missing_has_not_defined_kind() {
-        // Module A calls missing:bar/2 → NotDefined.
-        let atoms = atom_map(&[
-            (0, "mod_a"),
-            (1, "test"),
-            (2, "missing"),
-            (3, "bar"),
+    fn test_missing_arity_distinguishes_cocompiled_and_unavailable_modules() {
+        let names = atom_map(&[
+            (0, "job_router"),
+            (1, "job_queue"),
+            (2, "dispatch"),
+            (3, "pending"),
+            (4, "urgent"),
         ]);
-
-        let mod_a = make_module(
+        let caller = make_exported_module(
             0,
+            2,
+            0,
+            vec![
+                Instruction::Const(VarId(1), Literal::Atom(AtomId(4))),
+                Instruction::Call(
+                    VarId(0),
+                    CallTarget::Remote(AtomId(1), AtomId(3)),
+                    vec![VarId(1)],
+                ),
+            ],
+        );
+        let callee = make_exported_module(
             1,
+            3,
             0,
-            vec![Instruction::Call(
-                VarId(1),
-                CallTarget::Remote(AtomId(2), AtomId(3)),
-                vec![VarId(0), VarId(0)],
-            )],
+            vec![Instruction::Const(VarId(0), Literal::Integer(0))],
         );
 
-        let result = check_unresolved_calls(&[mod_a], &atoms);
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].kind, UnresolvedKind::NotDefined);
+        for (modules, expected) in [
+            (vec![caller.clone()], UnresolvedKind::ModuleUnavailable),
+            (vec![caller, callee], UnresolvedKind::NotDefined),
+        ] {
+            let errors = check_unresolved_calls(&modules, &names);
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert_eq!(errors[0].kind, expected);
+        }
     }
 
     #[test]
