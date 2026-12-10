@@ -35,6 +35,9 @@ All notable milestones for the nera project are documented in this file.
   `call/3` reports the server's reason with the same argument list. The
   two-argument form omits `Timeout`. This does not change delivery of late
   replies.
+- Calls to an unregistered local name now exit with
+  `{noproc, {gen_server, call, Args}}`, as on BEAM, instead of raising `badarg`.
+  `Args` contains the name and request, plus the timeout only for `call/3`.
 
 ## Formatter keeps comments in patterns and after comprehension qualifiers
 
