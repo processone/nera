@@ -36,6 +36,16 @@ All notable milestones for the nera project are documented in this file.
   two-argument form omits `Timeout`. This does not change delivery of late
   replies.
 
+## Large integer shifts match BEAM's limit
+
+- A left shift past the 64-bit BEAM bignum limit now raises
+  `error:system_limit`, whether called as `bsl` or `erlang:'bsl'/2`.
+  Previously a huge count could raise `badarith` or make the process run
+  out of memory.
+- Shifting zero with a huge integer count returns zero. An arithmetic right
+  shift that discards the entire magnitude returns zero or minus one,
+  depending on the sign. Negative counts reverse the shift direction.
+
 ## Formatter keeps comments in patterns and after comprehension qualifiers
 
 - `nera fmt` now keeps a comment written on its own line inside a list, tuple

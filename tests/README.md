@@ -192,6 +192,7 @@ These are automatically skipped by the runner and show up as SKIP in output.
 | `illegal_escape.erl`   | Reject an escape OTP's scanner rejects (`"\x4g"`) with its illegal-character diagnostic | (compile error) |
 | `bigint_arith.erl`     | Arbitrary precision integer arithmetic | ~10        |
 | `bigint_bitwise.erl`   | Big integer bitwise operations         | ~8         |
+| `bigint_shift_limits.erl` | Large `bsl` and `bsr` counts, sign extension, zero, type errors and the 64-bit bignum shift limit; also run with `erlc` and `bigint_shift_limits:test/0` on BEAM | 11 |
 | `bigint_factorial.erl` | Big integer factorial computation      | ~4         |
 | `bigint_format.erl`    | Big integer formatting and conversion  | ~6         |
 
