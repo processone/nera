@@ -204,6 +204,11 @@ All notable milestones for the nera project are documented in this file.
 - A `-define` that the formatter cannot lay out with the same tokens it was
   written with keeps the text it was written with.
 
+## Macros defined with quoted names expand natively
+
+- `-define('M', 1)` now defines `M` for both `?M` and `?'M'`.
+  Function-like macros such as `-define('N'(X), X + 1)` also expand as on BEAM.
+
 ## `?MODULE` in a module with a quoted name is the module's atom
 
 - In a module declared with a quoted name, such as `-module('qm').`,

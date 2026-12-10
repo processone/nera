@@ -462,6 +462,7 @@ These are automatically skipped by the runner and show up as SKIP in output.
 | `preproc_ifdef.erl`          | -ifdef/-ifndef/-else/-endif       | ~8         |
 | `preproc_predefined.erl`     | ?MODULE, ?LINE and ?MODULE_STRING in expressions, adjacent strings, binaries, patterns and a substituting macro; also run on BEAM | ~9 |
 | `preproc_quoted_module.erl`  | ?MODULE in a module declared with a quoted name: expressions, patterns, remote calls, fun references, `apply/3` and `register/2`; also run on BEAM | ~9 |
+| `preproc_quoted_macro.erl`   | Object-like and function-like macros defined with quoted names, including an escaped name; also run on BEAM | 2 |
 
 Run `nera test preproc_file` for the native regression. To check the spelling
 of a bare source argument on either engine, run these from the repository root:
