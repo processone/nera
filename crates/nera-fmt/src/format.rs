@@ -1261,56 +1261,95 @@ impl<'src> Formatter<'src> {
     }
 
     fn format_list_expr(&mut self, head: &Expr, tail: &Expr, end: usize) -> Doc {
-        let mut items = vec![self.container_item(head.span(), |f| f.format_expr(head))];
-        let mut current: &Expr = tail;
+        let mut head = head;
+        let mut tail = tail;
+        let mut items = Vec::new();
         loop {
-            let bar =
-                self.list_bar_after_comment(items.last().unwrap().span.end, current.span().start);
-            // Flattening a list tail would erase the bar that the comment precedes.
-            match current {
-                Expr::Cons(h, t, _) if bar.is_none() => {
-                    items.push(self.container_item(h.span(), |f| f.format_expr(h)));
-                    current = t.as_ref();
+            let head_end = head.span().end;
+            let tail_start = tail.span().start;
+            let bar = self.list_bar_with_comment(head_end, tail_start);
+            let mut item = self.container_item(head.span(), |f| {
+                if let Some(bar) = bar {
+                    // The head must not claim the bar's trailing comment.
+                    f.enclosing_ends.push(bar);
+                    let doc = f.format_expr(head);
+                    f.enclosing_ends.pop();
+                    doc
+                } else {
+                    f.format_expr(head)
                 }
-                Expr::Nil(_) if bar.is_none() => break,
+            });
+            // Flattening an explicit list tail would erase the commented bar.
+            match tail {
+                Expr::Cons(next_head, next_tail, _) if bar.is_none() => {
+                    items.push(item);
+                    head = next_head;
+                    tail = next_tail;
+                    continue;
+                }
+                Expr::Nil(_) if bar.is_none() => {}
                 _ => {
-                    let last = items.pop().unwrap();
-                    let separator = if let Some(bar) = bar {
-                        let trailing = self.take_trailing_before(bar);
-                        let leading = self.drain_comments_before(bar);
-                        concat_all(vec![break_parent(), trailing, hardline(), leading, text("| ")])
-                    } else {
-                        concat(line(), text("| "))
+                    let separator = match bar {
+                        Some(bar) => self.format_commented_list_bar(head_end, bar, tail_start),
+                        None => concat(line(), text("| ")),
                     };
-                    let tail_doc = self.format_expr(current);
-                    items.push(ContainerItem {
-                        span: Span::new(last.span.start, current.span().end),
-                        trailing: last.trailing,
-                        leading: last.leading,
-                        doc: group(concat_all(vec![last.doc, separator, tail_doc])),
-                    });
-                    break;
+                    item.span.end = tail.span().end;
+                    item.doc = group(concat_all(vec![
+                        item.doc,
+                        separator,
+                        self.format_expr(tail),
+                    ]));
                 }
             }
+            items.push(item);
+            break;
         }
         self.hanging_container_with_comments("[", items, "]", end)
     }
 
-    fn list_bar_after_comment(&self, element_end: usize, tail_start: usize) -> Option<usize> {
+    fn list_bar_with_comment(&self, element_end: usize, tail_start: usize) -> Option<usize> {
         use nera_syntax::{lexer::Lexer, token::Token};
 
         if element_end >= tail_start {
             return None;
         }
-        let comment = self.comments[self.comment_cursor..]
+        let comments = &self.comments[self.comment_cursor..];
+        let first = comments.partition_point(|c| c.span.start < element_end);
+        let mut in_gap = comments[first..]
             .iter()
             .take_while(|c| c.span.start < tail_start)
-            .find(|c| c.span.start >= element_end && !c.is_trailing)?;
+            .peekable();
+        in_gap.peek()?;
         Lexer::lex_all(&self.source[element_end..tail_start])
             .ok()?
             .into_iter()
             .find_map(|(token, span)| (token == Token::Pipe).then_some(element_end + span.start))
-            .filter(|&bar| comment.span.start < bar)
+            .filter(|&bar| in_gap.any(|c| c.span.start > bar || !c.is_trailing))
+    }
+
+    fn format_commented_list_bar(&mut self, head_end: usize, bar: usize, tail_start: usize) -> Doc {
+        let before_trailing = self.take_trailing_before(bar);
+        let before_leading = self.drain_comments_before(bar);
+        let before_break = if self.source[head_end..bar].contains('\n') {
+            hardline()
+        } else {
+            text(" ")
+        };
+        let after_trailing = self.take_trailing_before(tail_start);
+        let after_leading = self.drain_comments_before(tail_start);
+        let after = if matches!(after_trailing, Doc::Nil) && matches!(after_leading, Doc::Nil) {
+            text(" ")
+        } else {
+            concat_all(vec![after_trailing, hardline(), after_leading])
+        };
+        concat_all(vec![
+            break_parent(),
+            before_trailing,
+            before_break,
+            before_leading,
+            text("|"),
+            after,
+        ])
     }
 
     fn format_list_pattern(&mut self, head: &Pattern, tail: &Pattern, end: usize) -> Doc {
