@@ -189,6 +189,12 @@ All notable milestones for the nera project are documented in this file.
   then starts its own line. Previously the comment moved after the form's
   final dot.
 
+## Formatter keeps comments before a comprehension's `||`
+
+- `nera fmt` keeps a comment between a list or binary comprehension's body
+  and `||` on the body side, including a comment at the end of the body's
+  line.
+
 ## Formatter keeps comments after a list's last element in the list
 
 - `nera fmt` now keeps a comment written between a list's last element and
