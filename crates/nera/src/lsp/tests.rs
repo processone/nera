@@ -2366,38 +2366,32 @@ foo(_, _) -> ok.
             err_count1, err_count2);
     }
 
+    /// A valid cross-file call must resolve on both a cold check and a cache hit.
     #[test]
     fn parse_cache_cross_file_validation_works_with_cache() {
         let (tmp, src_dir) = setup_temp_project();
+        let caller = src_dir.join("caller.erl");
         std::fs::write(
-            src_dir.join("caller.erl"),
-            "-module(caller).\ncall() -> callee:run().\n",
-        ).unwrap();
+            &caller,
+            "-module(caller).\n-export([call/0]).\ncall() -> callee:run().\n",
+        )
+        .unwrap();
         std::fs::write(
             src_dir.join("callee.erl"),
             "-module(callee).\n-export([run/0]).\nrun() -> ok.\n",
-        ).unwrap();
+        )
+        .unwrap();
 
+        let uri = Url::from_file_path(caller).unwrap();
         let (cache, interner) = fresh_cache();
-
-        // First check — no unresolved call errors.
-        let (diags1, _, _, _, _) = super::check::check_for_lsp(tmp.path(), &cache, &interner);
-        let unresolved1 = diags1.iter()
-            .filter(|(uri, _)| uri.path().ends_with("caller.erl"))
-            .flat_map(|(_, ds)| ds)
-            .filter(|d| d.message.contains("unresolved"))
-            .count();
-
-        // Second check — cache hit, cross-file validation still works.
-        let (diags2, _, _, _, _) = super::check::check_for_lsp(tmp.path(), &cache, &interner);
-        let unresolved2 = diags2.iter()
-            .filter(|(uri, _)| uri.path().ends_with("caller.erl"))
-            .flat_map(|(_, ds)| ds)
-            .filter(|d| d.message.contains("unresolved"))
-            .count();
-
-        assert_eq!(unresolved1, unresolved2,
-            "cross-file validation should produce same results with cache");
+        for phase in ["cold", "warm"] {
+            let (diagnostics, ..) = super::check::check_for_lsp(tmp.path(), &cache, &interner);
+            let target_error = diagnostics.get(&uri).into_iter().flatten().find(|d| {
+                d.severity == Some(tower_lsp::lsp_types::DiagnosticSeverity::ERROR)
+                    && d.message.contains("`callee:run/0`")
+            });
+            assert!(target_error.is_none(), "{phase} check: {target_error:?}");
+        }
     }
 
     #[test]
@@ -2688,14 +2682,11 @@ foo(_, _) -> ok.
             "expected no module_name_mismatch for my_sup.erl, got: {:?}",
             mismatch.iter().map(|d| &d.message).collect::<Vec<_>>());
 
-        // No false unresolved calls like 'false:self/3'
-        let bogus_unresolved: Vec<_> = sup_diags.iter()
-            .filter(|d| d.message.contains("unresolved") &&
-                       (d.message.contains("false:") || d.message.contains("true:")))
-            .collect();
-        assert!(bogus_unresolved.is_empty(),
-            "expected no bogus unresolved calls, got: {:?}",
-            bogus_unresolved.iter().map(|d| &d.message).collect::<Vec<_>>());
+        let bogus_target = sup_diags.iter().find(|d| {
+            d.severity == Some(tower_lsp::lsp_types::DiagnosticSeverity::ERROR)
+                && (d.message.contains("`false:") || d.message.contains("`true:"))
+        });
+        assert!(bogus_target.is_none(), "unexpected Boolean module target: {bogus_target:?}");
     }
 
     /// Regression: after a file modification (cache miss while other files are cached),
@@ -2752,16 +2743,16 @@ foo(_, _) -> ok.
         assert!(mismatch2.is_empty(), "cycle 2: unexpected mismatch: {:?}",
             mismatch2.iter().map(|d| &d.message).collect::<Vec<_>>());
 
-        // Also check no bogus unresolved calls in either cycle
         for (label, diags) in [("cycle 1", &diags1), ("cycle 2", &diags2)] {
-            let bogus: Vec<_> = diags.iter()
+            let bogus_target = diags
+                .iter()
                 .filter(|(uri, _)| uri.path().ends_with("my_sup.erl"))
                 .flat_map(|(_, ds)| ds)
-                .filter(|d| d.message.contains("unresolved") &&
-                           (d.message.contains("false:") || d.message.contains("true:")))
-                .collect();
-            assert!(bogus.is_empty(), "{}: bogus unresolved: {:?}",
-                label, bogus.iter().map(|d| &d.message).collect::<Vec<_>>());
+                .find(|d| {
+                    d.severity == Some(tower_lsp::lsp_types::DiagnosticSeverity::ERROR)
+                        && (d.message.contains("`false:") || d.message.contains("`true:"))
+                });
+            assert!(bogus_target.is_none(), "{label}: unexpected Boolean module target: {bogus_target:?}");
         }
     }
 
