@@ -158,6 +158,12 @@ All notable milestones for the nera project are documented in this file.
 - Tuples, maps, records and binaries keep a comment after their last element
   the same way.
 
+## Formatter keeps standalone comments before a list tail's bar
+
+- `nera fmt` keeps a comment on its own line between a list expression's last
+  element and `|` before the bar. If the tail is itself a list, the formatter
+  keeps the bar rather than flattening the two lists.
+
 ## A `gen_server` without `handle_info/2` keeps running
 
 - `handle_info/2` is optional, as in OTP. When a `gen_server` whose module
