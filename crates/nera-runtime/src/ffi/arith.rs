@@ -4,7 +4,7 @@
 
 use crate::process::ProcessContext;
 use crate::term::ErlTerm;
-use crate::atom_table::{ATOM_TRUE, ATOM_FALSE};
+use crate::atom_table::{ATOM_TRUE, ATOM_FALSE, ATOM_SYSTEM_LIMIT};
 use super::helpers::*;
 
 /// math:sqrt/1 — finite nonnegative numbers, coerced to an Erlang float.
@@ -300,38 +300,54 @@ pub unsafe extern "C" fn nera_rt_bxor(ctx: *mut ProcessContext, a: u64, b: u64) 
     raise_badarith(ctx)
 }
 
-/// Bitwise left shift. Can produce arbitrarily large results.
+/// Bitwise left shift.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_bsl(ctx: *mut ProcessContext, a: u64, b: u64) -> u64 {
-    use crate::bigint::{term_to_bigint, bigint_to_term};
-    let ta = ErlTerm(a);
-    let tb = ErlTerm(b);
-    if let (Some(a_big), Some(b_int)) = (term_to_bigint(ta), tb.as_small_int()) {
-        if b_int < 0 {
-            // Negative shift = right shift
-            let shift = (-b_int) as u64;
-            return with_ctx_heap(ctx, |heap| bigint_to_term(heap, a_big >> shift).0);
-        }
-        return with_ctx_heap(ctx, |heap| bigint_to_term(heap, a_big << (b_int as u64)).0);
-    }
-    raise_badarith(ctx)
+    shift_integer(ctx, ErlTerm(a), ErlTerm(b), false)
 }
 
 /// Bitwise right shift (arithmetic).
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_bsr(ctx: *mut ProcessContext, a: u64, b: u64) -> u64 {
-    use crate::bigint::{term_to_bigint, bigint_to_term};
-    let ta = ErlTerm(a);
-    let tb = ErlTerm(b);
-    if let (Some(a_big), Some(b_int)) = (term_to_bigint(ta), tb.as_small_int()) {
-        if b_int < 0 {
-            // Negative shift = left shift
-            let shift = (-b_int) as u64;
-            return with_ctx_heap(ctx, |heap| bigint_to_term(heap, a_big << shift).0);
-        }
-        return with_ctx_heap(ctx, |heap| bigint_to_term(heap, a_big >> (b_int as u64)).0);
+    shift_integer(ctx, ErlTerm(a), ErlTerm(b), true)
+}
+
+unsafe fn shift_integer(ctx: *mut ProcessContext, input: ErlTerm, count: ErlTerm, right: bool) -> u64 {
+    use crate::bigint::{bigint_to_term, term_to_bigint};
+    use num_bigint::Sign;
+    use num_traits::ToPrimitive;
+
+    // OTP 29's 64-bit BIG_ARITY_MAX allows (2^16 - 1) magnitude words.
+    const MAX_SHIFT_RESULT_BITS: u64 = ((1 << 16) - 1) * 64;
+
+    let Some(value) = term_to_bigint(input) else {
+        return raise_badarith(ctx);
+    };
+    let (negative_count, amount) = if let Some(count) = count.as_small_int() {
+        (count < 0, count.unsigned_abs())
+    } else if let Some(count) = term_to_bigint(count) {
+        // Beyond u64, only the direction matters: the shift saturates or fails.
+        (count.sign() == Sign::Minus, count.magnitude().to_u64().unwrap_or(u64::MAX))
+    } else {
+        return raise_badarith(ctx);
+    };
+    if value.sign() == Sign::NoSign {
+        return ErlTerm::small_int(0).0;
     }
-    raise_badarith(ctx)
+    if amount == 0 {
+        return input.0;
+    }
+    if right ^ negative_count {
+        if amount >= value.bits() {
+            return ErlTerm::small_int(if value.sign() == Sign::Minus { -1 } else { 0 }).0;
+        }
+        with_ctx_heap(ctx, |heap| bigint_to_term(heap, value >> amount).0)
+    } else {
+        if value.bits().saturating_add(amount) > MAX_SHIFT_RESULT_BITS {
+            return raise_error(ctx, ErlTerm::atom(ATOM_SYSTEM_LIMIT).0);
+        }
+        with_ctx_heap(ctx, |heap| bigint_to_term(heap, value << amount).0)
+    }
 }
 
 /// Bitwise NOT. Works on small ints and bigints.
