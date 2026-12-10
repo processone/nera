@@ -50,8 +50,7 @@ spawn_supervisor(MaybeName, Mod, Args) ->
     end, [link, monitor]),
     receive
         {sup_ack, Ref, ok} ->
-            demonitor(MRef),
-            receive {'DOWN', MRef, process, _, _} -> ok after 0 -> ok end,
+            erlang:demonitor(MRef, [flush]),
             {ok, Pid};
         {sup_nack, Ref, Return} ->
             %% The supervisor exits normally right after this answer.
