@@ -115,6 +115,7 @@ pub fn check_unresolved_calls(
 
     let mut unresolved = Vec::new();
     let mut seen = HashSet::new();
+    let mut seen_spawns = HashMap::new();
 
     for module in modules {
         let caller_mod_name = atom_names
@@ -166,7 +167,7 @@ pub fn check_unresolved_calls(
                                     &caller_mod_name,
                                     &targets,
                                     atom_names,
-                                    &mut seen,
+                                    &mut seen_spawns,
                                     &mut unresolved,
                                 );
                             }
@@ -213,12 +214,11 @@ fn check_target(
     caller_mod_name: &str,
     targets: &RemoteTargets,
     atom_names: &HashMap<AtomId, String>,
-    seen: &mut HashSet<(u32, u32, Option<u32>)>,
+    seen: &mut HashSet<(u32, u32, u32)>,
     unresolved: &mut Vec<UnresolvedCall>,
 ) {
     let (mod_id, fun_id, arity) = key;
-    let seen_key = (mod_id, fun_id, Some(arity));
-    if seen.contains(&seen_key) {
+    if seen.contains(&key) {
         return;
     }
 
@@ -244,7 +244,7 @@ fn check_target(
     } else {
         targets.missing_kind(mod_id, &mod_name)
     };
-    seen.insert(seen_key);
+    seen.insert(key);
     unresolved.push(UnresolvedCall {
         caller_module: caller_mod_name.to_string(),
         target_module: mod_name,
@@ -260,16 +260,21 @@ fn check_target(
 /// (it's the length of ArgsList), so we check that *some* function with
 /// that name exists in the target module, regardless of arity.
 fn check_spawn_target(
-    (mod_id, fun_id): (u32, u32),
+    key: (u32, u32),
     span: Option<Span>,
     caller_mod_name: &str,
     targets: &RemoteTargets,
     atom_names: &HashMap<AtomId, String>,
-    seen: &mut HashSet<(u32, u32, Option<u32>)>,
+    seen: &mut HashMap<(u32, u32), usize>,
     unresolved: &mut Vec<UnresolvedCall>,
 ) {
-    let key = (mod_id, fun_id, None);
-    if seen.contains(&key) {
+    let (mod_id, fun_id) = key;
+    if let Some(&index) = seen.get(&key) {
+        let earlier = &mut unresolved[index];
+        if matches!(earlier.site, UnresolvedSite::Spawn(None)) && span.is_some() {
+            earlier.caller_module = caller_mod_name.to_owned();
+            earlier.site = UnresolvedSite::Spawn(span);
+        }
         return;
     }
 
@@ -298,7 +303,7 @@ fn check_spawn_target(
     } else {
         targets.missing_kind(mod_id, &mod_name)
     };
-    seen.insert(key);
+    seen.insert(key, unresolved.len());
     unresolved.push(UnresolvedCall {
         caller_module: caller_mod_name.to_string(),
         target_module: mod_name,

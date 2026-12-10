@@ -1148,10 +1148,12 @@ prepare(Job) -> io:format("Delivering ~p~n", [Job]).
     #[test]
     fn project_check_underlines_each_unresolved_spawn_at_its_own_site() {
         let source = r#"-module(dispatch).
--export([worker/0, direct/1, enqueue/1, indirect/1, callback/1, callback_arity/1, valid/1, dynamic/2]).
+-export([worker/0, direct/1, retry/1, enqueue/1, indirect/1, callback/1, callback_arity/1, valid/1, dynamic/2]).
 -record(worker, {pid = spawn(job_queue, boot, [])}).
+-define(START, spawn).
 worker() -> #worker{}.
 direct(Job) -> job_queue:send_job(Job).
+retry(Args) -> ?START(job_queue, send_job, Args).
 enqueue(Args) -> {started, spawn(job_queue, send_job, Args)}.
 indirect(Args) -> (begin spawn(job_queue, subscribe, Args), fun() -> ok end end)().
 callback(Args) -> fun job_queue:(begin spawn(job_queue, register_driver, Args), deliver end)/1.
