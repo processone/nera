@@ -1103,6 +1103,46 @@ mod tests {
         assert_eq!(items[0].message, "function `lists:has_suffix/2` is not defined");
     }
 
+    /// Regression: a direct call to the same missing function hid the spawn range.
+    #[test]
+    fn project_check_underlines_the_unresolved_spawn_not_the_direct_call() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join("src")).unwrap();
+        let module = root.join("src/dispatch.erl");
+        let direct = "job_queue:send_job(Job)";
+        let spawn = "spawn(job_queue, send_job, Args)";
+        std::fs::write(
+            &module,
+            format!(
+                "-module(dispatch).\n-export([direct/1, enqueue/1, valid/1, dynamic/2]).\n\
+                 direct(Job) -> {direct}.\n\
+                 enqueue(Args) -> {{started, {spawn}}}.\n\
+                 valid(Args) -> spawn(job_queue, deliver, Args).\n\
+                 dynamic(Function, Args) -> spawn(job_queue, Function, Args).\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("src/job_queue.erl"),
+            "-module(job_queue).\n-export([deliver/1]).\ndeliver(Job) -> io:format(\"Delivered ~p~n\", [Job]).\n",
+        )
+        .unwrap();
+
+        let (diagnostics, ..) = check_for_lsp(root, &Mutex::default(), &Mutex::default());
+        let uri = Url::from_file_path(module).unwrap();
+        let items = &diagnostics[&uri];
+        let mut ranges: Vec<_> = items.iter().map(|item| item.range).collect();
+        ranges.sort_unstable_by_key(|range| range.start);
+        let range = |line, column, call: &str| {
+            Range::new(
+                lsp_types::Position::new(line, column),
+                lsp_types::Position::new(line, column + call.len() as u32),
+            )
+        };
+        assert_eq!(ranges, [range(2, 15, direct), range(3, 27, spawn)], "{items:?}");
+    }
+
     #[test]
     fn project_check_reports_and_clears_header_error() {
         let tmp = tempfile::tempdir().unwrap();

@@ -47,3 +47,40 @@ fn check_distinguishes_undefined_functions_from_unavailable_modules() {
         "{stderr}"
     );
 }
+
+/// Regression: the CLI lost the location of an unresolved spawn with unknown target arity.
+#[test]
+fn check_underlines_unresolved_spawn_without_an_arity() {
+    let project = tempfile::tempdir().unwrap();
+    let call = "spawn(job_queue, send_job, Args)";
+    fs::write(
+        project.path().join("dispatch.erl"),
+        format!("-module(dispatch).\n-export([enqueue/1]).\nenqueue(Args) ->\n    {call}.\n"),
+    )
+    .unwrap();
+    fs::write(
+        project.path().join("job_queue.erl"),
+        "-module(job_queue).\n-export([deliver/1]).\ndeliver(Job) -> io:format(\"Delivered ~p~n\", [Job]).\n",
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_nera"))
+        .current_dir(project.path())
+        .args(["check", "dispatch.erl", "job_queue.erl"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line == "error: function `job_queue:send_job` is not defined"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.lines().any(|line| line.ends_with("dispatch.erl:4:5")),
+        "{stderr}"
+    );
+    let underline = format!("  │     {}", "^".repeat(call.len()));
+    assert!(stderr.lines().any(|line| line == underline), "{stderr}");
+}

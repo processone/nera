@@ -278,10 +278,10 @@ fn check_spawn_target(
 // AST call-site finder — used for rich error reporting
 // ---------------------------------------------------------------------------
 
-/// Find the source span of the first call to `target_module:target_function/arity`
-/// in the given AST module.  Returns `None` if no matching call site is found.
+/// Find the source span of the first matching call or remote fun reference.
 ///
-/// When `target_arity` is `u32::MAX`, any arity is accepted (used for spawn targets).
+/// `u32::MAX` selects a static `spawn(Mod, Fun, Args)` site whose target arity
+/// is unknown, not an ordinary call to the same module and function.
 pub fn find_call_site(
     module: &ast::Module,
     atom_names: &HashMap<AtomId, String>,
@@ -326,17 +326,31 @@ fn find_in_expr(
     tf: &str,
     ta: u32,
 ) -> Option<Span> {
+    let matches_target = |mod_id: &AtomId, fun_id: &AtomId| {
+        atoms.get(mod_id).is_some_and(|m| m == tm) && atoms.get(fun_id).is_some_and(|f| f == tf)
+    };
     match expr {
+        // Only auto-imported spawn/3 produces this lookup. Local and import
+        // overrides are module-wide, so they cannot shadow a matching site.
+        ast::Expr::Call(ast::CallTarget::Local(name, _), args, span)
+            if ta == u32::MAX
+                && atoms.get(name).is_some_and(|name| name == "spawn")
+                && matches!(
+                    args.as_slice(),
+                    [ast::Expr::Atom(mod_id, _), ast::Expr::Atom(fun_id, _), _] if matches_target(mod_id, fun_id)
+                ) =>
+        {
+            Some(*span)
+        }
         ast::Expr::Call(ast::CallTarget::Remote(mod_expr, fun_expr), args, span) => {
-            // Check if this is the call we're looking for
-            if let (ast::Expr::Atom(mod_id, _), ast::Expr::Atom(fun_id, _)) =
-                (mod_expr.as_ref(), fun_expr.as_ref())
+            if ta != u32::MAX
+                && args.len() as u32 == ta
+                && matches!(
+                    (mod_expr.as_ref(), fun_expr.as_ref()),
+                    (ast::Expr::Atom(mod_id, _), ast::Expr::Atom(fun_id, _)) if matches_target(mod_id, fun_id)
+                )
             {
-                let m = atoms.get(mod_id).map(|s| s.as_str()).unwrap_or("");
-                let f = atoms.get(fun_id).map(|s| s.as_str()).unwrap_or("");
-                if m == tm && f == tf && (ta == u32::MAX || args.len() as u32 == ta) {
-                    return Some(*span);
-                }
+                return Some(*span);
             }
             // Also recurse into module/function expressions and arguments
             if let Some(s) = find_in_expr(mod_expr, atoms, tm, tf, ta) {
@@ -348,9 +362,7 @@ fn find_in_expr(
             find_in_exprs(args, atoms, tm, tf, ta)
         }
         ast::Expr::FunRef(ast::FunRefTarget::Remote(mod_id, fun_id, arity), span) => {
-            let m = atoms.get(mod_id).map(|s| s.as_str()).unwrap_or("");
-            let f = atoms.get(fun_id).map(|s| s.as_str()).unwrap_or("");
-            if m == tm && f == tf && (ta == u32::MAX || *arity == ta) {
+            if ta != u32::MAX && *arity == ta && matches_target(mod_id, fun_id) {
                 return Some(*span);
             }
             None
