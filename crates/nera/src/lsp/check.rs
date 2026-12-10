@@ -1045,6 +1045,11 @@ pub(crate) fn find_project_root_from(start_dir: &Path) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    fn check_single_file(path: &Path, source: Option<String>) -> (SourceDiagnostics, Vec<Url>) {
+        let result = super::check_single_file(path, source);
+        (result.diagnostics, result.checked)
+    }
+
     fn check_single_file_from_source(uri: &Url, source: &str, includes: Option<&ProjectIncludes>) -> SourceDiagnostics {
         super::check_single_file_from_source(uri, source, || {
             includes.cloned().or_else(|| {
