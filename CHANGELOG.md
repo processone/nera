@@ -2,6 +2,17 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Record field access and update check the record
+
+- `Expr#rec.fld` and `Expr#rec{...}` now raise `error:{badrecord, Value}`
+  when `Value` is not a `rec` record, as on BEAM. A `rec` record is a tuple
+  of the record's size whose first element is `rec`. Previously, Nera read
+  or rewrote a field of another record or of a tuple of the wrong size, and
+  raised `badarg` for a value that is not a tuple.
+- In a guard, such an access fails the guard test, as on BEAM. The new
+  values of an update are still computed before the check.
+- The `record_badrecord` fixture checks this natively and on BEAM.
+
 ## Formatter keeps a comment between guard tests on its line
 
 - `nera fmt` now keeps a comment written after a `,` or `;` in a guard at the
