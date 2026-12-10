@@ -11,9 +11,9 @@ All notable milestones for the nera project are documented in this file.
 
 ## `process_info/1,2` returns `undefined` after `DOWN`
 
-- A monitor can query a local PID as soon as it receives `DOWN`. All forms of
-  `erlang:process_info/1,2` return `undefined` even if runtime cleanup still
-  holds the process table entry.
+- Valid `erlang:process_info/1,2` queries for a local PID return `undefined`
+  as soon as its monitor receives `DOWN`, even if runtime cleanup still
+  holds the process table entry. Invalid items still raise `badarg`.
 
 ## `process_info/2` returns `[]` for an unnamed process
 
