@@ -284,6 +284,15 @@ All notable milestones for the nera project are documented in this file.
   call it.
 - `binary_first` checks this natively and on BEAM.
 
+## `?FILE` expands to the source path
+
+- `?FILE` now gives the source path as a string: `"ms.erl"` for
+  `nera build ms.erl`, as with `erlc ms.erl`. Relative directory names are
+  kept, and a source under the build's working directory is named relative
+  to it. Previously the macro gave `"FIL"` or copied source text when its
+  name was substituted by another macro.
+- `preproc_file` checks this natively and on BEAM.
+
 ## `?MODULE_STRING` is the module name as a string
 
 - `?MODULE_STRING` now evaluates to the module name as a string, as on BEAM:
