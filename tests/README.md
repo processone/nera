@@ -32,7 +32,9 @@ python3 scripts/test-stacktrace-order.py
 
 The legacy shell script `./tests/run_tests.sh` is still available but `nera test`
 is the recommended runner — it runs tests in parallel, has colored output, and
-produces a failure summary.
+produces a failure summary. `nera test` checks that each `%% EXPECT_STDERR:`
+substring appears in the program's stderr after a successful exit. Use it with
+`%% EXPECT:` when a test also needs a stdout completion marker.
 
 Each native test executable and its object files live in a fresh temporary
 directory retained until execution finishes, then removed on success, failure or
@@ -612,7 +614,8 @@ The printable list regressions `io_format_printable_list` and
 | `supervisor_shutdown.erl` | How a one_for_one supervisor stops: when its parent exits (normally or not) or sends it `shutdown`, with the parent's reason, while another process's exit signal is ignored; before it exits, after its parent stops it, past its restart limit or when a child fails to start, it stops its running children one by one, the last started first, by their shutdown setting (`brutal_kill`, a timeout followed by a kill for a child that traps exits and ignores them, `infinity` for a child supervisor, which stops its own children), skipping a child that is not running and not waiting for one that already exited; an invalid child spec gives `{start_spec, Error}` before any child starts; a `gen_server` that traps exits runs `terminate/2`, which is optional, and stops with its parent's reason, while another process's exit signal, or its starter's when started without a link, reaches `handle_info/2`; helper module `_supervisor_shutdown_server.erl`; also run on BEAM | 76 |
 | `sup_test_worker.erl`    | Supervised worker process              | ~4         |
 | `application_start_ignore.erl` | application:start/1 when the application's start/2 returns the `ignore` of its top supervisor: `{error, {bad_return, {{Mod, start, [Type, Args]}, ignore}}}` as on BEAM (checked there with an `.app` file); helper module `_ignored_app.erl` | 1 |
-| `error_logger_basic.erl` | error_logger info/error/warning output | ~6         |
+| `error_logger_basic.erl` | error_logger info/error/warning smoke test | 6 |
+| `error_logger_format.erl` | Exact message bodies on stderr for Unicode, dynamic integer fields, float precision, term depth, ignored arguments and invalid formats; checked against OTP 29 | 4 |
 
 ### ETS
 
