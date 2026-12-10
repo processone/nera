@@ -470,6 +470,7 @@ These are automatically skipped by the runner and show up as SKIP in output.
 | `uncaught_throw_exit.erl` | Uncaught throws send `{{nocatch, Value}, Stacktrace}` in monitor `'DOWN'` and trapped-link `'EXIT'` messages: closure/MFA spawn, tuple values, thrown `normal` and `kill`, rethrown, unmatched and `try ... after` throws, resumed throws, link cascade, saved/empty traces; caught throws still end normally; also run on BEAM | Table-driven |
 | `monitor_noproc.erl`        | Monitor non-existent process       | ~4         |
 | `demonitor_basic.erl`       | demonitor prevents DOWN delivery   | ~4         |
+| `demonitor_options.erl` | demonitor/2: flush an already queued DOWN, preserve other messages and order, report removal with info, combine options and reject invalid lists; same assertions on BEAM | Table-driven |
 | `timer_many.erl`            | Multiple concurrent timers         | ~6         |
 | `timer_cancel_on_msg.erl`   | Timer cancellation on message      | ~4         |
 | `many_pending_timers.erl` | 50,000 pending start_timer/send_after timers in one program; short timers among them still fire in deadline order; every cancel returns the time left; also run on BEAM | ~4 |

@@ -211,6 +211,7 @@ Maintainers with OTP 29.0.4 installed can verify the catalogue with
 | unlink/1            | ✅      |                       |
 | monitor/2           | ✅      |                       |
 | demonitor/1         | ✅      |                       |
+| demonitor/2         | ✅      | `flush` and `info` options |
 | process_flag/2      | ✅      | trap_exit, fullsweep_after, max_heap_size (integer or default-policy size map); nondefault kill/logging/shared-binary policies remain unsupported |
 | garbage_collect/0   | ✅      | Full collection after saving compiled roots; returns true on resumption. Other arities are not implemented. |
 | hibernate/3         | ✅      | Shrink heap to zero, wake on message      |
