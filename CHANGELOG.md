@@ -2,6 +2,11 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `nera check` lists unused-function warnings in declaration order
+
+- Repeated checks of the same input show unused-function warnings in the same
+  order within each module, without changing which warnings appear or where.
+
 ## Format argument warnings account for modifiers
 
 - `nera build` and `nera check` no longer warn on valid literal `io:format` and

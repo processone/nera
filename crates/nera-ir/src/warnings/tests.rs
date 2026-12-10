@@ -574,6 +574,37 @@ fn multiple_unused_functions() {
     );
 }
 
+#[test]
+fn unused_function_warnings_follow_definition_order_with_original_spans() {
+    // The reported CLI fixture swapped these two warnings between runs.
+    let source = include_str!("../../../../tests/type_spec_attrs.erl");
+    let convert = ("convert/1", "convert(X) -> X.");
+    let lookup = ("lookup/2", "lookup(K, M) -> maps:get(K, M).");
+    let duplicate = format!("{source}\n{}\n", convert.1);
+
+    for (source, declarations) in [
+        (source, [convert, lookup]),
+        (duplicate.as_str(), [lookup, convert]),
+    ] {
+        let (module, names) = parse_module(source);
+        let expected = declarations.map(|(name, declaration)| {
+            let start = source.rfind(declaration).unwrap();
+            (
+                format!("function '{name}' is unused"),
+                Some(nera_syntax::span::Span::new(start, start + declaration.len())),
+            )
+        });
+        for _ in 0..32 {
+            let warnings: Vec<_> = analyze_module(&module, &names, None)
+                .into_iter()
+                .filter(|w| w.code.as_deref() == Some("unused_function"))
+                .map(|w| (w.message, w.span))
+                .collect();
+            assert_eq!(warnings, expected);
+        }
+    }
+}
+
 // ── Repeated variable tests ─────────────────────────────
 
 #[test]
