@@ -115,30 +115,35 @@ dropwhile(Pred, [H|T] = L) ->
         false -> L
     end.
 
-%% sort/1 — merge sort
-sort([]) -> [];
-sort([X]) -> [X];
-sort(L) ->
-    {A, B} = split_halves(L),
-    merge(sort(A), sort(B)).
+%% sort/1 and sort/2 — stable merge sorts: elements that compare equal keep
+%% their input order, as on OTP. Each level sorts the first and the second
+%% half of the list, and the merge takes from the first half unless its head
+%% sorts after the other's. Splitting by alternate elements instead would let
+%% equal elements swap places.
+sort(L) -> sort_n(sort_length(L, 0), L).
 
-%% sort/2 — merge sort with custom comparison fun
-sort(_Fun, []) -> [];
-sort(_Fun, [X]) -> [X];
-sort(Fun, L) ->
-    {A, B} = split_halves(L),
-    merge_fun(Fun, sort(Fun, A), sort(Fun, B)).
+sort_n(N, L) when N < 2 -> L;
+sort_n(N, L) ->
+    Half = N div 2,
+    {A, B} = split(Half, L),
+    merge(sort_n(Half, A), sort_n(N - Half, B)).
 
-%% keysort/2 — stable merge sort by the Nth tuple element.
+sort(Fun, L) -> sort_n(Fun, sort_length(L, 0), L).
+
+sort_n(_Fun, N, L) when N < 2 -> L;
+sort_n(Fun, N, L) ->
+    Half = N div 2,
+    {A, B} = split(Half, L),
+    merge_fun(Fun, sort_n(Fun, Half, A), sort_n(Fun, N - Half, B)).
+
+%% length/1 would raise badarg; OTP's sort raises function_clause for a
+%% non-list or improper list, and so does this count.
+sort_length([], N) -> N;
+sort_length([_|T], N) -> sort_length(T, N + 1).
+
+%% keysort/2 — stable ascending order by the Nth tuple element.
 keysort(N, L) when is_integer(N), N > 0 ->
-    keysort_fun(fun(A, B) -> element(N, A) =< element(N, B) end, L).
-
-keysort_fun(_Fun, []) -> [];
-keysort_fun(_Fun, [X]) -> [X];
-keysort_fun(Fun, L) ->
-    %% Contiguous halves preserve input order; split_halves/1 does not.
-    {A, B} = split(length(L) div 2, L),
-    merge_fun(Fun, keysort_fun(Fun, A), keysort_fun(Fun, B)).
+    sort(fun(A, B) -> element(N, A) =< element(N, B) end, L).
 
 %% flatten/1 — flatten arbitrarily nested lists
 %% Uses explicit continuation stack to avoid stack overflow on long lists.
@@ -262,14 +267,16 @@ ukeymerge(N, [H1|T1] = L1, [H2|T2] = L2, Acc) ->
             end
     end.
 
-%% usort/1 — sort and remove duplicates
+%% usort/1 — sort, then keep only the first of the elements that compare
+%% equal (==, so 1 and 1.0 count as one), as OTP does. The stable sort puts
+%% equal elements next to each other in input order.
 usort([]) -> [];
 usort(L) -> usort_dedup(sort(L)).
 
 usort_dedup(L) -> usort_dedup(L, []).
 usort_dedup([], Acc) -> lists:reverse(Acc);
 usort_dedup([X], Acc) -> lists:reverse([X|Acc]);
-usort_dedup([X, X | T], Acc) -> usort_dedup([X | T], Acc);
+usort_dedup([X, Y | T], Acc) when X == Y -> usort_dedup([X | T], Acc);
 usort_dedup([X, Y | T], Acc) -> usort_dedup([Y | T], [X|Acc]).
 
 %% max/1 — maximum element of a non-empty list
@@ -333,14 +340,6 @@ mapfoldl(F, Acc, [H|T], MappedAcc) ->
     mapfoldl(F, Acc1, T, [MappedH|MappedAcc]).
 
 %% --- internal helpers ---
-
-%% Split a list into two roughly equal halves (internal merge-sort helper).
-%% Renamed from `split` to avoid colliding with the public `lists:split/2`
-%% helper `split/3` — both would otherwise land under the same name/arity.
-split_halves(L) -> split_halves(L, [], []).
-split_halves([], A, B) -> {A, B};
-split_halves([H], A, B) -> {[H|A], B};
-split_halves([H1, H2|T], A, B) -> split_halves(T, [H1|A], [H2|B]).
 
 %% Merge two sorted lists (for sort/1) — tail-recursive
 merge(A, B) -> merge(A, B, []).
