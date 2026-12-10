@@ -255,7 +255,7 @@ no_handle_info(Mod, Msg, State, Stacktrace) ->
     case is_exported(Mod, handle_info, 2) of
         false ->
             error_logger:warning_msg(
-              "** Undefined handle_info in ~p~n** Unhandled message: ~p~n",
+              "** Undefined handle_info in ~p~n** Unhandled message: ~tp~n",
               [Mod, Msg]),
             {ok, {noreply, State}};
         true ->

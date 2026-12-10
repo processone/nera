@@ -1,4 +1,5 @@
 %% EXPECT: gen_server_no_handle_info_ok
+%% EXPECT_STDERR: ** Unhandled message: {tuple,'λ'}
 %% Regression: handle_info/2 is optional in OTP's gen_server. When a module
 %% that does not export it gets a message that is not a call or a cast,
 %% gen_server logs a warning ("Undefined handle_info") and keeps running with
@@ -16,7 +17,7 @@ test() ->
     Ref = monitor(process, Server),
     ok = gen_server:cast(Server, {set, before_messages}),
     Server ! plain,
-    Server ! {tuple, message},
+    Server ! {tuple, 'λ'},
     before_messages = gen_server:call(Server, get),
     {message_queue_len, 0} = process_info(Server, message_queue_len),
     ok = gen_server:cast(Server, {set, after_messages}),

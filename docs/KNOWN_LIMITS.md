@@ -116,7 +116,8 @@ These are real differences from the BEAM that we have reproduced.
 - `~p`, `~tp`, `~P` and `~tP` write printable Latin-1 lists as strings, and
   plain `~p` quotes printable Latin-1 binaries as `<<"b">>`. Unlike BEAM,
   `~tp` and `~P` still render those binaries numerically, and `~p` and `~P`
-  do not wrap long terms.
+  do not wrap long terms. These limits apply to `io:format`, `io_lib:format`
+  and `error_logger` message bodies.
 
 ## Reliability and performance
 

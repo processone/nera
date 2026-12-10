@@ -2,6 +2,16 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `error_logger` uses the native I/O formatter
+
+- `info_msg/2`, `warning_msg/2` and `error_msg/2` now use the same directives
+  as `io:format/2`. `~tp` and `~ts` render Unicode without shifting later
+  arguments, and controls such as `~P` and dynamic field widths work in logs.
+- Log levels and timestamps still go to stderr. Invalid formats log a
+  diagnostic rather than raising or printing a partially formatted message.
+- The bundled `gen_server` uses `~tp` to log messages received without a
+  `handle_info/2` callback, so Unicode atoms in such messages are readable.
+
 ## `nera fmt` refuses a file it cannot parse
 
 - `nera fmt`, `nera fmt --check` and `nera fmt --stdout` now print the

@@ -336,7 +336,6 @@ Unicode string directives decode each binary independently as UTF-8, falling
 back to Latin-1 bytes for that entire binary if decoding fails.
 The `k` and `K` map-order modifiers are accepted, and `K`
 consumes its order argument, but neither changes map output order yet.
-The separate `error_logger` renderer is unchanged.
 
 ### io_lib module
 
@@ -352,6 +351,10 @@ The separate `error_logger` renderer is unchanged.
 | info_msg/1,2    | ✅      | Colored timestamped output    |
 | error_msg/1,2   | ✅      | Red colored error output      |
 | warning_msg/1,2 | ✅      | Yellow colored warning output |
+
+These functions use the same message directives and limits as `io:format/2`,
+including Unicode `~tp` and `~ts`. They keep the timestamp and level on stderr;
+an invalid format or argument list logs a format diagnostic instead of raising.
 
 ### maps module
 
