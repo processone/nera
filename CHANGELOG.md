@@ -2,6 +2,14 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `binary_to_float/1` follows OTP's float text rules
+
+- Native `erlang:binary_to_float/1` uses the same parser as `list_to_float/1`.
+  It accepts `<<"1,5">>` and stops at the first NUL byte, as on OTP 29.
+- It raises `badarg` for text missing digits on either side of the radix,
+  such as `<<".5">>`, `<<"5.">>`, and `<<"1.e5">>`, and for bitstrings with
+  a partial byte. The `binary_to_float_text` fixture runs on Nera and BEAM.
+
 ## `demonitor/2` honors `flush` and `info`
 
 - `[flush]` removes a queued `'DOWN'` notification for the given reference
