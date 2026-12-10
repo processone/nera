@@ -222,6 +222,7 @@ These are automatically skipped by the runner and show up as SKIP in output.
 | `bif_list_ops.erl`      | hd, tl, length, element, etc.        | ~20        |
 | `bif_type_tests.erl`    | is_integer, is_atom, etc.            | ~30        |
 | `bif_binary_conv.erl`   | integer_to_binary, binary_to_integer | ~8         |
+| `binary_byte_arguments.erl` | `binary_to_integer/1`, `binary:at/2` and `binary:copy/1` reject partial bytes; integer text rejects underscores; also run on BEAM | 8 |
 | `bif_conv_extended.erl` | integer_to_binary/2, integer_to_list/2, binary_to_float/1, binary_to_existing_atom/1, atom_to_binary/2, float_to_binary/1,2 | ~20 |
 | `bif_binary_to_atom.erl` | binary_to_atom/1,2: encodings, sub-binaries, badarg, 255-character and large-input `system_limit`, dynamic calls | 50+ |
 | `bif_atom_encoding.erl` | binary_to_existing_atom/1,2 and atom_to_binary/1,2: Latin-1 byte range, UTF-8 defaults, encoding validation, sub-binaries, bitstrings, length bounds and dynamic calls; also run on BEAM | Table-driven |

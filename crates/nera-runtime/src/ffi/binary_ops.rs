@@ -994,25 +994,24 @@ pub unsafe extern "C" fn nera_rt_list_to_integer_2(ctx: *mut ProcessContext, ter
 /// erlang:binary_to_integer/1 — parse binary as integer.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_binary_to_integer(ctx: *mut ProcessContext, term: u64) -> u64 {
-    let bytes = match unsafe { binary_data(ErlTerm(term)) } {
-        Some((ptr, len)) => unsafe { std::slice::from_raw_parts(ptr, len) },
-        None => return raise_error(ctx, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0),
+    let input = ErlTerm(term);
+    if !input.is_binary() {
+        return raise_badarg(ctx);
+    }
+    let (ptr, len) = binary_data(input).unwrap();
+    let bytes = std::slice::from_raw_parts(ptr, len);
+    let Ok(s) = std::str::from_utf8(bytes) else {
+        return raise_badarg(ctx);
     };
-    let s = match std::str::from_utf8(bytes) {
-        Ok(s) => s,
-        Err(_) => return raise_error(ctx, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0),
-    };
-    // Try small int first (fast path)
+    // Keep common decimal conversions off the heap.
     if let Ok(val) = s.parse::<i64>() {
         if crate::term::fits_small_int(val) {
             return ErlTerm::small_int(val).0;
         }
     }
-    // Fall back to BigInt
-    use num_bigint::BigInt;
-    match s.parse::<BigInt>() {
-        Ok(big) => with_ctx_heap(ctx, |heap| crate::bigint::bigint_to_term(heap, big).0),
-        Err(_) => raise_error(ctx, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0),
+    match parse_integer_in_base(bytes, 10) {
+        Some(integer) => with_ctx_heap(ctx, |heap| crate::bigint::bigint_to_term(heap, integer).0),
+        None => raise_badarg(ctx),
     }
 }
 
@@ -1717,17 +1716,19 @@ pub unsafe extern "C" fn nera_rt_binary_referenced_byte_size(
 }
 
 /// binary:at/2 — return the byte at position Pos in the binary.
-/// Raises badarg if Pos is out of range.
+/// Raises badarg for a non-binary subject or an out-of-range position.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_binary_at(
     ctx: *mut ProcessContext,
     subject_term: u64,
     pos_term: u64,
 ) -> u64 {
-    let bytes = match unsafe { binary_data(ErlTerm(subject_term)) } {
-        Some((ptr, len)) => unsafe { std::slice::from_raw_parts(ptr, len) },
-        None => return raise_badarg(ctx),
-    };
+    let subject = ErlTerm(subject_term);
+    if !subject.is_binary() {
+        return raise_badarg(ctx);
+    }
+    let (ptr, len) = binary_data(subject).unwrap();
+    let bytes = std::slice::from_raw_parts(ptr, len);
     let pos = match ErlTerm(pos_term).as_small_int() {
         Some(p) if p >= 0 && (p as usize) < bytes.len() => p as usize,
         _ => return raise_badarg(ctx),
@@ -1857,14 +1858,13 @@ unsafe fn binary_match_in_scope(
 /// Since Nera binaries are immutable, this is mainly useful to ensure
 /// a binary is not a sub-binary referencing a larger allocation.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_binary_copy_1(
-    ctx: *mut ProcessContext,
-    subject_term: u64,
-) -> u64 {
-    let bytes = match unsafe { binary_data(ErlTerm(subject_term)) } {
-        Some((ptr, len)) => unsafe { std::slice::from_raw_parts(ptr, len) },
-        None => return raise_badarg(ctx),
-    };
+pub unsafe extern "C" fn nera_rt_binary_copy_1(ctx: *mut ProcessContext, subject_term: u64) -> u64 {
+    let subject = ErlTerm(subject_term);
+    if !subject.is_binary() {
+        return raise_badarg(ctx);
+    }
+    let (ptr, len) = binary_data(subject).unwrap();
+    let bytes = std::slice::from_raw_parts(ptr, len);
     with_ctx_heap(ctx, |heap| heap.alloc_binary_auto(bytes).0)
 }
 
