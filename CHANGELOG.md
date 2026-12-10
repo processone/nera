@@ -57,6 +57,12 @@ All notable milestones for the nera project are documented in this file.
   shift that discards the entire magnitude returns zero or minus one,
   depending on the sign. Negative counts reverse the shift direction.
 
+## Quoted exception classes in `try ... catch`
+
+- `'throw':Reason`, `'error':Reason` and `'exit':Reason` now catch the same
+  exceptions as their unquoted forms, as on BEAM. Previously, Nera parsed
+  the quoted class as the reason pattern instead.
+
 ## Formatter keeps comments in patterns and after comprehension qualifiers
 
 - `nera fmt` now keeps a comment written on its own line inside a list, tuple

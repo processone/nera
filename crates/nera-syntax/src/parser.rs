@@ -3198,14 +3198,21 @@ impl<'src> Parser<'src> {
                     None // Not a class prefix, backtrack
                 }
             }
-            Some(Token::Atom) => {
-                let text = self.slice_at(self.pos).to_owned();
+            Some(Token::Atom | Token::QuotedAtom) => {
+                let quoted = matches!(current, Some(Token::QuotedAtom));
                 self.advance();
                 if self.eat(&Token::Colon) {
+                    let raw = self.slice_at(saved_pos);
+                    let text = if quoted {
+                        unescape(&raw[1..raw.len() - 1])
+                    } else {
+                        raw.to_owned()
+                    };
                     match text.as_str() {
                         "error" => Some(CatchClass::Error),
                         "exit" => Some(CatchClass::Exit),
                         "throw" => Some(CatchClass::Throw),
+                        _ if quoted => None,
                         _ => {
                             // Treat as a variable-like class binding
                             let id = self.intern(&text);
@@ -5249,6 +5256,34 @@ Example "name" \_test, 1.0.
             }
             other => panic!("expected Try, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn parse_quoted_catch_class_prefix() {
+        let src = r#"
+            -module(test).
+            f() ->
+                try something()
+                catch
+                    '\x65rror':Reason -> Reason;
+                    'error' -> implicit_throw
+                end.
+        "#;
+        let (module, parser) = parse_ok(src);
+        let Expr::Try { catch_clauses, .. } = &module.functions[0].clauses[0].body[0] else {
+            panic!("expected try expression");
+        };
+        let [explicit, implicit] = catch_clauses.as_slice() else {
+            panic!("expected two catch clauses");
+        };
+        assert!(matches!(explicit.class, CatchClass::Error));
+        assert!(matches!(explicit.pattern, Pattern::Variable(_, _)));
+        assert!(explicit.stacktrace.is_none());
+        assert!(matches!(implicit.class, CatchClass::Throw));
+        let Pattern::Atom(reason, _) = implicit.pattern else {
+            panic!("expected an atom reason pattern");
+        };
+        assert_eq!(parser.resolve(reason), Some("error"));
     }
 
     #[test]
