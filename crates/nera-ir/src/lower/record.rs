@@ -1,7 +1,7 @@
 //! Record desugaring: create, access, index, update.
 
 use std::collections::HashMap;
-use nera_syntax::ast::{self, AtomId};
+use nera_syntax::ast::{self, AtomId, BinOp};
 use nera_syntax::span::Span;
 use crate::ir::*;
 use super::{IrBuilder, LowerError};
@@ -103,6 +103,7 @@ impl IrBuilder {
         let rec_def = self.get_record_def(record_name, span)?;
         let idx = self.get_record_field_index(&rec_def, field_name, span)?;
         let base_var = self.lower_expr(base, false)?;
+        self.check_record(base_var, record_name, rec_def.fields.len(), span);
         let result = self.fresh_var();
         // tuple index = field_index + 1 (element 0 is the tag)
         self.emit(Instruction::TupleElement(result, base_var, (idx + 1) as u32));
@@ -141,15 +142,24 @@ impl IrBuilder {
             .map(|f| (f.field_name, &f.value))
             .collect();
 
-        // Element 0: record tag (extract from original)
-        let tag = self.fresh_var();
-        self.emit(Instruction::TupleElement(tag, base_var, 0));
-        let mut elem_vars = vec![tag];
+        // The new values run before the record check, as on BEAM: their
+        // effects happen, and their own errors win, even when the update
+        // then fails with badrecord.
+        let mut new_values = HashMap::new();
+        for field_def in &rec_def.fields {
+            if let Some(expr) = field_map.get(&field_def.name) {
+                let value = self.lower_expr(expr, false)?;
+                new_values.insert(field_def.name, value);
+            }
+        }
 
-        // For each field: if updated → lower new value, else → extract from original
+        self.check_record(base_var, record_name, rec_def.fields.len(), span);
+
+        let tag = self.emit_const(Literal::Atom(record_name));
+        let mut elem_vars = vec![tag];
         for (i, field_def) in rec_def.fields.iter().enumerate() {
-            let val = if let Some(expr) = field_map.get(&field_def.name) {
-                self.lower_expr(expr, false)?
+            let val = if let Some(&value) = new_values.get(&field_def.name) {
+                value
             } else {
                 let extracted = self.fresh_var();
                 self.emit(Instruction::TupleElement(extracted, base_var, (i + 1) as u32));
@@ -161,6 +171,54 @@ impl IrBuilder {
         let result = self.fresh_var();
         self.emit(Instruction::MakeTuple(result, elem_vars));
         Ok(result)
+    }
+
+    /// Raise error `{badrecord, Value}` unless `value` is a tuple of the
+    /// record's size whose first element is `record_name`, as BEAM checks
+    /// before it reads or updates a field. In a guard the raise fails the
+    /// test, as BEAM's added record test does. Code continues in a new block
+    /// where `value` is known to be that record.
+    fn check_record(&mut self, value: VarId, record_name: AtomId, field_count: usize, span: Span) {
+        let size_block = self.fresh_block_with_id();
+        let tag_block = self.fresh_block_with_id();
+        let bad_block = self.fresh_block_with_id();
+        let record_block = self.fresh_block_with_id();
+
+        let is_tuple = self.fresh_var();
+        self.emit(Instruction::TypeTest(is_tuple, TypeTestKind::IsTuple, value));
+        self.set_terminator(Terminator::Branch(is_tuple, size_block, bad_block));
+        self.close_current_block();
+
+        self.start_block(size_block);
+        let size = self.fresh_var();
+        self.emit(Instruction::TupleSize(size, value));
+        let record_size = self.emit_const(Literal::Integer(field_count as i64 + 1));
+        let size_matches = self.fresh_var();
+        self.emit(Instruction::BinOp(size_matches, BinOp::ExactEq, size, record_size));
+        self.set_terminator(Terminator::Branch(size_matches, tag_block, bad_block));
+        self.close_current_block();
+
+        self.start_block(tag_block);
+        let tag = self.fresh_var();
+        self.emit(Instruction::TupleElement(tag, value, 0));
+        let name = self.emit_const(Literal::Atom(record_name));
+        let tag_matches = self.fresh_var();
+        self.emit(Instruction::BinOp(tag_matches, BinOp::ExactEq, tag, name));
+        self.set_terminator(Terminator::Branch(tag_matches, record_block, bad_block));
+        self.close_current_block();
+
+        self.start_block(bad_block);
+        self.emit_set_line(span);
+        let badrecord = self.atom_id_for("badrecord");
+        let badrecord = self.emit_const(Literal::Atom(badrecord));
+        let reason = self.fresh_var();
+        self.emit(Instruction::MakeTuple(reason, vec![badrecord, value]));
+        let raised = self.fresh_var();
+        self.emit(Instruction::RaiseException(raised, ExceptionClass::Error, reason));
+        self.set_raise_terminator(raised);
+        self.close_current_block();
+
+        self.start_block(record_block);
     }
 
 }
