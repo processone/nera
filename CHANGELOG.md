@@ -2,6 +2,15 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Formatter keeps a comment between guard tests on its line
+
+- `nera fmt` now keeps a comment written after a `,` or `;` in a guard at the
+  end of that test's line, and starts the next test on its own line, under
+  the first test. Previously the comment moved into the next break, such as
+  inside a later test's call, and a second format changed the layout again.
+- A comment on its own line between guard tests, or right after `when`, also
+  stays where it was written.
+
 ## Byte-only binary functions reject partial bytes
 
 - `binary_to_integer/1`, `binary:at/2` and `binary:copy/1` now raise

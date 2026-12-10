@@ -473,18 +473,116 @@ impl<'src> Formatter<'src> {
 
     // ── Guard ───────────────────────────────────────────────────────
 
-    fn format_guard(&mut self, guard: &Guard) -> Doc {
+    /// Format a guard on one line. Where a comment was written between two
+    /// tests, the next test starts a new line `align` columns in, under the
+    /// first test, so the comment keeps the line it ends.
+    fn format_guard(&mut self, guard: &Guard, align: i32) -> Doc {
         match guard {
             Guard::Test(expr) => self.format_expr(expr),
             Guard::Conjunction(exprs) => {
-                let docs: Vec<Doc> = exprs.iter().map(|e| self.format_expr(e)).collect();
-                intersperse(docs, text(", "))
+                let mut parts = Vec::new();
+                for (i, expr) in exprs.iter().enumerate() {
+                    if i > 0 {
+                        let prev_end = exprs[i - 1].span().end;
+                        parts.push(self.guard_separator(",", prev_end, expr.span().start, align));
+                    }
+                    parts.push(self.format_expr(expr));
+                }
+                concat_all(parts)
             }
             Guard::Disjunction(guards) => {
-                let docs: Vec<Doc> = guards.iter().map(|g| self.format_guard(g)).collect();
-                intersperse(docs, text("; "))
+                let mut parts = Vec::new();
+                for (i, g) in guards.iter().enumerate() {
+                    if i > 0 {
+                        parts.push(match (guard_span(&guards[i - 1]), guard_span(g)) {
+                            (Some(prev), Some(next)) => {
+                                self.guard_separator(";", prev.end, next.start, align)
+                            }
+                            _ => text("; "),
+                        });
+                    }
+                    parts.push(self.format_guard(g, align));
+                }
+                concat_all(parts)
             }
         }
+    }
+
+    /// The `,` or `;` between the guard tests ending at `prev_end` and
+    /// starting at `next_start`, with the comments written between them.
+    /// A trailing comment is printed only where its line ends, so the next
+    /// test must start a new line; otherwise the comment would wait for the
+    /// next break inside a later test, and a second format would see it there.
+    fn guard_separator(
+        &mut self,
+        sep: &str,
+        prev_end: usize,
+        next_start: usize,
+        align: i32,
+    ) -> Doc {
+        let trailing = self.take_trailing_before(next_start);
+        let leading = self.drain_comments_before(next_start);
+        let commented = self
+            .source
+            .get(prev_end..next_start)
+            .is_some_and(holds_comment)
+            || !matches!(trailing, Doc::Nil)
+            || !matches!(leading, Doc::Nil);
+        if !commented {
+            return text(format!("{sep} "));
+        }
+        concat(text(sep.to_string()), guard_break(trailing, leading, align))
+    }
+
+    /// The comments written between `when` and the guard's first test, which
+    /// starts at `first_start`, followed by the break to that test. Comments
+    /// before `when` are left to the clause head.
+    fn guard_head_comments(&mut self, first_start: usize, align: i32) -> Doc {
+        use nera_syntax::lexer::Lexer;
+        use nera_syntax::token::Token;
+        let Some(from) = self
+            .comments
+            .get(self.comment_cursor)
+            .map(|c| c.span.start)
+            .filter(|&start| start < first_start)
+        else {
+            return nil();
+        };
+        // A `when` between the first waiting comment and the test is this
+        // guard's, as a guard test cannot hold one; without one, `when` comes
+        // before every waiting comment.
+        let Ok(tokens) = Lexer::lex_all(&self.source[from..first_start]) else {
+            return nil();
+        };
+        let when_end = tokens
+            .iter()
+            .rev()
+            .find(|(token, _)| matches!(token, Token::KwWhen))
+            .map_or(from, |(_, span)| from + span.end);
+        let mut trailing = Vec::new();
+        let mut i = self.comment_cursor;
+        while i < self.comments.len() && self.comments[i].span.start < first_start {
+            if self.comments[i].is_trailing && self.comments[i].span.start >= when_end {
+                trailing.push(line_comment(self.comments.remove(i).text));
+            } else {
+                i += 1;
+            }
+        }
+        // Standalone comments are drained in order, so these are taken only
+        // when none written before `when` is still waiting.
+        let leading = if self
+            .comments
+            .get(self.comment_cursor)
+            .is_some_and(|c| c.span.start >= when_end)
+        {
+            self.drain_comments_before(first_start)
+        } else {
+            nil()
+        };
+        if trailing.is_empty() && matches!(leading, Doc::Nil) {
+            return nil();
+        }
+        guard_break(concat_all(trailing), leading, align)
     }
 
     // ── Pattern ─────────────────────────────────────────────────────
@@ -1283,9 +1381,19 @@ impl<'src> Formatter<'src> {
     ///
     /// This is the standard Erlang layout for long clause heads.
     fn when_guard(&mut self, guard: &Guard) -> Doc {
+        // Tests on later lines start under the first one, after `when `.
+        let align = "when ".len() as i32;
+        let head = match guard_span(guard) {
+            Some(span) => self.guard_head_comments(span.start, align),
+            None => nil(),
+        };
+        let when = match head {
+            Doc::Nil => text("when "),
+            head => concat(text("when"), head),
+        };
         group(nest(
             self.config.indent_size as i32,
-            concat(line(), concat(text("when "), self.format_guard(guard))),
+            concat(line(), concat(when, self.format_guard(guard, align))),
         ))
     }
 
@@ -1497,7 +1605,7 @@ impl<'src> Formatter<'src> {
     }
 
     fn format_if_clause(&mut self, clause: &IfClause) -> Doc {
-        let mut parts = vec![self.format_guard(&clause.guard)];
+        let mut parts = vec![self.format_guard(&clause.guard, 0)];
         parts.push(self.clause_body(&clause.body));
         concat_all(parts)
     }
@@ -1839,6 +1947,33 @@ fn has_inner_comment(form: &str) -> bool {
             .iter()
             .any(|(_, c)| c.start > first.start && c.start < last.start),
         _ => false,
+    }
+}
+
+/// End a guard line after the comments written on it, then start the next
+/// test on its own line, `align` columns in, after any standalone comments.
+fn guard_break(trailing: Doc, leading: Doc, align: i32) -> Doc {
+    concat_all(vec![
+        trailing,
+        // A guard broken by a comment cannot share the clause head's line,
+        // so `when` starts its own and `align` lines the tests up after it.
+        break_parent(),
+        nest(align, concat(hardline(), leading)),
+    ])
+}
+
+/// The span from a guard's first test to its last; `None` when it has none.
+fn guard_span(guard: &Guard) -> Option<Span> {
+    match guard {
+        Guard::Test(expr) => Some(expr.span()),
+        Guard::Conjunction(exprs) => Some(Span::new(
+            exprs.first()?.span().start,
+            exprs.last()?.span().end,
+        )),
+        Guard::Disjunction(guards) => Some(Span::new(
+            guard_span(guards.first()?)?.start,
+            guard_span(guards.last()?)?.end,
+        )),
     }
 }
 

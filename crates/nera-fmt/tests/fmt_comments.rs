@@ -38,19 +38,6 @@ fn neighbours(text: &str, at: usize) -> (String, String) {
     (prev.to_string(), next.to_string())
 }
 
-/// Is the marker between a `when` and the `->` that ends its guard?
-fn in_guard(text: &str, at: usize) -> bool {
-    let toks = Lexer::lex_all(text).unwrap_or_default();
-    for (_, s) in toks.iter().rev().filter(|(_, s)| s.end <= at) {
-        match &text[s.start..s.end] {
-            "when" => return true,
-            "->" | "." => return false,
-            _ => {}
-        }
-    }
-    false
-}
-
 struct Injection {
     path: String,
     at: usize,
@@ -58,7 +45,6 @@ struct Injection {
     outcome: Outcome,
     prev: String,
     next: String,
-    guard: bool,
     context: String,
 }
 
@@ -135,7 +121,6 @@ fn inject(path: &str, src: &str) -> (usize, Vec<Injection>) {
                 outcome,
                 prev,
                 next,
-                guard: in_guard(&text, marker_at),
                 context: format!("{}⟦comment⟧{}", src[from..at].replace('\n', "⏎"), src[at..to].replace('\n', "⏎")),
             });
         }
@@ -184,10 +169,6 @@ fn after_unary_sign(i: &Injection) -> bool {
     ["-", "+"].contains(&i.prev.as_str()) && i.trailing
 }
 
-fn in_guard_shape(i: &Injection) -> bool {
-    i.guard
-}
-
 fn between_arguments(i: &Injection) -> bool {
     i.outcome == Outcome::Moved
 }
@@ -200,13 +181,6 @@ const COMMENT_SHAPES: &[Shape] = &[
         what: "a comment after a unary minus or plus is duplicated or moved",
         applies: after_unary_sign,
         repro: "-module(c).\nf3(X) ->\n    - %% nera-fmt-probe\n    X.\n",
-        outcome: Outcome::Moved,
-    },
-    Shape {
-        task: "NERA-402",
-        what: "a comment inside a guard moves into a later expression",
-        applies: in_guard_shape,
-        repro: "-module(c).\nf2(X) when X > 1, %% nera-fmt-probe\n           X < 5 -> ok.\n",
         outcome: Outcome::Moved,
     },
     Shape {
