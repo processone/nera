@@ -310,7 +310,11 @@ call(ServerRef, Request, Timeout) ->
     call(ServerRef, Request, Timeout, [ServerRef, Request, Timeout]).
 
 call(ServerRef, Request, Timeout, Args) ->
-    Pid = resolve_name(ServerRef),
+    Pid = case resolve_name(ServerRef) of
+        undefined when is_atom(ServerRef) ->
+            exit({noproc, {?MODULE, call, Args}});
+        Resolved -> Resolved
+    end,
     Ref = monitor(process, Pid),
     Pid ! {'$gen_call', {self(), Ref}, Request},
     receive
