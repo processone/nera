@@ -523,6 +523,11 @@ impl<'src> Preprocessor<'src> {
         let (tok, span) = token_span;
         match tok {
             Token::Atom | Token::Variable => Self::extract_if_valid(span, source, tok),
+            Token::QuotedAtom => source
+                .get(span.start..span.end)?
+                .strip_prefix('\'')?
+                .strip_suffix('\'')
+                .map(crate::escape::unescape),
             Token::KwModule => Some("module".to_string()),
             Token::KwExport => Some("export".to_string()),
             _ => source.get(span.start..span.end).filter(|text| !text.is_empty()).map(str::to_owned),
@@ -2060,6 +2065,32 @@ b() -> ok.
         let tokens = result.unwrap().tokens;
         let (_, span) = tokens.iter().find(|(t, _)| *t == Token::String).unwrap();
         assert_eq!(&pp.combined_source[span.start..span.end], "\"missing ( 255 ) + Value\"");
+    }
+
+    #[test]
+    fn quoted_macro_name_is_shared_by_conditionals_and_undef() {
+        // OTP's epp uses the atom value for conditional lookup and removal.
+        let source = "\
+-define('FLAG', 1).
+-ifdef(FLAG).
+-define(SELECTED, selected).
+-else.
+-define(SELECTED, missed).
+-endif.
+-undef('FLAG').
+-ifndef(FLAG).
+-define(AFTER_UNDEF, removed).
+-else.
+-define(AFTER_UNDEF, retained).
+-endif.
+result() -> {?SELECTED, ?AFTER_UNDEF}.";
+        let tokens = preprocess(source).unwrap();
+        let atoms: Vec<_> = tokens
+            .iter()
+            .filter(|(token, _)| *token == Token::Atom)
+            .map(|(_, span)| &source[span.start..span.end])
+            .collect();
+        assert_eq!(atoms, ["result", "selected", "removed"]);
     }
 
     #[test]
