@@ -90,8 +90,16 @@ test() ->
         error:badarg -> ok
     end,
 
-    %% ---- Query another live process ----
+    check_other_process(),
+    %% Each form must work as the first query after DOWN, without polling.
+    check_after_down(all_info, fun erlang:process_info/1, 256),
+    check_after_down(scalar, fun(P) -> erlang:process_info(P, registered_name) end, 256),
+    check_after_down(list, fun(P) -> erlang:process_info(P, [registered_name]) end, 256),
+    check_after_down(empty_list, fun(P) -> erlang:process_info(P, []) end, 256),
+    io:format("process_info_ok~n"),
+    ok.
 
+check_other_process() ->
     Parent = self(),
     {Pid, Ref} = spawn_monitor(fun() ->
         Parent ! id(ready),
@@ -108,26 +116,28 @@ test() ->
     {registered_name, process_info_worker} = erlang:process_info(Pid, registered_name),
     Pid ! id(check),
     checked = receive R2 -> R2 after 5000 -> timeout end,
+    await_down(Pid, Ref),
+    undefined = process_info(Pid, message_queue_len),
+    ok.
+
+check_after_down(_, _, 0) -> ok;
+check_after_down(Form, Query, N) ->
+    {Pid, Ref} = spawn_monitor(fun() -> receive stop -> ok end end),
+    true = register(process_info_worker, Pid),
+    %% The first of several DOWNs can arrive while exit cleanup is ongoing.
+    Refs = [Ref | [erlang:monitor(process, Pid) || _ <- lists:seq(2, 64)]],
+    Pid ! stop,
+    First = receive
+        {'DOWN', DownRef, process, Pid, normal} -> DownRef
+    after 5000 -> erlang:error(worker_exit_timeout)
+    end,
+    {Form, undefined} = {Form, Query(Pid)},
+    true = lists:member(First, Refs),
+    lists:foreach(fun(Other) -> await_down(Pid, Other) end, lists:delete(First, Refs)),
+    check_after_down(Form, Query, N - 1).
+
+await_down(Pid, Ref) ->
     receive
         {'DOWN', Ref, process, Pid, normal} -> ok
     after 5000 -> erlang:error(worker_exit_timeout)
-    end,
-    %% Nera sends DOWN before removing the process table entry. Observe
-    %% removal separately so the assertions below only test a retired PID.
-    await_removal(Pid, erlang:monotonic_time(millisecond) + 5000),
-    undefined = process_info(Pid, message_queue_len),
-    undefined = erlang:process_info(Pid, registered_name),
-    undefined = process_info(Pid),
-
-    io:format("process_info_ok~n"),
-    ok.
-
-await_removal(Pid, Deadline) ->
-    case erlang:process_info(Pid, status) of
-        undefined -> ok;
-        {status, exiting} ->
-            case erlang:monotonic_time(millisecond) < Deadline of
-                true -> await_removal(Pid, Deadline);
-                false -> erlang:error(process_removal_timeout)
-            end
     end.

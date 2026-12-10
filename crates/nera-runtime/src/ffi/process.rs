@@ -1340,19 +1340,25 @@ unsafe fn gather_process_info_snapshot(
         let sched = scheduler?;
         let arc = sched.process_table.get(&target_pid).map(|r| r.clone())?;
         let proc = arc.lock_for_runtime();
-        let mut snapshot = snapshot_remote_process(&proc, copy_messages, copy_dictionary);
+        let mut snapshot = snapshot_remote_process(&proc, copy_messages, copy_dictionary)?;
         snapshot.group_leader = arc.group_leader();
         Some(snapshot)
     })
 }
 
 #[inline]
-fn snapshot_remote_process(proc: &Process, copy_messages: bool, copy_dictionary: bool) -> ProcInfoSnapshot {
+fn snapshot_remote_process(
+    proc: &Process,
+    copy_messages: bool,
+    copy_dictionary: bool,
+) -> Option<ProcInfoSnapshot> {
+    use crate::process::ProcessStatus;
+
     let status = match proc.status() {
-        crate::process::ProcessStatus::Ready => "running",
-        crate::process::ProcessStatus::Running => "running",
-        crate::process::ProcessStatus::Waiting => "waiting",
-        crate::process::ProcessStatus::Exited => "exiting",
+        ProcessStatus::Ready | ProcessStatus::Running => "running",
+        ProcessStatus::Waiting => "waiting",
+        // A monitor can receive DOWN before cleanup removes this entry.
+        ProcessStatus::Exited => return None,
     };
     let mut source_heap = None;
     let mut copy = |term: ErlTerm| {
@@ -1369,7 +1375,7 @@ fn snapshot_remote_process(proc: &Process, copy_messages: bool, copy_dictionary:
     let dictionary = if copy_dictionary {
         proc.dictionary.iter().map(|&(key, value)| (copy(key), copy(value))).collect()
     } else { Vec::new() };
-    ProcInfoSnapshot {
+    Some(ProcInfoSnapshot {
         source_heap,
         group_leader: proc.id,
         low_priority: proc.otp.low_priority,
@@ -1385,7 +1391,7 @@ fn snapshot_remote_process(proc: &Process, copy_messages: bool, copy_dictionary:
         heap_bytes: proc.heap.bytes_allocated(),
         dictionary,
         stacktrace: proc.exception_trace.clone(),
-    }
+    })
 }
 
 /// Build the value side of `{Item, Value}` for one item. Returns `None`
@@ -2391,13 +2397,24 @@ mod snapshot_tests {
         }
     }
 
+    // DOWN is delivered after Exited is published, but while this entry can
+    // still be locked by process_info (covered end-to-end in process_info.erl).
+    #[test]
+    fn remote_snapshot_rejects_exited_entry_before_removal() {
+        let entry = ProcessEntry::new(Process::new(crate::process::ProcessId::new(101)));
+        entry.lock_for_runtime().transition(crate::process::ProcessState::Exited);
+
+        let source = entry.lock_for_runtime();
+        assert!(snapshot_remote_process(&source, true, true).is_none());
+    }
+
     #[test]
     fn remote_snapshot_survives_source_collection_and_drop() {
         let mut source = Process::new(crate::process::ProcessId::new(101));
         let term = source.heap.alloc_binary(b"snapshot payload");
         source.mailbox.send(term);
         source.dictionary.push((ErlTerm::atom(0), term));
-        let mut snapshot = snapshot_remote_process(&source, true, true);
+        let mut snapshot = snapshot_remote_process(&source, true, true).unwrap();
         assert_ne!(snapshot.messages[0], term);
         unsafe { source.heap.collect_full(&mut []) };
         drop(source);
