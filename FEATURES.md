@@ -233,7 +233,7 @@ Maintainers with OTP 29.0.4 installed can verify the catalogue with
 | node/0,1            | 🔶     | Local node is `nonode@nohost`; /1 accepts local PIDs and references, otherwise badarg; guards and dynamic calls. Ports/distribution are not supported. |
 | append_element/2    | ✅      |                       |
 | integer_to_binary/1,2 | ✅    | Base 2..36 for /2     |
-| binary_to_integer/1,2 | ✅      |                       |
+| binary_to_integer/1,2 | ✅      | Optionally signed digits in the requested base (decimal for /1); underscores and bitstrings with a partial last byte raise `badarg` |
 | binary_to_float/1   | ✅      | Same float text grammar as `list_to_float/1`: `.` or `,` radix, stops at NUL; partial-byte bitstrings raise `badarg` |
 | list_to_binary/1    | ✅      |                       |
 | bitstring_to_list/1 | ✅      | Full bytes plus an optional short bitstring tail |
@@ -534,12 +534,12 @@ available.
 | split/2   | ✅      | BIF; binary or nonempty list of nonempty binaries, earliest then longest match |
 | split/3   | ✅      | BIF, same patterns; `global`, `trim`, `trim_all` and `{scope, {Start, Length}}` (negative lengths included); invalid options/scopes and partial-byte subjects raise badarg |
 | part/3    | ✅      | BIF, sub-binary extraction   |
-| at/2      | ✅      | Byte at position             |
+| at/2      | ✅      | Byte at a zero-based position; bitstrings with a partial last byte raise `badarg` |
 | last/1    | ✅      | Final byte; rejects empty binaries and non-byte-aligned bitstrings |
 | longest_common_prefix/1 | ✅ | Byte count for a nonempty proper list of binaries; validates all elements, including after an empty prefix |
 | match/2   | ✅      | Binary or nonempty list of nonempty binaries; earliest, then longest match. Compiled patterns are not supported (`compile_pattern/1` is unavailable). |
 | match/3   | ✅      | As match/2 with the `{scope, {Start, Length}}` option, negative lengths included; offsets relative to the whole subject; unknown options and out-of-range scopes raise badarg |
-| copy/1,2  | ✅      | /2 repeats N times           |
+| copy/1,2  | ✅      | /2 repeats N times; bitstrings with a partial last byte raise `badarg` |
 | referenced_byte_size/1 | ✅ | Reports retained binary backing size; direct Thoas copy/sharing scenarios validated |
 
 ### rand module
