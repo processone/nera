@@ -927,18 +927,8 @@ impl<'src> Formatter<'src> {
                     .collect();
                 concat(base_doc, self.hanging_container_with_comments("#{", items, "}", span.end))
             }
-            Expr::ListComp(body, quals, span) => {
-                let body_doc = self.format_expr(body);
-                self.format_comprehension("[", body_doc, quals, "]", span.end)
-            }
-            Expr::BinComp(body, quals, span) => {
-                let body_doc = self.format_expr(body);
-                let body_doc = if self.bin_comp_body_needs_parens(span.start, body) {
-                    concat_all(vec![text("("), body_doc, text(")")])
-                } else {
-                    body_doc
-                };
-                self.format_comprehension("<< ", body_doc, quals, " >>", span.end)
+            Expr::ListComp(body, quals, span) | Expr::BinComp(body, quals, span) => {
+                self.format_comprehension(body, quals, *span, matches!(expr, Expr::BinComp(..)))
             }
             Expr::Try { body, of_clauses, catch_clauses, after_body, .. } => {
                 let mut parts = vec![text("try")];
@@ -1335,29 +1325,68 @@ impl<'src> Formatter<'src> {
         self.hanging_container_with_comments("[", items, "]", end)
     }
 
-    /// Lay out a list or binary comprehension. `end` is the offset just past
-    /// `close`; a comment between the last qualifier and `close` keeps its
-    /// place, so `close` then starts its own line.
+    fn comprehension_separator_after_comment(
+        &self,
+        body_end: usize,
+        qualifier_start: usize,
+    ) -> Option<usize> {
+        use nera_syntax::{lexer::Lexer, token::Token};
+
+        let comments = &self.comments[self.comment_cursor..];
+        let first = comments.get(comments.partition_point(|c| c.span.start < body_end))?;
+        if first.span.start >= qualifier_start {
+            return None;
+        }
+        Lexer::lex_all(&self.source[body_end..qualifier_start])
+            .ok()?
+            .into_iter()
+            .find_map(|(token, span)| (token == Token::DoublePipe).then_some(body_end + span.start))
+            .filter(|&separator| first.span.start < separator)
+    }
+
     fn format_comprehension(
         &mut self,
-        open: &str,
-        body_doc: Doc,
+        body: &Expr,
         quals: &[LcQualifier],
-        close: &str,
-        end: usize,
+        span: Span,
+        binary: bool,
     ) -> Doc {
+        let (open, close) = if binary { ("<< ", " >>") } else { ("[", "]") };
+        // Formatting the body may already attach a trailing comment to it.
+        let commented_separator = quals.first().and_then(|q| {
+            let first = qualifier_span(q).start;
+            self.comprehension_separator_after_comment(body.span().end, first)
+                .map(|separator| (separator, first))
+        });
+        let body_doc = self.format_expr(body);
+        let body_doc = if binary && self.bin_comp_body_needs_parens(span.start, body) {
+            concat_all(vec![text("("), body_doc, text(")")])
+        } else {
+            body_doc
+        };
+        let separator = if let Some((separator, first)) = commented_separator {
+            let trailing = self.take_trailing_before(separator);
+            let leading = self.drain_comments_before(separator);
+            let after = self.take_trailing_before(first);
+            concat_all(vec![trailing, hardline(), leading, text("||"), after])
+        } else {
+            text(" ||")
+        };
         let (brk, qual_parts) = self.format_qualifiers(quals);
-        let closing = self.closing_comments(end);
+        let qualifiers = concat(brk, qual_parts);
+        let contents = if commented_separator.is_some() {
+            concat_all(vec![break_parent(), body_doc, separator, group(qualifiers)])
+        } else {
+            concat_all(vec![body_doc, separator, qualifiers])
+        };
+        let closing = self.closing_comments(span.end);
         // A comment on the last qualifier's line is already in its doc; only
         // the source shows that the closing bracket comes after it.
         let comment_after_last = quals
             .last()
-            .is_some_and(|q| holds_comment(&self.source[qualifier_span(q).end..end]));
+            .is_some_and(|q| holds_comment(&self.source[qualifier_span(q).end..span.end]));
         let commented = !matches!(closing, Doc::Nil) || comment_after_last;
-        let inner = nest(
-            self.config.indent_size as i32,
-            concat_all(vec![body_doc, text(" ||"), brk, qual_parts, closing]),
-        );
+        let inner = nest(self.config.indent_size as i32, concat(contents, closing));
         if commented {
             group(concat_all(vec![
                 break_parent(),
