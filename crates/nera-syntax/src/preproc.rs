@@ -4,7 +4,7 @@
 //! `-include`, and `?MACRO` expansions. Operates on the token stream
 //! produced by the lexer, before the parser sees it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
@@ -129,7 +129,12 @@ fn eval_condition(expr: &crate::ast::Expr, names: &HashMap<crate::ast::AtomId, S
 
 /// Locations for tokens whose spelling and diagnostic span come from different places.
 #[derive(Clone, Debug, Default, Hash)]
-pub(crate) struct ExpansionSpans(Vec<ExpansionSpan>);
+pub(crate) struct ExpansionSpans {
+    tokens: Vec<ExpansionSpan>,
+    // Key by the written opening parenthesis, not by a reused definition token.
+    // The range starts at the invocation and ends at the physical file boundary.
+    call_aliases: BTreeMap<usize, Span>,
+}
 
 #[derive(Clone, Debug, Hash)]
 struct ExpansionSpan {
@@ -140,14 +145,20 @@ struct ExpansionSpan {
 
 impl ExpansionSpans {
     pub(crate) fn origin(&self, span: Span) -> Span {
-        let index = self.0.partition_point(|entry| entry.token.end < span.start);
-        self.0.get(index).filter(|entry| entry.token.start <= span.start)
+        let index = self.tokens.partition_point(|entry| entry.token.end < span.start);
+        self.tokens.get(index).filter(|entry| entry.token.start <= span.start)
             .map_or(span, |entry| entry.origin)
     }
 
     pub(crate) fn spelling(&self, span: Span) -> Option<Span> {
-        let index = self.0.binary_search_by_key(&span.start, |entry| entry.token.start).ok()?;
-        self.0[index].spelling
+        let index = self.tokens.binary_search_by_key(&span.start, |entry| entry.token.start).ok()?;
+        self.tokens[index].spelling
+    }
+
+    pub(crate) fn alias_call_span(&self, open: Span, close: Span) -> Option<Span> {
+        let source = self.call_aliases.get(&open.start)?;
+        (close.start >= open.end && close.end <= source.end)
+            .then_some(Span::new(source.start, close.end))
     }
 
     pub(crate) fn map_error(&self, mut error: ParseError) -> ParseError {
@@ -157,10 +168,13 @@ impl ExpansionSpans {
 
     fn append(&mut self, child: Self, offset: usize) {
         let shift = |span: Span| Span::new(span.start + offset, span.end + offset);
-        self.0.extend(child.0.into_iter().map(|entry| ExpansionSpan {
+        self.tokens.extend(child.tokens.into_iter().map(|entry| ExpansionSpan {
             token: shift(entry.token),
             origin: shift(entry.origin),
             spelling: entry.spelling.map(shift),
+        }));
+        self.call_aliases.extend(child.call_aliases.into_iter().map(|(open, invocation)| {
+            (open + offset, shift(invocation))
         }));
     }
 }
@@ -1187,8 +1201,17 @@ impl<'src> Preprocessor<'src> {
         pos: &mut usize,
         errors: &mut Vec<ParseError>,
     ) -> Result<Vec<(Token, Span)>, ParseError> {
+        let invocation_start = *pos;
         let first_nested_error = errors.len();
         let expanded = self.expand_macro(tokens, pos, errors, None);
+        if let (
+            Ok([(Token::Atom | Token::QuotedAtom | Token::KwThrow | Token::KwTrue | Token::KwFalse, _)]),
+            Some((Token::LParen, open)),
+        ) = (expanded.as_deref(), tokens.get(*pos))
+        {
+            let source = Span::new(tokens[invocation_start].1.start, self.source.len());
+            self.expansions.call_aliases.insert(open.start, source);
+        }
         for error in &mut errors[first_nested_error..] {
             error.map_span(|span| self.expansions.origin(span));
         }
@@ -1202,7 +1225,7 @@ impl<'src> Preprocessor<'src> {
         let start = self.combined_source.len();
         self.combined_source.push_str(text);
         let span = Span::new(start, self.combined_source.len());
-        self.expansions.0.push(ExpansionSpan { token: span, origin: invocation, spelling });
+        self.expansions.tokens.push(ExpansionSpan { token: span, origin: invocation, spelling });
         span
     }
 

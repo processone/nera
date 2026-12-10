@@ -1505,11 +1505,14 @@ impl<'src> Parser<'src> {
 
                 // Local call: atom(...)
                 if self.check(&Token::LParen) {
+                    let open = self.current_span();
                     self.advance();
                     let args = self.parse_expr_list()?;
                     self.expect_rparen_after_args()?;
                     let end = self.prev_span();
-                    let call_span = span.merge(end);
+                    let call_span = self.expansions.as_deref()
+                        .and_then(|expansions| expansions.alias_call_span(open, end))
+                        .unwrap_or(span.merge(end));
                     return Ok(Expr::Call(
                         CallTarget::Local(atom_id, span),
                         args,

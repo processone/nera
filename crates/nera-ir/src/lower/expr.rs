@@ -26,13 +26,14 @@ impl IrBuilder {
     }
 
     fn written_spawn_span(&self, name: Span, call: Span) -> Option<Span> {
-        // A macro alias can join a callee token from its definition to the
-        // invocation's arguments. Don't underline that joined range.
         if let Some(source) = &self.source_map {
+            // The parser can anchor a name-only alias at the written question
+            // mark. Other disjoint expansion ranges are not safe to underline.
+            if call.start != name.start {
+                return source.source().get(call.start..call.end)?.starts_with('?').then_some(call);
+            }
             let after_name = source.source().get(name.end..call.end)?;
-            if call.start != name.start
-                || !matches!(Lexer::new(after_name).next(), Some(Ok((Token::LParen, _))))
-            {
+            if !matches!(Lexer::new(after_name).next(), Some(Ok((Token::LParen, _)))) {
                 return None;
             }
         }

@@ -55,10 +55,11 @@ All notable milestones for the nera project are documented in this file.
   statically. For example, `lists:suffix/1` is not defined, even though
   `lists:suffix/2` is available. Calls to unavailable modules and private
   functions still get distinct diagnostics.
-- `nera build`, `nera check`, and language-server project checks underline a
-  directly written `spawn/3` when its module and function are known but the
-  target cannot be resolved. The diagnostic names the target without guessing
-  its arity. Projects that defer undefined targets still do so.
+- `nera build`, `nera check`, and language-server project checks underline
+  `spawn/3` when its module and function are known but the target cannot be
+  resolved. Direct calls and name-only macro aliases point to the invocation,
+  even for aliases defined in a header. The diagnostic does not guess the
+  target's arity. Projects that defer undefined targets still do so.
 
 ## `lists:usort/2`, `merge/2,3`, `keymerge/3` and `ukeysort/2` build natively
 

@@ -1100,7 +1100,7 @@ mod tests {
         assert_eq!(items[0].message, "function `lists:has_suffix/2` is not defined");
     }
 
-    fn diagnostics_for_dispatch(source: &str, defer: bool) -> Vec<lsp_types::Diagnostic> {
+    fn diagnostics_for_dispatch(source: &str, defer: bool, header: Option<&str>) -> Vec<lsp_types::Diagnostic> {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         std::fs::create_dir(root.join("src")).unwrap();
@@ -1111,6 +1111,9 @@ mod tests {
         .unwrap();
         let module = root.join("src/dispatch.erl");
         std::fs::write(&module, source).unwrap();
+        if let Some(header) = header {
+            std::fs::write(root.join("src/startup.hrl"), header).unwrap();
+        }
         std::fs::write(
             root.join("src/job_queue.erl"),
             r#"-module(job_queue).
@@ -1151,9 +1154,10 @@ prepare(Job) -> io:format("Delivering ~p~n", [Job]).
 -export([worker/0, direct/1, retry/1, enqueue/1, indirect/1, callback/1, callback_arity/1, valid/1, dynamic/2]).
 -record(worker, {pid = spawn(job_queue, boot, [])}).
 -define(START, spawn).
+-define(RETRY(Args), ?START(job_queue, send_job, Args)).
 worker() -> #worker{}.
 direct(Job) -> job_queue:send_job(Job).
-retry(Args) -> ?START(job_queue, send_job, Args).
+retry(Args) -> ?RETRY(Args).
 enqueue(Args) -> {started, spawn(job_queue, send_job, Args)}.
 indirect(Args) -> (begin spawn(job_queue, subscribe, Args), fun() -> ok end end)().
 callback(Args) -> fun job_queue:(begin spawn(job_queue, register_driver, Args), deliver end)/1.
@@ -1161,7 +1165,7 @@ callback_arity(Args) -> fun job_queue:deliver/(begin spawn(job_queue, trace, Arg
 valid(Args) -> spawn(job_queue, deliver, Args).
 dynamic(Function, Args) -> spawn(job_queue, Function, Args).
 "#;
-        let diagnostics = diagnostics_for_dispatch(source, false);
+        let diagnostics = diagnostics_for_dispatch(source, false, None);
         let expected = [
             ("spawn(job_queue, boot, [])", "function `job_queue:boot` is not defined"),
             ("job_queue:send_job(Job)", "function `job_queue:send_job/1` is not defined"),
@@ -1189,7 +1193,7 @@ forward(Args) -> spawn(job_router, dispatch, Args).
 private(Args) -> spawn(job_queue, prepare, Args).
 direct(Job) -> job_queue:send_job(Job).
 "#;
-        let diagnostics = diagnostics_for_dispatch(source, true);
+        let diagnostics = diagnostics_for_dispatch(source, true, None);
         assert_eq!(
             diagnostic_sites(&diagnostics),
             [
@@ -1202,6 +1206,30 @@ direct(Job) -> job_queue:send_job(Job).
                     "function `job_queue:send_job/1` is not defined",
                 ),
             ]
+        );
+    }
+
+    /// Name-only macros must point to the invocation, not the local or included definition.
+    #[test]
+    fn project_check_underlines_local_and_included_spawn_alias_invocations() {
+        let source = r#"-module(dispatch).
+-include("startup.hrl").
+-define(LOCAL, spawn).
+-export([enqueue/1, retry/1, forward/1, valid/1]).
+enqueue(Args) -> ?LOCAL(job_queue, enqueue, Args).
+retry(Args) -> ?LOCAL(job_queue, retry, Args).
+forward(Args) -> ?SHARED(job_queue, forward, Args).
+valid(Args) -> ?SHARED(job_queue, deliver, Args).
+"#;
+        let diagnostics = diagnostics_for_dispatch(source, false, Some("-define(SHARED, 'spawn').\n"));
+        let expected = [
+            ("?LOCAL(job_queue, enqueue, Args)", "function `job_queue:enqueue` is not defined"),
+            ("?LOCAL(job_queue, retry, Args)", "function `job_queue:retry` is not defined"),
+            ("?SHARED(job_queue, forward, Args)", "function `job_queue:forward` is not defined"),
+        ];
+        assert_eq!(
+            diagnostic_sites(&diagnostics),
+            expected.map(|(call, message)| (range_of(source, call), message)),
         );
     }
 
