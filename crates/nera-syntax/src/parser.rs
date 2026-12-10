@@ -1758,7 +1758,9 @@ impl<'src> Parser<'src> {
                         | Token::KwExport | Token::KwImport | Token::KwThrow | Token::KwBegin | Token::KwMaybe
                         | Token::KwTry | Token::LParen | Token::LBrace | Token::LBracket
                         | Token::BinOpen | Token::Hash | Token::Minus | Token::Plus
-                        | Token::MacroFunctionName | Token::MacroFunctionArity)
+                        | Token::MacroFunctionName | Token::MacroFunctionArity
+                        // An unexpanded macro, as the formatter parses it.
+                        | Token::Question)
                 } {
                     self.advance();
                     let body = self.parse_maybe_body()?;
