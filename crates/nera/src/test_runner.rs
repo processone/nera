@@ -216,6 +216,7 @@ struct TestDescriptor {
     path: PathBuf,
     skip_reason: Option<String>,
     expected_output: Option<String>,
+    expected_stderr: Vec<String>,
     /// If set, the test is expected to fail compilation and stderr must
     /// contain this substring.
     expected_compile_error: Option<String>,
@@ -375,6 +376,7 @@ fn discover_tests(test_dir: &Path) -> Result<Vec<TestDescriptor>, Box<dyn std::e
 
         let mut skip_reason = None;
         let mut expected_output = None;
+        let mut expected_stderr = Vec::new();
         let mut expected_compile_error = None;
         let mut extra_modules = Vec::new();
 
@@ -399,6 +401,9 @@ fn discover_tests(test_dir: &Path) -> Result<Vec<TestDescriptor>, Box<dyn std::e
                         .to_string(),
                 );
             }
+            if let Some(expected) = line.trim_start().strip_prefix("%% EXPECT_STDERR:") {
+                expected_stderr.push(expected.trim().to_owned());
+            }
             // EXPECT_COMPILE_ERROR: test expects compilation to fail with this substring in stderr
             if line.contains("%% EXPECT_COMPILE_ERROR:") && expected_compile_error.is_none() {
                 expected_compile_error = Some(
@@ -422,6 +427,7 @@ fn discover_tests(test_dir: &Path) -> Result<Vec<TestDescriptor>, Box<dyn std::e
             path,
             skip_reason,
             expected_output,
+            expected_stderr,
             expected_compile_error,
             extra_modules,
         });
@@ -691,6 +697,22 @@ fn run_single_test(
                     };
                 }
             }
+            if let Some(expected) = test
+                .expected_stderr
+                .iter()
+                .find(|text| !stderr_str.contains(text.as_str()))
+            {
+                return TestResult {
+                    name: test.name.clone(),
+                    outcome: TestOutcome::Fail {
+                        reason: "stderr mismatch".to_string(),
+                        detail: Some(format!(
+                            "expected stderr to contain: {expected}\n     got: {stderr_str}"
+                        )),
+                    },
+                    duration: start.elapsed(),
+                };
+            }
             TestResult {
                 name: test.name.clone(),
                 outcome: TestOutcome::Pass,
@@ -803,6 +825,7 @@ chmod +x "$1"
             path: source,
             skip_reason: None,
             expected_output: None,
+            expected_stderr: vec![],
             expected_compile_error: None,
             extra_modules: vec![],
         };
@@ -854,6 +877,7 @@ chmod +x "$1"
                 path: source.clone(),
                 skip_reason: None,
                 expected_output: expected_output.map(str::to_owned),
+                expected_stderr: vec![],
                 expected_compile_error: expected_error.map(str::to_owned),
                 extra_modules: vec![],
             };
