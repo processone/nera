@@ -79,6 +79,57 @@ pub(super) unsafe fn apply_impl(
     args: u64,
     resolve: bool,
 ) -> u64 {
+    dispatch_apply(ctx, mod_atom, fun_atom, args, resolve, false)
+}
+
+/// # Safety
+/// The context, stack and terms must obey the compiled call ABI. The
+/// compact slot at the cursor still holds the frame popped by the MFA caller.
+pub(super) unsafe fn tail_apply(
+    ctx: *mut ProcessContext,
+    mod_atom: u64,
+    fun_atom: u64,
+    args: u64,
+) -> u64 {
+    dispatch_apply(ctx, mod_atom, fun_atom, args, false, true)
+}
+
+/// BEAM attributes these exceptions to the call site, not to a BIF frame.
+/// The compiled pop moves the cursor without clearing the just-popped slot.
+///
+/// # Safety
+/// If `tail_mfa`, the context must be live and its slot at the cursor (if
+/// present) must still contain the popped frame. `raise` must neither
+/// reenter compiled code nor change the compact stack or cursor.
+unsafe fn raise_from_apply(
+    ctx: *mut ProcessContext,
+    tail_mfa: bool,
+    raise: impl FnOnce() -> u64,
+) -> u64 {
+    if !tail_mfa || ctx.is_null() {
+        return raise();
+    }
+    let slot = unsafe { (*ctx).stack_cursor };
+    if slot.is_null() || slot >= unsafe { (*ctx).stack_limit } {
+        return raise();
+    }
+    unsafe { (*ctx).stack_cursor = slot.add(1) };
+    let result = raise();
+    unsafe { (*ctx).stack_cursor = slot };
+    result
+}
+
+/// # Safety
+/// The context and terms must obey the compiled call ABI. `tail_mfa` is
+/// valid only before any reentry can overwrite the caller's compact slot.
+unsafe fn dispatch_apply(
+    ctx: *mut ProcessContext,
+    mod_atom: u64,
+    fun_atom: u64,
+    args: u64,
+    resolve: bool,
+    tail_mfa: bool,
+) -> u64 {
     let mod_id = match ErlTerm(mod_atom).as_atom_id() {
         Some(id) => id,
         None => return raise_badarg(ctx),
@@ -114,7 +165,7 @@ pub(super) unsafe fn apply_impl(
     let fun_name = global_atom_table().resolve(fun_id);
     if mod_name.as_deref() == Some("erlang") && fun_name.as_deref() == Some("apply") && arity == 3 {
         // arg_terms[0] = Module atom, arg_terms[1] = Function atom, arg_terms[2] = Args list
-        return apply_impl(ctx, arg_terms[0], arg_terms[1], arg_terms[2], resolve);
+        return dispatch_apply(ctx, arg_terms[0], arg_terms[1], arg_terms[2], resolve, tail_mfa);
     }
 
     // Special case: erlang:apply/2 — call a Fun with a list of arguments.
@@ -273,12 +324,22 @@ pub(super) unsafe fn apply_impl(
         (Some("erlang"), Some("fun_info"), 2) => Some(nera_rt_fun_info_2(ctx, arg_terms[0], arg_terms[1])),
         (Some("erlang"), Some("fun_info_mfa"), 1) => Some(nera_rt_fun_info_mfa(ctx, arg_terms[0])),
         (Some("erlang"), Some("self"), 0) => Some(nera_rt_get_self(ctx)),
-        (Some("erlang"), Some("throw"), 1) => Some(nera_rt_throw(ctx, arg_terms[0])),
-        (Some("erlang"), Some("error"), 1) => Some(nera_rt_error(ctx, arg_terms[0])),
-        (Some("erlang"), Some("error"), 2) => Some(nera_rt_error_2(ctx, arg_terms[0], arg_terms[1])),
-        (Some("erlang"), Some("error"), 3) => Some(nera_rt_error_3(ctx, arg_terms[0], arg_terms[1], arg_terms[2])),
+        (Some("erlang"), Some("throw"), 1) => Some(raise_from_apply(ctx, tail_mfa, || {
+            nera_rt_throw(ctx, arg_terms[0])
+        })),
+        (Some("erlang"), Some("error"), 1) => Some(raise_from_apply(ctx, tail_mfa, || {
+            nera_rt_error(ctx, arg_terms[0])
+        })),
+        (Some("erlang"), Some("error"), 2) => Some(raise_from_apply(ctx, tail_mfa, || {
+            nera_rt_error_2(ctx, arg_terms[0], arg_terms[1])
+        })),
+        (Some("erlang"), Some("error"), 3) => Some(raise_from_apply(ctx, tail_mfa, || {
+            nera_rt_error_3(ctx, arg_terms[0], arg_terms[1], arg_terms[2])
+        })),
         (Some("erlang"), Some("raise"), 3) => Some(nera_rt_raise(ctx, arg_terms[0], arg_terms[1], arg_terms[2])),
-        (Some("erlang"), Some("exit"), 1) => Some(nera_rt_exit(ctx, arg_terms[0])),
+        (Some("erlang"), Some("exit"), 1) => Some(raise_from_apply(ctx, tail_mfa, || {
+            nera_rt_exit(ctx, arg_terms[0])
+        })),
         (Some("erlang"), Some("halt"), 0) => Some(nera_rt_halt_0(ctx)),
         (Some("erlang"), Some("halt"), 1) => Some(nera_rt_halt_1(ctx, arg_terms[0])),
         (Some("maps"), Some("new"), 0) => Some(nera_rt_map_new(ctx)),
