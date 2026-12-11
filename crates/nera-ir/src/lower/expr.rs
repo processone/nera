@@ -464,22 +464,48 @@ impl IrBuilder {
             }
 
             ast::Expr::MapUpdate(base_expr, fields, span) => {
-                // Lower the base map and every key and value first, as on
-                // BEAM: a value's effects happen even when the update then
-                // fails with badmap or badkey. Then apply each field.
-                // `=>` (Assoc) fields use MapPut (insert or replace).
-                // `:=` (Exact) fields use MapUpdateExact (key must exist).
                 let mut current_map = self.lower_expr(base_expr, false)?;
+                if fields.is_empty() {
+                    // Without a field operation, nothing else checks the base type.
+                    let is_map = self.fresh_var();
+                    self.emit(Instruction::TypeTest(
+                        is_map,
+                        TypeTestKind::IsMap,
+                        current_map,
+                    ));
+                    let valid = self.fresh_block_with_id();
+                    let invalid = self.fresh_block_with_id();
+                    self.set_terminator(Terminator::Branch(is_map, valid, invalid));
+                    self.close_current_block();
 
+                    self.start_block(invalid);
+                    self.emit_operation_line(span.anchor);
+                    let badmap = self.atom_id_for("badmap");
+                    let badmap = self.emit_const(Literal::Atom(badmap));
+                    let reason = self.fresh_var();
+                    self.emit(Instruction::MakeTuple(reason, vec![badmap, current_map]));
+                    let exc_result = self.fresh_var();
+                    self.emit(Instruction::RaiseException(
+                        exc_result,
+                        ExceptionClass::Error,
+                        reason,
+                    ));
+                    self.set_raise_terminator(exc_result);
+                    self.close_current_block();
+
+                    self.start_block(valid);
+                    return Ok(current_map);
+                }
+
+                // Evaluate every key and value before applying the fields, so
+                // their effects still happen if the update fails, as on BEAM.
                 let mut updates = Vec::with_capacity(fields.len());
                 for field in fields {
                     let k = self.lower_expr(&field.key, false)?;
                     let v = self.lower_expr(&field.value, false)?;
                     updates.push((field.op, k, v));
                 }
-                if !updates.is_empty() {
-                    self.emit_operation_line(span.anchor);
-                }
+                self.emit_operation_line(span.anchor);
                 for (op, k, v) in updates {
                     let new_map = self.fresh_var();
                     match op {
