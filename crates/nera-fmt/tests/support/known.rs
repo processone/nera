@@ -23,24 +23,6 @@ fn has(c: &Case, f: &dyn Fn(&E) -> bool) -> bool {
     c.body.any(f) || c.define.any(f)
 }
 
-fn record_op_base(e: &E) -> Option<&E> {
-    match e {
-        E::RecAcc(b) | E::RecUpd(b, _) | E::MapUpd(b, _) => Some(b),
-        _ => None,
-    }
-}
-
-fn signed_number_base(c: &Case, _: Fail) -> bool {
-    has(c, &|e| match e {
-        E::Un(op, a) => {
-            (*op == "-" || *op == "+")
-                && record_op_base(a)
-                    .is_some_and(|b| matches!(b, E::Leaf(l) if l.starts_with('$')))
-        }
-        _ => false,
-    })
-}
-
 fn short_circuit_grouping(c: &Case, _: Fail) -> bool {
     has(c, &|e| match e {
         E::Bin(op, l, _) if *op == "andalso" || *op == "orelse" => {
@@ -51,15 +33,6 @@ fn short_circuit_grouping(c: &Case, _: Fail) -> bool {
 }
 
 pub const GENERATED: &[Known] = &[
-    Known {
-        task: "NERA-406",
-        shape: "a sign in front of a character literal used as record/map base, as in -($a#{k => A}), reprints as -$a#{k => A}, which Nera's parser rejects",
-        applies: signed_number_base,
-        body: "- ($a#{k => A})",
-        define: "ok",
-        fails_as: Fail::OutputUnparsable,
-        otp_only: false,
-    },
     Known {
         task: "NERA-407",
         shape: "parentheses dropped around the left operand of andalso or orelse, which are right-associative",
