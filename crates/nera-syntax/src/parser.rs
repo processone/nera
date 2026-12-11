@@ -1390,30 +1390,29 @@ impl<'src> Parser<'src> {
             let anchor = self.stacktrace_span(self.pos);
             self.record_annotation(anchor);
             self.advance();
-            // Check for negative numeric literal (fold constant).
-            if let Some((Token::Integer(n), int_span)) = self.peek_token() {
-                let n = *n;
-                let int_span = *int_span;
-                self.record_annotation(self.stacktrace_span(self.pos));
-                self.advance();
-                return Ok(Expr::Integer(-n, span_start.merge(int_span)));
-            }
-            if let Some((Token::BigInteger(value), int_span)) = self.peek_token() {
-                let value = format!("-{value}");
-                let span = span_start.merge(*int_span);
-                self.record_annotation(self.stacktrace_span(self.pos));
-                self.advance();
-                return Ok(match value.parse::<i64>() {
-                    Ok(n) => Expr::Integer(n, span),
-                    Err(_) => Expr::BigInteger(value, span),
-                });
-            }
-            if let Some((Token::Float(f), f_span)) = self.peek_token() {
-                let f = *f;
-                let f_span = *f_span;
-                self.record_annotation(self.stacktrace_span(self.pos));
-                self.advance();
-                return Ok(Expr::Float(-f, span_start.merge(f_span)));
+            // Map and record suffixes bind before negation. Folding the sign
+            // into their base would leave the `#` outside the operand.
+            if !matches!(self.tokens.get(self.pos + 1), Some((Token::Hash, _))) {
+                let literal = match self.peek_token() {
+                    Some((Token::Integer(n), span)) => {
+                        Some(Expr::Integer(-n, span_start.merge(*span)))
+                    }
+                    Some((Token::BigInteger(value), span)) => {
+                        let value = format!("-{value}");
+                        let span = span_start.merge(*span);
+                        Some(match value.parse::<i64>() {
+                            Ok(n) => Expr::Integer(n, span),
+                            Err(_) => Expr::BigInteger(value, span),
+                        })
+                    }
+                    Some((Token::Float(f), span)) => Some(Expr::Float(-f, span_start.merge(*span))),
+                    _ => None,
+                };
+                if let Some(literal) = literal {
+                    self.record_annotation(self.stacktrace_span(self.pos));
+                    self.advance();
+                    return Ok(literal);
+                }
             }
             let operand = self.parse_expr_bp(14)?; // high bp for unary
             let span = span_start.merge(expr_span(&operand));
@@ -4499,6 +4498,40 @@ Example "name" \_test, 1.0.
             Expr::Integer(-42, _) => {}
             other => panic!("expected Integer(-42), got {:?}", other),
         }
+    }
+
+    #[test]
+    fn hash_suffixes_bind_before_negation_of_a_character_base() {
+        // nera fmt removes the parentheses around these operands (NERA-406).
+        let src = r#"
+            -module(test).
+            -record(r, {a}).
+            f(A) -> -$a#{k => A}, -$a#r{a = A}, -$a#r.a.
+        "#;
+        let (module, _) = parse_ok(src);
+        let body = &module.functions[0].clauses[0].body;
+        let [map, update, access] = body.as_slice() else {
+            panic!("expected three expressions, got {body:?}");
+        };
+        const CHAR_A: i64 = 'a' as i64;
+        assert!(
+            matches!(map, Expr::UnaryOp(UnaryOp::Neg, operand, _)
+                if matches!(operand.as_ref(), Expr::MapUpdate(base, ..)
+                    if matches!(base.as_ref(), Expr::Integer(CHAR_A, _)))),
+            "{map:?}"
+        );
+        assert!(
+            matches!(update, Expr::UnaryOp(UnaryOp::Neg, operand, _)
+                if matches!(operand.as_ref(), Expr::RecordUpdate { base, .. }
+                    if matches!(base.as_ref(), Expr::Integer(CHAR_A, _)))),
+            "{update:?}"
+        );
+        assert!(
+            matches!(access, Expr::UnaryOp(UnaryOp::Neg, operand, _)
+                if matches!(operand.as_ref(), Expr::RecordAccess { base, .. }
+                    if matches!(base.as_ref(), Expr::Integer(CHAR_A, _)))),
+            "{access:?}"
+        );
     }
 
     // ── String literal ─────────────────────────────────────────
