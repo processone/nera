@@ -536,7 +536,7 @@ impl<'src> Parser<'src> {
             let is_callback = self.slice_at(self.pos) == "callback";
             let attr_start = self.tokens[self.pos - 1].1; // the '-' token
             self.advance(); // consume 'spec'/'callback'
-            // Expect function name (may be in parens for callback)
+            let parenthesized = self.eat(&Token::LParen);
             let name_span = self.current_span();
             let func_name = self.expect_atom_name()?;
             let mut collected_type_refs: Vec<AtomId> = Vec::new();
@@ -578,7 +578,7 @@ impl<'src> Parser<'src> {
             } else {
                 0
             };
-            // Skip to terminating dot, collecting type references (atom followed by '(').
+            // Collect return and constraint type references without consuming the next form.
             let mut depth: u32 = 0;
             while !self.at_end() {
                 match &self.tokens[self.pos].0 {
@@ -589,14 +589,16 @@ impl<'src> Parser<'src> {
                         depth += 1;
                         self.advance();
                     }
+                    Token::RParen if parenthesized && depth == 0 => break,
                     Token::RParen | Token::RBracket | Token::RBrace | Token::BinClose => {
                         depth = depth.saturating_sub(1);
                         self.advance();
                     }
                     Token::Dot if depth == 0 => {
                         let dot_end = self.current_span().end;
-                        self.advance();
-                        if !self.at_end() && self.current_span().start == dot_end {
+                        if self.tokens.get(self.pos + 1).is_some_and(|(_, span)| span.start == dot_end)
+                        {
+                            self.advance();
                             continue;
                         }
                         break;
@@ -605,6 +607,12 @@ impl<'src> Parser<'src> {
                         self.advance();
                     }
                 }
+            }
+            if parenthesized {
+                self.expect(&Token::RParen)?;
+                self.expect(&Token::Dot)?;
+            } else {
+                self.eat(&Token::Dot);
             }
             let attr_end = self.prev_span();
             Ok(Attr::Spec(SpecDef {
@@ -726,14 +734,8 @@ impl<'src> Parser<'src> {
             let is_compile = self.check(&Token::Atom) && self.slice_at(self.pos) == "compile";
             // Unknown attribute — silently skip to the form-terminating dot.
             //
-            // We cannot simply scan for the first Token::Dot because type
-            // syntax uses '..' (integer ranges like 0..255) and '...'
-            // (fun((...) -> T)) which lex as multiple adjacent Dot tokens.
-            //
-            // Strategy: track nesting depth of ()[]{}<<>>. A Dot at depth 0
-            // is the terminating dot only if the next token is NOT immediately
-            // adjacent (in Erlang, the form-ending dot is always followed by
-            // whitespace or EOF).
+            // A top-level `.` touching the next token can be a record index,
+            // not the end of the form.
             let mut depth: u32 = 0;
             while !self.at_end() {
                 match &self.tokens[self.pos].0 {
@@ -748,9 +750,6 @@ impl<'src> Parser<'src> {
                     Token::Dot if depth == 0 => {
                         let dot_end = self.current_span().end;
                         self.advance(); // consume the dot
-                        // If the very next token starts immediately after this
-                        // dot (no whitespace), the dot is part of '..' or '...'
-                        // or a range like '0..255' — keep scanning.
                         if !self.at_end() && self.current_span().start == dot_end {
                             continue;
                         }
@@ -1511,7 +1510,7 @@ impl<'src> Parser<'src> {
                 if self.check(&Token::LBrace) {
                     // Record update: Expr#name{...}
                     self.advance(); // consume {
-                    let fields = self.parse_record_fields_expr()?;
+                    let fields = self.parse_record_fields_expr(false)?;
                     self.expect(&Token::RBrace)?;
                     let end = self.prev_span();
                     let span = expr_span(&expr).merge(end);
@@ -1776,7 +1775,7 @@ impl<'src> Parser<'src> {
                     if self.check(&Token::LBrace) {
                         // Record creation: #name{...}
                         self.advance(); // consume {
-                        let fields = self.parse_record_fields_expr()?;
+                        let fields = self.parse_record_fields_expr(true)?;
                         self.expect(&Token::RBrace)?;
                         let end = self.prev_span();
                         Ok(Expr::RecordCreate {
@@ -2078,8 +2077,8 @@ impl<'src> Parser<'src> {
 
     /// Parse a single list/binary comprehension qualifier.
     ///
-    /// We try to parse as `Pattern <- Expr` (list generator),
-    /// `<<Pattern>> <= Expr` (binary generator), or filter expression.
+    /// A qualifier can be a list generator (`<-` or `<:-`), a binary
+    /// generator (`<=`), or a filter expression.
     fn parse_lc_qualifier(&mut self) -> Result<LcQualifier, ParseError> {
         let start = self.current_span();
         // Save position for potential backtrack
@@ -2103,22 +2102,26 @@ impl<'src> Parser<'src> {
             self.pos = bin_saved;
         }
 
-        // Try to parse a pattern
         if let Ok(pattern) = self.parse_pattern() {
-            if self.eat(&Token::LArrow) {
-                // It's a generator: Pattern <- Expr
+            let mode = if self.eat(&Token::LArrow) {
+                Some(ListGeneratorMode::Relaxed)
+            } else if self.eat(&Token::StrictLArrow) {
+                Some(ListGeneratorMode::Strict)
+            } else {
+                None
+            };
+            if let Some(mode) = mode {
                 let expr = self.parse_expr()?;
                 let end = self.prev_span();
-                return Ok(LcQualifier::Generator(pattern, Box::new(expr), start.merge(end)));
+                return Ok(LcQualifier::Generator(
+                    pattern,
+                    Box::new(expr),
+                    ListGenerator { mode, span: start.merge(end) },
+                ));
             }
-            // Not a generator — backtrack and parse as filter expression
-            self.pos = saved_pos;
-        } else {
-            // Pattern parse failed — backtrack and parse as filter expression
-            self.pos = saved_pos;
         }
 
-        // Parse as filter expression
+        self.pos = saved_pos;
         let expr = self.parse_expr()?;
         let end = self.prev_span();
         Ok(LcQualifier::Filter(Box::new(expr), start.merge(end)))
@@ -3534,24 +3537,41 @@ impl<'src> Parser<'src> {
     }
     // ── Record field helpers ────────────────────────────────────────────
 
-    /// Parse comma-separated record fields in expressions: `field1 = Expr1, field2 = Expr2`
-    fn parse_record_fields_expr(&mut self) -> Result<Vec<RecordFieldAssign>, ParseError> {
+    fn parse_record_field_name(
+        &mut self,
+        allow_wildcard: bool,
+    ) -> Result<Option<AtomId>, ParseError> {
+        if allow_wildcard && self.check(&Token::Variable) && self.slice_at(self.pos) == "_" {
+            self.advance();
+            Ok(None)
+        } else {
+            self.expect_atom_name().map(Some)
+        }
+    }
+
+    /// Wildcard fields apply to fresh records and patterns, not record updates.
+    fn parse_record_fields_expr(
+        &mut self,
+        allow_wildcard: bool,
+    ) -> Result<Vec<RecordFieldAssign>, ParseError> {
         let mut fields = Vec::new();
         if self.check(&Token::RBrace) {
             return Ok(fields);
         }
-        fields.push(self.parse_record_field_expr()?);
+        fields.push(self.parse_record_field_expr(allow_wildcard)?);
         while self.eat(&Token::Comma) {
-            fields.push(self.parse_record_field_expr()?);
+            fields.push(self.parse_record_field_expr(allow_wildcard)?);
         }
         Ok(fields)
     }
 
-    /// Parse a single record field assignment: `field_name = Expr`
-    fn parse_record_field_expr(&mut self) -> Result<RecordFieldAssign, ParseError> {
+    fn parse_record_field_expr(
+        &mut self,
+        allow_wildcard: bool,
+    ) -> Result<RecordFieldAssign, ParseError> {
         let field_name_span = self.current_span();
         let field_name_token = self.pos;
-        let field_name = self.expect_atom_name()?;
+        let field_name = self.parse_record_field_name(allow_wildcard)?;
         self.record_annotation(self.stacktrace_span(field_name_token));
         self.expect(&Token::Equals)?;
         let value = self.parse_expr()?;
@@ -3580,7 +3600,7 @@ impl<'src> Parser<'src> {
     /// Parse a single record field pattern: `field_name = Pattern`
     fn parse_record_field_pattern(&mut self) -> Result<RecordPatternField, ParseError> {
         let field_name_span = self.current_span();
-        let field_name = self.expect_atom_name()?;
+        let field_name = self.parse_record_field_name(true)?;
         self.expect(&Token::Equals)?;
         let pattern = self.parse_pattern()?;
         let end = self.prev_span();
@@ -6645,6 +6665,44 @@ Example "name" \_test, 1.0.
         assert_eq!(&src[spec.name_span.start..spec.name_span.end], "foo");
         assert_eq!(spec.arity, 2);
         assert!(!spec.is_callback);
+    }
+
+    #[test]
+    fn parse_parenthesized_spec() {
+        // OTP accepts the wrapper around a complete signature, not just its arguments.
+        let signature = "-spec(lookup(key(), #{key() => value()}) -> {ok, value()} | error).";
+        let src = format!(
+            "-module(directory).\n{signature}\nlookup(Key, Entries) -> maps:find(Key, Entries).\n"
+        );
+        let mut parser = Parser::new(&src);
+        let result = parser.parse_module();
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        let [spec] = &result.module.specs[..] else {
+            panic!("expected one spec")
+        };
+        assert_eq!(&src[spec.name_span.start..spec.name_span.end], "lookup");
+        assert_eq!(&src[spec.span.start..spec.span.end], signature);
+        assert_eq!(spec.arity, 2);
+        assert_eq!(result.module.functions.len(), 1);
+        let refs: HashSet<_> = result.module.type_refs.iter()
+            .map(|&id| parser.resolve(id).unwrap())
+            .collect();
+        assert_eq!(refs, HashSet::from(["key", "value"]));
+    }
+
+    #[test]
+    fn parse_spaced_type_range() {
+        // The range's second dot is not a form terminator, even before a space.
+        let decl = "-type msg_id() :: 0 .. 2147483647.";
+        let src = format!("-module(pdu).\n{decl}\n-spec id() -> msg_id().\nid() -> 0.\n");
+        let result = Parser::new(&src).parse_module();
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        let [typedef] = &result.module.type_defs[..] else {
+            panic!("expected one type")
+        };
+        assert_eq!(&src[typedef.span.start..typedef.span.end], decl);
+        assert_eq!(result.module.specs.len(), 1);
+        assert_eq!(result.module.functions.len(), 1);
     }
 
     #[test]

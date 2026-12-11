@@ -2,6 +2,15 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Erlang syntax compatibility for specs, generators, records and ranges
+
+- `nera check` and `nera build` accept parenthesized `-spec(...)` attributes,
+  spaced integer ranges in types, strict list generators (`<:-`), and record
+  wildcard fields (`_ = Value` or `_ = Pattern`).
+- A strict list generator raises `{badmatch, Element}` on a pattern mismatch
+  rather than skipping the element. `nera fmt` keeps the strict operator and
+  record wildcard syntax when formatting these forms.
+
 ## Formatting keeps comments after unary signs
 
 - `nera fmt` keeps a comment between a unary sign and its operand exactly

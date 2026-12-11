@@ -366,7 +366,6 @@ impl<'a> Cursor<'a> {
         self.expect(&Token::Colon)?;
 
         // Collect body tokens until terminal `.`
-        // Be careful: `..` (two dots) is a range operator, not a terminator.
         let mut body = Vec::new();
         let mut depth: i32 = 0;
         while !self.at_end() {
@@ -380,25 +379,8 @@ impl<'a> Cursor<'a> {
                     body.push(self.advance()?.clone());
                 }
                 Token::Dot if depth == 0 => {
-                    // Check if this is `..` (range) or `...` (ellipsis) rather
-                    // than a terminating `.`
-                    if self
-                        .tokens
-                        .get(self.pos + 1)
-                        .map(|(t, _)| t == &Token::Dot)
-                        .unwrap_or(false)
-                    {
-                        // It's `..` or `...` — consume all consecutive dots
-                        body.push(self.advance()?.clone()); // first dot
-                        body.push(self.advance()?.clone()); // second dot
-                        // Check for third dot (`...`)
-                        if self.peek() == Some(&Token::Dot) {
-                            body.push(self.advance()?.clone());
-                        }
-                    } else {
-                        self.advance(); // consume terminal `.`
-                        break;
-                    }
+                    self.advance();
+                    break;
                 }
                 _ => {
                     body.push(self.advance()?.clone());
@@ -660,21 +642,6 @@ fn tokens_to_doc(tokens: &[(Token, String)]) -> Doc {
             continue;
         }
 
-        // Check for `..` (two consecutive dots — range type)
-        if *tok == Token::Dot && tokens.get(i + 1).map(|(t, _)| t) == Some(&Token::Dot) {
-            // Check for `...` (three dots — ellipsis in fun types)
-            if tokens.get(i + 2).map(|(t, _)| t) == Some(&Token::Dot) {
-                parts.push(text("..."));
-                i += 3;
-                prev_tok = Some(Token::Dot);
-            } else {
-                parts.push(text(".."));
-                i += 2;
-                prev_tok = Some(Token::Dot);
-            }
-            continue;
-        }
-
         match tok {
             // Opening brackets: may need space before, never space after
             Token::LParen | Token::LBrace | Token::LBracket | Token::BinOpen => {
@@ -837,9 +804,8 @@ fn tokens_to_doc(tokens: &[(Token, String)]) -> Doc {
                     parts.push(text(" "));
                 }
             }
-            // Dot: single dot
-            Token::Dot => {
-                parts.push(text("."));
+            Token::Dot | Token::DotDot | Token::Ellipsis => {
+                parts.push(text(txt.clone()));
                 prev_tok = Some(Token::Dot);
                 i += 1;
             }

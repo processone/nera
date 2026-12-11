@@ -678,7 +678,7 @@ impl<'src> Formatter<'src> {
                     .iter()
                     .map(|f| {
                         concat(
-                            self.format_atom(f.field_name),
+                            self.format_record_field_name(f.field_name),
                             concat(text(" = "), self.format_pattern(&f.pattern)),
                         )
                     })
@@ -1896,20 +1896,25 @@ impl<'src> Formatter<'src> {
         )
     }
 
+    fn format_record_field_name(&self, name: Option<AtomId>) -> Doc {
+        name.map_or_else(|| text("_"), |name| self.format_atom(name))
+    }
+
     fn format_record_field(&mut self, field: &RecordFieldAssign) -> Doc {
         concat(
-            self.format_atom(field.field_name),
+            self.format_record_field_name(field.field_name),
             concat(text(" = "), self.format_expr(&field.value)),
         )
     }
 
     fn format_qualifier(&mut self, qual: &LcQualifier) -> Doc {
         match qual {
-            LcQualifier::Generator(pat, expr, _) => {
-                concat(
-                    self.format_pattern(pat),
-                    concat(text(" <- "), self.format_expr(expr)),
-                )
+            LcQualifier::Generator(pat, expr, generator) => {
+                let arrow = match generator.mode {
+                    ListGeneratorMode::Relaxed => " <- ",
+                    ListGeneratorMode::Strict => " <:- ",
+                };
+                concat(self.format_pattern(pat), concat(text(arrow), self.format_expr(expr)))
             }
             LcQualifier::BinGenerator(pat, expr, _) => {
                 concat(
@@ -2098,7 +2103,7 @@ fn only_continuation_tokens(text: &str) -> bool {
                     token,
                     Token::Comma | Token::Semicolon | Token::Dot | Token::RParen
                         | Token::RBrace | Token::RBracket | Token::BinClose
-                        | Token::Arrow | Token::LArrow | Token::BinLArrow
+                        | Token::Arrow | Token::LArrow | Token::StrictLArrow | Token::BinLArrow
                         | Token::FatArrow | Token::ColonEq | Token::Equals
                         | Token::MaybeMatch | Token::Pipe | Token::DoublePipe
                         | Token::Colon | Token::Bang | Token::Plus | Token::Minus
@@ -2163,7 +2168,7 @@ fn guard_span(guard: &Guard) -> Option<Span> {
 /// Get the span of a list comprehension qualifier.
 fn qualifier_span(q: &LcQualifier) -> Span {
     match q {
-        LcQualifier::Generator(_, _, span) => *span,
+        LcQualifier::Generator(_, _, generator) => generator.span,
         LcQualifier::BinGenerator(_, _, span) => *span,
         LcQualifier::Filter(_, span) => *span,
     }
@@ -2450,6 +2455,14 @@ fn split_into_forms(source: &str) -> Vec<RawForm> {
             '(' | '{' | '[' => depth += 1,
             ')' | '}' | ']' => depth -= 1,
             '.' if depth <= 0 => {
+                // The last dot of a range or ellipsis can also precede whitespace.
+                if chars.peek().is_some_and(|&(_, c)| c == '.') {
+                    take_char(&mut chars, &mut current);
+                    if chars.peek().is_some_and(|&(_, c)| c == '.') {
+                        take_char(&mut chars, &mut current);
+                    }
+                    continue;
+                }
                 // Check if followed by whitespace, comment, or EOF
                 let next = chars.peek().map(|(_, c)| *c);
                 if next.is_none() || next == Some('\n') || next == Some('\r')
@@ -3099,6 +3112,28 @@ mod tests {
         let result = format_source(src);
         assert!(result.contains("||"));
         assert!(result.contains("<-"));
+    }
+
+    #[test]
+    fn format_strict_record_generator() {
+        // Formatting a newly accepted comprehension must not change its match behavior.
+        let source = concat!(
+            "-module(packets).\n-export([ids/1]).\n-record(packet, {id, options}).\n",
+            "ids(Packets)->[Id||#packet{id=Id,_=[]}<:-Packets].\n",
+        );
+        let formatted = format_source(source);
+        assert!(
+            formatted.ends_with("ids(Packets) -> [Id || #packet{id = Id, _ = []} <:- Packets].\n"),
+            "{formatted}"
+        );
+    }
+
+    #[test]
+    fn format_spaced_type_range() {
+        // The form splitter must send the whole range to the typespec formatter.
+        let source = "-module(pdu).\n-type msg_id() :: 0 .. 2147483647.\n";
+        let expected = "-module(pdu).\n-type msg_id() :: 0..2147483647.\n";
+        assert_eq!(format_source(source), expected);
     }
 
     #[test]
