@@ -6,6 +6,8 @@
 -include("include/inline_stacktrace_ops.hrl").
 -define(VALUE(Value), id(Value)).
 -define(NESTED_ADD(Value), ?STACK_ADD(Value)).
+-define(ADD_BAD_OPERAND, ?STACK_ADD(id(bad_operand))).
+-define(ADD_AFTER(Value), begin id(Value), ?ADD_BAD_OPERAND end).
 
 test() ->
     ok = check_add(),
@@ -23,6 +25,10 @@ test() ->
     ok = check_macro_binary(),
     ok = check_nested_macro(),
     ok = check_macro_match(),
+    ok = check_multiline_macro(),
+    ok = check_multiline_nested_macro(),
+    ok = check_macro_pattern(),
+    ok = check_macro_pattern_argument(),
     io:format("inline_stacktrace_line_ok~n"),
     ok.
 
@@ -133,6 +139,36 @@ check_macro_match() ->
 
 macro_match(X) ->
     ?STACK_MATCH(X).
+
+check_multiline_macro() ->
+    caught(fun multiline_macro/1, bad_operand, multiline_macro, badarith, ?LINE + 4).
+
+multiline_macro(X) ->
+    ?STACK_ADD(
+        X).
+
+check_multiline_nested_macro() ->
+    caught(fun multiline_nested_macro/1, ok, multiline_nested_macro, badarith, ?LINE + 4).
+
+multiline_nested_macro(X) ->
+    ?ADD_AFTER(
+        X).
+
+check_macro_pattern() ->
+    caught(fun macro_pattern/1, bad_operand, macro_pattern, {badmatch, bad_operand}, ?LINE + 3).
+
+macro_pattern(X) ->
+    ?STACK_TAG
+    = id(X).
+
+check_macro_pattern_argument() ->
+    caught(fun macro_pattern_argument/1, bad_operand, macro_pattern_argument, {badmatch, bad_operand}, ?LINE + 4).
+
+macro_pattern_argument(X) ->
+    ?STACK_CHECK(
+        {ok, Result},
+        id(X)),
+    Result.
 
 caught(F, Arg, Name, Reason, Line) ->
     try F(Arg) of

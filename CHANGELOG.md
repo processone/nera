@@ -6,8 +6,8 @@ All notable milestones for the nera project are documented in this file.
 
 - Stacktraces for arithmetic and boolean operators, map updates, sends,
   matches, and binary construction now point to the failing operation or
-  pattern, as on BEAM, rather than to an unrelated line. Operators expanded
-  from macros point to the invocation.
+  pattern, as on BEAM, rather than to an unrelated line. Macro-expanded
+  operations follow BEAM's source locations, including multiline arguments.
 
 ## Term formatting names external funs
 

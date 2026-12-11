@@ -13,13 +13,46 @@ use crate::lexer::{illegal_floats, Lexer};
 use crate::span::Span;
 use crate::token::Token;
 
-type SubstitutedBody = (Vec<(Token, Span)>, Vec<(usize, Span)>);
+type SubstitutedBody = (AnnotatedTokens, Vec<(usize, Span)>);
+
+/// A parallel, sparse record of OTP runtime locations. The token spans remain
+/// unchanged for spelling, built-in values, and compile-time diagnostics.
+#[derive(Default)]
+struct AnnotatedTokens {
+    tokens: Vec<(Token, Span)>,
+    sites: Vec<(usize, Span)>,
+}
+
+impl AnnotatedTokens {
+    fn push(&mut self, token: (Token, Span), site: Option<Span>) {
+        if let Some(site) = site {
+            self.sites.push((self.tokens.len(), site));
+        }
+        self.tokens.push(token);
+    }
+
+    fn append(&mut self, other: Self) {
+        let offset = self.tokens.len();
+        self.sites.extend(other.sites.into_iter().map(|(index, span)| (index + offset, span)));
+        self.tokens.extend(other.tokens);
+    }
+
+    fn one(token: Token, syntax: Span, site: Span) -> Self {
+        Self { tokens: vec![(token, syntax)], sites: vec![(0, site)] }
+    }
+}
+
+pub(crate) fn stacktrace_site(sites: &[(usize, Span)], index: usize) -> Option<Span> {
+    let position = sites.binary_search_by_key(&index, |(token, _)| *token).ok()?;
+    Some(sites[position].1)
+}
 
 /// Tokens and their expansion metadata, ready for `Parser::with_preprocessed`.
 #[derive(Debug)]
 pub struct PreprocessedTokens {
     pub(crate) tokens: Vec<(Token, Span)>,
     pub(crate) expansions: ExpansionSpans,
+    pub(crate) stacktrace_sites: Vec<(usize, Span)>,
 }
 
 impl PreprocessedTokens {
@@ -29,6 +62,7 @@ impl PreprocessedTokens {
 
     pub fn hash_expansions(&self, state: &mut impl std::hash::Hasher) {
         std::hash::Hash::hash(&self.expansions, state);
+        std::hash::Hash::hash(&self.stacktrace_sites, state);
     }
 }
 
@@ -141,7 +175,6 @@ struct ExpansionSpan {
     token: Span,
     origin: Span,
     spelling: Option<Span>,
-    stacktrace_origin: Option<Span>,
 }
 
 impl ExpansionSpans {
@@ -149,11 +182,6 @@ impl ExpansionSpans {
         let index = self.tokens.partition_point(|entry| entry.token.end < span.start);
         self.tokens.get(index).filter(|entry| entry.token.start <= span.start)
             .map_or(span, |entry| entry.origin)
-    }
-
-    pub(crate) fn stacktrace_origin(&self, span: Span) -> Option<Span> {
-        let index = self.tokens.binary_search_by_key(&span.start, |entry| entry.token.start).ok()?;
-        self.tokens[index].stacktrace_origin
     }
 
     pub(crate) fn spelling(&self, span: Span) -> Option<Span> {
@@ -178,7 +206,6 @@ impl ExpansionSpans {
             token: shift(entry.token),
             origin: shift(entry.origin),
             spelling: entry.spelling.map(shift),
-            stacktrace_origin: entry.stacktrace_origin.map(shift),
         }));
         self.call_aliases.extend(child.call_aliases.into_iter().map(|(open, invocation)| {
             (open + offset, shift(invocation))
@@ -315,12 +342,14 @@ impl<'src> Preprocessor<'src> {
     /// Returns the processed token stream ready for the parser. Both token
     /// and error spans refer to the combined source, including on failure.
     pub fn process(&mut self, tokens: Vec<(Token, Span)>) -> Result<PreprocessedTokens, Vec<ParseError>> {
-        let tokens = self.preprocess(tokens)?;
-        Ok(PreprocessedTokens { tokens, expansions: std::mem::take(&mut self.expansions) })
+        let AnnotatedTokens { tokens, sites } = self.preprocess(tokens)?;
+        Ok(PreprocessedTokens {
+            tokens, expansions: std::mem::take(&mut self.expansions), stacktrace_sites: sites,
+        })
     }
 
-    fn preprocess(&mut self, tokens: Vec<(Token, Span)>) -> Result<Vec<(Token, Span)>, Vec<ParseError>> {
-        let mut output = Vec::new();
+    fn preprocess(&mut self, tokens: Vec<(Token, Span)>) -> Result<AnnotatedTokens, Vec<ParseError>> {
+        let mut output = AnnotatedTokens::default();
         let mut errors = Vec::new();
         let mut pos = 0;
         // Tokens before `checked` were consumed while `checked_active` held.
@@ -420,7 +449,7 @@ impl<'src> Preprocessor<'src> {
                         if self.is_active() {
                             match self.parse_include(&tokens, &mut pos) {
                                 Ok(included_tokens) => {
-                                    output.extend(included_tokens);
+                                    output.append(included_tokens);
                                     continue;
                                 }
                                 Err(e) => {
@@ -438,7 +467,7 @@ impl<'src> Preprocessor<'src> {
                         if self.is_active() {
                             match self.parse_include_lib(&tokens, &mut pos) {
                                 Ok(included_tokens) => {
-                                    output.extend(included_tokens);
+                                    output.append(included_tokens);
                                     continue;
                                 }
                                 Err(e) => {
@@ -467,7 +496,7 @@ impl<'src> Preprocessor<'src> {
             if tokens[pos].0 == Token::Question && self.is_active() {
                 match self.expand_source_macro(&tokens, &mut pos, &mut errors) {
                     Ok(expanded) => {
-                        output.extend(expanded);
+                        output.append(expanded);
                         continue;
                     }
                     Err(e) => {
@@ -480,7 +509,7 @@ impl<'src> Preprocessor<'src> {
 
             // Regular token — output if we're in an active conditional branch
             if self.is_active() {
-                output.push(tokens[pos].clone());
+                output.push(tokens[pos].clone(), None);
             }
             pos += 1;
         }
@@ -837,7 +866,7 @@ impl<'src> Preprocessor<'src> {
             while i < end {
                 if tokens[i].0 == Token::Question {
                     let mut errors = Vec::new();
-                    expanded.extend(self.expand_source_macro(tokens, &mut i, &mut errors)?);
+                    expanded.extend(self.expand_source_macro(tokens, &mut i, &mut errors)?.tokens);
                     if let Some(error) = errors.into_iter().next() { return Err(error); }
                 } else {
                     expanded.push(tokens[i].clone());
@@ -1062,7 +1091,7 @@ impl<'src> Preprocessor<'src> {
         &mut self,
         include_path: &Path,
         include_span: Span,
-    ) -> Result<Vec<(Token, Span)>, ParseError> {
+    ) -> Result<AnnotatedTokens, ParseError> {
         // Read the included file
         let include_source = std::fs::read_to_string(include_path).map_err(|_| {
             self.missing_includes.push(include_path.to_path_buf());
@@ -1145,13 +1174,13 @@ impl<'src> Preprocessor<'src> {
         }
         self.macros = child.macros;
 
-        let adjusted: Vec<(Token, Span)> = tokens
-            .into_iter()
-            .map(|(tok, span)| {
-                (tok, Span::new(span.start + span_offset, span.end + span_offset))
-            })
-            .collect();
-
+        let mut adjusted = tokens;
+        let shift = |span: &mut Span| {
+            span.start += span_offset;
+            span.end += span_offset;
+        };
+        for (_, span) in adjusted.tokens.iter_mut() { shift(span); }
+        for (_, span) in adjusted.sites.iter_mut() { shift(span); }
         Ok(adjusted)
     }
 
@@ -1172,7 +1201,7 @@ impl<'src> Preprocessor<'src> {
         &mut self,
         tokens: &[(Token, Span)],
         pos: &mut usize,
-    ) -> Result<Vec<(Token, Span)>, ParseError> {
+    ) -> Result<AnnotatedTokens, ParseError> {
         let (path, span) = self.parse_include_path(tokens, pos, "include")?;
         let resolved = self.find_include(&path).ok_or_else(|| ParseError::IncludeError {
             path: self.file_path.parent().unwrap_or(Path::new(".")).join(path).display().to_string(),
@@ -1185,7 +1214,7 @@ impl<'src> Preprocessor<'src> {
         &mut self,
         tokens: &[(Token, Span)],
         pos: &mut usize,
-    ) -> Result<Vec<(Token, Span)>, ParseError> {
+    ) -> Result<AnnotatedTokens, ParseError> {
         let (path, span) = self.parse_include_path(tokens, pos, "include_lib")?;
         let library = self.include_lib_resolver.as_ref().and_then(|resolve| resolve(&path));
         if let Some(resolved) = library.as_ref().filter(|path| path.is_file()) {
@@ -1207,52 +1236,30 @@ impl<'src> Preprocessor<'src> {
         tokens: &[(Token, Span)],
         pos: &mut usize,
         errors: &mut Vec<ParseError>,
-    ) -> Result<Vec<(Token, Span)>, ParseError> {
+    ) -> Result<AnnotatedTokens, ParseError> {
         let source_tokens = &tokens[*pos..];
         let first_nested_error = errors.len();
-        let expanded = self.expand_macro(tokens, pos, errors, None, source_tokens, None);
+        let expanded = self.expand_macro(tokens, pos, errors, None, source_tokens, &[]);
         for error in &mut errors[first_nested_error..] {
             error.map_span(|span| self.expansions.origin(span));
         }
         expanded.map_err(|error| self.expansions.map_error(error))
     }
 
-    fn append_expansion(
-        &mut self, text: &str, invocation: Span, spelling: Option<Span>, stacktrace_origin: Option<Span>,
-    ) -> Span {
+    fn append_expansion(&mut self, text: &str, invocation: Span, spelling: Option<Span>) -> Span {
         let invocation = self.expansions.origin(invocation);
         // The parser needs the expansion spelling, but reports errors at its use.
         self.combined_source.push(' ');
         let start = self.combined_source.len();
         self.combined_source.push_str(text);
         let span = Span::new(start, self.combined_source.len());
-        self.expansions.tokens.push(ExpansionSpan { token: span, origin: invocation, spelling, stacktrace_origin });
+        self.expansions.tokens.push(ExpansionSpan { token: span, origin: invocation, spelling });
         span
     }
 
-    fn copy_macro_tokens(
-        &mut self,
-        body: &mut [(Token, Span)],
-        source: &str,
-        invocation: Span,
-        stacktrace_origin: Span,
-        foreign: bool,
-    ) {
-        for (token, span) in body {
-            // Preserve token spelling and built-in macro values. Only copy
-            // local tokens that need a distinct stack location at each use.
-            if foreign || matches!(token,
-                Token::Plus | Token::Minus | Token::Star | Token::Slash
-                | Token::KwNot | Token::KwBnot | Token::KwDiv | Token::KwRem
-                | Token::KwBand | Token::KwBor | Token::KwBxor | Token::KwBsl | Token::KwBsr
-                | Token::KwAnd | Token::KwOr | Token::KwXor | Token::KwAndalso | Token::KwOrelse
-                | Token::PlusPlus | Token::MinusMinus | Token::Bang | Token::Hash
-                | Token::BinOpen | Token::Equals)
-            {
-                *span = self.append_expansion(
-                    source.get(span.start..span.end).unwrap_or(""), invocation, None, Some(stacktrace_origin),
-                );
-            }
+    fn copy_foreign_tokens(&mut self, body: &mut [(Token, Span)], source: &str, invocation: Span) {
+        for (_, span) in body {
+            *span = self.append_expansion(source.get(span.start..span.end).unwrap_or(""), invocation, None);
         }
     }
 
@@ -1263,16 +1270,16 @@ impl<'src> Preprocessor<'src> {
         errors: &mut Vec<ParseError>,
         substituted_name: Option<Span>,
         source_tokens: &[(Token, Span)],
-        enclosing_stacktrace_origin: Option<Span>,
-    ) -> Result<Vec<(Token, Span)>, ParseError> {
+        sites: &[(usize, Span)],
+    ) -> Result<AnnotatedTokens, ParseError> {
         let start = *pos;
         let expanded = self.expand_macro_tokens(
-            tokens, pos, errors, substituted_name, source_tokens, enclosing_stacktrace_origin,
+            tokens, pos, errors, substituted_name, source_tokens, sites,
         )?;
         if let (
             [(Token::Atom | Token::QuotedAtom | Token::KwThrow | Token::KwTrue | Token::KwFalse, _)],
             Some((Token::LParen, open)),
-        ) = (expanded.as_slice(), tokens.get(*pos))
+        ) = (expanded.tokens.as_slice(), tokens.get(*pos))
         {
             // Substitution preserves the spans of written arguments. A run of
             // those original tokens distinguishes an invocation from a call
@@ -1299,8 +1306,8 @@ impl<'src> Preprocessor<'src> {
         errors: &mut Vec<ParseError>,
         substituted_name: Option<Span>,
         source_tokens: &[(Token, Span)],
-        enclosing_stacktrace_origin: Option<Span>,
-    ) -> Result<Vec<(Token, Span)>, ParseError> {
+        sites: &[(usize, Span)],
+    ) -> Result<AnnotatedTokens, ParseError> {
         let question_span = tokens[*pos].1;
         *pos += 1; // skip '?'
 
@@ -1309,6 +1316,8 @@ impl<'src> Preprocessor<'src> {
         }
 
         let name_span = tokens[*pos].1;
+        let stacktrace_origin = stacktrace_site(sites, *pos)
+            .unwrap_or_else(|| self.expansions.origin(name_span));
         let macro_name = Self::macro_name_text_in(&tokens[*pos], &self.combined_source)
             .ok_or_else(|| ParseError::UnexpectedToken {
                 expected: "macro name after '?'".into(),
@@ -1333,11 +1342,11 @@ impl<'src> Preprocessor<'src> {
             let span = if let Some(argument) = substituted_name {
                 // Reserve a distinct offset, but borrow the existing spelling. A
                 // substituted name can be far from the question mark it follows.
-                this.append_expansion("", argument, Some(span), None)
+                this.append_expansion("", argument, Some(span))
             } else {
                 span
             };
-            Ok(vec![(token, span)])
+            Ok(AnnotatedTokens::one(token, span, stacktrace_origin))
         };
         match macro_name.as_str() {
             "MODULE" | "MODULE_STRING" => {
@@ -1347,7 +1356,7 @@ impl<'src> Preprocessor<'src> {
                         // spelling between the quotes, so spell the module
                         // name as a string literal.
                         let literal = Self::quote_text(mod_name, '"');
-                        let span = self.append_expansion(&literal, combined_span, None, None);
+                        let span = self.append_expansion(&literal, combined_span, None);
                         return builtin(self, Token::String, span);
                     }
                     // The parser reads an atom token's spelling literally and
@@ -1371,7 +1380,7 @@ impl<'src> Preprocessor<'src> {
                     };
                     let span = match borrowed {
                         Some(span) => span,
-                        None => self.append_expansion(&spelling, name_span, None, None),
+                        None => self.append_expansion(&spelling, name_span, None),
                     };
                     return builtin(self, token, span);
                 }
@@ -1384,7 +1393,7 @@ impl<'src> Preprocessor<'src> {
             }
             "FILE" => {
                 let literal = Self::quote_text(&self.file_macro_value(), '"');
-                let span = self.append_expansion(&literal, combined_span, None, None);
+                let span = self.append_expansion(&literal, combined_span, None);
                 return builtin(self, Token::String, span);
             }
             "FUNCTION_NAME" => {
@@ -1402,7 +1411,7 @@ impl<'src> Preprocessor<'src> {
             None
         } else if *pos < tokens.len() && tokens[*pos].0 == Token::LParen {
             *pos += 1;
-            args = self.parse_macro_args(tokens, pos)?;
+            args = self.parse_macro_args(tokens, pos, sites)?;
             Some(args.len())
         } else {
             None
@@ -1414,17 +1423,14 @@ impl<'src> Preprocessor<'src> {
             }
         })?;
 
-        let stacktrace_origin = substituted_name.map(|span| self.expansions.origin(span))
-            .or(enclosing_stacktrace_origin).unwrap_or(error_span);
-
         // Track that this macro was referenced (for unused-macro detection).
         self.used_macros.insert(macro_name.clone());
 
         match macro_def {
             MacroDef::Object { mut body, source, source_depth } => {
-                self.copy_macro_tokens(
-                    &mut body, &source, name_span, stacktrace_origin, source_depth != self.include_depth,
-                );
+                if source_depth != self.include_depth {
+                    self.copy_foreign_tokens(&mut body, &source, name_span);
+                }
                 if self.expansion_depth >= MAX_EXPANSION_DEPTH {
                     return Err(ParseError::MacroRecursion {
                         name: macro_name,
@@ -1432,15 +1438,17 @@ impl<'src> Preprocessor<'src> {
                     });
                 }
                 self.expansion_depth += 1;
-                let expanded = self.expand_nested_tokens(&body, &[], errors, source_tokens, &body, stacktrace_origin)?;
+                let sites = (0..body.len()).map(|index| (index, stacktrace_origin)).collect();
+                let body = AnnotatedTokens { tokens: body, sites };
+                let expanded = self.expand_nested_tokens(&body, &[], errors, source_tokens)?;
                 self.expansion_depth -= 1;
                 Ok(expanded)
             }
             MacroDef::Function { params, mut body, source, source_depth } => {
-                self.copy_macro_tokens(
-                    &mut body, &source, name_span, stacktrace_origin, source_depth != self.include_depth,
-                );
-                let (substituted, origins) = self.substitute_params(&body, &params, &args, name_span);
+                if source_depth != self.include_depth {
+                    self.copy_foreign_tokens(&mut body, &source, name_span);
+                }
+                let (substituted, origins) = self.substitute_params(&body, &params, &args, name_span, stacktrace_origin);
 
                 if self.expansion_depth >= MAX_EXPANSION_DEPTH {
                     return Err(ParseError::MacroRecursion {
@@ -1449,7 +1457,7 @@ impl<'src> Preprocessor<'src> {
                     });
                 }
                 self.expansion_depth += 1;
-                let expanded = self.expand_nested_tokens(&substituted, &origins, errors, source_tokens, &body, stacktrace_origin)?;
+                let expanded = self.expand_nested_tokens(&substituted, &origins, errors, source_tokens)?;
                 self.expansion_depth -= 1;
                 Ok(expanded)
             }
@@ -1461,9 +1469,10 @@ impl<'src> Preprocessor<'src> {
         &self,
         tokens: &[(Token, Span)],
         pos: &mut usize,
-    ) -> Result<Vec<Vec<(Token, Span)>>, ParseError> {
-        let mut args: Vec<Vec<(Token, Span)>> = Vec::new();
-        let mut current_arg: Vec<(Token, Span)> = Vec::new();
+        sites: &[(usize, Span)],
+    ) -> Result<Vec<AnnotatedTokens>, ParseError> {
+        let mut args = Vec::new();
+        let mut current_arg = AnnotatedTokens::default();
         let mut depth = 0;
         let mut block_depth = 0;
 
@@ -1472,7 +1481,7 @@ impl<'src> Preprocessor<'src> {
 
             if *tok == Token::RParen && depth == 0 && block_depth == 0 {
                 // End of arguments
-                if !current_arg.is_empty() || !args.is_empty() {
+                if !current_arg.tokens.is_empty() || !args.is_empty() {
                     args.push(current_arg);
                 }
                 *pos += 1; // skip ')'
@@ -1501,7 +1510,8 @@ impl<'src> Preprocessor<'src> {
                 _ => {}
             }
 
-            current_arg.push(tokens[*pos].clone());
+            let site = stacktrace_site(sites, *pos).unwrap_or_else(|| self.expansions.origin(tokens[*pos].1));
+            current_arg.push(tokens[*pos].clone(), Some(site));
             *pos += 1;
         }
 
@@ -1568,10 +1578,11 @@ impl<'src> Preprocessor<'src> {
         &mut self,
         body: &[(Token, Span)],
         params: &[String],
-        args: &[Vec<(Token, Span)>],
+        args: &[AnnotatedTokens],
         invocation: Span,
+        mut site: Span,
     ) -> SubstitutedBody {
-        let mut result = Vec::new();
+        let mut result = AnnotatedTokens::default();
         let mut origins = Vec::new();
         let mut pos = 0;
         while pos < body.len() {
@@ -1584,14 +1595,14 @@ impl<'src> Preprocessor<'src> {
                 let span = body[pos + 2].1;
                 if let Some(name) = self.combined_source.get(span.start..span.end) {
                     if let Some(index) = params.iter().position(|p| p == name) {
-                        let text = args[index].iter().map(|(token, span)| {
+                        let text = args[index].tokens.iter().map(|(token, span)| {
                             let raw = self.combined_source.get(span.start..span.end)
                                 .unwrap_or("");
                             Self::stringify_token(token, raw)
                         }).collect::<Vec<_>>().join(" ");
                         let quoted = Self::quote_text(&text, '"');
-                        let span = self.append_expansion(&quoted, invocation, None, None);
-                        result.push((Token::String, span));
+                        let span = self.append_expansion(&quoted, invocation, None);
+                        result.push((Token::String, span), Some(site));
                         pos += 3;
                         continue;
                     }
@@ -1601,18 +1612,26 @@ impl<'src> Preprocessor<'src> {
             if *tok == Token::Variable {
                 if let Some(name) = self.combined_source.get(span.start..span.end) {
                     if let Some(index) = params.iter().position(|p| p == name) {
-                        if let (Some((Token::Question, _)), Some((_, argument))) =
-                            (result.last(), args[index].first())
+                        let argument = &args[index];
+                        if let (Some((Token::Question, _)), Some((_, name_span))) =
+                            (result.tokens.last(), argument.tokens.first())
                         {
-                            origins.push((result.len() - 1, *argument));
+                            origins.push((result.tokens.len() - 1, *name_span));
                         }
-                        result.extend(args[index].clone());
+                        let offset = result.tokens.len();
+                        result.sites.extend(argument.sites.iter().map(|(index, span)| (index + offset, *span)));
+                        result.tokens.extend(argument.tokens.iter().cloned());
+                        // OTP annotates subsequent body tokens with the last
+                        // argument token, not necessarily the invocation line.
+                        if let Some((_, last_site)) = argument.sites.last() {
+                            site = *last_site;
+                        }
                         pos += 1;
                         continue;
                     }
                 }
             }
-            result.push(body[pos].clone());
+            result.push(body[pos].clone(), Some(site));
             pos += 1;
         }
         (result, origins)
@@ -1620,26 +1639,22 @@ impl<'src> Preprocessor<'src> {
 
     fn expand_nested_tokens(
         &mut self,
-        tokens: &[(Token, Span)],
+        body: &AnnotatedTokens,
         origins: &[(usize, Span)],
         errors: &mut Vec<ParseError>,
         source_tokens: &[(Token, Span)],
-        body: &[(Token, Span)],
-        stacktrace_origin: Span,
-    ) -> Result<Vec<(Token, Span)>, ParseError> {
-        let mut output = Vec::new();
+    ) -> Result<AnnotatedTokens, ParseError> {
+        let tokens = &body.tokens;
+        let mut output = AnnotatedTokens::default();
         let mut pos = 0;
 
         while pos < tokens.len() {
             if tokens[pos].0 == Token::Question {
                 let origin = origins.binary_search_by_key(&pos, |(token, _)| *token)
                     .ok().map(|index| origins[index].1);
-                // Only a question mark written in the body inherits this
-                // invocation. Arguments can carry their own written calls.
-                let enclosing = body.contains(&tokens[pos]).then_some(stacktrace_origin);
-                match self.expand_macro(tokens, &mut pos, errors, origin, source_tokens, enclosing) {
+                match self.expand_macro(tokens, &mut pos, errors, origin, source_tokens, &body.sites) {
                     Ok(expanded) => {
-                        output.extend(expanded);
+                        output.append(expanded);
                         continue;
                     }
                     Err(e) => {
@@ -1649,7 +1664,7 @@ impl<'src> Preprocessor<'src> {
                     }
                 }
             }
-            output.push(tokens[pos].clone());
+            output.push(tokens[pos].clone(), stacktrace_site(&body.sites, pos));
             pos += 1;
         }
 
