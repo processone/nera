@@ -1,12 +1,18 @@
+%% EXPECT: monitor_basic_ok
 -module(monitor_basic).
 -export([test/0]).
 
-%% Test: monitor + receive DOWN message
+%% Register the monitor while the target is live; a late monitor reports noproc.
 test() ->
-    Pid = spawn(fun() -> exit(reason123) end),
+    Pid = spawn(fun() -> receive stop -> exit(reason123) end end),
     Ref = monitor(process, Pid),
+    Pid ! stop,
     receive
-        {'DOWN', Ref, process, Pid, reason123} -> ok
+        {'DOWN', Ref, process, Pid, reason123} ->
+            io:format("monitor_basic_ok~n"),
+            ok;
+        {'DOWN', Ref, process, Pid, Reason} ->
+            error({unexpected_down_reason, Reason})
     after 1000 ->
-        exit(timeout)
+        error(down_timeout)
     end.

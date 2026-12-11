@@ -50,11 +50,12 @@ def run_exit_entry(compiler, work, entry):
 def entry_process_exit(compiler, work):
     normal = run_exit_entry(compiler, work, "normal_exit")
     assert (normal.returncode, normal.stdout, normal.stderr) == (0, "", ""), normal
-    crash = run_exit_entry(compiler, work, "crash")
-    assert crash.returncode > 0, crash
-    assert crash.stdout == "", crash
-    assert re.search(r"^Error in process <0\.\d+\.0>: exit:\{boom,here\}$",
-                     crash.stderr, re.MULTILINE), crash
+    for entry, reason in [("crash", "{boom,here}"), ("atom_exit", "boom")]:
+        crash = run_exit_entry(compiler, work, entry)
+        assert crash.returncode > 0, crash
+        assert crash.stdout == "", crash
+        assert re.search(rf"^Error in process <0\.\d+\.0>: exit:{re.escape(reason)}$",
+                         crash.stderr, re.MULTILINE), crash
 
 
 def build_budget_entry(compiler, work, entry):
