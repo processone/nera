@@ -148,6 +148,13 @@ pub unsafe extern "C" fn nera_rt_error_logger_msg(
     ErlTerm::atom(crate::atom_table::ATOM_OK).0
 }
 
+/// Render a single bounded diagnostic field as UTF-8 for the bundled server.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_format_crash_term(ctx: *mut ProcessContext, term: u64) -> u64 {
+    let rendered = bif::format_crash_term(ErlTerm(term), true);
+    with_ctx_heap(ctx, |heap| heap.alloc_binary_auto(rendered.as_bytes()).0)
+}
+
 /// error_logger:info_msg/2
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_error_logger_info_msg(ctx: *mut ProcessContext, fmt: u64, args: u64) -> u64 {

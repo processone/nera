@@ -284,7 +284,11 @@ impl AtomTable {
 
     /// Look up the string for an atom index.
     pub fn resolve(&self, id: u32) -> Option<String> {
-        self.entry(id).map(|name| name.text.to_string())
+        self.resolve_name(id).map(str::to_owned)
+    }
+
+    pub(crate) fn resolve_name(&self, id: u32) -> Option<&str> {
+        self.entry(id).map(|name| name.text.as_ref())
     }
 
     /// Read an interned name without taking a lock.

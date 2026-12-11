@@ -28,9 +28,6 @@
 
 -record(server, {parent, module, name}).
 
-%% Bound recursion through callback terms before they reach the native formatter.
--define(REPORT_DEPTH, 30).
-
 %% start(Mod, Args, Opts) -> {ok, Pid} | ignore | {error, Reason}
 start(Mod, Args, _Opts) ->
     start_internal(Mod, Args, false, none).
@@ -295,10 +292,11 @@ terminate_callback(Mod, Reason, State) ->
 report_termination(#server{module = Mod, name = Name}, State, Msg, From, Reason, Stacktrace) ->
     {ReportState, ReportMsg, ReportReason} = termination_status(Mod, State, Msg, Reason, Stacktrace),
     {ClientFormat, ClientArgs} = client_report(From),
+    Fields = [Name, ReportMsg, ReportState, ReportReason | ClientArgs],
     error_logger:error_msg(
-      "** Generic server ~tp terminating~n** Last message in was ~tP~n"
-      "** When Server state == ~tP~n** Reason for termination ==~n** ~tP~n" ++ ClientFormat,
-      [Name, ReportMsg, ?REPORT_DEPTH, ReportState, ?REPORT_DEPTH, ReportReason, ?REPORT_DEPTH | ClientArgs]).
+      "** Generic server ~ts terminating~n** Last message in was ~ts~n"
+      "** When Server state == ~ts~n** Reason for termination ==~n** ~ts~n" ++ ClientFormat,
+      [nera_internal:format_crash_term(Field) || Field <- Fields]).
 
 termination_status(Mod, State, Msg, Reason, Stacktrace) ->
     case is_exported(Mod, format_status, 1) of
@@ -335,13 +333,13 @@ client_report({Pid, _Tag}) when is_pid(Pid) ->
         [{current_stacktrace, Stacktrace}, {registered_name, Name}] ->
             Client = case Name of [] -> Pid; _ -> Name end,
             case Stacktrace of
-                [] -> {"** Client ~tp stacktrace unavailable~n", [Client]};
-                _ -> {"** Client ~tp stacktrace~n** ~tp~n", [Client, Stacktrace]}
+                [] -> {"** Client ~ts stacktrace unavailable~n", [Client]};
+                _ -> {"** Client ~ts stacktrace~n** ~ts~n", [Client, Stacktrace]}
             end;
         undefined ->
-            {"** Client ~tp is dead~n", [Pid]};
+            {"** Client ~ts is dead~n", [Pid]};
         unavailable ->
-            {"** Client ~tp stacktrace unavailable~n", [Pid]}
+            {"** Client ~ts stacktrace unavailable~n", [Pid]}
     end;
 client_report(_) -> {[], []}.
 

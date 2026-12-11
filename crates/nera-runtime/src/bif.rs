@@ -1420,6 +1420,96 @@ pub(crate) unsafe fn format_term_limited(term: ErlTerm, depth: i64, style: Limit
     out
 }
 
+const CRASH_FORMAT_DEPTH: i64 = 30;
+const CRASH_FIELD_BYTES: usize = 16 * 1024;
+const CRASH_FIELD_WORK: usize = 64 * 1024;
+pub(crate) const CRASH_FIELD_TRUNCATED: &str = "<truncated>";
+
+/// The ordinary limited printer can expand shared terms or scan a whole
+/// printable list before writing it. Charge occurrences, not unique nodes,
+/// and reject an oversized field before attempting to sort or render it.
+/// # Safety
+/// Source graphs obey the enclosing BIF live, immutable, unmoved input contract.
+pub(crate) unsafe fn format_crash_term(term: ErlTerm, pretty: bool) -> String {
+    let mut budget = CrashFormatBudget { bytes: CRASH_FIELD_BYTES, work: CRASH_FIELD_WORK };
+    if budget.check(term, CRASH_FORMAT_DEPTH, 1).is_none() {
+        return CRASH_FIELD_TRUNCATED.to_owned();
+    }
+    let text = format_term_limited(term, CRASH_FORMAT_DEPTH, LimitedStyle {
+        pretty, unicode: true, list_strings: pretty,
+    });
+    if text.len() <= CRASH_FIELD_BYTES { text } else { CRASH_FIELD_TRUNCATED.to_owned() }
+}
+
+struct CrashFormatBudget {
+    bytes: usize,
+    work: usize,
+}
+
+impl CrashFormatBudget {
+    fn spend(&mut self, bytes: usize, work: usize) -> Option<()> {
+        self.bytes = self.bytes.checked_sub(bytes)?;
+        self.work = self.work.checked_sub(work)?;
+        Some(())
+    }
+
+    unsafe fn check(&mut self, mut term: ErlTerm, depth: i64, weight: usize) -> Option<()> {
+        if depth == 0 {
+            return None;
+        }
+        while let Some(cell) = term.as_cons_ptr() {
+            self.spend(2, weight)?;
+            self.check((*cell).head, depth - 1, weight)?;
+            term = (*cell).tail;
+        }
+        if let Some(id) = term.as_atom_id() {
+            let len = global_atom_table().resolve_name(id).map_or(16, str::len);
+            return self.spend(len.saturating_mul(4).saturating_add(4), weight.saturating_mul(len.saturating_add(1)));
+        }
+        let Some(ptr) = term.as_boxed_ptr() else {
+            return self.spend(32, weight);
+        };
+        let header = BoxedHeader(*ptr);
+        let arity = header.arity() as usize;
+        match header.subtype() {
+            BOXED_TUPLE => {
+                self.spend(arity.saturating_add(3), weight)?;
+                for i in 0..arity {
+                    self.check(ErlTerm(*ptr.add(1 + i)), depth - 1, weight)?;
+                }
+            }
+            BOXED_MAP => {
+                self.spend(arity.saturating_mul(6).saturating_add(3), weight)?;
+                // Flat maps sort keys for display. Comparing a compound key
+                // can also sort nested maps and read their values to order them.
+                let sorts_keys = arity > 1 && (arity <= crate::ffi::compare::FLATMAP_MAX_KEYS || weight > 1);
+                let key_weight = if sorts_keys { weight.saturating_mul(arity.saturating_mul(arity)) } else { weight };
+                for i in 0..arity {
+                    let key = ErlTerm(*ptr.add(1 + 2 * i));
+                    let key_weight = if key.is_atom() && weight == 1 { weight } else { key_weight };
+                    self.check(key, depth - 1, key_weight)?;
+                    self.check(ErlTerm(*ptr.add(2 + 2 * i)), depth - 1, weight)?;
+                }
+            }
+            BOXED_BINARY | BOXED_REFC_BINARY => {
+                let len = arity.div_ceil(8);
+                self.spend(len.saturating_mul(4).saturating_add(8), weight.saturating_mul(len.saturating_add(1)))?;
+            }
+            BOXED_BIGINT => {
+                self.spend(arity.saturating_mul(21).saturating_add(3), weight.saturating_mul(arity.saturating_add(1)))?;
+            }
+            BOXED_CLOSURE if weight > 1 => {
+                self.spend(32, weight)?;
+                for i in 0..arity {
+                    self.check(ErlTerm(*ptr.add(3 + i)), depth - 1, weight)?;
+                }
+            }
+            _ => self.spend(32, weight)?,
+        }
+        Some(())
+    }
+}
+
 /// # Safety
 /// Source graphs obey the enclosing BIF live, immutable, unmoved input contract.
 unsafe fn write_limited(out: &mut String, term: ErlTerm, depth: i64, style: LimitedStyle) {

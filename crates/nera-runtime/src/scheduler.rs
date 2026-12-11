@@ -1753,11 +1753,7 @@ fn worker_loop(
                         use std::io::Write;
                         // SAFETY: the process guard keeps its heap and borrowed
                         // owners live. Formatting cannot reenter or run moving GC.
-                        let reason_str = unsafe {
-                            crate::bif::format_term_limited(reason, 30, crate::bif::LimitedStyle {
-                                pretty: false, unicode: true, list_strings: false,
-                            })
-                        };
+                        let reason_str = unsafe { crate::bif::format_crash_term(reason, false) };
                         // Report failures must not stop this worker from delivering DOWN.
                         let mut stderr = std::io::stderr().lock();
                         let _ = writeln!(
@@ -1768,14 +1764,15 @@ fn worker_loop(
                         let trace = &proc.exception_trace;
                         if !trace.is_empty() {
                             let atoms = crate::atom_table::global_atom_table();
+                            let frame_name = |id| match atoms.resolve_name(id) {
+                                Some(name) if name.len() <= 1024 => name,
+                                Some(_) => crate::bif::CRASH_FIELD_TRUNCATED,
+                                None => "?",
+                            };
                             let _ = writeln!(stderr, "Stacktrace (most recent call first):");
                             for frame in trace.iter() {
-                                let mod_name = atoms
-                                    .resolve(frame.module)
-                                    .unwrap_or_else(|| "?".to_string());
-                                let fun_name = atoms
-                                    .resolve(frame.function)
-                                    .unwrap_or_else(|| "?".to_string());
+                                let mod_name = frame_name(frame.module);
+                                let fun_name = frame_name(frame.function);
                                 if frame.line > 0 {
                                     let _ = writeln!(
                                         stderr,

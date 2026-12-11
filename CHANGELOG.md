@@ -27,6 +27,8 @@ All notable milestones for the nera project are documented in this file.
   legacy `format_status/2` can redact the state. If the modern hook fails,
   the report withholds those fields. This does not change the actual exit
   reason or redact separate process crash diagnostics.
+- Crash reports bound term formatting work and output. Oversized fields
+  appear as `<truncated>` without changing the server's exit reason.
 
 ## Term formatting names external funs
 

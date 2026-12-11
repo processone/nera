@@ -1,0 +1,40 @@
+%% Crash logging must cap work and output without changing a server's exit.
+%% Repeated cache subtrees share terms but would expand on display. A long
+%% printable state likewise bypasses an ordinary pretty-printer depth limit.
+%% EXPECT: gen_server_report_budget_ok
+%% EXPECT_STDERR_COUNT: 3 ** Generic server
+%% EXPECT_STDERR_COUNT: 2 ** When Server state == <truncated>
+%% EXPECT_STDERR_COUNT: 4 <truncated>
+%% EXPECT_STDERR: ** cache_expired
+%% EXPECT_STDERR: : error:<truncated>
+-module(gen_server_report_budget).
+-export([test/0, init/1, handle_cast/2]).
+
+test() ->
+    cache_expired = stop(shared_cache_report, expire_shared_tree),
+    cache_expired = stop(text_cache_report, expire_text),
+    {{invalid_record, Record}, [{?MODULE, handle_cast, 2, _} | _]} =
+        stop(invalid_record_report, reject_record),
+    20000 = length(Record),
+    io:format("gen_server_report_budget_ok~n").
+
+stop(Name, Action) ->
+    {ok, Server} = gen_server:start({local, Name}, ?MODULE, cold, []),
+    Ref = monitor(process, Server),
+    ok = gen_server:cast(Server, Action),
+    receive {'DOWN', Ref, process, Server, Reason} -> Reason
+    after 5000 -> error(server_did_not_stop)
+    end.
+
+init(cold) -> {ok, cold}.
+
+handle_cast(expire_shared_tree, cold) ->
+    {stop, cache_expired, cache_tree(7, entry)};
+handle_cast(expire_text, cold) ->
+    {stop, cache_expired, lists:duplicate(20000, $a)};
+handle_cast(reject_record, cold) ->
+    error({invalid_record, lists:duplicate(20000, $a)}).
+
+cache_tree(0, Entry) -> Entry;
+cache_tree(N, Entry) ->
+    cache_tree(N - 1, #{north => Entry, south => Entry, east => Entry, west => Entry}).
