@@ -1156,6 +1156,7 @@ dependencies = [
  "logos",
  "num-bigint",
  "string-interner",
+ "tempfile",
  "thiserror",
 ]
 
