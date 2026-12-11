@@ -9,7 +9,7 @@
 //! message is published and its receiver woken, so a synchronous cancellation
 //! that loses never returns before the message is in the receiver's inbox.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{hash_map::Entry, BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,7 +17,7 @@ use std::time::Duration;
 use parking_lot::Mutex;
 
 use crate::message::MessageFragment;
-use crate::process::ProcessId;
+use crate::process::{ProcessEntry, ProcessId, ASTATUS_EXITED};
 
 /// What a message timer sends, and to whom, when it fires.
 pub(crate) struct MessageDelivery {
@@ -30,6 +30,8 @@ struct MessageTimer {
     id: u64,
     /// Deadline in nanoseconds since the timer epoch, then registration order.
     key: (u128, u64),
+    /// Only a timer addressed directly to a pid ends with that process.
+    lifetime_pid: Option<ProcessId>,
     /// Present until the timer is cancelled or delivered.
     delivery: Mutex<Option<MessageDelivery>>,
 }
@@ -41,6 +43,7 @@ struct Registry {
     /// Timers not yet cancelled or delivered. A firing timer stays here until
     /// its message is published, so a canceller finds it and waits.
     by_ref: HashMap<u64, Arc<MessageTimer>>,
+    by_pid: HashMap<ProcessId, HashSet<u64>>,
     next_seq: u64,
 }
 
@@ -56,52 +59,111 @@ pub(crate) struct MessageTimers {
 /// its pending slot. Dropped while the timer's lock is still held.
 struct Delivered<'a> {
     timers: &'a MessageTimers,
-    timer: &'a Arc<MessageTimer>,
+    timer: &'a MessageTimer,
 }
 
 impl Drop for Delivered<'_> {
     fn drop(&mut self) {
-        let mut registry = self.timers.registry.lock();
-        // A canceller may have removed it first; never remove another timer.
-        if registry.by_ref.get(&self.timer.id).is_some_and(|timer| Arc::ptr_eq(timer, self.timer)) {
-            registry.by_ref.remove(&self.timer.id);
-        }
-        drop(registry);
-        self.timers.pending.fetch_sub(1, Ordering::Release);
+        self.timers.finish(self.timer, false);
     }
 }
 
 impl MessageTimers {
     /// Register a timer due `delay` after `now_ns`. Returns true when it is
     /// now the earliest message timer, so the timer thread may need to wake
-    /// up and shorten its wait.
-    pub(crate) fn register(&self, id: u64, now_ns: u128, delay: Duration, delivery: MessageDelivery) -> bool {
+    /// up and shorten its wait. Direct pid destinations must still be live;
+    /// `None` leaves a name-addressed timer independent of the process.
+    pub(crate) fn register(
+        &self,
+        id: u64,
+        now_ns: u128,
+        delay: Duration,
+        delivery: MessageDelivery,
+        pid_destination: Option<&ProcessEntry>,
+    ) -> bool {
+        let mut registry = self.registry.lock();
+        // Exit publishes Exited before taking the registry lock. Either this
+        // insert is visible to cleanup, or we observe Exited and skip it.
+        let lifetime_pid = if let Some(entry) = pid_destination {
+            if entry.published_status() == ASTATUS_EXITED {
+                return false;
+            }
+            registry.by_pid.entry(delivery.dest).or_default().insert(id);
+            Some(delivery.dest)
+        } else {
+            None
+        };
         // Counted before it is visible, so deadlock detection never misses it.
         self.pending.fetch_add(1, Ordering::AcqRel);
-        let mut registry = self.registry.lock();
         let key = (now_ns.saturating_add(delay.as_nanos()), registry.next_seq);
         registry.next_seq += 1;
-        let timer = Arc::new(MessageTimer { id, key, delivery: Mutex::new(Some(delivery)) });
+        let timer = Arc::new(MessageTimer {
+            id,
+            key,
+            lifetime_pid,
+            delivery: Mutex::new(Some(delivery)),
+        });
         registry.by_ref.insert(id, Arc::clone(&timer));
         registry.by_deadline.insert(key, timer);
-        registry.by_deadline.first_key_value().is_some_and(|(first, _)| *first == key)
+        registry
+            .by_deadline
+            .first_key_value()
+            .is_some_and(|(first, _)| *first == key)
     }
 
     /// Cancel the timer registered under `id`. Returns the milliseconds that
     /// were left, rounded up, or None when it was already delivered or
     /// cancelled, or never existed. Waits for a delivery in progress.
     pub(crate) fn cancel(&self, id: u64, now_ns: u128) -> Option<u64> {
-        let timer = {
-            let mut registry = self.registry.lock();
-            let timer = registry.by_ref.remove(&id)?;
-            registry.by_deadline.remove(&timer.key);
-            timer
-        };
-        let cancelled = timer.delivery.lock().take()?;
-        self.pending.fetch_sub(1, Ordering::Release);
-        drop(cancelled);
+        let timer = self.find(id)?;
+        self.cancel_timer(&timer)?;
         let remaining_ns = timer.key.0.saturating_sub(now_ns);
         Some(u64::try_from(remaining_ns.div_ceil(1_000_000)).unwrap_or(u64::MAX))
+    }
+
+    /// The process must have published Exited, closing registration for this pid.
+    pub(crate) fn cancel_for_destination(&self, pid: ProcessId) {
+        let ids = self.registry.lock().by_pid.remove(&pid);
+        if let Some(ids) = ids {
+            for id in ids {
+                if let Some(timer) = self.find(id) {
+                    self.cancel_timer(&timer);
+                }
+            }
+        }
+    }
+
+    fn find(&self, id: u64) -> Option<Arc<MessageTimer>> {
+        self.registry.lock().by_ref.get(&id).cloned()
+    }
+
+    fn cancel_timer(&self, timer: &MessageTimer) -> Option<()> {
+        let mut slot = timer.delivery.lock();
+        let cancelled = slot.take()?;
+        self.finish(timer, true);
+        drop(slot);
+        drop(cancelled);
+        Some(())
+    }
+
+    // Only the owner of the delivery can retire its indexes and pending slot.
+    // Keep by_ref visible until then so other synchronous cancels can wait.
+    // fire_due has already removed the deadline from a delivered timer.
+    fn finish(&self, timer: &MessageTimer, remove_deadline: bool) {
+        let mut registry = self.registry.lock();
+        registry.by_ref.remove(&timer.id);
+        if remove_deadline {
+            registry.by_deadline.remove(&timer.key);
+        }
+        if let Some(pid) = timer.lifetime_pid {
+            if let Entry::Occupied(mut bucket) = registry.by_pid.entry(pid) {
+                bucket.get_mut().remove(&timer.id);
+                if bucket.get().is_empty() {
+                    bucket.remove();
+                }
+            }
+        }
+        self.pending.fetch_sub(1, Ordering::Release);
     }
 
     /// Deadline of the earliest pending timer, in nanoseconds since the epoch.
@@ -156,6 +218,7 @@ pub(crate) fn test_delivery(pid: u64) -> MessageDelivery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::process::Process;
 
     const MS: u128 = 1_000_000;
 
@@ -174,7 +237,51 @@ mod tests {
 
     fn is_empty(timers: &MessageTimers) -> bool {
         let registry = timers.registry.lock();
-        registry.by_ref.is_empty() && registry.by_deadline.is_empty()
+        registry.by_ref.is_empty() && registry.by_deadline.is_empty() && registry.by_pid.is_empty()
+    }
+
+    #[test]
+    fn exited_pid_releases_queued_and_due_timers() {
+        let timers = MessageTimers::default();
+        let pid = 23;
+        let destination = ProcessEntry::new(Process::new(ProcessId::new(pid)));
+        timers.register(1, 0, Duration::ZERO, to(1), None);
+        timers.register(2, 0, Duration::ZERO, to(pid), Some(&destination));
+        timers.register(3, 0, Duration::from_secs(60), to(pid), Some(&destination));
+
+        // The due batch has left by_deadline, but only its first message is publishing.
+        let mut published = Vec::new();
+        timers.fire_due(0, |delivery| {
+            published.push(delivery.dest.get());
+            if delivery.dest.get() == 1 {
+                destination.lock_for_runtime().transition_exited();
+                timers.cancel_for_destination(ProcessId::new(pid));
+            }
+            true
+        });
+        assert_eq!(published, [1]);
+        assert_eq!(timers.next_deadline_ns(), None);
+        assert!(!timers.has_pending());
+        assert!(is_empty(&timers));
+    }
+
+    #[test]
+    fn registration_using_an_entry_that_just_exited_creates_no_timer() {
+        let timers = MessageTimers::default();
+        let pid = ProcessId::new(23);
+        let destination = ProcessEntry::new(Process::new(pid));
+        // A sender can acquire the entry before exit but reach the registry after cleanup.
+        destination.lock_for_runtime().transition_exited();
+        timers.cancel_for_destination(pid);
+        timers.register(
+            1,
+            0,
+            Duration::from_secs(60),
+            to(pid.get()),
+            Some(&destination),
+        );
+        assert_eq!(timers.cancel(1, 0), None);
+        assert!(!timers.has_pending());
     }
 
     // Moving timers from one sleeping thread each to a shared registry must
@@ -182,10 +289,10 @@ mod tests {
     #[test]
     fn due_timers_fire_earliest_first_and_never_early() {
         let timers = MessageTimers::default();
-        assert!(timers.register(1, 0, Duration::from_millis(30), to(30)));
-        assert!(timers.register(2, 0, Duration::from_millis(10), to(10)));
-        assert!(!timers.register(3, 0, Duration::from_millis(20), to(20)));
-        assert!(!timers.register(4, 0, Duration::from_millis(20), to(21)));
+        assert!(timers.register(1, 0, Duration::from_millis(30), to(30), None));
+        assert!(timers.register(2, 0, Duration::from_millis(10), to(10), None));
+        assert!(!timers.register(3, 0, Duration::from_millis(20), to(20), None));
+        assert!(!timers.register(4, 0, Duration::from_millis(20), to(21), None));
         assert_eq!(timers.next_deadline_ns(), Some(10 * MS));
         assert_eq!(fire(&timers, 10 * MS - 1), Vec::<u64>::new());
         assert_eq!(fire(&timers, 10 * MS), [10]);
@@ -201,8 +308,10 @@ mod tests {
     fn cancelled_timer_never_delivers_and_releases_liveness() {
         // cow_http2_machine termination must cancel real work, not return a stub.
         let timers = MessageTimers::default();
-        timers.register(17, 0, Duration::from_secs(60), to(17));
-        timers.register(18, 0, Duration::ZERO, to(18));
+        let first = ProcessEntry::new(Process::new(ProcessId::new(17)));
+        let second = ProcessEntry::new(Process::new(ProcessId::new(18)));
+        timers.register(17, 0, Duration::from_secs(60), to(17), Some(&first));
+        timers.register(18, 0, Duration::ZERO, to(18), Some(&second));
         assert_eq!(timers.cancel(17, 3 * MS / 2), Some(59_999), "remaining time rounds up");
         assert!(timers.has_pending(), "the other timer still owns its slot");
         assert_eq!(timers.cancel(17, 2 * MS), None);
@@ -222,7 +331,7 @@ mod tests {
     fn delivery_wins_before_cancel_returns() {
         // Synchronous cancellation cannot overtake a delivery already publishing.
         let timers = Arc::new(MessageTimers::default());
-        timers.register(19, 0, Duration::ZERO, to(19));
+        timers.register(19, 0, Duration::ZERO, to(19), None);
         let (publishing, started) = std::sync::mpsc::channel();
         let (release, wait) = std::sync::mpsc::channel::<()>();
         let (cancelled, cancel_result) = std::sync::mpsc::channel();
@@ -249,7 +358,7 @@ mod tests {
     fn delivery_that_unwinds_releases_its_timer() {
         // A failed delivery must not leave shutdown waiting forever.
         let timers = MessageTimers::default();
-        timers.register(20, 0, Duration::ZERO, to(20));
+        timers.register(20, 0, Duration::ZERO, to(20), None);
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             timers.fire_due(0, |_| panic!("publication failure"));
         })).is_err());

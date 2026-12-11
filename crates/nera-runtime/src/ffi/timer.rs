@@ -8,42 +8,54 @@ use crate::term::*;
 use super::helpers::*;
 use super::misc::nera_rt_make_ref;
 
-/// Both message-timer APIs register the returned reference before dispatch.
+/// Both APIs return a reference; an already dead pid gets no timer entry.
 unsafe fn message_timer(ctx: *mut ProcessContext, time_term: u64, dest_term: u64, msg_term: u64, timeout_tuple: bool) -> u64 {
     let time_ms = match ErlTerm(time_term).as_small_int() {
         Some(t) if t >= 0 => t as u64,
         _ => return raise_badarg(ctx),
     };
-    let dest_pid = if let Some(id) = ErlTerm(dest_term).as_pid_id() {
-        id
+    let (dest_pid, addressed_by_pid) = if let Some(id) = ErlTerm(dest_term).as_pid_id() {
+        (id, true)
     } else if let Some(atom_id) = ErlTerm(dest_term).as_atom_id() {
         let found = with_sched_from_ctx(ctx, |scheduler| {
             scheduler.and_then(|sched| sched.registered_names.read().get(&atom_id).copied())
         });
         match found {
-            Some(pid) => pid,
+            Some(pid) => (pid, false),
             None => return raise_badarg(ctx),
         }
     } else {
         return raise_badarg(ctx);
     };
     let reference = nera_rt_make_ref(ctx);
-    let id = *ErlTerm(reference).as_boxed_ptr().unwrap().add(REFERENCE_ID_WORD_INDEX);
-    let message = if timeout_tuple {
-        let timeout = ErlTerm::atom(global_atom_table().intern("timeout"));
-        with_ctx_heap(ctx, |heap| heap.alloc_tuple(&[timeout, ErlTerm(reference), ErlTerm(msg_term)]))
-    } else {
-        ErlTerm(msg_term)
-    };
-    let delivery = crate::timer::MessageDelivery {
-        dest: dest_pid,
-        message: crate::message::MessageFragment::from_term(message),
-    };
-    // The timer thread delivers it; a pending timer holds no thread.
     with_sched_from_ctx(ctx, |scheduler| {
-        if let Some(sched) = scheduler {
-            sched.timer_wheel.register_message_timer(id, std::time::Duration::from_millis(time_ms), delivery);
-        }
+        let Some(sched) = scheduler else { return };
+        let pid_destination = if addressed_by_pid {
+            // Return a ref even for a dead pid, but do not queue its message.
+            let Some(entry) = sched.process_table.get(&dest_pid).map(|entry| entry.clone()) else {
+                return;
+            };
+            Some(entry)
+        } else {
+            None
+        };
+        let id = *ErlTerm(reference).as_boxed_ptr().unwrap().add(REFERENCE_ID_WORD_INDEX);
+        let message = if timeout_tuple {
+            let timeout = ErlTerm::atom(global_atom_table().intern("timeout"));
+            with_ctx_heap(ctx, |heap| heap.alloc_tuple(&[timeout, ErlTerm(reference), ErlTerm(msg_term)]))
+        } else {
+            ErlTerm(msg_term)
+        };
+        let delivery = crate::timer::MessageDelivery {
+            dest: dest_pid,
+            message: crate::message::MessageFragment::from_term(message),
+        };
+        sched.timer_wheel.register_message_timer(
+            id,
+            std::time::Duration::from_millis(time_ms),
+            delivery,
+            pid_destination.as_deref(),
+        );
     });
     reference
 }
