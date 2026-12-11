@@ -159,24 +159,13 @@ struct Shape {
     outcome: Outcome,
 }
 
-fn at_keyword(i: &Injection) -> bool {
-    i.outcome == Outcome::Moved && ["end", "after", "catch", "else", "of"].contains(&i.next.as_str())
-}
-
 fn between_arguments(i: &Injection) -> bool {
+    // The general exception must not hide a regression in block boundaries.
     i.outcome == Outcome::Moved
+        && (i.trailing || !matches!(i.next.as_str(), "end" | "after" | "catch" | "else"))
 }
 
-// Order matters: the first shape that applies explains the injection, so the
-// catch-all `between_arguments` stays last.
 const COMMENT_SHAPES: &[Shape] = &[
-    Shape {
-        task: "NERA-408",
-        what: "a comment written before end, after, catch or else moves",
-        applies: at_keyword,
-        repro: "-module(c).\nf4(M) ->\n    receive\n        0 -> ok\n    %% nera-fmt-probe\n    end.\n",
-        outcome: Outcome::Moved,
-    },
     Shape {
         task: "NERA-409",
         what: "a comment between call arguments or operands moves",

@@ -1,8 +1,10 @@
 use string_interner::DefaultStringInterner;
 
 use nera_syntax::ast::*;
+use nera_syntax::lexer::{LexResult, Lexer};
 use nera_syntax::parser::pattern_span;
 use nera_syntax::span::Span;
+use nera_syntax::token::Token;
 
 use crate::comment::Comment;
 use crate::config::FormatConfig;
@@ -11,6 +13,7 @@ use crate::doc::*;
 /// Formats an Erlang module AST into a Doc.
 pub struct Formatter<'src> {
     source: &'src str,
+    tokens: Vec<(Token, Span)>,
     comments: Vec<Comment>,
     comment_cursor: usize,
     /// End offsets of the expressions and patterns being formatted, innermost
@@ -27,8 +30,30 @@ impl<'src> Formatter<'src> {
         interner: &'src DefaultStringInterner,
         config: FormatConfig,
     ) -> Self {
-        Formatter {
+        let tokens = Lexer::lex_all(source).unwrap_or_default();
+        Self::with_tokens(source, tokens, comments, interner, config)
+    }
+
+    fn from_lexed(
+        source: &'src str,
+        lexed: LexResult,
+        interner: &'src DefaultStringInterner,
+        config: FormatConfig,
+    ) -> Self {
+        let comments = crate::comment::extract_comments(lexed.comments, source);
+        Self::with_tokens(source, lexed.tokens, comments, interner, config)
+    }
+
+    fn with_tokens(
+        source: &'src str,
+        tokens: Vec<(Token, Span)>,
+        comments: Vec<Comment>,
+        interner: &'src DefaultStringInterner,
+        config: FormatConfig,
+    ) -> Self {
+        Self {
             source,
+            tokens,
             comments,
             comment_cursor: 0,
             enclosing_ends: Vec::new(),
@@ -346,6 +371,53 @@ impl<'src> Formatter<'src> {
             self.comment_cursor += 1;
         }
         concat_all(docs)
+    }
+
+    /// Emit a block boundary with just the comments between it and the preceding
+    /// token. Earlier comments may still belong to expressions in that section.
+    fn block_keyword(&mut self, keyword: &'static str, next: usize) -> Doc {
+        let boundary = concat(hardline(), text(keyword));
+        let pending = &self.comments[self.comment_cursor..];
+        if pending.first().is_none_or(|comment| comment.span.start >= next) {
+            return boundary;
+        }
+
+        let after = self.tokens.partition_point(|(_, span)| span.start < next);
+        // Child spans omit grouping parentheses; the keyword is before them.
+        let Some(index) = self.tokens[..after]
+            .iter()
+            .rposition(|(token, _)| *token != Token::LParen)
+        else {
+            return boundary;
+        };
+        let span = self.tokens[index].1;
+        if index == 0 || self.span_text(span) != keyword {
+            return boundary;
+        }
+        let prev_token_end = self.tokens[index - 1].1.end;
+        let first = pending.partition_point(|comment| comment.span.start < prev_token_end);
+        let end = pending.partition_point(|comment| comment.span.start < span.start);
+
+        let mut parts = Vec::new();
+        let mut last_standalone = None;
+        for comment in &pending[first..end] {
+            if comment.is_trailing {
+                parts.push(line_comment(comment.text.clone()));
+            } else {
+                if last_standalone.is_some_and(|prev| self.has_blank_line_between(prev, comment.span.start)) {
+                    parts.push(hardline());
+                }
+                parts.push(hardline());
+                parts.push(text(comment.text.clone()));
+                last_standalone = Some(comment.span.end);
+            }
+        }
+        if last_standalone.is_some_and(|prev| self.has_blank_line_between(prev, span.start)) {
+            parts.push(hardline());
+        }
+        self.comments.drain(self.comment_cursor + first..self.comment_cursor + end);
+        parts.push(boundary);
+        concat_all(parts)
     }
 
     /// Start clause `index` of a clause list: the `;` that ends the previous
@@ -823,7 +895,7 @@ impl<'src> Formatter<'src> {
                     ),
                 ]))
             }
-            Expr::Case(scrutinee, clauses, _) => {
+            Expr::Case(scrutinee, clauses, span) => {
                 let mut parts = vec![
                     text("case "),
                     self.format_expr(scrutinee),
@@ -841,11 +913,10 @@ impl<'src> Formatter<'src> {
                     self.config.indent_size as i32,
                     concat(hardline(), concat_all(clause_parts)),
                 ));
-                parts.push(hardline());
-                parts.push(text("end"));
+                parts.push(self.block_keyword("end", span.end));
                 concat_all(parts)
             }
-            Expr::If(clauses, _) => {
+            Expr::If(clauses, span) => {
                 let keyword_comment = match clauses.first() {
                     Some(first) => self.take_trailing_before(first.span.start),
                     None => nil(),
@@ -862,11 +933,10 @@ impl<'src> Formatter<'src> {
                         self.config.indent_size as i32,
                         concat(hardline(), concat_all(clause_parts)),
                     ),
-                    hardline(),
-                    text("end"),
+                    self.block_keyword("end", span.end),
                 ])
             }
-            Expr::Receive(clauses, after, _) => {
+            Expr::Receive(clauses, after, span) => {
                 let mut parts = vec![text("receive")];
                 if let Some(first) = clauses.first() {
                     parts.push(self.take_trailing_before(first.span.start));
@@ -881,9 +951,8 @@ impl<'src> Formatter<'src> {
                     ));
                 }
                 if let Some(after_clause) = after {
-                    parts.push(hardline());
-                    parts.push(text("after"));
                     let timeout_start = after_clause.timeout.span().start;
+                    parts.push(self.block_keyword("after", timeout_start));
                     parts.push(self.take_trailing_before(timeout_start));
                     // Drain comments before the timeout expression
                     let timeout_comments = self.drain_comments_before(timeout_start);
@@ -894,8 +963,7 @@ impl<'src> Formatter<'src> {
                         concat_all(vec![hardline(), timeout_comments, timeout, after_body]),
                     ));
                 }
-                parts.push(hardline());
-                parts.push(text("end"));
+                parts.push(self.block_keyword("end", span.end));
                 concat_all(parts)
             }
             Expr::Call(target, args, _) => {
@@ -946,7 +1014,7 @@ impl<'src> Formatter<'src> {
                 };
                 concat(dest_doc, concat(text(" ! "), self.format_expr(msg)))
             }
-            Expr::Block(exprs, _) => {
+            Expr::Block(exprs, span) => {
                 let keyword_comment = match exprs.first() {
                     Some(first) => self.take_trailing_before(first.span().start),
                     None => nil(),
@@ -958,8 +1026,7 @@ impl<'src> Formatter<'src> {
                         self.config.indent_size as i32,
                         concat(hardline(), self.format_body_exprs(exprs)),
                     ),
-                    hardline(),
-                    text("end"),
+                    self.block_keyword("end", span.end),
                 ])
             }
             Expr::Binary(segments, span) => self.format_bin_segments_expr(segments, span.expression),
@@ -981,7 +1048,7 @@ impl<'src> Formatter<'src> {
             Expr::ListComp(body, quals, span) | Expr::BinComp(body, quals, span) => {
                 self.format_comprehension(body, quals, *span, matches!(expr, Expr::BinComp(..)))
             }
-            Expr::Try { body, of_clauses, catch_clauses, after_body, .. } => {
+            Expr::Try { body, of_clauses, catch_clauses, after_body, span } => {
                 let mut parts = vec![text("try")];
                 if let Some(first) = body.first() {
                     parts.push(self.take_trailing_before(first.span().start));
@@ -1004,10 +1071,9 @@ impl<'src> Formatter<'src> {
                         concat(hardline(), concat_all(clause_parts)),
                     ));
                 }
-                if !catch_clauses.is_empty() {
-                    parts.push(hardline());
-                    parts.push(text("catch"));
-                    parts.push(self.take_trailing_before(catch_clauses[0].span.start));
+                if let Some(first) = catch_clauses.first() {
+                    parts.push(self.block_keyword("catch", first.span.start));
+                    parts.push(self.take_trailing_before(first.span.start));
                     let mut clause_parts = Vec::new();
                     for (i, c) in catch_clauses.iter().enumerate() {
                         self.push_clause_start(i, c.span.start, &mut clause_parts);
@@ -1019,18 +1085,15 @@ impl<'src> Formatter<'src> {
                     ));
                 }
                 if let Some(after) = after_body {
-                    parts.push(hardline());
-                    parts.push(text("after"));
-                    if let Some(first) = after.first() {
-                        parts.push(self.take_trailing_before(first.span().start));
-                    }
+                    let start = after[0].span().start;
+                    parts.push(self.block_keyword("after", start));
+                    parts.push(self.take_trailing_before(start));
                     parts.push(nest(
                         self.config.indent_size as i32,
                         concat(hardline(), self.format_body_exprs(after)),
                     ));
                 }
-                parts.push(hardline());
-                parts.push(text("end"));
+                parts.push(self.block_keyword("end", span.end));
                 concat_all(parts)
             }
             Expr::Throw(expr, _) => {
@@ -1039,7 +1102,7 @@ impl<'src> Formatter<'src> {
             Expr::Catch(expr, _) => {
                 concat(text("catch "), self.format_expr(expr))
             }
-            Expr::Fun(name, clauses, _) => {
+            Expr::Fun(name, clauses, span) => {
                 let mut parts = vec![text("fun")];
                 if let Some(first) = clauses.first() {
                     let keyword_comment = self.take_trailing_before(first.span.start);
@@ -1055,8 +1118,7 @@ impl<'src> Formatter<'src> {
                     clause_parts.push(self.format_fun_clause(c, name));
                 }
                 parts.push(concat_all(clause_parts));
-                parts.push(hardline());
-                parts.push(text("end"));
+                parts.push(self.block_keyword("end", span.end));
                 concat_all(parts)
             }
             Expr::FunRef(target, _) => self.format_fun_ref(target),
@@ -1115,7 +1177,7 @@ impl<'src> Formatter<'src> {
                     None => text(prefix),
                 }
             }
-            Expr::Maybe { body, else_clauses, .. } => {
+            Expr::Maybe { body, else_clauses, span } => {
                 let mut parts = vec![text("maybe")];
                 if let Some(first) = body.first() {
                     let start = match first {
@@ -1143,10 +1205,9 @@ impl<'src> Formatter<'src> {
                         intersperse(body_docs, concat(text(","), hardline())),
                     ),
                 ));
-                if !else_clauses.is_empty() {
-                    parts.push(hardline());
-                    parts.push(text("else"));
-                    parts.push(self.take_trailing_before(else_clauses[0].span.start));
+                if let Some(first) = else_clauses.first() {
+                    parts.push(self.block_keyword("else", first.span.start));
+                    parts.push(self.take_trailing_before(first.span.start));
                     let mut clause_parts = Vec::new();
                     for (i, c) in else_clauses.iter().enumerate() {
                         self.push_clause_start(i, c.span.start, &mut clause_parts);
@@ -1157,8 +1218,7 @@ impl<'src> Formatter<'src> {
                         concat(hardline(), concat_all(clause_parts)),
                     ));
                 }
-                parts.push(hardline());
-                parts.push(text("end"));
+                parts.push(self.block_keyword("end", span.end));
                 concat_all(parts)
             }
         }
@@ -2714,9 +2774,8 @@ fn try_format_define_body(wrapper_source: &str, config: &FormatConfig) -> Option
         if !func.clauses.is_empty() {
             let clause = &func.clauses[0];
             let interner = parser.into_interner();
-            let comments = crate::comment::extract_comments(lex_result.comments, wrapper_source);
             let mut formatter =
-                Formatter::new(wrapper_source, comments, &interner, config.clone());
+                Formatter::from_lexed(wrapper_source, lex_result, &interner, config.clone());
             // Format body expressions, comma-separated
             let body_doc = if clause.body.len() == 1 {
                 formatter.format_expr(&clause.body[0])
@@ -2785,10 +2844,10 @@ fn try_format_export_form(source: &str, config: &FormatConfig) -> Option<String>
 
     if !result.module.exports.is_empty() {
         let interner = parser.into_interner();
-        let comments = crate::comment::extract_comments(lex_result.comments, source);
-        let mut formatter = Formatter::new(source, comments, &interner, config.clone());
+        let first = lex_result.tokens[0].1.start;
+        let mut formatter = Formatter::from_lexed(source, lex_result, &interner, config.clone());
         // Drain leading comments before the export attribute
-        let leading = formatter.drain_comments_before(lex_result.tokens[0].1.start);
+        let leading = formatter.drain_comments_before(first);
         let doc = formatter.format_export_list(&result.module.exports);
         let full_doc = concat(leading, doc);
         let mut output = render(config.max_width, &full_doc);
@@ -2818,10 +2877,10 @@ fn try_format_record_form(source: &str, config: &FormatConfig) -> Option<String>
 
     if !result.module.records.is_empty() {
         let interner = parser.into_interner();
-        let comments = crate::comment::extract_comments(lex_result.comments, source);
-        let mut formatter = Formatter::new(source, comments, &interner, config.clone());
+        let first = lex_result.tokens[0].1.start;
+        let mut formatter = Formatter::from_lexed(source, lex_result, &interner, config.clone());
         // Drain leading comments before the record attribute
-        let leading = formatter.drain_comments_before(lex_result.tokens[0].1.start);
+        let leading = formatter.drain_comments_before(first);
         let doc = formatter.format_record_def(&result.module.records[0]);
         let full_doc = concat(leading, doc);
         let mut output = render(config.max_width, &full_doc);
@@ -2944,8 +3003,7 @@ fn try_format_function_form(source: &str, config: &FormatConfig) -> Option<Strin
 
     if !result.module.functions.is_empty() {
         let interner = parser.into_interner();
-        let comments = crate::comment::extract_comments(lex_result.comments, source);
-        let mut formatter = Formatter::new(source, comments, &interner, config.clone());
+        let mut formatter = Formatter::from_lexed(source, lex_result, &interner, config.clone());
         let mut output = String::new();
         for (i, func) in result.module.functions.iter().enumerate() {
             if i > 0 {
@@ -2990,8 +3048,7 @@ pub fn format_term_file(
         .map_err(|e| format!("parse error: {:?}", e))?;
 
     let interner = parser.into_interner();
-    let comments = crate::comment::extract_comments(lex_result.comments, source);
-    let mut formatter = Formatter::new(source, comments, &interner, config.clone());
+    let mut formatter = Formatter::from_lexed(source, lex_result, &interner, config.clone());
 
     // Drain comments that appear before the term
     let leading = formatter.drain_comments_before(expr.span().start);
