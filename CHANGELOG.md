@@ -100,6 +100,13 @@ All notable milestones for the nera project are documented in this file.
   operators, such as `(A ++ B) -- C`, and drops redundant parentheses on
   the right.
 
+## Short-circuit chains group from the right, as on OTP
+
+- Nera parses `A andalso B andalso C` as `A andalso (B andalso C)`, and
+  does the same for `orelse`.
+- `nera fmt` keeps the parentheses around left-grouped operands, such as
+  `(A andalso B) andalso C`, so formatting leaves the parse tree unchanged.
+
 ## Other atom classes no longer catch exceptions
 
 - A `try ... catch` clause with an atom class other than `throw`, `error`, or
