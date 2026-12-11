@@ -25,6 +25,33 @@ impl ParseResult {
     }
 }
 
+/// `erl_parse:first_anno/1` visits a node before its children, stopping
+/// when the location first increases. Keep just that prefix so compound
+/// patterns can visit their annotations without rebuilding a second tree.
+#[derive(Clone, Copy)]
+struct AnnotationWalk {
+    head: Span,
+    earliest: Span,
+    stopped: bool,
+}
+
+impl AnnotationWalk {
+    fn new(site: Span) -> Self {
+        Self { head: site, earliest: site, stopped: false }
+    }
+
+    fn append(&mut self, next: Self) {
+        if !self.stopped {
+            if next.head.start <= self.earliest.start {
+                self.earliest = next.earliest;
+                self.stopped = next.stopped;
+            } else {
+                self.stopped = true;
+            }
+        }
+    }
+}
+
 /// Recursive-descent parser for an Erlang subset.
 ///
 /// All tokens are lexed upfront so that arbitrary lookahead is free.
@@ -34,6 +61,7 @@ pub struct Parser<'src> {
     expansions: Option<std::borrow::Cow<'src, crate::preproc::ExpansionSpans>>,
     tokens: Vec<(Token, Span)>,
     stacktrace_sites: Vec<(usize, Span)>,
+    annotation_walk: Option<AnnotationWalk>,
     pos: usize,
     interner: DefaultStringInterner,
     errors: Vec<ParseError>,
@@ -62,6 +90,7 @@ impl<'src> Parser<'src> {
             expansions: None,
             tokens,
             stacktrace_sites: Vec::new(),
+            annotation_walk: None,
             pos: 0,
             interner: DefaultStringInterner::default(),
             errors: lex_errors,
@@ -86,6 +115,7 @@ impl<'src> Parser<'src> {
             expansions: None,
             tokens,
             stacktrace_sites: Vec::new(),
+            annotation_walk: None,
             pos: 0,
             interner,
             errors: lex_errors,
@@ -106,6 +136,7 @@ impl<'src> Parser<'src> {
             expansions: None,
             tokens,
             stacktrace_sites: Vec::new(),
+            annotation_walk: None,
             pos: 0,
             interner,
             errors: vec![],
@@ -1226,10 +1257,58 @@ impl<'src> Parser<'src> {
             .unwrap_or(self.tokens[token].1)
     }
 
+    fn collect_annotations<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+    ) -> Result<(T, Option<AnnotationWalk>), ParseError> {
+        if self.stacktrace_sites.is_empty() {
+            return Ok((parse(self)?, None));
+        }
+        let parent = self.annotation_walk.take();
+        let result = parse(self);
+        let children = std::mem::replace(&mut self.annotation_walk, parent);
+        Ok((result?, children))
+    }
+
+    fn record_annotations(&mut self, walk: Option<AnnotationWalk>) {
+        if let Some(walk) = walk {
+            if let Some(sequence) = &mut self.annotation_walk {
+                sequence.append(walk);
+            } else {
+                self.annotation_walk = Some(walk);
+            }
+        }
+    }
+
+    fn record_annotation(&mut self, span: Span) {
+        if !self.stacktrace_sites.is_empty() {
+            self.record_annotations(Some(AnnotationWalk::new(span)));
+        }
+    }
+
+    fn first_pattern_annotation(&self, mut token: usize) -> Span {
+        while self.tokens[token].0 == Token::LParen {
+            token += 1;
+        }
+        self.stacktrace_span(token)
+    }
+
+    fn prepend_annotation(&mut self, span: Span) {
+        let children = self.annotation_walk.take();
+        self.record_annotation(span);
+        self.record_annotations(children);
+    }
+
+    fn prepend_first_annotation(&mut self) {
+        if let Some(walk) = self.annotation_walk {
+            self.prepend_annotation(walk.earliest);
+        }
+    }
+
     /// Pratt parser with binding power `min_bp`.
     fn parse_expr_bp(&mut self, min_bp: u8) -> Result<Expr, ParseError> {
         let lhs_start = self.pos;
-        let mut lhs = self.parse_unary()?;
+        let (mut lhs, mut lhs_walk) = self.collect_annotations(Self::parse_unary)?;
 
         loop {
             if self.at_end() {
@@ -1252,9 +1331,16 @@ impl<'src> Parser<'src> {
             let operator = self.stacktrace_span(self.pos);
             self.advance();
 
-            let rhs = self.parse_expr_bp(right_bp)?;
+            let (rhs, rhs_walk) = self.collect_annotations(|parser| parser.parse_expr_bp(right_bp))?;
             let span = expr_span(&lhs).merge(expr_span(&rhs));
-            let infix = OperationSpan { expression: span, anchor: operator };
+            let anchor = match op_info.kind {
+                InfixKind::Match => lhs_walk.map_or_else(
+                    || self.first_pattern_annotation(lhs_start),
+                    |walk| walk.earliest,
+                ),
+                _ => operator,
+            };
+            let infix = OperationSpan { expression: span, anchor };
 
             lhs = match op_info.kind {
                 InfixKind::BinOp(op) => {
@@ -1262,19 +1348,21 @@ impl<'src> Parser<'src> {
                 }
                 InfixKind::Send => Expr::Send(Box::new(lhs), Box::new(rhs), infix),
                 InfixKind::Match => {
-                    // BEAM reports the first token of the expanded pattern,
-                    // even when a macro places the `=` on a different line.
                     let pat = self.expr_to_pattern(lhs, op_span)?;
-                    let mut pattern_token = lhs_start;
-                    while self.tokens[pattern_token].0 == Token::LParen {
-                        pattern_token += 1;
-                    }
-                    let anchor = self.stacktrace_span(pattern_token);
-                    Expr::Match(Box::new(pat), Box::new(rhs), OperationSpan { expression: span, anchor })
+                    Expr::Match(Box::new(pat), Box::new(rhs), infix)
                 }
             };
+            if let Some(left) = lhs_walk {
+                let mut walk = AnnotationWalk::new(anchor);
+                walk.append(left);
+                if let Some(right) = rhs_walk {
+                    walk.append(right);
+                }
+                lhs_walk = Some(walk);
+            }
         }
 
+        self.record_annotations(lhs_walk);
         Ok(lhs)
     }
 
@@ -1282,6 +1370,7 @@ impl<'src> Parser<'src> {
         if self.check(&Token::Plus) {
             let span_start = self.current_span();
             let anchor = self.stacktrace_span(self.pos);
+            self.record_annotation(anchor);
             self.advance();
             let operand = self.parse_expr_bp(14)?;
             let span = span_start.merge(self.prev_span());
@@ -1290,17 +1379,20 @@ impl<'src> Parser<'src> {
         if self.check(&Token::Minus) {
             let span_start = self.current_span();
             let anchor = self.stacktrace_span(self.pos);
+            self.record_annotation(anchor);
             self.advance();
             // Check for negative numeric literal (fold constant).
             if let Some((Token::Integer(n), int_span)) = self.peek_token() {
                 let n = *n;
                 let int_span = *int_span;
+                self.record_annotation(self.stacktrace_span(self.pos));
                 self.advance();
                 return Ok(Expr::Integer(-n, span_start.merge(int_span)));
             }
             if let Some((Token::BigInteger(value), int_span)) = self.peek_token() {
                 let value = format!("-{value}");
                 let span = span_start.merge(*int_span);
+                self.record_annotation(self.stacktrace_span(self.pos));
                 self.advance();
                 return Ok(match value.parse::<i64>() {
                     Ok(n) => Expr::Integer(n, span),
@@ -1310,6 +1402,7 @@ impl<'src> Parser<'src> {
             if let Some((Token::Float(f), f_span)) = self.peek_token() {
                 let f = *f;
                 let f_span = *f_span;
+                self.record_annotation(self.stacktrace_span(self.pos));
                 self.advance();
                 return Ok(Expr::Float(-f, span_start.merge(f_span)));
             }
@@ -1320,6 +1413,7 @@ impl<'src> Parser<'src> {
         if self.check(&Token::KwNot) {
             let span_start = self.current_span();
             let anchor = self.stacktrace_span(self.pos);
+            self.record_annotation(anchor);
             self.advance();
             let operand = self.parse_expr_bp(14)?;
             let span = span_start.merge(expr_span(&operand));
@@ -1328,6 +1422,7 @@ impl<'src> Parser<'src> {
         if self.check(&Token::KwBnot) {
             let span_start = self.current_span();
             let anchor = self.stacktrace_span(self.pos);
+            self.record_annotation(anchor);
             self.advance();
             let operand = self.parse_expr_bp(14)?;
             let span = span_start.merge(expr_span(&operand));
@@ -1337,6 +1432,7 @@ impl<'src> Parser<'src> {
         // catch captures everything to its right (lower than = and !).
         if self.check(&Token::KwCatch) {
             let span_start = self.current_span();
+            self.record_annotation(self.stacktrace_span(self.pos));
             self.advance();
             let operand = self.parse_expr_bp(0)?;
             let span = span_start.merge(expr_span(&operand));
@@ -1350,8 +1446,10 @@ impl<'src> Parser<'src> {
         if self.check(&Token::Colon)
             && self.tokens.get(self.pos + 1).map(|t| &t.0) != Some(&Token::Colon)
         {
+            self.prepend_annotation(self.stacktrace_span(self.pos));
             self.advance();
             let function = self.parse_remote_function()?;
+            self.prepend_first_annotation();
             self.expect(&Token::LParen)?;
             let args = self.parse_expr_list()?;
             self.expect_rparen_after_args()?;
@@ -1368,6 +1466,7 @@ impl<'src> Parser<'src> {
         // `foo(1)(2)`, etc. Matches Erlang semantics: any expression whose
         // value is a fun may be applied; otherwise `badfun` at runtime.
         while self.check(&Token::LParen) {
+            self.prepend_first_annotation();
             self.advance();
             let args = self.parse_expr_list()?;
             self.expect_rparen_after_args()?;
@@ -1383,6 +1482,7 @@ impl<'src> Parser<'src> {
             if *next_tok == Token::LBrace {
                 // Map update: Expr#{...}
                 let anchor = self.stacktrace_span(self.pos);
+                self.prepend_annotation(anchor);
                 self.advance(); // consume #
                 self.advance(); // consume {
                 let fields = self.parse_map_update_fields()?;
@@ -1396,6 +1496,7 @@ impl<'src> Parser<'src> {
                 || self.is_callable_keyword(next_tok)
             {
                 // Record update or access: Expr#name{...} or Expr#name.field
+                self.prepend_annotation(self.stacktrace_span(self.pos));
                 self.advance(); // consume #
                 let record_name = self.expect_atom_name()?;
                 if self.check(&Token::LBrace) {
@@ -1414,7 +1515,9 @@ impl<'src> Parser<'src> {
                 } else if self.eat(&Token::Dot) {
                     // Record access: Expr#name.field
                     let field_name_span = self.current_span();
+                    let field_name_token = self.pos;
                     let field_name = self.expect_atom_name()?;
+                    self.record_annotation(self.stacktrace_span(field_name_token));
                     let end = self.prev_span();
                     let span = expr_span(&expr).merge(end);
                     expr = Expr::RecordAccess {
@@ -1440,10 +1543,12 @@ impl<'src> Parser<'src> {
     fn parse_remote_function(&mut self) -> Result<Expr, ParseError> {
         let span = self.current_span();
         if self.check(&Token::Variable) {
+            self.record_annotation(self.stacktrace_span(self.pos));
             let name = self.slice_at(self.pos).to_owned();
             self.advance();
             Ok(Expr::Variable(self.intern(&name), span))
         } else if self.check_atom_or_keyword() {
+            self.record_annotation(self.stacktrace_span(self.pos));
             let name = self.expect_atom_name()?;
             Ok(Expr::Atom(name, span))
         } else {
@@ -1456,6 +1561,20 @@ impl<'src> Parser<'src> {
             return Err(ParseError::UnexpectedEof { position: self.current_span().start });
         }
 
+        if self.stacktrace_sites.is_empty() {
+            return self.parse_primary_node();
+        }
+        let anchor = self.stacktrace_span(self.pos);
+        let transparent = self.check(&Token::LParen);
+        let (expr, children) = self.collect_annotations(Self::parse_primary_node)?;
+        if !transparent {
+            self.record_annotation(anchor);
+        }
+        self.record_annotations(children);
+        Ok(expr)
+    }
+
+    fn parse_primary_node(&mut self) -> Result<Expr, ParseError> {
         let tok = self.tokens[self.pos].0.clone();
         let span = self.tokens[self.pos].1;
 
@@ -1659,7 +1778,9 @@ impl<'src> Parser<'src> {
                     } else if self.eat(&Token::Dot) {
                         // Record index: #name.field
                         let field_name_span = self.current_span();
+                        let field_name_token = self.pos;
                         let field_name = self.expect_atom_name()?;
+                        self.record_annotation(self.stacktrace_span(field_name_token));
                         let end = self.prev_span();
                         Ok(Expr::RecordIndex {
                             record_name,
@@ -1904,13 +2025,22 @@ impl<'src> Parser<'src> {
         let mut elems = vec![first];
 
         while self.eat(&Token::Comma) {
-            elems.push(self.parse_expr()?);
+            let (elem, walk) = self.collect_annotations(Self::parse_expr)?;
+            // OTP gives each cons after the first the head's first annotation.
+            if let Some(walk) = walk {
+                self.record_annotation(walk.earliest);
+                self.record_annotations(Some(walk));
+            }
+            elems.push(elem);
         }
 
         let tail = if self.eat(&Token::Pipe) {
             self.parse_expr()?
         } else {
             let end = self.current_span();
+            if self.check(&Token::RBracket) {
+                self.record_annotation(self.stacktrace_span(self.pos));
+            }
             Expr::Nil(end)
         };
 
@@ -2657,26 +2787,49 @@ impl<'src> Parser<'src> {
     /// Parse a single binary segment expression: `Value[:Size][/TypeSpecifiers]`
     fn parse_bin_segment_expr(&mut self) -> Result<BinSegment<Expr>, ParseError> {
         let start = self.current_span();
+        let (value, walk) = self.collect_annotations(Self::parse_bin_value)?;
+        if let Some(walk) = walk {
+            self.record_annotation(walk.earliest);
+            self.record_annotations(Some(walk));
+        }
+        let size = if self.eat(&Token::Colon) {
+            Some(Box::new(self.parse_primary()?))
+        } else {
+            None
+        };
+        let type_spec = if self.eat(&Token::Slash) {
+            self.parse_type_specifiers()?
+        } else {
+            BinSegmentType::default()
+        };
+        let end = self.prev_span();
+        Ok(BinSegment { value, size, type_spec, span: start.merge(end) })
+    }
+
+    fn parse_bin_value(&mut self) -> Result<Expr, ParseError> {
+        let start = self.current_span();
         let start_token = self.pos;
-        // Handle unary minus for negative numeric literals in binary segments
-        // e.g., <<-1.5:64/float>> or <<-42:16>>
         let value = if self.eat(&Token::Plus) {
+            self.record_annotation(self.stacktrace_span(start_token));
             // A segment's size colon and type slash belong to this parser,
             // not to unary expression parsing (which also reads remote calls).
             let operand = self.parse_primary()?;
             let span = start.merge(self.prev_span());
             unary_plus_expr(operand, OperationSpan { expression: span, anchor: self.stacktrace_span(start_token) })
         } else if self.check(&Token::Minus) {
+            self.record_annotation(self.stacktrace_span(self.pos));
             let neg_start = self.current_span();
             self.advance();
             if let Some((Token::Integer(n), int_span)) = self.peek_token() {
                 let n = *n;
                 let int_span = *int_span;
+                self.record_annotation(self.stacktrace_span(self.pos));
                 self.advance();
                 Expr::Integer(-n, neg_start.merge(int_span))
             } else if let Some((Token::BigInteger(value), int_span)) = self.peek_token() {
                 let value = format!("-{value}");
                 let span = neg_start.merge(*int_span);
+                self.record_annotation(self.stacktrace_span(self.pos));
                 self.advance();
                 match value.parse::<i64>() {
                     Ok(n) => Expr::Integer(n, span),
@@ -2685,6 +2838,7 @@ impl<'src> Parser<'src> {
             } else if let Some((Token::Float(f), f_span)) = self.peek_token() {
                 let f = *f;
                 let f_span = *f_span;
+                self.record_annotation(self.stacktrace_span(self.pos));
                 self.advance();
                 Expr::Float(-f, neg_start.merge(f_span))
             } else {
@@ -2698,23 +2852,7 @@ impl<'src> Parser<'src> {
         } else {
             self.parse_primary()?
         };
-        let size = if self.eat(&Token::Colon) {
-            Some(Box::new(self.parse_primary()?))
-        } else {
-            None
-        };
-        let type_spec = if self.eat(&Token::Slash) {
-            self.parse_type_specifiers()?
-        } else {
-            BinSegmentType::default()
-        };
-        let end = self.prev_span();
-        Ok(BinSegment {
-            value,
-            size,
-            type_spec,
-            span: start.merge(end),
-        })
+        Ok(value)
     }
 
     /// Parse comma-separated binary segments in a pattern context.
@@ -3266,7 +3404,7 @@ impl<'src> Parser<'src> {
     /// Parse a single map field: `KeyExpr => ValueExpr` or `KeyExpr := ValueExpr`
     fn parse_map_field_expr(&mut self) -> Result<MapField, ParseError> {
         let start = self.current_span();
-        let key = self.parse_expr()?;
+        let (key, key_walk) = self.collect_annotations(Self::parse_expr)?;
         let op_span = self.current_span();
         let op = if self.eat(&Token::FatArrow) {
             MapFieldOp::Assoc
@@ -3280,6 +3418,8 @@ impl<'src> Parser<'src> {
                 hint: None,
             });
         };
+        self.record_annotation(self.stacktrace_span(self.pos - 1));
+        self.record_annotations(key_walk);
         let value = self.parse_expr()?;
         let end = self.prev_span();
         Ok(MapField {
@@ -3340,7 +3480,7 @@ impl<'src> Parser<'src> {
     /// Parse a single map update field: `KeyExpr => ValueExpr` or `KeyExpr := ValueExpr`
     fn parse_map_update_field(&mut self) -> Result<MapUpdateField, ParseError> {
         let start = self.current_span();
-        let key = self.parse_expr()?;
+        let (key, key_walk) = self.collect_annotations(Self::parse_expr)?;
         let op = if self.eat(&Token::FatArrow) {
             MapUpdateOp::Assoc
         } else if self.eat(&Token::ColonEq) {
@@ -3353,6 +3493,8 @@ impl<'src> Parser<'src> {
                 hint: None,
             });
         };
+        self.record_annotation(self.stacktrace_span(self.pos - 1));
+        self.record_annotations(key_walk);
         let value = self.parse_expr()?;
         let end = self.prev_span();
         Ok(MapUpdateField {
@@ -3380,7 +3522,9 @@ impl<'src> Parser<'src> {
     /// Parse a single record field assignment: `field_name = Expr`
     fn parse_record_field_expr(&mut self) -> Result<RecordFieldAssign, ParseError> {
         let field_name_span = self.current_span();
+        let field_name_token = self.pos;
         let field_name = self.expect_atom_name()?;
+        self.record_annotation(self.stacktrace_span(field_name_token));
         self.expect(&Token::Equals)?;
         let value = self.parse_expr()?;
         let end = self.prev_span();

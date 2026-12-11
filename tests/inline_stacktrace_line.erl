@@ -29,6 +29,9 @@ test() ->
     ok = check_multiline_nested_macro(),
     ok = check_macro_pattern(),
     ok = check_macro_pattern_argument(),
+    ok = check_reordered_prefix(),
+    ok = check_reordered_alias(),
+    ok = check_reordered_nested_alias(),
     io:format("inline_stacktrace_line_ok~n"),
     ok.
 
@@ -169,6 +172,34 @@ macro_pattern_argument(X) ->
         {ok, Result},
         id(X)),
     Result.
+
+check_reordered_prefix() ->
+    caught(fun reordered_prefix/1, bad_operand, reordered_prefix, {badmatch, bad_operand}, ?LINE + 4).
+
+reordered_prefix(X) ->
+    ?STACK_PREFIX(
+        Rest,
+        "a") = X,
+    Rest.
+
+check_reordered_alias() ->
+    caught(fun reordered_alias/1, bad_operand, reordered_alias, {badmatch, bad_operand}, ?LINE + 4).
+
+reordered_alias(X) ->
+    ?STACK_ALIAS(
+        {ok, Value},
+        Alias) = X,
+    {Alias, Value}.
+
+check_reordered_nested_alias() ->
+    caught(fun reordered_nested_alias/1, bad_operand, reordered_nested_alias, {badmatch, bad_operand}, ?LINE + 5).
+
+reordered_nested_alias(X) ->
+    ?STACK_ALIAS(
+        Alias,
+        {ok,
+         Value}) = X,
+    {Alias, Value}.
 
 caught(F, Arg, Name, Reason, Line) ->
     try F(Arg) of
