@@ -438,7 +438,7 @@ fn validate_guard_expr(
         }
 
         // Everything else is illegal in guards.
-        ast::Expr::Match(_, _, span) => emit_illegal_guard_expr(*span, diagnostics),
+        ast::Expr::Match(_, _, span) => emit_illegal_guard_expr(span.expression, diagnostics),
         ast::Expr::Send(_, _, span) => emit_illegal_guard_expr(span.expression, diagnostics),
         ast::Expr::Case(_, _, span) => emit_illegal_guard_expr(*span, diagnostics),
         ast::Expr::If(_, span) => emit_illegal_guard_expr(*span, diagnostics),

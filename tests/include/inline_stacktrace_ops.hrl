@@ -1,2 +1,3 @@
 -define(STACK_ADD(Value), ((Value) + 1)).
 -define(STACK_BINARY(Value), <<(Value):8>>).
+-define(STACK_MATCH(Value), (ok = (Value))).

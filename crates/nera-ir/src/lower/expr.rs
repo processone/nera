@@ -138,7 +138,7 @@ impl IrBuilder {
                             self.close_current_block();
 
                             self.start_block(badarg_block);
-                            self.emit_operation_line(span.operator);
+                            self.emit_operation_line(span.anchor);
                             let badarg = self.atom_id_for("badarg");
                             let badarg = self.emit_const(Literal::Atom(badarg));
                             let reason = self.fresh_var();
@@ -172,10 +172,10 @@ impl IrBuilder {
                         let rhs_var = self.lower_expr(rhs, false)?;
                         let result = self.fresh_var();
                         if let Some(operation) = ArithmeticOp::from_binary(*op, lhs_var, rhs_var) {
-                            self.emit_arithmetic(result, operation, self.operation_line(span.operator));
+                            self.emit_arithmetic(result, operation, self.operation_line(span.anchor));
                         } else {
                             let may_raise = Self::binop_may_raise(*op);
-                            let line = if may_raise { self.operation_line(span.operator) } else { 0 };
+                            let line = if may_raise { self.operation_line(span.anchor) } else { 0 };
                             let inst = if line != 0 {
                                 Instruction::BinOpAtLine(result, *op, lhs_var, rhs_var, line)
                             } else {
@@ -195,16 +195,16 @@ impl IrBuilder {
                 let operand_var = self.lower_expr(operand, false)?;
                 let result = self.fresh_var();
                 if let Some(operation) = ArithmeticOp::from_unary(*op, operand_var) {
-                    self.emit_arithmetic(result, operation, self.operation_line(span.operator));
+                    self.emit_arithmetic(result, operation, self.operation_line(span.anchor));
                 } else {
-                    self.emit_operation_line(span.operator);
+                    self.emit_operation_line(span.anchor);
                     self.emit(Instruction::UnaryOp(result, *op, operand_var));
                     self.branch_on_pending_exception();
                 }
                 Ok(result)
             }
 
-            ast::Expr::Match(pattern, expr, _) => self.lower_expr_match(pattern, expr),
+            ast::Expr::Match(pattern, expr, span) => self.lower_expr_match(pattern, expr, span.anchor),
 
             ast::Expr::Call(target, args, _) => {
                 let arity = args.len() as u32;
@@ -422,7 +422,7 @@ impl IrBuilder {
                 let pid = self.lower_expr(pid_expr, false)?;
                 let msg = self.lower_expr(msg_expr, false)?;
                 let result = self.fresh_var();
-                self.emit_operation_line(span.operator);
+                self.emit_operation_line(span.anchor);
                 self.emit(Instruction::Send(result, pid, msg));
                 self.branch_on_pending_exception();
                 Ok(result)
@@ -445,7 +445,7 @@ impl IrBuilder {
             // `begin ... end` is not a scope: its bindings stay for later code.
             ast::Expr::Block(exprs, _) => self.lower_body(exprs, is_tail),
 
-            ast::Expr::Binary(segments, span) => self.lower_expr_binary(segments, span.operator),
+            ast::Expr::Binary(segments, span) => self.lower_expr_binary(segments, span.anchor),
 
             ast::Expr::Map(fields, _span) => {
                 // Allocate a map: lower each key-value pair, then call MakeMap
@@ -478,7 +478,7 @@ impl IrBuilder {
                     updates.push((field.op, k, v));
                 }
                 if !updates.is_empty() {
-                    self.emit_operation_line(span.operator);
+                    self.emit_operation_line(span.anchor);
                 }
                 for (op, k, v) in updates {
                     let new_map = self.fresh_var();
@@ -604,10 +604,11 @@ impl IrBuilder {
     /// Lower a `=` match expression with runtime pattern validation.
     /// Simple variable/wildcard patterns bind directly; complex patterns
     /// use the pattern compiler to validate at runtime, raising `{badmatch, Value}` on failure.
-    pub(super) fn lower_expr_match(
+    fn lower_expr_match(
         &mut self,
         pattern: &ast::Pattern,
         expr: &ast::Expr,
+        anchor: Span,
     ) -> Result<VarId, LowerError> {
         let val = self.lower_expr(expr, false)?;
 
@@ -654,7 +655,7 @@ impl IrBuilder {
         // Fail block: raise {badmatch, Value}
         let fail_block = self.fresh_block_with_id();
         self.start_block(fail_block);
-        self.emit_set_line(nera_syntax::parser::pattern_span(&pattern));
+        self.emit_set_line(anchor);
         let bm_atom = self.atom_id_for("badmatch");
         let reason_atom = self.emit_const(Literal::Atom(bm_atom));
         let reason_tuple = self.fresh_var();

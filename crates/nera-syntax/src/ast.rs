@@ -184,11 +184,11 @@ pub enum MaybeExpr {
     CondMatch(Pattern, Expr, Span),
 }
 
-/// Full expression range for diagnostics and operator token for stacktraces.
+/// Full diagnostic range and the source anchor for a runtime error.
 #[derive(Debug, Clone, Copy)]
 pub struct OperationSpan {
     pub expression: Span,
-    pub operator: Span,
+    pub anchor: Span,
 }
 
 /// Expression nodes.
@@ -206,7 +206,7 @@ pub enum Expr {
     Cons(Box<Expr>, Box<Expr>, Span),
     BinOp(BinOp, Box<Expr>, Box<Expr>, OperationSpan),
     UnaryOp(UnaryOp, Box<Expr>, OperationSpan),
-    Match(Box<Pattern>, Box<Expr>, Span),
+    Match(Box<Pattern>, Box<Expr>, OperationSpan),
     Case(Box<Expr>, Vec<CaseClause>, Span),
     If(Vec<IfClause>, Span),
     Receive(Vec<CaseClause>, Option<AfterClause>, Span),
@@ -289,6 +289,7 @@ impl Expr {
         match self {
             Expr::BinOp(_, _, _, s)
             | Expr::UnaryOp(_, _, s)
+            | Expr::Match(_, _, s)
             | Expr::Send(_, _, s)
             | Expr::MapUpdate(_, _, s)
             | Expr::Binary(_, s) => s.expression,
@@ -301,7 +302,6 @@ impl Expr {
             | Expr::Variable(_, s)
             | Expr::Tuple(_, s)
             | Expr::Cons(_, _, s)
-            | Expr::Match(_, _, s)
             | Expr::Case(_, _, s)
             | Expr::If(_, s)
             | Expr::Receive(_, _, s)

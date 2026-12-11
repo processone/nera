@@ -141,6 +141,7 @@ struct ExpansionSpan {
     token: Span,
     origin: Span,
     spelling: Option<Span>,
+    stacktrace_origin: Option<Span>,
 }
 
 impl ExpansionSpans {
@@ -148,6 +149,11 @@ impl ExpansionSpans {
         let index = self.tokens.partition_point(|entry| entry.token.end < span.start);
         self.tokens.get(index).filter(|entry| entry.token.start <= span.start)
             .map_or(span, |entry| entry.origin)
+    }
+
+    pub(crate) fn stacktrace_origin(&self, span: Span) -> Option<Span> {
+        let index = self.tokens.binary_search_by_key(&span.start, |entry| entry.token.start).ok()?;
+        self.tokens[index].stacktrace_origin
     }
 
     pub(crate) fn spelling(&self, span: Span) -> Option<Span> {
@@ -172,6 +178,7 @@ impl ExpansionSpans {
             token: shift(entry.token),
             origin: shift(entry.origin),
             spelling: entry.spelling.map(shift),
+            stacktrace_origin: entry.stacktrace_origin.map(shift),
         }));
         self.call_aliases.extend(child.call_aliases.into_iter().map(|(open, invocation)| {
             (open + offset, shift(invocation))
@@ -1203,37 +1210,48 @@ impl<'src> Preprocessor<'src> {
     ) -> Result<Vec<(Token, Span)>, ParseError> {
         let source_tokens = &tokens[*pos..];
         let first_nested_error = errors.len();
-        let expanded = self.expand_macro(tokens, pos, errors, None, source_tokens);
+        let expanded = self.expand_macro(tokens, pos, errors, None, source_tokens, None);
         for error in &mut errors[first_nested_error..] {
             error.map_span(|span| self.expansions.origin(span));
         }
         expanded.map_err(|error| self.expansions.map_error(error))
     }
 
-    fn append_expansion(&mut self, text: &str, invocation: Span, spelling: Option<Span>) -> Span {
+    fn append_expansion(
+        &mut self, text: &str, invocation: Span, spelling: Option<Span>, stacktrace_origin: Option<Span>,
+    ) -> Span {
         let invocation = self.expansions.origin(invocation);
         // The parser needs the expansion spelling, but reports errors at its use.
         self.combined_source.push(' ');
         let start = self.combined_source.len();
         self.combined_source.push_str(text);
         let span = Span::new(start, self.combined_source.len());
-        self.expansions.tokens.push(ExpansionSpan { token: span, origin: invocation, spelling });
+        self.expansions.tokens.push(ExpansionSpan { token: span, origin: invocation, spelling, stacktrace_origin });
         span
     }
 
-    fn copy_macro_tokens(&mut self, body: &mut [(Token, Span)], source: &str, invocation: Span, foreign: bool) {
+    fn copy_macro_tokens(
+        &mut self,
+        body: &mut [(Token, Span)],
+        source: &str,
+        invocation: Span,
+        stacktrace_origin: Span,
+        foreign: bool,
+    ) {
         for (token, span) in body {
-            // Even when the spelling is in this source buffer, each use needs
-            // a distinct origin for stack reporting. `?` passes that origin
-            // down to nested expansions instead of attributing them to the definition.
+            // Preserve token spelling and built-in macro values. Only copy
+            // local tokens that need a distinct stack location at each use.
             if foreign || matches!(token,
-                Token::Question | Token::Plus | Token::Minus | Token::Star | Token::Slash
+                Token::Plus | Token::Minus | Token::Star | Token::Slash
                 | Token::KwNot | Token::KwBnot | Token::KwDiv | Token::KwRem
                 | Token::KwBand | Token::KwBor | Token::KwBxor | Token::KwBsl | Token::KwBsr
                 | Token::KwAnd | Token::KwOr | Token::KwXor | Token::KwAndalso | Token::KwOrelse
-                | Token::PlusPlus | Token::MinusMinus | Token::Bang | Token::Hash | Token::BinOpen)
+                | Token::PlusPlus | Token::MinusMinus | Token::Bang | Token::Hash
+                | Token::BinOpen | Token::Equals)
             {
-                *span = self.append_expansion(source.get(span.start..span.end).unwrap_or(""), invocation, None);
+                *span = self.append_expansion(
+                    source.get(span.start..span.end).unwrap_or(""), invocation, None, Some(stacktrace_origin),
+                );
             }
         }
     }
@@ -1245,9 +1263,12 @@ impl<'src> Preprocessor<'src> {
         errors: &mut Vec<ParseError>,
         substituted_name: Option<Span>,
         source_tokens: &[(Token, Span)],
+        enclosing_stacktrace_origin: Option<Span>,
     ) -> Result<Vec<(Token, Span)>, ParseError> {
         let start = *pos;
-        let expanded = self.expand_macro_tokens(tokens, pos, errors, substituted_name, source_tokens)?;
+        let expanded = self.expand_macro_tokens(
+            tokens, pos, errors, substituted_name, source_tokens, enclosing_stacktrace_origin,
+        )?;
         if let (
             [(Token::Atom | Token::QuotedAtom | Token::KwThrow | Token::KwTrue | Token::KwFalse, _)],
             Some((Token::LParen, open)),
@@ -1278,6 +1299,7 @@ impl<'src> Preprocessor<'src> {
         errors: &mut Vec<ParseError>,
         substituted_name: Option<Span>,
         source_tokens: &[(Token, Span)],
+        enclosing_stacktrace_origin: Option<Span>,
     ) -> Result<Vec<(Token, Span)>, ParseError> {
         let question_span = tokens[*pos].1;
         *pos += 1; // skip '?'
@@ -1311,7 +1333,7 @@ impl<'src> Preprocessor<'src> {
             let span = if let Some(argument) = substituted_name {
                 // Reserve a distinct offset, but borrow the existing spelling. A
                 // substituted name can be far from the question mark it follows.
-                this.append_expansion("", argument, Some(span))
+                this.append_expansion("", argument, Some(span), None)
             } else {
                 span
             };
@@ -1325,7 +1347,7 @@ impl<'src> Preprocessor<'src> {
                         // spelling between the quotes, so spell the module
                         // name as a string literal.
                         let literal = Self::quote_text(mod_name, '"');
-                        let span = self.append_expansion(&literal, combined_span, None);
+                        let span = self.append_expansion(&literal, combined_span, None, None);
                         return builtin(self, Token::String, span);
                     }
                     // The parser reads an atom token's spelling literally and
@@ -1349,7 +1371,7 @@ impl<'src> Preprocessor<'src> {
                     };
                     let span = match borrowed {
                         Some(span) => span,
-                        None => self.append_expansion(&spelling, name_span, None),
+                        None => self.append_expansion(&spelling, name_span, None, None),
                     };
                     return builtin(self, token, span);
                 }
@@ -1362,7 +1384,7 @@ impl<'src> Preprocessor<'src> {
             }
             "FILE" => {
                 let literal = Self::quote_text(&self.file_macro_value(), '"');
-                let span = self.append_expansion(&literal, combined_span, None);
+                let span = self.append_expansion(&literal, combined_span, None, None);
                 return builtin(self, Token::String, span);
             }
             "FUNCTION_NAME" => {
@@ -1392,12 +1414,17 @@ impl<'src> Preprocessor<'src> {
             }
         })?;
 
+        let stacktrace_origin = substituted_name.map(|span| self.expansions.origin(span))
+            .or(enclosing_stacktrace_origin).unwrap_or(error_span);
+
         // Track that this macro was referenced (for unused-macro detection).
         self.used_macros.insert(macro_name.clone());
 
         match macro_def {
             MacroDef::Object { mut body, source, source_depth } => {
-                self.copy_macro_tokens(&mut body, &source, error_span, source_depth != self.include_depth);
+                self.copy_macro_tokens(
+                    &mut body, &source, name_span, stacktrace_origin, source_depth != self.include_depth,
+                );
                 if self.expansion_depth >= MAX_EXPANSION_DEPTH {
                     return Err(ParseError::MacroRecursion {
                         name: macro_name,
@@ -1405,12 +1432,14 @@ impl<'src> Preprocessor<'src> {
                     });
                 }
                 self.expansion_depth += 1;
-                let expanded = self.expand_nested_tokens(body, &[], errors, source_tokens)?;
+                let expanded = self.expand_nested_tokens(&body, &[], errors, source_tokens, &body, stacktrace_origin)?;
                 self.expansion_depth -= 1;
                 Ok(expanded)
             }
             MacroDef::Function { params, mut body, source, source_depth } => {
-                self.copy_macro_tokens(&mut body, &source, error_span, source_depth != self.include_depth);
+                self.copy_macro_tokens(
+                    &mut body, &source, name_span, stacktrace_origin, source_depth != self.include_depth,
+                );
                 let (substituted, origins) = self.substitute_params(&body, &params, &args, name_span);
 
                 if self.expansion_depth >= MAX_EXPANSION_DEPTH {
@@ -1420,7 +1449,7 @@ impl<'src> Preprocessor<'src> {
                     });
                 }
                 self.expansion_depth += 1;
-                let expanded = self.expand_nested_tokens(substituted, &origins, errors, source_tokens)?;
+                let expanded = self.expand_nested_tokens(&substituted, &origins, errors, source_tokens, &body, stacktrace_origin)?;
                 self.expansion_depth -= 1;
                 Ok(expanded)
             }
@@ -1561,7 +1590,7 @@ impl<'src> Preprocessor<'src> {
                             Self::stringify_token(token, raw)
                         }).collect::<Vec<_>>().join(" ");
                         let quoted = Self::quote_text(&text, '"');
-                        let span = self.append_expansion(&quoted, invocation, None);
+                        let span = self.append_expansion(&quoted, invocation, None, None);
                         result.push((Token::String, span));
                         pos += 3;
                         continue;
@@ -1591,10 +1620,12 @@ impl<'src> Preprocessor<'src> {
 
     fn expand_nested_tokens(
         &mut self,
-        tokens: Vec<(Token, Span)>,
+        tokens: &[(Token, Span)],
         origins: &[(usize, Span)],
         errors: &mut Vec<ParseError>,
         source_tokens: &[(Token, Span)],
+        body: &[(Token, Span)],
+        stacktrace_origin: Span,
     ) -> Result<Vec<(Token, Span)>, ParseError> {
         let mut output = Vec::new();
         let mut pos = 0;
@@ -1603,7 +1634,10 @@ impl<'src> Preprocessor<'src> {
             if tokens[pos].0 == Token::Question {
                 let origin = origins.binary_search_by_key(&pos, |(token, _)| *token)
                     .ok().map(|index| origins[index].1);
-                match self.expand_macro(&tokens, &mut pos, errors, origin, source_tokens) {
+                // Only a question mark written in the body inherits this
+                // invocation. Arguments can carry their own written calls.
+                let enclosing = body.contains(&tokens[pos]).then_some(stacktrace_origin);
+                match self.expand_macro(tokens, &mut pos, errors, origin, source_tokens, enclosing) {
                     Ok(expanded) => {
                         output.extend(expanded);
                         continue;

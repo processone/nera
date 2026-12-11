@@ -5,6 +5,7 @@
 -export([test/0, add/1]).
 -include("include/inline_stacktrace_ops.hrl").
 -define(VALUE(Value), id(Value)).
+-define(NESTED_ADD(Value), ?STACK_ADD(Value)).
 
 test() ->
     ok = check_add(),
@@ -20,6 +21,8 @@ test() ->
     ok = check_shift(),
     ok = check_macro_add(),
     ok = check_macro_binary(),
+    ok = check_nested_macro(),
+    ok = check_macro_match(),
     io:format("inline_stacktrace_line_ok~n"),
     ok.
 
@@ -118,6 +121,18 @@ check_macro_binary() ->
 
 macro_binary(X) ->
     ?STACK_BINARY(X).
+
+check_nested_macro() ->
+    caught(fun nested_macro/1, bad_operand, nested_macro, badarith, ?LINE + 3).
+
+nested_macro(X) ->
+    ?NESTED_ADD(X).
+
+check_macro_match() ->
+    caught(fun macro_match/1, bad_operand, macro_match, {badmatch, bad_operand}, ?LINE + 3).
+
+macro_match(X) ->
+    ?STACK_MATCH(X).
 
 caught(F, Arg, Name, Reason, Line) ->
     try F(Arg) of
