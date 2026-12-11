@@ -16,6 +16,11 @@ All notable milestones for the nera project are documented in this file.
   previous state and does not send the invalid return's reply. A custom timer
   whose deadline is outside the monotonic clock's range fails with `badarg`, as on OTP.
 
+## 32-bit float segments round small integers as on BEAM
+
+- `<<N:32/float>>` rounds integers in BEAM's small-integer range directly to
+  binary32, so values just above or below a midpoint no longer round twice.
+
 ## `nera fmt` keeps comments between expressions in place
 
 - A comment on its own line stays between the call arguments, binary operands,

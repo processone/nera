@@ -115,7 +115,7 @@ and known differences from BEAM.
 | Signed/unsigned                 | ✅      |                          |
 | /integer type                   | ✅      |                          |
 | /binary type (rest capture)     | ✅      |                          |
-| /float type                     | ✅      | 64-bit IEEE 754          |
+| /float type                     | ✅      | IEEE 754, 16/32/64 bits (default 64); 32-bit segments round integers in BEAM's small-integer range directly to binary32 |
 | /utf8, /utf16, /utf32           | ✅      | Construction + matching; `/native` is the machine's byte order |
 | String segments in binary construction | ✅ | One segment per codepoint with the string's own size, unit, type and flags (`<<"é":16>>` is `<<0,233>>`); default 8-bit segments truncate each codepoint; `/utf8`, `/utf16` and `/utf32` encode it |
 | String segments in binary patterns | ✅ | One segment per codepoint; default values above 255 never match (BEAM semantics); UTF-8/16/32 patterns compare decoded codepoints; a size or a non-UTF type (`<<"ab":16>>`, `<<X, "ab"/binary>>`) is a compile error, as in OTP |
