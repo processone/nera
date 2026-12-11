@@ -65,7 +65,6 @@ struct GuardContext<'a> {
     atom_names: &'a HashMap<AtomId, String>,
     policy: &'a crate::resolution::ResolutionPolicy,
     record_def: &'a dyn Fn(AtomId) -> Option<&'a ast::RecordDef>,
-    filter: bool,
     active_defaults: Vec<(AtomId, AtomId)>,
 }
 
@@ -84,7 +83,6 @@ pub(super) fn check_illegal_guards(
         atom_names,
         policy,
         record_def: &|name| records.get(&name).copied(),
-        filter: false,
         active_defaults: Vec::new(),
     };
     for func in &module.functions {
@@ -225,10 +223,23 @@ fn check_nested_guards(
         ast::Expr::UnaryOp(_, operand, _) => {
             check_nested_guards(operand, context, diagnostics);
         }
-        ast::Expr::Call(_, args, _) => {
+        ast::Expr::Call(target, args, _) => {
+            match target {
+                CallTarget::Expr(callee) => check_nested_guards(callee, context, diagnostics),
+                CallTarget::Remote(module, function) => {
+                    check_nested_guards(module, context, diagnostics);
+                    check_nested_guards(function, context, diagnostics);
+                }
+                CallTarget::Local(..) | CallTarget::Variable(..) => {}
+            }
             for a in args {
                 check_nested_guards(a, context, diagnostics);
             }
+        }
+        ast::Expr::FunRef(ast::FunRefTarget::DynamicRemote(module, function, arity), _) => {
+            check_nested_guards(module, context, diagnostics);
+            check_nested_guards(function, context, diagnostics);
+            check_nested_guards(arity, context, diagnostics);
         }
         ast::Expr::Send(lhs, rhs, _) => {
             check_nested_guards(lhs, context, diagnostics);
@@ -312,7 +323,7 @@ fn check_nested_guards(
         | ast::Expr::String(..)
         | ast::Expr::Nil(..)
         | ast::Expr::Variable(..)
-        | ast::Expr::FunRef(..)
+        | ast::Expr::FunRef(ast::FunRefTarget::Local(..) | ast::FunRefTarget::Remote(..), _)
         | ast::Expr::RecordIndex { .. } => {}
         ast::Expr::MacroCall { args, .. } => {
             if let Some(args) = args {
@@ -359,7 +370,6 @@ pub(crate) fn is_guard_expr(
         atom_names,
         policy,
         record_def: &|name| records.get(&name),
-        filter: true,
         active_defaults: Vec::new(),
     };
     validate_guard_expr(expr, &mut context, &mut diagnostics);
@@ -464,18 +474,7 @@ fn validate_guard_expr(
                 }
             }
         }
-        ast::Expr::RecordUpdate { base, fields, span, .. } => {
-            // OTP does not classify record updates as guard expressions in
-            // filters or in declared defaults, even with guard-safe fields.
-            if context.filter || !context.active_defaults.is_empty() {
-                emit_illegal_guard_expr(*span, diagnostics);
-                return;
-            }
-            validate_guard_expr(base, context, diagnostics);
-            for f in fields {
-                validate_guard_expr(&f.value, context, diagnostics);
-            }
-        }
+        ast::Expr::RecordUpdate { span, .. } => emit_illegal_guard_expr(*span, diagnostics),
 
         // Binary construction — allowed since OTP 26.
         ast::Expr::Binary(segments, _) => {
