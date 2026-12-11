@@ -1365,7 +1365,17 @@ unsafe fn format_boxed(term: ErlTerm, style: TermStyle) -> String {
             }
             BOXED_CLOSURE => {
                 let fun_arity = *ptr.add(2);
-                format!("#Fun</{}>", fun_arity)
+                // A null entry pointer marks an external fun with two atom fields.
+                if arity == 2 && *ptr.add(1) == 0 {
+                    let atoms = global_atom_table();
+                    let resolve = |word| ErlTerm(word).as_atom_id().and_then(|id| atoms.resolve(id));
+                    if let (Some(module), Some(name)) = (resolve(*ptr.add(3)), resolve(*ptr.add(4))) {
+                        let module = write_atom(&module, style.unicode);
+                        let name = write_atom(&name, style.unicode);
+                        return format!("fun {module}:{name}/{fun_arity}");
+                    }
+                }
+                format!("#Fun</{fun_arity}>")
             }
             BOXED_BIGINT => {
                 match term_to_bigint(term) {
@@ -2063,6 +2073,26 @@ mod tests {
         let _ = table; // ensure builtins are registered
         assert_eq!(unsafe { format_term(ErlTerm::atom(0)) }, "ok");
         assert_eq!(unsafe { format_term(ErlTerm::atom(2)) }, "true");
+    }
+
+    #[test]
+    fn format_external_fun_with_quoted_module() {
+        let atoms = global_atom_table();
+        let module = ErlTerm::atom(atoms.intern("Elixir.Enum"));
+        let name = ErlTerm::atom(atoms.intern("reverse"));
+        let mut heap = ProcessHeap::new();
+        let mut ctx = crate::process::ProcessContext::new(crate::process::ProcessId::new(1));
+        ctx.heap_ptr = &mut heap;
+        // SAFETY: this test owns the context and heap, and the fun remains live and unmoved.
+        unsafe {
+            let fun = crate::ffi::closure::nera_rt_alloc_remote_fun_ref(
+                &mut ctx, module.0, name.0, 1,
+            );
+            assert_eq!(
+                format_term_as(ErlTerm(fun), false),
+                "fun 'Elixir.Enum':reverse/1"
+            );
+        }
     }
 
     #[test]
