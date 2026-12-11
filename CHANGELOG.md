@@ -2,6 +2,12 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Other atom classes no longer catch exceptions
+
+- A `try ... catch` clause with an atom class other than `throw`, `error`, or
+  `exit` now matches no exception, as on BEAM. For example, `foo:X`, `'foo':X`,
+  and `'_':X` all leave the exception for the next clause.
+
 ## `list_to_integer/1` rejects underscores in decimal text
 
 - `list_to_integer("1_0")` now raises `badarg` instead of returning `10`, as

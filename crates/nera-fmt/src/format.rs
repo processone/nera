@@ -1734,6 +1734,7 @@ impl<'src> Formatter<'src> {
             CatchClass::Throw => text("throw"),
             CatchClass::Error => text("error"),
             CatchClass::Exit => text("exit"),
+            CatchClass::OtherAtom(id, _) => self.format_atom(*id),
             CatchClass::Variable(id, _) => text(self.atom_str(*id).to_string()),
         };
         parts.push(class_doc);

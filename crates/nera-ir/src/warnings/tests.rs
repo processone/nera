@@ -300,6 +300,16 @@ fn catch_clause_class_limits_catch_all() {
 }
 
 #[test]
+fn nonstandard_atom_catch_classes_do_not_hide_fallbacks() {
+    // These class atoms fall through on BEAM, so the fallback stays reachable.
+    let source = include_str!("../../../../tests/nonstandard_catch_classes.erl");
+    let (module, names) = parse_module(source);
+    let diagnostics = analyze_module(&module, &names, None);
+    let unreachable = unreachable_clauses(source, &diagnostics);
+    assert!(unreachable.is_empty(), "wrongly marked unreachable: {unreachable:?}");
+}
+
+#[test]
 fn catch_reason_repeating_class_name_is_a_comparison() {
     // Class and reason form one pattern: `C:C` catches only throw(throw),
     // error(error) and exit(exit), and its reason reads the class. erlc

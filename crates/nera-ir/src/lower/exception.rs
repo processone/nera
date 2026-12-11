@@ -442,6 +442,7 @@ impl IrBuilder {
                 ast::CatchClass::Throw => ast::Pattern::Atom(self.atom_id_for("throw"), clause.span),
                 ast::CatchClass::Error => ast::Pattern::Atom(self.atom_id_for("error"), clause.span),
                 ast::CatchClass::Exit => ast::Pattern::Atom(self.atom_id_for("exit"), clause.span),
+                ast::CatchClass::OtherAtom(id, span) => ast::Pattern::Atom(*id, *span),
                 ast::CatchClass::Variable(name, span) => {
                     if self.resolve_atom(*name) == Some("_") {
                         ast::Pattern::Wildcard(*span)
