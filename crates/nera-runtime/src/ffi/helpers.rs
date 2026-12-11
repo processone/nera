@@ -492,7 +492,7 @@ pub(super) unsafe fn submit_to_reactor_and_wait(
 /// resolve their nested chains before continuing, even while this loop is active.
 /// # Safety
 /// The context, stack and pending call must satisfy the compiled call ABI.
-/// An MFA request retains the caller's compact frame until dispatch.
+/// An MFA request's caller has popped its frame without clearing the slot.
 pub(crate) unsafe fn resolve_tail_calls(ctx: *mut ProcessContext) {
     use crate::process::STATUS_TAIL_CALL;
     if ctx.is_null() || (*ctx).status != STATUS_TAIL_CALL {

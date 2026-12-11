@@ -307,10 +307,9 @@ impl FuncTranslator {
         // Set STATUS_TAIL_CALL
         let tc_status = builder.ins().iconst(types::I32, STATUS_TAIL_CALL as i64);
         builder.ins().store(MemFlags::trusted(), tc_status, ctx_val, CTX_OFFSET_STATUS);
-        // Leave the frame for the trampoline: a raising BIF may need its call line.
+        // Pop stack frame and return
         let nil = builder.ins().iconst(types::I64, NIL_VALUE as i64);
-        builder.ins().return_(&[nil]);
-        Ok(())
+        self.emit_stack_pop_and_return(module, builder, ctx_var, nil)
     }
 
     /// Emit trampoline signal for closure tail call.

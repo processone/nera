@@ -1086,8 +1086,7 @@ pub struct ProcessContext {
     pub stack_limit: *mut CompactFrame,
     /// Start of the compact stack array.
     pub stack_base: *mut CompactFrame,
-    /// Tail call trampoline: 0=none, 1=MFA with its caller frame still on the
-    /// compact stack, 2=closure with its caller already popped.
+    /// Tail call trampoline: kind of pending tail call (0=none, 1=apply, 2=closure).
     pub tail_call_kind: u32,
     _tail_padding: u32,
     /// For apply tail calls: module atom term.

@@ -16,8 +16,7 @@ test() ->
     ok = caught(error, from_nested_apply, fun from_nested_apply/1),
 
     Reason = invalid_request,
-    {{Reason, LeafLine}, LeafTrace} = capture(error, fun relay/1),
-    ok = top(leaf, 1, LeafLine, LeafTrace),
+    LeafTrace = capture(error, fun relay/1, leaf, 1),
     false = lists:keymember(relay, 2, LeafTrace),
 
     {Pid, Ref} = spawn_monitor(?MODULE, from_error, [Reason]),
@@ -31,7 +30,11 @@ test() ->
     io:format("tail_apply_stacktrace_ok~n"),
     ok.
 
-from_throw(Reason) -> apply(erlang, throw, [{Reason, ?LINE}]).
+from_throw(Input) ->
+    Reason = reason(Input),
+    apply(erlang, throw, [{Reason, ?LINE}]).
+
+reason(Input) -> Input.
 from_error(Reason) -> apply(erlang, error, [{Reason, ?LINE}]).
 from_exit(Reason) -> erlang:apply(erlang, exit, [{Reason, ?LINE}]).
 from_error_2(Reason) -> apply(erlang, error, [{Reason, ?LINE}, none]).
@@ -45,13 +48,17 @@ leaf(Reason) -> erlang:error({Reason, ?LINE}).
 caught(Class, Name, Fun) -> caught(Class, Name, Fun, 1).
 
 caught(Class, Name, Fun, Arity) ->
-    {{invalid_request, Line}, Trace} = capture(Class, Fun),
-    top(Name, Arity, Line, Trace).
+    _ = capture(Class, Fun, Name, Arity),
+    ok.
 
-capture(Class, Fun) ->
+capture(Class, Fun, Name, Arity) ->
     try Fun(invalid_request) of
         Value -> error({expected_exception, Class, Value})
-    catch Class:Reason:Trace -> {Reason, Trace}
+    catch Class:{invalid_request, Line}:Trace ->
+        ok = top(Name, Arity, Line, Trace),
+        {current_stacktrace, Live} = process_info(self(), current_stacktrace),
+        false = lists:keymember(Name, 2, Live),
+        Trace
     end.
 
 top(Name, Arity, Line, [{?MODULE, Name, Arity, Info} | _]) when Line > 0 ->
