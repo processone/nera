@@ -536,7 +536,7 @@ impl RuntimeProcessGuard<'_> {
         self.0.transition(next);
     }
 
-    /// Publish a linked-exit kill and report whether its runnable slot is owed.
+    /// Publish process exit and report whether its runnable slot is owed.
     /// A lock-free wake can publish Ready while the locked state still says
     /// Waiting. Swapping to Exited also closes that wake race: a successful
     /// earlier wake owns a slot, and a later wake cannot acquire one.
