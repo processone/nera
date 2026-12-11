@@ -21,6 +21,13 @@ All notable milestones for the nera project are documented in this file.
   the call and its call-site line, as on BEAM. Tail calls into compiled
   functions still omit the caller's frame.
 
+## Message timers stop when their destination pid exits
+
+- Native `erlang:send_after/3` and `erlang:start_timer/3` cancel pending
+  pid-addressed timers when the destination exits. After the destination's
+  `DOWN`, `erlang:cancel_timer/1` returns `false`, as on BEAM.
+  Registered-name timers are unchanged.
+
 ## Native `gen_server` logs abnormal terminations
 
 - The bundled `gen_server` logs OTP’s “Generic server terminating” report for

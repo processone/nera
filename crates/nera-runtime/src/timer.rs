@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
-use crate::process::ProcessId;
+use crate::process::{ProcessEntry, ProcessId};
 pub(crate) use message::MessageDelivery;
 use message::MessageTimers;
 use wait::{Precision, Waiter};
@@ -103,8 +103,14 @@ impl TimerWheel {
 
     /// Register a `send_after`/`start_timer` timer under its reference id,
     /// due after `delay`. The timer thread delivers it; no thread is started.
-    pub(crate) fn register_message_timer(&self, id: u64, delay: Duration, delivery: MessageDelivery) {
-        if self.messages.register(id, current_time_ns(), delay, delivery) {
+    pub(crate) fn register_message_timer(
+        &self,
+        id: u64,
+        delay: Duration,
+        delivery: MessageDelivery,
+        pid_destination: Option<&ProcessEntry>,
+    ) {
+        if self.messages.register(id, current_time_ns(), delay, delivery, pid_destination) {
             // The timer thread may be sleeping past this new earliest deadline.
             self.waiter.wake();
         }
@@ -115,6 +121,10 @@ impl TimerWheel {
     /// published its message and wake. It never retracts an already sent message.
     pub(crate) fn cancel_message_timer(&self, id: u64) -> Option<u64> {
         self.messages.cancel(id, current_time_ns())
+    }
+
+    pub(crate) fn cancel_message_timers_for_destination(&self, pid: ProcessId) {
+        self.messages.cancel_for_destination(pid);
     }
 
     /// Deliver every message timer now due, earliest first. `deliver`
@@ -360,7 +370,7 @@ mod tests {
         let shutdown = std::sync::atomic::AtomicBool::new(false);
         let started = Instant::now();
         wheel.wait_for_next_deadline_with(IDLE, &shutdown, || {
-            wheel.register_message_timer(1, Duration::from_millis(5), message::test_delivery(1));
+            wheel.register_message_timer(1, Duration::from_millis(5), message::test_delivery(1), None);
         });
         assert!(started.elapsed() < IDLE / 3, "timer wait missed a message timer");
         let mut delivered = 0;
@@ -377,8 +387,8 @@ mod tests {
     #[test]
     fn message_timers_remain_pending_until_delivered() {
         let timers = TimerWheel::new();
-        timers.register_message_timer(1, Duration::ZERO, message::test_delivery(1));
-        timers.register_message_timer(2, Duration::from_secs(60), message::test_delivery(2));
+        timers.register_message_timer(1, Duration::ZERO, message::test_delivery(1), None);
+        timers.register_message_timer(2, Duration::from_secs(60), message::test_delivery(2), None);
         let pid = ProcessId::new(1);
         timers.insert(1, pid);
         timers.cancel_for_pid(pid);

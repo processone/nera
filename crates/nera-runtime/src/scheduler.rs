@@ -796,7 +796,7 @@ fn propagate_exit_signals(
             // wake owns a runnable slot even while the locked state is Waiting.
             // An unwoken wait has already released its slot.
             proc.exit_reason = Some(cascade_reason);
-            let was_runnable = proc.transition_exited();
+            let was_runnable = publish_process_exit(&mut proc, timer_wheel);
 
             // Extract this process's links/monitors for recursive propagation
             let their_links = std::mem::take(&mut proc.otp.links);
@@ -907,6 +907,14 @@ fn propagate_exit_signals(
             }
         }
     }
+}
+
+fn publish_process_exit(proc: &mut RuntimeProcessGuard<'_>, timer_wheel: &TimerWheel) -> bool {
+    let was_runnable = proc.transition_exited();
+    // A monitor can report noproc as soon as the process lock is released.
+    // Timer delivery never takes that lock, so it is safe to wait here.
+    timer_wheel.cancel_message_timers_for_destination(proc.id);
+    was_runnable
 }
 
 /// Remove a process's registered name (if any) from the global registry.
@@ -1371,7 +1379,7 @@ fn worker_loop(
             if let Some(exit_reason) = unsafe { crate::process::process_exit_signals(&mut proc) } {
                 let pid = proc.id;
                 proc.exit_reason = Some(exit_reason);
-                proc.transition(ProcessState::Exited);
+                publish_process_exit(&mut proc, &timer_wheel);
                 // Always decrement: any process picked from the work queue has a
                 // matching runnable_count slot (spawned, yielded, or woken via
                 // try_wake/try_wake_io).
@@ -1486,7 +1494,7 @@ fn worker_loop(
                     arity
                 );
                 proc.exit_reason = Some(crate::term::ErlTerm::atom(crate::atom_table::ATOM_BADARG));
-                proc.transition(ProcessState::Exited);
+                publish_process_exit(&mut proc, &timer_wheel);
                 runnable_count.fetch_sub(1, Ordering::AcqRel);
                 let pid = proc.id;
                 let exit_reason = proc.exit_reason.unwrap();
@@ -1545,7 +1553,7 @@ fn worker_loop(
         // calling finish),
         // honour that immediately regardless of context.status.
         if proc.status() == ProcessStatus::Exited {
-            proc.transition(ProcessState::Exited);
+            publish_process_exit(&mut proc, &timer_wheel);
             runnable_count.fetch_sub(1, Ordering::AcqRel);
             let pid = proc.id;
             let exit_reason = proc
@@ -1645,7 +1653,7 @@ fn worker_loop(
                         continue;
                     }
 
-                    proc.transition(ProcessState::Exited);
+                    publish_process_exit(&mut proc, &timer_wheel);
                     runnable_count.fetch_sub(1, Ordering::AcqRel);
                     let pid = proc.id;
                     let exit_reason = crate::term::ErlTerm::atom(crate::atom_table::ATOM_NORMAL);
@@ -1792,7 +1800,7 @@ fn worker_loop(
                 } else {
                     exit_reason = crate::term::ErlTerm::atom(crate::atom_table::ATOM_NORMAL);
                 }
-                proc.transition(ProcessState::Exited);
+                publish_process_exit(&mut proc, &timer_wheel);
                 runnable_count.fetch_sub(1, Ordering::AcqRel);
                 let pid = proc.id;
                 let links = std::mem::take(&mut proc.otp.links);
