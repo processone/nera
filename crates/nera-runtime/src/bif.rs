@@ -24,7 +24,7 @@
 //! ```
 
 use crate::atom_table::{global_atom_table, ATOM_BADARG, ATOM_FALSE, ATOM_OK, ATOM_TRUE};
-use crate::bigint::{bigint_to_term, term_to_bigint};
+use crate::bigint::{bigint_to_term, parse_integer_in_base, term_to_bigint};
 use crate::heap::{MapPairs, ProcessHeap};
 use crate::term::{
     BoxedHeader, ErlTerm, BOXED_BIGINT, BOXED_BINARY, BOXED_CLOSURE, BOXED_FLOAT,
@@ -748,12 +748,9 @@ pub unsafe fn bif_list_to_integer(heap: &mut ProcessHeap, args: &[ErlTerm]) -> R
             return Ok(ErlTerm::small_int(val));
         }
     }
-    // Fall back to BigInt for large numbers
-    use num_bigint::BigInt;
-    match s.parse::<BigInt>() {
-        Ok(big) => Ok(bigint_to_term(heap, big)),
-        Err(_) => Err(ErlTerm::atom(ATOM_BADARG)),
-    }
+    parse_integer_in_base(s.as_bytes(), 10)
+        .map(|big| bigint_to_term(heap, big))
+        .ok_or(ErlTerm::atom(ATOM_BADARG))
 }
 
 /// Parse and format before allocating either representation of the float text.
