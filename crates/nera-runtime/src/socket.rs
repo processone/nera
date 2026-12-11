@@ -1079,14 +1079,19 @@ pub(crate) fn isolate_socket_test(test: &str) -> bool {
         return false;
     }
     let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", test, "--nocapture"])
+        .args(["--exact", test, "--nocapture", "--color=never"])
         .env(CHILD, test)
         .output()
         .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // Libtest exits successfully even when the exact filter matches no tests.
     assert!(
-        output.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
+        output.status.success()
+            && stdout
+                .lines()
+                .any(|line| line.starts_with("test result: ok. 1 passed;")),
+        "isolated socket test {test} did not pass exactly one test ({}):\n{stdout}\n{}",
+        output.status,
         String::from_utf8_lossy(&output.stderr),
     );
     true
@@ -1095,6 +1100,12 @@ pub(crate) fn isolate_socket_test(test: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "did not pass exactly one test")]
+    fn socket_isolation_rejects_unmatched_filter() {
+        isolate_socket_test("socket::tests::missing_isolated_socket_test");
+    }
 
     // Helper: create a std::net listener + stream pair for testing.
     fn make_test_pair() -> (std::net::TcpListener, std::net::TcpStream, u16) {
@@ -1280,13 +1291,15 @@ mod tests {
 
     #[test]
     fn stale_handle_after_reuse_returns_none() {
-        // Register, remove, register again. If the second register happens
-        // to reuse the same slot (which it will after a remove, since that
-        // slot is now at the freelist head), the old handle must NOT alias
-        // to the new socket — the generation tag protects against this.
+        if isolate_socket_test("socket::tests::stale_handle_after_reuse_returns_none") {
+            return;
+        }
         let (l1, s1, _p1) = make_test_pair();
         #[cfg(mio_supported)]
-        let s1 = { s1.set_nonblocking(true).unwrap(); mio::net::TcpStream::from_std(s1) };
+        let s1 = {
+            s1.set_nonblocking(true).unwrap();
+            mio::net::TcpStream::from_std(s1)
+        };
         let h_old = register(Socket::Stream(Arc::new(s1))).unwrap();
         drop(l1);
         assert!(remove(h_old));
@@ -1294,9 +1307,17 @@ mod tests {
 
         let (l2, s2, _p2) = make_test_pair();
         #[cfg(mio_supported)]
-        let s2 = { s2.set_nonblocking(true).unwrap(); mio::net::TcpStream::from_std(s2) };
+        let s2 = {
+            s2.set_nonblocking(true).unwrap();
+            mio::net::TcpStream::from_std(s2)
+        };
         let h_new = register(Socket::Stream(Arc::new(s2))).unwrap();
         drop(l2);
+        assert_eq!(
+            decode_handle(h_old).0,
+            decode_handle(h_new).0,
+            "expected slot reuse"
+        );
         assert_ne!(h_old, h_new, "reused slot must get a fresh generation");
         assert!(get_entry(h_new).is_some());
         assert!(get_entry(h_old).is_none(), "stale handle must still fail");
@@ -1367,6 +1388,9 @@ mod tests {
 
     #[test]
     fn register_and_remove_stream() {
+        if isolate_socket_test("socket::tests::register_and_remove_stream") {
+            return;
+        }
         let (_listener, stream, _port) = make_test_pair();
 
         #[cfg(mio_supported)]
@@ -1411,8 +1435,9 @@ mod tests {
 
     #[test]
     fn listen_on_port_zero() {
-        // Use std::net directly and register manually to avoid races
-        // with concurrent scheduler tests calling shutdown_all().
+        if isolate_socket_test("socket::tests::listen_on_port_zero") {
+            return;
+        }
         let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         std_listener.set_nonblocking(true).unwrap();
 
@@ -1604,10 +1629,9 @@ mod tests {
 
     #[test]
     fn remove_sends_fin_with_outstanding_arc_ref() {
-        // Regression test: if another thread holds an Arc<SocketEntry> clone
-        // when remove() is called, the TCP connection must still be shut down
-        // (TCP FIN sent) immediately. Before the fix, Arc::try_unwrap would
-        // fail and the fd would stay open indefinitely.
+        if isolate_socket_test("socket::tests::remove_sends_fin_with_outstanding_arc_ref") {
+            return;
+        }
         use std::io::Read;
 
         let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1631,11 +1655,8 @@ mod tests {
 
         let handle = register(Socket::Stream(Arc::new(mio_stream))).unwrap();
 
-        // Simulate an outstanding Arc reference (as if another operation holds it)
-        let _extra_ref = get_entry(handle);
-        assert!(_extra_ref.is_some(), "entry should exist");
-
-        // Now remove — this should shut down the socket despite the extra Arc ref
+        // Keep the entry alive so dropping the last Arc cannot send the FIN.
+        let _extra_ref = get_entry(handle).expect("registered stream must still exist");
         assert!(remove(handle));
 
         // The client should see the connection close (read returns 0 bytes or error)
