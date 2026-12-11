@@ -236,6 +236,15 @@ jobs:
           erlc -o "$beam_dir" tests/map_user_atom_order.erl
           erl -noshell -pa "$beam_dir" -eval 'ok = map_user_atom_order:test(), halt().'
 
+      - name: Gen_server callback actions on BEAM
+        if: matrix.part == 1 && matrix.slug == 'linux'
+        run: |
+          beam_dir=$(mktemp -d)
+          trap 'rm -rf "$beam_dir"' EXIT
+          erlc -Wall -o "$beam_dir" tests/gen_server_callback_actions.erl
+          erl -noshell -pa "$beam_dir" \
+            -eval 'logger:set_primary_config(level, emergency), ok = gen_server_callback_actions:test(), halt().'
+
       - name: Uncaught stacktrace order
         if: matrix.part == 1
         run: python3 scripts/test-stacktrace-order.py
