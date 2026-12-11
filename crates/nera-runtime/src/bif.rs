@@ -1466,6 +1466,12 @@ impl CrashFormatBudget {
             let len = global_atom_table().resolve_name(id).map_or(16, str::len);
             return self.spend(len.saturating_mul(4).saturating_add(4), weight.saturating_mul(len.saturating_add(1)));
         }
+        if let Some(value) = term.as_small_int() {
+            let digits = value.unsigned_abs().checked_ilog10().unwrap_or(0) as usize + 1;
+            let decimal_bytes = digits + usize::from(value.is_negative());
+            // A printable Latin-1 list can instead emit an escape or a two-byte UTF-8 character.
+            return self.spend(decimal_bytes.max(2), weight);
+        }
         let Some(ptr) = term.as_boxed_ptr() else {
             return self.spend(32, weight);
         };

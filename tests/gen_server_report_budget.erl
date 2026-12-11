@@ -1,10 +1,13 @@
 %% Crash logging must cap work and output without changing a server's exit.
 %% Repeated cache subtrees share terms but would expand on display. A long
 %% printable state likewise bypasses an ordinary pretty-printer depth limit.
+%% A cache summary within the caps must keep its text and escapes.
 %% EXPECT: gen_server_report_budget_ok
-%% EXPECT_STDERR_COUNT: 3 ** Generic server
+%% EXPECT_STDERR_COUNT: 4 ** Generic server
 %% EXPECT_STDERR_COUNT: 2 ** When Server state == <truncated>
 %% EXPECT_STDERR_COUNT: 4 <truncated>
+%% EXPECT_STDERR: ** When Server state == "Cache refresh queued:
+%% EXPECT_STDERR: last=\"snapshot\\current\"\tready"
 %% EXPECT_STDERR: ** cache_expired
 %% EXPECT_STDERR: : error:<truncated>
 -module(gen_server_report_budget).
@@ -13,6 +16,7 @@
 test() ->
     cache_expired = stop(shared_cache_report, expire_shared_tree),
     cache_expired = stop(text_cache_report, expire_text),
+    cache_expired = stop(cache_summary_report, expire_summary),
     {{invalid_record, Record}, [{?MODULE, handle_cast, 2, _} | _]} =
         stop(invalid_record_report, reject_record),
     20000 = length(Record),
@@ -32,6 +36,10 @@ handle_cast(expire_shared_tree, cold) ->
     {stop, cache_expired, cache_tree(7, entry)};
 handle_cast(expire_text, cold) ->
     {stop, cache_expired, lists:duplicate(20000, $a)};
+handle_cast(expire_summary, cold) ->
+    Pending = lists:append(lists:duplicate(10, " namespace=orders region=eu-west reason=miss;")),
+    Summary = "Cache refresh queued:" ++ Pending ++ " last=\"snapshot\\current\"\tready",
+    {stop, cache_expired, Summary};
 handle_cast(reject_record, cold) ->
     error({invalid_record, lists:duplicate(20000, $a)}).
 
