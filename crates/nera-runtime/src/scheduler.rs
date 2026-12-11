@@ -1756,8 +1756,11 @@ fn worker_loop(
                         }
                         _ => reason,
                     };
-                    let is_exit_class = proc.context.exception_class == 2;
-                    if !is_exit_class {
+                    let is_initial_process = pid == initial_pid.load(Ordering::SeqCst);
+                    let report_crash = proc.context.exception_class != 2
+                        || (is_initial_process
+                            && reason.as_atom_id() != Some(crate::atom_table::ATOM_NORMAL));
+                    if report_crash {
                         use std::io::Write;
                         // SAFETY: the process guard keeps its heap and borrowed
                         // owners live. Formatting cannot reenter or run moving GC.
@@ -1793,7 +1796,7 @@ fn worker_loop(
                             }
                             Ok(())
                         });
-                        if pid == initial_pid.load(Ordering::SeqCst) {
+                        if is_initial_process {
                             any_crash.store(true, Ordering::SeqCst);
                         }
                     }

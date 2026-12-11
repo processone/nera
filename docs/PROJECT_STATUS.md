@@ -120,8 +120,9 @@ Expected stdout: `before` then `after`. Nera prints only `before`.
 At baseline, the runtime's saved-continuation loop in
 `crates/nera-runtime/src/process.rs` (`Process::run_slice`) resumes outer callers
 only while status is `STATUS_OK`. A resumed exception therefore never reaches
-the outer compiled handler. The scheduler treats exit-class exceptions as quiet
-process exits, explaining the lack of a crash report and successful exit status.
+the outer compiled handler. At that baseline the scheduler treated exit-class
+exceptions as quiet process exits, explaining the lack of a diagnostic and the
+zero exit status.
 
 **Met locally:** exception-aware unwinding through saved continuations, with
 BEAM comparisons covering `catch` and `try`, error/exit/throw, nested callers,

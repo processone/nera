@@ -1,13 +1,21 @@
+%% EXPECT: demonitor_basic_ok
 -module(demonitor_basic).
 -export([test/0]).
 
-%% Test: demonitor prevents DOWN delivery
 test() ->
-    Pid = spawn(fun() -> receive after 100 -> exit(boom) end end),
+    {Pid, Witness} = spawn_monitor(fun() -> receive stop -> exit(boom) end end),
     Ref = monitor(process, Pid),
-    demonitor(Ref),
+    true = demonitor(Ref),
+    %% The witness may arrive first, so check that only its monitor is still active.
+    {monitors, [{process, Pid}]} = process_info(self(), monitors),
+    Pid ! stop,
     receive
-        {'DOWN', _, _, _, _} -> exit(should_not_receive)
-    after 500 ->
+        {'DOWN', Witness, process, Pid, boom} -> ok
+    after 5000 -> error(child_exit_timeout)
+    end,
+    receive
+        {'DOWN', Ref, process, Pid, Reason} -> error({unexpected_down, Reason})
+    after 0 ->
+        io:format("demonitor_basic_ok~n"),
         ok
     end.
