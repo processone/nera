@@ -64,7 +64,7 @@ struct Delivered<'a> {
 
 impl Drop for Delivered<'_> {
     fn drop(&mut self) {
-        self.timers.finish(self.timer);
+        self.timers.finish(self.timer, false);
     }
 }
 
@@ -140,7 +140,7 @@ impl MessageTimers {
     fn cancel_timer(&self, timer: &MessageTimer) -> Option<()> {
         let mut slot = timer.delivery.lock();
         let cancelled = slot.take()?;
-        self.finish(timer);
+        self.finish(timer, true);
         drop(slot);
         drop(cancelled);
         Some(())
@@ -148,10 +148,13 @@ impl MessageTimers {
 
     // Only the owner of the delivery can retire its indexes and pending slot.
     // Keep by_ref visible until then so other synchronous cancels can wait.
-    fn finish(&self, timer: &MessageTimer) {
+    // fire_due has already removed the deadline from a delivered timer.
+    fn finish(&self, timer: &MessageTimer, remove_deadline: bool) {
         let mut registry = self.registry.lock();
         registry.by_ref.remove(&timer.id);
-        registry.by_deadline.remove(&timer.key);
+        if remove_deadline {
+            registry.by_deadline.remove(&timer.key);
+        }
         if let Some(pid) = timer.lifetime_pid {
             if let Entry::Occupied(mut bucket) = registry.by_pid.entry(pid) {
                 bucket.get_mut().remove(&timer.id);
@@ -215,6 +218,7 @@ pub(crate) fn test_delivery(pid: u64) -> MessageDelivery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::process::Process;
 
     const MS: u128 = 1_000_000;
 
@@ -233,13 +237,11 @@ mod tests {
 
     fn is_empty(timers: &MessageTimers) -> bool {
         let registry = timers.registry.lock();
-        registry.by_ref.is_empty() && registry.by_deadline.is_empty()
+        registry.by_ref.is_empty() && registry.by_deadline.is_empty() && registry.by_pid.is_empty()
     }
 
     #[test]
     fn exited_pid_releases_queued_and_due_timers() {
-        use crate::process::Process;
-
         let timers = MessageTimers::default();
         let pid = 23;
         let destination = ProcessEntry::new(Process::new(ProcessId::new(pid)));
@@ -265,8 +267,6 @@ mod tests {
 
     #[test]
     fn registration_using_an_entry_that_just_exited_creates_no_timer() {
-        use crate::process::Process;
-
         let timers = MessageTimers::default();
         let pid = ProcessId::new(23);
         let destination = ProcessEntry::new(Process::new(pid));
@@ -308,8 +308,10 @@ mod tests {
     fn cancelled_timer_never_delivers_and_releases_liveness() {
         // cow_http2_machine termination must cancel real work, not return a stub.
         let timers = MessageTimers::default();
-        timers.register(17, 0, Duration::from_secs(60), to(17), None);
-        timers.register(18, 0, Duration::ZERO, to(18), None);
+        let first = ProcessEntry::new(Process::new(ProcessId::new(17)));
+        let second = ProcessEntry::new(Process::new(ProcessId::new(18)));
+        timers.register(17, 0, Duration::from_secs(60), to(17), Some(&first));
+        timers.register(18, 0, Duration::ZERO, to(18), Some(&second));
         assert_eq!(timers.cancel(17, 3 * MS / 2), Some(59_999), "remaining time rounds up");
         assert!(timers.has_pending(), "the other timer still owns its slot");
         assert_eq!(timers.cancel(17, 2 * MS), None);

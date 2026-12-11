@@ -101,8 +101,8 @@ impl TimerWheel {
         }
     }
 
-    /// Register a `send_after`/`start_timer` timer under its reference id,
-    /// due after `delay`. The timer thread delivers it; no thread is started.
+    /// Schedule a `send_after`/`start_timer` timer due after `delay`.
+    /// The registry skips exited pid destinations.
     pub(crate) fn register_message_timer(
         &self,
         id: u64,
@@ -123,6 +123,7 @@ impl TimerWheel {
         self.messages.cancel(id, current_time_ns())
     }
 
+    /// Cancel pid-addressed message timers after publishing the destination's exit.
     pub(crate) fn cancel_message_timers_for_destination(&self, pid: ProcessId) {
         self.messages.cancel_for_destination(pid);
     }
@@ -172,8 +173,8 @@ impl TimerWheel {
         }
     }
 
-    /// Remove all timers for a process (process exit cleanup).
-    /// Equivalent to cancel — the heap entry becomes stale.
+    /// Remove a process's receive timer on exit, leaving its heap entry stale.
+    /// Pid-addressed message timers are cancelled separately before `DOWN`.
     pub fn remove_for_pid(&self, pid: ProcessId) {
         if self.active_count.load(std::sync::atomic::Ordering::Relaxed) == 0 {
             return;

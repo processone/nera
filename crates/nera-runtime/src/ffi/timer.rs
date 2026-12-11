@@ -8,7 +8,7 @@ use crate::term::*;
 use super::helpers::*;
 use super::misc::nera_rt_make_ref;
 
-/// Both message-timer APIs register the returned reference before dispatch.
+/// Both APIs return a reference; an already dead pid gets no timer entry.
 unsafe fn message_timer(ctx: *mut ProcessContext, time_term: u64, dest_term: u64, msg_term: u64, timeout_tuple: bool) -> u64 {
     let time_ms = match ErlTerm(time_term).as_small_int() {
         Some(t) if t >= 0 => t as u64,

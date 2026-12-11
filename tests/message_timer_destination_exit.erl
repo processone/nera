@@ -7,6 +7,7 @@ test() ->
     {Normal, NormalMon} = spawn_monitor(fun wait_for_stop/0),
     true = register(message_timer_recipient, Normal),
     Named = erlang:start_timer(60000, message_timer_recipient, named),
+    assert_pending(start_timers(Normal)),
     NormalTimers = start_timers(Normal),
     Normal ! stop,
     down(NormalMon, Normal, normal),
@@ -54,6 +55,11 @@ down(Mon, Pid, Reason) ->
     after
         5000 -> error({no_down, Reason})
     end.
+
+assert_pending({Send, Start}) ->
+    true = is_integer(erlang:cancel_timer(Send)),
+    true = is_integer(erlang:cancel_timer(Start)),
+    ok.
 
 assert_cancelled({Send, Start}) ->
     {false, false} = {erlang:cancel_timer(Send), erlang:cancel_timer(Start)},
