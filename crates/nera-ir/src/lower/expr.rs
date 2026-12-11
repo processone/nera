@@ -97,7 +97,7 @@ impl IrBuilder {
                 Ok(result)
             }
 
-            ast::Expr::BinOp(op, lhs, rhs, _) => {
+            ast::Expr::BinOp(op, lhs, rhs, span) => {
                 // `andalso` and `orelse` must short-circuit: the right-hand
                 // side is evaluated only when the left-hand side's truth
                 // value requires it. Emit control flow to achieve that.
@@ -138,7 +138,7 @@ impl IrBuilder {
                             self.close_current_block();
 
                             self.start_block(badarg_block);
-                            self.emit_set_line(lhs.span());
+                            self.emit_operation_line(span.operator);
                             let badarg = self.atom_id_for("badarg");
                             let badarg = self.emit_const(Literal::Atom(badarg));
                             let reason = self.fresh_var();
@@ -171,21 +171,31 @@ impl IrBuilder {
                         let lhs_var = self.lower_expr(lhs, false)?;
                         let rhs_var = self.lower_expr(rhs, false)?;
                         let result = self.fresh_var();
-                        self.emit_binop(result, *op, lhs_var, rhs_var);
-                        if Self::binop_may_raise(*op)
-                            && ArithmeticOp::from_binary(*op, lhs_var, rhs_var).is_none() {
-                            self.branch_on_pending_exception();
+                        if let Some(operation) = ArithmeticOp::from_binary(*op, lhs_var, rhs_var) {
+                            self.emit_arithmetic(result, operation, self.operation_line(span.operator));
+                        } else {
+                            let may_raise = Self::binop_may_raise(*op);
+                            if may_raise {
+                                self.emit_operation_line(span.operator);
+                            }
+                            self.emit(Instruction::BinOp(result, *op, lhs_var, rhs_var));
+                            if may_raise {
+                                self.branch_on_pending_exception();
+                            }
                         }
                         Ok(result)
                     }
                 }
             }
 
-            ast::Expr::UnaryOp(op, operand, _) => {
+            ast::Expr::UnaryOp(op, operand, span) => {
                 let operand_var = self.lower_expr(operand, false)?;
                 let result = self.fresh_var();
-                self.emit_unaryop(result, *op, operand_var);
-                if matches!(op, ast::UnaryOp::Pos) {
+                if let Some(operation) = ArithmeticOp::from_unary(*op, operand_var) {
+                    self.emit_arithmetic(result, operation, self.operation_line(*span));
+                } else {
+                    self.emit_operation_line(*span);
+                    self.emit(Instruction::UnaryOp(result, *op, operand_var));
                     self.branch_on_pending_exception();
                 }
                 Ok(result)
@@ -405,10 +415,11 @@ impl IrBuilder {
                 }
             }
 
-            ast::Expr::Send(pid_expr, msg_expr, _) => {
+            ast::Expr::Send(pid_expr, msg_expr, span) => {
                 let pid = self.lower_expr(pid_expr, false)?;
                 let msg = self.lower_expr(msg_expr, false)?;
                 let result = self.fresh_var();
+                self.emit_operation_line(span.operator);
                 self.emit(Instruction::Send(result, pid, msg));
                 self.branch_on_pending_exception();
                 Ok(result)
@@ -431,7 +442,7 @@ impl IrBuilder {
             // `begin ... end` is not a scope: its bindings stay for later code.
             ast::Expr::Block(exprs, _) => self.lower_body(exprs, is_tail),
 
-            ast::Expr::Binary(segments, _) => self.lower_expr_binary(segments),
+            ast::Expr::Binary(segments, span) => self.lower_expr_binary(segments, *span),
 
             ast::Expr::Map(fields, _span) => {
                 // Allocate a map: lower each key-value pair, then call MakeMap
@@ -449,7 +460,7 @@ impl IrBuilder {
                 Ok(result)
             }
 
-            ast::Expr::MapUpdate(base_expr, fields, _span) => {
+            ast::Expr::MapUpdate(base_expr, fields, span) => {
                 // Lower the base map and every key and value first, as on
                 // BEAM: a value's effects happen even when the update then
                 // fails with badmap or badkey. Then apply each field.
@@ -462,6 +473,9 @@ impl IrBuilder {
                     let k = self.lower_expr(&field.key, false)?;
                     let v = self.lower_expr(&field.value, false)?;
                     updates.push((field.op, k, v));
+                }
+                if !updates.is_empty() {
+                    self.emit_operation_line(span.operator);
                 }
                 for (op, k, v) in updates {
                     let new_map = self.fresh_var();
@@ -1075,9 +1089,10 @@ impl IrBuilder {
     /// Lower binary construction to IR.
     /// Evaluates segments, computes total size, allocates binary, writes segments.
     /// All offsets and sizes are tracked in BITS throughout.
-    pub(super) fn lower_expr_binary(
+    fn lower_expr_binary(
         &mut self,
         segments: &[ast::BinSegment<ast::Expr>],
+        span: Span,
     ) -> Result<VarId, LowerError> {
         // Phase 1a: evaluate every segment value and size, left to right and
         // value before size, before checking any segment. BEAM only builds
@@ -1107,6 +1122,9 @@ impl IrBuilder {
                 _ => None,
             };
             operands.push((values, size));
+        }
+        if !segments.is_empty() {
+            self.emit_operation_line(span);
         }
 
         // Phase 1b: check each segment and compute its total_bits.

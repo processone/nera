@@ -329,6 +329,22 @@ impl IrBuilder {
         }
     }
 
+    fn operation_line(&self, span: Span) -> u32 {
+        // Guard failures do not escape, so they need not update the frame.
+        if self.evaluation_context == EvaluationContext::Guard {
+            0
+        } else {
+            self.span_line(span)
+        }
+    }
+
+    fn emit_operation_line(&mut self, span: Span) {
+        let line = self.operation_line(span);
+        if line != 0 {
+            self.emit(Instruction::SetLine(line));
+        }
+    }
+
     /// Lower an AST module to IR. Returns the IR module and the (possibly
     /// extended) atom name map — lowering may intern new atoms (e.g.
     /// `case_clause`, `if_clause`) that the code generator needs.
@@ -609,21 +625,13 @@ impl IrBuilder {
 
     pub fn emit_binop(&mut self, result: VarId, op: ast::BinOp, lhs: VarId, rhs: VarId) {
         if let Some(operation) = ArithmeticOp::from_binary(op, lhs, rhs) {
-            self.emit_arithmetic(result, operation);
+            self.emit_arithmetic(result, operation, 0);
         } else {
             self.emit(Instruction::BinOp(result, op, lhs, rhs));
         }
     }
 
-    pub fn emit_unaryop(&mut self, result: VarId, op: ast::UnaryOp, operand: VarId) {
-        if let Some(operation) = ArithmeticOp::from_unary(op, operand) {
-            self.emit_arithmetic(result, operation);
-        } else {
-            self.emit(Instruction::UnaryOp(result, op, operand));
-        }
-    }
-
-    fn emit_arithmetic(&mut self, result: VarId, operation: ArithmeticOp) {
+    fn emit_arithmetic(&mut self, result: VarId, operation: ArithmeticOp, line: u32) {
         let failure = self.try_exception_targets.last().copied()
             .map_or(FailureDestination::Propagate, FailureDestination::Block);
         let context = match (self.evaluation_context, failure) {
@@ -633,7 +641,7 @@ impl IrBuilder {
         let id = OperationId(self.next_operation);
         self.next_operation += 1;
         self.current_instructions.push(Instruction::Arithmetic(ArithmeticSite {
-            id, result: Some(result), operation, context, failure,
+            id, result: Some(result), operation, context, failure, line,
         }));
     }
 

@@ -34,41 +34,7 @@ pub(crate) fn in_span(offset: usize, span: Span) -> bool {
 
 /// Extract the span from an expression node.
 pub(crate) fn expr_span(expr: &ast::Expr) -> Span {
-    match expr {
-        ast::Expr::Integer(_, s) | ast::Expr::BigInteger(_, s) => *s,
-        ast::Expr::Float(_, s) => *s,
-        ast::Expr::Atom(_, s) => *s,
-        ast::Expr::String(_, s) => *s,
-        ast::Expr::Variable(_, s) => *s,
-        ast::Expr::Tuple(_, s) => *s,
-        ast::Expr::Nil(s) => *s,
-        ast::Expr::Cons(_, _, s) => *s,
-        ast::Expr::Binary(_, s) => *s,
-        ast::Expr::UnaryOp(_, _, s) => *s,
-        ast::Expr::BinOp(_, _, _, s) => *s,
-        ast::Expr::Match(_, _, s) => *s,
-        ast::Expr::Call(_, _, s) => *s,
-        ast::Expr::Send(_, _, s) => *s,
-        ast::Expr::Case(_, _, s) => *s,
-        ast::Expr::If(_, s) => *s,
-        ast::Expr::Receive(_, _, s) => *s,
-        ast::Expr::Fun(_, _, s) => *s,
-        ast::Expr::FunRef(_, s) => *s,
-        ast::Expr::Block(_, s) => *s,
-        ast::Expr::Throw(_, s) => *s,
-        ast::Expr::Catch(_, s) => *s,
-        ast::Expr::Try { span, .. } => *span,
-        ast::Expr::Map(_, s) => *s,
-        ast::Expr::MapUpdate(_, _, s) => *s,
-        ast::Expr::ListComp(_, _, s) => *s,
-        ast::Expr::BinComp(_, _, s) => *s,
-        ast::Expr::RecordCreate { span, .. } => *span,
-        ast::Expr::RecordUpdate { span, .. } => *span,
-        ast::Expr::RecordAccess { span, .. } => *span,
-        ast::Expr::RecordIndex { span, .. } => *span,
-        ast::Expr::Maybe { span, .. } => *span,
-        ast::Expr::MacroCall { span, .. } => *span,
-    }
+    expr.span()
 }
 
 /// Check if the cursor is on an `-include("...")` or `-include_lib("...")` directive.

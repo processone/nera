@@ -179,6 +179,7 @@ fn exceptional_backedges_check_reductions_before_the_raising_instruction() {
                 operation: ArithmeticOp::Add(VarId(0), VarId(2)),
                 context: EvaluationContext::Try,
                 failure: FailureDestination::Block(BlockId(0)),
+                line: 0,
             }),
             Instruction::Arithmetic(ArithmeticSite {
                 id: OperationId(1),
@@ -186,6 +187,7 @@ fn exceptional_backedges_check_reductions_before_the_raising_instruction() {
                 operation: ArithmeticOp::Negate(VarId(0)),
                 context: EvaluationContext::Try,
                 failure: FailureDestination::Block(BlockId(0)),
+                line: 0,
             }),
         ];
         body.extend(suffix);
@@ -276,6 +278,7 @@ fn exceptional_backedges_preserve_pending_landing_pad_prefixes() {
                         operation: ArithmeticOp::Add(VarId(0), VarId(1)),
                         context: EvaluationContext::Try,
                         failure: FailureDestination::Block(BlockId(2)),
+                        line: 0,
                     }),
                     Instruction::Arithmetic(ArithmeticSite {
                         id: OperationId(1),
@@ -283,6 +286,7 @@ fn exceptional_backedges_preserve_pending_landing_pad_prefixes() {
                         operation: ArithmeticOp::Negate(VarId(0)),
                         context: EvaluationContext::Try,
                         failure: FailureDestination::Block(BlockId(2)),
+                        line: 0,
                     }),
                 ],
                 Terminator::Return(VarId(0)),

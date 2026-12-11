@@ -111,6 +111,8 @@ pub struct ArithmeticSite {
     pub operation: ArithmeticOp,
     pub context: EvaluationContext,
     pub failure: FailureDestination,
+    /// Line to record before a runtime fallback; zero leaves the frame alone.
+    pub line: u32,
 }
 
 #[derive(Debug, Clone)]

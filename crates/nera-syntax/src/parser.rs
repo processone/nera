@@ -1242,12 +1242,13 @@ impl<'src> Parser<'src> {
 
             let rhs = self.parse_expr_bp(right_bp)?;
             let span = expr_span(&lhs).merge(expr_span(&rhs));
+            let infix = InfixSpan { expression: span, operator: op_span };
 
             lhs = match op_info.kind {
                 InfixKind::BinOp(op) => {
-                    Expr::BinOp(op, Box::new(lhs), Box::new(rhs), span)
+                    Expr::BinOp(op, Box::new(lhs), Box::new(rhs), infix)
                 }
-                InfixKind::Send => Expr::Send(Box::new(lhs), Box::new(rhs), span),
+                InfixKind::Send => Expr::Send(Box::new(lhs), Box::new(rhs), infix),
                 InfixKind::Match => {
                     // lhs must be convertible to a pattern.
                     let pat = self.expr_to_pattern(lhs, op_span)?;
@@ -1359,13 +1360,14 @@ impl<'src> Parser<'src> {
             let next_tok = &self.tokens[self.pos + 1].0;
             if *next_tok == Token::LBrace {
                 // Map update: Expr#{...}
+                let operator = self.current_span();
                 self.advance(); // consume #
                 self.advance(); // consume {
                 let fields = self.parse_map_update_fields()?;
                 self.expect(&Token::RBrace)?;
                 let end = self.prev_span();
-                let span = expr_span(&expr).merge(end);
-                expr = Expr::MapUpdate(Box::new(expr), fields, span);
+                let expression = expr_span(&expr).merge(end);
+                expr = Expr::MapUpdate(Box::new(expr), fields, InfixSpan { expression, operator });
             } else if *next_tok == Token::Atom
                 || *next_tok == Token::QuotedAtom
                 || self.is_keyword_atom(next_tok)
@@ -2542,7 +2544,7 @@ impl<'src> Parser<'src> {
             Expr::BinOp(BinOp::ListAppend, lhs, rhs, span) => {
                 let lhs_pat = self.expr_to_pattern(*lhs, err_span)?;
                 let rhs_pat = self.expr_to_pattern(*rhs, err_span)?;
-                Ok(Pattern::Concat(Box::new(lhs_pat), Box::new(rhs_pat), span))
+                Ok(Pattern::Concat(Box::new(lhs_pat), Box::new(rhs_pat), span.expression))
             }
             Expr::Match(lhs_pat, rhs_expr, span) => {
                 // Alias pattern appearing inside an outer pattern, e.g.
@@ -3733,42 +3735,7 @@ fn unary_plus_expr(operand: Expr, span: Span) -> Expr {
 }
 
 fn expr_span(expr: &Expr) -> Span {
-    match expr {
-        Expr::Integer(_, s)
-        | Expr::BigInteger(_, s)
-        | Expr::Float(_, s)
-        | Expr::Atom(_, s)
-        | Expr::String(_, s)
-        | Expr::Nil(s)
-        | Expr::Variable(_, s)
-        | Expr::Tuple(_, s)
-        | Expr::Cons(_, _, s)
-        | Expr::BinOp(_, _, _, s)
-        | Expr::UnaryOp(_, _, s)
-        | Expr::Match(_, _, s)
-        | Expr::Case(_, _, s)
-        | Expr::If(_, s)
-        | Expr::Receive(_, _, s)
-        | Expr::Call(_, _, s)
-        | Expr::Send(_, _, s)
-        | Expr::Block(_, s)
-        | Expr::Binary(_, s)
-        | Expr::Map(_, s)
-        | Expr::MapUpdate(_, _, s)
-        | Expr::ListComp(_, _, s)
-        | Expr::BinComp(_, _, s)
-        | Expr::Throw(_, s)
-        | Expr::Catch(_, s)
-        | Expr::Fun(_, _, s)
-        | Expr::FunRef(_, s) => *s,
-        Expr::Try { span, .. }
-        | Expr::RecordCreate { span, .. }
-        | Expr::RecordUpdate { span, .. }
-        | Expr::RecordAccess { span, .. }
-        | Expr::RecordIndex { span, .. }
-        | Expr::Maybe { span, .. }
-        | Expr::MacroCall { span, .. } => *span,
-    }
+    expr.span()
 }
 
 pub fn pattern_span(pat: &Pattern) -> Span {

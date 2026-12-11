@@ -10,7 +10,7 @@ use cranelift_object::ObjectModule;
 
 use nera_ir::ir::{ArithmeticOp, FailureDestination, CallTarget, Instruction, Literal, VarId};
 use crate::term_layout::*;
-use super::ffi_emit::SegmentSizeKind;
+use super::ffi_emit::{ArithmeticFailure, SegmentSizeKind};
 use super::{ModuleContext, declare_runtime_func,
             declare_tuple_element,
             FuncTranslator, TranslateError};
@@ -43,10 +43,13 @@ impl FuncTranslator {
         let is_try_protected = protected_result.is_some_and(|v| self.current_try_protected_values.contains(v));
         match inst {
             Instruction::Arithmetic(site) => {
-                let failure = match site.failure {
-                    FailureDestination::Propagate => None,
-                    FailureDestination::Block(target) => Some(*self.current_blocks.get(&target)
-                        .ok_or_else(|| TranslateError::Module("missing arithmetic failure destination".into()))?),
+                let failure = ArithmeticFailure {
+                    target: match site.failure {
+                        FailureDestination::Propagate => None,
+                        FailureDestination::Block(target) => Some(*self.current_blocks.get(&target)
+                            .ok_or_else(|| TranslateError::Module("missing arithmetic failure destination".into()))?),
+                    },
+                    line: site.line,
                 };
                 let operands: Vec<_> = site.operation.operands().iter()
                     .map(|v| builder.use_var(var_map[v])).collect();
@@ -1566,7 +1569,7 @@ impl FuncTranslator {
             }
 
             Instruction::SetLine(line) => {
-                self.emit_set_line(module, builder, ctx_var, *line)?;
+                self.emit_set_line(builder, ctx_var, *line);
             }
 
             Instruction::MakeMap(result, pairs) => {

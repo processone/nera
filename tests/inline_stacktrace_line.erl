@@ -1,0 +1,101 @@
+%% EXPECT: inline_stacktrace_line_ok
+%% Inline runtime errors name the operation, not an earlier call, operand,
+%% or function that used the frame slot. Run this same fixture on BEAM.
+-module(inline_stacktrace_line).
+-export([test/0, add/1]).
+
+test() ->
+    ok = check_add(),
+    ok = check_divide(),
+    ok = check_negate(),
+    ok = check_short_circuit(),
+    ok = check_association(),
+    ok = check_exact_update(),
+    ok = check_send(),
+    ok = check_binary(),
+    io:format("inline_stacktrace_line_ok~n"),
+    ok.
+
+check_add() ->
+    %% Exercise the same stack depth first with a frame that records a call line.
+    bad_operand = caught_value(fun warm_frame/1, bad_operand),
+    Line = ?LINE + 5,
+    ok = caught(fun add/1, bad_operand, add, badarith, Line).
+
+add(X) ->
+    X
+    + 1.
+
+check_divide() ->
+    caught(fun divide/1, 0, divide, badarith, ?LINE + 4).
+
+divide(X) ->
+    1
+    div id(X).
+
+check_negate() ->
+    caught(fun negate/1, bad_operand, negate, badarith, ?LINE + 3).
+
+negate(X) ->
+    -
+        id(X).
+
+check_short_circuit() ->
+    caught(fun short_circuit/1, bad_operand, short_circuit, {badarg, bad_operand}, ?LINE + 4).
+
+short_circuit(X) ->
+    X
+    andalso true.
+
+check_association() ->
+    caught(fun associate/1, bad_operand, associate, {badmap, bad_operand}, ?LINE + 4).
+
+associate(X) ->
+    X
+    #{key =>
+        id(1)}.
+
+check_exact_update() ->
+    caught(fun exact_update/1, #{}, exact_update, {badkey, key}, ?LINE + 3).
+
+exact_update(X) ->
+    X#{key :=
+        id(1)}.
+
+check_send() ->
+    caught(fun send_message/1, 42, send_message, badarg, ?LINE + 4).
+
+send_message(X) ->
+    X
+    ! {message,
+       id(1)}.
+
+check_binary() ->
+    caught(fun construct/1, bad_operand, construct, badarg, ?LINE + 3).
+
+construct(X) ->
+    <<1,
+      (id(X)):8>>.
+
+caught(F, Arg, Name, Reason, Line) ->
+    try F(Arg) of
+        Value -> error({expected_error, Name, Reason, Value})
+    catch error:Reason:Stack ->
+        %% BEAM can include an erlang operator frame before the function.
+        {?MODULE, Name, 1, Info} = lists:keyfind(?MODULE, 1, Stack),
+        case lists:keyfind(line, 1, Info) of
+            {line, Line} -> ok;
+            Actual -> error({wrong_operation_line, Name, Line, Actual})
+        end
+    end.
+
+caught_value(F, Arg) ->
+    try F(Arg)
+    catch error:Reason -> error({unexpected_error, Reason})
+    end.
+
+warm_frame(X) ->
+    id(X),
+    X.
+
+id(X) -> X.
