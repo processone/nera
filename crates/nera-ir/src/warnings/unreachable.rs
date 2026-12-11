@@ -345,7 +345,7 @@ pub(super) fn is_catch_all(pat: &Pattern, scope: &HashSet<AtomId>) -> bool {
     }
 }
 
-/// The exception classes a catch clause matches.
+/// Class coverage for catch-clause reachability diagnostics.
 #[derive(Clone, Copy, PartialEq)]
 enum Classes {
     /// `_` or a fresh variable.
@@ -354,6 +354,8 @@ enum Classes {
     Throw,
     Error,
     Exit,
+    /// Cannot catch a real exception, but can shadow an identical class head.
+    OtherAtom(AtomId),
     /// A bound name: one class, known only at run time.
     Bound,
 }
@@ -373,6 +375,7 @@ fn catch_classes(
         ast::CatchClass::Throw => Classes::Throw,
         ast::CatchClass::Error => Classes::Error,
         ast::CatchClass::Exit => Classes::Exit,
+        ast::CatchClass::OtherAtom(id, _) => Classes::OtherAtom(*id),
     }
 }
 

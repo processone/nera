@@ -3161,8 +3161,6 @@ impl<'src> Parser<'src> {
     fn parse_catch_clause(&mut self) -> Result<CatchClause, ParseError> {
         let start = self.current_span();
 
-        // Parse the exception class (optional: defaults to throw)
-        // Form: `throw:Pattern`, `error:Pattern`, `exit:Pattern`, `_:Pattern`
         let class = self.parse_catch_class()?;
 
         let pattern = self.parse_pattern()?;
@@ -3196,77 +3194,31 @@ impl<'src> Parser<'src> {
         })
     }
 
-    /// Parse the exception class prefix of a catch clause.
-    /// Looks for `throw:`, `error:`, `exit:`, `Var:`, or `_:`.
-    /// If no class prefix, defaults to `throw`.
+    /// An atom or variable followed by `:` is the class, not the reason.
+    /// A clause without a class prefix defaults to `throw`.
     fn parse_catch_class(&mut self) -> Result<CatchClass, ParseError> {
-        // Try to identify if there's a `Class:` prefix by looking ahead.
-        // We need: (atom_or_var) followed by `:` (not `:=` or `::`)
-        let saved_pos = self.pos;
-
-        let current = if !self.at_end() { Some(self.tokens[self.pos].0.clone()) } else { None };
-        let class_result = match current {
-            Some(Token::KwThrow) => {
-                self.advance();
-                if self.eat(&Token::Colon) {
-                    Some(CatchClass::Throw)
-                } else {
-                    None // Not a class prefix, backtrack
-                }
-            }
-            Some(Token::Atom | Token::QuotedAtom) => {
-                let quoted = matches!(current, Some(Token::QuotedAtom));
-                self.advance();
-                if self.eat(&Token::Colon) {
-                    let raw = self.slice_at(saved_pos);
-                    let text = if quoted {
-                        unescape(&raw[1..raw.len() - 1])
-                    } else {
-                        raw.to_owned()
-                    };
-                    match text.as_str() {
-                        "error" => Some(CatchClass::Error),
-                        "exit" => Some(CatchClass::Exit),
-                        "throw" => Some(CatchClass::Throw),
-                        _ if quoted => None,
-                        _ => {
-                            // Treat as a variable-like class binding
-                            let id = self.intern(&text);
-                            Some(CatchClass::Variable(id, self.tokens[saved_pos].1))
-                        }
-                    }
-                } else {
-                    None // Not a class prefix, backtrack
-                }
-            }
-            Some(Token::Variable) => {
-                let name = self.slice_at(self.pos).to_owned();
-                self.advance();
-                if self.eat(&Token::Colon) {
-                    if name == "_" {
-                        // Wildcard class — match any class. We use a variable
-                        // that will be ignored during pattern matching.
-                        let id = self.intern("_");
-                        Some(CatchClass::Variable(id, self.tokens[saved_pos].1))
-                    } else {
-                        let id = self.intern(&name);
-                        Some(CatchClass::Variable(id, self.tokens[saved_pos].1))
-                    }
-                } else {
-                    None // Not a class prefix, backtrack
-                }
-            }
-            _ => None,
-        };
-
-        match class_result {
-            Some(class) => Ok(class),
-            None => {
-                // No class prefix found, restore position and default to 'throw'
-                self.pos = saved_pos;
-                Ok(CatchClass::Throw)
-            }
+        if !matches!(self.tokens.get(self.pos + 1), Some((Token::Colon, _))) {
+            return Ok(CatchClass::Throw);
         }
+
+        let span = self.current_span();
+        let class = if self.check(&Token::Variable) {
+            let name = self.slice_at(self.pos).to_owned();
+            self.advance();
+            CatchClass::Variable(self.intern(&name), span)
+        } else if self.check_atom_or_keyword() {
+            let atom = self.expect_atom_name()?;
+            match self.resolve(atom) {
+                Some("throw") => CatchClass::Throw,
+                Some("error") => CatchClass::Error,
+                Some("exit") => CatchClass::Exit,
+                _ => CatchClass::OtherAtom(atom, span),
+            }
+        } else {
+            return Ok(CatchClass::Throw);
+        };
+        self.expect(&Token::Colon)?;
+        Ok(class)
     }
 
     // ── Map expression parsing ──────────────────────────────────────
