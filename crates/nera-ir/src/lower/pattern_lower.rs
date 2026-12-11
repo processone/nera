@@ -565,8 +565,8 @@ impl IrBuilder {
 
     /// Desugar `Pattern::Record` into `Pattern::Tuple` recursively.
     ///
-    /// `#person{name = N}` → `{person, N, _}` where unspecified fields become
-    /// wildcards, and the first element is the record tag atom.
+    /// Unspecified fields use the `_ = Pattern` field, if any, or match anything.
+    /// The first element is the record tag atom.
     ///
     /// A record with no definition is an `UndefinedRecord` error located at
     /// that record pattern, so the result never contains `Pattern::Record`.
@@ -574,19 +574,18 @@ impl IrBuilder {
         Ok(match pat {
             ast::Pattern::Record { record_name, fields, span } => {
                 let rec_def = self.record_def(*record_name, *span)?;
-                // Build field_name -> pattern map
-                let field_map: HashMap<AtomId, &ast::Pattern> = fields.iter()
-                    .map(|f| (f.field_name, &f.pattern))
+                let field_map: HashMap<AtomId, &ast::Pattern> = fields
+                    .iter()
+                    .filter_map(|f| f.field_name.map(|name| (name, &f.pattern)))
                     .collect();
+                let wildcard = fields.iter().find(|f| f.field_name.is_none()).map(|f| &f.pattern);
 
                 let mut tuple_elems = Vec::with_capacity(rec_def.fields.len() + 1);
                 // Element 0: match the record tag
                 tuple_elems.push(ast::Pattern::Atom(*record_name, *span));
 
-                // For each field: if pattern specified → use it (recursively desugar),
-                // else → wildcard
                 for field_def in &rec_def.fields {
-                    if let Some(sub_pat) = field_map.get(&field_def.name) {
+                    if let Some(sub_pat) = field_map.get(&field_def.name).copied().or(wildcard) {
                         tuple_elems.push(self.desugar_record_pattern(sub_pat)?);
                     } else {
                         tuple_elems.push(ast::Pattern::Wildcard(*span));

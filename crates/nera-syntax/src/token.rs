@@ -189,6 +189,8 @@ pub enum Token {
     Arrow,
     #[token("<-")]
     LArrow,
+    #[token("<:-")]
+    StrictLArrow,
     #[token("<=")]
     BinLArrow,
     #[token("++")]
@@ -233,6 +235,10 @@ pub enum Token {
     Semicolon,
     #[token(".")]
     Dot,
+    #[token("..")]
+    DotDot,
+    #[token("...")]
+    Ellipsis,
     #[token(":")]
     Colon,
     #[token("||")]
@@ -391,6 +397,7 @@ impl Token {
             Token::ColonEq => "':='",
             Token::Arrow => "'->'",
             Token::LArrow => "'<-'",
+            Token::StrictLArrow => "'<:-'",
             Token::BinLArrow => "'<='",
             Token::PlusPlus => "'++'",
             Token::MinusMinus => "'--'",
@@ -411,6 +418,8 @@ impl Token {
             Token::Comma => "','",
             Token::Semicolon => "';'",
             Token::Dot => "'.'",
+            Token::DotDot => "'..'",
+            Token::Ellipsis => "'...'",
             Token::Colon => "':'",
             Token::DoublePipe => "'||'",
             Token::Pipe => "'|'",

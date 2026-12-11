@@ -11,7 +11,13 @@ use super::{IrBuilder, LowerError};
 /// are the comprehension's own expressions: branch exports find them by
 /// address.
 type GeneratorGroup<'a> = (ast::Pattern, &'a ast::Expr, Vec<&'a ast::Expr>);
-type QualifierGroups<'a> = (Vec<GeneratorGroup<'a>>, Vec<bool>);
+type QualifierGroups<'a> = (Vec<GeneratorGroup<'a>>, Vec<GeneratorKind>);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GeneratorKind {
+    List(ast::ListGeneratorMode),
+    Binary,
+}
 
 impl IrBuilder {
     /// Lower either comprehension form with tail-recursive auxiliary helpers.
@@ -42,7 +48,8 @@ impl IrBuilder {
     /// an improper tail) raises `error({bad_generator, IterK})`, as on BEAM;
     /// so does a binary generator's source that is not a bitstring. A filter
     /// that is not a guard test and returns neither `true` nor `false` raises
-    /// `error({bad_filter, Value})`.
+    /// `error({bad_filter, Value})`. A strict list generator raises
+    /// `error({badmatch, Element})` instead of skipping a nonmatching element.
     pub(super) fn lower_comprehension(
         &mut self,
         body_expr: &ast::Expr,
@@ -60,7 +67,7 @@ impl IrBuilder {
         }
 
         // ── 1. Split qualifiers into generator groups ──
-        let (groups, bin_flags) = Self::split_lc_qualifiers(qualifiers)?;
+        let (groups, kinds) = Self::split_lc_qualifiers(qualifiers)?;
         let n = groups.len();
 
         // ── 2. Evaluate outermost source expression in enclosing scope ──
@@ -101,7 +108,7 @@ impl IrBuilder {
                 self.next_block = 0;
                 self.scopes = vec![HashMap::new()];
             }
-            self.build_lc_helper(k, n, &groups, &helpers, &captured_vars, body_expr, finalize_as_binary, &bin_flags, &mut filter_bindings)?;
+            self.build_lc_helper(k, n, &groups, &helpers, &captured_vars, body_expr, finalize_as_binary, &kinds, &mut filter_bindings)?;
         }
 
         self.restore_state(saved);
@@ -236,25 +243,25 @@ impl IrBuilder {
     /// Each group: (pattern, source_expr, [filter_exprs]).
     /// Keep binary patterns intact: their sizes and segment boundaries define
     /// how much source each iteration consumes.
-    /// Returns (groups, bin_gen_flags).
-    pub(super) fn split_lc_qualifiers(
+    /// Returns the groups and their corresponding generator kinds.
+    fn split_lc_qualifiers(
         qualifiers: &[ast::LcQualifier],
     ) -> Result<QualifierGroups<'_>, LowerError> {
         let mut groups: Vec<GeneratorGroup<'_>> = Vec::new();
-        let mut bin_flags: Vec<bool> = Vec::new();
+        let mut kinds = Vec::new();
 
         for q in qualifiers {
             match q {
-                ast::LcQualifier::Generator(pat, expr, _) => {
+                ast::LcQualifier::Generator(pat, expr, generator) => {
                     groups.push((pat.clone(), expr.as_ref(), Vec::new()));
-                    bin_flags.push(false);
+                    kinds.push(GeneratorKind::List(generator.mode));
                 }
                 ast::LcQualifier::BinGenerator(pat, expr, _) => {
                     // Every field is sized: lower_module rejected unsized
                     // `<=` fields before lowering any function, so this
                     // generator always advances its cursor.
                     groups.push((pat.clone(), expr.as_ref(), Vec::new()));
-                    bin_flags.push(true);
+                    kinds.push(GeneratorKind::Binary);
                 }
                 ast::LcQualifier::Filter(expr, _) => {
                     if let Some(last) = groups.last_mut() {
@@ -270,7 +277,7 @@ impl IrBuilder {
                 None,
             ));
         }
-        Ok((groups, bin_flags))
+        Ok((groups, kinds))
     }
 
     /// Capture expression reads before the generator that shadows their name.
@@ -360,7 +367,7 @@ impl IrBuilder {
     /// helper (k==0) reaches the nil case, it reverses the accumulator via
     /// `lists:reverse/1`.
     #[expect(clippy::too_many_arguments, reason = "Explicit compiler state and continuation operands are kept aligned with the existing lowering interface")]
-    pub(super) fn build_lc_helper(
+    fn build_lc_helper(
         &mut self,
         k: usize,
         n: usize,
@@ -369,10 +376,12 @@ impl IrBuilder {
         captured_vars: &[(AtomId, VarId)],
         body_expr: &ast::Expr,
         finalize_as_binary: bool,
-        bin_gen_flags: &[bool],
+        generator_kinds: &[GeneratorKind],
         filter_bindings: &mut Vec<Vec<AtomId>>,
     ) -> Result<(), LowerError> {
         let (helper_name_id, ref helper_mangled) = helpers[k];
+        let kind = generator_kinds[k];
+        let binary = kind == GeneratorKind::Binary;
         // Each helper is its own function. Deferred tails recorded while
         // building the previous helper name that helper's variables.
         self.match_contexts.clear();
@@ -459,7 +468,7 @@ impl IrBuilder {
 
         let head_var = self.fresh_var();
         let tail_var = self.fresh_var();
-        if !bin_gen_flags[k] {
+        if !binary {
             self.emit(Instruction::ListHead(head_var, iter_param));
             self.emit(Instruction::ListTail(tail_var, iter_param));
         }
@@ -479,10 +488,10 @@ impl IrBuilder {
         let generator_match_contexts = self.match_contexts.clone();
 
         // Validate this generator before destructuring, filtering or evaluating
-        // its body. A mismatch skips the element with the accumulator unchanged.
+        // its body.
         let dispatch_block = self.current_block_id.expect("cons block is open");
         let matched_block = self.fresh_block_with_id();
-        let pattern_skip_block = self.fresh_block_with_id();
+        let mismatch_block = self.fresh_block_with_id();
         self.close_current_block();
         self.start_block(matched_block);
 
@@ -490,11 +499,11 @@ impl IrBuilder {
         let generator_pattern = self.desugar_record_pattern(&groups[k].0)?;
         // Binary-prefix matching defines these placeholders directly. Do not
         // materialize and extract the same prefix again in the innermost body.
-        self.bind_generator_pattern(&generator_pattern, head_var, bin_gen_flags[k]);
+        self.bind_generator_pattern(&generator_pattern, head_var, binary);
         // Direct binary matching writes only these destination placeholders.
         // Keep them, but not later filter/body bindings, when compiling the
         // match. Key and size reads still use generator_inputs above.
-        let (generator_scopes, generator_match_contexts) = if bin_gen_flags[k] {
+        let (generator_scopes, generator_match_contexts) = if binary {
             (self.scopes.clone(), self.match_contexts.clone())
         } else {
             (generator_scopes, generator_match_contexts)
@@ -635,13 +644,17 @@ impl IrBuilder {
             self.close_current_block();
         }
 
-        self.start_block(pattern_skip_block);
-        let skip_args = build_self_args(
-            &tail_params, &head_params, &env_params, tail_var, acc_param,
-        );
-        self.set_terminator(Terminator::TailCall(
-            CallTarget::Local(helper_name_id), skip_args,
-        ));
+        self.start_block(mismatch_block);
+        if kind == GeneratorKind::List(ast::ListGeneratorMode::Strict) {
+            self.finish_generator_error("badmatch", head_var);
+        } else {
+            let skip_args = build_self_args(
+                &tail_params, &head_params, &env_params, tail_var, acc_param,
+            );
+            self.set_terminator(Terminator::TailCall(
+                CallTarget::Local(helper_name_id), skip_args,
+            ));
+        }
         self.close_current_block();
 
         // Generator variables introduce a fresh scope: unlike ordinary match
@@ -651,11 +664,11 @@ impl IrBuilder {
         self.scopes = generator_scopes;
         self.match_contexts = generator_match_contexts;
         let match_entry = self.with_pattern_inputs(generator_inputs, |builder| {
-            if bin_gen_flags[k] {
+            if binary {
                 pattern::compile_binary_generator(
                     builder, iter_param, &generator_pattern,
                     ((k + 1 < n).then_some(head_var), tail_var),
-                    matched_block, pattern_skip_block, nil_block,
+                    matched_block, mismatch_block, nil_block,
                 )
             } else {
                 let clause = MatchClause {
@@ -663,7 +676,7 @@ impl IrBuilder {
                     guard: None,
                     body_block: matched_block,
                 };
-                pattern::compile_match(builder, &[head_var], &[clause], pattern_skip_block)
+                pattern::compile_match(builder, &[head_var], &[clause], mismatch_block)
             }
         });
         self.patch_block_terminator(dispatch_block, Terminator::Jump(match_entry, vec![]));
@@ -675,7 +688,7 @@ impl IrBuilder {
         // bad_generator carrying that term, not exhaustion, as on BEAM.
         self.start_block(entry_block);
         let invalid_block = self.fresh_block_with_id();
-        if bin_gen_flags[k] {
+        if binary {
             let is_bits = self.fresh_var();
             self.emit(Instruction::TypeTest(is_bits, TypeTestKind::IsBitstring, iter_param));
             self.set_terminator(Terminator::Branch(is_bits, cons_block, invalid_block));
@@ -696,13 +709,7 @@ impl IrBuilder {
         }
         self.close_current_block();
         self.start_block(invalid_block);
-        let tag = self.atom_id_for("bad_generator");
-        let tag = self.emit_const(Literal::Atom(tag));
-        let reason = self.fresh_var();
-        self.emit(Instruction::MakeTuple(reason, vec![tag, iter_param]));
-        let result = self.fresh_var();
-        self.emit(Instruction::RaiseException(result, ExceptionClass::Error, reason));
-        self.set_terminator(Terminator::Return(result));
+        self.finish_generator_error("bad_generator", iter_param);
         self.close_current_block();
 
         // ── Package the helper function ──
@@ -730,6 +737,15 @@ impl IrBuilder {
         filter_bindings.push(new_filter_names);
 
         Ok(())
+    }
+    fn finish_generator_error(&mut self, tag: &str, value: VarId) {
+        let tag = self.atom_id_for(tag);
+        let tag = self.emit_const(Literal::Atom(tag));
+        let reason = self.fresh_var();
+        self.emit(Instruction::MakeTuple(reason, vec![tag, value]));
+        let result = self.fresh_var();
+        self.emit(Instruction::RaiseException(result, ExceptionClass::Error, reason));
+        self.set_terminator(Terminator::Return(result));
     }
 
 }

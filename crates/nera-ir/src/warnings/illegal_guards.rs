@@ -395,11 +395,11 @@ fn validate_guard_expr(
             for f in fields {
                 validate_guard_expr(&f.value, atom_names, policy, diagnostics, records);
             }
-            // Comprehension classification must include defaults that creating
-            // this record evaluates, not just the explicit field expressions.
+            // OTP checks the declared defaults of unnamed fields in guard syntax,
+            // even when a wildcard supplies their values at runtime.
             if let Some(definition) = records.and_then(|defs| defs.get(record_name)) {
                 for field in &definition.fields {
-                    if !fields.iter().any(|f| f.field_name == field.name) {
+                    if !fields.iter().any(|f| f.field_name == Some(field.name)) {
                         if let Some(default) = &field.default {
                             validate_guard_expr(default, atom_names, policy, diagnostics, records);
                         }
