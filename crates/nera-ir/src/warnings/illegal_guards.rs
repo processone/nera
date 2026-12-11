@@ -61,22 +61,58 @@ const GUARD_BIFS: &[(&str, &str, u32)] = &[
     ("erlang", "tuple_size", 1),
 ];
 
-/// Check all guards in a function for illegal expressions.
-pub(super) fn check_illegal_guards_fn(
-    func: &ast::Function,
+struct GuardContext<'a> {
+    atom_names: &'a HashMap<AtomId, String>,
+    policy: &'a crate::resolution::ResolutionPolicy,
+    record_def: &'a dyn Fn(AtomId) -> Option<&'a ast::RecordDef>,
+    filter: bool,
+    active_defaults: Vec<(AtomId, AtomId)>,
+}
+
+pub(super) fn check_illegal_guards(
+    module: &ast::Module,
     atom_names: &HashMap<AtomId, String>,
     policy: &crate::resolution::ResolutionPolicy,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
+    let records: HashMap<_, _> = module
+        .records
+        .iter()
+        .map(|record| (record.name, record))
+        .collect();
+    let mut context = GuardContext {
+        atom_names,
+        policy,
+        record_def: &|name| records.get(&name).copied(),
+        filter: false,
+        active_defaults: Vec::new(),
+    };
+    for func in &module.functions {
+        check_illegal_guards_fn(func, &mut context, diagnostics);
+    }
+    for record in &module.records {
+        for field in &record.fields {
+            if let Some(default) = &field.default {
+                check_nested_guards(default, &mut context, diagnostics);
+            }
+        }
+    }
+}
+
+fn check_illegal_guards_fn(
+    func: &ast::Function,
+    context: &mut GuardContext<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
     for clause in &func.clauses {
         if let Some(guard) = &clause.guard {
-            validate_guard(guard, atom_names, policy, diagnostics);
+            validate_guard(guard, context, diagnostics);
         }
     }
     // Also check guards in nested expressions (case, if, receive, try, fun).
     for clause in &func.clauses {
         for expr in &clause.body {
-            check_nested_guards(expr, atom_names, policy, diagnostics);
+            check_nested_guards(expr, context, diagnostics);
         }
     }
 }
@@ -84,43 +120,42 @@ pub(super) fn check_illegal_guards_fn(
 /// Recurse through any expression to find nested guards (case/if/receive/try/fun clauses).
 fn check_nested_guards(
     expr: &ast::Expr,
-    atom_names: &HashMap<AtomId, String>,
-    policy: &crate::resolution::ResolutionPolicy,
+    context: &mut GuardContext<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     match expr {
         ast::Expr::Case(scrutinee, clauses, _) => {
-            check_nested_guards(scrutinee, atom_names, policy, diagnostics);
+            check_nested_guards(scrutinee, context, diagnostics);
             for clause in clauses {
                 if let Some(guard) = &clause.guard {
-                    validate_guard(guard, atom_names, policy, diagnostics);
+                    validate_guard(guard, context, diagnostics);
                 }
                 for e in &clause.body {
-                    check_nested_guards(e, atom_names, policy, diagnostics);
+                    check_nested_guards(e, context, diagnostics);
                 }
             }
         }
         ast::Expr::If(clauses, _) => {
             for clause in clauses {
-                validate_guard(&clause.guard, atom_names, policy, diagnostics);
+                validate_guard(&clause.guard, context, diagnostics);
                 for e in &clause.body {
-                    check_nested_guards(e, atom_names, policy, diagnostics);
+                    check_nested_guards(e, context, diagnostics);
                 }
             }
         }
         ast::Expr::Receive(clauses, after, _) => {
             for clause in clauses {
                 if let Some(guard) = &clause.guard {
-                    validate_guard(guard, atom_names, policy, diagnostics);
+                    validate_guard(guard, context, diagnostics);
                 }
                 for e in &clause.body {
-                    check_nested_guards(e, atom_names, policy, diagnostics);
+                    check_nested_guards(e, context, diagnostics);
                 }
             }
             if let Some(after) = after {
-                check_nested_guards(&after.timeout, atom_names, policy, diagnostics);
+                check_nested_guards(&after.timeout, context, diagnostics);
                 for e in &after.body {
-                    check_nested_guards(e, atom_names, policy, diagnostics);
+                    check_nested_guards(e, context, diagnostics);
                 }
             }
         }
@@ -132,140 +167,140 @@ fn check_nested_guards(
             ..
         } => {
             for e in body {
-                check_nested_guards(e, atom_names, policy, diagnostics);
+                check_nested_guards(e, context, diagnostics);
             }
             for clause in of_clauses {
                 if let Some(guard) = &clause.guard {
-                    validate_guard(guard, atom_names, policy, diagnostics);
+                    validate_guard(guard, context, diagnostics);
                 }
                 for e in &clause.body {
-                    check_nested_guards(e, atom_names, policy, diagnostics);
+                    check_nested_guards(e, context, diagnostics);
                 }
             }
             for clause in catch_clauses {
                 if let Some(guard) = &clause.guard {
-                    validate_guard(guard, atom_names, policy, diagnostics);
+                    validate_guard(guard, context, diagnostics);
                 }
                 for e in &clause.body {
-                    check_nested_guards(e, atom_names, policy, diagnostics);
+                    check_nested_guards(e, context, diagnostics);
                 }
             }
             if let Some(after) = after_body {
                 for e in after {
-                    check_nested_guards(e, atom_names, policy, diagnostics);
+                    check_nested_guards(e, context, diagnostics);
                 }
             }
         }
         ast::Expr::Fun(_, clauses, _) => {
             for clause in clauses {
                 if let Some(guard) = &clause.guard {
-                    validate_guard(guard, atom_names, policy, diagnostics);
+                    validate_guard(guard, context, diagnostics);
                 }
                 for e in &clause.body {
-                    check_nested_guards(e, atom_names, policy, diagnostics);
+                    check_nested_guards(e, context, diagnostics);
                 }
             }
         }
         ast::Expr::Block(exprs, _) => {
             for e in exprs {
-                check_nested_guards(e, atom_names, policy, diagnostics);
+                check_nested_guards(e, context, diagnostics);
             }
         }
         ast::Expr::Match(_, rhs, _) => {
-            check_nested_guards(rhs, atom_names, policy, diagnostics);
+            check_nested_guards(rhs, context, diagnostics);
         }
         ast::Expr::Tuple(exprs, _) => {
             for e in exprs {
-                check_nested_guards(e, atom_names, policy, diagnostics);
+                check_nested_guards(e, context, diagnostics);
             }
         }
         ast::Expr::Cons(hd, tl, _) => {
-            check_nested_guards(hd, atom_names, policy, diagnostics);
-            check_nested_guards(tl, atom_names, policy, diagnostics);
+            check_nested_guards(hd, context, diagnostics);
+            check_nested_guards(tl, context, diagnostics);
         }
         ast::Expr::BinOp(_, lhs, rhs, _) => {
-            check_nested_guards(lhs, atom_names, policy, diagnostics);
-            check_nested_guards(rhs, atom_names, policy, diagnostics);
+            check_nested_guards(lhs, context, diagnostics);
+            check_nested_guards(rhs, context, diagnostics);
         }
         ast::Expr::UnaryOp(_, operand, _) => {
-            check_nested_guards(operand, atom_names, policy, diagnostics);
+            check_nested_guards(operand, context, diagnostics);
         }
         ast::Expr::Call(_, args, _) => {
             for a in args {
-                check_nested_guards(a, atom_names, policy, diagnostics);
+                check_nested_guards(a, context, diagnostics);
             }
         }
         ast::Expr::Send(lhs, rhs, _) => {
-            check_nested_guards(lhs, atom_names, policy, diagnostics);
-            check_nested_guards(rhs, atom_names, policy, diagnostics);
+            check_nested_guards(lhs, context, diagnostics);
+            check_nested_guards(rhs, context, diagnostics);
         }
         ast::Expr::ListComp(expr, qualifiers, _) | ast::Expr::BinComp(expr, qualifiers, _) => {
-            check_nested_guards(expr, atom_names, policy, diagnostics);
+            check_nested_guards(expr, context, diagnostics);
             for q in qualifiers {
                 match q {
                     ast::LcQualifier::Generator(_, e, _)
                     | ast::LcQualifier::BinGenerator(_, e, _) => {
-                        check_nested_guards(e, atom_names, policy, diagnostics);
+                        check_nested_guards(e, context, diagnostics);
                     }
                     ast::LcQualifier::Filter(e, _) => {
-                        check_nested_guards(e, atom_names, policy, diagnostics);
+                        check_nested_guards(e, context, diagnostics);
                     }
                 }
             }
         }
         ast::Expr::Map(fields, _) => {
             for f in fields {
-                check_nested_guards(&f.key, atom_names, policy, diagnostics);
-                check_nested_guards(&f.value, atom_names, policy, diagnostics);
+                check_nested_guards(&f.key, context, diagnostics);
+                check_nested_guards(&f.value, context, diagnostics);
             }
         }
         ast::Expr::MapUpdate(base, fields, _) => {
-            check_nested_guards(base, atom_names, policy, diagnostics);
+            check_nested_guards(base, context, diagnostics);
             for f in fields {
-                check_nested_guards(&f.key, atom_names, policy, diagnostics);
-                check_nested_guards(&f.value, atom_names, policy, diagnostics);
+                check_nested_guards(&f.key, context, diagnostics);
+                check_nested_guards(&f.value, context, diagnostics);
             }
         }
         ast::Expr::Binary(segments, _) => {
             for seg in segments {
-                check_nested_guards(&seg.value, atom_names, policy, diagnostics);
+                check_nested_guards(&seg.value, context, diagnostics);
                 if let Some(size) = &seg.size {
-                    check_nested_guards(size, atom_names, policy, diagnostics);
+                    check_nested_guards(size, context, diagnostics);
                 }
             }
         }
         ast::Expr::Throw(e, _) | ast::Expr::Catch(e, _) => {
-            check_nested_guards(e, atom_names, policy, diagnostics);
+            check_nested_guards(e, context, diagnostics);
         }
         ast::Expr::RecordCreate { fields, .. } => {
             for f in fields {
-                check_nested_guards(&f.value, atom_names, policy, diagnostics);
+                check_nested_guards(&f.value, context, diagnostics);
             }
         }
         ast::Expr::RecordUpdate { base, fields, .. } => {
-            check_nested_guards(base, atom_names, policy, diagnostics);
+            check_nested_guards(base, context, diagnostics);
             for f in fields {
-                check_nested_guards(&f.value, atom_names, policy, diagnostics);
+                check_nested_guards(&f.value, context, diagnostics);
             }
         }
         ast::Expr::RecordAccess { base, .. } => {
-            check_nested_guards(base, atom_names, policy, diagnostics);
+            check_nested_guards(base, context, diagnostics);
         }
         ast::Expr::Maybe { body, else_clauses, .. } => {
             for item in body {
                 match item {
-                    ast::MaybeExpr::Expr(e) => check_nested_guards(e, atom_names, policy, diagnostics),
+                    ast::MaybeExpr::Expr(e) => check_nested_guards(e, context, diagnostics),
                     ast::MaybeExpr::CondMatch(_, e, _) => {
-                        check_nested_guards(e, atom_names, policy, diagnostics);
+                        check_nested_guards(e, context, diagnostics);
                     }
                 }
             }
             for clause in else_clauses {
                 if let Some(guard) = &clause.guard {
-                    validate_guard(guard, atom_names, policy, diagnostics);
+                    validate_guard(guard, context, diagnostics);
                 }
                 for e in &clause.body {
-                    check_nested_guards(e, atom_names, policy, diagnostics);
+                    check_nested_guards(e, context, diagnostics);
                 }
             }
         }
@@ -282,7 +317,7 @@ fn check_nested_guards(
         ast::Expr::MacroCall { args, .. } => {
             if let Some(args) = args {
                 for arg in args {
-                    check_nested_guards(arg, atom_names, policy, diagnostics);
+                    check_nested_guards(arg, context, diagnostics);
                 }
             }
         }
@@ -292,20 +327,19 @@ fn check_nested_guards(
 /// Validate a guard node, dispatching to expression validation.
 fn validate_guard(
     guard: &Guard,
-    atom_names: &HashMap<AtomId, String>,
-    policy: &crate::resolution::ResolutionPolicy,
+    context: &mut GuardContext<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     match guard {
-        Guard::Test(expr) => validate_guard_expr(expr, atom_names, policy, diagnostics, None),
+        Guard::Test(expr) => validate_guard_expr(expr, context, diagnostics),
         Guard::Conjunction(exprs) => {
             for expr in exprs {
-                validate_guard_expr(expr, atom_names, policy, diagnostics, None);
+                validate_guard_expr(expr, context, diagnostics);
             }
         }
         Guard::Disjunction(guards) => {
             for g in guards {
-                validate_guard(g, atom_names, policy, diagnostics);
+                validate_guard(g, context, diagnostics);
             }
         }
     }
@@ -321,17 +355,22 @@ pub(crate) fn is_guard_expr(
     records: &HashMap<AtomId, ast::RecordDef>,
 ) -> bool {
     let mut diagnostics = Vec::new();
-    validate_guard_expr(expr, atom_names, policy, &mut diagnostics, Some(records));
+    let mut context = GuardContext {
+        atom_names,
+        policy,
+        record_def: &|name| records.get(&name),
+        filter: true,
+        active_defaults: Vec::new(),
+    };
+    validate_guard_expr(expr, &mut context, &mut diagnostics);
     diagnostics.is_empty()
 }
 
 /// Validate a single expression in guard position.
 fn validate_guard_expr(
     expr: &ast::Expr,
-    atom_names: &HashMap<AtomId, String>,
-    policy: &crate::resolution::ResolutionPolicy,
+    context: &mut GuardContext<'_>,
     diagnostics: &mut Vec<Diagnostic>,
-    records: Option<&HashMap<AtomId, ast::RecordDef>>,
 ) {
     match expr {
         // Always legal in guards:
@@ -351,90 +390,106 @@ fn validate_guard_expr(
                     emit_illegal_guard_expr(span.expression, diagnostics);
                 }
                 _ => {
-                    validate_guard_expr(lhs, atom_names, policy, diagnostics, records);
-                    validate_guard_expr(rhs, atom_names, policy, diagnostics, records);
+                    validate_guard_expr(lhs, context, diagnostics);
+                    validate_guard_expr(rhs, context, diagnostics);
                 }
             }
         }
         ast::Expr::UnaryOp(_, operand, _) => {
-            validate_guard_expr(operand, atom_names, policy, diagnostics, records);
+            validate_guard_expr(operand, context, diagnostics);
         }
 
         // Tuple, cons, map construction — legal for comparison in guards.
         ast::Expr::Tuple(exprs, _) => {
             for e in exprs {
-                validate_guard_expr(e, atom_names, policy, diagnostics, records);
+                validate_guard_expr(e, context, diagnostics);
             }
         }
         ast::Expr::Cons(hd, tl, _) => {
-            validate_guard_expr(hd, atom_names, policy, diagnostics, records);
-            validate_guard_expr(tl, atom_names, policy, diagnostics, records);
+            validate_guard_expr(hd, context, diagnostics);
+            validate_guard_expr(tl, context, diagnostics);
         }
         ast::Expr::Map(fields, _) => {
             for f in fields {
-                validate_guard_expr(&f.key, atom_names, policy, diagnostics, records);
-                validate_guard_expr(&f.value, atom_names, policy, diagnostics, records);
+                validate_guard_expr(&f.key, context, diagnostics);
+                validate_guard_expr(&f.value, context, diagnostics);
             }
         }
         ast::Expr::MapUpdate(base, fields, _) => {
-            validate_guard_expr(base, atom_names, policy, diagnostics, records);
+            validate_guard_expr(base, context, diagnostics);
             for f in fields {
-                validate_guard_expr(&f.key, atom_names, policy, diagnostics, records);
-                validate_guard_expr(&f.value, atom_names, policy, diagnostics, records);
+                validate_guard_expr(&f.key, context, diagnostics);
+                validate_guard_expr(&f.value, context, diagnostics);
             }
         }
 
         // Record field access and index — legal in guards.
         ast::Expr::RecordAccess { base, .. } => {
-            validate_guard_expr(base, atom_names, policy, diagnostics, records);
+            validate_guard_expr(base, context, diagnostics);
         }
         ast::Expr::RecordIndex { .. } => {}
 
-        // Record creation is guard-safe when its evaluated fields are.
-        ast::Expr::RecordCreate { record_name, fields, .. } => {
+        ast::Expr::RecordCreate {
+            record_name,
+            fields,
+            span,
+        } => {
             for f in fields {
-                validate_guard_expr(&f.value, atom_names, policy, diagnostics, records);
+                validate_guard_expr(&f.value, context, diagnostics);
             }
             // OTP checks the declared defaults of unnamed fields in guard syntax,
             // even when a wildcard supplies their values at runtime.
-            if let Some(definition) = records.and_then(|defs| defs.get(record_name)) {
+            if let Some(definition) = (context.record_def)(*record_name) {
                 for field in &definition.fields {
-                    if !fields.iter().any(|f| f.field_name == Some(field.name)) {
-                        if let Some(default) = &field.default {
-                            validate_guard_expr(default, atom_names, policy, diagnostics, records);
-                        }
+                    let Some(default) = &field.default else { continue };
+                    if fields.iter().any(|f| f.field_name == Some(field.name)) {
+                        continue;
+                    }
+                    let key = (*record_name, field.name);
+                    // A malformed recursive record definition must not recurse
+                    // forever. A nested construction can still override this field.
+                    if context.active_defaults.contains(&key) {
+                        emit_illegal_guard_expr(*span, diagnostics);
+                        continue;
+                    }
+                    let first = diagnostics.len();
+                    context.active_defaults.push(key);
+                    validate_guard_expr(default, context, diagnostics);
+                    context.active_defaults.pop();
+                    // The declaration can be legal outside a guard. Report the
+                    // construction that uses its default in this guard instead.
+                    for diagnostic in &mut diagnostics[first..] {
+                        diagnostic.span = Some(*span);
                     }
                 }
             }
         }
         ast::Expr::RecordUpdate { base, fields, span, .. } => {
-            // OTP classifies comprehension filters before record expansion:
-            // updates are ordinary expressions, even with guard-safe fields.
-            // `Some(records)` selects filter classification; keep the existing
-            // handling of explicit `when` guards unchanged.
-            if records.is_some() {
+            // OTP does not classify record updates as guard expressions in
+            // filters or in declared defaults, even with guard-safe fields.
+            if context.filter || !context.active_defaults.is_empty() {
                 emit_illegal_guard_expr(*span, diagnostics);
                 return;
             }
-            validate_guard_expr(base, atom_names, policy, diagnostics, records);
+            validate_guard_expr(base, context, diagnostics);
             for f in fields {
-                validate_guard_expr(&f.value, atom_names, policy, diagnostics, records);
+                validate_guard_expr(&f.value, context, diagnostics);
             }
         }
 
         // Binary construction — allowed since OTP 26.
         ast::Expr::Binary(segments, _) => {
             for seg in segments {
-                validate_guard_expr(&seg.value, atom_names, policy, diagnostics, records);
+                validate_guard_expr(&seg.value, context, diagnostics);
                 if let Some(size) = &seg.size {
-                    validate_guard_expr(size, atom_names, policy, diagnostics, records);
+                    validate_guard_expr(size, context, diagnostics);
                 }
             }
         }
 
         // Function calls — must be guard BIFs.
         ast::Expr::Call(target, args, span) => {
-            validate_guard_call(target, args, *span, atom_names, policy, diagnostics, records);
+            validate_guard_call(target, args, *span, context, diagnostics);
         }
 
         // Everything else is illegal in guards.
@@ -461,16 +516,14 @@ fn validate_guard_call(
     target: &CallTarget,
     args: &[ast::Expr],
     span: Span,
-    atom_names: &HashMap<AtomId, String>,
-    policy: &crate::resolution::ResolutionPolicy,
+    context: &mut GuardContext<'_>,
     diagnostics: &mut Vec<Diagnostic>,
-    records: Option<&HashMap<AtomId, ast::RecordDef>>,
 ) {
     let arity = args.len() as u32;
 
     match target {
         CallTarget::Local(name_id, _) => {
-            let name = match atom_names.get(name_id) {
+            let name = match context.atom_names.get(name_id) {
                 Some(s) => s.as_str(),
                 None => {
                     // Atom name not found — can happen when atom_names is
@@ -482,15 +535,17 @@ fn validate_guard_call(
             };
 
             // Check if this is a known guard BIF (auto-imported from erlang).
-            let module = match policy.resolve(*name_id, arity) {
+            let module = match context.policy.resolve(*name_id, arity) {
                 crate::resolution::Resolution::AutoImport => Some("erlang"),
-                crate::resolution::Resolution::Import(module) => atom_names.get(&module).map(String::as_str),
+                crate::resolution::Resolution::Import(module) => {
+                    context.atom_names.get(&module).map(String::as_str)
+                }
                 _ => None,
             };
             if module.is_some_and(|module| is_guard_bif(module, name, arity)) {
                 // Valid guard BIF — validate arguments recursively.
                 for arg in args {
-                    validate_guard_expr(arg, atom_names, policy, diagnostics, records);
+                    validate_guard_expr(arg, context, diagnostics);
                 }
             } else {
                 // Local function call — illegal in guard.
@@ -511,11 +566,11 @@ fn validate_guard_call(
             if let (ast::Expr::Atom(mod_id, _), ast::Expr::Atom(fun_id, _)) =
                 (mod_expr.as_ref(), fun_expr.as_ref())
             {
-                let mod_name = match atom_names.get(mod_id) {
+                let mod_name = match context.atom_names.get(mod_id) {
                     Some(s) => s.as_str(),
                     None => return,
                 };
-                let fun_name = match atom_names.get(fun_id) {
+                let fun_name = match context.atom_names.get(fun_id) {
                     Some(s) => s.as_str(),
                     None => return,
                 };
@@ -524,7 +579,7 @@ fn validate_guard_call(
                     || is_guard_operator_function(mod_name, fun_name, arity)
                 {
                     for arg in args {
-                        validate_guard_expr(arg, atom_names, policy, diagnostics, records);
+                        validate_guard_expr(arg, context, diagnostics);
                     }
                 } else {
                     diagnostics.push(
