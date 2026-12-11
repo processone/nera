@@ -9,15 +9,15 @@
 %% - handle_info and terminate callbacks, optional as in OTP; without
 %%   handle_info a message is logged as a warning and dropped
 %% - a value a callback throws is read as its return value, as in OTP
-%% - a callback that raises, exits or returns an unknown value stops the
-%%   server through terminate/2, with OTP's reason; timeouts and other
-%%   actions in a return are ignored
+%% - callback actions: idle and message timeouts, hibernation, and continuations
+%% - a callback that raises, exits or returns an invalid value or action
+%%   stops the server through terminate/2, with OTP's reason
 %% - a server that traps exits stops when its parent exits, as in OTP
 %% - abnormal termination logs the server, last message, state and reason,
 %%   plus client information for a call, when available
 %% - format_status/1 and format_status/2 can redact termination reports
 %%
-%% Not supported: sys protocol, code_change, hibernate.
+%% Not supported: sys protocol, code_change, hibernate_after start option.
 
 -module(gen_server).
 -export([start/3, start/4,
@@ -26,7 +26,9 @@
          cast/2,
          reply/2]).
 
--record(server, {parent, module, name}).
+-export([wake/3]).
+
+-record(server, {parent, module, name, timer_tag}).
 
 %% start(Mod, Args, Opts) -> {ok, Pid} | ignore | {error, Reason}
 start(Mod, Args, _Opts) ->
@@ -92,21 +94,27 @@ init_it(Mod, Args, Parent, Link, Ref, MaybeName) ->
             Parent ! {nack, Ref, {error, {already_started, Pid}}}
     end.
 
-init_server(Mod, Args, Parent, Link, Ref, MaybeName) ->
+init_server(Mod, Args, Starter, Link, Ref, MaybeName) ->
+    Parent = case Link of true -> Starter; false -> self() end,
+    Name = case MaybeName of none -> self(); _ -> MaybeName end,
+    Server = #server{parent = Parent, module = Mod, name = Name, timer_tag = make_ref()},
     case init_mod(Mod, Args) of
         {ok, {ok, State}} ->
-            enter_loop(Parent, Link, Ref, Mod, MaybeName, State);
-        {ok, {ok, State, _Timeout}} ->
-            enter_loop(Parent, Link, Ref, Mod, MaybeName, State);
+            enter_loop(Starter, Ref, Server, State, infinity);
+        {ok, {ok, State, Action} = Return} ->
+            case handle_action(Server, Action) of
+                error -> init_failed(Mod, MaybeName, {bad_return_value, Return}, true);
+                LoopAction -> enter_loop(Starter, Ref, Server, State, LoopAction)
+            end;
         {ok, {stop, Reason}} ->
             init_failed(Mod, MaybeName, Reason, not is_shutdown(Reason));
         {ok, {error, _} = Error} ->
             %% OTP 26 and later: a silent failure, without an error report.
             unregister_name(MaybeName),
-            Parent ! {nack, Ref, Error};
+            Starter ! {nack, Ref, Error};
         {ok, ignore} ->
             unregister_name(MaybeName),
-            Parent ! {nack, Ref, ignore};
+            Starter ! {nack, Ref, ignore};
         {ok, Else} ->
             init_failed(Mod, MaybeName, {bad_return_value, Else}, true);
         {'EXIT', error, Reason, Stacktrace} ->
@@ -155,11 +163,9 @@ unregister_name(Name) ->
     try unregister(Name) catch error:badarg -> ok end,
     ok.
 
-enter_loop(Starter, Link, Ref, Mod, MaybeName, State) ->
-    Parent = case Link of true -> Starter; false -> self() end,
-    Name = case MaybeName of none -> self(); _ -> MaybeName end,
+enter_loop(Starter, Ref, Server, State, LoopAction) ->
     Starter ! {ack, Ref, ok},
-    loop(#server{parent = Parent, module = Mod, name = Name}, State).
+    loop(Server, State, LoopAction).
 
 %% A caller that traps exits gets {'EXIT', Pid, Reason} through the link before
 %% the 'DOWN' message; consume it, as OTP's proc_lib does.
@@ -167,35 +173,119 @@ flush_exit(Pid) ->
     unlink(Pid),
     receive {'EXIT', Pid, _} -> ok after 0 -> ok end.
 
-loop(#server{parent = Parent, module = Mod} = Server, State) ->
+loop(#server{module = Mod} = Server, State, {continue, Continue} = Action) ->
+    handle_common_reply(try_dispatch(Mod, handle_continue, Continue, State),
+                        Server, State, Action, undefined);
+loop(Server, State, {immediate, Wait, Msg}) ->
+    collect_if_hibernating(Wait),
+    receive_message(Server, State, infinity, none, Msg);
+loop(Server, State, {timer, Wait, Timer}) ->
+    wait_for_message(Server, State, Wait, Timer);
+loop(Server, State, Wait) ->
+    wait_for_message(Server, State, Wait, none).
+
+collect_if_hibernating(hibernate) -> erlang:garbage_collect();
+collect_if_hibernating(infinity) -> ok.
+
+wait_for_message(Server, State, hibernate, Timer) ->
     receive
-        {'$gen_call', From, Request} ->
-            case try_handle_call(Mod, Request, From, State) of
-                {ok, {reply, Reply, NewState}} ->
-                    reply(From, Reply),
-                    loop(Server, NewState);
-                {ok, {reply, Reply, NewState, _Timeout}} ->
-                    reply(From, Reply),
-                    loop(Server, NewState);
-                {ok, {stop, Reason, Reply, NewState}} ->
-                    %% OTP replies after cleanup, even when terminate/2 raises.
-                    try stop(Server, NewState, Request, From, Reason)
-                    after reply(From, Reply)
-                    end;
-                Result ->
-                    handle_common_reply(Result, Server, State, Request, From)
-            end;
-        {'$gen_cast', Msg} = Cast ->
-            handle_common_reply(try_dispatch(Mod, handle_cast, Msg, State),
-                                Server, State, Cast, undefined);
-        {'EXIT', Parent, Reason} = Exit ->
-            %% A server that traps exits stops with its parent's reason, as
-            %% in OTP; one that does not is stopped by the link itself.
-            stop(Server, State, Exit, undefined, Reason);
-        Info ->
-            handle_common_reply(try_dispatch(Mod, handle_info, Info, State),
-                                Server, State, Info, undefined)
+        Msg ->
+            erlang:garbage_collect(),
+            receive_message(Server, State, hibernate, Timer, Msg)
+    after 0 ->
+        erlang:hibernate(?MODULE, wake, [Server, State, Timer])
+    end;
+wait_for_message(Server, State, Wait, Timer) ->
+    receive
+        Msg -> receive_message(Server, State, Wait, Timer, Msg)
+    after Wait ->
+        dispatch_message(Server, State, timeout)
     end.
+
+%% erlang:hibernate/3 resumes at an exported MFA without the old stack.
+wake(Server, State, Timer) ->
+    receive
+        Msg -> receive_message(Server, State, hibernate, Timer, Msg)
+    end.
+
+receive_message(#server{parent = Parent} = Server, State, _Wait, Timer,
+                {'EXIT', Parent, Reason} = Exit) ->
+    %% A trapping server stops with its parent's reason; otherwise the link stops it.
+    cancel_timeout(Timer),
+    stop(Server, State, Exit, undefined, Reason);
+receive_message(#server{timer_tag = Tag} = Server, State, Wait, Timer, {timeout, Ref, Tag}) ->
+    case Timer of
+        {Ref, Msg} -> dispatch_message(Server, State, Msg);
+        %% A cancelled timer may already be in the mailbox. Only this server's
+        %% private tag identifies it; other timeout tuples are ordinary messages.
+        _ -> wait_for_message(Server, State, Wait, Timer)
+    end;
+receive_message(Server, State, _Wait, Timer, Msg) ->
+    cancel_timeout(Timer),
+    dispatch_message(Server, State, Msg).
+
+cancel_timeout(none) -> ok;
+cancel_timeout({Ref, _Msg}) -> erlang:cancel_timer(Ref, [{async, true}, {info, false}]).
+
+dispatch_message(#server{module = Mod} = Server, State, {'$gen_call', From, Request}) ->
+    case try_handle_call(Mod, Request, From, State) of
+        {ok, {reply, Reply, NewState}} ->
+            reply(From, Reply),
+            loop(Server, NewState, infinity);
+        {ok, {reply, Reply, NewState, Action} = Return} ->
+            case handle_action(Server, Action) of
+                error -> stop(Server, State, Request, From, {bad_return_value, Return});
+                LoopAction ->
+                    reply(From, Reply),
+                    loop(Server, NewState, LoopAction)
+            end;
+        {ok, {stop, Reason, Reply, NewState}} ->
+            %% OTP replies after cleanup, even when terminate/2 raises.
+            try stop(Server, NewState, Request, From, Reason)
+            after reply(From, Reply)
+            end;
+        Result ->
+            handle_common_reply(Result, Server, State, Request, From)
+    end;
+dispatch_message(#server{module = Mod} = Server, State, {'$gen_cast', Msg} = Cast) ->
+    handle_common_reply(try_dispatch(Mod, handle_cast, Msg, State),
+                        Server, State, Cast, undefined);
+dispatch_message(#server{module = Mod} = Server, State, Info) ->
+    handle_common_reply(try_dispatch(Mod, handle_info, Info, State),
+                        Server, State, Info, undefined).
+
+handle_action(_Server, infinity) -> infinity;
+handle_action(_Server, Time) when is_integer(Time), Time >= 0 -> Time;
+handle_action(_Server, hibernate) -> hibernate;
+handle_action(_Server, {continue, _} = Action) -> Action;
+handle_action(Server, {Kind, Time, Msg}) when Kind =:= timeout; Kind =:= hibernate ->
+    timeout_action(Server, Kind, Time, Msg, false);
+handle_action(Server, {Kind, Time, Msg, Options}) when Kind =:= timeout; Kind =:= hibernate ->
+    Opts = case is_list(Options) of true -> Options; false -> [Options] end,
+    timeout_options(Server, Kind, Time, Msg, Opts, false);
+handle_action(_Server, _Action) -> error.
+
+timeout_options(Server, Kind, Time, Msg, [{abs, Abs} | Opts], _Previous)
+  when is_boolean(Abs) ->
+    timeout_options(Server, Kind, Time, Msg, Opts, Abs);
+timeout_options(Server, Kind, Time, Msg, [], Abs) ->
+    timeout_action(Server, Kind, Time, Msg, Abs);
+timeout_options(_Server, _Kind, _Time, _Msg, _Opts, _Abs) -> error.
+
+timeout_action(_Server, Kind, infinity, _Msg, _Abs) -> idle_action(Kind);
+timeout_action(_Server, Kind, 0, Msg, false) -> {immediate, idle_action(Kind), Msg};
+timeout_action(#server{timer_tag = Tag}, Kind, Time, Msg, Abs)
+  when is_integer(Time), (Abs orelse Time >= 0) ->
+    %% Convert monotonic deadlines here because the runtime only has start_timer/3.
+    Delay = case Abs of
+        true -> max(0, Time - erlang:monotonic_time(millisecond));
+        false -> Time
+    end,
+    {timer, idle_action(Kind), {erlang:start_timer(Delay, self(), Tag), Msg}};
+timeout_action(_Server, _Kind, _Time, _Msg, _Abs) -> error.
+
+idle_action(timeout) -> infinity;
+idle_action(hibernate) -> hibernate.
 
 %% As in OTP, a callback that raises or returns a value gen_server does not
 %% accept stops the server through terminate/2, which gets the state from
@@ -203,9 +293,12 @@ loop(#server{parent = Parent, module = Mod} = Server, State) ->
 handle_common_reply(Result, Server, State, Msg, From) ->
     case Result of
         {ok, {noreply, NewState}} ->
-            loop(Server, NewState);
-        {ok, {noreply, NewState, _Timeout}} ->
-            loop(Server, NewState);
+            loop(Server, NewState, infinity);
+        {ok, {noreply, NewState, Action} = Return} ->
+            case handle_action(Server, Action) of
+                error -> stop(Server, State, Msg, From, {bad_return_value, Return});
+                LoopAction -> loop(Server, NewState, LoopAction)
+            end;
         {ok, {stop, Reason, NewState}} ->
             stop(Server, NewState, Msg, From, Reason);
         {'EXIT', Class, Reason, Stacktrace} ->

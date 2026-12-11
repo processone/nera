@@ -122,6 +122,24 @@ fixture's exact output on BEAM OTP 29:
 )
 ```
 
+## `gen_server` callback actions
+
+`nera test gen_server_callback_actions` checks continuation ordering, idle and
+custom-message timeouts, hibernation and wakeup, and invalid actions. Both
+engines must print `gen_server_callback_actions_ok`. Run the same fixture on
+BEAM OTP 29:
+
+```sh
+(
+  set -e
+  beam_dir=$(mktemp -d)
+  trap 'rm -rf "$beam_dir"' EXIT
+  erlc -Wall -o "$beam_dir" tests/gen_server_callback_actions.erl
+  erl -noshell -pa "$beam_dir" \
+    -eval 'logger:set_primary_config(level, emergency), ok = gen_server_callback_actions:test(), halt().'
+)
+```
+
 ## Focused runtime contracts
 
 The [runtime contract index](../docs/RUNTIME_CONTRACTS.md) names the semantic
