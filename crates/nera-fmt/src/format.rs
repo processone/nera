@@ -49,6 +49,20 @@ impl<'src> Formatter<'src> {
         &self.source[span.start..span.end]
     }
 
+    fn comments_in(&self, span: Span) -> std::ops::Range<usize> {
+        let pending = &self.comments[self.comment_cursor..];
+        let start = pending.partition_point(|c| c.span.start < span.start);
+        let len = pending[start..].partition_point(|c| c.span.start < span.end);
+        self.comment_cursor + start..self.comment_cursor + start + len
+    }
+
+    fn verbatim_span(&mut self, span: Span) -> &str {
+        // The source text already holds these comments; no later node owns them.
+        let written = self.comments_in(span);
+        self.comments.drain(written);
+        self.span_text(span)
+    }
+
     /// Returns true if the expression is a multi-line "container" that
     /// benefits from last-argument expansion in function calls.
     fn is_expandable_expr(expr: &Expr) -> bool {
@@ -625,7 +639,7 @@ impl<'src> Formatter<'src> {
             Pattern::Wildcard(_) => text("_"),
             Pattern::Variable(id, _) => text(self.atom_str(*id).to_string()),
             Pattern::Integer(_, span) | Pattern::BigInteger(_, span) | Pattern::Float(_, span) => {
-                text(self.span_text(*span).to_string())
+                text(self.verbatim_span(*span))
             }
             Pattern::Atom(id, _) => self.format_atom(*id),
             Pattern::String(s, _) => text(format!("\"{}\"", escape_string(s))),
@@ -719,7 +733,7 @@ impl<'src> Formatter<'src> {
         match expr {
             Expr::Integer(_, span) | Expr::BigInteger(_, span) | Expr::Float(_, span) => {
                 // Preserve separators, bases, characters and float exponents.
-                text(self.span_text(*span).to_string())
+                text(self.verbatim_span(*span))
             }
             Expr::Atom(id, _) => self.format_atom(*id),
             Expr::String(s, _) => text(format!("\"{}\"", escape_string(s))),
@@ -754,12 +768,17 @@ impl<'src> Formatter<'src> {
                     ]))
                 }
             }
-            Expr::UnaryOp(op, operand, _) => {
+            Expr::UnaryOp(op, operand, span) => {
                 let op_str = match op {
                     UnaryOp::Pos => "+",
                     UnaryOp::Neg => "-",
                     UnaryOp::Not => "not ",
                     UnaryOp::Bnot => "bnot ",
+                };
+                let gap = if matches!(op, UnaryOp::Pos | UnaryOp::Neg) {
+                    self.take_sign_comments(span.expression.start + 1, operand.span().start)
+                } else {
+                    None
                 };
                 let operand_doc = self.format_expr(operand);
                 // Preserve weaker-binding operands and avoid turning repeated
@@ -777,12 +796,22 @@ impl<'src> Formatter<'src> {
                         },
                         _ => false,
                     });
-                let operand_doc = if needs_grouping {
+                let operand_doc = if needs_grouping
+                    || gap.as_ref().is_some_and(|(_, grouped)| *grouped)
+                {
                     concat_all(vec![text("("), operand_doc, text(")")])
                 } else {
                     operand_doc
                 };
-                concat(text(op_str), operand_doc)
+                if let Some((comments, _)) = gap {
+                    concat_all(vec![
+                        break_parent(),
+                        text(op_str),
+                        nest(self.config.indent_size as i32, concat(comments, operand_doc)),
+                    ])
+                } else {
+                    concat(text(op_str), operand_doc)
+                }
             }
             Expr::Match(pat, expr, _) => {
                 group(concat_all(vec![
@@ -1213,6 +1242,46 @@ impl<'src> Formatter<'src> {
     }
 
     // ── Helper formatters ───────────────────────────────────────────
+
+    fn take_sign_comments(&mut self, sign_end: usize, operand_start: usize) -> Option<(Doc, bool)> {
+        let gap = self.comments_in(Span::new(sign_end, operand_start));
+        let mut last_end = sign_end;
+        let mut end = gap.start;
+        for comment in &self.comments[gap.clone()] {
+            // An opening parenthesis belongs to the operand, not to the sign.
+            if !self.source[last_end..comment.span.start].trim().is_empty() {
+                break;
+            }
+            last_end = comment.span.end;
+            end += 1;
+        }
+        if end == gap.start {
+            return None;
+        }
+        let grouped = self.source[last_end..operand_start]
+            .trim_start()
+            .starts_with('(');
+        let comments: Vec<_> = self.comments.drain(gap.start..end).collect();
+        let mut parts = Vec::new();
+        let mut prev_end = None;
+        for comment in comments {
+            if comment.is_trailing {
+                parts.push(line_comment(comment.text));
+            } else {
+                parts.push(hardline());
+                if prev_end.is_some_and(|end| self.has_blank_line_between(end, comment.span.start)) {
+                    parts.push(hardline());
+                }
+                parts.push(text(comment.text));
+            }
+            prev_end = Some(comment.span.end);
+        }
+        parts.push(hardline());
+        if self.has_blank_line_between(last_end, operand_start) {
+            parts.push(hardline());
+        }
+        Some((concat_all(parts), grouped))
+    }
 
     /// Collect the left spine of same-operator `BinOp` nodes. Flattening
     /// preserves grouping only if the operator associates to the left.
@@ -1990,13 +2059,7 @@ impl<'src> Formatter<'src> {
         // A written list is source, not just effective flags. Reconstructing
         // it can erase a semantic conflict or change an alias's spelling.
         if let Some(span) = spec.specifiers_span {
-            // Comments inside this raw span are already in its text; the
-            // ordinary comment drain must not emit them a second time.
-            let outside = |c: &Comment| c.span.start < span.start || c.span.start >= span.end;
-            let consumed = self.comments[..self.comment_cursor].iter().filter(|c| !outside(c)).count();
-            self.comments.retain(outside);
-            self.comment_cursor -= consumed;
-            return self.span_text(span).to_string();
+            return self.verbatim_span(span).to_string();
         }
         String::new()
     }
@@ -2021,6 +2084,14 @@ fn only_continuation_tokens(text: &str) -> bool {
     use nera_syntax::lexer::Lexer;
     use nera_syntax::token::Token;
     Lexer::lex_all_with_comments(text).is_ok_and(|lexed| {
+        // After a separator or operator, a sign starts the next operand.
+        // After a closing delimiter (or with no intervening token), it is infix.
+        if matches!(lexed.tokens.as_slice(),
+            [.., (before, _), (Token::Plus | Token::Minus, _)]
+                if !matches!(before, Token::RParen | Token::RBrace | Token::RBracket | Token::BinClose)
+        ) {
+            return false;
+        }
         lexed.comments.is_empty()
             && lexed.tokens.iter().all(|(token, _)| {
                 matches!(

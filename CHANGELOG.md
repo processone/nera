@@ -2,6 +2,11 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Formatting keeps comments after unary signs
+
+- `nera fmt` keeps a comment between a unary sign and its operand exactly
+  once. A second format leaves the result unchanged.
+
 ## Inline runtime errors report the operation's source line
 
 - Stacktraces for arithmetic and boolean operators, map updates, sends,

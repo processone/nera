@@ -43,7 +43,6 @@ struct Injection {
     at: usize,
     trailing: bool,
     outcome: Outcome,
-    prev: String,
     next: String,
     context: String,
 }
@@ -110,7 +109,7 @@ fn inject(path: &str, src: &str) -> (usize, Vec<Injection>) {
         tried += 1;
         if let Some(outcome) = judge(&text, &config) {
             let marker_at = text.find(MARKER).unwrap();
-            let (prev, next) = neighbours(&text, marker_at);
+            let (_, next) = neighbours(&text, marker_at);
             let from = src[..at].char_indices().rev().nth(60).map_or(0, |(i, _)| i);
             let to = (at + 40).min(src.len());
             let to = (to..=src.len()).find(|&e| src.is_char_boundary(e)).unwrap();
@@ -119,7 +118,6 @@ fn inject(path: &str, src: &str) -> (usize, Vec<Injection>) {
                 at,
                 trailing,
                 outcome,
-                prev,
                 next,
                 context: format!("{}⟦comment⟧{}", src[from..at].replace('\n', "⏎"), src[at..to].replace('\n', "⏎")),
             });
@@ -165,10 +163,6 @@ fn at_keyword(i: &Injection) -> bool {
     i.outcome == Outcome::Moved && ["end", "after", "catch", "else", "of"].contains(&i.next.as_str())
 }
 
-fn after_unary_sign(i: &Injection) -> bool {
-    ["-", "+"].contains(&i.prev.as_str()) && i.trailing
-}
-
 fn between_arguments(i: &Injection) -> bool {
     i.outcome == Outcome::Moved
 }
@@ -176,13 +170,6 @@ fn between_arguments(i: &Injection) -> bool {
 // Order matters: the first shape that applies explains the injection, so the
 // catch-all `between_arguments` stays last.
 const COMMENT_SHAPES: &[Shape] = &[
-    Shape {
-        task: "NERA-403",
-        what: "a comment after a unary minus or plus is duplicated or moved",
-        applies: after_unary_sign,
-        repro: "-module(c).\nf3(X) ->\n    - %% nera-fmt-probe\n    X.\n",
-        outcome: Outcome::Moved,
-    },
     Shape {
         task: "NERA-408",
         what: "a comment written before end, after, catch or else moves",
@@ -201,6 +188,25 @@ const COMMENT_SHAPES: &[Shape] = &[
 
 fn explained(i: &Injection) -> bool {
     !support::known::strict() && COMMENT_SHAPES.iter().any(|s| (s.applies)(i))
+}
+
+#[test]
+fn comments_after_unary_signs_survive_once_in_place() {
+    // NERA-403: the reported list grew another copy of its comment on each pass.
+    let config = FormatConfig::default();
+    for (before, after) in [
+        ("values() -> [-  ", "\n               1, 2]."),
+        ("rounded() -> round(- ", "\n    2.5)."),
+        ("offset(X) -> X + - ", "\n    2.5."),
+        ("delta(X) -> - ", "\n    (X + 1)."),
+        ("delta(X) -> -\n    ", "\n    X."),
+        ("negative([- ", "\n    7, _]) -> true."),
+        ("positive() -> [+ ", "\n    1, 2]."),
+        ("positive(X) -> + ", "\n    X."),
+    ] {
+        let source = format!("-module(unary_comments).\n{before}{MARKER}{after}\n");
+        assert_eq!(judge(&source, &config), None, "{source}");
+    }
 }
 
 #[test]
