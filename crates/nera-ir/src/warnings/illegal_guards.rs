@@ -223,10 +223,23 @@ fn check_nested_guards(
         ast::Expr::UnaryOp(_, operand, _) => {
             check_nested_guards(operand, context, diagnostics);
         }
-        ast::Expr::Call(_, args, _) => {
+        ast::Expr::Call(target, args, _) => {
+            match target {
+                CallTarget::Expr(callee) => check_nested_guards(callee, context, diagnostics),
+                CallTarget::Remote(module, function) => {
+                    check_nested_guards(module, context, diagnostics);
+                    check_nested_guards(function, context, diagnostics);
+                }
+                CallTarget::Local(..) | CallTarget::Variable(..) => {}
+            }
             for a in args {
                 check_nested_guards(a, context, diagnostics);
             }
+        }
+        ast::Expr::FunRef(ast::FunRefTarget::DynamicRemote(module, function, arity), _) => {
+            check_nested_guards(module, context, diagnostics);
+            check_nested_guards(function, context, diagnostics);
+            check_nested_guards(arity, context, diagnostics);
         }
         ast::Expr::Send(lhs, rhs, _) => {
             check_nested_guards(lhs, context, diagnostics);
@@ -310,7 +323,7 @@ fn check_nested_guards(
         | ast::Expr::String(..)
         | ast::Expr::Nil(..)
         | ast::Expr::Variable(..)
-        | ast::Expr::FunRef(..)
+        | ast::Expr::FunRef(ast::FunRefTarget::Local(..) | ast::FunRefTarget::Remote(..), _)
         | ast::Expr::RecordIndex { .. } => {}
         ast::Expr::MacroCall { args, .. } => {
             if let Some(args) = args {
