@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use string_interner::{DefaultStringInterner, DefaultSymbol, Symbol};
 
@@ -35,6 +35,7 @@ pub struct Parser<'src> {
     tokens: Vec<(Token, Span)>,
     pos: usize,
     interner: DefaultStringInterner,
+    map_atom_ranks: HashMap<u32, u32>,
     errors: Vec<ParseError>,
     /// Current function name for ?FUNCTION_NAME macro resolution.
     current_function_name: Option<AtomId>,
@@ -62,6 +63,7 @@ impl<'src> Parser<'src> {
             tokens,
             pos: 0,
             interner: DefaultStringInterner::default(),
+            map_atom_ranks: HashMap::new(),
             errors: lex_errors,
             current_function_name: None,
             current_function_arity: None,
@@ -85,6 +87,7 @@ impl<'src> Parser<'src> {
             tokens,
             pos: 0,
             interner,
+            map_atom_ranks: HashMap::new(),
             errors: lex_errors,
             current_function_name: None,
             current_function_arity: None,
@@ -104,6 +107,7 @@ impl<'src> Parser<'src> {
             tokens,
             pos: 0,
             interner,
+            map_atom_ranks: HashMap::new(),
             errors: vec![],
             current_function_name: None,
             current_function_arity: None,
@@ -131,6 +135,11 @@ impl<'src> Parser<'src> {
             Some(expansions) => expansions.map_error(error),
             None => error,
         }
+    }
+
+    /// Take the startup registration ranks that differ from parser atom IDs.
+    pub fn take_map_atom_ranks(&mut self) -> HashMap<u32, u32> {
+        std::mem::take(&mut self.map_atom_ranks)
     }
 
     /// Consume the parser and return the interner for reuse.
@@ -3230,9 +3239,28 @@ impl<'src> Parser<'src> {
         if self.check(&Token::RBrace) {
             return Ok(fields);
         }
-        fields.push(self.parse_map_field_expr()?);
-        while self.eat(&Token::Comma) {
-            fields.push(self.parse_map_field_expr()?);
+        let mut new_keys = Vec::new();
+        loop {
+            let first_new_id = self.interner.len();
+            let field = self.parse_map_field_expr()?;
+            match field.key {
+                Expr::Atom(id, _) if id.0 as usize >= first_new_id => new_keys.push(id.0),
+                _ => {}
+            }
+            fields.push(field);
+            if !self.eat(&Token::Comma) {
+                break;
+            }
+        }
+        // OTP introduces new literal flat-map keys in name order. Permute
+        // only their registration slots: existing atoms keep their order and
+        // keys and values still evaluate in source order.
+        if new_keys.len() > 1 && fields.len() <= 32 {
+            let mut by_name = new_keys.clone();
+            by_name.sort_unstable_by_key(|&id| self.resolve(AtomId(id)));
+            self.map_atom_ranks.extend(
+                by_name.into_iter().zip(new_keys).filter(|(id, rank)| id != rank),
+            );
         }
         Ok(fields)
     }

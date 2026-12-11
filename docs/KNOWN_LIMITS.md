@@ -49,10 +49,11 @@ platform and scope.
   Cowboy is the next milestone; Cowboy with TLS is further out.
 - **Cowlib:** 2.22.0 builds and runs natively. `nera check` reports no errors
   and the [`examples/cowlib_demo`](../examples/cowlib_demo) project makes 85
-  calls across all 25 modules without an exception. Its output matches OTP
-  except for map iteration order: Cowlib walks atom-keyed maps, and Nera orders
-  atom keys differently from OTP, so `Set-Cookie` attributes and HTTP/2
-  pseudo-headers come out in another byte order (equivalent when sorted).
+  calls across all 25 modules without an exception. Small map literals now
+  register new atom keys by name, but Nera does not reproduce BEAM's full atom
+  loading order. In the canonical demo comparison with OTP, `Set-Cookie`
+  attributes and HTTP/2 pseudo-headers still come out in another byte order
+  (equivalent when sorted).
   Cowlib's upstream `cow_cookie` and `cow_date` EUnit suites pass natively on
   2.22.0 (157/157 and 27/27, as on BEAM). Cowlib's seeded date property
   passes natively, with the same 6,000 trials as on BEAM. The other upstream

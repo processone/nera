@@ -137,6 +137,23 @@ Build the matching runtime before the compiler. These focused journeys retain
 exit, assertion and completion evidence in JSON; they do not replace the full
 project gate or establish compatibility beyond their owning assertions.
 
+## User atom keys in small maps
+
+Run `nera test map_user_atom_order` for the native fixture. CI also runs the
+same assertions on BEAM. To run them locally with OTP 29:
+
+```sh
+(
+  set -e
+  beam_dir=$(mktemp -d)
+  trap 'rm -rf "$beam_dir"' EXIT
+  erlc -o "$beam_dir" tests/map_user_atom_order.erl
+  erl -noshell -pa "$beam_dir" -eval 'ok = map_user_atom_order:test(), halt().'
+)
+```
+
+Both engines must print `map_user_atom_order_ok #{alpha => 2,mid => 3,zeta => 1}`.
+
 ## Project EUnit configuration
 
 A project can select EUnit in `nera.toml`:

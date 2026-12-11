@@ -813,10 +813,10 @@ for OTP commands, allocation evidence and performance limitations.
 `filter`), `~w`/`~p` printing and `term_to_binary/1` now visit a map of up to
 32 keys in ascending key order, as BEAM's flat maps do, instead of insertion
 order. Non-atom keys follow Erlang term order and match BEAM exactly
-(`tests/map_iteration_order.erl`, run on both). **Atom keys do not match BEAM
-yet:** BEAM orders them by atom-table index, which depends on the order in
-which erlc and the loader first saw each atom; Nera orders them by its own
-atom-table index (first appearance in the compiled program). On the Cowlib
+(`tests/map_iteration_order.erl`, run on both). Atom keys could still differ:
+BEAM orders them by atom-table index, which depends on the order in which
+erlc and the loader first saw each atom. Nera originally registered them in
+source order. On the Cowlib
 2.22.0 example (`examples/cowlib_demo`) this fixes the HTTP/2 SETTINGS frame
 order, while the `set-cookie` attribute order, the HTTP/2 pseudo-header order
 and several printed map orders still differ from OTP 29.1.2. Maps of 33 or
@@ -830,3 +830,17 @@ and `ok`, iterate in the order OTP 29.1.2 gives them among themselves:
 before every other atom, while BEAM places some of its own atoms, such as
 `timeout`, between them: `#{timeout => 1, normal => 2}` lists `timeout` first
 on BEAM and `normal` first natively.
+
+Small map literals now register newly seen atom keys in name order among
+those keys. On macOS arm64, native Nera and OTP 29.1.2 both list
+`#{zeta => 1, alpha => 2, mid => 3}` as `alpha`, `mid`, `zeta` in
+`maps:keys/1`, `maps:to_list/1`, the default iterator and `~p` output.
+[`map_user_atom_order.erl`](tests/map_user_atom_order.erl) also checks
+construction from pairs with the same keys, preservation of previously seen
+atoms, and first-creation order for runtime-created atoms. Run it with
+`nera test map_user_atom_order` or the [OTP command](tests/README.md#user-atom-keys-in-small-maps).
+This does not reproduce BEAM's full atom loading order or its hash-map order.
+On the same platform and OTP version, the Cowlib 2.22.0 canonical demo
+comparison (`python3 scripts/test-cowlib-demo.py`) still reports its two
+known byte-order differences: `cookie.setcookie` and
+`http.merge_pseudo_headers`. All other lines match.
