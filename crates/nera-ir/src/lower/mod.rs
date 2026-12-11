@@ -649,6 +649,7 @@ impl IrBuilder {
         if !self.try_exception_targets.is_empty() {
             let result = match &inst {
                 Instruction::Call(v, _, _) | Instruction::BinOp(v, _, _, _)
+                | Instruction::BinOpAtLine(v, _, _, _, _)
                 | Instruction::UnaryOp(v, _, _) | Instruction::ListHead(v, _)
                 | Instruction::ListTail(v, _) | Instruction::MapGet(v, _, _)
                 | Instruction::MapPut(v, _, _, _) | Instruction::MapUpdateExact(v, _, _, _)

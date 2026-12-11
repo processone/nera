@@ -175,10 +175,13 @@ impl IrBuilder {
                             self.emit_arithmetic(result, operation, self.operation_line(span.operator));
                         } else {
                             let may_raise = Self::binop_may_raise(*op);
-                            if may_raise {
-                                self.emit_operation_line(span.operator);
-                            }
-                            self.emit(Instruction::BinOp(result, *op, lhs_var, rhs_var));
+                            let line = if may_raise { self.operation_line(span.operator) } else { 0 };
+                            let inst = if line != 0 {
+                                Instruction::BinOpAtLine(result, *op, lhs_var, rhs_var, line)
+                            } else {
+                                Instruction::BinOp(result, *op, lhs_var, rhs_var)
+                            };
+                            self.emit(inst);
                             if may_raise {
                                 self.branch_on_pending_exception();
                             }
@@ -192,9 +195,9 @@ impl IrBuilder {
                 let operand_var = self.lower_expr(operand, false)?;
                 let result = self.fresh_var();
                 if let Some(operation) = ArithmeticOp::from_unary(*op, operand_var) {
-                    self.emit_arithmetic(result, operation, self.operation_line(*span));
+                    self.emit_arithmetic(result, operation, self.operation_line(span.operator));
                 } else {
-                    self.emit_operation_line(*span);
+                    self.emit_operation_line(span.operator);
                     self.emit(Instruction::UnaryOp(result, *op, operand_var));
                     self.branch_on_pending_exception();
                 }
@@ -442,7 +445,7 @@ impl IrBuilder {
             // `begin ... end` is not a scope: its bindings stay for later code.
             ast::Expr::Block(exprs, _) => self.lower_body(exprs, is_tail),
 
-            ast::Expr::Binary(segments, span) => self.lower_expr_binary(segments, *span),
+            ast::Expr::Binary(segments, span) => self.lower_expr_binary(segments, span.operator),
 
             ast::Expr::Map(fields, _span) => {
                 // Allocate a map: lower each key-value pair, then call MakeMap
@@ -651,7 +654,7 @@ impl IrBuilder {
         // Fail block: raise {badmatch, Value}
         let fail_block = self.fresh_block_with_id();
         self.start_block(fail_block);
-        self.emit_set_line(expr.span());
+        self.emit_set_line(nera_syntax::parser::pattern_span(&pattern));
         let bm_atom = self.atom_id_for("badmatch");
         let reason_atom = self.emit_const(Literal::Atom(bm_atom));
         let reason_tuple = self.fresh_var();

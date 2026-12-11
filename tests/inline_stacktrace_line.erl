@@ -3,6 +3,8 @@
 %% or function that used the frame slot. Run this same fixture on BEAM.
 -module(inline_stacktrace_line).
 -export([test/0, add/1]).
+-include("include/inline_stacktrace_ops.hrl").
+-define(VALUE(Value), id(Value)).
 
 test() ->
     ok = check_add(),
@@ -13,6 +15,11 @@ test() ->
     ok = check_exact_update(),
     ok = check_send(),
     ok = check_binary(),
+    ok = check_match(),
+    ok = check_strict_boolean(),
+    ok = check_shift(),
+    ok = check_macro_add(),
+    ok = check_macro_binary(),
     io:format("inline_stacktrace_line_ok~n"),
     ok.
 
@@ -38,7 +45,7 @@ check_negate() ->
 
 negate(X) ->
     -
-        id(X).
+        ?VALUE(X).
 
 check_short_circuit() ->
     caught(fun short_circuit/1, bad_operand, short_circuit, {badarg, bad_operand}, ?LINE + 4).
@@ -76,6 +83,41 @@ check_binary() ->
 construct(X) ->
     <<1,
       (id(X)):8>>.
+
+check_match() ->
+    caught(fun match_pair/1, bad_operand, match_pair, {badmatch, bad_operand}, ?LINE + 3).
+
+match_pair(X) ->
+    {ok, Result}
+    =
+        id(X),
+    Result.
+
+check_strict_boolean() ->
+    caught(fun strict_boolean/1, bad_operand, strict_boolean, badarg, ?LINE + 4).
+
+strict_boolean(X) ->
+    X
+    xor id(true).
+
+check_shift() ->
+    caught(fun shift/1, bad_operand, shift, badarith, ?LINE + 4).
+
+shift(X) ->
+    1
+    bsl id(X).
+
+check_macro_add() ->
+    caught(fun macro_add/1, bad_operand, macro_add, badarith, ?LINE + 3).
+
+macro_add(X) ->
+    ?STACK_ADD(X).
+
+check_macro_binary() ->
+    caught(fun macro_binary/1, bad_operand, macro_binary, badarg, ?LINE + 3).
+
+macro_binary(X) ->
+    ?STACK_BINARY(X).
 
 caught(F, Arg, Name, Reason, Line) ->
     try F(Arg) of

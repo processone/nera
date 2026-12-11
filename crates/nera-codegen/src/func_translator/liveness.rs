@@ -252,6 +252,7 @@ pub(super) fn collect_instruction_defs(inst: &Instruction, defs: &mut HashSet<Va
         Instruction::Arithmetic(site) => defs.extend(site.result),
         Instruction::Const(v, _)
         | Instruction::BinOp(v, _, _, _)
+        | Instruction::BinOpAtLine(v, _, _, _, _)
         | Instruction::UnaryOp(v, _, _)
         | Instruction::MakeTuple(v, _)
         | Instruction::MakeCons(v, _, _)
@@ -343,7 +344,7 @@ pub(super) fn collect_instruction_uses(inst: &Instruction, uses: &mut HashSet<Va
     match inst {
         Instruction::Arithmetic(site) => uses.extend(site.operation.operands()),
         Instruction::Const(_, _) => {}
-        Instruction::BinOp(_, _, a, b) => { uses.insert(*a); uses.insert(*b); }
+        Instruction::BinOp(_, _, a, b) | Instruction::BinOpAtLine(_, _, a, b, _) => { uses.insert(*a); uses.insert(*b); }
         Instruction::UnaryOp(_, _, a) => { uses.insert(*a); }
         Instruction::MakeTuple(_, args) => { for a in args { uses.insert(*a); } }
         Instruction::MakeCons(_, h, t) => { uses.insert(*h); uses.insert(*t); }

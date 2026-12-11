@@ -1216,6 +1216,11 @@ impl<'src> Parser<'src> {
         Ok(expr)
     }
 
+    fn operation_span(&self, expression: Span, token: Span) -> OperationSpan {
+        let operator = self.expansions.as_deref().map_or(token, |spans| spans.origin(token));
+        OperationSpan { expression, operator }
+    }
+
     /// Pratt parser with binding power `min_bp`.
     fn parse_expr_bp(&mut self, min_bp: u8) -> Result<Expr, ParseError> {
         let mut lhs = self.parse_unary()?;
@@ -1242,7 +1247,7 @@ impl<'src> Parser<'src> {
 
             let rhs = self.parse_expr_bp(right_bp)?;
             let span = expr_span(&lhs).merge(expr_span(&rhs));
-            let infix = InfixSpan { expression: span, operator: op_span };
+            let infix = self.operation_span(span, op_span);
 
             lhs = match op_info.kind {
                 InfixKind::BinOp(op) => {
@@ -1266,7 +1271,7 @@ impl<'src> Parser<'src> {
             self.advance();
             let operand = self.parse_expr_bp(14)?;
             let span = span_start.merge(self.prev_span());
-            return Ok(unary_plus_expr(operand, span));
+            return Ok(unary_plus_expr(operand, self.operation_span(span, span_start)));
         }
         if self.check(&Token::Minus) {
             let span_start = self.current_span();
@@ -1295,21 +1300,21 @@ impl<'src> Parser<'src> {
             }
             let operand = self.parse_expr_bp(14)?; // high bp for unary
             let span = span_start.merge(expr_span(&operand));
-            return Ok(Expr::UnaryOp(UnaryOp::Neg, Box::new(operand), span));
+            return Ok(Expr::UnaryOp(UnaryOp::Neg, Box::new(operand), self.operation_span(span, span_start)));
         }
         if self.check(&Token::KwNot) {
             let span_start = self.current_span();
             self.advance();
             let operand = self.parse_expr_bp(14)?;
             let span = span_start.merge(expr_span(&operand));
-            return Ok(Expr::UnaryOp(UnaryOp::Not, Box::new(operand), span));
+            return Ok(Expr::UnaryOp(UnaryOp::Not, Box::new(operand), self.operation_span(span, span_start)));
         }
         if self.check(&Token::KwBnot) {
             let span_start = self.current_span();
             self.advance();
             let operand = self.parse_expr_bp(14)?;
             let span = span_start.merge(expr_span(&operand));
-            return Ok(Expr::UnaryOp(UnaryOp::Bnot, Box::new(operand), span));
+            return Ok(Expr::UnaryOp(UnaryOp::Bnot, Box::new(operand), self.operation_span(span, span_start)));
         }
         // `catch Expr` — unary prefix with very low precedence.
         // catch captures everything to its right (lower than = and !).
@@ -1367,7 +1372,7 @@ impl<'src> Parser<'src> {
                 self.expect(&Token::RBrace)?;
                 let end = self.prev_span();
                 let expression = expr_span(&expr).merge(end);
-                expr = Expr::MapUpdate(Box::new(expr), fields, InfixSpan { expression, operator });
+                expr = Expr::MapUpdate(Box::new(expr), fields, self.operation_span(expression, operator));
             } else if *next_tok == Token::Atom
                 || *next_tok == Token::QuotedAtom
                 || self.is_keyword_atom(next_tok)
@@ -1606,7 +1611,7 @@ impl<'src> Parser<'src> {
                 }
                 self.expect(&Token::BinClose)?;
                 let end = self.prev_span();
-                Ok(Expr::Binary(segments, span.merge(end)))
+                Ok(Expr::Binary(segments, self.operation_span(span.merge(end), span)))
             }
 
             // ── Map / record expression: #{K => V} or #name{...} or #name.field ──
@@ -2510,7 +2515,7 @@ impl<'src> Parser<'src> {
                         })
                     })
                     .collect();
-                Ok(Pattern::Binary(pat_segments?, span))
+                Ok(Pattern::Binary(pat_segments?, span.expression))
             }
             Expr::Map(fields, span) => {
                 let pat_fields: Result<Vec<_>, _> = fields
@@ -2641,7 +2646,7 @@ impl<'src> Parser<'src> {
             // not to unary expression parsing (which also reads remote calls).
             let operand = self.parse_primary()?;
             let span = start.merge(self.prev_span());
-            unary_plus_expr(operand, span)
+            unary_plus_expr(operand, self.operation_span(span, start))
         } else if self.check(&Token::Minus) {
             let neg_start = self.current_span();
             self.advance();
@@ -3725,11 +3730,11 @@ impl<'src> Parser<'src> {
 
 // Keep numeric unary plus usable wherever a literal is required, while
 // retaining the checked operation for every dynamic or nonnumeric operand.
-fn unary_plus_expr(operand: Expr, span: Span) -> Expr {
+fn unary_plus_expr(operand: Expr, span: OperationSpan) -> Expr {
     match operand {
-        Expr::Integer(value, _) => Expr::Integer(value, span),
-        Expr::BigInteger(value, _) => Expr::BigInteger(value, span),
-        Expr::Float(value, _) => Expr::Float(value, span),
+        Expr::Integer(value, _) => Expr::Integer(value, span.expression),
+        Expr::BigInteger(value, _) => Expr::BigInteger(value, span.expression),
+        Expr::Float(value, _) => Expr::Float(value, span.expression),
         other => Expr::UnaryOp(UnaryOp::Pos, Box::new(other), span),
     }
 }

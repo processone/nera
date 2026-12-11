@@ -933,7 +933,7 @@ impl<'src> Formatter<'src> {
                     text("end"),
                 ])
             }
-            Expr::Binary(segments, span) => self.format_bin_segments_expr(segments, *span),
+            Expr::Binary(segments, span) => self.format_bin_segments_expr(segments, span.expression),
             Expr::Map(fields, span) => {
                 let items = fields
                     .iter()

@@ -61,6 +61,9 @@ impl fmt::Display for Instruction {
             Instruction::BinOp(v, op, a, b) => {
                 write!(f, "v{} = {:?}(v{}, v{})", v.0, op, a.0, b.0)
             }
+            Instruction::BinOpAtLine(v, op, a, b, line) => {
+                write!(f, "v{} = {:?}(v{}, v{}) [line {}]", v.0, op, a.0, b.0, line)
+            }
             Instruction::UnaryOp(v, op, a) => {
                 write!(f, "v{} = {:?}(v{})", v.0, op, a.0)
             }

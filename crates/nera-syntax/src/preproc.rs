@@ -1221,9 +1221,20 @@ impl<'src> Preprocessor<'src> {
         span
     }
 
-    fn copy_foreign_tokens(&mut self, body: &mut [(Token, Span)], source: &str, invocation: Span) {
-        for (_, span) in body {
-            *span = self.append_expansion(source.get(span.start..span.end).unwrap_or(""), invocation, None);
+    fn copy_macro_tokens(&mut self, body: &mut [(Token, Span)], source: &str, invocation: Span, foreign: bool) {
+        for (token, span) in body {
+            // Even when the spelling is in this source buffer, each use needs
+            // a distinct origin for stack reporting. `?` passes that origin
+            // down to nested expansions instead of attributing them to the definition.
+            if foreign || matches!(token,
+                Token::Question | Token::Plus | Token::Minus | Token::Star | Token::Slash
+                | Token::KwNot | Token::KwBnot | Token::KwDiv | Token::KwRem
+                | Token::KwBand | Token::KwBor | Token::KwBxor | Token::KwBsl | Token::KwBsr
+                | Token::KwAnd | Token::KwOr | Token::KwXor | Token::KwAndalso | Token::KwOrelse
+                | Token::PlusPlus | Token::MinusMinus | Token::Bang | Token::Hash | Token::BinOpen)
+            {
+                *span = self.append_expansion(source.get(span.start..span.end).unwrap_or(""), invocation, None);
+            }
         }
     }
 
@@ -1386,9 +1397,7 @@ impl<'src> Preprocessor<'src> {
 
         match macro_def {
             MacroDef::Object { mut body, source, source_depth } => {
-                if source_depth != self.include_depth {
-                    self.copy_foreign_tokens(&mut body, &source, name_span);
-                }
+                self.copy_macro_tokens(&mut body, &source, error_span, source_depth != self.include_depth);
                 if self.expansion_depth >= MAX_EXPANSION_DEPTH {
                     return Err(ParseError::MacroRecursion {
                         name: macro_name,
@@ -1401,9 +1410,7 @@ impl<'src> Preprocessor<'src> {
                 Ok(expanded)
             }
             MacroDef::Function { params, mut body, source, source_depth } => {
-                if source_depth != self.include_depth {
-                    self.copy_foreign_tokens(&mut body, &source, name_span);
-                }
+                self.copy_macro_tokens(&mut body, &source, error_span, source_depth != self.include_depth);
                 let (substituted, origins) = self.substitute_params(&body, &params, &args, name_span);
 
                 if self.expansion_depth >= MAX_EXPANSION_DEPTH {

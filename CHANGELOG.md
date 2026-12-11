@@ -4,9 +4,10 @@ All notable milestones for the nera project are documented in this file.
 
 ## Inline runtime errors report the operation's source line
 
-- Stacktraces for arithmetic and boolean operators, map updates, sends, and
-  binary construction now point to the failing operation, as on BEAM, rather
-  than to an earlier call or a reused frame's old line.
+- Stacktraces for arithmetic and boolean operators, map updates, sends,
+  matches, and binary construction now point to the failing operation or
+  pattern, as on BEAM, rather than to an unrelated line. Operators expanded
+  from macros point to the invocation.
 
 ## Term formatting names external funs
 

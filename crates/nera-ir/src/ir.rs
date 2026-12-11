@@ -151,6 +151,9 @@ pub enum Instruction {
     /// result = op(a, b)
     BinOp(VarId, BinOp, VarId, VarId),
 
+    /// A source operator with a line to record only before a raising helper.
+    BinOpAtLine(VarId, BinOp, VarId, VarId, u32),
+
     /// result = op(a)
     UnaryOp(VarId, UnaryOp, VarId),
 
