@@ -584,8 +584,8 @@ Both engines must complete with `process_info_ok`.
 | `monitor_basic.erl`         | A monitor installed on a live child receives the child's exit reason after the child is told to stop | 1 scenario |
 | `uncaught_error_exit.erl` | Uncaught errors send `{Reason, Stacktrace}` in monitor `'DOWN'` and trapped-link `'EXIT'` messages: closure/MFA spawn, runtime errors, tuple reasons, resumed errors, link cascade, saved/empty traces; explicit exits, normal return and caught errors unchanged; also run on BEAM | Table-driven |
 | `uncaught_throw_exit.erl` | Uncaught throws send `{{nocatch, Value}, Stacktrace}` in monitor `'DOWN'` and trapped-link `'EXIT'` messages: closure/MFA spawn, tuple values, thrown `normal` and `kill`, rethrown, unmatched and `try ... after` throws, resumed throws, link cascade, saved/empty traces; caught throws still end normally; also run on BEAM | Table-driven |
-| `monitor_noproc.erl`        | Monitor non-existent process       | ~4         |
-| `demonitor_basic.erl`       | demonitor prevents DOWN delivery   | ~4         |
+| `monitor_noproc.erl`        | A monitor installed after a witness confirms the child's exit receives `noproc` | 1 scenario |
+| `demonitor_basic.erl`       | `demonitor/1` removes a live monitor before the child exits, leaving only the witness active | 1 scenario |
 | `demonitor_options.erl` | demonitor/2: flush an already queued DOWN, preserve other messages and order, report removal with info, combine options and reject invalid lists; same assertions on BEAM | Table-driven |
 | `timer_many.erl`            | Multiple concurrent timers         | ~6         |
 | `timer_cancel_on_msg.erl`   | Timer cancellation on message      | ~4         |
