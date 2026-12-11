@@ -37,7 +37,7 @@ use crate::term::{
 
 /// `io:format/1` -- print a string (list of integers) to stdout.
 ///
-/// Returns `{ok}` atom on success, `{error, badarg}` on bad input.
+/// Returns `ok` on success or `badarg` for invalid input or failed output.
 /// # Safety
 /// All input terms and reachable objects must remain live and unmoved by GC
 /// for this call. Binary backing bytes must not be concurrently mutated.
@@ -62,9 +62,7 @@ pub unsafe fn bif_io_format_2(_heap: &mut ProcessHeap, args: &[ErlTerm]) -> Resu
     let output = crate::io_format::format_output(args[0], args[1])
         .map_err(|()| ErlTerm::atom(ATOM_BADARG))?;
 
-    print!("{}", output);
-    use std::io::Write;
-    let _ = std::io::stdout().flush();
+    crate::io_format::write_stdout(output.as_bytes()).map_err(|_| ErlTerm::atom(ATOM_BADARG))?;
     Ok(ErlTerm::atom(ATOM_OK))
 }
 
@@ -1169,13 +1167,19 @@ fn atom_needs_quotes(name: &str) -> bool {
 /// (`unicode`, as with the `t` modifier) or `write_atom_as_latin1/1`, which
 /// also escapes characters above 255 as `\x{HEX}`.
 pub(crate) fn write_atom(name: &str, unicode: bool) -> String {
-    let mut out = String::with_capacity(name.len());
-    let _ = render_atom(&mut out, name, unicode);
+    let quoted = atom_needs_quotes(name);
+    let mut out = String::with_capacity(name.len() + 2 * usize::from(quoted));
+    let _ = render_atom(&mut out, name, quoted, unicode);
     out
 }
 
-fn render_atom(out: &mut impl std::fmt::Write, name: &str, unicode: bool) -> std::fmt::Result {
-    if !atom_needs_quotes(name) {
+fn render_atom(
+    out: &mut impl std::fmt::Write,
+    name: &str,
+    quoted: bool,
+    unicode: bool,
+) -> std::fmt::Result {
+    if !quoted {
         return out.write_str(name);
     }
     out.write_char('\'')?;
@@ -1490,7 +1494,7 @@ impl CrashFormatBudget {
             // Reject oversized input before scanning it for quotes or escapes.
             self.spend(len, weight.saturating_mul(len.saturating_add(1)))?;
             let mut rendered = AtomByteCount(0);
-            render_atom(&mut rendered, name, true).ok()?;
+            render_atom(&mut rendered, name, atom_needs_quotes(name), true).ok()?;
             return self.spend(rendered.0.saturating_sub(len), 0);
         }
         if let Some(value) = term.as_small_int() {

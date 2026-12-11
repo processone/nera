@@ -179,9 +179,9 @@ pub unsafe extern "C" fn nera_rt_io_put_chars(ctx: *mut ProcessContext, chars: u
     let converted = super::unicode::nera_rt_unicode_characters_to_binary(ctx, chars);
     let Some((ptr, len)) = binary_data(ErlTerm(converted)) else { return raise_badarg(ctx); };
     let bytes = std::slice::from_raw_parts(ptr, len);
-    use std::io::Write;
-    let mut output = std::io::stdout().lock();
-    if output.write_all(bytes).and_then(|_| output.flush()).is_err() { return raise_badarg(ctx); }
+    if crate::io_format::write_stdout(bytes).is_err() {
+        return raise_badarg(ctx);
+    }
     ErlTerm::atom(crate::atom_table::ATOM_OK).0
 }
 

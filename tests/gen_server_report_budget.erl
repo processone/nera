@@ -32,10 +32,17 @@ shared_broken_sink() ->
     broken_sink().
 
 broken_stdout() ->
-    try io:put_chars("closed output pipe\n") of
-        ok -> error(unexpected_stdout_success)
+    ok = expect_stdout_error(format_flush, fun() -> io:format("closed output pipe") end),
+    ok = expect_stdout_error(format_write, fun() -> io:format("closed ~s pipe~n", ["output"]) end),
+    ok = expect_stdout_error(fwrite, fun() -> io:fwrite("closed ~s pipe~n", ["output"]) end),
+    ok = expect_stdout_error(put_chars, fun() -> io:put_chars("closed output pipe\n") end),
+    error_logger:info_msg("gen_server_broken_stdout_reported~n", []).
+
+expect_stdout_error(Writer, Write) ->
+    try Write() of
+        ok -> error({unexpected_stdout_success, Writer})
     catch
-        error:badarg -> error_logger:info_msg("gen_server_broken_stdout_reported~n", [])
+        error:badarg -> ok
     end.
 
 original_error_reason() ->

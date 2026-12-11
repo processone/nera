@@ -1,11 +1,18 @@
-//! Shared field parsing for stdout and io_lib formatting.
+//! Shared formatting and stdout output for the I/O built-ins.
 
 use crate::atom_table::global_atom_table;
 use crate::bif;
 use crate::term::{BoxedHeader, ErlTerm, BOXED_FLOAT};
+use std::io::{self, Write};
 use std::iter::Peekable;
 use std::str::Chars;
 use unicode_segmentation::UnicodeSegmentation;
+
+pub(crate) fn write_stdout(bytes: &[u8]) -> io::Result<()> {
+    let mut output = io::stdout().lock();
+    output.write_all(bytes)?;
+    output.flush()
+}
 
 fn argument(args: &[ErlTerm], index: &mut usize) -> Result<ErlTerm, ()> {
     let value = *args.get(*index).ok_or(())?;
