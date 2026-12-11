@@ -933,7 +933,7 @@ impl<'src> Formatter<'src> {
                     text("end"),
                 ])
             }
-            Expr::Binary(segments, span) => self.format_bin_segments_expr(segments, *span),
+            Expr::Binary(segments, span) => self.format_bin_segments_expr(segments, span.expression),
             Expr::Map(fields, span) => {
                 let items = fields
                     .iter()
@@ -947,7 +947,7 @@ impl<'src> Formatter<'src> {
                     .iter()
                     .map(|f| self.container_item(f.span, |s| s.format_map_update_field(f)))
                     .collect();
-                concat(base_doc, self.hanging_container_with_comments("#{", items, "}", span.end))
+                concat(base_doc, self.hanging_container_with_comments("#{", items, "}", span.expression.end))
             }
             Expr::ListComp(body, quals, span) | Expr::BinComp(body, quals, span) => {
                 self.format_comprehension(body, quals, *span, matches!(expr, Expr::BinComp(..)))

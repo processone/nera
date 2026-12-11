@@ -1,6 +1,6 @@
 //! FFI call emission, stack frame management, and exception checks.
 
-use cranelift_codegen::ir::{types, BlockArg, InstBuilder, MemFlags, Value};
+use cranelift_codegen::ir::{types, Block, BlockArg, InstBuilder, MemFlags, Value};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_frontend::{FunctionBuilder, Variable};
 use cranelift_module::Module;
@@ -15,6 +15,18 @@ pub(super) enum InlineArithmetic {
     Add,
     Subtract,
     Multiply,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ArithmeticFailure {
+    pub target: Option<Block>,
+    pub line: u32,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct BinaryFallback {
+    pub line: u32,
+    pub check_exception: bool,
 }
 
 /// Construction raises; matching returns nil; floats restrict the width domain.
@@ -39,6 +51,22 @@ impl FuncTranslator {
         Ok(builder.inst_results(call)[0])
     }
 
+    pub(super) fn emit_ffi_call_at_line(
+        &mut self,
+        module: &mut ObjectModule,
+        builder: &mut FunctionBuilder,
+        name: &str,
+        ctx_var: Variable,
+        operands: &[Value],
+        line: u32,
+    ) -> Result<Value, TranslateError> {
+        // The helper captures the trace when it raises, before returning here.
+        if line != 0 {
+            self.emit_set_line(builder, ctx_var, line);
+        }
+        self.emit_ffi_call(module, builder, name, ctx_var, operands)
+    }
+
     /// All migrated runtime-helper and inline slow paths share this check.
     pub(super) fn emit_checked_arithmetic_call(
         &mut self,
@@ -47,14 +75,14 @@ impl FuncTranslator {
         name: &str,
         ctx_var: Variable,
         operands: &[Value],
-        failure: Option<cranelift_codegen::ir::Block>,
+        failure: ArithmeticFailure,
     ) -> Result<Value, TranslateError> {
-        let value = self.emit_ffi_call(module, builder, name, ctx_var, operands)?;
+        let value = self.emit_ffi_call_at_line(module, builder, name, ctx_var, operands, failure.line)?;
         let ctx = builder.use_var(ctx_var);
         let status = builder.ins().load(types::I32, MemFlags::trusted(), ctx, CTX_OFFSET_STATUS);
         let failed = builder.ins().icmp_imm(IntCC::Equal, status, STATUS_EXCEPTION as i64);
         let next = builder.create_block();
-        match failure {
+        match failure.target {
             Some(target) => { builder.ins().brif(failed, target, &[], next, &[]); }
             None => {
                 let leave = builder.create_block();
@@ -74,7 +102,7 @@ impl FuncTranslator {
         builder: &mut FunctionBuilder,
         ctx_var: Variable,
         operand: Value,
-        failure: Option<cranelift_codegen::ir::Block>,
+        failure: ArithmeticFailure,
     ) -> Result<Value, TranslateError> {
         let true_atom = self.load_true_atom(module, builder)?;
         let false_atom = self.load_false_atom(module, builder)?;
@@ -119,9 +147,8 @@ impl FuncTranslator {
     }
 
     /// Push this function frame onto the per-process stack trace.
-    /// Push a compact frame (func_index + line=0) using cursor-based addressing.
-    /// Pre-allocated array means no reallocation — just a pointer comparison
-    /// for the overflow check.
+    /// Call and raise sites record their own lines; a reused slot's old line
+    /// does not describe the new frame.
     pub(super) fn emit_stack_push(
         &mut self,
         module: &mut ObjectModule,
@@ -151,7 +178,6 @@ impl FuncTranslator {
 
         let fi_val = builder.ins().iconst(types::I32, func_index as i64);
         builder.ins().store(MemFlags::trusted(), fi_val, cursor, CF_OFFSET_FUNC_INDEX);
-        // line stays 0 (zeroinit from pre-allocation) — set_line will update it
 
         let new_cursor = builder.ins().iadd_imm(cursor, COMPACT_FRAME_SIZE as i64);
         let ctx_val2 = builder.use_var(ctx_var);
@@ -182,11 +208,10 @@ impl FuncTranslator {
     /// Current frame's line field is at cursor - COMPACT_FRAME_SIZE + CF_OFFSET_LINE = cursor - 4.
     pub(super) fn emit_set_line(
         &mut self,
-        _module: &mut ObjectModule,
         builder: &mut FunctionBuilder,
         ctx_var: Variable,
         line: u32,
-    ) -> Result<(), TranslateError> {
+    ) {
         let ctx_val = builder.use_var(ctx_var);
 
         // Load cursor (points past the current frame)
@@ -196,8 +221,6 @@ impl FuncTranslator {
         let line_val = builder.ins().iconst(types::I32, line as i64);
         let line_offset = -(COMPACT_FRAME_SIZE - CF_OFFSET_LINE);
         builder.ins().store(MemFlags::trusted(), line_val, cursor, line_offset);
-
-        Ok(())
     }
 
     /// Pop one compact frame by decrementing the cursor.
@@ -237,7 +260,7 @@ impl FuncTranslator {
         lhs: Value,
         rhs: Value,
         operation: InlineArithmetic,
-        failure: Option<cranelift_codegen::ir::Block>,
+        failure: ArithmeticFailure,
     ) -> Result<Value, TranslateError> {
 
 
@@ -326,7 +349,7 @@ impl FuncTranslator {
         rhs: Value,
         ffi_name: &str,
         is_rem: bool,
-        check_exception_in_slow_path: bool,
+        fallback: BinaryFallback,
     ) -> Result<Value, TranslateError> {
 
 
@@ -388,8 +411,8 @@ impl FuncTranslator {
         // Slow path: FFI
         builder.switch_to_block(slow_block);
         builder.seal_block(slow_block);
-        let slow_ret = self.emit_ffi_call(module, builder, ffi_name, ctx_var, &[lhs, rhs])?;
-        if check_exception_in_slow_path {
+        let slow_ret = self.emit_ffi_call_at_line(module, builder, ffi_name, ctx_var, &[lhs, rhs], fallback.line)?;
+        if fallback.check_exception {
             let ctx_val = builder.use_var(ctx_var);
             let status = builder.ins().load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFFSET_STATUS);
             let exc_const = builder.ins().iconst(types::I32, STATUS_EXCEPTION as i64);
@@ -580,7 +603,7 @@ impl FuncTranslator {
         rhs: Value,
         ffi_name: &str,
         op_fn: impl FnOnce(&mut FunctionBuilder, Value, Value) -> Value,
-        check_exception_in_slow_path: bool,
+        fallback: BinaryFallback,
     ) -> Result<Value, TranslateError> {
         let tag_mask = builder.ins().iconst(types::I64, TAG_MASK as i64);
         let tag_a = builder.ins().band(lhs, tag_mask);
@@ -606,8 +629,8 @@ impl FuncTranslator {
         // Slow path: FFI
         builder.switch_to_block(slow_block);
         builder.seal_block(slow_block);
-        let slow_ret = self.emit_ffi_call(module, builder, ffi_name, ctx_var, &[lhs, rhs])?;
-        if check_exception_in_slow_path {
+        let slow_ret = self.emit_ffi_call_at_line(module, builder, ffi_name, ctx_var, &[lhs, rhs], fallback.line)?;
+        if fallback.check_exception {
             let ctx_val = builder.use_var(ctx_var);
             let status = builder.ins().load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFFSET_STATUS);
             let exc_const = builder.ins().iconst(types::I32, STATUS_EXCEPTION as i64);
@@ -638,7 +661,7 @@ impl FuncTranslator {
         ctx_var: Variable,
         lhs: Value,
         rhs: Value,
-        check_exception_in_slow_path: bool,
+        fallback: BinaryFallback,
     ) -> Result<Value, TranslateError> {
         let tag_mask = builder.ins().iconst(types::I64, TAG_MASK as i64);
         let tag_a = builder.ins().band(lhs, tag_mask);
@@ -665,8 +688,8 @@ impl FuncTranslator {
         // Slow path: FFI
         builder.switch_to_block(slow_block);
         builder.seal_block(slow_block);
-        let slow_ret = self.emit_ffi_call(module, builder, "nera_rt_bxor", ctx_var, &[lhs, rhs])?;
-        if check_exception_in_slow_path {
+        let slow_ret = self.emit_ffi_call_at_line(module, builder, "nera_rt_bxor", ctx_var, &[lhs, rhs], fallback.line)?;
+        if fallback.check_exception {
             let ctx_val = builder.use_var(ctx_var);
             let status = builder.ins().load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFFSET_STATUS);
             let exc_const = builder.ins().iconst(types::I32, STATUS_EXCEPTION as i64);
@@ -700,7 +723,7 @@ impl FuncTranslator {
         rhs: Value,
         ffi_name: &str,
         is_right: bool,
-        check_exception_in_slow_path: bool,
+        fallback: BinaryFallback,
     ) -> Result<Value, TranslateError> {
         let tag_mask = builder.ins().iconst(types::I64, TAG_MASK as i64);
         let tag_a = builder.ins().band(lhs, tag_mask);
@@ -764,8 +787,8 @@ impl FuncTranslator {
         // Slow path: FFI
         builder.switch_to_block(slow_block);
         builder.seal_block(slow_block);
-        let slow_ret = self.emit_ffi_call(module, builder, ffi_name, ctx_var, &[lhs, rhs])?;
-        if check_exception_in_slow_path {
+        let slow_ret = self.emit_ffi_call_at_line(module, builder, ffi_name, ctx_var, &[lhs, rhs], fallback.line)?;
+        if fallback.check_exception {
             let ctx_val = builder.use_var(ctx_var);
             let status = builder.ins().load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFFSET_STATUS);
             let exc_const = builder.ins().iconst(types::I32, STATUS_EXCEPTION as i64);

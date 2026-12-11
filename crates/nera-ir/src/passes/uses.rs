@@ -15,7 +15,7 @@ pub(super) fn instruction_reads(inst: &Instruction) -> Vec<VarId> {
     match inst {
         Instruction::Arithmetic(site) => uses.extend(site.operation.operands()),
         Instruction::Const(_, _) => {}
-        Instruction::BinOp(_, _, a, b) => {
+        Instruction::BinOp(_, _, a, b) | Instruction::BinOpAtLine(_, _, a, b, _) => {
             uses.push(*a);
             uses.push(*b);
         }

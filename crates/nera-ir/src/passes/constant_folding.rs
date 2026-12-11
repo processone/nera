@@ -44,7 +44,8 @@ pub fn fold_constants(func: &mut IrFunction, true_atom_id: AtomId, false_atom_id
                 Instruction::Const(var, lit) => {
                     known.insert(*var, lit.clone());
                 }
-                Instruction::BinOp(result, op, lhs, rhs) => {
+                Instruction::BinOp(result, op, lhs, rhs)
+                | Instruction::BinOpAtLine(result, op, lhs, rhs, _) => {
                     if let (Some(lv), Some(rv)) = (known.get(lhs), known.get(rhs)) {
                         if let Some(folded) = fold_binop(*op, lv, rv, true_atom_id, false_atom_id) {
                             let r = *result;

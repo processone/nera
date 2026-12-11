@@ -158,7 +158,7 @@ pub fn verify_function(function: &IrFunction) -> Vec<VerificationError> {
                     }
                 }
             } else if match *inst {
-                Instruction::BinOp(_, op, a, b) => ArithmeticOp::from_binary(op, a, b).is_some(),
+                Instruction::BinOp(_, op, a, b) | Instruction::BinOpAtLine(_, op, a, b, _) => ArithmeticOp::from_binary(op, a, b).is_some(),
                 Instruction::UnaryOp(_, op, a) => ArithmeticOp::from_unary(op, a).is_some(),
                 _ => false,
             } {

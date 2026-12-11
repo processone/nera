@@ -14,7 +14,7 @@ pub(super) fn instruction_operands(inst: &Instruction) -> (Vec<VarId>, Vec<VarId
         | GetExceptionStacktrace(dst)
         | CheckException(dst)
         | MakeRemoteFunRef(dst, _, _, _) => (vec![*dst], vec![]),
-        BinOp(dst, _, a, b) | MakeCons(dst, a, b) | Send(dst, a, b) | MapGet(dst, a, b) => {
+        BinOp(dst, _, a, b) | BinOpAtLine(dst, _, a, b, _) | MakeCons(dst, a, b) | Send(dst, a, b) | MapGet(dst, a, b) => {
             (vec![*dst], vec![*a, *b])
         }
         UnaryOp(dst, _, a)
@@ -105,6 +105,7 @@ pub(super) fn binary_flags(inst: &Instruction) -> Option<BinFlags> {
         Arithmetic(..)
         | Const(..)
         | BinOp(..)
+        | BinOpAtLine(..)
         | UnaryOp(..)
         | MakeTuple(..)
         | MakeCons(..)

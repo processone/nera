@@ -1,0 +1,7 @@
+-define(STACK_ADD(Value), ((Value) + 1)).
+-define(STACK_BINARY(Value), <<(Value):8>>).
+-define(STACK_MATCH(Value), (ok = (Value))).
+-define(STACK_TAG, ok).
+-define(STACK_CHECK(Pattern, Value), (Pattern = (Value))).
+-define(STACK_PREFIX(Tail, Prefix), (Prefix ++ Tail)).
+-define(STACK_ALIAS(First, Second), (Second = First)).
