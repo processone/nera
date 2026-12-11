@@ -2,6 +2,12 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Term formatting names external funs
+
+- `io:format("~p", ...)` now prints `fun lists:reverse/1` and
+  `fun erlang:'+'/2` instead of `#Fun</1>` and `#Fun</2>`. Local fun
+  rendering is unchanged.
+
 ## List subtraction groups from the right, as on BEAM
 
 - `++` and `--` share a right-associative precedence level. For example,
