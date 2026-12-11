@@ -779,6 +779,9 @@ pub unsafe extern "C" fn nera_rt_unlink(ctx: *mut ProcessContext, pid_term: u64)
         None => return raise_badarg(ctx),
     };
     let self_pid = unsafe { (*ctx).pid };
+    if self_pid == target_pid {
+        return ErlTerm::atom(crate::atom_table::ATOM_TRUE).0;
+    }
 
     // Remove from self
     let otp = unsafe { &mut *(*ctx).otp_ptr };
@@ -798,7 +801,8 @@ pub unsafe extern "C" fn nera_rt_unlink(ctx: *mut ProcessContext, pid_term: u64)
     })
 }
 
-/// `monitor(process, Pid)` — create a unidirectional monitor. Returns a reference.
+/// `monitor(process, Pid)` — create a unidirectional monitor and return its reference.
+/// A self-target returns a fresh reference without registering a monitor or sending `DOWN`.
 /// If the target doesn't exist, immediately delivers `{'DOWN', Ref, process, Pid, noproc}`.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_monitor(ctx: *mut ProcessContext, _type_term: u64, pid_term: u64) -> u64 {
@@ -809,9 +813,15 @@ pub unsafe extern "C" fn nera_rt_monitor(ctx: *mut ProcessContext, _type_term: u
         None => return raise_badarg(ctx),
     };
 
+    let self_pid = unsafe { (*ctx).pid };
+    if self_pid == target_pid {
+        // BEAM does not register self-monitors. Looking up the target below
+        // would reacquire the lock the scheduler holds for the caller's slice.
+        return unsafe { super::misc::nera_rt_make_ref(ctx) };
+    }
+
     // Create a unique reference ID for this monitor
     let mon_ref_id = NEXT_REF_ID.fetch_add(1, Ordering::Relaxed);
-    let self_pid = unsafe { (*ctx).pid };
 
     with_sched_from_ctx(ctx, #[inline(always)] |scheduler| {
         let sched = match scheduler {
