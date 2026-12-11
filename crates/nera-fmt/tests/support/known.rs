@@ -3,7 +3,7 @@
 //! pin in `known_failures.rs` fails once the shape is fixed, and the fix
 //! removes the entry here.
 
-use super::gen::{Case, E};
+use super::gen::Case;
 use super::Fail;
 
 pub struct Known {
@@ -19,30 +19,7 @@ pub struct Known {
     pub otp_only: bool,
 }
 
-fn has(c: &Case, f: &dyn Fn(&E) -> bool) -> bool {
-    c.body.any(f) || c.define.any(f)
-}
-
-fn short_circuit_grouping(c: &Case, _: Fail) -> bool {
-    has(c, &|e| match e {
-        E::Bin(op, l, _) if *op == "andalso" || *op == "orelse" => {
-            matches!(&**l, E::Bin(lop, ..) if lop == op)
-        }
-        _ => false,
-    })
-}
-
-pub const GENERATED: &[Known] = &[
-    Known {
-        task: "NERA-407",
-        shape: "parentheses dropped around the left operand of andalso or orelse, which are right-associative",
-        applies: short_circuit_grouping,
-        body: "(A andalso B) andalso C",
-        define: "ok",
-        fails_as: Fail::MeaningChanged,
-        otp_only: true,
-    },
-];
+pub const GENERATED: &[Known] = &[];
 
 /// Tracked files that fail the sweep today: (path, task, failure).
 pub const FILES: &[(&str, &str, Fail)] = &[];

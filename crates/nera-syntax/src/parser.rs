@@ -2214,11 +2214,9 @@ impl<'src> Parser<'src> {
             Token::Equals => (1, 1, InfixKind::Match),
             Token::Bang => (1, 1, InfixKind::Send),
 
-            // orelse
-            Token::KwOrelse => (2, 3, InfixKind::BinOp(BinOp::Orelse)),
-
-            // andalso
-            Token::KwAndalso => (4, 5, InfixKind::BinOp(BinOp::Andalso)),
+            // OTP gives these separate precedence levels, both right-associative.
+            Token::KwOrelse => (2, 2, InfixKind::BinOp(BinOp::Orelse)),
+            Token::KwAndalso => (4, 4, InfixKind::BinOp(BinOp::Andalso)),
 
             // Comparison operators
             Token::Eq => (6, 7, InfixKind::BinOp(BinOp::Eq)),

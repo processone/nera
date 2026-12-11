@@ -1422,27 +1422,49 @@ impl<'src> Formatter<'src> {
         Some((concat_all(parts), grouped))
     }
 
-    /// Collect the left spine of same-operator `BinOp` nodes. Flattening
-    /// preserves grouping only if the operator associates to the left.
+    /// Flatten only along the operator's associative side, where omitting
+    /// parentheses cannot change the tree.
     fn collect_binop_chain(expr: &Expr) -> Option<(&Expr, Vec<(Span, &Expr)>)> {
-        let Expr::BinOp(op, lhs, _, _) = expr else {
+        let Expr::BinOp(op, lhs, rhs, span) = expr else {
             return None;
         };
         let (lhs_prec, rhs_prec) = operand_precedences(*op);
-        if lhs_prec >= rhs_prec || !matches!(lhs.as_ref(), Expr::BinOp(inner, ..) if inner == op) {
+        // List operators keep their existing nested continuation layout.
+        if lhs_prec == rhs_prec || matches!(op, BinOp::ListAppend | BinOp::ListSubtract) {
             return None;
         }
-        let mut rest = Vec::new();
-        let mut first = expr;
-        while let Expr::BinOp(inner, lhs, rhs, span) = first {
-            if inner != op {
-                break;
-            }
-            rest.push((span.anchor, rhs.as_ref()));
-            first = lhs;
+        let right = lhs_prec > rhs_prec;
+        let next = if right { rhs } else { lhs };
+        if !matches!(next.as_ref(), Expr::BinOp(inner, ..) if inner == op) {
+            return None;
         }
-        rest.reverse();
-        Some((first, rest))
+
+        let mut rest = Vec::new();
+        if right {
+            let mut separator = span.anchor;
+            let mut next = rhs.as_ref();
+            while let Expr::BinOp(inner, lhs, rhs, span) = next {
+                if inner != op {
+                    break;
+                }
+                rest.push((separator, lhs.as_ref()));
+                separator = span.anchor;
+                next = rhs;
+            }
+            rest.push((separator, next));
+            Some((lhs, rest))
+        } else {
+            let mut first = expr;
+            while let Expr::BinOp(inner, lhs, rhs, span) = first {
+                if inner != op {
+                    break;
+                }
+                rest.push((span.anchor, rhs.as_ref()));
+                first = lhs;
+            }
+            rest.reverse();
+            Some((first, rest))
+        }
     }
 
     fn binop_separator(
@@ -1465,12 +1487,17 @@ impl<'src> Formatter<'src> {
         let (lhs_prec, rhs_prec) = operand_precedences(op);
         let mut parts = vec![self.format_binop_child(first, lhs_prec)];
         let mut previous = first;
-        for &(operator, operand) in rest {
+        for (index, &(operator, operand)) in rest.iter().enumerate() {
             parts.push(
                 self.binop_separator(previous, operator, operand, op_str)
                     .unwrap_or_else(|| concat(line(), text(format!("{op_str} ")))),
             );
-            parts.push(self.format_binop_child(operand, rhs_prec));
+            let min_prec = if lhs_prec > rhs_prec && index + 1 < rest.len() {
+                lhs_prec
+            } else {
+                rhs_prec
+            };
+            parts.push(self.format_binop_child(operand, min_prec));
             previous = operand;
         }
         group(concat_all(parts))
@@ -2381,7 +2408,7 @@ fn operand_precedences(op: BinOp) -> (u8, u8) {
         // Comparisons do not associate: erlc rejects `A < B =:= C`, so a
         // comparison on either side keeps its parentheses.
         (prec + 1, prec + 1)
-    } else if matches!(op, BinOp::ListAppend | BinOp::ListSubtract) {
+    } else if matches!(op, BinOp::Orelse | BinOp::Andalso | BinOp::ListAppend | BinOp::ListSubtract) {
         (prec + 1, prec)
     } else {
         // Keep a right-nested expression grouped for left-associative
