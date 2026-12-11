@@ -641,6 +641,28 @@ The printable list regressions `io_format_printable_list` and
 | `application_start_ignore.erl` | application:start/1 when the application's start/2 returns the `ignore` of its top supervisor: `{error, {bad_return, {{Mod, start, [Type, Args]}, ignore}}}` as on BEAM (checked there with an `.app` file); helper module `_ignored_app.erl` | 1 |
 | `error_logger_basic.erl` | error_logger info/error/warning smoke test | 6 |
 | `error_logger_format.erl` | Exact message bodies on stderr for Unicode, dynamic integer fields, float precision, term depth, ignored arguments and invalid formats; checked against OTP 29 | 4 |
+| `error_logger_map_format.erl` | `info_msg`, `warning_msg`, `error_msg` and `io:format` print the same order and separators for short maps with built-in atom and integer keys; also run on BEAM | 4 output bodies |
+
+Run the log map regression on native Nera and OTP 29. On BEAM, flush the
+logger and compare the four message bodies with the fixture's expectations,
+without comparing report headers:
+
+```sh
+./target/release/nera test error_logger_map_format -j 1 --timeout 30
+(
+    set -e
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    fixture=tests/error_logger_map_format.erl
+    erlc -o "$work" "$fixture"
+    erl +S 1 -noshell -pa "$work" -eval \
+        'ok = error_logger_map_format:test(), ok = logger_std_h:filesync(default), halt().' \
+        > "$work/beam.log" 2>&1
+    sed -nE 's/^%% EXPECT(_STDERR)?: //p' "$fixture" | LC_ALL=C sort > "$work/expected"
+    grep '^map ' "$work/beam.log" | LC_ALL=C sort > "$work/actual"
+    diff -u "$work/expected" "$work/actual"
+)
+```
 
 ### ETS
 
