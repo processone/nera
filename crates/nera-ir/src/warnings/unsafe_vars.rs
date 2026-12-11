@@ -168,7 +168,7 @@ fn collect_unsafe_from_expr(
             unsafe_vars.extend(
                 bindings
                     .difference(&input_scope)
-                    .map(|id| (*id, construct, *span)),
+                    .map(|id| (*id, construct, span.expression)),
             );
             unsafe_vars
         }

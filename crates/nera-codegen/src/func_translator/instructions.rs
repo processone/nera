@@ -10,7 +10,7 @@ use cranelift_object::ObjectModule;
 
 use nera_ir::ir::{ArithmeticOp, FailureDestination, CallTarget, Instruction, Literal, VarId};
 use crate::term_layout::*;
-use super::ffi_emit::SegmentSizeKind;
+use super::ffi_emit::{ArithmeticFailure, BinaryFallback, SegmentSizeKind};
 use super::{ModuleContext, declare_runtime_func,
             declare_tuple_element,
             FuncTranslator, TranslateError};
@@ -28,6 +28,7 @@ impl FuncTranslator {
         self.last_branch_predicate = None;
         let protected_result = match inst {
             Instruction::Call(v, _, _) | Instruction::BinOp(v, _, _, _)
+            | Instruction::BinOpAtLine(v, _, _, _, _)
             | Instruction::UnaryOp(v, _, _) | Instruction::ListHead(v, _)
             | Instruction::ListTail(v, _) | Instruction::MapGet(v, _, _)
             | Instruction::MapPut(v, _, _, _) | Instruction::MapUpdateExact(v, _, _, _)
@@ -43,10 +44,13 @@ impl FuncTranslator {
         let is_try_protected = protected_result.is_some_and(|v| self.current_try_protected_values.contains(v));
         match inst {
             Instruction::Arithmetic(site) => {
-                let failure = match site.failure {
-                    FailureDestination::Propagate => None,
-                    FailureDestination::Block(target) => Some(*self.current_blocks.get(&target)
-                        .ok_or_else(|| TranslateError::Module("missing arithmetic failure destination".into()))?),
+                let failure = ArithmeticFailure {
+                    target: match site.failure {
+                        FailureDestination::Propagate => None,
+                        FailureDestination::Block(target) => Some(*self.current_blocks.get(&target)
+                            .ok_or_else(|| TranslateError::Module("missing arithmetic failure destination".into()))?),
+                    },
+                    line: site.line,
                 };
                 let operands: Vec<_> = site.operation.operands().iter()
                     .map(|v| builder.use_var(var_map[v])).collect();
@@ -109,7 +113,12 @@ impl FuncTranslator {
                 }
             }
 
-            Instruction::BinOp(result, op, lhs, rhs) => {
+            Instruction::BinOp(result, op, lhs, rhs)
+            | Instruction::BinOpAtLine(result, op, lhs, rhs, _) => {
+                let line = match inst {
+                    Instruction::BinOpAtLine(_, _, _, _, line) => *line,
+                    _ => 0,
+                };
                 let lhs_val = builder.use_var(var_map[lhs]);
                 let rhs_val = builder.use_var(var_map[rhs]);
 
@@ -121,7 +130,7 @@ impl FuncTranslator {
                 // a redundant status load + branch on every operation.
                 // In try-protected blocks the CheckException instruction
                 // handles exceptions, so we skip the slow-path check too.
-                let check_exc_in_slow = !is_try_protected;
+                let fallback = BinaryFallback { line, check_exception: !is_try_protected };
 
                 let val = match op {
                     nera_syntax::ast::BinOp::Add | nera_syntax::ast::BinOp::Sub
@@ -129,10 +138,10 @@ impl FuncTranslator {
                         return Err(TranslateError::Module("arithmetic requires an explicit operation site".into()));
                     }
                     nera_syntax::ast::BinOp::IntDiv => {
-                        self.emit_inline_div_rem(module, builder, ctx_var, lhs_val, rhs_val, "nera_rt_int_div", false, check_exc_in_slow)?
+                        self.emit_inline_div_rem(module, builder, ctx_var, lhs_val, rhs_val, "nera_rt_int_div", false, fallback)?
                     }
                     nera_syntax::ast::BinOp::Rem => {
-                        self.emit_inline_div_rem(module, builder, ctx_var, lhs_val, rhs_val, "nera_rt_int_rem", true, check_exc_in_slow)?
+                        self.emit_inline_div_rem(module, builder, ctx_var, lhs_val, rhs_val, "nera_rt_int_rem", true, fallback)?
                     }
                     // --- Inline small-int comparison fast paths ---
                     nera_syntax::ast::BinOp::Lt | nera_syntax::ast::BinOp::Gt |
@@ -154,21 +163,21 @@ impl FuncTranslator {
                     // --- Inline small-int bitwise fast paths ---
                     nera_syntax::ast::BinOp::Band => {
                         // band on tagged small ints preserves the tag: (a&b) in high bits, 010&010=010
-                        self.emit_inline_bitwise_direct(module, builder, ctx_var, lhs_val, rhs_val, "nera_rt_band", |b, a, c| b.ins().band(a, c), check_exc_in_slow)?
+                        self.emit_inline_bitwise_direct(module, builder, ctx_var, lhs_val, rhs_val, "nera_rt_band", |b, a, c| b.ins().band(a, c), fallback)?
                     }
                     nera_syntax::ast::BinOp::Bor => {
                         // bor on tagged small ints preserves the tag: (a|b) in high bits, 010|010=010
-                        self.emit_inline_bitwise_direct(module, builder, ctx_var, lhs_val, rhs_val, "nera_rt_bor", |b, a, c| b.ins().bor(a, c), check_exc_in_slow)?
+                        self.emit_inline_bitwise_direct(module, builder, ctx_var, lhs_val, rhs_val, "nera_rt_bor", |b, a, c| b.ins().bor(a, c), fallback)?
                     }
                     nera_syntax::ast::BinOp::Bxor => {
                         // bxor zeroes the tag (010^010=000), need to re-set it
-                        self.emit_inline_bxor(module, builder, ctx_var, lhs_val, rhs_val, check_exc_in_slow)?
+                        self.emit_inline_bxor(module, builder, ctx_var, lhs_val, rhs_val, fallback)?
                     }
                     nera_syntax::ast::BinOp::Bsl => {
-                        self.emit_inline_shift(module, builder, ctx_var, lhs_val, rhs_val, "nera_rt_bsl", false, check_exc_in_slow)?
+                        self.emit_inline_shift(module, builder, ctx_var, lhs_val, rhs_val, "nera_rt_bsl", false, fallback)?
                     }
                     nera_syntax::ast::BinOp::Bsr => {
-                        self.emit_inline_shift(module, builder, ctx_var, lhs_val, rhs_val, "nera_rt_bsr", true, check_exc_in_slow)?
+                        self.emit_inline_shift(module, builder, ctx_var, lhs_val, rhs_val, "nera_rt_bsr", true, fallback)?
                     }
                     nera_syntax::ast::BinOp::Andalso => {
                         // Short-circuit: if lhs is 'true', return rhs; else return lhs (false)
@@ -234,8 +243,8 @@ impl FuncTranslator {
                             nera_syntax::ast::BinOp::Xor => "nera_rt_bool_xor",
                             _ => unreachable!(),
                         };
-                        let slow_ret = self.emit_ffi_call(module, builder, ffi_name, ctx_var, &[lhs_val, rhs_val])?;
-                        if check_exc_in_slow {
+                        let slow_ret = self.emit_ffi_call_at_line(module, builder, ffi_name, ctx_var, &[lhs_val, rhs_val], line)?;
+                        if fallback.check_exception {
                             let ctx_val = builder.use_var(ctx_var);
                             let status = builder.ins().load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFFSET_STATUS);
                             let exc_const = builder.ins().iconst(types::I32, STATUS_EXCEPTION as i64);
@@ -258,11 +267,11 @@ impl FuncTranslator {
                     }
                     nera_syntax::ast::BinOp::ListAppend => {
                         needs_exception_check = true;
-                        self.emit_ffi_call(module, builder, "nera_rt_list_append", ctx_var, &[lhs_val, rhs_val])?
+                        self.emit_ffi_call_at_line(module, builder, "nera_rt_list_append", ctx_var, &[lhs_val, rhs_val], line)?
                     }
                     nera_syntax::ast::BinOp::ListSubtract => {
                         needs_exception_check = true;
-                        self.emit_ffi_call(module, builder, "nera_rt_list_subtract", ctx_var, &[lhs_val, rhs_val])?
+                        self.emit_ffi_call_at_line(module, builder, "nera_rt_list_subtract", ctx_var, &[lhs_val, rhs_val], line)?
                     }
                 };
 
@@ -1566,7 +1575,7 @@ impl FuncTranslator {
             }
 
             Instruction::SetLine(line) => {
-                self.emit_set_line(module, builder, ctx_var, *line)?;
+                self.emit_set_line(builder, ctx_var, *line);
             }
 
             Instruction::MakeMap(result, pairs) => {

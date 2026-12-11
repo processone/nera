@@ -2,6 +2,13 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Inline runtime errors report the operation's source line
+
+- Stacktraces for arithmetic and boolean operators, map updates, sends,
+  matches, and binary construction now point to the failing operation or
+  pattern, as on BEAM, rather than to an unrelated line. Macro-expanded
+  operations follow BEAM's source locations, including multiline arguments.
+
 ## Term formatting names external funs
 
 - `io:format("~p", ...)` now prints `fun lists:reverse/1` and

@@ -348,7 +348,7 @@ fn validate_guard_expr(
             // ListAppend and ListSubtract are not allowed in guards.
             match op {
                 ast::BinOp::ListAppend | ast::BinOp::ListSubtract => {
-                    emit_illegal_guard_expr(*span, diagnostics);
+                    emit_illegal_guard_expr(span.expression, diagnostics);
                 }
                 _ => {
                     validate_guard_expr(lhs, atom_names, policy, diagnostics, records);
@@ -438,8 +438,8 @@ fn validate_guard_expr(
         }
 
         // Everything else is illegal in guards.
-        ast::Expr::Match(_, _, span) => emit_illegal_guard_expr(*span, diagnostics),
-        ast::Expr::Send(_, _, span) => emit_illegal_guard_expr(*span, diagnostics),
+        ast::Expr::Match(_, _, span) => emit_illegal_guard_expr(span.expression, diagnostics),
+        ast::Expr::Send(_, _, span) => emit_illegal_guard_expr(span.expression, diagnostics),
         ast::Expr::Case(_, _, span) => emit_illegal_guard_expr(*span, diagnostics),
         ast::Expr::If(_, span) => emit_illegal_guard_expr(*span, diagnostics),
         ast::Expr::Receive(_, _, span) => emit_illegal_guard_expr(*span, diagnostics),

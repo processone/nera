@@ -184,6 +184,13 @@ pub enum MaybeExpr {
     CondMatch(Pattern, Expr, Span),
 }
 
+/// Full diagnostic range and the source anchor for a runtime error.
+#[derive(Debug, Clone, Copy)]
+pub struct OperationSpan {
+    pub expression: Span,
+    pub anchor: Span,
+}
+
 /// Expression nodes.
 #[derive(Debug, Clone)]
 pub enum Expr {
@@ -197,21 +204,21 @@ pub enum Expr {
     Variable(AtomId, Span),
     Tuple(Vec<Expr>, Span),
     Cons(Box<Expr>, Box<Expr>, Span),
-    BinOp(BinOp, Box<Expr>, Box<Expr>, Span),
-    UnaryOp(UnaryOp, Box<Expr>, Span),
-    Match(Box<Pattern>, Box<Expr>, Span),
+    BinOp(BinOp, Box<Expr>, Box<Expr>, OperationSpan),
+    UnaryOp(UnaryOp, Box<Expr>, OperationSpan),
+    Match(Box<Pattern>, Box<Expr>, OperationSpan),
     Case(Box<Expr>, Vec<CaseClause>, Span),
     If(Vec<IfClause>, Span),
     Receive(Vec<CaseClause>, Option<AfterClause>, Span),
     Call(CallTarget, Vec<Expr>, Span),
-    Send(Box<Expr>, Box<Expr>, Span),
+    Send(Box<Expr>, Box<Expr>, OperationSpan),
     Block(Vec<Expr>, Span),
     /// A binary expression, e.g. `<<1, 2, X:16>>`.
-    Binary(Vec<BinSegment<Expr>>, Span),
+    Binary(Vec<BinSegment<Expr>>, OperationSpan),
     /// A map expression, e.g. `#{key => value}`.
     Map(Vec<MapField>, Span),
     /// A map update expression, e.g. `M#{key => value, key2 := value2}`.
-    MapUpdate(Box<Expr>, Vec<MapUpdateField>, Span),
+    MapUpdate(Box<Expr>, Vec<MapUpdateField>, OperationSpan),
     /// A list comprehension, e.g. `[Expr || Var <- List, Guard]`.
     ListComp(Box<Expr>, Vec<LcQualifier>, Span),
     /// A binary comprehension, e.g. `<< <<X>> || X <- List >>`.
@@ -280,6 +287,12 @@ impl Expr {
     /// Return the source span of this expression.
     pub fn span(&self) -> Span {
         match self {
+            Expr::BinOp(_, _, _, s)
+            | Expr::UnaryOp(_, _, s)
+            | Expr::Match(_, _, s)
+            | Expr::Send(_, _, s)
+            | Expr::MapUpdate(_, _, s)
+            | Expr::Binary(_, s) => s.expression,
             Expr::Integer(_, s)
             | Expr::BigInteger(_, s)
             | Expr::Float(_, s)
@@ -289,18 +302,12 @@ impl Expr {
             | Expr::Variable(_, s)
             | Expr::Tuple(_, s)
             | Expr::Cons(_, _, s)
-            | Expr::BinOp(_, _, _, s)
-            | Expr::UnaryOp(_, _, s)
-            | Expr::Match(_, _, s)
             | Expr::Case(_, _, s)
             | Expr::If(_, s)
             | Expr::Receive(_, _, s)
             | Expr::Call(_, _, s)
-            | Expr::Send(_, _, s)
             | Expr::Block(_, s)
-            | Expr::Binary(_, s)
             | Expr::Map(_, s)
-            | Expr::MapUpdate(_, _, s)
             | Expr::ListComp(_, _, s)
             | Expr::BinComp(_, _, s)
             | Expr::Throw(_, s)

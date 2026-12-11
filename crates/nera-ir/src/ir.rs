@@ -111,6 +111,8 @@ pub struct ArithmeticSite {
     pub operation: ArithmeticOp,
     pub context: EvaluationContext,
     pub failure: FailureDestination,
+    /// Line to record before a runtime fallback; zero leaves the frame alone.
+    pub line: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -148,6 +150,9 @@ pub enum Instruction {
 
     /// result = op(a, b)
     BinOp(VarId, BinOp, VarId, VarId),
+
+    /// A source operator with a line to record only before a raising helper.
+    BinOpAtLine(VarId, BinOp, VarId, VarId, u32),
 
     /// result = op(a)
     UnaryOp(VarId, UnaryOp, VarId),
