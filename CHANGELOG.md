@@ -2,6 +2,11 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Empty map updates reject non-map operands
+
+- `X#{}` evaluates `X` once and returns the original map. If `X` is not a map,
+  it raises `error:{badmap,X}`, as on BEAM.
+
 ## Native `gen_server` honors callback actions
 
 - A callback can schedule an idle or custom-message timeout, hibernate, or
