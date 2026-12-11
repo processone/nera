@@ -801,7 +801,8 @@ pub unsafe extern "C" fn nera_rt_unlink(ctx: *mut ProcessContext, pid_term: u64)
     })
 }
 
-/// `monitor(process, Pid)` — create a unidirectional monitor. Returns a reference.
+/// `monitor(process, Pid)` — create a unidirectional monitor and return its reference.
+/// A self-target returns a fresh reference without registering a monitor or sending `DOWN`.
 /// If the target doesn't exist, immediately delivers `{'DOWN', Ref, process, Pid, noproc}`.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_monitor(ctx: *mut ProcessContext, _type_term: u64, pid_term: u64) -> u64 {
