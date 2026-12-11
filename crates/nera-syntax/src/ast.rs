@@ -328,12 +328,24 @@ impl Expr {
 /// A qualifier in a list or binary comprehension.
 #[derive(Debug, Clone)]
 pub enum LcQualifier {
-    /// Generator: `Pattern <- Expr`.
-    Generator(Pattern, Box<Expr>, Span),
+    /// List generator: `Pattern <- Expr` or `Pattern <:- Expr`.
+    Generator(Pattern, Box<Expr>, ListGenerator),
     /// Binary generator: `<<Pattern>> <= Expr`.
     BinGenerator(Pattern, Box<Expr>, Span),
     /// Filter: a boolean expression.
     Filter(Box<Expr>, Span),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ListGenerator {
+    pub mode: ListGeneratorMode,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListGeneratorMode {
+    Relaxed,
+    Strict,
 }
 
 /// Operator used in a map field.
@@ -402,8 +414,8 @@ pub struct RecordDef {
 /// A field assignment in a record creation or update expression.
 #[derive(Debug, Clone)]
 pub struct RecordFieldAssign {
-    pub field_name: AtomId,
-    /// Span of the field name atom.
+    /// `None` represents `_`, not the field named `'_'`.
+    pub field_name: Option<AtomId>,
     pub field_name_span: Span,
     pub value: Expr,
     pub span: Span,
@@ -412,8 +424,8 @@ pub struct RecordFieldAssign {
 /// A field in a record pattern.
 #[derive(Debug, Clone)]
 pub struct RecordPatternField {
-    pub field_name: AtomId,
-    /// Span of the field name atom.
+    /// `None` represents `_`, not the field named `'_'`.
+    pub field_name: Option<AtomId>,
     pub field_name_span: Span,
     pub pattern: Pattern,
     pub span: Span,

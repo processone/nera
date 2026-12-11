@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 use nera_syntax::ast::{self, AtomId};
 use nera_syntax::error::Diagnostic;
+use nera_syntax::span::Span;
 
 /// Check for uses of undefined fields in record expressions and patterns.
 pub(super) fn check_undefined_record_fields(
@@ -83,6 +84,39 @@ fn check_field(
     diagnostics.push(diag);
 }
 
+fn check_fields(
+    rec_def: &ast::RecordDef,
+    fields: impl Iterator<Item = (Option<AtomId>, Span)> + Clone,
+    atom_names: &HashMap<AtomId, String>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let mut wildcard_seen = false;
+    for (name, span) in fields.clone() {
+        if let Some(name) = name {
+            check_field(rec_def, name, span, atom_names, diagnostics);
+        } else {
+            let quoted_underscore = fields.clone().any(|(name, _)| {
+                name.and_then(|id| atom_names.get(&id)).is_some_and(|s| s == "_")
+            });
+            let omitted_field = rec_def.fields.iter().any(|def| {
+                !fields.clone().any(|(name, _)| name == Some(def.name))
+            });
+            if quoted_underscore {
+                diagnostics.push(
+                    Diagnostic::error_at("'_' cannot be used with the record wildcard", span)
+                        .with_code("duplicate_record_wildcard"),
+                );
+            } else if wildcard_seen || !omitted_field {
+                diagnostics.push(
+                    Diagnostic::error_at("'_' initializes no omitted fields", span)
+                        .with_code("unused_record_wildcard"),
+                );
+            }
+            wildcard_seen = true;
+        }
+    }
+}
+
 /// Check record field references in an expression.
 fn check_expr(
     expr: &ast::Expr,
@@ -93,9 +127,7 @@ fn check_expr(
     match expr {
         ast::Expr::RecordCreate { record_name, fields, .. } => {
             if let Some(rec_def) = record_defs.get(record_name) {
-                for f in fields {
-                    check_field(rec_def, f.field_name, f.field_name_span, atom_names, diagnostics);
-                }
+                check_fields(rec_def, fields.iter().map(|f| (f.field_name, f.field_name_span)), atom_names, diagnostics);
             }
             // Recurse into field value expressions.
             for f in fields {
@@ -104,9 +136,7 @@ fn check_expr(
         }
         ast::Expr::RecordUpdate { base, record_name, fields, .. } => {
             if let Some(rec_def) = record_defs.get(record_name) {
-                for f in fields {
-                    check_field(rec_def, f.field_name, f.field_name_span, atom_names, diagnostics);
-                }
+                check_fields(rec_def, fields.iter().map(|f| (f.field_name, f.field_name_span)), atom_names, diagnostics);
             }
             check_expr(base, record_defs, atom_names, diagnostics);
             for f in fields {
@@ -306,9 +336,7 @@ fn check_pattern(
     match pat {
         ast::Pattern::Record { record_name, fields, .. } => {
             if let Some(rec_def) = record_defs.get(record_name) {
-                for f in fields {
-                    check_field(rec_def, f.field_name, f.field_name_span, atom_names, diagnostics);
-                }
+                check_fields(rec_def, fields.iter().map(|f| (f.field_name, f.field_name_span)), atom_names, diagnostics);
             }
             for f in fields {
                 check_pattern(&f.pattern, record_defs, atom_names, diagnostics);

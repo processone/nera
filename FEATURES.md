@@ -27,7 +27,7 @@ and known differences from BEAM.
 | Pids                    | ✅      | Tagged immediate                 |
 | References              | ✅      | Unique per process               |
 | Funs/closures           | ✅      | Heap-allocated with captured env |
-| Records                 | ✅      | Desugared to tuples at IR level; quoted record names such as `'Rec'` in creation, field access, update, index and patterns; field access and update on any other value raise `{badrecord, Value}`, or fail a guard |
+| Records                 | ✅      | Desugared to tuples at IR level; `_ = Value` supplies omitted fields in creation and `_ = Pattern` matches omitted fields in patterns; quoted record names such as `'Rec'` are supported; field access and update on any other value raise `{badrecord, Value}`, or fail a guard |
 | Char literals           | ✅      | $a, $\n, ordinary escapes ($\#), named escapes, 1–3 digit octal escapes ($\013), hexadecimal ($\x41, $\x{3b1}), control ($\^A) and delete ($\d) |
 | Base-N integers         | ✅      | 16#FF, 2#1010, etc.              |
 | Numeric digit separators | ✅     | Underscores between digits in decimal/base-N integers and float components; formatter preserves numeric lexemes in expressions and patterns |
@@ -49,7 +49,7 @@ and known differences from BEAM.
 | Match operator (=)                          | ✅      | In patterns and body          |
 | Send operator (!)                           | ✅      | To PIDs, registered names and `{Name, Node}`; another node drops the message |
 | Block expressions (begin...end)             | ✅      |                               |
-| List comprehensions                         | ✅      | Generator patterns checked before filters/body; filters stop at the first `false`; a filter that is not a guard test and returns neither `true` nor `false` raises `{bad_filter, Value}`; keys/sizes read outer or earlier-generator inputs; a non-list source or improper tail raises `{bad_generator, Term}` |
+| List comprehensions                         | ✅      | Generator patterns checked before filters/body; `<-` skips a mismatch and the OTP 28 strict list generator `<:-` raises `{badmatch, Element}`; filters stop at the first `false`; a filter that is not a guard test and returns neither `true` nor `false` raises `{bad_filter, Value}`; keys/sizes read outer or earlier-generator inputs; a non-list source or improper tail raises `{bad_generator, Term}` |
 | Fun expressions (fun(...) -> ... end)       | ✅      | Closure capture includes head keys/sizes and nested callee expressions |
 | Fun references (fun F/A, fun M:F/A)         | ✅      | Local and remote, including quoted names such as `fun erlang:'+'/2`; imported functions require `fun M:F/A`, as on BEAM |
 | Try/catch/after                             | 🔶      | throw/error/exit; bound pattern variables compare with `=:=`; resumed outer handlers regression-tested (P0-1 repaired) |
@@ -795,7 +795,7 @@ applications with supervision trees (validated with OneCached).
 | -import declaration           | ✅      | Explicit module/function/arity resolution for ordinary and tail calls; see rules below |
 | -compile                      | 🔶     | `export_all`, `no_auto_import` and the parse transforms Nera applies; other options are ignored |
 | -on_load / -vsn               | 🔶     | Parsed but silently ignored                           |
-| -type / -spec declarations    | 🔶     | Parsed but ignored                                    |
+| -type / -spec declarations    | 🔶     | Parsed, including `0 .. N` in integer ranges and `-spec(f() -> T).`; no static type checking |
 | -behaviour / -callback        | ✅      | Parsed; callback validation for OTP behaviours        |
 
 `-compile(export_all)` exports every function of the module, with or without
@@ -1017,7 +1017,8 @@ Erlang formatter equivalence.
 **Syntax errors:** `nera fmt` (every mode, `--check` included) reports a
 file's syntax errors, leaves it unchanged and exits 1. Forms that use a macro
 are not checked, since they may parse only after preprocessing. Editor
-formatting still formats the other forms of such a file.
+formatting still formats the other forms of such a file. Formatting preserves
+strict list generators (`<:-`) and unquoted record wildcard fields (`_ =`).
 
 ### Matches erlfmt
 
@@ -1038,7 +1039,6 @@ formatting still formats the other forms of such a file.
 
 ### Not yet supported
 
-- `-spec` / `-type` / `-opaque` declarations — currently passed through as raw source
 - `-define` bodies and macro call-site formatting
 - "Last argument expansion" (funs or big containers as the last call arg staying inline with the call)
 - Binary operator chains: pairwise recursion only — long `A andalso B andalso C` chains may indent unevenly
