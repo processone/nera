@@ -736,7 +736,6 @@ impl<'src> Formatter<'src> {
                 self.format_list_expr(head, tail, span.end)
             }
             Expr::BinOp(op, lhs, rhs, _) => {
-                // Flatten chains of the same operator (3+ operands)
                 if let Some((chain_op, operands)) = Self::collect_binop_chain(expr) {
                     self.format_binop_chain(chain_op, &operands)
                 } else {
@@ -1215,12 +1214,12 @@ impl<'src> Formatter<'src> {
 
     // ── Helper formatters ───────────────────────────────────────────
 
-    /// Walk the left spine of same-operator `BinOp` nodes, collecting
-    /// operands into a flat list.  Returns `None` when the chain has
-    /// fewer than 3 operands (i.e. a single `A op B`).
+    /// Collect the left spine of same-operator `BinOp` nodes. Flattening
+    /// preserves grouping only if the operator associates to the left.
     fn collect_binop_chain(expr: &Expr) -> Option<(BinOp, Vec<&Expr>)> {
         if let Expr::BinOp(op, lhs, _, _) = expr {
-            if is_comparison(*op) {
+            let (lhs_prec, rhs_prec) = operand_precedences(*op);
+            if lhs_prec >= rhs_prec {
                 return None;
             }
             if let Expr::BinOp(inner_op, _, _, _) = lhs.as_ref() {
@@ -2141,8 +2140,8 @@ fn operand_precedences(op: BinOp) -> (u8, u8) {
         // Comparisons do not associate: erlc rejects `A < B =:= C`, so a
         // comparison on either side keeps its parentheses.
         (prec + 1, prec + 1)
-    } else if op == BinOp::ListAppend {
-        (prec, prec)
+    } else if matches!(op, BinOp::ListAppend | BinOp::ListSubtract) {
+        (prec + 1, prec)
     } else {
         // Keep a right-nested expression grouped for left-associative
         // operators; otherwise re-parsing changes the expression tree.
