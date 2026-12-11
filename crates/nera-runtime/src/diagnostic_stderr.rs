@@ -19,6 +19,12 @@ pub(crate) fn write_diagnostic(render: impl FnOnce(&mut StderrLock<'_>) -> io::R
     let _ = result;
 }
 
+// Darwin's sys/fcntl.h defines these commands, but libc does not export them.
+#[cfg(target_vendor = "apple")]
+const F_SETNOSIGPIPE: libc::c_int = 73;
+#[cfg(target_vendor = "apple")]
+const F_GETNOSIGPIPE: libc::c_int = 74;
+
 #[cfg(target_vendor = "apple")]
 struct PipeSignal {
     restore: bool,
@@ -31,12 +37,12 @@ impl PipeSignal {
         // changing its process-wide disposition, protect stderr under its lock.
         // SAFETY: fcntl reads and sets a flag on the stderr file descriptor.
         unsafe {
-            let saved = libc::fcntl(libc::STDERR_FILENO, libc::F_GETNOSIGPIPE);
+            let saved = libc::fcntl(libc::STDERR_FILENO, F_GETNOSIGPIPE);
             if saved < 0 {
                 return None;
             }
             let restore = saved == 0;
-            if restore && libc::fcntl(libc::STDERR_FILENO, libc::F_SETNOSIGPIPE, 1) < 0 {
+            if restore && libc::fcntl(libc::STDERR_FILENO, F_SETNOSIGPIPE, 1) < 0 {
                 return None;
             }
             Some(Self { restore })
@@ -49,7 +55,7 @@ impl Drop for PipeSignal {
     fn drop(&mut self) {
         if self.restore {
             // SAFETY: the stderr lock still guards the descriptor flag change.
-            let _ = unsafe { libc::fcntl(libc::STDERR_FILENO, libc::F_SETNOSIGPIPE, 0) };
+            let _ = unsafe { libc::fcntl(libc::STDERR_FILENO, F_SETNOSIGPIPE, 0) };
         }
     }
 }
