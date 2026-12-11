@@ -1315,6 +1315,14 @@ unsafe fn format_list(term: ErlTerm, style: TermStyle) -> String {
     }
 }
 
+/// # Safety
+/// `ptr` points to a live closure with `captures` environment words.
+unsafe fn external_fun_names(ptr: *const u64, captures: usize) -> Option<(ErlTerm, ErlTerm)> {
+    // A null entry pointer marks an external fun with two captured names.
+    (captures == 2 && *ptr.add(1) == 0)
+        .then(|| (ErlTerm(*ptr.add(3)), ErlTerm(*ptr.add(4))))
+}
+
 /// Format a boxed term: tuple, float, or generic.
 /// # Safety
 /// Source graphs obey the enclosing BIF live, immutable, unmoved input contract.
@@ -1365,11 +1373,10 @@ unsafe fn format_boxed(term: ErlTerm, style: TermStyle) -> String {
             }
             BOXED_CLOSURE => {
                 let fun_arity = *ptr.add(2);
-                // A null entry pointer marks an external fun with two atom fields.
-                if arity == 2 && *ptr.add(1) == 0 {
+                if let Some((module, name)) = external_fun_names(ptr, arity) {
                     let atoms = global_atom_table();
-                    let resolve = |word| ErlTerm(word).as_atom_id().and_then(|id| atoms.resolve(id));
-                    if let (Some(module), Some(name)) = (resolve(*ptr.add(3)), resolve(*ptr.add(4))) {
+                    let resolve = |term: ErlTerm| term.as_atom_id().and_then(|id| atoms.resolve(id));
+                    if let (Some(module), Some(name)) = (resolve(module), resolve(name)) {
                         let module = write_atom(&module, style.unicode);
                         let name = write_atom(&name, style.unicode);
                         return format!("fun {module}:{name}/{fun_arity}");
@@ -1504,10 +1511,16 @@ impl CrashFormatBudget {
             BOXED_BIGINT => {
                 self.spend(arity.saturating_mul(21).saturating_add(3), weight.saturating_mul(arity.saturating_add(1)))?;
             }
-            BOXED_CLOSURE if weight > 1 => {
+            BOXED_CLOSURE => {
                 self.spend(32, weight)?;
-                for i in 0..arity {
-                    self.check(ErlTerm(*ptr.add(3 + i)), depth - 1, weight)?;
+                if weight > 1 {
+                    for i in 0..arity {
+                        self.check(ErlTerm(*ptr.add(3 + i)), depth - 1, weight)?;
+                    }
+                } else if let Some((module, name)) = external_fun_names(ptr, arity) {
+                    // The printer emits both names even at the last depth level.
+                    self.check(module, depth, weight)?;
+                    self.check(name, depth, weight)?;
                 }
             }
             _ => self.spend(32, weight)?,
@@ -2188,6 +2201,23 @@ mod tests {
                 format_term_as(ErlTerm(fun), false),
                 "fun 'Elixir.Enum':reverse/1"
             );
+        }
+    }
+
+    #[test]
+    fn crash_budget_charges_rendered_external_fun_names() {
+        let atoms = global_atom_table();
+        let module = ErlTerm::atom(atoms.intern("Customer.SubscriptionRegistry"));
+        let name = ErlTerm::atom(atoms.intern("refresh_after_cluster_rebalance"));
+        let mut heap = ProcessHeap::new();
+        let mut ctx = crate::process::ProcessContext::new(crate::process::ProcessId::new(1));
+        ctx.heap_ptr = &mut heap;
+        // SAFETY: this test owns the context and heap and keeps the fun live.
+        unsafe {
+            let fun = crate::ffi::closure::nera_rt_alloc_remote_fun_ref(&mut ctx, module.0, name.0, 1);
+            let mut budget = CrashFormatBudget { bytes: 40, work: CRASH_FIELD_WORK };
+            // The crash cap must reject the named reference before rendering it.
+            assert!(budget.check(ErlTerm(fun), CRASH_FORMAT_DEPTH, 1).is_none());
         }
     }
 
