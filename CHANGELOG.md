@@ -2,6 +2,13 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `nera fmt` output reparses after negation of map or record expressions
+
+- Map updates, record updates, and record field access bind before unary
+  minus on a character literal, as on BEAM. For example, Nera reads
+  `-$a#{k => A}` as `-($a#{k => A})`, including after `nera fmt` removes the
+  parentheses.
+
 ## Formatting keeps comments after unary signs
 
 - `nera fmt` keeps a comment between a unary sign and its operand exactly
