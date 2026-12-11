@@ -211,9 +211,9 @@ pre-registered at fixed indices during runtime initialization. The compiler
 emits these indices as immediate constants, avoiding any table lookup at
 run time for built-in atoms.
 
-At program startup, the generated `main()` function calls
-`nera_rt_intern_atom()` for each atom used in the source code, populating
-the table before any process starts executing.
+At program startup, generated `main()` uses `nera_rt_intern_atoms_batch()`
+to populate the table before any process starts executing. Runtime atom indices
+are distinct from the compiler's atom IDs.
 
 ### 5.4 Ordering
 
@@ -234,7 +234,11 @@ The atoms BEAM has before it loads a program keep the same indices on every
 default start, `false` and `true` first. The 32 built-in atoms among them
 therefore iterate in BEAM's order among themselves, through a rank table
 beside the built-in indices (`map_key_rank`). The other built-in atoms and
-every program atom iterate after them, by their own index.
+program atoms follow by index. For a small map literal, the compiler orders
+new atom keys by name among their registration slots, rather than by field
+order. It does not move atoms named earlier, change expression evaluation order,
+or sort atoms created dynamically. This does not model BEAM's full module
+loading and atom registration order.
 
 ### 5.5 Future: Atom Limit
 

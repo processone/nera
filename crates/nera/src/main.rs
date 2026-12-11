@@ -1281,6 +1281,7 @@ fn make_summary(errors: usize, warnings: usize) -> String {
 struct CheckResult {
     ir_modules: Vec<nera_ir::ir::IrModule>,
     atom_table: HashMap<u32, String>,
+    map_atom_ranks: HashMap<u32, u32>,
     #[allow(dead_code)]
     atom_names: HashMap<nera_syntax::ast::AtomId, String>,
     #[allow(dead_code)]
@@ -1396,6 +1397,7 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
 
     let mut ir_modules = Vec::new();
     let mut atom_table: HashMap<u32, String> = HashMap::new();
+    let mut map_atom_ranks = HashMap::new();
 
     // Phase 1: Parse all input files with a SHARED interner so that
     // atom IDs are globally unique across all modules.
@@ -1468,6 +1470,7 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
             );
         }
 
+        map_atom_ranks.extend(parser.take_map_atom_ranks());
         // Take back the interner for the next parser
         shared_interner = parser.into_interner();
         module_info::add_exports_info(&mut module, &mut shared_interner)?;
@@ -1681,6 +1684,7 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
     Ok(CheckResult {
         ir_modules,
         atom_table,
+        map_atom_ranks,
         atom_names,
         parsed_modules,
         warning_count: total_warnings,
@@ -1768,7 +1772,7 @@ fn generate_module_objects(
 }
 
 fn compile(opts: &BuildOpts) -> Result<(), Box<dyn std::error::Error>> {
-    let CheckResult { ir_modules, atom_table, warning_count, .. } = check(opts)?;
+    let CheckResult { ir_modules, atom_table, map_atom_ranks, warning_count, .. } = check(opts)?;
 
     // Emit IR if requested
     if opts.emit_ir {
@@ -1786,6 +1790,7 @@ fn compile(opts: &BuildOpts) -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut compiler = ModuleCompiler::for_target(target_triple.clone())?;
     compiler.set_atom_table(atom_table.clone());
+    compiler.set_map_atom_ranks(map_atom_ranks);
 
     // Parse --entry flag (module:function)
     let entry_parts: Vec<&str> = opts.entry.split(':').collect();

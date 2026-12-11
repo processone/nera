@@ -225,6 +225,17 @@ jobs:
         # Keep timing-sensitive reactor checks isolated, as in the shell runner.
         run: ./target/release/nera test -j 1 --timeout 30 --shard ${{ matrix.part }}/3
 
+      - uses: ./.github/actions/setup-otp
+        if: matrix.part == 1 && matrix.slug == 'linux'
+
+      - name: Atom map order on BEAM
+        if: matrix.part == 1 && matrix.slug == 'linux'
+        run: |
+          beam_dir=$(mktemp -d)
+          trap 'rm -rf "$beam_dir"' EXIT
+          erlc -o "$beam_dir" tests/map_user_atom_order.erl
+          erl -noshell -pa "$beam_dir" -eval 'ok = map_user_atom_order:test(), halt().'
+
       - name: Uncaught stacktrace order
         if: matrix.part == 1
         run: python3 scripts/test-stacktrace-order.py

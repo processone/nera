@@ -8,6 +8,12 @@ All notable milestones for the nera project are documented in this file.
   `fun erlang:'+'/2` instead of `#Fun</1>` and `#Fun</2>`. Local fun
   rendering is unchanged.
 
+## Small map literals register new atom keys in OTP order
+
+- A literal such as `#{zeta => 1, alpha => 2, mid => 3}` lists `alpha`, `mid`,
+  then `zeta` in `maps:keys/1`, `maps:to_list/1`, iterators and printed maps,
+  as on OTP 29. Atoms already known to the runtime keep their order.
+
 ## List subtraction groups from the right, as on BEAM
 
 - `++` and `--` share a right-associative precedence level. For example,

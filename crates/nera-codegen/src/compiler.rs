@@ -71,6 +71,7 @@ pub struct ModuleCompiler {
     triple: Triple,
     /// Atom resolution: AtomId(u32) -> String (from the parser's interner)
     atom_table: HashMap<u32, String>,
+    map_atom_ranks: HashMap<u32, u32>,
     /// Cached Cranelift ISA — built once, reused across all module compilations.
     isa: OnceLock<Arc<dyn TargetIsa>>,
 }
@@ -86,6 +87,7 @@ impl ModuleCompiler {
         Ok(Self {
             triple,
             atom_table: HashMap::new(),
+            map_atom_ranks: HashMap::new(),
             isa: OnceLock::new(),
         })
     }
@@ -98,6 +100,11 @@ impl ModuleCompiler {
     /// Set the atom table for resolving AtomId values to strings.
     pub fn set_atom_table(&mut self, table: HashMap<u32, String>) {
         self.atom_table = table;
+    }
+
+    /// Override startup registration ranks without changing parser atom IDs.
+    pub fn set_map_atom_ranks(&mut self, ranks: HashMap<u32, u32>) {
+        self.map_atom_ranks = ranks;
     }
 
     /// Build (or return cached) the Cranelift target ISA for our target.
@@ -511,12 +518,11 @@ impl ModuleCompiler {
             .declare_function("nera_rt_set_func_info_table", Linkage::Import, &set_info_sig)
             .map_err(|e| CompileError::Module(e.to_string()))?;
 
-        // Collect ALL atoms from the parser's atom table (sorted by ID).
-        // We intern them all at startup so runtime atom IDs match parser IDs.
         let mut atoms_sorted: Vec<(u32, String)> = self.atom_table.iter()
             .map(|(id, s)| (*id, s.clone()))
             .collect();
-        atoms_sorted.sort_by_key(|(id, _)| *id);
+        atoms_sorted
+            .sort_unstable_by_key(|(id, _)| self.map_atom_ranks.get(id).copied().unwrap_or(*id));
 
         // Create batch atom data sections:
         // 1. Concatenated atom strings
