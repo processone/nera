@@ -10,6 +10,9 @@ All notable milestones for the nera project are documented in this file.
 - A strict list generator raises `{badmatch, Element}` on a pattern mismatch
   rather than skipping the element. `nera fmt` keeps the strict operator and
   record wildcard syntax when formatting these forms.
+- `nera check` and `nera build` reject record constructions in explicit guards
+  when an omitted field has a default that is not a guard expression, as Erlang
+  does. The error points to the record construction in the guard.
 
 ## Formatting keeps comments after unary signs
 
