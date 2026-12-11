@@ -2,6 +2,12 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Self-monitoring and self-unlinking no longer block native processes
+
+- `monitor(process, self())` returns a fresh reference without installing a
+  monitor or sending a `'DOWN'` message, as on BEAM.
+- `unlink(self())` returns `true` without changing the caller's links.
+
 ## Empty map updates reject non-map operands
 
 - `X#{}` evaluates `X` once and returns the original map. If `X` is not a map,
