@@ -2,62 +2,20 @@ use std::io::{self, StderrLock};
 
 pub(crate) fn write_diagnostic(render: impl FnOnce(&mut StderrLock<'_>) -> io::Result<()>) {
     let mut stderr = io::stderr().lock();
-    // A native executable can inherit the default SIGPIPE action instead of
-    // the ignore disposition Rust's main would install.
-    #[cfg(unix)]
-    let Some(guard) = PipeSignal::protect() else {
-        return;
-    };
-    let result = render(&mut stderr);
     #[cfg(all(unix, not(target_vendor = "apple")))]
-    if result.is_err_and(|error| error.kind() == io::ErrorKind::BrokenPipe) {
-        guard.consume_generated();
+    {
+        // A native executable can inherit the default SIGPIPE action instead
+        // of the ignore disposition Rust's main would install.
+        let Some(guard) = PipeSignal::protect() else {
+            return;
+        };
+        if render(&mut stderr).is_err_and(|error| error.kind() == io::ErrorKind::BrokenPipe) {
+            guard.consume_generated();
+        }
     }
-    #[cfg(target_vendor = "apple")]
-    drop(guard);
+    // On macOS only the generated standalone main changes the signal policy.
     #[cfg(any(not(unix), target_vendor = "apple"))]
-    let _ = result;
-}
-
-// Darwin's sys/fcntl.h defines these commands, but libc does not export them.
-#[cfg(target_vendor = "apple")]
-const F_SETNOSIGPIPE: libc::c_int = 73;
-#[cfg(target_vendor = "apple")]
-const F_GETNOSIGPIPE: libc::c_int = 74;
-
-#[cfg(target_vendor = "apple")]
-struct PipeSignal {
-    restore: bool,
-}
-
-#[cfg(target_vendor = "apple")]
-impl PipeSignal {
-    fn protect() -> Option<Self> {
-        // Darwin can deliver a pipe signal to a different thread. Instead of
-        // changing its process-wide disposition, protect stderr under its lock.
-        // SAFETY: fcntl reads and sets a flag on the stderr file descriptor.
-        unsafe {
-            let saved = libc::fcntl(libc::STDERR_FILENO, F_GETNOSIGPIPE);
-            if saved < 0 {
-                return None;
-            }
-            let restore = saved == 0;
-            if restore && libc::fcntl(libc::STDERR_FILENO, F_SETNOSIGPIPE, 1) < 0 {
-                return None;
-            }
-            Some(Self { restore })
-        }
-    }
-}
-
-#[cfg(target_vendor = "apple")]
-impl Drop for PipeSignal {
-    fn drop(&mut self) {
-        if self.restore {
-            // SAFETY: the stderr lock still guards the descriptor flag change.
-            let _ = unsafe { libc::fcntl(libc::STDERR_FILENO, F_SETNOSIGPIPE, 0) };
-        }
-    }
+    let _ = render(&mut stderr);
 }
 
 #[cfg(all(unix, not(target_vendor = "apple")))]

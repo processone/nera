@@ -29,6 +29,10 @@ All notable milestones for the nera project are documented in this file.
   reason or redact separate process crash diagnostics.
 - Crash reports bound term formatting work and output. Oversized fields
   appear as `<truncated>` without changing the server's exit reason.
+- Standalone macOS executables ignore `SIGPIPE` at startup so a closed log
+  pipe does not interrupt server exit. A closed stdout pipe can now return
+  an I/O error instead of terminating the program by signal. The embedded
+  runtime does not change its host's signal disposition.
 
 ## Term formatting names external funs
 

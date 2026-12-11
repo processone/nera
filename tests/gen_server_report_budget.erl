@@ -11,7 +11,7 @@
 %% EXPECT_STDERR: ** cache_expired
 %% EXPECT_STDERR: : error:<truncated>
 -module(gen_server_report_budget).
--export([test/0, broken_sink/0, init/1, handle_cast/2]).
+-export([test/0, broken_sink/0, shared_broken_sink/0, broken_stdout/0, init/1, handle_cast/2]).
 
 test() ->
     cache_expired = stop(shared_cache_report, expire_shared_tree),
@@ -24,6 +24,19 @@ test() ->
 broken_sink() ->
     ok = original_error_reason(),
     io:format("gen_server_broken_sink_ok~n").
+
+shared_broken_sink() ->
+    %% Both executable instances must reach this barrier before the log reader closes.
+    io:format("gen_server_shared_sink_ready~n"),
+    {ok, <<"go">>} = file:read_file("/dev/stdin"),
+    broken_sink().
+
+broken_stdout() ->
+    try io:put_chars("closed output pipe\n") of
+        ok -> error(unexpected_stdout_success)
+    catch
+        error:badarg -> error_logger:info_msg("gen_server_broken_stdout_reported~n", [])
+    end.
 
 original_error_reason() ->
     {{invalid_record, Record}, [{?MODULE, handle_cast, 2, _} | _]} =
