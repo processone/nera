@@ -1738,6 +1738,13 @@ mod tests {
         tokens.iter().map(|(t, _)| t.clone()).collect()
     }
 
+    fn include_fixture_dir() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix("nera-preproc-")
+            .tempdir()
+            .expect("create preprocessor include fixture directory")
+    }
+
     #[test]
     fn test_simple_object_macro() {
         let src = "-define(FOO, 42).\nstart() -> ?FOO.";
@@ -1855,20 +1862,18 @@ mod tests {
 
     #[test]
     fn otp_release_selects_header_branches() {
-        let dir = std::env::temp_dir().join(format!("nera-otp-release-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("version.hrl"),
+        let dir = include_fixture_dir();
+        std::fs::write(dir.path().join("version.hrl"),
             "-if(?OTP_RELEASE >= 25). -define(PEER, modern). -else. -define(PEER, legacy). -endif.").unwrap();
         let source = "-include(\"version.hrl\"). test() -> {?OTP_RELEASE, ?PEER}.";
         for (release, expected) in [(24, "legacy"), (29, "modern")] {
-            let mut pp = Preprocessor::new(source, &dir.join("probe.erl"));
+            let mut pp = Preprocessor::new(source, &dir.path().join("probe.erl"));
             pp.set_otp_release(release);
             let tokens = pp.process(Lexer::lex_all(source).unwrap()).unwrap().tokens;
             let combined = pp.take_combined_source();
             assert!(tokens.iter().any(|(t, _)| *t == Token::Integer(release.into())));
             assert!(tokens.iter().any(|(t, span)| *t == Token::Atom && &combined[span.start..span.end] == expected));
         }
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -2124,12 +2129,11 @@ b() -> ok.
         use crate::ast::Expr;
         // OTP 29 reads ?MODULE as qm in -module('qm') and as 'qA"b' in
         // -module('q\x41"b'), in the module and in a header it includes.
-        let dir = std::env::temp_dir().join(format!("nera_test_quoted_module_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("name.hrl"), "included() -> ?MODULE.\n").unwrap();
+        let dir = include_fixture_dir();
+        std::fs::write(dir.path().join("name.hrl"), "included() -> ?MODULE.\n").unwrap();
         for (declared, expected) in [("'qm'", "qm"), ("'q\\x41\"b'", "qA\"b")] {
             let source = format!("-module({declared}).\n-include(\"name.hrl\").\nname() -> ?MODULE.\n");
-            let path = dir.join("example.erl");
+            let path = dir.path().join("example.erl");
             let mut preproc = Preprocessor::new(&source, &path);
             let tokens = preproc.process(Lexer::lex_all(&source).unwrap()).unwrap();
             let expanded = preproc.take_combined_source();
@@ -2142,7 +2146,6 @@ b() -> ok.
                 assert!(matches!(body, Expr::Atom(id, _) if parser.resolve(*id) == Some(expected)), "{declared}: {body:?}");
             }
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2212,20 +2215,18 @@ result() -> {?SELECTED, ?AFTER_UNDEF}.";
 
     #[test]
     fn nested_include_lib_keeps_application_resolver() {
-        let dir = std::env::temp_dir().join(format!("nera_nested_lib_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("outer.hrl"), "-include_lib(\"stdlib/include/assert.hrl\").").unwrap();
-        std::fs::write(dir.join("inner.hrl"), "-define(VALUE, 42).").unwrap();
+        let dir = include_fixture_dir();
+        let root = dir.path().to_path_buf();
+        std::fs::write(root.join("outer.hrl"), "-include_lib(\"stdlib/include/assert.hrl\").").unwrap();
+        std::fs::write(root.join("inner.hrl"), "-define(VALUE, 42).").unwrap();
         let source = "-module(probe). -include_lib(\"eunit/include/eunit.hrl\"). test() -> ?VALUE.";
-        let mut pp = Preprocessor::new(source, &dir.join("probe.erl"));
-        let root = dir.clone();
+        let mut pp = Preprocessor::new(source, &root.join("probe.erl"));
         pp.set_include_lib_resolver(Box::new(move |path| match path {
             "eunit/include/eunit.hrl" => Some(root.join("outer.hrl")),
             "stdlib/include/assert.hrl" => Some(root.join("inner.hrl")),
             _ => None,
         }));
         let result = pp.process(Lexer::lex_all(source).unwrap());
-        std::fs::remove_dir_all(dir).unwrap();
         assert!(result.is_ok(), "nested include failed: {result:?}");
         assert!(token_kinds(&result.unwrap().tokens).contains(&Token::Integer(42)));
     }
@@ -2236,25 +2237,12 @@ result() -> {?SELECTED, ?AFTER_UNDEF}.";
         // include file's source text. When the parser used them against the
         // main source, it got wrong text. The combined_source mechanism fixes
         // this by adjusting spans so all tokens index into a single buffer.
-        use std::io::Write;
-        let dir = std::env::temp_dir().join("nera_test_include_span");
-        let _ = std::fs::create_dir_all(&dir);
-
-        // Write a header file
-        let hrl_path = dir.join("test_inc.hrl");
-        let mut f = std::fs::File::create(&hrl_path).unwrap();
-        writeln!(f, "-record(from_hrl, {{x, y}}).").unwrap();
-
-        // Write a main file that includes it
-        let erl_path = dir.join("test_inc.erl");
         let main_src = "-module(test_inc).\n-include(\"test_inc.hrl\").\n-export([test/0]).\ntest() -> ok.\n";
-        std::fs::write(&erl_path, main_src).unwrap();
-
-        // Lex + preprocess
-        let tokens = Lexer::lex_all(main_src).unwrap();
-        let mut pp = Preprocessor::new(main_src, &erl_path);
-        let processed = pp.process(tokens).unwrap().tokens;
-        let combined = pp.take_combined_source();
+        let (processed, combined) = preprocess_with_include_files(
+            &[("test_inc.hrl", "-record(from_hrl, {x, y}).\n")],
+            "test_inc.erl",
+            main_src,
+        );
 
         // Every token's span must be valid within the combined source
         for (tok, span) in &processed {
@@ -2279,37 +2267,25 @@ result() -> {?SELECTED, ?AFTER_UNDEF}.";
             combined.contains("from_hrl"),
             "Combined source should contain 'from_hrl' from include"
         );
-
-        // Clean up
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Helper: create temp dir, write files, preprocess, return (tokens, combined_source).
     fn preprocess_with_include_files(
-        files: &[(&str, &str)], // [(filename, content), ...]
+        files: &[(&str, &str)],
         main_filename: &str,
         main_src: &str,
     ) -> (Vec<(Token, Span)>, String) {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("nera_test_macro_spans_{}", id));
-        let _ = std::fs::create_dir_all(&dir);
-
+        let dir = include_fixture_dir();
         for (name, content) in files {
-            std::fs::write(dir.join(name), content).unwrap();
+            std::fs::write(dir.path().join(name), content).unwrap();
         }
 
-        let erl_path = dir.join(main_filename);
+        let erl_path = dir.path().join(main_filename);
         std::fs::write(&erl_path, main_src).unwrap();
 
         let tokens = Lexer::lex_all(main_src).unwrap();
         let mut pp = Preprocessor::new(main_src, &erl_path);
         let processed = pp.process(tokens).unwrap().tokens;
-        let combined = pp.take_combined_source();
-
-        let _ = std::fs::remove_dir_all(&dir);
-        (processed, combined)
+        (processed, pp.take_combined_source())
     }
 
     /// Assert every token span is valid in the combined source, and return
