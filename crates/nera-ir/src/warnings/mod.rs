@@ -114,13 +114,13 @@ pub fn analyze_module_with_source(
         unbound_vars::check_unbound_variables_fn(func, atom_names, &mut warnings);
         unsafe_vars::check_unsafe_variables_fn(func, atom_names, &mut warnings);
         exported_vars::check_exported_variables_fn(func, atom_names, &mut warnings);
-        illegal_guards::check_illegal_guards_fn(func, atom_names, &policy, &mut warnings);
         binary_segments::check_binary_segments_fn(func, &mut warnings);
         illegal_map_construction::check_illegal_map_construction_fn(func, &mut warnings);
         match_underscore_var::check_match_underscore_vars_fn(func, atom_names, &mut warnings);
         non_tail_recursion::check_non_tail_recursion_fn(func, atom_names, &mut warnings);
         format_strings::check_format_strings_fn(func, atom_names, &mut warnings);
     }
+    illegal_guards::check_illegal_guards(module, atom_names, &policy, &mut warnings);
     unused_funcs::check_unused_functions(module, atom_names, &mut warnings);
     binary_segments::check_binary_segments_records(module, &mut warnings);
     unbound_vars::check_unbound_variables_records(module, atom_names, &mut warnings);
