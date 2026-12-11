@@ -2,32 +2,68 @@ use std::io::{self, StderrLock};
 
 pub(crate) fn write_diagnostic(render: impl FnOnce(&mut StderrLock<'_>) -> io::Result<()>) {
     let mut stderr = io::stderr().lock();
+    // A native executable can inherit the default SIGPIPE action instead of
+    // the ignore disposition Rust's main would install.
     #[cfg(unix)]
-    {
-        // Generated executables do not go through Rust's main, so stderr can
-        // raise SIGPIPE before a failed write returns. Keep the mask local to
-        // this diagnostic, leaving unrelated I/O and signal handlers alone.
-        let Some(signal) = PipeSignal::block() else {
-            return;
-        };
-        if render(&mut stderr).is_err_and(|error| error.kind() == io::ErrorKind::BrokenPipe) {
-            signal.consume_generated();
-        }
+    let Some(guard) = PipeSignal::protect() else {
+        return;
+    };
+    let result = render(&mut stderr);
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    if result.is_err_and(|error| error.kind() == io::ErrorKind::BrokenPipe) {
+        guard.consume_generated();
     }
-    #[cfg(not(unix))]
-    let _ = render(&mut stderr);
+    #[cfg(target_vendor = "apple")]
+    drop(guard);
+    #[cfg(any(not(unix), target_vendor = "apple"))]
+    let _ = result;
 }
 
-#[cfg(unix)]
+#[cfg(target_vendor = "apple")]
+struct PipeSignal {
+    restore: bool,
+}
+
+#[cfg(target_vendor = "apple")]
+impl PipeSignal {
+    fn protect() -> Option<Self> {
+        // Darwin can deliver a pipe signal to a different thread. Instead of
+        // changing its process-wide disposition, protect stderr under its lock.
+        // SAFETY: fcntl reads and sets a flag on the stderr file descriptor.
+        unsafe {
+            let saved = libc::fcntl(libc::STDERR_FILENO, libc::F_GETNOSIGPIPE);
+            if saved < 0 {
+                return None;
+            }
+            let restore = saved == 0;
+            if restore && libc::fcntl(libc::STDERR_FILENO, libc::F_SETNOSIGPIPE, 1) < 0 {
+                return None;
+            }
+            Some(Self { restore })
+        }
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+impl Drop for PipeSignal {
+    fn drop(&mut self) {
+        if self.restore {
+            // SAFETY: the stderr lock still guards the descriptor flag change.
+            let _ = unsafe { libc::fcntl(libc::STDERR_FILENO, libc::F_SETNOSIGPIPE, 0) };
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_vendor = "apple")))]
 struct PipeSignal {
     pipe: libc::sigset_t,
     previous: libc::sigset_t,
     was_pending: bool,
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_vendor = "apple")))]
 impl PipeSignal {
-    fn block() -> Option<Self> {
+    fn protect() -> Option<Self> {
         let mut pipe = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
         let mut previous = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
         // SAFETY: the OS initializes both sets on success; SIGPIPE is valid.
@@ -59,7 +95,7 @@ impl PipeSignal {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_vendor = "apple")))]
 impl Drop for PipeSignal {
     fn drop(&mut self) {
         // SAFETY: the saved mask was initialized by pthread_sigmask.
@@ -69,7 +105,7 @@ impl Drop for PipeSignal {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_vendor = "apple")))]
 fn sigpipe_pending() -> Option<bool> {
     let mut pending = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
     // SAFETY: sigpending fills the set on success; sigismember reads it.
