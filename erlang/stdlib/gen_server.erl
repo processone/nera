@@ -10,8 +10,9 @@
 %%   handle_info a message is logged as a warning and dropped
 %% - a value a callback throws is read as its return value, as in OTP
 %% - callback actions: idle and message timeouts, hibernation, and continuations
-%% - a callback that raises, exits or returns an invalid value or action
-%%   stops the server through terminate/2, with OTP's reason
+%% - a callback that raises, exits or returns a malformed value stops the
+%%   server through terminate/2; a well-formed timer outside the clock range
+%%   fails with badarg before acknowledgement or reply, as in OTP
 %% - a server that traps exits stops when its parent exits, as in OTP
 %% - abnormal termination logs the server, last message, state and reason,
 %%   plus client information for a call, when available
@@ -30,7 +31,7 @@
 
 -record(server, {parent, module, name, timer_tag}).
 
-%% Nera's monotonic clock uses signed 64-bit nanoseconds.
+%% Nera's monotonic clock starts at zero and uses signed 64-bit nanoseconds.
 -define(MAX_MONOTONIC_MILLISECONDS, (((1 bsl 63) - 1) div 1000000)).
 
 %% start(Mod, Args, Opts) -> {ok, Pid} | ignore | {error, Reason}
@@ -277,19 +278,19 @@ timeout_options(_Server, _Kind, _Time, _Msg, _Opts, _Abs) -> error.
 
 timeout_action(_Server, Kind, infinity, _Msg, _Abs) -> idle_action(Kind);
 timeout_action(_Server, Kind, 0, Msg, false) -> {immediate, idle_action(Kind), Msg};
-timeout_action(_Server, _Kind, Time, _Msg, true)
-  when is_integer(Time), (Time < -?MAX_MONOTONIC_MILLISECONDS orelse
-                          Time > ?MAX_MONOTONIC_MILLISECONDS) ->
-    %% An integer is a valid action shape; the timer BIF rejects the timestamp.
-    error(badarg);
 timeout_action(#server{timer_tag = Tag}, Kind, Time, Msg, Abs)
   when is_integer(Time), (Abs orelse Time >= 0) ->
-    %% Convert monotonic deadlines here because the runtime only has start_timer/3.
-    Delay = case Abs of
-        true -> max(0, Time - erlang:monotonic_time(millisecond));
-        false -> Time
-    end,
-    {timer, idle_action(Kind), {erlang:start_timer(Delay, self(), Tag), Msg}};
+    Now = erlang:monotonic_time(millisecond),
+    Deadline = case Abs of true -> Time; false -> Now + Time end,
+    %% Validate before clamping a past deadline or arming the relative timer.
+    case Deadline >= 0 andalso Deadline =< ?MAX_MONOTONIC_MILLISECONDS of
+        true ->
+            Delay = max(0, Deadline - Now),
+            {timer, idle_action(Kind), {erlang:start_timer(Delay, self(), Tag), Msg}};
+        false ->
+            %% The action has a valid shape, but its timer cannot be scheduled.
+            error(badarg)
+    end;
 timeout_action(_Server, _Kind, _Time, _Msg, _Abs) -> error.
 
 idle_action(timeout) -> infinity;

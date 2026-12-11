@@ -107,17 +107,22 @@ invalid_actions() ->
 
 out_of_range_deadlines() ->
     TooLate = 1 bsl 45,
-    TooEarly = -(1 bsl 80),
+    TooEarly = -(1 bsl 40),
     {error, {badarg, [_ | _]}} = gen_server:start(
         ?MODULE, {self(), {hibernate, TooLate, never, {abs, true}}}, []),
+    rejected_timer({timeout, TooEarly, never, {abs, true}}),
+    %% Adding elapsed time to this delay overflows the signed nanosecond clock.
+    rejected_timer({hibernate, 9223372036854, never}),
+    io:format("out-of-range timer deadlines failed with badarg before acknowledgement or reply~n").
+
+rejected_timer(Action) ->
     {ok, Pid} = gen_server:start(?MODULE, {self(), infinity}, []),
-    Request = {arm, {timeout, TooEarly, never, {abs, true}}},
+    Request = {arm, Action},
     try gen_server:call(Pid, Request) of
-        Reply -> error({unexpected_reply, Reply})
+        Reply -> error({unexpected_reply, Action, Reply})
     catch
         exit:{{badarg, [_ | _]}, {gen_server, call, [Pid, Request]}} -> ok
-    end,
-    io:format("out-of-range absolute deadlines failed with badarg before acknowledgement or reply~n").
+    end.
 
 stopped(Pid, Ref, Reason) ->
     event(Pid, {terminate, Reason, idle}),
