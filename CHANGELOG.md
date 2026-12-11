@@ -73,6 +73,12 @@ All notable milestones for the nera project are documented in this file.
   an I/O error instead of terminating the program by signal. The embedded
   runtime does not change its host's signal disposition.
 
+## Native executables report abnormal entry-process exits
+
+- An uncaught `exit(Reason)` in the entry process now reports `exit:Reason`
+  on stderr and returns a non-zero status when `Reason` is not `normal`.
+  `exit(normal)` and uncaught `exit/1` calls confined to child processes remain quiet.
+
 ## Term formatting names external funs
 
 - `io:format("~p", ...)` now prints `fun lists:reverse/1` and

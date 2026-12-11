@@ -383,7 +383,7 @@ The IR lowering emits a scan loop: fail_block calls `receive_next`, updates the 
 - **Links**: Bidirectional, with `trap_exit` flag for converting exit signals to messages
 - **Monitors**: Unidirectional, delivering `{'DOWN', Ref, process, Pid, Reason}` on exit
 - **Registered processes**: `registered_names: Arc<RwLock<HashMap<u32, ProcessId>>>` — `register/2`, `whereis/1`, `unregister/1`, send-by-name via atom or `{Name, Node}` resolution
-- **Exit code**: Only the initial process (PID 1) affects the program exit code; spawned process crashes print stderr reports but don't change exit code
+- **Exit code**: Only the initial process (PID 1) determines the scheduler's program exit code. An uncaught `exit(Reason)` there reports the reason on stderr and produces a non-zero status unless `Reason` is `normal`. Uncaught `exit/1` calls in child processes remain quiet; uncaught errors and throws in children still report on stderr without directly affecting the program exit code.
 
 ---
 
