@@ -2,6 +2,11 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `list_to_integer/1` rejects underscores in decimal text
+
+- `list_to_integer("1_0")` now raises `badarg` instead of returning `10`, as
+  on BEAM. Plain signed decimal text still converts to small integers and bignums.
+
 ## `nera check` lists unused-function warnings in declaration order
 
 - Repeated checks of the same input show unused-function warnings in the same
