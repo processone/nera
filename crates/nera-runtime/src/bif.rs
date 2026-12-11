@@ -1169,40 +1169,44 @@ fn atom_needs_quotes(name: &str) -> bool {
 /// (`unicode`, as with the `t` modifier) or `write_atom_as_latin1/1`, which
 /// also escapes characters above 255 as `\x{HEX}`.
 pub(crate) fn write_atom(name: &str, unicode: bool) -> String {
+    let mut out = String::with_capacity(name.len());
+    let _ = render_atom(&mut out, name, unicode);
+    out
+}
+
+fn render_atom(out: &mut impl std::fmt::Write, name: &str, unicode: bool) -> std::fmt::Result {
     if !atom_needs_quotes(name) {
-        return name.to_string();
+        return out.write_str(name);
     }
-    let mut out = String::with_capacity(name.len() + 2);
-    out.push('\'');
+    out.write_char('\'')?;
     for c in name.chars() {
         match c {
-            '\'' => out.push_str("\\'"),
-            '\\' => out.push_str("\\\\"),
-            ' '..='~' | '\u{a0}'..='\u{ff}' => out.push(c),
+            '\'' => out.write_str("\\'")?,
+            '\\' => out.write_str("\\\\")?,
+            ' '..='~' | '\u{a0}'..='\u{ff}' => out.write_char(c)?,
             _ if c > '\u{ff}' => {
                 if unicode {
-                    out.push(c);
+                    out.write_char(c)?;
                 } else {
-                    out.push_str(&format!("\\x{{{:X}}}", c as u32));
+                    write!(out, "\\x{{{:X}}}", c as u32)?;
                 }
             }
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{b}' => out.push_str("\\v"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            '\u{1b}' => out.push_str("\\e"),
-            '\u{7f}' => out.push_str("\\d"),
+            '\n' => out.write_str("\\n")?,
+            '\r' => out.write_str("\\r")?,
+            '\t' => out.write_str("\\t")?,
+            '\u{b}' => out.write_str("\\v")?,
+            '\u{8}' => out.write_str("\\b")?,
+            '\u{c}' => out.write_str("\\f")?,
+            '\u{1b}' => out.write_str("\\e")?,
+            '\u{7f}' => out.write_str("\\d")?,
             // Other control characters below 160 as three octal digits.
             _ => {
                 let c = c as u32;
-                out.push_str(&format!("\\{}{}{}", c >> 6, (c >> 3) & 7, c & 7));
+                write!(out, "\\{}{}{}", c >> 6, (c >> 3) & 7, c & 7)?;
             }
         }
     }
-    out.push('\'');
-    out
+    out.write_char('\'')
 }
 
 /// Format an `ErlTerm` for display, as Erlang's `io_lib:format("~tw", [Term])`
@@ -1448,6 +1452,15 @@ pub(crate) unsafe fn format_crash_term(term: ErlTerm, pretty: bool) -> String {
     if text.len() <= CRASH_FIELD_BYTES { text } else { CRASH_FIELD_TRUNCATED.to_owned() }
 }
 
+struct AtomByteCount(usize);
+
+impl std::fmt::Write for AtomByteCount {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.0 = self.0.saturating_add(text.len());
+        Ok(())
+    }
+}
+
 struct CrashFormatBudget {
     bytes: usize,
     work: usize,
@@ -1470,8 +1483,15 @@ impl CrashFormatBudget {
             term = (*cell).tail;
         }
         if let Some(id) = term.as_atom_id() {
-            let len = global_atom_table().resolve_name(id).map_or(16, str::len);
-            return self.spend(len.saturating_mul(4).saturating_add(4), weight.saturating_mul(len.saturating_add(1)));
+            let Some(name) = global_atom_table().resolve_name(id) else {
+                return self.spend(16, weight);
+            };
+            let len = name.len();
+            // Reject oversized input before scanning it for quotes or escapes.
+            self.spend(len, weight.saturating_mul(len.saturating_add(1)))?;
+            let mut rendered = AtomByteCount(0);
+            render_atom(&mut rendered, name, true).ok()?;
+            return self.spend(rendered.0.saturating_sub(len), 0);
         }
         if let Some(value) = term.as_small_int() {
             let digits = value.unsigned_abs().checked_ilog10().unwrap_or(0) as usize + 1;
@@ -2207,7 +2227,7 @@ mod tests {
     #[test]
     fn crash_budget_charges_rendered_external_fun_names() {
         let atoms = global_atom_table();
-        let module = ErlTerm::atom(atoms.intern("Customer.SubscriptionRegistry"));
+        let module = ErlTerm::atom(atoms.intern("Customer.'Subscription\\Registry"));
         let name = ErlTerm::atom(atoms.intern("refresh_after_cluster_rebalance"));
         let mut heap = ProcessHeap::new();
         let mut ctx = crate::process::ProcessContext::new(crate::process::ProcessId::new(1));
@@ -2218,6 +2238,15 @@ mod tests {
             let mut budget = CrashFormatBudget { bytes: 40, work: CRASH_FIELD_WORK };
             // The crash cap must reject the named reference before rendering it.
             assert!(budget.check(ErlTerm(fun), CRASH_FORMAT_DEPTH, 1).is_none());
+
+            let row = heap.alloc_tuple(&[ErlTerm(fun); 20]);
+            let subscriptions = heap.alloc_tuple(&[row; 3]);
+            let endpoint = r"fun 'Customer.\'Subscription\\Registry':refresh_after_cluster_rebalance/1";
+            let row_text = format!("{{{}}}", [endpoint; 20].join(","));
+            let expected = format!("{{{row_text},{row_text},{row_text}}}");
+            // Names and their escapes count, but an in-budget report must keep them.
+            assert_eq!(format_crash_term(subscriptions, true), expected);
+            assert_eq!(format_crash_term(subscriptions, false), expected);
         }
     }
 
