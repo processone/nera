@@ -122,7 +122,46 @@ impl<'src> Formatter<'src> {
         let trailing = self.take_trailing_before(span.start);
         let leading = self.drain_comments_before(span.start);
         let doc = format(self);
-        ContainerItem { span, trailing, leading, doc }
+        ContainerItem {
+            span,
+            separator: None,
+            trailing,
+            leading,
+            doc,
+        }
+    }
+
+    fn comma_items<T>(
+        &mut self,
+        values: &[T],
+        span: impl Fn(&T) -> Span,
+        format: impl Fn(&mut Self, &T) -> Doc,
+    ) -> Vec<ContainerItem> {
+        let mut previous_end = None;
+        values
+            .iter()
+            .map(|value| {
+                let span = span(value);
+                let separator = previous_end
+                    .filter(|&end| self.has_standalone_between(end, span.start))
+                    .and_then(|end| {
+                        let comma = self.token_between(end, span.start, Token::Comma)?;
+                        Some(self.commented_separator(end, comma, span.start, ","))
+                    });
+                previous_end = Some(span.end);
+                let mut item = self.container_item(span, |f| format(f, value));
+                item.separator = separator;
+                item
+            })
+            .collect()
+    }
+
+    fn token_between(&self, start: usize, end: usize, wanted: Token) -> Option<Span> {
+        let first = self.tokens.partition_point(|(_, span)| span.start < start);
+        self.tokens[first..]
+            .iter()
+            .take_while(|(_, span)| span.start < end)
+            .find_map(|(token, span)| (*token == wanted && span.end <= end).then_some(*span))
     }
 
     /// Build a hanging-bracket container whose elements may carry comments.
@@ -146,7 +185,8 @@ impl<'src> Formatter<'src> {
         let has_comments = !matches!(closing, Doc::Nil)
             || comment_after_last
             || items.iter().enumerate().any(|(i, item)| {
-                !matches!(item.leading, Doc::Nil)
+                item.separator.is_some()
+                    || !matches!(item.leading, Doc::Nil)
                     || !matches!(item.trailing, Doc::Nil)
                     || (i < last && contains_line_comment(&item.doc))
             });
@@ -186,12 +226,13 @@ impl<'src> Formatter<'src> {
         let mut body = Vec::new();
         let mut prev_end = None;
         for item in items {
-            match prev_end {
-                None => {
+            match (prev_end, item.separator) {
+                (None, _) => {
                     opening_comment = item.trailing;
                     body.push(hardline());
                 }
-                Some(end) => {
+                (Some(_), Some(separator)) => body.push(separator),
+                (Some(end), None) => {
                     body.push(text(","));
                     body.push(item.trailing);
                     let same_line = matches!(item.leading, Doc::Nil)
@@ -273,14 +314,57 @@ impl<'src> Formatter<'src> {
 
     /// Check if there are unconsumed standalone comments before `pos`.
     fn has_comments_before(&self, pos: usize) -> bool {
-        let mut i = self.comment_cursor;
-        while i < self.comments.len() && self.comments[i].span.start < pos {
-            if !self.comments[i].is_trailing {
-                return true;
-            }
-            i += 1;
-        }
-        false
+        self.has_standalone_between(0, pos)
+    }
+
+    fn has_standalone_between(&self, start: usize, end: usize) -> bool {
+        self.comments[self.comments_in(Span::new(start, end))]
+            .iter()
+            .any(|comment| !comment.is_trailing)
+    }
+
+    /// Drain each side before formatting the next item, which may contain a
+    /// nested expression that would otherwise claim the waiting comments.
+    fn commented_separator(
+        &mut self,
+        left_end: usize,
+        separator: Span,
+        right_start: usize,
+        spelling: &str,
+    ) -> Doc {
+        let before_trailing = self.take_trailing_before(separator.start);
+        let before_leading = self.drain_comments_before(separator.start);
+        let after_trailing = self.take_trailing_before(right_start);
+        let after_leading = self.drain_comments_before(right_start);
+        // The left item's doc may already hold a trailing comment that the
+        // separator must not cross.
+        let before = if !matches!(before_leading, Doc::Nil)
+            || holds_comment(&self.source[left_end..separator.start])
+        {
+            hardline()
+        } else if spelling == "," {
+            nil()
+        } else {
+            text(" ")
+        };
+        let after = if !matches!(after_trailing, Doc::Nil)
+            || !matches!(after_leading, Doc::Nil)
+            || self.source[separator.end..right_start].contains('\n')
+        {
+            hardline()
+        } else {
+            text(" ")
+        };
+        concat_all(vec![
+            break_parent(),
+            before_trailing,
+            before,
+            before_leading,
+            text(spelling),
+            after_trailing,
+            after,
+            after_leading,
+        ])
     }
 
     /// Take the trailing comments that start before `pos`. Callers place the
@@ -716,10 +800,7 @@ impl<'src> Formatter<'src> {
             Pattern::Atom(id, _) => self.format_atom(*id),
             Pattern::String(s, _) => text(format!("\"{}\"", escape_string(s))),
             Pattern::Tuple(elems, span) => {
-                let items = elems
-                    .iter()
-                    .map(|p| self.container_item(pattern_span(p), |f| f.format_pattern(p)))
-                    .collect();
+                let items = self.comma_items(elems, pattern_span, Self::format_pattern);
                 self.hanging_container_with_comments("{", items, "}", span.end)
             }
             Pattern::Cons(head, tail, span) => self.format_list_pattern(head, tail, span.end),
@@ -732,17 +813,12 @@ impl<'src> Formatter<'src> {
             }
             Pattern::Binary(segments, span) => self.format_bin_segments_pat(segments, *span),
             Pattern::Map(fields, span) => {
-                let items = fields
-                    .iter()
-                    .map(|f| {
-                        self.container_item(f.span, |s| {
-                            concat(
-                                s.format_expr(&f.key),
-                                concat(text(" := "), s.format_pattern(&f.value)),
-                            )
-                        })
-                    })
-                    .collect();
+                let items = self.comma_items(fields, |f| f.span, |s, f| {
+                    concat(
+                        s.format_expr(&f.key),
+                        concat(text(" := "), s.format_pattern(&f.value)),
+                    )
+                });
                 self.hanging_container_with_comments("#{", items, "}", span.end)
             }
             Pattern::Record { record_name, fields, .. } => {
@@ -812,32 +888,32 @@ impl<'src> Formatter<'src> {
             Expr::Nil(span) => self.hanging_container_with_comments("[", Vec::new(), "]", span.end),
             Expr::Variable(id, _) => text(self.atom_str(*id).to_string()),
             Expr::Tuple(elems, span) => {
-                let items = elems
-                    .iter()
-                    .map(|e| self.container_item(e.span(), |f| f.format_expr(e)))
-                    .collect();
+                let items = self.comma_items(elems, Expr::span, Self::format_expr);
                 self.hanging_container_with_comments("{", items, "}", span.end)
             }
             Expr::Cons(head, tail, span) => {
                 self.format_list_expr(head, tail, span.end)
             }
-            Expr::BinOp(op, lhs, rhs, _) => {
-                if let Some((chain_op, operands)) = Self::collect_binop_chain(expr) {
-                    self.format_binop_chain(chain_op, &operands)
+            Expr::BinOp(op, lhs, rhs, span) => {
+                if let Some((first, rest)) = Self::collect_binop_chain(expr) {
+                    self.format_binop_chain(*op, first, &rest)
                 } else {
                     let op_str = binop_str(*op);
                     let (lhs_prec, rhs_prec) = operand_precedences(*op);
                     let lhs_doc = self.format_binop_child(lhs, lhs_prec);
+                    let indent = self.config.indent_size as i32;
+                    let separator = self.binop_separator(lhs, span.anchor, rhs, op_str);
                     let rhs_doc = self.format_binop_child(rhs, rhs_prec);
-                    group(concat_all(vec![
-                        lhs_doc,
-                        text(" "),
-                        text(op_str.to_string()),
-                        nest(
-                            self.config.indent_size as i32,
-                            concat(line(), rhs_doc),
-                        ),
-                    ]))
+                    if let Some(separator) = separator {
+                        concat(lhs_doc, nest(indent, concat(separator, rhs_doc)))
+                    } else {
+                        group(concat_all(vec![
+                            lhs_doc,
+                            text(" "),
+                            text(op_str),
+                            nest(indent, concat(line(), rhs_doc)),
+                        ]))
+                    }
                 }
             }
             Expr::UnaryOp(op, operand, span) => {
@@ -966,8 +1042,17 @@ impl<'src> Formatter<'src> {
                 parts.push(self.block_keyword("end", span.end));
                 concat_all(parts)
             }
-            Expr::Call(target, args, _) => {
+            Expr::Call(target, args, span) => {
                 let target_doc = self.format_call_target(target);
+                let target_end = match target {
+                    CallTarget::Local(_, span) | CallTarget::Variable(_, span) => span.end,
+                    CallTarget::Remote(_, name) | CallTarget::Expr(name) => name.span().end,
+                };
+                if self.has_commented_arguments(args, target_end, span.end) {
+                    let items = self.comma_items(args, Expr::span, Self::format_expr);
+                    let closing = self.closing_comments(span.end);
+                    return concat(target_doc, self.commented_container("(", items, closing, ")"));
+                }
                 let arg_docs: Vec<Doc> = args.iter().map(|a| self.format_expr(a)).collect();
                 let indent = self.config.indent_size as i32;
 
@@ -1031,18 +1116,12 @@ impl<'src> Formatter<'src> {
             }
             Expr::Binary(segments, span) => self.format_bin_segments_expr(segments, span.expression),
             Expr::Map(fields, span) => {
-                let items = fields
-                    .iter()
-                    .map(|f| self.container_item(f.span, |s| s.format_map_field(f)))
-                    .collect();
+                let items = self.comma_items(fields, |f| f.span, Self::format_map_field);
                 self.hanging_container_with_comments("#{", items, "}", span.end)
             }
             Expr::MapUpdate(base, fields, span) => {
                 let base_doc = self.format_update_base(base, true);
-                let items = fields
-                    .iter()
-                    .map(|f| self.container_item(f.span, |s| s.format_map_update_field(f)))
-                    .collect();
+                let items = self.comma_items(fields, |f| f.span, Self::format_map_update_field);
                 concat(base_doc, self.hanging_container_with_comments("#{", items, "}", span.expression.end))
             }
             Expr::ListComp(body, quals, span) | Expr::BinComp(body, quals, span) => {
@@ -1345,45 +1424,54 @@ impl<'src> Formatter<'src> {
 
     /// Collect the left spine of same-operator `BinOp` nodes. Flattening
     /// preserves grouping only if the operator associates to the left.
-    fn collect_binop_chain(expr: &Expr) -> Option<(BinOp, Vec<&Expr>)> {
-        if let Expr::BinOp(op, lhs, _, _) = expr {
-            let (lhs_prec, rhs_prec) = operand_precedences(*op);
-            if lhs_prec >= rhs_prec {
-                return None;
-            }
-            if let Expr::BinOp(inner_op, _, _, _) = lhs.as_ref() {
-                if inner_op == op {
-                    let mut operands = Vec::new();
-                    let mut current: &Expr = expr;
-                    while let Expr::BinOp(cur_op, cur_lhs, cur_rhs, _) = current {
-                        if cur_op == op {
-                            operands.push(cur_rhs.as_ref());
-                            current = cur_lhs.as_ref();
-                        } else {
-                            break;
-                        }
-                    }
-                    operands.push(current);
-                    operands.reverse();
-                    return Some((*op, operands));
-                }
-            }
+    fn collect_binop_chain(expr: &Expr) -> Option<(&Expr, Vec<(Span, &Expr)>)> {
+        let Expr::BinOp(op, lhs, _, _) = expr else {
+            return None;
+        };
+        let (lhs_prec, rhs_prec) = operand_precedences(*op);
+        if lhs_prec >= rhs_prec || !matches!(lhs.as_ref(), Expr::BinOp(inner, ..) if inner == op) {
+            return None;
         }
-        None
+        let mut rest = Vec::new();
+        let mut first = expr;
+        while let Expr::BinOp(inner, lhs, rhs, span) = first {
+            if inner != op {
+                break;
+            }
+            rest.push((span.anchor, rhs.as_ref()));
+            first = lhs;
+        }
+        rest.reverse();
+        Some((first, rest))
     }
 
-    /// Format a flattened chain of same-operator binary expressions.
-    ///
-    /// Flat:   `A op B op C op D`
-    /// Broken: `A\nop B\nop C\nop D`  (all continuations aligned)
-    fn format_binop_chain(&mut self, op: BinOp, operands: &[&Expr]) -> Doc {
+    fn binop_separator(
+        &mut self,
+        lhs: &Expr,
+        operator: Span,
+        rhs: &Expr,
+        spelling: &str,
+    ) -> Option<Doc> {
+        let left_end = lhs.span().end;
+        let right_start = rhs.span().start;
+        (left_end <= operator.start && operator.end <= right_start
+            && self.has_standalone_between(left_end, right_start))
+            .then(|| self.commented_separator(left_end, operator, right_start, spelling))
+    }
+
+    /// Broken chains align their continuations without moving comments across operators.
+    fn format_binop_chain(&mut self, op: BinOp, first: &Expr, rest: &[(Span, &Expr)]) -> Doc {
         let op_str = binop_str(op);
         let (lhs_prec, rhs_prec) = operand_precedences(op);
-        let mut parts = vec![self.format_binop_child(operands[0], lhs_prec)];
-        for operand in &operands[1..] {
-            parts.push(line());
-            parts.push(text(format!("{} ", op_str)));
+        let mut parts = vec![self.format_binop_child(first, lhs_prec)];
+        let mut previous = first;
+        for &(operator, operand) in rest {
+            parts.push(
+                self.binop_separator(previous, operator, operand, op_str)
+                    .unwrap_or_else(|| concat(line(), text(format!("{op_str} ")))),
+            );
             parts.push(self.format_binop_child(operand, rhs_prec));
+            previous = operand;
         }
         group(concat_all(parts))
     }
@@ -1504,6 +1592,7 @@ impl<'src> Formatter<'src> {
                     let tail_doc = self.format_pattern(current);
                     items.push(ContainerItem {
                         span: Span::new(last.span.start, tail_span.end),
+                        separator: last.separator,
                         trailing: last.trailing,
                         leading: last.leading,
                         doc: concat_all(vec![last.doc, bar, tail_doc]),
@@ -1724,6 +1813,21 @@ impl<'src> Formatter<'src> {
             parts.push(self.format_qualifier(q));
         }
         (brk, concat_all(parts))
+    }
+
+    fn has_commented_arguments(&self, args: &[Expr], target_end: usize, call_end: usize) -> bool {
+        if !self.has_standalone_between(target_end, call_end) {
+            return false;
+        }
+        let first_start = args.first().map_or(call_end, |arg| arg.span().start);
+        self.token_between(target_end, first_start, Token::LParen)
+            .is_some_and(|open| self.has_standalone_between(open.end, first_start))
+            || args.windows(2).any(|pair| {
+                self.has_standalone_between(pair[0].span().end, pair[1].span().start)
+            })
+            || args
+                .last()
+                .is_some_and(|last| self.has_standalone_between(last.span().end, call_end))
     }
 
     /// Build a call doc with argument expansion (first or last expandable arg).
@@ -2128,6 +2232,7 @@ impl<'src> Formatter<'src> {
 /// A container element with the comments written before it.
 struct ContainerItem {
     span: Span,
+    separator: Option<Doc>,
     /// Trailing comments of the code before this element.
     trailing: Doc,
     /// Standalone comments on the lines above this element.

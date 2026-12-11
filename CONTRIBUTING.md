@@ -241,11 +241,12 @@ The `nera-fmt` property tests (`crates/nera-fmt/tests/`) check that `nera fmt`
 keeps what code means: the output parses, the parsed tree is unchanged, and a
 second format changes nothing. They sweep every tracked `.erl` file, format
 generated expressions (against Nera's parser and, when `escript` is installed,
-OTP's `erl_parse`) and insert comments into the tracked files. Formatter
-failures not yet fixed are listed in `tests/support/known.rs` and
-`tests/fmt_comments.rs` with the open task that fixes each; a fix removes its
-entry, and `known_failures.rs` fails when an entry is stale. `NERA_FMT_STRICT=1`
-ignores the lists and `NERA_FMT_CASES=N` sets the generated case count.
+OTP's `erl_parse`) and insert comments into the tracked files. The comment
+injection sweep checks placement without comment-specific exceptions. Other
+known formatter failures are listed in `tests/support/known.rs` with the open
+task that fixes each; a fix removes its entry, and `known_failures.rs` fails
+when an entry is stale. `NERA_FMT_STRICT=1` ignores the known failures and
+`NERA_FMT_CASES=N` sets the generated case count.
 
 Pull requests restore the Cargo caches saved by runs on `main` and save none.
 A newer push to a pull request cancels its older run.

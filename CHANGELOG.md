@@ -2,6 +2,12 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## `nera fmt` keeps comments between expressions in place
+
+- A comment on its own line stays between the call arguments, binary operands,
+  tuple elements, or map fields it was written between. It stays on its original
+  side of a comma or operator, even if the next expression opens a container.
+
 ## Formatting keeps standalone comments before block keywords
 
 - `nera fmt` keeps standalone comments before `end`, `after`, `catch` and

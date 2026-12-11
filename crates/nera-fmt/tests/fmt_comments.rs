@@ -6,7 +6,6 @@
 //!   - a second format changes nothing.
 //!
 //! Positions come from a fixed generator, so a failure names a file and an offset.
-//! Shapes that fail today are listed in `COMMENT_SHAPES` below.
 
 mod support;
 
@@ -32,9 +31,24 @@ pub enum Outcome {
 
 /// The code tokens on each side of the marker, as source text.
 fn neighbours(text: &str, at: usize) -> (String, String) {
-    let toks = Lexer::lex_all(text).unwrap_or_default();
+    let toks = Lexer::lex_all(text).unwrap();
     let prev = toks.iter().rev().find(|(_, s)| s.end <= at).map_or("", |(_, s)| &text[s.start..s.end]);
-    let next = toks.iter().find(|(_, s)| s.start >= at).map_or("", |(_, s)| &text[s.start..s.end]);
+    let mut following = toks.iter().filter(|(_, s)| s.start >= at).map(|(_, s)| &text[s.start..s.end]);
+    let mut next = following.next().unwrap_or("");
+    // The tree check already guards semantics when `if` guard grouping is
+    // removed or a catch class loses its quotes. Neither moves the comment.
+    if prev == "if" {
+        while next == "(" {
+            next = following.next().unwrap_or("");
+        }
+    } else if prev == "catch" {
+        next = match next {
+            "'throw'" => "throw",
+            "'error'" => "error",
+            "'exit'" => "exit",
+            _ => next,
+        };
+    }
     (prev.to_string(), next.to_string())
 }
 
@@ -43,7 +57,6 @@ struct Injection {
     at: usize,
     trailing: bool,
     outcome: Outcome,
-    next: String,
     context: String,
 }
 
@@ -108,8 +121,6 @@ fn inject(path: &str, src: &str) -> (usize, Vec<Injection>) {
         }
         tried += 1;
         if let Some(outcome) = judge(&text, &config) {
-            let marker_at = text.find(MARKER).unwrap();
-            let (_, next) = neighbours(&text, marker_at);
             let from = src[..at].char_indices().rev().nth(60).map_or(0, |(i, _)| i);
             let to = (at + 40).min(src.len());
             let to = (to..=src.len()).find(|&e| src.is_char_boundary(e)).unwrap();
@@ -118,7 +129,6 @@ fn inject(path: &str, src: &str) -> (usize, Vec<Injection>) {
                 at,
                 trailing,
                 outcome,
-                next,
                 context: format!("{}⟦comment⟧{}", src[from..at].replace('\n', "⏎"), src[at..to].replace('\n', "⏎")),
             });
         }
@@ -146,37 +156,6 @@ fn judge(injected: &str, config: &FormatConfig) -> Option<Outcome> {
     }
     let kept = neighbours(&out, out.find(MARKER).unwrap()) == neighbours(injected, injected.find(MARKER).unwrap());
     (!kept).then_some(Outcome::Moved)
-}
-
-/// A comment shape that fails today, tied to the task that fixes it. Its
-/// `repro` is a module holding one `MARKER` comment that must still fail with
-/// `outcome`; a fix makes `known_comment_shapes_still_fail` say so.
-struct Shape {
-    task: &'static str,
-    what: &'static str,
-    applies: fn(&Injection) -> bool,
-    repro: &'static str,
-    outcome: Outcome,
-}
-
-fn between_arguments(i: &Injection) -> bool {
-    // The general exception must not hide a regression in block boundaries.
-    i.outcome == Outcome::Moved
-        && (i.trailing || !matches!(i.next.as_str(), "end" | "after" | "catch" | "else"))
-}
-
-const COMMENT_SHAPES: &[Shape] = &[
-    Shape {
-        task: "NERA-409",
-        what: "a comment between call arguments or operands moves",
-        applies: between_arguments,
-        repro: "-module(c).\nf5(X) ->\n    io:format(\"a\",\n        %% nera-fmt-probe\n        [X]).\n",
-        outcome: Outcome::Moved,
-    },
-];
-
-fn explained(i: &Injection) -> bool {
-    !support::known::strict() && COMMENT_SHAPES.iter().any(|s| (s.applies)(i))
 }
 
 #[test]
@@ -211,7 +190,6 @@ fn comments_survive_once_in_place() {
     assert!(tried > 1000, "only {tried} comments were injected");
     let unexplained: Vec<String> = all
         .iter()
-        .filter(|i| !explained(i))
         .map(|i| {
             format!("{:?} {} @{} ({}): {}", i.outcome, i.path, i.at, if i.trailing { "end" } else { "start" }, i.context)
         })
@@ -219,15 +197,18 @@ fn comments_survive_once_in_place() {
     assert!(unexplained.is_empty(), "{} comments not kept:\n{}", unexplained.len(), unexplained.join("\n"));
 }
 
-/// A known shape that now passes is fixed: its entry must go, so the
-/// injection test covers it.
 #[test]
-fn known_comment_shapes_still_fail() {
+fn comment_between_call_arguments_stays_outside_the_nested_list() {
+    // NERA-409: the list used to take the comment before its opening bracket.
+    let source = "-module(log_key).
+show(Key, Id) ->
+    io:format(\"~p ~p~n\",
+        %% nera-fmt-probe
+        [Key, Id]).
+";
     let config = FormatConfig::default();
-    for s in COMMENT_SHAPES {
-        match judge(s.repro, &config) {
-            Some(got) => assert_eq!(got, s.outcome, "{} ({}) fails differently now", s.task, s.what),
-            None => panic!("{} ({}) passes now: remove its entry from COMMENT_SHAPES", s.task, s.what),
-        }
-    }
+    assert_eq!(judge(source, &config), None);
+    let formatted = format_source(source, &config).unwrap();
+    let prefix = &formatted[..formatted.find(MARKER).unwrap()];
+    assert!(prefix.rsplit('\n').next().unwrap().trim().is_empty(), "{formatted}");
 }
