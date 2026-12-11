@@ -490,7 +490,10 @@ pub(super) unsafe fn submit_to_reactor_and_wait(
 /// Resolve a tail-call chain iteratively. Dispatch performed by this loop must
 /// leave its own tail calls pending; ordinary calls made by compiled code must
 /// resolve their nested chains before continuing, even while this loop is active.
-pub(super) unsafe fn resolve_tail_calls(ctx: *mut ProcessContext) {
+/// # Safety
+/// The context, stack and pending call must satisfy the compiled call ABI.
+/// An MFA request's caller has popped its frame without clearing the slot.
+pub(crate) unsafe fn resolve_tail_calls(ctx: *mut ProcessContext) {
     use crate::process::STATUS_TAIL_CALL;
     if ctx.is_null() || (*ctx).status != STATUS_TAIL_CALL {
         return;
@@ -504,7 +507,7 @@ pub(super) unsafe fn resolve_tail_calls(ctx: *mut ProcessContext) {
                 let mod_atom = (*ctx).tail_call_mod;
                 let fun_atom = (*ctx).tail_call_fun;
                 let args_list = (*ctx).tail_call_arg1;
-                let result = super::apply::apply_impl(ctx, mod_atom, fun_atom, args_list, false);
+                let result = super::apply::tail_apply(ctx, mod_atom, fun_atom, args_list);
                 if (*ctx).status == crate::process::STATUS_OK {
                     (*ctx).result = result;
                 }

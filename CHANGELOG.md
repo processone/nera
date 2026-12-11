@@ -9,6 +9,13 @@ All notable milestones for the nera project are documented in this file.
   pattern, as on BEAM, rather than to an unrelated line. Macro-expanded
   operations follow BEAM's source locations, including multiline arguments.
 
+## Tail calls to raising BIFs report their source line
+
+- When a tail-position `apply/3` or `M:F(...)` calls `throw/1`, `error/1,2,3`,
+  or `exit/1`, the captured stacktrace starts with the function that made
+  the call and its call-site line, as on BEAM. Tail calls into compiled
+  functions still omit the caller's frame.
+
 ## Term formatting names external funs
 
 - `io:format("~p", ...)` now prints `fun lists:reverse/1` and
