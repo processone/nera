@@ -105,6 +105,8 @@ invalid_actions() ->
     end,
     io:format("invalid actions failed startup or stopped with the whole bad return and no reply~n").
 
+%% These upper bounds assume nanosecond native monotonic units, as used by
+%% Nera and the BEAM comparison in Linux CI.
 out_of_range_deadlines() ->
     TooLate = 1 bsl 45,
     TooEarly = -(1 bsl 40),
