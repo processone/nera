@@ -2,6 +2,11 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Formatting keeps standalone comments before block keywords
+
+- `nera fmt` keeps standalone comments before `end`, `after`, `catch` and
+  `else` inside the same block, on their own lines before the keyword.
+
 ## `nera fmt` output reparses after negation of map or record expressions
 
 - Map updates, record updates, and record field access bind before unary
