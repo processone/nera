@@ -618,6 +618,34 @@ isolated formatting fix; historical campaign results and fingerprints remain
 unchanged. Full `~p` pretty layout, `~P`/`~W` depth controls, `error_logger`
 formatting and other-platform execution are not established by these checks.
 
+## OTP syntax: parenthesized specs, strict list generators, record wildcards and ranges
+
+**Tested — scoped pass** on macOS arm64 with Rust 1.100.0 and Erlang/OTP
+29.1.3 (ERTS 17.1.2). Four standalone modules compiled and ran on BEAM.
+Before the fix, `nera check` and `nera build` each rejected all four modules.
+With the fix, both commands exit 0 for each module, and the four native
+executables reach their completion markers. This covers `-spec(main() -> ok).`,
+`[X || {X, _} <:- List]`, `#packet{id = 1, _ = []}`, and
+`-type msg_id() :: 0 .. 2147483647.`; it is not an OTP application build.
+
+The native regressions check that a strict list generator fails on the
+first unmatched element with `{badmatch, Element}`, that an improper list
+still fails with `{bad_generator, Tail}`, and that record wildcards supply
+omitted fields without overriding explicitly named fields. Run the same
+regressions on both engines:
+
+```sh
+./target/release/nera test strict_list_generator record_wildcard_fields -j 1 --timeout 30
+work=$(mktemp -d)
+erlc -o "$work" tests/{strict_list_generator,record_wildcard_fields}.erl
+erl +S 1 -noshell -pa "$work" \
+  -eval 'ok = strict_list_generator:test(), ok = record_wildcard_fields:test(), halt().'
+rm -rf "$work"
+```
+
+This scope does not include strict binary or map generators, zip generators,
+full type checking or compiling the full OTP source tree with Nera.
+
 ## Candidates without recorded project-level validation
 
 Versions and platforms below are **not selected or validated**. These are

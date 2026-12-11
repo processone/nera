@@ -48,7 +48,7 @@ impl IrBuilder {
     }
 
     /// Lower `#record_name{field1 = Val1, ...}` to `MakeTuple([tag, Val1, Val2, ...])`.
-    /// Unspecified fields use the default from the record definition, or `undefined`.
+    /// Unspecified fields use `_ = Value`, the record default, or `undefined`, in that order.
     pub(super) fn lower_record_create(
         &mut self,
         record_name: AtomId,
@@ -57,10 +57,11 @@ impl IrBuilder {
     ) -> Result<VarId, LowerError> {
         let rec_def = self.get_record_def(record_name, span)?;
 
-        // Build a map of field_name -> expression for quick lookup
-        let field_map: HashMap<AtomId, &ast::Expr> = fields.iter()
-            .map(|f| (f.field_name, &f.value))
+        let field_map: HashMap<AtomId, &ast::Expr> = fields
+            .iter()
+            .filter_map(|f| f.field_name.map(|name| (name, &f.value)))
             .collect();
+        let wildcard = fields.iter().find(|f| f.field_name.is_none()).map(|f| &f.value);
 
         // Element 0: record tag atom
         let tag = self.emit_const(Literal::Atom(record_name));
@@ -68,7 +69,8 @@ impl IrBuilder {
 
         // For each field in definition order
         for field_def in &rec_def.fields {
-            let val = if let Some(expr) = field_map.get(&field_def.name) {
+            // OTP evaluates the wildcard expression separately for every omitted field.
+            let val = if let Some(expr) = field_map.get(&field_def.name).copied().or(wildcard) {
                 self.lower_expr(expr, false)?
             } else if let Some(ref default_expr) = field_def.default {
                 // The default belongs to the record definition: names it
@@ -140,7 +142,7 @@ impl IrBuilder {
         let mut new_values = HashMap::with_capacity(fields.len());
         for field in fields {
             let value = self.lower_expr(&field.value, false)?;
-            new_values.insert(field.field_name, value);
+            new_values.insert(field.field_name.expect("record updates have named fields"), value);
         }
         let base_var = self.lower_expr(base, false)?;
 

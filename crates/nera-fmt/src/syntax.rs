@@ -25,18 +25,14 @@ pub(crate) fn module_errors(source: &str) -> Vec<ParseError> {
 }
 
 /// Split tokens after each dot that ends a form: a `.` followed by
-/// whitespace, a comment or the end of the file, as Erlang's scanner reads
-/// it. The lexer gives `..` and `...` as adjacent dots, and their last dot
-/// may also be followed by a space, as in `[atom(), ... ]`. Each form is
-/// parsed on its own, so one error cannot run into the next form, and the
-/// spans stay offsets into `source`.
+/// whitespace, a comment or the end of the file. Ranges and ellipses
+/// have their own tokens. Each form is parsed on its own, so one error
+/// cannot run into the next form, and the spans stay offsets into `source`.
 fn forms<'a>(source: &str, tokens: &'a [(Token, Span)]) -> Vec<&'a [(Token, Span)]> {
     let mut forms = Vec::new();
     let mut start = 0;
     for (i, (token, span)) in tokens.iter().enumerate() {
-        let after_dot = i > 0 && tokens[i - 1].0 == Token::Dot && tokens[i - 1].1.end == span.start;
         let ends_form = *token == Token::Dot
-            && !after_dot
             && source[span.end..]
                 .chars()
                 .next()
