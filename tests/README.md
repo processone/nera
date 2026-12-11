@@ -100,6 +100,26 @@ On BEAM OTP 29, run the same fixture:
 
 Both engines must print `binary_to_float_text_ok`.
 
+## External fun formatting
+
+`nera test external_fun_format` checks that `io:format` with `~p` prints the
+module, function name and arity, quoting operator names. Check the same
+fixture's exact output on BEAM OTP 29:
+
+```sh
+(
+  set -e
+  beam_dir=$(mktemp -d)
+  trap 'rm -r "$beam_dir"' EXIT
+  fixture=tests/external_fun_format.erl
+  erlc -Wall -o "$beam_dir" "$fixture"
+  actual=$(erl -noshell -pa "$beam_dir" -eval 'ok = external_fun_format:test(), halt().')
+  expected=$(sed -n 's/^%% EXPECT: //p' "$fixture")
+  printf '%s\n' "$actual"
+  test "$actual" = "$expected"
+)
+```
+
 ## Focused runtime contracts
 
 The [runtime contract index](../docs/RUNTIME_CONTRACTS.md) names the semantic

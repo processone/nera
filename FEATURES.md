@@ -336,6 +336,9 @@ with a lowercase letter and hold only letters, digits, `_` and `@`, and are
 not reserved words; otherwise quoted, with escapes inside the quotes
 (`'EXIT'`, `'hello world'`, `'maybe'`, `'it\'s'`). Characters above 255 print
 as `\x{...}` unless `t` is given.
+The term writers display external funs as `fun Module:Name/Arity`, with atom
+quoting where needed, for example `fun erlang:'+'/2`. Local funs still use
+Nera's `#Fun</Arity>` display.
 Unicode string directives decode each binary independently as UTF-8, falling
 back to Latin-1 bytes for that entire binary if decoding fails.
 The `k` and `K` map-order modifiers are accepted, and `K`
