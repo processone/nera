@@ -1247,15 +1247,19 @@ impl ProcInfoSnapshot {
     }
 }
 
-/// Gather a full snapshot of the target process's state. Returns `None`
-/// if the process is not alive / not known.
+enum ProcessInfoUnavailable {
+    Dead,
+    Busy,
+}
+
 unsafe fn gather_process_info_snapshot(
     ctx: *mut ProcessContext,
     target_pid: crate::process::ProcessId,
     copy_messages: bool,
     copy_dictionary: bool,
     copy_stacktrace: bool,
-) -> Option<ProcInfoSnapshot> {
+    wait_for_lock: bool,
+) -> Result<ProcInfoSnapshot, ProcessInfoUnavailable> {
     let self_pid = if !ctx.is_null() { Some(unsafe { (*ctx).pid }) } else { None };
 
     if Some(target_pid) == self_pid {
@@ -1318,7 +1322,7 @@ unsafe fn gather_process_info_snapshot(
 
         let reductions = unsafe { (*ctx).reductions };
 
-        return Some(ProcInfoSnapshot {
+        return Ok(ProcInfoSnapshot {
             source_heap: None,
             low_priority: unsafe { (*ctx).otp_ptr.as_ref().is_some_and(|otp| otp.low_priority) },
             group_leader: with_sched_from_ctx(ctx, |s| s.and_then(|s| s.process_table.get(&target_pid).map(|p| p.group_leader())).unwrap_or(target_pid)),
@@ -1340,13 +1344,18 @@ unsafe fn gather_process_info_snapshot(
     // Other-process path: look up via the scheduler and capture everything
     // under a single proc lock.
     with_sched_from_ctx(ctx, #[inline(always)] |scheduler| {
-        let sched = scheduler?;
-        let arc = sched.process_table.get(&target_pid).map(|r| r.clone())?;
-        let proc = arc.lock_for_runtime();
-        let mut snapshot =
-            snapshot_remote_process(&proc, copy_messages, copy_dictionary, copy_stacktrace)?;
+        let arc = scheduler
+            .and_then(|sched| sched.process_table.get(&target_pid).map(|entry| entry.clone()))
+            .ok_or(ProcessInfoUnavailable::Dead)?;
+        let proc = if wait_for_lock {
+            arc.lock_for_runtime()
+        } else {
+            arc.try_lock_for_runtime().ok_or(ProcessInfoUnavailable::Busy)?
+        };
+        let mut snapshot = snapshot_remote_process(&proc, copy_messages, copy_dictionary, copy_stacktrace)
+            .ok_or(ProcessInfoUnavailable::Dead)?;
         snapshot.group_leader = arc.group_leader();
-        Some(snapshot)
+        Ok(snapshot)
     })
 }
 
@@ -1557,7 +1566,17 @@ unsafe fn parse_process_info_query(mut term: ErlTerm) -> Option<ProcessInfoQuery
 /// - Raises `badarg` if `Pid` is not a pid or the item specification is invalid.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_process_info(ctx: *mut ProcessContext, pid_term: u64, item: u64) -> u64 {
-    use crate::atom_table::ATOM_UNDEFINED;
+    process_info(ctx, pid_term, item, true)
+}
+
+/// Diagnostic queries must not wait for unrelated code running in the target.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_try_process_info(ctx: *mut ProcessContext, pid_term: u64, item: u64) -> u64 {
+    process_info(ctx, pid_term, item, false)
+}
+
+unsafe fn process_info(ctx: *mut ProcessContext, pid_term: u64, item: u64, wait_for_lock: bool) -> u64 {
+    use crate::atom_table::{global_atom_table, ATOM_UNDEFINED};
 
     let Some(target_pid) = ErlTerm(pid_term).as_pid_id() else {
         return raise_badarg(ctx);
@@ -1580,12 +1599,12 @@ pub unsafe extern "C" fn nera_rt_process_info(ctx: *mut ProcessContext, pid_term
             )
         },
     );
-    let Some(mut snap) = (unsafe {
-        gather_process_info_snapshot(
-            ctx, target_pid, copy_messages, copy_dictionary, copy_stacktrace,
-        )
-    }) else {
-        return ErlTerm::atom(ATOM_UNDEFINED).0;
+    let mut snap = match gather_process_info_snapshot(
+        ctx, target_pid, copy_messages, copy_dictionary, copy_stacktrace, wait_for_lock,
+    ) {
+        Ok(snapshot) => snapshot,
+        Err(ProcessInfoUnavailable::Dead) => return ErlTerm::atom(ATOM_UNDEFINED).0,
+        Err(ProcessInfoUnavailable::Busy) => return ErlTerm::atom(global_atom_table().intern("unavailable")).0,
     };
 
     with_ctx_heap(ctx, |heap| {
@@ -1630,9 +1649,8 @@ pub unsafe extern "C" fn nera_rt_process_info_1(ctx: *mut ProcessContext, pid_te
         None => return raise_badarg(ctx),
     };
 
-    let mut snap = match unsafe { gather_process_info_snapshot(ctx, target_pid, true, true, true) } {
-        Some(s) => s,
-        None => return ErlTerm::atom(ATOM_UNDEFINED).0,
+    let Ok(mut snap) = gather_process_info_snapshot(ctx, target_pid, true, true, true, true) else {
+        return ErlTerm::atom(ATOM_UNDEFINED).0;
     };
 
     let include_reg_name = snap.registered_name.is_some();

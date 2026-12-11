@@ -1,6 +1,8 @@
 %% OTP parity: report abnormal gen_server termination with its last message,
 %% state and reason, including a client's stacktrace for synchronous calls.
 %% EXPECT: gen_server_termination_report_ok
+%% EXPECT_STDERR_COUNT: 8 ** Generic server
+%% EXPECT_STDERR: ** Generic server <
 %% EXPECT_STDERR: ** Generic server failed_call_stop terminating
 %% EXPECT_STDERR: ** Last message in was close_connection
 %% EXPECT_STDERR: ** When Server state == connection_closed
@@ -95,12 +97,24 @@ init(linked) ->
 init(State) ->
     {ok, State}.
 
-handle_call(close_connection, _From, connection_open) ->
+handle_call(close_connection, {Pid, _}, connection_open) ->
+    await_waiting_client(Pid),
     {stop, socket_reset, closed, connection_closed};
-handle_call(read_connection, _From, _State) ->
+handle_call(read_connection, {Pid, _}, _State) ->
+    await_waiting_client(Pid),
     error(shutdown);
-handle_call(invalid_read, _From, _State) ->
+handle_call(invalid_read, {Pid, _}, _State) ->
+    await_waiting_client(Pid),
     invalid_callback_result.
+
+%% A nonblocking snapshot may skip a busy caller. Wait for the actual call
+%% receive so the cases that expect a rendered client stack are deterministic.
+await_waiting_client(Pid) ->
+    case process_info(Pid, status) of
+        {status, waiting} -> ok;
+        {status, _} -> await_waiting_client(Pid);
+        undefined -> error(client_left_before_report)
+    end.
 
 handle_cast(exit_on_timeout, _State) -> exit(read_timeout);
 handle_cast(exit_for_shutdown, _State) -> exit(shutdown);

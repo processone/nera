@@ -125,8 +125,12 @@ pub unsafe extern "C" fn nera_rt_error_logger_msg(
     // Trim trailing newlines from body (we add our own)
     let body = body.trim_end_matches('\n');
 
-    if use_color {
-        eprintln!(
+    use std::io::Write;
+    let mut stderr = std::io::stderr().lock();
+    // A broken log sink must not panic across the Erlang FFI boundary.
+    let _ = if use_color {
+        writeln!(
+            stderr,
             "{dim}{ts}{reset} {color}{bold}[{tag}]{reset} {dim}<0.{pid}.0>{reset} {body}",
             dim = ANSI_DIM,
             ts = timestamp,
@@ -136,16 +140,10 @@ pub unsafe extern "C" fn nera_rt_error_logger_msg(
             tag = level_tag,
             pid = pid,
             body = body,
-        );
+        )
     } else {
-        eprintln!(
-            "{ts} [{tag}] <0.{pid}.0> {body}",
-            ts = timestamp,
-            tag = level_tag,
-            pid = pid,
-            body = body,
-        );
-    }
+        writeln!(stderr, "{timestamp} [{level_tag}] <0.{pid}.0> {body}")
+    };
 
     ErlTerm::atom(crate::atom_table::ATOM_OK).0
 }

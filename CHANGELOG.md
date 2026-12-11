@@ -20,9 +20,13 @@ All notable milestones for the nera project are documented in this file.
 
 - The bundled `gen_server` logs OTP’s “Generic server terminating” report for
   abnormal stops, callback failures and failures in `terminate/2`. It includes
-  the last message, state, reason and, for calls, client information including
-  the stack at a suspended receive. Ordinary `normal`, `shutdown` and
-  `{shutdown, Term}` exits still do not emit this report.
+  the last message, state and reason. A call report includes the client's
+  stack when it is available without waiting for the client. Ordinary
+  `normal`, `shutdown` and `{shutdown, Term}` exits still do not emit this report.
+- `format_status/1` can redact the message, state and reason in this report;
+  legacy `format_status/2` can redact the state. If the modern hook fails,
+  the report withholds those fields. This does not change the actual exit
+  reason or redact separate process crash diagnostics.
 
 ## Term formatting names external funs
 

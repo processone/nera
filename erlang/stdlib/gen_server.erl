@@ -14,9 +14,10 @@
 %%   actions in a return are ignored
 %% - a server that traps exits stops when its parent exits, as in OTP
 %% - abnormal termination logs the server, last message, state and reason,
-%%   plus client information for a call
+%%   plus client information for a call, when available
+%% - format_status/1 and format_status/2 can redact termination reports
 %%
-%% Not supported: sys protocol, code_change, format_status, hibernate.
+%% Not supported: sys protocol, code_change, hibernate.
 
 -module(gen_server).
 -export([start/3, start/4,
@@ -26,6 +27,9 @@
          reply/2]).
 
 -record(server, {parent, module, name}).
+
+%% Bound recursion through callback terms before they reach the native formatter.
+-define(REPORT_DEPTH, 30).
 
 %% start(Mod, Args, Opts) -> {ok, Pid} | ignore | {error, Reason}
 start(Mod, Args, _Opts) ->
@@ -251,16 +255,16 @@ no_handle_info(Mod, Msg, State, Stacktrace) ->
 stop(Server, State, Msg, From, Reason) ->
     terminate(Server, State, Msg, From, exit, Reason, undefined).
 
-terminate(#server{module = Mod, name = Name}, State, Msg, From, Class, Reason, Stacktrace) ->
+terminate(#server{module = Mod} = Server, State, Msg, From, Class, Reason, Stacktrace) ->
     case terminate_callback(Mod, terminate_reason(Class, Reason, Stacktrace), State) of
         {'EXIT', CleanupClass, CleanupReason, CleanupStacktrace} ->
             %% OTP reports a failing terminate/2 even if the original stop was normal.
-            report_termination(Name, State, Msg, From, {CleanupReason, CleanupStacktrace}),
+            report_termination(Server, State, Msg, From, CleanupReason, CleanupStacktrace),
             erlang:raise(CleanupClass, CleanupReason, CleanupStacktrace);
         ok ->
             case Class =:= exit andalso is_shutdown(Reason) of
                 true -> ok;
-                false -> report_termination(Name, State, Msg, From, report_reason(Reason, Stacktrace))
+                false -> report_termination(Server, State, Msg, From, Reason, Stacktrace)
             end,
             case Stacktrace of
                 undefined -> exit(Reason);
@@ -288,40 +292,58 @@ terminate_callback(Mod, Reason, State) ->
         false -> ok
     end.
 
-report_termination(Name, State, Msg, From, Reason) ->
+report_termination(#server{module = Mod, name = Name}, State, Msg, From, Reason, Stacktrace) ->
+    {ReportState, ReportMsg, ReportReason} = termination_status(Mod, State, Msg, Reason, Stacktrace),
     {ClientFormat, ClientArgs} = client_report(From),
     error_logger:error_msg(
-      "** Generic server ~tp terminating~n** Last message in was ~tp~n"
-      "** When Server state == ~tp~n** Reason for termination ==~n** ~tp~n" ++ ClientFormat,
-      [Name, Msg, State, Reason | ClientArgs]).
+      "** Generic server ~tp terminating~n** Last message in was ~tP~n"
+      "** When Server state == ~tP~n** Reason for termination ==~n** ~tP~n" ++ ClientFormat,
+      [Name, ReportMsg, ?REPORT_DEPTH, ReportState, ?REPORT_DEPTH, ReportReason, ?REPORT_DEPTH | ClientArgs]).
+
+termination_status(Mod, State, Msg, Reason, Stacktrace) ->
+    case is_exported(Mod, format_status, 1) of
+        true ->
+            Status = #{state => State, message => Msg, reason => Reason, log => []},
+            try Mod:format_status(Status) of
+                #{state := NewState, message := NewMsg, reason := NewReason, log := _} ->
+                    {NewState, NewMsg, report_reason(NewReason, Stacktrace)};
+                _ -> format_status_failed()
+            catch
+                _:_ -> format_status_failed()
+            end;
+        false ->
+            {format_legacy_state(Mod, State), Msg, report_reason(Reason, Stacktrace)}
+    end.
+
+%% A broken redaction hook must not put the unredacted fields in the log.
+format_status_failed() ->
+    {redacted, redacted, format_status_failed}.
+
+format_legacy_state(Mod, State) ->
+    case is_exported(Mod, format_status, 2) of
+        true ->
+            try Mod:format_status(terminate, [get(), State])
+            catch
+                throw:Result -> Result;
+                _:_ -> format_status_failed
+            end;
+        false -> State
+    end.
 
 client_report({Pid, _Tag}) when is_pid(Pid) ->
-    case client_info(Pid) of
+    case nera_internal:try_process_info(Pid, [current_stacktrace, registered_name]) of
         [{current_stacktrace, Stacktrace}, {registered_name, Name}] ->
             Client = case Name of [] -> Pid; _ -> Name end,
-            {"** Client ~tp stacktrace~n** ~tp~n", [Client, Stacktrace]};
+            case Stacktrace of
+                [] -> {"** Client ~tp stacktrace unavailable~n", [Client]};
+                _ -> {"** Client ~tp stacktrace~n** ~tp~n", [Client, Stacktrace]}
+            end;
         undefined ->
             {"** Client ~tp is dead~n", [Pid]};
         unavailable ->
             {"** Client ~tp stacktrace unavailable~n", [Pid]}
     end;
 client_report(_) -> {[], []}.
-
-%% Inspect from a helper so the server can release its process lock while it
-%% waits. The client may itself be waiting to acquire that lock.
-client_info(Pid) ->
-    Server = self(),
-    Tag = make_ref(),
-    {Worker, Ref} = spawn_opt(fun() ->
-        Server ! {Tag, process_info(Pid, [current_stacktrace, registered_name])}
-    end, [monitor]),
-    receive
-        {Tag, Info} ->
-            erlang:demonitor(Ref, [flush]),
-            Info;
-        {'DOWN', Ref, process, Worker, _} ->
-            unavailable
-    end.
 
 is_exported(Mod, Function, Arity) ->
     lists:member({Function, Arity}, Mod:module_info(exports)).

@@ -390,6 +390,7 @@ unsafe fn dispatch_apply(
         (Some("erlang"), Some("process_flag"), 2) => Some(nera_rt_process_flag(ctx, arg_terms[0], arg_terms[1])),
         (Some("erlang"), Some("process_info"), 1) => Some(nera_rt_process_info_1(ctx, arg_terms[0])),
         (Some("erlang"), Some("process_info"), 2) => Some(nera_rt_process_info(ctx, arg_terms[0], arg_terms[1])),
+        (Some("nera_internal"), Some("try_process_info"), 2) => Some(nera_rt_try_process_info(ctx, arg_terms[0], arg_terms[1])),
         (Some("erlang"), Some("hibernate"), 3) => Some(nera_rt_hibernate(ctx, arg_terms[0], arg_terms[1], arg_terms[2])),
         (Some("erlang"), Some("spawn_opt"), 2) => Some(nera_rt_spawn_opt_closure(ctx, arg_terms[0], arg_terms[1])),
         (Some("erlang"), Some("spawn_opt"), 4) => Some(nera_rt_spawn_opt(ctx, arg_terms[0], arg_terms[1], arg_terms[2], arg_terms[3])),
