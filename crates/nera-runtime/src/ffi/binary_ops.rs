@@ -371,21 +371,30 @@ pub unsafe extern "C" fn nera_rt_binary_put_float(
     ctx: *mut ProcessContext, bin: u64, offset: u64, value: u64, bit_size: u64, flags: u64,
 ) -> u64 {
     let Some(width) = FloatWidth::from_term(ErlTerm(bit_size)) else { return raise_badarg(ctx); };
-    let Some(value) = extract_numeric(ErlTerm(value)).filter(|f| f.is_finite()) else {
-        return raise_badarg(ctx);
-    };
+    let term = ErlTerm(value);
+    let finite_f64 = || extract_numeric(term).filter(|f| f.is_finite());
     let little = match (flags >> 8) & 0xFF { 0 => false, 1 => true, _ => cfg!(target_endian = "little") };
     match width {
         FloatWidth::Half => {
+            let Some(value) = finite_f64() else { return raise_badarg(ctx); };
             let raw = encode_half(value);
             let bytes = if little { raw.to_le_bytes() } else { raw.to_be_bytes() };
             write_binary_bytes(ctx, bin, offset, &bytes)
         }
         FloatWidth::Single => {
-            let bytes = if little { (value as f32).to_le_bytes() } else { (value as f32).to_be_bytes() };
+            // BEAM rounds only its small integers straight to f32. Nera's
+            // tagged integers have a wider range, so the tag alone isn't enough.
+            const BEAM_SMALL_LIMIT: i64 = 1 << 59;
+            let single = term.as_small_int()
+                .filter(|&n| (-BEAM_SMALL_LIMIT..BEAM_SMALL_LIMIT).contains(&n))
+                .map(|n| n as f32)
+                .or_else(|| finite_f64().map(|f| f as f32));
+            let Some(value) = single else { return raise_badarg(ctx); };
+            let bytes = if little { value.to_le_bytes() } else { value.to_be_bytes() };
             write_binary_bytes(ctx, bin, offset, &bytes)
         }
         FloatWidth::Double => {
+            let Some(value) = finite_f64() else { return raise_badarg(ctx); };
             let bytes = if little { value.to_le_bytes() } else { value.to_be_bytes() };
             write_binary_bytes(ctx, bin, offset, &bytes)
         }
