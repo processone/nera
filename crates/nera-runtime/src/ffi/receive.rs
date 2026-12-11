@@ -3,7 +3,7 @@
 #![allow(unused_unsafe)]
 
 use std::cell::RefCell;
-use crate::process::{ProcessContext, STATUS_RECEIVE_WAIT};
+use crate::process::{CompactFrame, ProcessContext, STATUS_RECEIVE_WAIT};
 use crate::term::{ErlTerm, NO_MESSAGE_VALUE};
 
 
@@ -95,10 +95,12 @@ pub unsafe extern "C" fn nera_rt_receive_accept(ctx: *mut ProcessContext) -> u64
 /// can put the process to sleep.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_receive_wait(ctx: *mut ProcessContext) -> u64 {
-    if !ctx.is_null() {
-        unsafe {
-            (*ctx).status = STATUS_RECEIVE_WAIT;
-        }
+    if let Some(ctx) = unsafe { ctx.as_mut() } {
+        // The compiled frames unwind on suspension, moving the cursor but
+        // leaving the frames in the process's stack until its next slice.
+        ctx.receive_stack_depth = (ctx.stack_cursor as usize)
+            .saturating_sub(ctx.stack_base as usize) / std::mem::size_of::<CompactFrame>();
+        ctx.status = STATUS_RECEIVE_WAIT;
     }
     ErlTerm::nil().0
 }

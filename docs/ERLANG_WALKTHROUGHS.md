@@ -152,8 +152,9 @@ for the LSP probe in section 6. These commands use a POSIX shell.
 Nera supplies its own [gen_server.erl](../erlang/stdlib/gen_server.erl),
 automatically compiled with user code. This is a subset implementation,
 not the complete OTP module. In particular, its source explicitly excludes
-the `sys` protocol, code upgrades, `format_status`, and hibernation; timeout
-values returned by callbacks are not implemented as OTP callback timers.
+the `sys` protocol, code upgrades, and hibernation; timeout values returned
+by callbacks are not implemented as OTP callback timers. `format_status/1`
+and legacy `format_status/2` apply only to termination reports.
 
 1. Read [guide_counter.erl](examples/erlang-guide/guide_counter.erl). It starts
    a linked server with integer state, then calls `increment` twice:

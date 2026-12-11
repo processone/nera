@@ -13,8 +13,11 @@
 %%   server through terminate/2, with OTP's reason; timeouts and other
 %%   actions in a return are ignored
 %% - a server that traps exits stops when its parent exits, as in OTP
+%% - abnormal termination logs the server, last message, state and reason,
+%%   plus client information for a call, when available
+%% - format_status/1 and format_status/2 can redact termination reports
 %%
-%% Not supported: sys protocol, code_change, format_status, hibernate.
+%% Not supported: sys protocol, code_change, hibernate.
 
 -module(gen_server).
 -export([start/3, start/4,
@@ -22,6 +25,8 @@
          call/2, call/3,
          cast/2,
          reply/2]).
+
+-record(server, {parent, module, name}).
 
 %% start(Mod, Args, Opts) -> {ok, Pid} | ignore | {error, Reason}
 start(Mod, Args, _Opts) ->
@@ -90,11 +95,9 @@ init_it(Mod, Args, Parent, Link, Ref, MaybeName) ->
 init_server(Mod, Args, Parent, Link, Ref, MaybeName) ->
     case init_mod(Mod, Args) of
         {ok, {ok, State}} ->
-            Parent ! {ack, Ref, ok},
-            loop(loop_parent(Parent, Link), Mod, State);
+            enter_loop(Parent, Link, Ref, Mod, MaybeName, State);
         {ok, {ok, State, _Timeout}} ->
-            Parent ! {ack, Ref, ok},
-            loop(loop_parent(Parent, Link), Mod, State);
+            enter_loop(Parent, Link, Ref, Mod, MaybeName, State);
         {ok, {stop, Reason}} ->
             init_failed(Mod, MaybeName, Reason, not is_shutdown(Reason));
         {ok, {error, _} = Error} ->
@@ -152,8 +155,11 @@ unregister_name(Name) ->
     try unregister(Name) catch error:badarg -> ok end,
     ok.
 
-loop_parent(Parent, true) -> Parent;
-loop_parent(_Starter, false) -> self().
+enter_loop(Starter, Link, Ref, Mod, MaybeName, State) ->
+    Parent = case Link of true -> Starter; false -> self() end,
+    Name = case MaybeName of none -> self(); _ -> MaybeName end,
+    Starter ! {ack, Ref, ok},
+    loop(#server{parent = Parent, module = Mod, name = Name}, State).
 
 %% A caller that traps exits gets {'EXIT', Pid, Reason} through the link before
 %% the 'DOWN' message; consume it, as OTP's proc_lib does.
@@ -161,71 +167,54 @@ flush_exit(Pid) ->
     unlink(Pid),
     receive {'EXIT', Pid, _} -> ok after 0 -> ok end.
 
-loop(Parent, Mod, State) ->
+loop(#server{parent = Parent, module = Mod} = Server, State) ->
     receive
         {'$gen_call', From, Request} ->
             case try_handle_call(Mod, Request, From, State) of
                 {ok, {reply, Reply, NewState}} ->
                     reply(From, Reply),
-                    loop(Parent, Mod, NewState);
+                    loop(Server, NewState);
                 {ok, {reply, Reply, NewState, _Timeout}} ->
                     reply(From, Reply),
-                    loop(Parent, Mod, NewState);
+                    loop(Server, NewState);
                 {ok, {stop, Reason, Reply, NewState}} ->
                     %% OTP replies after cleanup, even when terminate/2 raises.
-                    try do_terminate(Mod, Reason, NewState)
+                    try stop(Server, NewState, Request, From, Reason)
                     after reply(From, Reply)
                     end;
                 Result ->
-                    handle_common_reply(Result, Parent, Mod, Request, State)
+                    handle_common_reply(Result, Server, State, Request, From)
             end;
         {'$gen_cast', Msg} = Cast ->
             handle_common_reply(try_dispatch(Mod, handle_cast, Msg, State),
-                                Parent, Mod, Cast, State);
-        {'EXIT', Parent, Reason} ->
+                                Server, State, Cast, undefined);
+        {'EXIT', Parent, Reason} = Exit ->
             %% A server that traps exits stops with its parent's reason, as
             %% in OTP; one that does not is stopped by the link itself.
-            do_terminate(Mod, Reason, State);
+            stop(Server, State, Exit, undefined, Reason);
         Info ->
             handle_common_reply(try_dispatch(Mod, handle_info, Info, State),
-                                Parent, Mod, Info, State)
+                                Server, State, Info, undefined)
     end.
 
 %% As in OTP, a callback that raises or returns a value gen_server does not
 %% accept stops the server through terminate/2, which gets the state from
 %% before that callback ran.
-handle_common_reply(Result, Parent, Mod, Msg, State) ->
+handle_common_reply(Result, Server, State, Msg, From) ->
     case Result of
         {ok, {noreply, NewState}} ->
-            loop(Parent, Mod, NewState);
+            loop(Server, NewState);
         {ok, {noreply, NewState, _Timeout}} ->
-            loop(Parent, Mod, NewState);
+            loop(Server, NewState);
         {ok, {stop, Reason, NewState}} ->
-            do_terminate(Mod, Reason, NewState);
+            stop(Server, NewState, Msg, From, Reason);
         {'EXIT', Class, Reason, Stacktrace} ->
-            crash(Mod, Class, Reason, Stacktrace, State);
+            terminate(Server, State, Msg, From, Class, Reason, Stacktrace);
         {ok, BadReturn} ->
-            bad_return(Mod, {bad_return_value, BadReturn}, Msg, State)
+            stop(Server, State, Msg, From, {bad_return_value, BadReturn})
     end.
 
-%% OTP logs this stop as an error once terminate/2 has returned. Natively an
-%% exit prints nothing, so without this report a bad return would end the
-%% server silently.
-bad_return(Mod, Reason, Msg, State) ->
-    terminate_callback(Mod, Reason, State),
-    error_logger:error_msg(
-      "** Generic server ~p terminating~n** Last message in was ~p~n"
-      "** When Server state == ~p~n** Reason for termination ==~n** ~p~n",
-      [server_name(), Msg, State, Reason]),
-    exit(Reason).
-
-server_name() ->
-    case process_info(self(), registered_name) of
-        {registered_name, Name} when is_atom(Name) -> Name;
-        _ -> self()
-    end.
-
-%% The try stays out of loop/3 so that its recursive calls remain tail calls.
+%% The try stays outside the receive loop so the loop remains tail-recursive.
 %% A thrown value is the callback's return value, as in OTP.
 try_handle_call(Mod, Request, From, State) ->
     try
@@ -260,37 +249,99 @@ no_handle_info(Mod, Msg, State, Stacktrace) ->
             {'EXIT', error, undef, Stacktrace}
     end.
 
-do_terminate(Mod, Reason, State) ->
-    terminate_callback(Mod, Reason, State),
-    case Reason of
-        normal -> exit(normal);
-        shutdown -> exit(shutdown);
-        {shutdown, _} -> exit(Reason);
-        _ -> exit(Reason)
-    end.
+stop(Server, State, Msg, From, Reason) ->
+    terminate(Server, State, Msg, From, exit, Reason, undefined).
 
-%% As in OTP, terminate/2 gets {Reason, Stacktrace} after an error and Reason
-%% after an exit. Raising the exception again keeps the callback's reason and
-%% stack trace as the server's exit reason.
-crash(Mod, Class, Reason, Stacktrace, State) ->
-    terminate_callback(Mod, terminate_reason(Class, Reason, Stacktrace), State),
-    erlang:raise(Class, Reason, Stacktrace).
+terminate(#server{module = Mod} = Server, State, Msg, From, Class, Reason, Stacktrace) ->
+    case terminate_callback(Mod, terminate_reason(Class, Reason, Stacktrace), State) of
+        {'EXIT', CleanupClass, CleanupReason, CleanupStacktrace} ->
+            %% OTP reports a failing terminate/2 even if the original stop was normal.
+            report_termination(Server, State, Msg, From, CleanupReason, CleanupStacktrace),
+            erlang:raise(CleanupClass, CleanupReason, CleanupStacktrace);
+        ok ->
+            case Class =:= exit andalso is_shutdown(Reason) of
+                true -> ok;
+                false -> report_termination(Server, State, Msg, From, Reason, Stacktrace)
+            end,
+            case Stacktrace of
+                undefined -> exit(Reason);
+                _ -> erlang:raise(Class, Reason, Stacktrace)
+            end
+    end.
 
 terminate_reason(error, Reason, Stacktrace) -> {Reason, Stacktrace};
 terminate_reason(exit, Reason, _Stacktrace) -> Reason.
 
-%% terminate/2 is optional, as in OTP. Its value, returned or thrown, is
-%% ignored, and an exception it raises ends the server with that exception.
+report_reason(Reason, undefined) -> Reason;
+report_reason(Reason, Stacktrace) -> {Reason, Stacktrace}.
+
+%% terminate/2 is optional; a returned or thrown value cannot override the exit.
 terminate_callback(Mod, Reason, State) ->
     case is_exported(Mod, terminate, 2) of
         true ->
             try
-                Mod:terminate(Reason, State)
+                Mod:terminate(Reason, State),
+                ok
             catch
-                throw:_ -> ok
+                throw:_ -> ok;
+                Class:Failure:Stacktrace -> {'EXIT', Class, Failure, Stacktrace}
             end;
         false -> ok
     end.
+
+report_termination(#server{module = Mod, name = Name}, State, Msg, From, Reason, Stacktrace) ->
+    {ReportState, ReportMsg, ReportReason} = termination_status(Mod, State, Msg, Reason, Stacktrace),
+    {ClientFormat, ClientArgs} = client_report(From),
+    Fields = [Name, ReportMsg, ReportState, ReportReason | ClientArgs],
+    error_logger:error_msg(
+      "** Generic server ~ts terminating~n** Last message in was ~ts~n"
+      "** When Server state == ~ts~n** Reason for termination ==~n** ~ts~n" ++ ClientFormat,
+      [nera_internal:format_crash_term(Field) || Field <- Fields]).
+
+termination_status(Mod, State, Msg, Reason, Stacktrace) ->
+    case is_exported(Mod, format_status, 1) of
+        true ->
+            Status = #{state => State, message => Msg, reason => Reason, log => []},
+            try Mod:format_status(Status) of
+                #{state := NewState, message := NewMsg, reason := NewReason, log := _} ->
+                    {NewState, NewMsg, report_reason(NewReason, Stacktrace)};
+                _ -> format_status_failed()
+            catch
+                _:_ -> format_status_failed()
+            end;
+        false ->
+            {format_legacy_state(Mod, State), Msg, report_reason(Reason, Stacktrace)}
+    end.
+
+%% A broken redaction hook must not put the unredacted fields in the log.
+format_status_failed() ->
+    {redacted, redacted, format_status_failed}.
+
+format_legacy_state(Mod, State) ->
+    case is_exported(Mod, format_status, 2) of
+        true ->
+            try Mod:format_status(terminate, [get(), State])
+            catch
+                throw:Result -> Result;
+                _:_ -> format_status_failed
+            end;
+        false -> State
+    end.
+
+client_report({Pid, _Tag}) when is_pid(Pid) ->
+    case nera_internal:try_process_info(Pid, [current_stacktrace, registered_name]) of
+        [{current_stacktrace, Stacktrace}, {registered_name, Name}] ->
+            Client = case Name of [] -> Pid; _ -> Name end,
+            case Stacktrace of
+                [] -> {"** Client ~ts stacktrace unavailable~n", [Client]};
+                _ -> {"** Client ~ts stacktrace~n** ~ts~n", [Client, Stacktrace]}
+            end;
+        undefined ->
+            {"** Client ~ts is dead~n", [Pid]};
+        unavailable ->
+            {"** Client ~ts stacktrace unavailable~n", [Pid]}
+    end;
+client_report(_) -> {[], []}.
 
 is_exported(Mod, Function, Arity) ->
     lists:member({Function, Arity}, Mod:module_info(exports)).

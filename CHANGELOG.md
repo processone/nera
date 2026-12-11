@@ -16,6 +16,24 @@ All notable milestones for the nera project are documented in this file.
   the call and its call-site line, as on BEAM. Tail calls into compiled
   functions still omit the caller's frame.
 
+## Native `gen_server` logs abnormal terminations
+
+- The bundled `gen_server` logs OTP’s “Generic server terminating” report for
+  abnormal stops, callback failures and failures in `terminate/2`. It includes
+  the last message, state and reason. A call report includes the client's
+  stack when it is available without waiting for the client. Ordinary
+  `normal`, `shutdown` and `{shutdown, Term}` exits still do not emit this report.
+- `format_status/1` can redact the message, state and reason in this report;
+  legacy `format_status/2` can redact the state. If the modern hook fails,
+  the report withholds those fields. This does not change the actual exit
+  reason or redact separate process crash diagnostics.
+- Crash reports bound term formatting work and output. Oversized fields
+  appear as `<truncated>` without changing the server's exit reason.
+- Standalone macOS executables ignore `SIGPIPE` at startup so a closed log
+  pipe does not interrupt server exit. A closed stdout pipe can now return
+  an I/O error instead of terminating the program by signal. The embedded
+  runtime does not change its host's signal disposition.
+
 ## Term formatting names external funs
 
 - `io:format("~p", ...)` now prints `fun lists:reverse/1` and

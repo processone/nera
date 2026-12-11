@@ -1116,6 +1116,9 @@ pub struct ProcessContext {
     /// receive's timeout check, which raises `timeout_value` once the mailbox
     /// scan finds no match: a matching message is received first, as on BEAM.
     pub(crate) receive_timeout_invalid: bool,
+    /// Number of compact frames at the last receive suspension. Only valid
+    /// while status is `STATUS_RECEIVE_WAIT`, before another slice reuses them.
+    pub(crate) receive_stack_depth: usize,
 }
 
 /// ProcessContext field offsets (source of truth for codegen/runtime ABI).
@@ -1200,6 +1203,7 @@ impl ProcessContext {
             base64_list_decode: None,
             full_gc_requested: false,
             receive_timeout_invalid: false,
+            receive_stack_depth: 0,
         }
     }
 }
