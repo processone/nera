@@ -23,19 +23,11 @@ fn has(c: &Case, f: &dyn Fn(&E) -> bool) -> bool {
     c.body.any(f) || c.define.any(f)
 }
 
-fn is_append(e: &E) -> bool {
-    matches!(e, E::Bin(op, ..) if *op == "++" || *op == "--")
-}
-
 fn record_op_base(e: &E) -> Option<&E> {
     match e {
         E::RecAcc(b) | E::RecUpd(b, _) | E::MapUpd(b, _) => Some(b),
         _ => None,
     }
-}
-
-fn append_grouping(c: &Case, _: Fail) -> bool {
-    has(c, &|e| matches!(e, E::Bin(_, l, _) if is_append(e) && is_append(l)))
 }
 
 fn signed_number_base(c: &Case, _: Fail) -> bool {
@@ -60,15 +52,6 @@ fn short_circuit_grouping(c: &Case, _: Fail) -> bool {
 
 pub const GENERATED: &[Known] = &[
     Known {
-        task: "NERA-399",
-        shape: "parentheses dropped around the left operand of `++` and `--`, which are right-associative",
-        applies: append_grouping,
-        body: "(A -- B) -- C",
-        define: "ok",
-        fails_as: Fail::MeaningChanged,
-        otp_only: true,
-    },
-    Known {
         task: "NERA-406",
         shape: "a sign in front of a character literal used as record/map base, as in -($a#{k => A}), reprints as -$a#{k => A}, which Nera's parser rejects",
         applies: signed_number_base,
@@ -89,9 +72,7 @@ pub const GENERATED: &[Known] = &[
 ];
 
 /// Tracked files that fail the sweep today: (path, task, failure).
-pub const FILES: &[(&str, &str, Fail)] = &[
-    ("tests/list_append.erl", "NERA-399", Fail::MeaningChanged),
-];
+pub const FILES: &[(&str, &str, Fail)] = &[];
 
 pub fn strict() -> bool {
     std::env::var_os("NERA_FMT_STRICT").is_some()
