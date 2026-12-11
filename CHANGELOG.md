@@ -6,9 +6,10 @@ All notable milestones for the nera project are documented in this file.
 
 - A callback can schedule an idle or custom-message timeout, hibernate, or
   run `handle_continue/2` before the server processes its next message.
-- An invalid action fails startup or stops the running server with
+- A malformed action fails startup or stops the running server with
   `{bad_return_value, Return}`. A running server calls `terminate/2` with its
-  previous state and does not send the invalid return's reply.
+  previous state and does not send the invalid return's reply. An absolute
+  timestamp outside the monotonic clock's range fails with `badarg`, as on OTP.
 
 ## `nera fmt` keeps comments between expressions in place
 

@@ -12,6 +12,7 @@ test() ->
     timeouts(),
     hibernation(),
     invalid_actions(),
+    out_of_range_deadlines(),
     io:format("gen_server_callback_actions_ok~n"),
     ok.
 
@@ -25,8 +26,11 @@ continuation() ->
     io:format("continuations ran in order before the queued message~n").
 
 timeouts() ->
+    %% Anchor Nera's clock before the idle timeout, so the later absolute
+    %% timestamp would miss the control timer if used as a relative delay.
+    _ = erlang:monotonic_time(millisecond),
     {ok, Pid} = gen_server:start(?MODULE, {self(), infinity}, []),
-    ok = gen_server:cast(Pid, {arm, 25}),
+    ok = gen_server:cast(Pid, {arm, 250}),
     event(Pid, timeout),
     ok = gen_server:call(Pid, {queue_and_arm, 0}),
     event(Pid, queued),
@@ -36,8 +40,13 @@ timeouts() ->
     ok = gen_server:call(Pid, {queue_and_arm, {timeout, 10, cancelled}}),
     event(Pid, queued),
     Deadline = erlang:monotonic_time(millisecond) + 35,
-    Pid ! {arm, {timeout, Deadline, {deadline, Deadline}, {abs, true}}},
+    ok = gen_server:call(Pid, {arm, {timeout, Deadline, {deadline, Deadline}, {abs, true}}}),
+    Control = erlang:start_timer(150, Pid, control),
     event(Pid, {deadline, Deadline}),
+    event(Pid, {timeout, Control, control}),
+    Past = erlang:monotonic_time(millisecond) - 25,
+    ok = gen_server:call(Pid, {arm, {timeout, Past, {deadline, Past}, [{abs, true}]}}),
+    event(Pid, {deadline, Past}),
     ok = gen_server:call(Pid, stop),
     io:format("idle and absolute timeouts fired; mailbox precedence and cancellation matched OTP~n").
 
@@ -95,6 +104,20 @@ invalid_actions() ->
     after 0 -> ok
     end,
     io:format("invalid actions failed startup or stopped with the whole bad return and no reply~n").
+
+out_of_range_deadlines() ->
+    TooLate = 1 bsl 45,
+    TooEarly = -(1 bsl 80),
+    {error, {badarg, [_ | _]}} = gen_server:start(
+        ?MODULE, {self(), {hibernate, TooLate, never, {abs, true}}}, []),
+    {ok, Pid} = gen_server:start(?MODULE, {self(), infinity}, []),
+    Request = {arm, {timeout, TooEarly, never, {abs, true}}},
+    try gen_server:call(Pid, Request) of
+        Reply -> error({unexpected_reply, Reply})
+    catch
+        exit:{{badarg, [_ | _]}, {gen_server, call, [Pid, Request]}} -> ok
+    end,
+    io:format("out-of-range absolute deadlines failed with badarg before acknowledgement or reply~n").
 
 stopped(Pid, Ref, Reason) ->
     event(Pid, {terminate, Reason, idle}),

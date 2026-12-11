@@ -30,6 +30,9 @@
 
 -record(server, {parent, module, name, timer_tag}).
 
+%% Nera's monotonic clock uses signed 64-bit nanoseconds.
+-define(MAX_MONOTONIC_MILLISECONDS, (((1 bsl 63) - 1) div 1000000)).
+
 %% start(Mod, Args, Opts) -> {ok, Pid} | ignore | {error, Reason}
 start(Mod, Args, _Opts) ->
     start_internal(Mod, Args, false, none).
@@ -274,6 +277,11 @@ timeout_options(_Server, _Kind, _Time, _Msg, _Opts, _Abs) -> error.
 
 timeout_action(_Server, Kind, infinity, _Msg, _Abs) -> idle_action(Kind);
 timeout_action(_Server, Kind, 0, Msg, false) -> {immediate, idle_action(Kind), Msg};
+timeout_action(_Server, _Kind, Time, _Msg, true)
+  when is_integer(Time), (Time < -?MAX_MONOTONIC_MILLISECONDS orelse
+                          Time > ?MAX_MONOTONIC_MILLISECONDS) ->
+    %% An integer is a valid action shape; the timer BIF rejects the timestamp.
+    error(badarg);
 timeout_action(#server{timer_tag = Tag}, Kind, Time, Msg, Abs)
   when is_integer(Time), (Abs orelse Time >= 0) ->
     %% Convert monotonic deadlines here because the runtime only has start_timer/3.
