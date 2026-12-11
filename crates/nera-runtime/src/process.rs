@@ -1086,7 +1086,8 @@ pub struct ProcessContext {
     pub stack_limit: *mut CompactFrame,
     /// Start of the compact stack array.
     pub stack_base: *mut CompactFrame,
-    /// Tail call trampoline: kind of pending tail call (0=none, 1=apply, 2=closure).
+    /// Tail call trampoline: 0=none, 1=MFA with its caller frame still on the
+    /// compact stack, 2=closure with its caller already popped.
     pub tail_call_kind: u32,
     _tail_padding: u32,
     /// For apply tail calls: module atom term.
@@ -1843,57 +1844,10 @@ impl Process {
         }
     }
 
-    /// Execute pending tail calls in a trampoline loop.
-    ///
-    /// When compiled code returns with `STATUS_TAIL_CALL`, the target info
-    /// is stored in the `ProcessContext.tail_call_*` fields. This method
-    /// dispatches the requested call from the `run_slice` stack frame
-    /// (preventing native stack growth) and repeats until the callee
-    /// returns a non-tail-call status.
     fn trampoline_dispatch(&mut self) {
-        while self.context.status == STATUS_TAIL_CALL {
-            self.context.status = STATUS_OK;
-            let kind = self.context.tail_call_kind;
-            self.context.tail_call_kind = 0;
-            match kind {
-                1 => {
-                    // Apply: nera_rt_apply(ctx, mod_atom, fun_atom, args_list)
-                    let mod_atom = self.context.tail_call_mod;
-                    let fun_atom = self.context.tail_call_fun;
-                    let args_list = self.context.tail_call_arg1;
-                    unsafe {
-                        let result = crate::ffi::apply::nera_rt_apply(
-                            &mut self.context as *mut ProcessContext,
-                            mod_atom,
-                            fun_atom,
-                            args_list,
-                        );
-                        // Only store result if the call completed normally.
-                        // If it returned STATUS_TAIL_CALL, the loop continues.
-                        if self.context.status == STATUS_OK {
-                            self.context.result = result;
-                        }
-                    }
-                }
-                2 => {
-                    // Closure: tail_call_closure(ctx, closure, args_list)
-                    let closure = self.context.tail_call_arg1;
-                    let args_list = self.context.tail_call_arg2;
-                    unsafe {
-                        let result = crate::ffi::closure::tail_call_closure(
-                            &mut self.context as *mut ProcessContext,
-                            closure,
-                            args_list,
-                        );
-                        if self.context.status == STATUS_OK {
-                            self.context.result = result;
-                        }
-                    }
-                }
-                _ => break,
-            }
-            self.reductions = self.context.reductions;
-        }
+        // SAFETY: run_slice has exclusive access to the context and stack,
+        // and the preceding compiled entry produced the pending request.
+        unsafe { crate::ffi::helpers::resolve_tail_calls(&mut self.context) }
     }
 
     /// Execute one scheduling time-slice of this process.
