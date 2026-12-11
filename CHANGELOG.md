@@ -2,6 +2,15 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## List subtraction groups from the right, as on BEAM
+
+- `++` and `--` share a right-associative precedence level. For example,
+  `A -- B -- C` now means `A -- (B -- C)` instead of `(A -- B) -- C`, and
+  `A -- B ++ C` means `A -- (B ++ C)`.
+- `nera fmt` keeps the parentheses around a left-grouped pair of list
+  operators, such as `(A ++ B) -- C`, and drops redundant parentheses on
+  the right.
+
 ## Other atom classes no longer catch exceptions
 
 - A `try ... catch` clause with an atom class other than `throw`, `error`, or

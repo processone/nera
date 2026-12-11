@@ -2064,9 +2064,9 @@ impl<'src> Parser<'src> {
             Token::LtEq => (6, 7, InfixKind::BinOp(BinOp::LtEq)),
             Token::GtEq => (6, 7, InfixKind::BinOp(BinOp::GtEq)),
 
-            // List append/subtract
-            Token::PlusPlus => (8, 8, InfixKind::BinOp(BinOp::ListAppend)), // right assoc
-            Token::MinusMinus => (8, 9, InfixKind::BinOp(BinOp::ListSubtract)),
+            // Erlang gives list append and subtraction one right-associative level.
+            Token::PlusPlus => (8, 8, InfixKind::BinOp(BinOp::ListAppend)),
+            Token::MinusMinus => (8, 8, InfixKind::BinOp(BinOp::ListSubtract)),
 
             // Additive: + - bor bxor bsl bsr or
             Token::Plus => (10, 11, InfixKind::BinOp(BinOp::Add)),
