@@ -2,6 +2,15 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Native `gen_server` honors callback actions
+
+- A callback can schedule an idle or custom-message timeout, hibernate, or
+  run `handle_continue/2` before the server processes its next message.
+- A malformed action fails startup or stops the running server with
+  `{bad_return_value, Return}`. A running server calls `terminate/2` with its
+  previous state and does not send the invalid return's reply. A custom timer
+  whose deadline is outside the monotonic clock's range fails with `badarg`, as on OTP.
+
 ## `nera fmt` keeps comments between expressions in place
 
 - A comment on its own line stays between the call arguments, binary operands,
