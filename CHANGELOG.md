@@ -16,6 +16,14 @@ All notable milestones for the nera project are documented in this file.
   the call and its call-site line, as on BEAM. Tail calls into compiled
   functions still omit the caller's frame.
 
+## Native `gen_server` logs abnormal terminations
+
+- The bundled `gen_server` logs OTP’s “Generic server terminating” report for
+  abnormal stops, callback failures and failures in `terminate/2`. It includes
+  the last message, state, reason and, for calls, client information including
+  the stack at a suspended receive. Ordinary `normal`, `shutdown` and
+  `{shutdown, Term}` exits still do not emit this report.
+
 ## Term formatting names external funs
 
 - `io:format("~p", ...)` now prints `fun lists:reverse/1` and
