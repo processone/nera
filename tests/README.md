@@ -26,7 +26,7 @@ nera test --list
 # Control parallelism and timeout
 nera test -j 4 --timeout 30
 
-# Check uncaught stack traces, closed pipes and shared stderr on macOS
+# Check native crash reports, entry exit status and closed-pipe behavior
 python3 scripts/test-stacktrace-order.py
 ```
 
@@ -37,6 +37,10 @@ substring appears in the program's stderr after a successful exit.
 `%% EXPECT_STDERR_COUNT: N text` checks for exactly `N` non-overlapping
 occurrences, including zero. Use `%% EXPECT:` when a test also needs a stdout
 completion marker.
+
+The crash-report script builds `entry_process_exit:crash/0` and
+`entry_process_exit:normal_exit/0` as separate native executables to check
+stderr and exit status, since `nera test` expects programs to succeed.
 
 Each native test executable and its object files live in a fresh temporary
 directory retained until execution finishes, then removed on success, failure or
@@ -587,6 +591,7 @@ Both engines must complete with `process_info_ok`.
 | `timer_cancel_on_msg.erl`   | Timer cancellation on message      | ~4         |
 | `many_pending_timers.erl` | 50,000 pending start_timer/send_after timers in one program; short timers among them still fire in deadline order; every cancel returns the time left; also run on BEAM | ~4 |
 | `exit_code_spawn_crash.erl`     | Exit code after spawn crash            | ~4         |
+| `entry_process_exit.erl` | A caught `exit/1` and an uncaught `exit/1` confined to a child leave the executable quiet and successful. The crash-report script also runs the abnormal and normal `exit/1` cases as entry points. | 4 scenarios |
 | `process_flag_fullsweep.erl`    | process_flag(fullsweep_after, N)       | ~4         |
 | `garbage_collect_bif.erl` | Real garbage_collect/0 suspension, local/dictionary/mailbox roots and dynamic calls | ~9 |
 | `gc_deep_nesting.erl` | An iolist, tuple, map and closure chain nested 200,000 levels deep survive requested and allocation-driven collections with every level intact; completion marker; also run on BEAM | ~10 |

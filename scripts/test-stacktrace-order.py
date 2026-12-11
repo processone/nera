@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check native crash report order, depth, and broken-pipe behavior.
+"""Check native crash reports, entry exit status, and broken-pipe behavior.
 
 Run after rebuilding the runtime and compiler. The Erlang regressions supply
 real callback failures and nested calls at the native process boundary.
@@ -31,6 +31,30 @@ def crash_frames(compiler, work, module):
     assert "Stacktrace (most recent call first):" in result.stderr, result.stderr
     pattern = rf"^  {module}:([^/]+)/\d+"
     return re.findall(pattern, result.stderr, re.MULTILINE)
+
+
+def run_exit_entry(compiler, work, entry):
+    source = Path(__file__).resolve().parents[1] / "tests" / "entry_process_exit.erl"
+    binary = work / (f"{entry}.exe" if os.name == "nt" else entry)
+    subprocess.run(
+        [compiler, "build", source, "-e", f"entry_process_exit:{entry}", "-o", binary],
+        cwd=work, check=True, timeout=120,
+    )
+    result = subprocess.run(
+        [binary], cwd=work, capture_output=True, text=True, timeout=30,
+    )
+    print(f"{entry}: status={result.returncode}, stdout={result.stdout!r}, stderr={result.stderr!r}")
+    return result
+
+
+def entry_process_exit(compiler, work):
+    normal = run_exit_entry(compiler, work, "normal_exit")
+    assert (normal.returncode, normal.stdout, normal.stderr) == (0, "", ""), normal
+    crash = run_exit_entry(compiler, work, "crash")
+    assert crash.returncode > 0, crash
+    assert crash.stdout == "", crash
+    assert re.search(r"^Error in process <0\.\d+\.0>: exit:\{boom,here\}$",
+                     crash.stderr, re.MULTILINE), crash
 
 
 def build_budget_entry(compiler, work, entry):
@@ -130,6 +154,7 @@ def main():
         frames = crash_frames(compiler, work, "stacktrace_depth")
         assert frames == [f"l{n}" for n in range(12, 4, -1)], frames
         print("uncaught stacktrace depth ok")
+        entry_process_exit(compiler, work)
         if os.name == "posix":
             closed_stderr(compiler, work)
         if sys.platform == "darwin":
