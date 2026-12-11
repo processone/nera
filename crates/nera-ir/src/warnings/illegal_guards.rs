@@ -65,7 +65,6 @@ struct GuardContext<'a> {
     atom_names: &'a HashMap<AtomId, String>,
     policy: &'a crate::resolution::ResolutionPolicy,
     record_def: &'a dyn Fn(AtomId) -> Option<&'a ast::RecordDef>,
-    filter: bool,
     active_defaults: Vec<(AtomId, AtomId)>,
 }
 
@@ -84,7 +83,6 @@ pub(super) fn check_illegal_guards(
         atom_names,
         policy,
         record_def: &|name| records.get(&name).copied(),
-        filter: false,
         active_defaults: Vec::new(),
     };
     for func in &module.functions {
@@ -359,7 +357,6 @@ pub(crate) fn is_guard_expr(
         atom_names,
         policy,
         record_def: &|name| records.get(&name),
-        filter: true,
         active_defaults: Vec::new(),
     };
     validate_guard_expr(expr, &mut context, &mut diagnostics);
@@ -464,18 +461,7 @@ fn validate_guard_expr(
                 }
             }
         }
-        ast::Expr::RecordUpdate { base, fields, span, .. } => {
-            // OTP does not classify record updates as guard expressions in
-            // filters or in declared defaults, even with guard-safe fields.
-            if context.filter || !context.active_defaults.is_empty() {
-                emit_illegal_guard_expr(*span, diagnostics);
-                return;
-            }
-            validate_guard_expr(base, context, diagnostics);
-            for f in fields {
-                validate_guard_expr(&f.value, context, diagnostics);
-            }
-        }
+        ast::Expr::RecordUpdate { span, .. } => emit_illegal_guard_expr(*span, diagnostics),
 
         // Binary construction — allowed since OTP 26.
         ast::Expr::Binary(segments, _) => {

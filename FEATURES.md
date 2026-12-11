@@ -27,7 +27,7 @@ and known differences from BEAM.
 | Pids                    | ✅      | Tagged immediate                 |
 | References              | ✅      | Unique per process               |
 | Funs/closures           | ✅      | Heap-allocated with captured env |
-| Records                 | ✅      | Desugared to tuples at IR level; `_ = Value` supplies omitted fields in creation and `_ = Pattern` matches omitted fields in patterns; quoted record names such as `'Rec'` are supported; field access and update on any other value raise `{badrecord, Value}`, or fail a guard |
+| Records                 | ✅      | Desugared to tuples at IR level; `_ = Value` supplies omitted fields in creation and `_ = Pattern` matches omitted fields in patterns; quoted record names such as `'Rec'` are supported; field access and update on values of the wrong record type raise `{badrecord, Value}` in ordinary expressions; in explicit guards, field access on such a value fails the guard and record updates are illegal |
 | Char literals           | ✅      | $a, $\n, ordinary escapes ($\#), named escapes, 1–3 digit octal escapes ($\013), hexadecimal ($\x41, $\x{3b1}), control ($\^A) and delete ($\d) |
 | Base-N integers         | ✅      | 16#FF, 2#1010, etc.              |
 | Numeric digit separators | ✅     | Underscores between digits in decimal/base-N integers and float components; formatter preserves numeric lexemes in expressions and patterns |
