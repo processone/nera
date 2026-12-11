@@ -26,7 +26,7 @@ nera test --list
 # Control parallelism and timeout
 nera test -j 4 --timeout 30
 
-# Check uncaught crash output using the stacktrace_order and stacktrace_depth fixtures
+# Check uncaught stack traces and that a closed Unix stderr pipe does not replace a server exit
 python3 scripts/test-stacktrace-order.py
 ```
 

@@ -11,16 +11,25 @@
 %% EXPECT_STDERR: ** cache_expired
 %% EXPECT_STDERR: : error:<truncated>
 -module(gen_server_report_budget).
--export([test/0, init/1, handle_cast/2]).
+-export([test/0, broken_sink/0, init/1, handle_cast/2]).
 
 test() ->
     cache_expired = stop(shared_cache_report, expire_shared_tree),
     cache_expired = stop(text_cache_report, expire_text),
     cache_expired = stop(cache_summary_report, expire_summary),
+    ok = original_error_reason(),
+    io:format("gen_server_report_budget_ok~n").
+
+%% The native launcher check runs this with a pipe whose read end is closed.
+broken_sink() ->
+    ok = original_error_reason(),
+    io:format("gen_server_broken_sink_ok~n").
+
+original_error_reason() ->
     {{invalid_record, Record}, [{?MODULE, handle_cast, 2, _} | _]} =
         stop(invalid_record_report, reject_record),
     20000 = length(Record),
-    io:format("gen_server_report_budget_ok~n").
+    ok.
 
 stop(Name, Action) ->
     {ok, Server} = gen_server:start({local, Name}, ?MODULE, cold, []),

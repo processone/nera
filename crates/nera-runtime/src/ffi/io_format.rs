@@ -126,24 +126,24 @@ pub unsafe extern "C" fn nera_rt_error_logger_msg(
     let body = body.trim_end_matches('\n');
 
     use std::io::Write;
-    let mut stderr = std::io::stderr().lock();
-    // A broken log sink must not panic across the Erlang FFI boundary.
-    let _ = if use_color {
-        writeln!(
-            stderr,
-            "{dim}{ts}{reset} {color}{bold}[{tag}]{reset} {dim}<0.{pid}.0>{reset} {body}",
-            dim = ANSI_DIM,
-            ts = timestamp,
-            reset = ANSI_RESET,
-            color = level_color,
-            bold = ANSI_BOLD,
-            tag = level_tag,
-            pid = pid,
-            body = body,
-        )
-    } else {
-        writeln!(stderr, "{timestamp} [{level_tag}] <0.{pid}.0> {body}")
-    };
+    crate::diagnostic_stderr::write_diagnostic(|stderr| {
+        if use_color {
+            writeln!(
+                stderr,
+                "{dim}{ts}{reset} {color}{bold}[{tag}]{reset} {dim}<0.{pid}.0>{reset} {body}",
+                dim = ANSI_DIM,
+                ts = timestamp,
+                reset = ANSI_RESET,
+                color = level_color,
+                bold = ANSI_BOLD,
+                tag = level_tag,
+                pid = pid,
+                body = body,
+            )
+        } else {
+            writeln!(stderr, "{timestamp} [{level_tag}] <0.{pid}.0> {body}")
+        }
+    });
 
     ErlTerm::atom(crate::atom_table::ATOM_OK).0
 }

@@ -1754,36 +1754,37 @@ fn worker_loop(
                         // SAFETY: the process guard keeps its heap and borrowed
                         // owners live. Formatting cannot reenter or run moving GC.
                         let reason_str = unsafe { crate::bif::format_crash_term(reason, false) };
-                        // Report failures must not stop this worker from delivering DOWN.
-                        let mut stderr = std::io::stderr().lock();
-                        let _ = writeln!(
-                            stderr,
-                            "Error in process <0.{}.0>: {}:{}",
-                            pid, class_name, reason_str
-                        );
-                        let trace = &proc.exception_trace;
-                        if !trace.is_empty() {
-                            let atoms = crate::atom_table::global_atom_table();
-                            let frame_name = |id| match atoms.resolve_name(id) {
-                                Some(name) if name.len() <= 1024 => name,
-                                Some(_) => crate::bif::CRASH_FIELD_TRUNCATED,
-                                None => "?",
-                            };
-                            let _ = writeln!(stderr, "Stacktrace (most recent call first):");
-                            for frame in trace.iter() {
-                                let mod_name = frame_name(frame.module);
-                                let fun_name = frame_name(frame.function);
-                                if frame.line > 0 {
-                                    let _ = writeln!(
-                                        stderr,
-                                        "  {}:{}/{} ({}.erl, line {})",
-                                        mod_name, fun_name, frame.arity, mod_name, frame.line
-                                    );
-                                } else {
-                                    let _ = writeln!(stderr, "  {}:{}/{}", mod_name, fun_name, frame.arity);
+                        crate::diagnostic_stderr::write_diagnostic(|stderr| {
+                            writeln!(
+                                stderr,
+                                "Error in process <0.{}.0>: {}:{}",
+                                pid, class_name, reason_str
+                            )?;
+                            let trace = &proc.exception_trace;
+                            if !trace.is_empty() {
+                                let atoms = crate::atom_table::global_atom_table();
+                                let frame_name = |id| match atoms.resolve_name(id) {
+                                    Some(name) if name.len() <= 1024 => name,
+                                    Some(_) => crate::bif::CRASH_FIELD_TRUNCATED,
+                                    None => "?",
+                                };
+                                writeln!(stderr, "Stacktrace (most recent call first):")?;
+                                for frame in trace.iter() {
+                                    let mod_name = frame_name(frame.module);
+                                    let fun_name = frame_name(frame.function);
+                                    if frame.line > 0 {
+                                        writeln!(
+                                            stderr,
+                                            "  {}:{}/{} ({}.erl, line {})",
+                                            mod_name, fun_name, frame.arity, mod_name, frame.line
+                                        )?;
+                                    } else {
+                                        writeln!(stderr, "  {}:{}/{}", mod_name, fun_name, frame.arity)?;
+                                    }
                                 }
                             }
-                        }
+                            Ok(())
+                        });
                         if pid == initial_pid.load(Ordering::SeqCst) {
                             any_crash.store(true, Ordering::SeqCst);
                         }
