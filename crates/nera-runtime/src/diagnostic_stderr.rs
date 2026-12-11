@@ -1,0 +1,86 @@
+use std::io::{self, StderrLock};
+
+pub(crate) fn write_diagnostic(render: impl FnOnce(&mut StderrLock<'_>) -> io::Result<()>) {
+    let mut stderr = io::stderr().lock();
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    {
+        // A native executable can inherit the default SIGPIPE action instead
+        // of the ignore disposition Rust's main would install.
+        let Some(guard) = PipeSignal::protect() else {
+            return;
+        };
+        if render(&mut stderr).is_err_and(|error| error.kind() == io::ErrorKind::BrokenPipe) {
+            guard.consume_generated();
+        }
+    }
+    // On macOS only the generated standalone main changes the signal policy.
+    #[cfg(any(not(unix), target_vendor = "apple"))]
+    let _ = render(&mut stderr);
+}
+
+#[cfg(all(unix, not(target_vendor = "apple")))]
+struct PipeSignal {
+    pipe: libc::sigset_t,
+    previous: libc::sigset_t,
+    was_pending: bool,
+}
+
+#[cfg(all(unix, not(target_vendor = "apple")))]
+impl PipeSignal {
+    fn protect() -> Option<Self> {
+        let mut pipe = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+        let mut previous = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+        // SAFETY: the OS initializes both sets on success; SIGPIPE is valid.
+        unsafe {
+            if libc::sigemptyset(pipe.as_mut_ptr()) != 0
+                || libc::sigaddset(pipe.as_mut_ptr(), libc::SIGPIPE) != 0
+                || libc::pthread_sigmask(libc::SIG_BLOCK, pipe.as_ptr(), previous.as_mut_ptr()) != 0
+            {
+                return None;
+            }
+            let mut guard = Self {
+                pipe: pipe.assume_init(),
+                previous: previous.assume_init(),
+                was_pending: false,
+            };
+            guard.was_pending = sigpipe_pending()?;
+            Some(guard)
+        }
+    }
+
+    fn consume_generated(&self) {
+        // A pre-existing pending SIGPIPE belongs to the caller. A new one
+        // from the failed write is pending on this thread until unblocked.
+        if !self.was_pending && sigpipe_pending() == Some(true) {
+            let mut received = 0;
+            // SAFETY: SIGPIPE is blocked in this thread, and the set is valid.
+            let _ = unsafe { libc::sigwait(&self.pipe, &mut received) };
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_vendor = "apple")))]
+impl Drop for PipeSignal {
+    fn drop(&mut self) {
+        // SAFETY: the saved mask was initialized by pthread_sigmask.
+        let _ = unsafe {
+            libc::pthread_sigmask(libc::SIG_SETMASK, &self.previous, std::ptr::null_mut())
+        };
+    }
+}
+
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn sigpipe_pending() -> Option<bool> {
+    let mut pending = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: sigpending fills the set on success; sigismember reads it.
+    unsafe {
+        if libc::sigpending(pending.as_mut_ptr()) != 0 {
+            return None;
+        }
+        match libc::sigismember(pending.as_ptr(), libc::SIGPIPE) {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+}

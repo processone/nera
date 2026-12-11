@@ -1750,34 +1750,41 @@ fn worker_loop(
                     };
                     let is_exit_class = proc.context.exception_class == 2;
                     if !is_exit_class {
+                        use std::io::Write;
                         // SAFETY: the process guard keeps its heap and borrowed
                         // owners live. Formatting cannot reenter or run moving GC.
-                        let reason_str = unsafe { crate::bif::format_term(reason) };
-                        eprintln!(
-                            "Error in process <0.{}.0>: {}:{}",
-                            pid, class_name, reason_str
-                        );
-                        let trace = &proc.exception_trace;
-                        if !trace.is_empty() {
-                            let atoms = crate::atom_table::global_atom_table();
-                            eprintln!("Stacktrace (most recent call first):");
-                            for frame in trace.iter() {
-                                let mod_name = atoms
-                                    .resolve(frame.module)
-                                    .unwrap_or_else(|| "?".to_string());
-                                let fun_name = atoms
-                                    .resolve(frame.function)
-                                    .unwrap_or_else(|| "?".to_string());
-                                if frame.line > 0 {
-                                    eprintln!(
-                                        "  {}:{}/{} ({}.erl, line {})",
-                                        mod_name, fun_name, frame.arity, mod_name, frame.line
-                                    );
-                                } else {
-                                    eprintln!("  {}:{}/{}", mod_name, fun_name, frame.arity);
+                        let reason_str = unsafe { crate::bif::format_crash_term(reason, false) };
+                        crate::diagnostic_stderr::write_diagnostic(|stderr| {
+                            writeln!(
+                                stderr,
+                                "Error in process <0.{}.0>: {}:{}",
+                                pid, class_name, reason_str
+                            )?;
+                            let trace = &proc.exception_trace;
+                            if !trace.is_empty() {
+                                let atoms = crate::atom_table::global_atom_table();
+                                let frame_name = |id| match atoms.resolve_name(id) {
+                                    Some(name) if name.len() <= 1024 => name,
+                                    Some(_) => crate::bif::CRASH_FIELD_TRUNCATED,
+                                    None => "?",
+                                };
+                                writeln!(stderr, "Stacktrace (most recent call first):")?;
+                                for frame in trace.iter() {
+                                    let mod_name = frame_name(frame.module);
+                                    let fun_name = frame_name(frame.function);
+                                    if frame.line > 0 {
+                                        writeln!(
+                                            stderr,
+                                            "  {}:{}/{} ({}.erl, line {})",
+                                            mod_name, fun_name, frame.arity, mod_name, frame.line
+                                        )?;
+                                    } else {
+                                        writeln!(stderr, "  {}:{}/{}", mod_name, fun_name, frame.arity)?;
+                                    }
                                 }
                             }
-                        }
+                            Ok(())
+                        });
                         if pid == initial_pid.load(Ordering::SeqCst) {
                             any_crash.store(true, Ordering::SeqCst);
                         }
@@ -2283,7 +2290,7 @@ mod tests {
     #[test]
     fn exited_process_is_not_alive_or_queryable_after_down() {
         use crate::atom_table::{global_atom_table, ATOM_BADARG, ATOM_UNDEFINED};
-        use crate::ffi::process::{nera_rt_process_info, nera_rt_process_info_1};
+        use crate::ffi::process::{nera_rt_process_info, nera_rt_process_info_1, nera_rt_try_process_info};
 
         let scheduler = Scheduler::new(1);
         let supervisor_pid = scheduler.spawn_process(Process::new(scheduler.next_pid()));
@@ -2370,6 +2377,18 @@ mod tests {
         assert!(!is_alive(child_pid), "a child whose 'DOWN' is out is not alive");
         assert!(is_alive(supervisor_pid), "the supervisor is still alive");
 
+        let trace_query = ErlTerm::atom(global_atom_table().intern("current_stacktrace")).0;
+        let unavailable = ErlTerm::atom(global_atom_table().intern("unavailable")).0;
+        {
+            // A gen_server report must distinguish a client that owns its lock from a dead client.
+            let _guard = supervisor.lock_for_runtime();
+            // SAFETY: observer and its scheduler are live; both arguments are immediate.
+            let actual = unsafe {
+                nera_rt_try_process_info(&mut observer, ErlTerm::pid(supervisor_pid).0, trace_query)
+            };
+            assert_eq!(actual, unavailable);
+        }
+
         let mut heap = crate::heap::ProcessHeap::new();
         let status = ErlTerm::atom(global_atom_table().intern("status"));
         let items = heap.alloc_cons(status, ErlTerm::nil());
@@ -2381,6 +2400,7 @@ mod tests {
         // remain live through these calls; the terms are not moved by GC.
         unsafe {
             assert_eq!(nera_rt_process_info_1(&mut observer, pid), undefined);
+            assert_eq!(nera_rt_try_process_info(&mut observer, pid, trace_query), undefined);
             for item in [status, items, ErlTerm::nil()] {
                 assert_eq!(nera_rt_process_info(&mut observer, pid, item.0), undefined);
             }

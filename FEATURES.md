@@ -282,13 +282,12 @@ For a live unnamed process, `process_info(Pid, registered_name)` returns `[]`,
 `process_info(Pid, [registered_name])` returns `[{registered_name, []}]`, and
 `process_info(Pid)` omits `registered_name`.
 
-`current_stacktrace` limitation: `process_info(self(), current_stacktrace)`
-reads the caller's current compact call stack, innermost frame first. For another
-live process, `process_info(Pid, current_stacktrace)` instead reads the target's
-saved exception trace, not its live call stack as on BEAM. The result can be
-`[]` (the trace is cleared when an exception is caught or the process resumes
-from a receive) or a stale exception trace. Do not use remote `current_stacktrace`
-to diagnose where a process is currently running or waiting.
+`process_info(self(), current_stacktrace)` reads the caller's current compact
+call stack, innermost frame first. For another process suspended in `receive`,
+`process_info(Pid, current_stacktrace)` shows the frames active at suspension.
+This can omit outer callers if the process has already resumed and suspended
+again. In other states, it still reads the last saved exception trace, which
+can be empty or stale, not a live stack as on BEAM.
 
 ### io module
 
@@ -759,7 +758,7 @@ optimization as counters — on par with BEAM performance.
 
 | Feature                       | Status | Notes                                  |
 |-------------------------------|--------|----------------------------------------|
-| gen_server                    | ✅      | start_link, call, cast, info, reply; calls to unregistered local names exit with `noproc`; missing names, timeouts and server exits before reply report the original call arguments; timeouts leave no call-monitor `'DOWN'`; a stop reply follows `terminate/2`; `{error, Reason}` when init/1 fails, `ignore` when it ignores; a value a callback throws is its return value; a callback that raises, exits or returns an unknown value stops it through terminate/2 with OTP's reason, and a bad return is logged; handle_info/2 is optional: without it a message is logged as a warning and dropped; timeouts and other actions in a callback return are ignored; stops with its parent when it traps exits |
+| gen_server                    | ✅      | start_link, call, cast, info, reply; calls to unregistered local names exit with `noproc`; missing names, timeouts and server exits before reply report the original call arguments; timeouts leave no call-monitor `'DOWN'`; a stop reply follows `terminate/2`; `{error, Reason}` when init/1 fails, `ignore` when it ignores; a value a callback throws is its return value; a callback that raises, exits or returns an unknown value stops it through terminate/2 with OTP's reason, and abnormal termination is logged with the last message, state, reason, and call client information when available; `format_status/1,2` can redact termination reports; handle_info/2 is optional: without it a message is logged as a warning and dropped; timeouts and other actions in a callback return are ignored; stops with its parent when it traps exits |
 | supervisor (one_for_one)      | ✅      | start_link, child specs, restart logic with retries; OTP start results: `{error, Reason}` when init/1 fails, `failed_to_start_child`, `ignore`; stops with its parent and stops its children in reverse start order by their shutdown setting |
 | application                   | ✅      | start/stop, app_name → app_name_app    |
 | proc_lib                      | ✅      | spawn, spawn_link, init_ack; start_link/3,5 returns `{error, Reason}` to trapping callers when the child dies before acknowledgement; finite timeouts kill unacknowledged children and return `{error, timeout}`; spawn options ignored |

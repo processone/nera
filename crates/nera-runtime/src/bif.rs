@@ -37,7 +37,7 @@ use crate::term::{
 
 /// `io:format/1` -- print a string (list of integers) to stdout.
 ///
-/// Returns `{ok}` atom on success, `{error, badarg}` on bad input.
+/// Returns `ok` on success or `badarg` for invalid input or failed output.
 /// # Safety
 /// All input terms and reachable objects must remain live and unmoved by GC
 /// for this call. Binary backing bytes must not be concurrently mutated.
@@ -62,9 +62,7 @@ pub unsafe fn bif_io_format_2(_heap: &mut ProcessHeap, args: &[ErlTerm]) -> Resu
     let output = crate::io_format::format_output(args[0], args[1])
         .map_err(|()| ErlTerm::atom(ATOM_BADARG))?;
 
-    print!("{}", output);
-    use std::io::Write;
-    let _ = std::io::stdout().flush();
+    crate::io_format::write_stdout(output.as_bytes()).map_err(|_| ErlTerm::atom(ATOM_BADARG))?;
     Ok(ErlTerm::atom(ATOM_OK))
 }
 
@@ -1169,40 +1167,50 @@ fn atom_needs_quotes(name: &str) -> bool {
 /// (`unicode`, as with the `t` modifier) or `write_atom_as_latin1/1`, which
 /// also escapes characters above 255 as `\x{HEX}`.
 pub(crate) fn write_atom(name: &str, unicode: bool) -> String {
-    if !atom_needs_quotes(name) {
-        return name.to_string();
+    let quoted = atom_needs_quotes(name);
+    let mut out = String::with_capacity(name.len() + 2 * usize::from(quoted));
+    let _ = render_atom(&mut out, name, quoted, unicode);
+    out
+}
+
+fn render_atom(
+    out: &mut impl std::fmt::Write,
+    name: &str,
+    quoted: bool,
+    unicode: bool,
+) -> std::fmt::Result {
+    if !quoted {
+        return out.write_str(name);
     }
-    let mut out = String::with_capacity(name.len() + 2);
-    out.push('\'');
+    out.write_char('\'')?;
     for c in name.chars() {
         match c {
-            '\'' => out.push_str("\\'"),
-            '\\' => out.push_str("\\\\"),
-            ' '..='~' | '\u{a0}'..='\u{ff}' => out.push(c),
+            '\'' => out.write_str("\\'")?,
+            '\\' => out.write_str("\\\\")?,
+            ' '..='~' | '\u{a0}'..='\u{ff}' => out.write_char(c)?,
             _ if c > '\u{ff}' => {
                 if unicode {
-                    out.push(c);
+                    out.write_char(c)?;
                 } else {
-                    out.push_str(&format!("\\x{{{:X}}}", c as u32));
+                    write!(out, "\\x{{{:X}}}", c as u32)?;
                 }
             }
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{b}' => out.push_str("\\v"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            '\u{1b}' => out.push_str("\\e"),
-            '\u{7f}' => out.push_str("\\d"),
+            '\n' => out.write_str("\\n")?,
+            '\r' => out.write_str("\\r")?,
+            '\t' => out.write_str("\\t")?,
+            '\u{b}' => out.write_str("\\v")?,
+            '\u{8}' => out.write_str("\\b")?,
+            '\u{c}' => out.write_str("\\f")?,
+            '\u{1b}' => out.write_str("\\e")?,
+            '\u{7f}' => out.write_str("\\d")?,
             // Other control characters below 160 as three octal digits.
             _ => {
                 let c = c as u32;
-                out.push_str(&format!("\\{}{}{}", c >> 6, (c >> 3) & 7, c & 7));
+                write!(out, "\\{}{}{}", c >> 6, (c >> 3) & 7, c & 7)?;
             }
         }
     }
-    out.push('\'');
-    out
+    out.write_char('\'')
 }
 
 /// Format an `ErlTerm` for display, as Erlang's `io_lib:format("~tw", [Term])`
@@ -1315,6 +1323,14 @@ unsafe fn format_list(term: ErlTerm, style: TermStyle) -> String {
     }
 }
 
+/// # Safety
+/// `ptr` points to a live closure with `captures` environment words.
+unsafe fn external_fun_names(ptr: *const u64, captures: usize) -> Option<(ErlTerm, ErlTerm)> {
+    // A null entry pointer marks an external fun with two captured names.
+    (captures == 2 && *ptr.add(1) == 0)
+        .then(|| (ErlTerm(*ptr.add(3)), ErlTerm(*ptr.add(4))))
+}
+
 /// Format a boxed term: tuple, float, or generic.
 /// # Safety
 /// Source graphs obey the enclosing BIF live, immutable, unmoved input contract.
@@ -1365,11 +1381,10 @@ unsafe fn format_boxed(term: ErlTerm, style: TermStyle) -> String {
             }
             BOXED_CLOSURE => {
                 let fun_arity = *ptr.add(2);
-                // A null entry pointer marks an external fun with two atom fields.
-                if arity == 2 && *ptr.add(1) == 0 {
+                if let Some((module, name)) = external_fun_names(ptr, arity) {
                     let atoms = global_atom_table();
-                    let resolve = |word| ErlTerm(word).as_atom_id().and_then(|id| atoms.resolve(id));
-                    if let (Some(module), Some(name)) = (resolve(*ptr.add(3)), resolve(*ptr.add(4))) {
+                    let resolve = |term: ErlTerm| term.as_atom_id().and_then(|id| atoms.resolve(id));
+                    if let (Some(module), Some(name)) = (resolve(module), resolve(name)) {
                         let module = write_atom(&module, style.unicode);
                         let name = write_atom(&name, style.unicode);
                         return format!("fun {module}:{name}/{fun_arity}");
@@ -1418,6 +1433,124 @@ pub(crate) unsafe fn format_term_limited(term: ErlTerm, depth: i64, style: Limit
     let mut out = String::new();
     write_limited(&mut out, term, depth, style);
     out
+}
+
+const CRASH_FORMAT_DEPTH: i64 = 30;
+const CRASH_FIELD_BYTES: usize = 16 * 1024;
+const CRASH_FIELD_WORK: usize = 64 * 1024;
+pub(crate) const CRASH_FIELD_TRUNCATED: &str = "<truncated>";
+
+/// The ordinary limited printer can expand shared terms or scan a whole
+/// printable list before writing it. Charge occurrences, not unique nodes,
+/// and reject an oversized field before attempting to sort or render it.
+/// # Safety
+/// Source graphs obey the enclosing BIF live, immutable, unmoved input contract.
+pub(crate) unsafe fn format_crash_term(term: ErlTerm, pretty: bool) -> String {
+    let mut budget = CrashFormatBudget { bytes: CRASH_FIELD_BYTES, work: CRASH_FIELD_WORK };
+    if budget.check(term, CRASH_FORMAT_DEPTH, 1).is_none() {
+        return CRASH_FIELD_TRUNCATED.to_owned();
+    }
+    let text = format_term_limited(term, CRASH_FORMAT_DEPTH, LimitedStyle {
+        pretty, unicode: true, list_strings: pretty,
+    });
+    if text.len() <= CRASH_FIELD_BYTES { text } else { CRASH_FIELD_TRUNCATED.to_owned() }
+}
+
+struct AtomByteCount(usize);
+
+impl std::fmt::Write for AtomByteCount {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.0 = self.0.saturating_add(text.len());
+        Ok(())
+    }
+}
+
+struct CrashFormatBudget {
+    bytes: usize,
+    work: usize,
+}
+
+impl CrashFormatBudget {
+    fn spend(&mut self, bytes: usize, work: usize) -> Option<()> {
+        self.bytes = self.bytes.checked_sub(bytes)?;
+        self.work = self.work.checked_sub(work)?;
+        Some(())
+    }
+
+    unsafe fn check(&mut self, mut term: ErlTerm, depth: i64, weight: usize) -> Option<()> {
+        if depth == 0 {
+            return None;
+        }
+        while let Some(cell) = term.as_cons_ptr() {
+            self.spend(2, weight)?;
+            self.check((*cell).head, depth - 1, weight)?;
+            term = (*cell).tail;
+        }
+        if let Some(id) = term.as_atom_id() {
+            let Some(name) = global_atom_table().resolve_name(id) else {
+                return self.spend(16, weight);
+            };
+            let len = name.len();
+            // Reject oversized input before scanning it for quotes or escapes.
+            self.spend(len, weight.saturating_mul(len.saturating_add(1)))?;
+            let mut rendered = AtomByteCount(0);
+            render_atom(&mut rendered, name, atom_needs_quotes(name), true).ok()?;
+            return self.spend(rendered.0.saturating_sub(len), 0);
+        }
+        if let Some(value) = term.as_small_int() {
+            let digits = value.unsigned_abs().checked_ilog10().unwrap_or(0) as usize + 1;
+            let decimal_bytes = digits + usize::from(value.is_negative());
+            // A printable Latin-1 list can instead emit an escape or a two-byte UTF-8 character.
+            return self.spend(decimal_bytes.max(2), weight);
+        }
+        let Some(ptr) = term.as_boxed_ptr() else {
+            return self.spend(32, weight);
+        };
+        let header = BoxedHeader(*ptr);
+        let arity = header.arity() as usize;
+        match header.subtype() {
+            BOXED_TUPLE => {
+                self.spend(arity.saturating_add(3), weight)?;
+                for i in 0..arity {
+                    self.check(ErlTerm(*ptr.add(1 + i)), depth - 1, weight)?;
+                }
+            }
+            BOXED_MAP => {
+                self.spend(arity.saturating_mul(6).saturating_add(3), weight)?;
+                // Flat maps sort keys for display. Comparing a compound key
+                // can also sort nested maps and read their values to order them.
+                let sorts_keys = arity > 1 && (arity <= crate::ffi::compare::FLATMAP_MAX_KEYS || weight > 1);
+                let key_weight = if sorts_keys { weight.saturating_mul(arity.saturating_mul(arity)) } else { weight };
+                for i in 0..arity {
+                    let key = ErlTerm(*ptr.add(1 + 2 * i));
+                    let key_weight = if key.is_atom() && weight == 1 { weight } else { key_weight };
+                    self.check(key, depth - 1, key_weight)?;
+                    self.check(ErlTerm(*ptr.add(2 + 2 * i)), depth - 1, weight)?;
+                }
+            }
+            BOXED_BINARY | BOXED_REFC_BINARY => {
+                let len = arity.div_ceil(8);
+                self.spend(len.saturating_mul(4).saturating_add(8), weight.saturating_mul(len.saturating_add(1)))?;
+            }
+            BOXED_BIGINT => {
+                self.spend(arity.saturating_mul(21).saturating_add(3), weight.saturating_mul(arity.saturating_add(1)))?;
+            }
+            BOXED_CLOSURE => {
+                self.spend(32, weight)?;
+                if weight > 1 {
+                    for i in 0..arity {
+                        self.check(ErlTerm(*ptr.add(3 + i)), depth - 1, weight)?;
+                    }
+                } else if let Some((module, name)) = external_fun_names(ptr, arity) {
+                    // The printer emits both names even at the last depth level.
+                    self.check(module, depth, weight)?;
+                    self.check(name, depth, weight)?;
+                }
+            }
+            _ => self.spend(32, weight)?,
+        }
+        Some(())
+    }
 }
 
 /// # Safety
@@ -2092,6 +2225,32 @@ mod tests {
                 format_term_as(ErlTerm(fun), false),
                 "fun 'Elixir.Enum':reverse/1"
             );
+        }
+    }
+
+    #[test]
+    fn crash_budget_charges_rendered_external_fun_names() {
+        let atoms = global_atom_table();
+        let module = ErlTerm::atom(atoms.intern("Customer.'Subscription\\Registry"));
+        let name = ErlTerm::atom(atoms.intern("refresh_after_cluster_rebalance"));
+        let mut heap = ProcessHeap::new();
+        let mut ctx = crate::process::ProcessContext::new(crate::process::ProcessId::new(1));
+        ctx.heap_ptr = &mut heap;
+        // SAFETY: this test owns the context and heap and keeps the fun live.
+        unsafe {
+            let fun = crate::ffi::closure::nera_rt_alloc_remote_fun_ref(&mut ctx, module.0, name.0, 1);
+            let mut budget = CrashFormatBudget { bytes: 40, work: CRASH_FIELD_WORK };
+            // The crash cap must reject the named reference before rendering it.
+            assert!(budget.check(ErlTerm(fun), CRASH_FORMAT_DEPTH, 1).is_none());
+
+            let row = heap.alloc_tuple(&[ErlTerm(fun); 20]);
+            let subscriptions = heap.alloc_tuple(&[row; 3]);
+            let endpoint = r"fun 'Customer.\'Subscription\\Registry':refresh_after_cluster_rebalance/1";
+            let row_text = format!("{{{}}}", [endpoint; 20].join(","));
+            let expected = format!("{{{row_text},{row_text},{row_text}}}");
+            // Names and their escapes count, but an in-budget report must keep them.
+            assert_eq!(format_crash_term(subscriptions, true), expected);
+            assert_eq!(format_crash_term(subscriptions, false), expected);
         }
     }
 

@@ -592,6 +592,29 @@ impl ModuleCompiler {
         builder.switch_to_block(entry_block);
         builder.seal_block(entry_block);
 
+        if matches!(
+            self.triple.operating_system,
+            target_lexicon::OperatingSystem::Darwin(_) | target_lexicon::OperatingSystem::MacOSX { .. }
+        ) {
+            // Darwin can deliver a broken-pipe signal to a different thread.
+            // Set the disposition in the standalone executable, before the
+            // runtime starts workers, without changing an embedding process.
+            // These are Darwin's SIGPIPE and SIG_IGN from sys/signal.h.
+            const SIGPIPE: i64 = 13;
+            const SIG_IGN: i64 = 1;
+            let mut signal_sig = Signature::new(cc);
+            signal_sig.params.push(AbiParam::new(types::I32));
+            signal_sig.params.push(AbiParam::new(types::I64));
+            signal_sig.returns.push(AbiParam::new(types::I64));
+            let signal_id = module
+                .declare_function("signal", Linkage::Import, &signal_sig)
+                .map_err(|e| CompileError::Module(e.to_string()))?;
+            let signal = module.declare_func_in_func(signal_id, builder.func);
+            let sigpipe = builder.ins().iconst(types::I32, SIGPIPE);
+            let ignore = builder.ins().iconst(types::I64, SIG_IGN);
+            builder.ins().call(signal, &[sigpipe, ignore]);
+        }
+
         // 1. Call nera_runtime_init()
         let init_ref = module.declare_func_in_func(init_id, builder.func);
         builder.ins().call(init_ref, &[]);

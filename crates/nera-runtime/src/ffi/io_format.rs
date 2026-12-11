@@ -125,29 +125,34 @@ pub unsafe extern "C" fn nera_rt_error_logger_msg(
     // Trim trailing newlines from body (we add our own)
     let body = body.trim_end_matches('\n');
 
-    if use_color {
-        eprintln!(
-            "{dim}{ts}{reset} {color}{bold}[{tag}]{reset} {dim}<0.{pid}.0>{reset} {body}",
-            dim = ANSI_DIM,
-            ts = timestamp,
-            reset = ANSI_RESET,
-            color = level_color,
-            bold = ANSI_BOLD,
-            tag = level_tag,
-            pid = pid,
-            body = body,
-        );
-    } else {
-        eprintln!(
-            "{ts} [{tag}] <0.{pid}.0> {body}",
-            ts = timestamp,
-            tag = level_tag,
-            pid = pid,
-            body = body,
-        );
-    }
+    use std::io::Write;
+    crate::diagnostic_stderr::write_diagnostic(|stderr| {
+        if use_color {
+            writeln!(
+                stderr,
+                "{dim}{ts}{reset} {color}{bold}[{tag}]{reset} {dim}<0.{pid}.0>{reset} {body}",
+                dim = ANSI_DIM,
+                ts = timestamp,
+                reset = ANSI_RESET,
+                color = level_color,
+                bold = ANSI_BOLD,
+                tag = level_tag,
+                pid = pid,
+                body = body,
+            )
+        } else {
+            writeln!(stderr, "{timestamp} [{level_tag}] <0.{pid}.0> {body}")
+        }
+    });
 
     ErlTerm::atom(crate::atom_table::ATOM_OK).0
+}
+
+/// Render a single bounded diagnostic field as UTF-8 for the bundled server.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_format_crash_term(ctx: *mut ProcessContext, term: u64) -> u64 {
+    let rendered = bif::format_crash_term(ErlTerm(term), true);
+    with_ctx_heap(ctx, |heap| heap.alloc_binary_auto(rendered.as_bytes()).0)
 }
 
 /// error_logger:info_msg/2
@@ -174,9 +179,9 @@ pub unsafe extern "C" fn nera_rt_io_put_chars(ctx: *mut ProcessContext, chars: u
     let converted = super::unicode::nera_rt_unicode_characters_to_binary(ctx, chars);
     let Some((ptr, len)) = binary_data(ErlTerm(converted)) else { return raise_badarg(ctx); };
     let bytes = std::slice::from_raw_parts(ptr, len);
-    use std::io::Write;
-    let mut output = std::io::stdout().lock();
-    if output.write_all(bytes).and_then(|_| output.flush()).is_err() { return raise_badarg(ctx); }
+    if crate::io_format::write_stdout(bytes).is_err() {
+        return raise_badarg(ctx);
+    }
     ErlTerm::atom(crate::atom_table::ATOM_OK).0
 }
 

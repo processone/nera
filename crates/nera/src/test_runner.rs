@@ -216,11 +216,16 @@ struct TestDescriptor {
     path: PathBuf,
     skip_reason: Option<String>,
     expected_output: Option<String>,
-    expected_stderr: Vec<String>,
+    expected_stderr: Vec<StderrExpectation>,
     /// If set, the test is expected to fail compilation and stderr must
     /// contain this substring.
     expected_compile_error: Option<String>,
     extra_modules: Vec<PathBuf>,
+}
+
+struct StderrExpectation {
+    text: String,
+    exact_count: Option<usize>,
 }
 
 enum TestOutcome {
@@ -401,8 +406,28 @@ fn discover_tests(test_dir: &Path) -> Result<Vec<TestDescriptor>, Box<dyn std::e
                         .to_string(),
                 );
             }
-            if let Some(expected) = line.trim_start().strip_prefix("%% EXPECT_STDERR:") {
-                expected_stderr.push(expected.trim().to_owned());
+            let line_start = line.trim_start();
+            if let Some(expected) = line_start.strip_prefix("%% EXPECT_STDERR:") {
+                expected_stderr.push(StderrExpectation {
+                    text: expected.trim().to_owned(),
+                    exact_count: None,
+                });
+            }
+            if let Some(expected) = line_start.strip_prefix("%% EXPECT_STDERR_COUNT:") {
+                let parsed = expected
+                    .trim()
+                    .split_once(char::is_whitespace)
+                    .and_then(|(count, text)| Some((count.parse::<usize>().ok()?, text.trim())));
+                let Some((count, text)) = parsed else {
+                    return Err(format!(
+                        "{}:{}: EXPECT_STDERR_COUNT needs a count and text",
+                        path.display(), i + 1
+                    ).into());
+                };
+                expected_stderr.push(StderrExpectation {
+                    text: text.to_owned(),
+                    exact_count: Some(count),
+                });
             }
             // EXPECT_COMPILE_ERROR: test expects compilation to fail with this substring in stderr
             if line.contains("%% EXPECT_COMPILE_ERROR:") && expected_compile_error.is_none() {
@@ -697,18 +722,25 @@ fn run_single_test(
                     };
                 }
             }
-            if let Some(expected) = test
-                .expected_stderr
-                .iter()
-                .find(|text| !stderr_str.contains(text.as_str()))
-            {
+            let mismatch = test.expected_stderr.iter().find_map(|expected| {
+                let text = expected.text.as_str();
+                match expected.exact_count {
+                    Some(count) => {
+                        let actual = stderr_str.matches(text).count();
+                        (actual != count).then(|| {
+                            format!("expected {count} occurrences of {text:?} in stderr, found {actual}")
+                        })
+                    }
+                    None => (!stderr_str.contains(text))
+                        .then(|| format!("expected stderr to contain: {text}")),
+                }
+            });
+            if let Some(mismatch) = mismatch {
                 return TestResult {
                     name: test.name.clone(),
                     outcome: TestOutcome::Fail {
                         reason: "stderr mismatch".to_string(),
-                        detail: Some(format!(
-                            "expected stderr to contain: {expected}\n     got: {stderr_str}"
-                        )),
+                        detail: Some(format!("{mismatch}\n     got: {stderr_str}")),
                     },
                     duration: start.elapsed(),
                 };

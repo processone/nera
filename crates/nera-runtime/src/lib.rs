@@ -47,6 +47,7 @@ pub static MALLOC_CONF: Option<&'static libc::c_char> = {
 };
 
 mod base64;
+mod diagnostic_stderr;
 mod io_format;
 mod float_format;
 mod native_work;
