@@ -697,6 +697,7 @@ The printable list regressions `io_format_printable_list` and
 | Test File                | Feature Category                       | Assertions |
 |--------------------------|----------------------------------------|------------|
 | `gen_server_basic.erl`   | gen_server start_link/call/cast/info   | ~12        |
+| `gen_server_cast_missing_name.erl` | `gen_server:cast/2` returns `ok` when a local name is unregistered; tests bare atoms on Nera and BEAM (`erlc -DSTOCK_OTP`), plus `{local, Name}` on Nera | 2 native, 1 BEAM |
 | `gen_server_missing_name.erl` | `gen_server:call/2,3` to an unregistered local name exits with `{noproc, {gen_server, call, Args}}`; `Args` contains the name and request, plus the timeout only for `call/3`; also run on BEAM | 2 cases |
 | `supervisor_basic.erl`   | Supervisor one_for_one restart         | ~8         |
 | `proc_lib_start_timeout.erl` | Finite/zero proc_lib:start_link/5 timeouts, child termination despite trap_exit, caller survival, unrelated mailbox preservation and startup signal cleanup; finite/infinite acknowledgement and finite pre-ack crash; same fixture on BEAM | Real processes |

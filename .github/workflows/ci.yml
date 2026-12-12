@@ -245,6 +245,14 @@ jobs:
           erl -noshell -pa "$beam_dir" \
             -eval 'logger:set_primary_config(level, emergency), ok = gen_server_callback_actions:test(), halt().'
 
+      - name: Gen_server missing-name casts on BEAM
+        if: matrix.part == 1 && matrix.slug == 'linux'
+        run: |
+          beam_dir=$(mktemp -d)
+          trap 'rm -rf "$beam_dir"' EXIT
+          erlc -Wall -DSTOCK_OTP -o "$beam_dir" tests/gen_server_cast_missing_name.erl
+          erl -noshell -pa "$beam_dir" -eval 'ok = gen_server_cast_missing_name:test(), halt().'
+
       - name: Uncaught stacktrace order
         if: matrix.part == 1
         run: python3 scripts/test-stacktrace-order.py
