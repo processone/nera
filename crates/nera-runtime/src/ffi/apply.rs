@@ -4,7 +4,7 @@
 
 use crate::atom_table::global_atom_table;
 use crate::entry::global_function_table;
-use crate::process::ProcessContext;
+use crate::process::{ProcessContext, StackFrame, BACKTRACE_DEPTH, STATUS_EXCEPTION};
 use crate::term::ErlTerm;
 use super::helpers::*;
 
@@ -94,29 +94,40 @@ pub(super) unsafe fn tail_apply(
     dispatch_apply(ctx, mod_atom, fun_atom, args, false, true)
 }
 
-/// BEAM attributes these exceptions to the call site, not to a BIF frame.
 /// The compiled pop moves the cursor without clearing the just-popped slot.
 ///
 /// # Safety
 /// If `tail_mfa`, the context must be live and its slot at the cursor (if
-/// present) must still contain the popped frame. `raise` must neither
+/// present) must still contain the popped frame. `capture` must neither
 /// reenter compiled code nor change the compact stack or cursor.
-unsafe fn raise_from_apply(
+unsafe fn with_tail_call_site<R>(
     ctx: *mut ProcessContext,
     tail_mfa: bool,
-    raise: impl FnOnce() -> u64,
-) -> u64 {
+    capture: impl FnOnce() -> R,
+) -> R {
     if !tail_mfa || ctx.is_null() {
-        return raise();
+        return capture();
     }
     let slot = unsafe { (*ctx).stack_cursor };
     if slot.is_null() || slot >= unsafe { (*ctx).stack_limit } {
-        return raise();
+        return capture();
     }
     unsafe { (*ctx).stack_cursor = slot.add(1) };
-    let result = raise();
+    let result = capture();
     unsafe { (*ctx).stack_cursor = slot };
     result
+}
+
+/// # Safety
+/// The context must satisfy `capture_exception_trace` and still contain the
+/// popped MFA frame. `args` must be a live argument list on the process heap.
+unsafe fn capture_tail_bif_error(ctx: *mut ProcessContext, bif: StackFrame, args: ErlTerm) {
+    unsafe { with_tail_call_site(ctx, true, || capture_exception_trace(ctx)) };
+    if let Some(trace) = unsafe { (*ctx).exception_trace_ptr.as_mut() } {
+        trace.truncate(BACKTRACE_DEPTH - 1);
+        trace.insert(0, bif);
+        unsafe { (*ctx).exception_bif_args = Some(args) };
+    }
 }
 
 /// # Safety
@@ -324,22 +335,23 @@ unsafe fn dispatch_apply(
         (Some("erlang"), Some("fun_info"), 2) => Some(nera_rt_fun_info_2(ctx, arg_terms[0], arg_terms[1])),
         (Some("erlang"), Some("fun_info_mfa"), 1) => Some(nera_rt_fun_info_mfa(ctx, arg_terms[0])),
         (Some("erlang"), Some("self"), 0) => Some(nera_rt_get_self(ctx)),
-        (Some("erlang"), Some("throw"), 1) => Some(raise_from_apply(ctx, tail_mfa, || {
+        // Explicit raisers get no BIF frame, and raise/3 supplies its own trace.
+        (Some("erlang"), Some("throw"), 1) => return with_tail_call_site(ctx, tail_mfa, || {
             nera_rt_throw(ctx, arg_terms[0])
-        })),
-        (Some("erlang"), Some("error"), 1) => Some(raise_from_apply(ctx, tail_mfa, || {
+        }),
+        (Some("erlang"), Some("error"), 1) => return with_tail_call_site(ctx, tail_mfa, || {
             nera_rt_error(ctx, arg_terms[0])
-        })),
-        (Some("erlang"), Some("error"), 2) => Some(raise_from_apply(ctx, tail_mfa, || {
+        }),
+        (Some("erlang"), Some("error"), 2) => return with_tail_call_site(ctx, tail_mfa, || {
             nera_rt_error_2(ctx, arg_terms[0], arg_terms[1])
-        })),
-        (Some("erlang"), Some("error"), 3) => Some(raise_from_apply(ctx, tail_mfa, || {
+        }),
+        (Some("erlang"), Some("error"), 3) => return with_tail_call_site(ctx, tail_mfa, || {
             nera_rt_error_3(ctx, arg_terms[0], arg_terms[1], arg_terms[2])
-        })),
-        (Some("erlang"), Some("raise"), 3) => Some(nera_rt_raise(ctx, arg_terms[0], arg_terms[1], arg_terms[2])),
-        (Some("erlang"), Some("exit"), 1) => Some(raise_from_apply(ctx, tail_mfa, || {
+        }),
+        (Some("erlang"), Some("raise"), 3) => return nera_rt_raise(ctx, arg_terms[0], arg_terms[1], arg_terms[2]),
+        (Some("erlang"), Some("exit"), 1) => return with_tail_call_site(ctx, tail_mfa, || {
             nera_rt_exit(ctx, arg_terms[0])
-        })),
+        }),
         (Some("erlang"), Some("halt"), 0) => Some(nera_rt_halt_0(ctx)),
         (Some("erlang"), Some("halt"), 1) => Some(nera_rt_halt_1(ctx, arg_terms[0])),
         (Some("maps"), Some("new"), 0) => Some(nera_rt_map_new(ctx)),
@@ -502,6 +514,26 @@ unsafe fn dispatch_apply(
     };
 
     if let Some(val) = result {
+        if tail_mfa
+            && mod_name.as_deref() == Some("erlang")
+            && !ctx.is_null()
+            && unsafe { (*ctx).status == STATUS_EXCEPTION && (*ctx).exception_class == 1 }
+        {
+            // These native Erlang BIFs do not collect or reenter compiled code.
+            // The input list and the popped slot still belong to this call.
+            unsafe {
+                capture_tail_bif_error(
+                    ctx,
+                    StackFrame {
+                        module: mod_id,
+                        function: fun_id,
+                        arity,
+                        line: 0,
+                    },
+                    ErlTerm(args),
+                );
+            }
+        }
         return val;
     }
 

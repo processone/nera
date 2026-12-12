@@ -106,8 +106,8 @@ pub unsafe extern "C" fn nera_rt_error(ctx: *mut ProcessContext, reason: u64) ->
 ///
 /// On BEAM, `args` (normally the current function's arguments, or `none`)
 /// replaces the arity in the top stacktrace frame, and any term is accepted.
-/// Nera's stack frames record only arities, so `args` is not kept; the class
-/// and reason are the same as on BEAM.
+/// Nera does not retain the explicit `args`; the class and reason are the
+/// same as on BEAM.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_error_2(ctx: *mut ProcessContext, reason: u64, _args: u64) -> u64 {
     unsafe { nera_rt_error(ctx, reason) }
@@ -116,8 +116,8 @@ pub unsafe extern "C" fn nera_rt_error_2(ctx: *mut ProcessContext, reason: u64, 
 /// `erlang:error/3`: raise an error exception with `reason`.
 ///
 /// Like OTP 29, accept arbitrary `args` and `options` without changing the
-/// class or reason. Nera's arity-only stack frames do not retain the arguments
-/// or the `error_info` metadata supplied in options.
+/// class or reason. Nera does not retain the explicit arguments or the
+/// `error_info` metadata supplied in options.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_error_3(
     ctx: *mut ProcessContext,
@@ -194,9 +194,8 @@ pub unsafe extern "C" fn nera_rt_get_exception_reason(ctx: *mut ProcessContext) 
     ErlTerm::nil().0
 }
 
-/// Get the exception stacktrace as an Erlang list of `{Module, Function, Arity, Info}` tuples.
-/// Each `Info` is `[{file, File}, {line, Line}]`.
-/// This matches the OTP stacktrace format.
+/// Build the captured stacktrace as `{Module, Function, ArityOrArgs, Info}`
+/// tuples. Erlang frames carry a line; a captured BIF frame has no source line.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_get_exception_stacktrace(ctx: *mut ProcessContext) -> u64 {
     if ctx.is_null() {
@@ -210,6 +209,7 @@ pub unsafe extern "C" fn nera_rt_get_exception_stacktrace(ctx: *mut ProcessConte
     if frames.is_empty() {
         return ErlTerm::nil().0;
     }
+    let bif_args = unsafe { (*ctx).exception_bif_args };
 
     with_ctx_heap(ctx, |heap| {
         let atom_table = global_atom_table();
@@ -217,19 +217,19 @@ pub unsafe extern "C" fn nera_rt_get_exception_stacktrace(ctx: *mut ProcessConte
 
         // Build list in reverse (last frame first on heap, then cons)
         let mut list = ErlTerm::nil();
-        for frame in frames.iter().rev() {
+        for (index, frame) in frames.iter().enumerate().rev() {
             let mod_atom = ErlTerm::atom(frame.module);
             let fun_atom = ErlTerm::atom(frame.function);
-            let arity_term = ErlTerm::small_int(frame.arity as i64);
-
-            // Info list: [{file, ""}, {line, Line}]
-            // We don't have file info in StackFrame, so just emit [{line, Line}]
-            let line_term = ErlTerm::small_int(frame.line as i64);
-            let line_tuple = heap.alloc_tuple(&[line_atom, line_term]);
-            let info_list = heap.alloc_cons(line_tuple, ErlTerm::nil());
-
-            // {Module, Function, Arity, Info}
-            let frame_tuple = heap.alloc_tuple(&[mod_atom, fun_atom, arity_term, info_list]);
+            let (arity_or_args, info) = match (index, bif_args) {
+                (0, Some(args)) => (args, ErlTerm::nil()),
+                _ => {
+                    let line_term = ErlTerm::small_int(frame.line as i64);
+                    let line_tuple = heap.alloc_tuple(&[line_atom, line_term]);
+                    let info = heap.alloc_cons(line_tuple, ErlTerm::nil());
+                    (ErlTerm::small_int(frame.arity as i64), info)
+                }
+            };
+            let frame_tuple = heap.alloc_tuple(&[mod_atom, fun_atom, arity_or_args, info]);
             list = heap.alloc_cons(frame_tuple, list);
         }
         list.0
@@ -245,7 +245,8 @@ pub unsafe extern "C" fn nera_rt_get_exception_stacktrace(ctx: *mut ProcessConte
 ///
 /// Unlike throw/error/exit, raise does NOT capture the current call stack.
 /// Instead it uses the provided stacktrace to populate the exception trace,
-/// keeping its first `BACKTRACE_DEPTH` frames, as BEAM truncates it.
+/// keeping its first `BACKTRACE_DEPTH` frames, as BEAM truncates it. The
+/// leading native BIF frame retains its arguments across compiler rethrows.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_raise(
     ctx: *mut ProcessContext,
@@ -294,9 +295,8 @@ pub unsafe extern "C" fn nera_rt_raise(
     (*ctx).status = crate::process::STATUS_EXCEPTION;
     (*ctx).result = reason;
     (*ctx).exception_class = exception_class;
+    (*ctx).exception_bif_args = None;
 
-    // Populate exception trace from the stacktrace list.
-    // Walk the list and extract {M, F, A, Info} tuples into StackFrame entries.
     if !(*ctx).exception_trace_ptr.is_null() {
         let trace = &mut *((*ctx).exception_trace_ptr);
         trace.clear();
@@ -305,24 +305,37 @@ pub unsafe extern "C" fn nera_rt_raise(
         while cursor.is_cons() && trace.len() < crate::process::BACKTRACE_DEPTH {
             let cell = &*cursor.as_cons_ptr().unwrap();
             let elem = cell.head;
-            // Try to extract {Module, Function, Arity, Info}
             if let Some(ptr) = elem.as_boxed_ptr() {
                 let header = crate::term::BoxedHeader(*ptr);
                 if header.subtype() == crate::term::BOXED_TUPLE && header.arity() >= 3 {
                     let mod_id = ErlTerm(*ptr.add(1)).as_atom_id().unwrap_or(0);
                     let fun_id = ErlTerm(*ptr.add(2)).as_atom_id().unwrap_or(0);
-                    let arity_val = ErlTerm(*ptr.add(3)).as_small_int().unwrap_or(0) as u32;
-                    // Extract line from Info (4th element) if present
-                    let line = if header.arity() >= 4 {
-                        extract_line_from_info(ErlTerm(*ptr.add(4)))
+                    let third = ErlTerm(*ptr.add(3));
+                    let info = if header.arity() >= 4 {
+                        ErlTerm(*ptr.add(4))
                     } else {
-                        0
+                        ErlTerm::nil()
                     };
+                    let mut arity = third.as_small_int().unwrap_or(0) as u32;
+                    // Automatic rethrows round-trip the captured trace through
+                    // Erlang terms. Recognize only our leading BIF frame shape.
+                    if trace.is_empty()
+                        && exception_class == 1
+                        && header.arity() == 4
+                        && info.is_nil()
+                        && third.is_list()
+                        && table.resolve_name(mod_id) == Some("erlang")
+                    {
+                        if let Some(count) = proper_argument_count(third) {
+                            (*ctx).exception_bif_args = Some(third);
+                            arity = count;
+                        }
+                    }
                     trace.push(StackFrame {
                         module: mod_id,
                         function: fun_id,
-                        arity: arity_val,
-                        line,
+                        arity,
+                        line: extract_line_from_info(info),
                     });
                 }
             }
@@ -331,6 +344,19 @@ pub unsafe extern "C" fn nera_rt_raise(
     }
 
     ErlTerm::nil().0
+}
+
+/// # Safety
+/// `args` must remain live and unmoved through the walk.
+unsafe fn proper_argument_count(mut args: ErlTerm) -> Option<u32> {
+    const MAX_ERLANG_ARITY: u32 = 255;
+    for count in 0..MAX_ERLANG_ARITY {
+        if args.is_nil() {
+            return Some(count);
+        }
+        args = unsafe { (*args.as_cons_ptr()?).tail };
+    }
+    args.is_nil().then_some(MAX_ERLANG_ARITY)
 }
 
 /// Extract line number from a stacktrace info list.
@@ -368,9 +394,59 @@ pub unsafe extern "C" fn nera_rt_clear_exception(ctx: *mut ProcessContext) {
         unsafe {
             (*ctx).status = crate::process::STATUS_OK;
             (*ctx).exception_class = 0;
+            (*ctx).exception_bif_args = None;
             if !(*ctx).exception_trace_ptr.is_null() {
                 (*(*ctx).exception_trace_ptr).clear();
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::heap::ProcessHeap;
+    use crate::process::ProcessId;
+
+    #[test]
+    fn rethrow_does_not_retain_arguments_above_erlang_arity_limit() {
+        let atoms = global_atom_table();
+        let mut heap = ProcessHeap::new();
+        let mut frames = Vec::new();
+        let mut ctx = ProcessContext::new(ProcessId::new(1));
+        ctx.exception_trace_ptr = &raw mut frames;
+        let mut args = ErlTerm::nil();
+        for value in (1..=255).rev() {
+            args = heap.alloc_cons(ErlTerm::small_int(value), args);
+        }
+        let oversized = heap.alloc_cons(ErlTerm::small_int(0), args);
+        for (supplied, expected) in [(args, args), (oversized, ErlTerm::small_int(0))] {
+            let frame = heap.alloc_tuple(&[
+                ErlTerm::atom(atoms.intern("erlang")),
+                ErlTerm::atom(atoms.intern("element")),
+                supplied,
+                ErlTerm::nil(),
+            ]);
+            let trace = heap.alloc_cons(frame, ErlTerm::nil());
+            ctx.heap_ptr = &raw mut heap;
+            // SAFETY: all trace terms are live on this exclusive heap; neither
+            // call runs GC before the serialized frame is read.
+            let matches_expected = unsafe {
+                nera_rt_raise(
+                    &mut ctx,
+                    ErlTerm::atom(atoms.intern("error")).0,
+                    ErlTerm::atom(crate::atom_table::ATOM_BADARG).0,
+                    trace.0,
+                );
+                let output = ErlTerm(nera_rt_get_exception_stacktrace(&mut ctx));
+                let frame = (*output.as_cons_ptr().expect("trace frame")).head;
+                let ptr = frame.as_boxed_ptr().expect("frame tuple");
+                let header = crate::term::BoxedHeader(*ptr);
+                assert_eq!(header.subtype(), crate::term::BOXED_TUPLE);
+                assert_eq!(header.arity(), 4);
+                super::super::compare::exact_equal(ErlTerm(*ptr.add(3)), expected)
+            };
+            assert!(matches_expected, "only argument lists of at most 255 items are retained");
         }
     }
 }

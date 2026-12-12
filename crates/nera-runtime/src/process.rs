@@ -1119,6 +1119,8 @@ pub struct ProcessContext {
     /// Number of compact frames at the last receive suspension. Only valid
     /// while status is `STATUS_RECEIVE_WAIT`, before another slice reuses them.
     pub(crate) receive_stack_depth: usize,
+    /// Actual arguments for the first frame of a captured BIF error.
+    pub(crate) exception_bif_args: Option<ErlTerm>,
 }
 
 /// ProcessContext field offsets (source of truth for codegen/runtime ABI).
@@ -1204,6 +1206,7 @@ impl ProcessContext {
             full_gc_requested: false,
             receive_timeout_invalid: false,
             receive_stack_depth: 0,
+            exception_bif_args: None,
         }
     }
 }
@@ -1512,10 +1515,20 @@ impl Process {
         self.otp.owned_timers.remove(&timer_id)
     }
 
+    fn push_result_gc_roots(&self, roots: &mut Vec<ErlTerm>) {
+        roots.push(ErlTerm(self.context.result));
+        roots.extend(self.context.exception_bif_args);
+    }
+
+    fn clear_exception_trace(&mut self) {
+        self.exception_trace.clear();
+        self.context.exception_bif_args = None;
+    }
+
     /// Perform garbage collection on this process's heap.
     ///
     /// Gathers all GC roots from:
-    ///   - `context.result` (the current return value)
+    ///   - `context.result` and any captured BIF arguments
     ///   - `initial_args` (entry-point arguments)
     ///   - `resume_continuations[].args` and `.saved_vars`
     ///   - `continuation.args` and `.saved_vars`
@@ -1535,9 +1548,7 @@ impl Process {
     /// ```
     pub unsafe fn collect_garbage(&mut self) {
         let mut roots = Vec::new();
-
-        // 1. context.result
-        roots.push(ErlTerm(self.context.result));
+        self.push_result_gc_roots(&mut roots);
 
         // 2. initial_args
         let initial_args_start = roots.len();
@@ -1647,9 +1658,7 @@ impl Process {
     /// an unchanged large live graph when no allocation/limit pressure exists.
     unsafe fn collect_garbage_full_or_idle(&mut self, idle: bool) {
         let mut roots = Vec::new();
-
-        // 1. context.result
-        roots.push(ErlTerm(self.context.result));
+        self.push_result_gc_roots(&mut roots);
 
         // 2. initial_args
         let initial_args_start = roots.len();
@@ -1749,7 +1758,7 @@ impl Process {
         self.initial_args.clear();
         self.resume_continuations.clear();
         self.compact_stack.clear();
-        self.exception_trace.clear();
+        self.clear_exception_trace();
         self.context = ProcessContext::new(self.id);
 
         let has_heap_roots = self.mailbox.messages().any(|term| !term.is_immediate())
@@ -1797,8 +1806,10 @@ impl Process {
 
         // --- Scatter updated roots back to their sources ---
 
-        // context.result
         self.context.result = roots[0].0;
+        if let Some(args) = &mut self.context.exception_bif_args {
+            *args = roots[1];
+        }
 
         // initial_args
         if initial_args_end > initial_args_start {
@@ -1894,6 +1905,7 @@ impl Process {
             // call it, then continue returning or unwinding through outer
             // continuations until the stack is empty or execution suspends.
             let cont = self.resume_continuations.remove(0);
+            self.clear_exception_trace();
             self.context.reductions = self.reductions;
             self.context.status = STATUS_OK;
             self.context.heap_ptr = &mut self.heap as *mut ProcessHeap;
@@ -1919,7 +1931,6 @@ impl Process {
             self.context.stack_limit =
                 unsafe { self.compact_stack.as_mut_ptr().add(STACK_DEPTH_LIMIT) };
 
-            self.exception_trace.clear();
             // Tell compiled code which receive to resume at
             self.context.resume_receive = cont.resume_receive_index;
             // Make saved variables available to compiled code via thread-local
@@ -1983,6 +1994,7 @@ impl Process {
                 self.initial_fn = None;
             }
         } else if let Some(cont) = self.continuation.take() {
+            self.clear_exception_trace();
             self.context.reductions = self.reductions;
             self.context.status = STATUS_OK;
             self.context.heap_ptr = &mut self.heap as *mut ProcessHeap;
@@ -2008,7 +2020,6 @@ impl Process {
             self.context.stack_limit =
                 unsafe { self.compact_stack.as_mut_ptr().add(STACK_DEPTH_LIMIT) };
 
-            self.exception_trace.clear();
             let args: Vec<u64> = cont.args.iter().map(|t| t.0).collect();
             // SAFETY: the context and argument storage are live and exclusively
             // accessible here; no heap borrow crosses this reentry boundary.
@@ -2027,6 +2038,7 @@ impl Process {
                 self.resume_continuations = new_conts;
             }
         } else if let Some(func) = self.initial_fn {
+            self.clear_exception_trace();
             self.context.reductions = self.reductions;
             self.context.status = STATUS_OK;
             self.context.heap_ptr = &mut self.heap as *mut ProcessHeap;
@@ -2052,7 +2064,6 @@ impl Process {
             self.context.stack_limit =
                 unsafe { self.compact_stack.as_mut_ptr().add(STACK_DEPTH_LIMIT) };
 
-            self.exception_trace.clear();
             let args: Vec<u64> = self.initial_args.iter().map(|t| t.0).collect();
             // SAFETY: run_slice's contract supplies valid entry code and roots;
             // the refreshed context and copied argument buffer remain live.
@@ -2932,6 +2943,51 @@ mod tests {
             unsafe { binary.borrow(&proc.heap) }.binary_bytes(),
             Some(bytes.as_slice())
         );
+    }
+
+    #[test]
+    fn tail_bif_trace_retains_arguments_through_moving_gc() {
+        let atoms = crate::atom_table::global_atom_table();
+        for collect in [
+            Process::collect_garbage as unsafe fn(&mut Process),
+            Process::collect_garbage_full,
+        ] {
+            let mut proc = Process::new(ProcessId::new(1));
+            let packet = proc.heap.alloc_tuple(&[
+                ErlTerm::atom(atoms.intern("packet")),
+                ErlTerm::small_int(17),
+            ]);
+            let rest = proc.heap.alloc_cons(packet, ErlTerm::nil());
+            let args = proc.heap.alloc_cons(ErlTerm::small_int(3), rest);
+            proc.context.heap_ptr = &raw mut proc.heap;
+            proc.context.exception_trace_ptr = &raw mut proc.exception_trace;
+            proc.context.tail_call_mod = ErlTerm::atom(atoms.intern("erlang")).0;
+            proc.context.tail_call_fun = ErlTerm::atom(atoms.intern("element")).0;
+            proc.context.tail_call_kind = 1;
+            proc.context.tail_call_arg1 = args.0;
+            proc.context.status = STATUS_TAIL_CALL;
+            proc.trampoline_dispatch();
+            assert_eq!(proc.context.status, STATUS_EXCEPTION);
+            assert_eq!(proc.context.result, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0);
+
+            // Leave no other owner of the argument graph in the process.
+            proc.context.tail_call_arg1 = ErlTerm::nil().0;
+            // SAFETY: the pending trace is the only root of the live argument
+            // graph, and no compiled execution or heap borrow is active.
+            unsafe { collect(&mut proc) };
+            let moved = proc.context.exception_bif_args.expect("pending BIF arguments");
+            assert_ne!(moved, args, "the first collection must update the argument root");
+
+            proc.context.heap_ptr = &raw mut proc.heap;
+            proc.context.exception_trace_ptr = &raw mut proc.exception_trace;
+            // SAFETY: the context and its trace point at live owned storage,
+            // and the collector updated the graph before serialization.
+            let trace = unsafe { crate::ffi::nera_rt_get_exception_stacktrace(&mut proc.context) };
+            assert_eq!(
+                unsafe { crate::bif::format_term(ErlTerm(trace)) },
+                "[{erlang,element,[3,{packet,17}],[]}]",
+            );
+        }
     }
 
     #[test]
