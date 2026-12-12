@@ -71,6 +71,12 @@ retained line prefix is followed by new socket data. It requires
 `recv_timeout_active_ok` and also runs unchanged on BEAM. These assertions prevent kernel-only readiness or
 line scanning from stranding retained bytes or delivering later bytes first.
 
+`tcp_recv_fin` exercises the socket reactor, not the blocking socket backend.
+The generic native runner skips it; the Linux and macOS end-to-end jobs build
+and run it separately and require `tcp_recv_fin_ok`. The same fixture runs on
+BEAM with `erlc` and `tcp_recv_fin:test/0`. See the
+[raw passive TCP FIN reproduction](../COMPATIBILITY.md#raw-passive-tcp-peer-fin-regression).
+
 ## Negative integers in messages
 
 `nera test send_negative_small_int` checks the exact mailbox values for
@@ -704,7 +710,7 @@ The printable list regressions `io_format_printable_list` and
 | Test File                 | Feature Category                          | Assertions |
 |---------------------------|-------------------------------------------|------------|
 | `tcp_line_close.erl` | On the reactor path, peer close discards an incomplete last line on an active `{packet, line}` socket. A complete preceding line arrives before `tcp_closed`; no further socket message is already queued. Covers `{active, true}` and `{active, once}` armed before sending or after peer close; also runnable on BEAM | 4 cases |
-| `tcp_recv_fin.erl` | A clean peer FIN returns `{error, closed}` to a raw passive zero-timeout poll and to a waiting `gen_tcp:recv(Socket, 0)`; also runnable on BEAM | 2 cases |
+| `tcp_recv_fin.erl` | A clean peer FIN returns `{error, closed}` to a raw passive zero-timeout poll and to a waiting `gen_tcp:recv(Socket, 0)`; native reactor builds and BEAM only | 2 cases |
 | `tcp_recv_line.erl` | Passive zero-length `gen_tcp:recv/2,3` keeps CRLF, LF and empty lines, retains a partial line across a poll and a measured finite wait, discards an unfinished tail at close, and wakes a waiting reader on line completion or local close; also runnable on BEAM | 4 cases |
 | `tcp_recv_line_limit.erl` | Passive line reads accept exactly 300,000 bytes, reject larger lines without returning a prefix, and preserve the rejected bytes for a raw read | Boundary and recovery |
 | `tcp_line_terminator.erl` | An active `{packet, line}` socket delivers each line with its `"\r\n"` or `"\n"`: `{active, once}` armed before the data arrives and while it is waiting, then a passive recv of the rest; `{active, true}` with several lines and empty lines in one write, and lines split across writes, one between `"\r"` and `"\n"`; a partial line completed by a later write; also run on BEAM | 5 cases |

@@ -225,6 +225,17 @@ jobs:
         # Keep timing-sensitive reactor checks isolated, as in the shell runner.
         run: ./target/release/nera test -j 1 --timeout 30 --shard ${{ matrix.part }}/3
 
+      - name: Raw passive TCP FIN on the reactor
+        if: matrix.part == 1 && (matrix.slug == 'linux' || matrix.slug == 'macos')
+        timeout-minutes: 2
+        run: |
+          set -o pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          ./target/release/nera build tests/tcp_recv_fin.erl -j 1 -o "$work/tcp_recv_fin" -e tcp_recv_fin:test
+          "$work/tcp_recv_fin" | tee "$work/output"
+          grep -Fxq tcp_recv_fin_ok "$work/output"
+
       - uses: ./.github/actions/setup-otp
         if: matrix.part == 1 && matrix.slug == 'linux'
 

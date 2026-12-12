@@ -1,4 +1,4 @@
-%% EXPECT: tcp_recv_fin_ok
+%% SKIP: runs separately on native builds with the socket reactor
 %% A clean peer FIN must look closed to raw passive recv/2, as on BEAM.
 -module(tcp_recv_fin).
 -export([test/0]).

@@ -98,19 +98,22 @@ both the `inet` and `socket` backends. Reproduce with Rust 1.100.0:
 ```sh
 cargo build --release --locked -p nera-runtime
 cargo build --release --locked -p nera
-./target/release/nera test tcp_recv_fin -j 1 --timeout 30
-beam_dir=$(mktemp -d)
-erlc -Wall -o "$beam_dir" tests/tcp_recv_fin.erl
+work=$(mktemp -d)
+./target/release/nera build tests/tcp_recv_fin.erl -j 1 -o "$work/tcp_recv_fin" -e tcp_recv_fin:test
+"$work/tcp_recv_fin"
+erlc -Wall -o "$work" tests/tcp_recv_fin.erl
 for backend in inet socket; do
-    erl -kernel inet_backend "$backend" -noshell -pa "$beam_dir" \
+    erl -kernel inet_backend "$backend" -noshell -pa "$work" \
         -eval 'ok = tcp_recv_fin:test(), halt().'
 done
-rm -rf "$beam_dir"
+rm -rf "$work"
 ```
 
-Compare the two receive results and the `tcp_recv_fin_ok` marker. This
-comparison does not establish reset parity, automatic socket cleanup, or
-behavior on platforms without the reactor.
+Compare the two receive results and the `tcp_recv_fin_ok` marker. The generic
+native suite skips this fixture; the Linux and macOS end-to-end jobs run it
+separately because it exercises the socket reactor. This comparison does not
+establish reset parity, automatic socket cleanup, or behavior on platforms
+without the reactor.
 
 ## Passive TCP line receive regression
 
