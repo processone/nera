@@ -268,7 +268,7 @@ Maintainers with OTP 29.0.4 installed can verify the catalogue with
 | term_to_binary/1    | ✅      | ETF v131 encoding     |
 | binary_to_term/1    | ✅      | ETF v131 decoding; `badarg` for an infinite or NaN float |
 | size/1              | ✅      | Deprecated but common |
-| raise/3             | ✅      | Re-raise with trace; keeps its first 8 frames |
+| raise/3             | ✅      | Re-raise with the first 8 supplied frames, preserving list-valued argument fields |
 | Operator functions  | ✅      | The 29 operators OTP 29 exports as functions, such as `erlang:'+'/1,2`, `'=:='/2`, `'++'/2` and `'!'/2`: direct, last, apply, variable module/function and fun reference calls; arithmetic, boolean and comparison ones in guards. Direct operator errors report the caller first. In tail `apply/3` and computed MFA calls, an operator error reports the `erlang` operator and actual arguments first, then the Erlang call site and line. |
 | process_info/1      | ✅      | All-info form         |
 

@@ -1768,11 +1768,11 @@ fn worker_loop(
                                 for frame in trace.iter() {
                                     let mod_name = frame_name(frame.module);
                                     let fun_name = frame_name(frame.function);
-                                    if frame.line > 0 {
+                                    if let Some(line) = frame.line.filter(|&line| line > 0) {
                                         writeln!(
                                             stderr,
                                             "  {}:{}/{} ({}.erl, line {})",
-                                            mod_name, fun_name, frame.arity, mod_name, frame.line
+                                            mod_name, fun_name, frame.arity, mod_name, line
                                         )?;
                                     } else {
                                         writeln!(stderr, "  {}:{}/{}", mod_name, fun_name, frame.arity)?;
