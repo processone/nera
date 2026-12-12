@@ -29,10 +29,14 @@ pub(super) fn is_local_node(atom: u32) -> bool {
     global_atom_table().lookup_by_name(LOCAL_NODE) == Some(atom)
 }
 
+pub(super) fn local_node_atom() -> u32 {
+    global_atom_table().intern(LOCAL_NODE)
+}
+
 /// erlang:node/0 — Nera runs as a local, non-distributed node.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_node(_ctx: *mut ProcessContext) -> u64 {
-    ErlTerm::atom(global_atom_table().intern(LOCAL_NODE)).0
+    ErlTerm::atom(local_node_atom()).0
 }
 
 /// erlang:node/1 — all supported PIDs and references originate locally.

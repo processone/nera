@@ -582,6 +582,20 @@ flag so it starts in the same state as the native test process:
 
 Both engines must complete with `process_info_ok`.
 
+Run `nera test monitor_registered_name` to check `monitor/2` with both local
+name forms. Run the same assertions on BEAM:
+
+```bash
+(
+  beam_dir=$(mktemp -d)
+  trap 'rm -rf "$beam_dir"' EXIT
+  erlc -Wall -o "$beam_dir" tests/monitor_registered_name.erl
+  erl -noshell -pa "$beam_dir" -eval 'ok = monitor_registered_name:test(), halt().'
+)
+```
+
+Both engines must complete with `monitor_registered_name_ok`.
+
 | Test File                   | Feature Category                   | Assertions |
 |-----------------------------|------------------------------------|------------|
 | `self_send.erl`             | Self-send message passing          | ~4         |
@@ -608,6 +622,7 @@ Both engines must complete with `process_info_ok`.
 | `unlink_self.erl` | `unlink(self())` returns `true` and the caller continues; same fixture on native and BEAM | Completion checked |
 | `monitor_basic.erl`         | A monitor installed on a live child receives the child's exit reason after the child is told to stop | 1 scenario |
 | `monitor_self.erl` | `monitor(process, self())` returns fresh references without registering a monitor or sending a `'DOWN'`; same fixture on native and BEAM | Completion checked |
+| `monitor_registered_name.erl` | Both local name forms report `{Name, node()}` in `'DOWN'`, with `noproc` when missing and the original process's exit reason after rebinding; cancellation, self-monitoring, and `process_info/2`; same fixture on native and BEAM | Completion checked |
 | `uncaught_error_exit.erl` | Uncaught errors send `{Reason, Stacktrace}` in monitor `'DOWN'` and trapped-link `'EXIT'` messages: closure/MFA spawn, runtime errors, tuple reasons, resumed errors, link cascade, saved/empty traces; explicit exits, normal return and caught errors unchanged; also run on BEAM | Table-driven |
 | `uncaught_throw_exit.erl` | Uncaught throws send `{{nocatch, Value}, Stacktrace}` in monitor `'DOWN'` and trapped-link `'EXIT'` messages: closure/MFA spawn, tuple values, thrown `normal` and `kill`, rethrown, unmatched and `try ... after` throws, resumed throws, link cascade, saved/empty traces; caught throws still end normally; also run on BEAM | Table-driven |
 | `monitor_noproc.erl`        | A monitor installed after a witness confirms the child's exit receives `noproc` | 1 scenario |

@@ -209,7 +209,7 @@ Maintainers with OTP 29.0.4 installed can verify the catalogue with
 | registered/0        | ✅      |                       |
 | link/1              | ✅      |                       |
 | unlink/1            | ✅      |                       |
-| monitor/2           | ✅      |                       |
+| monitor/2           | ✅      | Process PID, local registered name, or `{Name, node()}`; missing targets report `noproc` in `'DOWN'`. |
 | demonitor/1         | ✅      |                       |
 | demonitor/2         | ✅      | `flush` and `info` options |
 | process_flag/2      | ✅      | trap_exit, fullsweep_after, max_heap_size (integer or default-policy size map); nondefault kill/logging/shared-binary policies remain unsupported |
