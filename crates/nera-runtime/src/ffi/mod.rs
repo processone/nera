@@ -137,8 +137,8 @@ mod tests {
 
         // SAFETY: ctx points to a valid ProcessContext with valid stack/trace pointers.
         unsafe {
-            nera_rt_stack_push(&mut ctx, module.0, outer.0, 1, 0);
-            nera_rt_stack_push(&mut ctx, module.0, inner.0, 1, 0);
+            nera_rt_stack_push(&mut ctx, module.0, outer.0, 1, 10);
+            nera_rt_stack_push(&mut ctx, module.0, inner.0, 2, 20);
         }
         let reason = ErlTerm::atom(atoms.intern("boom")).0;
         // SAFETY: ctx points to a valid ProcessContext with valid stack/trace pointers.
@@ -146,12 +146,26 @@ mod tests {
 
         assert_eq!(ctx.status, STATUS_EXCEPTION);
         assert_eq!(ctx.result, reason);
-        let frames: Vec<_> = trace.iter().map(|frame| (frame.module, frame.function)).collect();
         let module_id = module.as_atom_id().unwrap();
-        assert_eq!(frames, [
-            (module_id, inner.as_atom_id().unwrap()),
-            (module_id, outer.as_atom_id().unwrap()),
-        ]);
+        assert_eq!(
+            trace,
+            [
+                ExceptionFrame {
+                    module: module_id,
+                    function: inner.as_atom_id().unwrap(),
+                    arity: 2,
+                    line: Some(20),
+                    args: None,
+                },
+                ExceptionFrame {
+                    module: module_id,
+                    function: outer.as_atom_id().unwrap(),
+                    arity: 1,
+                    line: Some(10),
+                    args: None,
+                },
+            ],
+        );
 
         // SAFETY: ctx points to a valid ProcessContext with valid stack/trace pointers.
         unsafe {

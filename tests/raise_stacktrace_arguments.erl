@@ -23,18 +23,18 @@ test() ->
         {example, decode, [{packet, <<"body">>}], [{line, 8}]},
         {example, close, [], []}
     ] = Observed = reraise(throw, Mixed),
-    io:format("mixed: ~w~n", [frame_fields(Observed)]),
+    Fields = frame_fields(Observed),
+    io:format("mixed: ~w~n", [Fields]),
 
     Improper = [{example, decode, [<<"body">> | missing_tail], []}],
     Improper = reraise(exit, Improper),
     io:format("improper: ~w~n", [Improper]),
 
-    {Pid, Ref} = spawn_monitor(?MODULE, relay, [Captured]),
+    {Pid, Ref} = spawn_monitor(?MODULE, relay, [Mixed]),
     receive
         {'DOWN', Ref, process, Pid, {rethrow, Relayed}} ->
-            Fields = frame_fields(Captured),
             Fields = frame_fields(Relayed),
-            io:format("monitored first frame: ~w~n", [hd(Fields)])
+            io:format("monitored: ~w~n", [Fields])
     after 5000 -> error(missing_down)
     end,
     io:format("raise_stacktrace_arguments_ok~n"),

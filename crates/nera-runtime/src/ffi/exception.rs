@@ -195,7 +195,8 @@ pub unsafe extern "C" fn nera_rt_get_exception_reason(ctx: *mut ProcessContext) 
 }
 
 /// Build the captured stacktrace as `{Module, Function, ArityOrArgs, Info}`
-/// tuples. Erlang frames carry a line; a captured BIF frame has no source line.
+/// tuples. `Info` lists the stored line, or is empty when there is no line
+/// metadata, as with captured BIF frames and supplied list frames without a line.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_get_exception_stacktrace(ctx: *mut ProcessContext) -> u64 {
     if ctx.is_null() {
