@@ -5,6 +5,7 @@
 use crate::atom_table::global_atom_table;
 use crate::process::ProcessContext;
 use crate::term::*;
+use super::apply::{ApplyMode, apply_impl};
 use super::helpers::*;
 use super::exception::nera_rt_error;
 
@@ -154,7 +155,12 @@ pub(super) unsafe fn call_closure_impl(
             });
         }
 
-        return super::apply::apply_impl(ctx, mod_atom, fun_atom, args_list.0, resolve);
+        let mode = if resolve {
+            ApplyMode::NonTail
+        } else {
+            ApplyMode::TailExternalFun
+        };
+        return apply_impl(ctx, mod_atom, fun_atom, args_list.0, mode);
     }
 
     // Build combined args: [env0, env1, ..., arg0, arg1, ...]

@@ -50,7 +50,7 @@ pub unsafe extern "C" fn nera_rt_apply(
     fun_atom: u64,
     args: u64,
 ) -> u64 {
-    apply_impl(ctx, mod_atom, fun_atom, args, true)
+    apply_impl(ctx, mod_atom, fun_atom, args, ApplyMode::NonTail)
 }
 
 /// The elements of `list`, or `None` when it is not a proper list: a term
@@ -71,15 +71,12 @@ unsafe fn proper_list_elements(list: u64) -> Option<Vec<u64>> {
     current.is_nil().then_some(elements)
 }
 
-/// `resolve` is false only for dispatch owned by the tail-call loop.
-pub(super) unsafe fn apply_impl(
-    ctx: *mut ProcessContext,
-    mod_atom: u64,
-    fun_atom: u64,
-    args: u64,
-    resolve: bool,
-) -> u64 {
-    dispatch_apply(ctx, mod_atom, fun_atom, args, resolve, false)
+#[derive(Clone, Copy)]
+pub(super) enum ApplyMode {
+    NonTail,
+    TailMfa,
+    // Unlike MFA dispatch, a tail call via a fun leaves its caller elided.
+    TailExternalFun,
 }
 
 /// # Safety
@@ -91,7 +88,7 @@ pub(super) unsafe fn tail_apply(
     fun_atom: u64,
     args: u64,
 ) -> u64 {
-    dispatch_apply(ctx, mod_atom, fun_atom, args, false, true)
+    apply_impl(ctx, mod_atom, fun_atom, args, ApplyMode::TailMfa)
 }
 
 /// The compiled pop moves the cursor without clearing the just-popped slot.
@@ -129,8 +126,8 @@ unsafe fn prepend_bif_frame(ctx: *mut ProcessContext, bif: ExceptionFrame) {
 }
 
 /// # Safety
-/// The context, operands and popped slot must satisfy `dispatch_apply`'s
-/// contract.
+/// The context and operands must obey the compiled call ABI. If `tail_mfa`,
+/// the caller's popped slot must still be intact.
 #[cold]
 unsafe fn raise_apply_badarg(
     ctx: *mut ProcessContext,
@@ -154,16 +151,18 @@ unsafe fn raise_apply_badarg(
 }
 
 /// # Safety
-/// The context and terms must obey the compiled call ABI. `tail_mfa` is
-/// valid only before any reentry can overwrite the caller's compact slot.
-unsafe fn dispatch_apply(
+/// The context and terms must obey the compiled call ABI. Only the tail-call
+/// loop owns the tail modes. `TailMfa` requires the caller's popped slot to
+/// still be intact on entry.
+pub(super) unsafe fn apply_impl(
     ctx: *mut ProcessContext,
     mod_atom: u64,
     fun_atom: u64,
     args: u64,
-    resolve: bool,
-    tail_mfa: bool,
+    mode: ApplyMode,
 ) -> u64 {
+    let resolve = matches!(mode, ApplyMode::NonTail);
+    let tail_mfa = matches!(mode, ApplyMode::TailMfa);
     let operands = [ErlTerm(mod_atom), ErlTerm(fun_atom), ErlTerm(args)];
     let (Some(mod_id), Some(fun_id)) = (operands[0].as_atom_id(), operands[1].as_atom_id()) else {
         return unsafe { raise_apply_badarg(ctx, tail_mfa, operands) };
@@ -195,7 +194,7 @@ unsafe fn dispatch_apply(
     let fun_name = global_atom_table().resolve(fun_id);
     if mod_name.as_deref() == Some("erlang") && fun_name.as_deref() == Some("apply") && arity == 3 {
         // arg_terms[0] = Module atom, arg_terms[1] = Function atom, arg_terms[2] = Args list
-        return dispatch_apply(ctx, arg_terms[0], arg_terms[1], arg_terms[2], resolve, tail_mfa);
+        return apply_impl(ctx, arg_terms[0], arg_terms[1], arg_terms[2], mode);
     }
 
     // Special case: erlang:apply/2 — call a Fun with a list of arguments.
@@ -533,15 +532,15 @@ unsafe fn dispatch_apply(
     };
 
     if let Some(val) = result {
-        if tail_mfa
+        if !resolve
             && mod_name.as_deref() == Some("erlang")
             && !ctx.is_null()
             && unsafe { (*ctx).status == STATUS_EXCEPTION && (*ctx).exception_class == 1 }
         {
-            // These native Erlang BIFs do not collect or reenter compiled code.
-            // The input list and the popped slot still belong to this call.
+            // On these native Erlang BIF error paths, no collection or compiled
+            // reentry has invalidated the argument list or the popped MFA slot.
             unsafe {
-                with_tail_call_site(ctx, true, || capture_exception_trace(ctx));
+                with_tail_call_site(ctx, tail_mfa, || capture_exception_trace(ctx));
                 prepend_bif_frame(
                     ctx,
                     ExceptionFrame {
