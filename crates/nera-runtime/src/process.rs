@@ -331,6 +331,9 @@ pub struct ProcessEntry {
     pub has_exit_signals: AtomicBool,
     /// The actual process state, protected by a Mutex.
     proc: Mutex<Process>,
+    /// Callers may hold their own execution guard when taking this lock. It
+    /// must never be held while acquiring an execution guard. `None` is closed.
+    incoming_monitors: Mutex<Option<HashMap<MonitorRef, ProcessId>>>,
     /// Sticky worker affinity for Phase 8 worker-local dispatch.
     /// Updated to the running worker's id when a worker actually executes
     /// this process (not when the process is pushed into a worker's inbox).
@@ -353,6 +356,7 @@ impl ProcessEntry {
             has_exit_signals: AtomicBool::new(false),
             group_leader: AtomicProcessId::new(process.id),
             proc: Mutex::new(process),
+            incoming_monitors: Mutex::new(Some(HashMap::new())),
             last_worker: AtomicU8::new(u8::MAX),
         }
     }
@@ -363,6 +367,24 @@ impl ProcessEntry {
 
     pub fn set_group_leader(&self, pid: ProcessId) {
         self.group_leader.store(pid, Ordering::Release);
+    }
+
+    pub(crate) fn add_incoming_monitor(&self, reference: MonitorRef, owner: ProcessId) -> bool {
+        let mut incoming = self.incoming_monitors.lock();
+        let Some(monitors) = incoming.as_mut() else {
+            return false;
+        };
+        monitors.insert(reference, owner);
+        true
+    }
+
+    pub(crate) fn remove_incoming_monitor(&self, reference: MonitorRef) -> Option<ProcessId> {
+        self.incoming_monitors.lock().as_mut()?.remove(&reference)
+    }
+
+    pub(crate) fn monitored_by(&self) -> Vec<ProcessId> {
+        self.incoming_monitors.lock().as_ref()
+            .map_or_else(Vec::new, |monitors| monitors.values().copied().collect())
     }
 
     /// Observe the published scheduling status without acquiring the process lock.
@@ -509,8 +531,8 @@ impl ProcessGuard<'_> {
     }
 }
 
-/// Full mutable access is confined to scheduler, I/O and FFI execution scopes.
-/// It wraps the same owning guard and never acquires another lock.
+/// Wrapping the execution guard for mutable runtime access adds no lock.
+/// `publish_exit` holds the incoming-monitor lock through timer cancellation.
 #[must_use = "dropping the guard releases the process lock"]
 #[repr(transparent)]
 pub(crate) struct RuntimeProcessGuard<'a>(ProcessGuard<'a>);
@@ -547,6 +569,20 @@ impl RuntimeProcessGuard<'_> {
             self.0.entry.atomic_status.swap(ASTATUS_EXITED, Ordering::AcqRel),
             ASTATUS_READY | ASTATUS_RUNNING
         )
+    }
+
+    pub(crate) fn publish_exit(
+        &mut self,
+        timer_wheel: &crate::timer::TimerWheel,
+    ) -> (bool, HashMap<MonitorRef, ProcessId>) {
+        let entry = self.0.entry;
+        let mut incoming = entry.incoming_monitors.lock();
+        let was_runnable = self.transition_exited();
+        // A monitor started after Exited must wait for timer cancellation and
+        // then report noproc. Timer delivery uses the inbox and atomic wake,
+        // so it does not need either of the locks held here.
+        timer_wheel.cancel_message_timers_for_destination(self.id);
+        (was_runnable, incoming.take().unwrap_or_default())
     }
 
     #[inline]
@@ -874,6 +910,37 @@ pub type TimerId = u64;
 /// Atom ID used as a registered process name.
 pub type RegisteredName = u32;
 
+#[derive(Debug, Clone, Copy)]
+pub enum MonitorObject {
+    Pid(ProcessId),
+    Name { name: RegisteredName, node: u32 },
+}
+
+impl MonitorObject {
+    pub(crate) fn term(self, tuple: impl FnOnce(&[ErlTerm]) -> ErlTerm) -> ErlTerm {
+        match self {
+            Self::Pid(pid) => ErlTerm::pid(pid),
+            Self::Name { name, node } => tuple(&[ErlTerm::atom(name), ErlTerm::atom(node)]),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct OutgoingMonitor {
+    /// Demonitor the original process even if the name has since been rebound.
+    pub pid: ProcessId,
+    pub object: MonitorObject,
+}
+
+impl OutgoingMonitor {
+    pub(crate) fn by_pid(pid: ProcessId) -> Self {
+        Self {
+            pid,
+            object: MonitorObject::Pid(pid),
+        }
+    }
+}
+
 /// Why a process is currently in `ProcessStatus::Waiting`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WaitReason {
@@ -925,10 +992,8 @@ pub struct OtpProcessState {
     wait_reason: Option<WaitReason>,
     /// Bi-directional link peers (PIDs).
     pub links: HashSet<ProcessId>,
-    /// Outgoing monitors: ref -> target pid.
-    pub monitors_outgoing: HashMap<MonitorRef, ProcessId>,
-    /// Incoming monitors: ref -> owner pid.
-    pub monitors_incoming: HashMap<MonitorRef, ProcessId>,
+    /// Outgoing monitors: ref -> resolved target and reported object.
+    pub monitors_outgoing: HashMap<MonitorRef, OutgoingMonitor>,
     /// Optional registered name for this process (atom id).
     pub registered_name: Option<RegisteredName>,
     /// Timer ids currently owned by this process.
@@ -1483,26 +1548,18 @@ impl Process {
         reference: MonitorRef,
         target: ProcessId,
     ) -> Option<ProcessId> {
-        self.otp.monitors_outgoing.insert(reference, target)
+        self.otp
+            .monitors_outgoing
+            .insert(reference, OutgoingMonitor::by_pid(target))
+            .map(|monitor| monitor.pid)
     }
 
     /// Remove an outgoing monitor by reference.
     pub fn remove_outgoing_monitor(&mut self, reference: MonitorRef) -> Option<ProcessId> {
-        self.otp.monitors_outgoing.remove(&reference)
-    }
-
-    /// Add an incoming monitor (another process monitors this process).
-    pub fn add_incoming_monitor(
-        &mut self,
-        reference: MonitorRef,
-        owner: ProcessId,
-    ) -> Option<ProcessId> {
-        self.otp.monitors_incoming.insert(reference, owner)
-    }
-
-    /// Remove an incoming monitor by reference.
-    pub fn remove_incoming_monitor(&mut self, reference: MonitorRef) -> Option<ProcessId> {
-        self.otp.monitors_incoming.remove(&reference)
+        self.otp
+            .monitors_outgoing
+            .remove(&reference)
+            .map(|monitor| monitor.pid)
     }
 
     /// Add a timer to this process's ownership set.
@@ -3677,9 +3734,9 @@ mod tests {
         assert!(p.otp.wait_reason.is_none());
         assert!(p.otp.links.is_empty());
         assert!(p.otp.monitors_outgoing.is_empty());
-        assert!(p.otp.monitors_incoming.is_empty());
         assert!(p.otp.registered_name.is_none());
         assert!(p.otp.owned_timers.is_empty());
+        assert!(ProcessEntry::new(p).monitored_by().is_empty());
     }
 
     #[test]
@@ -3727,15 +3784,18 @@ mod tests {
         assert_eq!(p.remove_outgoing_monitor(10), Some(crate::process::ProcessId::new(4)));
         assert_eq!(p.remove_outgoing_monitor(10), None);
 
-        assert_eq!(p.add_incoming_monitor(11, crate::process::ProcessId::new(8)), None);
-        assert_eq!(p.add_incoming_monitor(11, crate::process::ProcessId::new(9)), Some(crate::process::ProcessId::new(8)));
-        assert_eq!(p.remove_incoming_monitor(11), Some(crate::process::ProcessId::new(9)));
-        assert_eq!(p.remove_incoming_monitor(11), None);
-
         assert!(p.add_owned_timer(99));
         assert!(!p.add_owned_timer(99));
         assert!(p.remove_owned_timer(99));
         assert!(!p.remove_owned_timer(99));
+
+        let entry = ProcessEntry::new(p);
+        assert!(entry.add_incoming_monitor(11, ProcessId::new(8)));
+        assert_eq!(entry.monitored_by(), [ProcessId::new(8)]);
+        assert!(entry.add_incoming_monitor(11, ProcessId::new(9)));
+        assert_eq!(entry.monitored_by(), [ProcessId::new(9)]);
+        assert_eq!(entry.remove_incoming_monitor(11), Some(ProcessId::new(9)));
+        assert_eq!(entry.remove_incoming_monitor(11), None);
     }
 
     #[test]

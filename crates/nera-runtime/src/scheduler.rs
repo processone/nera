@@ -796,11 +796,9 @@ fn propagate_exit_signals(
             // wake owns a runnable slot even while the locked state is Waiting.
             // An unwoken wait has already released its slot.
             proc.exit_reason = Some(cascade_reason);
-            let was_runnable = publish_process_exit(&mut proc, timer_wheel);
+            let (was_runnable, their_monitors) = proc.publish_exit(timer_wheel);
 
-            // Extract this process's links/monitors for recursive propagation
             let their_links = std::mem::take(&mut proc.otp.links);
-            let their_monitors = std::mem::take(&mut proc.otp.monitors_incoming);
             let their_pid = *linked_pid;
 
             drop(proc);
@@ -854,22 +852,21 @@ fn propagate_exit_signals(
         // Remove from the owner's outgoing monitors. When demonitor/1,2 has
         // already removed it, the owner must get no 'DOWN', as on BEAM: the
         // owner may have flushed its mailbox and moved on.
-        if proc.otp.monitors_outgoing.remove(mon_ref).is_none() {
+        let Some(monitor) = proc.otp.monitors_outgoing.remove(mon_ref) else {
             continue;
-        }
+        };
 
         if proc.status() == ProcessStatus::Exited {
             continue;
         }
 
-        // Deliver {'DOWN', Ref, process, DeadPid, Reason} via lock-free inbox
-        // to preserve FIFO ordering with regular send_message calls.
+        // Deliver DOWN via the inbox to preserve FIFO with regular sends.
         let down_atom = ErlTerm::atom(ATOM_DOWN);
         let process_atom = ErlTerm::atom(ATOM_PROCESS);
         let mut frag_heap = FragmentHeap::new_with_capacity(16);
+        let object = monitor.object.term(|fields| frag_heap.alloc_tuple(fields));
         // SAFETY: the dying process remains in the table, exited and unmoving,
-        // until signal propagation completes; the PID is immediate.
-        let pid_copy = unsafe { frag_heap.copy_raw_term(dead_pid_term) };
+        // until signal propagation completes.
         let reason_copy = unsafe { frag_heap.copy_raw_term(exit_reason) };
 
         // Allocate a reference term for the monitor ref on the fragment heap
@@ -884,7 +881,7 @@ fn propagate_exit_signals(
         };
 
         let msg =
-            frag_heap.alloc_tuple(&[down_atom, ref_term, process_atom, pid_copy, reason_copy]);
+            frag_heap.alloc_tuple(&[down_atom, ref_term, process_atom, object, reason_copy]);
         // SAFETY: this root was built/copied entirely into the transferred heap.
         let fragment = unsafe { crate::message::MessageFragment::from_owned_heap(frag_heap, msg) };
         // Push while the owner is locked: a running owner holds its own lock,
@@ -907,14 +904,6 @@ fn propagate_exit_signals(
             }
         }
     }
-}
-
-fn publish_process_exit(proc: &mut RuntimeProcessGuard<'_>, timer_wheel: &TimerWheel) -> bool {
-    let was_runnable = proc.transition_exited();
-    // A monitor can report noproc as soon as the process lock is released.
-    // Timer delivery never takes that lock, so it is safe to wait here.
-    timer_wheel.cancel_message_timers_for_destination(proc.id);
-    was_runnable
 }
 
 /// Remove a process's registered name (if any) from the global registry.
@@ -1379,7 +1368,7 @@ fn worker_loop(
             if let Some(exit_reason) = unsafe { crate::process::process_exit_signals(&mut proc) } {
                 let pid = proc.id;
                 proc.exit_reason = Some(exit_reason);
-                publish_process_exit(&mut proc, &timer_wheel);
+                let (_, monitors_in) = proc.publish_exit(&timer_wheel);
                 // Always decrement: any process picked from the work queue has a
                 // matching runnable_count slot (spawned, yielded, or woken via
                 // try_wake/try_wake_io).
@@ -1393,7 +1382,6 @@ fn worker_loop(
                     }
                 }
                 let links = std::mem::take(&mut proc.otp.links);
-                let monitors_in = std::mem::take(&mut proc.otp.monitors_incoming);
                 drop(proc);
                 cleanup_dead_process(
                     pid,
@@ -1494,12 +1482,11 @@ fn worker_loop(
                     arity
                 );
                 proc.exit_reason = Some(crate::term::ErlTerm::atom(crate::atom_table::ATOM_BADARG));
-                publish_process_exit(&mut proc, &timer_wheel);
+                let (_, monitors_in) = proc.publish_exit(&timer_wheel);
                 runnable_count.fetch_sub(1, Ordering::AcqRel);
                 let pid = proc.id;
                 let exit_reason = proc.exit_reason.unwrap();
                 let links = std::mem::take(&mut proc.otp.links);
-                let monitors_in = std::mem::take(&mut proc.otp.monitors_incoming);
                 drop(proc);
                 cleanup_dead_process(
                     pid,
@@ -1553,14 +1540,13 @@ fn worker_loop(
         // calling finish),
         // honour that immediately regardless of context.status.
         if proc.status() == ProcessStatus::Exited {
-            publish_process_exit(&mut proc, &timer_wheel);
+            let (_, monitors_in) = proc.publish_exit(&timer_wheel);
             runnable_count.fetch_sub(1, Ordering::AcqRel);
             let pid = proc.id;
             let exit_reason = proc
                 .exit_reason
                 .unwrap_or(crate::term::ErlTerm::atom(crate::atom_table::ATOM_NORMAL));
             let links = std::mem::take(&mut proc.otp.links);
-            let monitors_in = std::mem::take(&mut proc.otp.monitors_incoming);
             drop(proc);
             cleanup_dead_process(
                 pid,
@@ -1653,12 +1639,11 @@ fn worker_loop(
                         continue;
                     }
 
-                    publish_process_exit(&mut proc, &timer_wheel);
+                    let (_, monitors_in) = proc.publish_exit(&timer_wheel);
                     runnable_count.fetch_sub(1, Ordering::AcqRel);
                     let pid = proc.id;
                     let exit_reason = crate::term::ErlTerm::atom(crate::atom_table::ATOM_NORMAL);
                     let links = std::mem::take(&mut proc.otp.links);
-                    let monitors_in = std::mem::take(&mut proc.otp.monitors_incoming);
                     drop(proc);
                     propagate_exit_signals(
                         pid,
@@ -1803,11 +1788,10 @@ fn worker_loop(
                 } else {
                     exit_reason = crate::term::ErlTerm::atom(crate::atom_table::ATOM_NORMAL);
                 }
-                publish_process_exit(&mut proc, &timer_wheel);
+                let (_, monitors_in) = proc.publish_exit(&timer_wheel);
                 runnable_count.fetch_sub(1, Ordering::AcqRel);
                 let pid = proc.id;
                 let links = std::mem::take(&mut proc.otp.links);
-                let monitors_in = std::mem::take(&mut proc.otp.monitors_incoming);
                 drop(proc);
                 cleanup_dead_process(
                     pid,
@@ -2020,6 +2004,164 @@ mod tests {
         assert!(woke, "shutdown must unpark all of this run's workers");
     }
 
+    fn monitor_test_handle(
+        scheduler: &Scheduler,
+        #[cfg(mio_supported)] reactor: ReactorHandle,
+    ) -> SchedulerHandle {
+        SchedulerHandle {
+            injector: Arc::clone(&scheduler.injector),
+            process_table: Arc::clone(&scheduler.process_table),
+            next_pid: Arc::clone(&scheduler.next_pid),
+            runnable_count: Arc::clone(&scheduler.runnable_count),
+            alive_count: Arc::clone(&scheduler.alive_count),
+            registered_names: Arc::clone(&scheduler.registered_names),
+            timer_wheel: Arc::clone(&scheduler.timer_wheel),
+            worker_notify: Arc::clone(&scheduler.worker_notify),
+            io_pool: Arc::clone(&scheduler.io_pool),
+            #[cfg(mio_supported)]
+            reactor,
+            worker_inboxes: Arc::clone(&scheduler.worker_inboxes),
+            num_workers: scheduler.num_threads,
+            worker_threads: Arc::new(Vec::new()),
+            dispatch_rr: AtomicU32::new(0),
+        }
+    }
+
+    #[test]
+    fn reciprocal_monitor_calls_do_not_wait_for_peer_execution() {
+        use crate::atom_table::{global_atom_table, ATOM_PROCESS, ATOM_TRUE};
+        use crate::ffi::process::{nera_rt_demonitor, nera_rt_demonitor_2, nera_rt_monitor};
+        use crate::process::ProcessContext;
+
+        let scheduler = Scheduler::new(2);
+        let a = scheduler.spawn_process(Process::new(scheduler.next_pid()));
+        let b = scheduler.spawn_process(Process::new(scheduler.next_pid()));
+        let atoms = global_atom_table();
+        let name_a = atoms.intern("reciprocal_monitor_a");
+        let name_b = atoms.intern("reciprocal_monitor_b");
+        let info = ErlTerm::atom(atoms.intern("info"));
+        let node = ErlTerm::atom(atoms.intern("nonode@nohost"));
+        scheduler.registered_names.write().extend([(name_a, a), (name_b, b)]);
+        #[cfg(mio_supported)]
+        let (reactor, join) = crate::reactor::spawn_reactor();
+        let handle = monitor_test_handle(
+            &scheduler,
+            #[cfg(mio_supported)]
+            reactor.clone(),
+        );
+
+        let mut completed = Vec::new();
+        for (caller, peer, peer_name) in [(a, b, name_b), (b, a, name_a)] {
+            let caller_entry = scheduler.process_table.get(&caller).unwrap().clone();
+            let peer_entry = scheduler.process_table.get(&peer).unwrap().clone();
+            let handle = &handle;
+            // NERA-447: hold both workers' execution guards, but test each edge
+            // separately so a failure can release the peer and join the caller.
+            let finished_while_peer_running = thread::scope(|scope| {
+                let peer_guard = peer_entry.lock_for_runtime();
+                let (done, completion) = std::sync::mpsc::channel();
+                let worker = scope.spawn(move || {
+                    let mut caller_guard = caller_entry.lock_for_runtime();
+                    let process = &mut *caller_guard;
+                    let name = ErlTerm::atom(peer_name);
+                    let object = process.heap.alloc_tuple(&[name, node]);
+                    let opts = process.heap.alloc_cons(info, ErlTerm::nil());
+                    let mut ctx = ProcessContext::new(caller);
+                    ctx.runtime = handle;
+                    ctx.heap_ptr = &mut process.heap;
+                    ctx.otp_ptr = &mut process.otp;
+                    ctx.mailbox_ptr = &mut process.mailbox;
+                    let kind = ErlTerm::atom(ATOM_PROCESS).0;
+                    // SAFETY: the caller's backing fields stay locked across all calls,
+                    // and every boxed argument and reference lives on its heap.
+                    let (removed, active) = unsafe {
+                        let bare = nera_rt_monitor(&mut ctx, kind, name.0);
+                        let tuple = nera_rt_monitor(&mut ctx, kind, object.0);
+                        assert!(ErlTerm(bare).is_reference() && ErlTerm(tuple).is_reference());
+                        (
+                            nera_rt_demonitor(&mut ctx, bare),
+                            nera_rt_demonitor_2(&mut ctx, tuple, opts.0),
+                        )
+                    };
+                    assert_eq!(removed, ErlTerm::atom(ATOM_TRUE).0);
+                    assert_eq!(active, ErlTerm::atom(ATOM_TRUE).0);
+                    done.send(()).unwrap();
+                });
+                let finished = completion.recv_timeout(Duration::from_secs(2)).is_ok();
+                drop(peer_guard);
+                worker.join().unwrap();
+                finished
+            });
+            completed.push(finished_while_peer_running);
+        }
+        #[cfg(mio_supported)]
+        {
+            reactor.shutdown();
+            join.join().unwrap();
+        }
+        assert_eq!(
+            completed,
+            [true, true],
+            "reciprocal monitor and demonitor must finish with both execution guards held"
+        );
+    }
+
+    #[test]
+    fn published_exit_blocks_late_monitor_during_timer_cancellation() {
+        let scheduler = Scheduler::new(1);
+        let (pid, entry) = running_process(&scheduler);
+        let observer = scheduler.next_pid();
+        let (held, late) = (1, 2);
+        assert!(entry.add_incoming_monitor(held, observer));
+        let wheel = &scheduler.timer_wheel;
+        wheel.register_message_timer(
+            1,
+            Duration::ZERO,
+            crate::timer::MessageDelivery {
+                dest: pid,
+                message: crate::message::MessageFragment::Immediate(
+                    crate::message::ImmediateTerm::new(ErlTerm::atom(crate::atom_table::ATOM_OK)),
+                ),
+            },
+            Some(&entry),
+        );
+        thread::scope(|scope| {
+            let (firing, in_flight) = std::sync::mpsc::channel();
+            let (finish, release_timer) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                wheel.fire_due_message_timers(|_| {
+                    firing.send(()).unwrap();
+                    release_timer.recv().is_ok()
+                });
+            });
+            in_flight.recv_timeout(Duration::from_secs(5)).unwrap();
+            let exiting = scope.spawn(|| entry.lock_for_runtime().publish_exit(wheel));
+            // is_process_alive/1 reads this state, even while the exit waits on a fired timer.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while entry.published_status() != ASTATUS_EXITED {
+                assert!(Instant::now() < deadline, "the process did not publish its exit");
+                thread::yield_now();
+            }
+            let (calling, started) = std::sync::mpsc::channel();
+            let (done, completion) = std::sync::mpsc::channel();
+            let target = &entry;
+            scope.spawn(move || {
+                calling.send(()).unwrap();
+                done.send(target.add_incoming_monitor(late, observer)).unwrap();
+            });
+            started.recv_timeout(Duration::from_secs(5)).unwrap();
+            let during_cancel = completion.recv_timeout(Duration::from_secs(1));
+            finish.send(()).unwrap();
+            let installed = during_cancel.unwrap_or_else(|_| {
+                completion.recv_timeout(Duration::from_secs(5)).unwrap()
+            });
+            let (_, drained) = exiting.join().unwrap();
+            assert!(!installed, "a monitor attached after liveness reported exited");
+            assert_eq!(during_cancel, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+            assert_eq!(drained, HashMap::from([(held, observer)]));
+        });
+    }
+
     // demonitor/2 with flush removes only a 'DOWN' already delivered: a
     // monitor its owner removed must deliver none when the monitored process
     // exits, as on BEAM, or the stray 'DOWN' lands in the owner's mailbox
@@ -2079,9 +2221,8 @@ mod tests {
         owner.lock_for_runtime().add_outgoing_monitor(monitor, linked_pid);
         {
             let linked = scheduler.process_table.get(&linked_pid).unwrap().clone();
-            let mut linked = linked.lock_for_runtime();
-            linked.add_link(dead_pid);
-            linked.add_incoming_monitor(monitor, owner_pid);
+            linked.lock_for_runtime().add_link(dead_pid);
+            assert!(linked.add_incoming_monitor(monitor, owner_pid));
         }
         scheduler.registered_names.write().extend([(dead_name, dead_pid), (linked_name, linked_pid)]);
         #[cfg(mio_supported)]
@@ -2149,16 +2290,14 @@ mod tests {
             let monitored_pid = if cascade { linked_pid } else { dead_pid };
             let monitor = 1_u64;
             observer.lock_for_runtime().add_outgoing_monitor(monitor, monitored_pid);
-            let monitors = [(monitor, observer_pid)].into_iter().collect();
             let (links, monitors) = if cascade {
                 scheduler.spawn_process(Process::new(linked_pid));
                 let linked = scheduler.process_table.get(&linked_pid).unwrap().clone();
-                let mut proc = linked.lock_for_runtime();
-                proc.add_link(dead_pid);
-                proc.otp.monitors_incoming = monitors;
+                linked.lock_for_runtime().add_link(dead_pid);
+                assert!(linked.add_incoming_monitor(monitor, observer_pid));
                 ([linked_pid].into_iter().collect(), HashMap::new())
             } else {
-                (HashSet::new(), monitors)
+                (HashSet::new(), [(monitor, observer_pid)].into_iter().collect())
             };
             let atoms = crate::atom_table::global_atom_table();
             let named = [("named_table".to_string(), ErlTerm::nil())];
@@ -2312,28 +2451,14 @@ mod tests {
         supervisor
             .lock_for_runtime()
             .add_outgoing_monitor(monitor, child_pid);
-        child
-            .lock_for_runtime()
-            .add_incoming_monitor(monitor, supervisor_pid);
+        assert!(child.add_incoming_monitor(monitor, supervisor_pid));
         #[cfg(mio_supported)]
         let (reactor, join) = crate::reactor::spawn_reactor();
-        let handle = SchedulerHandle {
-            injector: Arc::clone(&scheduler.injector),
-            process_table: Arc::clone(&scheduler.process_table),
-            next_pid: Arc::clone(&scheduler.next_pid),
-            runnable_count: Arc::clone(&scheduler.runnable_count),
-            alive_count: Arc::clone(&scheduler.alive_count),
-            registered_names: Arc::clone(&scheduler.registered_names),
-            timer_wheel: Arc::clone(&scheduler.timer_wheel),
-            worker_notify: Arc::clone(&scheduler.worker_notify),
-            io_pool: Arc::clone(&scheduler.io_pool),
+        let handle = monitor_test_handle(
+            &scheduler,
             #[cfg(mio_supported)]
-            reactor: reactor.clone(),
-            worker_inboxes: Arc::clone(&scheduler.worker_inboxes),
-            num_workers: 1,
-            worker_threads: Arc::new(Vec::new()),
-            dispatch_rr: AtomicU32::new(0),
-        };
+            reactor.clone(),
+        );
         // The test process asks, through the BIF, with its own context.
         let mut observer = crate::process::ProcessContext::new(scheduler.next_pid());
         observer.runtime = &handle;
@@ -2351,8 +2476,7 @@ mod tests {
         // every exit path does, then sends its signals.
         let monitors_in = {
             let mut child = child.lock_for_runtime();
-            child.transition(ProcessState::Exited);
-            std::mem::take(&mut child.otp.monitors_incoming)
+            child.publish_exit(&scheduler.timer_wheel).1
         };
         propagate_exit_signals(
             child_pid,
@@ -2384,6 +2508,10 @@ mod tests {
         assert!(
             scheduler.process_table.contains_key(&child_pid),
             "the child's entry is not yet removed"
+        );
+        assert!(
+            !child.add_incoming_monitor(monitor + 1, supervisor_pid),
+            "a lookup that still sees the entry cannot install a monitor after the exit drain"
         );
         assert!(!is_alive(child_pid), "a child whose 'DOWN' is out is not alive");
         assert!(is_alive(supervisor_pid), "the supervisor is still alive");
