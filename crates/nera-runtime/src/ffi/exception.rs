@@ -3,7 +3,7 @@
 #![allow(unused_unsafe)]
 
 use crate::atom_table::global_atom_table;
-use crate::process::{ProcessContext, StackFrame};
+use crate::process::{ExceptionFrame, ProcessContext, StackFrame};
 use crate::term::ErlTerm;
 use super::helpers::*;
 
@@ -195,7 +195,8 @@ pub unsafe extern "C" fn nera_rt_get_exception_reason(ctx: *mut ProcessContext) 
 }
 
 /// Build the captured stacktrace as `{Module, Function, ArityOrArgs, Info}`
-/// tuples. Erlang frames carry a line; a captured BIF frame has no source line.
+/// tuples. `Info` lists the stored line, or is empty when there is no line
+/// metadata, as with captured BIF frames and supplied list frames without a line.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_get_exception_stacktrace(ctx: *mut ProcessContext) -> u64 {
     if ctx.is_null() {
@@ -205,29 +206,25 @@ pub unsafe extern "C" fn nera_rt_get_exception_stacktrace(ctx: *mut ProcessConte
     if trace_ptr.is_null() {
         return ErlTerm::nil().0;
     }
-    let frames: &Vec<StackFrame> = unsafe { &*trace_ptr };
+    let frames = unsafe { &*trace_ptr };
     if frames.is_empty() {
         return ErlTerm::nil().0;
     }
-    let bif_args = unsafe { (*ctx).exception_bif_args };
-
     with_ctx_heap(ctx, |heap| {
         let atom_table = global_atom_table();
         let line_atom = ErlTerm::atom(atom_table.intern("line"));
 
         // Build list in reverse (last frame first on heap, then cons)
         let mut list = ErlTerm::nil();
-        for (index, frame) in frames.iter().enumerate().rev() {
+        for frame in frames.iter().rev() {
             let mod_atom = ErlTerm::atom(frame.module);
             let fun_atom = ErlTerm::atom(frame.function);
-            let (arity_or_args, info) = match (index, bif_args) {
-                (0, Some(args)) => (args, ErlTerm::nil()),
-                _ => {
-                    let line_term = ErlTerm::small_int(frame.line as i64);
-                    let line_tuple = heap.alloc_tuple(&[line_atom, line_term]);
-                    let info = heap.alloc_cons(line_tuple, ErlTerm::nil());
-                    (ErlTerm::small_int(frame.arity as i64), info)
-                }
+            let arity_or_args = frame.args.unwrap_or_else(|| ErlTerm::small_int(frame.arity as i64));
+            let info = if let Some(line) = frame.line {
+                let line_tuple = heap.alloc_tuple(&[line_atom, ErlTerm::small_int(line as i64)]);
+                heap.alloc_cons(line_tuple, ErlTerm::nil())
+            } else {
+                ErlTerm::nil()
             };
             let frame_tuple = heap.alloc_tuple(&[mod_atom, fun_atom, arity_or_args, info]);
             list = heap.alloc_cons(frame_tuple, list);
@@ -245,8 +242,8 @@ pub unsafe extern "C" fn nera_rt_get_exception_stacktrace(ctx: *mut ProcessConte
 ///
 /// Unlike throw/error/exit, raise does NOT capture the current call stack.
 /// Instead it uses the provided stacktrace to populate the exception trace,
-/// keeping its first `BACKTRACE_DEPTH` frames, as BEAM truncates it. The
-/// leading native BIF frame retains its arguments across compiler rethrows.
+/// keeping its first `BACKTRACE_DEPTH` frames, as BEAM truncates it. A
+/// list-valued third field is retained independently of the displayed arity.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_raise(
     ctx: *mut ProcessContext,
@@ -295,7 +292,6 @@ pub unsafe extern "C" fn nera_rt_raise(
     (*ctx).status = crate::process::STATUS_EXCEPTION;
     (*ctx).result = reason;
     (*ctx).exception_class = exception_class;
-    (*ctx).exception_bif_args = None;
 
     if !(*ctx).exception_trace_ptr.is_null() {
         let trace = &mut *((*ctx).exception_trace_ptr);
@@ -316,26 +312,22 @@ pub unsafe extern "C" fn nera_rt_raise(
                     } else {
                         ErlTerm::nil()
                     };
-                    let mut arity = third.as_small_int().unwrap_or(0) as u32;
-                    // Automatic rethrows round-trip the captured trace through
-                    // Erlang terms. Recognize only our leading BIF frame shape.
-                    if trace.is_empty()
-                        && exception_class == 1
-                        && header.arity() == 4
-                        && info.is_nil()
-                        && third.is_list()
-                        && table.resolve_name(mod_id) == Some("erlang")
-                    {
-                        if let Some(count) = proper_argument_count(third) {
-                            (*ctx).exception_bif_args = Some(third);
-                            arity = count;
-                        }
-                    }
-                    trace.push(StackFrame {
+                    let args = third.is_list().then_some(third);
+                    // A supplied list can exceed a callable arity. Bound the
+                    // diagnostic count without making it a test for retention.
+                    let arity = if let Some(args) = args {
+                        proper_argument_count(args).unwrap_or(0)
+                    } else {
+                        third.as_small_int().unwrap_or(0) as u32
+                    };
+                    let line = extract_line_from_info(info);
+                    trace.push(ExceptionFrame {
                         module: mod_id,
                         function: fun_id,
                         arity,
-                        line: extract_line_from_info(info),
+                        // Keep the existing line-zero fallback for arity frames.
+                        line: line.or(args.is_none().then_some(0)),
+                        args,
                     });
                 }
             }
@@ -364,7 +356,7 @@ unsafe fn proper_argument_count(mut args: ErlTerm) -> Option<u32> {
 /// # Safety
 /// The complete input term graph must be initialized, live and unmoved by GC
 /// until this call returns. Binary backing bytes must not be concurrently mutated.
-unsafe fn extract_line_from_info(info: ErlTerm) -> u32 {
+unsafe fn extract_line_from_info(info: ErlTerm) -> Option<u32> {
     let table = global_atom_table();
     let line_id = table.intern("line");
     let mut cursor = info;
@@ -377,14 +369,14 @@ unsafe fn extract_line_from_info(info: ErlTerm) -> u32 {
                 if header.subtype() == crate::term::BOXED_TUPLE && header.arity() == 2
                     && ErlTerm(*ptr.add(1)).as_atom_id() == Some(line_id) {
                         if let Some(n) = ErlTerm(*ptr.add(2)).as_small_int() {
-                            return n as u32;
+                            return Some(n as u32);
                         }
                     }
             }
             cursor = cell.tail;
         }
     }
-    0
+    None
 }
 
 /// Clear exception state: set status back to OK.
@@ -394,7 +386,6 @@ pub unsafe extern "C" fn nera_rt_clear_exception(ctx: *mut ProcessContext) {
         unsafe {
             (*ctx).status = crate::process::STATUS_OK;
             (*ctx).exception_class = 0;
-            (*ctx).exception_bif_args = None;
             if !(*ctx).exception_trace_ptr.is_null() {
                 (*(*ctx).exception_trace_ptr).clear();
             }
@@ -406,10 +397,10 @@ pub unsafe extern "C" fn nera_rt_clear_exception(ctx: *mut ProcessContext) {
 mod tests {
     use super::*;
     use crate::heap::ProcessHeap;
-    use crate::process::ProcessId;
+    use crate::process::{Process, ProcessId};
 
     #[test]
-    fn rethrow_does_not_retain_arguments_above_erlang_arity_limit() {
+    fn raise_preserves_arguments_above_the_diagnostic_arity_limit() {
         let atoms = global_atom_table();
         let mut heap = ProcessHeap::new();
         let mut frames = Vec::new();
@@ -420,7 +411,7 @@ mod tests {
             args = heap.alloc_cons(ErlTerm::small_int(value), args);
         }
         let oversized = heap.alloc_cons(ErlTerm::small_int(0), args);
-        for (supplied, expected) in [(args, args), (oversized, ErlTerm::small_int(0))] {
+        for (supplied, diagnostic_arity) in [(args, 255), (oversized, 0)] {
             let frame = heap.alloc_tuple(&[
                 ErlTerm::atom(atoms.intern("erlang")),
                 ErlTerm::atom(atoms.intern("element")),
@@ -444,10 +435,56 @@ mod tests {
                 let header = crate::term::BoxedHeader(*ptr);
                 assert_eq!(header.subtype(), crate::term::BOXED_TUPLE);
                 assert_eq!(header.arity(), 4);
-                super::super::compare::exact_equal(ErlTerm(*ptr.add(3)), expected)
+                super::super::compare::exact_equal(ErlTerm(*ptr.add(3)), supplied)
             };
-            assert!(matches_expected, "only argument lists of at most 255 items are retained");
+            assert!(matches_expected, "the diagnostic arity must not replace the supplied list");
+            assert_eq!(frames[0].arity, diagnostic_arity);
+        }
+    }
+
+    #[test]
+    fn supplied_trace_keeps_each_argument_root_through_moving_gc() {
+        let atoms = crate::atom_table::global_atom_table();
+        let atom = |name| ErlTerm::atom(atoms.intern(name));
+        for collect in [
+            Process::collect_garbage as unsafe fn(&mut Process),
+            Process::collect_garbage_full,
+        ] {
+            let mut proc = Process::new(ProcessId::new(1));
+            let header = proc.heap.alloc_tuple(&[atom("header"), ErlTerm::small_int(17)]);
+            let body = proc.heap.alloc_tuple(&[atom("body"), ErlTerm::small_int(42)]);
+            let first_args = proc.heap.alloc_cons(header, ErlTerm::nil());
+            let last_args = proc.heap.alloc_cons(body, ErlTerm::nil());
+            let first = proc.heap.alloc_tuple(&[atom("packet"), atom("decode"), first_args]);
+            let middle = proc.heap.alloc_tuple(&[
+                atom("packet"),
+                atom("route"),
+                ErlTerm::small_int(2),
+            ]);
+            let last = proc.heap.alloc_tuple(&[atom("erlang"), atom("hd"), last_args]);
+            let trace = proc.heap.alloc_cons(last, ErlTerm::nil());
+            let trace = proc.heap.alloc_cons(middle, trace);
+            let trace = proc.heap.alloc_cons(first, trace);
+            proc.context.heap_ptr = &raw mut proc.heap;
+            proc.context.exception_trace_ptr = &raw mut proc.exception_trace;
+            // SAFETY: the trace terms all belong to this exclusively owned heap.
+            unsafe {
+                nera_rt_raise(&mut proc.context, atom("error").0, atom("badarg").0, trace.0);
+            }
+            // SAFETY: no borrow is live and the pending trace owns the argument roots.
+            unsafe { collect(&mut proc) };
+            for (index, old) in [(0, first_args), (2, last_args)] {
+                let moved = proc.exception_trace[index].args.expect("retained frame arguments");
+                assert_ne!(moved, old, "frame {index} must point to the copied arguments");
+            }
+            proc.context.heap_ptr = &raw mut proc.heap;
+            proc.context.exception_trace_ptr = &raw mut proc.exception_trace;
+            // SAFETY: the collector updated the retained graphs and no GC runs during formatting.
+            let trace = unsafe { nera_rt_get_exception_stacktrace(&mut proc.context) };
+            assert_eq!(
+                unsafe { crate::bif::format_term(ErlTerm(trace)) },
+                "[{packet,decode,[{header,17}],[]},{packet,route,2,[{line,0}]},{erlang,hd,[{body,42}],[]}]",
+            );
         }
     }
 }
-

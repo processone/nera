@@ -4,7 +4,7 @@
 
 use crate::atom_table::global_atom_table;
 use crate::entry::global_function_table;
-use crate::process::{ProcessContext, StackFrame, BACKTRACE_DEPTH, STATUS_EXCEPTION};
+use crate::process::{ExceptionFrame, ProcessContext, BACKTRACE_DEPTH, STATUS_EXCEPTION};
 use crate::term::ErlTerm;
 use super::helpers::*;
 
@@ -120,13 +120,12 @@ unsafe fn with_tail_call_site<R>(
 
 /// # Safety
 /// The context must satisfy `capture_exception_trace` and still contain the
-/// popped MFA frame. `args` must be a live argument list on the process heap.
-unsafe fn capture_tail_bif_error(ctx: *mut ProcessContext, bif: StackFrame, args: ErlTerm) {
+/// popped MFA frame. The BIF arguments must be live on the process heap.
+unsafe fn capture_tail_bif_error(ctx: *mut ProcessContext, bif: ExceptionFrame) {
     unsafe { with_tail_call_site(ctx, true, || capture_exception_trace(ctx)) };
     if let Some(trace) = unsafe { (*ctx).exception_trace_ptr.as_mut() } {
         trace.truncate(BACKTRACE_DEPTH - 1);
         trace.insert(0, bif);
-        unsafe { (*ctx).exception_bif_args = Some(args) };
     }
 }
 
@@ -524,13 +523,13 @@ unsafe fn dispatch_apply(
             unsafe {
                 capture_tail_bif_error(
                     ctx,
-                    StackFrame {
+                    ExceptionFrame {
                         module: mod_id,
                         function: fun_id,
                         arity,
-                        line: 0,
+                        line: None,
+                        args: Some(ErlTerm(args)),
                     },
-                    ErlTerm(args),
                 );
             }
         }

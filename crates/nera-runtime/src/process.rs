@@ -1056,7 +1056,7 @@ pub const STATUS_IO_WAIT: ExecutionStatus = ExecutionStatus::IoWait;
 pub const STATUS_HIBERNATE: ExecutionStatus = ExecutionStatus::Hibernate;
 pub const STATUS_TAIL_CALL: ExecutionStatus = ExecutionStatus::TailCall;
 
-/// One stack frame entry for crash reporting.
+/// A call-stack frame with no references to Erlang heap terms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct StackFrame {
@@ -1065,6 +1065,39 @@ pub struct StackFrame {
     pub arity: u32,
     /// Source line number (1-based). 0 means unknown.
     pub line: u32,
+}
+
+/// A captured exception frame may retain an argument list on the process heap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExceptionFrame {
+    pub(crate) module: u32,
+    pub(crate) function: u32,
+    pub(crate) arity: u32,
+    pub(crate) line: Option<u32>,
+    pub(crate) args: Option<ErlTerm>,
+}
+
+impl From<StackFrame> for ExceptionFrame {
+    fn from(frame: StackFrame) -> Self {
+        Self {
+            module: frame.module,
+            function: frame.function,
+            arity: frame.arity,
+            line: Some(frame.line),
+            args: None,
+        }
+    }
+}
+
+impl From<ExceptionFrame> for StackFrame {
+    fn from(frame: ExceptionFrame) -> Self {
+        Self {
+            module: frame.module,
+            function: frame.function,
+            arity: frame.arity,
+            line: frame.line.unwrap_or(0),
+        }
+    }
 }
 
 /// Compact stack frame used by compiled code. Only stores a function
@@ -1128,9 +1161,9 @@ pub struct ProcessContext {
     /// Pointer to the process call stack (Vec<StackFrame>) maintained by
     /// runtime FFI hooks. Set by the scheduler before calling compiled code.
     pub stack_ptr: *mut Vec<StackFrame>,
-    /// Pointer to the captured exception trace (Vec<StackFrame>) used for
-    /// crash reporting. Set by the scheduler before calling compiled code.
-    pub exception_trace_ptr: *mut Vec<StackFrame>,
+    /// Pointer to the captured exception trace. Set by the scheduler before
+    /// calling compiled code.
+    pub exception_trace_ptr: *mut Vec<ExceptionFrame>,
     /// Pointer to the process dictionary (Vec<(ErlTerm, ErlTerm)>).
     /// Set by run_slice before calling compiled code so FFI functions
     /// can access the dictionary without re-locking the process Mutex.
@@ -1184,8 +1217,6 @@ pub struct ProcessContext {
     /// Number of compact frames at the last receive suspension. Only valid
     /// while status is `STATUS_RECEIVE_WAIT`, before another slice reuses them.
     pub(crate) receive_stack_depth: usize,
-    /// Actual arguments for the first frame of a captured BIF error.
-    pub(crate) exception_bif_args: Option<ErlTerm>,
 }
 
 /// ProcessContext field offsets (source of truth for codegen/runtime ABI).
@@ -1271,7 +1302,6 @@ impl ProcessContext {
             full_gc_requested: false,
             receive_timeout_invalid: false,
             receive_stack_depth: 0,
-            exception_bif_args: None,
         }
     }
 }
@@ -1342,7 +1372,7 @@ pub struct Process {
     pub compact_stack: Vec<CompactFrame>,
     /// Stack trace for the last raised exception, innermost (raising) frame first.
     /// Captures and traces supplied to erlang:raise/3 use the same order.
-    pub exception_trace: Vec<StackFrame>,
+    pub exception_trace: Vec<ExceptionFrame>,
     /// Long-lived OTP-oriented state (waiting reason, links, monitors,
     /// registration hooks, timer ownership).
     pub otp: OtpProcessState,
@@ -1574,18 +1604,13 @@ impl Process {
 
     fn push_result_gc_roots(&self, roots: &mut Vec<ErlTerm>) {
         roots.push(ErlTerm(self.context.result));
-        roots.extend(self.context.exception_bif_args);
-    }
-
-    fn clear_exception_trace(&mut self) {
-        self.exception_trace.clear();
-        self.context.exception_bif_args = None;
+        roots.extend(self.exception_trace.iter().filter_map(|frame| frame.args));
     }
 
     /// Perform garbage collection on this process's heap.
     ///
     /// Gathers all GC roots from:
-    ///   - `context.result` and any captured BIF arguments
+    ///   - `context.result` and argument lists in captured exception frames
     ///   - `initial_args` (entry-point arguments)
     ///   - `resume_continuations[].args` and `.saved_vars`
     ///   - `continuation.args` and `.saved_vars`
@@ -1815,7 +1840,7 @@ impl Process {
         self.initial_args.clear();
         self.resume_continuations.clear();
         self.compact_stack.clear();
-        self.clear_exception_trace();
+        self.exception_trace.clear();
         self.context = ProcessContext::new(self.id);
 
         let has_heap_roots = self.mailbox.messages().any(|term| !term.is_immediate())
@@ -1864,8 +1889,9 @@ impl Process {
         // --- Scatter updated roots back to their sources ---
 
         self.context.result = roots[0].0;
-        if let Some(args) = &mut self.context.exception_bif_args {
-            *args = roots[1];
+        let trace_args = self.exception_trace.iter_mut().filter_map(|frame| frame.args.as_mut());
+        for (args, root) in trace_args.zip(&roots[1..initial_args_start]) {
+            *args = *root;
         }
 
         // initial_args
@@ -1962,7 +1988,7 @@ impl Process {
             // call it, then continue returning or unwinding through outer
             // continuations until the stack is empty or execution suspends.
             let cont = self.resume_continuations.remove(0);
-            self.clear_exception_trace();
+            self.exception_trace.clear();
             self.context.reductions = self.reductions;
             self.context.status = STATUS_OK;
             self.context.heap_ptr = &mut self.heap as *mut ProcessHeap;
@@ -1970,7 +1996,7 @@ impl Process {
             self.context.heap_limit = std::ptr::null_mut();
             self.context.mailbox_ptr = &mut self.mailbox as *mut Mailbox;
             self.context.stack_ptr = std::ptr::null_mut();
-            self.context.exception_trace_ptr = &mut self.exception_trace as *mut Vec<StackFrame>;
+            self.context.exception_trace_ptr = &raw mut self.exception_trace;
             self.context.dict_ptr = &mut self.dictionary as *mut Vec<(ErlTerm, ErlTerm)>;
             self.context.otp_ptr = &mut self.otp as *mut OtpProcessState;
             self.context.runtime = crate::scheduler::global_scheduler()
@@ -2051,7 +2077,7 @@ impl Process {
                 self.initial_fn = None;
             }
         } else if let Some(cont) = self.continuation.take() {
-            self.clear_exception_trace();
+            self.exception_trace.clear();
             self.context.reductions = self.reductions;
             self.context.status = STATUS_OK;
             self.context.heap_ptr = &mut self.heap as *mut ProcessHeap;
@@ -2059,7 +2085,7 @@ impl Process {
             self.context.heap_limit = std::ptr::null_mut();
             self.context.mailbox_ptr = &mut self.mailbox as *mut Mailbox;
             self.context.stack_ptr = std::ptr::null_mut();
-            self.context.exception_trace_ptr = &mut self.exception_trace as *mut Vec<StackFrame>;
+            self.context.exception_trace_ptr = &raw mut self.exception_trace;
             self.context.dict_ptr = &mut self.dictionary as *mut Vec<(ErlTerm, ErlTerm)>;
             self.context.otp_ptr = &mut self.otp as *mut OtpProcessState;
             self.context.runtime = crate::scheduler::global_scheduler()
@@ -2095,7 +2121,7 @@ impl Process {
                 self.resume_continuations = new_conts;
             }
         } else if let Some(func) = self.initial_fn {
-            self.clear_exception_trace();
+            self.exception_trace.clear();
             self.context.reductions = self.reductions;
             self.context.status = STATUS_OK;
             self.context.heap_ptr = &mut self.heap as *mut ProcessHeap;
@@ -2103,7 +2129,7 @@ impl Process {
             self.context.heap_limit = std::ptr::null_mut();
             self.context.mailbox_ptr = &mut self.mailbox as *mut Mailbox;
             self.context.stack_ptr = std::ptr::null_mut();
-            self.context.exception_trace_ptr = &mut self.exception_trace as *mut Vec<StackFrame>;
+            self.context.exception_trace_ptr = &raw mut self.exception_trace;
             self.context.dict_ptr = &mut self.dictionary as *mut Vec<(ErlTerm, ErlTerm)>;
             self.context.otp_ptr = &mut self.otp as *mut OtpProcessState;
             self.context.runtime = crate::scheduler::global_scheduler()
@@ -3032,7 +3058,7 @@ mod tests {
             // SAFETY: the pending trace is the only root of the live argument
             // graph, and no compiled execution or heap borrow is active.
             unsafe { collect(&mut proc) };
-            let moved = proc.context.exception_bif_args.expect("pending BIF arguments");
+            let moved = proc.exception_trace[0].args.expect("pending BIF arguments");
             assert_ne!(moved, args, "the first collection must update the argument root");
 
             proc.context.heap_ptr = &raw mut proc.heap;
