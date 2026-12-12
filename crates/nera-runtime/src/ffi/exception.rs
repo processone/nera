@@ -245,7 +245,8 @@ pub unsafe extern "C" fn nera_rt_get_exception_stacktrace(ctx: *mut ProcessConte
 ///
 /// Unlike throw/error/exit, raise does NOT capture the current call stack.
 /// Instead it uses the provided stacktrace to populate the exception trace,
-/// keeping its first `BACKTRACE_DEPTH` frames, as BEAM truncates it.
+/// keeping its first `BACKTRACE_DEPTH` frames, as BEAM truncates it. The
+/// leading native BIF frame retains its arguments across compiler rethrows.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_raise(
     ctx: *mut ProcessContext,
@@ -296,8 +297,6 @@ pub unsafe extern "C" fn nera_rt_raise(
     (*ctx).exception_class = exception_class;
     (*ctx).exception_bif_args = None;
 
-    // Populate exception trace from the stacktrace list.
-    // Walk the list and extract {M, F, A, Info} tuples into StackFrame entries.
     if !(*ctx).exception_trace_ptr.is_null() {
         let trace = &mut *((*ctx).exception_trace_ptr);
         trace.clear();
@@ -306,24 +305,37 @@ pub unsafe extern "C" fn nera_rt_raise(
         while cursor.is_cons() && trace.len() < crate::process::BACKTRACE_DEPTH {
             let cell = &*cursor.as_cons_ptr().unwrap();
             let elem = cell.head;
-            // Try to extract {Module, Function, Arity, Info}
             if let Some(ptr) = elem.as_boxed_ptr() {
                 let header = crate::term::BoxedHeader(*ptr);
                 if header.subtype() == crate::term::BOXED_TUPLE && header.arity() >= 3 {
                     let mod_id = ErlTerm(*ptr.add(1)).as_atom_id().unwrap_or(0);
                     let fun_id = ErlTerm(*ptr.add(2)).as_atom_id().unwrap_or(0);
-                    let arity_val = ErlTerm(*ptr.add(3)).as_small_int().unwrap_or(0) as u32;
-                    // Extract line from Info (4th element) if present
-                    let line = if header.arity() >= 4 {
-                        extract_line_from_info(ErlTerm(*ptr.add(4)))
+                    let third = ErlTerm(*ptr.add(3));
+                    let info = if header.arity() >= 4 {
+                        ErlTerm(*ptr.add(4))
                     } else {
-                        0
+                        ErlTerm::nil()
                     };
+                    let mut arity = third.as_small_int().unwrap_or(0) as u32;
+                    // Automatic rethrows round-trip the captured trace through
+                    // Erlang terms. Recognize only our leading BIF frame shape.
+                    if trace.is_empty()
+                        && exception_class == 1
+                        && header.arity() == 4
+                        && info.is_nil()
+                        && third.is_list()
+                        && table.resolve_name(mod_id) == Some("erlang")
+                    {
+                        if let Some(count) = proper_argument_count(third) {
+                            (*ctx).exception_bif_args = Some(third);
+                            arity = count;
+                        }
+                    }
                     trace.push(StackFrame {
                         module: mod_id,
                         function: fun_id,
-                        arity: arity_val,
-                        line,
+                        arity,
+                        line: extract_line_from_info(info),
                     });
                 }
             }
@@ -332,6 +344,17 @@ pub unsafe extern "C" fn nera_rt_raise(
     }
 
     ErlTerm::nil().0
+}
+
+/// # Safety
+/// `args` must remain live and unmoved through the walk.
+unsafe fn proper_argument_count(mut args: ErlTerm) -> Option<u32> {
+    let mut count = 0u32;
+    while let Some(cell) = args.as_cons_ptr() {
+        count = count.checked_add(1)?;
+        args = unsafe { (*cell).tail };
+    }
+    args.is_nil().then_some(count)
 }
 
 /// Extract line number from a stacktrace info list.

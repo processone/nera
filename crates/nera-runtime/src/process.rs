@@ -2946,6 +2946,51 @@ mod tests {
     }
 
     #[test]
+    fn tail_bif_trace_retains_arguments_through_moving_gc() {
+        let atoms = crate::atom_table::global_atom_table();
+        for collect in [
+            Process::collect_garbage as unsafe fn(&mut Process),
+            Process::collect_garbage_full,
+        ] {
+            let mut proc = Process::new(ProcessId::new(1));
+            let packet = proc.heap.alloc_tuple(&[
+                ErlTerm::atom(atoms.intern("packet")),
+                ErlTerm::small_int(17),
+            ]);
+            let rest = proc.heap.alloc_cons(packet, ErlTerm::nil());
+            let args = proc.heap.alloc_cons(ErlTerm::small_int(3), rest);
+            proc.context.heap_ptr = &raw mut proc.heap;
+            proc.context.exception_trace_ptr = &raw mut proc.exception_trace;
+            proc.context.tail_call_mod = ErlTerm::atom(atoms.intern("erlang")).0;
+            proc.context.tail_call_fun = ErlTerm::atom(atoms.intern("element")).0;
+            proc.context.tail_call_kind = 1;
+            proc.context.tail_call_arg1 = args.0;
+            proc.context.status = STATUS_TAIL_CALL;
+            proc.trampoline_dispatch();
+            assert_eq!(proc.context.status, STATUS_EXCEPTION);
+            assert_eq!(proc.context.result, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0);
+
+            // Leave no other owner of the argument graph in the process.
+            proc.context.tail_call_arg1 = ErlTerm::nil().0;
+            // SAFETY: the pending trace is the only root of the live argument
+            // graph, and no compiled execution or heap borrow is active.
+            unsafe { collect(&mut proc) };
+            let moved = proc.context.exception_bif_args.expect("pending BIF arguments");
+            assert_ne!(moved, args, "the first collection must update the argument root");
+
+            proc.context.heap_ptr = &raw mut proc.heap;
+            proc.context.exception_trace_ptr = &raw mut proc.exception_trace;
+            // SAFETY: the context and its trace point at live owned storage,
+            // and the collector updated the graph before serialization.
+            let trace = unsafe { crate::ffi::nera_rt_get_exception_stacktrace(&mut proc.context) };
+            assert_eq!(
+                unsafe { crate::bif::format_term(ErlTerm(trace)) },
+                "[{erlang,element,[3,{packet,17}],[]}]",
+            );
+        }
+    }
+
+    #[test]
     fn mailbox_get_rejects_empty_and_preserves_valid_slots() {
         let mut mb = Mailbox::new();
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| mb.get(0))).is_err());

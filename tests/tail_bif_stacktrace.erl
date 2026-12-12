@@ -22,13 +22,30 @@ check_hd() ->
             ok = top(hd, [[]], from_hd, 1, Line, DownTrace)
     after 5000 -> error(missing_down)
     end,
-    ok.
+    check_rethrows(Line).
 
 from_hd(Input) ->
     List = input(Input),
     apply(erlang, hd, [List]).
 
 input(List) -> List.
+
+%% Cleanup and an unmatched catch must propagate the original BIF frame.
+check_rethrows(Line) ->
+    Input = {packet, 17},
+    Cleanup = capture(badarg, fun() -> with_cleanup(Input) end),
+    receive cleanup_completed -> ok after 0 -> error(missing_cleanup) end,
+    Unmatched = capture(badarg, fun() -> with_unmatched_catch(Input) end),
+    io:format("after cleanup: "),
+    ok = top(hd, [Input], from_hd, 1, Line, Cleanup),
+    io:format("after unmatched catch: "),
+    top(hd, [Input], from_hd, 1, Line, Unmatched).
+
+with_cleanup(Input) ->
+    try from_hd(Input) after self() ! cleanup_completed end.
+
+with_unmatched_catch(Input) ->
+    try from_hd(Input) catch error:badarith -> error(unexpected_badarith) end.
 
 deep(0, F) -> {result, F()};
 deep(N, F) -> {next, deep(N - 1, F)}.
