@@ -143,9 +143,10 @@ where
 /// Stack storage and the writable trace must be disjoint from each other and
 /// the context. A null context, trace, or legacy stack is supported.
 pub(super) unsafe fn capture_exception_trace(ctx: *mut ProcessContext) {
-    let Some(ctx) = (unsafe { ctx.as_ref() }) else {
+    let Some(ctx) = (unsafe { ctx.as_mut() }) else {
         return;
     };
+    ctx.exception_bif_args = None;
     let Some(trace) = (unsafe { ctx.exception_trace_ptr.as_mut() }) else {
         return;
     };
