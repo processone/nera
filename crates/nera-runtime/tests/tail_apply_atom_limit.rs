@@ -16,7 +16,8 @@ unsafe extern "C" {
         arities: *const u32,
         count: u32,
     );
-    fn nera_rt_get_exception_stacktrace(ctx: *mut ProcessContext) -> u64;
+    // The FFI borrows the runtime context through a pointer; its fields stay private to Rust.
+    fn nera_rt_get_exception_stacktrace(ctx: *mut std::ffi::c_void) -> u64;
 }
 
 const CALL_LINE: u32 = 12;
@@ -65,7 +66,7 @@ fn computed_tail_call_reports_badarg_at_atom_limit() {
     unsafe { process.run_slice() };
     assert_eq!(process.context.status, STATUS_EXCEPTION);
     assert_eq!(process.context.result, ErlTerm::atom(ATOM_BADARG).to_raw());
-    let trace = unsafe { nera_rt_get_exception_stacktrace(&raw mut process.context) };
+    let trace = unsafe { nera_rt_get_exception_stacktrace((&raw mut process.context).cast()) };
     assert_eq!(
         unsafe { format_term(ErlTerm::from_raw(trace)) },
         "[{erlang,apply,[42,hd,[[payload]]],[]},{tail_apply_atom_limit,from_remote,3,[{line,12}]}]",
