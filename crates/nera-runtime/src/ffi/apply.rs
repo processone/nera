@@ -2,7 +2,7 @@
 
 #![allow(unused_unsafe)]
 
-use crate::atom_table::global_atom_table;
+use crate::atom_table::{global_atom_table, ATOM_APPLY, ATOM_ERLANG};
 use crate::entry::global_function_table;
 use crate::process::{ExceptionFrame, ProcessContext, BACKTRACE_DEPTH, STATUS_EXCEPTION};
 use crate::term::ErlTerm;
@@ -139,14 +139,11 @@ unsafe fn raise_apply_badarg(
 ) -> u64 {
     let result = unsafe { with_tail_call_site(ctx, tail_mfa, || raise_badarg(ctx)) };
     if tail_mfa && !ctx.is_null() && !unsafe { (*ctx).exception_trace_ptr }.is_null() {
-        let atoms = global_atom_table();
-        let module = atoms.intern("erlang");
-        let function = atoms.intern("apply");
         // Wrap the operands without walking the rejected argument term again.
         let args = unsafe { with_ctx_heap(ctx, |heap| heap.alloc_list_from_slice(&operands)) };
         let frame = ExceptionFrame {
-            module,
-            function,
+            module: ATOM_ERLANG,
+            function: ATOM_APPLY,
             arity: 3,
             line: None,
             args: Some(args),
