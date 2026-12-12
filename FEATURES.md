@@ -905,8 +905,8 @@ to avoid unbounded atom creation at runtime.
 When a native `erlang` BIF or operator rejects its arguments in a tail
 `apply/3` or computed MFA call, the stacktrace starts with the BIF and actual
 arguments, then the Erlang call site and line. A tail call through an external
-fun also reports the BIF and actual arguments first, but omits the function
-that called the fun.
+fun also reports the BIF and actual arguments first, including built-ins such as
+`binary:part/3` and `maps:get/2`, but omits the function that called the fun.
 
 ## Compilation & Tooling
 

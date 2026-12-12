@@ -79,6 +79,48 @@ pub(super) enum ApplyMode {
     TailExternalFun,
 }
 
+/// The fallback also implements Erlang library functions in Rust. Only the
+/// native MFAs that OTP 29 treats as BIFs get new argument frames outside `erlang`.
+fn is_non_erlang_bif(module: Option<&str>, function: Option<&str>, arity: u32) -> bool {
+    matches!(
+        (module, function, arity),
+        (Some("atomics"), Some("info"), 1)
+            | (Some("atomics"), Some("get"), 2)
+            | (Some("atomics"), Some("add" | "add_get" | "exchange" | "put"), 3)
+            | (Some("atomics"), Some("compare_exchange"), 4)
+            | (
+                Some("binary"),
+                Some("copy" | "first" | "last" | "longest_common_prefix" | "referenced_byte_size"),
+                1,
+            )
+            | (Some("binary"), Some("at" | "copy" | "match" | "split"), 2)
+            | (Some("binary"), Some("match" | "part" | "split"), 3)
+            | (Some("ets"), Some("delete" | "first" | "info" | "last"), 1)
+            | (
+                Some("ets"),
+                Some("delete" | "info" | "insert" | "insert_new" | "lookup" | "member" | "new" | "next" | "prev"),
+                2,
+            )
+            | (Some("ets"), Some("give_away" | "update_counter" | "update_element"), 3)
+            | (Some("lists"), Some("member" | "reverse"), 2)
+            | (Some("lists"), Some("keyfind" | "keymember" | "keysearch"), 3)
+            | (Some("maps"), Some("from_list" | "keys" | "values"), 1)
+            | (
+                Some("maps"),
+                Some("find" | "from_keys" | "get" | "is_key" | "merge" | "remove" | "take"),
+                2,
+            )
+            | (Some("maps"), Some("put" | "update"), 3)
+            | (Some("math"), Some("exp" | "log" | "log10" | "sqrt"), 1)
+            | (Some("math"), Some("pow"), 2)
+            | (Some("os"), Some("getenv"), 1)
+            | (Some("persistent_term"), Some("info"), 0)
+            | (Some("persistent_term"), Some("erase" | "get"), 1)
+            | (Some("persistent_term"), Some("get" | "put"), 2)
+            | (Some("unicode"), Some("characters_to_binary" | "characters_to_list"), 2)
+    )
+}
+
 /// # Safety
 /// The context, stack and terms must obey the compiled call ABI. The
 /// compact slot at the cursor still holds the frame popped by the MFA caller.
@@ -533,12 +575,14 @@ pub(super) unsafe fn apply_impl(
 
     if let Some(val) = result {
         if !resolve
-            && mod_name.as_deref() == Some("erlang")
             && !ctx.is_null()
             && unsafe { (*ctx).status == STATUS_EXCEPTION && (*ctx).exception_class == 1 }
+            && (mod_name.as_deref() == Some("erlang")
+                || (!tail_mfa
+                    && is_non_erlang_bif(mod_name.as_deref(), fun_name.as_deref(), arity)))
         {
-            // On these native Erlang BIF error paths, no collection or compiled
-            // reentry has invalidated the argument list or the popped MFA slot.
+            // On these native BIF error paths, no collection or compiled reentry
+            // has invalidated the argument list or the popped MFA slot.
             unsafe {
                 with_tail_call_site(ctx, tail_mfa, || capture_exception_trace(ctx));
                 prepend_bif_frame(
