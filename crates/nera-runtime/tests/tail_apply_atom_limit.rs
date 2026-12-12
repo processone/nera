@@ -43,13 +43,14 @@ fn computed_tail_call_reports_badarg_at_atom_limit() {
     let atoms = global_atom_table();
     let module = atoms.intern("tail_apply_atom_limit");
     let caller = atoms.intern("from_remote");
+    // Native module_info registers erlang even with no standard library.
+    atoms.intern("erlang");
     let arity = 3;
     let hd = ErlTerm::atom(atoms.intern("hd"));
     let payload = ErlTerm::atom(atoms.intern("payload"));
     // SAFETY: each parallel array holds one initialized element and is copied by the call.
     unsafe { nera_rt_set_func_info_table(&module, &caller, &arity, 1) };
-    // Only the runtime can have registered the frame names; there is no stdlib
-    // and this caller registers only its own names and input atoms.
+    // The computed caller need not have mentioned apply or line before dispatch.
     for i in atoms.count()..ATOM_LIMIT as usize {
         assert!(atoms.try_intern(&format!("request_{i}")).is_some());
     }
@@ -63,10 +64,10 @@ fn computed_tail_call_reports_badarg_at_atom_limit() {
     // SAFETY: the exclusively owned process and its input graph stay live through both calls.
     unsafe { process.run_slice() };
     assert_eq!(process.context.status, STATUS_EXCEPTION);
-    assert_eq!(process.context.result, ErlTerm::atom(ATOM_BADARG).0);
+    assert_eq!(process.context.result, ErlTerm::atom(ATOM_BADARG).to_raw());
     let trace = unsafe { nera_rt_get_exception_stacktrace(&raw mut process.context) };
     assert_eq!(
-        unsafe { format_term(ErlTerm(trace)) },
+        unsafe { format_term(ErlTerm::from_raw(trace)) },
         "[{erlang,apply,[42,hd,[[payload]]],[]},{tail_apply_atom_limit,from_remote,3,[{line,12}]}]",
     );
 }
