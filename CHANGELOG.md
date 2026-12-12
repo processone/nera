@@ -2,6 +2,11 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Native `gen_server` casts succeed when the local name is unregistered
+
+- `gen_server:cast/2` discards the cast and returns `ok` for an unregistered
+  local name, as on BEAM. Nera's `{local, Name}` form behaves the same way.
+
 ## Self-monitoring and self-unlinking no longer block native processes
 
 - `monitor(process, self())` returns a fresh reference without installing a

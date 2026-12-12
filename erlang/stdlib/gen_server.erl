@@ -482,9 +482,12 @@ call(ServerRef, Request, Timeout, Args) ->
 
 %% cast/2 — asynchronous message.
 cast(ServerRef, Msg) ->
-    Pid = resolve_name(ServerRef),
-    Pid ! {'$gen_cast', Msg},
-    ok.
+    case resolve_name(ServerRef) of
+        undefined -> ok;
+        Pid ->
+            Pid ! {'$gen_cast', Msg},
+            ok
+    end.
 
 %% reply/2 — send a reply to a caller (used in handle_call or deferred).
 reply({Pid, Ref}, Reply) ->
