@@ -90,6 +90,10 @@ All notable milestones for the nera project are documented in this file.
   such as `hd/1` and the BIF rejects its arguments, the captured stacktrace
   starts with the BIF and the actual argument list, then the Erlang call site
   and line. Explicit raisers still do not add a BIF frame.
+- If a tail `apply/3` or computed MFA call rejects a non-atom module or
+  function, or an invalid argument list, the stacktrace starts with
+  `erlang:apply` and the rejected operands before the Erlang call site and
+  line. No target function is called.
 
 ## Message timers stop when their destination pid exits
 
