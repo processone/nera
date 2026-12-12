@@ -146,7 +146,6 @@ pub(super) unsafe fn capture_exception_trace(ctx: *mut ProcessContext) {
     let Some(ctx) = (unsafe { ctx.as_mut() }) else {
         return;
     };
-    ctx.exception_bif_args = None;
     let Some(trace) = (unsafe { ctx.exception_trace_ptr.as_mut() }) else {
         return;
     };
@@ -169,16 +168,16 @@ enum TraceFrames<'a> {
     Full(&'a [crate::process::StackFrame]),
 }
 
-fn fill_exception_trace(trace: &mut Vec<crate::process::StackFrame>, frames: TraceFrames<'_>) {
-    use crate::process::BACKTRACE_DEPTH;
+fn fill_exception_trace(trace: &mut Vec<crate::process::ExceptionFrame>, frames: TraceFrames<'_>) {
+    use crate::process::{ExceptionFrame, BACKTRACE_DEPTH};
     trace.clear();
     match frames {
-        TraceFrames::Full(frames) => {
-            trace.extend(frames.iter().rev().copied().take(BACKTRACE_DEPTH))
-        }
-        TraceFrames::Compact(frames) => {
-            trace.extend(compact_stacktrace(frames).take(BACKTRACE_DEPTH))
-        }
+        TraceFrames::Full(frames) => trace.extend(
+            frames.iter().rev().copied().take(BACKTRACE_DEPTH).map(ExceptionFrame::from),
+        ),
+        TraceFrames::Compact(frames) => trace.extend(
+            compact_stacktrace(frames).take(BACKTRACE_DEPTH).map(ExceptionFrame::from),
+        ),
     }
 }
 

@@ -1410,7 +1410,12 @@ fn snapshot_remote_process(
             .take(crate::process::BACKTRACE_DEPTH)
             .collect()
     } else {
-        proc.exception_trace.clone()
+        // The snapshot outlives the lock and only needs the MFA and line.
+        proc.exception_trace
+            .iter()
+            .copied()
+            .map(crate::process::StackFrame::from)
+            .collect()
     };
     Some(ProcInfoSnapshot {
         source_heap,

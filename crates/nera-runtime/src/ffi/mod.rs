@@ -92,7 +92,7 @@ pub(crate) use exception::nera_rt_get_exception_stacktrace;
 
 #[cfg(test)]
 mod tests {
-    use crate::process::{ProcessContext, STATUS_EXCEPTION, STATUS_OK};
+    use crate::process::{ExceptionFrame, ProcessContext, STATUS_EXCEPTION, STATUS_OK};
     use crate::term::ErlTerm;
     use super::exception::{nera_rt_stack_push, nera_rt_stack_pop, nera_rt_error, nera_rt_clear_exception};
 
@@ -146,7 +146,12 @@ mod tests {
 
         assert_eq!(ctx.status, STATUS_EXCEPTION);
         assert_eq!(ctx.result, reason);
-        assert_eq!(trace, stack.iter().rev().copied().collect::<Vec<_>>());
+        let frames: Vec<_> = trace.iter().map(|frame| (frame.module, frame.function)).collect();
+        let module_id = module.as_atom_id().unwrap();
+        assert_eq!(frames, [
+            (module_id, inner.as_atom_id().unwrap()),
+            (module_id, outer.as_atom_id().unwrap()),
+        ]);
 
         // SAFETY: ctx points to a valid ProcessContext with valid stack/trace pointers.
         unsafe {
@@ -161,7 +166,7 @@ mod tests {
     // heap_ptr is null → with_ctx_heap falls back to thread-local heap.
     // -----------------------------------------------------------------------
     fn make_test_ctx(stack: &mut Vec<crate::process::StackFrame>,
-                     trace: &mut Vec<crate::process::StackFrame>) -> ProcessContext {
+                     trace: &mut Vec<ExceptionFrame>) -> ProcessContext {
         let mut ctx = ProcessContext::new(crate::process::ProcessId::new(1));
         ctx.stack_ptr = stack;
         ctx.exception_trace_ptr = trace;
@@ -815,7 +820,7 @@ mod tests {
         assert_eq!(trace[0].module, table.intern("my_mod"));
         assert_eq!(trace[0].function, table.intern("my_fun"));
         assert_eq!(trace[0].arity, 2);
-        assert_eq!(trace[0].line, 42);
+        assert_eq!(trace[0].line, Some(42));
     }
 
     #[test]
@@ -855,9 +860,9 @@ mod tests {
 
         assert_eq!(trace.len(), 2);
         assert_eq!(trace[0].module, table.intern("mod_a"));
-        assert_eq!(trace[0].line, 10);
+        assert_eq!(trace[0].line, Some(10));
         assert_eq!(trace[1].module, table.intern("mod_b"));
-        assert_eq!(trace[1].line, 20);
+        assert_eq!(trace[1].line, Some(20));
     }
 
     #[test]
@@ -888,7 +893,7 @@ mod tests {
         assert_eq!(trace[0].module, table.intern("mod_c"));
         assert_eq!(trace[0].function, table.intern("fun_c"));
         assert_eq!(trace[0].arity, 1);
-        assert_eq!(trace[0].line, 0); // no info → line=0
+        assert_eq!(trace[0].line, Some(0));
     }
 
     // =======================================================================
