@@ -849,12 +849,7 @@ pub unsafe extern "C" fn nera_rt_monitor(ctx: *mut ProcessContext, type_term: u6
             let Some(entry) = sched.process_table.get(pid).map(|r| r.clone()) else {
                 return false;
             };
-            let mut proc = entry.lock_for_runtime();
-            if proc.status() == crate::process::ProcessStatus::Exited {
-                return false;
-            }
-            proc.otp.monitors_incoming.insert(mon_ref_id, self_pid);
-            true
+            entry.add_incoming_monitor(mon_ref_id, self_pid)
         });
 
         let ref_term = with_ctx_heap(ctx, |heap| {
@@ -976,7 +971,7 @@ unsafe fn remove_monitor(ctx: *mut ProcessContext, ref_id: crate::process::Monit
         if let Some(sched) = scheduler {
             let proc_arc = sched.process_table.get(&monitor.pid).map(|r| r.clone());
             if let Some(arc) = proc_arc {
-                arc.lock_for_runtime().otp.monitors_incoming.remove(&ref_id);
+                arc.remove_incoming_monitor(ref_id);
             }
         }
     });
@@ -1281,7 +1276,7 @@ unsafe fn gather_process_info_snapshot(
     let self_pid = if !ctx.is_null() { Some(unsafe { (*ctx).pid }) } else { None };
 
     if Some(target_pid) == self_pid {
-        // Self-query fast path: read from ctx pointers, no locks.
+        // The current worker already holds the caller's execution guard.
         let mailbox = unsafe { (*ctx).mailbox_ptr };
         let (msgs, mlen) = if !mailbox.is_null() {
             let mb = unsafe { &*mailbox };
@@ -1290,7 +1285,7 @@ unsafe fn gather_process_info_snapshot(
             (Vec::new(), 0)
         };
 
-        let (reg_name, links, monitors_out, monitored_by, trap_exit) = {
+        let (reg_name, links, monitors_out, trap_exit) = {
             let otp_ptr = unsafe { (*ctx).otp_ptr };
             if !otp_ptr.is_null() {
                 let otp = unsafe { &*otp_ptr };
@@ -1298,11 +1293,10 @@ unsafe fn gather_process_info_snapshot(
                     otp.registered_name,
                     otp.links.iter().copied().collect::<Vec<_>>(),
                     otp.monitors_outgoing.values().map(|monitor| monitor.object).collect(),
-                    otp.monitors_incoming.values().copied().collect::<Vec<_>>(),
                     otp.trap_exit,
                 )
             } else {
-                (None, vec![], vec![], vec![], false)
+                (None, vec![], vec![], false)
             }
         };
 
@@ -1339,11 +1333,19 @@ unsafe fn gather_process_info_snapshot(
         };
 
         let reductions = unsafe { (*ctx).reductions };
+        let (group_leader, monitored_by) = with_sched_from_ctx(ctx, |scheduler| {
+            scheduler
+                .and_then(|sched| sched.process_table.get(&target_pid).map(|p| p.clone()))
+                .map_or_else(
+                    || (target_pid, Vec::new()),
+                    |entry| (entry.group_leader(), entry.monitored_by()),
+                )
+        });
 
         return Ok(ProcInfoSnapshot {
             source_heap: None,
             low_priority: unsafe { (*ctx).otp_ptr.as_ref().is_some_and(|otp| otp.low_priority) },
-            group_leader: with_sched_from_ctx(ctx, |s| s.and_then(|s| s.process_table.get(&target_pid).map(|p| p.group_leader())).unwrap_or(target_pid)),
+            group_leader,
             registered_name: reg_name,
             message_queue_len: mlen,
             messages: msgs,
@@ -1359,8 +1361,7 @@ unsafe fn gather_process_info_snapshot(
         });
     }
 
-    // Other-process path: look up via the scheduler and capture everything
-    // under a single proc lock.
+    // Keep the other process's heap stable while taking the snapshot.
     with_sched_from_ctx(ctx, #[inline(always)] |scheduler| {
         let arc = scheduler
             .and_then(|sched| sched.process_table.get(&target_pid).map(|entry| entry.clone()))
@@ -1373,6 +1374,7 @@ unsafe fn gather_process_info_snapshot(
         let mut snapshot = snapshot_remote_process(&proc, copy_messages, copy_dictionary, copy_stacktrace)
             .ok_or(ProcessInfoUnavailable::Dead)?;
         snapshot.group_leader = arc.group_leader();
+        snapshot.monitored_by = arc.monitored_by();
         Ok(snapshot)
     })
 }
@@ -1429,7 +1431,7 @@ fn snapshot_remote_process(
         messages,
         links: proc.otp.links.iter().copied().collect(),
         monitors: proc.otp.monitors_outgoing.values().map(|monitor| monitor.object).collect(),
-        monitored_by: proc.otp.monitors_incoming.values().copied().collect(),
+        monitored_by: Vec::new(),
         trap_exit: proc.otp.trap_exit,
         status,
         reductions: proc.reductions,
@@ -1830,12 +1832,11 @@ pub unsafe extern "C" fn nera_rt_spawn_monitor_closure(
         // Create monitor ref
         let mon_ref_id = NEXT_REF_ID.fetch_add(1, Ordering::Relaxed);
 
-        // Register monitor: caller monitors the new process
-        process.otp.monitors_incoming.insert(mon_ref_id, self_pid);
+        let arc = std::sync::Arc::new(crate::process::ProcessEntry::new(process));
+        arc.add_incoming_monitor(mon_ref_id, self_pid);
         let otp = unsafe { &mut *(*ctx).otp_ptr };
         otp.monitors_outgoing.insert(mon_ref_id, OutgoingMonitor::by_pid(pid));
 
-        let arc = std::sync::Arc::new(crate::process::ProcessEntry::new(process));
         // Newly spawned processes inherit the caller's group leader.
         if !ctx.is_null() {
             if let Some(parent) = sched.process_table.get(&unsafe { (*ctx).pid }) {
@@ -1899,17 +1900,16 @@ pub unsafe extern "C" fn nera_rt_spawn_monitor(
         let Some(pid) = sched.try_next_pid() else {
             return super::helpers::raise_error(ctx, ErlTerm::atom(crate::atom_table::ATOM_SYSTEM_LIMIT).to_raw());
         };
-        let mut process = entry.into_process(pid);
+        let process = entry.into_process(pid);
 
         // Create monitor ref
         let mon_ref_id = NEXT_REF_ID.fetch_add(1, Ordering::Relaxed);
 
-        // Register monitor: caller monitors the new process
-        process.otp.monitors_incoming.insert(mon_ref_id, self_pid);
+        let arc = std::sync::Arc::new(crate::process::ProcessEntry::new(process));
+        arc.add_incoming_monitor(mon_ref_id, self_pid);
         let otp = unsafe { &mut *(*ctx).otp_ptr };
         otp.monitors_outgoing.insert(mon_ref_id, OutgoingMonitor::by_pid(pid));
 
-        let arc = std::sync::Arc::new(crate::process::ProcessEntry::new(process));
         // Newly spawned processes inherit the caller's group leader.
         if !ctx.is_null() {
             if let Some(parent) = sched.process_table.get(&unsafe { (*ctx).pid }) {
@@ -2124,10 +2124,10 @@ pub unsafe extern "C" fn nera_rt_spawn_opt_closure(
             otp.links.insert(pid);
         }
 
-        // Monitor
+        let arc = std::sync::Arc::new(crate::process::ProcessEntry::new(process));
         let mon_ref_id = if opts.monitor {
             let ref_id = NEXT_REF_ID.fetch_add(1, Ordering::Relaxed);
-            process.otp.monitors_incoming.insert(ref_id, self_pid);
+            arc.add_incoming_monitor(ref_id, self_pid);
             let otp = unsafe { &mut *(*ctx).otp_ptr };
             otp.monitors_outgoing.insert(ref_id, OutgoingMonitor::by_pid(pid));
             Some(ref_id)
@@ -2135,7 +2135,6 @@ pub unsafe extern "C" fn nera_rt_spawn_opt_closure(
             None
         };
 
-        let arc = std::sync::Arc::new(crate::process::ProcessEntry::new(process));
         // Newly spawned processes inherit the caller's group leader.
         if !ctx.is_null() {
             if let Some(parent) = sched.process_table.get(&unsafe { (*ctx).pid }) {
@@ -2262,10 +2261,10 @@ pub unsafe extern "C" fn nera_rt_spawn_opt(
             otp.links.insert(pid);
         }
 
-        // Monitor
+        let arc = std::sync::Arc::new(crate::process::ProcessEntry::new(process));
         let mon_ref_id = if opts.monitor {
             let ref_id = NEXT_REF_ID.fetch_add(1, Ordering::Relaxed);
-            process.otp.monitors_incoming.insert(ref_id, self_pid);
+            arc.add_incoming_monitor(ref_id, self_pid);
             let otp = unsafe { &mut *(*ctx).otp_ptr };
             otp.monitors_outgoing.insert(ref_id, OutgoingMonitor::by_pid(pid));
             Some(ref_id)
@@ -2273,7 +2272,6 @@ pub unsafe extern "C" fn nera_rt_spawn_opt(
             None
         };
 
-        let arc = std::sync::Arc::new(crate::process::ProcessEntry::new(process));
         // Newly spawned processes inherit the caller's group leader.
         if !ctx.is_null() {
             if let Some(parent) = sched.process_table.get(&unsafe { (*ctx).pid }) {
