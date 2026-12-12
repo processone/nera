@@ -531,8 +531,8 @@ impl ProcessGuard<'_> {
     }
 }
 
-/// Full mutable access is confined to scheduler, I/O and FFI execution scopes.
-/// It wraps the same owning guard and never acquires another lock.
+/// Wrapping the execution guard for mutable runtime access adds no lock.
+/// `publish_exit` holds the incoming-monitor lock through timer cancellation.
 #[must_use = "dropping the guard releases the process lock"]
 #[repr(transparent)]
 pub(crate) struct RuntimeProcessGuard<'a>(ProcessGuard<'a>);
