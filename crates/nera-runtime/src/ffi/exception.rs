@@ -106,8 +106,8 @@ pub unsafe extern "C" fn nera_rt_error(ctx: *mut ProcessContext, reason: u64) ->
 ///
 /// On BEAM, `args` (normally the current function's arguments, or `none`)
 /// replaces the arity in the top stacktrace frame, and any term is accepted.
-/// Nera's stack frames record only arities, so `args` is not kept; the class
-/// and reason are the same as on BEAM.
+/// Nera does not retain the explicit `args`; the class and reason are the
+/// same as on BEAM.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_error_2(ctx: *mut ProcessContext, reason: u64, _args: u64) -> u64 {
     unsafe { nera_rt_error(ctx, reason) }
@@ -116,8 +116,8 @@ pub unsafe extern "C" fn nera_rt_error_2(ctx: *mut ProcessContext, reason: u64, 
 /// `erlang:error/3`: raise an error exception with `reason`.
 ///
 /// Like OTP 29, accept arbitrary `args` and `options` without changing the
-/// class or reason. Nera's arity-only stack frames do not retain the arguments
-/// or the `error_info` metadata supplied in options.
+/// class or reason. Nera does not retain the explicit arguments or the
+/// `error_info` metadata supplied in options.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_error_3(
     ctx: *mut ProcessContext,
@@ -194,9 +194,8 @@ pub unsafe extern "C" fn nera_rt_get_exception_reason(ctx: *mut ProcessContext) 
     ErlTerm::nil().0
 }
 
-/// Get the exception stacktrace as an Erlang list of `{Module, Function, Arity, Info}` tuples.
-/// Each `Info` is `[{file, File}, {line, Line}]`.
-/// This matches the OTP stacktrace format.
+/// Build the captured stacktrace as `{Module, Function, ArityOrArgs, Info}`
+/// tuples. Erlang frames carry a line; a captured BIF frame has no source line.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_get_exception_stacktrace(ctx: *mut ProcessContext) -> u64 {
     if ctx.is_null() {
@@ -210,6 +209,7 @@ pub unsafe extern "C" fn nera_rt_get_exception_stacktrace(ctx: *mut ProcessConte
     if frames.is_empty() {
         return ErlTerm::nil().0;
     }
+    let bif_args = unsafe { (*ctx).exception_bif_args };
 
     with_ctx_heap(ctx, |heap| {
         let atom_table = global_atom_table();
@@ -217,19 +217,19 @@ pub unsafe extern "C" fn nera_rt_get_exception_stacktrace(ctx: *mut ProcessConte
 
         // Build list in reverse (last frame first on heap, then cons)
         let mut list = ErlTerm::nil();
-        for frame in frames.iter().rev() {
+        for (index, frame) in frames.iter().enumerate().rev() {
             let mod_atom = ErlTerm::atom(frame.module);
             let fun_atom = ErlTerm::atom(frame.function);
-            let arity_term = ErlTerm::small_int(frame.arity as i64);
-
-            // Info list: [{file, ""}, {line, Line}]
-            // We don't have file info in StackFrame, so just emit [{line, Line}]
-            let line_term = ErlTerm::small_int(frame.line as i64);
-            let line_tuple = heap.alloc_tuple(&[line_atom, line_term]);
-            let info_list = heap.alloc_cons(line_tuple, ErlTerm::nil());
-
-            // {Module, Function, Arity, Info}
-            let frame_tuple = heap.alloc_tuple(&[mod_atom, fun_atom, arity_term, info_list]);
+            let (arity_or_args, info) = match (index, bif_args) {
+                (0, Some(args)) => (args, ErlTerm::nil()),
+                _ => {
+                    let line_term = ErlTerm::small_int(frame.line as i64);
+                    let line_tuple = heap.alloc_tuple(&[line_atom, line_term]);
+                    let info = heap.alloc_cons(line_tuple, ErlTerm::nil());
+                    (ErlTerm::small_int(frame.arity as i64), info)
+                }
+            };
+            let frame_tuple = heap.alloc_tuple(&[mod_atom, fun_atom, arity_or_args, info]);
             list = heap.alloc_cons(frame_tuple, list);
         }
         list.0
@@ -294,6 +294,7 @@ pub unsafe extern "C" fn nera_rt_raise(
     (*ctx).status = crate::process::STATUS_EXCEPTION;
     (*ctx).result = reason;
     (*ctx).exception_class = exception_class;
+    (*ctx).exception_bif_args = None;
 
     // Populate exception trace from the stacktrace list.
     // Walk the list and extract {M, F, A, Info} tuples into StackFrame entries.
@@ -368,6 +369,7 @@ pub unsafe extern "C" fn nera_rt_clear_exception(ctx: *mut ProcessContext) {
         unsafe {
             (*ctx).status = crate::process::STATUS_OK;
             (*ctx).exception_class = 0;
+            (*ctx).exception_bif_args = None;
             if !(*ctx).exception_trace_ptr.is_null() {
                 (*(*ctx).exception_trace_ptr).clear();
             }

@@ -80,6 +80,10 @@ All notable milestones for the nera project are documented in this file.
   or `exit/1`, the captured stacktrace starts with the function that made
   the call and its call-site line, as on BEAM. Tail calls into compiled
   functions still omit the caller's frame.
+- If a tail-position `apply/3` or `M:F(...)` reaches a native `erlang` BIF
+  such as `hd/1` and the BIF rejects its arguments, the captured stacktrace
+  starts with the BIF and the actual argument list, then the Erlang call site
+  and line. Explicit raisers still do not add a BIF frame.
 
 ## Message timers stop when their destination pid exits
 
