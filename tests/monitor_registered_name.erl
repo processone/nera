@@ -30,6 +30,12 @@ test() ->
     true = is_reference(SelfTupleRef),
     false = erlang:demonitor(SelfRef, [info]),
     false = erlang:demonitor(SelfTupleRef, [info]),
+    receive
+        {'DOWN', Ref, Type, DownObject, Reason} when Ref =:= SelfRef; Ref =:= SelfTupleRef ->
+            error({unexpected_self_down, Type, DownObject, Reason})
+    after
+        0 -> ok
+    end,
     Worker ! stop,
     expect_down(ByName, Object, worker_stopped),
     expect_down(ByTuple, Object, worker_stopped),
