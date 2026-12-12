@@ -857,7 +857,8 @@ impl IoReactor {
             match crate::socket::try_recv(stream_handle) {
                 Ok(bytes) => {
                     self.deregister_fd(stream_handle);
-                    wake_process_with_result(pid, IoResult::OkBytes(bytes));
+                    let result = bytes.map_or(IoResult::Closed, IoResult::OkBytes);
+                    wake_process_with_result(pid, result);
                 }
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
                     self.pending.insert(token, PendingOp::Recv { pid, stream_handle, deadline });
