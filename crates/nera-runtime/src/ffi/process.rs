@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use crate::atom_table::global_atom_table;
+use crate::atom_table::{global_atom_table, ATOM_LINE};
 use crate::entry::global_function_table;
 use crate::heap::{FragmentHeap, MapPairs, ProcessHeap};
 use crate::message::{deep_copy_term, direct_copy_message};
@@ -1503,7 +1503,7 @@ fn build_process_info_value(
             list
         }
         "current_stacktrace" => {
-            let line_atom = ErlTerm::atom(atom_table.intern("line"));
+            let line_atom = ErlTerm::atom(ATOM_LINE);
             let mut list = ErlTerm::nil();
             for frame in snap.stacktrace.iter().rev() {
                 let line_tuple = heap.alloc_tuple(&[line_atom, ErlTerm::small_int(frame.line as i64)]);

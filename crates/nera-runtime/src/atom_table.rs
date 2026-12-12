@@ -70,14 +70,19 @@ pub const ATOM_INFINITY: u32 = 42;
 pub const ATOM_TIMEOUT_VALUE: u32 = 43;
 pub const ATOM_SYSTEM_LIMIT: u32 = 41;     // "system_limit"
 
+// Stacktrace capture and materialization must also work at the atom limit.
+pub const ATOM_APPLY: u32 = 44;
+pub const ATOM_ERLANG: u32 = 45;
+pub const ATOM_LINE: u32 = 46;
+
 /// Number of built-in atoms: they hold the indices below it.
-const BUILTIN_COUNT: usize = 44;
+const BUILTIN_COUNT: usize = 47;
 
 /// The built-in atoms that BEAM has before it loads a program, in the order
 /// of BEAM's atom table, read from a default Erlang/OTP 29 start. BEAM
 /// iterates the atom keys of a map of up to 32 keys in that order, so `false`
-/// comes before `true` and `error` before `ok`. BEAM compiles in the 29 up
-/// to `hibernate`; its preloaded modules create `enoent` and `emfile`, and a
+/// comes before `true` and `error` before `ok`. BEAM compiles in the atoms
+/// through `hibernate`; its preloaded modules create `enoent` and `emfile`, and a
 /// module loaded later during the start creates `enotconn`. The other
 /// built-ins have no stable place on BEAM: a module that names them creates
 /// them, in an order that depends on the program and on how BEAM is started.
@@ -90,15 +95,18 @@ const BEAM_BOOT_ORDER: &[u32] = &[
     ATOM_UNDEFINED,
     ATOM_DOWN,
     ATOM_EXIT_SIGNAL,
+    ATOM_APPLY,
     ATOM_BADARG,
     ATOM_BADARITH,
     ATOM_BADMATCH,
     ATOM_CLOSED,
     ATOM_EINVAL,
+    ATOM_ERLANG,
     ATOM_FULLSWEEP_AFTER,
     ATOM_FUNCTION_CLAUSE,
     ATOM_KILL,
     ATOM_KILLED,
+    ATOM_LINE,
     ATOM_MAX_HEAP_SIZE,
     ATOM_MESSAGE_QUEUE_LEN,
     ATOM_MIN_HEAP_SIZE,
@@ -370,6 +378,9 @@ impl AtomTable {
             "system_limit",    // 41
             "infinity",        // 42
             "timeout_value",   // 43
+            "apply",           // 44
+            "erlang",          // 45
+            "line",            // 46
         ];
         for name in &builtins {
             self.intern(name);

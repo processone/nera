@@ -2,7 +2,7 @@
 
 #![allow(unused_unsafe)]
 
-use crate::atom_table::global_atom_table;
+use crate::atom_table::{global_atom_table, ATOM_LINE};
 use crate::process::{ProcessContext, StackFrame};
 use crate::term::ErlTerm;
 use super::helpers::*;
@@ -212,8 +212,7 @@ pub unsafe extern "C" fn nera_rt_get_exception_stacktrace(ctx: *mut ProcessConte
     let bif_args = unsafe { (*ctx).exception_bif_args };
 
     with_ctx_heap(ctx, |heap| {
-        let atom_table = global_atom_table();
-        let line_atom = ErlTerm::atom(atom_table.intern("line"));
+        let line_atom = ErlTerm::atom(ATOM_LINE);
 
         // Build list in reverse (last frame first on heap, then cons)
         let mut list = ErlTerm::nil();
@@ -365,8 +364,6 @@ unsafe fn proper_argument_count(mut args: ErlTerm) -> Option<u32> {
 /// The complete input term graph must be initialized, live and unmoved by GC
 /// until this call returns. Binary backing bytes must not be concurrently mutated.
 unsafe fn extract_line_from_info(info: ErlTerm) -> u32 {
-    let table = global_atom_table();
-    let line_id = table.intern("line");
     let mut cursor = info;
     while cursor.is_cons() {
         unsafe {
@@ -375,7 +372,7 @@ unsafe fn extract_line_from_info(info: ErlTerm) -> u32 {
             if let Some(ptr) = cell.head.as_boxed_ptr() {
                 let header = crate::term::BoxedHeader(*ptr);
                 if header.subtype() == crate::term::BOXED_TUPLE && header.arity() == 2
-                    && ErlTerm(*ptr.add(1)).as_atom_id() == Some(line_id) {
+                    && ErlTerm(*ptr.add(1)).as_atom_id() == Some(ATOM_LINE) {
                         if let Some(n) = ErlTerm(*ptr.add(2)).as_small_int() {
                             return n as u32;
                         }

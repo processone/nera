@@ -2,7 +2,7 @@
 
 #![allow(unused_unsafe)]
 
-use crate::atom_table::global_atom_table;
+use crate::atom_table::{global_atom_table, ATOM_APPLY, ATOM_ERLANG};
 use crate::entry::global_function_table;
 use crate::process::{ProcessContext, StackFrame, BACKTRACE_DEPTH, STATUS_EXCEPTION};
 use crate::term::ErlTerm;
@@ -140,10 +140,9 @@ unsafe fn raise_apply_badarg(
 ) -> u64 {
     let result = unsafe { with_tail_call_site(ctx, tail_mfa, || raise_badarg(ctx)) };
     if tail_mfa && !ctx.is_null() && !unsafe { (*ctx).exception_trace_ptr }.is_null() {
-        let atoms = global_atom_table();
         let frame = StackFrame {
-            module: atoms.intern("erlang"),
-            function: atoms.intern("apply"),
+            module: ATOM_ERLANG,
+            function: ATOM_APPLY,
             arity: 3,
             line: 0,
         };
