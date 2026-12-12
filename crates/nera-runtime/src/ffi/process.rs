@@ -832,15 +832,14 @@ pub unsafe extern "C" fn nera_rt_monitor(ctx: *mut ProcessContext, type_term: u6
         let Some(sched) = scheduler else {
             return raise_badarg(ctx);
         };
-        // Drop the registry guard before locking a process: a running process
-        // can hold its own lock while changing its registered name.
+        // Bind a name once without holding the registry across the target's
+        // monitor lock, which may have to wait for exit cleanup.
         let target = match object {
             MonitorObject::Pid(pid) => Some(pid),
             MonitorObject::Name { name, .. } => sched.registered_names.read().get(&name).copied(),
         };
         if target == Some(self_pid) {
-            // BEAM does not register self-monitors. Looking up the target below
-            // would reacquire the lock the scheduler holds for the caller's slice.
+            // BEAM does not register self-monitors, even when resolved by name.
             return unsafe { super::misc::nera_rt_make_ref(ctx) };
         }
 
@@ -1225,12 +1224,9 @@ pub unsafe extern "C" fn nera_rt_registered(ctx: *mut ProcessContext) -> u64 {
 // process_info support
 // ---------------------------------------------------------------------------
 
-/// Snapshot of the introspectable state of a process at a single point in
-/// time. For other-process queries every field is captured under one lock;
-/// for self-queries the fields are read directly from the ProcessContext.
-///
-/// Remote messages and dictionary terms are copied under the process lock
-/// into an owned heap, so releasing the lock cannot invalidate the snapshot.
+/// Process info drawn from the execution state and the entry's monitor registry.
+/// Remote messages and dictionary terms are copied under the execution guard
+/// into an owned heap, so releasing the guard cannot invalidate the snapshot.
 /// Self-query terms already belong to the caller and need no copy.
 struct ProcInfoSnapshot {
     // Keep scalar snapshots compact; allocate an owner only for boxed term graphs.
@@ -1940,9 +1936,9 @@ pub unsafe extern "C" fn nera_rt_spawn_monitor(
 
 /// erlang:is_process_alive/1 — check if a process is alive.
 ///
-/// Exit signals can reach observers before the worker removes the process
-/// table entry. Observe the published exit state, as link/1 and monitor/2 do,
-/// so a process whose 'EXIT' or 'DOWN' has arrived is no longer alive.
+/// Read the published exit state: 'EXIT' or 'DOWN' can arrive before the
+/// worker removes the table entry. Monitor installation uses the incoming
+/// registry lock, which stays held from exit publication through the drain.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_is_process_alive(ctx: *mut ProcessContext, term: u64) -> u64 {
     let pid_id = match ErlTerm(term).as_pid_id() {

@@ -571,10 +571,18 @@ impl RuntimeProcessGuard<'_> {
         )
     }
 
-    /// Close installation and take all monitors under the same lock.
-    pub(crate) fn close_incoming_monitors(&mut self) -> HashMap<MonitorRef, ProcessId> {
-        debug_assert_eq!(self.status(), ProcessStatus::Exited);
-        self.0.entry.incoming_monitors.lock().take().unwrap_or_default()
+    pub(crate) fn publish_exit(
+        &mut self,
+        timer_wheel: &crate::timer::TimerWheel,
+    ) -> (bool, HashMap<MonitorRef, ProcessId>) {
+        let entry = self.0.entry;
+        let mut incoming = entry.incoming_monitors.lock();
+        let was_runnable = self.transition_exited();
+        // A monitor started after Exited must wait for timer cancellation and
+        // then report noproc. Timer delivery uses the inbox and atomic wake,
+        // so it does not need either of the locks held here.
+        timer_wheel.cancel_message_timers_for_destination(self.id);
+        (was_runnable, incoming.take().unwrap_or_default())
     }
 
     #[inline]

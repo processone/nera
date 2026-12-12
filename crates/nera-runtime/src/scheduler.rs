@@ -796,7 +796,7 @@ fn propagate_exit_signals(
             // wake owns a runnable slot even while the locked state is Waiting.
             // An unwoken wait has already released its slot.
             proc.exit_reason = Some(cascade_reason);
-            let (was_runnable, their_monitors) = publish_process_exit(&mut proc, timer_wheel);
+            let (was_runnable, their_monitors) = proc.publish_exit(timer_wheel);
 
             let their_links = std::mem::take(&mut proc.otp.links);
             let their_pid = *linked_pid;
@@ -904,18 +904,6 @@ fn propagate_exit_signals(
             }
         }
     }
-}
-
-fn publish_process_exit(
-    proc: &mut RuntimeProcessGuard<'_>,
-    timer_wheel: &TimerWheel,
-) -> (bool, HashMap<MonitorRef, ProcessId>) {
-    let was_runnable = proc.transition_exited();
-    // A monitor can report noproc once the incoming registry closes, so keep
-    // it open until timer cancellation completes. Installations before that
-    // point are drained and get the real exit reason.
-    timer_wheel.cancel_message_timers_for_destination(proc.id);
-    (was_runnable, proc.close_incoming_monitors())
 }
 
 /// Remove a process's registered name (if any) from the global registry.
@@ -1380,7 +1368,7 @@ fn worker_loop(
             if let Some(exit_reason) = unsafe { crate::process::process_exit_signals(&mut proc) } {
                 let pid = proc.id;
                 proc.exit_reason = Some(exit_reason);
-                let (_, monitors_in) = publish_process_exit(&mut proc, &timer_wheel);
+                let (_, monitors_in) = proc.publish_exit(&timer_wheel);
                 // Always decrement: any process picked from the work queue has a
                 // matching runnable_count slot (spawned, yielded, or woken via
                 // try_wake/try_wake_io).
@@ -1494,7 +1482,7 @@ fn worker_loop(
                     arity
                 );
                 proc.exit_reason = Some(crate::term::ErlTerm::atom(crate::atom_table::ATOM_BADARG));
-                let (_, monitors_in) = publish_process_exit(&mut proc, &timer_wheel);
+                let (_, monitors_in) = proc.publish_exit(&timer_wheel);
                 runnable_count.fetch_sub(1, Ordering::AcqRel);
                 let pid = proc.id;
                 let exit_reason = proc.exit_reason.unwrap();
@@ -1552,7 +1540,7 @@ fn worker_loop(
         // calling finish),
         // honour that immediately regardless of context.status.
         if proc.status() == ProcessStatus::Exited {
-            let (_, monitors_in) = publish_process_exit(&mut proc, &timer_wheel);
+            let (_, monitors_in) = proc.publish_exit(&timer_wheel);
             runnable_count.fetch_sub(1, Ordering::AcqRel);
             let pid = proc.id;
             let exit_reason = proc
@@ -1651,7 +1639,7 @@ fn worker_loop(
                         continue;
                     }
 
-                    let (_, monitors_in) = publish_process_exit(&mut proc, &timer_wheel);
+                    let (_, monitors_in) = proc.publish_exit(&timer_wheel);
                     runnable_count.fetch_sub(1, Ordering::AcqRel);
                     let pid = proc.id;
                     let exit_reason = crate::term::ErlTerm::atom(crate::atom_table::ATOM_NORMAL);
@@ -1800,7 +1788,7 @@ fn worker_loop(
                 } else {
                     exit_reason = crate::term::ErlTerm::atom(crate::atom_table::ATOM_NORMAL);
                 }
-                let (_, monitors_in) = publish_process_exit(&mut proc, &timer_wheel);
+                let (_, monitors_in) = proc.publish_exit(&timer_wheel);
                 runnable_count.fetch_sub(1, Ordering::AcqRel);
                 let pid = proc.id;
                 let links = std::mem::take(&mut proc.otp.links);
@@ -2118,6 +2106,62 @@ mod tests {
         );
     }
 
+    #[test]
+    fn published_exit_blocks_late_monitor_during_timer_cancellation() {
+        let scheduler = Scheduler::new(1);
+        let (pid, entry) = running_process(&scheduler);
+        let observer = scheduler.next_pid();
+        let (held, late) = (1, 2);
+        assert!(entry.add_incoming_monitor(held, observer));
+        let wheel = &scheduler.timer_wheel;
+        wheel.register_message_timer(
+            1,
+            Duration::ZERO,
+            crate::timer::MessageDelivery {
+                dest: pid,
+                message: crate::message::MessageFragment::Immediate(
+                    crate::message::ImmediateTerm::new(ErlTerm::atom(crate::atom_table::ATOM_OK)),
+                ),
+            },
+            Some(&entry),
+        );
+        thread::scope(|scope| {
+            let (firing, in_flight) = std::sync::mpsc::channel();
+            let (finish, release_timer) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                wheel.fire_due_message_timers(|_| {
+                    firing.send(()).unwrap();
+                    release_timer.recv().is_ok()
+                });
+            });
+            in_flight.recv_timeout(Duration::from_secs(5)).unwrap();
+            let exiting = scope.spawn(|| entry.lock_for_runtime().publish_exit(wheel));
+            // is_process_alive/1 reads this state, even while the exit waits on a fired timer.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while entry.published_status() != ASTATUS_EXITED {
+                assert!(Instant::now() < deadline, "the process did not publish its exit");
+                thread::yield_now();
+            }
+            let (calling, started) = std::sync::mpsc::channel();
+            let (done, completion) = std::sync::mpsc::channel();
+            let target = &entry;
+            scope.spawn(move || {
+                calling.send(()).unwrap();
+                done.send(target.add_incoming_monitor(late, observer)).unwrap();
+            });
+            started.recv_timeout(Duration::from_secs(5)).unwrap();
+            let during_cancel = completion.recv_timeout(Duration::from_secs(1));
+            finish.send(()).unwrap();
+            let installed = during_cancel.unwrap_or_else(|_| {
+                completion.recv_timeout(Duration::from_secs(5)).unwrap()
+            });
+            let (_, drained) = exiting.join().unwrap();
+            assert!(!installed, "a monitor attached after liveness reported exited");
+            assert_eq!(during_cancel, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+            assert_eq!(drained, HashMap::from([(held, observer)]));
+        });
+    }
+
     // demonitor/2 with flush removes only a 'DOWN' already delivered: a
     // monitor its owner removed must deliver none when the monitored process
     // exits, as on BEAM, or the stray 'DOWN' lands in the owner's mailbox
@@ -2432,7 +2476,7 @@ mod tests {
         // every exit path does, then sends its signals.
         let monitors_in = {
             let mut child = child.lock_for_runtime();
-            publish_process_exit(&mut child, &scheduler.timer_wheel).1
+            child.publish_exit(&scheduler.timer_wheel).1
         };
         propagate_exit_signals(
             child_pid,
