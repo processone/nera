@@ -2,7 +2,7 @@
 
 #![allow(unused_unsafe)]
 
-use crate::atom_table::global_atom_table;
+use crate::atom_table::{global_atom_table, ATOM_APPLY, ATOM_ERLANG};
 use crate::entry::global_function_table;
 use crate::process::{ExceptionFrame, ProcessContext, BACKTRACE_DEPTH, STATUS_EXCEPTION};
 use crate::term::ErlTerm;
@@ -119,14 +119,38 @@ unsafe fn with_tail_call_site<R>(
 }
 
 /// # Safety
-/// The context must satisfy `capture_exception_trace` and still contain the
-/// popped MFA frame. The BIF arguments must be live on the process heap.
-unsafe fn capture_tail_bif_error(ctx: *mut ProcessContext, bif: ExceptionFrame) {
-    unsafe { with_tail_call_site(ctx, true, || capture_exception_trace(ctx)) };
+/// The non-null context must satisfy `capture_exception_trace`'s access
+/// contract. The frame's arguments must be live on the process heap.
+unsafe fn prepend_bif_frame(ctx: *mut ProcessContext, bif: ExceptionFrame) {
     if let Some(trace) = unsafe { (*ctx).exception_trace_ptr.as_mut() } {
         trace.truncate(BACKTRACE_DEPTH - 1);
         trace.insert(0, bif);
     }
+}
+
+/// # Safety
+/// The context, operands and popped slot must satisfy `dispatch_apply`'s
+/// contract.
+#[cold]
+unsafe fn raise_apply_badarg(
+    ctx: *mut ProcessContext,
+    tail_mfa: bool,
+    operands: [ErlTerm; 3],
+) -> u64 {
+    let result = unsafe { with_tail_call_site(ctx, tail_mfa, || raise_badarg(ctx)) };
+    if tail_mfa && !ctx.is_null() && !unsafe { (*ctx).exception_trace_ptr }.is_null() {
+        // Wrap the operands without walking the rejected argument term again.
+        let args = unsafe { with_ctx_heap(ctx, |heap| heap.alloc_list_from_slice(&operands)) };
+        let frame = ExceptionFrame {
+            module: ATOM_ERLANG,
+            function: ATOM_APPLY,
+            arity: 3,
+            line: None,
+            args: Some(args),
+        };
+        unsafe { prepend_bif_frame(ctx, frame) };
+    }
+    result
 }
 
 /// # Safety
@@ -140,18 +164,14 @@ unsafe fn dispatch_apply(
     resolve: bool,
     tail_mfa: bool,
 ) -> u64 {
-    let mod_id = match ErlTerm(mod_atom).as_atom_id() {
-        Some(id) => id,
-        None => return raise_badarg(ctx),
-    };
-    let fun_id = match ErlTerm(fun_atom).as_atom_id() {
-        Some(id) => id,
-        None => return raise_badarg(ctx),
+    let operands = [ErlTerm(mod_atom), ErlTerm(fun_atom), ErlTerm(args)];
+    let (Some(mod_id), Some(fun_id)) = (operands[0].as_atom_id(), operands[1].as_atom_id()) else {
+        return unsafe { raise_apply_badarg(ctx, tail_mfa, operands) };
     };
 
     // Collect args from the Erlang list and count arity
     let Some(arg_terms) = (unsafe { proper_list_elements(args) }) else {
-        return raise_badarg(ctx);
+        return unsafe { raise_apply_badarg(ctx, tail_mfa, operands) };
     };
     let arity = arg_terms.len() as u32;
 
@@ -521,7 +541,8 @@ unsafe fn dispatch_apply(
             // These native Erlang BIFs do not collect or reenter compiled code.
             // The input list and the popped slot still belong to this call.
             unsafe {
-                capture_tail_bif_error(
+                with_tail_call_site(ctx, true, || capture_exception_trace(ctx));
+                prepend_bif_frame(
                     ctx,
                     ExceptionFrame {
                         module: mod_id,
