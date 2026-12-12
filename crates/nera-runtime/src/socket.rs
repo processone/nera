@@ -610,18 +610,17 @@ fn recv_into_with_packet(
     }
 }
 
-/// Try a non-blocking read from a stream. Returns data or WouldBlock.
+/// Try a non-blocking read from a stream. `None` represents clean EOF,
+/// distinct from socket errors (including `WouldBlock`).
 #[cfg(mio_supported)]
-pub fn try_recv(stream_handle: SocketHandle) -> io::Result<Vec<u8>> {
+pub fn try_recv(stream_handle: SocketHandle) -> io::Result<Option<Vec<u8>>> {
     let mut buf = vec![0u8; 4096];
-    match recv_into(stream_handle, &mut buf) {
-        Ok(0) => Err(io::Error::new(io::ErrorKind::ConnectionAborted, "closed")),
-        Ok(n) => {
-            buf.truncate(n);
-            Ok(buf)
-        }
-        Err(e) => Err(e),
+    let n = recv_into(stream_handle, &mut buf)?;
+    if n == 0 {
+        return Ok(None);
     }
+    buf.truncate(n);
+    Ok(Some(buf))
 }
 
 /// Try a non-blocking write to a stream. Returns bytes written or WouldBlock.

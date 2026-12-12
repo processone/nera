@@ -2,6 +2,12 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Raw passive TCP reads report clean peer close
+
+- On the reactor path, `gen_tcp:recv(Socket, 0)` returns `{error, closed}`
+  after a clean peer FIN, whether EOF is already readable or wakes a waiting
+  receive. TCP reset handling is unchanged.
+
 ## Native process monitors accept local registered names
 
 - `monitor(process, Name)` and `monitor(process, {Name, node()})` watch the

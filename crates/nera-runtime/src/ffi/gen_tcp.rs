@@ -695,13 +695,14 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
         #[cfg(mio_supported)]
         {
             match crate::socket::try_recv(handle) {
-                Ok(bytes) => {
+                Ok(Some(bytes)) => {
                     with_ctx_heap(ctx, |heap| {
                         let ok_atom = ErlTerm::atom(ATOM_OK);
                         let binary = heap.alloc_binary_auto(&bytes);
                         heap.alloc_tuple(&[ok_atom, binary]).0
                     })
                 }
+                Ok(None) => socket_error(ctx, ATOM_CLOSED),
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
                         return socket_error(ctx, global_atom_table().intern("timeout"));
