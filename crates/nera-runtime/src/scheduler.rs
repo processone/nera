@@ -854,22 +854,21 @@ fn propagate_exit_signals(
         // Remove from the owner's outgoing monitors. When demonitor/1,2 has
         // already removed it, the owner must get no 'DOWN', as on BEAM: the
         // owner may have flushed its mailbox and moved on.
-        if proc.otp.monitors_outgoing.remove(mon_ref).is_none() {
+        let Some(monitor) = proc.otp.monitors_outgoing.remove(mon_ref) else {
             continue;
-        }
+        };
 
         if proc.status() == ProcessStatus::Exited {
             continue;
         }
 
-        // Deliver {'DOWN', Ref, process, DeadPid, Reason} via lock-free inbox
-        // to preserve FIFO ordering with regular send_message calls.
+        // Deliver DOWN via the inbox to preserve FIFO with regular sends.
         let down_atom = ErlTerm::atom(ATOM_DOWN);
         let process_atom = ErlTerm::atom(ATOM_PROCESS);
         let mut frag_heap = FragmentHeap::new_with_capacity(16);
+        let object = monitor.object.term(|fields| frag_heap.alloc_tuple(fields));
         // SAFETY: the dying process remains in the table, exited and unmoving,
-        // until signal propagation completes; the PID is immediate.
-        let pid_copy = unsafe { frag_heap.copy_raw_term(dead_pid_term) };
+        // until signal propagation completes.
         let reason_copy = unsafe { frag_heap.copy_raw_term(exit_reason) };
 
         // Allocate a reference term for the monitor ref on the fragment heap
@@ -884,7 +883,7 @@ fn propagate_exit_signals(
         };
 
         let msg =
-            frag_heap.alloc_tuple(&[down_atom, ref_term, process_atom, pid_copy, reason_copy]);
+            frag_heap.alloc_tuple(&[down_atom, ref_term, process_atom, object, reason_copy]);
         // SAFETY: this root was built/copied entirely into the transferred heap.
         let fragment = unsafe { crate::message::MessageFragment::from_owned_heap(frag_heap, msg) };
         // Push while the owner is locked: a running owner holds its own lock,

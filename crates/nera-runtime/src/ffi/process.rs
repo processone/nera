@@ -9,7 +9,7 @@ use crate::atom_table::global_atom_table;
 use crate::entry::global_function_table;
 use crate::heap::{FragmentHeap, MapPairs, ProcessHeap};
 use crate::message::{deep_copy_term, direct_copy_message};
-use crate::process::{Process, ProcessContext, ProcessEntry};
+use crate::process::{MonitorObject, OutgoingMonitor, Process, ProcessContext, ProcessEntry};
 use crate::term::*;
 use super::helpers::*;
 
@@ -801,80 +801,88 @@ pub unsafe extern "C" fn nera_rt_unlink(ctx: *mut ProcessContext, pid_term: u64)
     })
 }
 
-/// `monitor(process, Pid)` — create a unidirectional monitor and return its reference.
+/// `monitor(process, Target)` accepts a pid, a local registered name, or `{Name, node()}`.
 /// A self-target returns a fresh reference without registering a monitor or sending `DOWN`.
-/// If the target doesn't exist, immediately delivers `{'DOWN', Ref, process, Pid, noproc}`.
+/// A missing target queues `{'DOWN', Ref, process, Object, noproc}` immediately.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_monitor(ctx: *mut ProcessContext, _type_term: u64, pid_term: u64) -> u64 {
-    use crate::term::{BoxedHeader, REFERENCE_ID_WORD_INDEX, REFERENCE_TOTAL_WORDS};
+pub unsafe extern "C" fn nera_rt_monitor(ctx: *mut ProcessContext, type_term: u64, item: u64) -> u64 {
+    use crate::atom_table::{ATOM_DOWN, ATOM_NOPROC, ATOM_PROCESS};
 
-    let target_pid = match ErlTerm(pid_term).as_pid_id() {
-        Some(id) => id,
-        None => return raise_badarg(ctx),
+    let item = ErlTerm(item).strip_external_bit();
+    let object = if let Some(pid) = item.as_pid_id() {
+        MonitorObject::Pid(pid)
+    } else if ErlTerm(type_term).strip_external_bit().as_atom_id() != Some(ATOM_PROCESS) {
+        return raise_badarg(ctx);
+    } else if let Some(name) = item.as_atom_id() {
+        MonitorObject::Name {
+            name,
+            node: super::misc::local_node_atom(),
+        }
+    } else {
+        let Some((name, node)) = name_node_pair(item)
+            .filter(|&(_, node)| super::misc::is_local_node(node))
+        else {
+            return raise_badarg(ctx);
+        };
+        MonitorObject::Name { name, node }
     };
 
     let self_pid = unsafe { (*ctx).pid };
-    if self_pid == target_pid {
-        // BEAM does not register self-monitors. Looking up the target below
-        // would reacquire the lock the scheduler holds for the caller's slice.
-        return unsafe { super::misc::nera_rt_make_ref(ctx) };
-    }
-
-    // Create a unique reference ID for this monitor
-    let mon_ref_id = NEXT_REF_ID.fetch_add(1, Ordering::Relaxed);
-
     with_sched_from_ctx(ctx, #[inline(always)] |scheduler| {
-        let sched = match scheduler {
-            Some(s) => s,
-            None => return raise_badarg(ctx),
+        let Some(sched) = scheduler else {
+            return raise_badarg(ctx);
         };
-
-        // Try to register in target
-        let target_alive = {
-            let proc_arc = sched.process_table.get(&target_pid).map(|r| r.clone());
-            match proc_arc {
-                Some(arc) => {
-                    let mut proc = arc.lock_for_runtime();
-                    if proc.status() == crate::process::ProcessStatus::Exited {
-                        false
-                    } else {
-                        proc.otp.monitors_incoming.insert(mon_ref_id, self_pid);
-                        true
-                    }
-                }
-                None => false,
-            }
+        // Drop the registry guard before locking a process: a running process
+        // can hold its own lock while changing its registered name.
+        let target = match object {
+            MonitorObject::Pid(pid) => Some(pid),
+            MonitorObject::Name { name, .. } => sched.registered_names.read().get(&name).copied(),
         };
-
-        // A locally queued noproc notification already ended this monitor.
-        if target_alive {
-            let otp = unsafe { &mut *(*ctx).otp_ptr };
-            otp.monitors_outgoing.insert(mon_ref_id, target_pid);
+        if target == Some(self_pid) {
+            // BEAM does not register self-monitors. Looking up the target below
+            // would reacquire the lock the scheduler holds for the caller's slice.
+            return unsafe { super::misc::nera_rt_make_ref(ctx) };
         }
 
-        // Allocate the reference term on caller's heap
+        let mon_ref_id = NEXT_REF_ID.fetch_add(1, Ordering::Relaxed);
+        let installed = target.filter(|pid| {
+            let Some(entry) = sched.process_table.get(pid).map(|r| r.clone()) else {
+                return false;
+            };
+            let mut proc = entry.lock_for_runtime();
+            if proc.status() == crate::process::ProcessStatus::Exited {
+                return false;
+            }
+            proc.otp.monitors_incoming.insert(mon_ref_id, self_pid);
+            true
+        });
+
         let ref_term = with_ctx_heap(ctx, |heap| {
             let ptr = heap.alloc_words(REFERENCE_TOTAL_WORDS);
             unsafe {
-                *ptr = BoxedHeader::new(crate::term::BoxedSubtype::Reference, 0).0;
+                *ptr = ReferenceKind::Ordinary.header().0;
                 *ptr.add(REFERENCE_ID_WORD_INDEX) = mon_ref_id;
             }
             ErlTerm::boxed_unchecked(ptr as *const u64)
         });
-
-        if !target_alive {
-            // Target already dead: deliver {'DOWN', Ref, process, Pid, noproc} immediately
-            let down_atom = ErlTerm::atom(crate::atom_table::ATOM_DOWN);
-            let process_atom = ErlTerm::atom(crate::atom_table::ATOM_PROCESS);
-            let pid_term = ErlTerm::pid(target_pid);
-            let noproc_atom = ErlTerm::atom(crate::atom_table::ATOM_NOPROC);
+        if let Some(pid) = installed {
+            let otp = unsafe { &mut *(*ctx).otp_ptr };
+            otp.monitors_outgoing
+                .insert(mon_ref_id, OutgoingMonitor { pid, object });
+        } else {
             let msg = with_ctx_heap(ctx, |heap| {
-                heap.alloc_tuple(&[down_atom, ref_term, process_atom, pid_term, noproc_atom])
+                let object_term = object.term(|fields| heap.alloc_tuple(fields));
+                heap.alloc_tuple(&[
+                    ErlTerm::atom(ATOM_DOWN),
+                    ref_term,
+                    ErlTerm::atom(ATOM_PROCESS),
+                    object_term,
+                    ErlTerm::atom(ATOM_NOPROC),
+                ])
             });
             let mailbox = unsafe { &mut *(*ctx).mailbox_ptr };
             mailbox.send(msg);
         }
-
         ref_term.0
     })
 }
@@ -960,13 +968,13 @@ unsafe fn monitor_ref_id(term: ErlTerm) -> Option<crate::process::MonitorRef> {
 #[inline]
 unsafe fn remove_monitor(ctx: *mut ProcessContext, ref_id: crate::process::MonitorRef) -> bool {
     let otp = &mut *(*ctx).otp_ptr;
-    let Some(target_pid) = otp.monitors_outgoing.remove(&ref_id) else {
+    let Some(monitor) = otp.monitors_outgoing.remove(&ref_id) else {
         return false;
     };
 
     with_sched_from_ctx(ctx, #[inline(always)] |scheduler| {
         if let Some(sched) = scheduler {
-            let proc_arc = sched.process_table.get(&target_pid).map(|r| r.clone());
+            let proc_arc = sched.process_table.get(&monitor.pid).map(|r| r.clone());
             if let Some(arc) = proc_arc {
                 arc.lock_for_runtime().otp.monitors_incoming.remove(&ref_id);
             }
@@ -1238,7 +1246,7 @@ struct ProcInfoSnapshot {
     message_queue_len: usize,
     messages: Vec<ErlTerm>,
     links: Vec<crate::process::ProcessId>,
-    monitors: Vec<crate::process::ProcessId>,
+    monitors: Vec<MonitorObject>,
     monitored_by: Vec<crate::process::ProcessId>,
     trap_exit: bool,
     status: &'static str,
@@ -1289,7 +1297,7 @@ unsafe fn gather_process_info_snapshot(
                 (
                     otp.registered_name,
                     otp.links.iter().copied().collect::<Vec<_>>(),
-                    otp.monitors_outgoing.values().copied().collect::<Vec<_>>(),
+                    otp.monitors_outgoing.values().map(|monitor| monitor.object).collect(),
                     otp.monitors_incoming.values().copied().collect::<Vec<_>>(),
                     otp.trap_exit,
                 )
@@ -1420,7 +1428,7 @@ fn snapshot_remote_process(
         message_queue_len: proc.mailbox.len(),
         messages,
         links: proc.otp.links.iter().copied().collect(),
-        monitors: proc.otp.monitors_outgoing.values().copied().collect(),
+        monitors: proc.otp.monitors_outgoing.values().map(|monitor| monitor.object).collect(),
         monitored_by: proc.otp.monitors_incoming.values().copied().collect(),
         trap_exit: proc.otp.trap_exit,
         status,
@@ -1462,11 +1470,11 @@ fn build_process_info_value(
             list
         }
         "monitors" => {
-            // OTP returns a list of `{process, Pid}` tuples.
             let mut list = ErlTerm::nil();
-            for &pid in snap.monitors.iter().rev() {
-                let t = heap.alloc_tuple(&[ErlTerm::atom(ATOM_PROCESS), ErlTerm::pid(pid)]);
-                list = heap.alloc_cons(t, list);
+            for &monitor in snap.monitors.iter().rev() {
+                let object = monitor.term(|fields| heap.alloc_tuple(fields));
+                let item = heap.alloc_tuple(&[ErlTerm::atom(ATOM_PROCESS), object]);
+                list = heap.alloc_cons(item, list);
             }
             list
         }
@@ -1825,7 +1833,7 @@ pub unsafe extern "C" fn nera_rt_spawn_monitor_closure(
         // Register monitor: caller monitors the new process
         process.otp.monitors_incoming.insert(mon_ref_id, self_pid);
         let otp = unsafe { &mut *(*ctx).otp_ptr };
-        otp.monitors_outgoing.insert(mon_ref_id, pid);
+        otp.monitors_outgoing.insert(mon_ref_id, OutgoingMonitor::by_pid(pid));
 
         let arc = std::sync::Arc::new(crate::process::ProcessEntry::new(process));
         // Newly spawned processes inherit the caller's group leader.
@@ -1899,7 +1907,7 @@ pub unsafe extern "C" fn nera_rt_spawn_monitor(
         // Register monitor: caller monitors the new process
         process.otp.monitors_incoming.insert(mon_ref_id, self_pid);
         let otp = unsafe { &mut *(*ctx).otp_ptr };
-        otp.monitors_outgoing.insert(mon_ref_id, pid);
+        otp.monitors_outgoing.insert(mon_ref_id, OutgoingMonitor::by_pid(pid));
 
         let arc = std::sync::Arc::new(crate::process::ProcessEntry::new(process));
         // Newly spawned processes inherit the caller's group leader.
@@ -2121,7 +2129,7 @@ pub unsafe extern "C" fn nera_rt_spawn_opt_closure(
             let ref_id = NEXT_REF_ID.fetch_add(1, Ordering::Relaxed);
             process.otp.monitors_incoming.insert(ref_id, self_pid);
             let otp = unsafe { &mut *(*ctx).otp_ptr };
-            otp.monitors_outgoing.insert(ref_id, pid);
+            otp.monitors_outgoing.insert(ref_id, OutgoingMonitor::by_pid(pid));
             Some(ref_id)
         } else {
             None
@@ -2259,7 +2267,7 @@ pub unsafe extern "C" fn nera_rt_spawn_opt(
             let ref_id = NEXT_REF_ID.fetch_add(1, Ordering::Relaxed);
             process.otp.monitors_incoming.insert(ref_id, self_pid);
             let otp = unsafe { &mut *(*ctx).otp_ptr };
-            otp.monitors_outgoing.insert(ref_id, pid);
+            otp.monitors_outgoing.insert(ref_id, OutgoingMonitor::by_pid(pid));
             Some(ref_id)
         } else {
             None

@@ -2,6 +2,12 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Native process monitors accept local registered names
+
+- `monitor(process, Name)` and `monitor(process, {Name, node()})` watch the
+  process registered under `Name`. Their `'DOWN'` messages report `{Name, node()}`
+  and use the reason `noproc` if no process is registered when the monitor starts.
+
 ## Native `gen_server` casts succeed when the local name is unregistered
 
 - `gen_server:cast/2` discards the cast and returns `ok` for an unregistered

@@ -874,6 +874,37 @@ pub type TimerId = u64;
 /// Atom ID used as a registered process name.
 pub type RegisteredName = u32;
 
+#[derive(Debug, Clone, Copy)]
+pub enum MonitorObject {
+    Pid(ProcessId),
+    Name { name: RegisteredName, node: u32 },
+}
+
+impl MonitorObject {
+    pub(crate) fn term(self, tuple: impl FnOnce(&[ErlTerm]) -> ErlTerm) -> ErlTerm {
+        match self {
+            Self::Pid(pid) => ErlTerm::pid(pid),
+            Self::Name { name, node } => tuple(&[ErlTerm::atom(name), ErlTerm::atom(node)]),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct OutgoingMonitor {
+    /// Demonitor the original process even if the name has since been rebound.
+    pub pid: ProcessId,
+    pub object: MonitorObject,
+}
+
+impl OutgoingMonitor {
+    pub(crate) fn by_pid(pid: ProcessId) -> Self {
+        Self {
+            pid,
+            object: MonitorObject::Pid(pid),
+        }
+    }
+}
+
 /// Why a process is currently in `ProcessStatus::Waiting`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WaitReason {
@@ -925,8 +956,8 @@ pub struct OtpProcessState {
     wait_reason: Option<WaitReason>,
     /// Bi-directional link peers (PIDs).
     pub links: HashSet<ProcessId>,
-    /// Outgoing monitors: ref -> target pid.
-    pub monitors_outgoing: HashMap<MonitorRef, ProcessId>,
+    /// Outgoing monitors: ref -> resolved target and reported object.
+    pub monitors_outgoing: HashMap<MonitorRef, OutgoingMonitor>,
     /// Incoming monitors: ref -> owner pid.
     pub monitors_incoming: HashMap<MonitorRef, ProcessId>,
     /// Optional registered name for this process (atom id).
@@ -1483,12 +1514,18 @@ impl Process {
         reference: MonitorRef,
         target: ProcessId,
     ) -> Option<ProcessId> {
-        self.otp.monitors_outgoing.insert(reference, target)
+        self.otp
+            .monitors_outgoing
+            .insert(reference, OutgoingMonitor::by_pid(target))
+            .map(|monitor| monitor.pid)
     }
 
     /// Remove an outgoing monitor by reference.
     pub fn remove_outgoing_monitor(&mut self, reference: MonitorRef) -> Option<ProcessId> {
-        self.otp.monitors_outgoing.remove(&reference)
+        self.otp
+            .monitors_outgoing
+            .remove(&reference)
+            .map(|monitor| monitor.pid)
     }
 
     /// Add an incoming monitor (another process monitors this process).
