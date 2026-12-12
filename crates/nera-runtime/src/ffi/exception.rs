@@ -349,12 +349,14 @@ pub unsafe extern "C" fn nera_rt_raise(
 /// # Safety
 /// `args` must remain live and unmoved through the walk.
 unsafe fn proper_argument_count(mut args: ErlTerm) -> Option<u32> {
-    let mut count = 0u32;
-    while let Some(cell) = args.as_cons_ptr() {
-        count = count.checked_add(1)?;
-        args = unsafe { (*cell).tail };
+    const MAX_ERLANG_ARITY: u32 = 255;
+    for count in 0..MAX_ERLANG_ARITY {
+        if args.is_nil() {
+            return Some(count);
+        }
+        args = unsafe { (*args.as_cons_ptr()?).tail };
     }
-    args.is_nil().then_some(count)
+    args.is_nil().then_some(MAX_ERLANG_ARITY)
 }
 
 /// Extract line number from a stacktrace info list.
@@ -396,6 +398,55 @@ pub unsafe extern "C" fn nera_rt_clear_exception(ctx: *mut ProcessContext) {
             if !(*ctx).exception_trace_ptr.is_null() {
                 (*(*ctx).exception_trace_ptr).clear();
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::heap::ProcessHeap;
+    use crate::process::ProcessId;
+
+    #[test]
+    fn rethrow_does_not_retain_arguments_above_erlang_arity_limit() {
+        let atoms = global_atom_table();
+        let mut heap = ProcessHeap::new();
+        let mut frames = Vec::new();
+        let mut ctx = ProcessContext::new(ProcessId::new(1));
+        ctx.exception_trace_ptr = &raw mut frames;
+        let mut args = ErlTerm::nil();
+        for value in (1..=255).rev() {
+            args = heap.alloc_cons(ErlTerm::small_int(value), args);
+        }
+        let oversized = heap.alloc_cons(ErlTerm::small_int(0), args);
+        for (supplied, expected) in [(args, args), (oversized, ErlTerm::small_int(0))] {
+            let frame = heap.alloc_tuple(&[
+                ErlTerm::atom(atoms.intern("erlang")),
+                ErlTerm::atom(atoms.intern("element")),
+                supplied,
+                ErlTerm::nil(),
+            ]);
+            let trace = heap.alloc_cons(frame, ErlTerm::nil());
+            ctx.heap_ptr = &raw mut heap;
+            // SAFETY: all trace terms are live on this exclusive heap; neither
+            // call runs GC before the serialized frame is read.
+            let matches_expected = unsafe {
+                nera_rt_raise(
+                    &mut ctx,
+                    ErlTerm::atom(atoms.intern("error")).0,
+                    ErlTerm::atom(crate::atom_table::ATOM_BADARG).0,
+                    trace.0,
+                );
+                let output = ErlTerm(nera_rt_get_exception_stacktrace(&mut ctx));
+                let frame = (*output.as_cons_ptr().expect("trace frame")).head;
+                let ptr = frame.as_boxed_ptr().expect("frame tuple");
+                let header = crate::term::BoxedHeader(*ptr);
+                assert_eq!(header.subtype(), crate::term::BOXED_TUPLE);
+                assert_eq!(header.arity(), 4);
+                super::super::compare::exact_equal(ErlTerm(*ptr.add(3)), expected)
+            };
+            assert!(matches_expected, "only argument lists of at most 255 items are retained");
         }
     }
 }
