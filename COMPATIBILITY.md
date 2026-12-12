@@ -83,6 +83,38 @@ mailbox sequences. This does not establish non-reactor mailbox behavior,
 passive line framing, or behavior when re-arming a still-open line socket
 with an already-buffered prefix.
 
+## Raw passive TCP peer FIN regression
+
+`tests/tcp_recv_fin.erl` checks a zero-timeout raw poll after the peer sends a
+clean FIN and `gen_tcp:recv(Socket, 0)` with a reader already waiting when the
+peer sends FIN. A poll uses the same immediate-read path as `recv/2` without
+racing asynchronous peer close into the waiting-reader path.
+
+On Linux x86-64, at main `f6a97aeed39ccdb5f9dcd3a1fee57d4308a2015b`,
+Nera returned `{error, econnaborted}` in both cases. With the fix, both
+return `{error, closed}`, matching Erlang/OTP 27.3.4.6 (ERTS 15.2.7.4) with
+both the `inet` and `socket` backends. Reproduce with Rust 1.100.0:
+
+```sh
+cargo build --release --locked -p nera-runtime
+cargo build --release --locked -p nera
+work=$(mktemp -d)
+./target/release/nera build tests/tcp_recv_fin.erl -j 1 -o "$work/tcp_recv_fin" -e tcp_recv_fin:test
+"$work/tcp_recv_fin"
+erlc -Wall -o "$work" tests/tcp_recv_fin.erl
+for backend in inet socket; do
+    erl -kernel inet_backend "$backend" -noshell -pa "$work" \
+        -eval 'ok = tcp_recv_fin:test(), halt().'
+done
+rm -rf "$work"
+```
+
+Compare the two receive results and the `tcp_recv_fin_ok` marker. The generic
+native suite skips this fixture; the Linux and macOS end-to-end jobs run it
+separately because it exercises the socket reactor. This comparison does not
+establish reset parity, automatic socket cleanup, or behavior on platforms
+without the reactor.
+
 ## Passive TCP line receive regression
 
 `tests/tcp_recv_line.erl` checks `gen_tcp:recv/2,3` with length zero on a
