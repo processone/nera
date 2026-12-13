@@ -5,10 +5,9 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
-from runner import external_workdir, sha, HERE, ROOT
+from runner import external_workdir, sha, staged_beam_source, HERE, ROOT
 
 GENERATORS = {'parse_qs_test_':24, 'parse_qs_identity_test_':5,
               'qs_test_':16, 'qs_identity_test_':5, 'urldecode_test_':7,
@@ -90,10 +89,13 @@ def main():
         r['otp_version']=require(['erl','-noshell','-eval','io:format("~s",[erlang:system_info(system_version)]),halt().'],'otp').strip()
         # Build using make, as prescribed upstream, with an additional focused target.
         build=work/'beam-source'
-        if build.exists(): shutil.rmtree(build)
-        shutil.copytree(upstream,build,ignore=shutil.ignore_patterns('.git'))
-        (build/'qs-validation.mk').write_text('qs-validation:\n\tmkdir -p qs-ebin\n\terlc -DTEST +\'{parse_transform,eunit_autoexport}\' -I include -o qs-ebin src/cow_qs.erl\n')
-        require(['make','-f','Makefile','-f','qs-validation.mk','qs-validation'],'beam-build',build)
+        with staged_beam_source(upstream, build) as tree:
+            (tree/'qs-validation.mk').write_text(
+                'qs-validation:\n'
+                '\tmkdir -p qs-ebin\n'
+                "\terlc -DTEST +'{parse_transform,eunit_autoexport}' -I include -o qs-ebin src/cow_qs.erl\n"
+            )
+            require(['make', '-f', 'Makefile', '-f', 'qs-validation.mk', 'qs-validation'], 'beam-build', tree)
         # Verify generator cardinalities in addition to EUnit's own total.
         check=','.join(f'{n}=length(cow_qs:{name}())' for name,n in GENERATORS.items())
         expr=check+',case eunit:test(cow_qs,[verbose]) of ok -> io:format("COW_QS_EUNIT_OK~n"),halt(0); _ -> halt(1) end.'

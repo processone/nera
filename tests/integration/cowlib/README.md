@@ -1747,7 +1747,7 @@ python3 tests/integration/cowlib/upstream_http.py \
   --upstream /tmp/cowlib-pristine \
   --proper /tmp/proper-1.5.0 \
   --nera ./target/release/nera \
-  --work-dir /tmp/nera-http-upstream --samples 100 --property-envelope closure
+  --work-dir '/tmp/nera HTTP upstream' --samples 100 --property-envelope closure
 python3 -m unittest discover -s tests/integration/cowlib -p 'test_*.py'
 ```
 
@@ -2907,7 +2907,7 @@ Reproduce with the same external pinned checkout prepared by `runner.py`:
 python3 tests/integration/cowlib/upstream.py \
   --upstream /tmp/nera-cowlib-validation/upstream \
   --nera /tmp/nera-cowlib-target/release/nera \
-  --work-dir /tmp/nera-cow-qs-upstream
+  --work-dir '/tmp/nera Cowlib QS upstream'
 python3 -m unittest discover -s tests/integration/cowlib -p 'test_*.py'
 ```
 
@@ -3002,14 +3002,16 @@ section is historical, not a statement that cow_qs is still blocked.
 
 Requires Python 3.9+, Git, Make, Erlang/OTP 29 (reference run: 29.0.5), a C
 linker and a freshly built Nera compiler with its matching runtime archive.
-Any GNU Make works, including the 3.81 that macOS ships. The runner builds
-the BEAM reference with Cowlib's own `make all` in a private temporary
-directory and keeps the result in `<work-dir>/beam-source`, so the work
-directory may contain spaces. The temporary directory's path (`TMPDIR`) must
-hold only letters, digits and `._+/-`, as the default on macOS and Linux does.
-That build discards the copy's shipped `ebin/cowlib.app`. Otherwise erlang.mk
-compiles only sources newer than it, and Make 3.81, which compares whole
-seconds, compiled nothing from a checkout made in the same second.
+The pinned build works with GNU Make 3.81, which macOS ships. `runner.py`,
+`upstream.py` and `upstream_http.py` run Make in a private temporary directory
+and keep the result in `<work-dir>/beam-source`, so the work directory may
+contain spaces. The temporary directory's path (`TMPDIR`) must hold only
+letters, digits and `._+/-`, as the default on macOS and Linux does.
+`runner.py` and `upstream_http.py` discard the copy's shipped `ebin/cowlib.app`
+before running Cowlib's own `make all`. Otherwise erlang.mk compiles only
+sources newer than it, and Make 3.81, which compares whole seconds, can compile
+nothing from a checkout made in the same second. `upstream.py` instead builds
+the original query-string tests with a separate Make target.
 From the Nera repository root:
 
 ```sh
