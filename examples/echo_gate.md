@@ -81,26 +81,26 @@ Run `echo_server:start/0` in a dedicated local Erlang process. Send
 requests stop asynchronously. Monitor the server process to observe normal
 completion. There is no network control protocol.
 
-The server closes the listener and wakes pending reads. It closes idle sockets
-that have not admitted output; a worker with admitted output checks for stop
-between bounded reads instead of closing its socket immediately. All workers
-share one 200 ms deadline. To avoid resetting a stream with queued output, a
-finishing worker discards input until peer FIN without echoing it. The server
-aborts any remaining sockets at the deadline, and a forced worker exit during
-drain reports interrupted output rather than success. Bytes not admitted before
-stop are not promised an echo; a peer that resets, does not finish writing, or
-cannot read by the deadline is not promised delivery.
+Accepted sockets have a separate owner that can abort a stalled connection if
+its worker or the server dies. During normal operation, passive reads stay
+parked without polling. A local stop closes the listener and wakes idle reads
+that have not admitted output. All other workers share one 200 ms deadline.
+During stop only, a worker discards unadmitted input without echoing it. The
+service closes after peer FIN or a 50 ms quiet period rather than requiring the
+peer to half-close. At the deadline the server aborts any remaining sockets.
+Peer resets and forced worker exits are not successful drains.
 
 The lifecycle driver uses only its disposable working directory for test
 commands. It kills workers during a pending receive and a pending send, checks
 that the original healthy client and a new connection still echo exactly, and
 checks for retained socket descriptors. A separate client applies TCP
 backpressure while an idle worker and the acceptor are waiting. The reader
-resumes after local stop and checks every admitted byte. Another case checks
-queued output after the worker has already returned to reading. Further cases
-check the measured cutoff of a stalled send and a worker killed during drain
-without crediting it as a successful drain. The driver tries to rebind as soon
-as the server exits, before polling descriptor counts, and verifies an exact
-echo. Separately, it kills the listener process with a client still connected
-and checks a fresh echo after immediate rebind. A crash never counts as an
-orderly stop. Each engine must print `echo_lifecycle_complete`.
+resumes after local stop and checks every admitted byte and clean EOF without
+sending FIN. Two cases check admitted output after the worker returns to
+reading, with and without unadmitted input. Further cases check the measured
+cutoff of a stalled send, a worker killed during drain, and peer resets during
+both a send and a parked read. The driver tries to rebind as soon as the server
+exits, before polling descriptor counts, and verifies an exact echo. After a
+separate crash, it records whether the first bind was busy and requires a bind
+within 150 ms. It checks descriptor recovery while the stalled peer is still
+open. Each engine must print `echo_lifecycle_complete`.

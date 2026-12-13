@@ -4,10 +4,10 @@ All notable milestones for the nera project are documented in this file.
 
 ## Passive TCP echo example supports bounded local stop
 
-- The server owns accepted sockets so a worker death closes only its
-  connection. A local stop closes the listener, wakes idle reads, and gives
-  in-flight echo output 200 ms before closing any
-  remaining connections. On Nera’s reactor path, local socket close now wakes a
+- A separate socket owner lets the server close just the failed worker’s
+  connection and releases stalled connections even if the server crashes.
+  A local stop closes the listener, wakes idle reads, and gives admitted echo
+  output up to 200 ms to drain. On Nera’s reactor path, socket close now wakes a
   pending raw zero-length receive with `{error, closed}`.
 - The Linux loopback gate checks an exact echo after both orderly stop and a
   separate crash, using the same port.

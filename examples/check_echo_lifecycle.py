@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import random
 import socket
+import struct
 import subprocess
 import tempfile
 import termios
@@ -15,8 +16,13 @@ from check_echo_gate import client, emit, end_stream, exchange, read_exact, requ
 
 DRAIN_MS = 200
 CUTOFF_JITTER_MS = 25
+CRASH_REBIND_MS = 150
 # Use position-sensitive data, so an exact prefix also detects dropped or repeated chunks.
 PAYLOAD = random.Random(4000).randbytes(8 * 1024 * 1024)
+
+
+class ListenerBusy(AssertionError):
+    pass
 
 
 class Driver:
@@ -36,7 +42,9 @@ class Driver:
                 if words and words[0] == marker:
                     return words[1:]
                 if marker == "started" and words and words[0] == "server_down":
-                    raise AssertionError(f"same-port bind failed: {' '.join(words[1:])}")
+                    if words[1] == "{listen_failed,eaddrinuse}":
+                        raise ListenerBusy("same-port bind failed: eaddrinuse")
+                    raise AssertionError(f"server exited before listening: {' '.join(words[1:])}")
             else:
                 require(self.process.poll() is None, f"driver exited while waiting for {marker}")
                 self.log.seek(offset)
@@ -127,11 +135,27 @@ def pressure(driver, sock):
     raise AssertionError(f"pending TCP send not observed after writing {sent} bytes")
 
 
-def restart(driver, payload):
-    driver.call("start", "started")
-    with driver.accept(socket.socket()) as sock:
+def restart(driver, payload, after_crash=False):
+    start = time.monotonic()
+    busy = 0
+    while True:
+        try:
+            driver.call("start", "started")
+            bound_ms = (time.monotonic() - start) * 1000
+            break
+        except ListenerBusy:
+            if not after_crash:
+                raise
+            busy += 1
+            require((time.monotonic() - start) * 1000 < CRASH_REBIND_MS,
+                    f"crashed listener still owns the port after {CRASH_REBIND_MS} ms")
+    if after_crash:
+        require(bound_ms <= CRASH_REBIND_MS, f"crash rebind took {bound_ms:.1f} ms")
+    with socket.socket() as sock:
+        driver.accept(sock)
         exchange(sock, payload)
         end_stream(sock)
+    return busy, bound_ms
 
 
 def worker_batch(driver, engine, trials, pending):
@@ -180,24 +204,27 @@ def stop_batch(driver, engine, trials, baseline, case):
     cutoffs = []
     drained_bytes = []
     result = {"drain": "drained", "warm_read_drain": "drained",
-              "drain_deadline": "deadline", "drain_interrupted": "interrupted"}[case]
+              "drain_deadline": "deadline", "drain_interrupted": "interrupted",
+              "drain_reset": "peer_reset", "warm_read_reset": "peer_reset",
+              "warm_quiet_drain": "drained"}[case]
     for trial in range(trials):
         driver.call("start", "started")
         with socket.socket() as idle, socket.socket() as sock:
             driver.accept(idle)
             driver.waiting_read()
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 32768)
+            # Saturate the server's output without putting megabytes of extra input
+            # behind the cooperative client's delayed reads.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 32768)
             driver.accept(sock)
-            warm = case == "warm_read_drain"
+            warm = case.startswith("warm_")
             in_flight = queued_output(driver, sock) if warm else pressure(driver, sock)
             phase, admitted = driver.call("stop", "stopping")
             admitted = int(admitted)
             require(phase == ("reading" if warm else "sending") and admitted >= in_flight > 0,
                     "stop did not see the expected I/O phase with admitted output")
-            if warm:
+            if case == "warm_read_drain":
                 sock.sendall(b"input past the local stop must not echo\x00")
-            if result != "interrupted":
-                sock.shutdown(socket.SHUT_WR)
             refused()
             require(idle.recv(1) == b"", "pending read did not wake on stop")
             if result == "drained":
@@ -206,6 +233,9 @@ def stop_batch(driver, engine, trials, baseline, case):
                 drained_bytes.append(admitted)
             elif result == "interrupted":
                 require(driver.call("kill-worker", "worker_down") == ["killed"], "worker did not die in drain")
+            elif result == "peer_reset":
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                sock.close()
             elapsed, cutoff = driver.finish_stop(result)
             exit_times.append(elapsed)
             if result == "deadline":
@@ -221,19 +251,29 @@ def stop_batch(driver, engine, trials, baseline, case):
 
 
 def crash_batch(driver, engine, trials, baseline):
+    first_bind_busy = 0
+    rebind_times = []
     for trial in range(trials):
         driver.call("start", "started")
-        with driver.accept(socket.socket()) as sock:
-            exchange(sock, b"connection before crash\xff")
+        with socket.socket() as idle, socket.socket() as stalled:
+            driver.accept(idle)
+            exchange(idle, b"connection before crash\xff")
             driver.waiting_read()
+            stalled.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 32768)
+            driver.accept(stalled)
+            pressure(driver, stalled)
             reason, result, _, _ = driver.call("crash", "server_down")
             require((reason, result) == ("killed", "crashed"), "crash was not separate from orderly stop")
-            restart(driver, b"same port after crash\xff" + trial.to_bytes(4, "big"))
-            require(sock.recv(1) == b"", "crashed listener left its worker socket open")
-        driver.call("stop", "stopping")
-        driver.finish_stop("drained")
-        driver.returned_to(baseline)
-    emit(engine=engine, case="restart_after_crash", trials=trials, exact_replies=trials, fd_delta=0)
+            busy, elapsed = restart(driver, b"same port after crash\xff" + trial.to_bytes(4, "big"), after_crash=True)
+            first_bind_busy += bool(busy)
+            rebind_times.append(elapsed)
+            require(idle.recv(1) == b"", "crashed listener left its idle worker socket open")
+            driver.call("stop", "stopping")
+            driver.finish_stop("drained")
+            driver.returned_to(baseline)
+    emit(engine=engine, case="restart_after_crash", trials=trials, exact_replies=trials,
+         first_bind_busy=first_bind_busy, max_rebind_ms=round(max(rebind_times), 1),
+         stalled_peer_open_at_fd_check=True, fd_delta=0)
 
 
 def lifecycle(engine, command, work: Path, env, trials):
@@ -249,7 +289,8 @@ def lifecycle(engine, command, work: Path, env, trials):
                 driver.returned_to(baseline)
                 worker_batch(driver, engine, trials, pending="send")
                 driver.returned_to(baseline)
-                for case in ("drain", "warm_read_drain", "drain_deadline", "drain_interrupted"):
+                for case in ("drain", "warm_read_drain", "warm_quiet_drain", "drain_deadline",
+                         "drain_interrupted", "drain_reset", "warm_read_reset"):
                     stop_batch(driver, engine, trials, baseline, case)
                 crash_batch(driver, engine, trials, baseline)
                 driver.call("finish", "echo_lifecycle_complete")

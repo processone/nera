@@ -20,6 +20,7 @@ SOURCE = Path(__file__).with_name("echo_server.erl").resolve()
 TRIALS = 100
 TIMEOUT = 3
 RUN_DEADLINE = 90
+LIFECYCLE_TRIAL_BUDGET = 5
 NETNS = Path("/proc/self/ns/net")
 READY = b"Listening on port 4000\n"
 
@@ -218,10 +219,11 @@ def main():
         # SIGTERM can arrive before Popen returns ownership of the new group.
         if cancelled:
             stop_worker()
+        deadline = RUN_DEADLINE + args.lifecycle_trials * LIFECYCLE_TRIAL_BUDGET
         try:
-            status = proc.wait(timeout=RUN_DEADLINE)
+            status = proc.wait(timeout=deadline)
         except subprocess.TimeoutExpired:
-            print(f"echo gate exceeded its {RUN_DEADLINE}-second deadline", file=sys.stderr)
+            print(f"echo gate exceeded its {deadline}-second deadline", file=sys.stderr)
             status = 124
         finally:
             stop_worker()
