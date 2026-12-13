@@ -2,6 +2,11 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Passive TCP echo example releases reset connections
+
+- Each connection worker takes ownership before reading and closes its socket
+  when a receive or send ends the connection.
+
 ## PropEr properties resolve Erlang types in native builds
 
 - Compile supported Erlang types and aliases into native module metadata so

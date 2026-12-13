@@ -1,4 +1,4 @@
-# Passive TCP echo baseline
+# Passive TCP echo reset cleanup
 
 The only Gate 1 service is [`echo_server.erl`](echo_server.erl): one stateless
 raw binary TCP listener, with explicit passive reads and no external application
@@ -6,7 +6,7 @@ dependencies or timed `gen_server` calls. It listens on port 4000. Run it only
 in a disposable network namespace for this check; the example does not limit
 its bind address to loopback. This baseline does not qualify Nera for deployment.
 
-## Reproduce the baseline
+## Check the echo service
 
 Use Linux x86-64, Python 3.11 or later, `unshare`, `ip`, and Erlang/OTP
 **27.3.4.6** with **ERTS 15.2.7.4**. Use OTP's default `inet` TCP backend; the
@@ -34,16 +34,22 @@ match solely because they have the same length. It checks EOF with no extra
 bytes after clean half-closes. TCP does not preserve write boundaries; the test
 does not require the server to read a given number of segments.
 
-Each fault batch starts a fresh listener. The client checks all 100 replies,
-then reads EOF for each half-close or closes abortively using zero-linger for
-each reset. The probe counts `socket:[…]` entries under the listener process's
-`/proc/<pid>/fd` before the batch and one second after the last client closes.
-Absolute counts can differ between engines; compare the delta within each
-process. Both engines must return to baseline after half-closes. The **pre-fix**
-expectation is zero extra descriptors on BEAM and 100 on Nera after 100 resets.
-That last result reproduces the failure, not a passing cleanup gate. Use
-`--nera-reset-delta 0` to require cleanup on Nera after the fix. Each engine must
-print `echo_gate_complete` after its expected observations.
+The acceptor transfers each accepted socket to a worker before the worker
+starts reading it. The worker closes the socket on terminal receive or send
+results. An expired finite receive is not terminal; the service itself waits
+indefinitely when idle.
+
+Each fault batch starts a fresh listener and keeps one healthy connection
+open throughout. The client checks all 100 replies, then reads EOF for each
+half-close or closes abortively using zero-linger for each reset. The probe
+counts `socket:[…]` entries under the listener process's `/proc/<pid>/fd`
+before the batch and one second after the last fault client closes. Absolute
+counts can differ between engines; the delta must be zero on both. The probe
+then verifies another echo on the healthy connection and on a newly accepted
+one. Each engine must print `echo_gate_complete`.
+
+The `--nera-reset-delta 100` override is only for reproducing the descriptor
+leak with the old service, not for passing this check.
 
 The initial Linux x86-64 run (WSL2, Nera runtime/compiler from
 `b87ab00af55a2c37d76a1ffd6aa540892a2ed1e2`) measured:
