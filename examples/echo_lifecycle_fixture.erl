@@ -34,9 +34,11 @@ loop(State) ->
         {echo, _, {started, Acceptor}} ->
             io:format("started~n", []),
             loop(State#{acceptor => Acceptor});
-        {echo, _, {worker, Worker}} ->
+        {echo, _, {worker, _, _}} when is_map_key(stop_started, State) ->
+            erlang:error(accepted_after_local_stop);
+        {echo, _, {worker, Worker, Sock}} ->
             io:format("worker~n", []),
-            loop(State#{worker => Worker, phase => reading, bytes => 0});
+            loop(State#{worker => Worker, socket => Sock, phase => reading, bytes => 0});
         {echo, _, {sending, Worker, Bytes}} ->
             case State of
                 #{worker := Worker, bytes := Total} ->
@@ -88,6 +90,18 @@ command(
     State = #{acceptor := Acceptor, worker := Worker, phase := Phase, bytes := Bytes}
 ) ->
     io:format("state ~p ~p ~p ~p~n", [wait_kind(Acceptor), wait_kind(Worker), Phase, Bytes]),
+    loop(State);
+command(<<"limit-driver-buffer">>, State = #{socket := Sock}) ->
+    ok =
+        erlang:apply(inet, setopts, [
+            Sock,
+            [{sndbuf, 4096}, {high_watermark, 1048576}, {low_watermark, 524288}]
+        ]),
+    io:format("driver_buffer_limited~n", []),
+    loop(State);
+command(<<"driver-backlog">>, State = #{socket := Sock}) ->
+    {ok, [{send_pend, Pending}]} = erlang:apply(inet, getstat, [Sock, [send_pend]]),
+    io:format("driver_backlog ~p~n", [Pending]),
     loop(State);
 command(<<"kill-worker">>, State = #{worker := Worker}) ->
     Ref = monitor(process, Worker),

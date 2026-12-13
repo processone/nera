@@ -80,7 +80,7 @@ serve(Listener, Acceptor, Owner, Workers, Observer) ->
             Server = self(),
             Worker = spawn_link(fun () -> await_socket(Server)
                     end),
-            notify(Observer, {worker, Worker}),
+            notify(Observer, {worker, Worker, Sock}),
             Acceptor ! {handoff, Worker},
             serve(Listener, Acceptor, Owner, Workers#{Worker => {Sock, reading}}, Observer);
         {send_echo, Worker, Bytes} ->
@@ -135,11 +135,19 @@ drain(Acceptor, Owner, Workers, Deadline, Result) ->
                 {close_quiet, Worker} ->
                     case Workers of
                         #{Worker := {Sock, reading_warm}} ->
-                            gen_tcp:close(Sock),
-                            Worker ! stop;
-                        _ -> ok
-                    end,
-                    drain(Acceptor, Owner, Workers, Deadline, Result);
+                            %% inet close can wait for driver output; the server must keep the deadline.
+                            Closer = spawn_link(fun () ->
+                                        gen_tcp:close(Sock),
+                                        Worker ! stop
+                                    end),
+                            Closing =
+                                Workers#{
+                                    Worker := {Sock, closing_read},
+                                    Closer => {Sock, closing_socket}
+                                },
+                            drain(Acceptor, Owner, Closing, Deadline, Result);
+                        _ -> drain(Acceptor, Owner, Workers, Deadline, Result)
+                    end;
                 {read_next, Worker} ->
                     Worker ! {finish, Deadline},
                     drain(Acceptor, Owner, Workers, Deadline, Result);
@@ -172,12 +180,15 @@ expire(Workers) ->
     {deadline, erlang:monotonic_time(millisecond)}.
 
 worker_exited(Worker, Reason, Owner, Workers) ->
-    #{Worker := {Sock, _}} = Workers,
+    #{Worker := {Sock, Phase}} = Workers,
     case Reason of
         normal -> ok;
         _ -> abort_socket(Sock)
     end,
-    Owner ! {forget, Sock},
+    case Phase of
+        closing_read -> ok;
+        _ -> Owner ! {forget, Sock}
+    end,
     maps:remove(Worker, Workers).
 
 %% Closing a busy inet port can wait behind its output; native close does not flush.

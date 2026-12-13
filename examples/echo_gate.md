@@ -34,9 +34,9 @@ match solely because they have the same length. It checks EOF with no extra
 bytes after clean half-closes. TCP does not preserve write boundaries; the test
 does not require the server to read a given number of segments.
 
-The acceptor transfers each accepted socket to the server before its worker
-starts reading it. The server owns the socket so it can abort pending output
-if a worker dies; the worker closes the socket on terminal receive or send
+The acceptor transfers each accepted socket to a separate owner before its
+worker starts reading it. The server can abort pending output if a worker
+dies; the worker closes the socket on terminal receive or send
 results. An expired finite receive is not terminal; the service itself waits
 indefinitely when idle.
 
@@ -87,8 +87,9 @@ parked without polling. A local stop closes the listener and wakes idle reads
 that have not admitted output. All other workers share one 200 ms deadline.
 During stop only, a worker discards unadmitted input without echoing it. The
 service closes after peer FIN or a 50 ms quiet period rather than requiring the
-peer to half-close. At the deadline the server aborts any remaining sockets.
-Peer resets and forced worker exits are not successful drains.
+peer to half-close. Graceful close runs outside the server's deadline loop so
+it cannot delay aborting any remaining sockets at the deadline. Peer resets
+and forced worker exits are not successful drains.
 
 The lifecycle driver uses only its disposable working directory for test
 commands. It kills workers during a pending receive and a pending send, checks
@@ -99,8 +100,11 @@ resumes after local stop and checks every admitted byte and clean EOF without
 sending FIN. Two cases check admitted output after the worker returns to
 reading, with and without unadmitted input. Further cases check the measured
 cutoff of a stalled send, a worker killed during drain, and peer resets during
-both a send and a parked read. The driver tries to rebind as soon as the server
-exits, before polling descriptor counts, and verifies an exact echo. After a
-separate crash, it records whether the first bind was busy and requires a bind
-within 150 ms. It checks descriptor recovery while the stalled peer is still
-open. Each engine must print `echo_lifecycle_complete`.
+both a send and a parked read. On BEAM only, it also measures queued inet driver
+output with a parked reader and checks the same cutoff. The driver checks that
+no new application worker starts after stop, separately from TCP refusal.
+After either stop or a separate crash, it tries to rebind before polling
+socket counts. The driver records whether the first bind was busy, requires a
+bind within 150 ms, and verifies an exact echo. The crash probe checks descriptor
+recovery while the stalled peer is still open. Each engine must print
+`echo_lifecycle_complete`.
