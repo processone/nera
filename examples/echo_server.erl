@@ -2,7 +2,7 @@
 -export([start/0, accept_loop/1, echo_loop/1]).
 
 start() ->
-    {ok, LSock} = gen_tcp:listen(4000, []),
+    {ok, LSock} = gen_tcp:listen(4000, [binary, {active, false}, {packet, raw}]),
     io:format("Listening on port 4000~n", []),
     accept_loop(LSock).
 
