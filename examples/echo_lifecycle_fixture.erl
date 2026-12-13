@@ -31,9 +31,9 @@ await_mailbox(Pid, Deadline) ->
 
 loop(State) ->
     receive
-        {echo, _, {started, Acceptor}} ->
+        {echo, _, {started, Acceptor, Owner}} ->
             io:format("started~n", []),
-            loop(State#{acceptor => Acceptor});
+            loop(State#{acceptor => Acceptor, owner => Owner});
         {echo, _, {worker, _, _}} when is_map_key(stop_started, State) ->
             erlang:error(accepted_after_local_stop);
         {echo, _, {worker, Worker, Sock}} ->
@@ -54,6 +54,15 @@ loop(State) ->
             io:format("stopping ~p ~p~n", [maps:get(phase, State), maps:get(bytes, State)]),
             loop(State#{stop_started => Started});
         {echo, _, {stopped, Result}} -> loop(State#{result => Result});
+        {resume_expired_owner, Owner, Sock} ->
+            {messages, Queued} = process_info(Owner, messages),
+            true = lists:member({close, Sock}, Queued),
+            true = erlang:apply(erlang, resume_process, [Owner]),
+            io:format("owner_resumed_with_close_queued~n", []),
+            loop(State);
+        {trace, Owner, spawn, _, _} when is_map_key(paused_owner, State) ->
+            exit({owner_started_close_after_cutoff, Owner});
+        {trace, _, _, _} -> loop(State);
         {'DOWN', Ref, process, Pid, Reason} ->
             case State of
                 #{server := Pid, server_ref := Ref} ->
@@ -63,6 +72,7 @@ loop(State) ->
                             {deadline, End} -> {deadline, End - maps:get(stop_started, State)};
                             Other -> {Other, none}
                         end,
+                    verify_no_late_close(State),
                     io:format("server_down ~p ~p ~p ~p~n", [Reason, Result, Elapsed, Cutoff]),
                     loop(#{});
                 #{worker := Pid, worker_ref := Ref} ->
@@ -111,6 +121,27 @@ command(<<"stop">>, State = #{server := Server}) ->
     Now = erlang:monotonic_time(millisecond),
     ok = echo_server:stop(Server),
     loop(State#{stopped_at => Now});
+command(
+    <<"pause-owner:", DeadlineMs/binary>>,
+    State = #{owner := Owner, socket := Sock, stop_started := Started}
+) ->
+    true = erlang:apply(erlang, suspend_process, [Owner]),
+    1 = erlang:apply(erlang, trace, [Owner, true, [procs]]),
+    Expired = Started + binary_to_integer(DeadlineMs) + 1,
+    erlang:send_after(max(0, Expired - erlang:monotonic_time(millisecond)), self(), {
+        resume_expired_owner,
+        Owner,
+        Sock
+    }),
+    io:format("owner_paused~n", []),
+    loop(State#{paused_owner => Owner});
+command(<<"pause-admission">>, State = #{server := Server}) ->
+    true = erlang:apply(erlang, suspend_process, [Server]),
+    io:format("admission_paused~n", []),
+    loop(State);
+command(<<"admission-state">>, State = #{acceptor := Acceptor}) ->
+    io:format("admission_state ~p~n", [wait_kind(Acceptor)]),
+    loop(State);
 command(<<"pause-stop">>, State = #{server := Server, stop_started := _}) ->
     true = erlang:apply(erlang, suspend_process, [Server]),
     {status, suspended} = process_info(Server, status),
@@ -126,6 +157,16 @@ command(<<"crash">>, State = #{server := Server}) ->
 command(<<"finish">>, #{}) ->
     io:format("echo_lifecycle_complete~n", []),
     ok.
+
+verify_no_late_close(#{paused_owner := Owner}) ->
+    Ref = erlang:apply(erlang, trace_delivered, [all]),
+    receive
+        {trace, Owner, spawn, _, _} -> exit(owner_started_close_after_cutoff);
+        {trace_delivered, all, Ref} -> ok
+    after
+        1000 -> exit(owner_trace_did_not_finish)
+    end;
+verify_no_late_close(_) -> ok.
 
 wait_kind(Pid) ->
     case process_info(Pid, [status, current_stacktrace]) of

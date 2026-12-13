@@ -1,6 +1,7 @@
 """Local stop and fault cases for check_echo_gate.py (NERA-538, part 3)."""
 
 import array
+from contextlib import ExitStack
 import fcntl
 import os
 from pathlib import Path
@@ -207,7 +208,7 @@ def stop_batch(driver, engine, trials, baseline, case):
               "drain_deadline": "deadline", "drain_interrupted": "interrupted",
               "drain_reset": "peer_reset", "warm_read_reset": "peer_reset",
               "warm_quiet_drain": "drained", "warm_driver_deadline": "deadline",
-              "warm_paused_deadline": "deadline"}[case]
+              "warm_paused_deadline": "deadline", "warm_queued_deadline": "deadline"}[case]
     for trial in range(trials):
         driver.call("start", "started")
         with socket.socket() as idle, socket.socket() as sock, socket.socket() as stop_probe:
@@ -219,7 +220,7 @@ def stop_batch(driver, engine, trials, baseline, case):
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 32768)
             driver.accept(sock)
             warm = case.startswith("warm_")
-            if case in ("warm_driver_deadline", "warm_paused_deadline"):
+            if case in ("warm_driver_deadline", "warm_paused_deadline", "warm_queued_deadline"):
                 driver.call("limit-driver-buffer", "driver_buffer_limited")
                 in_flight = queued_output(driver, sock, size=128 * 1024)
                 (backlog,) = driver.call("driver-backlog", "driver_backlog")
@@ -251,6 +252,9 @@ def stop_batch(driver, engine, trials, baseline, case):
                     driver.returned_to(baseline)
                 finally:
                     driver.call("resume-stop", "stop_resumed")
+            if case == "warm_queued_deadline":
+                driver.call(f"pause-owner:{DRAIN_MS}", "owner_paused")
+                driver.line("owner_resumed_with_close_queued")
             elapsed, cutoff = driver.finish_stop(result)
             exit_times.append(elapsed)
             if result == "deadline":
@@ -272,6 +276,34 @@ def stop_batch(driver, engine, trials, baseline, case):
          post_stop_exact_replies=trials, application_accepts_after_stop=0, first_probe_refused=first_probe_refused,
          first_bind_busy=first_bind_busy, max_rebind_ms=round(max(rebind_times), 1),
          min_driver_backlog=min(driver_backlogs, default=None), idle_eof=trials, fd_delta=0, normal_exits=trials)
+
+
+def bounded_admission_batch(driver, engine, trials, baseline):
+    peers_per_trial = 4
+    for _ in range(trials):
+        driver.call("start", "started")
+        driver.call("pause-admission", "admission_paused")
+        with ExitStack() as peers:
+            try:
+                sockets = [peers.enter_context(client()) for _ in range(peers_per_trial)]
+                deadline = time.monotonic() + TIMEOUT
+                while True:
+                    acceptor_state = driver.call("admission-state", "admission_state")
+                    accepted = driver.fds() - baseline - 1
+                    require(accepted <= 1, f"admission retained more than one accepted socket: {accepted}")
+                    if acceptor_state == ["mailbox"] and accepted == 1:
+                        break
+                    require(time.monotonic() < deadline, "acceptor did not park with one pending socket")
+            finally:
+                driver.call("resume-stop", "stop_resumed")
+            for i, peer in enumerate(sockets):
+                exchange(peer, b"echo after admission resumes\x00" + bytes([i]))
+                end_stream(peer)
+        driver.call("stop", "stopping")
+        driver.finish_stop("drained")
+        driver.returned_to(baseline)
+    emit(engine=engine, case="bounded_admission", trials=trials, pending_accepted=1,
+         exact_replies=trials * peers_per_trial, fd_delta=0)
 
 
 def crash_batch(driver, engine, trials, baseline):
@@ -319,6 +351,8 @@ def lifecycle(engine, command, work: Path, env, trials):
                 if engine == "beam":
                     stop_batch(driver, engine, trials, baseline, "warm_driver_deadline")
                     stop_batch(driver, engine, trials, baseline, "warm_paused_deadline")
+                    stop_batch(driver, engine, trials, baseline, "warm_queued_deadline")
+                    bounded_admission_batch(driver, engine, trials, baseline)
                 crash_batch(driver, engine, trials, baseline)
                 driver.call("finish", "echo_lifecycle_complete")
                 require(proc.wait(timeout=TIMEOUT) == 0, "fixture did not exit normally")

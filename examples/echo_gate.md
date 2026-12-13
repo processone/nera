@@ -35,7 +35,8 @@ bytes after clean half-closes. TCP does not preserve write boundaries; the test
 does not require the server to read a given number of segments.
 
 The acceptor transfers each accepted socket to a separate owner before its
-worker starts reading it. The owner closes the socket when the worker finishes
+worker starts reading it. It waits for the server to admit that worker before
+accepting another socket. The owner closes the socket when the worker finishes
 and aborts pending output if the worker dies. An expired finite receive is not
 terminal; the service itself waits indefinitely when idle.
 
@@ -102,8 +103,10 @@ reading, with and without unadmitted input. Further cases check the measured
 cutoff of a stalled send, a worker killed during drain, and peer resets during
 both a send and a parked read. On BEAM only, it also measures queued inet driver
 output with a parked reader and checks the same cutoff with the server running
-and again with the server suspended. The driver checks that
-no new application worker starts after stop, separately from TCP refusal.
+and again with the server suspended. A second fault pauses the owner across
+cutoff with a graceful-close request already queued. Another probe pauses
+server admission and checks that only one accepted descriptor is held. The
+driver checks that no new worker starts after stop, separately from TCP refusal.
 After either stop or a separate crash, it tries to rebind before polling
 socket counts. The driver records whether the first bind was busy, requires a
 bind within 150 ms, and verifies an exact echo. The crash probe checks descriptor
