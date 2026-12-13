@@ -269,7 +269,7 @@ Maintainers with OTP 29.0.4 installed can verify the catalogue with
 | binary_to_term/1    | ✅      | ETF v131 decoding; `badarg` for an infinite or NaN float |
 | size/1              | ✅      | Deprecated but common |
 | raise/3             | ✅      | Re-raise with the first 8 supplied frames, preserving list-valued argument fields |
-| Operator functions  | ✅      | The 29 operators OTP 29 exports as functions, such as `erlang:'+'/1,2`, `'=:='/2`, `'++'/2` and `'!'/2`: direct, last, apply, variable module/function and fun reference calls; arithmetic, boolean and comparison ones in guards. Direct operator errors report the caller first. In tail `apply/3` and computed MFA calls, an operator error reports the `erlang` operator and actual arguments first, then the Erlang call site and line. |
+| Operator functions  | ✅      | The 29 operators OTP 29 exports as functions, such as `erlang:'+'/1,2`, `'=:='/2`, `'++'/2` and `'!'/2`: direct, last, apply, variable module/function and fun reference calls; arithmetic, boolean and comparison ones in guards. Direct operator errors report the caller first; see [tail-call traces](#tail-call-traces) for dynamic calls. |
 | process_info/1      | ✅      | All-info form         |
 
 process_info items supported: `registered_name`, `message_queue_len`,
@@ -899,6 +899,14 @@ to avoid unbounded atom creation at runtime.
 | Reduction counting        | ✅      | For preemptive scheduling        |
 | Multi-module linking      | ✅      | Direct cross-module calls        |
 | Cross-compilation         | ✅      | Multi-arch via --target triple   |
+
+### Tail-call traces
+
+When a native `erlang` BIF or operator rejects its arguments in a tail
+`apply/3` or computed MFA call, the stacktrace starts with the BIF and actual
+arguments, then the Erlang call site and line. A tail call through an external
+fun also reports the BIF and actual arguments first, including built-ins such as
+`binary:part/3` and `maps:get/2`, but omits the function that called the fun.
 
 ## Compilation & Tooling
 
