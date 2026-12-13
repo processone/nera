@@ -1,6 +1,7 @@
 # Nera public-preview status
 
-Updated **2026-11-24** (baseline text below dated 2026-10-10). This is the active restart and preview-readiness record.
+Release status updated **2026-12-13** (baseline text below dated 2026-10-10).
+This is the active restart and preview-readiness record.
 The wider roadmaps are design/history documents, not release checklists.
 
 **Verdict: the three P0 fixes are implemented and verified on macOS arm64;
@@ -14,12 +15,13 @@ The [deprecation follow-up](baselines/2026-10-10-deprecation/README.md) now pass
 all **1,686 Rust tests** locally, with 285 Erlang passes and two expected skips.
 The follow-up is recorded with its tests and baseline; remote CI results below
 refer to the earlier PR head.
-No release has been published.
+[v0.1.0](https://github.com/processone/nera/releases/tag/v0.1.0) is published.
+It is an **experimental** release (milestone A), not the public preview
+described in the rest of this record.
 
-## Experimental release plan — 2026-11-12
+## Experimental release gates — 2026-11-12
 
-The first release is `v0.1.0`, an **experimental** release (milestone A), not the
-public preview described in the rest of this record. Its gates:
+The gates for the experimental release were:
 
 1. Cowlib builds cleanly with `nera check`. Done: Cowlib 2.22.0 checks with
    0 errors and builds natively; see [`examples/cowlib_demo`](../examples/cowlib_demo).
@@ -40,10 +42,13 @@ fixes are listed in [CHANGELOG.md](../CHANGELOG.md). The `v0.1.0` tag publishes
 as a full GitHub release; tags with a suffix, such as `vX.Y.Z-experimental`,
 publish as GitHub prereleases ([RELEASE.md](RELEASE.md)).
 
-The next milestones are Cowboy over plain HTTP (about 4 to 6 weeks after the
-experimental release), then Cowboy with TLS. The public announcement waits for
-plain-HTTP Cowboy. The October record below is kept as written; where it
-conflicts with this section, this section is newer.
+The next milestones are Cowboy over plain HTTP, then Cowboy with TLS. The
+public announcement still waits for plain-HTTP Cowboy. The November forecast
+of 4 to 6 weeks after the experimental release was a historical calendar
+estimate, not a current commitment. See the [production readiness
+roadmap](PRODUCTION_ROADMAP.md#later-compatibility-steps) for the current
+engineering effort estimate. The October record below preserves the original
+baseline.
 
 ## Revision and evidence
 
