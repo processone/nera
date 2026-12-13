@@ -5,10 +5,9 @@ import os
 from pathlib import Path
 import platform
 import re
-import shutil
 import subprocess
 import sys
-from runner import HERE, ROOT, HTTP_DEPENDENCIES, external_workdir, sha
+from runner import HERE, ROOT, HTTP_DEPENDENCIES, build_beam_reference, external_workdir, sha
 from upstream_cookie_date import PROPER_COMMIT
 
 
@@ -178,12 +177,8 @@ def main():
         if not report['proper_beam_sha256']:
             raise ValueError('build pinned PropEr first')
         build = work/'beam-source'
-        if build.exists():
-            shutil.rmtree(build)
-        shutil.copytree(upstream, build, ignore=shutil.ignore_patterns('.git'))
-        # Build production dependencies using the upstream make target, then
-        # compile the two original TEST modules with standard EUnit autoexport.
-        require([shutil.which('gmake') or 'make', 'all'], 'beam-dependencies', build)
+        build_beam_reference(upstream, build,
+                             lambda cmd, cwd: require(cmd, 'beam-dependencies', cwd))
         beam = work/'beam'; beam.mkdir(exist_ok=True)
         require(['erlc','-DTEST','+export_all','+{parse_transform,eunit_autoexport}',
                  '-I',upstream/'include','-o',beam,upstream/'src/cow_http.erl',

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compare pinned external Cowlib modules on BEAM and Nera, one process per case."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import importlib.util
 import json
@@ -47,6 +48,23 @@ def verify_beam_modules(ebin, modules):
         raise ValueError('BEAM build did not produce modules: ' + ', '.join(missing))
 
 
+@contextmanager
+def staged_beam_source(upstream, destination):
+    """Yield a private build tree and copy it to destination on success."""
+    # erlang.mk uses $(CURDIR) in make targets without escaping spaces or
+    # make metacharacters.
+    with tempfile.TemporaryDirectory(prefix='nera-cowlib-beam-') as scratch:
+        tree = Path(scratch).resolve() / 'beam-source'
+        if not MAKE_SAFE_PATH.fullmatch(str(tree)):
+            raise ValueError(f'GNU Make cannot build in {tree}; set TMPDIR to a '
+                             'path of letters, digits and ._+/- only')
+        shutil.copytree(upstream, tree, ignore=shutil.ignore_patterns('.git'))
+        yield tree
+        if destination.exists():
+            shutil.rmtree(destination)
+        shutil.copytree(tree, destination)
+
+
 def build_beam_reference(upstream, destination, build):
     """Build a copy of the pristine checkout with its own make into destination.
 
@@ -55,24 +73,13 @@ def build_beam_reference(upstream, destination, build):
     make = shutil.which('gmake') or shutil.which('make')
     if make is None:
         raise ValueError('GNU Make is required for the upstream BEAM build')
-    # erlang.mk names make targets after $(CURDIR), so make stops in a
-    # directory whose path holds a space or a make metacharacter. Build in a
-    # private temporary directory instead and keep the result in destination.
-    with tempfile.TemporaryDirectory(prefix='nera-cowlib-beam-') as scratch:
-        tree = Path(scratch).resolve() / 'beam-source'
-        if not MAKE_SAFE_PATH.fullmatch(str(tree)):
-            raise ValueError(f'GNU Make cannot build in {tree}; set TMPDIR to a '
-                             'path of letters, digits and ._+/- only')
-        shutil.copytree(upstream, tree, ignore=shutil.ignore_patterns('.git'))
+    with staged_beam_source(upstream, destination) as tree:
         # Cowlib ships ebin/cowlib.app, and erlang.mk compiles only sources
         # newer than it. GNU Make 3.81 (macOS) compares whole seconds, so a
         # checkout written in the same second as the build compiled nothing.
         # Without the shipped file, make compiles every source.
         shutil.rmtree(tree / 'ebin', ignore_errors=True)
         build([make, '-j2', 'all'], tree)
-        if destination.exists():
-            shutil.rmtree(destination)
-        shutil.copytree(tree, destination)
 
 
 def external_workdir(path):
