@@ -62,6 +62,7 @@ pub struct Parser<'src> {
     tokens: Vec<(Token, Span)>,
     stacktrace_sites: Vec<(usize, Span)>,
     type_declaration_tokens: Vec<(std::ops::Range<usize>, bool)>,
+    spec_declaration_tokens: Vec<std::ops::Range<usize>>,
     annotation_walk: Option<AnnotationWalk>,
     pos: usize,
     interner: DefaultStringInterner,
@@ -95,6 +96,7 @@ impl<'src> Parser<'src> {
             annotation_walk: None,
             pos: 0,
             type_declaration_tokens: Vec::new(),
+            spec_declaration_tokens: Vec::new(),
             interner: DefaultStringInterner::default(),
             map_atom_ranks: HashMap::new(),
             errors: lex_errors,
@@ -122,6 +124,7 @@ impl<'src> Parser<'src> {
             annotation_walk: None,
             pos: 0,
             type_declaration_tokens: Vec::new(),
+            spec_declaration_tokens: Vec::new(),
             interner,
             map_atom_ranks: HashMap::new(),
             errors: lex_errors,
@@ -145,6 +148,7 @@ impl<'src> Parser<'src> {
             annotation_walk: None,
             pos: 0,
             type_declaration_tokens: Vec::new(),
+            spec_declaration_tokens: Vec::new(),
             interner,
             map_atom_ranks: HashMap::new(),
             errors: vec![],
@@ -207,6 +211,7 @@ impl<'src> Parser<'src> {
     /// only the erroneous forms are missing.
     pub fn parse_module(&mut self) -> ParseResult {
         self.type_declaration_tokens.clear();
+        self.spec_declaration_tokens.clear();
         let start = self.current_span().start;
         let mut module_name: Option<AtomId> = None;
         let mut module_name_span: Option<Span> = None;
@@ -401,6 +406,20 @@ impl<'src> Parser<'src> {
             let forms = crate::type_forms::Forms::new(&tokens[range.clone()], &spelling, &mut self.interner, def.span);
             declarations.extend(forms.declaration(def.name, def.is_opaque, *wrapped));
         }
+        let has_exported_opaque = module.type_defs.iter().any(|def| {
+            def.is_opaque && module.type_exports.iter().any(|ty| ty.name == def.name && ty.arity == def.arity)
+        });
+        if has_exported_opaque {
+            for (spec, range) in module.specs.iter().zip(&self.spec_declaration_tokens) {
+                let exported = module.export_all || module.exports.iter().any(|export| {
+                    export.name == spec.func_name && export.arity == spec.arity
+                });
+                if exported && !spec.is_callback {
+                    let forms = crate::type_forms::Forms::new(&tokens[range.clone()], &spelling, &mut self.interner, spec.span);
+                    declarations.extend(forms.spec(spec.func_name, spec.arity));
+                }
+            }
+        }
         let span = module.name_span;
         let mut forms = crate::type_forms::Forms::new(&[], &spelling, &mut self.interner, span);
         if !module.type_exports.is_empty() {
@@ -576,6 +595,7 @@ impl<'src> Parser<'src> {
             let parenthesized = self.eat(&Token::LParen);
             let name_span = self.current_span();
             let func_name = self.expect_atom_name()?;
+            let spec_start = self.pos;
             let mut collected_type_refs: Vec<AtomId> = Vec::new();
             // Count parameters in first (...) group
             let arity = if self.check(&Token::LParen) {
@@ -645,12 +665,14 @@ impl<'src> Parser<'src> {
                     }
                 }
             }
+            let spec_end = self.pos;
             if parenthesized {
                 self.expect(&Token::RParen)?;
                 self.expect(&Token::Dot)?;
             } else {
                 self.eat(&Token::Dot);
             }
+            self.spec_declaration_tokens.push(spec_start..spec_end);
             let attr_end = self.prev_span();
             Ok(Attr::Spec(SpecDef {
                 func_name,

@@ -1400,8 +1400,15 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
     let mut atom_table: HashMap<u32, String> = HashMap::new();
     let mut map_atom_ranks = HashMap::new();
 
-    let proper_native_types = sources.iter().any(|s| s.module_name() == proper_compat::TYPE_SERVER)
-        && sources.iter().any(|s| s.module_name() == "proper_types");
+    let mut type_server_source = if sources.iter().any(|s| s.module_name() == "proper_types") {
+        sources.iter().position(|s| s.module_name() == proper_compat::TYPE_SERVER)
+            .map(|index| sources[index].read_source().map(|source| (index, source)))
+            .transpose()?
+    } else {
+        None
+    };
+    let proper_native_types = type_server_source.as_ref()
+        .is_some_and(|(_, source)| proper_compat::supports_type_server(source));
 
     // Phase 1: Parse all input files with a SHARED interner so that
     // atom IDs are globally unique across all modules.
@@ -1409,12 +1416,15 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
     let mut parsed_modules = Vec::new();
     let mut module_macro_data: Vec<(Vec<nera_syntax::preproc::MacroLocation>, std::collections::HashSet<String>)> = Vec::new();
 
-    for input in &sources {
+    for (index, input) in sources.iter().enumerate() {
         if opts.verbose {
             eprintln!("Parsing {}...", input.display_path());
         }
 
-        let source = input.read_source()?;
+        let source = match type_server_source.take_if(|(at, _)| *at == index) {
+            Some((_, source)) => source,
+            None => input.read_source()?,
+        };
 
         let source_map = SourceMap::with_filename(&source, input.display_path());
 

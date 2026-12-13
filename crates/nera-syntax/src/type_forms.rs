@@ -1,9 +1,9 @@
 //! Erlang type forms for compile-time consumers of OTP-style abstract types.
 
-use string_interner::{DefaultStringInterner, Symbol};
+use string_interner::{DefaultStringInterner, DefaultSymbol, Symbol};
 
 use crate::{
-    ast::{AtomId, Expr},
+    ast::{AtomId, CallTarget, Expr, UnaryOp},
     escape::unescape,
     span::Span,
     token::Token,
@@ -62,9 +62,61 @@ impl<'a, 'tokens, 'source> Forms<'a, 'tokens, 'source> {
         Some(self.form("attribute", vec![kind, decl]))
     }
 
+    pub(crate) fn spec(mut self, name: AtomId, arity: u32) -> Option<Expr> {
+        if self.tokens.len() > 1024 {
+            return None;
+        }
+        self.expect(&Token::LParen)?;
+        let args = self.sequence(64, &Token::RParen)?;
+        if args.len() != arity as usize {
+            return None;
+        }
+        self.expect(&Token::Arrow)?;
+        let range = self.ty(64)?;
+        let domain = self.named("product", args);
+        let mut fun = self.named("fun", vec![domain, range]);
+        if self.eat(&Token::KwWhen) {
+            let mut constraints = vec![self.constraint()?];
+            while self.eat(&Token::Comma) {
+                constraints.push(self.constraint()?);
+            }
+            fun = self.named("bounded_fun", vec![fun, self.list(constraints)]);
+        }
+        // PropEr 1.5 reads only the first clause of a spec.
+        if !self.tokens.is_empty() && !self.eat(&Token::Semicolon) {
+            return None;
+        }
+        let mfa = Expr::Tuple(
+            vec![
+                Expr::Atom(name, self.span),
+                Expr::Integer(i64::from(arity), self.span),
+            ],
+            self.span,
+        );
+        let spec = Expr::Tuple(vec![mfa, self.list(vec![fun])], self.span);
+        let kind = self.atom("spec");
+        Some(self.form("attribute", vec![kind, spec]))
+    }
+
+    fn constraint(&mut self) -> Option<Expr> {
+        let (Token::Variable, span) = self.take()? else {
+            return None;
+        };
+        let name = self.atom((self.spelling)(*span));
+        let var = self.form("var", vec![name]);
+        self.expect(&Token::Colon)?;
+        self.expect(&Token::Colon)?;
+        let bound = self.ty(64)?;
+        let kind = self.atom_form("is_subtype");
+        Some(self.named("constraint", vec![kind, self.list(vec![var, bound])]))
+    }
+
+    fn intern(&mut self, name: &str) -> AtomId {
+        AtomId(self.atoms.get_or_intern(name).to_usize() as u32)
+    }
+
     pub(crate) fn atom(&mut self, name: &str) -> Expr {
-        let id = AtomId(self.atoms.get_or_intern(name).to_usize() as u32);
-        Expr::Atom(id, self.span)
+        Expr::Atom(self.intern(name), self.span)
     }
 
     pub(crate) fn list(&self, entries: Vec<Expr>) -> Expr {
@@ -82,14 +134,66 @@ impl<'a, 'tokens, 'source> Forms<'a, 'tokens, 'source> {
         Expr::Tuple(tuple, self.span)
     }
 
-    pub(crate) fn parse(mut self) -> Option<Expr> {
-        // Metadata is optional for unused declarations. Bound the depth and
-        // size of the expression tree we generate from a single declaration.
-        if self.tokens.len() > 1024 {
-            return None;
-        }
-        let form = self.ty(64)?;
-        self.tokens.is_empty().then_some(form)
+    pub(crate) fn expression(&mut self, expr: &Expr) -> Option<Expr> {
+        let mut budget = 1024;
+        self.expr(expr, 64, &mut budget)
+    }
+
+    fn expr(&mut self, expr: &Expr, depth: u8, budget: &mut usize) -> Option<Expr> {
+        let depth = depth.checked_sub(1)?;
+        *budget = budget.checked_sub(1)?;
+        let form = match expr {
+            Expr::Atom(name, _) => self.form("atom", vec![Expr::Atom(*name, self.span)]),
+            Expr::Variable(name, _) => self.form("var", vec![Expr::Atom(*name, self.span)]),
+            Expr::Integer(n, _) => self.form("integer", vec![Expr::Integer(*n, self.span)]),
+            Expr::BigInteger(n, _) => {
+                self.form("integer", vec![Expr::BigInteger(n.clone(), self.span)])
+            }
+            Expr::UnaryOp(UnaryOp::Pos, inner, _)
+                if matches!(**inner, Expr::Integer(..) | Expr::BigInteger(..)) =>
+            {
+                self.expr(inner, depth, budget)?
+            }
+            Expr::UnaryOp(UnaryOp::Neg, inner, _)
+                if matches!(**inner, Expr::Integer(..) | Expr::BigInteger(..)) =>
+            {
+                let integer = self.expr(inner, depth, budget)?;
+                let minus = self.atom("-");
+                self.form("op", vec![minus, integer])
+            }
+            Expr::Tuple(fields, _) => {
+                let args = fields
+                    .iter()
+                    .map(|x| self.expr(x, depth, budget))
+                    .collect::<Option<_>>()?;
+                self.named("tuple", args)
+            }
+            Expr::Nil(_) => self.named("nil", vec![]),
+            Expr::Cons(head, tail, _) if matches!(**tail, Expr::Nil(_)) => {
+                let head = self.expr(head, depth, budget)?;
+                self.named("list", vec![head])
+            }
+            Expr::Call(CallTarget::Local(name, _), args, _) => {
+                let args = args
+                    .iter()
+                    .map(|x| self.expr(x, depth, budget))
+                    .collect::<Option<_>>()?;
+                self.local_call(*name, args)
+            }
+            Expr::Call(CallTarget::Remote(module, name), args, _)
+                if matches!((&**module, &**name), (Expr::Atom(..), Expr::Atom(..))) =>
+            {
+                let module = self.expr(module, depth, budget)?;
+                let name = self.expr(name, depth, budget)?;
+                let args = args
+                    .iter()
+                    .map(|x| self.expr(x, depth, budget))
+                    .collect::<Option<_>>()?;
+                self.remote_call(module, name, args)
+            }
+            _ => return None,
+        };
+        Some(form)
     }
 
     fn take(&mut self) -> Option<&'tokens (Token, Span)> {
@@ -206,31 +310,43 @@ impl<'a, 'tokens, 'source> Forms<'a, 'tokens, 'source> {
                     let function = self.atom_form(&remote_name);
                     self.expect(&Token::LParen)?;
                     let args = self.sequence(depth, &Token::RParen)?;
-                    self.form(
-                        "remote_type",
-                        vec![self.list(vec![module, function, self.list(args)])],
-                    )
+                    self.remote_call(module, function, args)
                 } else if self.eat(&Token::LParen) {
                     let args = self.sequence(depth, &Token::RParen)?;
-                    if args.is_empty() && matches!(name.as_str(), "tuple" | "map") {
-                        let name = self.atom(&name);
-                        let any = self.atom("any");
-                        self.form("type", vec![name, any])
-                    } else {
-                        let tag = if is_builtin(&name, args.len()) {
-                            "type"
-                        } else {
-                            "user_type"
-                        };
-                        let name = self.atom(&name);
-                        self.form(tag, vec![name, self.list(args)])
-                    }
+                    let name = self.intern(&name);
+                    self.local_call(name, args)
                 } else {
                     self.atom_form(&name)
                 }
             }
         };
         Some(result)
+    }
+
+    fn local_call(&mut self, name: AtomId, args: Vec<Expr>) -> Expr {
+        let text = DefaultSymbol::try_from_usize(name.0 as usize)
+            .and_then(|id| self.atoms.resolve(id))
+            .unwrap_or_default();
+        let (tag, any) = if args.is_empty() && matches!(text, "tuple" | "map") {
+            ("type", true)
+        } else if is_builtin(text, args.len()) {
+            ("type", false)
+        } else {
+            ("user_type", false)
+        };
+        let args = if any {
+            self.atom("any")
+        } else {
+            self.list(args)
+        };
+        self.form(tag, vec![Expr::Atom(name, self.span), args])
+    }
+
+    fn remote_call(&mut self, module: Expr, name: Expr, args: Vec<Expr>) -> Expr {
+        self.form(
+            "remote_type",
+            vec![self.list(vec![module, name, self.list(args)])],
+        )
     }
 
     fn atom_spelling(&self, tok: &Token, span: Span) -> Option<String> {
@@ -343,11 +459,27 @@ mod tests {
     #[test]
     fn unsupported_integer_type_is_not_read_as_its_literal_prefix() {
         // PropEr native types must not silently generate 1 for an exact 256.
-        let source = "1 bsl 8";
+        let source = "() :: 1 bsl 8";
         let tokens = Lexer::lex_all(source).unwrap();
         let spelling = |span: Span| &source[span.start..span.end];
         let mut atoms = DefaultStringInterner::default();
+        let name = AtomId(atoms.get_or_intern("packet_size").to_usize() as u32);
         let forms = Forms::new(&tokens, &spelling, &mut atoms, Span::new(0, source.len()));
-        assert!(forms.parse().is_none());
+        let Expr::Tuple(attribute, _) = forms.declaration(name, false, false).unwrap() else {
+            panic!("expected a type attribute")
+        };
+        let Expr::Tuple(declaration, _) = &attribute[3] else {
+            panic!("expected a type declaration")
+        };
+        let Expr::Tuple(form, _) = &declaration[1] else {
+            panic!("expected a type form")
+        };
+        let Expr::Atom(tag, _) = form[0] else {
+            panic!("expected a form tag")
+        };
+        assert_eq!(
+            atoms.resolve(DefaultSymbol::try_from_usize(tag.0 as usize).unwrap()),
+            Some("nera_unsupported_type")
+        );
     }
 }

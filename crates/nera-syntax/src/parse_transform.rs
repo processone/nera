@@ -390,16 +390,13 @@ impl Rewrite for ProperTransformer<'_> {
 }
 
 impl ProperTransformer<'_> {
-    fn native_type_form(&mut self, text: &str, span: Span) -> Expr {
-        let spelling = |span: Span| &text[span.start..span.end];
-        let form = crate::lexer::Lexer::lex_all(text).ok().and_then(|tokens| {
-            crate::type_forms::Forms::new(&tokens, &spelling, self.interner, span).parse()
-        });
-        let (tag, form) = match form {
+    fn native_type_form(&mut self, expr: &Expr, name: AtomId, span: Span) -> Expr {
+        let mut forms = crate::type_forms::Forms::new(&[], &|_| "", self.interner, span);
+        let (tag, form) = match forms.expression(expr) {
             Some(form) => ("$nera_type_form", form),
-            None => ("$nera_unparsed_type", Expr::String(text.to_owned(), span)),
+            None => ("$nera_unparsed_type", Expr::Atom(name, span)),
         };
-        let tag = Expr::Atom(intern(self.interner, tag), span);
+        let tag = forms.atom(tag);
         Expr::Tuple(vec![tag, form], span)
     }
 
@@ -423,14 +420,15 @@ impl ProperTransformer<'_> {
                 };
                 if self.calls.contains(&call) || auto_imported() {
                     args.iter_mut().for_each(|a| self.rewrite_type(a));
-                } else if let Some(text) = (self.written)(*name_span) {
-                    // The original prints the call with erl_pp; the written
-                    // text reads back as the same type.
+                } else {
                     let span = *span;
                     let ty = if self.native_types {
-                        self.native_type_form(&text, span)
-                    } else {
+                        // Different macro expansions can share source spans.
+                        self.native_type_form(expr, call.0, span)
+                    } else if let Some(text) = (self.written)(*name_span) {
                         Expr::String(text, span)
+                    } else {
+                        return;
                     };
                     *expr = Expr::Call(
                         CallTarget::Remote(

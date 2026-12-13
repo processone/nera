@@ -32,6 +32,15 @@ TYPE_PROBE = HERE/'proper_type_probe.erl'
 TYPE_PROBE_EXPECTED = {
     'proper_type_probe:prop_message_matches_declarations': 'true',
     'proper_type_probe:prop_message_is_never_delivered': 'false',
+    'proper_type_probe:prop_macro_uses_each_argument': 'true',
+    'proper_type_probe:prop_macro_uses_expanded_line': 'true',
+    'proper_type_probe:prop_opaque_uses_constructor': 'true',
+    'proper_type_probe:prop_opaque_requires_constructor_spec': 'true',
+}
+TYPE_PROBE_NATIVE_EXPECTED = {
+    **TYPE_PROBE_EXPECTED,
+    'proper_type_probe:prop_opaque_requires_constructor_spec':
+        '{error,{typeserver,{missing_constructor_specs,{proper_opaque_session,pending_session,0}}}}',
 }
 TESTING = re.compile(r'^Testing (\w+):(\w+)/0$')
 RESULT = re.compile(r'^RESULT:(\w+):(\w+):(.+)$')
@@ -170,7 +179,7 @@ def native_project(directory, name, entry, proper, include=()):
     (directory/'nera.toml').write_text(config)
 
 
-def compare(session, beam_out, native_out, done, expected=None):
+def compare(session, beam_out, native_out, done, expected=None, *, native_expected=None):
     beam, beam_complete = verdicts(beam_out, done)
     native, native_complete = verdicts(native_out, done)
     names = sorted(set(beam) | set(native) | set(expected or {}))
@@ -187,7 +196,10 @@ def compare(session, beam_out, native_out, done, expected=None):
     }
     if expected is not None:
         report['expected'] = expected
-        return beam_complete and native_complete and beam == expected == native
+        if native_expected is not None:
+            report['native_expected'] = native_expected
+        return (beam_complete and native_complete and beam == expected
+                and native == (expected if native_expected is None else native_expected))
     return (beam_complete and native_complete and beam == native
             and set(beam.values()) == {'true'})
 
@@ -207,12 +219,14 @@ def main():
     proper, nera = args.proper.resolve(), args.nera.resolve()
     work = external_work(args.work_dir, (proper,), parser)
     if args.probe == 'native-types':
-        sources = (TYPE_PROBE, HERE/'proper_type_wire.erl')
+        sources = (TYPE_PROBE, HERE/'proper_type_wire.erl', HERE/'proper_opaque_session.erl')
         expected = TYPE_PROBE_EXPECTED
-        scope = 'PropEr local and remote type declarations from original sources'
+        native_expected = TYPE_PROBE_NATIVE_EXPECTED
+        scope = 'PropEr local, remote and opaque type declarations from original sources'
     else:
         sources = (PROBE,)
         expected = PROBE_EXPECTED
+        native_expected = None
         scope = 'PropEr generated functions at arities 0, 1, 2, 20 and 21, from original PropEr sources'
     name = sources[0].stem
     entry = name+':start'
@@ -235,7 +249,8 @@ def main():
         session.require('native-build', [nera, 'build', *(s.name for s in sources), '-e', entry,
                                          '-o', name, '--no-warnings'], project)
         native_code, native_out = session.run('native-run', [project/name], project)
-        passed = compare(session, beam_out, native_out, PROBE_DONE, expected) and beam_code == native_code == 0
+        passed = compare(session, beam_out, native_out, PROBE_DONE, expected,
+                         native_expected=native_expected) and beam_code == native_code == 0
         pristine(session, 'proper-after', proper, PIN)
         session.report['status'] = 'passed' if passed else 'failed'
     except (OSError, RuntimeError) as error:

@@ -142,7 +142,8 @@ properties run match the Cowlib sources. Its report holds the pins, platform,
 OTP release, Nera commit, every command with its output, and each property's
 verdict on both engines; a property whose run crashed reads `stopped`. The
 report is written to `report.json` under `--work-dir`. It exits nonzero if any
-property fails to pass. The [historical macOS arm64 report](native-properties-evidence.json)
+property fails to pass. See the [recorded Linux run](../proper/native-type-results.md#cowlib-property-run).
+The [historical macOS arm64 report](native-properties-evidence.json)
 records the earlier 31/32 result on OTP 29 (erts 17.1.2).
 
 ```sh

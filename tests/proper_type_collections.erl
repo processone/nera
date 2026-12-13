@@ -1,5 +1,6 @@
 -module(proper_type_collections).
 -export([test/0]).
+%% EXPECT: proper_type_collections_ok
 
 %% PropEr's type server uses exact-key dicts and sets for loaded types,
 %% ordered lookups for built-ins, and zip callbacks for recursive generators.
@@ -36,4 +37,4 @@ test() ->
 
     [{generate, 2}, {shrink, 8}] = lists:zipwith(fun(A, B) -> {A, B} end, [generate, shrink], [2, 8]),
     [{2, generate, 8}] = lists:zipwith3(fun(A, B, C) -> {A, B, C} end, [2], [generate], [8]),
-    ok.
+    io:format("proper_type_collections_ok~n").
