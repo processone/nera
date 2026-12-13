@@ -3,8 +3,31 @@
 
 %% Test driver for the local lifecycle API; the private working directory is its only control channel.
 run() ->
+    Probe = spawn(fun mailbox_only/0),
+    ok = await_mailbox(Probe, erlang:monotonic_time(millisecond) + 2000),
+    Probe ! done,
     io:format("lifecycle_ready~n", []),
     loop(#{}).
+
+mailbox_only() ->
+    receive
+        done -> ok
+    end.
+
+await_mailbox(Pid, Deadline) ->
+    case wait_kind(Pid) of
+        mailbox -> ok;
+        socket_io -> erlang:error(mailbox_misidentified_as_socket_io);
+        _ ->
+            case erlang:monotonic_time(millisecond) >= Deadline of
+                true -> erlang:error(mailbox_probe_did_not_wait);
+                false ->
+                    receive
+                    after
+                        1 -> await_mailbox(Pid, Deadline)
+                    end
+            end
+    end.
 
 loop(State) ->
     receive
@@ -25,16 +48,20 @@ loop(State) ->
                 #{worker := Worker} -> loop(State#{phase := reading});
                 _ -> loop(State)
             end;
-        {echo, _, stopping} ->
+        {echo, _, {stopping, Started}} ->
             io:format("stopping ~p ~p~n", [maps:get(phase, State), maps:get(bytes, State)]),
-            loop(State);
+            loop(State#{stop_started => Started});
         {echo, _, {stopped, Result}} -> loop(State#{result => Result});
         {'DOWN', Ref, process, Pid, Reason} ->
             case State of
                 #{server := Pid, server_ref := Ref} ->
-                    Result = maps:get(result, State, crashed),
-                    Elapsed = erlang:monotonic_time(millisecond) - maps:get(stopped_at, State),
-                    io:format("server_down ~p ~p ~p~n", [Reason, Result, Elapsed]),
+                    Now = erlang:monotonic_time(millisecond),
+                    Elapsed = Now - maps:get(stopped_at, State, Now),
+                    {Result, Cutoff} = case maps:get(result, State, crashed) of
+                            {deadline, End} -> {deadline, End - maps:get(stop_started, State)};
+                            Other -> {Other, none}
+                        end,
+                    io:format("server_down ~p ~p ~p ~p~n", [Reason, Result, Elapsed, Cutoff]),
                     loop(#{});
                 #{worker := Pid, worker_ref := Ref} ->
                     io:format("worker_down ~p~n", [Reason]),
@@ -60,7 +87,7 @@ command(
     <<"state">>,
     State = #{acceptor := Acceptor, worker := Worker, phase := Phase, bytes := Bytes}
 ) ->
-    io:format("state ~p ~p ~p ~p~n", [status(Acceptor), status(Worker), Phase, Bytes]),
+    io:format("state ~p ~p ~p ~p~n", [wait_kind(Acceptor), wait_kind(Worker), Phase, Bytes]),
     loop(State);
 command(<<"kill-worker">>, State = #{worker := Worker}) ->
     Ref = monitor(process, Worker),
@@ -77,8 +104,19 @@ command(<<"finish">>, #{}) ->
     io:format("echo_lifecycle_complete~n", []),
     ok.
 
-status(Pid) ->
-    case process_info(Pid, status) of
-        {status, Status} -> Status;
-        Other -> Other
+wait_kind(Pid) ->
+    case process_info(Pid, [status, current_stacktrace]) of
+        [{status, Status}, {current_stacktrace, Trace}]
+            when Status =:= waiting; Status =:= suspended ->
+            %% Nera exposes Erlang receive frames but no frames for a suspended native BIF.
+            case Trace =:= [] orelse lists:any(fun inet_frame/1, Trace) of
+                true -> socket_io;
+                false -> mailbox
+            end;
+        _ -> not_waiting
     end.
+
+inet_frame({prim_inet, _, _, _}) -> true;
+inet_frame({inet_tcp, _, _, _}) -> true;
+inet_frame({gen_tcp, _, _, _}) -> true;
+inet_frame(_) -> false.

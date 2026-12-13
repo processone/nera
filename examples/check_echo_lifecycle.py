@@ -1,17 +1,20 @@
 """Local stop and fault cases for check_echo_gate.py (NERA-538, part 3)."""
 
-import contextlib
+import array
+import fcntl
 import os
 from pathlib import Path
 import random
 import socket
 import subprocess
 import tempfile
+import termios
 import time
 
 from check_echo_gate import client, emit, end_stream, exchange, read_exact, require, socket_fds, TIMEOUT
 
 DRAIN_MS = 200
+CUTOFF_JITTER_MS = 25
 # Use position-sensitive data, so an exact prefix also detects dropped or repeated chunks.
 PAYLOAD = random.Random(4000).randbytes(8 * 1024 * 1024)
 
@@ -32,6 +35,8 @@ class Driver:
                 words = line.decode(errors="replace").split()
                 if words and words[0] == marker:
                     return words[1:]
+                if marker == "started" and words and words[0] == "server_down":
+                    raise AssertionError(f"same-port bind failed: {' '.join(words[1:])}")
             else:
                 require(self.process.poll() is None, f"driver exited while waiting for {marker}")
                 self.log.seek(offset)
@@ -68,24 +73,27 @@ class Driver:
         acceptor, worker, phase, admitted = self.call("state", "state")
         return acceptor, worker, phase, int(admitted)
 
-    def waiting_read(self):
+    def waiting_read(self, admitted_bytes=None):
         deadline = time.monotonic() + TIMEOUT
         while True:
-            acceptor, worker, phase, _ = self.state()
-            if (acceptor, worker, phase) == ("waiting", "waiting", "reading"):
+            acceptor, worker, phase, admitted = self.state()
+            if (acceptor, worker, phase) == ("socket_io", "socket_io", "reading") and (
+                    admitted_bytes is None or admitted == admitted_bytes):
                 return
             require(time.monotonic() < deadline, f"pending accept/read not observed: {acceptor} {worker} {phase}")
 
     def finish_stop(self, result):
-        reason, actual, elapsed = self.line("server_down")
+        reason, actual, elapsed, cutoff = self.line("server_down")
         require((reason, actual) == ("normal", result), f"stop returned {reason} {actual}")
         elapsed = int(elapsed)
-        require(0 <= elapsed <= DRAIN_MS + 300, f"stop exceeded deadline allowance: {elapsed} ms")
+        require(0 <= elapsed <= DRAIN_MS + 300, f"normal exit took {elapsed} ms")
         if result == "deadline":
-            require(elapsed >= DRAIN_MS - 1, f"deadline expired early: {elapsed} ms")
+            cutoff = int(cutoff)
+            require(DRAIN_MS - 1 <= cutoff <= DRAIN_MS + CUTOFF_JITTER_MS,
+                    f"stalled send abandoned at {cutoff} ms, expected {DRAIN_MS} ms")
         else:
-            require(elapsed < DRAIN_MS, f"drain did not complete before deadline: {elapsed} ms")
-        return elapsed
+            require(cutoff == "none", "stop aborted its sockets at the cutoff")
+        return elapsed, cutoff
 
 
 def refused():
@@ -109,7 +117,7 @@ def pressure(driver, sock):
             require(sent < len(payload), "test stream did not create backpressure")
         except BlockingIOError:
             acceptor, worker, phase, admitted = driver.state()
-            if acceptor == "waiting" and worker in ("waiting", "suspended") and phase == "sending":
+            if (acceptor, worker, phase) == ("socket_io", "socket_io", "sending"):
                 if (sent, admitted) == stable_at:
                     sock.settimeout(TIMEOUT)
                     return admitted
@@ -157,37 +165,58 @@ def worker_batch(driver, engine, trials, pending):
          new_connection=True, before=baseline, after=after, fd_delta=after - baseline)
 
 
-def stop_batch(driver, engine, trials, baseline, drain):
-    times = []
+def queued_output(driver, sock):
+    size = 512 * 1024
+    sock.sendall(memoryview(PAYLOAD)[:size])
+    driver.waiting_read(admitted_bytes=size)
+    readable = array.array("i", [0])
+    fcntl.ioctl(sock, termios.FIONREAD, readable)
+    require(0 < readable[0] < size, "warm read must still have admitted output in flight")
+    return size
+
+
+def stop_batch(driver, engine, trials, baseline, case):
+    exit_times = []
+    cutoffs = []
     drained_bytes = []
+    result = {"drain": "drained", "warm_read_drain": "drained",
+              "drain_deadline": "deadline", "drain_interrupted": "interrupted"}[case]
     for trial in range(trials):
         driver.call("start", "started")
-        with driver.accept(socket.socket()) as idle, contextlib.ExitStack() as stack:
-            exchange(idle, b"idle before stop\x00")
+        with socket.socket() as idle, socket.socket() as sock:
+            driver.accept(idle)
             driver.waiting_read()
-            sock = stack.enter_context(socket.socket())
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 32768)
             driver.accept(sock)
-            blocked_bytes = pressure(driver, sock)
+            warm = case == "warm_read_drain"
+            in_flight = queued_output(driver, sock) if warm else pressure(driver, sock)
             phase, admitted = driver.call("stop", "stopping")
             admitted = int(admitted)
-            require(phase == "sending" and admitted >= blocked_bytes > 0,
-                    "stop did not see a pending send with admitted output")
-            sock.shutdown(socket.SHUT_WR)
+            require(phase == ("reading" if warm else "sending") and admitted >= in_flight > 0,
+                    "stop did not see the expected I/O phase with admitted output")
+            if warm:
+                sock.sendall(b"input past the local stop must not echo\x00")
+            if result != "interrupted":
+                sock.shutdown(socket.SHUT_WR)
             refused()
             require(idle.recv(1) == b"", "pending read did not wake on stop")
-            if drain:
+            if result == "drained":
                 read_exact(sock, memoryview(PAYLOAD)[:admitted])
                 require(sock.recv(1) == b"", "stop echoed input that was not admitted")
                 drained_bytes.append(admitted)
-            times.append(driver.finish_stop("drained" if drain else "deadline"))
-            driver.returned_to(baseline)
-        restart(driver, b"same port after stop\x00" + trial.to_bytes(4, "big"))
+            elif result == "interrupted":
+                require(driver.call("kill-worker", "worker_down") == ["killed"], "worker did not die in drain")
+            elapsed, cutoff = driver.finish_stop(result)
+            exit_times.append(elapsed)
+            if result == "deadline":
+                cutoffs.append(cutoff)
+            restart(driver, b"same port after stop\x00" + trial.to_bytes(4, "big"))
         driver.call("stop", "stopping")
         driver.finish_stop("drained")
         driver.returned_to(baseline)
-    emit(engine=engine, case="drain" if drain else "drain_deadline", trials=trials,
-         min_ms=min(times), max_ms=max(times), min_exact_output_bytes=min(drained_bytes, default=0),
+    emit(engine=engine, case=case, trials=trials, stop_result=result,
+         max_exit_ms=max(exit_times), min_cutoff_ms=min(cutoffs, default=None),
+         max_cutoff_ms=max(cutoffs, default=None), min_exact_output_bytes=min(drained_bytes, default=0),
          post_stop_exact_replies=trials, accept_refused=trials, idle_eof=trials, fd_delta=0, normal_exits=trials)
 
 
@@ -197,11 +226,10 @@ def crash_batch(driver, engine, trials, baseline):
         with driver.accept(socket.socket()) as sock:
             exchange(sock, b"connection before crash\xff")
             driver.waiting_read()
-            reason, result, _ = driver.call("crash", "server_down")
+            reason, result, _, _ = driver.call("crash", "server_down")
             require((reason, result) == ("killed", "crashed"), "crash was not separate from orderly stop")
+            restart(driver, b"same port after crash\xff" + trial.to_bytes(4, "big"))
             require(sock.recv(1) == b"", "crashed listener left its worker socket open")
-            driver.returned_to(baseline)
-        restart(driver, b"same port after crash\xff" + trial.to_bytes(4, "big"))
         driver.call("stop", "stopping")
         driver.finish_stop("drained")
         driver.returned_to(baseline)
@@ -221,8 +249,8 @@ def lifecycle(engine, command, work: Path, env, trials):
                 driver.returned_to(baseline)
                 worker_batch(driver, engine, trials, pending="send")
                 driver.returned_to(baseline)
-                stop_batch(driver, engine, trials, baseline, drain=True)
-                stop_batch(driver, engine, trials, baseline, drain=False)
+                for case in ("drain", "warm_read_drain", "drain_deadline", "drain_interrupted"):
+                    stop_batch(driver, engine, trials, baseline, case)
                 crash_batch(driver, engine, trials, baseline)
                 driver.call("finish", "echo_lifecycle_complete")
                 require(proc.wait(timeout=TIMEOUT) == 0, "fixture did not exit normally")

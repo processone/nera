@@ -4,8 +4,8 @@
 //! reactor thread runs `mio::Poll`, dispatching readiness events to perform
 //! non-blocking I/O and wake suspended Erlang processes.
 //!
-//! The reactor does NOT own socket objects — they live in the global socket
-//! registry (`socket.rs`). Poll registration uses `SourceFd` to register
+//! Live sockets are owned by the global registry (`socket.rs`). A removed
+//! socket stays alive until it is deregistered. Poll uses `SourceFd` to register
 //! raw file descriptors obtained from the registry. This allows FFI threads
 //! to attempt non-blocking I/O directly (fast path) while the reactor
 //! handles the WouldBlock fallback.
@@ -178,14 +178,9 @@ pub enum ReactorCommand {
         op: PendingOp,
     },
     /// Deregister a socket from the poll (on close).
-    /// The `socket` field carries the removed Socket so the reactor can
-    /// extract the raw fd even after the registry entry is gone.
-    /// `raw_fd` is a fallback extracted before registry removal — used when
-    /// `Arc::try_unwrap` fails (other code holds a reference).
     Deregister {
         handle: crate::socket::SocketHandle,
-        socket: Option<crate::socket::Socket>,
-        raw_fd: Option<i32>,
+        entry: Arc<crate::socket::SocketEntry>,
     },
     /// Cancel all pending operations for a process (on exit).
     CancelForPid {
@@ -467,8 +462,8 @@ impl IoReactor {
                 ReactorCommand::Register { token, op } => {
                     self.register_pending(token, op);
                 }
-                ReactorCommand::Deregister { handle, socket, raw_fd } => {
-                    self.deregister_handle(handle, socket, raw_fd);
+                ReactorCommand::Deregister { handle, entry } => {
+                    self.deregister_handle(handle, entry);
                 }
                 ReactorCommand::CancelForPid { pid } => {
                     self.cancel_for_pid(pid);
@@ -622,19 +617,10 @@ impl IoReactor {
         }
     }
 
-    fn deregister_handle(&mut self, handle: crate::socket::SocketHandle, socket: Option<crate::socket::Socket>, raw_fd: Option<i32>) {
-        // Deregister from poll using the passed-in socket when available,
-        // then raw_fd fallback (extracted before registry removal), then
-        // the global registry as last resort.
-        let fd = socket
-            .as_ref()
-            .map(crate::socket::Socket::raw_fd)
-            .or(raw_fd)
-            .or_else(|| crate::socket::get_raw_fd(handle));
-        if let Some(fd) = fd {
-            let _ = self.poll.registry().deregister(&mut SourceFd(&fd));
-        }
-        // Otherwise, the fd was already closed — OS auto-removes from poll.
+    fn deregister_handle(&mut self, handle: crate::socket::SocketHandle, entry: Arc<crate::socket::SocketEntry>) {
+        let _ = self.poll.registry().deregister(&mut SourceFd(&entry.socket.raw_fd()));
+        // Release the listener before waking any process that might rebind it.
+        drop(entry);
 
         self.handle_to_token.remove(&handle);
 
@@ -1219,6 +1205,35 @@ mod tests {
         (handle, reactor)
     }
 
+    #[test]
+    fn competing_closes_keep_one_live_descriptor_until_deregistered() {
+        if isolate_active_registration("competing_closes_keep_one_live_descriptor_until_deregistered") {
+            return;
+        }
+        let (handle, mut reactor) = active_registration_fixture();
+        let listener = crate::socket::listen(0).unwrap();
+        let address = ("0.0.0.0", crate::socket::local_port(listener).unwrap());
+        let in_flight = crate::socket::get_entry(listener).unwrap();
+
+        // The canary closes from both its server and its worker's cleanup.
+        let start = std::sync::Barrier::new(2);
+        let (first, second) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                start.wait();
+                crate::socket::remove_mio(listener, Some(&handle))
+            });
+            start.wait();
+            let second = crate::socket::remove_mio(listener, Some(&handle));
+            (first.join().unwrap(), second)
+        });
+        assert_ne!(first, second);
+        assert_eq!(reactor.cmd_rx.len(), 1);
+        drop(in_flight);
+        assert_eq!(std::net::TcpListener::bind(address).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+        reactor.drain_commands();
+        assert!(std::net::TcpListener::bind(address).is_ok());
+    }
+
     fn queue_active(handle: &ReactorHandle, socket: crate::socket::SocketHandle) {
         handle.send_command(ReactorCommand::RegisterActive {
             stream_handle: socket, controlling_pid: ProcessId::new(1),
@@ -1492,7 +1507,7 @@ mod tests {
         // Closing the listener must discard the entire queue, not retain
         // stale waiters to be revived by a future registration.
         enqueue_acceptors(&mut reactor, listener, &[crate::process::ProcessId::new(61), crate::process::ProcessId::new(62), crate::process::ProcessId::new(63)]);
-        reactor.deregister_handle(listener, None, crate::socket::get_raw_fd(listener));
+        reactor.deregister_handle(listener, crate::socket::get_entry(listener).unwrap());
         assert!(reactor.pending.is_empty());
         assert!(reactor.accept_waiters.is_empty());
         assert!(!reactor.handle_to_token.contains_key(&listener));

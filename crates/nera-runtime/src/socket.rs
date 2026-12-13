@@ -347,42 +347,29 @@ pub fn register(sock: Socket) -> io::Result<SocketHandle> {
 pub fn remove(handle: SocketHandle) -> bool {
     #[cfg(mio_supported)]
     {
-        // Shut down the socket BEFORE removing from the registry.
-        // This sends TCP FIN immediately, even if other code holds
-        // Arc<SocketEntry> clones (which would prevent Arc::try_unwrap
-        // and delay the actual fd close).
-        if let Some(entry) = REGISTRY.read().get(handle) {
-            if let Socket::Stream(s) = &entry.socket {
-                let _ = s.shutdown(std::net::Shutdown::Both);
-            }
-        }
-
-        // Extract the raw fd BEFORE removing from the registry — this is the
-        // fallback for the reactor when Arc::try_unwrap fails below.
-        let raw_fd = get_raw_fd(handle);
-
-        // Remove the socket from the registry, then pass the owned Socket
-        // to the reactor so it can extract the raw fd for deregister.
-        let removed = REGISTRY.write().remove(handle);
-        let existed = removed.is_some();
-        // Extract the Socket from the entry for the reactor. If other code
-        // still holds Arc references (e.g. an in-flight worker read),
-        // try_unwrap fails and socket=None — the reactor uses raw_fd instead.
-        let socket = removed.and_then(|entry| Arc::try_unwrap(entry).ok()).map(|e| e.socket);
-        if let Some(reactor) = crate::reactor::global_reactor() {
-            reactor.send_command(crate::reactor::ReactorCommand::Deregister {
-                handle,
-                socket,
-                raw_fd,
-            });
-        }
-        existed
+        remove_mio(handle, crate::reactor::global_reactor())
     }
     #[cfg(not(mio_supported))]
     {
         shutdown_socket(handle);
         REGISTRY.write().remove(handle).is_some()
     }
+}
+
+#[cfg(mio_supported)]
+pub(crate) fn remove_mio(handle: SocketHandle, reactor: Option<&crate::reactor::ReactorHandle>) -> bool {
+    let Some(entry) = REGISTRY.write().remove(handle) else {
+        return false;
+    };
+    if let Socket::Stream(stream) = &entry.socket {
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+    }
+    // Only the removal winner may deregister, and the command must keep the
+    // descriptor alive until poll no longer uses it.
+    if let Some(reactor) = reactor {
+        reactor.send_command(crate::reactor::ReactorCommand::Deregister { handle, entry });
+    }
+    true
 }
 
 /// Remove all sockets owned by the given process. Called on process exit
