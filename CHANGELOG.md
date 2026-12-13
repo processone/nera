@@ -2,6 +2,13 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## PropEr properties resolve Erlang types in native builds
+
+- Compile supported Erlang types and aliases into native module metadata so
+  PropEr 1.5.0 can use them without scanning Erlang text or reading BEAM files.
+- Cowlib 2.22.0 now passes all 32 original properties natively, including
+  `cow_iolists:prop_split_test/0` with `iolist()`.
+
 ## Raw passive TCP reads report clean peer close
 
 - On the reactor path, `gen_tcp:recv(Socket, 0)` returns `{error, closed}`
@@ -618,9 +625,9 @@ All notable milestones for the nera project are documented in this file.
   `?LET` or `?LETSHRINK` type that names no function, import or auto-imported
   BIF becomes `proper_types:native_type/2`, as on BEAM. Before, such a call,
   like `iolist()` in Cowlib's `cow_iolists`, was an undefined function.
-- Cowlib 2.22.0 now builds natively with all its properties from original
-  sources, and 31 of its 32 properties pass. The last uses `iolist()`, which
-  PropEr's type server cannot resolve natively yet.
+- This first step built all of Cowlib 2.22.0's properties from original
+  sources. At the time, 31 of 32 passed natively; the last used `iolist()`
+  and needed native type resolution.
 - The formatter and editor highlighting still show the code as written; the
   language server's diagnostics see the transformed code, so it no longer
   reports `'MAKE_FUN'/3` as undefined.

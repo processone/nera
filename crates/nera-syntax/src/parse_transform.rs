@@ -26,23 +26,24 @@ pub(crate) fn apply(
     interner: &mut DefaultStringInterner,
     written: &dyn Fn(Span) -> Option<String>,
     is_auto_import: &dyn Fn(&str, u32) -> bool,
+    native_types: bool,
 ) {
     for transform in module.parse_transforms.clone() {
         match resolve(interner, transform) {
             Some("vararg") => {
-                let rewrite = Vararg {
+                let mut rewrite = Vararg {
                     make_fun: intern(interner, "MAKE_FUN"),
                     // X1 is the last argument, as in PropEr's transform.
                     params: (1..=VARARG_MAX_ARITY).map(|n| intern(interner, &format!("X{n}"))).collect(),
                 };
-                walk_module(&rewrite, module);
+                walk_module(&mut rewrite, module);
             }
             Some("proper_transformer") => {
                 let [proper, forall, proper_types, bind, native_type] =
                     ["proper", "forall", "proper_types", "bind", "native_type"].map(|name| intern(interner, name));
                 let mut calls: HashSet<_> = module.functions.iter().map(|f| (f.name, f.arity)).collect();
                 calls.extend(module.imports.iter().flat_map(|i| i.functions.iter().map(|f| (f.name, f.arity))));
-                let rewrite = ProperTransformer {
+                let mut rewrite = ProperTransformer {
                     proper,
                     forall,
                     proper_types,
@@ -55,8 +56,9 @@ pub(crate) fn apply(
                     interner,
                     written,
                     is_auto_import,
+                    native_types,
                 };
-                walk_module(&rewrite, module);
+                walk_module(&mut rewrite, module);
             }
             _ => {}
         }
@@ -74,10 +76,10 @@ fn resolve(interner: &DefaultStringInterner, id: AtomId) -> Option<&str> {
 /// A body rewrite: change `expr` in place and return true, or return false
 /// to have its parts visited.
 trait Rewrite {
-    fn rewrite(&self, expr: &mut Expr) -> bool;
+    fn rewrite(&mut self, expr: &mut Expr) -> bool;
 }
 
-fn walk_module(rewrite: &impl Rewrite, module: &mut Module) {
+fn walk_module(rewrite: &mut impl Rewrite, module: &mut Module) {
     for function in &mut module.functions {
         for clause in &mut function.clauses {
             walk_function_clause(rewrite, clause);
@@ -92,20 +94,20 @@ fn walk_module(rewrite: &impl Rewrite, module: &mut Module) {
     }
 }
 
-fn walk_function_clause(rewrite: &impl Rewrite, clause: &mut FunctionClause) {
+fn walk_function_clause(rewrite: &mut impl Rewrite, clause: &mut FunctionClause) {
     if let Some(guard) = &mut clause.guard {
         walk_guard(rewrite, guard);
     }
     walk_body(rewrite, &mut clause.body);
 }
 
-fn walk_body(rewrite: &impl Rewrite, body: &mut [Expr]) {
+fn walk_body(rewrite: &mut impl Rewrite, body: &mut [Expr]) {
     for expr in body {
         walk(rewrite, expr);
     }
 }
 
-fn walk_guard(rewrite: &impl Rewrite, guard: &mut Guard) {
+fn walk_guard(rewrite: &mut impl Rewrite, guard: &mut Guard) {
     match guard {
         Guard::Test(expr) => walk(rewrite, expr),
         Guard::Conjunction(exprs) => walk_body(rewrite, exprs),
@@ -113,14 +115,14 @@ fn walk_guard(rewrite: &impl Rewrite, guard: &mut Guard) {
     }
 }
 
-fn walk_clause(rewrite: &impl Rewrite, guard: &mut Option<Guard>, body: &mut [Expr]) {
+fn walk_clause(rewrite: &mut impl Rewrite, guard: &mut Option<Guard>, body: &mut [Expr]) {
     if let Some(guard) = guard {
         walk_guard(rewrite, guard);
     }
     walk_body(rewrite, body);
 }
 
-fn walk_case_clauses(rewrite: &impl Rewrite, clauses: &mut [CaseClause]) {
+fn walk_case_clauses(rewrite: &mut impl Rewrite, clauses: &mut [CaseClause]) {
     for clause in clauses {
         walk_clause(rewrite, &mut clause.guard, &mut clause.body);
     }
@@ -128,7 +130,7 @@ fn walk_case_clauses(rewrite: &impl Rewrite, clauses: &mut [CaseClause]) {
 
 /// Visit every expression the module can evaluate. Patterns are skipped:
 /// neither transform has anything to rewrite in them.
-fn walk(rewrite: &impl Rewrite, expr: &mut Expr) {
+fn walk(rewrite: &mut impl Rewrite, expr: &mut Expr) {
     if rewrite.rewrite(expr) {
         return;
     }
@@ -281,7 +283,7 @@ struct Vararg {
 }
 
 impl Rewrite for Vararg {
-    fn rewrite(&self, expr: &mut Expr) -> bool {
+    fn rewrite(&mut self, expr: &mut Expr) -> bool {
         let Expr::Call(CallTarget::Local(name, _), args, span) = expr else {
             return false;
         };
@@ -342,8 +344,9 @@ fn call_target(callee: Expr) -> CallTarget {
 /// parser). In the type argument of `proper:forall/2` and
 /// `proper_types:bind/3`, which `?FORALL`, `?LET` and `?LETSHRINK` expand to,
 /// a local call that names no function of the module, import or auto-imported
-/// BIF refers to an Erlang type. It becomes `proper_types:native_type(Module,
-/// "Text")`, which PropEr's type server resolves when the property runs.
+/// BIF refers to an Erlang type. The transform passes it to
+/// `proper_types:native_type/2` as text, or as a compiled type form when
+/// building the native type server alongside the property.
 ///
 /// The original looks inside other modules' compiled code to treat a remote
 /// call to an exported type the same way. Nera keeps remote calls as calls.
@@ -357,13 +360,14 @@ struct ProperTransformer<'a> {
     /// The module's functions and imports.
     calls: HashSet<(AtomId, u32)>,
     no_auto_import: HashSet<(AtomId, u32)>,
-    interner: &'a DefaultStringInterner,
+    interner: &'a mut DefaultStringInterner,
     written: &'a dyn Fn(Span) -> Option<String>,
     is_auto_import: &'a dyn Fn(&str, u32) -> bool,
+    native_types: bool,
 }
 
 impl Rewrite for ProperTransformer<'_> {
-    fn rewrite(&self, expr: &mut Expr) -> bool {
+    fn rewrite(&mut self, expr: &mut Expr) -> bool {
         let Expr::Call(CallTarget::Remote(module, function), args, _) = expr else {
             return false;
         };
@@ -386,7 +390,20 @@ impl Rewrite for ProperTransformer<'_> {
 }
 
 impl ProperTransformer<'_> {
-    fn rewrite_type(&self, expr: &mut Expr) {
+    fn native_type_form(&mut self, text: &str, span: Span) -> Expr {
+        let spelling = |span: Span| &text[span.start..span.end];
+        let form = crate::lexer::Lexer::lex_all(text).ok().and_then(|tokens| {
+            crate::type_forms::Forms::new(&tokens, &spelling, self.interner, span).parse()
+        });
+        let (tag, form) = match form {
+            Some(form) => ("$nera_type_form", form),
+            None => ("$nera_unparsed_type", Expr::String(text.to_owned(), span)),
+        };
+        let tag = Expr::Atom(intern(self.interner, tag), span);
+        Expr::Tuple(vec![tag, form], span)
+    }
+
+    fn rewrite_type(&mut self, expr: &mut Expr) {
         match expr {
             Expr::Tuple(elements, _) => elements.iter_mut().for_each(|e| self.rewrite_type(e)),
             Expr::Cons(head, tail, _) | Expr::BinOp(crate::ast::BinOp::ListAppend, head, tail, _) => {
@@ -410,12 +427,17 @@ impl ProperTransformer<'_> {
                     // The original prints the call with erl_pp; the written
                     // text reads back as the same type.
                     let span = *span;
+                    let ty = if self.native_types {
+                        self.native_type_form(&text, span)
+                    } else {
+                        Expr::String(text, span)
+                    };
                     *expr = Expr::Call(
                         CallTarget::Remote(
                             Box::new(Expr::Atom(self.proper_types, span)),
                             Box::new(Expr::Atom(self.native_type, span)),
                         ),
-                        vec![Expr::Atom(self.module, span), Expr::String(text, span)],
+                        vec![Expr::Atom(self.module, span), ty],
                         span,
                     );
                 }

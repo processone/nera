@@ -28,6 +28,7 @@ mod otp;
 mod test_runner;
 mod eunit_runner;
 mod module_info;
+mod proper_compat;
 mod runtime_cache;
 mod test_storage;
 
@@ -1399,6 +1400,9 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
     let mut atom_table: HashMap<u32, String> = HashMap::new();
     let mut map_atom_ranks = HashMap::new();
 
+    let proper_native_types = sources.iter().any(|s| s.module_name() == proper_compat::TYPE_SERVER)
+        && sources.iter().any(|s| s.module_name() == "proper_types");
+
     // Phase 1: Parse all input files with a SHARED interner so that
     // atom IDs are globally unique across all modules.
     let mut shared_interner = DefaultStringInterner::default();
@@ -1461,7 +1465,13 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
             return Err(make_summary(n, total_warnings).into());
         }
         let mut module = parse_result.module;
-        parser.apply_parse_transforms(&mut module, &nera_ir::bif_table::is_auto_import);
+        let type_forms = if proper_native_types {
+            Some(parser.apply_proper_native_transforms(&mut module, &nera_ir::bif_table::is_auto_import))
+        } else {
+            parser.apply_parse_transforms(&mut module, &nera_ir::bif_table::is_auto_import);
+            None
+        };
+        let is_type_server = proper_native_types && parser.resolve(module.name) == Some(proper_compat::TYPE_SERVER);
 
         if opts.verbose {
             eprintln!(
@@ -1473,7 +1483,10 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
         map_atom_ranks.extend(parser.take_map_atom_ranks());
         // Take back the interner for the next parser
         shared_interner = parser.into_interner();
-        module_info::add_exports_info(&mut module, &mut shared_interner)?;
+        if is_type_server {
+            proper_compat::adapt_type_server(&mut module, &mut shared_interner)?;
+        }
+        module_info::add_module_info(&mut module, &mut shared_interner, type_forms)?;
         parsed_modules.push((input.display_path(), input.is_embedded(), module, multi_source_map));
         module_macro_data.push((macro_locs, used_macros));
     }

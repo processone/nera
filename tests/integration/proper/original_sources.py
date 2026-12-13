@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check PropEr's generated functions on BEAM and natively, from original PropEr sources.
+"""Check PropEr properties on BEAM and natively, from original PropEr sources.
 
 Nera applies PropEr's vararg and proper_transformer parse transforms itself,
 so the native build reads the pinned checkout as it is. The BEAM reference
@@ -27,6 +27,11 @@ PROBE_EXPECTED = {
     'proper_fun_probe:prop_function20_takes_twenty': 'true',
     'proper_fun_probe:prop_function21_past_limit': '{error,arity_limit}',
     'proper_fun_probe:prop_function2_is_pure': 'true',
+}
+TYPE_PROBE = HERE/'proper_type_probe.erl'
+TYPE_PROBE_EXPECTED = {
+    'proper_type_probe:prop_message_matches_declarations': 'true',
+    'proper_type_probe:prop_message_is_never_delivered': 'false',
 }
 TESTING = re.compile(r'^Testing (\w+):(\w+)/0$')
 RESULT = re.compile(r'^RESULT:(\w+):(\w+):(.+)$')
@@ -197,30 +202,40 @@ def main():
     parser.add_argument('--proper', type=Path, required=True, help='pinned, pristine PropEr checkout')
     parser.add_argument('--nera', type=Path, required=True, help='nera compiler')
     parser.add_argument('--work-dir', type=Path, required=True, help='empty directory outside both trees')
+    parser.add_argument('--probe', choices=('functions', 'native-types'), default='functions')
     args = parser.parse_args()
     proper, nera = args.proper.resolve(), args.nera.resolve()
     work = external_work(args.work_dir, (proper,), parser)
-    session = Session(work, 'PropEr generated functions at arities 0, 1, 2, 20 and 21, '
-                      'from original PropEr sources', {work: '$WORK', proper: '$PROPER', nera: '$NERA',
-                                                       ROOT: '$NERA_SOURCE'})
+    if args.probe == 'native-types':
+        sources = (TYPE_PROBE, HERE/'proper_type_wire.erl')
+        expected = TYPE_PROBE_EXPECTED
+        scope = 'PropEr local and remote type declarations from original sources'
+    else:
+        sources = (PROBE,)
+        expected = PROBE_EXPECTED
+        scope = 'PropEr generated functions at arities 0, 1, 2, 20 and 21, from original PropEr sources'
+    name = sources[0].stem
+    entry = name+':start'
+    session = Session(work, scope, {work: '$WORK', proper: '$PROPER', nera: '$NERA', ROOT: '$NERA_SOURCE'})
     session.report['proper_pin'] = PIN
     try:
         pristine(session, 'proper', proper, PIN)
-        record_tools(session, nera, (PROBE,))
+        record_tools(session, nera, sources)
         build_proper_beam(session, proper)
         beam = work/'beam'
         beam.mkdir()
-        session.require('beam-probe-build', ['erlc', '-o', beam, PROBE])
-        _, beam_out = session.run('beam-run', ['erl', '-noshell', '-pa', beam, '-eval',
-                                               'proper_fun_probe:start(), halt().'])
+        session.require('beam-probe-build', ['erlc', '+debug_info', '-o', beam, *sources])
+        beam_code, beam_out = session.run('beam-run', ['erl', '-noshell', '-pa', beam, '-eval',
+                                                       entry+'(), halt().'])
         project = work/'native'
-        native_project(project, 'proper_fun_probe', 'proper_fun_probe:start', proper)
-        (project/PROBE.name).write_text(PROBE.read_text())
+        native_project(project, name, entry, proper)
+        for source in sources:
+            (project/source.name).write_text(source.read_text())
         session.require('native-dependencies', [nera, 'deps', 'get'], project)
-        session.require('native-build', [nera, 'build', PROBE.name, '-e', 'proper_fun_probe:start',
-                                         '-o', 'proper_fun_probe', '--no-warnings'], project)
-        _, native_out = session.run('native-run', [project/'proper_fun_probe'], project)
-        passed = compare(session, beam_out, native_out, PROBE_DONE, PROBE_EXPECTED)
+        session.require('native-build', [nera, 'build', *(s.name for s in sources), '-e', entry,
+                                         '-o', name, '--no-warnings'], project)
+        native_code, native_out = session.run('native-run', [project/name], project)
+        passed = compare(session, beam_out, native_out, PROBE_DONE, expected) and beam_code == native_code == 0
         pristine(session, 'proper-after', proper, PIN)
         session.report['status'] = 'passed' if passed else 'failed'
     except (OSError, RuntimeError) as error:

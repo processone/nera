@@ -116,28 +116,24 @@ finds each module's exported zero-arity `prop_` functions, as erlang.mk's
 tests. The BEAM reference compiles the same modules with
 `erlc +debug_info -DTEST=1` and the original transforms.
 
-| Engine | Properties passed | Not passed |
+| Engine, Linux x86-64 | Properties passed | `cow_iolists:prop_split_test/0` |
 | --- | --- | --- |
-| BEAM, OTP 29 | **32/32** | none |
-| Nera, macOS arm64 | **31/32** | `cow_iolists:prop_split_test/0` |
+| BEAM, OTP 27.3.4.6 | **32/32** | `true` |
+| Nera before native type resolution | **31/32** | stopped on `undef` |
+| Nera with native type resolution | **32/32** | `true` |
 
-The 31 native passes are both Base64url properties, the date property, both
-HPACK string properties and all 26 HTTP header properties.
+The passing set includes both Base64url properties, the date property, both
+HPACK string properties, all 26 HTTP header properties and the iolist property.
 `cow_iolists:prop_split_test/0` draws from `{non_neg_integer(), iolist()}`.
-`iolist()` is not a PropEr generator, so `proper_transformer` turns it into
-`proper_types:native_type(cow_iolists, "iolist()")`, as on BEAM. When the
-property runs, PropEr's type server calls `erl_scan:string/1`, which Nera does
-not provide (`undef`), and would next read the module's types from its BEAM
-abstract code. That crash ends the native run.
+PropEr resolves `iolist()` from a compiled type form and native module metadata.
+Previously the type server stopped on `erl_scan:string/1` before it could read
+types from BEAM abstract code. The earlier, pre-transform build stopped on
+`'MAKE_FUN'/3` in PropEr's `proper_gen`.
 
-Before this change, the native build stopped on `'MAKE_FUN'/3` in PropEr's
-`proper_gen`. With `vararg` alone, it stopped on `iolist/0` as an undefined
-function in `cow_iolists`.
-
-Scope: one run per engine with PropEr's own random seeds, on macOS arm64. It
-records no seed-matched traces, shrinking or false controls; the dated sections
-below do so for the Base64url, date, HPACK and HTTP header properties. CI does
-not run it.
+Scope: one run per engine at 100 tests per property with PropEr's own random
+seeds. It records no seed-matched traces, shrinking or false controls; the dated
+sections below do so for the Base64url, date, HPACK and HTTP header properties.
+This harness is not a CI job.
 
 [`native_properties.py`](native_properties.py) runs both engines from pristine
 checkouts of both pins. It compiles PropEr for BEAM into its work directory,
@@ -145,8 +141,9 @@ builds the native project, and checks that the driver's module list and the
 properties run match the Cowlib sources. Its report holds the pins, platform,
 OTP release, Nera commit, every command with its output, and each property's
 verdict on both engines; a property whose run crashed reads `stopped`. The
-recorded run is [`native-properties-evidence.json`](native-properties-evidence.json)
-(OTP 29, erts 17.1.2). The script exits 1 until every property passes natively.
+report is written to `report.json` under `--work-dir`. It exits nonzero if any
+property fails to pass. The [historical macOS arm64 report](native-properties-evidence.json)
+records the earlier 31/32 result on OTP 29 (erts 17.1.2).
 
 ```sh
 git clone https://github.com/ninenines/cowlib.git /tmp/cowlib-2.22.0
