@@ -1,4 +1,4 @@
-# Passive TCP echo reset cleanup
+# Passive TCP echo gate
 
 The only Gate 1 service is [`echo_server.erl`](echo_server.erl): one stateless
 raw binary TCP listener, with explicit passive reads and no external application
@@ -34,10 +34,11 @@ match solely because they have the same length. It checks EOF with no extra
 bytes after clean half-closes. TCP does not preserve write boundaries; the test
 does not require the server to read a given number of segments.
 
-The acceptor transfers each accepted socket to a worker before the worker
-starts reading it. The worker closes the socket on terminal receive or send
-results. An expired finite receive is not terminal; the service itself waits
-indefinitely when idle.
+The acceptor transfers each accepted socket to a separate owner before its
+worker starts reading it. It waits for the server to admit that worker before
+accepting another socket. The owner closes the socket when the worker finishes
+and aborts pending output if the worker dies. An expired finite receive is not
+terminal; the service itself waits indefinitely when idle.
 
 Each fault batch starts a fresh listener and keeps one healthy connection
 open throughout. The client checks all 100 replies, then reads EOF for each
@@ -65,3 +66,49 @@ namespace. Run `test/0` on both engines (compile the native tests with
 `nera build … -e MODULE:test`). Require `tcp_recv_fin_ok` and `recv_timeout_ok`,
 not just process exit. The FIN fixture checks queued and waiting reads; the
 timeout fixture checks finite deadlines and that the connection remains usable.
+
+## Check worker loss, local stop and restart
+
+Run the same gate with the lifecycle fault cases enabled:
+
+```sh
+python3 examples/check_echo_gate.py --nera target/release/nera --lifecycle-trials 100
+python3 examples/check_echo_gate.py --nera target/release/nera --lifecycle-trials 100 --schedulers 1
+```
+
+Run `echo_server:start/0` in a dedicated local Erlang process. Send
+`echo_server:stop(ServerPid)` from another process in the same VM; `stop/1`
+requests stop asynchronously. Monitor the server process to observe normal
+completion. There is no network control protocol.
+
+Accepted sockets have a separate owner that can abort a stalled connection if
+its worker or the server dies. During normal operation, passive reads stay
+parked without polling. A local stop closes the listener and wakes idle reads
+that have not admitted output. All other workers share one 200 ms deadline.
+During stop only, a worker discards unadmitted input without echoing it. The
+service closes after peer FIN or a 50 ms quiet period rather than requiring the
+peer to half-close. Every accepted socket uses the same graceful close path.
+The socket owner runs the forced cutoff independently of the server and of any
+graceful close still waiting for the driver. Peer resets and forced worker exits
+are not successful drains.
+
+The lifecycle driver uses only its disposable working directory for test
+commands. It kills workers during a pending receive and a pending send, checks
+that the original healthy client and a new connection still echo exactly, and
+checks for retained socket descriptors. A separate client applies TCP
+backpressure while an idle worker and the acceptor are waiting. The reader
+resumes after local stop and checks every admitted byte and clean EOF without
+sending FIN. Two cases check admitted output after the worker returns to
+reading, with and without unadmitted input. Further cases check the measured
+cutoff of a stalled send, a worker killed during drain, and peer resets during
+both a send and a parked read. On BEAM only, it also measures queued inet driver
+output with a parked reader and checks the same cutoff with the server running
+and again with the server suspended. A second fault pauses the owner across
+cutoff with a graceful-close request already queued. Another probe pauses
+server admission and checks that only one accepted descriptor is held. The
+driver checks that no new worker starts after stop, separately from TCP refusal.
+After either stop or a separate crash, it tries to rebind before polling
+socket counts. The driver records whether the first bind was busy, requires a
+bind within 150 ms, and verifies an exact echo. The crash probe checks descriptor
+recovery while the stalled peer is still open. Each engine must print
+`echo_lifecycle_complete`.
