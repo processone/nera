@@ -20,9 +20,14 @@ start(Observer) ->
             {error, Reason} -> exit({listen_failed, Reason})
         end,
     Server = self(),
-    Owner = spawn(fun () -> own_connections(Server)
+    Owner = spawn_link(fun () -> own_connections(Server)
             end),
-    Acceptor = spawn_link(fun () -> accept(Listener, Server, Owner)
+    Acceptor = spawn_link(fun () ->
+                try
+                    accept(Listener, Owner)
+                after
+                    Owner ! accepts_done
+                end
             end),
     io:format("Listening on port 4000~n", []),
     notify(Observer, {started, Acceptor}),
@@ -32,56 +37,90 @@ stop(Server) ->
     Server ! stop,
     ok.
 
-%% An independent owner can abort busy inet ports even if the server is killed.
+%% The owner never waits for a graceful close, so its cutoff is independent of the server.
 own_connections(Server) ->
     process_flag(trap_exit, true),
     Ref = monitor(process, Server),
-    own_connections(Server, Ref, #{}).
+    own(Server, Ref, #{}, false, false, drained).
 
-own_connections(Server, Ref, Sockets) ->
+own(Server, _Ref, Sockets, true, true, Result) when map_size(Sockets) =:= 0 ->
+    Server ! {sockets_done, Result};
+own(Server, Ref, Sockets, Stopping, AcceptsDone, Result) ->
     receive
-        {owned, Sock, Worker} ->
-            Worker ! {accepted, Sock},
-            own_connections(Server, Ref, Sockets#{Sock => true});
-        {forget, Sock} -> own_connections(Server, Ref, maps:remove(Sock, Sockets));
-        {'EXIT', Sock, _} -> own_connections(Server, Ref, maps:remove(Sock, Sockets));
-        {'DOWN', Ref, process, Server, normal} -> ok;
-        {'DOWN', Ref, process, Server, _} -> maps:foreach(fun (Sock, _) -> abort_socket(Sock)
-            end, Sockets)
+        {owned, Sock} when not Stopping ->
+            Server ! {accepted, Sock},
+            own(Server, Ref, Sockets#{Sock => open}, Stopping, AcceptsDone, Result);
+        {owned, Sock} ->
+            abort_socket(Sock),
+            own(Server, Ref, Sockets, Stopping, AcceptsDone, Result);
+        {close, Sock} ->
+            Closing = case Sockets of
+                    #{Sock := open} ->
+                        Owner = self(),
+                        Closer = spawn(fun () -> Owner ! {closed, Sock, catch gen_tcp:close(Sock)}
+                                end),
+                        Sockets#{Sock := Closer};
+                    _ -> Sockets
+                end,
+            own(Server, Ref, Closing, Stopping, AcceptsDone, Result);
+        {closed, Sock, ok} ->
+            own(Server, Ref, maps:remove(Sock, Sockets), Stopping, AcceptsDone, Result);
+        {closed, Sock, _} ->
+            Next = case Stopping andalso is_map_key(Sock, Sockets) of
+                    true -> interrupted;
+                    false -> Result
+                end,
+            own(Server, Ref, abort(Sock, Sockets), Stopping, AcceptsDone, Next);
+        {abort, Sock} -> own(Server, Ref, abort(Sock, Sockets), Stopping, AcceptsDone, Result);
+        {stop, Deadline} ->
+            erlang:send_after(max(0, Deadline - erlang:monotonic_time(millisecond)), self(), cutoff),
+            own(Server, Ref, Sockets, true, AcceptsDone, Result);
+        accepts_done -> own(Server, Ref, Sockets, Stopping, true, Result);
+        cutoff ->
+            abort_all(Sockets),
+            Server ! {sockets_done, {deadline, erlang:monotonic_time(millisecond)}};
+        {'DOWN', Ref, process, Server, _} -> abort_all(Sockets);
+        {'EXIT', _, _} -> own(Server, Ref, Sockets, Stopping, AcceptsDone, Result)
     end.
 
-accept(Listener, Server, Owner) ->
+abort(Sock, Sockets) ->
+    case Sockets of
+        #{Sock := Closer} -> abort_connection(Sock, Closer);
+        _ -> ok
+    end,
+    maps:remove(Sock, Sockets).
+
+abort_all(Sockets) -> maps:foreach(fun abort_connection/2, Sockets).
+
+abort_connection(Sock, Closer) ->
+    abort_socket(Sock),
+    case Closer of
+        open -> ok;
+        _ -> exit(Closer, kill)
+    end.
+
+accept(Listener, Owner) ->
     case gen_tcp:accept(Listener) of
         {ok, Sock} ->
-            Server ! {accepted, self(), Sock},
-            receive
-                {handoff, Worker} ->
-                    handoff(Sock, Owner, Worker),
-                    accept(Listener, Server, Owner);
-                stop -> gen_tcp:close(Sock)
-            end;
+            case gen_tcp:controlling_process(Sock, Owner) of
+                ok -> Owner ! {owned, Sock};
+                {error, Reason} ->
+                    gen_tcp:close(Sock),
+                    io:format("Socket handoff failed: ~p~n", [Reason])
+            end,
+            accept(Listener, Owner);
         {error, closed} -> ok;
         {error, Reason} -> exit({accept_failed, Reason})
     end.
 
-handoff(Sock, Owner, Worker) ->
-    case gen_tcp:controlling_process(Sock, Owner) of
-        ok -> Owner ! {owned, Sock, Worker};
-        {error, Reason} ->
-            gen_tcp:close(Sock),
-            Worker ! stop,
-            io:format("Socket handoff failed: ~p~n", [Reason])
-    end.
-
 serve(Listener, Acceptor, Owner, Workers, Observer) ->
     receive
-        {accepted, Acceptor, Sock} ->
+        {accepted, Sock} ->
             io:format("Client connected~n", []),
             Server = self(),
-            Worker = spawn_link(fun () -> await_socket(Server)
+            Worker = spawn_link(fun () -> echo(Sock, Server)
                     end),
             notify(Observer, {worker, Worker, Sock}),
-            Acceptor ! {handoff, Worker},
             serve(Listener, Acceptor, Owner, Workers#{Worker => {Sock, reading}}, Observer);
         {send_echo, Worker, Bytes} ->
             #{Worker := {Sock, _}} = Workers,
@@ -99,71 +138,63 @@ serve(Listener, Acceptor, Owner, Workers, Observer) ->
         stop ->
             Started = erlang:monotonic_time(millisecond),
             Deadline = Started + ?DRAIN_MS,
+            Owner ! {stop, Deadline},
             ok = gen_tcp:close(Listener),
-            Acceptor ! stop,
             notify(Observer, {stopping, Started}),
-            Stopping = maps:map(fun (Worker, {Sock, reading}) ->
-                    gen_tcp:close(Sock),
-                    Worker ! stop,
-                    {Sock, reading};
-                (Worker, {Sock, reading_warm}) ->
-                    erlang:send_after(?QUIET_MS, self(), {close_quiet, Worker}),
-                    {Sock, reading_warm};
-                (_, Sending) -> Sending
-                end, Workers),
-            Result = drain(Acceptor, Owner, Stopping, Deadline, drained),
+            maps:foreach(fun (Worker, {Sock, reading}) -> close(Owner, Worker, Sock);
+            (Worker, {_, reading_warm}) ->
+                erlang:send_after(?QUIET_MS, self(), {close_quiet, Worker});
+            (_, _) -> ok
+            end, Workers),
+            Result = drain(Owner, Workers, Deadline, drained, waiting),
             notify(Observer, {stopped, Result});
         {'EXIT', Pid, Reason} when is_pid(Pid), Reason =/= normal -> exit(Reason);
         {'EXIT', _, _} -> serve(Listener, Acceptor, Owner, Workers, Observer)
     end.
 
-%% A parked warm read can discard late input before the one-shot stop timer closes it.
-drain(none, _Owner, Workers, _Deadline, Result) when map_size(Workers) =:= 0 -> Result;
-drain(Acceptor, Owner, Workers, Deadline, Result) ->
-    case Deadline - erlang:monotonic_time(millisecond) of
-        Left when Left > 0 ->
-            receive
-                {accepted, Acceptor, _} -> drain(Acceptor, Owner, Workers, Deadline, Result);
-                {send_echo, Worker, _} ->
-                    case Workers of
-                        #{Worker := {Sock, reading_warm}} ->
-                            Worker ! {finish, Deadline},
-                            drain(Acceptor, Owner, Workers#{Worker := {Sock, finishing}}, Deadline,
-                                Result);
-                        _ -> drain(Acceptor, Owner, Workers, Deadline, Result)
-                    end;
-                {close_quiet, Worker} ->
-                    case Workers of
-                        #{Worker := {Sock, reading_warm}} ->
-                            %% inet close can wait for driver output; the server must keep the deadline.
-                            Closer = spawn_link(fun () ->
-                                        gen_tcp:close(Sock),
-                                        Worker ! stop
-                                    end),
-                            Closing =
-                                Workers#{
-                                    Worker := {Sock, closing_read},
-                                    Closer => {Sock, closing_socket}
-                                },
-                            drain(Acceptor, Owner, Closing, Deadline, Result);
-                        _ -> drain(Acceptor, Owner, Workers, Deadline, Result)
-                    end;
-                {read_next, Worker} ->
+close(Owner, Worker, Sock) ->
+    Worker ! stop,
+    Owner ! {close, Sock}.
+
+drain(_Owner, Workers, _Deadline, Result, done) when map_size(Workers) =:= 0 -> Result;
+drain(Owner, Workers, Deadline, Result, Sockets) ->
+    receive
+        {accepted, Sock} ->
+            Owner ! {close, Sock},
+            drain(Owner, Workers, Deadline, Result, Sockets);
+        {send_echo, Worker, _} ->
+            case Workers of
+                #{Worker := {Sock, reading_warm}} ->
                     Worker ! {finish, Deadline},
-                    drain(Acceptor, Owner, Workers, Deadline, Result);
-                {'EXIT', Acceptor, _} -> drain(none, Owner, Workers, Deadline, Result);
-                {'EXIT', Worker, Reason} when is_map_key(Worker, Workers) ->
-                    #{Worker := {_, Phase}} = Workers,
-                    Next = case Reason =/= normal andalso Phase =/= reading of
-                            true -> interrupted(Reason, Result);
-                            false -> Result
-                        end,
-                    Remaining = worker_exited(Worker, Reason, Owner, Workers),
-                    drain(Acceptor, Owner, Remaining, Deadline, Next)
-            after
-                Left -> expire(Workers)
+                    drain(Owner, Workers#{Worker := {Sock, finishing}}, Deadline, Result, Sockets);
+                _ -> drain(Owner, Workers, Deadline, Result, Sockets)
             end;
-        _ -> expire(Workers)
+        {close_quiet, Worker} ->
+            case Workers of
+                #{Worker := {Sock, reading_warm}} ->
+                    close(Owner, Worker, Sock),
+                    drain(Owner, Workers#{Worker := {Sock, finishing}}, Deadline, Result, Sockets);
+                _ -> drain(Owner, Workers, Deadline, Result, Sockets)
+            end;
+        {read_next, Worker} ->
+            Worker ! {finish, Deadline},
+            drain(Owner, Workers, Deadline, Result, Sockets);
+        {'EXIT', Worker, Reason} when is_map_key(Worker, Workers) ->
+            #{Worker := {_, Phase}} = Workers,
+            Next = case Reason =/= normal andalso Phase =/= reading of
+                    true -> interrupted(Reason, Result);
+                    false -> Result
+                end,
+            drain(Owner, worker_exited(Worker, Reason, Owner, Workers), Deadline, Next, Sockets);
+        {'EXIT', Owner, Reason} when Reason =/= normal -> exit({socket_owner_stopped, Reason});
+        {'EXIT', _, _} -> drain(Owner, Workers, Deadline, Result, Sockets);
+        {sockets_done, {deadline, _} = Cutoff} ->
+            maps:foreach(fun (Worker, _) -> exit(Worker, kill)
+            end, Workers),
+            Cutoff;
+        {sockets_done, drained} -> drain(Owner, Workers, Deadline, Result, done);
+        {sockets_done, interrupted} ->
+            drain(Owner, Workers, Deadline, interrupted(owner, Result), done)
     end.
 
 interrupted({echo_send_failed, econnreset}, _) -> peer_reset;
@@ -172,39 +203,17 @@ interrupted({echo_drain_failed, econnreset}, _) -> peer_reset;
 interrupted(_, peer_reset) -> peer_reset;
 interrupted(_, _) -> interrupted.
 
-expire(Workers) ->
-    maps:foreach(fun (Worker, {Sock, _}) ->
-        abort_socket(Sock),
-        exit(Worker, kill)
-    end, Workers),
-    {deadline, erlang:monotonic_time(millisecond)}.
-
 worker_exited(Worker, Reason, Owner, Workers) ->
-    #{Worker := {Sock, Phase}} = Workers,
+    #{Worker := {Sock, _}} = Workers,
     case Reason of
-        normal -> ok;
-        _ -> abort_socket(Sock)
-    end,
-    case Phase of
-        closing_read -> ok;
-        _ -> Owner ! {forget, Sock}
+        normal -> Owner ! {close, Sock};
+        _ -> Owner ! {abort, Sock}
     end,
     maps:remove(Worker, Workers).
 
 %% Closing a busy inet port can wait behind its output; native close does not flush.
 abort_socket(Sock) when is_integer(Sock) -> gen_tcp:close(Sock);
 abort_socket(Sock) -> exit(Sock, kill).
-
-await_socket(Server) ->
-    receive
-        {accepted, Sock} ->
-            try
-                echo(Sock, Server)
-            after
-                gen_tcp:close(Sock)
-            end;
-        stop -> ok
-    end.
 
 echo(Sock, Server) ->
     case gen_tcp:recv(Sock, 0) of
@@ -235,7 +244,7 @@ send_echo(Sock, Data, Server) ->
     end.
 
 %% Discard queued input to avoid a reset on close, but don't wait for peer FIN
-%% once input is quiet. Only the server can force the socket closed at cutoff.
+%% once input is quiet. Only the socket owner can force a close at cutoff.
 finish(Sock, Deadline) ->
     case Deadline - erlang:monotonic_time(millisecond) of
         Left when Left > 0 ->

@@ -111,6 +111,15 @@ command(<<"stop">>, State = #{server := Server}) ->
     Now = erlang:monotonic_time(millisecond),
     ok = echo_server:stop(Server),
     loop(State#{stopped_at => Now});
+command(<<"pause-stop">>, State = #{server := Server, stop_started := _}) ->
+    true = erlang:apply(erlang, suspend_process, [Server]),
+    {status, suspended} = process_info(Server, status),
+    io:format("stop_paused~n", []),
+    loop(State);
+command(<<"resume-stop">>, State = #{server := Server}) ->
+    true = erlang:apply(erlang, resume_process, [Server]),
+    io:format("stop_resumed~n", []),
+    loop(State);
 command(<<"crash">>, State = #{server := Server}) ->
     exit(Server, kill),
     loop(State#{stopped_at => erlang:monotonic_time(millisecond)});
