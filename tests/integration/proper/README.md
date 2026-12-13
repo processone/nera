@@ -142,17 +142,45 @@ python3 tests/integration/proper/original_sources.py --proper /tmp/proper-1.5.0 
   --nera target/release/nera --work-dir /tmp/nera-proper-transforms
 ```
 
-`proper_transformer` also turns a local call in a `?FORALL`, `?LET` or
-`?LETSHRINK` type that names no function, import or auto-imported BIF into
-`proper_types:native_type/2`, as on BEAM. Natively, PropEr's type server cannot
-resolve such a type yet: it calls `erl_scan:string/1` and `erl_parse:parse_form/1`
-and reads the module's types from its BEAM abstract code. Remote calls to
-exported types are not rewritten. Cowlib's run of all its properties from
-original sources is recorded in the
-[Cowlib validation](../cowlib/README.md#all-proper-properties-from-original-sources--2026-12-08).
+The seeded generation and shrinking results above used prepared sources.
 
-The seeded generation and shrinking results above used prepared sources and
-were not rerun from original sources.
+## Erlang types in native properties
+
+When the original PropEr 1.5.0 type server is compiled alongside a property, Nera
+compiles local calls that denote types in `?FORALL`, `?LET` and `?LETSHRINK`
+into type forms. It keeps type declarations and exports from the preprocessed
+sources in native module metadata. PropEr resolves those forms at run time
+with its original type conversion, generators and shrinkers. No BEAM files
+or runtime scanner/parser are needed.
+
+On Linux x86-64, the original Cowlib 2.22.0 properties pass **32/32** natively
+and on OTP **27.3.4.6**, including the `iolist()` property that previously
+crashed. See the [Cowlib results and reproduction](../cowlib/README.md#all-proper-properties-from-original-sources--2026-12-08).
+The [typed-message probe](proper_type_probe.erl) checks a parameterized local
+alias, an exported type from a second module, a signed integer range and a
+nonempty byte list. It also checks macro expansions and generation through an
+exported opaque's constructor. With the same fixed seed, both engines pass
+these properties and reject the false control. Nera reports
+`missing_constructor_specs` for an exported opaque with no usable constructor
+spec, or when an unsupported spec could add another constructor. This avoids
+a verdict from the raw representation or an incomplete generator.
+See the [recorded Linux verdicts](native-type-results.md#proper-typed-message-run).
+
+```sh
+python3 tests/integration/proper/original_sources.py --probe native-types \
+  --proper /tmp/proper-1.5.0 --nera target/release/nera \
+  --work-dir /tmp/nera-proper-native-types
+```
+
+This path supports common type calls, aliases, unions, tuples, lists and
+literal ranges. For modules with declared exported opaques, it retains
+supported exported function specs so PropEr can select constructors. As on
+BEAM with PropEr 1.5.0, selection reads the first clause of each spec. This
+path does not provide general `erl_scan`/`erl_parse`, run-time strings passed
+to `proper_types:native_type/2`, or general PropEr `-spec` checking.
+Record types, typed maps, sized bitstrings and integer expressions such as
+`1 bsl 8` are not compiled as type forms here. A remote type can be used in a
+supported declaration; a direct remote call in a property is not rewritten.
 
 ## Explicit BEAM preparation
 

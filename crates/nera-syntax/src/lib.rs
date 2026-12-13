@@ -4,6 +4,7 @@ pub mod lexer;
 pub mod ast;
 pub mod parser;
 mod parse_transform;
+mod type_forms;
 pub mod preproc;
 pub mod span;
 pub mod error;

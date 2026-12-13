@@ -20,7 +20,7 @@
          sort/1, sort/2, keysort/2,
          merge/2, merge/3, keymerge/3,
          flatten/1, flatten/2,
-         zip/2, unzip/1,
+         zip/2, zipwith/3, zipwith3/4, unzip/1,
          seq/2, seq/3,
          duplicate/2,
          append/2, subtract/2, delete/2, join/2, suffix/2,
@@ -210,6 +210,14 @@ do_flatten([H|T], Stack, Acc) ->
 zip(L1, L2) -> zip(L1, L2, []).
 zip([], [], Acc) -> lists:reverse(Acc);
 zip([H1|T1], [H2|T2], Acc) -> zip(T1, T2, [{H1, H2}|Acc]).
+
+zipwith(F, L, R) when is_function(F, 2) -> zipwith(F, L, R, []).
+zipwith(_, [], [], Acc) -> lists:reverse(Acc);
+zipwith(F, [A | L], [B | R], Acc) -> zipwith(F, L, R, [F(A, B) | Acc]).
+
+zipwith3(F, L, M, R) when is_function(F, 3) -> zipwith3(F, L, M, R, []).
+zipwith3(_, [], [], [], Acc) -> lists:reverse(Acc);
+zipwith3(F, [A | L], [B | M], [C | R], Acc) -> zipwith3(F, L, M, R, [F(A, B, C) | Acc]).
 
 %% unzip/1 — split a list of pairs into two lists
 unzip(L) -> unzip(L, [], []).

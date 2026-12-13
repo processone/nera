@@ -3,7 +3,11 @@ use std::collections::HashSet;
 use nera_syntax::ast::{AtomId, CallTarget, Expr, FunArity, Function, FunctionClause, Module, Pattern};
 use string_interner::{DefaultStringInterner, Symbol};
 
-pub(crate) fn add_exports_info(module: &mut Module, atoms: &mut DefaultStringInterner) -> Result<(), String> {
+pub(crate) fn add_module_info(
+    module: &mut Module,
+    atoms: &mut DefaultStringInterner,
+    type_forms: Option<Expr>,
+) -> Result<(), String> {
     let span = module.name_span;
     let mut intern = |name: &str| AtomId(atoms.get_or_intern(name).to_usize() as u32);
     let info = intern("module_info");
@@ -28,15 +32,17 @@ pub(crate) fn add_exports_info(module: &mut Module, atoms: &mut DefaultStringInt
     let clause = |pattern, value| FunctionClause {
         name_span: span, params_span: span, patterns: vec![pattern], guard: None, body: vec![value], span,
     };
-    module.functions.push(Function {
-        name: info, name_span: span, arity: 1, span,
-        clauses: vec![
-            clause(Pattern::Atom(exports, span), exports_value),
-            clause(Pattern::Atom(module_key, span), Expr::Atom(module.name, span)),
-            clause(Pattern::Wildcard(span), Expr::Call(CallTarget::Remote(Box::new(Expr::Atom(erlang, span)), Box::new(Expr::Atom(error, span))),
-                vec![Expr::Atom(badarg, span)], span)),
-        ],
-    });
+    let mut clauses = vec![
+        clause(Pattern::Atom(exports, span), exports_value),
+        clause(Pattern::Atom(module_key, span), Expr::Atom(module.name, span)),
+    ];
+    if let Some(forms) = type_forms {
+        let key = intern(crate::proper_compat::TYPE_FORMS);
+        clauses.push(clause(Pattern::Atom(key, span), forms));
+    }
+    clauses.push(clause(Pattern::Wildcard(span), Expr::Call(CallTarget::Remote(Box::new(Expr::Atom(erlang, span)), Box::new(Expr::Atom(error, span))),
+        vec![Expr::Atom(badarg, span)], span)));
+    module.functions.push(Function { name: info, name_span: span, arity: 1, span, clauses });
     Ok(())
 }
 
@@ -50,7 +56,7 @@ mod tests {
         let mut p = Parser::new("-module(probe). -export([visible/0]). visible() -> ok. hidden() -> ok.");
         let mut module = p.parse_module().module;
         let mut atoms = p.into_interner();
-        add_exports_info(&mut module, &mut atoms).unwrap();
+        add_module_info(&mut module, &mut atoms, None).unwrap();
         let generated = module.functions.last().unwrap();
         let Expr::Cons(first, rest, _) = &generated.clauses[0].body[0] else { panic!("missing export list") };
         let Expr::Tuple(first, _) = &**first else { panic!("missing export tuple") };
@@ -65,7 +71,7 @@ mod tests {
         let mut p = Parser::new("-module(probe). -compile([export_all]). -export([visible/0]). visible() -> ok. hidden(X) -> X.");
         let mut module = p.parse_module().module;
         let mut atoms = p.into_interner();
-        add_exports_info(&mut module, &mut atoms).unwrap();
+        add_module_info(&mut module, &mut atoms, None).unwrap();
         let mut listed = Vec::new();
         let mut list = &module.functions.last().unwrap().clauses[0].body[0];
         while let Expr::Cons(head, tail, _) = list {
@@ -81,6 +87,6 @@ mod tests {
     fn reserved_metadata_function_is_rejected() {
         let mut p = Parser::new("-module(probe). module_info(X) -> X.");
         let mut m = p.parse_module().module;
-        assert!(add_exports_info(&mut m, &mut p.into_interner()).is_err());
+        assert!(add_module_info(&mut m, &mut p.into_interner(), None).is_err());
     }
 }
