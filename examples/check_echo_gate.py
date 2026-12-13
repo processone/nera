@@ -180,21 +180,38 @@ def main():
         probe(Path(work), compiler, args.nera_reset_delta)
         return
 
+    proc = None
+    cancelled = False
+
+    def stop_worker():
+        if proc is not None and proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+
+    def cancel(_signum, _frame):
+        nonlocal cancelled
+        cancelled = True
+        stop_worker()
+
+    signal.signal(signal.SIGTERM, cancel)
     # Keep temporary-file cleanup outside the process group that the deadline can kill.
     with tempfile.TemporaryDirectory(prefix="echo-gate-") as work:
         command = ["unshare", "-Urn", "sh", "-ec", 'ip link set lo up; exec "$@"', "sh",
                    sys.executable, str(Path(__file__).resolve()), "--inside", work, str(NETNS.readlink()),
                    "--nera", str(compiler), "--nera-reset-delta", str(args.nera_reset_delta)]
         proc = subprocess.Popen(command, start_new_session=True)
+        # SIGTERM can arrive before Popen returns ownership of the new group.
+        if cancelled:
+            stop_worker()
         try:
-            raise SystemExit(proc.wait(timeout=RUN_DEADLINE))
+            status = proc.wait(timeout=RUN_DEADLINE)
         except subprocess.TimeoutExpired:
             print(f"echo gate exceeded its {RUN_DEADLINE}-second deadline", file=sys.stderr)
-            raise SystemExit(124) from None
+            status = 124
         finally:
-            if proc.returncode is None:
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait()
+            stop_worker()
+            proc.wait()
+    raise SystemExit(128 + signal.SIGTERM if cancelled else status)
 
 
 def probe(work, compiler, nera_reset_delta):
