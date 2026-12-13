@@ -142,32 +142,40 @@ def socket_fds(pid):
     return count
 
 
-def churn(engine, pid, reset, expected_delta):
-    before = socket_fds(pid)
-    require(before > 0, "baseline must include the listening socket")
-    for trial in range(TRIALS):
-        with client() as sock:
-            payload = struct.pack("!I", trial) + b"\x00\xffloopback echo check"
-            if reset:
-                exchange(sock, payload)
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-            else:
-                sock.sendall(payload)
-                end_stream(sock, payload)
-    # Match the one-second observation window of the original reset retest.
-    time.sleep(1)
-    after = socket_fds(pid)
+def churn(engine, pid, reset, expected_delta=0):
+    with client() as healthy:
+        exchange(healthy, b"healthy before churn\x00")
+        before = socket_fds(pid)
+        require(before >= 2, "baseline must include the listener and healthy socket")
+        for trial in range(TRIALS):
+            with client() as sock:
+                payload = struct.pack("!I", trial) + b"\x00\xffloopback echo check"
+                if reset:
+                    exchange(sock, payload)
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                else:
+                    sock.sendall(payload)
+                    end_stream(sock, payload)
+        # Match the one-second observation window of the original reset retest.
+        time.sleep(1)
+        after = socket_fds(pid)
+        exchange(healthy, b"same connection after churn\xff")
+        with client() as replacement:
+            exchange(replacement, b"replacement connection\x00\xff")
+            end_stream(replacement)
+        end_stream(healthy)
     delta = after - before
     emit(engine=engine, case="reset" if reset else "half_close", trials=TRIALS,
-         exact_replies=TRIALS, before=before, after_at_one_second=after, delta=delta)
+         exact_replies=TRIALS, before=before, after_at_one_second=after, delta=delta,
+         healthy_client=True, replacement_client=True)
     require(delta == expected_delta, f"{engine}: socket FD delta {delta}, expected {expected_delta}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--nera", required=True, type=Path, help="pinned native compiler")
-    parser.add_argument("--nera-reset-delta", type=int, default=TRIALS,
-                        help="expected Nera socket FD delta after 100 resets (default: pre-fix 100)")
+    parser.add_argument("--nera-reset-delta", type=int, default=0,
+                        help="expected Nera socket FD delta after 100 resets (default: 0)")
     parser.add_argument("--inside", nargs=2, metavar=("WORK", "PARENT_NETNS"), help=argparse.SUPPRESS)
     args = parser.parse_args()
     require((platform.system(), platform.machine()) == ("Linux", "x86_64"), "requires Linux x86-64")
