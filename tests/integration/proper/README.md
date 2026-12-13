@@ -160,9 +160,10 @@ The [typed-message probe](proper_type_probe.erl) checks a parameterized local
 alias, an exported type from a second module, a signed integer range and a
 nonempty byte list. It also checks macro expansions and generation through an
 exported opaque's constructor. With the same fixed seed, both engines pass
-these properties and reject the false control. When an exported opaque has no
-usable constructor spec, Nera reports `missing_constructor_specs` for that
-module, type and arity instead of generating its raw representation.
+these properties and reject the false control. Nera reports
+`missing_constructor_specs` for an exported opaque with no usable constructor
+spec, or when an unsupported spec could add another constructor. This avoids
+a verdict from the raw representation or an incomplete generator.
 See the [recorded Linux verdicts](native-type-results.md#proper-typed-message-run).
 
 ```sh

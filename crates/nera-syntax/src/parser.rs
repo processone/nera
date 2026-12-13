@@ -62,7 +62,7 @@ pub struct Parser<'src> {
     tokens: Vec<(Token, Span)>,
     stacktrace_sites: Vec<(usize, Span)>,
     type_declaration_tokens: Vec<(std::ops::Range<usize>, bool)>,
-    spec_declaration_tokens: Vec<std::ops::Range<usize>>,
+    spec_declaration_tokens: Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>,
     annotation_walk: Option<AnnotationWalk>,
     pos: usize,
     interner: DefaultStringInterner,
@@ -410,13 +410,17 @@ impl<'src> Parser<'src> {
             def.is_opaque && module.type_exports.iter().any(|ty| ty.name == def.name && ty.arity == def.arity)
         });
         if has_exported_opaque {
-            for (spec, range) in module.specs.iter().zip(&self.spec_declaration_tokens) {
+            for (spec, (range, first_range)) in module.specs.iter().zip(&self.spec_declaration_tokens) {
                 let exported = module.export_all || module.exports.iter().any(|export| {
                     export.name == spec.func_name && export.arity == spec.arity
                 });
                 if exported && !spec.is_callback {
-                    let forms = crate::type_forms::Forms::new(&tokens[range.clone()], &spelling, &mut self.interner, spec.span);
-                    declarations.extend(forms.spec(spec.func_name, spec.arity));
+                    let forms = crate::type_forms::Forms::new(
+                        &tokens[range.clone()], &spelling, &mut self.interner, spec.span,
+                    );
+                    declarations.push(forms.spec(
+                        spec.func_name, spec.arity, module.name, &tokens[first_range.clone()],
+                    ));
                 }
             }
         }
@@ -635,6 +639,8 @@ impl<'src> Parser<'src> {
             } else {
                 0
             };
+            let range_start = self.pos + usize::from(self.check(&Token::Arrow));
+            let mut first_clause_end = None;
             // Collect return and constraint type references without consuming the next form.
             let mut depth: u32 = 0;
             while !self.at_end() {
@@ -649,6 +655,10 @@ impl<'src> Parser<'src> {
                     Token::RParen if parenthesized && depth == 0 => break,
                     Token::RParen | Token::RBracket | Token::RBrace | Token::BinClose => {
                         depth = depth.saturating_sub(1);
+                        self.advance();
+                    }
+                    Token::Semicolon if depth == 0 => {
+                        first_clause_end.get_or_insert(self.pos);
                         self.advance();
                     }
                     Token::Dot if depth == 0 => {
@@ -672,7 +682,10 @@ impl<'src> Parser<'src> {
             } else {
                 self.eat(&Token::Dot);
             }
-            self.spec_declaration_tokens.push(spec_start..spec_end);
+            self.spec_declaration_tokens.push((
+                spec_start..spec_end,
+                range_start..first_clause_end.unwrap_or(spec_end),
+            ));
             let attr_end = self.prev_span();
             Ok(Attr::Spec(SpecDef {
                 func_name,

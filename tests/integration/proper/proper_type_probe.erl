@@ -9,6 +9,7 @@
 -type numbered(N) :: {sequence, N}.
 -type received_session() :: proper_opaque_session:session().
 -type pending_session() :: proper_opaque_session:pending_session().
+-type resumed_session() :: proper_opaque_session:resumed_session().
 
 %% A native ?FORALL type can refer to a parameterized local alias and use
 %% another module's exported type from a declaration.
@@ -47,11 +48,16 @@ prop_opaque_uses_constructor() ->
 prop_opaque_requires_constructor_spec() ->
     ?FORALL(Pending, pending_session(), element(1, Pending) =:= pending).
 
+%% Only resume/0 sets 999; dropping resume_from_byte/1 hides the counterexample.
+prop_opaque_requires_all_constructor_specs() ->
+    ?FORALL(Resumed, resumed_session(), Resumed =:= {resumed, 999}).
+
 start() ->
     [io:format("RESULT:~p:~p:~w~n", [?MODULE, P, check(?MODULE:P())])
      || P <- [prop_message_matches_declarations, prop_message_is_never_delivered,
               prop_macro_uses_each_argument, prop_macro_uses_expanded_line,
-              prop_opaque_uses_constructor, prop_opaque_requires_constructor_spec]],
+              prop_opaque_uses_constructor, prop_opaque_requires_constructor_spec,
+              prop_opaque_requires_all_constructor_specs]],
     io:format("PROBE_DONE~n").
 
 check(Property) ->

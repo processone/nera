@@ -42,6 +42,7 @@ fixed seed and check completion after reporting every verdict.
 | `prop_macro_uses_expanded_line/0` | `true` | `true` |
 | `prop_opaque_uses_constructor/0` | `true` | `true` |
 | `prop_opaque_requires_constructor_spec/0` | `true` (type-body fallback) | `missing_constructor_specs` |
+| `prop_opaque_requires_all_constructor_specs/0` | `false` (second constructor supplies a counterexample) | `missing_constructor_specs` |
 
 Before the compiler read the expanded type expression, the two macro
 properties disagreed with BEAM. Reading the parsed form preserves individual
@@ -50,7 +51,10 @@ The constructor-backed opaque property checks the revision set by `open/1`,
 which is narrower than its declared representation. For the other opaque in
 the same module, PropEr cannot find a usable constructor spec. The native run
 returns `{error,{typeserver,{missing_constructor_specs,{proper_opaque_session,pending_session,0}}}}`
-instead of accepting values generated from the type body.
+instead of accepting values generated from the type body. For the opaque with
+two constructors, the native run reports the same error for `resumed_session/0`.
+Without that check, dropping the constructor that takes a sized bitstring
+leaves only the constructor that always satisfies the property.
 
 [Reproduction](README.md#erlang-types-in-native-properties):
 `original_sources.py --probe native-types` writes the commands and exact

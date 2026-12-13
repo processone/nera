@@ -62,7 +62,38 @@ impl<'a, 'tokens, 'source> Forms<'a, 'tokens, 'source> {
         Some(self.form("attribute", vec![kind, decl]))
     }
 
-    pub(crate) fn spec(mut self, name: AtomId, arity: u32) -> Option<Expr> {
+    pub(crate) fn spec(
+        mut self,
+        name: AtomId,
+        arity: u32,
+        module: AtomId,
+        first_range: &[(Token, Span)],
+    ) -> Expr {
+        let fun = self.spec_clause(arity).unwrap_or_else(|| {
+            let candidates = self.possible_constructor_types(module, first_range);
+            let range = Expr::Tuple(
+                vec![
+                    self.atom("$nera_incomplete_constructor"),
+                    self.list(candidates),
+                ],
+                self.span,
+            );
+            let domain = self.named("product", vec![]);
+            self.named("fun", vec![domain, range])
+        });
+        let mfa = Expr::Tuple(
+            vec![
+                Expr::Atom(name, self.span),
+                Expr::Integer(i64::from(arity), self.span),
+            ],
+            self.span,
+        );
+        let spec = Expr::Tuple(vec![mfa, self.list(vec![fun])], self.span);
+        let kind = self.atom("spec");
+        self.form("attribute", vec![kind, spec])
+    }
+
+    fn spec_clause(&mut self, arity: u32) -> Option<Expr> {
         if self.tokens.len() > 1024 {
             return None;
         }
@@ -86,16 +117,57 @@ impl<'a, 'tokens, 'source> Forms<'a, 'tokens, 'source> {
         if !self.tokens.is_empty() && !self.eat(&Token::Semicolon) {
             return None;
         }
-        let mfa = Expr::Tuple(
-            vec![
-                Expr::Atom(name, self.span),
-                Expr::Integer(i64::from(arity), self.span),
-            ],
-            self.span,
-        );
-        let spec = Expr::Tuple(vec![mfa, self.list(vec![fun])], self.span);
-        let kind = self.atom("spec");
-        Some(self.form("attribute", vec![kind, spec]))
+        Some(fun)
+    }
+
+    fn possible_constructor_types(&mut self, module: AtomId, range: &[(Token, Span)]) -> Vec<Expr> {
+        // PropEr can only recognize a constructor from the first return type
+        // and its bounds. When that spec cannot be represented, track calls
+        // conservatively in that part so the generator cannot lose a choice.
+        let mut groups = Vec::new();
+        let mut candidates = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (i, (token, _)) in range.iter().enumerate() {
+            match token {
+                Token::LParen => {
+                    let name = i.checked_sub(1).and_then(|j| {
+                        let (token, span) = &range[j];
+                        let name = self.atom_spelling(token, *span)?;
+                        if j >= 2 && range[j - 1].0 == Token::Colon {
+                            let (token, span) = &range[j - 2];
+                            if self
+                                .atom_spelling(token, *span)
+                                .is_some_and(|remote| self.intern(&remote) != module)
+                            {
+                                return None;
+                            }
+                        }
+                        Some(self.intern(&name))
+                    });
+                    let arity = i64::from(!matches!(range.get(i + 1), Some((Token::RParen, _))));
+                    groups.push((name, arity));
+                }
+                Token::LBrace | Token::LBracket | Token::BinOpen => groups.push((None, 0)),
+                Token::RParen | Token::RBrace | Token::RBracket | Token::BinClose => {
+                    match groups.pop() {
+                        Some((Some(name), arity)) if seen.insert((name, arity)) => {
+                            candidates.push(Expr::Tuple(
+                                vec![Expr::Atom(name, self.span), Expr::Integer(arity, self.span)],
+                                self.span,
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                Token::Comma => {
+                    if let Some((_, arity)) = groups.last_mut() {
+                        *arity += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        candidates
     }
 
     fn constraint(&mut self) -> Option<Expr> {

@@ -36,11 +36,14 @@ TYPE_PROBE_EXPECTED = {
     'proper_type_probe:prop_macro_uses_expanded_line': 'true',
     'proper_type_probe:prop_opaque_uses_constructor': 'true',
     'proper_type_probe:prop_opaque_requires_constructor_spec': 'true',
+    'proper_type_probe:prop_opaque_requires_all_constructor_specs': 'false',
 }
 TYPE_PROBE_NATIVE_EXPECTED = {
     **TYPE_PROBE_EXPECTED,
     'proper_type_probe:prop_opaque_requires_constructor_spec':
         '{error,{typeserver,{missing_constructor_specs,{proper_opaque_session,pending_session,0}}}}',
+    'proper_type_probe:prop_opaque_requires_all_constructor_specs':
+        '{error,{typeserver,{missing_constructor_specs,{proper_opaque_session,resumed_session,0}}}}',
 }
 TESTING = re.compile(r'^Testing (\w+):(\w+)/0$')
 RESULT = re.compile(r'^RESULT:(\w+):(\w+):(.+)$')

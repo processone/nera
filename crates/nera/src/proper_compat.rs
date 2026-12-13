@@ -47,8 +47,13 @@ add_adt(Mod, {{Name, Arity}} = Opaque, Info, Specs) ->
     Result = '$nera_original_add_adt'(Mod, Opaque, Info, Specs),
     Types = Result#mod_info.mod_types,
     Key = {{type, Name, Arity}},
+    Missing = lists:any(fun
+        ({{_, _, {{'$nera_incomplete_constructor', Candidates}}}}) ->
+            lists:member(Opaque, Candidates);
+        (_) -> false
+    end, Specs),
     case dict:fetch(Key, Types) of
-        {{abs_type, _, Vars, not_symb}} ->
+        {{abs_type, _, Vars, Symbolic}} when Missing orelse Symbolic =:= not_symb ->
             Repr = {{abs_type, {{'$nera_missing_constructor', {{Mod, Name, Arity}}}}, Vars, not_symb}},
             Result#mod_info{{mod_types = dict:store(Key, Repr, Types)}};
         _ -> Result
@@ -77,8 +82,8 @@ convert(_, {{'$nera_missing_constructor', Ref}}, _, _, _) ->
         function.name_span = original.name_span;
         match (name, function.arity) {
             (Some("add_adt"), 4) => {
-                // Let PropEr choose its constructors. Only intercept its
-                // raw-representation fallback for exported opaques.
+                // Keep PropEr's constructor selection, but reject raw or
+                // known-incomplete constructor sets.
                 original.name = saved_add_adt;
                 module.functions.push(function);
             }
