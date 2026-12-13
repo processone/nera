@@ -61,6 +61,8 @@ pub struct Parser<'src> {
     expansions: Option<std::borrow::Cow<'src, crate::preproc::ExpansionSpans>>,
     tokens: Vec<(Token, Span)>,
     stacktrace_sites: Vec<(usize, Span)>,
+    type_declaration_tokens: Vec<(std::ops::Range<usize>, bool)>,
+    spec_declaration_tokens: Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>,
     annotation_walk: Option<AnnotationWalk>,
     pos: usize,
     interner: DefaultStringInterner,
@@ -93,6 +95,8 @@ impl<'src> Parser<'src> {
             stacktrace_sites: Vec::new(),
             annotation_walk: None,
             pos: 0,
+            type_declaration_tokens: Vec::new(),
+            spec_declaration_tokens: Vec::new(),
             interner: DefaultStringInterner::default(),
             map_atom_ranks: HashMap::new(),
             errors: lex_errors,
@@ -119,6 +123,8 @@ impl<'src> Parser<'src> {
             stacktrace_sites: Vec::new(),
             annotation_walk: None,
             pos: 0,
+            type_declaration_tokens: Vec::new(),
+            spec_declaration_tokens: Vec::new(),
             interner,
             map_atom_ranks: HashMap::new(),
             errors: lex_errors,
@@ -141,6 +147,8 @@ impl<'src> Parser<'src> {
             stacktrace_sites: Vec::new(),
             annotation_walk: None,
             pos: 0,
+            type_declaration_tokens: Vec::new(),
+            spec_declaration_tokens: Vec::new(),
             interner,
             map_atom_ranks: HashMap::new(),
             errors: vec![],
@@ -202,6 +210,8 @@ impl<'src> Parser<'src> {
     /// module still contains all forms that were parsed successfully —
     /// only the erroneous forms are missing.
     pub fn parse_module(&mut self) -> ParseResult {
+        self.type_declaration_tokens.clear();
+        self.spec_declaration_tokens.clear();
         let start = self.current_span().start;
         let mut module_name: Option<AtomId> = None;
         let mut module_name_span: Option<Span> = None;
@@ -373,7 +383,57 @@ impl<'src> Parser<'src> {
     pub fn apply_parse_transforms(&mut self, module: &mut Module, is_auto_import: &dyn Fn(&str, u32) -> bool) {
         let (source, tokens, expansions) = (self.source, &self.tokens, self.expansions.as_deref());
         let written = |name: Span| written_call(source, expansions, tokens, name);
-        crate::parse_transform::apply(module, &mut self.interner, &written, is_auto_import);
+        crate::parse_transform::apply(module, &mut self.interner, &written, is_auto_import, false);
+    }
+
+    /// Transform a native compilation unit containing PropEr's type server.
+    /// Return the type declarations that server can read from module metadata.
+    pub fn apply_proper_native_transforms(
+        &mut self,
+        module: &mut Module,
+        is_auto_import: &dyn Fn(&str, u32) -> bool,
+    ) -> Expr {
+        let (source, tokens, expansions) = (self.source, &self.tokens, self.expansions.as_deref());
+        let written = |name| written_call(source, expansions, tokens, name);
+        crate::parse_transform::apply(module, &mut self.interner, &written, is_auto_import, true);
+
+        let spelling = |span: Span| {
+            let span = expansions.and_then(|m| m.spelling(span)).unwrap_or(span);
+            &source[span.start..span.end]
+        };
+        let mut declarations = Vec::new();
+        for (def, (range, wrapped)) in module.type_defs.iter().zip(&self.type_declaration_tokens) {
+            let forms = crate::type_forms::Forms::new(&tokens[range.clone()], &spelling, &mut self.interner, def.span);
+            declarations.extend(forms.declaration(def.name, def.is_opaque, *wrapped));
+        }
+        let has_exported_opaque = module.type_defs.iter().any(|def| {
+            def.is_opaque && module.type_exports.iter().any(|ty| ty.name == def.name && ty.arity == def.arity)
+        });
+        if has_exported_opaque {
+            for (spec, (range, first_range)) in module.specs.iter().zip(&self.spec_declaration_tokens) {
+                let exported = module.export_all || module.exports.iter().any(|export| {
+                    export.name == spec.func_name && export.arity == spec.arity
+                });
+                if exported && !spec.is_callback {
+                    let forms = crate::type_forms::Forms::new(
+                        &tokens[range.clone()], &spelling, &mut self.interner, spec.span,
+                    );
+                    declarations.push(forms.spec(
+                        spec.func_name, spec.arity, module.name, &tokens[first_range.clone()],
+                    ));
+                }
+            }
+        }
+        let span = module.name_span;
+        let mut forms = crate::type_forms::Forms::new(&[], &spelling, &mut self.interner, span);
+        if !module.type_exports.is_empty() {
+            let exports = forms.list(module.type_exports.iter().map(|export| {
+                Expr::Tuple(vec![Expr::Atom(export.name, span), Expr::Integer(i64::from(export.arity), span)], span)
+            }).collect());
+            let tag = forms.atom("export_type");
+            declarations.push(forms.form("attribute", vec![tag, exports]));
+        }
+        forms.list(declarations)
     }
 
     /// Resolve an `AtomId` back to its string.
@@ -539,6 +599,7 @@ impl<'src> Parser<'src> {
             let parenthesized = self.eat(&Token::LParen);
             let name_span = self.current_span();
             let func_name = self.expect_atom_name()?;
+            let spec_start = self.pos;
             let mut collected_type_refs: Vec<AtomId> = Vec::new();
             // Count parameters in first (...) group
             let arity = if self.check(&Token::LParen) {
@@ -578,6 +639,8 @@ impl<'src> Parser<'src> {
             } else {
                 0
             };
+            let range_start = self.pos + usize::from(self.check(&Token::Arrow));
+            let mut first_clause_end = None;
             // Collect return and constraint type references without consuming the next form.
             let mut depth: u32 = 0;
             while !self.at_end() {
@@ -594,6 +657,10 @@ impl<'src> Parser<'src> {
                         depth = depth.saturating_sub(1);
                         self.advance();
                     }
+                    Token::Semicolon if depth == 0 => {
+                        first_clause_end.get_or_insert(self.pos);
+                        self.advance();
+                    }
                     Token::Dot if depth == 0 => {
                         let dot_end = self.current_span().end;
                         if self.tokens.get(self.pos + 1).is_some_and(|(_, span)| span.start == dot_end)
@@ -608,12 +675,17 @@ impl<'src> Parser<'src> {
                     }
                 }
             }
+            let spec_end = self.pos;
             if parenthesized {
                 self.expect(&Token::RParen)?;
                 self.expect(&Token::Dot)?;
             } else {
                 self.eat(&Token::Dot);
             }
+            self.spec_declaration_tokens.push((
+                spec_start..spec_end,
+                range_start..first_clause_end.unwrap_or(spec_end),
+            ));
             let attr_end = self.prev_span();
             Ok(Attr::Spec(SpecDef {
                 func_name,
@@ -630,6 +702,7 @@ impl<'src> Parser<'src> {
             // Expect type name
             let name_span = self.current_span();
             let name = self.expect_atom_name()?;
+            let declaration_start = self.pos;
             // Count parameters in first (...) group
             let arity = if self.check(&Token::LParen) {
                 self.advance(); // consume '('
@@ -695,6 +768,12 @@ impl<'src> Parser<'src> {
                 }
             }
             let attr_end = self.prev_span();
+            let declaration_end = if self.tokens.get(self.pos - 1).is_some_and(|(tok, _)| *tok == Token::Dot) {
+                self.pos - 1
+            } else {
+                self.pos
+            };
+            self.type_declaration_tokens.push((declaration_start..declaration_end, parenthesized));
             Ok(Attr::TypeDef(TypeDef {
                 name,
                 name_span,

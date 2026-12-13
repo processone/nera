@@ -477,6 +477,7 @@ functions as compiled Erlang in `erlang/stdlib/lists.erl`.
 | foreach/2         | ✅      | Erlang stdlib       |
 | flatten/1,2       | ✅      | Erlang stdlib       |
 | zip/2             | ✅      | Erlang stdlib       |
+| zipwith/3, zipwith3/4 | ✅   | Apply a function to corresponding elements; mismatched lengths raise `function_clause` |
 | unzip/1           | ✅      | Erlang stdlib       |
 | seq/2,3           | ✅      | Erlang stdlib       |
 | any/2             | ✅      | Erlang stdlib       |
@@ -735,7 +736,7 @@ optimization as counters — on par with BEAM performance.
 | compare_exchange/4 | ✅      | ok on success, current val on fail |
 | info/1             | ✅      | Returns #{size, max, min, memory}  |
 
-### Not yet available stdlib modules
+### Other partial or unavailable stdlib modules
 
 | Module      | Notes                                        |
 |-------------|----------------------------------------------|
@@ -745,13 +746,14 @@ optimization as counters — on par with BEAM performance.
 | re          | Regular expressions                          |
 | crypto      | Cryptographic functions                      |
 | proplists   | Property list operations                     |
-| ordsets      | Ordered set operations                       |
-| sets         | Set operations                               |
+| ordsets      | Partial: `from_list/1`, `is_element/2`, `add_element/2`, `subtract/2` |
+| sets         | Partial: map-backed sets, including `intersection/2` |
 | gb_trees     | General balanced trees                       |
 | gb_sets      | General balanced sets                        |
 | queue        | Double-ended queue                           |
 | array        | Functional arrays                            |
-| dict / orddict | Dictionary operations                      |
+| dict / orddict | Partial: map-backed dictionaries, and `orddict:find/2` |
+| erl_anno     | Partial: `new/1` for line and line/column annotations |
 | uri_string   | URI parsing and composition                  |
 
 ## OTP Behaviours
@@ -818,10 +820,10 @@ other transform:
   or calls `Err()` past arity 20, as `proper_gen` needs.
 - PropEr's `proper_transformer` exports zero-arity `prop_` functions. In the
   type argument of `?FORALL`, `?LET` and `?LETSHRINK`, a local call that names
-  no function, import or auto-imported BIF of the module becomes
-  `proper_types:native_type(Module, "Call")`. Remote calls to exported types
-  stay calls, and PropEr's type server cannot yet resolve native types natively,
-  because it reads them from BEAM abstract code.
+  no function, import or auto-imported BIF of the module becomes a native
+  type request. When building with PropEr's type server, Nera compiles the
+  type forms and declarations into the executable for the server to resolve.
+  Direct remote calls in a property type stay calls.
 
 Custom transform options are not implemented. The formatter and editor
 highlighting show the code as written; compilation and editor diagnostics see
@@ -986,12 +988,11 @@ pass under native PropEr with seeded trials, false controls and an independent
 encoding oracle. The original Cowlib date property also passes with native
 generation, three date formats, exact field checks and false-control shrinking.
 All 26 original Cowlib HTTP header properties also pass with seeded native
-generation and false-control replays. Generic PropEr compatibility and the
-remaining Cowlib modules are outside this bounded scope. Nera now applies PropEr's
-parse transforms itself, so the original PropEr sources build natively without
-BEAM preparation, and 31 of Cowlib 2.22.0's 32 properties pass natively from its
-original sources; the last uses a native type that PropEr's type server cannot
-resolve natively yet. Native execution uses no BEAM process.
+generation and false-control replays. Nera also builds the original PropEr
+sources without BEAM preparation. All 32 of Cowlib 2.22.0's properties pass
+natively, including `cow_iolists:prop_split_test/0` with `iolist()`. The type
+server uses compiled type metadata for supported native types and aliases,
+not BEAM abstract code. This is not full PropEr or Cowlib API compatibility.
 See [scope and reproduction](tests/integration/proper/README.md).
 
 ## Compiler Diagnostics
