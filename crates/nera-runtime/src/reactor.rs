@@ -121,7 +121,7 @@ pub enum PendingOp {
 
 impl PendingOp {
     fn completes_on_close(&self) -> bool {
-        matches!(self, Self::Accept { .. } | Self::RecvLine { .. })
+        matches!(self, Self::Accept { .. } | Self::Recv { .. } | Self::RecvLine { .. })
     }
 
     fn deadline(&self) -> Option<Instant> {
@@ -566,7 +566,9 @@ impl IoReactor {
                 let pid = op.pid();
                 let closed = match &op {
                     PendingOp::Accept { .. } => crate::socket::get_listener(handle).is_err(),
-                    PendingOp::RecvLine { .. } => crate::socket::get_entry(handle).is_none(),
+                    PendingOp::Recv { .. } | PendingOp::RecvLine { .. } => {
+                        crate::socket::get_entry(handle).is_none()
+                    }
                     _ => false,
                 };
                 let result = if closed {
@@ -866,7 +868,12 @@ impl IoReactor {
                 }
                 Err(e) => {
                     self.deregister_fd(stream_handle);
-                    wake_process_with_result(pid, IoResult::Err(e));
+                    let result = if e.kind() == io::ErrorKind::NotFound {
+                        IoResult::Closed
+                    } else {
+                        IoResult::Err(e)
+                    };
+                    wake_process_with_result(pid, result);
                 }
             }
         }
