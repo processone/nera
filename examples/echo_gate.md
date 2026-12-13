@@ -20,17 +20,19 @@ git rev-parse HEAD
 cargo build --release --locked -p nera-runtime
 cargo build --release --locked -p nera
 sha256sum target/release/libnera_runtime.a
-unshare -Urn sh -ec 'ip link set lo up; exec python3 examples/check_echo_gate.py --nera "$1"' \
-    sh "$PWD/target/release/nera"
+python3 examples/check_echo_gate.py --nera target/release/nera
 ```
 
-The probe compiles one snapshot of the example with both engines and prints its
-SHA-256 and the compiler and service artifact hashes. It checks ordered binary
-replies across four writes on one stream, eight open clients with distinct
-payloads, and an idle connection that resumes after another client completes an
-echo. It checks EOF with no extra bytes after clean half-closes. TCP does not
-preserve write boundaries; the test does not require the server to read a given
-number of segments.
+The probe creates a private network namespace with only loopback, and runs its
+builds and listeners under a single 90-second deadline. It compiles one snapshot
+of the example with both engines and prints its SHA-256 and the compiler and
+service artifact hashes. It checks ordered binary replies across four writes on
+one stream, eight open clients with distinct payloads, and an idle connection
+that resumes after another client completes an echo. The fragmented and
+concurrent payloads distinguish positions so stale or reordered blocks cannot
+match solely because they have the same length. It checks EOF with no extra
+bytes after clean half-closes. TCP does not preserve write boundaries; the test
+does not require the server to read a given number of segments.
 
 Each fault batch starts a fresh listener. The client checks all 100 replies,
 then reads EOF for each half-close or closes abortively using zero-linger for

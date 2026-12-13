@@ -8,15 +8,19 @@ import json
 import os
 from pathlib import Path
 import platform
+import signal
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 
 SOURCE = Path(__file__).with_name("echo_server.erl").resolve()
 TRIALS = 100
 TIMEOUT = 3
+RUN_DEADLINE = 90
+NETNS = Path("/proc/self/ns/net")
 READY = b"Listening on port 4000\n"
 
 
@@ -82,9 +86,15 @@ def end_stream(sock, expected=b""):
     require(sock.recv(1) == b"", "expected EOF without extra bytes")
 
 
+def indexed_bytes(size, stream):
+    # Each aligned word identifies both its stream and its position, including at 4 KiB boundaries.
+    return b"".join(struct.pack("!I", (stream << 24) | offset)
+                    for offset in range(0, size, 4))[:size]
+
+
 def wire(engine):
     early = (b"\x00", b"\xff\r\n")
-    trailing = (b"\x00echo", bytes(range(256)) * 33)
+    trailing = (b"\x00echo", indexed_bytes(8448, 8))
     with client() as sock:
         for part in early:
             exchange(sock, part)
@@ -96,7 +106,7 @@ def wire(engine):
 
     with contextlib.ExitStack() as stack:
         clients = [stack.enter_context(client()) for _ in range(8)]
-        payloads = [bytes([index, 0, 255]) * 421 for index in range(len(clients))]
+        payloads = [indexed_bytes(1263, index) for index in range(len(clients))]
         for sock, payload in zip(clients, payloads):
             sock.sendall(payload)
         for sock, payload in zip(clients, payloads):
@@ -158,48 +168,71 @@ def main():
     parser.add_argument("--nera", required=True, type=Path, help="pinned native compiler")
     parser.add_argument("--nera-reset-delta", type=int, default=TRIALS,
                         help="expected Nera socket FD delta after 100 resets (default: pre-fix 100)")
+    parser.add_argument("--inside", nargs=2, metavar=("WORK", "PARENT_NETNS"), help=argparse.SUPPRESS)
     args = parser.parse_args()
     require((platform.system(), platform.machine()) == ("Linux", "x86_64"), "requires Linux x86-64")
-    require({name for _, name in socket.if_nameindex()} == {"lo"},
-            "requires a private network namespace with loopback only")
     compiler = args.nera.resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix="echo-gate-") as temp:
-        work = Path(temp)
-        env = {k: v for k, v in os.environ.items() if not k.startswith("ERL_")}
-        env.update(HOME=temp, ERL_CRASH_DUMP_SECONDS="0", NERA_SCHEDULERS="2")
-        source = work / SOURCE.name
-        source.write_bytes(SOURCE.read_bytes())
-        erl = ["erl", "+S", "2:2", "+A", "1", "-noshell", "-pa", temp]
-        otp = subprocess.check_output(erl + ["-eval", """
-            Root = code:root_dir(),
-            Release = erlang:system_info(otp_release),
-            {ok, Version} = file:read_file(filename:join([Root, "releases", Release, "OTP_VERSION"])),
-            {ok, L} = gen_tcp:listen(0, [binary, {active, false}, {packet, raw}]),
-            true = is_port(L),
-            ok = gen_tcp:close(L),
-            {ok, echo_server} = compile:file("echo_server.erl"),
-            io:format("~s ~s inet~n", [string:trim(Version), erlang:system_info(version)]),
-            halt().
-        """], cwd=work, env=env, text=True).strip()
-        require(otp == "27.3.4.6 15.2.7.4 inet", f"wrong OTP/ERTS/backend: {otp}")
-        native = work / "echo_server"
-        subprocess.run([str(compiler), "build", str(source), "-j", "1", "-e", "echo_server:start",
-                        "-o", str(native)], cwd=work, env=env, check=True)
-        beam = work / "echo_server.beam"
-        emit(platform=platform.machine(), kernel=platform.release(), otp_erts_backend=otp,
-             source_sha256=digest(source), compiler_sha256=digest(compiler),
-             beam_sha256=digest(beam), native_sha256=digest(native))
-        for engine, command, delta in (
-            ("beam", erl + ["-eval", "echo_server:start()."], 0),
-            ("nera", [str(native)], args.nera_reset_delta),
-        ):
-            with listener(command, work, env):
-                wire(engine)
-            with listener(command, work, env) as pid:
-                churn(engine, pid, reset=False, expected_delta=0)
-            with listener(command, work, env) as pid:
-                churn(engine, pid, reset=True, expected_delta=delta)
-            emit(engine=engine, result="echo_gate_complete")
+    if args.inside:
+        work, parent_netns = args.inside
+        require(str(NETNS.readlink()) != parent_netns, "probe did not enter a new network namespace")
+        require({name for _, name in socket.if_nameindex()} == {"lo"},
+                "requires a private network namespace with loopback only")
+        probe(Path(work), compiler, args.nera_reset_delta)
+        return
+
+    # Keep temporary-file cleanup outside the process group that the deadline can kill.
+    with tempfile.TemporaryDirectory(prefix="echo-gate-") as work:
+        command = ["unshare", "-Urn", "sh", "-ec", 'ip link set lo up; exec "$@"', "sh",
+                   sys.executable, str(Path(__file__).resolve()), "--inside", work, str(NETNS.readlink()),
+                   "--nera", str(compiler), "--nera-reset-delta", str(args.nera_reset_delta)]
+        proc = subprocess.Popen(command, start_new_session=True)
+        try:
+            raise SystemExit(proc.wait(timeout=RUN_DEADLINE))
+        except subprocess.TimeoutExpired:
+            print(f"echo gate exceeded its {RUN_DEADLINE}-second deadline", file=sys.stderr)
+            raise SystemExit(124) from None
+        finally:
+            if proc.returncode is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+
+
+def probe(work, compiler, nera_reset_delta):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ERL_")}
+    env.update(HOME=str(work), ERL_CRASH_DUMP_SECONDS="0", NERA_SCHEDULERS="2")
+    source = work / SOURCE.name
+    source.write_bytes(SOURCE.read_bytes())
+    erl = ["erl", "+S", "2:2", "+A", "1", "-noshell", "-pa", str(work)]
+    otp = subprocess.check_output(erl + ["-eval", """
+        Root = code:root_dir(),
+        Release = erlang:system_info(otp_release),
+        {ok, Version} = file:read_file(filename:join([Root, "releases", Release, "OTP_VERSION"])),
+        {ok, L} = gen_tcp:listen(0, [binary, {active, false}, {packet, raw}]),
+        true = is_port(L),
+        ok = gen_tcp:close(L),
+        {ok, echo_server} = compile:file("echo_server.erl"),
+        io:format("~s ~s inet~n", [string:trim(Version), erlang:system_info(version)]),
+        halt().
+    """], cwd=work, env=env, text=True).strip()
+    require(otp == "27.3.4.6 15.2.7.4 inet", f"wrong OTP/ERTS/backend: {otp}")
+    native = work / "echo_server"
+    subprocess.run([str(compiler), "build", str(source), "-j", "1", "-e", "echo_server:start",
+                    "-o", str(native)], cwd=work, env=env, check=True)
+    beam = work / "echo_server.beam"
+    emit(platform=platform.machine(), kernel=platform.release(), otp_erts_backend=otp,
+         source_sha256=digest(source), compiler_sha256=digest(compiler),
+         beam_sha256=digest(beam), native_sha256=digest(native))
+    for engine, command, delta in (
+        ("beam", erl + ["-eval", "echo_server:start()."], 0),
+        ("nera", [str(native)], nera_reset_delta),
+    ):
+        with listener(command, work, env):
+            wire(engine)
+        with listener(command, work, env) as pid:
+            churn(engine, pid, reset=False, expected_delta=0)
+        with listener(command, work, env) as pid:
+            churn(engine, pid, reset=True, expected_delta=delta)
+        emit(engine=engine, result="echo_gate_complete")
 
 
 if __name__ == "__main__":
