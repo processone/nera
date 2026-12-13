@@ -20,6 +20,7 @@ SOURCE = Path(__file__).with_name("echo_server.erl").resolve()
 TRIALS = 100
 TIMEOUT = 3
 RUN_DEADLINE = 90
+LIFECYCLE_TRIAL_BUDGET = 5
 NETNS = Path("/proc/self/ns/net")
 READY = b"Listening on port 4000\n"
 
@@ -176,8 +177,14 @@ def main():
     parser.add_argument("--nera", required=True, type=Path, help="pinned native compiler")
     parser.add_argument("--nera-reset-delta", type=int, default=0,
                         help="expected Nera socket FD delta after 100 resets (default: 0)")
+    parser.add_argument("--lifecycle-trials", type=int, default=0, metavar="N",
+                        help="also run N trials of each local lifecycle fault per engine")
+    parser.add_argument("--schedulers", type=int, default=2, choices=(1, 2),
+                        help="use this scheduler count on both engines")
     parser.add_argument("--inside", nargs=2, metavar=("WORK", "PARENT_NETNS"), help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.lifecycle_trials < 0:
+        parser.error("--lifecycle-trials must be nonnegative")
     require((platform.system(), platform.machine()) == ("Linux", "x86_64"), "requires Linux x86-64")
     compiler = args.nera.resolve(strict=True)
     if args.inside:
@@ -185,7 +192,7 @@ def main():
         require(str(NETNS.readlink()) != parent_netns, "probe did not enter a new network namespace")
         require({name for _, name in socket.if_nameindex()} == {"lo"},
                 "requires a private network namespace with loopback only")
-        probe(Path(work), compiler, args.nera_reset_delta)
+        probe(Path(work), compiler, args.nera_reset_delta, args.lifecycle_trials, args.schedulers)
         return
 
     proc = None
@@ -206,15 +213,17 @@ def main():
     with tempfile.TemporaryDirectory(prefix="echo-gate-") as work:
         command = ["unshare", "-Urn", "sh", "-ec", 'ip link set lo up; exec "$@"', "sh",
                    sys.executable, str(Path(__file__).resolve()), "--inside", work, str(NETNS.readlink()),
-                   "--nera", str(compiler), "--nera-reset-delta", str(args.nera_reset_delta)]
+                   "--nera", str(compiler), "--nera-reset-delta", str(args.nera_reset_delta),
+                   "--lifecycle-trials", str(args.lifecycle_trials), "--schedulers", str(args.schedulers)]
         proc = subprocess.Popen(command, start_new_session=True)
         # SIGTERM can arrive before Popen returns ownership of the new group.
         if cancelled:
             stop_worker()
+        deadline = RUN_DEADLINE + args.lifecycle_trials * LIFECYCLE_TRIAL_BUDGET
         try:
-            status = proc.wait(timeout=RUN_DEADLINE)
+            status = proc.wait(timeout=deadline)
         except subprocess.TimeoutExpired:
-            print(f"echo gate exceeded its {RUN_DEADLINE}-second deadline", file=sys.stderr)
+            print(f"echo gate exceeded its {deadline}-second deadline", file=sys.stderr)
             status = 124
         finally:
             stop_worker()
@@ -222,12 +231,12 @@ def main():
     raise SystemExit(128 + signal.SIGTERM if cancelled else status)
 
 
-def probe(work, compiler, nera_reset_delta):
+def probe(work, compiler, nera_reset_delta, lifecycle_trials, schedulers):
     env = {k: v for k, v in os.environ.items() if not k.startswith("ERL_")}
-    env.update(HOME=str(work), ERL_CRASH_DUMP_SECONDS="0", NERA_SCHEDULERS="2")
+    env.update(HOME=str(work), ERL_CRASH_DUMP_SECONDS="0", NERA_SCHEDULERS=str(schedulers))
     source = work / SOURCE.name
     source.write_bytes(SOURCE.read_bytes())
-    erl = ["erl", "+S", "2:2", "+A", "1", "-noshell", "-pa", str(work)]
+    erl = ["erl", "+S", f"{schedulers}:{schedulers}", "+A", "1", "-noshell", "-pa", str(work)]
     otp = subprocess.check_output(erl + ["-eval", """
         Root = code:root_dir(),
         Release = erlang:system_info(otp_release),
@@ -245,7 +254,7 @@ def probe(work, compiler, nera_reset_delta):
                     "-o", str(native)], cwd=work, env=env, check=True)
     beam = work / "echo_server.beam"
     emit(platform=platform.machine(), kernel=platform.release(), otp_erts_backend=otp,
-         source_sha256=digest(source), compiler_sha256=digest(compiler),
+         schedulers=schedulers, source_sha256=digest(source), compiler_sha256=digest(compiler),
          beam_sha256=digest(beam), native_sha256=digest(native))
     for engine, command, delta in (
         ("beam", erl + ["-eval", "echo_server:start()."], 0),
@@ -258,6 +267,19 @@ def probe(work, compiler, nera_reset_delta):
         with listener(command, work, env) as pid:
             churn(engine, pid, reset=True, expected_delta=delta)
         emit(engine=engine, result="echo_gate_complete")
+    if lifecycle_trials:
+        from check_echo_lifecycle import lifecycle
+
+        fixture = work / "echo_lifecycle_fixture.erl"
+        fixture.write_bytes(SOURCE.with_name(fixture.name).read_bytes())
+        subprocess.run(["erlc", str(fixture)], cwd=work, env={**env, "ERL_FLAGS": "+S 1:1"}, check=True)
+        executable = work / "echo_lifecycle_fixture"
+        subprocess.run([str(compiler), "build", str(source), str(fixture), "-j", "1",
+                        "-e", "echo_lifecycle_fixture:run", "-o", str(executable)], cwd=work, env=env, check=True)
+        emit(fixture_sha256=digest(fixture), native_fixture_sha256=digest(executable),
+             beam_fixture_sha256=digest(fixture.with_suffix(".beam")))
+        lifecycle("beam", erl + ["-eval", "ok = echo_lifecycle_fixture:run(), halt()."], work, env, lifecycle_trials)
+        lifecycle("nera", [str(executable)], work, env, lifecycle_trials)
 
 
 if __name__ == "__main__":
