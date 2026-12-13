@@ -6,7 +6,9 @@ organized by priority and area.
 **Restart note (2026-10-10):** this is a historical feature roadmap, not the
 public-preview gate. Use [PROJECT_STATUS.md](docs/PROJECT_STATUS.md) for the
 verified baseline, concrete blockers and next work. Completed checkboxes here
-do not establish current release readiness.
+do not establish current release readiness. See the
+[production readiness roadmap](docs/PRODUCTION_ROADMAP.md) for the pilot gates,
+effort estimates and later compatibility work.
 
 **XMPP demonstrator direction (2026-10-14):** the
 [positioning and component roadmap](docs/XMPP_COMPONENT_ROADMAP.md) defines the
