@@ -421,13 +421,16 @@ impl<'a, 'tokens, 'source> Forms<'a, 'tokens, 'source> {
                 if self.eat(&Token::RParen) {
                     self.named("fun", vec![])
                 } else {
-                    self.expect(&Token::LParen)?;
-                    let args = self.sequence(depth, &Token::RParen)?;
-                    let domain = self.named("product", args);
-                    self.expect(&Token::Arrow)?;
-                    let range = self.ty(depth)?;
-                    self.expect(&Token::RParen)?;
-                    self.named("fun", vec![domain, range])
+                    let body = self.tokens;
+                    if let Some(function) = self.function_type(depth) {
+                        function
+                    } else if self.constructor_probe {
+                        self.tokens = body;
+                        self.skip_type_group(Token::RParen)?;
+                        self.named("fun", vec![])
+                    } else {
+                        return None;
+                    }
                 }
             }
             _ => {
@@ -450,6 +453,16 @@ impl<'a, 'tokens, 'source> Forms<'a, 'tokens, 'source> {
             }
         };
         Some(result)
+    }
+
+    fn function_type(&mut self, depth: u8) -> Option<Expr> {
+        self.expect(&Token::LParen)?;
+        let args = self.sequence(depth, &Token::RParen)?;
+        let domain = self.named("product", args);
+        self.expect(&Token::Arrow)?;
+        let range = self.ty(depth)?;
+        self.expect(&Token::RParen)?;
+        Some(self.named("fun", vec![domain, range]))
     }
 
     fn local_call(&mut self, name: AtomId, args: Vec<Expr>) -> Expr {
