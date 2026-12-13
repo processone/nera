@@ -54,7 +54,10 @@ returns `{error,{typeserver,{missing_constructor_specs,{proper_opaque_session,pe
 instead of accepting values generated from the type body. For the opaque with
 two constructors, the native run reports the same error for `resumed_session/0`.
 Without that check, dropping the constructor that takes a sized bitstring
-leaves only the constructor that always satisfies the property.
+leaves only the constructor that always satisfies the property. PropEr resolves
+that constructor's return bound to `resumed_session/0`. It does not select the
+accessor whose argument bound mentions `session/0`, so that opaque's property
+still passes on both engines.
 
 [Reproduction](README.md#erlang-types-in-native-properties):
 `original_sources.py --probe native-types` writes the commands and exact

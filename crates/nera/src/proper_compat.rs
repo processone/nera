@@ -47,16 +47,23 @@ add_adt(Mod, {{Name, Arity}} = Opaque, Info, Specs) ->
     Result = '$nera_original_add_adt'(Mod, Opaque, Info, Specs),
     Types = Result#mod_info.mod_types,
     Key = {{type, Name, Arity}},
+    {{abs_type, _, Vars, Symbolic}} = dict:fetch(Key, Types),
+    Ref = {{Mod, Name, Arity}},
     Missing = lists:any(fun
-        ({{_, _, {{'$nera_incomplete_constructor', Candidates}}}}) ->
+        ({{Fun, Domain, {{type, _, '$nera_incomplete_constructor', [Range]}}}}) ->
+            case get_symb_call(Ref, {{Fun, Domain, Range}}) of
+                {{ok, Call, RangeVars}} -> fix_vars(Ref, Call, RangeVars, Vars) =/= error;
+                error -> false
+            end;
+        ({{_, _, {{'$nera_unparsed_constructor', Candidates}}}}) ->
             lists:member(Opaque, Candidates);
         (_) -> false
     end, Specs),
-    case dict:fetch(Key, Types) of
-        {{abs_type, _, Vars, Symbolic}} when Missing orelse Symbolic =:= not_symb ->
-            Repr = {{abs_type, {{'$nera_missing_constructor', {{Mod, Name, Arity}}}}, Vars, not_symb}},
+    case Missing orelse Symbolic =:= not_symb of
+        true ->
+            Repr = {{abs_type, {{'$nera_missing_constructor', Ref}}, Vars, not_symb}},
             Result#mod_info{{mod_types = dict:store(Key, Repr, Types)}};
-        _ -> Result
+        false -> Result
     end.
 
 convert(_, {{'$nera_missing_constructor', Ref}}, _, _, _) ->

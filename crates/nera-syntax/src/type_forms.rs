@@ -14,6 +14,7 @@ pub(crate) struct Forms<'a, 'tokens, 'source> {
     spelling: &'a dyn Fn(Span) -> &'source str,
     atoms: &'a mut DefaultStringInterner,
     span: Span,
+    constructor_probe: bool,
 }
 
 impl<'a, 'tokens, 'source> Forms<'a, 'tokens, 'source> {
@@ -28,6 +29,7 @@ impl<'a, 'tokens, 'source> Forms<'a, 'tokens, 'source> {
             spelling,
             atoms,
             span,
+            constructor_probe: false,
         }
     }
 
@@ -67,19 +69,47 @@ impl<'a, 'tokens, 'source> Forms<'a, 'tokens, 'source> {
         name: AtomId,
         arity: u32,
         module: AtomId,
-        first_range: &[(Token, Span)],
+        first_range: &'tokens [(Token, Span)],
     ) -> Expr {
+        let written = self.tokens;
         let fun = self.spec_clause(arity).unwrap_or_else(|| {
-            let candidates = self.possible_constructor_types(module, first_range);
-            let range = Expr::Tuple(
-                vec![
-                    self.atom("$nera_incomplete_constructor"),
-                    self.list(candidates),
-                ],
-                self.span,
-            );
-            let domain = self.named("product", vec![]);
-            self.named("fun", vec![domain, range])
+            self.constructor_probe = true;
+            self.tokens = written;
+            let args = if self.tokens.len() <= 1024 {
+                self.spec_domain(arity).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            self.tokens = first_range;
+            let shape = if self.tokens.len() <= 1024 {
+                self.spec_result(args, true)
+            } else {
+                None
+            };
+            shape.unwrap_or_else(|| {
+                let result = first_range
+                    .split(|(token, _)| *token == Token::KwWhen)
+                    .next()
+                    .unwrap_or_default();
+                let may_use_constraints = result.iter().any(|(token, _)| *token == Token::Variable);
+                let candidates = self.possible_constructor_types(
+                    module,
+                    if may_use_constraints {
+                        first_range
+                    } else {
+                        result
+                    },
+                );
+                let range = Expr::Tuple(
+                    vec![
+                        self.atom("$nera_unparsed_constructor"),
+                        self.list(candidates),
+                    ],
+                    self.span,
+                );
+                let domain = self.named("product", vec![]);
+                self.named("fun", vec![domain, range])
+            })
         });
         let mfa = Expr::Tuple(
             vec![
@@ -97,13 +127,24 @@ impl<'a, 'tokens, 'source> Forms<'a, 'tokens, 'source> {
         if self.tokens.len() > 1024 {
             return None;
         }
+        let args = self.spec_domain(arity)?;
+        self.expect(&Token::Arrow)?;
+        self.spec_result(args, false)
+    }
+
+    fn spec_domain(&mut self, arity: u32) -> Option<Vec<Expr>> {
         self.expect(&Token::LParen)?;
         let args = self.sequence(64, &Token::RParen)?;
-        if args.len() != arity as usize {
-            return None;
+        (args.len() == arity as usize).then_some(args)
+    }
+
+    fn spec_result(&mut self, args: Vec<Expr>, incomplete: bool) -> Option<Expr> {
+        let mut range = self.ty(64)?;
+        if incomplete {
+            // Use a type node so PropEr substitutes the result bounds before
+            // testing whether it would select this constructor.
+            range = self.named("$nera_incomplete_constructor", vec![range]);
         }
-        self.expect(&Token::Arrow)?;
-        let range = self.ty(64)?;
         let domain = self.named("product", args);
         let mut fun = self.named("fun", vec![domain, range]);
         if self.eat(&Token::KwWhen) {
@@ -359,6 +400,22 @@ impl<'a, 'tokens, 'source> Forms<'a, 'tokens, 'source> {
                     self.named(name, vec![inner])
                 }
             }
+            Token::BinOpen if self.constructor_probe => {
+                self.skip_type_group(Token::BinClose)?;
+                self.named("binary", vec![])
+            }
+            Token::Hash if self.constructor_probe => {
+                let shape = if self.eat(&Token::LBrace) {
+                    "map"
+                } else {
+                    let (token, span) = self.take()?;
+                    self.atom_spelling(token, *span)?;
+                    self.expect(&Token::LBrace)?;
+                    "record"
+                };
+                self.skip_type_group(Token::RBrace)?;
+                self.named(shape, vec![])
+            }
             Token::KwFun => {
                 self.expect(&Token::LParen)?;
                 if self.eat(&Token::RParen) {
@@ -455,6 +512,27 @@ impl<'a, 'tokens, 'source> Forms<'a, 'tokens, 'source> {
             _ => return None,
         };
         Some(self.form("integer", vec![value]))
+    }
+
+    fn skip_type_group(&mut self, end: Token) -> Option<()> {
+        let mut ends = vec![end];
+        while let Some((token, _)) = self.take() {
+            if Some(token) == ends.last() {
+                ends.pop();
+                if ends.is_empty() {
+                    return Some(());
+                }
+            } else {
+                match token {
+                    Token::LParen => ends.push(Token::RParen),
+                    Token::LBracket => ends.push(Token::RBracket),
+                    Token::LBrace => ends.push(Token::RBrace),
+                    Token::BinOpen => ends.push(Token::BinClose),
+                    _ => {}
+                }
+            }
+        }
+        None
     }
 
     fn sequence(&mut self, depth: u8, end: &Token) -> Option<Vec<Expr>> {
