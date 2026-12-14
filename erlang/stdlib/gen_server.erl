@@ -462,51 +462,45 @@ call(ServerRef, Request, Timeout, Args) ->
             exit({noproc, {?MODULE, call, Args}});
         Resolved -> Resolved
     end,
-    call_pid(Pid, Request, Timeout, Args).
-
-call_pid(Pid, _Request, Timeout, Args)
-  when Pid =:= self(), is_integer(Timeout), Timeout >= 0, Timeout =< 16#ffffffff ->
-    exit({calling_self, {?MODULE, call, Args}});
-call_pid(Pid, Request, Timeout, Args)
-  when is_integer(Timeout), Timeout >= 0, Timeout =< 16#ffffffff ->
-    Ref = erlang:monitor(process, Pid, [{alias, demonitor}]),
-    Tag = [alias | Ref],
-    Pid ! {'$gen_call', {self(), Tag}, Request},
-    receive
-        {Tag, Reply} ->
-            erlang:demonitor(Ref, [flush]),
-            Reply;
-        {'DOWN', Ref, process, _Pid, Reason} ->
-            exit({Reason, {?MODULE, call, Args}})
-    after Timeout ->
-        erlang:demonitor(Ref, [flush]),
-        nera_internal:expose_call_replies(),
-        receive
-            {Tag, Reply} -> Reply
-        after 0 ->
-            exit({timeout, {?MODULE, call, Args}})
-        end
-    end;
-call_pid(Pid, Request, Timeout, Args) ->
-    %% Keep the old receive's error precedence for invalid timeouts: an
-    %% already queued DOWN wins over timeout_value, without a reply alias.
-    call_without_alias(Pid, Request, Timeout, Args).
-
-call_without_alias(Pid, Request, Timeout, Args) ->
-    Ref = monitor(process, Pid),
-    %% A callback can build a five-tuple on its tag. Keep the tag distinct
-    %% from the reference that demonitor/2 uses to flush such tuples.
-    Tag = make_ref(),
-    Pid ! {'$gen_call', {self(), Tag}, Request},
-    receive
-        {Tag, Reply} ->
-            erlang:demonitor(Ref, [flush]),
-            Reply;
-        {'DOWN', Ref, process, _Pid, Reason} ->
-            exit({Reason, {?MODULE, call, Args}})
-    after Timeout ->
-        erlang:demonitor(Ref, [flush]),
-        exit({timeout, {?MODULE, call, Args}})
+    case Timeout of
+        T when Pid =:= self(), is_integer(T), T >= 0, T =< 16#ffffffff ->
+            exit({calling_self, {?MODULE, call, Args}});
+        T when is_integer(T), T >= 0, T =< 16#ffffffff ->
+            Ref = erlang:monitor(process, Pid, [{alias, demonitor}]),
+            Tag = [alias | Ref],
+            Pid ! {'$gen_call', {self(), Tag}, Request},
+            receive
+                {Tag, Reply} ->
+                    erlang:demonitor(Ref, [flush]),
+                    Reply;
+                {'DOWN', Ref, process, _Pid, Reason} ->
+                    exit({Reason, {?MODULE, call, Args}})
+            after T ->
+                erlang:demonitor(Ref, [flush]),
+                nera_internal:expose_call_replies(),
+                receive
+                    {Tag, Reply} -> Reply
+                after 0 ->
+                    exit({timeout, {?MODULE, call, Args}})
+                end
+            end;
+        _ ->
+            %% The old receive lets an already queued DOWN win over timeout_value.
+            Ref = monitor(process, Pid),
+            %% The callback can build a five-tuple on its tag. Keep the tag
+            %% distinct from the reference demonitor/2 uses for flushing.
+            Tag = make_ref(),
+            Pid ! {'$gen_call', {self(), Tag}, Request},
+            receive
+                {Tag, Reply} ->
+                    erlang:demonitor(Ref, [flush]),
+                    Reply;
+                {'DOWN', Ref, process, _Pid, Reason} ->
+                    exit({Reason, {?MODULE, call, Args}})
+            after Timeout ->
+                erlang:demonitor(Ref, [flush]),
+                exit({timeout, {?MODULE, call, Args}})
+            end
     end.
 
 %% cast/2 — asynchronous message.

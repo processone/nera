@@ -89,11 +89,11 @@ def verify(compiler, parent):
             print(f"{schedulers or 'default'} schedulers: {run.stdout.strip()}", flush=True)
 
         # Keep inbox exposure intact but disconnect the final compiled receive.
-        stdlib.write_text(replace_once(source, '''        receive
-            {Tag, Reply} -> Reply
-        after 0 ->
-            exit({timeout, {?MODULE, call, Args}})
-        end''', '''        exit({timeout, {?MODULE, call, Args}})'''))
+        stdlib.write_text(replace_once(source, '''                receive
+                    {Tag, Reply} -> Reply
+                after 0 ->
+                    exit({timeout, {?MODULE, call, Args}})
+                end''', '''                exit({timeout, {?MODULE, call, Args}})'''))
         subprocess.run(command, cwd=work, check=True)
         run = subprocess.run([output], cwd=work, text=True, capture_output=True, timeout=10)
         if run.returncode == 0 or run.stdout.strip() != "compiled timeout poll lost an admitted reply":
