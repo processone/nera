@@ -161,6 +161,8 @@ pub struct HeapFragment {
 /// inbox (`SegQueue`). The receiving worker drains fragments into the process
 /// mailbox under its own Mutex.
 pub enum MessageFragment {
+    /// A prefix delimiter inserted and consumed under the receiver's lock.
+    InboxBoundary,
     /// Pending exit/2 signal, distinct from an ordinary {'EXIT', Pid, Reason}
     /// message. Classification travels with the payload in one queue push;
     /// inbox draining retains it until signal processing.
@@ -339,7 +341,9 @@ impl MessageFragment {
                 target.adopt_fragment(frag.heap);
                 frag.root
             }
-            MessageFragment::ActiveReadReady { .. } | MessageFragment::ExitSignal { .. } => {
+            MessageFragment::ActiveReadReady { .. }
+            | MessageFragment::ExitSignal { .. }
+            | MessageFragment::InboxBoundary => {
                 panic!("runtime notifications must be intercepted by drain_inbox, not copy_to_heap");
             }
         }

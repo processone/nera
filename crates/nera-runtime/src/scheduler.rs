@@ -50,7 +50,7 @@ thread_local! {
 /// This is a separate struct that shares the same underlying data.
 pub struct SchedulerHandle {
     pub injector: Arc<Injector<Arc<ProcessEntry>>>,
-    pub process_table: Arc<DashMap<ProcessId, Arc<ProcessEntry>>>,
+    pub process_table: Arc<ProcessRegistry>,
     pub(crate) next_pid: Arc<crate::process::ProcessIdAllocator>,
     /// Count of runnable (Ready/Running) processes. Atomically updated
     /// whenever a process transitions to/from Ready/Running state.
@@ -206,8 +206,63 @@ pub fn global_scheduler() -> Option<&'static Arc<SchedulerHandle>> {
     GLOBAL_SCHEDULER.get()
 }
 
-/// Shared process table type used by the scheduler and worker threads.
-type ProcessTable = Arc<DashMap<ProcessId, Arc<ProcessEntry>>>;
+#[derive(Default)]
+pub struct ProcessRegistry {
+    entries: DashMap<ProcessId, Arc<ProcessEntry>>,
+    // Store IDs, not entries: neither the route nor the ordinary send cache
+    // owns a process on behalf of an alias.
+    reply_aliases: DashMap<MonitorRef, ProcessId>,
+}
+
+impl std::ops::Deref for ProcessRegistry {
+    type Target = DashMap<ProcessId, Arc<ProcessEntry>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.entries
+    }
+}
+
+impl ProcessRegistry {
+    pub(crate) fn open_reply_alias(&self, reference: MonitorRef, owner: ProcessId) {
+        self.reply_aliases.insert(reference, owner);
+    }
+
+    pub(crate) fn close_reply_alias(&self, reference: MonitorRef) {
+        self.reply_aliases.remove(&reference);
+    }
+
+    #[cfg(test)]
+    fn active_reply_aliases(&self) -> usize {
+        self.reply_aliases.len()
+    }
+
+    pub(crate) fn reply_alias_owner(&self, reference: MonitorRef) -> Option<ProcessId> {
+        self.reply_aliases.get(&reference).map(|route| *route)
+    }
+
+    pub(crate) fn admit_alias_reply(
+        &self,
+        reference: MonitorRef,
+        owner: ProcessId,
+        entry: &ProcessEntry,
+        fragment: crate::message::MessageFragment,
+    ) -> bool {
+        // Revocation and the push share this shard lock. Resolving the PID,
+        // copying the message and waking the owner must all happen outside it.
+        let Some(route) = self.reply_aliases.get(&reference) else {
+            return false;
+        };
+        if *route != owner {
+            return false;
+        }
+        entry.inbox.push(fragment);
+        drop(route);
+        true
+    }
+}
+
+/// Shared process registry used by the scheduler and worker threads.
+type ProcessTable = Arc<ProcessRegistry>;
 
 // ---------------------------------------------------------------------------
 // Worker instrumentation
@@ -319,7 +374,7 @@ impl Scheduler {
         Scheduler {
             num_threads: n,
             injector: Arc::new(Injector::new()),
-            process_table: Arc::new(DashMap::new()),
+            process_table: Arc::new(ProcessRegistry::default()),
             next_pid: Arc::new(crate::process::ProcessIdAllocator::new(n)),
             shutdown: Arc::new(AtomicBool::new(false)),
             runnable_count: Arc::new(AtomicI64::new(0)),
@@ -796,7 +851,7 @@ fn propagate_exit_signals(
             // wake owns a runnable slot even while the locked state is Waiting.
             // An unwoken wait has already released its slot.
             proc.exit_reason = Some(cascade_reason);
-            let (was_runnable, their_monitors) = proc.publish_exit(timer_wheel);
+            let (was_runnable, their_monitors) = proc.publish_exit(timer_wheel, process_table);
 
             let their_links = std::mem::take(&mut proc.otp.links);
             let their_pid = *linked_pid;
@@ -1129,9 +1184,29 @@ fn publish_wait_with(
     // the process was not yet published Waiting. Either wake CAS then failed
     // on the earlier state. The timer thread clears its map entry before its
     // CAS, so a timer missing here has already fired or will see Waiting.
-    let wake = !entry.inbox.is_empty()
+    let wake = entry.has_exit_signals.load(Ordering::Acquire)
+        || !entry.inbox.is_empty()
         || (deadline.is_some() && !timer_wheel.has_pending_for(pid));
     if wake && entry.try_wake() {
+        runnable_count.fetch_add(1, Ordering::AcqRel);
+        return true;
+    }
+    false
+}
+
+fn publish_io_wait(
+    mut proc: RuntimeProcessGuard<'_>,
+    entry: &ProcessEntry,
+    runnable_count: &AtomicI64,
+) -> bool {
+    proc.transition(ProcessState::Waiting(WaitReason::IoWait));
+    runnable_count.fetch_sub(1, Ordering::AcqRel);
+    // Transfer readiness notifications even if the socket went passive, so
+    // their in-flight flags cannot strand or spin the reactor. Ordinary mail
+    // does not interrupt an I/O wait, but pending exits need classification.
+    proc.drain_inbox();
+    drop(proc);
+    if entry.has_exit_signals.load(Ordering::Acquire) && entry.try_wake_io() {
         runnable_count.fetch_add(1, Ordering::AcqRel);
         return true;
     }
@@ -1368,7 +1443,7 @@ fn worker_loop(
             if let Some(exit_reason) = unsafe { crate::process::process_exit_signals(&mut proc) } {
                 let pid = proc.id;
                 proc.exit_reason = Some(exit_reason);
-                let (_, monitors_in) = proc.publish_exit(&timer_wheel);
+                let (_, monitors_in) = proc.publish_exit(&timer_wheel, &process_table);
                 // Always decrement: any process picked from the work queue has a
                 // matching runnable_count slot (spawned, yielded, or woken via
                 // try_wake/try_wake_io).
@@ -1482,7 +1557,7 @@ fn worker_loop(
                     arity
                 );
                 proc.exit_reason = Some(crate::term::ErlTerm::atom(crate::atom_table::ATOM_BADARG));
-                let (_, monitors_in) = proc.publish_exit(&timer_wheel);
+                let (_, monitors_in) = proc.publish_exit(&timer_wheel, &process_table);
                 runnable_count.fetch_sub(1, Ordering::AcqRel);
                 let pid = proc.id;
                 let exit_reason = proc.exit_reason.unwrap();
@@ -1540,7 +1615,7 @@ fn worker_loop(
         // calling finish),
         // honour that immediately regardless of context.status.
         if proc.status() == ProcessStatus::Exited {
-            let (_, monitors_in) = proc.publish_exit(&timer_wheel);
+            let (_, monitors_in) = proc.publish_exit(&timer_wheel, &process_table);
             runnable_count.fetch_sub(1, Ordering::AcqRel);
             let pid = proc.id;
             let exit_reason = proc
@@ -1590,25 +1665,9 @@ fn worker_loop(
                 // Do NOT re-inject — timer thread or send_message will wake.
             }
             STATUS_IO_WAIT => {
-                proc.transition(ProcessState::Waiting(WaitReason::IoWait));
-                runnable_count.fetch_sub(1, Ordering::AcqRel);
-
-                // CRITICAL RACE CHECK: A MessageFragment may have been pushed
-                // to the lock-free inbox while the process was RUNNING.  In
-                // that case try_wake() failed (wrong state) and the fragment
-                // is stranded — no normal code path will drain it until the
-                // process becomes runnable again.
-                //
-                // This matters especially for ActiveReadReady fragments from
-                // the reactor: they carry an `in_flight` flag that MUST be
-                // cleared, otherwise the reactor will reregister and spin
-                // forever on stale edge-trigger events (e.g., when the peer
-                // half-closes, EV_READ re-fires immediately on every
-                // reregister).  drain_inbox calls handle_active_read_on_worker
-                // which clears in_flight and is safe when the socket has gone
-                // passive (early-returns after clearing the flag).
-                proc.drain_inbox();
-                drop(proc);
+                if publish_io_wait(proc, &proc_entry, &runnable_count) {
+                    local.push(proc_entry);
+                }
             }
             STATUS_OK => {
                 if proc.continuation.is_none()
@@ -1639,7 +1698,7 @@ fn worker_loop(
                         continue;
                     }
 
-                    let (_, monitors_in) = proc.publish_exit(&timer_wheel);
+                    let (_, monitors_in) = proc.publish_exit(&timer_wheel, &process_table);
                     runnable_count.fetch_sub(1, Ordering::AcqRel);
                     let pid = proc.id;
                     let exit_reason = crate::term::ErlTerm::atom(crate::atom_table::ATOM_NORMAL);
@@ -1788,7 +1847,7 @@ fn worker_loop(
                 } else {
                     exit_reason = crate::term::ErlTerm::atom(crate::atom_table::ATOM_NORMAL);
                 }
-                let (_, monitors_in) = proc.publish_exit(&timer_wheel);
+                let (_, monitors_in) = proc.publish_exit(&timer_wheel, &process_table);
                 runnable_count.fetch_sub(1, Ordering::AcqRel);
                 let pid = proc.id;
                 let links = std::mem::take(&mut proc.otp.links);
@@ -2027,6 +2086,215 @@ mod tests {
         }
     }
 
+    fn with_alias_processes(
+        test: impl FnOnce(&SchedulerHandle, &ProcessEntry, &ProcessEntry),
+    ) {
+        let scheduler = Scheduler::new(2);
+        let (_, owner) = running_process(&scheduler);
+        let (_, peer) = running_process(&scheduler);
+        #[cfg(mio_supported)]
+        let (reactor, join) = crate::reactor::spawn_reactor();
+        let handle = monitor_test_handle(
+            &scheduler,
+            #[cfg(mio_supported)]
+            reactor.clone(),
+        );
+        #[cfg(mio_supported)]
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test(&handle, &owner, &peer)));
+        #[cfg(not(mio_supported))]
+        test(&handle, &owner, &peer);
+        #[cfg(mio_supported)]
+        {
+            reactor.shutdown();
+            join.join().unwrap();
+            if let Err(panic) = result {
+                std::panic::resume_unwind(panic);
+            }
+        }
+    }
+
+    fn install_reply_alias(
+        context: &mut crate::process::ProcessContext,
+        caller: &mut Process,
+        handle: &SchedulerHandle,
+        peer: ProcessId,
+    ) -> (u64, MonitorRef, u64) {
+        let atoms = crate::atom_table::global_atom_table();
+        let option = caller.heap.alloc_tuple(&[
+            ErlTerm::atom(atoms.intern("alias")), ErlTerm::atom(atoms.intern("demonitor")),
+        ]);
+        let opts = caller.heap.alloc_cons(option, ErlTerm::nil());
+        let flush = caller.heap.alloc_cons(ErlTerm::atom(atoms.intern("flush")), ErlTerm::nil());
+        context.runtime = handle;
+        context.heap_ptr = &mut caller.heap;
+        context.otp_ptr = &mut caller.otp;
+        context.mailbox_ptr = &mut caller.mailbox;
+        // SAFETY: the owner is locked, and the handle and boxed options remain
+        // live for all calls using this context.
+        unsafe {
+            let reference = crate::ffi::process::nera_rt_monitor_3(
+                context, ErlTerm::atom(crate::atom_table::ATOM_PROCESS).0, ErlTerm::pid(peer).0, opts.0,
+            );
+            let pointer = ErlTerm(reference).as_boxed_ptr().expect("monitor reference");
+            (reference, *pointer.add(crate::term::REFERENCE_ID_WORD_INDEX), flush.0)
+        }
+    }
+
+    // NERA-573: exercise the real send's copy boundary, which follows owner
+    // resolution but precedes the append, while the caller owns its mailbox.
+    fn check_timeout_reply_order(send_first: bool) {
+        use crate::ffi::process::*;
+        use crate::message::{ImmediateTerm, MessageFragment};
+        use crate::process::ProcessContext;
+        use std::sync::mpsc::channel;
+
+        with_alias_processes(|handle, owner, peer| {
+            let peer_pid = peer.lock().id;
+            let mut caller = owner.lock_for_runtime();
+            let owner_pid = caller.id;
+            let mut ctx = ProcessContext::new(owner_pid);
+            let (reference, id, flush) = install_reply_alias(&mut ctx, &mut caller, handle, peer_pid);
+            let (resolved, at_copy) = channel();
+            let (finish_copy, copy_allowed) = channel();
+            let guard_wait = Duration::from_secs(5);
+            let earlier = ErlTerm::atom(crate::atom_table::global_atom_table().intern("unrelated"));
+            let reply = ErlTerm::atom(crate::atom_table::global_atom_table().intern("reply"));
+            thread::scope(|scope| {
+                let worker = scope.spawn(move || {
+                    let mut sender = ProcessContext::new(peer_pid);
+                    sender.runtime = handle;
+                    // SAFETY: the context is thread-local and the handle
+                    // outlives this thread. Both messages are immediate.
+                    unsafe {
+                        nera_rt_send_message(&mut sender, ErlTerm::pid(owner_pid).0, earlier.0);
+                        send_alias(&mut sender, id, || {
+                            resolved.send(()).unwrap();
+                            copy_allowed.recv_timeout(guard_wait).unwrap();
+                            MessageFragment::Immediate(ImmediateTerm::new(reply))
+                        });
+                    }
+                });
+                at_copy.recv_timeout(guard_wait).unwrap();
+                let pending = if send_first {
+                    finish_copy.send(()).unwrap();
+                    worker.join().unwrap();
+                    assert!(caller.mailbox.is_empty());
+                    assert_eq!(owner.inbox.len(), 2);
+                    None
+                } else {
+                    Some(worker)
+                };
+                // SAFETY: caller guard and context storage remain live.
+                unsafe { nera_rt_demonitor_2(&mut ctx, reference, flush); }
+                if let Some(worker) = pending {
+                    finish_copy.send(()).unwrap();
+                    worker.join().unwrap();
+                }
+            });
+            // SAFETY: as above. This is the same prefix exposure and mailbox
+            // scan used by the compiled zero-wait poll.
+            unsafe { nera_rt_expose_call_replies(&mut ctx); }
+            caller.mailbox.reset_scan();
+            assert_eq!(caller.mailbox.try_match_next().map(|(_, term)| term), Some(earlier));
+            if send_first {
+                assert_eq!(caller.mailbox.try_match_next().map(|(_, term)| term), Some(reply));
+                assert_eq!(caller.mailbox.accept_last(), reply);
+            }
+            assert_eq!(caller.mailbox.messages().collect::<Vec<_>>(), [earlier]);
+            assert!(owner.inbox.is_empty());
+            assert_eq!(handle.process_table.active_reply_aliases(), 0);
+            assert!(caller.otp.monitors_outgoing.is_empty());
+            assert!(peer.monitored_by().is_empty());
+        });
+    }
+
+    #[test]
+    fn local_alias_admitted_reply_is_visible_after_timeout_cleanup() {
+        check_timeout_reply_order(true);
+    }
+
+    #[test]
+    fn local_alias_prepared_reply_cannot_append_after_timeout_cleanup() {
+        check_timeout_reply_order(false);
+    }
+
+    #[test]
+    fn local_alias_caller_exit_rejects_a_prepared_reply_and_removes_both_records() {
+        use crate::ffi::process::send_alias;
+        use crate::message::{ImmediateTerm, MessageFragment};
+        use crate::process::ProcessContext;
+        use std::sync::mpsc::channel;
+
+        with_alias_processes(|handle, owner, peer| {
+            let peer_pid = peer.lock().id;
+            let mut caller = owner.lock_for_runtime();
+            let mut ctx = ProcessContext::new(caller.id);
+            let (_, id, _) = install_reply_alias(&mut ctx, &mut caller, handle, peer_pid);
+            assert_eq!(peer.monitored_by(), [caller.id]);
+            let (resolved, at_copy) = channel();
+            let (finish_copy, copy_allowed) = channel();
+            let guard_wait = Duration::from_secs(5);
+            thread::scope(|scope| {
+                scope.spawn(move || {
+                    let mut sender = ProcessContext::new(peer_pid);
+                    sender.runtime = handle;
+                    // SAFETY: this thread owns its context; the scheduler is
+                    // live and the reply payload is immediate.
+                    unsafe {
+                        send_alias(&mut sender, id, || {
+                            resolved.send(()).unwrap();
+                            copy_allowed.recv_timeout(guard_wait).unwrap();
+                            MessageFragment::Immediate(ImmediateTerm::new(ErlTerm::atom(crate::atom_table::ATOM_OK)))
+                        });
+                    }
+                });
+                at_copy.recv_timeout(guard_wait).unwrap();
+                caller.publish_exit(&handle.timer_wheel, &handle.process_table);
+                finish_copy.send(()).unwrap();
+            });
+            assert!(owner.inbox.is_empty());
+            assert_eq!(handle.process_table.active_reply_aliases(), 0);
+            assert!(caller.otp.monitors_outgoing.is_empty());
+            assert!(peer.monitored_by().is_empty());
+            assert_ne!(peer.published_status(), ASTATUS_EXITED);
+        });
+    }
+
+    #[test]
+    fn local_alias_pending_exit_reacquires_a_slot_at_receive_and_io_wait() {
+        use crate::atom_table::{ATOM_EXIT_SIGNAL, ATOM_KILL, ATOM_KILLED};
+        use crate::message::MessageFragment;
+
+        for io_wait in [false, true] {
+            let scheduler = Scheduler::new(1);
+            let (pid, entry) = running_process(&scheduler);
+            let mut guard = entry.lock_for_runtime();
+            let proc = &mut *guard;
+            let signal = proc.heap.alloc_tuple(&[
+                ErlTerm::atom(ATOM_EXIT_SIGNAL), ErlTerm::pid(scheduler.next_pid()), ErlTerm::atom(ATOM_KILL),
+            ]);
+            // SAFETY: the running process exclusively owns this live term.
+            let fragment = unsafe { MessageFragment::from_term(signal) };
+            entry.inbox.push(MessageFragment::ExitSignal { message: Box::new(fragment), normal_self_exit: false });
+            crate::process::expose_inbox_prefix(&entry, &mut proc.heap, &mut proc.mailbox);
+            assert!(entry.inbox.is_empty());
+            assert_eq!(proc.mailbox.visible_len(), 0);
+            let woke = if io_wait {
+                publish_io_wait(guard, &entry, &scheduler.runnable_count)
+            } else {
+                let state = ProcessState::Waiting(WaitReason::Receive { timeout_deadline_ms: None });
+                publish_wait(guard, &entry, state, &scheduler.timer_wheel, &scheduler.runnable_count)
+            };
+            assert!(woke, "pending signal must reschedule process {pid}");
+            assert_eq!(scheduler.runnable_count.load(Ordering::Acquire), 1);
+            assert_eq!(entry.published_status(), ASTATUS_READY);
+            let mut guard = entry.lock_for_runtime();
+            // SAFETY: the rescheduled owner exclusively owns these copied slots.
+            assert_eq!(unsafe { crate::process::process_exit_signals(&mut guard) },
+                Some(ErlTerm::atom(ATOM_KILLED)));
+        }
+    }
+
     #[test]
     fn reciprocal_monitor_calls_do_not_wait_for_peer_execution() {
         use crate::atom_table::{global_atom_table, ATOM_PROCESS, ATOM_TRUE};
@@ -2135,7 +2403,7 @@ mod tests {
                 });
             });
             in_flight.recv_timeout(Duration::from_secs(5)).unwrap();
-            let exiting = scope.spawn(|| entry.lock_for_runtime().publish_exit(wheel));
+            let exiting = scope.spawn(|| entry.lock_for_runtime().publish_exit(wheel, &scheduler.process_table));
             // is_process_alive/1 reads this state, even while the exit waits on a fired timer.
             let deadline = Instant::now() + Duration::from_secs(5);
             while entry.published_status() != ASTATUS_EXITED {
@@ -2476,7 +2744,7 @@ mod tests {
         // every exit path does, then sends its signals.
         let monitors_in = {
             let mut child = child.lock_for_runtime();
-            child.publish_exit(&scheduler.timer_wheel).1
+            child.publish_exit(&scheduler.timer_wheel, &scheduler.process_table).1
         };
         propagate_exit_signals(
             child_pid,

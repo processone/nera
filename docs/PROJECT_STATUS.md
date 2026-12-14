@@ -250,11 +250,9 @@ platforms should not become accidental prerequisites for the first core preview.
 - **Poolboy:** the original five compile blockers are resolved for the pinned
   1.5.2 lifecycle. See the [compatibility record](../COMPATIBILITY.md#poolboy-152-worker-lifecycle)
   for the macOS comparison and the limits of ETS and dynamic supervision.
-- **Late replies / process aliases — now confirmed:** after the exception repair,
-  the saved `gen_server:call/3` probe reaches its mailbox check. Nera prints
-  `late_reply`; BEAM prints `no_late_reply`. Replies still target caller PIDs.
-  Fix this or explicitly bound modern OTP timeout compatibility before promising
-  it. This is a separate compatibility gap, not part of the three P0 repairs.
+- **Late replies / process aliases:** finite local `gen_server` calls now
+  close their reply alias on timeout. See the [scoped regression](../COMPATIBILITY.md#finite-local-gen_server-call-regression)
+  for the BEAM comparison and what remains unsupported.
 - **OneCached:** reference-workload tooling exists, but its harness defaults to
   externally prepared binaries and the test suite skips external modules. Pin
   the source, dependencies and build/start/stop commands before treating it as a

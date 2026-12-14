@@ -122,7 +122,7 @@ unsafe fn registered_pid(ctx: *mut ProcessContext, name: u32) -> Option<Option<c
     })
 }
 
-/// Send a message to a pid, a registered name or `{Name, Node}`.
+/// Send a message to a pid, a registered name, `{Name, Node}` or a local alias.
 /// Deep-copies the message to the receiver's heap.
 /// Returns the message term (Erlang convention: Pid ! Msg evaluates to Msg).
 ///
@@ -173,6 +173,65 @@ pub unsafe extern "C" fn nera_rt_send_3(
 }
 
 /// # Safety
+/// The context must provide exclusive access to the current process and its
+/// heap and mailbox, and the scheduler must remain live during the call.
+pub(crate) unsafe fn send_alias(
+    ctx: *mut ProcessContext,
+    reference: crate::process::MonitorRef,
+    copy: impl FnOnce() -> crate::message::MessageFragment,
+) {
+    with_sched_from_ctx(ctx, |scheduler| {
+        let Some(sched) = scheduler else { return };
+        let registry = &sched.process_table;
+        let Some(owner) = registry.reply_alias_owner(reference) else { return };
+        let Some(entry) = registry.get(&owner).map(|entry| entry.clone()) else { return };
+        if !registry.admit_alias_reply(reference, owner, &entry, copy()) {
+            return;
+        }
+        if !ctx.is_null() && (*ctx).pid == owner {
+            // A subsequent ordinary self-send goes straight to the mailbox.
+            // Transfer this self-send first so it cannot be overtaken.
+            expose_current_inbox(ctx, &entry);
+        } else if entry.try_wake() {
+            sched.runnable_count.fetch_add(1, Ordering::AcqRel);
+            sched.dispatch_to_worker(entry);
+        }
+    });
+}
+
+/// The caller owns entry's execution, and the context points to its live heap
+/// and mailbox. No GC may run while the caller retains compiled term roots.
+unsafe fn expose_current_inbox(ctx: *mut ProcessContext, entry: &ProcessEntry) {
+    let (heap, mailbox) = ((*ctx).heap_ptr, (*ctx).mailbox_ptr);
+    if !heap.is_null() && !mailbox.is_null() {
+        crate::process::expose_inbox_prefix(entry, &mut *heap, &mut *mailbox);
+    }
+}
+
+/// Make replies admitted before timeout cleanup visible to the final poll.
+/// # Safety
+/// `ctx` must describe the exclusively executing caller with live heap and
+/// mailbox pointers.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_expose_call_replies(ctx: *mut ProcessContext) -> u64 {
+    with_sched_from_ctx(ctx, |scheduler| {
+        if let Some(entry) = scheduler.and_then(|sched| {
+            sched.process_table.get(&(*ctx).pid).map(|entry| entry.clone())
+        }) {
+            expose_current_inbox(ctx, &entry);
+        }
+    });
+    ErlTerm::atom(crate::atom_table::ATOM_OK).0
+}
+
+/// # Safety
+/// Boxed storage reachable from `term` must be live and unmoved for this read.
+unsafe fn ordinary_reference_id(term: ErlTerm) -> Option<crate::process::MonitorRef> {
+    let ptr = term.as_boxed_ptr()?;
+    (*ptr == ReferenceKind::Ordinary.header().0).then(|| *ptr.add(REFERENCE_ID_WORD_INDEX))
+}
+
+/// # Safety
 /// `ctx` may be null. Otherwise, the current process must provide exclusive
 /// access to its context, exception state and any non-null mailbox on the
 /// calling thread. Any scheduler it references must remain live for the call.
@@ -187,6 +246,10 @@ unsafe fn send_message(
     success: u64,
     noconnect: Option<u32>,
 ) -> u64 {
+    if let Some(reference) = ordinary_reference_id(dest) {
+        send_alias(ctx, reference, || crate::message::MessageFragment::from_term(ErlTerm(msg)));
+        return success;
+    }
     let target_pid = match resolve_send_target(ctx, dest, success, noconnect) {
         Ok(Some(pid)) => pid,
         Ok(None) => return success,
@@ -440,6 +503,10 @@ pub unsafe extern "C" fn nera_rt_send_tuple(
         unsafe { crate::message::MessageFragment::from_owned_heap(frag_heap, copied) }
     }
 
+    if let Some(reference) = ordinary_reference_id(ErlTerm(pid_term)) {
+        send_alias(ctx, reference, || build_fragment(arity, &raw_elems));
+        return sender_tuple(ctx, arity, &raw_elems);
+    }
     let target_pid = match resolve_send_target(ctx, ErlTerm(pid_term), ErlTerm::nil().0, None) {
         Ok(Some(pid)) => pid,
         Ok(None) => return sender_tuple(ctx, arity, &raw_elems),
@@ -806,7 +873,7 @@ pub unsafe extern "C" fn nera_rt_unlink(ctx: *mut ProcessContext, pid_term: u64)
 /// A missing target queues `{'DOWN', Ref, process, Object, noproc}` immediately.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_monitor(ctx: *mut ProcessContext, type_term: u64, item: u64) -> u64 {
-    use crate::atom_table::{ATOM_DOWN, ATOM_NOPROC, ATOM_PROCESS};
+    use crate::atom_table::ATOM_PROCESS;
 
     let item = ErlTerm(item).strip_external_bit();
     let object = if let Some(pid) = item.as_pid_id() {
@@ -826,6 +893,46 @@ pub unsafe extern "C" fn nera_rt_monitor(ctx: *mut ProcessContext, type_term: u6
         };
         MonitorObject::Name { name, node }
     };
+
+    install_monitor(ctx, object, false)
+}
+
+/// Only the local, monitor-scoped reply alias is supported.
+/// # Safety
+/// `ctx` must own the caller's live OTP, heap and mailbox state. The terms
+/// and their boxed storage must stay readable and unmoved through validation.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_monitor_3(
+    ctx: *mut ProcessContext,
+    type_term: u64,
+    item: u64,
+    options: u64,
+) -> u64 {
+    let Some(pid) = ErlTerm(item).strip_external_bit().as_pid_id() else {
+        return raise_badarg(ctx);
+    };
+    if ErlTerm(type_term).as_atom_id() != Some(crate::atom_table::ATOM_PROCESS) {
+        return raise_badarg(ctx);
+    }
+    let Some(option) = ErlTerm(options).as_cons_ptr() else {
+        return raise_badarg(ctx);
+    };
+    let Some(tuple) = (*option).head.as_boxed_ptr() else {
+        return raise_badarg(ctx);
+    };
+    let atoms = global_atom_table();
+    if !(*option).tail.is_nil()
+        || *tuple != BoxedHeader::new(BoxedSubtype::Tuple, 2).0
+        || !atoms.lookup_by_name("alias").is_some_and(|id| ErlTerm(*tuple.add(1)).as_atom_id() == Some(id))
+        || !atoms.lookup_by_name("demonitor").is_some_and(|id| ErlTerm(*tuple.add(2)).as_atom_id() == Some(id))
+    {
+        return raise_badarg(ctx);
+    }
+    install_monitor(ctx, MonitorObject::Pid(pid), true)
+}
+
+unsafe fn install_monitor(ctx: *mut ProcessContext, object: MonitorObject, alias: bool) -> u64 {
+    use crate::atom_table::{ATOM_DOWN, ATOM_NOPROC, ATOM_PROCESS};
 
     let self_pid = unsafe { (*ctx).pid };
     with_sched_from_ctx(ctx, #[inline(always)] |scheduler| {
@@ -848,7 +955,16 @@ pub unsafe extern "C" fn nera_rt_monitor(ctx: *mut ProcessContext, type_term: u6
             let Some(entry) = sched.process_table.get(pid).map(|r| r.clone()) else {
                 return false;
             };
-            entry.add_incoming_monitor(mon_ref_id, self_pid)
+            // Publish the route before the incoming monitor. If the target
+            // closes first, undo the route; otherwise its exit sees both.
+            if alias {
+                sched.process_table.open_reply_alias(mon_ref_id, self_pid);
+            }
+            let installed = entry.add_incoming_monitor(mon_ref_id, self_pid);
+            if alias && !installed {
+                sched.process_table.close_reply_alias(mon_ref_id);
+            }
+            installed
         });
 
         let ref_term = with_ctx_heap(ctx, |heap| {
@@ -862,7 +978,7 @@ pub unsafe extern "C" fn nera_rt_monitor(ctx: *mut ProcessContext, type_term: u6
         if let Some(pid) = installed {
             let otp = unsafe { &mut *(*ctx).otp_ptr };
             otp.monitors_outgoing
-                .insert(mon_ref_id, OutgoingMonitor { pid, object });
+                .insert(mon_ref_id, OutgoingMonitor { pid, object, alias });
         } else {
             let msg = with_ctx_heap(ctx, |heap| {
                 let object_term = object.term(|fields| heap.alloc_tuple(fields));
@@ -968,6 +1084,9 @@ unsafe fn remove_monitor(ctx: *mut ProcessContext, ref_id: crate::process::Monit
 
     with_sched_from_ctx(ctx, #[inline(always)] |scheduler| {
         if let Some(sched) = scheduler {
+            if monitor.alias {
+                sched.process_table.close_reply_alias(ref_id);
+            }
             let proc_arc = sched.process_table.get(&monitor.pid).map(|r| r.clone());
             if let Some(arc) = proc_arc {
                 arc.remove_incoming_monitor(ref_id);
@@ -1276,7 +1395,7 @@ unsafe fn gather_process_info_snapshot(
         let mailbox = unsafe { (*ctx).mailbox_ptr };
         let (msgs, mlen) = if !mailbox.is_null() {
             let mb = unsafe { &*mailbox };
-            (mb.messages().collect::<Vec<_>>(), mb.len())
+            (mb.messages().collect::<Vec<_>>(), mb.visible_len())
         } else {
             (Vec::new(), 0)
         };
@@ -1428,7 +1547,7 @@ fn snapshot_remote_process(
         group_leader: proc.id,
         low_priority: proc.otp.low_priority,
         registered_name: proc.otp.registered_name,
-        message_queue_len: proc.mailbox.len(),
+        message_queue_len: proc.mailbox.visible_len(),
         messages,
         links: proc.otp.links.iter().copied().collect(),
         monitors: proc.otp.monitors_outgoing.values().map(|monitor| monitor.object).collect(),
@@ -2438,7 +2557,7 @@ mod delivery_timer_tests {
         let (reactor, reactor_thread) = crate::reactor::spawn_reactor();
         let owner = Arc::new(SchedulerHandle {
             injector: Arc::new(crossbeam_deque::Injector::new()),
-            process_table: Arc::new(dashmap::DashMap::new()),
+            process_table: Arc::new(crate::scheduler::ProcessRegistry::default()),
             next_pid: Arc::new(crate::process::ProcessIdAllocator::starting_at(2)),
             runnable_count: Arc::new(AtomicI64::new(0)),
             alive_count: Arc::new(AtomicI64::new(1)),
@@ -2500,7 +2619,7 @@ mod delivery_order_tests {
         let (reactor, reactor_thread) = crate::reactor::spawn_reactor();
         let owner = Arc::new(SchedulerHandle {
             injector: Arc::new(crossbeam_deque::Injector::new()),
-            process_table: Arc::new(dashmap::DashMap::new()),
+            process_table: Arc::new(crate::scheduler::ProcessRegistry::default()),
             next_pid: Arc::new(crate::process::ProcessIdAllocator::starting_at(2)),
             runnable_count: Arc::new(AtomicI64::new(0)),
             alive_count: Arc::new(AtomicI64::new(1)),

@@ -94,9 +94,12 @@ platform and scope.
   mode a passive `gen_tcp:recv/2,3` with length zero returns one complete line.
   A positive length still requests that many bytes; BEAM rejects it with
   `{error, einval}`.
-- **Late replies:** after a `gen_server:call` times out, the late reply still
-  arrives in the caller's mailbox. OTP's process aliases prevent that, and
-  Nera does not use them.
+- **Process aliases:** only `monitor(process, Pid, [{alias, demonitor}])`
+  for local PIDs is implemented. Finite `gen_server` calls, including `call/2`,
+  drop standard replies sent after revocation. This does not suppress messages
+  sent directly to the caller PID or remove duplicates already admitted.
+  Standalone aliases, other monitor-alias modes, distributed and priority
+  aliases, and asynchronous OTP request APIs are not supported.
 - **`binary`:** `compile_pattern/1`, `matches/2,3` and `replace/3,4` are
   missing.
 
