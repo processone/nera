@@ -627,7 +627,7 @@ mod scheduler_scope_tests {
         let (reactor, reactor_thread) = crate::reactor::spawn_reactor();
         let owner = Arc::new(SchedulerHandle {
             injector: Arc::new(crossbeam_deque::Injector::new()),
-            process_table: Arc::new(dashmap::DashMap::new()),
+            process_table: Arc::new(crate::scheduler::ProcessRegistry::default()),
             next_pid: Arc::new(crate::process::ProcessIdAllocator::starting_at(crate::process::ProcessId::MAX + 1)),
             runnable_count: Arc::new(AtomicI64::new(0)),
             alive_count: Arc::new(AtomicI64::new(0)),

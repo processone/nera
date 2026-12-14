@@ -4,7 +4,8 @@
 [PROJECT_STATUS.md](PROJECT_STATUS.md) for the October baseline. In particular,
 the original `gen_server` timeout probe stopped at an exception-resumption
 defect. After that repair, the probe confirms late mailbox replies in Nera
-that BEAM suppresses. The remaining alias gap is tracked in project status.
+that BEAM suppresses on the old PID reply path. The finite local call path now
+uses the narrow monitor-alias fix described in [A1](#a1-eep-53-process-aliases--correctness-gap).
 
 > A 12–18 month strategic outlook derived from cross-referencing all Final and
 > Accepted Erlang Enhancement Proposals (R12B through OTP 29) against Nera's
@@ -13,7 +14,7 @@ that BEAM suppresses. The remaining alias gap is tracked in project status.
 ## TL;DR
 
 - **Nera is compatible with modern OTP syntax on the critical path.** `try/catch Class:Reason:Stacktrace` (EEP-47), `maybe ... end` (EEP-49), named funs (EEP-37), `?FUNCTION_NAME/ARITY` (EEP-45), and maps (EEP-43) are all in place. Real-world libraries written against OTP 21+ should parse.
-- **One latent correctness issue is worth pausing for**: [A1 — EEP-53 Process Aliases](#a1-eep-53-process-aliases--correctness-gap). Without them, every `gen_server:call/3` with a timeout carries a race that can corrupt the next `receive` in the caller.
+- **The timed call correctness issue is addressed locally**: [A1 — EEP-53 Process Aliases](#a1-eep-53-process-aliases--correctness-gap). Broader alias modes are not implemented.
 - **Two stdlib gaps block v1.0 adoption**: [A2 — `re`](#a2-eep-11-re-module--stdlib-dealbreaker) and [A3 — `json`](#a3-eep-68-json-module--stdlib-dealbreaker). Both are already planned as Tier 2 extensions in [STDLIB_DESIGN.md](STDLIB_DESIGN.md); EEP history tells us exactly how to build them.
 - **A batch of cheap syntax catchups** ([Section B](#section-b--syntax-catchup-for-v10)) brings Nera to OTP 29 parity in a single work cycle.
 - **Nera deliberately diverges from EEP-79 (native records)** in favor of the [Moonshot](MOONSHOT.md) direction: maps with compile-time key checking. This is not a gap, it's a choice.
@@ -80,7 +81,7 @@ call(Server, Req, Timeout) ->
 
 If `Server` replies slowly and the caller hits the timeout, the `Ref`-tagged reply arrives in the caller's mailbox *after* the caller has moved on. The next unrelated `receive` that happens to match `{Ref, _}` (or worse, the next `receive` that scans past this orphan message) pays a cost, and selective receive in Erlang is linear in mailbox depth. With enough timeouts under load, the caller's mailbox fills with stale replies and `receive` performance collapses. EEP-53 fixes this at the runtime level: a deactivated alias causes the mailbox to drop the stale message on arrival.
 
-Any BEAM-compatible runtime without process aliases ships this bug. Nera currently does.
+Nera's former PID reply path had this bug. Finite local calls now use a revocable alias.
 
 ---
 
@@ -115,7 +116,7 @@ Status flags based on direct source-code reads of [crates/nera-syntax](../crates
 | 50  | 24 | Maps-based `sets` module | ✗ | |
 | 51  | 23 | Digit separators `1_000_000` | ✗ | |
 | 52  | 23 | Expression keys in map/binary patterns | ? | Needs verification in pattern compiler |
-| 53  | 24 | **Process aliases** | ✗ | **A1 — correctness gap** |
+| 53  | 24 | **Process aliases** | Partial | **A1 — local demonitor aliases only** |
 | 54  | 24 | BIF `error_info` metadata | ~ | Nera has rich diagnostics via codespan-reporting; may not match OTP's machine-readable BIF error format |
 | 56  | 24 | Significant children in supervisor | ✗ | |
 | 58  | 26 | Map comprehensions `#{K => V \|\| K := V <- M}` | ✗ | |
@@ -140,20 +141,17 @@ These three items are the only EEP-derived work that warrants consideration agai
 
 ### A1. EEP-53 Process Aliases — correctness gap
 
-**The bug in plain English.** Every `gen_server:call(Pid, Msg, Timeout)` in Nera today leaks a reply message into the caller's mailbox if the server responds after the timeout. Under load with slow servers, the caller's mailbox fills with stale `{Ref, Reply}` tuples, and subsequent `receive` expressions — even unrelated ones — pay O(mailbox-depth) per match attempt.
+**Shipped scope.** Finite local `gen_server` calls use
+`monitor(process, Pid, [{alias, demonitor}])` with one ordinary reference and
+an `[alias | Ref]` reply tag. A standard reply enters the caller's inbox only
+if its append wins against revocation. Timeout cleanup then exposes the
+already-admitted inbox prefix to a zero-wait poll. Infinity keeps the ordinary
+monitor path; direct sends to the caller PID are not cancelled.
 
-**Why EEP-53 fixes it.** A process alias is a reference that can be used as a one-shot send destination. When the caller times out, it deactivates the alias, and the mailbox drops any subsequent send to that alias *at arrival time* rather than enqueueing it.
-
-**Implementation sketch.**
-- New term kind in [term.rs](../crates/nera-runtime/src/term.rs): `AliasRef { pid: Pid, id: u64 }`, tagged like an existing `Ref` but carrying an alias id.
-- Alias table on each process (small `SmallVec<u64, 4>` of active alias ids): activate on creation, deactivate on explicit unalias or on process exit.
-- Mailbox send path in [process.rs](../crates/nera-runtime/src/process.rs) and [scheduler.rs](../crates/nera-runtime/src/scheduler.rs): before enqueueing to a process targeted by an alias, check the alias table. Drop silently if inactive.
-- BIFs in [ffi/apply.rs](../crates/nera-runtime/src/ffi/apply.rs): `erlang:alias/0`, `erlang:alias/1`, `erlang:unalias/1`, `erlang:monitor/3` with the `{alias, reply_demonitor}` option.
-- [erlang/stdlib/gen_server.erl](../erlang/stdlib/gen_server.erl): rewrite `call/3` to use `monitor(process, Pid, [{alias, reply_demonitor}])` instead of a bare `make_ref()`.
-
-**Verification.** Write a test: spawn a server that takes 500 ms to reply, call it with a 100 ms timeout in a loop, and after the loop issue an unrelated `receive after 0`. Pre-fix: the receive is slow (or sees stale messages). Post-fix: the receive is fast and the mailbox is empty.
-
-**Timing recommendation.** Land *after* the current Phase 7 park-duration instrumentation task completes — not mid-task, to avoid confusing reactor profiling results with an unrelated correctness fix. The correctness fix itself is expected to have negligible hot-path impact (one extra table check per send), so it does not conflict with the ongoing optimization goals.
+Standalone aliases, other monitor modes, distribution, priority aliases and
+asynchronous request APIs are outside this subset. See the
+[call regression](../COMPATIBILITY.md#finite-local-gen_server-call-regression)
+for verification and reproduction.
 
 ### A2. EEP-11 `re` module — stdlib dealbreaker
 
@@ -303,7 +301,7 @@ The EEP-11 lesson ("every long-running BIF must yield") applies to every Rust BI
 
 ## Section 7 — Phase 6/7 impact
 
-Concrete sequencing against current in-flight work:
+Original sequencing against the work then in flight:
 
 ```
 Current: Phase 7 park-duration instrumentation (in progress)
@@ -336,7 +334,7 @@ C3 — compile-time map validation design doc
 C4 — nera docs subcommand
 ```
 
-**The only decision that affects the current sprint** is the A1 pause. Everything else sequences *after* Phase 7 reactor work concludes, so the immediate question for the team is: can A1 land in the week after the current park-duration instrumentation task? If yes, do it. If no, schedule it explicitly so it doesn't slip past v1.0.
+The original proposal reserved a pause for A1. The narrow timed-call correction is now implemented without taking on the rest of EEP-53.
 
 ---
 
@@ -344,25 +342,10 @@ C4 — nera docs subcommand
 
 Each urgent gap has a runnable Erlang snippet that must compile and behave correctly on post-fix Nera.
 
-**A1 (EEP-53 aliases)** — correctness regression test:
-
-```erlang
--module(alias_test).
--behaviour(gen_server).
--export([start_link/0, slow_call/0, init/1, handle_call/3]).
-init([]) -> {ok, []}.
-handle_call(slow_op, _From, S) ->
-    timer:sleep(500),
-    {reply, late_reply, S}.
-start_link() -> gen_server:start_link({local, ?MODULE}, ?MODULE, [], []).
-slow_call() ->
-    {ok, _} = start_link(),
-    [catch gen_server:call(?MODULE, slow_op, 100) || _ <- lists:seq(1, 50)],
-    %% After 50 timeouts, the caller's mailbox must be empty:
-    receive _ -> fail after 0 -> ok end.
-```
-
-Pre-fix: the final `receive` finds stale `{Ref, late_reply}` tuples. Post-fix: the mailbox is empty because the alias dropped them.
+**A1 (EEP-53 aliases)** — run [`gen_server_stop_and_timeout.erl`](../tests/gen_server_stop_and_timeout.erl).
+The fixture releases each of 100 late replies only after timeout, waits for a
+same-sender acknowledgement, then checks the caller's mailbox and both sides of
+the monitor. Runtime checks order the competing admissions without sleeps.
 
 **A2 (EEP-11 `re`)** — basic correctness plus scheduler fairness:
 

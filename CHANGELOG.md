@@ -4,6 +4,10 @@ All notable milestones for the nera project are documented in this file.
 
 ## Unreleased
 
+- Finite local `gen_server` calls use revocable reply aliases. Standard late
+  replies no longer enter a caller’s mailbox after timeout cleanup; a reply
+  already admitted before cleanup remains available to the final poll.
+
 - Source builds on Windows x86-64 can link small Nera programs with the Visual
   Studio MSVC linker. CI runs a bounded native smoke, including passive TCP
   line-reader close. No Windows release archive is included.

@@ -574,15 +574,37 @@ impl RuntimeProcessGuard<'_> {
     pub(crate) fn publish_exit(
         &mut self,
         timer_wheel: &crate::timer::TimerWheel,
+        registry: &crate::scheduler::ProcessRegistry,
     ) -> (bool, HashMap<MonitorRef, ProcessId>) {
         let entry = self.0.entry;
         let mut incoming = entry.incoming_monitors.lock();
+        let monitors = incoming.take().unwrap_or_default();
+        for &reference in monitors.keys() {
+            registry.close_reply_alias(reference);
+        }
+        let outgoing = &mut self.0.process.otp.monitors_outgoing;
+        for (&reference, _) in outgoing.iter().filter(|(_, monitor)| monitor.alias) {
+            registry.close_reply_alias(reference);
+        }
         let was_runnable = self.transition_exited();
         // A monitor started after Exited must wait for timer cancellation and
         // then report noproc. Timer delivery uses the inbox and atomic wake,
         // so it does not need either of the locks held here.
         timer_wheel.cancel_message_timers_for_destination(self.id);
-        (was_runnable, incoming.take().unwrap_or_default())
+        drop(incoming);
+        // A reciprocal exit may be closing the peer's incoming monitors.
+        // Drop our incoming lock before touching any peer's monitor records.
+        self.0.process.otp.monitors_outgoing.retain(|reference, monitor| {
+            if monitor.alias {
+                if let Some(peer) = registry.get(&monitor.pid).map(|entry| entry.clone()) {
+                    peer.remove_incoming_monitor(*reference);
+                }
+                false
+            } else {
+                true
+            }
+        });
+        (was_runnable, monitors)
     }
 
     #[inline]
@@ -591,79 +613,77 @@ impl RuntimeProcessGuard<'_> {
     }
 }
 
-// Only the owning guard supplies this pair. Keep the original reference-based
-// core so the inlined adapter adds no guard-pointer indirection to the loop.
+// Only the owning guard supplies this pair.
 fn drain_inbox_into(entry: &ProcessEntry, proc: &mut Process) {
-    // Fast path: single pop attempt for the common case (0-1 messages).
-    let first = match entry.inbox.pop() {
-        Some(f) => f,
-        None => return,
+    let Some(first) = entry.inbox.pop() else {
+        return;
+    };
+    let mut receiver = InboxReceiver {
+        heap: &mut proc.heap,
+        mailbox: &mut proc.mailbox,
+        exited: proc.status == ProcessStatus::Exited,
+    };
+    let Some(second) = entry.inbox.pop() else {
+        receiver.deliver(entry, first);
+        return;
     };
 
-    // Check if there's more than one message.
-    let second = entry.inbox.pop();
-    if second.is_none() {
-        // Single message — process inline, no Vec allocation.
-        match first {
-            MessageFragment::ActiveReadReady {
-                stream_handle,
-                in_flight,
-                ..
-            } => {
-                if proc.status == ProcessStatus::Exited {
-                    // Process is dead — skip the read to avoid wasting
-                    // I/O on a heap that will be discarded.  Clear
-                    // in_flight so the reactor doesn't spin re-arming
-                    // the edge trigger.
-                    in_flight.store(false, std::sync::atomic::Ordering::Release);
-                } else {
-                    handle_active_read_on_worker(proc, stream_handle, &in_flight);
-                }
-            }
-            MessageFragment::ExitSignal { message, normal_self_exit } => {
-                let msg = message.copy_to_heap(&mut proc.heap);
-                proc.mailbox.send_exit_signal(msg, normal_self_exit);
-                entry.has_exit_signals.store(true, Ordering::Release);
-            }
-            other => {
-                let msg = other.copy_to_heap(&mut proc.heap);
-                proc.mailbox.send(msg);
-            }
-        }
+    let mut fragments = Vec::with_capacity(16);
+    fragments.extend([first, second]);
+    while let Some(fragment) = entry.inbox.pop() {
+        fragments.push(fragment);
+    }
+    for fragment in fragments {
+        receiver.deliver(entry, fragment);
+    }
+}
+
+/// The supplied heap and mailbox must belong to this entry, and the caller
+/// must be its only inbox consumer while the boundary is queued and drained.
+pub(crate) fn expose_inbox_prefix(
+    entry: &ProcessEntry,
+    heap: &mut ProcessHeap,
+    mailbox: &mut Mailbox,
+) {
+    if entry.inbox.is_empty() {
         return;
     }
-
-    // Multiple messages: batch-collect all remaining fragments.
-    let mut fragments = Vec::with_capacity(16);
-    fragments.push(first);
-    fragments.push(second.unwrap());
-    while let Some(frag) = entry.inbox.pop() {
-        fragments.push(frag);
+    // The marker follows every fragment already admitted. Later traffic
+    // cannot extend the prefix and receives its normal turn on the worker.
+    entry.inbox.push(MessageFragment::InboxBoundary);
+    let mut receiver = InboxReceiver { heap, mailbox, exited: false };
+    while let Some(fragment) = entry.inbox.pop() {
+        if matches!(fragment, MessageFragment::InboxBoundary) {
+            return;
+        }
+        receiver.deliver(entry, fragment);
     }
+    unreachable!("only the owner can consume its inbox boundary");
+}
 
-    // Process all fragments in a tight loop.
-    for frag in fragments {
-        match frag {
-            MessageFragment::ActiveReadReady {
-                stream_handle,
-                in_flight,
-                ..
-            } => {
-                if proc.status == ProcessStatus::Exited {
-                    in_flight.store(false, std::sync::atomic::Ordering::Release);
+struct InboxReceiver<'a> {
+    heap: &'a mut ProcessHeap,
+    mailbox: &'a mut Mailbox,
+    exited: bool,
+}
+
+impl InboxReceiver<'_> {
+    #[inline]
+    fn deliver(&mut self, entry: &ProcessEntry, fragment: MessageFragment) {
+        match fragment {
+            MessageFragment::ActiveReadReady { stream_handle, in_flight } => {
+                if self.exited {
+                    in_flight.store(false, Ordering::Release);
                 } else {
-                    handle_active_read_on_worker(proc, stream_handle, &in_flight);
+                    handle_active_read_on_worker(self, stream_handle, &in_flight);
                 }
             }
             MessageFragment::ExitSignal { message, normal_self_exit } => {
-                let msg = message.copy_to_heap(&mut proc.heap);
-                proc.mailbox.send_exit_signal(msg, normal_self_exit);
+                let msg = message.copy_to_heap(self.heap);
+                self.mailbox.send_exit_signal(msg, normal_self_exit);
                 entry.has_exit_signals.store(true, Ordering::Release);
             }
-            other => {
-                let msg = other.copy_to_heap(&mut proc.heap);
-                proc.mailbox.send(msg);
-            }
+            other => self.mailbox.send(other.copy_to_heap(self.heap)),
         }
     }
 }
@@ -677,7 +697,7 @@ fn drain_inbox_into(entry: &ProcessEntry, proc: &mut Process) {
 /// directly on the process heap, and re-arms the mio edge trigger.
 #[cfg(mio_supported)]
 fn handle_active_read_on_worker(
-    proc: &mut Process,
+    proc: &mut InboxReceiver<'_>,
     stream_handle: crate::socket::SocketHandle,
     in_flight: &std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
@@ -842,7 +862,7 @@ fn handle_active_read_on_worker(
 // without referencing Unix descriptors or the unavailable reactor module.
 #[cfg(not(mio_supported))]
 fn handle_active_read_on_worker(
-    _proc: &mut Process,
+    _proc: &mut InboxReceiver<'_>,
     _stream_handle: crate::socket::SocketHandle,
     in_flight: &std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
@@ -855,7 +875,7 @@ fn handle_active_read_on_worker(
 
 /// Build `{tcp, Socket, Data}` on the process heap and push to mailbox.
 #[cfg(mio_supported)]
-fn build_tcp_data(proc: &mut Process, handle: crate::socket::SocketHandle, bytes: &[u8]) {
+fn build_tcp_data(proc: &mut InboxReceiver<'_>, handle: crate::socket::SocketHandle, bytes: &[u8]) {
     use crate::atom_table::global_atom_table;
     use crate::term::ErlTerm;
 
@@ -870,7 +890,7 @@ fn build_tcp_data(proc: &mut Process, handle: crate::socket::SocketHandle, bytes
 
 /// Build `{tcp_closed, Socket}` on the process heap and push to mailbox.
 #[cfg(mio_supported)]
-fn build_tcp_closed(proc: &mut Process, handle: crate::socket::SocketHandle) {
+fn build_tcp_closed(proc: &mut InboxReceiver<'_>, handle: crate::socket::SocketHandle) {
     use crate::atom_table::global_atom_table;
     use crate::term::ErlTerm;
 
@@ -884,7 +904,7 @@ fn build_tcp_closed(proc: &mut Process, handle: crate::socket::SocketHandle) {
 
 /// Build `{tcp_error, Socket, Reason}` on the process heap and push to mailbox.
 #[cfg(mio_supported)]
-fn build_tcp_error(proc: &mut Process, handle: crate::socket::SocketHandle, err: &std::io::Error) {
+fn build_tcp_error(proc: &mut InboxReceiver<'_>, handle: crate::socket::SocketHandle, err: &std::io::Error) {
     use crate::atom_table::global_atom_table;
     use crate::term::ErlTerm;
 
@@ -930,6 +950,7 @@ pub struct OutgoingMonitor {
     /// Demonitor the original process even if the name has since been rebound.
     pub pid: ProcessId,
     pub object: MonitorObject,
+    pub(crate) alias: bool,
 }
 
 impl OutgoingMonitor {
@@ -937,6 +958,7 @@ impl OutgoingMonitor {
         Self {
             pid,
             object: MonitorObject::Pid(pid),
+            alias: false,
         }
     }
 }

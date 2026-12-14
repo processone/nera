@@ -53,6 +53,35 @@ a dependency, or using the editor tools does not establish runtime compatibility
 Dated Thoas sections below preserve historical evidence; the table above and
 the integration README summary define the current verdict.
 
+## Finite local gen_server call regression
+
+**Tested — scoped pass:** on macOS arm64, the same
+[`gen_server_stop_and_timeout.erl`](tests/gen_server_stop_and_timeout.erl)
+fixture completes natively and on CI-pinned Erlang/OTP **29.0.5** (ERTS 17.0.5).
+It checks reply and termination order, exact call exit contexts, a callback's
+reply tag, unrelated mail, finite self-call rejection, and 100 forced late
+replies with no stale messages or monitor records. An acknowledgement from
+the server follows each attempted late send. Native checks separately exercise
+both append-versus-revocation orders, active alias state and caller exit.
+
+```sh
+cargo build --release --locked -p nera-runtime
+cargo build --release --locked -p nera
+./target/release/nera test gen_server_stop_and_timeout -j 1 --timeout 30
+NERA_SCHEDULERS=1 ./target/release/nera test gen_server_stop_and_timeout -j 1 --timeout 30
+./target/release/nera test local_monitor_alias -j 1 --timeout 30
+cargo test --locked -p nera-runtime --lib local_alias
+beam_dir=$(mktemp -d)
+erlc -Wall -o "$beam_dir" tests/gen_server_stop_and_timeout.erl
+erl -noshell -pa "$beam_dir" -eval 'ok = gen_server_stop_and_timeout:test(), halt().'
+rm -rf "$beam_dir"
+```
+
+This does not establish support for standalone aliases, other monitor-alias
+modes, distributed calls, priority aliases or asynchronous OTP request APIs.
+The guarantee covers standard replies, not a send straight to the caller PID
+or copies of a reply already admitted before revocation.
+
 ## Poolboy 1.5.2 worker lifecycle
 
 Before the fix, macOS arm64 builds of Nera at `c5b89ee` and `35a89ea`
