@@ -1,0 +1,38 @@
+name: Windows native smoke
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Native smoke (Windows x64 MSVC)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the pinned Rust toolchain
+        run: rustup show active-toolchain
+
+      - name: Check Windows Rust code
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Check passive line receive deadline isolation
+        run: cargo test --locked -p nera-runtime --lib windows_passive_line_deadline_is_independent_of_socket_timeout
+
+      - name: Build runtime, then compiler
+        run: |
+          cargo build --release --locked -p nera-runtime
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --locked -p nera
+
+      - name: Compile, link and run small programs
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'Visual Studio with x64 C++ tools not found' }
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          python scripts/test-windows-smoke.py target/release/nera.exe

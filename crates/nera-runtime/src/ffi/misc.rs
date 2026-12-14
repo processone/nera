@@ -409,6 +409,22 @@ extern "C" {
     static __nera_compile_date_len: u8;
 }
 
+#[cfg(all(test, target_env = "msvc"))]
+mod test_metadata {
+    // MSVC links the runtime's metadata references into libtest, which has no
+    // generated metadata object. Use the crate version and no compile date.
+    const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+    #[export_name = "__nera_compiler_version"]
+    pub static VERSION_BYTES: [u8; VERSION.len()] = *VERSION.as_bytes().first_chunk().unwrap();
+    #[export_name = "__nera_compiler_version_len"]
+    pub static VERSION_LEN: u32 = VERSION.len() as u32;
+    #[export_name = "__nera_compile_date"]
+    pub static DATE_BYTES: [u8; 1] = [0];
+    #[export_name = "__nera_compile_date_len"]
+    pub static DATE_LEN: u32 = 0;
+}
+
 /// nera:version/0 — return the Nera compiler version that compiled this binary as a binary string.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_nera_version(ctx: *mut ProcessContext) -> u64 {

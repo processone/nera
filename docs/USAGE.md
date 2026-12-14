@@ -14,11 +14,12 @@ for native builds, without installing separate Nera libraries.
 Cross-compilation still needs a runtime built for the target, as described
 [below](#debugging-and-cross-compilation).
 
-You need a C linker (`cc` on `PATH`) even with a prebuilt compiler: Xcode
-Command Line Tools on macOS, or GCC/Clang on Linux. The 0.1.1 candidate's
-native validation targets are macOS arm64 and Linux x86-64 GNU. The macOS
-x86-64 and Linux arm64 GNU archives are cross-built and unverified by native
-execution. Windows has no release archive.
+On macOS and Linux, even the prebuilt compiler needs `cc` on `PATH`: Xcode
+Command Line Tools on macOS, or GCC/Clang on Linux. For Windows, see the
+[MSVC source-build prerequisites](WINDOWS_CROSS_COMPILE.md).
+The 0.1.1 candidate's native validation targets are macOS arm64 and Linux
+x86-64 GNU. The macOS x86-64 and Linux arm64 GNU archives are cross-built and
+unverified by native execution. Windows has no release archive.
 
 ### Release archives
 
@@ -257,7 +258,10 @@ nera build examples/hello.erl -e hello:start \
 ```
 
 The target runtime is under `target/<triple>/release/`.
-`--linker` overrides the linker command; otherwise Nera uses `$CC`, then `cc`.
+`--linker` overrides the linker command. MSVC targets default to `link.exe`
+from the Visual Studio developer shell; other targets use `$CC`, then `cc`.
+See the [Windows source-build instructions](WINDOWS_CROSS_COMPILE.md) for the
+native smoke and cross-object coverage.
 A successful cross-build is not target execution. Run and check the output on
 the target before claiming it works; platform execution limits are listed above.
 

@@ -10,7 +10,9 @@ guidelines for contributing to the project.
 - **Rust 1.100.0**, selected by `rust-toolchain.toml` and pinned in CI.
   Keep the root `Cargo.lock` under version control; update dependencies separately
   from toolchain changes and rerun the [baseline](docs/PROJECT_STATUS.md).
-- **A C linker** — `cc` on PATH (Xcode CLI Tools on macOS, `gcc`/`clang` on Linux)
+- **A native linker** — `cc` on PATH (Xcode CLI Tools on macOS, `gcc`/`clang`
+  on Linux), or `link.exe` and the Windows SDK in an x64 Visual Studio developer
+  shell for the [Windows MSVC source build](docs/WINDOWS_CROSS_COMPILE.md).
 - **Git** — for cloning and version control
 
 ### Building
@@ -216,7 +218,10 @@ pull request changes need them:
 3. **Rust checks** (clippy, `cargo test`), **End-to-end** (three parts per
    system, `nera test --shard K/3`, each with `-j 1`), **Cowlib**, **Thoas**,
    **Poolboy**, **Integration (macOS)** and **Cross-compile**
-   use that compiler. **Formatter checks against OTP's parser** runs with
+   use that compiler. Cross-compile also inspects Windows COFF objects on macOS.
+   **Windows native smoke** builds its own MSVC compiler and runtime; see the
+   [Windows instructions](docs/WINDOWS_CROSS_COMPILE.md) to reproduce it.
+   **Formatter checks against OTP's parser** runs with
    Rust checks: it installs Erlang/OTP and reruns the `nera-fmt` tests with
    `NERA_FMT_REQUIRE_OTP=1`, so the OTP parser comparison cannot silently skip. **VS Code plugin**, **JetBrains plugin** and the
    **Packaging trial** (Linux x86_64, publishes nothing) build on their own.
@@ -224,11 +229,10 @@ pull request changes need them:
    change map skips count as passed.
 
 A task branch (`inf/**`) runs a separate light check, `.github/workflows/branch-check.yml`,
-on each push to it. It uses the same change map against `main` and runs only the
-Linux x86_64 Rust checks (clippy and `cargo test --locked`) when the branch's files
-need them. It does not run the end-to-end, cross-compile, Cowlib, Thoas, Poolboy,
-macOS or packaging jobs, which run once on the batch pull request. A batch pull
-request still runs the full suite above.
+on each push to it. It uses the same change map against `main` and runs the
+Linux x86_64 Rust checks (clippy and `cargo test --locked`) and Windows native
+smoke when the branch's files need them. The end-to-end, cross-compile, Cowlib,
+Thoas, Poolboy, macOS and packaging jobs still run on the batch pull request.
 
 Documentation, examples and benchmarks start no job beyond the change map and
 CI result. A file that no rule names, and any change to `ci.yml`, the change

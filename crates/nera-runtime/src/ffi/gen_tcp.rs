@@ -20,7 +20,6 @@ fn spawn_active_reader(handle: crate::socket::SocketHandle, dest_pid: crate::pro
         let process_table = std::sync::Arc::clone(&sched.process_table);
         let injector = sched.injector.clone();
         let runnable_count = std::sync::Arc::clone(&sched.runnable_count);
-        let worker_notify = std::sync::Arc::clone(&sched.worker_notify);
 
         std::thread::spawn(move || {
             // Read data based on packet mode
@@ -296,7 +295,6 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_send(
 ) -> u64 {
     let handle = crate::socket::SocketHandle::from_term(ErlTerm(sock_term));
     let data = ErlTerm(data_term);
-    let self_pid = if !ctx.is_null() { unsafe { (*ctx).pid } } else { crate::process::ProcessId::new(0) };
 
     let Some(bytes) = iodata_to_bytes(data) else {
         return socket_error(ctx, crate::atom_table::ATOM_BADARG);
@@ -306,6 +304,7 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_send(
 
     #[cfg(mio_supported)]
     {
+        let self_pid = if !ctx.is_null() { unsafe { (*ctx).pid } } else { crate::process::ProcessId::new(0) };
         match crate::socket::try_send(handle, &bytes) {
             Ok(n) if n == bytes.len() => {
                 // All bytes written immediately.
@@ -684,12 +683,12 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
         #[cfg(not(mio_supported))]
         {
             use crate::process::IoResult;
-            return submit_io_and_wait(ctx, Box::new(move || {
+            submit_io_and_wait(ctx, Box::new(move || {
                 match crate::socket::recv_exact(handle, len) {
                     Ok(bytes) => IoResult::OkBytes(bytes),
                     Err(e) => IoResult::Err(e),
                 }
-            }));
+            }))
         }
     } else {
         #[cfg(mio_supported)]
@@ -729,12 +728,12 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
         #[cfg(not(mio_supported))]
         {
             use crate::process::IoResult;
-            return submit_io_and_wait(ctx, Box::new(move || {
+            submit_io_and_wait(ctx, Box::new(move || {
                 match crate::socket::recv(handle) {
                     Ok(bytes) => IoResult::OkBytes(bytes),
                     Err(e) => IoResult::Err(e),
                 }
-            }));
+            }))
         }
     }
 }
@@ -918,7 +917,7 @@ pub unsafe extern "C" fn nera_rt_inet_setopts(
     }
 
     // Apply options — combine packet + passive-active into one per-socket lock
-    let need_deregister = if new_packet.is_some() || matches!(new_active, Some(ActiveMode::Passive)) {
+    let _need_deregister = if new_packet.is_some() || matches!(new_active, Some(ActiveMode::Passive)) {
         crate::socket::with_entry_opts(handle, |opts| {
             if let Some(p) = new_packet {
                 opts.packet = p;
@@ -943,7 +942,7 @@ pub unsafe extern "C" fn nera_rt_inet_setopts(
     // may read from the same fd concurrently with the worker fastpath,
     // causing a data race on the kernel socket buffer.
     #[cfg(mio_supported)]
-    if need_deregister {
+    if _need_deregister {
         if let Some(reactor) = crate::reactor::global_reactor() {
             reactor.send_command(crate::reactor::ReactorCommand::DeregisterActive { handle });
         }

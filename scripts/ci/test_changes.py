@@ -54,12 +54,12 @@ class ChangeMapTest(unittest.TestCase):
         self.assertEqual(selected(["docs/X.md", "README.md", "tests/README.md",
                                    "editors/emacs-nera/nera.el", "demo/a.erl"]), set())
 
-    def test_formatter_crate_runs_only_rust_checks(self):
-        self.assertEqual(selected(["crates/nera-fmt/src/lib.rs"]), {"rust"})
+    def test_formatter_crate_runs_rust_and_windows_checks(self):
+        self.assertEqual(selected(["crates/nera-fmt/src/lib.rs"]), {"rust", "windows"})
 
     def test_other_crates_run_compiler_jobs(self):
         self.assertEqual(selected(["crates/nera-runtime/src/lib.rs"]),
-                         {"rust", "build", "e2e", "cowlib", "thoas", "poolboy", "cross"})
+                         {"rust", "build", "e2e", "cowlib", "thoas", "poolboy", "cross", "windows"})
         self.assertEqual(selected(["Cargo.lock"]), selected(["erlang/stdlib/lists.erl"]))
 
     def test_test_sources_run_rust_build_and_e2e(self):
@@ -83,6 +83,13 @@ class ChangeMapTest(unittest.TestCase):
     def test_cross_script(self):
         self.assertEqual(selected(["scripts/test-cross.sh"]), {"build", "cross"})
 
+    def test_windows_smoke_inputs_select_the_native_job(self):
+        for path in (".github/workflows/windows-smoke.yml", "scripts/test-windows-smoke.py",
+                     "tests/integration/windows/windows_smoke.erl"):
+            self.assertEqual(selected([path]), {"windows"}, path)
+        self.assertEqual(selected(["tests/tcp_recv_line.erl"]),
+                         {"rust", "build", "e2e", "windows"})
+
     def test_each_plugin_runs_alone(self):
         self.assertEqual(selected(["editors/vscode-nera/src/extension.ts"]), {"vscode"})
         self.assertEqual(selected(["editors/jetbrains-nera/build.gradle.kts"]), {"jetbrains"})
@@ -101,7 +108,7 @@ class ChangeMapTest(unittest.TestCase):
 
     def test_union_of_several_files(self):
         self.assertEqual(selected(["crates/nera-fmt/src/lib.rs", "editors/vscode-nera/package.json"]),
-                         {"rust", "vscode"})
+                         {"rust", "windows", "vscode"})
 
 
 if __name__ == "__main__":
