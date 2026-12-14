@@ -257,7 +257,10 @@ nera build examples/hello.erl -e hello:start \
 ```
 
 The target runtime is under `target/<triple>/release/`.
-`--linker` overrides the linker command; otherwise Nera uses `$CC`, then `cc`.
+`--linker` overrides the linker command. MSVC targets default to `link.exe`
+from the Visual Studio developer shell; other targets use `$CC`, then `cc`.
+See the [Windows source-build instructions](WINDOWS_CROSS_COMPILE.md) for the
+native smoke and cross-object coverage.
 A successful cross-build is not target execution. Run and check the output on
 the target before claiming it works; platform execution limits are listed above.
 

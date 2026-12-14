@@ -54,8 +54,8 @@ class ChangeMapTest(unittest.TestCase):
         self.assertEqual(selected(["docs/X.md", "README.md", "tests/README.md",
                                    "editors/emacs-nera/nera.el", "demo/a.erl"]), set())
 
-    def test_formatter_crate_runs_only_rust_checks(self):
-        self.assertEqual(selected(["crates/nera-fmt/src/lib.rs"]), {"rust"})
+    def test_formatter_crate_runs_rust_and_windows_checks(self):
+        self.assertEqual(selected(["crates/nera-fmt/src/lib.rs"]), {"rust", "windows"})
 
     def test_other_crates_run_compiler_jobs(self):
         self.assertEqual(selected(["crates/nera-runtime/src/lib.rs"]),

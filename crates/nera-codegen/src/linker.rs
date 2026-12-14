@@ -5,6 +5,13 @@ use std::path::PathBuf;
 use std::process::Command;
 use target_lexicon::{Environment, OperatingSystem, Triple};
 
+const MSVC_RUNTIME: &str = "nera_runtime.lib";
+const GNU_RUNTIME: &str = "libnera_runtime.a";
+
+fn is_msvc(target: &Triple) -> bool {
+    target.operating_system == OperatingSystem::Windows && target.environment == Environment::Msvc
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum LinkerError {
     #[error("linking failed with status: {0}")]
@@ -53,31 +60,22 @@ impl Linker {
         self.linker_cmd = Some(cmd);
     }
 
-    fn is_msvc(&self) -> bool {
-        self.target.operating_system == OperatingSystem::Windows
-            && self.target.environment == Environment::Msvc
-    }
-
-    fn resolve_linker(&self) -> String {
+    fn resolve_linker(&self, cc: Option<String>) -> String {
         if let Some(ref cmd) = self.linker_cmd {
             return cmd.clone();
         }
-        if self.is_msvc() {
+        if is_msvc(&self.target) {
             // CC is a C compiler driver, not an MSVC-style linker.
             return "link.exe".to_string();
         }
-        if let Ok(cc) = std::env::var("CC") {
-            return cc;
-        }
-        "cc".to_string()
+        cc.unwrap_or_else(|| "cc".to_string())
     }
 
     /// Build the linker command without running it.
-    fn build_command(&self) -> Command {
-        let linker = self.resolve_linker();
-        let mut cmd = Command::new(&linker);
+    fn build_command(&self, cc: Option<String>) -> Command {
+        let mut cmd = Command::new(self.resolve_linker(cc));
 
-        if self.is_msvc() {
+        if is_msvc(&self.target) {
             let mut out = OsString::from("/OUT:");
             out.push(&self.output);
             cmd.arg("/NOLOGO").arg("/SUBSYSTEM:CONSOLE").arg(out);
@@ -120,7 +118,7 @@ impl Linker {
                 // Mach-O adds an underscore to the C symbol _rjem_malloc_conf.
                 cmd.arg("-Wl,-u,__rjem_malloc_conf");
             }
-            OperatingSystem::Windows if self.is_msvc() => {
+            OperatingSystem::Windows if is_msvc(&self.target) => {
                 // Rust's native-static-libs for nera_runtime on the MSVC target.
                 cmd.args([
                     "legacy_stdio_definitions.lib",
@@ -152,7 +150,7 @@ impl Linker {
 
     /// Link all object files with the runtime to produce an executable.
     pub fn link(&self) -> Result<(), LinkerError> {
-        let mut cmd = self.build_command();
+        let mut cmd = self.build_command(std::env::var("CC").ok());
 
         let output = cmd.output().map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
@@ -183,12 +181,11 @@ impl Linker {
     ///
     /// Prefers release builds over debug builds.
     pub fn find_runtime_lib() -> Option<PathBuf> {
-        // Strategy 1: Look relative to the current executable.
-        // When running via `cargo run --release`, the executable is at
-        // `target/release/nera`, so its parent's parent is the workspace root.
+        let msvc = is_msvc(&Triple::host());
+        let names: &[&str] = if msvc { &[MSVC_RUNTIME] } else { &[GNU_RUNTIME, MSVC_RUNTIME] };
         if let Ok(exe) = std::env::current_exe() {
             if let Some(exe_dir) = exe.parent() {
-                for name in ["libnera_runtime.a", "nera_runtime.lib"] {
+                for name in names {
                     let candidate = exe_dir.join(name);
                     if candidate.is_file() {
                         return Some(candidate);
@@ -203,25 +200,11 @@ impl Linker {
         }
 
         // Strategy 2: Look relative to the current working directory (workspace root).
-        let candidates = [
-            PathBuf::from("target/release/libnera_runtime.a"),
-            PathBuf::from("target/debug/libnera_runtime.a"),
-            PathBuf::from("../nera-runtime/target/release/libnera_runtime.a"),
-        ];
-
-        for path in &candidates {
-            if path.exists() {
-                return Some(path.clone());
-            }
-        }
-
-        None
-    }
-
-    /// Return the linker command string without running it. For testing.
-    #[cfg(test)]
-    fn resolved_linker(&self) -> String {
-        self.resolve_linker()
+        let name = if msvc { MSVC_RUNTIME } else { GNU_RUNTIME };
+        ["target/release", "target/debug", "../nera-runtime/target/release"]
+            .into_iter()
+            .map(|dir| PathBuf::from(dir).join(name))
+            .find(|path| path.exists())
     }
 
     /// Find the runtime library for a specific target triple.
@@ -317,7 +300,7 @@ mod tests {
     fn resolve_linker_explicit_override() {
         let mut linker = host_linker();
         linker.set_linker_cmd("custom-ld".to_string());
-        assert_eq!(linker.resolved_linker(), "custom-ld");
+        assert_eq!(linker.resolve_linker(None), "custom-ld");
     }
 
     #[test]
@@ -326,17 +309,19 @@ mod tests {
             PathBuf::from("out"),
             "x86_64-unknown-linux-gnu".parse().unwrap(),
         );
-        // Clear CC env var for this test
-        let saved = std::env::var("CC").ok();
-        std::env::remove_var("CC");
+        assert_eq!(linker.resolve_linker(None), "cc");
+    }
 
-        let result = linker.resolved_linker();
-        assert_eq!(result, "cc");
-
-        // Restore CC if it was set
-        if let Some(cc) = saved {
-            std::env::set_var("CC", cc);
-        }
+    // Stage 1 links a native MSVC program even when CC names a C compiler driver.
+    #[test]
+    fn msvc_uses_the_native_linker_and_output_switch() {
+        let linker = Linker::new(
+            PathBuf::from("sample output.exe"),
+            "x86_64-pc-windows-msvc".parse().unwrap(),
+        );
+        let command = linker.build_command(Some("cl.exe".to_string()));
+        assert_eq!(command.get_program(), "link.exe");
+        assert!(command.get_args().any(|arg| arg == "/OUT:sample output.exe"));
     }
 
     // ---------------------------------------------------------------
@@ -353,7 +338,7 @@ mod tests {
             ("aarch64-apple-darwin", "-Wl,-u,__rjem_malloc_conf"),
         ] {
             let linker = Linker::new(PathBuf::from("out"), triple.parse().unwrap());
-            let command = linker.build_command();
+            let command = linker.build_command(None);
             assert!(command.get_args().any(|arg| arg == expected), "{triple}");
         }
     }
@@ -387,7 +372,7 @@ mod tests {
         );
         linker.set_runtime_lib(runtime_path.clone());
 
-        let cmd = linker.build_command();
+        let cmd = linker.build_command(None);
         let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
 
         // Must contain the full path to the runtime library

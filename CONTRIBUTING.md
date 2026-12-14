@@ -10,7 +10,9 @@ guidelines for contributing to the project.
 - **Rust 1.100.0**, selected by `rust-toolchain.toml` and pinned in CI.
   Keep the root `Cargo.lock` under version control; update dependencies separately
   from toolchain changes and rerun the [baseline](docs/PROJECT_STATUS.md).
-- **A C linker** — `cc` on PATH (Xcode CLI Tools on macOS, `gcc`/`clang` on Linux)
+- **A native linker** — `cc` on PATH (Xcode CLI Tools on macOS, `gcc`/`clang`
+  on Linux), or `link.exe` and the Windows SDK in an x64 Visual Studio developer
+  shell for the [Windows MSVC source build](docs/WINDOWS_CROSS_COMPILE.md).
 - **Git** — for cloning and version control
 
 ### Building

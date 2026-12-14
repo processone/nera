@@ -50,7 +50,7 @@ DOC_PREFIXES = ("docs/", "benchmarks/", "examples/", "demo/", "editors/emacs-ner
 
 # (path prefix, jobs). Checked in order after the special cases in `jobs_for`.
 PREFIX_RULES = (
-    ("crates/nera-fmt/", RUST),
+    ("crates/nera-fmt/", RUST | WINDOWS),
     ("crates/", COMPILER),
     ("erlang/", COMPILER),
     ("tests/include/", TEST_SOURCES),

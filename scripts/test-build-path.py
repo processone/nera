@@ -59,8 +59,10 @@ def main():
 
         if 'target_env="msvc"' not in target_cfg.splitlines():
             assert any(
-                out.is_dir() and out.resolve().is_relative_to(checkout)
-                for out in (target / "release" / "build").glob("tikv-jemalloc-sys-*/out")
+                archive.is_file() and archive.resolve().is_relative_to(checkout)
+                for archive in (target / "release" / "build").glob(
+                    "tikv-jemalloc-sys/*/out/lib/libjemalloc_pic.a"
+                )
             ), "jemalloc OUT_DIR is missing from the spaced working copy; check build.build-dir"
 
         work = Path(temporary) / "smoke program"

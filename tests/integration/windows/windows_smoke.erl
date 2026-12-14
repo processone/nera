@@ -9,7 +9,10 @@ start() ->
     Pid = spawn_link(fun() -> Parent ! {started, self()} end),
     receive {started, Pid} -> io:format("process message received~n")
     after 5000 -> error(no_process_message) end,
-    receive after 25 -> io:format("receive timeout fired~n") end,
+    Started = erlang:monotonic_time(millisecond),
+    receive after 25 -> ok end,
+    true = erlang:monotonic_time(millisecond) - Started >= 15,
+    io:format("receive timeout fired~n"),
     ok = file:write_file("status.txt", <<"ready\n">>),
     {ok, <<"ready\n">>} = file:read_file("status.txt"),
     io:format("file round trip: ready~n"),
