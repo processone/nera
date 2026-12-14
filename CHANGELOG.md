@@ -7,6 +7,8 @@ All notable milestones for the nera project are documented in this file.
 - Source builds on Windows x86-64 can link small Nera programs with the Visual
   Studio MSVC linker. CI runs a bounded native smoke, including passive TCP
   line-reader close. No Windows release archive is included.
+- On Windows, closing a TCP socket completes a waiting passive line read with
+  `{error, closed}`, even when the peer leaves its end open.
 
 ## 0.1.1 — experimental maintenance candidate
 

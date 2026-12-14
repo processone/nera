@@ -895,31 +895,75 @@ pub(crate) fn recv_passive_line(
     };
     let mut line = Vec::new();
     let result = read_passive_line(handle, &mut line, deadline, poll_only, |chunk| {
-        if let Some(deadline) = deadline {
-            set_recv_deadline(&stream, deadline)?;
-        }
-        let result = recv_into_with_packet(handle, chunk, PacketMode::Line);
         #[cfg(windows)]
         {
-            // A reader may still hold the stream after local close shuts it down.
-            const WSAESHUTDOWN: i32 = 10058;
-            if matches!(&result, Err(e) if e.raw_os_error() == Some(WSAESHUTDOWN)) {
-                return Ok(0);
-            }
+            read_windows_passive_line_chunk(handle, &stream, deadline, poll_only, chunk)
         }
-        result
+        #[cfg(not(windows))]
+        {
+            if let Some(deadline) = deadline {
+                set_recv_deadline(&stream, deadline)?;
+            }
+            recv_into_with_packet(handle, chunk, PacketMode::Line)
+        }
     })
     .unwrap_or_else(|| {
         // Blocking socket timeouts may report WouldBlock instead of TimedOut.
         restore_recv_buffer(handle, &line);
         IoResult::Timeout
     });
-    if deadline.is_some() {
-        if let Err(e) = clear_recv_deadline(&stream) {
+    if cfg!(windows) || deadline.is_some() {
+        let cleared = clear_recv_deadline(&stream);
+        #[cfg(windows)]
+        if get_entry(handle).is_none() {
+            return IoResult::Closed;
+        }
+        if let Err(e) = cleared {
             return IoResult::Err(e);
         }
     }
     result
+}
+
+#[cfg(windows)]
+fn read_windows_passive_line_chunk(
+    handle: SocketHandle,
+    stream: &TcpStream,
+    deadline: Option<std::time::Instant>,
+    poll_only: bool,
+    chunk: &mut [u8],
+) -> io::Result<usize> {
+    use std::time::{Duration, Instant};
+
+    const WSAESHUTDOWN: i32 = 10058;
+    const CLOSE_CHECK_INTERVAL: Duration = Duration::from_millis(100);
+
+    loop {
+        if get_entry(handle).is_none() {
+            return Ok(0);
+        }
+        // Winsock shutdown need not wake a recv already blocked on a socket
+        // that the reader still owns. Recheck the handle even for infinity.
+        let check_at = Instant::now() + CLOSE_CHECK_INTERVAL;
+        set_recv_deadline(stream, deadline.map_or(check_at, |at| at.min(check_at)))?;
+        let result = recv_into_with_packet(handle, chunk, PacketMode::Line);
+        if get_entry(handle).is_none()
+            || matches!(&result, Err(e) if e.raw_os_error() == Some(WSAESHUTDOWN))
+        {
+            return Ok(0);
+        }
+        match result {
+            Err(e)
+                if !poll_only
+                    && matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) =>
+            {
+                if deadline.is_some_and(|at| Instant::now() >= at) {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+            }
+            result => return result,
+        }
+    }
 }
 
 /// Read exactly `length` bytes from a stream socket.
