@@ -1168,7 +1168,8 @@ impl FuncTranslator {
         let merge_block = builder.create_block();
         builder.append_block_param(merge_block, types::I64);
 
-        builder.ins().jump(loop_block, &[BlockArg::Value(zero_i32)]);
+        let clear = Self::inline_receive_has_no_pending_exits(builder, mailbox_ptr);
+        builder.ins().brif(clear, loop_block, &[BlockArg::Value(zero_i32)], slow_block, &[]);
 
         // Loop header: check scan_pos < len
         builder.switch_to_block(loop_block);
@@ -1217,7 +1218,7 @@ impl FuncTranslator {
         builder.seal_block(skip_block);
         builder.seal_block(live_block);
 
-        // Slow path: FFI call (no live messages found)
+        // Slow path: the Rust scan also handles pending exit slots
         builder.switch_to_block(slow_block);
         builder.seal_block(slow_block);
         let slow_ret = self.emit_ffi_call(module, builder, "nera_rt_receive_peek", ctx_var, &[])?;
@@ -1234,7 +1235,7 @@ impl FuncTranslator {
     /// Pop front: `head = (head + 1) & (cap - 1)`, `len -= 1`, `scan_pos = 0`.
     /// The message value is already in a Cranelift variable from the preceding peek.
     ///
-    /// For selective receive (scan_pos != 1), fall back to FFI.
+    /// For selective receive or a pending exit, fall back to FFI.
     pub(super) fn emit_inline_receive_accept(
         &mut self,
         module: &mut ObjectModule,
@@ -1261,7 +1262,9 @@ impl FuncTranslator {
         let merge_block = builder.create_block();
         builder.append_block_param(merge_block, types::I64);
 
-        builder.ins().brif(is_first, fast_block, &[], slow_block, &[]);
+        let clear = Self::inline_receive_has_no_pending_exits(builder, mailbox_ptr);
+        let may_pop_front = builder.ins().band(is_first, clear);
+        builder.ins().brif(may_pop_front, fast_block, &[], slow_block, &[]);
 
         // Fast path: pop front of ring buffer
         builder.switch_to_block(fast_block);
@@ -1295,7 +1298,7 @@ impl FuncTranslator {
 
         builder.ins().jump(merge_block, &[BlockArg::Value(msg)]);
 
-        // Slow path: FFI call for selective receive (scan_pos != 1)
+        // Slow path: FFI handles selective receive and pending exit slots
         builder.switch_to_block(slow_block);
         builder.seal_block(slow_block);
         let slow_ret = self.emit_ffi_call(module, builder, "nera_rt_receive_accept", ctx_var, &[])?;
@@ -1356,7 +1359,8 @@ impl FuncTranslator {
         let scan_pos_init = builder.ins().load(types::I32, MemFlags::trusted(), mailbox_ptr, FAST_MAILBOX_OFFSET_SCAN_POS);
         let len = builder.ins().load(types::I32, MemFlags::trusted(), mailbox_ptr, FAST_MAILBOX_OFFSET_LEN);
 
-        builder.ins().jump(loop_block, &[BlockArg::Value(scan_pos_init)]);
+        let clear = Self::inline_receive_has_no_pending_exits(builder, mailbox_ptr);
+        builder.ins().brif(clear, loop_block, &[BlockArg::Value(scan_pos_init)], slow_block, &[]);
 
         // Loop header: check bounds
         builder.switch_to_block(loop_block);
@@ -1405,7 +1409,7 @@ impl FuncTranslator {
         builder.seal_block(skip_block);
         builder.seal_block(live_block);
 
-        // Slow path: FFI (scan_pos >= len — no more messages)
+        // Slow path: the Rust scan also handles pending exit slots
         builder.switch_to_block(slow_block);
         builder.seal_block(slow_block);
         let slow_ret = self.emit_ffi_call(module, builder, "nera_rt_receive_next", ctx_var, &[])?;
@@ -1414,6 +1418,13 @@ impl FuncTranslator {
         builder.switch_to_block(merge_block);
         builder.seal_block(merge_block);
         Ok(builder.block_params(merge_block)[0])
+    }
+
+    fn inline_receive_has_no_pending_exits(builder: &mut FunctionBuilder, mailbox: Value) -> Value {
+        let pending = builder.ins().load(
+            types::I32, MemFlags::trusted(), mailbox, FAST_MAILBOX_OFFSET_PENDING_EXITS,
+        );
+        builder.ins().icmp_imm(IntCC::Equal, pending, 0)
     }
 
     /// A construction adapter returns nil on failure. Inspect its return value

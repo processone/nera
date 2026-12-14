@@ -199,8 +199,8 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "erlang", function: "get_stacktrace", arity: 0, ffi_symbol: Some("nera_rt_get_stacktrace"), param_names: None, spec: Some("-spec get_stacktrace() -> [stack_item()].") },
     BifEntry { module: "erlang", function: "node",       arity: 0, ffi_symbol: Some("nera_rt_node"),             param_names: None, spec: Some("-spec node() -> node().") },
     BifEntry { module: "erlang", function: "node",       arity: 1, ffi_symbol: Some("nera_rt_node_1"),           param_names: None, spec: Some("-spec node(Arg) -> node() when Arg :: pid() | reference().") },
-    BifEntry { module: "erlang", function: "send",       arity: 2, ffi_symbol: Some("nera_rt_send_message"),     param_names: Some(&["Dest", "Msg"]), spec: Some("-spec send(Dest, Msg) -> Msg when Dest :: pid() | atom() | {atom(), node()}.") },
-    BifEntry { module: "erlang", function: "send",       arity: 3, ffi_symbol: Some("nera_rt_send_3"),           param_names: Some(&["Dest", "Msg", "Options"]), spec: Some("-spec send(Dest, Msg, Options) -> ok | noconnect when Dest :: pid() | atom() | {atom(), node()}, Msg :: term(), Options :: [noconnect | nosuspend | priority].") },
+    BifEntry { module: "erlang", function: "send",       arity: 2, ffi_symbol: Some("nera_rt_send_message"),     param_names: Some(&["Dest", "Msg"]), spec: Some("-spec send(Dest, Msg) -> Msg when Dest :: pid() | reference() | atom() | {atom(), node()}.") },
+    BifEntry { module: "erlang", function: "send",       arity: 3, ffi_symbol: Some("nera_rt_send_3"),           param_names: Some(&["Dest", "Msg", "Options"]), spec: Some("-spec send(Dest, Msg, Options) -> ok | noconnect when Dest :: pid() | reference() | atom() | {atom(), node()}, Msg :: term(), Options :: [noconnect | nosuspend | priority].") },
 
     // -------------------------------------------------------------------------
     // erlang module — time
@@ -226,6 +226,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "erlang", function: "process_info", arity: 2, ffi_symbol: Some("nera_rt_process_info"), param_names: Some(&["Pid", "Item"]), spec: Some("-spec process_info(Pid, Item) -> InfoTuple | [] | undefined.") },
     BifEntry { module: "nera_internal", function: "try_process_info", arity: 2, ffi_symbol: Some("nera_rt_try_process_info"), param_names: Some(&["Pid", "Item"]), spec: Some("-spec try_process_info(pid(), atom() | [atom()]) -> tuple() | [tuple()] | undefined | unavailable.") },
     BifEntry { module: "nera_internal", function: "format_crash_term", arity: 1, ffi_symbol: Some("nera_rt_format_crash_term"), param_names: Some(&["Term"]), spec: Some("-spec format_crash_term(term()) -> binary().") },
+    BifEntry { module: "nera_internal", function: "expose_call_replies", arity: 0, ffi_symbol: Some("nera_rt_expose_call_replies"), param_names: None, spec: Some("-spec expose_call_replies() -> ok.") },
 
     // -------------------------------------------------------------------------
     // erlang module — process linking & monitoring
@@ -233,6 +234,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "erlang", function: "link",         arity: 1, ffi_symbol: Some("nera_rt_link"),         param_names: None, spec: Some("-spec link(PidOrPort) -> true.") },
     BifEntry { module: "erlang", function: "unlink",       arity: 1, ffi_symbol: Some("nera_rt_unlink"),       param_names: None, spec: Some("-spec unlink(Id) -> true.") },
     BifEntry { module: "erlang", function: "monitor",      arity: 2, ffi_symbol: Some("nera_rt_monitor"),      param_names: Some(&["Type", "Item"]), spec: Some("-spec monitor(Type, Item) -> MonitorRef when Type :: process | port.") },
+    BifEntry { module: "erlang", function: "monitor",      arity: 3, ffi_symbol: Some("nera_rt_monitor_3"),    param_names: Some(&["Type", "Pid", "Options"]), spec: Some("-spec monitor(process, pid(), [{alias, demonitor}]) -> reference().") },
     BifEntry { module: "erlang", function: "demonitor",    arity: 1, ffi_symbol: Some("nera_rt_demonitor"),    param_names: None, spec: Some("-spec demonitor(MonitorRef) -> true.") },
     BifEntry { module: "erlang", function: "demonitor",    arity: 2, ffi_symbol: Some("nera_rt_demonitor_2"),  param_names: Some(&["MonitorRef", "OptionList"]), spec: Some("-spec demonitor(MonitorRef, OptionList) -> boolean().") },
     BifEntry { module: "erlang", function: "process_flag", arity: 2, ffi_symbol: Some("nera_rt_process_flag"), param_names: Some(&["Flag", "Value"]), spec: Some("-spec process_flag(Flag, Value) -> OldValue.") },

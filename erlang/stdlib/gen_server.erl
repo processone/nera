@@ -462,22 +462,45 @@ call(ServerRef, Request, Timeout, Args) ->
             exit({noproc, {?MODULE, call, Args}});
         Resolved -> Resolved
     end,
-    Ref = monitor(process, Pid),
-    %% The callback holds the reply tag, and the flush below takes any
-    %% five-tuple with the monitor reference second, so the two must differ.
-    Tag = make_ref(),
-    Pid ! {'$gen_call', {self(), Tag}, Request},
-    receive
-        {Tag, Reply} ->
-            %% A server that stops right after replying may already have sent
-            %% 'DOWN'; drop it, as OTP does.
-            erlang:demonitor(Ref, [flush]),
-            Reply;
-        {'DOWN', Ref, process, _Pid, Reason} ->
-            exit({Reason, {?MODULE, call, Args}})
-    after Timeout ->
-        erlang:demonitor(Ref, [flush]),
-        exit({timeout, {?MODULE, call, Args}})
+    case Timeout of
+        T when Pid =:= self(), is_integer(T), T >= 0, T =< 16#ffffffff ->
+            exit({calling_self, {?MODULE, call, Args}});
+        T when is_integer(T), T >= 0, T =< 16#ffffffff ->
+            Ref = erlang:monitor(process, Pid, [{alias, demonitor}]),
+            Tag = [alias | Ref],
+            Pid ! {'$gen_call', {self(), Tag}, Request},
+            receive
+                {Tag, Reply} ->
+                    erlang:demonitor(Ref, [flush]),
+                    Reply;
+                {'DOWN', Ref, process, _Pid, Reason} ->
+                    exit({Reason, {?MODULE, call, Args}})
+            after T ->
+                erlang:demonitor(Ref, [flush]),
+                nera_internal:expose_call_replies(),
+                receive
+                    {Tag, Reply} -> Reply
+                after 0 ->
+                    exit({timeout, {?MODULE, call, Args}})
+                end
+            end;
+        _ ->
+            %% The old receive lets an already queued DOWN win over timeout_value.
+            Ref = monitor(process, Pid),
+            %% The callback can build a five-tuple on its tag. Keep the tag
+            %% distinct from the reference demonitor/2 uses for flushing.
+            Tag = make_ref(),
+            Pid ! {'$gen_call', {self(), Tag}, Request},
+            receive
+                {Tag, Reply} ->
+                    erlang:demonitor(Ref, [flush]),
+                    Reply;
+                {'DOWN', Ref, process, _Pid, Reason} ->
+                    exit({Reason, {?MODULE, call, Args}})
+            after Timeout ->
+                erlang:demonitor(Ref, [flush]),
+                exit({timeout, {?MODULE, call, Args}})
+            end
     end.
 
 %% cast/2 — asynchronous message.
@@ -490,6 +513,9 @@ cast(ServerRef, Msg) ->
     end.
 
 %% reply/2 — send a reply to a caller (used in handle_call or deferred).
+reply({_Pid, [alias | Ref] = Tag}, Reply) when is_reference(Ref) ->
+    Ref ! {Tag, Reply},
+    ok;
 reply({Pid, Ref}, Reply) ->
     Pid ! {Ref, Reply},
     ok.
