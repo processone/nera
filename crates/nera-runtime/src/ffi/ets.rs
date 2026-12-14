@@ -240,6 +240,22 @@ pub unsafe extern "C" fn nera_rt_ets_insert_new(_ctx: *mut ProcessContext, table
     }
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_ets_match(ctx: *mut ProcessContext, table: u64, pattern: u64) -> u64 {
+    match with_ctx_heap(ctx, |heap| crate::ets::match_rows(ErlTerm(table), ErlTerm(pattern), heap)) {
+        Ok(result) => result.0,
+        Err(_) => raise_badarg(ctx),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_ets_select(ctx: *mut ProcessContext, table: u64, spec: u64) -> u64 {
+    match with_ctx_heap(ctx, |heap| crate::ets::select_rows(ErlTerm(table), ErlTerm(spec), heap)) {
+        Ok(result) => result.0,
+        Err(_) => raise_badarg(ctx),
+    }
+}
+
 /// ets:tab2list/1 — return all entries as a list.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_ets_tab2list(ctx: *mut ProcessContext, table_term: u64) -> u64 {

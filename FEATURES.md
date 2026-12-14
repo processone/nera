@@ -590,6 +590,8 @@ process dictionary under `rand_seed`.
 | delete/2             | ✅      | Delete by key                       |
 | delete_all_objects/1 | ✅      |                                     |
 | match_object/2       | ✅      | Simple pattern matching             |
+| match/2              | Partial | Flat tuple patterns with exact values, wildcards and numeric bindings |
+| select/2             | Partial | Guard-free clauses with flat tuple projections; no continuation |
 | select_delete/2      | ✅      | Match spec for conditional delete   |
 | tab2list/1           | ✅      |                                     |
 | info/1,2             | ✅      | `size`, `name`, `type`, `keypos`, `owner`, `heir`; `memory` in info/2 |
@@ -606,6 +608,8 @@ process dictionary under `rand_seed`.
 | ordered_set          | ✅      | BTreeMap with Erlang term ordering  |
 | bag                  | ✅      | Multiple values per key, no exact duplicates |
 | duplicate_bag        | ✅      | Multiple values per key, duplicates allowed  |
+
+OTP table access modes such as `private` and `protected` are not enforced.
 
 A live configured ETS heir inherits ownership and contents before the old
 owner's exit signals, receiving `{'ETS-TRANSFER', Table, OldOwner, GiftData}`.
@@ -762,6 +766,7 @@ optimization as counters — on par with BEAM performance.
 |-------------------------------|--------|----------------------------------------|
 | gen_server                    | ✅      | start_link, call, cast, info, reply; calls to unregistered local names exit with `noproc`; missing names, timeouts and server exits before reply report the original call arguments; casts to unregistered local names return `ok` without sending; timeouts leave no call-monitor `'DOWN'`; a stop reply follows `terminate/2`; `{error, Reason}` when init/1 fails, `ignore` when it ignores; a value a callback throws is its return value; a callback that raises, exits or returns an unknown value stops it through terminate/2 with OTP's reason, and abnormal termination is logged with the last message, state, reason, and call client information when available; `format_status/1,2` can redact termination reports; handle_info/2 is optional: without it a message is logged as a warning and dropped; callback actions support idle and custom-message timeouts, hibernation and `handle_continue/2`; malformed actions fail with `{bad_return_value, Return}`; custom timer deadlines outside the clock range fail with `badarg`; stops with its parent when it traps exits |
 | supervisor (one_for_one)      | ✅      | start_link, child specs, restart logic with retries; OTP start results: `{error, Reason}` when init/1 fails, `failed_to_start_child`, `ignore`; stops with its parent and stops its children in reverse start order by their shutdown setting |
+| supervisor (simple_one_for_one) | Partial | Tuple-form temporary template; start with extra arguments, enumerate and terminate by PID, and stop children concurrently on parent shutdown |
 | application                   | ✅      | start/stop, app_name → app_name_app    |
 | proc_lib                      | ✅      | spawn, spawn_link, init_ack; start_link/3,5 returns `{error, Reason}` to trapping callers when the child dies before acknowledgement; finite timeouts kill unacknowledged children and return `{error, timeout}`; spawn options ignored |
 | error_logger                  | ✅      | info/error/warning with colored output |

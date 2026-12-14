@@ -215,7 +215,7 @@ pull request changes need them:
    system and shares them with the test jobs as one artifact.
 3. **Rust checks** (clippy, `cargo test`), **End-to-end** (three parts per
    system, `nera test --shard K/3`, each with `-j 1`), **Cowlib**, **Thoas**,
-   **Poolboy** (allowed to fail), **Integration (macOS)** and **Cross-compile**
+   **Poolboy**, **Integration (macOS)** and **Cross-compile**
    use that compiler. **Formatter checks against OTP's parser** runs with
    Rust checks: it installs Erlang/OTP and reruns the `nera-fmt` tests with
    `NERA_FMT_REQUIRE_OTP=1`, so the OTP parser comparison cannot silently skip. **VS Code plugin**, **JetBrains plugin** and the

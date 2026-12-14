@@ -80,12 +80,11 @@ from the four Linux pilot gates and does not set a release date.
   18 TLS calls; it did not test server startup. See the
   [Cowboy analysis](../COMPATIBILITY.md#cowboy-analysis--2026-10-20). This
   estimate does not cover full Cowboy compatibility or HTTP/2.
-- **Poolboy — 2–4 engineer-weeks, only if a service needs it.** Implement the
-  missing ETS and dynamic-supervisor subset, then verify checkout, overflow,
-  worker failure and shutdown against BEAM. The
-  [Poolboy 1.5.2 integration](../tests/integration/poolboy/README.md) is blocked
-  by five missing APIs. Its compiler exited nonzero in the assessment CI run
-  even though the workflow allowed the step to fail.
+- **Poolboy — scoped lifecycle checked.** The
+  [Poolboy 1.5.2 integration](../tests/integration/poolboy/README.md) passes
+  checkout, overflow, worker failure and shutdown on native Nera and BEAM on
+  macOS arm64. The original assessment's optional CI failure remains a
+  historical result; this is not full upstream or cross-platform coverage.
 - **Native TLS — 6–12 engineer-weeks or more after plain HTTP.** Qualify
   handshakes, certificate verification, socket ownership, errors and shutdown
   end to end; adding `ssl` signatures alone would not meet this gate.

@@ -3,4 +3,4 @@ name = "poolboy_test"
 entry = "poolboy_test:test"
 
 [deps]
-poolboy = { git = "https://github.com/devinus/poolboy.git", tag = "1.5.2" }
+poolboy = { git = "https://github.com/devinus/poolboy.git", rev = "29be47db8c2be38b18c908e43a80ebb7b9b6116b" }

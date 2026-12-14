@@ -419,7 +419,7 @@ before OOM-killing is not trustworthy.
 
 #### 4.5 ETS (Erlang Term Storage)
 
-**Status: ✅ Done** — ETS is fully implemented with HashMap-backed tables, mmap-backed region pools, and comprehensive API support.
+**Status: Partial** — Nera ships native ETS tables backed by mmap region pools, with a restricted set of OTP operations.
 
 Shared mutable storage accessible by all processes. Critical for caches,
 counters, and configuration. Implementation in Rust using concurrent
@@ -428,8 +428,8 @@ hash maps.
 The API surface is large. Start with:
 - `ets:new/2`, `ets:insert/2`, `ets:lookup/2`, `ets:delete/2`
 - `set` and `ordered_set` types
-- `public`, `protected`, `private` access
-- `ets:match/2`, `ets:select/2` later
+- OTP access modes (`public`, `protected`, `private`) are not enforced.
+- `ets:match/2` and `ets:select/2` support the [Poolboy subset](../COMPATIBILITY.md#poolboy-152-worker-lifecycle). Full match specs remain future work.
 
 ---
 
