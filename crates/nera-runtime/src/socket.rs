@@ -431,7 +431,7 @@ pub fn get_opts(handle: SocketHandle) -> Option<SocketOpts> {
 /// reactor only if the socket was actually registered (avoids a spurious
 /// kevent syscall on the fast path where the worker read inline).
 pub fn set_active(handle: SocketHandle, active: ActiveMode) {
-    let was_registered = with_entry_opts(handle, |opts| {
+    let _was_registered = with_entry_opts(handle, |opts| {
         opts.active = active;
         if active == ActiveMode::Passive && opts.reactor_registered {
             opts.reactor_registered = false;
@@ -442,7 +442,7 @@ pub fn set_active(handle: SocketHandle, active: ActiveMode) {
     // When going passive, tell the reactor to deregister active-mode —
     // but only if we actually sent a RegisterActive earlier.
     #[cfg(mio_supported)]
-    if was_registered {
+    if _was_registered {
         if let Some(reactor) = crate::reactor::global_reactor() {
             reactor.send_command(crate::reactor::ReactorCommand::DeregisterActive { handle });
         }
@@ -659,6 +659,7 @@ pub(crate) fn get_stream(stream_handle: SocketHandle) -> io::Result<Arc<TcpStrea
 }
 
 /// Get an `Arc` clone of a listener socket.
+#[cfg(mio_supported)]
 pub(crate) fn get_listener(handle: SocketHandle) -> io::Result<Arc<TcpListener>> {
     let entry = get_entry(handle)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not a listener"))?;
@@ -894,31 +895,139 @@ pub(crate) fn recv_passive_line(
     };
     let mut line = Vec::new();
     let result = read_passive_line(handle, &mut line, deadline, poll_only, |chunk| {
-        if let Some(deadline) = deadline {
-            set_recv_deadline(&stream, deadline)?;
-        }
-        let result = recv_into_with_packet(handle, chunk, PacketMode::Line);
         #[cfg(windows)]
         {
-            // A reader may still hold the stream after local close shuts it down.
-            const WSAESHUTDOWN: i32 = 10058;
-            if matches!(&result, Err(e) if e.raw_os_error() == Some(WSAESHUTDOWN)) {
-                return Ok(0);
-            }
+            read_windows_passive_line_chunk(handle, &stream, deadline, chunk)
         }
-        result
+        #[cfg(not(windows))]
+        {
+            if let Some(deadline) = deadline {
+                set_recv_deadline(&stream, deadline)?;
+            }
+            recv_into_with_packet(handle, chunk, PacketMode::Line)
+        }
     })
     .unwrap_or_else(|| {
         // Blocking socket timeouts may report WouldBlock instead of TimedOut.
         restore_recv_buffer(handle, &line);
         IoResult::Timeout
     });
+    #[cfg(not(windows))]
     if deadline.is_some() {
         if let Err(e) = clear_recv_deadline(&stream) {
             return IoResult::Err(e);
         }
     }
     result
+}
+
+#[cfg(windows)]
+fn read_windows_passive_line_chunk(
+    handle: SocketHandle,
+    stream: &TcpStream,
+    deadline: Option<std::time::Instant>,
+    chunk: &mut [u8],
+) -> io::Result<usize> {
+    use std::os::windows::io::{AsRawSocket, FromRawHandle, OwnedHandle};
+    use std::time::Instant;
+    use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::Networking::WinSock::{
+        WSAESHUTDOWN, WSABUF, WSAGetLastError, WSAGetOverlappedResult, WSARecv, WSA_IO_PENDING,
+        WSA_OPERATION_ABORTED,
+    };
+    use windows_sys::Win32::System::IO::{CancelIoEx, OVERLAPPED};
+    use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+
+    const CLOSE_CHECK_MS: u32 = 100;
+
+    let buffered = consume_recv_buffer(handle, chunk, PacketMode::Line);
+    if buffered > 0 {
+        return Ok(buffered);
+    }
+    if get_entry(handle).is_none() {
+        return Ok(0);
+    }
+
+    let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+    if event.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // The operation must keep the socket, event, OVERLAPPED and buffer alive
+    // until completion, including when a deadline or close cancels the read.
+    let _event_owner = unsafe { OwnedHandle::from_raw_handle(event) };
+    let socket = stream.as_raw_socket() as usize;
+    let mut op = OVERLAPPED {
+        hEvent: event,
+        ..OVERLAPPED::default()
+    };
+    let op_ptr = std::ptr::addr_of_mut!(op);
+    let buf = WSABUF {
+        len: chunk.len() as u32,
+        buf: chunk.as_mut_ptr(),
+    };
+    let mut flags = 0;
+    let submitted = unsafe {
+        WSARecv(
+            socket,
+            &buf,
+            1,
+            std::ptr::null_mut(),
+            &mut flags,
+            op_ptr,
+            None,
+        )
+    };
+    let mut cancelled = None;
+    if submitted != 0 {
+        let error = unsafe { WSAGetLastError() };
+        if error != WSA_IO_PENDING {
+            return if error == WSAESHUTDOWN || get_entry(handle).is_none() {
+                Ok(0)
+            } else {
+                Err(io::Error::from_raw_os_error(error))
+            };
+        }
+
+        // A pending operation owns its bytes without a readiness-to-read gap
+        // and does not change shared socket options. Recheck even for infinity:
+        // shutdown alone need not complete an already pending receive.
+        cancelled = loop {
+            if get_entry(handle).is_none() {
+                break Some(io::ErrorKind::NotFound.into());
+            }
+            let wait_ms = deadline.map_or(CLOSE_CHECK_MS, |at| {
+                at.saturating_duration_since(Instant::now())
+                    .as_nanos()
+                    .div_ceil(1_000_000)
+                    .min(u128::from(CLOSE_CHECK_MS)) as u32
+            });
+            match unsafe { WaitForSingleObject(event, wait_ms) } {
+                WAIT_OBJECT_0 => break None,
+                WAIT_TIMEOUT if deadline.is_some_and(|at| Instant::now() >= at) => {
+                    break Some(io::ErrorKind::TimedOut.into());
+                }
+                WAIT_TIMEOUT => continue,
+                _ => break Some(io::Error::last_os_error()),
+            }
+        };
+        if cancelled.is_some() {
+            // CancelIoEx targets only this OVERLAPPED. Completion can win the
+            // race, so always reap it and keep any bytes it transferred.
+            unsafe { CancelIoEx(socket as HANDLE, op_ptr) };
+        }
+    }
+
+    let mut bytes = 0;
+    let completed = unsafe { WSAGetOverlappedResult(socket, op_ptr, &mut bytes, 1, &mut flags) };
+    let error = (completed == 0).then(|| unsafe { WSAGetLastError() });
+    if get_entry(handle).is_none() || error == Some(WSAESHUTDOWN) {
+        return Ok(0);
+    }
+    match (error, cancelled) {
+        (None, _) => Ok(bytes as usize),
+        (Some(WSA_OPERATION_ABORTED), Some(reason)) => Err(reason),
+        (Some(error), _) => Err(io::Error::from_raw_os_error(error)),
+    }
 }
 
 /// Read exactly `length` bytes from a stream socket.
@@ -1366,6 +1475,41 @@ mod tests {
         };
         assert_eq!(header, b"VALUE cfg 0 6\r\n");
         assert_eq!(body.unwrap(), b"\x01\x00\n\xff\x02\x03\r\n");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_passive_line_deadline_is_independent_of_socket_timeout() {
+        if isolate_socket_test(
+            "socket::tests::windows_passive_line_deadline_is_independent_of_socket_timeout",
+        ) {
+            return;
+        }
+        use std::io::Write;
+        use std::time::{Duration, Instant};
+
+        let (listener, mut peer, _) = make_test_pair();
+        let (stream, _) = listener.accept().unwrap();
+        let stream = Arc::new(stream);
+        let shared_timeout = Duration::from_millis(40);
+        stream.set_read_timeout(Some(shared_timeout)).unwrap();
+        let handle = register(Socket::Stream(Arc::clone(&stream))).unwrap();
+        let deadline = Instant::now() + Duration::from_millis(250);
+        let result = recv_passive_line(handle, Some(deadline), false);
+        let time_reached = Instant::now() >= deadline;
+        let timeout_after_idle = stream.read_timeout().unwrap();
+
+        let command = b"QUIT\r\n";
+        peer.write_all(command).unwrap();
+        let line = recv_passive_line(handle, Some(Instant::now() + Duration::from_secs(2)), false);
+        let timeout_after_line = stream.read_timeout().unwrap();
+        assert!(remove(handle));
+
+        assert!(matches!(result, crate::process::IoResult::Timeout));
+        assert!(time_reached, "line read expired before its own deadline");
+        assert_eq!(timeout_after_idle, Some(shared_timeout));
+        assert!(matches!(line, crate::process::IoResult::OkBytes(bytes) if bytes == command));
+        assert_eq!(timeout_after_line, Some(shared_timeout));
     }
 
     // ---------------------------------------------------------------

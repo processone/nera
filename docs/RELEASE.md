@@ -30,11 +30,11 @@ is open source:
 2. On GitHub, open **Actions > CI > Enable workflow** and
    **Actions > Release > Enable workflow**. Confirm both are `active` using
    the workflow list or GitHub API (`GET /repos/processone/nera/actions/workflows`).
-3. On a real PR targeting `main` or `mr/**`, verify a new CI run and all four
-   expected tasks: Linux x86_64, macOS arm64, Cross-compile x86_64-apple-darwin,
-   and Cross-compile aarch64-unknown-linux-gnu. Confirm their results on the
-   proposed revision; investigate failures instead of treating activation as
-   validation.
+3. On a PR targeting `main` or `mr/**` that changes the runtime or codegen,
+   verify a new CI run with Linux x86_64, macOS arm64, both cross-compile jobs
+   (including Windows COFF on macOS), and Windows x64 MSVC native smoke.
+   Confirm their results on the proposed revision; investigate failures rather
+   than treating activation as validation.
 
 Events during the pause are not automatically replayed. Do not push a test tag
 to verify Release: every `v*` tag, including a release-candidate tag, can publish
@@ -135,7 +135,8 @@ Cross-compilation requires the corresponding Rust target and system linker.
 Native macOS/Linux release jobs compile and run an unpacked archive, then remove
 its external library and repeat to check embedding. Cross-target execution still
 needs equivalent verification. The Windows x86_64 target is not built or released
-yet: the release build does not link on Windows.
+by this workflow. Its [source-build smoke check](WINDOWS_CROSS_COMPILE.md)
+does not qualify a release archive.
 
 ### 2. `plugin-vscode`
 

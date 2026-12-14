@@ -40,6 +40,23 @@ include!(concat!(env!("OUT_DIR"), "/embedded_stdlib.rs"));
 
 include!(concat!(env!("OUT_DIR"), "/embedded_runtime.rs"));
 
+#[cfg(target_env = "msvc")]
+mod compiler_metadata {
+    // MSVC resolves the runtime's metadata references when linking the driver,
+    // even though only generated programs call those runtime functions.
+    const VERSION: &str = env!("CARGO_PKG_VERSION");
+    const DATE: &str = env!("NERA_BUILD_DATE");
+
+    #[export_name = "__nera_compiler_version"]
+    pub static VERSION_BYTES: [u8; VERSION.len()] = *VERSION.as_bytes().first_chunk().unwrap();
+    #[export_name = "__nera_compiler_version_len"]
+    pub static VERSION_LEN: u32 = VERSION.len() as u32;
+    #[export_name = "__nera_compile_date"]
+    pub static DATE_BYTES: [u8; DATE.len()] = *DATE.as_bytes().first_chunk().unwrap();
+    #[export_name = "__nera_compile_date_len"]
+    pub static DATE_LEN: u32 = DATE.len() as u32;
+}
+
 // ── Source input (file or embedded) ──────────────────────────────────
 
 pub(crate) enum SourceInput {
@@ -161,7 +178,7 @@ enum Command {
         #[arg(long)]
         target: Option<String>,
 
-        /// Override the linker command (default: $CC, then 'cc')
+        /// Override the linker command (MSVC: link.exe; otherwise $CC or cc)
         #[arg(long)]
         linker: Option<String>,
 

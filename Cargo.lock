@@ -1145,6 +1145,7 @@ dependencies = [
  "tikv-jemalloc-ctl",
  "tikv-jemallocator",
  "unicode-segmentation",
+ "windows-sys 0.61.2",
  "zlib-rs",
 ]
 
