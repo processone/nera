@@ -270,6 +270,10 @@ platforms should not become accidental prerequisites for the first core preview.
 
 ## Next work
 
+See the [proposed v0.2.0 preparation milestones](PRODUCTION_ROADMAP.md#proposed-v020-preparation-milestones)
+for release planning. They do not define the v0.2.0 scope or replace the
+preview-readiness work below.
+
 1. Review the three separate P0 repairs and their recorded evidence.
 2. Verify CI for the published deprecation and cross-compilation isolation fixes.
    Investigate TCP failures with retained diagnostics and completion assertions.
