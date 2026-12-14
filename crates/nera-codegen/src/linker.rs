@@ -204,7 +204,7 @@ impl Linker {
         ["target/release", "target/debug", "../nera-runtime/target/release"]
             .into_iter()
             .map(|dir| PathBuf::from(dir).join(name))
-            .find(|path| path.exists())
+            .find(|path| if msvc { path.is_file() } else { path.exists() })
     }
 
     /// Find the runtime library for a specific target triple.

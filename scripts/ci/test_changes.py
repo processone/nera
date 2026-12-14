@@ -108,7 +108,7 @@ class ChangeMapTest(unittest.TestCase):
 
     def test_union_of_several_files(self):
         self.assertEqual(selected(["crates/nera-fmt/src/lib.rs", "editors/vscode-nera/package.json"]),
-                         {"rust", "vscode"})
+                         {"rust", "windows", "vscode"})
 
 
 if __name__ == "__main__":
