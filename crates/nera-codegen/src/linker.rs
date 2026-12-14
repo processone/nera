@@ -1,8 +1,9 @@
 //! Links compiled object files with the runtime to produce executables.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Command;
-use target_lexicon::{OperatingSystem, Triple};
+use target_lexicon::{Environment, OperatingSystem, Triple};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LinkerError {
@@ -25,7 +26,7 @@ pub struct Linker {
     pub output: PathBuf,
     /// Target triple (determines platform-specific linker flags)
     pub target: Triple,
-    /// Override the linker command (default: $CC, then "cc")
+    /// Override the linker command (MSVC: link.exe; otherwise $CC or cc)
     pub linker_cmd: Option<String>,
 }
 
@@ -52,10 +53,18 @@ impl Linker {
         self.linker_cmd = Some(cmd);
     }
 
-    /// Resolve the linker command: explicit override > $CC > "cc"
+    fn is_msvc(&self) -> bool {
+        self.target.operating_system == OperatingSystem::Windows
+            && self.target.environment == Environment::Msvc
+    }
+
     fn resolve_linker(&self) -> String {
         if let Some(ref cmd) = self.linker_cmd {
             return cmd.clone();
+        }
+        if self.is_msvc() {
+            // CC is a C compiler driver, not an MSVC-style linker.
+            return "link.exe".to_string();
         }
         if let Ok(cc) = std::env::var("CC") {
             return cc;
@@ -68,7 +77,13 @@ impl Linker {
         let linker = self.resolve_linker();
         let mut cmd = Command::new(&linker);
 
-        cmd.arg("-o").arg(&self.output);
+        if self.is_msvc() {
+            let mut out = OsString::from("/OUT:");
+            out.push(&self.output);
+            cmd.arg("/NOLOGO").arg("/SUBSYSTEM:CONSOLE").arg(out);
+        } else {
+            cmd.arg("-o").arg(&self.output);
+        }
 
         // Add object files
         for obj in &self.object_files {
@@ -105,6 +120,21 @@ impl Linker {
                 // Mach-O adds an underscore to the C symbol _rjem_malloc_conf.
                 cmd.arg("-Wl,-u,__rjem_malloc_conf");
             }
+            OperatingSystem::Windows if self.is_msvc() => {
+                // Rust's native-static-libs for nera_runtime on the MSVC target.
+                cmd.args([
+                    "legacy_stdio_definitions.lib",
+                    "bcrypt.lib",
+                    "advapi32.lib",
+                    "kernel32.lib",
+                    "ntdll.lib",
+                    "userenv.lib",
+                    "ws2_32.lib",
+                    "dbghelp.lib",
+                    "synchronization.lib",
+                    "/DEFAULTLIB:msvcrt",
+                ]);
+            }
             OperatingSystem::Windows => {
                 cmd.arg("-lws2_32");
                 cmd.arg("-lbcrypt");
@@ -124,9 +154,18 @@ impl Linker {
     pub fn link(&self) -> Result<(), LinkerError> {
         let mut cmd = self.build_command();
 
-        let output = cmd.output()?;
+        let output = cmd.output().map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                LinkerError::LinkerNotFound(cmd.get_program().to_string_lossy().into_owned())
+            } else {
+                error.into()
+            }
+        })?;
 
         if !output.status.success() {
+            if !output.stdout.is_empty() {
+                eprintln!("Linker stdout: {}", String::from_utf8_lossy(&output.stdout));
+            }
             eprintln!(
                 "Linker stderr: {}",
                 String::from_utf8_lossy(&output.stderr)
@@ -283,7 +322,10 @@ mod tests {
 
     #[test]
     fn resolve_linker_default_fallback() {
-        let linker = host_linker();
+        let linker = Linker::new(
+            PathBuf::from("out"),
+            "x86_64-unknown-linux-gnu".parse().unwrap(),
+        );
         // Clear CC env var for this test
         let saved = std::env::var("CC").ok();
         std::env::remove_var("CC");

@@ -130,6 +130,12 @@ impl ModuleCompiler {
             .set("preserve_frame_pointers", "true")
             .map_err(isa_err)?;
 
+        if self.triple.operating_system == target_lexicon::OperatingSystem::Windows {
+            // Touch each guard page before reserving a large Windows stack frame.
+            flag_builder.set("enable_probestack", "true").map_err(isa_err)?;
+            flag_builder.set("probestack_strategy", "inline").map_err(isa_err)?;
+        }
+
         let mut isa_builder = if self.triple == Triple::host() {
             // Host target: use native builder for CPU feature detection (AVX, etc.)
             cranelift_native::builder()

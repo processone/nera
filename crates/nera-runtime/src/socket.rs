@@ -431,7 +431,7 @@ pub fn get_opts(handle: SocketHandle) -> Option<SocketOpts> {
 /// reactor only if the socket was actually registered (avoids a spurious
 /// kevent syscall on the fast path where the worker read inline).
 pub fn set_active(handle: SocketHandle, active: ActiveMode) {
-    let was_registered = with_entry_opts(handle, |opts| {
+    let _was_registered = with_entry_opts(handle, |opts| {
         opts.active = active;
         if active == ActiveMode::Passive && opts.reactor_registered {
             opts.reactor_registered = false;
@@ -442,7 +442,7 @@ pub fn set_active(handle: SocketHandle, active: ActiveMode) {
     // When going passive, tell the reactor to deregister active-mode —
     // but only if we actually sent a RegisterActive earlier.
     #[cfg(mio_supported)]
-    if was_registered {
+    if _was_registered {
         if let Some(reactor) = crate::reactor::global_reactor() {
             reactor.send_command(crate::reactor::ReactorCommand::DeregisterActive { handle });
         }
@@ -659,6 +659,7 @@ pub(crate) fn get_stream(stream_handle: SocketHandle) -> io::Result<Arc<TcpStrea
 }
 
 /// Get an `Arc` clone of a listener socket.
+#[cfg(mio_supported)]
 pub(crate) fn get_listener(handle: SocketHandle) -> io::Result<Arc<TcpListener>> {
     let entry = get_entry(handle)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not a listener"))?;

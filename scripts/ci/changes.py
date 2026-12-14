@@ -29,6 +29,7 @@ JOBS = (
     "thoas",
     "poolboy",
     "cross",
+    "windows",
     "vscode",
     "jetbrains",
     "packaging",
@@ -40,7 +41,8 @@ NONE = frozenset()
 COMPILER_JOBS = frozenset({"e2e", "cowlib", "thoas", "poolboy", "cross"})
 
 RUST = frozenset({"rust"})
-COMPILER = frozenset({"rust", "build", "e2e", "cowlib", "thoas", "poolboy", "cross"})
+WINDOWS = frozenset({"windows"})
+COMPILER = RUST | COMPILER_JOBS | WINDOWS | {"build"}
 TEST_SOURCES = frozenset({"rust", "build", "e2e"})
 PACKAGING = frozenset({"vscode", "jetbrains", "packaging"})
 
@@ -55,6 +57,7 @@ PREFIX_RULES = (
     ("tests/integration/cowlib/", frozenset({"build", "cowlib"})),
     ("tests/integration/thoas/", frozenset({"build", "thoas"})),
     ("tests/integration/poolboy/", frozenset({"build", "poolboy"})),
+    ("tests/integration/windows/", WINDOWS),
     ("editors/vscode-nera/", frozenset({"vscode"})),
     ("editors/jetbrains-nera/", frozenset({"jetbrains"})),
 )
@@ -64,6 +67,9 @@ EXACT_RULES = {
     "Cargo.lock": COMPILER,
     "rust-toolchain.toml": COMPILER,
     "scripts/test-cross.sh": frozenset({"build", "cross"}),
+    "scripts/test-windows-smoke.py": WINDOWS,
+    "tests/tcp_recv_line.erl": TEST_SOURCES | WINDOWS,
+    ".github/workflows/windows-smoke.yml": WINDOWS,
     "scripts/test-test-storage.py": frozenset({"build", "e2e"}),
     ".github/workflows/release.yml": PACKAGING,
     # Release milestone: runs from main on its own; the target file is its input.

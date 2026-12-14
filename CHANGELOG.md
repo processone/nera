@@ -2,6 +2,12 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## Unreleased
+
+- Source builds on Windows x86-64 can link small Nera programs with the Visual
+  Studio MSVC linker. CI runs a bounded native smoke, including passive TCP
+  line-reader close. No Windows release archive is included.
+
 ## 0.1.1 — experimental maintenance candidate
 
 - Compiler and formatter fixes improve Erlang syntax handling and preserve

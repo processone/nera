@@ -135,7 +135,8 @@ Cross-compilation requires the corresponding Rust target and system linker.
 Native macOS/Linux release jobs compile and run an unpacked archive, then remove
 its external library and repeat to check embedding. Cross-target execution still
 needs equivalent verification. The Windows x86_64 target is not built or released
-yet: the release build does not link on Windows.
+by this workflow. Its [source-build smoke check](WINDOWS_CROSS_COMPILE.md)
+does not qualify a release archive.
 
 ### 2. `plugin-vscode`
 

@@ -12,6 +12,7 @@ esac
 case "$TARGET" in
     x86_64-apple-darwin) EXPECTED='Mach-O 64-bit.*x86_64' ;;
     aarch64-unknown-linux-gnu) EXPECTED='ELF 64-bit.*ARM aarch64' ;;
+    x86_64-pc-windows-msvc) EXPECTED='(Intel amd64|x86-64) COFF object' ;;
     *) echo "unsupported smoke-test target: $TARGET" >&2; exit 2 ;;
 esac
 

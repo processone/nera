@@ -17,7 +17,9 @@ Nera stays experimental until 1.0.
 ## Before you try it
 
 Nera is tested on macOS arm64 and Linux x86-64. The macOS x86-64 and Linux arm64
-archives are cross-built but have not been run. Windows does not work yet.
+archives are cross-built but have not been run. Windows x86-64 MSVC has
+[small-program smoke coverage](docs/WINDOWS_CROSS_COMPILE.md), not a supported
+release archive.
 
 Cowboy, TLS, distributed Erlang and hot code upgrades are not supported. Other
 OTP APIs are incomplete, and wrong results and hangs are still possible.

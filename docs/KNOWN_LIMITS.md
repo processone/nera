@@ -26,7 +26,7 @@ does not mean a program runs.
 | macOS arm64 | Native validation target; the candidate archive must pass native execution before publication. |
 | Linux x86-64 GNU | Native validation target; the candidate archive must pass native execution before publication. |
 | macOS x86-64, Linux arm64 GNU | Cross-built only; no native archive validation. |
-| Windows x86-64 | No release archive; the release compiler does not link on Windows. |
+| Windows x86-64 MSVC | [Small-program smoke coverage](WINDOWS_CROSS_COMPILE.md) from source; no qualified release archive or parity with macOS and Linux. |
 
 CI runs on pull requests, and the Release workflow builds and publishes each
 `v*` tag. See [RELEASE.md](RELEASE.md).

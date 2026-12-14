@@ -161,7 +161,7 @@ enum Command {
         #[arg(long)]
         target: Option<String>,
 
-        /// Override the linker command (default: $CC, then 'cc')
+        /// Override the linker command (MSVC: link.exe; otherwise $CC or cc)
         #[arg(long)]
         linker: Option<String>,
 
