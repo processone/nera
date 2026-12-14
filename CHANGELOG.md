@@ -2,6 +2,27 @@
 
 All notable milestones for the nera project are documented in this file.
 
+## 0.1.1 — experimental maintenance candidate
+
+- Compiler and formatter fixes improve Erlang syntax handling and preserve
+  grouping and comment placement. The language server reports more diagnostics.
+- Native runtime fixes cover process monitors, `gen_server` callback actions,
+  binary operations and socket lifecycle behavior. Timed `gen_server` late
+  replies still differ from Erlang/OTP.
+- Cowlib and PropEr changes address specific library tests, not Cowboy
+  compatibility. The passive TCP echo example is included but does not
+  qualify the Linux pilot or promise restart latency.
+- The build uses Rust 1.100.0 and adds build and runtime lookup fixes. The
+  distribution includes the CLI and separate VS Code and JetBrains packages.
+
+See the [installation guide](docs/USAGE.md#release-archives) and
+[known limits](docs/KNOWN_LIMITS.md). The candidate targets macOS arm64 and
+Linux x86-64 GNU for native qualification. Intel macOS and Linux arm64 GNU
+archives are cross-builds without native verification; there is no Windows
+archive. Nera remains experimental and is not ready for production.
+
+Detailed 0.1.1 changes follow, up to the 0.1.0 history marker.
+
 ## Passive TCP echo example supports bounded local stop
 
 - A separate socket owner lets the server close just the failed worker’s
@@ -1946,6 +1967,8 @@ All notable milestones for the nera project are documented in this file.
   BEAM. The Cowlib harness takes `--pin 2.22.0` beside the default 2.20.0 pin.
 - Cowlib's date property still cannot run natively: `rand:uniform/1` is a
   built-in that `rand:seed/2` does not control.
+
+## 0.1.0 and earlier history
 
 ## ets:new/2 returns the name of a named table
 
