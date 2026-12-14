@@ -61,7 +61,7 @@ platform and scope.
 - **Passive TCP echo:** the example is included. This candidate does not
   qualify the Linux pilot or guarantee restart latency, a production soak
   result, or throughput.
-- **Poolboy:** does not compile.
+- **Poolboy:** the [pinned 1.5.2 lifecycle](../COMPATIBILITY.md#poolboy-152-worker-lifecycle) passes on macOS arm64; full upstream and OTP compatibility are not established.
 - **Thoas** (JSON) passes its recorded checks. **PropEr** passes a scoped probe.
 - **OneCached:** worked in early runs, which have not been revalidated.
 
@@ -71,16 +71,17 @@ platform and scope.
 - **Distributed Erlang** (`net_kernel`, `node/0`, remote spawn, `rpc`): not
   implemented. Nera runs single-node programs.
 - **Hot code upgrade and code loading:** not supported.
-- **`supervisor`:** only `one_for_one` is honoured; other strategies are
-  accepted but ignored. Map-form supervisor flags crash with
-  `function_clause`, and map-form child specs are refused with
-  `{start_spec, {invalid_child_spec, Spec}}`. `start_child/2`,
-  `terminate_child/2` and `which_children/1` are missing.
+- **`supervisor`:** supports `one_for_one` and temporary `simple_one_for_one`
+  children. `start_child/2`, `terminate_child/2` and `which_children/1` support
+  that dynamic strategy only. Other restart strategies and map specs are not
+  supported.
 - **`proc_lib`:** `start_link/3,5` reports a child dying before `init_ack`,
   and `start_link/5` honors finite timeouts, but still ignores spawn options.
 - **`application`:** `get_env/1` is missing.
-- **ETS:** `ets:match/2` and `ets:select/2` are missing. `ets:new/2` without
-  `named_table` returns an integer where BEAM returns a reference.
+- **ETS:** `ets:match/2` and `ets:select/2` support a restricted, guard-free
+  match specification subset. OTP access modes such as `private` are not
+  enforced. `ets:new/2` without `named_table` returns an integer where BEAM
+  returns a reference.
 - **Sockets:** `gen_tcp:listen/2` ignores the `{port, P}` option when given in
   the options list. `{active, 1}` returns `ok` but delivers no data and no
   `tcp_passive` message. `{active, once}` and `{packet, line}` work: an active

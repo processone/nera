@@ -499,6 +499,8 @@ pub(super) unsafe fn apply_impl(
         (Some("ets"), Some("select_delete"), 2) => Some(nera_rt_ets_select_delete(ctx, arg_terms[0], arg_terms[1])),
         (Some("ets"), Some("member"), 2) => Some(nera_rt_ets_member(ctx, arg_terms[0], arg_terms[1])),
         (Some("ets"), Some("insert_new"), 2) => Some(nera_rt_ets_insert_new(ctx, arg_terms[0], arg_terms[1])),
+        (Some("ets"), Some("match"), 2) => Some(nera_rt_ets_match(ctx, arg_terms[0], arg_terms[1])),
+        (Some("ets"), Some("select"), 2) => Some(nera_rt_ets_select(ctx, arg_terms[0], arg_terms[1])),
         (Some("ets"), Some("tab2list"), 1) => Some(nera_rt_ets_tab2list(ctx, arg_terms[0])),
         (Some("ets"), Some("first"), 1) => Some(nera_rt_ets_first(ctx, arg_terms[0])),
         (Some("ets"), Some("next"), 2) => Some(nera_rt_ets_next(ctx, arg_terms[0], arg_terms[1])),

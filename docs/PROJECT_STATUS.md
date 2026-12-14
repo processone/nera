@@ -247,11 +247,9 @@ platforms should not become accidental prerequisites for the first core preview.
 
 ## Scope decisions, not automatic feature-expansion tasks
 
-- **Poolboy:** blocked by `ets:match/2`, `ets:select/2`,
-  `supervisor:start_child/2`, `supervisor:terminate_child/2`, and
-  `supervisor:which_children/1`. Either implement these if the reference service
-  needs them, or explicitly exclude Poolboy/full OTP compatibility. Its optional
-  CI step does not establish support.
+- **Poolboy:** the original five compile blockers are resolved for the pinned
+  1.5.2 lifecycle. See the [compatibility record](../COMPATIBILITY.md#poolboy-152-worker-lifecycle)
+  for the macOS comparison and the limits of ETS and dynamic supervision.
 - **Late replies / process aliases — now confirmed:** after the exception repair,
   the saved `gen_server:call/3` probe reaches its mailbox check. Nera prints
   `late_reply`; BEAM prints `no_late_reply`. Replies still target caller PIDs.
