@@ -15,37 +15,40 @@ Cross-compilation still needs a runtime built for the target, as described
 [below](#debugging-and-cross-compilation).
 
 You need a C linker (`cc` on `PATH`) even with a prebuilt compiler: Xcode
-Command Line Tools on macOS, or GCC/Clang on Linux. Nera is tested on macOS
-arm64 and Linux x86-64. The macOS x86-64 and Linux arm64 archives are cross-built
-but have not been run. Windows does not work yet and has no release archive.
+Command Line Tools on macOS, or GCC/Clang on Linux. The 0.1.1 candidate's
+native validation targets are macOS arm64 and Linux x86-64 GNU. The macOS
+x86-64 and Linux arm64 GNU archives are cross-built and unverified by native
+execution. Windows has no release archive.
 
 ### Release archives
 
 Download the archive matching your system from
-[GitHub Releases](https://github.com/processone/nera/releases).
-For the experimental `v0.1.0` release, the compiler archives are:
+[GitHub Releases](https://github.com/processone/nera/releases) when the version
+is published. The 0.1.1 candidate uses these archive names:
 
-| Platform | Archive |
-| --- | --- |
-| macOS arm64 | `nera-0.1.0-aarch64-apple-darwin.tar.gz` |
-| Linux x86-64 | `nera-0.1.0-x86_64-unknown-linux-gnu.tar.gz` |
-| macOS x86-64 | `nera-0.1.0-x86_64-apple-darwin.tar.gz` |
-| Linux arm64 | `nera-0.1.0-aarch64-unknown-linux-gnu.tar.gz` |
+| Platform | Archive | Validation |
+| --- | --- | --- |
+| macOS arm64 | `nera-0.1.1-aarch64-apple-darwin.tar.gz` | Native validation required |
+| Linux x86-64 GNU | `nera-0.1.1-x86_64-unknown-linux-gnu.tar.gz` | Native validation required |
+| macOS x86-64 | `nera-0.1.1-x86_64-apple-darwin.tar.gz` | Cross-built, unverified |
+| Linux arm64 GNU | `nera-0.1.1-aarch64-unknown-linux-gnu.tar.gz` | Cross-built, unverified |
 
 In the download directory, extract your archive and add its `bin/` to `PATH`.
 For macOS arm64:
 
 ```sh
-tar xzf nera-0.1.0-aarch64-apple-darwin.tar.gz
-export PATH="$(pwd)/nera-0.1.0-aarch64-apple-darwin/bin:$PATH"
-nera --help
+tar xzf nera-0.1.1-aarch64-apple-darwin.tar.gz
+export PATH="$(pwd)/nera-0.1.1-aarch64-apple-darwin/bin:$PATH"
+nera --version
 ```
 
 Use the corresponding archive and directory names for other platforms.
 The export lasts for the current shell; add an export using the installation's
 absolute path to your shell profile if you want it in later sessions.
-The first release remains experimental until 1.0, regardless of its GitHub
-release label.
+Nera remains experimental until 1.0, regardless of the GitHub release label.
+For editor support, use the matching 0.1.1 VS Code VSIX or JetBrains ZIP.
+See the [VS Code](../editors/vscode-nera/README.md) and
+[JetBrains](../editors/jetbrains-nera/README.md) setup instructions.
 
 ### Build from source
 

@@ -70,12 +70,19 @@ Rules:
 
 1. Update version numbers in:
    - Root `Cargo.toml` (`[workspace.package].version`; the CLI inherits it)
+   - `Cargo.lock` (workspace packages only; do not upgrade dependencies)
+   - `scripts/dist.sh` (default archive version)
    - `editors/vscode-nera/package.json`
    - `editors/jetbrains-nera/build.gradle.kts`
    - `.github/release-target.json`: set it to the next milestone from step 0,
      so pull requests opened after this commit go to the next release
 
-2. Commit the version bump and the new target together:
+2. Commit the version bump, next target, release notes, known limits and
+   installation guidance together. Before tagging, validate this exact commit:
+   locked Rust and Erlang suites, strict lint and OTP formatter checks, relevant
+   integrations, native archive smoke with installed and embedded runtimes,
+   and a version-matched package install and language-server smoke in each IDE.
+   Do not tag just to exercise packaging.
    ```bash
    git add -A
    git commit -m "Bump version to 0.2.0"

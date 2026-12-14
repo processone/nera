@@ -46,10 +46,10 @@ npm install -g @vscode/vsce
 vsce package
 ```
 
-This produces `vscode-nera-0.1.0.vsix`. Install it with:
+This produces `vscode-nera-0.1.1.vsix`. Install it with:
 
 ```sh
-code --install-extension vscode-nera-0.1.0.vsix
+code --install-extension vscode-nera-0.1.1.vsix
 ```
 
 ## Development
