@@ -44,8 +44,9 @@ platform and scope.
   - about 20 optional: static files and tracing;
   - about 18 for TLS: the whole `ssl` module.
 
-  A native "hello world" server links but never opens a socket. Plain HTTP over
-  Cowboy is the next milestone; Cowboy with TLS is further out.
+  A native "hello world" server links but never opens a socket. A working
+  plain-HTTP Cowboy service gates the public announcement, not experimental
+  releases. Cowboy with TLS is further out.
 - **Cowlib:** 2.22.0 builds and runs natively. `nera check` reports no errors
   and the [`examples/cowlib_demo`](../examples/cowlib_demo) project makes 85
   calls across all 25 modules without an exception. Small map literals now

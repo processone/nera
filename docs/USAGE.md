@@ -33,20 +33,22 @@ is published. The 0.1.1 candidate uses these archive names:
 | macOS x86-64 | `nera-0.1.1-x86_64-apple-darwin.tar.gz` | Cross-built, unverified |
 | Linux arm64 GNU | `nera-0.1.1-aarch64-unknown-linux-gnu.tar.gz` | Cross-built, unverified |
 
-In the download directory, extract your archive and add its `bin/` to `PATH`.
-For macOS arm64:
+In the download directory, set `archive` to the filename you downloaded.
+For example, the published 0.1.0 archive for macOS arm64 is:
 
 ```sh
-tar xzf nera-0.1.1-aarch64-apple-darwin.tar.gz
-export PATH="$(pwd)/nera-0.1.1-aarch64-apple-darwin/bin:$PATH"
+archive=nera-0.1.0-aarch64-apple-darwin.tar.gz
+tar xzf "$archive"
+export PATH="$(pwd)/${archive%.tar.gz}/bin:$PATH"
 nera --version
 ```
 
-Use the corresponding archive and directory names for other platforms.
-The export lasts for the current shell; add an export using the installation's
-absolute path to your shell profile if you want it in later sessions.
+Use the corresponding filename for other versions and platforms. The export
+lasts for the current shell; add an export using the installation's absolute
+path to your shell profile if you want it in later sessions.
 Nera remains experimental until 1.0, regardless of the GitHub release label.
-For editor support, use the matching 0.1.1 VS Code VSIX or JetBrains ZIP.
+For editor support, choose the VS Code VSIX or JetBrains ZIP for the version
+of the compiler you installed.
 See the [VS Code](../editors/vscode-nera/README.md) and
 [JetBrains](../editors/jetbrains-nera/README.md) setup instructions.
 

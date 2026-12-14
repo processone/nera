@@ -65,8 +65,10 @@ Rules:
 
 ## How to Create a Release
 
-0. Create the milestone for the version after this one (for example `0.1.2`
-   when releasing `0.1.1`), or reuse an open one. Leave it empty.
+0. Identify the version being prepared and the next open routing milestone.
+   For the `0.1.1` candidate, the release version is `0.1.1` and the next
+   routing milestone is `0.2.0`. Reuse it if it exists; otherwise create it.
+   The routing milestone does not determine the release tag.
 
 1. Update version numbers in:
    - Root `Cargo.toml` (`[workspace.package].version`; the CLI inherits it)
@@ -85,21 +87,24 @@ Rules:
    Do not tag just to exercise packaging.
    ```bash
    git add -A
-   git commit -m "Bump version to 0.2.0"
+   git commit -m "chore(release): prepare Nera 0.1.1 candidate"
    ```
 
-3. Tag and push:
+3. Stop after candidate validation until publication is separately approved.
+   Use the approved tag and the exact validated commit, not the next routing
+   milestone or a moving branch. If the intended release commit changes, rerun
+   validation at that commit before tagging.
    ```bash
-   git tag v0.2.0
-   git push && git push origin v0.2.0
+   git tag "$approved_tag" "$validated_commit"
+   git push origin "refs/tags/$approved_tag"
    ```
 
 4. The release workflow runs automatically. Monitor progress at **Actions > Release** on GitHub.
 
 5. Once complete, a GitHub Release appears with all artifacts attached.
 
-6. Close the shipped milestone (`0.2.0`) on GitHub, and move any pull request
-   still open in it to the new target.
+6. Close the shipped milestone (`0.1.1` for the `0.1.1` release) on GitHub,
+   and move any pull request still open in it to the next routing milestone.
 
 ## Release Artifacts
 
@@ -152,15 +157,10 @@ suffix after the version number, that is, when it contains a hyphen:
 release. The tag name is also the version in archive names, so
 `v0.2.0-experimental` produces `nera-0.2.0-experimental-<target>.tar.gz`.
 
-A tag is **not a dry run**: it publishes. Validate locally and meet the gates
-in [PROJECT_STATUS.md](PROJECT_STATUS.md) before pushing one:
-
-```bash
-git tag v0.2.0-experimental
-git push origin v0.2.0-experimental
-```
-
-Deleting a release later does not make the action a non-publishing test.
+A tag is **not a dry run**: it publishes. Meet the gates in
+[PROJECT_STATUS.md](PROJECT_STATUS.md) and follow the approved tag and exact
+commit procedure above for prereleases too. Deleting a release later does not
+make the action a non-publishing test.
 
 ## Local Distribution Build
 
