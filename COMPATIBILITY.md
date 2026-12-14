@@ -77,7 +77,8 @@ repeated variables, and numeric binding order, or a whole-row wildcard.
 Selection supports guard-free clauses with one result expression: a literal,
 a binding, the row or bindings list, or a constructed flat tuple. Unsupported
 specifications raise `badarg`; guards, nested patterns, arbitrary body
-expressions and continuations are not implemented. Existing ETS owner-exit and
+expressions and continuations are not implemented. Oversized variable numbers
+are not part of the OTP compatibility claim. Existing ETS owner-exit and
 heir transfers are unchanged. Nera does not enforce OTP access modes such as
 `private`, and unnamed table identifiers are integers rather than references.
 
@@ -722,7 +723,7 @@ exhaustive list of the Erlang ecosystem. Unlisted projects have unknown status.
 | Project | Status | Reason for tracking / next validation scope |
 | --- | --- | --- |
 | **JSX** | Not tested | Appears in [dependency examples](docs/DEPENDENCY_MANAGEMENT.md). Pin a version and validate JSON encode/decode behavior. |
-| **Ranch** | Not tested | Dependency example and a follow-on target in the [Poolboy integration notes](tests/integration/poolboy/README.md). Validate listener startup, connections and shutdown. |
+| **Ranch** | Not tested | Follow-on target: validate listener startup, connections and shutdown. The [Cowboy dependency analysis](#cowboy-analysis--2026-10-20) is not a Ranch runtime pass. |
 | **Cowlib — remaining modules** | Not tested | The named utility, HTTP and HPACK workloads have scoped evidence above. `cow_http2` and `cow_http2_machine` have the three-test and one-test upstream EUnit results above, not exhaustive API/protocol validation. The Cowlib 2.22.0 example calls `cow_iolists` and every other module once or more, but that is a smoke check, not functional validation. Compilation as a dependency is not functional validation. |
 | **ejabberd** | Not tested | [Flagship roadmap](docs/FLAGSHIP_ROADMAP.md) target. A demo or extracted module does not establish full ejabberd compatibility. |
 | **RabbitMQ** | Not tested | [Flagship roadmap](docs/FLAGSHIP_ROADMAP.md) target; select and identify a bounded module/service scope first. |

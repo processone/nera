@@ -413,6 +413,7 @@ dynamic_request(_Request, _Template, Children) ->
 
 %% OTP gives all dynamic children the same shutdown window. Waiting for one
 %% before signalling the next can deadlock children doing coordinated cleanup.
+terminate_dynamic_children(_, Children) when map_size(Children) =:= 0 -> ok;
 terminate_dynamic_children({_, _, temporary, Shutdown, _, _}, Children) ->
     Signal = case Shutdown of brutal_kill -> kill; _ -> shutdown end,
     Pending = maps:fold(fun(Pid, _, Acc) ->
@@ -421,28 +422,29 @@ terminate_dynamic_children({_, _, temporary, Shutdown, _, _}, Children) ->
         Acc#{Ref => Pid}
     end, #{}, Children),
     case Shutdown of
-        brutal_kill -> await_dynamic_shutdown(Pending, killed, infinity);
-        infinity -> await_dynamic_shutdown(Pending, shutdown, infinity);
-        Time -> await_dynamic_shutdown(Pending, shutdown, erlang:monotonic_time(millisecond) + Time)
+        brutal_kill -> await_dynamic_shutdown(Pending, killed, undefined);
+        infinity -> await_dynamic_shutdown(Pending, shutdown, undefined);
+        Time ->
+            %% The message timer accepts finite delays beyond receive's range.
+            Timer = erlang:start_timer(Time, self(), kill_dynamic_children),
+            await_dynamic_shutdown(Pending, shutdown, Timer)
     end.
 
-await_dynamic_shutdown(Pending, _, _) when map_size(Pending) =:= 0 -> ok;
-await_dynamic_shutdown(Pending, Expected, Deadline) ->
-    Remaining = case Deadline of
-                    infinity -> infinity;
-                    _ -> max(0, Deadline - erlang:monotonic_time(millisecond))
-                end,
+await_dynamic_shutdown(Pending, _, Timer) when map_size(Pending) =:= 0 ->
+    %% The supervisor exits next, so a queued timeout cannot affect another call.
+    case Timer of
+        undefined -> ok;
+        _ -> erlang:cancel_timer(Timer), ok
+    end;
+await_dynamic_shutdown(Pending, Expected, Timer) ->
     receive
         {'DOWN', Ref, process, Pid, Reason} when is_map_key(Ref, Pending) ->
             report_shutdown(Pid, shutdown_result(unlink_flush(Pid, Reason), Expected, temporary)),
-            await_dynamic_shutdown(maps:remove(Ref, Pending), Expected, Deadline)
-    after Remaining ->
-        kill_pending_children(Pending, Expected)
+            await_dynamic_shutdown(maps:remove(Ref, Pending), Expected, Timer);
+        {timeout, Timer, kill_dynamic_children} when is_reference(Timer) ->
+            maps:foreach(fun(_, Pid) -> exit(Pid, kill) end, Pending),
+            await_dynamic_shutdown(Pending, Expected, undefined)
     end.
-
-kill_pending_children(Pending, Expected) ->
-    maps:foreach(fun(_, Pid) -> exit(Pid, kill) end, Pending),
-    await_dynamic_shutdown(Pending, Expected, infinity).
 
 %% Keep only restart entries within the last MaxT seconds.
 prune_restart_log([], _Now, _MaxT) -> [];

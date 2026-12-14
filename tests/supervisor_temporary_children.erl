@@ -25,24 +25,41 @@ test() ->
     down(CrashRef, Crash, killed),
     wait_empty(Sup, erlang:monotonic_time(millisecond) + 2000),
 
-    {ok, W1, coordinated} = supervisor:start_child(Sup, [coordinated]),
-    {ok, W2, coordinated} = supervisor:start_child(Sup, [coordinated]),
-    Ref1 = monitor(process, W1),
-    Ref2 = monitor(process, W2),
-    SupRef = monitor(process, Sup),
     unlink(Sup),
+    SupRef = monitor(process, Sup),
     exit(Sup, shutdown),
-    %% Both workers must receive shutdown before either can finish cleanup.
-    started_shutdown(W1),
-    started_shutdown(W2),
-    W1 ! finish_shutdown,
-    W2 ! finish_shutdown,
-    down(Ref1, W1, shutdown),
-    down(Ref2, W2, shutdown),
     down(SupRef, Sup, shutdown),
+    shutdown_with_linked_parent(),
     force_shutdown(),
     io:format("supervisor_temporary_children_ok~n"),
     ok.
+
+shutdown_with_linked_parent() ->
+    Test = self(),
+    {Parent, PRef} = spawn_monitor(fun() ->
+        {ok, Sup} = supervisor:start_link(?MODULE, {Test, 1 bsl 33}),
+        {ok, W1, coordinated} = supervisor:start_child(Sup, [coordinated]),
+        {ok, W2, coordinated} = supervisor:start_child(Sup, [coordinated]),
+        Test ! {workers_ready, Sup, W1, W2},
+        receive finish_parent -> ok end
+    end),
+    receive
+        {workers_ready, Sup, W1, W2} ->
+            Ref1 = monitor(process, W1),
+            Ref2 = monitor(process, W2),
+            SupRef = monitor(process, Sup),
+            Parent ! finish_parent,
+            down(PRef, Parent, normal),
+            %% Both workers must receive shutdown before either can finish cleanup.
+            started_shutdown(W1),
+            started_shutdown(W2),
+            W1 ! finish_shutdown,
+            W2 ! finish_shutdown,
+            down(Ref1, W1, shutdown),
+            down(Ref2, W2, shutdown),
+            down(SupRef, Sup, normal)
+    after 2000 -> error(workers_not_ready)
+    end.
 
 force_shutdown() ->
     {ok, Sup} = supervisor:start_link(?MODULE, {self(), 50}),

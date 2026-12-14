@@ -80,7 +80,7 @@ detects when an old entry was replaced and triggers `reclaim_dead_regions()`.
 | Operation        | Notes                                                     |
 |------------------|-----------------------------------------------------------|
 | `match_object/2` | Pattern matching on tuples — needs match spec interpreter |
-| `select/2,3`     | Full match spec support — needed for OTP apps             |
+| Full match specs | `match/2` and `select/2` support the Poolboy subset; guards, nested patterns and `select/3` continuations are not implemented |
 | `foldl/3`        | Higher-order fold — requires calling Erlang funs from FFI |
 
 ### Design notes
@@ -457,7 +457,9 @@ concurrent ETS workloads.
 | `tab2list/1`           | Done    | Full table scan (Phase 3)                         |
 | `first/1`, `next/2`    | Done    | Table iteration (Phase 3)                         |
 | `match_object/2`       | —       | Pattern matching (not yet implemented)            |
-| `select/2,3`           | —       | Full match specs (not yet implemented)            |
+| `match/2`              | Partial | Flat tuple matching and numeric bindings          |
+| `select/2`             | Partial | Guard-free match clauses and flat tuple projection |
+| `select/3`             | —       | Continuations not implemented                     |
 | `foldl/3`              | —       | Fold over entries (not yet implemented)           |
 | `info/1,2`             | Done    | Table metadata (Phase 3)                          |
 

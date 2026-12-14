@@ -50,8 +50,8 @@ fn variable_key(name: &str) -> Option<(usize, String)> {
     {
         return None;
     }
-    // Canonical decimal strings sort numerically by length, then by digits,
-    // without an artificial machine-integer limit on variable names.
+    // Canonical decimal strings sort numerically by length, then by digits.
+    // Nera keeps oversized numbers distinct; OTP's internal index is bounded.
     Some((digits.len(), name.to_owned()))
 }
 
@@ -258,8 +258,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn otp_variable_names_use_canonical_decimal_without_a_word_size_limit() {
-        // Poolboy's OTP match contract uses positional, numerically ordered bindings.
+    fn canonical_decimal_binding_names_do_not_truncate_in_nera() {
+        // Poolboy needs numeric binding order; the oversized name exercises Nera's parser.
         let mut keys: Vec<_> = [
             "$10",
             "$01",
