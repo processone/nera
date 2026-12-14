@@ -45,19 +45,20 @@ and the [project baseline](PROJECT_STATUS.md).
 
 ## Proposed v0.2.0 preparation milestones
 
-v0.2.0 has no agreed scope. The [current release target](../.github/release-target.json)
-remains `0.1.1`. This proposed sequence is separate from the four Linux pilot
-gates above and does not set a release date.
+The 0.1.1 maintenance candidate rolls the [release target](../.github/release-target.json)
+to `0.2.0` for future pull requests. That rollover does not publish 0.1.1 or
+commit to a v0.2.0 release. The v0.2.0 track is experimental; the public
+announcement still waits for plain-HTTP Cowboy. The sequence below is separate
+from the four Linux pilot gates and does not set a release date.
 
-1. **Settle the release sequence and scope.** Decide how to move from `0.1.1`
-   to `0.2.0` and whether v0.2.0 is another experimental release or the
-   announced public preview. Record what ships, what stays out, the supported
-   targets, and the evidence each release gate requires in the
-   [v0.2.0 GitHub milestone](https://github.com/processone/nera/milestone/2).
+1. **Identify a distinct experimental scope.** Count only changes beyond the
+   0.1.1 cut. Defer v0.2.0 if there is no distinct, validated delta. Record
+   what ships, what stays out, the validation targets and required evidence in
+   the [v0.2.0 GitHub milestone](https://github.com/processone/nera/milestone/2).
 2. **Close only in-scope blockers.** If Linux echo qualification is in scope,
    finish the existing [forced-stop restart investigation](../examples/echo_gate.md#check-worker-loss-local-stop-and-restart).
-   If v0.2.0 is the public preview, qualify Cowboy over plain HTTP before the
-   announcement. Resolve the timed `gen_server` late-reply difference if
+   Qualify Cowboy over plain HTTP before a separate public announcement.
+   Resolve the timed `gen_server` late-reply difference if
    claiming parity; otherwise document it as an explicit limit.
 3. **Prepare the release candidate.** Write versioned release notes and update
    [known limits](KNOWN_LIMITS.md) and installation guidance. Follow the

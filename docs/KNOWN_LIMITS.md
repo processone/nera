@@ -1,9 +1,8 @@
 # Known limits of Nera
 
-Updated **2026-11-12**. Nera is **experimental**. This page lists what does not
-work, what is unverified and what behaves differently from Erlang/OTP, so you
-can decide whether Nera fits before you try it. It is written for the first
-release, `v0.1.0`, and is revised with every release after it.
+Scope: the **0.1.1 maintenance candidate**. Nera is **experimental**. This page
+lists what does not work, what is unverified and what behaves differently from
+Erlang/OTP, so you can decide whether Nera fits before you try it.
 
 Nera is not a drop-in replacement for the BEAM. Everything here describes native
 compilation and execution. Passing `nera check`, or using the editor plugins,
@@ -24,10 +23,10 @@ does not mean a program runs.
 
 | Platform | State |
 | --- | --- |
-| macOS arm64 | Developed and tested here. All recorded results come from this platform. |
-| Linux x86-64 | Built and tested natively in CI, and the release job compiles and runs a program with the installed archive. The detailed results on this page come from macOS arm64. |
-| macOS x86-64, Linux arm64 | Cross-built only. Archives have never been executed. |
-| Windows x86-64 | Not in the release archives. The compiler does not link on Windows, and the archive was never executed. |
+| macOS arm64 | Native validation target; the candidate archive must pass native execution before publication. |
+| Linux x86-64 GNU | Native validation target; the candidate archive must pass native execution before publication. |
+| macOS x86-64, Linux arm64 GNU | Cross-built only; no native archive validation. |
+| Windows x86-64 | No release archive; the release compiler does not link on Windows. |
 
 CI runs on pull requests, and the Release workflow builds and publishes each
 `v*` tag. See [RELEASE.md](RELEASE.md).
@@ -45,8 +44,9 @@ platform and scope.
   - about 20 optional: static files and tracing;
   - about 18 for TLS: the whole `ssl` module.
 
-  A native "hello world" server links but never opens a socket. Plain HTTP over
-  Cowboy is the next milestone; Cowboy with TLS is further out.
+  A native "hello world" server links but never opens a socket. A working
+  plain-HTTP Cowboy service gates the public announcement, not experimental
+  releases. Cowboy with TLS is further out.
 - **Cowlib:** 2.22.0 builds and runs natively. `nera check` reports no errors
   and the [`examples/cowlib_demo`](../examples/cowlib_demo) project makes 85
   calls across all 25 modules without an exception. Small map literals now
@@ -58,6 +58,9 @@ platform and scope.
   2.22.0 (157/157 and 27/27, as on BEAM). Cowlib's seeded date property
   passes natively, with the same 6,000 trials as on BEAM. The other upstream
   suites were last run on the 2.20.0 pin.
+- **Passive TCP echo:** the example is included. This candidate does not
+  qualify the Linux pilot or guarantee restart latency, a production soak
+  result, or throughput.
 - **Poolboy:** does not compile.
 - **Thoas** (JSON) passes its recorded checks. **PropEr** passes a scoped probe.
 - **OneCached:** worked in early runs, which have not been revalidated.
