@@ -43,6 +43,33 @@ serving until all four gates pass for the chosen service.
 For the supported language and OTP subset, see [Known limits](KNOWN_LIMITS.md)
 and the [project baseline](PROJECT_STATUS.md).
 
+## Proposed v0.2.0 preparation milestones
+
+v0.2.0 has no agreed scope. The [current release target](../.github/release-target.json)
+remains `0.1.1`. This proposed sequence is separate from the four Linux pilot
+gates above and does not set a release date.
+
+1. **Settle the release sequence and scope.** Decide how to move from `0.1.1`
+   to `0.2.0` and whether v0.2.0 is another experimental release or the
+   announced public preview. Record what ships, what stays out, the supported
+   targets, and the evidence each release gate requires in the
+   [v0.2.0 GitHub milestone](https://github.com/processone/nera/milestone/2).
+2. **Close only in-scope blockers.** If Linux echo qualification is in scope,
+   finish the existing [forced-stop restart investigation](../examples/echo_gate.md#check-worker-loss-local-stop-and-restart).
+   If v0.2.0 is the public preview, qualify Cowboy over plain HTTP before the
+   announcement. Resolve the timed `gen_server` late-reply difference if
+   claiming parity; otherwise document it as an explicit limit.
+3. **Prepare the release candidate.** Write versioned release notes and update
+   [known limits](KNOWN_LIMITS.md) and installation guidance. Follow the
+   [release process](RELEASE.md#how-to-create-a-release) to identify or create
+   the next milestone, then prepare the CLI and editor plugin version bumps
+   together with the release target rollover.
+4. **Validate the exact candidate before tagging.** Run the locked source checks
+   on the candidate commit. Compile, link and run a smoke program using the
+   unpacked archives on each advertised target. Cross-builds alone do not
+   qualify a target. Verify any plugin artifacts included in the release and
+   make any unverified platforms explicit.
+
 ## Later compatibility steps
 
 - **Cowboy over plain HTTP — 4–8 additional engineer-weeks.** Qualify a
