@@ -51,8 +51,9 @@ gates above and does not set a release date.
 
 1. **Settle the release sequence and scope.** Decide how to move from `0.1.1`
    to `0.2.0` and whether v0.2.0 is another experimental release or the
-   announced public preview. Record what ships, what stays out, which
-   targets are supported, and what evidence each release gate requires.
+   announced public preview. Record what ships, what stays out, the supported
+   targets, and the evidence each release gate requires in the
+   [v0.2.0 GitHub milestone](https://github.com/processone/nera/milestone/2).
 2. **Close only in-scope blockers.** If Linux echo qualification is in scope,
    finish the existing [forced-stop restart investigation](../examples/echo_gate.md#check-worker-loss-local-stop-and-restart).
    If v0.2.0 is the public preview, qualify Cowboy over plain HTTP before the
