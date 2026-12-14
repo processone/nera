@@ -897,7 +897,7 @@ pub(crate) fn recv_passive_line(
     let result = read_passive_line(handle, &mut line, deadline, poll_only, |chunk| {
         #[cfg(windows)]
         {
-            read_windows_passive_line_chunk(handle, &stream, deadline, poll_only, chunk)
+            read_windows_passive_line_chunk(handle, &stream, deadline, chunk)
         }
         #[cfg(not(windows))]
         {
@@ -912,13 +912,9 @@ pub(crate) fn recv_passive_line(
         restore_recv_buffer(handle, &line);
         IoResult::Timeout
     });
-    if cfg!(windows) || deadline.is_some() {
-        let cleared = clear_recv_deadline(&stream);
-        #[cfg(windows)]
-        if get_entry(handle).is_none() {
-            return IoResult::Closed;
-        }
-        if let Err(e) = cleared {
+    #[cfg(not(windows))]
+    if deadline.is_some() {
+        if let Err(e) = clear_recv_deadline(&stream) {
             return IoResult::Err(e);
         }
     }
@@ -928,40 +924,81 @@ pub(crate) fn recv_passive_line(
 #[cfg(windows)]
 fn read_windows_passive_line_chunk(
     handle: SocketHandle,
-    stream: &TcpStream,
+    mut stream: &TcpStream,
     deadline: Option<std::time::Instant>,
-    poll_only: bool,
     chunk: &mut [u8],
 ) -> io::Result<usize> {
+    use std::io::Read;
+    use std::os::windows::io::AsRawSocket;
     use std::time::{Duration, Instant};
 
-    const WSAESHUTDOWN: i32 = 10058;
-    const CLOSE_CHECK_INTERVAL: Duration = Duration::from_millis(100);
+    #[repr(C)]
+    struct PollFd {
+        fd: usize,
+        events: i16,
+        revents: i16,
+    }
 
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn WSAPoll(fds: *mut PollFd, count: u32, timeout_ms: i32) -> i32;
+        fn WSAGetLastError() -> i32;
+    }
+
+    const POLLRDNORM: i16 = 0x0100;
+    const WSAESHUTDOWN: i32 = 10058;
+    const CLOSE_CHECK_MS: i32 = 100;
+
+    let buffered = consume_recv_buffer(handle, chunk, PacketMode::Line);
+    if buffered > 0 {
+        return Ok(buffered);
+    }
+    let mut fd = PollFd {
+        fd: stream.as_raw_socket() as usize,
+        events: POLLRDNORM,
+        revents: 0,
+    };
     loop {
         if get_entry(handle).is_none() {
             return Ok(0);
         }
-        // Winsock shutdown need not wake a recv already blocked on a socket
-        // that the reader still owns. Recheck the handle even for infinity.
-        let check_at = Instant::now() + CLOSE_CHECK_INTERVAL;
-        set_recv_deadline(stream, deadline.map_or(check_at, |at| at.min(check_at)))?;
-        let result = recv_into_with_packet(handle, chunk, PacketMode::Line);
-        if get_entry(handle).is_none()
-            || matches!(&result, Err(e) if e.raw_os_error() == Some(WSAESHUTDOWN))
-        {
+        // A bounded readiness wait can observe local close even when Winsock
+        // does not wake the read. A blocking recv timeout, unlike poll's,
+        // can leave the connection in an indeterminate state.
+        let wait_ms = deadline.map_or(CLOSE_CHECK_MS, |at| {
+            let remaining = at.saturating_duration_since(Instant::now());
+            remaining
+                .as_nanos()
+                .div_ceil(1_000_000)
+                .min(CLOSE_CHECK_MS as u128) as i32
+        });
+        // The borrowed stream keeps fd live and WSAPoll writes only this entry.
+        let ready = unsafe { WSAPoll(&mut fd, 1, wait_ms) };
+        let poll_error =
+            (ready < 0).then(|| io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
+        if get_entry(handle).is_none() {
             return Ok(0);
         }
-        match result {
-            Err(e)
-                if !poll_only
-                    && matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) =>
+        if let Some(error) = poll_error {
+            return Err(error);
+        }
+        if ready > 0 {
+            // Another reader could consume the ready bytes first. Bound the
+            // recv itself as a backstop, not as the ordinary readiness wait.
+            let cap = Instant::now() + Duration::from_millis(CLOSE_CHECK_MS as u64);
+            let attempt = set_recv_deadline(stream, deadline.map_or(cap, |at| at.min(cap)));
+            let result = attempt.and_then(|()| stream.read(chunk));
+            let cleared = clear_recv_deadline(stream);
+            if get_entry(handle).is_none()
+                || matches!(&result, Err(e) if e.raw_os_error() == Some(WSAESHUTDOWN))
             {
-                if deadline.is_some_and(|at| Instant::now() >= at) {
-                    return Err(io::ErrorKind::TimedOut.into());
-                }
+                return Ok(0);
             }
-            result => return result,
+            cleared?;
+            return result;
+        }
+        if deadline.is_some_and(|at| Instant::now() >= at) {
+            return Err(io::ErrorKind::TimedOut.into());
         }
     }
 }
