@@ -71,7 +71,6 @@ EXACT_RULES = {
     "tests/tcp_recv_line.erl": TEST_SOURCES | WINDOWS,
     ".github/workflows/windows-smoke.yml": WINDOWS,
     "scripts/test-test-storage.py": frozenset({"build", "e2e"}),
-    "scripts/test-timed-call-poll.py": frozenset({"build", "e2e"}),
     ".github/workflows/release.yml": PACKAGING,
     # Release milestone: runs from main on its own; the target file is its input.
     ".github/workflows/release-milestone.yml": NONE,

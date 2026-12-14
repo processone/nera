@@ -1879,7 +1879,7 @@ impl Process {
         self.exception_trace.clear();
         self.context = ProcessContext::new(self.id);
 
-        let has_heap_roots = self.mailbox.messages().any(|term| !term.is_immediate())
+        let has_heap_roots = self.mailbox.root_messages().any(|term| !term.is_immediate())
             || self.dictionary.iter().any(|(key, value)| !key.is_immediate() || !value.is_immediate());
         if !has_heap_roots {
             // Empty or immediate-only state needs no copying collection.
@@ -2262,7 +2262,7 @@ pub(crate) unsafe fn process_exit_signals(proc: &mut Process) -> Option<ErlTerm>
         let physical = (head.wrapping_add(offset) & mask) as usize;
         // Provenance belongs to the mailbox slot, not the tuple's contents.
         // Once a signal is trapped it remains an ordinary message on later scans.
-        let Some(normal_self_exit) = proc.mailbox.exit_signals.remove(&physical) else {
+        let Some(normal_self_exit) = proc.mailbox.take_exit_signal(physical) else {
             continue;
         };
         // SAFETY: each original occupied slot was initialized. This loop only
@@ -2366,8 +2366,9 @@ pub struct Mailbox {
     scan_pos: u32,
     /// Number of tombstoned (removed) slots within `[head, head+len)`.
     tombstone_count: u32,
+    /// C-layout flag for generated receives, which cannot inspect a Rust map.
+    has_pending_exits: u32,
     /// Pending signal slots and their captured normal-self suicide requests.
-    /// Empty before compiled receive code runs; GC preserves slot positions.
     exit_signals: HashMap<usize, bool>,
 }
 
@@ -2379,6 +2380,9 @@ pub const FAST_MAILBOX_OFFSET_LEN: i32 = std::mem::offset_of!(Mailbox, len) as i
 pub const FAST_MAILBOX_OFFSET_SCAN_POS: i32 = std::mem::offset_of!(Mailbox, scan_pos) as i32;
 pub const FAST_MAILBOX_OFFSET_TOMBSTONE_COUNT: i32 =
     std::mem::offset_of!(Mailbox, tombstone_count) as i32;
+
+pub const FAST_MAILBOX_OFFSET_PENDING_EXITS: i32 =
+    std::mem::offset_of!(Mailbox, has_pending_exits) as i32;
 
 // SAFETY: buf is an owned allocation with no thread affinity. Moving a Mailbox
 // transfers the allocation, and mutation requires &mut self (the scheduler uses
@@ -2413,6 +2417,7 @@ impl Mailbox {
             len: 0,
             scan_pos: 0,
             tombstone_count: 0,
+            has_pending_exits: 0,
             exit_signals: HashMap::new(),
         }
     }
@@ -2532,6 +2537,13 @@ impl Mailbox {
     fn send_exit_signal(&mut self, msg: ErlTerm, normal_self_exit: bool) {
         self.send(msg);
         self.exit_signals.insert(self.physical_index(self.len - 1), normal_self_exit);
+        self.has_pending_exits = 1;
+    }
+
+    fn take_exit_signal(&mut self, physical: usize) -> Option<bool> {
+        let signal = self.exit_signals.remove(&physical);
+        self.has_pending_exits = u32::from(!self.exit_signals.is_empty());
+        signal
     }
 
     /// Number of live messages currently in the mailbox.
@@ -2588,7 +2600,7 @@ impl Mailbox {
         let msg = ErlTerm(unsafe { *self.buf.add(phys) });
         assert!(!msg.is_tombstone(), "remove_at: double-remove of tombstone");
 
-        self.exit_signals.remove(&phys);
+        self.take_exit_signal(phys);
         // Write tombstone sentinel.
         unsafe {
             *self.buf.add(phys) = crate::term::TOMBSTONE_VALUE;
@@ -2624,7 +2636,7 @@ impl Mailbox {
         debug_assert!(physical < self.capacity as usize);
         // SAFETY: caller establishes initialized, live storage within capacity.
         debug_assert!(!ErlTerm(unsafe { *self.buf.add(physical) }).is_tombstone());
-        self.exit_signals.remove(&physical);
+        self.take_exit_signal(physical);
         // SAFETY: caller establishes the writable slot; &mut self is exclusive.
         unsafe { *self.buf.add(physical) = crate::term::TOMBSTONE_VALUE; }
         self.tombstone_count += 1;
@@ -2636,7 +2648,10 @@ impl Mailbox {
     /// scan_pos after returning the message.
     pub fn accept_last(&mut self) -> ErlTerm {
         assert!(self.scan_pos > 0, "accept_last: no message was scanned");
-        self.remove_at((self.scan_pos - 1) as usize)
+        let index = self.scan_pos - 1;
+        assert!(!self.exit_signals.contains_key(&self.physical_index(index)),
+            "accept_last: pending exit signal was not a receive candidate");
+        self.remove_at(index as usize)
     }
 
     /// Advance `head` past any leading tombstones, shrinking `len` and
@@ -2703,7 +2718,12 @@ impl Mailbox {
         MailboxIter {
             mailbox: self,
             pos: 0,
+            visible_only: true,
         }
+    }
+
+    fn root_messages(&self) -> MailboxIter<'_> {
+        MailboxIter { mailbox: self, pos: 0, visible_only: false }
     }
 
     /// Gather all live messages into a Vec for GC root scanning.
@@ -2769,6 +2789,7 @@ impl Mailbox {
 pub struct MailboxIter<'a> {
     mailbox: &'a Mailbox,
     pos: u32,
+    visible_only: bool,
 }
 
 impl<'a> Iterator for MailboxIter<'a> {
@@ -2778,7 +2799,9 @@ impl<'a> Iterator for MailboxIter<'a> {
             let phys = self.mailbox.physical_index(self.pos);
             self.pos += 1;
             let val = unsafe { *self.mailbox.buf.add(phys) };
-            if val != crate::term::TOMBSTONE_VALUE && !self.mailbox.exit_signals.contains_key(&phys) {
+            if val != crate::term::TOMBSTONE_VALUE
+                && (!self.visible_only || !self.mailbox.exit_signals.contains_key(&phys))
+            {
                 return Some(ErlTerm(val));
             }
         }
@@ -3239,7 +3262,7 @@ mod tests {
         proc.mailbox.send_exit_signal(normal, true);
         // SAFETY: every signal is initialized on this live, exclusively owned heap.
         assert_eq!(unsafe { process_exit_signals(&mut proc) }, Some(ErlTerm::atom(ATOM_BADARG)));
-        assert_eq!(proc.mailbox.messages().collect::<Vec<_>>(), vec![normal]);
+        assert_eq!(proc.mailbox.root_messages().collect::<Vec<_>>(), vec![normal]);
     }
 
     #[test]
@@ -4208,6 +4231,25 @@ mod tests {
         assert!(entry.has_exit_signals.load(Ordering::Acquire));
         // SAFETY: the owner guard covers copied terms through signal processing.
         assert_eq!(unsafe { process_exit_signals(proc) }, Some(ErlTerm::atom(ATOM_KILLED)));
+    }
+
+    #[test]
+    fn local_alias_pending_exit_keeps_its_boxed_reason_through_hibernate() {
+        use crate::atom_table::{ATOM_EXIT_SIGNAL, ATOM_OK};
+        let mut proc = Process::new(ProcessId::new(1));
+        let reason = proc.heap.alloc_tuple(&[ErlTerm::atom(ATOM_OK), ErlTerm::small_int(53)]);
+        let signal = proc.heap.alloc_tuple(&[
+            ErlTerm::atom(ATOM_EXIT_SIGNAL), ErlTerm::pid(ProcessId::new(2)), reason,
+        ]);
+        proc.mailbox.send_exit_signal(signal, false);
+        assert_eq!(proc.mailbox.visible_len(), 0);
+        // SAFETY: the exclusively owned heap contains the signal and its reason.
+        unsafe { proc.hibernate(); }
+        assert!(proc.heap.bytes_allocated() > 0);
+        // SAFETY: hibernation retained the heap roots for occupied mailbox slots.
+        let retained = unsafe { process_exit_signals(&mut proc) }.expect("fatal boxed reason");
+        let tuple = retained.as_boxed_ptr().expect("exit reason tuple");
+        assert_eq!(unsafe { ErlTerm(*tuple.add(2)).as_small_int() }, Some(53));
     }
 
     #[test]

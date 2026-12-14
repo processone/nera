@@ -8,6 +8,7 @@ test() ->
     Target = spawn(fun() -> server(Caller) end),
     active_sends(Target),
     closed_sends(Target),
+    pending_exits_are_not_receive_candidates(Target),
     alias_input_checks(Target),
     server_down(Target),
     io:format("local_monitor_alias_ok~n"),
@@ -44,6 +45,31 @@ closed_sends(Target) ->
     Inactive = make_ref(),
     inactive = (Inactive ! inactive),
     {messages, []} = process_info(self(), messages).
+
+%% A trapping self-signal queues without yielding. The alias self-send exposes
+%% that inbox prefix on the same slice, before scheduler signal classification.
+pending_exits_are_not_receive_candidates(Target) ->
+    Self = self(),
+    Old = process_flag(trap_exit, true),
+    Ref = monitor(process, Target, [{alias, demonitor}]),
+    true = exit(Self, before_peek),
+    first_reply = (Ref ! first_reply),
+    first_reply = receive First -> First after 0 -> error(no_reply_at_peek) end,
+    receive {'EXIT', Self, before_peek} -> ok after 5000 -> error(lost_first_exit) end,
+    unmatched = (Self ! unmatched),
+    true = exit(Self, before_next),
+    second_reply = (Ref ! second_reply),
+    receive
+        {'EXIT', Self, before_next} -> error(unprocessed_exit_visible_at_next);
+        second_reply -> ok
+    after 0 -> error(no_reply_at_next)
+    end,
+    receive unmatched -> ok after 0 -> error(unrelated_message_lost) end,
+    %% The only resident slot is still hidden. The untimed receive must wake
+    %% for its scheduler classification without a new inbox push or timer.
+    receive {'EXIT', Self, before_next} -> ok end,
+    true = demonitor(Ref),
+    true = process_flag(trap_exit, Old).
 
 alias_input_checks(Target) ->
     badarg = monitor_error(process, Target, []),

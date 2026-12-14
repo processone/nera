@@ -1184,9 +1184,29 @@ fn publish_wait_with(
     // the process was not yet published Waiting. Either wake CAS then failed
     // on the earlier state. The timer thread clears its map entry before its
     // CAS, so a timer missing here has already fired or will see Waiting.
-    let wake = !entry.inbox.is_empty()
+    let wake = entry.has_exit_signals.load(Ordering::Acquire)
+        || !entry.inbox.is_empty()
         || (deadline.is_some() && !timer_wheel.has_pending_for(pid));
     if wake && entry.try_wake() {
+        runnable_count.fetch_add(1, Ordering::AcqRel);
+        return true;
+    }
+    false
+}
+
+fn publish_io_wait(
+    mut proc: RuntimeProcessGuard<'_>,
+    entry: &ProcessEntry,
+    runnable_count: &AtomicI64,
+) -> bool {
+    proc.transition(ProcessState::Waiting(WaitReason::IoWait));
+    runnable_count.fetch_sub(1, Ordering::AcqRel);
+    // Transfer readiness notifications even if the socket went passive, so
+    // their in-flight flags cannot strand or spin the reactor. Ordinary mail
+    // does not interrupt an I/O wait, but pending exits need classification.
+    proc.drain_inbox();
+    drop(proc);
+    if entry.has_exit_signals.load(Ordering::Acquire) && entry.try_wake_io() {
         runnable_count.fetch_add(1, Ordering::AcqRel);
         return true;
     }
@@ -1645,25 +1665,9 @@ fn worker_loop(
                 // Do NOT re-inject — timer thread or send_message will wake.
             }
             STATUS_IO_WAIT => {
-                proc.transition(ProcessState::Waiting(WaitReason::IoWait));
-                runnable_count.fetch_sub(1, Ordering::AcqRel);
-
-                // CRITICAL RACE CHECK: A MessageFragment may have been pushed
-                // to the lock-free inbox while the process was RUNNING.  In
-                // that case try_wake() failed (wrong state) and the fragment
-                // is stranded — no normal code path will drain it until the
-                // process becomes runnable again.
-                //
-                // This matters especially for ActiveReadReady fragments from
-                // the reactor: they carry an `in_flight` flag that MUST be
-                // cleared, otherwise the reactor will reregister and spin
-                // forever on stale edge-trigger events (e.g., when the peer
-                // half-closes, EV_READ re-fires immediately on every
-                // reregister).  drain_inbox calls handle_active_read_on_worker
-                // which clears in_flight and is safe when the socket has gone
-                // passive (early-returns after clearing the flag).
-                proc.drain_inbox();
-                drop(proc);
+                if publish_io_wait(proc, &proc_entry, &runnable_count) {
+                    local.push(proc_entry);
+                }
             }
             STATUS_OK => {
                 if proc.continuation.is_none()
@@ -2254,6 +2258,41 @@ mod tests {
             assert!(peer.monitored_by().is_empty());
             assert_ne!(peer.published_status(), ASTATUS_EXITED);
         });
+    }
+
+    #[test]
+    fn local_alias_pending_exit_reacquires_a_slot_at_receive_and_io_wait() {
+        use crate::atom_table::{ATOM_EXIT_SIGNAL, ATOM_KILL, ATOM_KILLED};
+        use crate::message::MessageFragment;
+
+        for io_wait in [false, true] {
+            let scheduler = Scheduler::new(1);
+            let (pid, entry) = running_process(&scheduler);
+            let mut guard = entry.lock_for_runtime();
+            let proc = &mut *guard;
+            let signal = proc.heap.alloc_tuple(&[
+                ErlTerm::atom(ATOM_EXIT_SIGNAL), ErlTerm::pid(scheduler.next_pid()), ErlTerm::atom(ATOM_KILL),
+            ]);
+            // SAFETY: the running process exclusively owns this live term.
+            let fragment = unsafe { MessageFragment::from_term(signal) };
+            entry.inbox.push(MessageFragment::ExitSignal { message: Box::new(fragment), normal_self_exit: false });
+            crate::process::expose_inbox_prefix(&entry, &mut proc.heap, &mut proc.mailbox);
+            assert!(entry.inbox.is_empty());
+            assert_eq!(proc.mailbox.visible_len(), 0);
+            let woke = if io_wait {
+                publish_io_wait(guard, &entry, &scheduler.runnable_count)
+            } else {
+                let state = ProcessState::Waiting(WaitReason::Receive { timeout_deadline_ms: None });
+                publish_wait(guard, &entry, state, &scheduler.timer_wheel, &scheduler.runnable_count)
+            };
+            assert!(woke, "pending signal must reschedule process {pid}");
+            assert_eq!(scheduler.runnable_count.load(Ordering::Acquire), 1);
+            assert_eq!(entry.published_status(), ASTATUS_READY);
+            let mut guard = entry.lock_for_runtime();
+            // SAFETY: the rescheduled owner exclusively owns these copied slots.
+            assert_eq!(unsafe { crate::process::process_exit_signals(&mut guard) },
+                Some(ErlTerm::atom(ATOM_KILLED)));
+        }
     }
 
     #[test]

@@ -77,9 +77,8 @@ class ChangeMapTest(unittest.TestCase):
         self.assertEqual(selected([".github/release-target.json",
                                    ".github/workflows/release-milestone.yml"]), set())
 
-    def test_native_regression_scripts_run_with_the_compiler(self):
-        for path in ("scripts/test-test-storage.py", "scripts/test-timed-call-poll.py"):
-            self.assertEqual(selected([path]), {"build", "e2e"}, path)
+    def test_native_test_storage_regression_runs_with_the_compiler(self):
+        self.assertEqual(selected(["scripts/test-test-storage.py"]), {"build", "e2e"})
 
     def test_cross_script(self):
         self.assertEqual(selected(["scripts/test-cross.sh"]), {"build", "cross"})
