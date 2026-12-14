@@ -960,6 +960,7 @@ fn read_windows_passive_line_chunk(
         hEvent: event,
         ..OVERLAPPED::default()
     };
+    let op_ptr = std::ptr::addr_of_mut!(op);
     let buf = WSABUF {
         len: chunk.len() as u32,
         buf: chunk.as_mut_ptr(),
@@ -972,18 +973,19 @@ fn read_windows_passive_line_chunk(
             1,
             std::ptr::null_mut(),
             &mut flags,
-            &mut op,
+            op_ptr,
             None,
         )
     };
     let mut cancelled = None;
     if submitted != 0 {
         let error = unsafe { WSAGetLastError() };
-        if error == WSAESHUTDOWN || get_entry(handle).is_none() {
-            return Ok(0);
-        }
         if error != WSA_IO_PENDING {
-            return Err(io::Error::from_raw_os_error(error));
+            return if error == WSAESHUTDOWN || get_entry(handle).is_none() {
+                Ok(0)
+            } else {
+                Err(io::Error::from_raw_os_error(error))
+            };
         }
 
         // A pending operation owns its bytes without a readiness-to-read gap
@@ -1011,12 +1013,12 @@ fn read_windows_passive_line_chunk(
         if cancelled.is_some() {
             // CancelIoEx targets only this OVERLAPPED. Completion can win the
             // race, so always reap it and keep any bytes it transferred.
-            unsafe { CancelIoEx(socket as HANDLE, &op) };
+            unsafe { CancelIoEx(socket as HANDLE, op_ptr) };
         }
     }
 
     let mut bytes = 0;
-    let completed = unsafe { WSAGetOverlappedResult(socket, &op, &mut bytes, 1, &mut flags) };
+    let completed = unsafe { WSAGetOverlappedResult(socket, op_ptr, &mut bytes, 1, &mut flags) };
     let error = (completed == 0).then(|| unsafe { WSAGetLastError() });
     if get_entry(handle).is_none() || error == Some(WSAESHUTDOWN) {
         return Ok(0);
@@ -1483,9 +1485,10 @@ mod tests {
         ) {
             return;
         }
+        use std::io::Write;
         use std::time::{Duration, Instant};
 
-        let (listener, _peer, _) = make_test_pair();
+        let (listener, mut peer, _) = make_test_pair();
         let (stream, _) = listener.accept().unwrap();
         let stream = Arc::new(stream);
         let shared_timeout = Duration::from_millis(40);
@@ -1494,12 +1497,19 @@ mod tests {
         let deadline = Instant::now() + Duration::from_millis(250);
         let result = recv_passive_line(handle, Some(deadline), false);
         let time_reached = Instant::now() >= deadline;
-        let remaining_timeout = stream.read_timeout().unwrap();
+        let timeout_after_idle = stream.read_timeout().unwrap();
+
+        let command = b"QUIT\r\n";
+        peer.write_all(command).unwrap();
+        let line = recv_passive_line(handle, Some(Instant::now() + Duration::from_secs(2)), false);
+        let timeout_after_line = stream.read_timeout().unwrap();
         assert!(remove(handle));
 
         assert!(matches!(result, crate::process::IoResult::Timeout));
         assert!(time_reached, "line read expired before its own deadline");
-        assert_eq!(remaining_timeout, Some(shared_timeout));
+        assert_eq!(timeout_after_idle, Some(shared_timeout));
+        assert!(matches!(line, crate::process::IoResult::OkBytes(bytes) if bytes == command));
+        assert_eq!(timeout_after_line, Some(shared_timeout));
     }
 
     // ---------------------------------------------------------------
