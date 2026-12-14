@@ -1,6 +1,6 @@
 %% Minimal gen_server worker used by the poolboy integration test.
 %% Replies to ping with pong, echoes terms back, and ignores casts/info.
--module(poolboy_worker).
+-module(poolboy_probe_worker).
 -behaviour(gen_server).
 
 -export([start_link/1]).

@@ -1,45 +1,40 @@
-# Poolboy Worker Pool Integration Test
+# Poolboy worker pool integration
 
-Tests that the [poolboy](https://github.com/devinus/poolboy) worker pool library
-compiles and runs correctly with Nera.
+The check runs the same lifecycle assertions against the unmodified
+[Poolboy 1.5.2](https://github.com/devinus/poolboy/tree/29be47db8c2be38b18c908e43a80ebb7b9b6116b)
+sources on native Nera and Erlang/OTP. `nera.toml` pins the commit, not a
+moving tag. The local worker is named `poolboy_probe_worker` because the
+upstream dependency already defines a module named `poolboy_worker`.
 
-**Baseline 2026-10-10: does not compile.** A fresh fetch of the configured 1.5.2
-tag fails on `ets:match/2`, `ets:select/2`, `supervisor:start_child/2`,
-`supervisor:terminate_child/2`, and `supervisor:which_children/1`.
-The test is still optional in CI; it is a compatibility target, not evidence of
-working Poolboy support. See [project status](../../../docs/PROJECT_STATUS.md).
+## Reproduce the comparison
 
-## Running
+From the Nera checkout with `erl` and `erlc` installed:
 
 ```sh
-cd tests/integration/poolboy
-nera deps get        # fetch poolboy from GitHub
-nera build           # compile poolboy + worker + test
-./a.out              # run pool tests
+cargo build --release --locked -p nera-runtime
+cargo build --release --locked -p nera
+bash tests/integration/poolboy/verify.sh "$PWD/target/release/nera"
 ```
 
-## What it tests
+The script fetches Poolboy once in a disposable directory, builds the native
+executable, and compiles the same dependency and fixture sources for BEAM.
+Both must exit successfully and print `poolboy lifecycle: all tests passed`.
+The script compares their assertion output; OTP's supervisor diagnostic for
+the deliberately killed worker goes to stderr. Linux x86-64 and macOS arm64
+CI require the comparison when the Poolboy job is selected.
 
-- Pool startup with a registered name (`{local, my_pool}`)
-- Basic checkout / `gen_server:call` / checkin cycle
-- `poolboy:transaction/2` helper with a fun
-- Saturation of the base pool plus overflow worker spawn
-- `poolboy:status/1` reporting tuple
-- Clean pool shutdown via `poolboy:stop/1`
+## What the assertions cover
 
-## Why it matters
+- A named pool starts with two workers; checkout, checkin, and a transaction
+  use real workers that answer requests.
+- Two base workers and one overflow worker saturate the pool. Another
+  nonblocking checkout returns `full`. Returning the overflow worker retires
+  it, and its monitor and supervisor entries disappear.
+- A borrower exit makes its worker available again. Killing a checked-out
+  worker produces a different worker that answers a request.
+- A monitored stop exits the pool and all three checked-out workers and
+  clears the registered pool name.
 
-Poolboy is the canonical small-OTP exercise in the Erlang ecosystem. It pulls in
-a stack of features Nera must support together:
-
-- `gen_server` behaviour (init, handle_call, handle_cast, handle_info, terminate)
-- `supervisor` behaviour (poolboy starts and supervises worker children)
-- Poolboy's state is managed by its `gen_server`; the configured version does
-  not require a `gen_fsm` / `gen_statem` behaviour
-- ETS tables for monitor tracking
-- Process monitors and link/trap_exit semantics
-- Registered process names (`{local, Name}`)
-- Cross-module `gen_server:call/2` and `gen_server:start_link/3`
-
-If this test compiles and runs end-to-end, Nera has a credible OTP foundation —
-the prerequisite for anything bigger (ranch, cowlib, cowboy).
+For the previously failing build and the exact OTP subset, see the
+[compatibility record](../../../COMPATIBILITY.md#poolboy-152-worker-lifecycle).
+This is not a run of the full upstream EUnit or QuickCheck suites.

@@ -28,6 +28,9 @@ use crate::copy_stack::{copy_graph, SlotCopier, SlotStack, WorkStack};
 use crate::heap::{is_plain_immediate, ProcessHeap};
 use crate::term::{BoxedHeader, ErlTerm, BOXED_CLOSURE, BOXED_TUPLE};
 
+mod query;
+pub(crate) use query::{match_rows, select_rows};
+
 /// Raw words between a closure's header and its captured values:
 /// `[header(CLOSURE, env_count) | fn_ptr | arity | env0 | env1 | ...]`.
 /// The code pointer and the fun's arity are not terms; they are copied as

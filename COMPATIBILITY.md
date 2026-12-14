@@ -47,11 +47,46 @@ a dependency, or using the editor tools does not establish runtime compatibility
 | **PropEr 1.5.0** (`5640d0715d4b346676267504d8e84398e2a29f75`) | **Tested — scoped pass** (native generation/shrinking probe) | 2026-10-15; main `4e14b65` plus `lists:sublist/2`; macOS arm64; build/reference OTP 29; pinned OTP 27.3 `rand` and `ordsets` | Real native generators/shrinkers: three seeds repeated twice, **600 composite trials**, **18 failing/shrinking quickchecks**, **36 counterexample/boundary replays** per engine. Complete generated/shrink traces match BEAM; integer/list/binary minima are 10, `[0,0,0]`, `<<0,0,0>>`. `lists:sublist/2` regression passes on both engines. Explicit BEAM build-time preparation and external dependencies were required; since 2026-12-08 the original sources build natively without preparation ([generated-function probe evidence](tests/integration/proper/native-transforms-evidence.json)), and this generation probe was not rerun that way. No full PropEr, native Cowlib property-suite or other-platform claim; OTP 28/29 `rand` still needs zipped generators. [Reproduction and limits](tests/integration/proper/README.md), [generation evidence](tests/integration/proper/generation-evidence.json), [initial bootstrap](tests/integration/proper/bootstrap-evidence.json). |
 | **PropEr 1.5.0 — Erlang types in native properties** (`5640d0715d4b346676267504d8e84398e2a29f75`) | **Tested — scoped pass** | Linux x86-64; Rust 1.100.0; OTP 27.3.4.6 | From pristine sources, both engines agree on the message, macro and opaque-constructor properties and the deliberately false control. The native run reports `missing_constructor_specs` for an exported opaque with missing or incomplete constructor metadata instead of testing with a different generator. [Recorded verdicts](tests/integration/proper/native-type-results.md#proper-typed-message-run), [type syntax coverage and reproduction](tests/integration/proper/README.md#erlang-types-in-native-properties). |
 | **Cowboy 2.20.0** (`0a51d96698e1496720f9e13b4c1b91106dcc8a49`) | **Not working yet** (analysis only; execution not reached) | 2026-10-23; resolver on main `a6dcd8c`; fresh runtime and release compiler; macOS 27 arm64; Rust 1.99.0; OTP 29.0.4 | The combined dependency check passes both Ranch BIF blockers and lowers all 83 modules: 68 external modules plus 15 bundled modules. It then exits 1 with 90 unresolved calls and 90 warnings. Remaining gaps include `zlib` compression APIs and other unsupported OTP calls; this is not successful Cowboy compilation. The earlier isolated HTTP/2 check reports 56 unresolved-call diagnostics. No server build, link or execution is established. [Pins, commands, regressions and limits](#cowboy-analysis--2026-10-20). |
-| **Poolboy 1.5.2** | **Not working yet** | 2026-10-10; macOS arm64; original Nera baseline `c5b89ee` and subsequent repair baseline | Compilation blocked on `ets:match/2`, `ets:select/2`, `supervisor:start_child/2`, `supervisor:terminate_child/2`, and `supervisor:which_children/1`; execution not reached. [Integration instructions](tests/integration/poolboy/README.md), [baseline and follow-up](docs/PROJECT_STATUS.md). |
+| **Poolboy 1.5.2** (`29be47db8c2be38b18c908e43a80ebb7b9b6116b`) | **Tested — scoped pass** | 2026-12-14; macOS arm64; Rust 1.100.0; OTP 29.1.3 | The same pinned dependency and lifecycle fixture pass natively and on OTP. Covers checkout/checkin, capacity, overflow retirement, borrower exit, worker replacement and monitored shutdown. [Original errors, commands and limits](#poolboy-152-worker-lifecycle). |
 | **OneCached** (upstream revision not pinned in the restart baseline) | **Historical — needs revalidation** | Historical performance runs; not revalidated in the 2026-10-10 restart baseline | Native execution and benchmarking are described in the [performance record](docs/ONECACHED_PERFORMANCE_PLAN.md). The [restart assessment](docs/PROJECT_STATUS.md) requires pinned sources, dependencies and reproducible build/start/stop commands; external-module tests remain skipped there. These results are not a current release gate. |
 
 Dated Thoas sections below preserve historical evidence; the table above and
 the integration README summary define the current verdict.
+
+## Poolboy 1.5.2 worker lifecycle
+
+Before the fix, macOS arm64 builds of Nera at `c5b89ee` and `35a89ea`
+fetched Poolboy 1.5.2 successfully. Running `nera build -o poolboy_test`
+then exited 1 without an executable: `ets:match/2`, `ets:select/2`,
+`supervisor:start_child/2`, `supervisor:terminate_child/2` and
+`supervisor:which_children/1` were unresolved. The old optional CI steps
+could be green after that compile failure. After resolving the calls, the
+first native link exposed a collision between the project probe worker and
+Poolboy's `poolboy_worker` behaviour module. Only the probe worker was renamed.
+
+On macOS arm64 the native compiler and OTP 29.1.3 ran the same pinned source and
+printed identical lifecycle assertion output. The check observed `full` with
+three workers checked out, an overflow worker's exit, a live replacement after
+worker death, and all three workers exiting when their registered pool stopped.
+See the [integration commands](tests/integration/poolboy/README.md#reproduce-the-comparison).
+The full upstream EUnit and QuickCheck suites and native Windows were not run.
+A local macOS pass does not establish a native Linux pass.
+
+The new ETS queries accept flat tuple patterns with exact literals, wildcards,
+repeated variables, and numeric binding order, or a whole-row wildcard.
+Selection supports guard-free clauses with one result expression: a literal,
+a binding, the row or bindings list, or a constructed flat tuple. Unsupported
+specifications raise `badarg`; guards, nested patterns, arbitrary body
+expressions and continuations are not implemented. Oversized variable numbers
+are not part of the OTP compatibility claim. Existing ETS owner-exit and
+heir transfers are unchanged. Nera does not enforce OTP access modes such as
+`private`, and unnamed table identifiers are integers rather than references.
+
+The new supervisor calls target one tuple-form `simple_one_for_one` template for
+temporary children; they do not add static child management, permanent or
+transient dynamic children, map child specs, or other restart strategies.
+Explicit child termination waits for the specified PID to exit. Parent shutdown
+signals all dynamic children before waiting, with the template's shutdown policy.
 
 ## Active TCP line close regression
 
@@ -688,7 +723,7 @@ exhaustive list of the Erlang ecosystem. Unlisted projects have unknown status.
 | Project | Status | Reason for tracking / next validation scope |
 | --- | --- | --- |
 | **JSX** | Not tested | Appears in [dependency examples](docs/DEPENDENCY_MANAGEMENT.md). Pin a version and validate JSON encode/decode behavior. |
-| **Ranch** | Not tested | Dependency example and a follow-on target in the [Poolboy integration notes](tests/integration/poolboy/README.md). Validate listener startup, connections and shutdown. |
+| **Ranch** | Not tested | Follow-on target: validate listener startup, connections and shutdown. The [Cowboy dependency analysis](#cowboy-analysis--2026-10-20) is not a Ranch runtime pass. |
 | **Cowlib — remaining modules** | Not tested | The named utility, HTTP and HPACK workloads have scoped evidence above. `cow_http2` and `cow_http2_machine` have the three-test and one-test upstream EUnit results above, not exhaustive API/protocol validation. The Cowlib 2.22.0 example calls `cow_iolists` and every other module once or more, but that is a smoke check, not functional validation. Compilation as a dependency is not functional validation. |
 | **ejabberd** | Not tested | [Flagship roadmap](docs/FLAGSHIP_ROADMAP.md) target. A demo or extracted module does not establish full ejabberd compatibility. |
 | **RabbitMQ** | Not tested | [Flagship roadmap](docs/FLAGSHIP_ROADMAP.md) target; select and identify a bounded module/service scope first. |

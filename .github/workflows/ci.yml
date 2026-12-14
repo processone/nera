@@ -477,15 +477,8 @@ jobs:
       - uses: ./.github/actions/setup-otp
 
       - name: Integration tests (poolboy worker pool)
-        # Known-failing target: blocked on ETS and supervisor extensions.
-        # Kept in CI as a roadmap signal - flip to required once green.
-        # The step, not the job, may fail so the job reads green as before.
-        continue-on-error: true
-        run: |
-          cd tests/integration/poolboy
-          ${{ github.workspace }}/target/release/nera deps get
-          ${{ github.workspace }}/target/release/nera build -o poolboy_test
-          ./poolboy_test
+        timeout-minutes: 5
+        run: bash tests/integration/poolboy/verify.sh "${{ github.workspace }}/target/release/nera"
 
   integration-macos:
     name: Integration (macOS arm64)
@@ -525,13 +518,8 @@ jobs:
 
       - name: Integration tests (poolboy worker pool)
         if: needs.changes.outputs.poolboy == 'true'
-        # Known-failing target: blocked on ETS and supervisor extensions.
-        continue-on-error: true
-        run: |
-          cd tests/integration/poolboy
-          ${{ github.workspace }}/target/release/nera deps get
-          ${{ github.workspace }}/target/release/nera build -o poolboy_test
-          ./poolboy_test
+        timeout-minutes: 5
+        run: bash tests/integration/poolboy/verify.sh "${{ github.workspace }}/target/release/nera"
 
   cross:
     name: Cross-compile ${{ matrix.target }}

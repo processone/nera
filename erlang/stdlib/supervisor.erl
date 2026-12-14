@@ -2,7 +2,7 @@
 %%
 %% Supports:
 %% - start_link/2, start_link/3 (with {local, Name} registration)
-%% - one_for_one restart strategy
+%% - one_for_one and temporary simple_one_for_one children
 %% - Child spec format: {Id, {Mod, Fun, Args}, Restart, Shutdown, Type, Modules}
 %% - Restart types: permanent, temporary, transient
 %% - Monitors children and restarts on crash, trying a failed restart again
@@ -11,15 +11,24 @@
 %%   {shutdown, {failed_to_start_child, Id, Reason}}, a child whose start
 %%   returns ignore is kept as not running, and init/1 returning ignore makes
 %%   start_link/2,3 return ignore
-%% - Stopping as in OTP: the supervisor stops when its parent exits or sends
-%%   it an exit signal, and before it exits it stops its children one by one,
-%%   the last started first, by their shutdown setting
+%% - When the parent exits or sends an exit signal, stops children by their
+%%   shutdown setting: last started first for static children, concurrently
+%%   for dynamic children
 %%
-%% Not supported: one_for_all, rest_for_one, simple_one_for_one,
-%%                dynamic children, which_children, count_children.
+%% Not supported: one_for_all, rest_for_one, non-temporary dynamic children,
+%%                static child management, count_children.
 %%
 -module(supervisor).
--export([start_link/2, start_link/3]).
+-export([start_link/2, start_link/3, start_child/2, terminate_child/2, which_children/1]).
+
+start_child(Supervisor, ExtraArgs) ->
+    gen_server:call(Supervisor, {start_child, ExtraArgs}, infinity).
+
+terminate_child(Supervisor, Pid) ->
+    gen_server:call(Supervisor, {terminate_child, Pid}, infinity).
+
+which_children(Supervisor) ->
+    gen_server:call(Supervisor, which_children, infinity).
 
 %% start_link/3 — start a named supervisor.
 %% Example: supervisor:start_link({local, my_sup}, my_sup_mod, []).
@@ -115,6 +124,11 @@ init_thrown(Mod, MaybeName, _Parent, _Ref, Else) ->
 %% crash in reading the flags fails it with its reason.
 start_supervision(Mod, SupFlags, ChildSpecs, MaybeName, Parent, Ref) ->
     case start_children_safely(SupFlags, ChildSpecs) of
+        {dynamic, Template} ->
+            Parent ! {sup_ack, Ref, ok},
+            dynamic_loop(Parent, Template, #{});
+        {bad_start_spec, _} = Reason ->
+            init_failed(Mod, MaybeName, Reason, true);
         {started, Strategy, MaxR, MaxT, Children} ->
             Parent ! {sup_ack, Ref, ok},
             supervisor_loop(Parent, Strategy, MaxR, MaxT, [], Children);
@@ -135,19 +149,28 @@ start_children_safely(SupFlags, ChildSpecs) ->
     try
         process_flag(trap_exit, true),
         {Strategy, MaxR, MaxT} = parse_sup_flags(SupFlags),
-        %% Check every child spec before starting any child, as OTP does,
-        %% so an invalid one leaves no child running.
-        case check_startspec(ChildSpecs, []) of
-            ok ->
-                case start_children(ChildSpecs, []) of
-                    {ok, Children} -> {started, Strategy, MaxR, MaxT, Children};
-                    {error, Id, Why, Started} -> {failed_to_start_child, Id, Why, Started}
-                end;
-            Error ->
-                {start_spec, Error}
-        end
+        start_strategy(Strategy, MaxR, MaxT, ChildSpecs)
     catch
         Class:Reason:Stacktrace -> {'EXIT', Class, Reason, Stacktrace}
+    end.
+
+start_strategy(simple_one_for_one, _, _, [Template]) ->
+    case check_childspec(Template) of
+        {ok, _} when element(3, Template) =:= temporary -> {dynamic, Template};
+        {ok, _} -> {start_spec, {unsupported_restart_type, element(3, Template)}};
+        Error -> {start_spec, Error}
+    end;
+start_strategy(simple_one_for_one, _, _, ChildSpecs) ->
+    {bad_start_spec, ChildSpecs};
+start_strategy(Strategy, MaxR, MaxT, ChildSpecs) ->
+    %% Validate every spec before starting any child.
+    case check_startspec(ChildSpecs, []) of
+        ok ->
+            case start_children(ChildSpecs, []) of
+                {ok, Children} -> {started, Strategy, MaxR, MaxT, Children};
+                {error, Id, Why, Started} -> {failed_to_start_child, Id, Why, Started}
+            end;
+        Error -> {start_spec, Error}
     end.
 
 %% Free the name before exiting, so the caller can start the supervisor again
@@ -279,7 +302,13 @@ start_children([ChildSpec | Rest], Acc) ->
 %% {ok, Pid}, {ok, undefined} for ignore, or {error, Reason}. A thrown value
 %% is the start function's return value; an exception is
 %% {error, {'EXIT', Reason}}; any other value is {error, Value}.
-do_start_child({Mod, Fun, Args}) ->
+do_start_child(MFA) ->
+    case call_child_start(MFA) of
+        {ok, Pid, _Info} -> {ok, Pid};
+        Result -> Result
+    end.
+
+call_child_start({Mod, Fun, Args}) ->
     Result = try
                  apply(Mod, Fun, Args)
              catch
@@ -290,7 +319,7 @@ do_start_child({Mod, Fun, Args}) ->
     start_result(Result).
 
 start_result({ok, Pid}) when is_pid(Pid) -> {ok, Pid};
-start_result({ok, Pid, _Info}) when is_pid(Pid) -> {ok, Pid};
+start_result({ok, Pid, _Info} = Result) when is_pid(Pid) -> Result;
 start_result(ignore) -> {ok, undefined};
 start_result({error, _Reason} = Error) -> Error;
 start_result(Other) -> {error, Other}.
@@ -330,8 +359,91 @@ supervisor_loop(Parent, Strategy, MaxR, MaxT, RestartLog, Children) ->
                 _ ->
                     supervisor_loop(Parent, Strategy, MaxR, MaxT, RestartLog, Children)
             end;
+        {'$gen_call', From, Request} ->
+            case Request of
+                {start_child, _} -> gen_server:reply(From, {error, unsupported});
+                {terminate_child, _} -> gen_server:reply(From, {error, unsupported});
+                which_children -> gen_server:reply(From, {error, unsupported});
+                _ -> ok
+            end,
+            supervisor_loop(Parent, Strategy, MaxR, MaxT, RestartLog, Children);
         _Other ->
             supervisor_loop(Parent, Strategy, MaxR, MaxT, RestartLog, Children)
+    end.
+
+dynamic_loop(Parent, Template, Children) ->
+    receive
+        {'EXIT', Parent, Reason} ->
+            terminate_dynamic_children(Template, Children),
+            exit_supervisor(Reason);
+        {'EXIT', Pid, _Reason} ->
+            dynamic_loop(Parent, Template, maps:remove(Pid, Children));
+        {'$gen_call', From, Request} ->
+            {Reply, Next} = dynamic_request(Request, Template, Children),
+            gen_server:reply(From, Reply),
+            dynamic_loop(Parent, Template, Next);
+        _Other ->
+            dynamic_loop(Parent, Template, Children)
+    end.
+
+dynamic_request({start_child, ExtraArgs}, {_, {M, F, Args}, _, _, _, _}, Children) ->
+    Result = call_child_start({M, F, Args ++ ExtraArgs}),
+    case Result of
+        {ok, Pid} when is_pid(Pid) -> {Result, Children#{Pid => true}};
+        {ok, Pid, _} -> {Result, Children#{Pid => true}};
+        _ -> {Result, Children}
+    end;
+dynamic_request({terminate_child, Pid}, Template, Children) when is_pid(Pid) ->
+    case maps:is_key(Pid, Children) of
+        true ->
+            terminate_child({undefined, Pid, Template}),
+            {ok, maps:remove(Pid, Children)};
+        false ->
+            case erlang:is_process_alive(Pid) of
+                true -> {{error, not_found}, Children};
+                false -> {ok, Children}
+            end
+    end;
+dynamic_request({terminate_child, _Id}, _Template, Children) ->
+    {{error, simple_one_for_one}, Children};
+dynamic_request(which_children, {_, _, _, _, Type, Modules}, Children) ->
+    {[{undefined, Pid, Type, Modules} || Pid <- maps:keys(Children)], Children};
+dynamic_request(_Request, _Template, Children) ->
+    {{error, unsupported}, Children}.
+
+%% OTP gives all dynamic children the same shutdown window. Waiting for one
+%% before signalling the next can deadlock children doing coordinated cleanup.
+terminate_dynamic_children(_, Children) when map_size(Children) =:= 0 -> ok;
+terminate_dynamic_children({_, _, temporary, Shutdown, _, _}, Children) ->
+    Signal = case Shutdown of brutal_kill -> kill; _ -> shutdown end,
+    Pending = maps:fold(fun(Pid, _, Acc) ->
+        Ref = monitor(process, Pid),
+        exit(Pid, Signal),
+        Acc#{Ref => Pid}
+    end, #{}, Children),
+    case Shutdown of
+        brutal_kill -> await_dynamic_shutdown(Pending, killed, undefined);
+        infinity -> await_dynamic_shutdown(Pending, shutdown, undefined);
+        Time ->
+            %% The message timer accepts finite delays beyond receive's range.
+            Timer = erlang:start_timer(Time, self(), kill_dynamic_children),
+            await_dynamic_shutdown(Pending, shutdown, Timer)
+    end.
+
+await_dynamic_shutdown(Pending, _, Timer) when map_size(Pending) =:= 0 ->
+    %% The supervisor exits next, so a queued timeout cannot affect another call.
+    case Timer of
+        undefined -> ok;
+        _ -> erlang:cancel_timer(Timer), ok
+    end;
+await_dynamic_shutdown(Pending, Expected, Timer) ->
+    receive
+        {'DOWN', Ref, process, Pid, Reason} when is_map_key(Ref, Pending) ->
+            report_shutdown(Pid, shutdown_result(unlink_flush(Pid, Reason), Expected, temporary)),
+            await_dynamic_shutdown(maps:remove(Ref, Pending), Expected, Timer);
+        {timeout, Timer, kill_dynamic_children} when is_reference(Timer) ->
+            maps:foreach(fun(_, Pid) -> exit(Pid, kill) end, Pending),
+            await_dynamic_shutdown(Pending, Expected, undefined)
     end.
 
 %% Keep only restart entries within the last MaxT seconds.
@@ -405,6 +517,9 @@ replace_child(Id, NewPid, ChildSpec, [Child | Rest]) ->
 %% a shutdown as a crash.
 stop_supervisor(Reason, Children) ->
     terminate_children(Children),
+    exit_supervisor(Reason).
+
+exit_supervisor(Reason) ->
     case is_shutdown(Reason) of
         true -> ok;
         false -> error_logger:error_msg("Supervisor ~p terminating: ~p~n", [self(), Reason])
@@ -418,15 +533,13 @@ terminate_children(Children) ->
 
 terminate_child({Id, Pid, ChildSpec}) when is_pid(Pid) ->
     {_Id, _MFA, Restart, Shutdown, _Type, _Modules} = ChildSpec,
-    case shutdown(Pid, Shutdown, Restart) of
-        ok ->
-            ok;
-        {error, Reason} ->
-            error_logger:error_msg("Supervisor: ~p stopped with ~p when shut down~n",
-                                   [Id, Reason])
-    end;
+    report_shutdown(Id, shutdown(Pid, Shutdown, Restart));
 terminate_child(_NotRunning) ->
     ok.
+
+report_shutdown(_Id, ok) -> ok;
+report_shutdown(Id, {error, Reason}) ->
+    error_logger:error_msg("Supervisor: ~p stopped with ~p when shut down~n", [Id, Reason]).
 
 %% Stop a child by its shutdown setting, as OTP does: brutal_kill kills it;
 %% a time in milliseconds, or infinity, sends it shutdown and kills it if it
