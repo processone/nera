@@ -464,19 +464,6 @@ call(ServerRef, Request, Timeout, Args) ->
     end,
     call_pid(Pid, Request, Timeout, Args).
 
-call_pid(Pid, Request, infinity, Args) ->
-    Ref = monitor(process, Pid),
-    %% A callback can build a five-tuple on its tag. Keep the tag distinct
-    %% from the reference that demonitor/2 uses to flush such tuples.
-    Tag = make_ref(),
-    Pid ! {'$gen_call', {self(), Tag}, Request},
-    receive
-        {Tag, Reply} ->
-            erlang:demonitor(Ref, [flush]),
-            Reply;
-        {'DOWN', Ref, process, _Pid, Reason} ->
-            exit({Reason, {?MODULE, call, Args}})
-    end;
 call_pid(Pid, _Request, Timeout, Args)
   when Pid =:= self(), is_integer(Timeout), Timeout >= 0, Timeout =< 16#ffffffff ->
     exit({calling_self, {?MODULE, call, Args}});
@@ -500,8 +487,27 @@ call_pid(Pid, Request, Timeout, Args)
             exit({timeout, {?MODULE, call, Args}})
         end
     end;
-call_pid(_Pid, _Request, _Timeout, _Args) ->
-    error(timeout_value).
+call_pid(Pid, Request, Timeout, Args) ->
+    %% Keep the old receive's error precedence for invalid timeouts: an
+    %% already queued DOWN wins over timeout_value, without a reply alias.
+    call_without_alias(Pid, Request, Timeout, Args).
+
+call_without_alias(Pid, Request, Timeout, Args) ->
+    Ref = monitor(process, Pid),
+    %% A callback can build a five-tuple on its tag. Keep the tag distinct
+    %% from the reference that demonitor/2 uses to flush such tuples.
+    Tag = make_ref(),
+    Pid ! {'$gen_call', {self(), Tag}, Request},
+    receive
+        {Tag, Reply} ->
+            erlang:demonitor(Ref, [flush]),
+            Reply;
+        {'DOWN', Ref, process, _Pid, Reason} ->
+            exit({Reason, {?MODULE, call, Args}})
+    after Timeout ->
+        erlang:demonitor(Ref, [flush]),
+        exit({timeout, {?MODULE, call, Args}})
+    end.
 
 %% cast/2 — asynchronous message.
 cast(ServerRef, Msg) ->

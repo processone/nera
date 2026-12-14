@@ -2215,15 +2215,41 @@ mod tests {
     }
 
     #[test]
-    fn local_alias_caller_exit_cleans_the_live_servers_monitor() {
+    fn local_alias_caller_exit_rejects_a_prepared_reply_and_removes_both_records() {
+        use crate::ffi::process::send_alias;
+        use crate::message::{ImmediateTerm, MessageFragment};
+        use crate::process::ProcessContext;
+        use std::sync::mpsc::channel;
+
         with_alias_processes(|handle, owner, peer| {
             let peer_pid = peer.lock().id;
             let mut caller = owner.lock_for_runtime();
-            let mut ctx = crate::process::ProcessContext::new(caller.id);
+            let mut ctx = ProcessContext::new(caller.id);
             let (_, id, _) = install_reply_alias(&mut ctx, &mut caller, handle, peer_pid);
             assert_eq!(peer.monitored_by(), [caller.id]);
-            caller.publish_exit(&handle.timer_wheel, &handle.process_table);
-            assert_eq!(handle.process_table.reply_alias_owner(id), None);
+            let (resolved, at_copy) = channel();
+            let (finish_copy, copy_allowed) = channel();
+            let guard_wait = Duration::from_secs(5);
+            thread::scope(|scope| {
+                scope.spawn(move || {
+                    let mut sender = ProcessContext::new(peer_pid);
+                    sender.runtime = handle;
+                    // SAFETY: this thread owns its context; the scheduler is
+                    // live and the reply payload is immediate.
+                    unsafe {
+                        send_alias(&mut sender, id, || {
+                            resolved.send(()).unwrap();
+                            copy_allowed.recv_timeout(guard_wait).unwrap();
+                            MessageFragment::Immediate(ImmediateTerm::new(ErlTerm::atom(crate::atom_table::ATOM_OK)))
+                        });
+                    }
+                });
+                at_copy.recv_timeout(guard_wait).unwrap();
+                caller.publish_exit(&handle.timer_wheel, &handle.process_table);
+                finish_copy.send(()).unwrap();
+            });
+            assert!(owner.inbox.is_empty());
+            assert_eq!(handle.process_table.active_reply_aliases(), 0);
             assert!(caller.otp.monitors_outgoing.is_empty());
             assert!(peer.monitored_by().is_empty());
             assert_ne!(peer.published_status(), ASTATUS_EXITED);

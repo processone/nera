@@ -746,6 +746,11 @@ The printable list regressions `io_format_printable_list` and
 | `error_logger_format.erl` | Exact message bodies on stderr for Unicode, dynamic integer fields, float precision, term depth, ignored arguments and invalid formats; checked against OTP 29 | 4 |
 | `error_logger_map_format.erl` | `info_msg`, `warning_msg`, `error_msg` and `io:format` print the same order and separators for short maps with built-in atom and integer keys; also run on BEAM | 4 output bodies |
 
+`python3 scripts/test-timed-call-poll.py` runs the compiled timeout branch
+with a reply admitted just before revocation. A disposable instrumented
+runtime controls the interleaving, and a second native build with only the
+final receive removed must fail. Run it after building the release compiler.
+
 Run the log map regression on native Nera and OTP 29. On BEAM, flush the
 logger and compare the four message bodies with the fixture's expectations,
 without comparing report headers:

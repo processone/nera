@@ -69,6 +69,8 @@ server_down(Target) ->
     DeadRef = monitor(process, Target, [{alias, demonitor}]),
     down(Target, DeadRef, noproc),
     ignored = (DeadRef ! ignored),
+    {'EXIT', {noproc, {gen_server, call, [Target, ping, invalid]}}} =
+        (catch gen_server:call(Target, ping, invalid)),
     {messages, []} = process_info(self(), messages).
 
 down(Target, Ref, Reason) ->

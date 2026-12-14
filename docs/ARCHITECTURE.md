@@ -338,13 +338,15 @@ Sender Process                          Receiver ProcessEntry
 - **SendDirect fusion**: IR pass `fuse_make_tuple_send` detects `MakeTuple(msg, elems) + Send(result, pid, msg)` where `msg` is single-use, fuses into `SendDirect(result, pid, elems)`. Codegen emits `nera_rt_send_tuple` which constructs the tuple directly on the receiver's heap without sender heap allocation
 - **Worker drain**: Before running a process, the worker drains the lock-free inbox into the process mailbox
 - **Self-send safety**: Detects `self_pid == target_pid` and pushes directly via `ctx.mailbox_ptr`, avoiding deadlock
-- **Ordering guarantee**: All message delivery (regular, EXIT, DOWN) goes through the inbox to preserve FIFO
+- **Local alias send**: an ordinary reference can name a live `monitor(process, Pid, [{alias, demonitor}])` route. `!` and `erlang:send/2,3` share a checked inbox append serialized with route removal; copying and waking happen outside the gate. Inactive references drop sends without changing their return values.
+- **Final call poll**: after removing the alias, the caller transfers a marked inbox prefix in FIFO order. Exit signals keep their mailbox provenance and remain hidden until scheduler processing; active TCP work in this prefix is bounded to one read step per notification.
+- **Ordering guarantee**: the direct-to-heap path cannot overtake the same sender's earlier inbox push. Alias sends and `DOWN` use the inbox, so a server's accepted reply reaches the caller ahead of its subsequent `DOWN`.
 
 ### Selective Receive
 
 Three-BIF protocol with O(1) tombstone-based removal:
 
-1. `receive_peek` — reset scan cursor, get first live candidate (skipping tombstones); this is the suspend point
+1. `receive_peek` — reset scan cursor, get first visible candidate (skipping tombstones and unresolved exit signals); this is the suspend point
 2. `receive_next` — advance scan cursor past non-matching message (skipping tombstones)
 3. `receive_accept` — write a tombstone sentinel at the matched slot (O(1), no shifting)
 

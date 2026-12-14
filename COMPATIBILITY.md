@@ -71,6 +71,7 @@ cargo build --release --locked -p nera
 NERA_SCHEDULERS=1 ./target/release/nera test gen_server_stop_and_timeout -j 1 --timeout 30
 ./target/release/nera test local_monitor_alias -j 1 --timeout 30
 cargo test --locked -p nera-runtime --lib local_alias
+python3 scripts/test-timed-call-poll.py
 beam_dir=$(mktemp -d)
 erlc -Wall -o "$beam_dir" tests/gen_server_stop_and_timeout.erl
 erl -noshell -pa "$beam_dir" -eval 'ok = gen_server_stop_and_timeout:test(), halt().'

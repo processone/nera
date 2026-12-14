@@ -1395,7 +1395,7 @@ unsafe fn gather_process_info_snapshot(
         let mailbox = unsafe { (*ctx).mailbox_ptr };
         let (msgs, mlen) = if !mailbox.is_null() {
             let mb = unsafe { &*mailbox };
-            (mb.messages().collect::<Vec<_>>(), mb.len())
+            (mb.messages().collect::<Vec<_>>(), mb.visible_len())
         } else {
             (Vec::new(), 0)
         };
@@ -1547,7 +1547,7 @@ fn snapshot_remote_process(
         group_leader: proc.id,
         low_priority: proc.otp.low_priority,
         registered_name: proc.otp.registered_name,
-        message_queue_len: proc.mailbox.len(),
+        message_queue_len: proc.mailbox.visible_len(),
         messages,
         links: proc.otp.links.iter().copied().collect(),
         monitors: proc.otp.monitors_outgoing.values().map(|monitor| monitor.object).collect(),
