@@ -27,6 +27,8 @@ All notable milestones for the nera project are documented in this file.
   using Windows PowerShell to create the archive.
 - On Windows, closing a TCP socket completes a waiting passive line read with
   `{error, closed}`, even when the peer leaves its end open.
+- On Windows, `nera deps get` links local path dependencies with directory
+  junctions on NTFS. Developer Mode and administrator rights are not required.
 
 ## 0.1.1 — experimental maintenance candidate
 

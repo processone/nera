@@ -1,0 +1,6 @@
+[project]
+name = "path_dep_app"
+entry = "path_dep_app:start"
+
+[deps]
+path_dep_lib = { path = "../local library" }

@@ -68,7 +68,9 @@ utils = { path = "../shared_utils" }
 
 1. **hex.pm** — `jsx = "3.1.0"` downloads from `repo.hex.pm/tarballs/`
 2. **git** — `{ git = "...", tag/branch/rev = "..." }` cloned via `git` CLI
-3. **path** — `{ path = "../shared_utils" }` symlinked into `.nera/deps/`
+3. **path** — `{ path = "../shared_utils" }` linked into `.nera/deps/` with a
+   Unix symlink or a [Windows directory junction](WINDOWS_CROSS_COMPILE.md#local-path-dependencies)
+   for local drives. Builds read the original dependency directory.
 
 **Build integration:** `nera build` auto-discovers `.nera/deps/` when a
 `nera.toml` exists. Each subdirectory is scanned as an OTP application
