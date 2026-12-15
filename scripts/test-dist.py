@@ -82,7 +82,10 @@ start() ->
             if installed_runtime is not None:
                 assert linked_runtime.samefile(installed_runtime), f"expected packaged runtime, linked {linked_runtime}"
             else:
-                assert cache.resolve() in linked_runtime.parents, f"expected extracted runtime, linked {linked_runtime}"
+                # Windows can report the same directory with short and extended paths.
+                assert any(parent.samefile(cache) for parent in linked_runtime.parents), (
+                    f"expected extracted runtime, linked {linked_runtime}"
+                )
             result = subprocess.run([executable], cwd=work, env=env, check=True,
                                     capture_output=True, text=True, timeout=30)
             assert result.stdout == "installed preview ok\n", result
