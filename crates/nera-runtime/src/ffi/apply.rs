@@ -466,6 +466,7 @@ pub(super) unsafe fn apply_impl(
         (Some("nera_internal"), Some("try_process_info"), 2) => Some(nera_rt_try_process_info(ctx, arg_terms[0], arg_terms[1])),
         (Some("nera_internal"), Some("format_crash_term"), 1) => Some(nera_rt_format_crash_term(ctx, arg_terms[0])),
         (Some("nera_internal"), Some("expose_call_replies"), 0) => Some(nera_rt_expose_call_replies(ctx)),
+        (Some("nera_internal"), Some("json_object_map"), 1) => Some(nera_rt_json_object_map(ctx, arg_terms[0])),
         (Some("erlang"), Some("hibernate"), 3) => Some(nera_rt_hibernate(ctx, arg_terms[0], arg_terms[1], arg_terms[2])),
         (Some("erlang"), Some("spawn_opt"), 2) => Some(nera_rt_spawn_opt_closure(ctx, arg_terms[0], arg_terms[1])),
         (Some("erlang"), Some("spawn_opt"), 4) => Some(nera_rt_spawn_opt(ctx, arg_terms[0], arg_terms[1], arg_terms[2], arg_terms[3])),
