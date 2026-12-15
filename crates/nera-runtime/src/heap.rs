@@ -12,7 +12,7 @@
 use crate::binary::BinaryData;
 use bumpalo::Bump;
 use std::alloc::Layout;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{btree_map::Entry, BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -246,30 +246,17 @@ pub struct ProcessHeap {
     max_minor_gcs: u32,
     /// Maximum heap size in words. 0 = no limit (default).
     max_heap_size: usize,
-    /// Off-heap backing stores for reference-counted binaries.
-    ///
-    /// This Vec is the **sole Rust owner** of all `Arc<BinaryData>` backing stores
-    /// referenced by refc binary descriptors on this heap. On-heap descriptors
-    /// store a raw pointer obtained via `Arc::as_ptr()`; those raw pointers
-    /// are only valid as long as the corresponding Arc exists here.
-    ///
-    /// Invariants:
-    /// - Minor GC retains old-generation backing stores without traversing
-    ///   old terms; major GC drops those no longer reachable.
-    /// - Message send clones Arcs into the `MessageFragment` before any GC can
-    ///   run, so in-flight messages always keep their backing stores alive.
-    /// - The bump arena does not call `Drop`, so this Vec is the only mechanism
-    ///   that ensures the backing data is freed when no longer needed.
-    refc_binaries: Vec<Arc<BinaryData>>,
+    /// One retained Arc per backing address. Heap descriptors hold the raw
+    /// pointer, not an Arc of their own: bump storage does not run Drop.
+    /// An ETS projection may rely on a borrowed snapshot. Full GC must retain
+    /// any backing it copies out before releasing that snapshot.
+    refc_binaries: BTreeMap<u64, BinaryOwner>,
     /// Backing stores referenced by promoted descriptors. Minor GC skips old
     /// container contents, so these owners must survive until major GC traces
     /// the whole heap again. Young garbage can still be swept immediately.
     old_refc_ptrs: HashSet<u64>,
-    /// Count of unique Arc<BinaryData> raw addresses, used for vheap accounting.
-    /// Only charge `REFC_BINARY_VHEAP_OVERHEAD` once per unique backing store.
-    refc_unique_count: usize,
-    /// Sum of byte-lengths of all refc binaries currently tracked by this
-    /// process (in `refc_binaries`).  Approximates off-heap memory pressure.
+    /// One charge per retained backing after GC, plus a charge per descriptor
+    /// allocated or adopted since GC.
     binary_vheap_size: usize,
     /// GC triggers when `binary_vheap_size >= binary_vheap_threshold`.
     binary_vheap_threshold: usize,
@@ -285,6 +272,13 @@ pub struct ProcessHeap {
     /// Current inline allocation chunk size in words. Starts small (64 words
     /// = 512 bytes) and doubles on each refill up to 512 words (4 KiB).
     inline_chunk_words: usize,
+}
+
+struct BinaryOwner {
+    backing: Arc<BinaryData>,
+    // The old owner list retained all entries for a live backing, even if
+    // only one descriptor was reachable. The next threshold still counts them.
+    legacy_entries: usize,
 }
 
 struct BorrowedHeap {
@@ -406,9 +400,8 @@ impl ProcessHeap {
             minor_gc_count: 0,
             max_minor_gcs: DEFAULT_MAX_MINOR_GCS,
             max_heap_size: 0,
-            refc_binaries: Vec::new(),
+            refc_binaries: BTreeMap::new(),
             old_refc_ptrs: HashSet::new(),
-            refc_unique_count: 0,
             binary_vheap_size: 0,
             binary_vheap_threshold: DEFAULT_BINARY_VHEAP_THRESHOLD,
             borrowed_heaps: BTreeMap::new(),
@@ -435,9 +428,8 @@ impl ProcessHeap {
             minor_gc_count: 0,
             max_minor_gcs: DEFAULT_MAX_MINOR_GCS,
             max_heap_size: 0,
-            refc_binaries: Vec::new(),
+            refc_binaries: BTreeMap::new(),
             old_refc_ptrs: HashSet::new(),
-            refc_unique_count: 0,
             binary_vheap_size: 0,
             binary_vheap_threshold: DEFAULT_BINARY_VHEAP_THRESHOLD,
             borrowed_heaps: BTreeMap::new(),
@@ -587,7 +579,7 @@ impl ProcessHeap {
     ///
     /// `offset` and `len` select a window into the backing bytes.
     /// Invalid windows panic before allocation.
-    /// The `Arc` is pushed into `self.refc_binaries` to anchor ownership.
+    /// The heap retains the backing because the descriptor holds only a raw pointer.
     pub fn alloc_refc_binary_from_arc(
         &mut self,
         data: Arc<BinaryData>,
@@ -625,7 +617,23 @@ impl ProcessHeap {
     #[inline]
     pub(crate) fn retain_refc_binary(&mut self, data: Arc<BinaryData>) {
         self.binary_vheap_size += REFC_BINARY_VHEAP_OVERHEAD;
-        self.refc_binaries.push(data);
+        self.merge_refc_owner(BinaryOwner {
+            backing: data,
+            legacy_entries: 1,
+        });
+    }
+
+    #[inline]
+    fn merge_refc_owner(&mut self, owner: BinaryOwner) {
+        let address = Arc::as_ptr(&owner.backing) as u64;
+        match self.refc_binaries.entry(address) {
+            Entry::Vacant(slot) => {
+                slot.insert(owner);
+            }
+            Entry::Occupied(mut slot) => {
+                slot.get_mut().legacy_entries += owner.legacy_entries;
+            }
+        }
     }
 
     /// Retain a snapshot whose marked pointers all lead into this immutable,
@@ -636,7 +644,7 @@ impl ProcessHeap {
         range: Range<usize>,
         bytes: usize,
     ) {
-        if let std::collections::btree_map::Entry::Vacant(entry) = self.borrowed_heaps.entry(range.start) {
+        if let Entry::Vacant(entry) = self.borrowed_heaps.entry(range.start) {
             entry.insert(BorrowedHeap { end: range.end, bytes, _owner: owner });
             self.borrowed_heap_bytes = self.borrowed_heap_bytes.saturating_add(bytes);
         }
@@ -645,6 +653,11 @@ impl ProcessHeap {
     #[cfg(test)]
     pub(crate) fn refc_binary_count(&self) -> usize {
         self.refc_binaries.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn binary_vheap_threshold(&self) -> usize {
+        self.binary_vheap_threshold
     }
 
     #[cfg(test)]
@@ -685,7 +698,13 @@ impl ProcessHeap {
         self.young.adopt_chunks(fragment.young);
         self.young_bytes_allocated += fragment.young_bytes_allocated;
         self.binary_vheap_size += fragment.binary_vheap_size;
-        self.refc_binaries.extend(fragment.refc_binaries);
+        if self.refc_binaries.is_empty() {
+            self.refc_binaries = fragment.refc_binaries;
+        } else {
+            for owner in fragment.refc_binaries.into_values() {
+                self.merge_refc_owner(owner);
+            }
+        }
     }
 
     /// Allocate a map from interleaved key-value pairs.
@@ -915,9 +934,8 @@ impl ProcessHeap {
         // Descriptors copied by a minor GC are now old. Previously promoted
         // descriptors may be hidden inside untraversed old containers.
         self.old_refc_ptrs.extend(live_refc_ptrs);
-        self.refc_binaries.retain(|arc| {
-            self.old_refc_ptrs.contains(&(Arc::as_ptr(arc) as u64))
-        });
+        self.refc_binaries
+            .retain(|address, _| self.old_refc_ptrs.contains(address));
         self.update_binary_vheap();
     }
 
@@ -957,12 +975,16 @@ impl ProcessHeap {
         if !self.borrowed_heaps.is_empty() && !live_refc_ptrs.is_empty() {
             // A projection can expose an unmarked ETS binary. Its descriptor
             // was copied, but its backing still needs a process-owned Arc.
-            let owned: HashSet<_> = self.refc_binaries.iter()
-                .map(|arc| Arc::as_ptr(arc) as u64)
-                .collect();
-            for &ptr in live_refc_ptrs.difference(&owned) {
-                // SAFETY: the borrowed heaps still own the backing stores.
-                self.refc_binaries.push(unsafe { clone_arc_from_raw(ptr) });
+            for &address in &live_refc_ptrs {
+                if let Entry::Vacant(slot) = self.refc_binaries.entry(address) {
+                    // SAFETY: the still-retained borrowed snapshots own any live
+                    // backing that has no process owner after the full trace.
+                    let backing = unsafe { clone_arc_from_raw(address) };
+                    slot.insert(BinaryOwner {
+                        backing,
+                        legacy_entries: 1,
+                    });
+                }
             }
         }
         self.old_refc_ptrs = live_refc_ptrs;
@@ -987,39 +1009,20 @@ impl ProcessHeap {
     /// Sweep stale refc binaries: retain only those whose raw pointer was
     /// seen during the live-data copy phase.
     fn sweep_refc_binaries(&mut self, live_refc_ptrs: &HashSet<u64>) {
-        if !self.refc_binaries.is_empty() {
-            self.refc_binaries.retain(|arc| {
-                let raw_ptr = Arc::as_ptr(arc) as u64;
-                live_refc_ptrs.contains(&raw_ptr)
-            });
-        }
+        self.refc_binaries
+            .retain(|address, _| live_refc_ptrs.contains(address));
     }
 
-    /// Recalculate binary virtual heap from surviving Arcs and adapt threshold.
-    ///
-    /// Uses **unique** Arc count for the live vheap size (the actual off-heap
-    /// pressure), but sets the threshold high enough to accommodate the total
-    /// descriptor count growing back to its pre-GC level without re-triggering.
-    /// This prevents pathological GC cycling when a process accumulates many
-    /// descriptors to the same shared refc binary (e.g., 100K messages all
-    /// referencing the same 10KB binary).
+    /// Reset live pressure by distinct backing while preserving the previous
+    /// threshold policy, which counted all legacy entries for each survivor.
     fn update_binary_vheap(&mut self) {
-        let total = self.refc_binaries.len();
-        let unique = if total <= 1 {
-            total
-        } else {
-            let mut seen = HashSet::with_capacity(total.min(256));
-            for arc in &self.refc_binaries {
-                seen.insert(Arc::as_ptr(arc) as usize);
-            }
-            seen.len()
-        };
-        self.refc_unique_count = unique;
-        // Live vheap is based on unique Arcs (actual off-heap pressure).
-        let unique_vheap = unique * REFC_BINARY_VHEAP_OVERHEAD;
-        // Threshold must tolerate total descriptors re-accumulating.
-        let total_vheap = total * REFC_BINARY_VHEAP_OVERHEAD;
-        self.binary_vheap_size = unique_vheap;
+        let legacy_entries: usize = self
+            .refc_binaries
+            .values()
+            .map(|owner| owner.legacy_entries)
+            .sum();
+        self.binary_vheap_size = self.refc_binaries.len() * REFC_BINARY_VHEAP_OVERHEAD;
+        let total_vheap = legacy_entries * REFC_BINARY_VHEAP_OVERHEAD;
         self.binary_vheap_threshold = std::cmp::max(
             total_vheap.saturating_mul(2),
             DEFAULT_BINARY_VHEAP_THRESHOLD,
@@ -1506,6 +1509,55 @@ mod tests {
         assert_eq!(weak.strong_count(), 1);
         drop(target);
         assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn fragment_adoption_merges_legacy_entries_for_an_already_owned_backing() {
+        let mut sender = ProcessHeap::new();
+        let mut receiver = ProcessHeap::new();
+        let bytes: Vec<u8> = (0..200).collect();
+        let shared = Arc::new(BinaryData::new(bytes.clone()));
+        let weak = Arc::downgrade(&shared);
+        let existing = receiver.alloc_refc_binary_from_arc(shared.clone(), 10, 100);
+        let mut slices = Vec::new();
+        for _ in 0..1799 {
+            slices.push(sender.alloc_refc_binary_from_arc(shared.clone(), 90, 100));
+        }
+        drop(shared);
+        let distinct = Arc::new(BinaryData::new(bytes.clone()));
+        let distinct_weak = Arc::downgrade(&distinct);
+        slices.push(sender.alloc_refc_binary_from_arc(distinct, 0, 100));
+        let message = sender.alloc_tuple(&slices);
+        let mut fragment = FragmentHeap::new_with_capacity(1);
+        // SAFETY: the sender owns the complete message during the copy.
+        let message = fragment.copy_term(unsafe { message.borrow(&sender) });
+        drop(sender);
+        assert_eq!(weak.strong_count(), 2, "one owner in each of fragment and receiver");
+        assert_eq!(distinct_weak.strong_count(), 1);
+
+        receiver.adopt_fragment(fragment);
+        assert_eq!(weak.strong_count(), 1);
+        assert_eq!(distinct_weak.strong_count(), 1);
+        assert_eq!(receiver.binary_vheap_size, 144_080); // 1 receiver + 1,800 fragment descriptors.
+        let mut roots = [message, existing];
+        // SAFETY: both roots now belong to the receiver and no others are used after GC.
+        unsafe { receiver.collect_full(&mut roots) };
+        assert_eq!(receiver.binary_vheap_size, 160);
+        assert_eq!(receiver.binary_vheap_threshold, 288_160);
+        // SAFETY: the receiver owns the relocated message and both backings.
+        unsafe {
+            let tuple = roots[0].as_boxed_ptr().unwrap();
+            let first = ErlTerm(*tuple.add(1));
+            let last = ErlTerm(*tuple.add(1800));
+            assert_eq!(first.borrow(&receiver).binary_bytes(), Some(&bytes[90..190]));
+            assert_eq!(last.borrow(&receiver).binary_bytes(), Some(&bytes[..100]));
+            receiver.collect_full(&mut roots[1..]);
+            assert_eq!(roots[1].borrow(&receiver).binary_bytes(), Some(&bytes[10..110]));
+        }
+        assert_eq!(distinct_weak.strong_count(), 0);
+        assert_eq!(weak.strong_count(), 1);
+        assert_eq!(receiver.binary_vheap_size, 80);
+        assert_eq!(receiver.binary_vheap_threshold, 288_000);
     }
 
     #[test]
@@ -2301,29 +2353,21 @@ mod tests {
     #[test]
     fn gc_preserves_multiple_descriptors_sharing_one_arc() {
         let mut heap = ProcessHeap::new();
-        let data: Vec<u8> = (0..200).collect();
-        let arc = Arc::new(BinaryData::new(data));
-
-        // Two sub-binaries sharing the same Arc
+        let bytes: Vec<u8> = (0..200).collect();
+        let arc = Arc::new(BinaryData::new(bytes.clone()));
+        let backing = Arc::downgrade(&arc);
         let sub1 = heap.alloc_refc_binary_from_arc(arc.clone(), 0, 100);
-        let sub2 = heap.alloc_refc_binary_from_arc(arc.clone(), 100, 100);
-        assert_eq!(heap.refc_binaries.len(), 2);
-        // arc (original) + 2 in heap + sub1/sub2 clones passed in = 3 total
-        // Actually: arc (local) + heap[0] + heap[1] = 3
-        assert_eq!(Arc::strong_count(&arc), 3);
+        let sub2 = heap.alloc_refc_binary_from_arc(arc, 100, 100);
+        assert_eq!(backing.strong_count(), 1);
 
         let mut roots = [sub1, sub2];
+        // SAFETY: both initialized slices belong to the heap and are its only live terms.
         unsafe { heap.collect(&mut roots) };
-
-        // Both should survive GC
-        assert_eq!(heap.refc_binaries.len(), 2);
+        assert_eq!(backing.strong_count(), 1);
+        // SAFETY: both GC-updated roots still belong to this heap.
         unsafe {
-            let bytes1 = roots[0].refc_binary_bytes().unwrap();
-            assert_eq!(bytes1[0], 0);
-            assert_eq!(bytes1[99], 99);
-            let bytes2 = roots[1].refc_binary_bytes().unwrap();
-            assert_eq!(bytes2[0], 100);
-            assert_eq!(bytes2[99], 199);
+            assert_eq!(roots[0].borrow(&heap).binary_bytes(), Some(&bytes[..100]));
+            assert_eq!(roots[1].borrow(&heap).binary_bytes(), Some(&bytes[100..]));
         }
     }
 
@@ -2426,43 +2470,61 @@ mod tests {
 
     #[test]
     fn binary_vheap_dedup_same_arc() {
-        // Allocate the SAME Arc multiple times (e.g., receiving 100K messages
-        // all referencing the same binary). After GC, update_binary_vheap
-        // should count only 1 unique Arc, not N descriptors.
         let mut heap = ProcessHeap::new();
-        let shared_data = Arc::new(BinaryData::new(vec![0u8; 10240]));
+        let bytes: Vec<u8> = (0..200).collect();
+        let shared = Arc::new(BinaryData::new(bytes.clone()));
+        let equal_but_distinct = Arc::new(BinaryData::new(bytes.clone()));
+        let shared_weak = Arc::downgrade(&shared);
+        let distinct_weak = Arc::downgrade(&equal_but_distinct);
+        let slice = heap.alloc_refc_binary_from_arc(shared.clone(), 10, 160);
+        heap.alloc_refc_binary_from_arc(equal_but_distinct, 10, 160);
+        let mut roots = [heap.alloc_tuple(&[slice])];
+        assert_eq!(distinct_weak.strong_count(), 1, "equal bytes are not shared identity");
 
-        // Create 100 descriptors all pointing to the same Arc.
-        let n = 100;
-        let mut terms = Vec::new();
-        for _ in 0..n {
-            let term = heap.alloc_refc_binary_from_arc(shared_data.clone(), 0, 10240);
-            terms.push(term);
+        // Isolate binary pressure from the young word limit.
+        heap.gc_threshold = usize::MAX;
+        for _ in 2..3276 {
+            heap.alloc_refc_binary_from_arc(shared.clone(), 10, 160);
         }
-        assert_eq!(heap.refc_binaries.len(), n);
-        // Per-alloc charging counts each descriptor.
-        assert_eq!(heap.binary_vheap_size, n * REFC_BINARY_VHEAP_OVERHEAD);
+        assert_eq!(shared_weak.strong_count(), 2);
+        assert_eq!(heap.binary_vheap_size, 262_080);
+        assert!(!heap.needs_gc());
+        heap.alloc_refc_binary_from_arc(shared.clone(), 10, 160);
+        assert_eq!(heap.binary_vheap_size, 262_160);
+        assert!(heap.needs_gc());
+        assert!(!heap.needs_major_gc());
 
-        // GC with all terms as roots — everything survives.
-        unsafe { heap.collect(&mut terms) };
-        assert_eq!(heap.refc_binaries.len(), n);
+        // SAFETY: the tuple is the only term needed after collection and belongs to this heap.
+        unsafe { heap.collect(&mut roots) };
+        assert_eq!(distinct_weak.strong_count(), 0);
+        assert_eq!(heap.binary_vheap_size, 80);
+        assert_eq!(heap.binary_vheap_threshold, 524_160); // 3,276 surviving legacy entries × 160.
+        assert!(!heap.needs_gc());
 
-        // After GC, update_binary_vheap should have deduped: only 1 unique Arc.
-        assert_eq!(heap.refc_unique_count, 1);
-        assert_eq!(heap.binary_vheap_size, REFC_BINARY_VHEAP_OVERHEAD);
-
-        // Threshold should tolerate N descriptors re-accumulating.
-        assert!(heap.binary_vheap_threshold >= n * REFC_BINARY_VHEAP_OVERHEAD * 2,
-            "threshold ({}) should be >= 2 * total descriptors * overhead ({})",
-            heap.binary_vheap_threshold, n * REFC_BINARY_VHEAP_OVERHEAD * 2);
-
-        // With the high threshold, allocating N more same-Arc descriptors
-        // should NOT trigger GC.
-        for _ in 0..n {
-            heap.alloc_refc_binary_from_arc(shared_data.clone(), 0, 10240);
+        heap.gc_threshold = usize::MAX;
+        for _ in 0..6550 {
+            heap.alloc_refc_binary_from_arc(shared.clone(), 10, 160);
         }
-        assert!(!heap.needs_gc(),
-            "should not need GC after re-accumulating same-Arc descriptors");
+        assert!(!heap.needs_gc());
+        heap.alloc_refc_binary_from_arc(shared, 10, 160);
+        assert!(heap.needs_gc());
+        assert!(!heap.needs_major_gc());
+        // SAFETY: only the current tuple root is needed. Its old contents will not be traced.
+        unsafe { heap.collect(&mut roots) };
+        assert_eq!(shared_weak.strong_count(), 1);
+        assert_eq!(heap.binary_vheap_size, 80);
+        assert_eq!(heap.binary_vheap_threshold, 1_572_320); // (3,276 + 6,551) × 160.
+        // SAFETY: the relocated tuple and its backing are both owned by the heap.
+        unsafe {
+            let slice = ErlTerm(*roots[0].as_boxed_ptr().unwrap().add(1));
+            assert_eq!(slice.borrow(&heap).binary_bytes(), Some(&bytes[10..170]));
+            heap.collect_full(&mut roots);
+            assert_eq!(heap.binary_vheap_threshold, 1_572_320);
+            heap.collect_full(&mut []);
+        }
+        assert_eq!(shared_weak.strong_count(), 0);
+        assert_eq!(heap.binary_vheap_size, 0);
+        assert_eq!(heap.binary_vheap_threshold, 262_144);
     }
 
     /// Regression test for GC threshold ratchet: after a process grows its

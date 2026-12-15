@@ -715,21 +715,12 @@ files are available.
       cross-process sharing (equivalent to Pony's `val` reference capability).
       Auto-promotion at 64-byte threshold in `nera_rt_alloc_binary`.
 
-- [x] **Binary virtual heap for GC triggering**: When a process receives refc
-      binaries, the 3-word heap descriptors and `Arc` clones accumulate in the
-      receiver's heap and `refc_binaries: Vec<Arc<Vec<u8>>>`. GC only triggers
-      based on the small heap descriptor size, not the large off-heap binary
-      data they reference. BEAM solves this with a "binary virtual heap" — each
-      refc binary's byte-size is added to a virtual counter that contributes to
-      the GC trigger threshold, causing collection earlier and preventing
-      unbounded accumulation. Without this, the send benchmark shows ~34ms
-      overhead and ~9MB extra RSS from 100K descriptor accumulation (2.4 MB
-      heap + 1.6 MB Arc Vec) and slow GC sweeps via `retain()`. Not a
-      correctness issue — the code is correct and benchmarks fairly measure the
-      same path as BEAM — but a meaningful GC optimization gap.
-      Files: `crates/nera-runtime/src/heap.rs` (GC threshold,
-      `refc_binaries` management), `crates/nera-runtime/src/message.rs`
-      (descriptor copy during send).
+- [x] **Binary virtual heap for GC triggering**: Historically, an owner vector
+      accumulated a handle for every refc descriptor, and collection considered
+      only on-heap allocation. Binary descriptor pressure now helps trigger GC.
+      Process heaps and allocation-only message fragments retain one owner per
+      backing address, while legacy counts preserve the collection threshold.
+      See [shared binaries](docs/REFC_BINARIES_PLAN.md).
 
 - [x] **ETS tables**: `ets:new/2`, `ets:insert/2`, `ets:lookup/2`,
       `ets:delete/1,2`, `ets:delete_all_objects/1`, `ets:match_object/2`,

@@ -4,6 +4,10 @@ All notable milestones for the nera project are documented in this file.
 
 ## Unreleased
 
+- Process heaps and transferable message heaps keep one owner per shared binary
+  backing. Garbage collection no longer scans duplicate owners of a backing,
+  while binary allocation charges and collection thresholds stay unchanged.
+
 - Compiled MFA spawns copy arguments to the child before scheduling it. This
   keeps monitored stacktraces intact when the caller's heap changes.
 
