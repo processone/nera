@@ -12,9 +12,15 @@ fn fragment_heap_rejects_collection_mutable_access_and_general_heap_conversion()
         .unwrap()
         + start;
     let builder = &source[start..end];
-    let dir = std::env::temp_dir().join(format!("nera-fragment-contract-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("contract.rs");
+    let mut scratch = tempfile::Builder::new();
+    scratch.prefix("nera-fragment-contract-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        scratch.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let directory = scratch.tempdir().unwrap();
+    let file = directory.path().join("contract.rs");
     let prelude = r#"
 mod term {
     pub struct ErlTerm;
@@ -45,7 +51,7 @@ mod fragment {
             .args(["--edition=2021", "--crate-type=lib", "--emit=metadata"])
             .arg(&file)
             .arg("-o")
-            .arg(dir.join("contract.rmeta"))
+            .arg(directory.path().join("contract.rmeta"))
             .output()
             .unwrap()
     };
@@ -67,5 +73,5 @@ mod fragment {
         assert!(!rejected.status.success(), "fragment contract was bypassed");
         assert!(errors.contains(error), "unexpected failure: {errors}");
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    directory.close().unwrap();
 }
