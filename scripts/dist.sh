@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build a distributable tarball for nera.
+# Build a distributable tarball for nera, or a ZIP for a Windows target.
 #
 # Layout:
 #   nera-<version>-<target>/
@@ -153,9 +153,12 @@ if $IS_WINDOWS; then
     if command -v 7z &>/dev/null; then
         7z a -tzip "$ARCHIVE" "$DIST_NAME"
     elif command -v powershell &>/dev/null; then
-        powershell -Command "Compress-Archive -Path '$DIST_NAME' -DestinationPath '$ARCHIVE'"
+        # PowerShell inherits dist/ as its working directory, so pass names
+        # rather than Git Bash's /c/... path or interpolated PowerShell code.
+        NERA_DIST_SOURCE="$DIST_NAME" NERA_DIST_ARCHIVE="${ARCHIVE##*/}" \
+            powershell -NoProfile -NonInteractive -Command \
+                '$ErrorActionPreference = "Stop"; Compress-Archive -LiteralPath $env:NERA_DIST_SOURCE -DestinationPath $env:NERA_DIST_ARCHIVE'
     else
-        # Fallback: use zip if available, otherwise tar
         zip -r "$ARCHIVE" "$DIST_NAME"
     fi
 else

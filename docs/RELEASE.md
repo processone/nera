@@ -175,4 +175,5 @@ To build a distribution tarball locally without the workflow:
 ./scripts/dist.sh --version 0.2.0 --target aarch64-unknown-linux-gnu
 ```
 
-Output is placed in the `dist/` directory.
+Output is placed in the `dist/` directory. For a local Windows x86-64 MSVC ZIP,
+see the [Windows build and archive smoke check](WINDOWS_CROSS_COMPILE.md#build-and-smoke-test-a-local-windows-zip-without-7-zip).

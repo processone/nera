@@ -23,6 +23,34 @@ python scripts/test-windows-smoke.py target/release/nera.exe
 Nera uses `link.exe` for MSVC targets, or a compatible linker named with
 `--linker`. For native builds, request an explicit `.exe` output path.
 
+## Build and smoke-test a local Windows ZIP without 7-Zip
+
+From the checkout in an x64 Developer PowerShell, use Git for Windows' Bash.
+The commands below assume Git's default install location. Put the x64 MSVC
+linker first inside Bash: Git Bash also ships a `link.exe` that is not the
+Visual Studio linker. The `7z` check makes this exercise PowerShell's
+`Compress-Archive` path even on a machine that has 7-Zip installed elsewhere.
+
+```powershell
+$env:NERA_MSVC_BIN = Split-Path -Parent (Get-Command link.exe -CommandType Application).Source
+& "$env:ProgramFiles\Git\bin\bash.exe" --noprofile --norc
+```
+
+In that Bash shell, run:
+
+```bash
+export PATH="$(cygpath -u "$NERA_MSVC_BIN"):$PATH:/usr/bin"
+command -v link.exe   # should resolve to the Visual Studio x64 linker
+! command -v 7z &&
+    bash scripts/dist.sh --version 0.1.1 --target x86_64-pc-windows-msvc &&
+    python scripts/test-dist.py dist/nera-0.1.1-x86_64-pc-windows-msvc.zip
+```
+
+The archive contains one distribution directory. The smoke check extracts it,
+compiles and runs a small native program with the shipped `nera_runtime.lib`,
+then removes that copy and repeats with the embedded runtime. This local build
+neither publishes a Windows archive nor qualifies one for release.
+
 ## Emit Windows objects from macOS or Linux
 
 The cross smoke checks the Windows x86-64 COFF object format. It does not
@@ -35,5 +63,5 @@ bash scripts/test-cross.sh target/release/nera x86_64-pc-windows-msvc
 Cross-linking Windows executables from macOS or Linux and the MinGW toolchain
 are not validated. The Windows runtime uses blocking socket I/O instead of
 Nera's Unix `mio` reactor, and the MSVC build uses the system allocator.
-Reactor and timer parity, Windows path behavior, crash unwind data, packaging,
-and the full native suite are outside this first stage.
+Reactor and timer parity, comprehensive Windows path coverage, crash unwind
+data, release packaging, and the full native suite are outside this first stage.
