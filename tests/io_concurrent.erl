@@ -1,3 +1,5 @@
+%% SCRATCH_CWD
+%% EXPECT: io_concurrent_ok
 -module(main).
 -export([start/0]).
 
@@ -15,7 +17,7 @@ test() ->
 
     %% Spawn N processes each doing file write + read
     [spawn(fun() ->
-        Fname = "/tmp/nera_io_concurrent_" ++ integer_to_list(I),
+        Fname = "nera_io_concurrent_" ++ integer_to_list(I),
         Data = <<"concurrent_data_", (I + 48):8>>,
         ok = file:write_file(Fname, Data),
         {ok, ReadBack} = file:read_file(Fname),
@@ -31,10 +33,7 @@ test() ->
 
     %% Wait for all N I/O processes + 1 compute process
     wait(N + 1),
-
-    %% Cleanup temp files
-    [file:write_file("/tmp/nera_io_concurrent_" ++ integer_to_list(I), <<>>) || I <- lists:seq(1, N)],
-
+    io:format("io_concurrent_ok~n"),
     ok.
 
 wait(0) -> ok;
