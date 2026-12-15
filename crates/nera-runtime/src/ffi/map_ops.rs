@@ -2,7 +2,9 @@
 
 #![allow(unused_unsafe)]
 
-use crate::heap::MapPairs;
+use std::collections::{hash_map::Entry, HashMap};
+
+use crate::heap::{MapPairs, ProcessHeap};
 use crate::atom_table::global_atom_table;
 use crate::process::ProcessContext;
 use crate::term::*;
@@ -519,6 +521,77 @@ pub unsafe extern "C" fn nera_rt_map_from_list(ctx: *mut ProcessContext, list: u
     })
 }
 
+/// Finalize the default JSON object accumulator. This call does not yield:
+/// hashing, rehashing and flat allocation scale with the input, and unsupported
+/// keys still use the potentially quadratic legacy path.
+///
+/// # Safety
+/// `ctx` must satisfy `with_ctx_heap`'s contract. The list graph must be live,
+/// immutable and retained by the process (including any binary backing owners).
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_json_object_map(ctx: *mut ProcessContext, list: u64) -> u64 {
+    const SMALL_OBJECT_MEMBERS: usize = 16;
+    let mut tail = ErlTerm(list);
+    for _ in 0..SMALL_OBJECT_MEMBERS {
+        let Some(cell) = tail.as_cons_ptr() else {
+            return nera_rt_map_from_list(ctx, list);
+        };
+        tail = (*cell).tail;
+    }
+    if !tail.is_cons() {
+        return nera_rt_map_from_list(ctx, list);
+    }
+
+    let fast = with_ctx_heap(ctx, |heap| {
+        // The borrowed index is gone before allocating on the process heap.
+        let pairs = json_binary_pairs(heap, ErlTerm(list))?;
+        Some(heap.alloc_map(MapPairs::new(&pairs)).0)
+    });
+    fast.unwrap_or_else(|| nera_rt_map_from_list(ctx, list))
+}
+
+/// The graph must remain live and immutable during this read-only heap borrow.
+unsafe fn json_binary_pairs(heap: &ProcessHeap, mut tail: ErlTerm) -> Option<Vec<[ErlTerm; 2]>> {
+    let mut pairs = Vec::<[ErlTerm; 2]>::new();
+    let mut index = HashMap::new();
+    while let Some(cell) = tail.as_cons_ptr() {
+        let tuple = (*cell).head.as_boxed_ptr()?;
+        let header = BoxedHeader(*tuple);
+        if header.subtype() != BOXED_TUPLE || header.arity() != 2 {
+            return None;
+        }
+        let key = ErlTerm(*tuple.add(1));
+        let value = ErlTerm(*tuple.add(2));
+        match index.entry(json_key_bytes(heap, key)?) {
+            Entry::Vacant(slot) => {
+                slot.insert(pairs.len());
+                pairs.push([key, value]);
+            }
+            // Legacy order keeps the first key slot but the last list value.
+            // The JSON accumulator is reversed, so the first JSON member wins.
+            Entry::Occupied(slot) => pairs[*slot.get()][1] = value,
+        }
+        tail = (*cell).tail;
+    }
+    tail.is_nil().then_some(pairs)
+}
+
+/// The process heap must retain the live, immutable key and its backing bytes
+/// for the borrow, including any off-heap owner.
+unsafe fn json_key_bytes(heap: &ProcessHeap, key: ErlTerm) -> Option<&[u8]> {
+    let key = key.borrow(heap);
+    // The byte accessor can also expose the rounded-up bytes of a bitstring.
+    // Those bytes alone do not preserve exact key equality.
+    if !key.is_binary() {
+        return None;
+    }
+    let bytes = key.binary_bytes()?;
+    // SAFETY: the slice points into storage retained by heap, not into the
+    // temporary term handle. The shared heap borrow prevents collection or
+    // allocation through this path; the caller guarantees backing immutability.
+    Some(std::slice::from_raw_parts(bytes.as_ptr(), bytes.len()))
+}
+
 /// maps:from_keys([Key], Value) -> Map
 /// Creates a map from a list of keys, all set to the same value.
 #[no_mangle]
@@ -682,7 +755,41 @@ pub unsafe extern "C" fn nera_rt_map_take(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::heap::ProcessHeap;
+
+    #[test]
+    fn json_object_map_retains_flat_order_and_first_binary_handle() {
+        // The wide JSON finalizer must keep the legacy flat layout, even when
+        // equal keys come from different binary representations.
+        let mut heap = ProcessHeap::new();
+        let owner = std::sync::Arc::new(crate::binary::BinaryData::new(b"/content-type;".to_vec()));
+        let key = heap.alloc_refc_binary_from_arc(owner, 1, b"content-type".len());
+        let duplicate = heap.alloc_binary(b"content-type");
+        let mut members = vec![heap.alloc_tuple(&[key, ErlTerm::small_int(2)])];
+        let mut middle = Vec::new();
+        for n in 1..=16 {
+            let field = heap.alloc_binary(format!("header-{n}").as_bytes());
+            let value = ErlTerm::small_int(n);
+            middle.push([field, value]);
+            members.push(heap.alloc_tuple(&[field, value]));
+        }
+        members.push(heap.alloc_tuple(&[duplicate, ErlTerm::small_int(1)]));
+        let list = heap.alloc_list_from_slice(&members);
+        let mut ctx = ProcessContext::new(crate::process::ProcessId::new(1));
+        ctx.heap_ptr = &mut heap;
+        // SAFETY: ctx exclusively accesses heap, which retains the whole list.
+        unsafe {
+            let map = ErlTerm(nera_rt_json_object_map(&mut ctx, list.0));
+            let ptr = map.as_boxed_ptr().unwrap();
+            assert_eq!(BoxedHeader(*ptr).subtype(), BOXED_MAP);
+            assert_eq!(BoxedHeader(*ptr).arity(), 17);
+            assert_eq!(ErlTerm(*ptr.add(1)), key);
+            assert_eq!(ErlTerm(*ptr.add(2)), ErlTerm::small_int(1));
+            for (i, [field, value]) in middle.into_iter().enumerate() {
+                assert_eq!(ErlTerm(*ptr.add(3 + 2 * i)), field);
+                assert_eq!(ErlTerm(*ptr.add(4 + 2 * i)), value);
+            }
+        }
+    }
 
     #[test]
     fn keys_equal_same_term() {

@@ -14,7 +14,7 @@
     object_start = fun(_) -> [] end,
     object_push = fun(Key, Value, Acc) -> [{Key, Value} | Acc] end,
     %% The members arrive newest first, so the first of a repeated key wins.
-    object_finish = fun(Acc, Outer) -> {maps:from_list(Acc), Outer} end,
+    object_finish = fun(Acc, Outer) -> {nera_internal:json_object_map(Acc), Outer} end,
     float = fun erlang:binary_to_float/1,
     integer = fun erlang:binary_to_integer/1,
     string = fun(String) -> String end,

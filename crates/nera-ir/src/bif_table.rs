@@ -227,6 +227,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "nera_internal", function: "try_process_info", arity: 2, ffi_symbol: Some("nera_rt_try_process_info"), param_names: Some(&["Pid", "Item"]), spec: Some("-spec try_process_info(pid(), atom() | [atom()]) -> tuple() | [tuple()] | undefined | unavailable.") },
     BifEntry { module: "nera_internal", function: "format_crash_term", arity: 1, ffi_symbol: Some("nera_rt_format_crash_term"), param_names: Some(&["Term"]), spec: Some("-spec format_crash_term(term()) -> binary().") },
     BifEntry { module: "nera_internal", function: "expose_call_replies", arity: 0, ffi_symbol: Some("nera_rt_expose_call_replies"), param_names: None, spec: Some("-spec expose_call_replies() -> ok.") },
+    BifEntry { module: "nera_internal", function: "json_object_map", arity: 1, ffi_symbol: Some("nera_rt_json_object_map"), param_names: None, spec: None },
 
     // -------------------------------------------------------------------------
     // erlang module — process linking & monitoring
