@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use crate::atom_table::{global_atom_table, ATOM_LINE};
 use crate::entry::global_function_table;
 use crate::heap::{FragmentHeap, MapPairs, ProcessHeap};
-use crate::message::{deep_copy_term, direct_copy_message};
+use crate::message::{deep_copy_term, deep_copy_terms, direct_copy_message};
 use crate::process::{MonitorObject, OutgoingMonitor, Process, ProcessContext, ProcessEntry};
 use crate::term::*;
 use super::helpers::*;
@@ -600,7 +600,11 @@ impl SpawnMfaEntry {
     // The spawning caller must keep every source argument live until copied.
     unsafe fn into_process(self, pid: crate::process::ProcessId) -> Process {
         match self {
-            Self::Compiled(func, args) => Process::with_entry(pid, func, args),
+            Self::Compiled(func, args) => {
+                let mut process = Process::new(pid);
+                unsafe { init_spawn_mfa(&mut process, func, args); }
+                process
+            }
             Self::Bif { module, function, args } => {
                 let mut process = Process::new(pid);
                 // The caller can collect or exit before the child dispatches.
@@ -611,6 +615,18 @@ impl SpawnMfaEntry {
             }
         }
     }
+}
+
+// The child must own its arguments before it is scheduled: the caller may
+// collect or exit while the child is running or before its first slice.
+unsafe fn init_spawn_mfa(
+    process: &mut Process,
+    func: crate::process::ErlFn,
+    mut args: Vec<ErlTerm>,
+) {
+    unsafe { deep_copy_terms(&mut args, &mut process.heap); }
+    process.initial_fn = Some(func);
+    process.initial_args = args;
 }
 
 // Args must be a live term owned by the spawning caller.
@@ -673,6 +689,80 @@ mod spawn_bif_tests {
         assert_eq!(child.context.status, STATUS_EXCEPTION);
         assert_eq!(child.context.exception_class, 1);
         assert_eq!(ErlTerm(child.context.result), ErlTerm::atom(atoms.intern("badarg")));
+    }
+}
+
+#[cfg(test)]
+mod spawn_mfa_tests {
+    use super::*;
+    use crate::process::{Continuation, ProcessId, STATUS_RECEIVE_WAIT};
+
+    unsafe extern "C" fn return_payload(ctx: *mut ProcessContext, args: *const u64, _: u32) {
+        unsafe { (*ctx).result = *args; }
+    }
+
+    #[test]
+    fn compiled_entry_keeps_its_argument_after_the_caller_exits() {
+        // The monitored stacktrace regression passes a heap-backed payload
+        // whose lifetime must not depend on the caller's heap.
+        let mut caller_heap = ProcessHeap::new();
+        let argument = caller_heap.alloc_binary(b"payload");
+        let entry = SpawnMfaEntry::Compiled(return_payload, vec![argument, argument]);
+        let mut child = unsafe { entry.into_process(ProcessId::new(1)) };
+        assert_ne!(child.initial_args[0], argument, "entry still points into the caller's heap");
+        assert_eq!(child.initial_args[0], child.initial_args[1], "shared payload copied twice");
+        drop(caller_heap);
+
+        unsafe {
+            child.run_slice();
+            let (bytes, len) = binary_data(ErlTerm(child.context.result)).unwrap();
+            assert_eq!(std::slice::from_raw_parts(bytes, len), b"payload");
+        }
+        assert!(child.initial_args.is_empty(), "completed entry still roots startup arguments");
+    }
+
+    #[test]
+    fn standalone_continuation_does_not_consume_the_initial_entry() {
+        let entry_result = ErlTerm::atom(crate::atom_table::ATOM_OK);
+        let continuation_result = ErlTerm::atom(crate::atom_table::ATOM_TRUE);
+        let mut child = Process::with_entry(ProcessId::new(1), return_payload, vec![entry_result]);
+        child.continuation = Some(Continuation {
+            func: return_payload,
+            args: vec![continuation_result],
+            resume_receive_index: 0,
+            saved_vars: Vec::new(),
+        });
+        unsafe { child.run_slice() };
+        assert_eq!(ErlTerm(child.context.result), continuation_result);
+        unsafe { child.run_slice() };
+        assert_eq!(ErlTerm(child.context.result), entry_result);
+    }
+
+    #[test]
+    fn compiled_entry_retires_its_startup_roots_on_handoff() {
+        unsafe extern "C" fn receive_payload(ctx: *mut ProcessContext, args: *const u64, nargs: u32) {
+            unsafe {
+                super::super::receive::nera_rt_receive_wait(ctx);
+                super::super::receive::nera_rt_set_resume(ctx, return_payload, args, nargs, 1);
+            }
+        }
+
+        let mut caller_heap = ProcessHeap::new();
+        let argument = caller_heap.alloc_binary(b"payload");
+        let entry = SpawnMfaEntry::Compiled(receive_payload, vec![argument]);
+        let mut child = unsafe { entry.into_process(ProcessId::new(1)) };
+        unsafe { child.run_slice() };
+        assert_eq!(child.context.status, STATUS_RECEIVE_WAIT);
+        assert!(
+            child.initial_fn.is_none() && child.initial_args.is_empty(),
+            "suspended entry still roots startup arguments"
+        );
+        unsafe {
+            child.collect_garbage_full();
+            child.run_slice();
+            let (bytes, len) = binary_data(ErlTerm(child.context.result)).unwrap();
+            assert_eq!(std::slice::from_raw_parts(bytes, len), b"payload");
+        }
     }
 }
 
@@ -2361,7 +2451,7 @@ pub unsafe extern "C" fn nera_rt_spawn_opt(
         let Some(pid) = sched.try_next_pid() else {
             return super::helpers::raise_error(ctx, ErlTerm::atom(crate::atom_table::ATOM_SYSTEM_LIMIT).to_raw());
         };
-        let mut process = Process::with_entry(pid, func, arg_terms);
+        let mut process = Process::new(pid);
         if let Some(min_words) = opts.min_heap_size {
             process.heap = ProcessHeap::new_with_capacity(min_words);
         }
@@ -2373,6 +2463,7 @@ pub unsafe extern "C" fn nera_rt_spawn_opt(
         if let Some(n) = opts.max_heap_size {
             process.heap.set_max_heap_size(n);
         }
+        unsafe { init_spawn_mfa(&mut process, func, arg_terms); }
 
         // Link
         if opts.link {
