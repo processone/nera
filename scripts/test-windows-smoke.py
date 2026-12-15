@@ -4,6 +4,8 @@
 import argparse
 import os
 from pathlib import Path
+import shutil
+import stat
 import subprocess
 import tempfile
 
@@ -27,10 +29,36 @@ def run(compiler, cwd, source, entry):
     return result.stdout.splitlines()
 
 
+def run_path_dependency(compiler, cwd):
+    fixture = ROOT / "tests/integration/windows/path-dependency"
+    shutil.copytree(fixture, cwd, dirs_exist_ok=True)
+    project = cwd / "app"
+    subprocess.run([str(compiler), "deps", "get"], cwd=project, check=True, timeout=30)
+    link = project / ".nera/deps/path_dep_lib"
+    if os.name == "nt" and link.lstat().st_reparse_tag != stat.IO_REPARSE_TAG_MOUNT_POINT:
+        raise SystemExit("local path dependency must use a junction, not a privileged symlink")
+
+    program = project / ("path_dep_app.exe" if os.name == "nt" else "path_dep_app")
+    subprocess.run(
+        [str(compiler), "build", "-o", str(program)], cwd=project, check=True, timeout=120
+    )
+    output = subprocess.check_output([str(program)], cwd=project, text=True, timeout=30)
+    print(output, end="", flush=True)
+    if output != "loaded from the local library\n":
+        raise SystemExit(f"path dependency: unexpected app output {output!r}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
-    compiler = parser.parse_args().compiler.resolve(strict=True)
+    parser.add_argument("--path-dependency-only", action="store_true")
+    args = parser.parse_args()
+    compiler = args.compiler.resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="nera path dependency ") as work:
+        run_path_dependency(compiler, Path(work))
+    if args.path_dependency_only:
+        return
+
     with tempfile.TemporaryDirectory(prefix="nera native smoke ") as work:
         cwd = Path(work)
         output = run(

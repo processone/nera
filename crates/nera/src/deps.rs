@@ -3,7 +3,10 @@
 //! Supports three dependency sources:
 //! - **hex.pm**: Erlang package registry (version string or `{ hex = "version" }`)
 //! - **git**: Clone from a git URL with optional tag/branch/rev
-//! - **path**: Local filesystem symlink
+//! - **path**: Live link to a local directory
+
+#[cfg(windows)]
+mod windows;
 
 use serde::Deserialize;
 use std::io::Read;
@@ -412,30 +415,19 @@ fn resolve_path_dep(
         std::fs::create_dir_all(parent)?;
     }
 
-    // Create symlink
     #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(source, dest).map_err(|e| {
-            format!(
-                "cannot create symlink {} -> {}: {}",
-                dest.display(),
-                source.display(),
-                e
-            )
-        })?;
-    }
-
+    let link = std::os::unix::fs::symlink(source, dest);
     #[cfg(windows)]
-    {
-        std::os::windows::fs::symlink_dir(source, dest).map_err(|e| {
-            format!(
-                "cannot create directory junction {} -> {}: {}",
-                dest.display(),
-                source.display(),
-                e
-            )
-        })?;
-    }
+    let link = windows::link_directory(source, dest);
+
+    link.map_err(|e| {
+        format!(
+            "cannot link path dependency {} -> {}: {}",
+            dest.display(),
+            source.display(),
+            e
+        )
+    })?;
 
     Ok(())
 }
@@ -881,21 +873,16 @@ utils = { path = "../shared_utils" }
     // ── resolve_path_dep ─────────────────────────────────────────────
 
     #[test]
-    fn path_dep_creates_symlink() {
-        let dir = tmp_dir("path_dep");
-        let source = dir.join("my_lib");
-        let dest = dir.join("deps").join("my_lib");
-        std::fs::create_dir_all(source.join("src")).unwrap();
-        std::fs::write(source.join("src/my_lib.erl"), "-module(my_lib).").unwrap();
+    fn path_dep_links_to_source_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("shared café library");
+        let dest = dir.path().join("deps").join("my_lib");
+        std::fs::create_dir(&source).unwrap();
+        let source = source.canonicalize().unwrap();
 
+        // Path dependencies must refer to the original checkout, not a copy.
         resolve_path_dep(&source, &dest).unwrap();
-
-        assert!(dest.exists());
-        assert!(dest.join("src/my_lib.erl").exists());
-        // Should be a symlink
-        assert!(dest.symlink_metadata().unwrap().file_type().is_symlink());
-
-        cleanup(&dir);
+        assert_eq!(dest.canonicalize().unwrap(), source);
     }
 
     #[test]
@@ -941,11 +928,10 @@ utils = { path = "../shared_utils" }
 
     #[test]
     fn deps_get_path_dep() {
-        let dir = tmp_dir("deps_get_path");
-        // Create a fake source library
-        let lib_dir = dir.join("my_lib");
+        let dir = tempfile::tempdir().unwrap();
+        let lib_dir = dir.path().join("my_lib");
         std::fs::create_dir_all(lib_dir.join("src")).unwrap();
-        std::fs::write(lib_dir.join("src/my_lib.erl"), "-module(my_lib).").unwrap();
+        std::fs::write(lib_dir.join("src/my_lib.erl"), "-module(my_lib).\n").unwrap();
 
         let mut deps = HashMap::new();
         deps.insert(
@@ -959,14 +945,10 @@ utils = { path = "../shared_utils" }
             }),
         );
 
-        cmd_deps_get(&deps, &dir, false).unwrap();
+        cmd_deps_get(&deps, dir.path(), false).unwrap();
 
-        // Verify symlink was created
-        let dest = deps_dir_for_project(&dir).join("my_lib");
-        assert!(dest.exists());
-        assert!(dest.join("src/my_lib.erl").exists());
-
-        cleanup(&dir);
+        let dest = deps_dir_for_project(dir.path()).join("my_lib");
+        assert!(dest.join("src/my_lib.erl").is_file());
     }
 
     #[test]
