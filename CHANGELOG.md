@@ -8,6 +8,9 @@ All notable milestones for the nera project are documented in this file.
   backing. Garbage collection no longer scans duplicate owners of a backing,
   while binary allocation charges and collection thresholds stay unchanged.
 
+- On the non-Windows standard-library TCP backend, closing a listener or
+  socket wakes a pending accept or passive raw receive with `{error, closed}`.
+
 - Compiled MFA spawns copy arguments to the child before scheduling it. This
   keeps monitored stacktraces intact when the caller's heap changes.
 

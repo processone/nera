@@ -822,11 +822,7 @@ impl IoReactor {
                     PENDING_COUNT.fetch_add(1, Ordering::Relaxed);
                     return;
                 }
-                // Close can win before the queued deregistration is handled.
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    wake_process_with_result(pid, IoResult::Closed);
-                }
-                Err(e) => wake_process_with_result(pid, IoResult::Err(e)),
+                Err(e) => wake_process_with_result(pid, crate::socket::accept_error(e)),
             }
             if !self.advance_accept(token, listener_handle) {
                 return;
