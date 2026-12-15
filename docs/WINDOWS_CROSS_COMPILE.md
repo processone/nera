@@ -62,24 +62,20 @@ an application that calls the dependency.
 ## Build and smoke-test a local Windows ZIP without 7-Zip
 
 From the checkout in an x64 Developer PowerShell, use Git for Windows' Bash.
-The commands below assume Git's default install location. Put the x64 MSVC
-linker first inside Bash: Git Bash also ships a `link.exe` that is not the
-Visual Studio linker. The `7z` check makes this exercise PowerShell's
-`Compress-Archive` path even on a machine that has 7-Zip installed elsewhere.
+The commands below assume Git's default install location. Give Cargo the full
+path to the x64 MSVC linker because Git Bash can prepend its own `link.exe` to
+the native search path. The `7z` check makes the build exercise PowerShell's
+`Compress-Archive` fallback. Run archive smoke back in Developer PowerShell
+so the unpacked compiler finds the Visual Studio linker on `PATH`.
 
 ```powershell
-$env:NERA_MSVC_BIN = Split-Path -Parent (Get-Command link.exe -CommandType Application).Source
-& "$env:ProgramFiles\Git\bin\bash.exe" --noprofile --norc
-```
-
-In that Bash shell, run:
-
-```bash
-export PATH="$(cygpath -u "$NERA_MSVC_BIN"):$PATH:/usr/bin"
-command -v link.exe   # should resolve to the Visual Studio x64 linker
-command -v powershell && ! command -v 7z &&
-    bash scripts/dist.sh --version 0.1.2 --target x86_64-pc-windows-msvc &&
-    python scripts/test-dist.py dist/nera-0.1.2-x86_64-pc-windows-msvc.zip --expect-version 0.1.2
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = Join-Path $env:VCToolsInstallDir 'bin\Hostx64\x64\link.exe'
+$bash = "$env:ProgramFiles\Git\bin\bash.exe"
+& $bash --noprofile --norc -c 'command -v powershell && ! command -v 7z'
+if ($LASTEXITCODE -ne 0) { throw 'The fallback check needs PowerShell and no 7z on the Bash PATH' }
+& $bash --noprofile --norc scripts/dist.sh --version 0.1.2 --target x86_64-pc-windows-msvc
+if ($LASTEXITCODE -ne 0) { throw 'The archive build failed' }
+python scripts/test-dist.py dist/nera-0.1.2-x86_64-pc-windows-msvc.zip --expect-version 0.1.2
 ```
 
 The archive contains one distribution directory. The smoke check extracts it,
