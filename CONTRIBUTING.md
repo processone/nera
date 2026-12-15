@@ -237,9 +237,10 @@ cross-compile, Cowlib, Thoas, Poolboy, macOS and packaging jobs still run on the
 batch pull request.
 
 Documentation, examples and benchmarks start no job beyond the change map and
-CI result. A file that no rule names, and any change to `ci.yml`, the change
-map or its tests, starts every job; so does every push to `main` and every
-manual start. The release target file and the **Release milestone** workflow
+CI result, except that every tracked `.erl` file selects Windows because the
+Rust suite formats those files. A file that no rule names, and any change to
+`ci.yml`, the change map or its tests, starts every job; so does every push to
+`main` and every manual start. The release target file and the **Release milestone** workflow
 are the exception: they start nothing. When you add a new kind of file or job, add its rule to
 `scripts/ci/changes.py` and a case to its test.
 

@@ -54,14 +54,20 @@ fn raw_exit_scan_requires_an_unsafe_call() {
                     .starts_with("libnera_runtime-")
         })
         .expect("the runtime library built for this integration test");
-    let directory = std::env::temp_dir().join(format!("nera-exit-contract-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
-    let file = directory.join("contract.rs");
-    let response_path = directory.join("rustc.args");
+    let mut scratch = tempfile::Builder::new();
+    scratch.prefix("nera-exit-contract-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        scratch.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let directory = scratch.tempdir().unwrap();
+    let file = directory.path().join("contract.rs");
+    let response_path = directory.path().join("rustc.args");
     {
         // Cargo's per-target artifact directories can exceed Windows' process
         // command-line limit. rustc reads one argument per line, including spaces.
-        let mut response = std::fs::File::create(&response_path).unwrap();
+        let mut response = std::fs::File::create_new(&response_path).unwrap();
         for dependency in &dependency_dirs {
             writeln!(response, "-L\ndependency={}", dependency.display()).unwrap();
         }
@@ -81,13 +87,12 @@ fn raw_exit_scan_requires_an_unsafe_call() {
             .arg(&response_arg)
             .arg(&file)
             .arg("-o")
-            .arg(directory.join("contract.rmeta"))
+            .arg(directory.path().join("contract.rmeta"))
             .output()
             .unwrap()
     };
     let valid = compile("unsafe fn scan(p: &mut Process) { unsafe { process_exit_signals(p); } }");
     let rejected = compile("fn scan(p: &mut Process) { process_exit_signals(p); }");
-    std::fs::remove_dir_all(directory).unwrap();
     assert!(
         valid.status.success(),
         "{}",
@@ -99,4 +104,5 @@ fn raw_exit_scan_requires_an_unsafe_call() {
         "safe raw EXIT traversal was accepted"
     );
     assert!(errors.contains("E0133"), "unexpected failure: {errors}");
+    directory.close().unwrap();
 }
