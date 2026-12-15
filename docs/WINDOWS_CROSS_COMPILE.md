@@ -3,9 +3,9 @@
 Windows support is experimental and limited to small programs built from
 source with MSVC. There is no qualified Windows release archive. The native
 Windows CI job builds Nera and its static runtime, then checks hello output,
-process messaging, `receive ... after`, file I/O, a loopback TCP echo, the
-[TCP regression fixtures](../scripts/windows-tcp-fixtures.txt), and two
-monitored stacktrace regressions. The TCP fixtures check listener close,
+process messaging, `receive ... after`, file I/O, a local path dependency,
+a loopback TCP echo, the [TCP regression fixtures](../scripts/windows-tcp-fixtures.txt),
+and two monitored stacktrace regressions. The TCP fixtures check listener close,
 killed acceptors, passive close, active line framing and mode changes, and
 recovery of bytes retained by a timed-out receive. This is not a full runtime
 or performance gate.
@@ -36,6 +36,25 @@ Run the four native file-writing fixtures separately from the smoke script:
 The test runner gives each fixture its own directory under the Windows temp
 location and removes it after the run. No drive-root `\tmp` is required. This
 check does not qualify the full native suite.
+
+### Local path dependencies
+
+`nera deps get` uses directory junctions under `.nera/deps` on NTFS when the
+project cache and the library are both on local Windows drives. Junctions refer
+to the original directory, so edits in the library are visible on the next
+build. Neither Developer Mode nor administrator rights are required. If either
+endpoint is a network path, including a mapped network drive, Nera keeps using
+directory symlinks subject to Windows symlink policy.
+
+To smoke-test just this behavior from an x64 Developer PowerShell, without
+running it as administrator:
+
+```powershell
+python scripts/test-windows-smoke.py target/release/nera.exe --path-dependency-only
+```
+
+The fixture resolves a relative path containing spaces, then builds and runs
+an application that calls the dependency.
 
 ## Build and smoke-test a local Windows ZIP without 7-Zip
 

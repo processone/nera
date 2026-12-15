@@ -112,6 +112,27 @@ try {
 
 This result does not qualify the full Windows suite or a release archive.
 
+## Local path dependencies on Windows x64
+
+**Tested — scoped pass:** Windows x64 (build 26300), NTFS, Rust 1.100.0
+`x86_64-pc-windows-msvc`, MSVC 14.44.35207, and Windows SDK 10.0.26100.0.
+The standard Windows account was not in the Administrators group, and
+Developer Mode was off. The original resolver failed with Windows error 1314
+when fetching a local dependency. With the fix, the fixture resolved a relative
+path containing spaces, verified the junction, and linked and ran an app that
+printed `loaded from the local library`. All ten consecutive runs passed, as
+did the 39 dependency tests in the CLI crate.
+
+```powershell
+cargo build --release --locked -p nera-runtime
+cargo build --release --locked -p nera
+python scripts/test-windows-smoke.py target/release/nera.exe --path-dependency-only
+cargo test --release --locked -p nera --bin nera deps::tests
+```
+
+This covers local drive paths on NTFS. It does not qualify network paths,
+other filesystems, the full Windows workspace suite, or a release archive.
+
 ## Finite local gen_server call regression
 
 **Tested — scoped pass:** on macOS arm64, the same
