@@ -3,9 +3,9 @@
 Windows support is experimental and limited to small programs built from
 source with MSVC. There is no qualified Windows release archive. The native
 Windows CI job builds Nera and its static runtime, then checks hello output,
-process messaging, `receive ... after`, file I/O, a loopback TCP echo and local
-close of a waiting passive `{packet, line}` reader. This is not a full runtime
-or performance gate.
+process messaging, `receive ... after`, file I/O, a loopback TCP echo, local
+close of a waiting passive `{packet, line}` reader, and two monitored
+stacktrace regressions. This is not a full runtime or performance gate.
 
 ## Build and smoke-test on Windows
 
@@ -18,6 +18,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo build --release --locked -p nera-runtime
 cargo build --release --locked -p nera
 python scripts/test-windows-smoke.py target/release/nera.exe
+./target/release/nera.exe test -j 1 --timeout 30 raise_stacktrace_arguments tail_apply_badarg_stacktrace
 ```
 
 Nera uses `link.exe` for MSVC targets, or a compatible linker named with

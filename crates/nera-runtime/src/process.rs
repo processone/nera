@@ -1872,8 +1872,7 @@ impl Process {
     pub unsafe fn hibernate(&mut self) {
         // Discard execution roots before gathering the state that must survive.
         self.continuation = None;
-        self.initial_fn = None;
-        self.initial_args.clear();
+        self.retire_initial_entry();
         self.resume_continuations.clear();
         self.compact_stack.clear();
         self.exception_trace.clear();
@@ -1977,6 +1976,11 @@ impl Process {
         }
     }
 
+    fn retire_initial_entry(&mut self) {
+        self.initial_fn = None;
+        self.initial_args.clear();
+    }
+
     fn trampoline_dispatch(&mut self) {
         // SAFETY: run_slice has exclusive access to the context and stack,
         // and the preceding compiled entry produced the pending request.
@@ -2019,6 +2023,7 @@ impl Process {
             // Put the closure back so the process can be re-scheduled.
             self.rust_fn = Some(rust_fn);
         } else if !self.resume_continuations.is_empty() {
+            self.retire_initial_entry();
             // Resume from receive_wait: the stack is ordered innermost-first.
             // Pop the first continuation (the function owning the receive),
             // call it, then continue returning or unwinding through outer
@@ -2108,10 +2113,6 @@ impl Process {
                 new_conts.append(&mut self.resume_continuations);
                 self.resume_continuations = new_conts;
             }
-            // If the function completed normally, clear initial_fn
-            if self.context.status == STATUS_OK {
-                self.initial_fn = None;
-            }
         } else if let Some(cont) = self.continuation.take() {
             self.exception_trace.clear();
             self.context.reductions = self.reductions;
@@ -2195,17 +2196,13 @@ impl Process {
             }
             self.trampoline_dispatch();
             self.reductions = self.context.reductions;
-            // Check if compiled code set new resume continuations
-            let new_conts = crate::ffi::take_pending_resumes();
-            if !new_conts.is_empty() {
-                self.resume_continuations = new_conts;
-            }
-            // Only clear initial_fn when the function completed normally.
-            if self.context.status != STATUS_RECEIVE_WAIT
-                && self.context.status != STATUS_YIELD
-                && self.context.status != STATUS_IO_WAIT
+            self.resume_continuations = crate::ffi::take_pending_resumes();
+            // A continuation owns its arguments and saved variables. The
+            // initial roots are needed only to retry a suspension without one.
+            if !self.resume_continuations.is_empty()
+                || !matches!(self.context.status, STATUS_RECEIVE_WAIT | STATUS_YIELD | STATUS_IO_WAIT)
             {
-                self.initial_fn = None;
+                self.retire_initial_entry();
             }
         } else {
             // Nothing to run -- mark exited.

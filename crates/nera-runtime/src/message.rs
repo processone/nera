@@ -428,6 +428,19 @@ pub unsafe fn deep_copy_term(term: ErlTerm, target_heap: &mut ProcessHeap) -> Er
     ErlTerm(unsafe { copy_graph(&mut copier, term.0) })
 }
 
+/// Replace several roots with independent copies, preserving sharing across roots.
+///
+/// # Safety
+/// Every input root must satisfy [`deep_copy_term`]'s source-lifetime contract
+/// until all roots have been copied.
+pub(crate) unsafe fn deep_copy_terms(terms: &mut [ErlTerm], target_heap: &mut ProcessHeap) {
+    let mut copier = TermCopier::new(target_heap);
+    for term in terms {
+        // SAFETY: replacing the root words does not modify their source graphs.
+        *term = ErlTerm(unsafe { copy_graph(&mut copier, term.0) });
+    }
+}
+
 // ---------------------------------------------------------------------------
 // TermCopier
 // ---------------------------------------------------------------------------
