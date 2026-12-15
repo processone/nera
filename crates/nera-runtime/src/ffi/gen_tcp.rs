@@ -251,8 +251,7 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_accept(
                     crate::socket::set_controlling_pid(stream_handle, self_pid);
                     IoResult::OkHandle(stream_handle)
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => IoResult::Closed,
-                Err(e) => IoResult::Err(e),
+                Err(e) => crate::socket::accept_error(e),
             }
         }))
     }

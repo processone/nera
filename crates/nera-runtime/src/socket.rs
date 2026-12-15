@@ -708,7 +708,7 @@ pub(crate) fn accept_if_open(listener_handle: SocketHandle) -> io::Result<Option
     registry.insert(stream).map(Some)
 }
 
-#[cfg(mio_supported)]
+#[cfg(any(mio_supported, windows))]
 pub(crate) fn accept_error(error: io::Error) -> crate::process::IoResult {
     use crate::process::IoResult;
 
