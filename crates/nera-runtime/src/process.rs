@@ -2114,7 +2114,6 @@ impl Process {
                 self.resume_continuations = new_conts;
             }
         } else if let Some(cont) = self.continuation.take() {
-            self.retire_initial_entry();
             self.exception_trace.clear();
             self.context.reductions = self.reductions;
             self.context.status = STATUS_OK;
@@ -2201,7 +2200,6 @@ impl Process {
             // A continuation owns its arguments and saved variables. The
             // initial roots are needed only to retry a suspension without one.
             if !self.resume_continuations.is_empty()
-                || self.continuation.is_some()
                 || !matches!(self.context.status, STATUS_RECEIVE_WAIT | STATUS_YIELD | STATUS_IO_WAIT)
             {
                 self.retire_initial_entry();

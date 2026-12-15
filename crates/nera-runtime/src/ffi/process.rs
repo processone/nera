@@ -695,7 +695,7 @@ mod spawn_bif_tests {
 #[cfg(test)]
 mod spawn_mfa_tests {
     use super::*;
-    use crate::process::{ProcessId, STATUS_RECEIVE_WAIT};
+    use crate::process::{Continuation, ProcessId, STATUS_RECEIVE_WAIT};
 
     unsafe extern "C" fn return_payload(ctx: *mut ProcessContext, args: *const u64, _: u32) {
         unsafe { (*ctx).result = *args; }
@@ -719,6 +719,23 @@ mod spawn_mfa_tests {
             assert_eq!(std::slice::from_raw_parts(bytes, len), b"payload");
         }
         assert!(child.initial_args.is_empty(), "completed entry still roots startup arguments");
+    }
+
+    #[test]
+    fn standalone_continuation_does_not_consume_the_initial_entry() {
+        let entry_result = ErlTerm::atom(crate::atom_table::ATOM_OK);
+        let continuation_result = ErlTerm::atom(crate::atom_table::ATOM_TRUE);
+        let mut child = Process::with_entry(ProcessId::new(1), return_payload, vec![entry_result]);
+        child.continuation = Some(Continuation {
+            func: return_payload,
+            args: vec![continuation_result],
+            resume_receive_index: 0,
+            saved_vars: Vec::new(),
+        });
+        unsafe { child.run_slice() };
+        assert_eq!(ErlTerm(child.context.result), continuation_result);
+        unsafe { child.run_slice() };
+        assert_eq!(ErlTerm(child.context.result), entry_result);
     }
 
     #[test]
