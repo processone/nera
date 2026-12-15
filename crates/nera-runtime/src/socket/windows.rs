@@ -112,7 +112,20 @@ pub(crate) fn recv_passive(
     let Socket::Stream(stream) = &entry.socket else {
         return IoResult::Err(io::ErrorKind::NotFound.into());
     };
-    let _reader = entry.windows_read.lock();
+    let reader = if poll_only {
+        entry.windows_read.try_lock()
+    } else if let Some(deadline) = deadline {
+        entry.windows_read.try_lock_until(deadline)
+    } else {
+        Some(entry.windows_read.lock())
+    };
+    let Some(_reader) = reader else {
+        return if get_entry(handle).is_none() {
+            IoResult::Closed
+        } else {
+            IoResult::Timeout
+        };
+    };
     let read = |chunk: &mut [u8]| {
         let n = {
             let opts = entry.opts.lock();

@@ -1435,6 +1435,64 @@ mod tests {
         assert_eq!(timeout_after_line, Some(shared_timeout));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_passive_deadline_includes_reader_contention() {
+        const TEST: &str = "socket::tests::windows_passive_deadline_includes_reader_contention";
+        if isolate_socket_test(TEST) {
+            return;
+        }
+        use crate::process::IoResult;
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let (listener, _peer, _) = make_test_pair();
+        let (stream, _) = listener.accept().unwrap();
+        let handle = register(Socket::Stream(Arc::new(stream))).unwrap();
+        let entry = get_entry(handle).unwrap();
+        let idle = std::thread::spawn(move || {
+            windows::recv_passive(handle, 0, PacketMode::Raw, None, false)
+        });
+        let startup_deadline = Instant::now() + Duration::from_secs(2);
+        while !entry.windows_read.is_locked() && Instant::now() < startup_deadline {
+            std::thread::yield_now();
+        }
+        let reader_started = entry.windows_read.is_locked();
+        let cases = [
+            (0, PacketMode::Raw, true),
+            (0, PacketMode::Raw, false),
+            (8, PacketMode::Raw, false),
+            (0, PacketMode::Line, false),
+        ];
+        let (tx, rx) = mpsc::channel();
+        let competing = std::thread::spawn(move || {
+            for (length, packet, poll) in cases {
+                let deadline = Instant::now() + Duration::from_millis(if poll { 0 } else { 40 });
+                let result = windows::recv_passive(handle, length, packet, Some(deadline), poll);
+                tx.send((result, Instant::now() >= deadline)).unwrap();
+            }
+        });
+        // Observe the results before closing: close must not be what frees
+        // the competing receives. Always close before joining either thread.
+        let readings = (0..cases.len())
+            .map(|_| rx.recv_timeout(Duration::from_secs(2)))
+            .collect::<Result<Vec<_>, _>>();
+        let removed = remove(handle);
+        let idle_result = idle.join().unwrap();
+        competing.join().unwrap();
+
+        assert!(reader_started, "idle receive did not acquire the read lock");
+        assert!(removed);
+        assert!(matches!(idle_result, IoResult::Closed));
+        for ((length, packet, poll), (result, deadline_reached)) in cases
+            .into_iter()
+            .zip(readings.expect("a competing receive outlived its deadline"))
+        {
+            assert!(matches!(result, IoResult::Timeout), "{length} {packet:?} {poll}");
+            assert!(deadline_reached, "{length} {packet:?} {poll} returned early");
+        }
+    }
+
     // ---------------------------------------------------------------
     // Registry operations
     // ---------------------------------------------------------------

@@ -866,9 +866,9 @@ unsafe fn deliver_tcp_error_to_self(ctx: *mut ProcessContext, handle: crate::soc
 
 /// inet:setopts/2 — set socket options.
 /// Supports {active, once|true|false}, {packet, line|raw|0}.
-/// When active mode is set to `once` or `true`, spawns an OS thread to
-/// read one packet/line from the socket and deliver it as a
-/// `{tcp, Socket, Data}` message to the controlling process.
+/// Active reads deliver `{tcp, Socket, Data}` to the controlling process.
+/// The Unix reactor and the Windows reader both keep receiving in `true`
+/// mode. The remaining fallback reads only one packet per activation.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_inet_setopts(
     ctx: *mut ProcessContext,

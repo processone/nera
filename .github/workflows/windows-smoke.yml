@@ -20,8 +20,8 @@ jobs:
       - name: Check Windows Rust code
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      - name: Check passive line receive deadline isolation
-        run: cargo test --locked -p nera-runtime --lib windows_passive_line_deadline_is_independent_of_socket_timeout
+      - name: Check passive receive deadlines
+        run: cargo test --locked -p nera-runtime --lib windows_passive_
 
       - name: Build runtime, then compiler
         run: |
