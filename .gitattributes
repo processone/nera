@@ -1,2 +1,4 @@
 # Unified patches encode an empty context line as one required space.
 docs/baselines/**/*.patch whitespace=-blank-at-eol
+
+/scripts/dist.sh text eol=lf

@@ -16,6 +16,8 @@ All notable milestones for the nera project are documented in this file.
 - Source builds on Windows x86-64 can link small Nera programs with the Visual
   Studio MSVC linker. CI runs a bounded native smoke, including passive TCP
   line-reader close. No Windows release archive is included.
+- Local Windows x86-64 MSVC ZIP builds from Git Bash work without 7-Zip by
+  using Windows PowerShell to create the archive.
 - On Windows, closing a TCP socket completes a waiting passive line read with
   `{error, closed}`, even when the peer leaves its end open.
 
