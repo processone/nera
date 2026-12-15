@@ -39,11 +39,12 @@ check does not qualify the full native suite.
 
 ### Local path dependencies
 
-`nera deps get` uses directory junctions under `.nera/deps` on NTFS for local
-Windows drive paths. Junctions refer to the original directory, so edits in the
-library are visible on the next build. Neither Developer Mode nor administrator
-rights are required. Network paths still use directory symlinks and remain
-subject to Windows symlink policy.
+`nera deps get` uses directory junctions under `.nera/deps` on NTFS when the
+project cache and the library are both on local Windows drives. Junctions refer
+to the original directory, so edits in the library are visible on the next
+build. Neither Developer Mode nor administrator rights are required. If either
+endpoint is a network path, including a mapped network drive, Nera keeps using
+directory symlinks subject to Windows symlink policy.
 
 To smoke-test just this behavior from an x64 Developer PowerShell, without
 running it as administrator:

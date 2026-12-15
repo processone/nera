@@ -7,23 +7,32 @@ use std::path::{Component, Path, Prefix};
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, MAXIMUM_REPARSE_DATA_BUFFER_SIZE,
+    GetDriveTypeW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    MAXIMUM_REPARSE_DATA_BUFFER_SIZE,
 };
 use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
 use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_MOUNT_POINT;
+use windows_sys::Win32::System::WindowsProgramming::{
+    DRIVE_CDROM, DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE,
+};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
 pub(super) fn link_directory(source: &Path, dest: &Path) -> io::Result<()> {
-    // The resolver supplies a canonical path. Junctions can target local drives,
-    // but UNC paths still need a directory symlink and its associated privilege.
-    let skip = match source.components().next() {
-        Some(Component::Prefix(prefix)) => match prefix.kind() {
-            Prefix::VerbatimDisk(_) => 4,
-            Prefix::Disk(_) => 0,
-            _ => return symlink_dir(source, dest),
-        },
-        _ => return symlink_dir(source, dest),
+    let parent = dest
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing dependency parent"))?;
+    // A junction is resolved on the filesystem hosting it. Keep symlinks for
+    // network paths so a remote project can still refer to a client-local library.
+    let Some(skip) = local_drive_prefix(source) else {
+        return symlink_dir(source, dest);
     };
+    if !parent
+        .canonicalize()
+        .is_ok_and(|path| local_drive_prefix(&path).is_some())
+    {
+        return symlink_dir(source, dest);
+    }
+
     let target: Vec<_> = r"\??\"
         .encode_utf16()
         .chain(source.as_os_str().encode_wide().skip(skip))
@@ -32,9 +41,6 @@ pub(super) fn link_directory(source: &Path, dest: &Path) -> io::Result<()> {
 
     // Don't publish an empty dependency directory if the filesystem rejects the
     // reparse point: deps get treats an existing directory as already fetched.
-    let parent = dest
-        .parent()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing dependency parent"))?;
     let staging = tempfile::tempdir_in(parent)?;
     let link = staging.path().join("junction");
     fs::create_dir(&link)?;
@@ -62,6 +68,26 @@ pub(super) fn link_directory(source: &Path, dest: &Path) -> io::Result<()> {
     }
     drop(dir);
     fs::rename(link, dest)
+}
+
+fn local_drive_prefix(path: &Path) -> Option<usize> {
+    let Component::Prefix(prefix) = path.components().next()? else {
+        return None;
+    };
+    let (drive, skip) = match prefix.kind() {
+        Prefix::VerbatimDisk(drive) => (drive, 4),
+        Prefix::Disk(drive) => (drive, 0),
+        _ => return None,
+    };
+    // A drive letter alone does not distinguish a local disk from a mapped share.
+    let root = [u16::from(drive), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: root is a nul-terminated UTF-16 drive root and lives through the call.
+    let drive_type = unsafe { GetDriveTypeW(root.as_ptr()) };
+    matches!(
+        drive_type,
+        DRIVE_FIXED | DRIVE_REMOVABLE | DRIVE_CDROM | DRIVE_RAMDISK
+    )
+    .then_some(skip)
 }
 
 fn mount_point_buffer(target: &[u16]) -> io::Result<Vec<u8>> {
