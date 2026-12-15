@@ -41,13 +41,14 @@ use nera_syntax::MultiSourceMap;
     fn convert_error_diagnostic_line_col() {
         let src = "-module(test).\nstart() -> ok.\n";
         let msm = single_file_msm(src, "src/test.erl");
-        let root = Path::new("/project");
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
 
         // Span pointing at "start" on line 2 (offset 15..20)
         let diag = NeraDiagnostic::error_at("unexpected token", Span::new(15, 20));
         let fd = convert_diagnostic(&diag, &msm, root).expect("should convert");
 
-        assert_eq!(fd.uri.path(), "/project/src/test.erl");
+        assert_eq!(fd.uri.to_file_path().unwrap(), root.join("src/test.erl"));
         assert_eq!(fd.diagnostic.severity, Some(DiagnosticSeverity::ERROR));
         assert_eq!(fd.diagnostic.source, Some("nera".to_string()));
         // Line 2, column 1 (0-based: line=1, character=0)
@@ -62,7 +63,8 @@ use nera_syntax::MultiSourceMap;
     fn convert_warning_diagnostic() {
         let src = "hello\n";
         let msm = single_file_msm(src, "src/test.erl");
-        let root = Path::new("/project");
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
 
         let diag = NeraDiagnostic::warning_at("unused variable", Span::new(0, 5));
         let fd = convert_diagnostic(&diag, &msm, root).expect("should convert");
@@ -74,7 +76,8 @@ use nera_syntax::MultiSourceMap;
     fn convert_diagnostic_no_span_returns_none() {
         let src = "hello\n";
         let msm = single_file_msm(src, "src/test.erl");
-        let root = Path::new("/project");
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
 
         let diag = NeraDiagnostic::error("no span");
         assert!(convert_diagnostic(&diag, &msm, root).is_none());
@@ -84,7 +87,8 @@ use nera_syntax::MultiSourceMap;
     fn convert_diagnostic_with_label() {
         let src = "hello\n";
         let msm = single_file_msm(src, "src/test.erl");
-        let root = Path::new("/project");
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
 
         let diag = NeraDiagnostic::error_at("main error", Span::new(0, 5))
             .with_label("additional context");
@@ -116,14 +120,15 @@ use nera_syntax::MultiSourceMap;
                 },
             ],
         );
-        let root = Path::new("/project");
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
 
         // Error in the header file at offset 15 (start of second segment)
         let diag = NeraDiagnostic::error_at("bad define", Span::new(15, 22));
         let fd = convert_diagnostic(&diag, &msm, root).expect("should convert");
 
         // Should resolve to header.hrl, not main.erl
-        assert_eq!(fd.uri.path(), "/project/include/header.hrl");
+        assert_eq!(fd.uri.to_file_path().unwrap(), root.join("include/header.hrl"));
         // Should be line 1, column 1 of the header (0-based: line=0, character=0)
         assert_eq!(fd.diagnostic.range.start.line, 0);
         assert_eq!(fd.diagnostic.range.start.character, 0);
@@ -132,21 +137,24 @@ use nera_syntax::MultiSourceMap;
     #[test]
     fn convert_diagnostic_absolute_filename() {
         let src = "hello\n";
-        let msm = single_file_msm(src, "/absolute/path/test.erl");
-        let root = Path::new("/project");
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().join("project");
+        let path = workspace.path().join("absolute/path/test.erl");
+        let msm = single_file_msm(src, path.to_str().unwrap());
 
         let diag = NeraDiagnostic::error_at("error", Span::new(0, 5));
-        let fd = convert_diagnostic(&diag, &msm, root).expect("should convert");
+        let fd = convert_diagnostic(&diag, &msm, &root).expect("should convert");
 
         // Should use the absolute path, not join with root
-        assert_eq!(fd.uri.path(), "/absolute/path/test.erl");
+        assert_eq!(fd.uri.to_file_path().unwrap(), path);
     }
 
     #[test]
     fn convert_diagnostic_propagates_code() {
         let src = "hello\n";
         let msm = single_file_msm(src, "src/test.erl");
-        let root = Path::new("/project");
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
 
         let diag = NeraDiagnostic::warning_at("variable 'X' is unused", Span::new(0, 5))
             .with_code("unused_variable");
@@ -162,7 +170,8 @@ use nera_syntax::MultiSourceMap;
     fn convert_diagnostic_no_code_by_default() {
         let src = "hello\n";
         let msm = single_file_msm(src, "src/test.erl");
-        let root = Path::new("/project");
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
 
         let diag = NeraDiagnostic::error_at("some error", Span::new(0, 5));
         let fd = convert_diagnostic(&diag, &msm, root).expect("should convert");
@@ -556,20 +565,22 @@ use nera_syntax::MultiSourceMap;
 
     #[test]
     fn resolve_span_in_main_file() {
+        let project = tempfile::tempdir().unwrap();
+        let module_file = project.path().join("src/test.erl");
         let main_src = "-module(test).\nfoo() -> ok.\n";
         let sm = SourceMap::new(main_src);
         let original_sm = SourceMap::new(main_src);
         let segments = vec![nera_syntax::preproc::FileSegment {
             start: 0,
             end: main_src.len(),
-            filename: "/project/src/test.erl".to_string(),
+            filename: module_file.to_str().unwrap().to_owned(),
         }];
         let offset_map = vec![(0, main_src.len(), 0)];
-        let uri = Url::from_file_path("/project/src/test.erl").unwrap();
+        let uri = Url::from_file_path(&module_file).unwrap();
 
         // Span of "foo" (offset 15..18)
         let result = resolve_span_to_location(
-            Span::new(15, 18), &uri, &segments, &sm, &original_sm, &offset_map, Some(Path::new("/project")),
+            Span::new(15, 18), &uri, &segments, &sm, &original_sm, &offset_map, Some(project.path()),
         );
         let (resolved_uri, range) = result.expect("should resolve");
         // Should stay in the main file
@@ -580,6 +591,9 @@ use nera_syntax::MultiSourceMap;
 
     #[test]
     fn resolve_span_in_included_file() {
+        let project = tempfile::tempdir().unwrap();
+        let module_file = project.path().join("src/test.erl");
+        let header_file = project.path().join("include/demo.hrl");
         // Simulate: main file (15 bytes) + included header (25 bytes)
         let main_part = "-module(test).\n";          // 15 bytes
         let hrl_part = "-record(person, {name}).\n"; // 25 bytes
@@ -590,24 +604,24 @@ use nera_syntax::MultiSourceMap;
             nera_syntax::preproc::FileSegment {
                 start: 0,
                 end: 15,
-                filename: "/project/src/test.erl".to_string(),
+                filename: module_file.to_str().unwrap().to_owned(),
             },
             nera_syntax::preproc::FileSegment {
                 start: 15,
                 end: 40,
-                filename: "/project/include/demo.hrl".to_string(),
+                filename: header_file.to_str().unwrap().to_owned(),
             },
         ];
         let offset_map = vec![(0, 15, 0)];
-        let uri = Url::from_file_path("/project/src/test.erl").unwrap();
+        let uri = Url::from_file_path(&module_file).unwrap();
 
         // Span pointing inside the included header (offset 15..39 = "-record(person, {name}).")
         let result = resolve_span_to_location(
-            Span::new(15, 39), &uri, &segments, &sm, &original_sm, &offset_map, Some(Path::new("/project")),
+            Span::new(15, 39), &uri, &segments, &sm, &original_sm, &offset_map, Some(project.path()),
         );
         let (resolved_uri, range) = result.expect("should resolve");
         // Should point to the include file
-        assert_eq!(resolved_uri.path(), "/project/include/demo.hrl");
+        assert_eq!(resolved_uri.to_file_path().unwrap(), header_file);
         // Line 1, col 1 of the header (0-based: line=0, character=0)
         assert_eq!(range.start.line, 0);
         assert_eq!(range.start.character, 0);
@@ -615,6 +629,9 @@ use nera_syntax::MultiSourceMap;
 
     #[test]
     fn resolve_span_in_included_file_not_at_start() {
+        let project = tempfile::tempdir().unwrap();
+        let module_file = project.path().join("src/test.erl");
+        let header_file = project.path().join("include/demo.hrl");
         // Header has two lines; span points at the second line
         let main_part = "-module(test).\n";              // 15 bytes
         let hrl_part = "-define(X, 1).\n-record(r, {}).\n"; // 15 + 16 = 31 bytes
@@ -625,25 +642,25 @@ use nera_syntax::MultiSourceMap;
             nera_syntax::preproc::FileSegment {
                 start: 0,
                 end: 15,
-                filename: "/project/src/test.erl".to_string(),
+                filename: module_file.to_str().unwrap().to_owned(),
             },
             nera_syntax::preproc::FileSegment {
                 start: 15,
                 end: 15 + 31,
-                filename: "/project/include/demo.hrl".to_string(),
+                filename: header_file.to_str().unwrap().to_owned(),
             },
         ];
         let offset_map = vec![(0, 15, 0)];
-        let uri = Url::from_file_path("/project/src/test.erl").unwrap();
+        let uri = Url::from_file_path(&module_file).unwrap();
 
         // Span pointing at "-record(r, {})." which starts at offset 30 in combined
         let record_start = 15 + 15; // after main + first hrl line
         let result = resolve_span_to_location(
             Span::new(record_start, record_start + 15), &uri, &segments,
-            &sm, &original_sm, &offset_map, Some(Path::new("/project")),
+            &sm, &original_sm, &offset_map, Some(project.path()),
         );
         let (resolved_uri, range) = result.expect("should resolve");
-        assert_eq!(resolved_uri.path(), "/project/include/demo.hrl");
+        assert_eq!(resolved_uri.to_file_path().unwrap(), header_file);
         // Second line of header (0-based: line=1)
         assert_eq!(range.start.line, 1);
         assert_eq!(range.start.character, 0);
@@ -651,10 +668,12 @@ use nera_syntax::MultiSourceMap;
 
     #[test]
     fn resolve_span_no_segments_falls_back() {
+        let project = tempfile::tempdir().unwrap();
+        let module_file = project.path().join("src/test.erl");
         let src = "-module(test).\nfoo() -> ok.\n";
         let sm = SourceMap::new(src);
         let original_sm = SourceMap::new(src);
-        let uri = Url::from_file_path("/project/src/test.erl").unwrap();
+        let uri = Url::from_file_path(&module_file).unwrap();
 
         // No file segments — should fall back to original file
         let result = resolve_span_to_location(
