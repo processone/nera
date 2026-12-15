@@ -20,6 +20,7 @@ Rules, first match wins:
 import argparse
 import os
 import sys
+from pathlib import Path
 
 JOBS = (
     "rust",
@@ -62,13 +63,18 @@ PREFIX_RULES = (
     ("editors/jetbrains-nera/", frozenset({"jetbrains"})),
 )
 
+WINDOWS_TCP_FIXTURES = (
+    (Path(__file__).resolve().parents[1] / "windows-tcp-fixtures.txt").read_text().splitlines()
+)
+
 EXACT_RULES = {
     "Cargo.toml": COMPILER,
     "Cargo.lock": COMPILER,
     "rust-toolchain.toml": COMPILER,
     "scripts/test-cross.sh": frozenset({"build", "cross"}),
     "scripts/test-windows-smoke.py": WINDOWS,
-    "tests/tcp_recv_line.erl": TEST_SOURCES | WINDOWS,
+    "scripts/windows-tcp-fixtures.txt": WINDOWS,
+    **{f"tests/{name}.erl": TEST_SOURCES | WINDOWS for name in WINDOWS_TCP_FIXTURES},
     ".github/workflows/windows-smoke.yml": WINDOWS,
     "scripts/test-test-storage.py": frozenset({"build", "e2e"}),
     ".github/workflows/release.yml": PACKAGING,

@@ -1,3 +1,4 @@
+%% EXPECT: tcp_reactor_stress_ok
 -module(tcp_reactor_stress).
 -export([test/0]).
 
@@ -10,6 +11,7 @@ test() ->
     ok = test_close_during_active_read(),
     ok = test_setopts_under_load(),
     ok = test_multiprocess_active(),
+    io:format("tcp_reactor_stress_ok~n"),
     halt(0).
 
 %% -------------------------------------------------------------------
