@@ -230,19 +230,9 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_accept(
                     },
                 )
             }
-            Err(e) => {
-                with_ctx_heap(ctx, |heap| {
-                    let error_atom = ErlTerm::atom(ATOM_ERROR);
-                    // The listener may close before this call reaches the reactor.
-                    let reason = if e.kind() == std::io::ErrorKind::NotFound {
-                        ATOM_CLOSED
-                    } else {
-                        io_error_to_atom_id(&e)
-                    };
-                    let reason_atom = ErlTerm::atom(reason);
-                    heap.alloc_tuple(&[error_atom, reason_atom]).0
-                })
-            }
+            Err(e) => with_ctx_heap(ctx, |heap| {
+                crate::io_pool::io_result_to_term(heap, crate::socket::accept_error(e)).0
+            }),
         }
     }
 
@@ -261,8 +251,7 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_accept(
                     crate::socket::set_controlling_pid(stream_handle, self_pid);
                     IoResult::OkHandle(stream_handle)
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => IoResult::Closed,
-                Err(e) => IoResult::Err(e),
+                Err(e) => crate::socket::accept_error(e),
             }
         }))
     }
@@ -271,11 +260,12 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_accept(
     {
         use crate::process::IoResult;
         submit_io_and_wait(ctx, Box::new(move || {
-            match crate::socket::accept(handle) {
-                Ok(stream_handle) => {
+            match crate::socket::accept_if_open(handle) {
+                Ok(Some(stream_handle)) => {
                     crate::socket::set_controlling_pid(stream_handle, self_pid);
                     IoResult::OkHandle(stream_handle)
                 }
+                Ok(None) => IoResult::Closed,
                 Err(e) => IoResult::Err(e),
             }
         }))
@@ -665,102 +655,76 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
     }
 
     #[cfg(not(any(mio_supported, windows)))]
-    if let Some(deadline) = deadline {
-        return submit_io_and_wait(ctx, Box::new(move || {
-            crate::socket::recv_with_deadline(handle, length, deadline, poll_only)
-        }));
+    {
+        if crate::socket::get_stream(handle).is_err() {
+            return socket_error(ctx, ATOM_ENOENT);
+        }
+        submit_io_and_wait(ctx, Box::new(move || {
+            crate::socket::recv_passive_raw(handle, length, deadline, poll_only)
+        }))
     }
 
-    #[cfg(not(windows))]
+    #[cfg(mio_supported)]
     if length > 0 {
         let len = length;
-
-        #[cfg(mio_supported)]
-        {
-            let mut buf = Vec::with_capacity(len.min(4096));
-            let mut tmp = [0u8; 4096];
-            loop {
-                let read_len = (len - buf.len()).min(tmp.len());
-                match crate::socket::recv_into(handle, &mut tmp[..read_len]) {
-                    Ok(0) => return socket_error(ctx, global_atom_table().intern("closed")),
-                    Ok(n) => {
-                        buf.extend_from_slice(&tmp[..n]);
-                        if buf.len() == len {
-                            return with_ctx_heap(ctx, |heap| {
-                                let binary = heap.alloc_binary_auto(&buf);
-                                heap.alloc_tuple(&[ErlTerm::atom(ATOM_OK), binary]).0
-                            });
-                        }
-                        // A zero-timeout poll drains all currently available chunks, not just 4096 bytes.
-                        if poll_only { continue; }
+        let mut buf = Vec::with_capacity(len.min(4096));
+        let mut tmp = [0u8; 4096];
+        loop {
+            let read_len = (len - buf.len()).min(tmp.len());
+            match crate::socket::recv_into(handle, &mut tmp[..read_len]) {
+                Ok(0) => return socket_error(ctx, global_atom_table().intern("closed")),
+                Ok(n) => {
+                    buf.extend_from_slice(&tmp[..n]);
+                    if buf.len() == len {
+                        return with_ctx_heap(ctx, |heap| {
+                            let binary = heap.alloc_binary_auto(&buf);
+                            heap.alloc_tuple(&[ErlTerm::atom(ATOM_OK), binary]).0
+                        });
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                    Err(e) => return socket_error(ctx, io_error_to_atom_id(&e)),
+                    // A zero-timeout poll drains all currently available chunks, not just 4096 bytes.
+                    if poll_only { continue; }
                 }
-                if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
-                    crate::socket::restore_recv_buffer(handle, &buf);
-                    return socket_error(ctx, global_atom_table().intern("timeout"));
-                }
-                return submit_to_reactor_and_wait(ctx, crate::reactor::PendingOp::RecvExact {
-                    pid: self_pid, stream_handle: handle, target_len: len, buf, deadline,
-                });
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => return socket_error(ctx, io_error_to_atom_id(&e)),
             }
-        }
-
-        #[cfg(not(mio_supported))]
-        {
-            use crate::process::IoResult;
-            submit_io_and_wait(ctx, Box::new(move || {
-                match crate::socket::recv_exact(handle, len) {
-                    Ok(bytes) => IoResult::OkBytes(bytes),
-                    Err(e) => IoResult::Err(e),
-                }
-            }))
+            if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+                crate::socket::restore_recv_buffer(handle, &buf);
+                return socket_error(ctx, global_atom_table().intern("timeout"));
+            }
+            return submit_to_reactor_and_wait(ctx, crate::reactor::PendingOp::RecvExact {
+                pid: self_pid, stream_handle: handle, target_len: len, buf, deadline,
+            });
         }
     } else {
-        #[cfg(mio_supported)]
-        {
-            match crate::socket::try_recv(handle) {
-                Ok(Some(bytes)) => {
-                    with_ctx_heap(ctx, |heap| {
-                        let ok_atom = ErlTerm::atom(ATOM_OK);
-                        let binary = heap.alloc_binary_auto(&bytes);
-                        heap.alloc_tuple(&[ok_atom, binary]).0
-                    })
-                }
-                Ok(None) => socket_error(ctx, ATOM_CLOSED),
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
-                        return socket_error(ctx, global_atom_table().intern("timeout"));
-                    }
-                    submit_to_reactor_and_wait(
-                        ctx,
-                        crate::reactor::PendingOp::Recv {
-                            pid: self_pid,
-                            stream_handle: handle,
-                            deadline,
-                        },
-                    )
-                }
-                Err(e) => {
-                    with_ctx_heap(ctx, |heap| {
-                        let error_atom = ErlTerm::atom(ATOM_ERROR);
-                        let reason_atom = ErlTerm::atom(io_error_to_atom_id(&e));
-                        heap.alloc_tuple(&[error_atom, reason_atom]).0
-                    })
-                }
+        match crate::socket::try_recv(handle) {
+            Ok(Some(bytes)) => {
+                with_ctx_heap(ctx, |heap| {
+                    let ok_atom = ErlTerm::atom(ATOM_OK);
+                    let binary = heap.alloc_binary_auto(&bytes);
+                    heap.alloc_tuple(&[ok_atom, binary]).0
+                })
             }
-        }
-
-        #[cfg(not(mio_supported))]
-        {
-            use crate::process::IoResult;
-            submit_io_and_wait(ctx, Box::new(move || {
-                match crate::socket::recv(handle) {
-                    Ok(bytes) => IoResult::OkBytes(bytes),
-                    Err(e) => IoResult::Err(e),
+            Ok(None) => socket_error(ctx, ATOM_CLOSED),
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+                    return socket_error(ctx, global_atom_table().intern("timeout"));
                 }
-            }))
+                submit_to_reactor_and_wait(
+                    ctx,
+                    crate::reactor::PendingOp::Recv {
+                        pid: self_pid,
+                        stream_handle: handle,
+                        deadline,
+                    },
+                )
+            }
+            Err(e) => {
+                with_ctx_heap(ctx, |heap| {
+                    let error_atom = ErlTerm::atom(ATOM_ERROR);
+                    let reason_atom = ErlTerm::atom(io_error_to_atom_id(&e));
+                    heap.alloc_tuple(&[error_atom, reason_atom]).0
+                })
+            }
         }
     }
 }
