@@ -3,13 +3,47 @@ name: Release
 on:
   push:
     tags: ['v*']
+    branches: ['tmp/check-release-*']
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  version:
+    name: Resolve release version
+    runs-on: ubuntu-26.04
+    outputs:
+      package: ${{ steps.version.outputs.package }}
+      workspace: ${{ steps.version.outputs.workspace }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check archive version against Cargo metadata
+        id: version
+        run: |
+          python3 - <<'PYTHON'
+          import os
+          import re
+          import tomllib
+
+          with open("Cargo.toml", "rb") as manifest:
+              workspace = tomllib.load(manifest)["workspace"]["package"]["version"]
+          tag = os.environ["GITHUB_REF_NAME"] if os.environ["GITHUB_REF_TYPE"] == "tag" else f"v{workspace}-experimental"
+          if not re.fullmatch(rf"v{re.escape(workspace)}(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?", tag):
+              raise SystemExit(f"Tag {tag!r} does not match workspace version {workspace!r}")
+          print(f"Building {tag} from {os.environ['GITHUB_SHA']}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"package={tag[1:]}\nworkspace={workspace}", file=output)
+          PYTHON
+
   build:
     name: Build ${{ matrix.name }}
+    needs: version
+    env:
+      PACKAGE_VERSION: ${{ needs.version.outputs.package }}
+      WORKSPACE_VERSION: ${{ needs.version.outputs.workspace }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -54,32 +88,77 @@ jobs:
             target
           key: release-${{ runner.os }}-rust-1.100.0-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock') }}
 
-      - name: Extract version
-        id: version
-        shell: bash
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-
       - name: Build and package
         shell: bash
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
           CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
-        run: ./scripts/dist.sh --version ${{ steps.version.outputs.version }} --target ${{ matrix.target }}
+        run: ./scripts/dist.sh --version "$PACKAGE_VERSION" --target ${{ matrix.target }}
 
       - name: Test installed native archive
-        if: ${{ !matrix.cross && runner.os != 'Windows' }}
+        if: ${{ !matrix.cross }}
         shell: bash
-        run: python3 scripts/test-dist.py dist/nera-${{ steps.version.outputs.version }}-${{ matrix.target }}.tar.gz
+        run: python3 scripts/test-dist.py "dist/nera-$PACKAGE_VERSION-${{ matrix.target }}.tar.gz" --expect-version "$WORKSPACE_VERSION"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: nera-${{ steps.version.outputs.version }}-${{ matrix.target }}
-          path: dist/nera-${{ steps.version.outputs.version }}-${{ matrix.target }}.*
+          name: nera-${{ needs.version.outputs.package }}-${{ matrix.target }}
+          path: dist/nera-${{ needs.version.outputs.package }}-${{ matrix.target }}.*
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows x64 MSVC
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      PACKAGE_VERSION: ${{ needs.version.outputs.package }}
+      WORKSPACE_VERSION: ${{ needs.version.outputs.workspace }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup show active-toolchain
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((rustc -vV) -notcontains 'host: x86_64-pc-windows-msvc') {
+            throw 'The Windows package requires a native x64 MSVC Rust host'
+          }
+
+      - name: Build ZIP and test the unpacked package
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'Visual Studio with x64 C++ tools not found' }
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $linker = Join-Path $env:VCToolsInstallDir 'bin\Hostx64\x64\link.exe'
+          if (-not (Test-Path -LiteralPath $linker -PathType Leaf)) { throw 'The x64 MSVC linker is missing' }
+          # Git Bash can prepend its own link.exe to PATH for native child processes.
+          $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $linker
+          $env:PATH = "$(Split-Path -Parent $linker);$env:PATH"
+          Write-Host "Cargo MSVC linker: $linker"
+          Write-Host "Developer PowerShell linker: $((Get-Command link.exe -CommandType Application).Source)"
+          & "$env:ProgramFiles\Git\bin\bash.exe" --noprofile --norc scripts/dist.sh --version $env:PACKAGE_VERSION --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $archive = "dist/nera-$env:PACKAGE_VERSION-x86_64-pc-windows-msvc.zip"
+          $suite = @()
+          if ($env:GITHUB_REF_TYPE -eq 'branch') { $suite = @('--suite-root', '.') }
+          Get-FileHash $archive -Algorithm SHA256
+          python scripts/test-dist.py $archive --expect-version $env:WORKSPACE_VERSION @suite
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: nera-${{ needs.version.outputs.package }}-x86_64-pc-windows-msvc
+          path: dist/nera-${{ needs.version.outputs.package }}-x86_64-pc-windows-msvc.zip
           if-no-files-found: error
 
   plugin-vscode:
     name: VSCode plugin
+    needs: version
+    env:
+      PACKAGE_VERSION: ${{ needs.version.outputs.package }}
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
@@ -89,26 +168,25 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Extract version
-        id: version
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-
       - name: Build VSIX
         working-directory: editors/vscode-nera
         run: |
           npm install
           npm run compile
-          npx @vscode/vsce package -o "vscode-nera-${{ steps.version.outputs.version }}.vsix"
+          npx @vscode/vsce package -o "vscode-nera-$PACKAGE_VERSION.vsix"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: vscode-nera-${{ steps.version.outputs.version }}
-          path: editors/vscode-nera/vscode-nera-${{ steps.version.outputs.version }}.vsix
+          name: vscode-nera-${{ needs.version.outputs.package }}
+          path: editors/vscode-nera/vscode-nera-${{ needs.version.outputs.package }}.vsix
           if-no-files-found: error
 
   plugin-jetbrains:
     name: JetBrains plugin
+    needs: version
+    env:
+      PACKAGE_VERSION: ${{ needs.version.outputs.package }}
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
@@ -118,10 +196,6 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
-
-      - name: Extract version
-        id: version
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
       - name: Build plugin
         working-directory: editors/jetbrains-nera
@@ -133,21 +207,22 @@ jobs:
         working-directory: editors/jetbrains-nera
         run: |
           ZIP=$(ls build/distributions/*.zip | head -1)
-          TARGET="build/distributions/jetbrains-nera-${{ steps.version.outputs.version }}.zip"
+          TARGET="build/distributions/jetbrains-nera-$PACKAGE_VERSION.zip"
           # Gradle may already name the archive with this version; mv then fails on the same file.
           if [ "$ZIP" != "$TARGET" ]; then mv "$ZIP" "$TARGET"; fi
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: jetbrains-nera-${{ steps.version.outputs.version }}
-          path: editors/jetbrains-nera/build/distributions/jetbrains-nera-${{ steps.version.outputs.version }}.zip
+          name: jetbrains-nera-${{ needs.version.outputs.package }}
+          path: editors/jetbrains-nera/build/distributions/jetbrains-nera-${{ needs.version.outputs.package }}.zip
           if-no-files-found: error
 
   release:
     name: Create GitHub Release
     runs-on: ubuntu-26.04
-    needs: [build, plugin-vscode, plugin-jetbrains]
+    needs: [build, build-windows, plugin-vscode, plugin-jetbrains]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
     steps:
