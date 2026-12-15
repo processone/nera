@@ -4,6 +4,9 @@ All notable milestones for the nera project are documented in this file.
 
 ## Unreleased
 
+- Compiled MFA spawns copy arguments to the child before scheduling it. This
+  keeps monitored stacktraces intact when the caller's heap changes.
+
 - Native JSON decoding builds wide objects with binary keys using a temporary
   index. Small objects and custom key types keep the existing fallback, and
   duplicate members still use the first value. Finalization does not yield,
