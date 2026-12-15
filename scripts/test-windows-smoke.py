@@ -47,10 +47,19 @@ def main():
         if output != expected:
             raise SystemExit(f"native smoke: expected {expected!r}, got {output!r}")
 
-        # Reuse the passive line fixture's waiting-reader and local-close assertions.
-        output = run(compiler, cwd, ROOT / "tests/tcp_recv_line.erl", "tcp_recv_line:test")
-        if "local_close: {error,closed}" not in output or output[-1:] != ["tcp_recv_line_ok"]:
-            raise SystemExit("passive line reader did not report closed and complete")
+        for name in (ROOT / "scripts/windows-tcp-fixtures.txt").read_text().splitlines():
+            source = ROOT / "tests" / f"{name}.erl"
+            marker = next((line.removeprefix("%% EXPECT:").strip()
+                           for line in source.read_text(encoding="utf-8").splitlines()
+                           if line.startswith("%% EXPECT:")), None)
+            if not marker:
+                raise SystemExit(f"native smoke: {name} has no EXPECT completion marker")
+            output = run(compiler, cwd, source, f"{name}:test")
+            if output[-1:] != [marker]:
+                raise SystemExit(f"native smoke: {name} did not reach {marker!r}")
+            if name == "tcp_recv_line" and "local_close: {error,closed}" not in output:
+                raise SystemExit("passive line reader did not report closed")
+            print(f"PASS {name}", flush=True)
 
 
 if __name__ == "__main__":

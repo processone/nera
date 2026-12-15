@@ -82,6 +82,13 @@ and run it separately and require `tcp_recv_fin_ok`. The same fixture runs on
 BEAM with `erlc` and `tcp_recv_fin:test/0`. See the
 [raw passive TCP FIN reproduction](../COMPATIBILITY.md#raw-passive-tcp-peer-fin-regression).
 
+The [Windows smoke script](../scripts/test-windows-smoke.py) runs the
+[listed TCP fixtures](../scripts/windows-tcp-fixtures.txt) with a native
+MSVC compiler. `tcp_accept_kill` waits until eight acceptors are blocked,
+kills them, then exchanges data over a new connection without reopening the
+listener. `tcp_reactor` and `tcp_reactor_stress` assert public socket behavior
+on Windows; the Unix reactor's internal paths are not exercised there.
+
 ## Negative integers in messages
 
 `nera test send_negative_small_int` checks the exact mailbox values for

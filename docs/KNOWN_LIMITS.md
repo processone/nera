@@ -85,12 +85,15 @@ platform and scope.
 - **Sockets:** `gen_tcp:listen/2` ignores the `{port, P}` option when given in
   the options list. `{active, 1}` returns `ok` but delivers no data and no
   `tcp_passive` message. `{active, once}` and `{packet, line}` work: an active
-  socket keeps each complete line's `"\r\n"` or `"\n"`. The reactor drops an
-  incomplete last line at peer close, as BEAM does. Without the reactor, the
-  active reader handles only one packet per activation and cannot report a
-  close after a complete line without another activation. It also keeps
-  reading a line it has begun after `{active, false}` and delivers it as a
-  message. In `{packet, line}`
+  socket keeps each complete line's `"\r\n"` or `"\n"`. The Unix reactor
+  and Windows MSVC backend both deliver continuously with `{active, true}`,
+  discard an incomplete line at peer close, and retain an active partial
+  line for the next read when switching modes. On Windows, an immediate raw
+  poll can recover the retained prefix after switching to passive mode.
+  Windows still uses a bounded blocking I/O pool and active reader threads.
+  On other builds without the reactor, the fallback handles only one packet
+  per activation and can still deliver a partial line completed after
+  `{active, false}`. In `{packet, line}`
   mode a passive `gen_tcp:recv/2,3` with length zero returns one complete line.
   A positive length still requests that many bytes; BEAM rejects it with
   `{error, einval}`.

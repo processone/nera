@@ -85,10 +85,12 @@ class ChangeMapTest(unittest.TestCase):
 
     def test_windows_smoke_inputs_select_the_native_job(self):
         for path in (".github/workflows/windows-smoke.yml", "scripts/test-windows-smoke.py",
-                     "tests/integration/windows/windows_smoke.erl"):
+                     "tests/integration/windows/windows_smoke.erl", "scripts/windows-tcp-fixtures.txt"):
             self.assertEqual(selected([path]), {"windows"}, path)
-        self.assertEqual(selected(["tests/tcp_recv_line.erl"]),
-                         {"rust", "build", "e2e", "windows"})
+        for name in ("tcp_recv_line", "tcp_accept_kill", "tcp_recv_timeout_active"):
+            self.assertEqual(selected([f"tests/{name}.erl"]),
+                             {"rust", "build", "e2e", "windows"}, name)
+        self.assertEqual(selected(["tests/tcp_recv_fin.erl"]), {"rust", "build", "e2e"})
 
     def test_each_plugin_runs_alone(self):
         self.assertEqual(selected(["editors/vscode-nera/src/extension.ts"]), {"vscode"})
