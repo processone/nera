@@ -20,7 +20,7 @@ jobs:
       - name: Check Windows Rust code
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      - name: Check passive receive deadlines
+      - name: Check passive receive deadlines and mode handoff
         run: cargo test --locked -p nera-runtime --lib windows_passive_
 
       - name: Build runtime, then compiler

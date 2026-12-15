@@ -1,9 +1,9 @@
 //! Waits for Windows sockets without mutating shared receive timeout options.
 
 use super::{
-    drain_recv_buffer, get_entry, push_front_recv_buffer, read_passive_line, register,
-    restore_recv_buffer, set_packet, ActiveMode, PacketMode, Socket, SocketEntry, SocketHandle,
-    REGISTRY,
+    append_line_bytes, drain_recv_buffer, get_entry, push_front_recv_buffer, read_passive_line,
+    register, requeue_line_buffer, restore_recv_buffer, set_packet, ActiveMode, PacketMode, Socket,
+    SocketEntry, SocketHandle, SocketOpts, MAX_LINE_BYTES, REGISTRY,
 };
 use crate::process::{IoResult, ProcessId};
 use std::io;
@@ -22,7 +22,11 @@ pub(super) fn remove(handle: SocketHandle) -> bool {
     let Some(entry) = removed else {
         return false;
     };
-    entry.opts.lock().windows_closed = true;
+    {
+        let mut opts = entry.opts.lock();
+        opts.windows_closed = true;
+        entry.windows_active_ready.notify_one();
+    }
     if let Socket::Stream(stream) = &entry.socket {
         let _ = stream.shutdown(std::net::Shutdown::Both);
     }
@@ -119,13 +123,31 @@ pub(crate) fn recv_passive(
     } else {
         Some(entry.windows_read.lock())
     };
-    let Some(_reader) = reader else {
+    let Some(reader) = reader else {
         return if get_entry(handle).is_none() {
             IoResult::Closed
         } else {
             IoResult::Timeout
         };
     };
+    let result = read_passive(handle, &entry, stream, length, packet, deadline, poll_only);
+    // Pair release and notification under the option lock so the active
+    // reader cannot miss the notification between try_lock and waiting.
+    let _opts = entry.opts.lock();
+    drop(reader);
+    entry.windows_active_ready.notify_one();
+    result
+}
+
+fn read_passive(
+    handle: SocketHandle,
+    entry: &SocketEntry,
+    stream: &TcpStream,
+    length: usize,
+    packet: PacketMode,
+    deadline: Option<Instant>,
+    poll_only: bool,
+) -> IoResult {
     let read = |chunk: &mut [u8]| {
         let n = {
             let opts = entry.opts.lock();
@@ -201,20 +223,20 @@ pub(crate) fn set_options(
         if opts.controlling_pid.get() == 0 {
             opts.controlling_pid = pid;
         }
-        if packet.is_some_and(|packet| opts.packet != packet) || active == Some(ActiveMode::Passive)
-        {
-            opts.windows_read_epoch = opts.windows_read_epoch.wrapping_add(1);
-        }
         if let Some(packet) = packet {
             opts.packet = packet;
         }
         if let Some(active) = active {
             opts.active = active;
         }
-        if opts.active == ActiveMode::Passive
-            || opts.windows_active_reader
-            || !matches!(entry.socket, Socket::Stream(_))
-        {
+        if opts.active == ActiveMode::Passive || opts.packet == PacketMode::Raw {
+            requeue_line_buffer(&mut opts);
+        }
+        if opts.active == ActiveMode::Passive {
+            entry.windows_active_ready.notify_one();
+            return;
+        }
+        if opts.windows_active_reader || !matches!(entry.socket, Socket::Stream(_)) {
             return;
         }
         opts.windows_active_reader = true;
@@ -223,101 +245,101 @@ pub(crate) fn set_options(
         let Socket::Stream(stream) = &entry.socket else {
             unreachable!()
         };
+        let mut readiness = Ok(false);
         loop {
-            let _reader = entry.windows_read.lock();
-            let (packet, epoch) = {
-                let mut opts = entry.opts.lock();
-                if opts.active == ActiveMode::Passive || opts.windows_closed {
+            let mut opts = entry.opts.lock();
+            if opts.active == ActiveMode::Passive || opts.windows_closed {
+                opts.windows_active_reader = false;
+                return;
+            }
+            // Never wait on the read lock while holding options. A passive
+            // receive can own the read lock while it needs the option lock.
+            let Some(reader) = entry.windows_read.try_lock() else {
+                entry.windows_active_ready.wait(&mut opts);
+                continue;
+            };
+            let result = std::mem::replace(&mut readiness, Ok(false))
+                .and_then(|ready| read_active_chunk(stream, &mut opts, ready));
+            match result {
+                Ok(ActiveRead::Wait) => {
+                    // Readiness does not own bytes. Release both locks while
+                    // idle so a passive poll can take the retained prefix.
+                    drop(reader);
+                    drop(opts);
+                    readiness = wait_readable(stream.as_ref());
+                }
+                Ok(ActiveRead::More) => {}
+                Ok(ActiveRead::Packet(bytes)) => {
+                    let once = opts.active == ActiveMode::Once;
+                    if once {
+                        opts.active = ActiveMode::Passive;
+                        opts.windows_active_reader = false;
+                    }
+                    // Publish before releasing options so no active message
+                    // from this read can follow a completed demotion.
+                    deliver(opts.controlling_pid, Ok(bytes));
+                    if once {
+                        return;
+                    }
+                }
+                Err(error) => {
+                    opts.line_buffer.clear();
+                    opts.active = ActiveMode::Passive;
                     opts.windows_active_reader = false;
+                    deliver(opts.controlling_pid, Err(error));
                     return;
                 }
-                (opts.packet, opts.windows_read_epoch)
-            };
-            let mut partial = Vec::new();
-            let read = |chunk: &mut [u8]| read_active_chunk(&entry, stream, epoch, packet, chunk);
-            let result = if packet == PacketMode::Line {
-                read_passive_line(handle, &mut partial, None, false, read)
-            } else {
-                let mut chunk = [0; 4096];
-                match read(&mut chunk) {
-                    Ok(0) => Some(IoResult::Closed),
-                    Ok(n) => Some(IoResult::OkBytes(chunk[..n].to_vec())),
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => None,
-                    Err(e) => Some(IoResult::Err(e)),
-                }
-            };
-
-            let mut opts = entry.opts.lock();
-            if opts.windows_closed {
-                opts.windows_active_reader = false;
-                return;
-            }
-            // setopts can win while a read is completing. Put back anything
-            // already taken under the old options before the next reader can enter.
-            if opts.windows_read_epoch != epoch {
-                match result {
-                    Some(IoResult::OkBytes(bytes)) => push_front_recv_buffer(&opts, &bytes),
-                    Some(IoResult::MessageTooLarge) => {} // already restored by read_passive_line
-                    _ => push_front_recv_buffer(&opts, &partial),
-                }
-                continue;
-            }
-            let message = match result {
-                None => continue,
-                Some(IoResult::OkBytes(bytes)) => Ok(bytes),
-                Some(IoResult::Closed) => Err(io::ErrorKind::UnexpectedEof.into()),
-                Some(IoResult::MessageTooLarge) => {
-                    use windows_sys::Win32::Networking::WinSock::WSAEMSGSIZE;
-                    Err(io::Error::from_raw_os_error(WSAEMSGSIZE))
-                }
-                Some(IoResult::Err(e)) => Err(e),
-                _ => unreachable!("an active socket has no receive deadline"),
-            };
-            if message.is_err() || opts.active == ActiveMode::Once {
-                opts.active = ActiveMode::Passive;
-                opts.windows_active_reader = false;
-            }
-            // Publish under the option lock so a completed switch to passive
-            // cannot be followed by a delivery from the previous activation.
-            deliver(opts.controlling_pid, message);
-            if !opts.windows_active_reader {
-                return;
             }
         }
     });
 }
 
+enum ActiveRead {
+    Wait,
+    More,
+    Packet(Vec<u8>),
+}
+
 fn read_active_chunk(
-    entry: &SocketEntry,
     stream: &TcpStream,
-    epoch: u64,
-    packet: PacketMode,
-    chunk: &mut [u8],
-) -> io::Result<usize> {
-    let mut ready = false;
-    loop {
-        {
-            let opts = entry.opts.lock();
-            if opts.windows_closed {
-                return Ok(0);
-            }
-            if opts.windows_read_epoch != epoch {
-                return Err(io::ErrorKind::WouldBlock.into());
-            }
-            let n = drain_recv_buffer(&opts, chunk, packet);
-            if n > 0 {
-                return Ok(n);
-            }
-            if ready {
-                // Do not leave an active read armed across setopts: it could
-                // take new data that belongs to the next passive receive.
-                match read_chunk(stream, Some(Instant::now()), chunk, || false) {
-                    Err(e) if e.kind() == io::ErrorKind::TimedOut => {}
-                    result => return result,
-                }
-            }
+    opts: &mut SocketOpts,
+    ready: bool,
+) -> io::Result<ActiveRead> {
+    let mut chunk = [0; 4096];
+    let amount = if opts.packet == PacketMode::Line {
+        (MAX_LINE_BYTES + 1 - opts.line_buffer.len()).min(chunk.len())
+    } else {
+        chunk.len()
+    };
+    let chunk = &mut chunk[..amount];
+    let n = drain_recv_buffer(opts, chunk, opts.packet);
+    let n = if n > 0 {
+        n
+    } else if ready {
+        match read_chunk(stream, Some(Instant::now()), chunk, || false) {
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => return Ok(ActiveRead::Wait),
+            result => result?,
         }
-        ready = wait_readable(stream)?;
+    } else {
+        return Ok(ActiveRead::Wait);
+    };
+    if n == 0 {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    if opts.packet == PacketMode::Raw {
+        return Ok(ActiveRead::Packet(chunk[..n].to_vec()));
+    }
+    let (complete, tail) = append_line_bytes(&mut opts.line_buffer, &chunk[..n]);
+    if opts.line_buffer.len() > MAX_LINE_BYTES {
+        use windows_sys::Win32::Networking::WinSock::WSAEMSGSIZE;
+        requeue_line_buffer(opts);
+        return Err(io::Error::from_raw_os_error(WSAEMSGSIZE));
+    }
+    if complete {
+        push_front_recv_buffer(opts, tail);
+        Ok(ActiveRead::Packet(std::mem::take(&mut opts.line_buffer)))
+    } else {
+        Ok(ActiveRead::More)
     }
 }
 

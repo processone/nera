@@ -109,8 +109,6 @@ pub struct SocketOpts {
     #[cfg(windows)]
     windows_active_reader: bool,
     #[cfg(windows)]
-    windows_read_epoch: u64,
-    #[cfg(windows)]
     windows_closed: bool,
 }
 
@@ -125,6 +123,8 @@ pub struct SocketEntry {
     // handing any bytes won by a cancelled read back to the next reader.
     #[cfg(windows)]
     windows_read: Mutex<()>,
+    #[cfg(windows)]
+    windows_active_ready: parking_lot::Condvar,
 }
 
 impl SocketEntry {
@@ -134,6 +134,8 @@ impl SocketEntry {
             opts: Mutex::new(SocketOpts::default()),
             #[cfg(windows)]
             windows_read: Mutex::new(()),
+            #[cfg(windows)]
+            windows_active_ready: parking_lot::Condvar::new(),
         })
     }
 }
@@ -564,7 +566,6 @@ fn push_front_recv_buffer(opts: &SocketOpts, bytes: &[u8]) {
 /// Only active line reads consult `line_buffer`. When they stop, its partial
 /// line must lead whatever reads next: a passive receive, raw mode or a
 /// later activation, as on BEAM.
-#[cfg(not(windows))]
 pub(crate) fn requeue_line_buffer(opts: &mut SocketOpts) {
     let partial = std::mem::take(&mut opts.line_buffer);
     if !partial.is_empty() {
@@ -840,6 +841,13 @@ pub fn recv_line(stream_handle: SocketHandle) -> io::Result<Vec<u8>> {
     }
 }
 
+fn append_line_bytes<'a>(line: &mut Vec<u8>, bytes: &'a [u8]) -> (bool, &'a [u8]) {
+    let newline = bytes.iter().position(|&b| b == b'\n');
+    let end = newline.map_or(bytes.len(), |i| i + 1);
+    line.extend_from_slice(&bytes[..end]);
+    (newline.is_some(), &bytes[end..])
+}
+
 /// None means the nonblocking reader needs another readiness event. The
 /// partial line stays with that receive until it completes or times out.
 fn read_passive_line(
@@ -858,17 +866,14 @@ fn read_passive_line(
         match read(&mut chunk[..amount]) {
             Ok(0) => return Some(IoResult::Closed),
             Ok(n) => {
-                let bytes = &chunk[..n];
-                let newline = bytes.iter().position(|&b| b == b'\n');
-                let end = newline.map_or(n, |i| i + 1);
-                line.extend_from_slice(&bytes[..end]);
+                let (complete, tail) = append_line_bytes(line, &chunk[..n]);
                 if line.len() > MAX_LINE_BYTES {
                     // A retry must not treat a suffix of the rejected line as a new packet.
                     restore_recv_buffer(handle, line);
                     return Some(IoResult::MessageTooLarge);
                 }
-                if newline.is_some() {
-                    restore_recv_buffer(handle, &bytes[end..]);
+                if complete {
+                    restore_recv_buffer(handle, tail);
                     return Some(IoResult::OkBytes(std::mem::take(line)));
                 }
                 if poll_only {
@@ -1491,6 +1496,80 @@ mod tests {
             assert!(matches!(result, IoResult::Timeout), "{length} {packet:?} {poll}");
             assert!(deadline_reached, "{length} {packet:?} {poll} returned early");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_passive_poll_reads_active_line_prefix() {
+        const TEST: &str = "socket::tests::windows_passive_poll_reads_active_line_prefix";
+        if isolate_socket_test(TEST) {
+            return;
+        }
+        use crate::process::{IoResult, ProcessId};
+        use std::io::Write;
+        use std::os::windows::io::AsRawSocket;
+        use std::time::{Duration, Instant};
+        use windows_sys::Win32::Networking::WinSock::{ioctlsocket, FIONREAD};
+
+        let (listener, mut peer, _) = make_test_pair();
+        let (stream, _) = listener.accept().unwrap();
+        let stream = Arc::new(stream);
+        let handle = register(Socket::Stream(Arc::clone(&stream))).unwrap();
+        let prefix = b"VALUE session";
+        peer.write_all(prefix).unwrap();
+
+        // Observe the prefix enter and leave the kernel queue. A poll of
+        // bytes still in the kernel would not exercise the active handoff.
+        let queued = || {
+            let mut available = 0;
+            let rc =
+                unsafe { ioctlsocket(stream.as_raw_socket() as usize, FIONREAD, &mut available) };
+            assert_eq!(rc, 0, "FIONREAD failed");
+            available as usize
+        };
+        let wait_until = |count| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while queued() != count && Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            assert_eq!(queued(), count, "unexpected kernel receive queue length");
+        };
+        wait_until(prefix.len());
+        let pid = ProcessId::new(1);
+        let (tx, rx) = std::sync::mpsc::channel();
+        windows::set_options(
+            handle,
+            pid,
+            Some(ActiveMode::Active),
+            Some(PacketMode::Line),
+            move |_, message| {
+                let _ = tx.send(message);
+            },
+        );
+        wait_until(0);
+        windows::set_options(
+            handle,
+            pid,
+            Some(ActiveMode::Passive),
+            Some(PacketMode::Raw),
+            |_, _| {},
+        );
+        let result = windows::recv_passive(
+            handle,
+            prefix.len(),
+            PacketMode::Raw,
+            Some(Instant::now()),
+            true,
+        );
+        assert!(remove(handle));
+        assert!(
+            matches!(&result, IoResult::OkBytes(bytes) if bytes == prefix),
+            "first passive poll: {result:?}"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "the unfinished line was delivered as an active message"
+        );
     }
 
     // ---------------------------------------------------------------

@@ -88,10 +88,12 @@ platform and scope.
   socket keeps each complete line's `"\r\n"` or `"\n"`. The Unix reactor
   and Windows MSVC backend both deliver continuously with `{active, true}`,
   discard an incomplete line at peer close, and retain an active partial
-  line for the next read when switching modes. Windows still uses a bounded
-  blocking I/O pool and active reader threads. On other builds without the
-  reactor, the fallback handles only one packet per activation and can still
-  deliver a partial line completed after `{active, false}`. In `{packet, line}`
+  line for the next read when switching modes. On Windows, an immediate raw
+  poll can recover the retained prefix after switching to passive mode.
+  Windows still uses a bounded blocking I/O pool and active reader threads.
+  On other builds without the reactor, the fallback handles only one packet
+  per activation and can still deliver a partial line completed after
+  `{active, false}`. In `{packet, line}`
   mode a passive `gen_tcp:recv/2,3` with length zero returns one complete line.
   A positive length still requests that many bytes; BEAM rejects it with
   `{error, einval}`.

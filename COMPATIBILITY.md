@@ -200,11 +200,16 @@ nine contracts:
 Reproduce from an x64 Visual Studio developer shell:
 
 ```powershell
+cargo test --locked -p nera-runtime --lib windows_passive_
 cargo build --release --locked -p nera-runtime
 cargo build --release --locked -p nera
 python scripts/test-windows-smoke.py target/release/nera.exe
 target/release/nera.exe test 'tcp_*' -j 1 --timeout 30
 ```
+
+The runtime tests also check that the first zero-timeout passive raw read
+can recover a prefix already received in active line mode and that receive
+deadlines hold when another passive read owns the socket.
 
 The smoke script printed every TCP completion marker. The `tcp_*` run passed
 20 fixtures with no failures and one existing skip (`tcp_recv_fin`, run
