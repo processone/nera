@@ -1,5 +1,7 @@
 use std::fs;
-use std::process::Command;
+
+mod support;
+use support::plain_nera;
 
 /// A failed remote call should not imply that a usable module is missing.
 #[test]
@@ -15,7 +17,7 @@ fn check_distinguishes_undefined_functions_from_unavailable_modules() {
     )
     .unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_nera"))
+    let output = plain_nera()
         .current_dir(project.path())
         .args(["check", "path_filter.erl"])
         .output()
@@ -76,7 +78,7 @@ fn check_underlines_unresolved_spawn_without_an_arity() {
     )
     .unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_nera"))
+    let output = plain_nera()
         .current_dir(project.path())
         .args(["check", "a_dispatch_retry.erl", "dispatch.erl", "job_queue.erl"])
         .output()

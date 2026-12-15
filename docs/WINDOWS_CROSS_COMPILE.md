@@ -2,15 +2,14 @@
 
 Windows support is experimental and limited to small programs built from
 source with MSVC. There is no qualified Windows release archive. The native
-Windows CI job runs the codegen unit tests, the runtime tail-apply integration
-test, and the passive receive deadline and mode handoff tests. It also builds
-Nera and its static runtime, then checks hello output, process messaging,
-`receive ... after`, file I/O, a local path dependency, a loopback TCP echo,
-the [TCP regression fixtures](../scripts/windows-tcp-fixtures.txt), and two
-monitored stacktrace regressions. The TCP fixtures check listener close,
-killed acceptors, passive close, active line framing and mode changes, and
-recovery of bytes retained by a timed-out receive. This is not a full workspace,
-runtime or performance gate.
+Windows CI job runs Clippy and the full locked Rust workspace suite, including
+runtime doctests. It then builds Nera and its static runtime and checks hello
+output, process messaging, `receive ... after`, file I/O, a local path
+dependency, a loopback TCP echo, the [TCP regression fixtures](../scripts/windows-tcp-fixtures.txt),
+and two monitored stacktrace regressions. The TCP fixtures check listener
+close, killed acceptors, passive close, active line framing and mode changes,
+and recovery of bytes retained by a timed-out receive. The smoke tests are not
+the full native Erlang suite or a performance gate.
 
 ## Build and smoke-test on Windows
 
@@ -20,9 +19,7 @@ via `rustup`, and Python 3. Use an x64 Developer PowerShell for Visual Studio so
 
 ```powershell
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --locked -p nera-runtime --lib windows_passive_
-cargo test --locked -p nera-runtime --test tail_apply_atom_limit
-cargo test --locked -p nera-codegen --lib
+cargo test --workspace --locked --no-fail-fast
 cargo build --release --locked -p nera-runtime
 cargo build --release --locked -p nera
 python scripts/test-windows-smoke.py target/release/nera.exe

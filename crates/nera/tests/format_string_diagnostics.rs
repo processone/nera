@@ -1,5 +1,7 @@
 use std::fs;
-use std::process::Command;
+
+mod support;
+use support::plain_nera;
 
 // Modified controls in literal io:format and io_lib:format calls should only
 // warn when the number of arguments differs from what OTP consumes.
@@ -26,7 +28,7 @@ missing_depth(Name) -> io_lib:format("~tW|~Klp", [Name, reversed, "ok"]).
     .unwrap();
 
     for args in [["check"].as_slice(), ["build", "--emit-ir"].as_slice()] {
-        let output = Command::new(env!("CARGO_BIN_EXE_nera"))
+        let output = plain_nera()
             .current_dir(project.path())
             .args(args)
             .arg(module)

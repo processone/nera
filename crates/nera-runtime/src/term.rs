@@ -309,6 +309,9 @@ impl ErlTerm {
     /// through raw pointers or from generated code.
     ///
     /// ```
+    /// # #[cfg(target_env = "msvc")]
+    /// # #[path = "../tests/support/msvc_metadata.rs"]
+    /// # mod msvc_metadata;
     /// use nera_runtime::heap::ProcessHeap;
     /// let mut heap = ProcessHeap::new();
     /// let term = heap.alloc_binary(b"hello");

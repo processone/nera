@@ -1,8 +1,8 @@
 //! OTP rejects non-guard defaults used by record constructions in explicit guards.
 
-use std::process::Command;
+mod support;
+use support::plain_nera;
 
-const NERA: &str = env!("CARGO_BIN_EXE_nera");
 const LOCAL_CALL: &str = "error: call to local function 'init/0' is illegal in guard";
 
 #[test]
@@ -61,7 +61,7 @@ fn check_and_build_validate_omitted_defaults_at_the_guard_use() {
             .find(|line| line.contains(" when #"))
             .unwrap();
         for command in ["check", "build"] {
-            let mut cmd = Command::new(NERA);
+            let mut cmd = plain_nera();
             cmd.current_dir(tmp.path()).args([
                 command,
                 "guard_default.erl",
