@@ -125,17 +125,25 @@ pub struct SocketEntry {
     windows_read: Mutex<()>,
     #[cfg(windows)]
     windows_active_ready: parking_lot::Condvar,
+    #[cfg(not(any(mio_supported, windows)))]
+    accept_lock: Mutex<()>,
 }
 
 impl SocketEntry {
     fn new(socket: Socket) -> Arc<Self> {
+        Self::with_packet(socket, PacketMode::Raw)
+    }
+
+    fn with_packet(socket: Socket, packet: PacketMode) -> Arc<Self> {
         Arc::new(Self {
             socket,
-            opts: Mutex::new(SocketOpts::default()),
+            opts: Mutex::new(SocketOpts { packet, ..SocketOpts::default() }),
             #[cfg(windows)]
             windows_read: Mutex::new(()),
             #[cfg(windows)]
             windows_active_ready: parking_lot::Condvar::new(),
+            #[cfg(not(any(mio_supported, windows)))]
+            accept_lock: Mutex::new(()),
         })
     }
 }
@@ -377,8 +385,12 @@ pub fn remove(handle: SocketHandle) -> bool {
     }
     #[cfg(not(any(mio_supported, windows)))]
     {
-        shutdown_socket(handle);
-        REGISTRY.write().remove(handle).is_some()
+        let Some(entry) = REGISTRY.write().remove(handle) else {
+            return false;
+        };
+        // Blocking I/O must see the handle as closed before shutdown wakes it.
+        shutdown_socket(&entry);
+        true
     }
 }
 
@@ -413,25 +425,34 @@ pub fn remove_all_for_pid(pid: crate::process::ProcessId) {
 }
 
 /// Shut down a socket so that any in-flight I/O on Arc clones returns
-/// an error immediately. Only needed on non-mio platforms where I/O
-/// pool threads may be blocked on syscalls.
+/// an error immediately on the std fallback, where I/O pool threads may
+/// be blocked in socket calls.
 #[cfg(not(any(mio_supported, windows)))]
-fn shutdown_socket(handle: SocketHandle) {
-    let listener_addr = match REGISTRY.read().get(handle) {
-        Some(entry) => match &entry.socket {
-            Socket::Stream(s) => {
-                let _ = s.shutdown(std::net::Shutdown::Both);
-                None
+fn shutdown_socket(entry: &SocketEntry) {
+    match &entry.socket {
+        Socket::Stream(stream) => {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+        Socket::Listener(listener) => {
+            if entry.accept_lock.try_lock().is_some() {
+                return;
             }
-            Socket::Listener(l) => {
-                let _ = l.set_nonblocking(true);
-                l.local_addr().ok()
+            // Nonblocking mode covers a worker about to enter accept. A
+            // loopback connection wakes a worker already blocked in accept.
+            let _ = listener.set_nonblocking(true);
+            if let Ok(addr) = listener.local_addr() {
+                let addr = match addr {
+                    std::net::SocketAddr::V4(a) if a.ip().is_unspecified() => {
+                        (std::net::Ipv4Addr::LOCALHOST, a.port()).into()
+                    }
+                    std::net::SocketAddr::V6(a) if a.ip().is_unspecified() => {
+                        (std::net::Ipv6Addr::LOCALHOST, a.port()).into()
+                    }
+                    _ => addr,
+                };
+                let _ = TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(100));
             }
-        },
-        None => None,
-    };
-    if let Some(addr) = listener_addr {
-        let _ = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(100));
+        }
     }
 }
 
@@ -530,23 +551,7 @@ pub fn set_controlling_pid(handle: SocketHandle, pid: crate::process::ProcessId)
 /// or WouldBlock if no connection is pending.
 #[cfg(mio_supported)]
 pub fn try_accept(listener_handle: SocketHandle) -> io::Result<SocketHandle> {
-    let entry = get_entry(listener_handle)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not a listener"))?;
-    let listener_arc = match &entry.socket {
-        Socket::Listener(l) => Arc::clone(l),
-        _ => return Err(io::Error::new(io::ErrorKind::NotFound, "not a listener")),
-    };
-
-    let (stream, _addr) = listener_arc.accept()?;
-    let stream_handle = register(Socket::Stream(Arc::new(stream)))?;
-
-    // Inherit opts from listener (e.g. {packet, line})
-    let packet = entry.opts.lock().packet;
-    if packet != PacketMode::Raw {
-        set_packet(stream_handle, packet);
-    }
-
-    Ok(stream_handle)
+    accept(listener_handle)
 }
 
 pub(crate) fn restore_recv_buffer(handle: SocketHandle, bytes: &[u8]) {
@@ -664,21 +669,45 @@ pub fn accept(listener_handle: SocketHandle) -> io::Result<SocketHandle> {
 pub fn accept(listener_handle: SocketHandle) -> io::Result<SocketHandle> {
     let entry = get_entry(listener_handle)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not a listener"))?;
-    let listener_arc = match &entry.socket {
-        Socket::Listener(l) => Arc::clone(l),
-        _ => return Err(io::Error::new(io::ErrorKind::NotFound, "not a listener")),
+    let Socket::Listener(listener) = &entry.socket else {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "not a listener"));
     };
 
-    let (stream, _addr) = listener_arc.accept()?;
-    let handle = register(Socket::Stream(Arc::new(stream)))?;
+    #[cfg(not(any(mio_supported, windows)))]
+    let _accept = {
+        // Only one worker may block in accept; one loopback wake-up is enough.
+        let guard = entry.accept_lock.lock();
+        if get_entry(listener_handle).is_none() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        guard
+    };
 
-    // Inherit opts from listener (e.g. {packet, line})
-    let packet = entry.opts.lock().packet;
-    if packet != PacketMode::Raw {
-        set_packet(handle, packet);
+    let accepted = listener.accept();
+    #[cfg(not(any(mio_supported, windows)))]
+    if accepted.is_err() && get_entry(listener_handle).is_none() {
+        return Err(io::ErrorKind::NotFound.into());
     }
+    let (stream, _) = accepted?;
+    let packet = entry.opts.lock().packet;
+    let stream = SocketEntry::with_packet(Socket::Stream(Arc::new(stream)), packet);
+    let mut registry = REGISTRY.write();
+    // Serialize publication with close; the wake-up connection must not escape.
+    #[cfg(not(any(mio_supported, windows)))]
+    if registry.get(listener_handle).is_none() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    registry.insert(stream)
+}
 
-    Ok(handle)
+pub(crate) fn accept_error(error: io::Error) -> crate::process::IoResult {
+    use crate::process::IoResult;
+
+    #[cfg(not(windows))]
+    if error.kind() == io::ErrorKind::NotFound {
+        return IoResult::Closed;
+    }
+    IoResult::Err(error)
 }
 
 /// Get an `Arc` clone of a stream socket for I/O without holding the
@@ -987,7 +1016,32 @@ fn clear_recv_deadline(stream: &TcpStream) -> io::Result<()> {
 }
 
 #[cfg(not(any(mio_supported, windows)))]
-pub(crate) fn recv_with_deadline(
+pub(crate) fn recv_passive_raw(
+    handle: SocketHandle,
+    length: usize,
+    deadline: Option<std::time::Instant>,
+    poll_only: bool,
+) -> crate::process::IoResult {
+    use crate::process::IoResult;
+
+    let result = if let Some(deadline) = deadline {
+        recv_with_deadline(handle, length, deadline, poll_only)
+    } else {
+        let read = if length == 0 { recv(handle) } else { recv_exact(handle, length) };
+        match read {
+            Ok(bytes) => IoResult::OkBytes(bytes),
+            Err(error) => IoResult::Err(error),
+        }
+    };
+    // Consult the handle, not the OS error, to distinguish a local close from a peer abort.
+    if get_entry(handle).is_none() {
+        return IoResult::Closed;
+    }
+    result
+}
+
+#[cfg(not(any(mio_supported, windows)))]
+fn recv_with_deadline(
     handle: SocketHandle,
     length: usize,
     deadline: std::time::Instant,
