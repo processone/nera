@@ -8,6 +8,7 @@ import argparse
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import zipfile
 
@@ -68,22 +69,33 @@ start() ->
     io:format("installed preview ok~n").
 ''')
         executable = work / ("preview-smoke.exe" if os.name == "nt" else "preview-smoke")
-        def compile_and_run(mode):
+        def compile_and_run(installed_runtime=None):
             executable.unlink(missing_ok=True)
-            subprocess.run([binary, "build", source, "-e", "preview_smoke:start", "-o", executable],
-                           cwd=work, env=env, check=True, timeout=120)
+            build = subprocess.run([binary, "build", source, "-e", "preview_smoke:start", "-o", executable],
+                                   cwd=work, env=env, stderr=subprocess.PIPE, encoding="utf-8", timeout=120)
+            print(build.stderr, end="", file=sys.stderr)
+            build.check_returncode()
+            prefix = "Linking with runtime: "
+            paths = [Path(line[len(prefix):]) for line in build.stderr.splitlines() if line.startswith(prefix)]
+            assert len(paths) == 1, paths
+            linked_runtime = paths[0].resolve(strict=True)
+            if installed_runtime is not None:
+                assert linked_runtime.samefile(installed_runtime), f"expected packaged runtime, linked {linked_runtime}"
+            else:
+                assert cache.resolve() in linked_runtime.parents, f"expected extracted runtime, linked {linked_runtime}"
             result = subprocess.run([executable], cwd=work, env=env, check=True,
                                     capture_output=True, text=True, timeout=30)
             assert result.stdout == "installed preview ok\n", result
-            print(f"{mode}: {result.stdout}", end="")
+            mode = "installed library" if installed_runtime is not None else "embedded library"
+            print(f"{mode}: {result.stdout}", end="", flush=True)
 
-        compile_and_run("installed library")
+        compile_and_run(library)
         # Move the library out of the installation to force embedded lookup.
         saved_library = library.rename(root / library.name)
         for path in cache.iterdir():
             if path.is_file():
                 path.unlink()
-        compile_and_run("embedded library")
+        compile_and_run()
 
         if args.suite_root:
             suite_root = args.suite_root.resolve()
