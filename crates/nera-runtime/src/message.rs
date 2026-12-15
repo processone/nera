@@ -1289,31 +1289,29 @@ mod tests {
 
     #[test]
     fn fragment_inline_tuple_duplicate_refc_binary() {
-        // {Bin, Bin} — same refc binary twice in a tuple
         let mut src = ProcessHeap::new();
-        let data = Arc::new(BinaryData::new(vec![0xEFu8; 512]));
-        let bin = src.alloc_refc_binary_from_arc(data.clone(), 0, 512);
-        let tuple = src.alloc_tuple(&[bin, bin]); // same ErlTerm twice
+        let bytes = [0xEF; 512];
+        let data = Arc::new(BinaryData::new(bytes.to_vec()));
+        let backing = Arc::downgrade(&data);
+        let bin = src.alloc_refc_binary_from_arc(data, 0, bytes.len());
+        let tuple = src.alloc_tuple(&[bin, bin]);
 
-        // SAFETY: the test owns the live backing storage and uses current GC roots.
+        // SAFETY: the source owns the initialized tuple and its binary.
         let frag = unsafe { MessageFragment::from_term(tuple) };
         assert!(matches!(frag, MessageFragment::InlineTuple { arity, .. } if arity.get() == 2));
-        // Two Arc clones (one per element).
-        assert_eq!(Arc::strong_count(&data), 4);
-
+        drop(src);
         let mut target = ProcessHeap::new();
         let result = frag.copy_to_heap(&mut target);
+        // The approved process-heap ownership rule also applies to the inline delivery path.
+        assert_eq!(backing.strong_count(), 1);
+        // SAFETY: delivery allocated both descriptors in the live target heap.
         unsafe {
             let ptr = result.as_boxed_ptr().unwrap();
-            let bin1 = ErlTerm(*ptr.add(1));
-            let bin2 = ErlTerm(*ptr.add(2));
-            assert!(bin1.is_refc_binary());
-            assert!(bin2.is_refc_binary());
-            assert_eq!(bin1.binary_size(), Some(512));
-            assert_eq!(bin2.binary_size(), Some(512));
+            for i in 1..=2 {
+                let binary = ErlTerm(*ptr.add(i));
+                assert_eq!(binary.borrow(&target).binary_bytes(), Some(bytes.as_slice()));
+            }
         }
-        // Two descriptors, same backing data.
-        assert_eq!(target.refc_binary_count(), 2);
     }
 
     #[test]
