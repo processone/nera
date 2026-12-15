@@ -427,6 +427,8 @@ mod tests {
         let mut peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (stream, _) = listener.accept().unwrap();
         let handle = super::super::register(Socket::Stream(Arc::new(stream))).unwrap();
+        let expected = b"STATUS\r\n";
+        let (prefix, suffix) = expected.split_at(b"STAT".len());
         let mut sender = peer.try_clone().unwrap();
         let completed = Rc::new(Cell::new(false));
         let observed = Rc::clone(&completed);
@@ -435,14 +437,14 @@ mod tests {
                 // The deadline fired on a pending read. Let the real socket
                 // complete it before CancelIoEx tries to cancel it.
                 observed.set(
-                    sender.write_all(b"STAT").is_ok()
+                    sender.write_all(prefix).is_ok()
                         && unsafe { WaitForSingleObject(event, 2000) } == WAIT_OBJECT_0,
                 );
             }));
         });
         let first = recv_passive(
             handle,
-            ReceiveKind::Exact(8),
+            ReceiveKind::Exact(expected.len()),
             Some(Instant::now() + Duration::from_millis(40)),
             false,
         );
@@ -451,19 +453,14 @@ mod tests {
             "pending read did not complete before cancellation"
         );
         assert!(matches!(first, IoResult::Timeout), "{first:?}");
-        peer.write_all(
-            b"US
-",
-        )
-        .unwrap();
+        peer.write_all(suffix).unwrap();
         let next = recv_passive(
             handle,
-            ReceiveKind::Exact(8),
+            ReceiveKind::Exact(expected.len()),
             Some(Instant::now() + Duration::from_secs(2)),
             false,
         );
         assert!(super::super::remove(handle));
-        assert!(matches!(next, IoResult::OkBytes(bytes) if bytes == b"STATUS
-"));
+        assert!(matches!(next, IoResult::OkBytes(bytes) if bytes == expected));
     }
 }
