@@ -243,7 +243,8 @@ mod utc_tests {
             unix_seconds(UNIX_EPOCH + Duration::from_nanos(999999999)),
             Some(0)
         );
-        assert_eq!(unix_seconds(UNIX_EPOCH - Duration::from_nanos(1)), Some(-1));
+        // Windows SystemTime represents whole 100-nanosecond ticks.
+        assert_eq!(unix_seconds(UNIX_EPOCH - Duration::from_nanos(100)), Some(-1));
         assert_eq!(unix_seconds(UNIX_EPOCH - Duration::from_secs(1)), Some(-1));
         assert_eq!(
             unix_seconds(UNIX_EPOCH - Duration::from_millis(1001)),
