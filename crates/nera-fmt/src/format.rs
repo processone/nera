@@ -3126,10 +3126,10 @@ fn extract_leading_comments(s: &str) -> String {
 /// Strip leading comment lines.
 fn strip_leading_comments(s: &str) -> &str {
     let mut start = 0;
-    for line in s.lines() {
+    for line in s.split_inclusive('\n') {
         let trimmed = line.trim();
         if trimmed.starts_with('%') || trimmed.is_empty() {
-            start += line.len() + 1; // +1 for newline
+            start += line.len();
         } else {
             break;
         }

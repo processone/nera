@@ -483,6 +483,9 @@ impl ProcessEntry {
 /// full mutable access and process replacement are reserved to the runtime.
 ///
 /// ```
+/// # #[cfg(target_env = "msvc")]
+/// # #[path = "../tests/support/msvc_metadata.rs"]
+/// # mod msvc_metadata;
 /// use nera_runtime::process::{Process, ProcessEntry};
 /// let entry = ProcessEntry::new(Process::new(nera_runtime::process::ProcessId::new(1)));
 /// let mut process = entry.lock();

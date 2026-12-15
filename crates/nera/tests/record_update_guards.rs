@@ -1,6 +1,7 @@
 //! Erlang/OTP rejects record updates in explicit guards even with guard-safe operands.
 
-use std::process::Command;
+mod support;
+use support::plain_nera;
 
 const UPDATE_COMPARISON: &str = "(#i{a = old})#i{a = new} =:= {i, new}";
 
@@ -40,7 +41,7 @@ fn assert_illegal_guard(args: &[&str], guarded_function: &str) {
     );
     std::fs::write(tmp.path().join("guard_update.erl"), source).unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_nera"))
+    let output = plain_nera()
         .current_dir(tmp.path())
         .args(args)
         .args(["guard_update.erl", "--no-stdlib", "--no-warnings"])

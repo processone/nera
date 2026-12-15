@@ -1,5 +1,7 @@
 //! Check the real private EXIT adapter's unsafe call boundary independently of
 //! its external visibility. Runtime tests own traversal and signal semantics.
+use std::ffi::OsString;
+use std::io::Write;
 use std::process::Command;
 
 #[test]
@@ -52,44 +54,55 @@ fn raw_exit_scan_requires_an_unsafe_call() {
                     .starts_with("libnera_runtime-")
         })
         .expect("the runtime library built for this integration test");
-    let directory = std::env::temp_dir().join(format!("nera-exit-contract-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
-    let file = directory.join("contract.rs");
+    let mut scratch = tempfile::Builder::new();
+    scratch.prefix("nera-exit-contract-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        scratch.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let directory = scratch.tempdir().unwrap();
+    let file = directory.path().join("contract.rs");
+    let response_path = directory.path().join("rustc.args");
+    {
+        // Cargo's per-target artifact directories can exceed Windows' process
+        // command-line limit. rustc reads one argument per line, including spaces.
+        let mut response = std::fs::File::create_new(&response_path).unwrap();
+        for dependency in &dependency_dirs {
+            writeln!(response, "-L\ndependency={}", dependency.display()).unwrap();
+        }
+    }
+    let mut response_arg = OsString::from("@");
+    response_arg.push(&response_path);
     let compile = |body: &str| {
         std::fs::write(
             &file,
             format!("use nera_runtime::{{process::Process, term::ErlTerm}};\n{adapter}\n{body}"),
         )
         .unwrap();
-        let mut command = Command::new("rustc");
-        command
+        Command::new("rustc")
             .args(["--edition=2021", "--crate-type=lib", "--emit=metadata"])
             .arg("--extern")
-            .arg(format!("nera_runtime={}", library.display()));
-        for directory in &dependency_dirs {
-            command
-                .arg("-L")
-                .arg(format!("dependency={}", directory.display()));
-        }
-        command
+            .arg(format!("nera_runtime={}", library.display()))
+            .arg(&response_arg)
             .arg(&file)
             .arg("-o")
-            .arg(directory.join("contract.rmeta"))
+            .arg(directory.path().join("contract.rmeta"))
             .output()
             .unwrap()
     };
     let valid = compile("unsafe fn scan(p: &mut Process) { unsafe { process_exit_signals(p); } }");
+    let rejected = compile("fn scan(p: &mut Process) { process_exit_signals(p); }");
     assert!(
         valid.status.success(),
         "{}",
         String::from_utf8_lossy(&valid.stderr)
     );
-    let rejected = compile("fn scan(p: &mut Process) { process_exit_signals(p); }");
     let errors = String::from_utf8_lossy(&rejected.stderr);
     assert!(
         !rejected.status.success(),
         "safe raw EXIT traversal was accepted"
     );
     assert!(errors.contains("E0133"), "unexpected failure: {errors}");
-    std::fs::remove_dir_all(directory).unwrap();
+    directory.close().unwrap();
 }

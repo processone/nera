@@ -51,8 +51,8 @@ fn format_fixture_input() {
 
 #[test]
 fn format_fixture_preprocessor() {
-    let src = include_str!("fixtures/preprocessor.erl");
-    let result = format(src);
+    let src = include_str!("fixtures/preprocessor.erl").replace("\r\n", "\n");
+    let result = format(&src);
     // Simple defines
     assert!(result.contains("-define(DEBUG)."), "missing -define(DEBUG).");
     assert!(result.contains("-define(TIMEOUT, 5000)."), "missing TIMEOUT define");
@@ -75,6 +75,11 @@ fn format_fixture_preprocessor() {
     // Idempotence
     let second = format(&result);
     assert_eq!(result, second, "preprocessor formatting is not idempotent");
+    assert_eq!(
+        format(&src.replace('\n', "\r\n")),
+        result,
+        "CRLF must not prevent formatting directives after comments"
+    );
 }
 
 #[test]

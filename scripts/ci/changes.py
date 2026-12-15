@@ -12,7 +12,8 @@ and to stdout otherwise.
 
 Rules, first match wins:
   * Documentation and sample trees start no job, nor do the release target
-    file and its workflow.
+    file and its workflow. Every tracked .erl change also starts Windows,
+    because its Rust formatter tests read every tracked .erl file.
   * A file that no rule names starts every job, so a new kind of file is
     never silently skipped.
   * Pushes to main and manual starts run every job (see `--event`).
@@ -20,7 +21,6 @@ Rules, first match wins:
 import argparse
 import os
 import sys
-from pathlib import Path
 
 JOBS = (
     "rust",
@@ -63,10 +63,6 @@ PREFIX_RULES = (
     ("editors/jetbrains-nera/", frozenset({"jetbrains"})),
 )
 
-WINDOWS_TCP_FIXTURES = (
-    (Path(__file__).resolve().parents[1] / "windows-tcp-fixtures.txt").read_text().splitlines()
-)
-
 EXACT_RULES = {
     "Cargo.toml": COMPILER,
     "Cargo.lock": COMPILER,
@@ -74,7 +70,6 @@ EXACT_RULES = {
     "scripts/test-cross.sh": frozenset({"build", "cross"}),
     "scripts/test-windows-smoke.py": WINDOWS,
     "scripts/windows-tcp-fixtures.txt": WINDOWS,
-    **{f"tests/{name}.erl": TEST_SOURCES | WINDOWS for name in WINDOWS_TCP_FIXTURES},
     ".github/workflows/windows-smoke.yml": WINDOWS,
     "scripts/test-test-storage.py": frozenset({"build", "e2e"}),
     ".github/workflows/release.yml": PACKAGING,
@@ -113,6 +108,8 @@ def plan(files, event: str = "pull_request") -> dict:
         selected = set()
         for path in files:
             selected |= jobs_for(path)
+            if path.endswith(".erl"):
+                selected |= WINDOWS
         # Everything that runs the compiler needs it built first.
         if selected & COMPILER_JOBS:
             selected.add("build")

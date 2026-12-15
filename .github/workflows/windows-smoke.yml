@@ -20,14 +20,8 @@ jobs:
       - name: Check Windows Rust code
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      - name: Check passive receive deadlines and mode handoff
-        run: cargo test --locked -p nera-runtime --lib windows_passive_
-
-      - name: Run the runtime tail-apply integration test
-        run: cargo test --locked -p nera-runtime --test tail_apply_atom_limit
-
-      - name: Run the codegen unit tests
-        run: cargo test --locked -p nera-codegen --lib
+      - name: Test the locked Rust workspace
+        run: cargo test --workspace --locked --no-fail-fast
 
       - name: Build runtime, then compiler
         run: |

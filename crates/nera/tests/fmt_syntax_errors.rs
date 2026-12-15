@@ -3,10 +3,13 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
+
+mod support;
+use support::plain_nera;
 
 fn fmt(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_nera"))
+    plain_nera()
         .current_dir(dir)
         .arg("fmt")
         .args(args)

@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+
+mod support;
+use support::plain_nera;
 
 fn assert_include_error(root: &Path, command: &str, include: &str, message: &str, location: &str) {
     fs::write(
@@ -8,7 +10,7 @@ fn assert_include_error(root: &Path, command: &str, include: &str, message: &str
         format!("-module(request).\n-export([run/0]).\n-include(\"{include}\").\nrun() -> ok.\n"),
     )
     .unwrap();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_nera"));
+    let mut cmd = plain_nera();
     cmd.current_dir(root)
         .args([command, "request.erl", "--no-stdlib", "-I", "."]);
     if command == "build" {
@@ -81,7 +83,7 @@ fn check_reports_inherited_macro_error_at_header_invocation() {
         "-if(?RETRIES > 0).\n-define(BACKOFF, 3).\n-endif.\n",
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_nera"))
+    let output = plain_nera()
         .current_dir(root)
         .args(["check", "request.erl", "--no-stdlib"])
         .output()
@@ -119,7 +121,7 @@ fn check_reports_inherited_condition_token_at_header_invocation() {
     let root = project.path();
     fs::write(root.join("request.erl"), "-module(request).\n-define(BAD, end).\n-include(\"condition.hrl\").\n-export([run/0]).\nrun() -> ok.\n").unwrap();
     fs::write(root.join("condition.hrl"), "-if(?BAD).\n-endif.\n").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_nera"))
+    let output = plain_nera()
         .current_dir(root)
         .args(["check", "request.erl", "--no-stdlib"])
         .output()
@@ -152,7 +154,7 @@ fn check_preserves_local_macro_argument_error_position() {
             format!("-module(request).\n-define(PASS(V), V).\n{form}\n"),
         )
         .unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_nera"))
+        let output = plain_nera()
             .current_dir(project.path())
             .args(["check", "request.erl", "--no-stdlib"])
             .output()
@@ -201,8 +203,11 @@ fn check_underlines_only_the_substituted_macro_name_in_the_header() {
     ] {
         fs::write(project.path().join("service.erl"), module).unwrap();
         fs::write(project.path().join("limits.hrl"), header).unwrap();
-        let result = Command::new(env!("CARGO_BIN_EXE_nera"))
-            .current_dir(project.path()).args(["check", "service.erl", "--no-stdlib"]).output().unwrap();
+        let result = plain_nera()
+            .current_dir(project.path())
+            .args(["check", "service.erl", "--no-stdlib"])
+            .output()
+            .unwrap();
         let stderr = String::from_utf8_lossy(&result.stderr);
         assert!(!result.status.success(), "{stderr}");
         assert!(stderr.lines().any(|line| line.ends_with(location)), "{stderr}");
