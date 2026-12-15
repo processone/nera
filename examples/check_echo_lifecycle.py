@@ -1,6 +1,7 @@
 """Local stop and fault cases for check_echo_gate.py (NERA-538, part 3)."""
 
 import array
+from collections import Counter
 from contextlib import ExitStack
 import fcntl
 import os
@@ -92,7 +93,9 @@ class Driver:
             require(time.monotonic() < deadline, f"pending accept/read not observed: {acceptor} {worker} {phase}")
 
     def finish_stop(self, result):
-        reason, actual, elapsed, cutoff = self.line("server_down")
+        reason, actual, elapsed, cutoff, late_workers = self.line("server_down")
+        late_workers = int(late_workers)
+        require(late_workers == 0, f"service admitted {late_workers} worker(s) after local stop")
         require((reason, actual) == ("normal", result), f"stop returned {reason} {actual}")
         elapsed = int(elapsed)
         require(0 <= elapsed <= DRAIN_MS + 300, f"normal exit took {elapsed} ms")
@@ -102,7 +105,7 @@ class Driver:
                     f"stalled send abandoned at {cutoff} ms, expected {DRAIN_MS} ms")
         else:
             require(cutoff == "none", "stop aborted its sockets at the cutoff")
-        return elapsed, cutoff
+        return elapsed, cutoff, late_workers
 
 
 def probe_listener(sock):
@@ -110,8 +113,24 @@ def probe_listener(sock):
     try:
         sock.connect(("127.0.0.1", 4000))
     except ConnectionRefusedError:
-        return True
-    return False
+        return "refused"
+    except ConnectionResetError:
+        return "reset"
+    try:
+        sock.sendall(b"post-stop connection must not echo\x00")
+    except (ConnectionResetError, BrokenPipeError):
+        # A failed write does not prove that the peer sent no bytes.
+        pass
+    return "connected"
+
+
+def probe_no_output(sock):
+    try:
+        reply = sock.recv(1)
+    except ConnectionResetError:
+        return "reset"
+    require(reply == b"", "stopping service produced output on a new socket")
+    return "eof"
 
 
 def pressure(driver, sock):
@@ -202,7 +221,9 @@ def stop_batch(driver, engine, trials, baseline, case):
     cutoffs = []
     drained_bytes = []
     driver_backlogs = []
-    first_probe_refused = first_bind_busy = 0
+    first_probes = Counter()
+    connected_probes = Counter()
+    application_accepts = first_bind_busy = 0
     rebind_times = []
     result = {"drain": "drained", "warm_read_drain": "drained",
               "drain_deadline": "deadline", "drain_interrupted": "interrupted",
@@ -234,8 +255,8 @@ def stop_batch(driver, engine, trials, baseline, case):
                     "stop did not see the expected I/O phase with admitted output")
             if case == "warm_read_drain":
                 sock.sendall(b"input past the local stop must not echo\x00")
-            probe_refused = probe_listener(stop_probe)
-            first_probe_refused += probe_refused
+            first_probe = probe_listener(stop_probe)
+            first_probes[first_probe] += 1
             require(idle.recv(1) == b"", "pending read did not wake on stop")
             if result == "drained":
                 read_exact(sock, memoryview(PAYLOAD)[:admitted])
@@ -255,26 +276,27 @@ def stop_batch(driver, engine, trials, baseline, case):
             if case == "warm_queued_deadline":
                 driver.call(f"pause-owner:{DRAIN_MS}", "owner_paused")
                 driver.line("owner_resumed_with_close_queued")
-            elapsed, cutoff = driver.finish_stop(result)
+            elapsed, cutoff, late_workers = driver.finish_stop(result)
+            application_accepts += late_workers
             exit_times.append(elapsed)
             if result == "deadline":
                 cutoffs.append(cutoff)
             busy, elapsed = restart(driver, b"same port after stop\x00" + trial.to_bytes(4, "big"))
             first_bind_busy += bool(busy)
             rebind_times.append(elapsed)
-            if not probe_refused:
-                try:
-                    require(stop_probe.recv(1) == b"", "stopping service produced output on a new socket")
-                except ConnectionResetError:
-                    pass
+            if first_probe == "connected":
+                connected_probes[probe_no_output(stop_probe)] += 1
         driver.call("stop", "stopping")
         driver.finish_stop("drained")
         driver.returned_to(baseline)
     emit(engine=engine, case=case, trials=trials, stop_result=result,
          max_exit_ms=max(exit_times), min_cutoff_ms=min(cutoffs, default=None),
          max_cutoff_ms=max(cutoffs, default=None), min_exact_output_bytes=min(drained_bytes, default=0),
-         post_stop_exact_replies=trials, application_accepts_after_stop=0, first_probe_refused=first_probe_refused,
-         first_bind_busy=first_bind_busy, max_rebind_ms=round(max(rebind_times), 1),
+         post_stop_exact_replies=trials, application_accepts_after_stop=application_accepts,
+         first_probe_refused=first_probes["refused"], first_probe_reset=first_probes["reset"],
+         first_probe_connected=first_probes["connected"], connected_probe_eof=connected_probes["eof"],
+         connected_probe_reset=connected_probes["reset"], first_bind_busy=first_bind_busy,
+         max_rebind_ms=round(max(rebind_times), 1),
          min_driver_backlog=min(driver_backlogs, default=None), idle_eof=trials, fd_delta=0, normal_exits=trials)
 
 
@@ -318,7 +340,7 @@ def crash_batch(driver, engine, trials, baseline):
             stalled.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 32768)
             driver.accept(stalled)
             pressure(driver, stalled)
-            reason, result, _, _ = driver.call("crash", "server_down")
+            reason, result, _, _, _ = driver.call("crash", "server_down")
             require((reason, result) == ("killed", "crashed"), "crash was not separate from orderly stop")
             busy, elapsed = restart(driver, b"same port after crash\xff" + trial.to_bytes(4, "big"))
             first_bind_busy += bool(busy)

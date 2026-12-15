@@ -106,8 +106,12 @@ output with a parked reader and checks the same cutoff with the server running
 and again with the server suspended. A second fault pauses the owner across
 cutoff with a graceful-close request already queued. Another probe pauses
 server admission and checks that only one accepted descriptor is held. The
-driver checks that no new worker starts after stop, separately from TCP refusal.
-After either stop or a separate crash, it tries to rebind before polling
+driver counts worker events from the stop notification through the monitored
+server exit and requires zero. That application check is independent of the
+probe's TCP result: refusal and reset from `connect()` are counted separately.
+If `connect()` succeeds, the probe attempts to send a distinct payload and
+requires EOF or reset without receiving any data. After either stop or a
+separate crash, the driver tries to rebind before polling
 socket counts. The driver records whether the first bind was busy, requires a
 bind within 150 ms, and verifies an exact echo. The crash probe checks descriptor
 recovery while the stalled peer is still open. Each engine must print
