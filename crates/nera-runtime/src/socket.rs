@@ -667,8 +667,16 @@ pub fn accept(listener_handle: SocketHandle) -> io::Result<SocketHandle> {
 /// Accept a connection on platforms without the Winsock wait path.
 #[cfg(not(windows))]
 pub fn accept(listener_handle: SocketHandle) -> io::Result<SocketHandle> {
-    let entry = get_entry(listener_handle)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not a listener"))?;
+    accept_if_open(listener_handle)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not a listener"))
+}
+
+/// `None` means the listener was removed; a handle of the wrong kind is an I/O error.
+#[cfg(not(windows))]
+pub(crate) fn accept_if_open(listener_handle: SocketHandle) -> io::Result<Option<SocketHandle>> {
+    let Some(entry) = get_entry(listener_handle) else {
+        return Ok(None);
+    };
     let Socket::Listener(listener) = &entry.socket else {
         return Err(io::Error::new(io::ErrorKind::NotFound, "not a listener"));
     };
@@ -678,7 +686,7 @@ pub fn accept(listener_handle: SocketHandle) -> io::Result<SocketHandle> {
         // Only one worker may block in accept; one loopback wake-up is enough.
         let guard = entry.accept_lock.lock();
         if get_entry(listener_handle).is_none() {
-            return Err(io::ErrorKind::NotFound.into());
+            return Ok(None);
         }
         guard
     };
@@ -686,7 +694,7 @@ pub fn accept(listener_handle: SocketHandle) -> io::Result<SocketHandle> {
     let accepted = listener.accept();
     #[cfg(not(any(mio_supported, windows)))]
     if accepted.is_err() && get_entry(listener_handle).is_none() {
-        return Err(io::ErrorKind::NotFound.into());
+        return Ok(None);
     }
     let (stream, _) = accepted?;
     let packet = entry.opts.lock().packet;
@@ -695,15 +703,15 @@ pub fn accept(listener_handle: SocketHandle) -> io::Result<SocketHandle> {
     // Serialize publication with close; the wake-up connection must not escape.
     #[cfg(not(any(mio_supported, windows)))]
     if registry.get(listener_handle).is_none() {
-        return Err(io::ErrorKind::NotFound.into());
+        return Ok(None);
     }
-    registry.insert(stream)
+    registry.insert(stream).map(Some)
 }
 
+#[cfg(mio_supported)]
 pub(crate) fn accept_error(error: io::Error) -> crate::process::IoResult {
     use crate::process::IoResult;
 
-    #[cfg(not(windows))]
     if error.kind() == io::ErrorKind::NotFound {
         return IoResult::Closed;
     }
@@ -1033,8 +1041,8 @@ pub(crate) fn recv_passive_raw(
             Err(error) => IoResult::Err(error),
         }
     };
-    // Consult the handle, not the OS error, to distinguish a local close from a peer abort.
-    if get_entry(handle).is_none() {
+    // Only failed reads need close normalization; a completed read owns its bytes.
+    if matches!(result, IoResult::Err(_)) && get_entry(handle).is_none() {
         return IoResult::Closed;
     }
     result

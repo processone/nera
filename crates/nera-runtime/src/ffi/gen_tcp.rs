@@ -261,12 +261,13 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_accept(
     {
         use crate::process::IoResult;
         submit_io_and_wait(ctx, Box::new(move || {
-            match crate::socket::accept(handle) {
-                Ok(stream_handle) => {
+            match crate::socket::accept_if_open(handle) {
+                Ok(Some(stream_handle)) => {
                     crate::socket::set_controlling_pid(stream_handle, self_pid);
                     IoResult::OkHandle(stream_handle)
                 }
-                Err(e) => crate::socket::accept_error(e),
+                Ok(None) => IoResult::Closed,
+                Err(e) => IoResult::Err(e),
             }
         }))
     }
@@ -656,6 +657,9 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
 
     #[cfg(not(any(mio_supported, windows)))]
     {
+        if crate::socket::get_stream(handle).is_err() {
+            return socket_error(ctx, ATOM_ENOENT);
+        }
         submit_io_and_wait(ctx, Box::new(move || {
             crate::socket::recv_passive_raw(handle, length, deadline, poll_only)
         }))
