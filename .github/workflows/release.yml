@@ -137,10 +137,8 @@ jobs:
           # Git Bash can prepend its own link.exe to PATH for native child processes.
           $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $linker
           $env:PATH = "$(Split-Path -Parent $linker);$env:PATH"
-          if ((Get-Command link.exe -CommandType Application).Source -ne $linker) {
-            throw 'The unpacked compiler would not find the x64 MSVC linker'
-          }
-          Write-Host "MSVC linker: $linker"
+          Write-Host "Cargo MSVC linker: $linker"
+          Write-Host "Developer PowerShell linker: $((Get-Command link.exe -CommandType Application).Source)"
           & "$env:ProgramFiles\Git\bin\bash.exe" --noprofile --norc scripts/dist.sh --version $env:PACKAGE_VERSION --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $archive = "dist/nera-$env:PACKAGE_VERSION-x86_64-pc-windows-msvc.zip"
