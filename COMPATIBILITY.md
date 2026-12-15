@@ -66,13 +66,48 @@ With the child owning its arguments, both unchanged fixtures exited zero and
 matched the complete stdout from Erlang/OTP **27.3.4.6** in 10 runs each with
 the default scheduler count and 10 runs each with `NERA_SCHEDULERS=1`. This
 covers the supplied arguments in a monitored `raise/3` and the rejected
-operands and exact caller lines in tail `apply/3`. Run from an x64 Visual
-Studio developer shell:
+operands and exact caller lines in tail `apply/3`. To smoke-test exit status
+and completion markers from an x64 Visual Studio developer shell:
 
 ```powershell
 cargo build --release --locked -p nera-runtime
 cargo build --release --locked -p nera
 ./target/release/nera.exe test -j 1 --timeout 30 raise_stacktrace_arguments tail_apply_badarg_stacktrace
+```
+
+For the repeated stdout comparison, put the pinned OTP's `erlc` and `erl` on
+`PATH` and run the already-built Nera compiler in the same shell. The comparison
+joins captured stdout lines, ignoring only platform line endings. Expected child
+crash diagnostics go to stderr and are not compared.
+
+```powershell
+$work = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+$previous = $env:NERA_SCHEDULERS
+New-Item -ItemType Directory $work | Out-Null
+try {
+    foreach ($fixture in @('raise_stacktrace_arguments', 'tail_apply_badarg_stacktrace')) {
+        $source = "tests/$fixture.erl"
+        erlc -o $work $source
+        if ($LASTEXITCODE -ne 0) { throw "erlc failed: $fixture" }
+        $expected = erl -noshell -kernel logger_level emergency -pa $work -eval "ok = ${fixture}:test(), halt()."
+        if ($LASTEXITCODE -ne 0) { throw "BEAM failed: $fixture" }
+        $exe = Join-Path $work "$fixture.exe"
+        ./target/release/nera.exe build $source --entry "${fixture}:test" -o $exe
+        if ($LASTEXITCODE -ne 0) { throw "Nera build failed: $fixture" }
+        foreach ($schedulers in @($null, '1')) {
+            $env:NERA_SCHEDULERS = $schedulers
+            foreach ($run in 1..10) {
+                $actual = & $exe
+                if ($LASTEXITCODE -ne 0 -or ($actual -join "`n") -cne ($expected -join "`n")) {
+                    throw "Nera output or exit status differs: $fixture run $run"
+                }
+            }
+        }
+    }
+} finally {
+    $env:NERA_SCHEDULERS = $previous
+    Remove-Item -LiteralPath $work -Recurse -Force
+}
 ```
 
 This result does not qualify the full Windows suite or a release archive.
