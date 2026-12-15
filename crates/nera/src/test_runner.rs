@@ -221,6 +221,7 @@ struct TestDescriptor {
     /// contain this substring.
     expected_compile_error: Option<String>,
     extra_modules: Vec<PathBuf>,
+    scratch_cwd: bool,
 }
 
 struct StderrExpectation {
@@ -384,6 +385,7 @@ fn discover_tests(test_dir: &Path) -> Result<Vec<TestDescriptor>, Box<dyn std::e
         let mut expected_stderr = Vec::new();
         let mut expected_compile_error = None;
         let mut extra_modules = Vec::new();
+        let mut scratch_cwd = false;
 
         for (i, line) in content.lines().enumerate() {
             // SKIP marker: first line only (matches shell script `head -1 | grep`)
@@ -407,6 +409,7 @@ fn discover_tests(test_dir: &Path) -> Result<Vec<TestDescriptor>, Box<dyn std::e
                 );
             }
             let line_start = line.trim_start();
+            scratch_cwd |= line_start.trim_end() == "%% SCRATCH_CWD";
             if let Some(expected) = line_start.strip_prefix("%% EXPECT_STDERR:") {
                 expected_stderr.push(StderrExpectation {
                     text: expected.trim().to_owned(),
@@ -455,6 +458,7 @@ fn discover_tests(test_dir: &Path) -> Result<Vec<TestDescriptor>, Box<dyn std::e
             expected_stderr,
             expected_compile_error,
             extra_modules,
+            scratch_cwd,
         });
     }
 
@@ -641,7 +645,11 @@ fn run_single_test(
     }
 
     // ── Execute ──────────────────────────────────────────────────
-    let mut child = match std::process::Command::new(&binary)
+    let mut cmd = std::process::Command::new(&binary);
+    if test.scratch_cwd {
+        cmd.current_dir(test_tmp.path());
+    }
+    let mut child = match cmd
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -860,6 +868,7 @@ chmod +x "$1"
             expected_stderr: vec![],
             expected_compile_error: None,
             extra_modules: vec![],
+            scratch_cwd: false,
         };
         let result = run_single_test(&test, &compiler, &[], false, false, 1);
         let directory = fs::read_to_string(compiler.with_extension("cwd")).unwrap();
@@ -912,6 +921,7 @@ chmod +x "$1"
                 expected_stderr: vec![],
                 expected_compile_error: expected_error.map(str::to_owned),
                 extra_modules: vec![],
+                scratch_cwd: false,
             };
             let result = run_single_test(&test, &compiler, &[], false, false, 1);
             assert_eq!(matches!(result.outcome, TestOutcome::Pass), passes);
