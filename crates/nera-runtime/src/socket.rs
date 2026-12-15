@@ -551,6 +551,7 @@ pub(crate) fn has_recv_buffer(handle: SocketHandle) -> bool {
     with_entry_opts(handle, |opts| !opts.recv_buffer.lock().is_empty()).unwrap_or(false)
 }
 
+#[cfg(any(not(windows), test))]
 fn consume_recv_buffer(handle: SocketHandle, dest: &mut [u8], packet: PacketMode) -> usize {
     with_entry_opts(handle, |opts| drain_recv_buffer(opts, dest, packet)).unwrap_or(0)
 }
@@ -572,10 +573,12 @@ fn drain_recv_buffer(opts: &SocketOpts, dest: &mut [u8], packet: PacketMode) -> 
     n
 }
 
+#[cfg(any(not(windows), test))]
 pub(crate) fn recv_into(handle: SocketHandle, dest: &mut [u8]) -> io::Result<usize> {
     recv_into_with_packet(handle, dest, PacketMode::Raw)
 }
 
+#[cfg(any(not(windows), test))]
 fn recv_into_with_packet(
     handle: SocketHandle,
     dest: &mut [u8],
