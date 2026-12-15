@@ -23,6 +23,12 @@ jobs:
       - name: Check passive receive deadlines and mode handoff
         run: cargo test --locked -p nera-runtime --lib windows_passive_
 
+      - name: Run the runtime tail-apply integration test
+        run: cargo test --locked -p nera-runtime --test tail_apply_atom_limit
+
+      - name: Run the codegen unit tests
+        run: cargo test --locked -p nera-codegen --lib
+
       - name: Build runtime, then compiler
         run: |
           cargo build --release --locked -p nera-runtime
