@@ -28,8 +28,9 @@ does not mean a program runs.
 | macOS x86-64, Linux arm64 GNU | Cross-built only; no native archive validation. |
 | Windows x86-64 MSVC | [Unsigned experimental ZIP candidate](WINDOWS_CROSS_COMPILE.md); native qualification required. No installer, Windows arm64, MinGW or Unix reactor parity. |
 
-CI runs on pull requests, and the Release workflow builds and publishes each
-`v*` tag. See [RELEASE.md](RELEASE.md).
+CI runs on pull requests. A `v*` tag starts the Release workflow; it publishes
+only after the tag matches the workspace version and all package jobs pass.
+See [RELEASE.md](RELEASE.md).
 
 ## Libraries and applications
 

@@ -41,8 +41,10 @@ def main():
                                               text=True, timeout=30).strip()
             assert version == f"nera {args.expect_version}", version
             print(f"unpacked CLI: {version}", flush=True)
-        library = prefixes[0] / "lib" / ("nera_runtime.lib" if os.name == "nt" else "libnera_runtime.a")
-        assert library.is_file(), f"distribution is missing {library.name}"
+        library_dir = prefixes[0] / "lib"
+        runtime_names = ("nera_runtime.lib", "libnera_runtime.a") if os.name == "nt" else ("libnera_runtime.a",)
+        library = next((library_dir / name for name in runtime_names if (library_dir / name).is_file()), None)
+        assert library is not None, f"distribution is missing its external runtime in {library_dir}"
         source = work / "preview_smoke.erl"
         source.write_text('''-module(preview_smoke).
 -export([start/0]).

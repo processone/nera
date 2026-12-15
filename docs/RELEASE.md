@@ -8,15 +8,16 @@ before tagging. The first release is `v0.1.0`, published as a full GitHub
 release (the tag has no suffix, so the workflow does not mark it as a
 prerelease). It stays experimental in the docs until 1.0. Later prereleases
 with a suffix, such as `v0.2.0-experimental`, are published as GitHub
-prereleases. The packaging repair adds native installed-
-archive smoke tests, but the tag workflow still does not run the full test
-suite. Packaging success is not release validation.
+prereleases. Native archives get an installed smoke test, but the tag
+workflow does not run the full source suites. Packaging success is not release
+validation.
 
 **CI and Release are active.** The private CI pause (2026-10-12) ended when
-the repository went public. Pull requests run CI, and every `v*` tag runs the
-Release workflow: four Linux and macOS tarballs, one native Windows x64 MSVC ZIP, both IDE
-packages, and GitHub Release creation. A `tmp/check-release-*` branch push
-builds the same packages for qualification without creating a GitHub Release.
+the repository went public. Pull requests run CI. A `v*` tag starts Release;
+a version mismatch or a failed package job blocks publication. The 0.1.2
+candidate adds a native Windows x64 MSVC ZIP to the four Linux and macOS
+tarballs and two IDE packages. A `tmp/check-release-*` branch push builds the
+same packages without creating a GitHub Release.
 
 ## Resuming Workflows After Going Public
 
@@ -179,7 +180,8 @@ suffix after the version number, that is, when it contains a hyphen:
 release. The tag name is also the version in archive names, so
 `v0.2.0-experimental` produces `nera-0.2.0-experimental-<target>.tar.gz`.
 
-A tag is **not a dry run**: it publishes. Meet the gates in
+A tag is **not a dry run**: a matching tag publishes when packaging passes.
+Meet the gates in
 [PROJECT_STATUS.md](PROJECT_STATUS.md) and follow the approved tag and exact
 commit procedure above for prereleases too. Deleting a release later does not
 make the action a non-publishing test.

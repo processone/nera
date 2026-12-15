@@ -36,23 +36,24 @@ serving until all four gates pass for the chosen service.
 - **Platforms and packaging:** The [assessment CI run](https://github.com/processone/nera/actions/runs/48961152615)
   passed native suites on Linux x86-64 and macOS arm64, plus the Linux x86-64
   install smoke. Linux arm64 and macOS x86-64 were cross-built, not qualified by
-  execution. Windows has no supported compiler build or archive. The only
-  published release, [v0.1.0](https://github.com/processone/nera/releases/tag/v0.1.0),
-  is experimental. A passing install smoke is not proof of service readiness.
+  execution. The experimental 0.1.2 candidate adds an unsigned Windows x64 MSVC
+  ZIP. It requires separate native qualification and is not yet a published
+  release. Earlier releases, including [v0.1.1](https://github.com/processone/nera/releases/tag/v0.1.1),
+  remain experimental. A passing install smoke is not proof of service readiness.
 
 For the supported language and OTP subset, see [Known limits](KNOWN_LIMITS.md)
 and the [project baseline](PROJECT_STATUS.md).
 
 ## Proposed v0.2.0 preparation milestones
 
-The 0.1.1 maintenance candidate rolls the [release target](../.github/release-target.json)
-to `0.2.0` for future pull requests. That rollover does not publish 0.1.1 or
-commit to a v0.2.0 release. The v0.2.0 track is experimental; the public
+The [release target](../.github/release-target.json) routes future pull requests
+to `0.2.0` independently of the 0.1.2 candidate. That routing neither publishes
+0.1.2 nor commits to a v0.2.0 release. The v0.2.0 track is experimental; the public
 announcement still waits for plain-HTTP Cowboy. The sequence below is separate
 from the four Linux pilot gates and does not set a release date.
 
 1. **Identify a distinct experimental scope.** Count only changes beyond the
-   0.1.1 cut. Defer v0.2.0 if there is no distinct, validated delta. Record
+   preceding maintenance cut. Defer v0.2.0 if there is no distinct, validated delta. Record
    what ships, what stays out, the validation targets and required evidence in
    the [v0.2.0 GitHub milestone](https://github.com/processone/nera/milestone/2).
 2. **Close only in-scope blockers.** If Linux echo qualification is in scope,
