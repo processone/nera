@@ -56,8 +56,9 @@ instead: the runner starts it in per-test scratch and removes the outputs on
 exit. The legacy shell runner also honors this marker. When running a marked
 executable directly, give it an empty, disposable working directory.
 
-Run `python3 scripts/test-test-storage.py` after rebuilding to check this contract
-at the real native linker boundary on Unix.
+Run `python3 scripts/test-test-storage.py` after rebuilding. On Unix it checks
+private linker storage, cleanup, and that a scratch fixture cannot write into
+the caller's working directory.
 
 ## TCP receive timeout regression
 

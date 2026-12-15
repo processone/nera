@@ -145,6 +145,22 @@ def main():
                 assert not path.exists(), f"leaked directory: {path}"
             print(f"{label}: private linkage, result and cleanup verified", flush=True)
 
+        # The file fixture must write beside its executable, not over files in
+        # the caller's directory. The caller's missing.txt must stay invisible.
+        fixture = Path(__file__).resolve().parents[1] / "tests" / "file_io.erl"
+        shutil.copyfile(fixture, tests / fixture.name)
+        caller_files = {
+            project / "nera_test_file_io.txt": b"Saved file contents\n",
+            project / "missing.txt": b"Existing caller input\n",
+        }
+        for path, contents in caller_files.items():
+            path.write_bytes(contents)
+        caller_entries = set(project.iterdir())
+        run("scratch fixture / caller files preserved", [fixture.stem])
+        assert set(project.iterdir()) == caller_entries, "fixture wrote into the caller's directory"
+        for path, contents in caller_files.items():
+            assert path.read_bytes() == contents, f"fixture overwrote {path.name}"
+
         run("parallel / planted symlink", ["alpha", "beta"], expected_links=2)
         run("repeat / planted directory", ["alpha"], plant="directory")
         run("planted file", ["alpha"], plant="file")

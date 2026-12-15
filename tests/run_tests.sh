@@ -18,7 +18,9 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 NERA="$PROJECT_DIR/target/release/nera"
 TEST_DIR="$SCRIPT_DIR"
-TMP_DIR="$(cd -- "${TMPDIR:-/tmp}" && mktemp -d "$PWD/nera_tests_XXXXXXXX")"
+tmp_parent="${TMPDIR:-/tmp}"
+mkdir -p -- "$tmp_parent"
+TMP_DIR="$(unset CDPATH; cd -- "$tmp_parent" >/dev/null && mktemp -d "$PWD/nera_tests_XXXXXXXX")"
 
 # Colors
 RED='\033[0;31m'
