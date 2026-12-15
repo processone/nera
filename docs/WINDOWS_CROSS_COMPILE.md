@@ -1,7 +1,8 @@
 # Windows x86-64: native smoke and cross-compilation limits
 
-Windows support is experimental and limited to small programs built from
-source with MSVC. There is no qualified Windows release archive. The native
+Windows support is experimental. Nera 0.1.2 adds an unsigned native MSVC
+[ZIP candidate](USAGE.md#release-archives). Both the ZIP and source builds
+need an x64 Visual Studio linker and Windows SDK to build programs. The native
 Windows CI job runs Clippy and the full locked Rust workspace suite, including
 runtime doctests. It then builds Nera and its static runtime and checks hello
 output, process messaging, `receive ... after`, file I/O, a local path
@@ -77,14 +78,16 @@ In that Bash shell, run:
 export PATH="$(cygpath -u "$NERA_MSVC_BIN"):$PATH:/usr/bin"
 command -v link.exe   # should resolve to the Visual Studio x64 linker
 command -v powershell && ! command -v 7z &&
-    bash scripts/dist.sh --version 0.1.1 --target x86_64-pc-windows-msvc &&
-    python scripts/test-dist.py dist/nera-0.1.1-x86_64-pc-windows-msvc.zip
+    bash scripts/dist.sh --version 0.1.2 --target x86_64-pc-windows-msvc &&
+    python scripts/test-dist.py dist/nera-0.1.2-x86_64-pc-windows-msvc.zip --expect-version 0.1.2
 ```
 
 The archive contains one distribution directory. The smoke check extracts it,
 compiles and runs a small native program with the shipped `nera_runtime.lib`,
-then removes that copy and repeats with the embedded runtime. This local build
-neither publishes a Windows archive nor qualifies one for release.
+then removes that copy and repeats with the embedded runtime. Add
+`--suite-root .` to run the full native Erlang suite from the unpacked compiler
+against the checkout fixtures. A local ZIP does not publish an archive or
+qualify a release by itself; see the [release gates](RELEASE.md#how-to-create-a-release).
 
 ## Emit Windows objects from macOS or Linux
 
@@ -106,5 +109,5 @@ blocking calls making progress while all pool workers are occupied.
 
 The standalone `tcp_recv_fin` check is run separately for Unix `mio` builds,
 not by the Windows smoke gate. Reactor scalability and timer parity, comprehensive Windows path coverage,
-crash unwind data, release packaging, and the full native suite are outside
+crash unwind data, ZIP packaging, and the full native suite are outside
 the smoke gate.
