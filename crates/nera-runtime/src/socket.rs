@@ -869,13 +869,9 @@ pub(crate) fn try_receive(
     poll_only: bool,
     path: tcp::ReadPath,
 ) -> Option<crate::process::IoResult> {
-    if kind == tcp::ReceiveKind::Line {
-        tcp::read_passive_line(handle, bytes, deadline, poll_only, |chunk| {
-            recv_into_with_packet(handle, chunk, PacketMode::Line)
-        })
-    } else {
-        tcp::read_raw(handle, kind.length(), bytes, deadline, poll_only, path, |chunk| recv_into(handle, chunk))
-    }
+    tcp::receive(handle, kind, bytes, deadline, poll_only, path, |chunk, packet| {
+        recv_into_with_packet(handle, chunk, packet)
+    })
 }
 
 #[cfg(not(mio_supported))]
@@ -895,54 +891,9 @@ pub(crate) fn blocking_receive_kind(handle: SocketHandle, length: usize) -> Opti
 #[cfg(not(mio_supported))]
 pub(crate) fn recv_blocking(handle: SocketHandle, kind: tcp::ReceiveKind, deadline: Option<std::time::Instant>, poll_only: bool) -> crate::process::IoResult {
     #[cfg(windows)]
-    return windows::recv_passive(handle, kind.length(), if kind == tcp::ReceiveKind::Line { PacketMode::Line } else { PacketMode::Raw }, deadline, poll_only);
+    return windows::recv_passive(handle, kind, deadline, poll_only);
     #[cfg(not(windows))]
-    if kind == tcp::ReceiveKind::Line {
-        recv_passive_line(handle, deadline, poll_only)
-    } else {
-        recv_passive_raw(handle, kind.length(), deadline, poll_only)
-    }
-}
-
-#[cfg(any(all(not(mio_supported), not(windows)), all(test, windows)))]
-pub(crate) fn recv_passive_line(
-    handle: SocketHandle,
-    deadline: Option<std::time::Instant>,
-    poll_only: bool,
-) -> crate::process::IoResult {
-    #[cfg(not(windows))]
-    use crate::process::IoResult;
-
-    #[cfg(windows)]
-    return windows::recv_passive(handle, 0, PacketMode::Line, deadline, poll_only);
-
-    #[cfg(not(windows))]
-    {
-        let stream = match get_stream(handle) {
-            Ok(stream) => stream,
-            Err(e) if e.kind() == io::ErrorKind::NotFound && get_entry(handle).is_none() => {
-                return IoResult::Closed;
-            }
-            Err(e) => return IoResult::Err(e),
-        };
-        let mut line = Vec::new();
-        let result = tcp::read_passive_line(handle, &mut line, deadline, poll_only, |chunk| {
-            if let Some(deadline) = deadline {
-                set_recv_deadline(&stream, deadline)?;
-            }
-            recv_into_with_packet(handle, chunk, PacketMode::Line)
-        })
-        .unwrap_or_else(|| {
-            // Blocking socket timeouts may report WouldBlock instead of TimedOut.
-            tcp::timed_out(handle, &line)
-        });
-        if deadline.is_some() {
-            if let Err(e) = clear_recv_deadline(&stream) {
-                return IoResult::Err(e);
-            }
-        }
-        result
-    }
+    recv_std(handle, kind, deadline, poll_only)
 }
 
 #[cfg(not(any(mio_supported, windows)))]
@@ -962,15 +913,15 @@ fn clear_recv_deadline(stream: &TcpStream) -> io::Result<()> {
 }
 
 #[cfg(not(any(mio_supported, windows)))]
-pub(crate) fn recv_passive_raw(
+fn recv_std(
     handle: SocketHandle,
-    length: usize,
+    kind: tcp::ReceiveKind,
     deadline: Option<std::time::Instant>,
     poll_only: bool,
 ) -> crate::process::IoResult {
     use crate::process::IoResult;
 
-    let stream = if deadline.is_some() {
+    let stream = if deadline.is_some() || kind == tcp::ReceiveKind::Line {
         match get_stream(handle) {
             Ok(stream) => Some(stream),
             Err(error) => return if get_entry(handle).is_none() { IoResult::Closed } else { IoResult::Err(error) },
@@ -978,19 +929,20 @@ pub(crate) fn recv_passive_raw(
     } else {
         None
     };
-    let mut result = tcp::read_raw(handle, length, &mut Vec::new(), deadline, poll_only, tcp::ReadPath::Std, |chunk| {
+    let mut bytes = Vec::new();
+    let mut result = tcp::receive(handle, kind, &mut bytes, deadline, poll_only, tcp::ReadPath::Std, |chunk, packet| {
         if let (Some(stream), Some(at)) = (&stream, deadline) {
             set_recv_deadline(stream, at)?;
         }
-        recv_into(handle, chunk)
-    }).expect("blocking raw receive must complete");
-    if let Some(stream) = stream {
+        recv_into_with_packet(handle, chunk, packet)
+    }).unwrap_or_else(|| tcp::timed_out(handle, &bytes));
+    if let (Some(stream), Some(_)) = (stream, deadline) {
         if let Err(error) = clear_recv_deadline(&stream) {
             result = IoResult::Err(error);
         }
     }
     // Only failed reads need close normalization; a completed read owns its bytes.
-    if matches!(result, IoResult::Err(_)) && get_entry(handle).is_none() {
+    if kind != tcp::ReceiveKind::Line && matches!(result, IoResult::Err(_)) && get_entry(handle).is_none() {
         IoResult::Closed
     } else {
         result
@@ -1088,10 +1040,8 @@ mod tests {
     fn read_test_stream(handle: SocketHandle, length: usize) -> crate::process::IoResult {
         #[cfg(mio_supported)]
         return tcp::read_raw(handle, length, &mut Vec::new(), None, false, tcp::ReadPath::Reactor, |bytes| recv_into(handle, bytes)).unwrap();
-        #[cfg(windows)]
-        return windows::recv_passive(handle, length, PacketMode::Raw, None, false);
-        #[cfg(not(any(mio_supported, windows)))]
-        recv_passive_raw(handle, length, None, false)
+        #[cfg(not(mio_supported))]
+        recv_blocking(handle, tcp::ReceiveKind::new(length, PacketMode::Raw), None, false)
     }
 
     #[test]
@@ -1355,7 +1305,7 @@ mod tests {
         #[cfg(mio_supported)]
         let header = try_receive(handle, tcp::ReceiveKind::Line, &mut Vec::new(), None, false, tcp::ReadPath::Inline).unwrap();
         #[cfg(not(mio_supported))]
-        let header = recv_passive_line(handle, None, false);
+        let header = recv_blocking(handle, tcp::ReceiveKind::Line, None, false);
         let body = read_test_stream(handle, 8);
         assert!(remove(handle));
 
@@ -1384,13 +1334,13 @@ mod tests {
         stream.set_read_timeout(Some(shared_timeout)).unwrap();
         let handle = register(Socket::Stream(Arc::clone(&stream))).unwrap();
         let deadline = Instant::now() + Duration::from_millis(250);
-        let result = recv_passive_line(handle, Some(deadline), false);
+        let result = recv_blocking(handle, tcp::ReceiveKind::Line, Some(deadline), false);
         let time_reached = Instant::now() >= deadline;
         let timeout_after_idle = stream.read_timeout().unwrap();
 
         let command = b"QUIT\r\n";
         peer.write_all(command).unwrap();
-        let line = recv_passive_line(handle, Some(Instant::now() + Duration::from_secs(2)), false);
+        let line = recv_blocking(handle, tcp::ReceiveKind::Line, Some(Instant::now() + Duration::from_secs(2)), false);
         let timeout_after_line = stream.read_timeout().unwrap();
         assert!(remove(handle));
 
@@ -1417,7 +1367,7 @@ mod tests {
         let handle = register(Socket::Stream(Arc::new(stream))).unwrap();
         let entry = get_entry(handle).unwrap();
         let idle = std::thread::spawn(move || {
-            windows::recv_passive(handle, 0, PacketMode::Raw, None, false)
+            windows::recv_passive(handle, tcp::ReceiveKind::Available, None, false)
         });
         let startup_deadline = Instant::now() + Duration::from_secs(2);
         while !entry.windows_read.is_locked() && Instant::now() < startup_deadline {
@@ -1434,7 +1384,7 @@ mod tests {
         let competing = std::thread::spawn(move || {
             for (length, packet, poll) in cases {
                 let deadline = Instant::now() + Duration::from_millis(if poll { 0 } else { 40 });
-                let result = windows::recv_passive(handle, length, packet, Some(deadline), poll);
+                let result = windows::recv_passive(handle, tcp::ReceiveKind::new(length, packet), Some(deadline), poll);
                 tx.send((result, Instant::now() >= deadline)).unwrap();
             }
         });
@@ -1517,8 +1467,7 @@ mod tests {
         );
         let result = windows::recv_passive(
             handle,
-            prefix.len(),
-            PacketMode::Raw,
+            tcp::ReceiveKind::Exact(prefix.len()),
             Some(Instant::now()),
             true,
         );

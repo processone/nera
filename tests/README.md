@@ -101,7 +101,8 @@ and the selected backend name. It checks who receives active data on ready and
 waiting paths and what happens to an oversized active line.
 
 Run `python3 scripts/test-tcp-peer-reset.py path/to/nera` to build and run the
-standalone reset fixture. A loopback peer waits for each ready byte before
+standalone reset fixture. Add `--macos-fallback` for the disposable std build
+on macOS, where the finite passive reset returns `einval`. A loopback peer waits for each ready byte before
 sending a TCP reset. The fixture checks the Erlang result of a pending passive
 receive and the active mailbox notification. Require `tcp_peer_reset_ok`.
 

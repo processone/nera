@@ -21,7 +21,14 @@ test() ->
             Parent ! {sent, self(), gen_tcp:send(Socket, Payload)}
         end),
         ok = await_parked(Writer, erlang:monotonic_time(millisecond) + 3000),
-        {ok, Payload} = gen_tcp:recv(Peer, byte_size(Payload), 10000),
+        %% Pool admission can mark the writer waiting before any bytes move.
+        %% Read only the first record; withhold the rest until the writer is
+        %% waiting with real socket progress.
+        Prefix = <<"field=account&state=enabled\r\n">>,
+        {ok, Prefix} = gen_tcp:recv(Peer, byte_size(Prefix), 2000),
+        ok = await_parked(Writer, erlang:monotonic_time(millisecond) + 3000),
+        {ok, Tail} = gen_tcp:recv(Peer, byte_size(Payload) - byte_size(Prefix), 10000),
+        Payload = <<Prefix/binary, Tail/binary>>,
         receive
             {sent, Writer, ok} -> ok;
             {sent, Writer, Result} -> erlang:error({send_result, Result})

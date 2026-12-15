@@ -4144,7 +4144,7 @@ mod tests {
         let in_flight = Arc::new(AtomicBool::new(true));
         // Push an ActiveReadReady fragment with a bogus stream handle.
         // If drain_inbox does NOT skip it, handle_active_read_on_worker
-        // will call get_opts() with an invalid handle and clear in_flight
+        // will look up options for an invalid handle and clear in_flight
         // via the early return path — but on a real system the handle
         // could still be valid (race window), so we must skip before
         // reaching the handler at all.

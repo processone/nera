@@ -132,13 +132,6 @@ impl ReceiveKind {
             Self::Available
         }
     }
-
-    pub(crate) fn length(self) -> usize {
-        match self {
-            Self::Exact(length) => length,
-            _ => 0,
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -151,6 +144,32 @@ pub(crate) enum ReadPath {
     Winsock,
     #[cfg(not(any(mio_supported, windows)))]
     Std,
+}
+
+pub(super) fn receive(
+    handle: SocketHandle,
+    kind: ReceiveKind,
+    bytes: &mut Vec<u8>,
+    deadline: Option<Instant>,
+    poll_only: bool,
+    path: ReadPath,
+    mut read: impl FnMut(&mut [u8], super::PacketMode) -> io::Result<usize>,
+) -> Option<IoResult> {
+    use super::PacketMode;
+    match kind {
+        ReceiveKind::Line => read_passive_line(handle, bytes, deadline, poll_only, |chunk| {
+            read(chunk, PacketMode::Line)
+        }),
+        ReceiveKind::Available | ReceiveKind::Exact(_) => {
+            let length = match kind {
+                ReceiveKind::Exact(n) => n,
+                _ => 0,
+            };
+            read_raw(handle, length, bytes, deadline, poll_only, path, |chunk| {
+                read(chunk, PacketMode::Raw)
+            })
+        }
+    }
 }
 
 /// One raw read or an exact-length receive. `None` parks a Mio receive
@@ -167,12 +186,21 @@ pub(crate) fn read_raw(
 ) -> Option<IoResult> {
     let mut chunk = [0; CHUNK_BYTES];
     loop {
-        let amount = if length == 0 {
-            chunk.len()
+        let mut available;
+        let incoming = if length == 0 {
+            available = vec![0; CHUNK_BYTES];
+            match read(&mut available) {
+                Ok(n) if n != 0 => {
+                    available.truncate(n);
+                    return Some(IoResult::OkBytes(available));
+                }
+                other => other,
+            }
         } else {
-            (length - bytes.len()).min(chunk.len())
+            let amount = (length - bytes.len()).min(chunk.len());
+            read(&mut chunk[..amount])
         };
-        match read(&mut chunk[..amount]) {
+        match incoming {
             Ok(0) => {
                 return Some(match path {
                     // The resumed exact reader historically reports an I/O error at EOF.
@@ -192,7 +220,7 @@ pub(crate) fn read_raw(
             }
             Ok(n) => {
                 bytes.extend_from_slice(&chunk[..n]);
-                if length == 0 || bytes.len() == length {
+                if bytes.len() == length {
                     return Some(IoResult::OkBytes(std::mem::take(bytes)));
                 }
             }

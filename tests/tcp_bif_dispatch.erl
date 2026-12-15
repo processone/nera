@@ -28,6 +28,8 @@ exchange(Recv, Setopts, ControllingProcess) ->
         {ok, <<"Name: nera\r\n">>} = Recv(Socket, 0, 2000),
         {ok, <<"Mode: binary\n">>} = Recv(Socket, 0, 2000),
         {error, timeout} = Recv(Socket, 0, 0),
+        ok = expect_badarg(fun() -> Recv(Socket, -1, 2000) end),
+        ok = expect_badarg(fun() -> Recv(Socket, 0, -1) end),
         Parent = self(),
         {Owner, Ref} = spawn_monitor(fun() -> active_owner(Parent, Socket, Setopts) end),
         ok = ControllingProcess(Socket, Owner),
@@ -42,7 +44,7 @@ exchange(Recv, Setopts, ControllingProcess) ->
             {'DOWN', Ref, process, Owner, Reason} -> erlang:error({active_owner, Reason})
         after 2000 -> erlang:error(active_owner_did_not_exit)
         end,
-        {error, closed} = gen_tcp:recv(Peer, 0, 2000),
+        {error, closed} = Recv(Peer, 0, 2000),
         ok
     after
         gen_tcp:close(Peer),
@@ -60,3 +62,9 @@ active_owner(Parent, Socket, Setopts) ->
     end.
 
 call(Module, Function, Args) -> erlang:apply(Module, Function, Args).
+
+expect_badarg(F) ->
+    try F() of
+        Result -> erlang:error({expected_badarg, Result})
+    catch error:badarg -> ok
+    end.
