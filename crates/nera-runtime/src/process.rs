@@ -14,7 +14,7 @@ use parking_lot::Mutex;
 use crate::heap::ProcessHeap;
 use crate::message::MessageFragment;
 #[cfg(mio_supported)]
-use crate::socket::{ActiveMode, PacketMode};
+use crate::socket::ActiveMode;
 use crate::term::ErlTerm;
 
 thread_local! {
@@ -712,152 +712,28 @@ fn handle_active_read_on_worker(
     stream_handle: crate::socket::SocketHandle,
     in_flight: &std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
-    use std::io::ErrorKind;
-    use std::sync::atomic::Ordering;
+    use crate::socket::mio_read::{read_active, Delivery, ReadTurn};
 
-    // Read socket options (active_mode, packet_mode) fresh — avoids stale values.
-    let opts = match crate::socket::get_opts(stream_handle) {
-        Some(opts) if opts.active != ActiveMode::Passive => opts,
-        _ => {
-            // Socket closed or went passive between dispatch and drain.
-            in_flight.store(false, Ordering::Release);
-            return;
-        }
+    let Some((active, packet)) = crate::socket::with_entry_opts(stream_handle, |opts| (opts.active, opts.packet)) else {
+        in_flight.store(false, Ordering::Release);
+        return;
     };
-
-    // Get raw fd (and hold Arc<TcpStream> alive so fd cannot be reused).
-    let stream = match crate::socket::get_stream(stream_handle) {
-        Ok(s) => s,
-        Err(_) => {
-            in_flight.store(false, Ordering::Release);
-            return;
-        }
-    };
-    let fd = {
-        use std::os::unix::io::AsRawFd;
-        stream.as_raw_fd()
-    };
-
-    let active_mode = opts.active;
-    let packet_mode = opts.packet;
-    // Use set_active_local (not set_active) throughout — the reactor's
-    // lazy deregister handles cleanup when it sees active==0 on the next
-    // event, avoiding a DeregisterActive → kevent syscall per cycle.
-    if packet_mode == PacketMode::Line {
-        // ── Line mode: peek + consume_exact with per-socket line buffer ──
-        //
-        // Uses peek to find newlines, then consume_exact to remove only
-        // the delivered line from retained or kernel bytes. Excess data (e.g. a
-        // data block after the command line) stays in the retained queue or
-        // kernel for subsequent gen_tcp:recv calls in raw mode.
-        //
-        // Accumulating a partial line also drains kernel readiness, preventing
-        // edge-triggered kqueue spin. The partial prefix must precede bytes
-        // from the next notification, whether retained or newly received.
-        let mut line_buf = crate::socket::take_line_buffer(stream_handle);
-        let mut peek_buf = [0u8; 8192];
-        let mut got_eof = false;
-        loop {
-            match crate::socket::peek_recv_fd(stream_handle, fd, &mut peek_buf) {
-                Ok(0) => {
-                    got_eof = true;
-                    break;
-                }
-                Ok(n) => {
-                    if let Some(ppos) = peek_buf[..n].iter().position(|&b| b == b'\n') {
-                        // Leave bytes after this newline available for the next receive.
-                        let line_len = ppos + 1;
-                        let mut tmp = vec![0u8; line_len];
-                        let _ = crate::socket::consume_exact_fd(stream_handle, fd, &mut tmp);
-
-                        // Build the line: line_buf (partial) + peek_buf[..=ppos].
-                        // It keeps its "\n" or "\r\n" terminator, as BEAM
-                        // delivers it, even when "\r" ended line_buf.
-                        if line_buf.is_empty() {
-                            build_tcp_data(proc, stream_handle, &peek_buf[..line_len]);
-                        } else {
-                            line_buf.extend_from_slice(&peek_buf[..line_len]);
-                            build_tcp_data(proc, stream_handle, &line_buf);
-                            line_buf.clear();
-                        }
-
-                        if active_mode == ActiveMode::Once {
-                            crate::socket::set_active_local(stream_handle, ActiveMode::Passive);
-                            // Leave later bytes buffered for the next active-once arm.
-                            break;
-                        }
-                        // The timeout path handles at most one read step per
-                        // notification; the reactor will signal any remainder.
-                        if proc.bounded {
-                            break;
-                        }
-                    } else {
-                        // No newline — consume all peeked data into line_buf
-                        // so the kernel buffer drains (prevents kqueue spin).
-                        let mut tmp = vec![0u8; n];
-                        let _ = crate::socket::consume_exact_fd(stream_handle, fd, &mut tmp);
-                        line_buf.extend_from_slice(&peek_buf[..n]);
-                        break; // wait for next readability event
-                    }
-                }
-                Err(ref e) if e.kind() == ErrorKind::WouldBlock => break,
-                Err(ref e)
-                    if e.kind() == ErrorKind::ConnectionReset
-                        || e.kind() == ErrorKind::ConnectionAborted =>
-                {
-                    got_eof = true;
-                    break;
-                }
-                Err(ref e) => {
-                    build_tcp_error(proc, stream_handle, e);
-                    crate::socket::set_active_local(stream_handle, ActiveMode::Passive);
-                    break;
-                }
-            }
-        }
-        if got_eof {
-            // BEAM discards any bytes that never reached a newline at EOF.
-            build_tcp_closed(proc, stream_handle);
-            crate::socket::set_active_local(stream_handle, ActiveMode::Passive);
-        } else {
-            crate::socket::set_line_buffer(stream_handle, line_buf);
-        }
-    } else {
-        // ── Raw mode: consume whatever is available ──
-        let mut buf = [0u8; 4096];
-        loop {
-            match crate::socket::recv_into(stream_handle, &mut buf) {
-                Ok(0) => {
-                    build_tcp_closed(proc, stream_handle);
-                    crate::socket::set_active_local(stream_handle, ActiveMode::Passive);
-                    break;
-                }
-                Ok(n) => {
-                    build_tcp_data(proc, stream_handle, &buf[..n]);
-                    if active_mode == ActiveMode::Once {
-                        crate::socket::set_active_local(stream_handle, ActiveMode::Passive);
-                        break;
-                    }
-                    if proc.bounded {
-                        break;
-                    }
-                }
-                Err(ref e) if e.kind() == ErrorKind::WouldBlock => break,
-                Err(ref e)
-                    if e.kind() == ErrorKind::ConnectionReset
-                        || e.kind() == ErrorKind::ConnectionAborted =>
-                {
-                    build_tcp_closed(proc, stream_handle);
-                    crate::socket::set_active_local(stream_handle, ActiveMode::Passive);
-                    break;
-                }
-                Err(ref e) => {
-                    build_tcp_error(proc, stream_handle, e);
-                    crate::socket::set_active_local(stream_handle, ActiveMode::Passive);
-                    break;
-                }
-            }
-        }
+    if active == ActiveMode::Passive {
+        in_flight.store(false, Ordering::Release);
+        return;
+    }
+    let delivery = read_active(stream_handle, packet, active, ReadTurn::Worker { bounded: proc.bounded }, |message| {
+        let term = message.into_term(stream_handle, proc.heap);
+        proc.mailbox.send(term);
+    });
+    if delivery == Delivery::Unavailable {
+        in_flight.store(false, Ordering::Release);
+        return;
+    }
+    let next = if delivery == Delivery::Packet { crate::socket::tcp::active_after_packet(active) } else { active };
+    if delivery == Delivery::Ended || next == ActiveMode::Passive {
+        // Mio lazily deregisters on the next event; avoid a syscall per once cycle.
+        crate::socket::set_active_local(stream_handle, ActiveMode::Passive);
     }
 
     // Clear in_flight, then ask the reactor to re-arm the edge trigger —
@@ -884,56 +760,6 @@ fn handle_active_read_on_worker(
     in_flight: &std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
     in_flight.store(false, Ordering::Release);
-}
-
-// ---------------------------------------------------------------------------
-// Message construction helpers — build directly on process heap
-// ---------------------------------------------------------------------------
-
-/// Build `{tcp, Socket, Data}` on the process heap and push to mailbox.
-#[cfg(mio_supported)]
-fn build_tcp_data(proc: &mut InboxReceiver<'_>, handle: crate::socket::SocketHandle, bytes: &[u8]) {
-    use crate::atom_table::global_atom_table;
-    use crate::term::ErlTerm;
-
-    let tcp_atom_id = global_atom_table().intern("tcp");
-    let data_bin = proc.heap.alloc_binary_auto(bytes);
-    let sock_term = handle.to_term();
-    let msg = proc
-        .heap
-        .alloc_tuple(&[ErlTerm::atom(tcp_atom_id), sock_term, data_bin]);
-    proc.mailbox.send(msg);
-}
-
-/// Build `{tcp_closed, Socket}` on the process heap and push to mailbox.
-#[cfg(mio_supported)]
-fn build_tcp_closed(proc: &mut InboxReceiver<'_>, handle: crate::socket::SocketHandle) {
-    use crate::atom_table::global_atom_table;
-    use crate::term::ErlTerm;
-
-    let tcp_closed_id = global_atom_table().intern("tcp_closed");
-    let sock_term = handle.to_term();
-    let msg = proc
-        .heap
-        .alloc_tuple(&[ErlTerm::atom(tcp_closed_id), sock_term]);
-    proc.mailbox.send(msg);
-}
-
-/// Build `{tcp_error, Socket, Reason}` on the process heap and push to mailbox.
-#[cfg(mio_supported)]
-fn build_tcp_error(proc: &mut InboxReceiver<'_>, handle: crate::socket::SocketHandle, err: &std::io::Error) {
-    use crate::atom_table::global_atom_table;
-    use crate::term::ErlTerm;
-
-    let tcp_error_id = global_atom_table().intern("tcp_error");
-    let sock_term = handle.to_term();
-    let reason_id = crate::ffi::helpers::io_error_to_atom_id(err);
-    let msg = proc.heap.alloc_tuple(&[
-        ErlTerm::atom(tcp_error_id),
-        sock_term,
-        ErlTerm::atom(reason_id),
-    ]);
-    proc.mailbox.send(msg);
 }
 
 // ---------------------------------------------------------------------------
@@ -4277,7 +4103,7 @@ mod tests {
         }
         let _socket = RegisteredSocket(handle);
         crate::socket::set_active_local(handle, ActiveMode::Active);
-        crate::socket::set_packet(handle, PacketMode::Line);
+        crate::socket::with_entry_opts(handle, |opts| opts.packet = crate::socket::PacketMode::Line);
         let entry = ProcessEntry::new(Process::new(ProcessId::new(1)));
         let queue_read = || entry.inbox.push(MessageFragment::ActiveReadReady {
             stream_handle: handle,

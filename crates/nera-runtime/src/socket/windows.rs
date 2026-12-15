@@ -1,15 +1,13 @@
 //! Waits for Windows sockets without mutating shared receive timeout options.
 
 use super::{
-    append_line_bytes, drain_recv_buffer, get_entry, push_front_recv_buffer, read_passive_line,
-    register, requeue_line_buffer, restore_recv_buffer, set_packet, ActiveMode, PacketMode, Socket,
-    SocketEntry, SocketHandle, SocketOpts, MAX_LINE_BYTES, REGISTRY,
+    drain_recv_buffer, get_entry, publish_accepted, push_front_recv_buffer, requeue_line_buffer,
+    ActiveMode, PacketMode, Socket, SocketEntry, SocketHandle, SocketOpts, REGISTRY,
 };
 use crate::process::{IoResult, ProcessId};
 use std::io;
 use std::net::{TcpListener, TcpStream};
 use std::os::windows::io::AsRawSocket;
-use std::sync::Arc;
 use std::time::Instant;
 use windows_sys::Win32::Networking::WinSock::{WSAGetLastError, WSAPoll, POLLRDNORM, WSAPOLLFD};
 
@@ -17,20 +15,10 @@ use windows_sys::Win32::Networking::WinSock::{WSAGetLastError, WSAPoll, POLLRDNO
 // worker can wait before noticing local close, cancellation or a mode change.
 const CANCEL_CHECK_MS: u32 = 100;
 
-pub(super) fn remove(handle: SocketHandle) -> bool {
-    let removed = REGISTRY.write().remove(handle);
-    let Some(entry) = removed else {
-        return false;
-    };
-    {
-        let mut opts = entry.opts.lock();
-        opts.windows_closed = true;
-        entry.windows_active_ready.notify_one();
-    }
-    if let Socket::Stream(stream) = &entry.socket {
-        let _ = stream.shutdown(std::net::Shutdown::Both);
-    }
-    true
+pub(super) fn on_close(entry: &SocketEntry) {
+    let mut opts = entry.opts.lock();
+    opts.windows_closed = true;
+    entry.windows_active_ready.notify_one();
 }
 
 fn wait_accept(
@@ -97,10 +85,7 @@ pub(crate) fn accept(
         return Err(io::ErrorKind::NotFound.into());
     };
     let stream = wait_accept(handle, listener, cancelled)?;
-    let socket = register(Socket::Stream(Arc::new(stream)))?;
-    let packet = entry.opts.lock().packet;
-    set_packet(socket, packet);
-    Ok(socket)
+    publish_accepted(&entry, stream, handle)?.ok_or_else(|| io::ErrorKind::NotFound.into())
 }
 
 pub(crate) fn recv_passive(
@@ -163,46 +148,20 @@ fn read_passive(
     };
     let mut bytes = Vec::new();
     if packet == PacketMode::Line {
-        return read_passive_line(handle, &mut bytes, deadline, poll_only, read).unwrap_or_else(
-            || {
-                restore_recv_buffer(handle, &bytes);
-                IoResult::Timeout
-            },
-        );
+        return super::tcp::read_passive_line(handle, &mut bytes, deadline, poll_only, read)
+            .unwrap_or_else(|| super::tcp::timed_out(handle, &bytes));
     }
 
-    let mut chunk = [0; 4096];
-    loop {
-        let amount = if length == 0 {
-            chunk.len()
-        } else {
-            (length - bytes.len()).min(chunk.len())
-        };
-        match read(&mut chunk[..amount]) {
-            Ok(0) => return IoResult::Closed,
-            Ok(n) => {
-                bytes.extend_from_slice(&chunk[..n]);
-                if length == 0 || bytes.len() == length {
-                    return IoResult::OkBytes(bytes);
-                }
-            }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) =>
-            {
-                break;
-            }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return IoResult::Err(e),
-        }
-        if !poll_only && deadline.is_some_and(|at| Instant::now() >= at) {
-            break;
-        }
-    }
-    restore_recv_buffer(handle, &bytes);
-    IoResult::Timeout
+    super::tcp::read_raw(
+        handle,
+        length,
+        &mut bytes,
+        deadline,
+        poll_only,
+        super::tcp::ReadPath::Winsock,
+        read,
+    )
+    .expect("Winsock receive must complete")
 }
 
 pub(crate) fn set_options(
@@ -220,18 +179,8 @@ pub(crate) fn set_options(
         if opts.windows_closed {
             return;
         }
-        if opts.controlling_pid.get() == 0 {
-            opts.controlling_pid = pid;
-        }
-        if let Some(packet) = packet {
-            opts.packet = packet;
-        }
-        if let Some(active) = active {
-            opts.active = active;
-        }
-        if opts.active == ActiveMode::Passive || opts.packet == PacketMode::Raw {
-            requeue_line_buffer(&mut opts);
-        }
+        super::ensure_owner(&mut opts, pid);
+        super::update_options(&mut opts, packet, active, true);
         if opts.active == ActiveMode::Passive {
             entry.windows_active_ready.notify_one();
             return;
@@ -270,9 +219,9 @@ pub(crate) fn set_options(
                 }
                 Ok(ActiveRead::More) => {}
                 Ok(ActiveRead::Packet(bytes)) => {
-                    let once = opts.active == ActiveMode::Once;
+                    opts.active = super::tcp::active_after_packet(opts.active);
+                    let once = opts.active == ActiveMode::Passive;
                     if once {
-                        opts.active = ActiveMode::Passive;
                         opts.windows_active_reader = false;
                     }
                     // Publish before releasing options so no active message
@@ -307,7 +256,7 @@ fn read_active_chunk(
 ) -> io::Result<ActiveRead> {
     let mut chunk = [0; 4096];
     let amount = if opts.packet == PacketMode::Line {
-        (MAX_LINE_BYTES + 1 - opts.line_buffer.len()).min(chunk.len())
+        super::tcp::line_capacity(opts.line_buffer.len(), chunk.len())
     } else {
         chunk.len()
     };
@@ -329,13 +278,14 @@ fn read_active_chunk(
     if opts.packet == PacketMode::Raw {
         return Ok(ActiveRead::Packet(chunk[..n].to_vec()));
     }
-    let (complete, tail) = append_line_bytes(&mut opts.line_buffer, &chunk[..n]);
-    if opts.line_buffer.len() > MAX_LINE_BYTES {
+    use super::tcp::{append_line, LineLimit, LineState};
+    let (state, tail) = append_line(&mut opts.line_buffer, &chunk[..n], LineLimit::Reject);
+    if state == LineState::Oversized {
         use windows_sys::Win32::Networking::WinSock::WSAEMSGSIZE;
         requeue_line_buffer(opts);
         return Err(io::Error::from_raw_os_error(WSAEMSGSIZE));
     }
-    if complete {
+    if state == LineState::Ready {
         push_front_recv_buffer(opts, tail);
         Ok(ActiveRead::Packet(std::mem::take(&mut opts.line_buffer)))
     } else {

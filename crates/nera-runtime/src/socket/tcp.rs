@@ -1,0 +1,376 @@
+//! TCP progress and Erlang outcomes, independent of how a socket is driven.
+
+use super::{restore_recv_buffer, SocketHandle};
+use crate::atom_table::global_atom_table;
+#[cfg(not(mio_supported))]
+use crate::heap::FragmentHeap;
+use crate::heap::ProcessHeap;
+use crate::process::IoResult;
+use crate::term::ErlTerm;
+use std::io::{self, ErrorKind};
+use std::time::Instant;
+
+const CHUNK_BYTES: usize = 4096;
+
+pub(crate) fn deadline_reached(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|at| Instant::now() >= at)
+}
+
+pub(super) fn line_boundary(bytes: &[u8]) -> (usize, bool) {
+    match bytes.iter().position(|&byte| byte == b'\n') {
+        Some(end) => (end + 1, true),
+        None => (bytes.len(), false),
+    }
+}
+
+const MAX_LINE_BYTES: usize = 300_000;
+
+#[derive(Clone, Copy)]
+pub(super) enum LineLimit {
+    Reject,
+    #[cfg(any(test, not(any(mio_supported, windows))))]
+    Prefix,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LineState {
+    Partial,
+    Ready,
+    Oversized,
+}
+
+pub(super) fn line_capacity(prefix: usize, capacity: usize) -> usize {
+    // One byte beyond the limit distinguishes a complete max-length packet
+    // from a longer one without taking bytes that belong to a later packet.
+    (MAX_LINE_BYTES + 1 - prefix).min(capacity)
+}
+
+pub(super) fn append_line<'a>(
+    line: &mut Vec<u8>,
+    bytes: &'a [u8],
+    limit: LineLimit,
+) -> (LineState, &'a [u8]) {
+    let (end, complete) = line_boundary(bytes);
+    line.extend_from_slice(&bytes[..end]);
+    let state = match limit {
+        LineLimit::Reject if line.len() > MAX_LINE_BYTES => LineState::Oversized,
+        #[cfg(any(test, not(any(mio_supported, windows))))]
+        LineLimit::Prefix if line.len() >= MAX_LINE_BYTES => LineState::Ready,
+        _ if complete => LineState::Ready,
+        _ => LineState::Partial,
+    };
+    (state, &bytes[end..])
+}
+
+/// None means the nonblocking reader needs another readiness event. The
+/// partial line stays with that receive until it completes or times out.
+pub(super) fn read_passive_line(
+    handle: SocketHandle,
+    line: &mut Vec<u8>,
+    deadline: Option<Instant>,
+    poll_only: bool,
+    mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
+) -> Option<IoResult> {
+    let mut chunk = [0; 4096];
+    loop {
+        let amount = line_capacity(line.len(), chunk.len());
+        match read(&mut chunk[..amount]) {
+            Ok(0) => return Some(IoResult::Closed),
+            Ok(n) => {
+                let (state, tail) = append_line(line, &chunk[..n], LineLimit::Reject);
+                if state == LineState::Oversized {
+                    // A retry must not treat a suffix of the rejected line as a new packet.
+                    restore_recv_buffer(handle, line);
+                    return Some(IoResult::MessageTooLarge);
+                }
+                if state == LineState::Ready {
+                    restore_recv_buffer(handle, tail);
+                    return Some(IoResult::OkBytes(std::mem::take(line)));
+                }
+                if poll_only {
+                    continue;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                if deadline.is_none_or(|at| std::time::Instant::now() < at) {
+                    return None;
+                }
+                break;
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound && super::get_entry(handle).is_none() => {
+                return Some(IoResult::Closed);
+            }
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => break,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                if poll_only {
+                    continue;
+                }
+            }
+            Err(e) => return Some(IoResult::Err(e)),
+        }
+        if deadline_reached(deadline) {
+            break;
+        }
+    }
+    Some(timed_out(handle, line))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ReceiveKind {
+    Available,
+    Exact(usize),
+    Line,
+}
+
+impl ReceiveKind {
+    pub(crate) fn new(length: usize, packet: super::PacketMode) -> Self {
+        if length != 0 {
+            Self::Exact(length)
+        } else if packet == super::PacketMode::Line {
+            Self::Line
+        } else {
+            Self::Available
+        }
+    }
+
+    pub(crate) fn length(self) -> usize {
+        match self {
+            Self::Exact(length) => length,
+            _ => 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ReadPath {
+    #[cfg(mio_supported)]
+    Inline,
+    #[cfg(mio_supported)]
+    Reactor,
+    #[cfg(windows)]
+    Winsock,
+    #[cfg(not(any(mio_supported, windows)))]
+    Std,
+}
+
+/// One raw read or an exact-length receive. `None` parks a Mio receive
+/// without giving up the prefix it owns. Blocking callers never park here.
+#[inline]
+pub(crate) fn read_raw(
+    handle: SocketHandle,
+    length: usize,
+    bytes: &mut Vec<u8>,
+    deadline: Option<Instant>,
+    poll_only: bool,
+    path: ReadPath,
+    mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
+) -> Option<IoResult> {
+    let mut chunk = [0; CHUNK_BYTES];
+    loop {
+        let amount = if length == 0 {
+            chunk.len()
+        } else {
+            (length - bytes.len()).min(chunk.len())
+        };
+        match read(&mut chunk[..amount]) {
+            Ok(0) => {
+                return Some(match path {
+                    // The resumed exact reader historically reports an I/O error at EOF.
+                    #[cfg(mio_supported)]
+                    ReadPath::Reactor if length != 0 => IoResult::Err(io::Error::new(
+                        ErrorKind::UnexpectedEof,
+                        "connection closed",
+                    )),
+                    #[cfg(not(any(mio_supported, windows)))]
+                    ReadPath::Std if deadline.is_none() => IoResult::Err(if length == 0 {
+                        io::Error::new(ErrorKind::ConnectionAborted, "closed")
+                    } else {
+                        io::Error::new(ErrorKind::UnexpectedEof, "connection closed")
+                    }),
+                    _ => IoResult::Closed,
+                });
+            }
+            Ok(n) => {
+                bytes.extend_from_slice(&chunk[..n]);
+                if length == 0 || bytes.len() == length {
+                    return Some(IoResult::OkBytes(std::mem::take(bytes)));
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => match path {
+                #[cfg(mio_supported)]
+                ReadPath::Reactor => return None,
+                #[cfg(mio_supported)]
+                ReadPath::Inline if !deadline_reached(deadline) => return None,
+                #[cfg(not(any(mio_supported, windows)))]
+                ReadPath::Std if deadline.is_none() => return Some(IoResult::Err(e)),
+                _ => break,
+            },
+            #[cfg(mio_supported)]
+            Err(e)
+                if matches!(path, ReadPath::Reactor)
+                    && length == 0
+                    && e.kind() == ErrorKind::NotFound =>
+            {
+                return Some(IoResult::Closed);
+            }
+            #[cfg(windows)]
+            Err(e) if e.kind() == ErrorKind::TimedOut => break,
+            #[cfg(not(any(mio_supported, windows)))]
+            Err(e) if e.kind() == ErrorKind::TimedOut && deadline.is_some() => break,
+            #[cfg(not(mio_supported))]
+            Err(e) if e.kind() == ErrorKind::Interrupted => {
+                #[cfg(not(windows))]
+                {
+                    if length == 0 && deadline.is_none() {
+                        return Some(IoResult::Err(e));
+                    }
+                    continue;
+                }
+            }
+            Err(e) => return Some(IoResult::Err(e)),
+        }
+        if !poll_only && deadline_reached(deadline) {
+            break;
+        }
+        #[cfg(mio_supported)]
+        if matches!(path, ReadPath::Inline) && !poll_only {
+            return None;
+        }
+    }
+    Some(timed_out(handle, bytes))
+}
+
+pub(crate) fn active_after_packet(mode: super::ActiveMode) -> super::ActiveMode {
+    if mode == super::ActiveMode::Once {
+        super::ActiveMode::Passive
+    } else {
+        mode
+    }
+}
+
+pub(crate) fn timed_out(handle: SocketHandle, bytes: &[u8]) -> IoResult {
+    restore_recv_buffer(handle, bytes);
+    IoResult::Timeout
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum WritePath {
+    #[cfg(mio_supported)]
+    Inline,
+    #[cfg(mio_supported)]
+    Reactor,
+    #[cfg(not(mio_supported))]
+    Blocking,
+}
+
+/// Return `None` when a nonblocking writer must keep the offset and resume.
+#[inline]
+pub(crate) fn write_progress(
+    data: &[u8],
+    offset: &mut usize,
+    path: WritePath,
+    mut write: impl FnMut(&[u8]) -> io::Result<usize>,
+) -> Option<IoResult> {
+    #[cfg(not(mio_supported))]
+    if data.is_empty() {
+        return Some(IoResult::Ok);
+    }
+    loop {
+        match write(&data[*offset..]) {
+            Ok(n) if *offset + n == data.len() => return Some(IoResult::Ok),
+            #[cfg(mio_supported)]
+            Ok(n) if matches!(path, WritePath::Inline) => {
+                *offset += n;
+                return None;
+            }
+            Ok(0) => return Some(IoResult::Err(io::ErrorKind::WriteZero.into())),
+            Ok(n) => *offset += n,
+            #[cfg(mio_supported)]
+            Err(e) if e.kind() == ErrorKind::WouldBlock => return None,
+            #[cfg(not(mio_supported))]
+            Err(e) if matches!(path, WritePath::Blocking) && e.kind() == ErrorKind::Interrupted => {
+                continue
+            }
+            Err(e) => return Some(IoResult::Err(e)),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ReasonTerm {
+    #[cfg(mio_supported)]
+    Atom,
+    Binary,
+}
+
+pub(crate) enum ActiveMessage<'a> {
+    Data(&'a [u8]),
+    Closed,
+    Error(&'a io::Error, ReasonTerm),
+}
+
+impl<'a> ActiveMessage<'a> {
+    pub(crate) fn read_error(
+        error: &'a io::Error,
+        reason: ReasonTerm,
+        reset_is_close: bool,
+    ) -> Self {
+        if reset_is_close
+            && matches!(
+                error.kind(),
+                ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+            )
+            || cfg!(not(mio_supported)) && error.kind() == ErrorKind::UnexpectedEof
+        {
+            Self::Closed
+        } else {
+            Self::Error(error, reason)
+        }
+    }
+
+    pub(crate) fn into_term(self, handle: SocketHandle, heap: &mut impl MessageHeap) -> ErlTerm {
+        let atom = |name| ErlTerm::atom(global_atom_table().intern(name));
+        let socket = handle.to_term();
+        match self {
+            Self::Data(bytes) => {
+                let bytes = heap.tcp_binary(bytes);
+                heap.tcp_tuple(&[atom("tcp"), socket, bytes])
+            }
+            Self::Closed => heap.tcp_tuple(&[atom("tcp_closed"), socket]),
+            Self::Error(error, format) => {
+                let reason = match format {
+                    #[cfg(mio_supported)]
+                    ReasonTerm::Atom => {
+                        ErlTerm::atom(crate::ffi::helpers::io_error_to_atom_id(error))
+                    }
+                    ReasonTerm::Binary => heap.tcp_binary(error.to_string().as_bytes()),
+                };
+                heap.tcp_tuple(&[atom("tcp_error"), socket, reason])
+            }
+        }
+    }
+}
+
+pub(crate) trait MessageHeap {
+    fn tcp_binary(&mut self, bytes: &[u8]) -> ErlTerm;
+    fn tcp_tuple(&mut self, items: &[ErlTerm]) -> ErlTerm;
+}
+
+impl MessageHeap for ProcessHeap {
+    fn tcp_binary(&mut self, bytes: &[u8]) -> ErlTerm {
+        self.alloc_binary_auto(bytes)
+    }
+    fn tcp_tuple(&mut self, items: &[ErlTerm]) -> ErlTerm {
+        self.alloc_tuple(items)
+    }
+}
+
+#[cfg(not(mio_supported))]
+impl MessageHeap for FragmentHeap {
+    fn tcp_binary(&mut self, bytes: &[u8]) -> ErlTerm {
+        self.alloc_binary_auto(bytes)
+    }
+    fn tcp_tuple(&mut self, items: &[ErlTerm]) -> ErlTerm {
+        self.alloc_tuple(items)
+    }
+}

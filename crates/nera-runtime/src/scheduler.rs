@@ -670,10 +670,7 @@ impl Scheduler {
         self.timer_wheel.notify();
         #[cfg(mio_supported)]
         reactor_handle.shutdown();
-        self.io_pool.shutdown();
-        // Close all remaining sockets to unblock I/O pool threads that
-        // are stuck in blocking syscalls (accept, recv, etc.).
-        crate::socket::shutdown_all();
+        shutdown_io(&self.io_pool);
         let _ = timer_handle.join();
         #[cfg(mio_supported)]
         let _ = reactor_join.join();
@@ -887,10 +884,7 @@ fn propagate_exit_signals(
             );
 
             timer_wheel.remove_for_pid(their_pid);
-            io_pool.cancel_for_pid(their_pid);
-            #[cfg(mio_supported)]
-            reactor.cancel_for_pid(their_pid);
-            crate::socket::remove_all_for_pid(their_pid);
+            cancel_process_io(their_pid, io_pool, #[cfg(mio_supported)] reactor);
             alive_count.fetch_sub(1, Ordering::AcqRel);
             process_table.remove(&their_pid);
         }
@@ -1009,10 +1003,7 @@ fn cleanup_dead_process(
         reactor,
     );
     timer_wheel.remove_for_pid(pid);
-    io_pool.cancel_for_pid(pid);
-    #[cfg(mio_supported)]
-    reactor.cancel_for_pid(pid);
-    crate::socket::remove_all_for_pid(pid);
+    cancel_process_io(pid, io_pool, #[cfg(mio_supported)] reactor);
     alive_count.fetch_sub(1, Ordering::AcqRel);
     process_table.remove(&pid);
 }
@@ -1228,6 +1219,23 @@ fn drain_worker_inbox(inbox: &SegQueue<Arc<ProcessEntry>>, local: &Worker<Arc<Pr
     }
 }
 
+fn cancel_process_io(
+    pid: ProcessId,
+    io_pool: &IoPool,
+    #[cfg(mio_supported)] reactor: &crate::reactor::ReactorHandle,
+) {
+    io_pool.cancel_for_pid(pid);
+    #[cfg(mio_supported)]
+    reactor.cancel_for_pid(pid);
+    crate::socket::remove_all_for_pid(pid);
+}
+
+fn shutdown_io(io_pool: &IoPool) {
+    io_pool.shutdown();
+    // Release blocking system calls before joining the pool.
+    crate::socket::shutdown_all();
+}
+
 fn stop_workers(
     shutdown: &AtomicBool,
     timer_wheel: &TimerWheel,
@@ -1236,8 +1244,7 @@ fn stop_workers(
 ) {
     if !shutdown.swap(true, Ordering::SeqCst) {
         timer_wheel.notify();
-        io_pool.shutdown();
-        crate::socket::shutdown_all();
+        shutdown_io(io_pool);
         for slot in worker_threads {
             if let Some(worker) = slot.get() {
                 worker.unpark();
@@ -1722,10 +1729,7 @@ fn worker_loop(
                         &reactor,
                     );
                     timer_wheel.remove_for_pid(pid);
-                    io_pool.cancel_for_pid(pid);
-                    #[cfg(mio_supported)]
-                    reactor.cancel_for_pid(pid);
-                    crate::socket::remove_all_for_pid(pid);
+                    cancel_process_io(pid, &io_pool, #[cfg(mio_supported)] &reactor);
                     alive_count.fetch_sub(1, Ordering::AcqRel);
                     process_table.remove(&pid);
                 } else {

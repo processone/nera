@@ -18,10 +18,11 @@ fn spawn_active_reader(handle: crate::socket::SocketHandle, dest_pid: crate::pro
         let result = if packet == PacketMode::Line {
             crate::socket::recv_line(handle)
         } else {
-            crate::socket::recv(handle)
+            crate::socket::read_active_raw_once(handle)
         };
-        if active == ActiveMode::Once {
-            crate::socket::set_active(handle, ActiveMode::Passive);
+        let next = crate::socket::tcp::active_after_packet(active);
+        if next != active {
+            crate::socket::set_active_local(handle, next);
         }
         deliver_blocking_tcp(handle, dest_pid, result);
     });
@@ -35,54 +36,15 @@ fn deliver_blocking_tcp(
 ) {
     let Some(sched) = crate::scheduler::global_scheduler() else { return };
     let Some(entry) = sched.process_table.get(&dest_pid).map(|r| r.clone()) else { return };
-    // Intern atoms for the message tuple tags
-    let tcp_atom_id = global_atom_table().intern("tcp");
-    let tcp_closed_atom_id = global_atom_table().intern("tcp_closed");
-    let tcp_error_atom_id = global_atom_table().intern("tcp_error");
-
-    // Build the message as a MessageFragment
-    let fragment = match result {
-        Ok(bytes) => {
-            // Build {tcp, Socket, Data} on a fragment heap
-            let mut heap = crate::heap::FragmentHeap::new();
-            let data_bin = heap.alloc_binary_auto(&bytes);
-            let sock_term = handle.to_term();
-            let msg = heap.alloc_tuple(&[
-                ErlTerm::atom(tcp_atom_id),
-                sock_term,
-                data_bin,
-            ]);
-            // SAFETY: this root was built/copied entirely into the transferred heap.
-            unsafe { crate::message::MessageFragment::from_owned_heap(heap, msg) }
-        }
-        Err(e) => {
-            let mut heap = crate::heap::FragmentHeap::new();
-            let sock_term = handle.to_term();
-            if e.kind() == std::io::ErrorKind::ConnectionAborted
-                || e.kind() == std::io::ErrorKind::ConnectionReset
-                || e.kind() == std::io::ErrorKind::UnexpectedEof
-            {
-                // {tcp_closed, Socket}
-                let msg = heap.alloc_tuple(&[
-                    ErlTerm::atom(tcp_closed_atom_id),
-                    sock_term,
-                ]);
-                // SAFETY: this root was built/copied entirely into the transferred heap.
-                unsafe { crate::message::MessageFragment::from_owned_heap(heap, msg) }
-            } else {
-                // {tcp_error, Socket, Reason}
-                let reason_str = format!("{}", e);
-                let reason_bin = heap.alloc_binary_auto(reason_str.as_bytes());
-                let msg = heap.alloc_tuple(&[
-                    ErlTerm::atom(tcp_error_atom_id),
-                    sock_term,
-                    reason_bin,
-                ]);
-                // SAFETY: this root was built/copied entirely into the transferred heap.
-                unsafe { crate::message::MessageFragment::from_owned_heap(heap, msg) }
-            }
-        }
+    use crate::socket::tcp::{ActiveMessage, ReasonTerm};
+    let message = match &result {
+        Ok(bytes) => ActiveMessage::Data(bytes),
+        Err(error) => ActiveMessage::read_error(error, ReasonTerm::Binary, true),
     };
+    let mut heap = crate::heap::FragmentHeap::new();
+    let term = message.into_term(handle, &mut heap);
+    // The tuple and its bytes are owned entirely by this fragment.
+    let fragment = unsafe { crate::message::MessageFragment::from_owned_heap(heap, term) };
 
     entry.inbox.push(fragment);
     // The worker cancels the receive timer; see nera_rt_send_message.
@@ -112,11 +74,9 @@ fn recv_length(term: ErlTerm) -> Option<usize> {
     (length <= isize::MAX as usize).then_some(length)
 }
 
-/// gen_tcp:listen(Port, _Opts) -> {ok, Handle} | {error, Reason}
+/// gen_tcp:listen(Port, Options) -> {ok, Handle} | {error, Reason}
 ///
-/// Binds a TCP listener on 0.0.0.0:Port and registers it in the socket
-/// registry. The options list is ignored (minimal implementation).
-/// Returns {ok, Handle} where Handle is a small integer, or {error, Reason}.
+/// The accepted socket inherits the listener’s packet mode.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_gen_tcp_listen(
     ctx: *mut ProcessContext,
@@ -127,64 +87,36 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_listen(
         return raise_badarg(ctx);
     };
 
-    // Parse listener options for {packet, line} etc.
-    let mut packet_mode = PacketMode::Raw; // default raw
-    let mut cursor = ErlTerm(opts_term);
-    while cursor.is_cons() {
-        if let Some(cell_ptr) = cursor.as_cons_ptr() {
-            let (elem, tail) = unsafe { ((*cell_ptr).head, (*cell_ptr).tail) };
-            if elem.is_boxed() {
-                if let Some(tptr) = elem.as_boxed_ptr() {
-                    let header = unsafe { BoxedHeader(*tptr) };
-                    if header.subtype() == BOXED_TUPLE && header.arity() == 2 {
-                        let key = unsafe { ErlTerm(*tptr.add(1)) };
-                        let val = unsafe { ErlTerm(*tptr.add(2)) };
-                        if let Some(key_atom) = key.as_atom_id() {
-                            let key_name = global_atom_table().resolve(key_atom);
-                            if key_name.as_deref() == Some("packet") {
-                                if let Some(val_atom) = val.as_atom_id() {
-                                    let val_name = global_atom_table().resolve(val_atom);
-                                    match val_name.as_deref() {
-                                        Some("line") => packet_mode = PacketMode::Line,
-                                        Some("raw") => packet_mode = PacketMode::Raw,
-                                        _ => {}
-                                    }
-                                } else if let Some(int_val) = val.as_small_int() {
-                                    if int_val == 0 { packet_mode = PacketMode::Raw; }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            cursor = tail;
-        } else {
-            break;
-        }
-    }
+    let (_, packet) = parse_socket_opts(ErlTerm(opts_term));
+    let result = socket_opened(crate::socket::listen(port), context_pid(ctx), packet);
+    direct_result(ctx, result)
+}
 
-    match crate::socket::listen(port) {
-        Ok(handle) => {
-            // Set the controlling process so the listener is cleaned up on exit
-            let self_pid = if !ctx.is_null() { unsafe { (*ctx).pid } } else { crate::process::ProcessId::new(0) };
-            crate::socket::set_controlling_pid(handle, self_pid);
-            // Store parsed options on the listener socket
-            if packet_mode != PacketMode::Raw {
-                crate::socket::set_packet(handle, packet_mode);
+fn socket_opened(
+    opened: std::io::Result<crate::socket::SocketHandle>,
+    owner: crate::process::ProcessId,
+    packet: Option<PacketMode>,
+) -> crate::process::IoResult {
+    opened.map_or_else(crate::process::IoResult::Err, |handle| {
+        crate::socket::with_entry_opts(handle, |options| {
+            options.controlling_pid = owner;
+            if let Some(packet) = packet {
+                options.packet = packet;
             }
-            with_ctx_heap(ctx, |heap| {
-                let ok_atom = ErlTerm::atom(ATOM_OK);
-                let handle_term = handle.to_term();
-                heap.alloc_tuple(&[ok_atom, handle_term]).0
-            })
-        }
-        Err(e) => {
-            with_ctx_heap(ctx, |heap| {
-                let error_atom = ErlTerm::atom(ATOM_ERROR);
-                let reason_atom = ErlTerm::atom(io_error_to_atom_id(&e));
-                heap.alloc_tuple(&[error_atom, reason_atom]).0
-            })
-        }
+        });
+        crate::process::IoResult::OkHandle(handle)
+    })
+}
+
+unsafe fn context_pid(ctx: *mut ProcessContext) -> crate::process::ProcessId {
+    if ctx.is_null() { crate::process::ProcessId::new(0) } else { (*ctx).pid }
+}
+
+unsafe fn direct_result(ctx: *mut ProcessContext, result: crate::process::IoResult) -> u64 {
+    match result {
+        crate::process::IoResult::Ok => ErlTerm::atom(ATOM_OK).0,
+        crate::process::IoResult::Err(error) => socket_error(ctx, io_error_to_atom_id(&error)),
+        other => with_ctx_heap(ctx, |heap| crate::io_pool::io_result_to_term(heap, other).0),
     }
 }
 
@@ -208,18 +140,14 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_accept(
     let Some(handle) = crate::socket::SocketHandle::from_term(ErlTerm(lsock_term)) else {
         return socket_error(ctx, crate::atom_table::ATOM_CLOSED);
     };
-    let self_pid = if !ctx.is_null() { unsafe { (*ctx).pid } } else { crate::process::ProcessId::new(0) };
+    let self_pid = context_pid(ctx);
 
     #[cfg(mio_supported)]
     {
-        match crate::socket::try_accept(handle) {
+        match crate::socket::accept(handle) {
             Ok(stream_handle) => {
-                crate::socket::set_controlling_pid(stream_handle, self_pid);
-                with_ctx_heap(ctx, |heap| {
-                    let ok_atom = ErlTerm::atom(ATOM_OK);
-                    let handle_term = stream_handle.to_term();
-                    heap.alloc_tuple(&[ok_atom, handle_term]).0
-                })
+                let result = crate::socket::accepted_outcome(Ok(Some(stream_handle)), self_pid);
+                with_ctx_heap(ctx, |heap| crate::io_pool::io_result_to_term(heap, result).0)
             }
             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 submit_to_reactor_and_wait(
@@ -236,38 +164,20 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_accept(
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(not(mio_supported))]
     {
-        use crate::process::{IoResult, ASTATUS_EXITED};
+        #[cfg(windows)]
         let owner = with_sched_from_ctx(ctx, |sched| {
             sched.and_then(|s| s.process_table.get(&self_pid))
                 .map(|entry| std::sync::Arc::downgrade(&entry))
         });
         submit_io_and_wait(ctx, Box::new(move || {
+            #[cfg(windows)]
             let cancelled = || owner.as_ref().and_then(std::sync::Weak::upgrade)
-                .is_none_or(|entry| entry.published_status() == ASTATUS_EXITED);
-            match crate::socket::windows::accept(handle, cancelled) {
-                Ok(stream_handle) => {
-                    crate::socket::set_controlling_pid(stream_handle, self_pid);
-                    IoResult::OkHandle(stream_handle)
-                }
-                Err(e) => crate::socket::accept_error(e),
-            }
-        }))
-    }
-
-    #[cfg(not(any(mio_supported, windows)))]
-    {
-        use crate::process::IoResult;
-        submit_io_and_wait(ctx, Box::new(move || {
-            match crate::socket::accept_if_open(handle) {
-                Ok(Some(stream_handle)) => {
-                    crate::socket::set_controlling_pid(stream_handle, self_pid);
-                    IoResult::OkHandle(stream_handle)
-                }
-                Ok(None) => IoResult::Closed,
-                Err(e) => IoResult::Err(e),
-            }
+                .is_none_or(|entry| entry.published_status() == crate::process::ASTATUS_EXITED);
+            #[cfg(not(windows))]
+            let cancelled = || false;
+            crate::socket::accept_blocking(handle, self_pid, cancelled)
         }))
     }
 }
@@ -306,55 +216,19 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_send(
 
     #[cfg(mio_supported)]
     {
-        let self_pid = if !ctx.is_null() { unsafe { (*ctx).pid } } else { crate::process::ProcessId::new(0) };
-        match crate::socket::try_send(handle, &bytes) {
-            Ok(n) if n == bytes.len() => {
-                // All bytes written immediately.
-                ErlTerm::atom(ATOM_OK).0
-            }
-            Ok(n) => {
-                // Partial write — reactor handles the rest.
-                submit_to_reactor_and_wait(
-                    ctx,
-                    crate::reactor::PendingOp::Send {
-                        pid: self_pid,
-                        stream_handle: handle,
-                        buf: bytes,
-                        offset: n,
-                    },
-                )
-            }
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                submit_to_reactor_and_wait(
-                    ctx,
-                    crate::reactor::PendingOp::Send {
-                        pid: self_pid,
-                        stream_handle: handle,
-                        buf: bytes,
-                        offset: 0,
-                    },
-                )
-            }
-            Err(e) => {
-                with_ctx_heap(ctx, |heap| {
-                    let error_atom = ErlTerm::atom(ATOM_ERROR);
-                    let reason_atom = ErlTerm::atom(io_error_to_atom_id(&e));
-                    heap.alloc_tuple(&[error_atom, reason_atom]).0
-                })
-            }
+        let mut offset = 0;
+        if let Some(result) = crate::socket::drive_send(handle, &bytes, &mut offset, crate::socket::tcp::WritePath::Inline) {
+            return direct_result(ctx, result);
         }
+        submit_to_reactor_and_wait(ctx, crate::reactor::PendingOp::Send {
+            pid: context_pid(ctx), stream_handle: handle, buf: bytes, offset,
+        })
     }
-
     #[cfg(not(mio_supported))]
-    {
-        use crate::process::IoResult;
-        submit_io_and_wait(ctx, Box::new(move || {
-            match crate::socket::send(handle, &bytes) {
-                Ok(()) => IoResult::Ok,
-                Err(e) => IoResult::Err(e),
-            }
-        }))
-    }
+    submit_io_and_wait(ctx, Box::new(move || {
+        crate::socket::drive_send(handle, &bytes, &mut 0, crate::socket::tcp::WritePath::Blocking)
+            .expect("blocking send must complete")
+    }))
 }
 
 /// Extract a Rust String from an Erlang term.
@@ -441,59 +315,33 @@ unsafe fn term_to_string(term: ErlTerm) -> Option<String> {
 /// # Safety
 /// The complete input term graph must be initialized, live and unmoved by GC
 /// until this call returns. Binary backing bytes must not be concurrently mutated.
-unsafe fn parse_socket_opts(opts_term: ErlTerm) -> (Option<ActiveMode>, PacketMode) {
-    let mut packet_mode = PacketMode::Raw;
-    let mut active_mode: Option<ActiveMode> = None;
+unsafe fn parse_socket_opts(opts_term: ErlTerm) -> (Option<ActiveMode>, Option<PacketMode>) {
+    let mut packet = None;
+    let mut active = None;
     let mut cursor = opts_term;
-    while cursor.is_cons() {
-        if let Some(cell_ptr) = cursor.as_cons_ptr() {
-            let (elem, tail) = unsafe { ((*cell_ptr).head, (*cell_ptr).tail) };
-            if elem.is_boxed() {
-                if let Some(tptr) = elem.as_boxed_ptr() {
-                    let header = unsafe { BoxedHeader(*tptr) };
-                    if header.subtype() == BOXED_TUPLE && header.arity() == 2 {
-                        let key = unsafe { ErlTerm(*tptr.add(1)) };
-                        let val = unsafe { ErlTerm(*tptr.add(2)) };
-                        if let Some(key_atom) = key.as_atom_id() {
-                            let key_name = global_atom_table().resolve(key_atom);
-                            match key_name.as_deref() {
-                                Some("packet") => {
-                                    if let Some(val_atom) = val.as_atom_id() {
-                                        let val_name = global_atom_table().resolve(val_atom);
-                                        match val_name.as_deref() {
-                                            Some("line") => packet_mode = PacketMode::Line,
-                                            Some("raw") => packet_mode = PacketMode::Raw,
-                                            _ => {}
-                                        }
-                                    } else if let Some(int_val) = val.as_small_int() {
-                                        if int_val == 0 { packet_mode = PacketMode::Raw; }
-                                    }
-                                }
-                                Some("active") => {
-                                    if let Some(val_atom) = val.as_atom_id() {
-                                        let val_name = global_atom_table().resolve(val_atom);
-                                        match val_name.as_deref() {
-                                            Some("false") => active_mode = Some(ActiveMode::Passive),
-                                            Some("once") => active_mode = Some(ActiveMode::Once),
-                                            Some("true") => active_mode = Some(ActiveMode::Active),
-                                            _ => {}
-                                        }
-                                    } else if let Some(int_val) = val.as_small_int() {
-                                        if int_val == 0 { active_mode = Some(ActiveMode::Passive); }
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
-            }
-            cursor = tail;
-        } else {
-            break;
+    while let Some(cell) = cursor.as_cons_ptr() {
+        let element = (*cell).head;
+        cursor = (*cell).tail;
+        let Some(tuple) = element.as_boxed_ptr() else { continue };
+        let header = BoxedHeader(*tuple);
+        if header.subtype() != BOXED_TUPLE || header.arity() != 2 {
+            continue;
+        }
+        let key = ErlTerm(*tuple.add(1));
+        let value = ErlTerm(*tuple.add(2));
+        let atoms = global_atom_table();
+        let key = key.as_atom_id().and_then(|id| atoms.resolve(id));
+        let atom = value.as_atom_id().and_then(|id| atoms.resolve(id));
+        match (key.as_deref(), atom.as_deref(), value.as_small_int()) {
+            (Some("packet"), Some("line"), _) => packet = Some(PacketMode::Line),
+            (Some("packet"), Some("raw"), _) | (Some("packet"), _, Some(0)) => packet = Some(PacketMode::Raw),
+            (Some("active"), Some("once"), _) => active = Some(ActiveMode::Once),
+            (Some("active"), Some("true"), _) => active = Some(ActiveMode::Active),
+            (Some("active"), Some("false"), _) | (Some("active"), _, Some(0)) => active = Some(ActiveMode::Passive),
+            _ => {}
         }
     }
-    (active_mode, packet_mode)
+    (active, packet)
 }
 
 /// gen_tcp:connect(Address, Port, Options) -> {ok, Handle} | {error, Reason}
@@ -514,7 +362,7 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_connect(
     let Some(port) = tcp_port(ErlTerm(port_term)) else {
         return raise_badarg(ctx);
     };
-    let self_pid = if !ctx.is_null() { unsafe { (*ctx).pid } } else { crate::process::ProcessId::new(0) };
+    let self_pid = context_pid(ctx);
 
     let addr_str = match term_to_string(ErlTerm(addr_term)) {
         Some(s) => s,
@@ -523,19 +371,8 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_connect(
 
     let (_active_mode, packet_mode) = parse_socket_opts(ErlTerm(opts_term));
 
-    // Submit blocking connect to the I/O pool.
-    use crate::process::IoResult;
     submit_io_and_wait(ctx, Box::new(move || {
-        match crate::socket::connect(&addr_str, port) {
-            Ok(stream_handle) => {
-                crate::socket::set_controlling_pid(stream_handle, self_pid);
-                if packet_mode != PacketMode::Raw {
-                    crate::socket::set_packet(stream_handle, packet_mode);
-                }
-                IoResult::OkHandle(stream_handle)
-            }
-            Err(e) => IoResult::Err(e),
-        }
+        socket_opened(crate::socket::connect(&addr_str, port), self_pid, packet_mode)
     }))
 }
 
@@ -612,120 +449,33 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
         Some(std::time::Instant::now() + std::time::Duration::from_millis(u64::from(ms)))
     };
     let poll_only = timeout.as_small_int() == Some(0);
-    #[cfg(mio_supported)]
-    let self_pid = if !ctx.is_null() { unsafe { (*ctx).pid } } else { crate::process::ProcessId::new(0) };
-
-    #[cfg(windows)]
+    #[cfg(not(mio_supported))]
     {
-        // Missing at call time is enoent; a socket closed after submission
-        // must wake the pending receive with closed instead.
-        let Some(packet) = crate::socket::with_entry_opts(handle, |opts| opts.packet) else {
-            return socket_error(ctx, crate::atom_table::ATOM_ENOENT);
-        };
-        let packet = if length == 0 { packet } else { PacketMode::Raw };
-        submit_io_and_wait(ctx, Box::new(move || {
-            crate::socket::windows::recv_passive(handle, length, packet, deadline, poll_only)
-        }))
-    }
-
-    #[cfg(not(windows))]
-    if length == 0
-        && crate::socket::with_entry_opts(handle, |opts| opts.packet) == Some(PacketMode::Line)
-    {
-        #[cfg(mio_supported)]
-        {
-            let mut buf = Vec::new();
-            if let Some(result) = crate::socket::try_recv_line(handle, &mut buf, deadline, poll_only) {
-                return with_ctx_heap(ctx, |heap| crate::io_pool::io_result_to_term(heap, result).0);
-            }
-            return submit_to_reactor_and_wait(
-                ctx,
-                crate::reactor::PendingOp::RecvLine {
-                    pid: self_pid,
-                    stream_handle: handle,
-                    buf,
-                    deadline,
-                },
-            );
-        }
-        #[cfg(not(mio_supported))]
-        return submit_io_and_wait(ctx, Box::new(move || {
-            crate::socket::recv_passive_line(handle, deadline, poll_only)
-        }));
-    }
-
-    #[cfg(not(any(mio_supported, windows)))]
-    {
-        if crate::socket::get_stream(handle).is_err() {
+        let Some(kind) = crate::socket::blocking_receive_kind(handle, length) else {
             return socket_error(ctx, ATOM_ENOENT);
-        }
-        submit_io_and_wait(ctx, Box::new(move || {
-            crate::socket::recv_passive_raw(handle, length, deadline, poll_only)
-        }))
+        };
+        submit_io_and_wait(ctx, Box::new(move || crate::socket::recv_blocking(handle, kind, deadline, poll_only)))
     }
-
     #[cfg(mio_supported)]
-    if length > 0 {
-        let len = length;
-        let mut buf = Vec::with_capacity(len.min(4096));
-        let mut tmp = [0u8; 4096];
-        loop {
-            let read_len = (len - buf.len()).min(tmp.len());
-            match crate::socket::recv_into(handle, &mut tmp[..read_len]) {
-                Ok(0) => return socket_error(ctx, global_atom_table().intern("closed")),
-                Ok(n) => {
-                    buf.extend_from_slice(&tmp[..n]);
-                    if buf.len() == len {
-                        return with_ctx_heap(ctx, |heap| {
-                            let binary = heap.alloc_binary_auto(&buf);
-                            heap.alloc_tuple(&[ErlTerm::atom(ATOM_OK), binary]).0
-                        });
-                    }
-                    // A zero-timeout poll drains all currently available chunks, not just 4096 bytes.
-                    if poll_only { continue; }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(e) => return socket_error(ctx, io_error_to_atom_id(&e)),
-            }
-            if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
-                crate::socket::restore_recv_buffer(handle, &buf);
-                return socket_error(ctx, global_atom_table().intern("timeout"));
-            }
-            return submit_to_reactor_and_wait(ctx, crate::reactor::PendingOp::RecvExact {
-                pid: self_pid, stream_handle: handle, target_len: len, buf, deadline,
-            });
+    {
+        use crate::socket::tcp::{ReadPath, ReceiveKind};
+        let packet = if length == 0 {
+            crate::socket::with_entry_opts(handle, |opts| opts.packet).unwrap_or_default()
+        } else {
+            PacketMode::Raw
+        };
+        let kind = ReceiveKind::new(length, packet);
+        let mut buf = Vec::with_capacity(length.min(4096));
+        if let Some(result) = crate::socket::try_receive(handle, kind, &mut buf, deadline, poll_only, ReadPath::Inline) {
+            return if kind == ReceiveKind::Line {
+                with_ctx_heap(ctx, |heap| crate::io_pool::io_result_to_term(heap, result).0)
+            } else {
+                direct_result(ctx, result)
+            };
         }
-    } else {
-        match crate::socket::try_recv(handle) {
-            Ok(Some(bytes)) => {
-                with_ctx_heap(ctx, |heap| {
-                    let ok_atom = ErlTerm::atom(ATOM_OK);
-                    let binary = heap.alloc_binary_auto(&bytes);
-                    heap.alloc_tuple(&[ok_atom, binary]).0
-                })
-            }
-            Ok(None) => socket_error(ctx, ATOM_CLOSED),
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
-                    return socket_error(ctx, global_atom_table().intern("timeout"));
-                }
-                submit_to_reactor_and_wait(
-                    ctx,
-                    crate::reactor::PendingOp::Recv {
-                        pid: self_pid,
-                        stream_handle: handle,
-                        deadline,
-                    },
-                )
-            }
-            Err(e) => {
-                with_ctx_heap(ctx, |heap| {
-                    let error_atom = ErlTerm::atom(ATOM_ERROR);
-                    let reason_atom = ErlTerm::atom(io_error_to_atom_id(&e));
-                    heap.alloc_tuple(&[error_atom, reason_atom]).0
-                })
-            }
-        }
+        submit_to_reactor_and_wait(ctx, crate::reactor::PendingOp::Recv {
+            pid: context_pid(ctx), stream_handle: handle, kind, buf, deadline,
+        })
     }
 }
 
@@ -746,85 +496,17 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_controlling_process(
     ErlTerm::atom(ATOM_OK).0
 }
 
-// ---------------------------------------------------------------------------
-// Inline-read helpers for setopts fast path (mio platforms only)
-// ---------------------------------------------------------------------------
-
-/// Deliver {tcp, Socket, Data} directly to the calling process's mailbox.
-/// Allocates on the process heap — no MessageFragment, no cross-thread copy.
 #[cfg(mio_supported)]
-/// # Safety
-/// Requires the context/heap invariants of `with_ctx_heap` and live input terms.
-/// The non-null context must also provide exclusive access to its mailbox.
-unsafe fn deliver_tcp_data_to_self(ctx: *mut ProcessContext, handle: crate::socket::SocketHandle, bytes: &[u8]) {
-    use crate::atom_table::global_atom_table;
-
-    let tcp_atom_id = global_atom_table().intern("tcp");
+unsafe fn deliver_active_inline(
+    ctx: *mut ProcessContext,
+    handle: crate::socket::SocketHandle,
+    message: crate::socket::tcp::ActiveMessage<'_>,
+) {
+    if ctx.is_null() { return; }
     with_ctx_heap(ctx, |heap| {
-        let data_bin = heap.alloc_binary_auto(bytes);
-        let sock_term = handle.to_term();
-        let msg = heap.alloc_tuple(&[
-            ErlTerm::atom(tcp_atom_id),
-            sock_term,
-            data_bin,
-        ]);
-        unsafe {
-            let mailbox_ptr = (*ctx).mailbox_ptr;
-            if !mailbox_ptr.is_null() {
-                (*mailbox_ptr).send(msg);
-            }
-        }
-    });
-}
-
-/// Deliver {tcp_closed, Socket} directly to the calling process's mailbox.
-#[cfg(mio_supported)]
-/// # Safety
-/// Requires the context/heap invariants of `with_ctx_heap` and live input terms.
-/// The non-null context must also provide exclusive access to its mailbox.
-unsafe fn deliver_tcp_closed_to_self(ctx: *mut ProcessContext, handle: crate::socket::SocketHandle) {
-    use crate::atom_table::global_atom_table;
-
-    let tcp_closed_atom_id = global_atom_table().intern("tcp_closed");
-    with_ctx_heap(ctx, |heap| {
-        let sock_term = handle.to_term();
-        let msg = heap.alloc_tuple(&[
-            ErlTerm::atom(tcp_closed_atom_id),
-            sock_term,
-        ]);
-        unsafe {
-            let mailbox_ptr = (*ctx).mailbox_ptr;
-            if !mailbox_ptr.is_null() {
-                (*mailbox_ptr).send(msg);
-            }
-        }
-    });
-}
-
-/// Deliver {tcp_error, Socket, Reason} directly to the calling process's mailbox.
-#[cfg(mio_supported)]
-/// # Safety
-/// Requires the context/heap invariants of `with_ctx_heap` and live input terms.
-/// The non-null context must also provide exclusive access to its mailbox.
-unsafe fn deliver_tcp_error_to_self(ctx: *mut ProcessContext, handle: crate::socket::SocketHandle, error: std::io::Error) {
-    use crate::atom_table::global_atom_table;
-
-    let tcp_error_atom_id = global_atom_table().intern("tcp_error");
-    with_ctx_heap(ctx, |heap| {
-        let sock_term = handle.to_term();
-        let reason_str = format!("{}", error);
-        let reason_bin = heap.alloc_binary_auto(reason_str.as_bytes());
-        let msg = heap.alloc_tuple(&[
-            ErlTerm::atom(tcp_error_atom_id),
-            sock_term,
-            reason_bin,
-        ]);
-        unsafe {
-            let mailbox_ptr = (*ctx).mailbox_ptr;
-            if !mailbox_ptr.is_null() {
-                (*mailbox_ptr).send(msg);
-            }
-        }
+        let term = message.into_term(handle, heap);
+        let mailbox = (*ctx).mailbox_ptr;
+        if !mailbox.is_null() { (*mailbox).send(term); }
     });
 }
 
@@ -843,81 +525,19 @@ pub unsafe extern "C" fn nera_rt_inet_setopts(
         return ErlTerm::atom(ATOM_OK).0;
     };
 
-    // Parse the options list: [{active, once}, {packet, line}, ...]
-    let mut new_active: Option<ActiveMode> = None;
-    let mut new_packet: Option<PacketMode> = None;
-    let mut cursor = ErlTerm(opts_term);
-
-    while cursor.is_cons() {
-        if let Some(cell_ptr) = cursor.as_cons_ptr() {
-            let (elem, tail) = unsafe { ((*cell_ptr).head, (*cell_ptr).tail) };
-            // Each element should be a 2-tuple {Key, Value}
-            if elem.is_boxed() {
-                if let Some(tptr) = elem.as_boxed_ptr() {
-                    let header = unsafe { BoxedHeader(*tptr) };
-                    if header.subtype() == BOXED_TUPLE && header.arity() == 2 {
-                        let key = unsafe { ErlTerm(*tptr.add(1)) };
-                        let val = unsafe { ErlTerm(*tptr.add(2)) };
-
-                        if let Some(key_atom) = key.as_atom_id() {
-                            let key_name = global_atom_table().resolve(key_atom);
-                            match key_name.as_deref() {
-                                Some("active") => {
-                                    if let Some(val_atom) = val.as_atom_id() {
-                                        let val_name = global_atom_table().resolve(val_atom);
-                                        match val_name.as_deref() {
-                                            Some("once") => new_active = Some(ActiveMode::Once),
-                                            Some("true") => new_active = Some(ActiveMode::Active),
-                                            Some("false") => new_active = Some(ActiveMode::Passive),
-                                            _ => {}
-                                        }
-                                    } else if let Some(int_val) = val.as_small_int() {
-                                        // {active, false} can also be passed as integer 0
-                                        if int_val == 0 {
-                                            new_active = Some(ActiveMode::Passive);
-                                        }
-                                    }
-                                }
-                                Some("packet") => {
-                                    if let Some(val_atom) = val.as_atom_id() {
-                                        let val_name = global_atom_table().resolve(val_atom);
-                                        match val_name.as_deref() {
-                                            Some("line") => new_packet = Some(PacketMode::Line),
-                                            Some("raw") => new_packet = Some(PacketMode::Raw),
-                                            _ => {}
-                                        }
-                                    } else if let Some(int_val) = val.as_small_int() {
-                                        // {packet, 0} means raw
-                                        if int_val == 0 {
-                                            new_packet = Some(PacketMode::Raw);
-                                        }
-                                    }
-                                }
-                                _ => {
-                                    // Unknown option — ignore for forward compatibility
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            cursor = tail;
-        } else {
-            break;
-        }
-    }
+    let (active, packet) = parse_socket_opts(ErlTerm(opts_term));
 
     #[cfg(windows)]
     {
-        let pid = if ctx.is_null() { crate::process::ProcessId::new(0) } else { (*ctx).pid };
-        crate::socket::windows::set_options(handle, pid, new_active, new_packet, move |dest, result| {
+        let pid = context_pid(ctx);
+        crate::socket::windows::set_options(handle, pid, active, packet, move |dest, result| {
             deliver_blocking_tcp(handle, dest, result);
         });
         ErlTerm::atom(ATOM_OK).0
     }
 
     #[cfg(not(windows))]
-    apply_socket_options(ctx, handle, new_active, new_packet)
+    apply_socket_options(ctx, handle, active, packet)
 }
 
 #[cfg(not(windows))]
@@ -930,18 +550,11 @@ unsafe fn apply_socket_options(
     // Apply options — combine packet + passive-active into one per-socket lock
     let _need_deregister = if new_packet.is_some() || matches!(new_active, Some(ActiveMode::Passive)) {
         crate::socket::with_entry_opts(handle, |opts| {
-            if let Some(p) = new_packet {
-                opts.packet = p;
-            }
-            if matches!(new_active, Some(ActiveMode::Passive)) || opts.packet != PacketMode::Line {
-                crate::socket::requeue_line_buffer(opts);
-            }
-            if matches!(new_active, Some(ActiveMode::Passive)) {
-                opts.active = ActiveMode::Passive;
-                if opts.reactor_registered {
-                    opts.reactor_registered = false;
-                    return true;
-                }
+            let passive = new_active.filter(|mode| *mode == ActiveMode::Passive);
+            crate::socket::update_options(opts, new_packet, passive, false);
+            if passive.is_some() && opts.reactor_registered {
+                opts.reactor_registered = false;
+                return true;
             }
             false
         }).unwrap_or(false)
@@ -963,163 +576,30 @@ unsafe fn apply_socket_options(
     // (if not already set) and spawn reader thread.
     if let Some(active) = new_active {
         if active == ActiveMode::Once || active == ActiveMode::Active {
-            let self_pid = if !ctx.is_null() {
-                unsafe { (*ctx).pid }
-            } else {
-                crate::process::ProcessId::new(0)
-            };
-
-            // Read opts + set controlling pid in a single per-socket lock
+            let self_pid = context_pid(ctx);
             let (controlling_pid, packet_mode) = crate::socket::with_entry_opts(handle, |opts| {
-                let pid = if opts.controlling_pid.get() != 0 {
-                    opts.controlling_pid
-                } else {
-                    opts.controlling_pid = self_pid;
-                    self_pid
-                };
-                (pid, new_packet.unwrap_or(opts.packet))
+                (crate::socket::ensure_owner(opts, self_pid), new_packet.unwrap_or(opts.packet))
             }).unwrap_or((self_pid, new_packet.unwrap_or(PacketMode::Raw)));
 
-            // On mio platforms, try an inline non-blocking read on the worker
-            // thread first (fast path). If data is immediately available, we
-            // deliver {tcp, Socket, Data} directly to the process mailbox —
-            // no reactor round-trip, no MessageFragment, no cross-thread copy.
-            // On WouldBlock, fall through to reactor registration (slow path).
-            // On non-mio platforms, spawn an OS thread per socket.
             #[cfg(mio_supported)]
             {
-                use std::os::unix::io::AsRawFd;
-
-                let mut fastpath_done = false;
-
-                if let Ok(stream) = crate::socket::get_stream(handle) {
-                    let fd = stream.as_raw_fd();
-
-                    if packet_mode == PacketMode::Line {
-                        // Line mode: a partial line read by an earlier
-                        // activation starts this one. One peek bounds the
-                        // work done in setopts. If it completes the line,
-                        // consume and deliver it inline (fast path).
-                        // Otherwise consume the partial data into the line
-                        // buffer so the kernel buffer drains (preventing
-                        // edge-triggered kqueue spin when the reactor
-                        // registers the fd below).
-                        let mut line = crate::socket::take_line_buffer(handle);
-                        let mut peek_buf = [0u8; 4096];
-                        match crate::socket::peek_recv_fd(handle, fd, &mut peek_buf) {
-                            Ok(0) => {
-                                // BEAM discards an unterminated line at close.
-                                line.clear();
-                                deliver_tcp_closed_to_self(ctx, handle);
-                                crate::socket::set_active_local(handle, ActiveMode::Passive);
-                                fastpath_done = true;
-                            }
-                            Ok(n) => {
-                                let newline = peek_buf[..n].iter().position(|&b| b == b'\n');
-                                let take = newline.map_or(n, |pos| pos + 1);
-                                // If consume_exact fails, fall through to the reactor.
-                                if crate::socket::consume_exact_fd(handle, fd, &mut peek_buf[..take]).is_ok() {
-                                    line.extend_from_slice(&peek_buf[..take]);
-                                    if newline.is_some() {
-                                        // Deliver the line with its "\n" or "\r\n"
-                                        // terminator, as BEAM does.
-                                        crate::reactor::COUNTER_SETOPTS_FASTPATH.fetch_add(
-                                            1, std::sync::atomic::Ordering::Relaxed,
-                                        );
-                                        deliver_tcp_data_to_self(ctx, handle, &line);
-                                        line.clear();
-                                        if active == ActiveMode::Once {
-                                            // Fast path once — no reactor involved
-                                            crate::socket::set_active_local(handle, ActiveMode::Passive);
-                                        } else {
-                                            // Continuous — set active and register for persistent readiness
-                                            crate::socket::set_active_local(handle, active);
-                                            crate::socket::mark_reactor_registered(handle, true);
-                                            if let Some(reactor) = crate::reactor::global_reactor() {
-                                                reactor.send_command(crate::reactor::ReactorCommand::RegisterActive {
-                                                    stream_handle: handle,
-                                                    controlling_pid,
-                                                });
-                                            }
-                                        }
-                                        fastpath_done = true;
-                                    }
-                                }
-                            }
-                            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                                // No data — fall through to reactor registration
-                            }
-                            Err(e) => {
-                                // Error — fast path, no reactor involved
-                                deliver_tcp_error_to_self(ctx, handle, e);
-                                crate::socket::set_active_local(handle, ActiveMode::Passive);
-                                fastpath_done = true;
-                            }
-                        }
-                        crate::socket::set_line_buffer(handle, line);
-                    } else {
-                        // Raw mode: try single read
-                        let mut read_buf = [0u8; 4096];
-                        match crate::socket::recv_into(handle, &mut read_buf) {
-                            Ok(0) => {
-                                // Connection closed — fast path, no reactor involved
-                                deliver_tcp_closed_to_self(ctx, handle);
-                                crate::socket::set_active_local(handle, ActiveMode::Passive);
-                                fastpath_done = true;
-                            }
-                            Ok(n) => {
-                                crate::reactor::COUNTER_SETOPTS_FASTPATH.fetch_add(
-                                    1, std::sync::atomic::Ordering::Relaxed,
-                                );
-                                deliver_tcp_data_to_self(ctx, handle, &read_buf[..n]);
-                                if active == ActiveMode::Once {
-                                    // Fast path once — no reactor involved
-                                    crate::socket::set_active_local(handle, ActiveMode::Passive);
-                                } else {
-                                    // Continuous — set active and register for persistent readiness
-                                    crate::socket::set_active_local(handle, active);
-                                    crate::socket::mark_reactor_registered(handle, true);
-                                    if let Some(reactor) = crate::reactor::global_reactor() {
-                                        reactor.send_command(crate::reactor::ReactorCommand::RegisterActive {
-                                            stream_handle: handle,
-                                            controlling_pid,
-                                        });
-                                    }
-                                }
-                                fastpath_done = true;
-                            }
-                            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                                // No data — fall through to reactor registration
-                            }
-                            Err(ref e) if e.kind() == std::io::ErrorKind::ConnectionAborted
-                                || e.kind() == std::io::ErrorKind::ConnectionReset =>
-                            {
-                                // Connection closed — fast path, no reactor involved
-                                deliver_tcp_closed_to_self(ctx, handle);
-                                crate::socket::set_active_local(handle, ActiveMode::Passive);
-                                fastpath_done = true;
-                            }
-                            Err(e) => {
-                                // Error — fast path, no reactor involved
-                                deliver_tcp_error_to_self(ctx, handle, e);
-                                crate::socket::set_active_local(handle, ActiveMode::Passive);
-                                fastpath_done = true;
-                            }
-                        }
+                use crate::socket::mio_read::{read_active, Delivery, ReadTurn};
+                let delivery = read_active(handle, packet_mode, active, ReadTurn::Inline, |message| {
+                    if matches!(message, crate::socket::tcp::ActiveMessage::Data(_)) {
+                        crate::reactor::COUNTER_SETOPTS_FASTPATH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
-                }
-
-                // Slow path: register with reactor for async readiness notification.
-                // Set active NOW — after the fastpath read has completed, so
-                // the reactor won't race with the worker on the same fd.
-                if !fastpath_done {
+                    deliver_active_inline(ctx, handle, message);
+                });
+                let next = if delivery == Delivery::Packet { crate::socket::tcp::active_after_packet(active) } else { active };
+                if delivery == Delivery::Ended || next == ActiveMode::Passive {
+                    crate::socket::set_active_local(handle, ActiveMode::Passive);
+                } else {
+                    // Publish active after the inline read so workers cannot
+                    // read the same data in response to a readiness event.
                     crate::socket::set_active_local(handle, active);
                     crate::socket::mark_reactor_registered(handle, true);
                     if let Some(reactor) = crate::reactor::global_reactor() {
-                        reactor.send_command(crate::reactor::ReactorCommand::RegisterActive {
-                            stream_handle: handle,
-                            controlling_pid,
-                        });
+                        reactor.send_command(crate::reactor::ReactorCommand::RegisterActive { stream_handle: handle, controlling_pid });
                     }
                 }
             }
