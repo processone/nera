@@ -1032,7 +1032,8 @@ mod tests {
 
     #[test]
     fn app_file_produces_no_diagnostics() {
-        let uri = Url::parse("file:///tmp/myapp.app").unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let uri = Url::from_file_path(tmp.path().join("myapp.app")).unwrap();
         let source = r#"{application, myapp, [{vsn, "1.0"}, {modules, []}]}."#;
         let diags = check_single_file_from_source(&uri, source, None);
         assert!(
@@ -1044,7 +1045,8 @@ mod tests {
 
     #[test]
     fn app_src_file_produces_no_diagnostics() {
-        let uri = Url::parse("file:///tmp/myapp.app.src").unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let uri = Url::from_file_path(tmp.path().join("myapp.app.src")).unwrap();
         let source = "{application, myapp, [{description, \"test\"}, {vsn, \"0.1.0\"}]}.";
         let diags = check_single_file_from_source(&uri, source, None);
         assert!(
@@ -1056,7 +1058,8 @@ mod tests {
 
     #[test]
     fn app_file_with_syntax_error_produces_diagnostic() {
-        let uri = Url::parse("file:///tmp/broken.app").unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let uri = Url::from_file_path(tmp.path().join("broken.app")).unwrap();
         let source = "{application, myapp, [}";
         let diags = check_single_file_from_source(&uri, source, None);
         assert!(
@@ -1067,7 +1070,8 @@ mod tests {
 
     #[test]
     fn erl_file_still_uses_module_parsing() {
-        let uri = Url::parse("file:///tmp/test.erl").unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let uri = Url::from_file_path(tmp.path().join("test.erl")).unwrap();
         // A bare term is not a valid .erl file — should produce diagnostics
         let source = "{application, myapp, []}.";
         let diags = check_single_file_from_source(&uri, source, None);

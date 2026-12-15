@@ -1,6 +1,10 @@
 //! A computed tail call must still report its rejected operands and call line
 //! when no more atoms can be created. This executable owns its atom table.
 
+#[cfg(target_env = "msvc")]
+#[path = "support/msvc_metadata.rs"]
+mod msvc_test_metadata;
+
 use nera_runtime::atom_table::{global_atom_table, ATOM_BADARG, ATOM_LIMIT};
 use nera_runtime::bif::format_term;
 use nera_runtime::entry::nera_runtime_init;
