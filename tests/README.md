@@ -49,8 +49,12 @@ a temporary root whose ownership and ancestry prevent replacement by other
 users. A sticky shared `/tmp` is supported. If a custom temporary root is unsafe,
 Nera instead creates the disposable directory directly under a protected `HOME`.
 If neither location is protected, the test fails before compilation. Existing
-PID-based paths are never reused, changed or removed. Tests still execute with
-the project working directory so relative fixtures continue to work.
+PID-based paths are never reused, changed or removed. Tests normally execute
+with the caller's working directory so relative inputs continue to work. A
+fixture that writes files can add a `%% SCRATCH_CWD` line and use relative paths
+instead: the runner starts it in per-test scratch and removes the outputs on
+exit. The legacy shell runner also honors this marker. When running a marked
+executable directly, give it an empty, disposable working directory.
 
 Run `python3 scripts/test-test-storage.py` after rebuilding to check this contract
 at the real native linker boundary on Unix.

@@ -23,6 +23,16 @@ python scripts/test-windows-smoke.py target/release/nera.exe
 Nera uses `link.exe` for MSVC targets, or a compatible linker named with
 `--linker`. For native builds, request an explicit `.exe` output path.
 
+Run the four native file-writing fixtures separately from the smoke script:
+
+```powershell
+& .\target\release\nera.exe test binary_refc_advanced file_io file_iodata_domain io_concurrent
+```
+
+The test runner gives each fixture its own directory under the Windows temp
+location and removes it after the run. No drive-root `\tmp` is required. This
+check does not qualify the full native suite.
+
 ## Build and smoke-test a local Windows ZIP without 7-Zip
 
 From the checkout in an x64 Developer PowerShell, use Git for Windows' Bash.

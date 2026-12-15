@@ -18,7 +18,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 NERA="$PROJECT_DIR/target/release/nera"
 TEST_DIR="$SCRIPT_DIR"
-TMP_DIR="${TMPDIR:-/tmp}/nera_tests_$$"
+TMP_DIR="$(cd -- "${TMPDIR:-/tmp}" && mktemp -d "$PWD/nera_tests_XXXXXXXX")"
 
 # Colors
 RED='\033[0;31m'
@@ -32,8 +32,6 @@ cleanup() {
     rm -rf "$TMP_DIR"
 }
 trap cleanup EXIT
-
-mkdir -p "$TMP_DIR"
 
 # Check that nera is built
 if [ ! -x "$NERA" ]; then
@@ -149,6 +147,11 @@ for test_file in "${test_files[@]}"; do
         continue
     fi
 
+    run_dir="$PWD"
+    if grep -qx '[[:space:]]*%% SCRATCH_CWD[[:space:]]*' "$test_file"; then
+        run_dir="$(mktemp -d "$TMP_DIR/run_XXXXXXXX")"
+    fi
+
     # Run with timeout (kill-based fallback works on all platforms)
     TEST_TIMEOUT=10
     run_output=""
@@ -156,15 +159,15 @@ for test_file in "${test_files[@]}"; do
     timed_out=false
 
     if command -v gtimeout >/dev/null 2>&1; then
-        run_output=$(gtimeout "$TEST_TIMEOUT" "$binary" 2>&1) || exit_code=$?
+        run_output=$(cd -- "$run_dir" && gtimeout "$TEST_TIMEOUT" "$binary" 2>&1) || exit_code=$?
         [ $exit_code -eq 124 ] && timed_out=true
     elif command -v timeout >/dev/null 2>&1; then
-        run_output=$(timeout "$TEST_TIMEOUT" "$binary" 2>&1) || exit_code=$?
+        run_output=$(cd -- "$run_dir" && timeout "$TEST_TIMEOUT" "$binary" 2>&1) || exit_code=$?
         [ $exit_code -eq 124 ] && timed_out=true
     else
         # Kill-based timeout for macOS (no coreutils timeout)
         outfile="$TMP_DIR/${test_name}.out"
-        "$binary" >"$outfile" 2>&1 &
+        (cd -- "$run_dir" && exec "$binary") >"$outfile" 2>&1 &
         test_pid=$!
         ( sleep "$TEST_TIMEOUT" && kill -9 "$test_pid" 2>/dev/null ) &
         watchdog_pid=$!

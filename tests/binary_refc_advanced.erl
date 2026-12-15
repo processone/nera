@@ -1,5 +1,6 @@
 %% Advanced tests for reference-counted binaries.
 %% Covers gaps: file I/O, comparison, format, GC stress, process death, concurrency.
+%% SCRATCH_CWD
 %% EXPECT: <<1,2,3,0,0
 -module(binary_refc_advanced).
 -export([test/0]).
@@ -9,15 +10,15 @@ test() ->
     test_compare_equal(),
     test_compare_different(),
     test_compare_heap_vs_large(),
-    test_format_large(),
     test_gc_stress(),
     test_process_death_cleanup(),
     test_concurrent_read(),
+    test_format_large(),
     ok.
 
 %% --- File I/O with large binary (exercises alloc_binary_auto in io_pool) ---
 test_file_io_large() ->
-    Path = "/tmp/nera_refc_test_adv.bin",
+    Path = "nera_refc_test_adv.bin",
     %% Build a 200-byte binary: [1,2,3, 0*197]
     Prefix = <<1, 2, 3>>,
     Padding = <<0:1576>>,  %% 197 zero bytes
@@ -68,7 +69,7 @@ test_compare_heap_vs_large() ->
 
 %% --- Format a large binary that went through file I/O (refc) ---
 test_format_large() ->
-    Path = "/tmp/nera_refc_fmt.bin",
+    Path = "nera_refc_fmt.bin",
     %% Build 65-byte binary (just over threshold): [1,2,3, 0*62]
     Prefix = <<1, 2, 3>>,
     Padding = <<0:496>>,  %% 62 zero bytes
@@ -80,13 +81,13 @@ test_format_large() ->
     65 = byte_size(RefcBin),
 
     %% Format the refc binary — verifies format_boxed BOXED_REFC_BINARY path
-    %% Output checked via %% EXPECT: above
+    %% This runs last so the expected output also proves completion.
     io:format("~w~n", [RefcBin]),
     ok.
 
 %% --- GC stress: many allocations while holding a refc binary ---
 test_gc_stress() ->
-    Path = "/tmp/nera_refc_gc.bin",
+    Path = "nera_refc_gc.bin",
     Data = make_binary(200, 99),
     ok = file:write_file(Path, Data),
     {ok, RefcBin} = file:read_file(Path),
@@ -109,7 +110,7 @@ gc_pressure(N) ->
 %% --- Process death: Arcs should be dropped when processes die ---
 test_process_death_cleanup() ->
     process_flag(trap_exit, true),
-    Path = "/tmp/nera_refc_death.bin",
+    Path = "nera_refc_death.bin",
     Data = make_binary(200, 77),
     ok = file:write_file(Path, Data),
     {ok, RefcBin} = file:read_file(Path),
