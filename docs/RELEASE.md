@@ -8,14 +8,16 @@ before tagging. The first release is `v0.1.0`, published as a full GitHub
 release (the tag has no suffix, so the workflow does not mark it as a
 prerelease). It stays experimental in the docs until 1.0. Later prereleases
 with a suffix, such as `v0.2.0-experimental`, are published as GitHub
-prereleases. The packaging repair adds native installed-
-archive smoke tests, but the tag workflow still does not run the full test
-suite. Packaging success is not release validation.
+prereleases. Native archives get an installed smoke test, but the tag
+workflow does not run the full source suites. Packaging success is not release
+validation.
 
 **CI and Release are active.** The private CI pause (2026-10-12) ended when
-the repository went public. Pull requests run CI, and every `v*` tag runs the
-Release workflow: binary builds for 4 platforms (no Windows yet), IDE plugin
-packaging, and GitHub Release creation.
+the repository went public. Pull requests run CI. A `v*` tag starts Release;
+a version mismatch or a failed package job blocks publication. The 0.1.2
+candidate adds a native Windows x64 MSVC ZIP to the four Linux and macOS
+tarballs and two IDE packages. A `tmp/check-release-*` branch push builds the
+same packages without creating a GitHub Release.
 
 ## Resuming Workflows After Going Public
 
@@ -66,8 +68,7 @@ Rules:
 ## How to Create a Release
 
 0. Identify the version being prepared and the next open routing milestone.
-   For the `0.1.1` candidate, the release version is `0.1.1` and the next
-   routing milestone is `0.2.0`. Reuse it if it exists; otherwise create it.
+   For the `0.1.2` candidate, keep the existing `0.2.0` routing milestone.
    The routing milestone does not determine the release tag.
 
 1. Update version numbers in:
@@ -84,10 +85,19 @@ Rules:
    locked Rust and Erlang suites, strict lint and OTP formatter checks, relevant
    integrations, native archive smoke with installed and embedded runtimes,
    and a version-matched package install and language-server smoke in each IDE.
-   Do not tag just to exercise packaging.
+   On Windows x64, run the locked Rust workspace with MSVC and the full native
+   Erlang suite using the compiler unpacked from the ZIP. Record the expected
+   skips, linker setup, package versions and archive digests. Cross-builds do
+   not prove native execution on macOS Intel or Linux arm64.
+
+   To exercise packaging, push the exact candidate commit to a temporary
+   `tmp/check-release-*` branch. The branch build uses the workspace version
+   with an `-experimental` filename suffix and skips the publication job. It
+   also runs the Windows Erlang suite from the unpacked compiler. Source checks
+   and installed IDE smoke are still required. Do not tag to test packaging.
    ```bash
    git add -A
-   git commit -m "chore(release): prepare Nera 0.1.1 candidate"
+   git commit -m "chore(release): prepare Nera 0.1.2 candidate"
    ```
 
 3. Stop after candidate validation until publication is separately approved.
@@ -103,8 +113,9 @@ Rules:
 
 5. Once complete, a GitHub Release appears with all artifacts attached.
 
-6. Close the shipped milestone (`0.1.1` for the `0.1.1` release) on GitHub,
-   and move any pull request still open in it to the next routing milestone.
+6. If the shipped version has its own milestone, close it on GitHub and move
+   any pull request still open in it to the next routing milestone. Do not
+   close the `0.2.0` routing milestone for the `0.1.2` release.
 
 ## Release Artifacts
 
@@ -114,19 +125,21 @@ Rules:
 | `nera-<ver>-x86_64-apple-darwin.tar.gz` | macOS Intel binary |
 | `nera-<ver>-x86_64-unknown-linux-gnu.tar.gz` | Linux x86_64 binary |
 | `nera-<ver>-aarch64-unknown-linux-gnu.tar.gz` | Linux ARM64 binary |
+| `nera-<ver>-x86_64-pc-windows-msvc.zip` | Unsigned experimental Windows x64 MSVC distribution |
 | `vscode-nera-<ver>.vsix` | VSCode extension |
 | `jetbrains-nera-<ver>.zip` | JetBrains plugin (RustRover, IntelliJ, etc.) |
 
 ## Workflow Structure
 
-The workflow (`.github/workflows/release.yml`) has 4 jobs:
+The workflow resolves the package version from the Cargo workspace on a trial
+branch or checks the tag against it on a tag build.
 
-### 1. `build` (matrix, 5 targets)
+### `build` (matrix, four targets)
 
 Builds nera binaries using `scripts/dist.sh`. Each target produces a tarball containing:
 - `bin/nera` — the compiler binary
 - `lib/nera/erlang/stdlib/` — standard library sources
-- `lib/libnera_runtime.a` — runtime library (`lib/nera_runtime.lib` on MSVC)
+- `lib/libnera_runtime.a` — runtime library
 
 The runtime is built before the compiler so it is also embedded in the binary.
 External lookup takes precedence; the embedded copy is the fallback. Both the
@@ -134,21 +147,30 @@ compiler and runtime in a target-labelled archive are built for that target.
 Cross-compilation requires the corresponding Rust target and system linker.
 Native macOS/Linux release jobs compile and run an unpacked archive, then remove
 its external library and repeat to check embedding. Cross-target execution still
-needs equivalent verification. The Windows x86_64 target is not built or released
-by this workflow. Its [source-build smoke check](WINDOWS_CROSS_COMPILE.md)
-does not qualify a release archive.
+needs equivalent verification.
 
-### 2. `plugin-vscode`
+### `build-windows` (native x64 MSVC)
+
+Uses the Visual Studio x64 toolchain and `scripts/dist.sh` to package
+`bin/nera.exe`, `lib/nera_runtime.lib` and `lib/nera/erlang/stdlib/`. Before
+upload, `scripts/test-dist.py` unpacks the ZIP into a clean path with spaces,
+checks `nera --version`, then compiles, links and runs in installed and
+embedded runtime modes outside the checkout. See the [Windows build and ZIP
+smoke instructions](WINDOWS_CROSS_COMPILE.md).
+
+### `plugin-vscode`
 
 Builds the VSCode extension via `npm install`, `npm run compile`, and `vsce package`.
 
-### 3. `plugin-jetbrains`
+### `plugin-jetbrains`
 
 Builds the JetBrains plugin with Gradle. In CI, the build uses a downloaded IntelliJ IDEA instead of a local RustRover installation (controlled by the `CI` environment variable in `build.gradle.kts`).
 
-### 4. `release`
+### `release`
 
-Waits for all other jobs, downloads artifacts, and creates the GitHub Release using `softprops/action-gh-release`, as a prerelease when the tag contains a hyphen.
+Runs only on a `v*` tag push and only after all package jobs pass. It downloads
+their artifacts and creates the GitHub Release, as a prerelease when the tag
+contains a hyphen.
 
 ## Prereleases
 
@@ -158,7 +180,8 @@ suffix after the version number, that is, when it contains a hyphen:
 release. The tag name is also the version in archive names, so
 `v0.2.0-experimental` produces `nera-0.2.0-experimental-<target>.tar.gz`.
 
-A tag is **not a dry run**: it publishes. Meet the gates in
+A tag is **not a dry run**: a matching tag publishes when packaging passes.
+Meet the gates in
 [PROJECT_STATUS.md](PROJECT_STATUS.md) and follow the approved tag and exact
 commit procedure above for prereleases too. Deleting a release later does not
 make the action a non-publishing test.

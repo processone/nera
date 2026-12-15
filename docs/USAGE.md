@@ -16,23 +16,24 @@ Cross-compilation still needs a runtime built for the target, as described
 
 On macOS and Linux, even the prebuilt compiler needs `cc` on `PATH`: Xcode
 Command Line Tools on macOS, or GCC/Clang on Linux. For Windows, see the
-[MSVC source-build prerequisites](WINDOWS_CROSS_COMPILE.md).
-The 0.1.1 candidate's native validation targets are macOS arm64 and Linux
-x86-64 GNU. The macOS x86-64 and Linux arm64 GNU archives are cross-built and
-unverified by native execution. Windows has no release archive.
+[MSVC prerequisites](WINDOWS_CROSS_COMPILE.md) even when using the prebuilt ZIP.
+The 0.1.2 candidate's native validation targets are macOS arm64, Linux x86-64
+GNU and Windows x64 MSVC. The macOS x86-64 and Linux arm64 GNU archives are
+cross-built and unverified by native execution.
 
 ### Release archives
 
 Download the archive matching your system from
 [GitHub Releases](https://github.com/processone/nera/releases) when the version
-is published. The 0.1.1 candidate uses these archive names:
+is published. For the proposed `v0.1.2-experimental` tag, the archives are:
 
 | Platform | Archive | Validation |
 | --- | --- | --- |
-| macOS arm64 | `nera-0.1.1-aarch64-apple-darwin.tar.gz` | Native validation required |
-| Linux x86-64 GNU | `nera-0.1.1-x86_64-unknown-linux-gnu.tar.gz` | Native validation required |
-| macOS x86-64 | `nera-0.1.1-x86_64-apple-darwin.tar.gz` | Cross-built, unverified |
-| Linux arm64 GNU | `nera-0.1.1-aarch64-unknown-linux-gnu.tar.gz` | Cross-built, unverified |
+| macOS arm64 | `nera-0.1.2-experimental-aarch64-apple-darwin.tar.gz` | Native validation required |
+| Linux x86-64 GNU | `nera-0.1.2-experimental-x86_64-unknown-linux-gnu.tar.gz` | Native validation required |
+| macOS x86-64 | `nera-0.1.2-experimental-x86_64-apple-darwin.tar.gz` | Cross-built, unverified |
+| Linux arm64 GNU | `nera-0.1.2-experimental-aarch64-unknown-linux-gnu.tar.gz` | Cross-built, unverified |
+| Windows x64 MSVC | `nera-0.1.2-experimental-x86_64-pc-windows-msvc.zip` | Unsigned; native validation required |
 
 In the download directory, set `archive` to the filename you downloaded.
 For example, the published 0.1.0 archive for macOS arm64 is:
@@ -47,6 +48,19 @@ nera --version
 Use the corresponding filename for other versions and platforms. The export
 lasts for the current shell; add an export using the installation's absolute
 path to your shell profile if you want it in later sessions.
+On Windows, start an x64 Developer PowerShell for Visual Studio. Set
+`$archive` to the downloaded ZIP filename, then run:
+
+```powershell
+$prefix = Join-Path (Get-Location) ([IO.Path]::GetFileNameWithoutExtension($archive))
+Expand-Archive -LiteralPath $archive -DestinationPath .
+$env:PATH = "$(Join-Path $prefix 'bin');$env:PATH"
+nera --version
+```
+
+The ZIP is not an installer and does not include Visual Studio or the Windows
+SDK. For native output, pass an explicit `.exe` path, such as
+`nera build hello.erl -e hello:start -o hello.exe`, then run `./hello.exe`.
 Nera remains experimental until 1.0, regardless of the GitHub release label.
 For editor support, choose the VS Code VSIX or JetBrains ZIP for the version
 of the compiler you installed.

@@ -21,7 +21,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 # Defaults
-VERSION="0.1.1"
+VERSION="0.1.2"
 TARGET=""
 
 # Parse arguments

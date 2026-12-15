@@ -2,7 +2,7 @@
   "name": "vscode-nera",
   "displayName": "Nera Erlang",
   "description": "Language support for Erlang projects using the nera compiler",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "publisher": "processone",
   "license": "MIT",
   "repository": {

@@ -2,7 +2,16 @@
 
 All notable milestones for the nera project are documented in this file.
 
-## Unreleased
+## 0.1.2 — experimental maintenance candidate
+
+- The first Windows x86-64 MSVC distribution is an unsigned ZIP with the
+  compiler, matching runtime and Erlang standard library. Visual Studio x64
+  C++ Build Tools and a Windows SDK are still required to link programs.
+  See the [installation guide](docs/USAGE.md#release-archives) and
+  [known limits](docs/KNOWN_LIMITS.md). macOS and Linux keep their four
+  tarballs; the matching VS Code and JetBrains packages are separate downloads.
+- The pinned Poolboy 1.5.2 worker lifecycle runs natively; this is not full
+  Poolboy or Erlang/OTP compatibility.
 
 - Process heaps and transferable message heaps keep one owner per shared binary
   backing. Garbage collection no longer scans duplicate owners of a backing,
@@ -25,8 +34,7 @@ All notable milestones for the nera project are documented in this file.
 
 - Source builds on Windows x86-64 can link small Nera programs with the Visual
   Studio MSVC linker. CI runs the locked Rust workspace suite and a bounded
-  native smoke, including passive TCP line-reader close. No Windows release
-  archive is included.
+  native smoke, including passive TCP line-reader close.
 - Local Windows x86-64 MSVC ZIP builds from Git Bash work without 7-Zip by
   using Windows PowerShell to create the archive.
 - On Windows, closing a TCP socket completes a waiting passive line read with

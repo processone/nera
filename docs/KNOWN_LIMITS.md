@@ -1,6 +1,6 @@
 # Known limits of Nera
 
-Scope: the **0.1.1 maintenance candidate**. Nera is **experimental**. This page
+Scope: the **0.1.2 maintenance candidate**. Nera is **experimental**. This page
 lists what does not work, what is unverified and what behaves differently from
 Erlang/OTP, so you can decide whether Nera fits before you try it.
 
@@ -26,10 +26,11 @@ does not mean a program runs.
 | macOS arm64 | Native validation target; the candidate archive must pass native execution before publication. |
 | Linux x86-64 GNU | Native validation target; the candidate archive must pass native execution before publication. |
 | macOS x86-64, Linux arm64 GNU | Cross-built only; no native archive validation. |
-| Windows x86-64 MSVC | [Small-program smoke coverage](WINDOWS_CROSS_COMPILE.md) from source; no qualified release archive or parity with macOS and Linux. |
+| Windows x86-64 MSVC | [Unsigned experimental ZIP candidate](WINDOWS_CROSS_COMPILE.md); native qualification required. No installer, Windows arm64, MinGW or Unix reactor parity. |
 
-CI runs on pull requests, and the Release workflow builds and publishes each
-`v*` tag. See [RELEASE.md](RELEASE.md).
+CI runs on pull requests. A `v*` tag starts the Release workflow; it publishes
+only after the tag matches the workspace version and all package jobs pass.
+See [RELEASE.md](RELEASE.md).
 
 ## Libraries and applications
 

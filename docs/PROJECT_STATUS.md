@@ -230,11 +230,15 @@ commits.
 See the [toolchain refresh](baselines/2026-10-10-toolchain/README.md) for separate
 Rust and Cranelift evidence.
 
-CI is PR-only. The packaging repair adds installed-archive smoke tests to the
-native macOS/Linux release jobs, but the tag-triggered workflow still lacks a
-full source-test gate and cross-target/Windows execution checks. PR #1 native
-Linux/macOS jobs fail on the original deprecation tests. The earlier cross jobs
-loaded repository fixtures into the Hello World smoke test. The
+CI now runs on pull requests and pushes to `main`. The release workflow checks
+unpacked archives on native macOS arm64, Linux x86-64 GNU and, for the 0.1.2
+candidate, Windows x64 MSVC. It still needs separate source-suite evidence
+before tagging, and the cross-built tarballs are not tested natively. See the
+[release gates](RELEASE.md#how-to-create-a-release).
+
+In the original baseline, PR #1 native Linux/macOS jobs failed on the
+deprecation tests. The earlier cross jobs loaded repository fixtures into the
+Hello World smoke test. The
 [CI isolation repair](baselines/2026-10-10-cross-ci/README.md) now runs the smoke
 test in a temporary directory and verifies the exact object architecture; local
 macOS x86_64 and Linux ARM64 object generation pass. See the follow-up baselines
@@ -242,8 +246,9 @@ for the earlier remote failures and the local correction evidence.
 
 **Exit criterion:** version the intended dependency resolution, document/test the
 toolchain policy, and require the source checks plus archive execution tests for
-the exact release commit on the advertised platforms. Editor plugins and extra
-platforms should not become accidental prerequisites for the first core preview.
+the exact release commit on the advertised native platforms. Qualify any
+editor packages included in that release with a version-matched install and
+language-server check.
 
 ## Scope decisions, not automatic feature-expansion tasks
 
