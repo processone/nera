@@ -3,9 +3,12 @@
 Windows support is experimental and limited to small programs built from
 source with MSVC. There is no qualified Windows release archive. The native
 Windows CI job builds Nera and its static runtime, then checks hello output,
-process messaging, `receive ... after`, file I/O, a loopback TCP echo, local
-close of a waiting passive `{packet, line}` reader, and two monitored
-stacktrace regressions. This is not a full runtime or performance gate.
+process messaging, `receive ... after`, file I/O, a loopback TCP echo, the
+[TCP regression fixtures](../scripts/windows-tcp-fixtures.txt), and two
+monitored stacktrace regressions. The TCP fixtures check listener close,
+killed acceptors, passive close, active line framing and mode changes, and
+recovery of bytes retained by a timed-out receive. This is not a full runtime
+or performance gate.
 
 ## Build and smoke-test on Windows
 
@@ -72,7 +75,15 @@ bash scripts/test-cross.sh target/release/nera x86_64-pc-windows-msvc
 ```
 
 Cross-linking Windows executables from macOS or Linux and the MinGW toolchain
-are not validated. The Windows runtime uses blocking socket I/O instead of
-Nera's Unix `mio` reactor, and the MSVC build uses the system allocator.
-Reactor and timer parity, comprehensive Windows path coverage, crash unwind
-data, release packaging, and the full native suite are outside this first stage.
+are not validated. The MSVC build uses the system allocator. Windows TCP
+accepts and passive reads occupy workers in a bounded blocking I/O pool.
+Active sockets use a socket reader thread instead of Nera's Unix `mio`
+reactor. The functional assertions in `tcp_reactor` and `tcp_reactor_stress`
+also run on Windows; their names do not imply Windows reactor coverage or
+scalability. In particular, do not rely on arbitrarily many simultaneous
+blocking calls making progress while all pool workers are occupied.
+
+The standalone `tcp_recv_fin` check is run separately for Unix `mio` builds,
+not by the Windows smoke gate. Reactor scalability and timer parity, comprehensive Windows path coverage,
+crash unwind data, release packaging, and the full native suite are outside
+the smoke gate.

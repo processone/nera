@@ -162,8 +162,10 @@ with_pair(F) ->
     {ok, S} = gen_tcp:accept(LSock),
     ok = gen_tcp:close(LSock),
     ok = F(S, C),
-    gen_tcp:close(C),
+    %% A successful re-arm can leave S active. Closing it before the peer
+    %% stops teardown from leaving a tcp_closed message for the next pair.
     ok = gen_tcp:close(S),
+    gen_tcp:close(C),
     ok.
 
 next(S) ->

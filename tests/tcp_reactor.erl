@@ -1,3 +1,4 @@
+%% EXPECT: tcp_reactor_ok
 -module(tcp_reactor).
 -export([test/0]).
 
@@ -18,6 +19,7 @@ test() ->
     ok = test_concurrent_connections(),
     ok = test_active_once_large_line(),
     ok = test_setopts_toggle(),
+    io:format("tcp_reactor_ok~n"),
     ok.
 
 %% -------------------------------------------------------------------

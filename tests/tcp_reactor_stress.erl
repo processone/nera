@@ -1,3 +1,4 @@
+%% EXPECT: tcp_reactor_stress_ok
 -module(tcp_reactor_stress).
 -export([test/0]).
 
@@ -10,6 +11,7 @@ test() ->
     ok = test_close_during_active_read(),
     ok = test_setopts_under_load(),
     ok = test_multiprocess_active(),
+    io:format("tcp_reactor_stress_ok~n"),
     halt(0).
 
 %% -------------------------------------------------------------------
@@ -102,7 +104,7 @@ test_setopts_under_load() ->
     spawn(fun() -> send_pump(CSock, 200), Self ! pump_done end),
 
     %% Toggle modes while data flows
-    ok = toggle_loop(SSock, 20),
+    DuringToggle = toggle_loop(SSock, 20, 0),
 
     %% Wait for sender to finish
     receive pump_done -> ok after 5000 -> erlang:error(pump_timeout) end,
@@ -110,17 +112,17 @@ test_setopts_under_load() ->
     %% Drain any remaining data
     ok = inet:setopts(SSock, [{active, true}]),
     ok = gen_tcp:close(CSock),
-    ok = drain_until_closed(SSock),
+    200 = DuringToggle + drain_until_closed(SSock, 0),
     ok = gen_tcp:close(SSock),
     ok.
 
 send_pump(_Sock, 0) -> ok;
 send_pump(Sock, N) ->
-    gen_tcp:send(Sock, <<"x">>),
+    ok = gen_tcp:send(Sock, <<"x">>),
     send_pump(Sock, N - 1).
 
-toggle_loop(_Sock, 0) -> ok;
-toggle_loop(Sock, N) ->
+toggle_loop(_Sock, 0, Bytes) -> Bytes;
+toggle_loop(Sock, N, Bytes) ->
     Mode = case N rem 3 of
         0 -> once;
         1 -> true;
@@ -128,24 +130,24 @@ toggle_loop(Sock, N) ->
     end,
     ok = inet:setopts(Sock, [{active, Mode}]),
     %% Brief pause to let data flow
-    case Mode of
-        false -> ok;
-        _ -> drain_some(Sock, 5)
+    Received = case Mode of
+        false -> Bytes;
+        _ -> drain_some(Sock, 5, Bytes)
     end,
-    toggle_loop(Sock, N - 1).
+    toggle_loop(Sock, N - 1, Received).
 
-drain_some(_Sock, 0) -> ok;
-drain_some(Sock, N) ->
+drain_some(_Sock, 0, Bytes) -> Bytes;
+drain_some(Sock, N, Bytes) ->
     receive
-        {tcp, Sock, _} -> drain_some(Sock, N - 1)
-    after 10 -> ok
+        {tcp, Sock, Payload} -> drain_some(Sock, N - 1, Bytes + byte_size(Payload))
+    after 10 -> Bytes
     end.
 
-drain_until_closed(Sock) ->
+drain_until_closed(Sock, Bytes) ->
     receive
-        {tcp, Sock, _} -> drain_until_closed(Sock);
-        {tcp_closed, Sock} -> ok
-    after 3000 -> ok
+        {tcp, Sock, Payload} -> drain_until_closed(Sock, Bytes + byte_size(Payload));
+        {tcp_closed, Sock} -> Bytes
+    after 3000 -> erlang:error({missing_close_after_toggle, Bytes})
     end.
 
 %% -------------------------------------------------------------------

@@ -9,101 +9,92 @@ use crate::term::*;
 use super::helpers::*;
 
 
-/// Spawn an OS thread that reads one packet/line from the socket and
-/// delivers it as `{tcp, Socket, Data}` to the controlling process.
-/// On error/close, delivers `{tcp_closed, Socket}` or `{tcp_error, Socket, Reason}`.
-/// If active mode was `once` (1), resets active to `false` (0) after delivery.
-/// Only used on non-mio platforms (fallback path).
-#[cfg(not(mio_supported))]
+#[cfg(not(any(mio_supported, windows)))]
 fn spawn_active_reader(handle: crate::socket::SocketHandle, dest_pid: crate::process::ProcessId, active: ActiveMode, packet: PacketMode) {
-    if let Some(sched) = crate::scheduler::global_scheduler() {
-        let process_table = std::sync::Arc::clone(&sched.process_table);
-        let injector = sched.injector.clone();
-        let runnable_count = std::sync::Arc::clone(&sched.runnable_count);
+    if crate::scheduler::global_scheduler().is_none() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let result = if packet == PacketMode::Line {
+            crate::socket::recv_line(handle)
+        } else {
+            crate::socket::recv(handle)
+        };
+        if active == ActiveMode::Once {
+            crate::socket::set_active(handle, ActiveMode::Passive);
+        }
+        deliver_blocking_tcp(handle, dest_pid, result);
+    });
+}
 
-        std::thread::spawn(move || {
-            // Read data based on packet mode
-            let result = if packet == PacketMode::Line {
-                // line mode
-                crate::socket::recv_line(handle)
+#[cfg(not(mio_supported))]
+fn deliver_blocking_tcp(
+    handle: crate::socket::SocketHandle,
+    dest_pid: crate::process::ProcessId,
+    result: std::io::Result<Vec<u8>>,
+) {
+    let Some(sched) = crate::scheduler::global_scheduler() else { return };
+    let Some(entry) = sched.process_table.get(&dest_pid).map(|r| r.clone()) else { return };
+    // Intern atoms for the message tuple tags
+    let tcp_atom_id = global_atom_table().intern("tcp");
+    let tcp_closed_atom_id = global_atom_table().intern("tcp_closed");
+    let tcp_error_atom_id = global_atom_table().intern("tcp_error");
+
+    // Build the message as a MessageFragment
+    let fragment = match result {
+        Ok(bytes) => {
+            // Build {tcp, Socket, Data} on a fragment heap
+            let mut heap = crate::heap::FragmentHeap::new();
+            let data_bin = heap.alloc_binary_auto(&bytes);
+            let sock_term = handle.to_term();
+            let msg = heap.alloc_tuple(&[
+                ErlTerm::atom(tcp_atom_id),
+                sock_term,
+                data_bin,
+            ]);
+            // SAFETY: this root was built/copied entirely into the transferred heap.
+            unsafe { crate::message::MessageFragment::from_owned_heap(heap, msg) }
+        }
+        Err(e) => {
+            let mut heap = crate::heap::FragmentHeap::new();
+            let sock_term = handle.to_term();
+            if e.kind() == std::io::ErrorKind::ConnectionAborted
+                || e.kind() == std::io::ErrorKind::ConnectionReset
+                || e.kind() == std::io::ErrorKind::UnexpectedEof
+            {
+                // {tcp_closed, Socket}
+                let msg = heap.alloc_tuple(&[
+                    ErlTerm::atom(tcp_closed_atom_id),
+                    sock_term,
+                ]);
+                // SAFETY: this root was built/copied entirely into the transferred heap.
+                unsafe { crate::message::MessageFragment::from_owned_heap(heap, msg) }
             } else {
-                // raw mode
-                crate::socket::recv(handle)
-            };
-
-            // Intern atoms for the message tuple tags
-            let tcp_atom_id = global_atom_table().intern("tcp");
-            let tcp_closed_atom_id = global_atom_table().intern("tcp_closed");
-            let tcp_error_atom_id = global_atom_table().intern("tcp_error");
-
-            // Build the message as a MessageFragment
-            let fragment = match result {
-                Ok(bytes) => {
-                    // Build {tcp, Socket, Data} on a fragment heap
-                    let mut heap = crate::heap::FragmentHeap::new();
-                    let data_bin = heap.alloc_binary_auto(&bytes);
-                    let sock_term = handle.to_term();
-                    let msg = heap.alloc_tuple(&[
-                        ErlTerm::atom(tcp_atom_id),
-                        sock_term,
-                        data_bin,
-                    ]);
-                    // SAFETY: this root was built/copied entirely into the transferred heap.
-                    unsafe { crate::message::MessageFragment::from_owned_heap(heap, msg) }
-                }
-                Err(e) => {
-                    let mut heap = crate::heap::FragmentHeap::new();
-                    let sock_term = handle.to_term();
-                    if e.kind() == std::io::ErrorKind::ConnectionAborted
-                        || e.kind() == std::io::ErrorKind::ConnectionReset
-                        || e.kind() == std::io::ErrorKind::UnexpectedEof
-                    {
-                        // {tcp_closed, Socket}
-                        let msg = heap.alloc_tuple(&[
-                            ErlTerm::atom(tcp_closed_atom_id),
-                            sock_term,
-                        ]);
-                        // SAFETY: this root was built/copied entirely into the transferred heap.
-                        unsafe { crate::message::MessageFragment::from_owned_heap(heap, msg) }
-                    } else {
-                        // {tcp_error, Socket, Reason}
-                        let reason_str = format!("{}", e);
-                        let reason_bin = heap.alloc_binary_auto(reason_str.as_bytes());
-                        let msg = heap.alloc_tuple(&[
-                            ErlTerm::atom(tcp_error_atom_id),
-                            sock_term,
-                            reason_bin,
-                        ]);
-                        // SAFETY: this root was built/copied entirely into the transferred heap.
-                        unsafe { crate::message::MessageFragment::from_owned_heap(heap, msg) }
-                    }
-                }
-            };
-
-            // If active was `once`, set active back to false
-            if active == ActiveMode::Once {
-                crate::socket::set_active(handle, ActiveMode::Passive);
+                // {tcp_error, Socket, Reason}
+                let reason_str = format!("{}", e);
+                let reason_bin = heap.alloc_binary_auto(reason_str.as_bytes());
+                let msg = heap.alloc_tuple(&[
+                    ErlTerm::atom(tcp_error_atom_id),
+                    sock_term,
+                    reason_bin,
+                ]);
+                // SAFETY: this root was built/copied entirely into the transferred heap.
+                unsafe { crate::message::MessageFragment::from_owned_heap(heap, msg) }
             }
+        }
+    };
 
-            // Deliver the message to the controlling process
-            let entry = process_table.get(&dest_pid).map(|r| r.clone());
-            if let Some(entry) = entry {
-                entry.inbox.push(fragment);
-                // The worker cancels the receive timer; see nera_rt_send_message.
-                if entry.try_wake() {
-                    runnable_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    injector.push(entry);
-                    if let Some(sched) = crate::scheduler::global_scheduler() {
-                        for t in sched.worker_threads.iter() {
-                            if let Some(t) = t.get() {
-                                t.unpark();
-                                break;
-                            }
-                        }
-                    }
-                }
+    entry.inbox.push(fragment);
+    // The worker cancels the receive timer; see nera_rt_send_message.
+    if entry.try_wake() {
+        sched.runnable_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        sched.injector.push(entry);
+        for t in sched.worker_threads.iter() {
+            if let Some(t) = t.get() {
+                t.unpark();
+                break;
             }
-        });
+        }
     }
 }
 
@@ -255,7 +246,28 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_accept(
         }
     }
 
-    #[cfg(not(mio_supported))]
+    #[cfg(windows)]
+    {
+        use crate::process::{IoResult, ASTATUS_EXITED};
+        let owner = with_sched_from_ctx(ctx, |sched| {
+            sched.and_then(|s| s.process_table.get(&self_pid))
+                .map(|entry| std::sync::Arc::downgrade(&entry))
+        });
+        submit_io_and_wait(ctx, Box::new(move || {
+            let cancelled = || owner.as_ref().and_then(std::sync::Weak::upgrade)
+                .is_none_or(|entry| entry.published_status() == ASTATUS_EXITED);
+            match crate::socket::windows::accept(handle, cancelled) {
+                Ok(stream_handle) => {
+                    crate::socket::set_controlling_pid(stream_handle, self_pid);
+                    IoResult::OkHandle(stream_handle)
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => IoResult::Closed,
+                Err(e) => IoResult::Err(e),
+            }
+        }))
+    }
+
+    #[cfg(not(any(mio_supported, windows)))]
     {
         use crate::process::IoResult;
         submit_io_and_wait(ctx, Box::new(move || {
@@ -613,6 +625,20 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
     #[cfg(mio_supported)]
     let self_pid = if !ctx.is_null() { unsafe { (*ctx).pid } } else { crate::process::ProcessId::new(0) };
 
+    #[cfg(windows)]
+    {
+        // Missing at call time is enoent; a socket closed after submission
+        // must wake the pending receive with closed instead.
+        let Some(packet) = crate::socket::with_entry_opts(handle, |opts| opts.packet) else {
+            return socket_error(ctx, crate::atom_table::ATOM_ENOENT);
+        };
+        let packet = if length == 0 { packet } else { PacketMode::Raw };
+        submit_io_and_wait(ctx, Box::new(move || {
+            crate::socket::windows::recv_passive(handle, length, packet, deadline, poll_only)
+        }))
+    }
+
+    #[cfg(not(windows))]
     if length == 0
         && crate::socket::with_entry_opts(handle, |opts| opts.packet) == Some(PacketMode::Line)
     {
@@ -638,13 +664,14 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
         }));
     }
 
-    #[cfg(not(mio_supported))]
+    #[cfg(not(any(mio_supported, windows)))]
     if let Some(deadline) = deadline {
         return submit_io_and_wait(ctx, Box::new(move || {
             crate::socket::recv_with_deadline(handle, length, deadline, poll_only)
         }));
     }
 
+    #[cfg(not(windows))]
     if length > 0 {
         let len = length;
 
@@ -839,9 +866,9 @@ unsafe fn deliver_tcp_error_to_self(ctx: *mut ProcessContext, handle: crate::soc
 
 /// inet:setopts/2 — set socket options.
 /// Supports {active, once|true|false}, {packet, line|raw|0}.
-/// When active mode is set to `once` or `true`, spawns an OS thread to
-/// read one packet/line from the socket and deliver it as a
-/// `{tcp, Socket, Data}` message to the controlling process.
+/// Active reads deliver `{tcp, Socket, Data}` to the controlling process.
+/// The Unix reactor and the Windows reader both keep receiving in `true`
+/// mode. The remaining fallback reads only one packet per activation.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_inet_setopts(
     ctx: *mut ProcessContext,
@@ -916,6 +943,26 @@ pub unsafe extern "C" fn nera_rt_inet_setopts(
         }
     }
 
+    #[cfg(windows)]
+    {
+        let pid = if ctx.is_null() { crate::process::ProcessId::new(0) } else { (*ctx).pid };
+        crate::socket::windows::set_options(handle, pid, new_active, new_packet, move |dest, result| {
+            deliver_blocking_tcp(handle, dest, result);
+        });
+        ErlTerm::atom(ATOM_OK).0
+    }
+
+    #[cfg(not(windows))]
+    apply_socket_options(ctx, handle, new_active, new_packet)
+}
+
+#[cfg(not(windows))]
+unsafe fn apply_socket_options(
+    ctx: *mut ProcessContext,
+    handle: crate::socket::SocketHandle,
+    new_active: Option<ActiveMode>,
+    new_packet: Option<PacketMode>,
+) -> u64 {
     // Apply options — combine packet + passive-active into one per-socket lock
     let _need_deregister = if new_packet.is_some() || matches!(new_active, Some(ActiveMode::Passive)) {
         crate::socket::with_entry_opts(handle, |opts| {

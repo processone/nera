@@ -177,6 +177,47 @@ transient dynamic children, map child specs, or other restart strategies.
 Explicit child termination waits for the specified PID to exit. Parent shutdown
 signals all dynamic children before waiting, with the template's shutdown policy.
 
+## Native Windows x64 TCP regression
+
+On Windows x64 with Rust 1.100.0, MSVC 14.44.35207 and Windows SDK
+10.0.26100.0, nine fixtures failed against the unchanged runtime at
+`a0947a2bc169832e2061870492635b7d14218b67`. Killed acceptors exhausted the
+blocking pool and timed out; closing a listener or a raw passive socket did
+not wake its waiters. The active reader stopped after one packet in continuous
+mode, could take bytes needed by the next passive receive, and could strand
+bytes retained by a timed-out receive.
+
+The same compiler linked the updated native runtime archive and passed all
+nine contracts:
+
+| Original fixtures | Observed result with the Windows runtime |
+| --- | --- |
+| `tcp_accept_close`, `tcp_accept_kill`, `tcp_recv_close` | Pending operations report `closed`; killed acceptors leave the listener usable. |
+| `tcp_line_close`, `tcp_line_partial`, `tcp_line_terminator` | Lines keep their terminators and prefixes across mode changes. A complete line arrives before peer close; an unfinished tail does not. |
+| `tcp_reactor`, `tcp_reactor_stress` | The public socket and mailbox assertions pass on the blocking backend; this does not exercise the Unix reactor. |
+| `tcp_recv_timeout_active` | Both active modes recover all 16,384 retained raw bytes; retained whole and split lines arrive in order. |
+
+Reproduce from an x64 Visual Studio developer shell:
+
+```powershell
+cargo test --locked -p nera-runtime --lib windows_passive_
+cargo build --release --locked -p nera-runtime
+cargo build --release --locked -p nera
+python scripts/test-windows-smoke.py target/release/nera.exe
+target/release/nera.exe test 'tcp_*' -j 1 --timeout 30
+```
+
+The runtime tests also check that the first zero-timeout passive raw read
+can recover a prefix already received in active line mode and that receive
+deadlines hold when another passive read owns the socket.
+
+The smoke script printed every TCP completion marker. The `tcp_*` run passed
+20 fixtures with no failures and one existing skip (`tcp_recv_fin`, run
+separately by the Unix reactor gate). The four edited fixtures completed ten
+consecutive executions apiece. The bounded blocking pool and per-socket active
+reader threads are still Windows backend limits; this is not evidence for
+reactor scalability, the full Windows suite, or a release ZIP.
+
 ## Active TCP line close regression
 
 `tests/tcp_line_close.erl` compares the Erlang mailbox messages when a peer
