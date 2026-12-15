@@ -664,8 +664,7 @@ impl<'a> TermCopier<'a> {
                     std::ptr::copy_nonoverlapping(src_header_ptr, new_ptr, total);
                 }
 
-                // Clone the backing Arc (atomic refcount increment)
-                // and register in the target heap's ownership list.
+                // Anchor the raw pointer in the target before the source can release it.
                 let raw_arc_ptr = unsafe {
                     *src_header_ptr.add(REFC_BINARY_PTR_WORD_INDEX)
                 };
@@ -1302,7 +1301,6 @@ mod tests {
         drop(src);
         let mut target = ProcessHeap::new();
         let result = frag.copy_to_heap(&mut target);
-        // The approved process-heap ownership rule also applies to the inline delivery path.
         assert_eq!(backing.strong_count(), 1);
         // SAFETY: delivery allocated both descriptors in the live target heap.
         unsafe {

@@ -768,10 +768,9 @@ impl ErlTerm {
     /// stored in the descriptor and applying the byte offset.
     ///
     /// # Safety
-    /// The backing `Arc<BinaryData>` must still be alive (i.e. the owning
-    /// process's `refc_binaries` list has not been dropped). The descriptor
-    /// must be live and unmoved, its window in bounds, and the bytes immutable
-    /// for the entire returned borrow.
+    /// A process heap, message fragment or other owner must retain the backing
+    /// `Arc<BinaryData>` for the entire returned borrow. The descriptor must be
+    /// live and unmoved, its window in bounds, and its bytes immutable.
     #[inline]
     pub unsafe fn refc_binary_bytes(&self) -> Option<&[u8]> {
         if !self.is_refc_binary() {

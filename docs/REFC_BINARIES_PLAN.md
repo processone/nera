@@ -29,8 +29,10 @@ heap and refc binaries.  All FFI functions use the unified accessor.
 `RefcBinaryBacking` struct.  The actual implementation uses `Arc<BinaryData>`
 — Rust's `Arc` provides the same atomic reference counting with less
 unsafe code.  On-heap descriptors store `Arc::as_ptr()` as the raw pointer
-word; `refc_binaries: Vec<Arc<BinaryData>>` on `ProcessHeap` anchors
-ownership so the bump arena's lack of `Drop` doesn't leak backing data.
+word. Each process heap and allocation-only message fragment keeps one
+`Arc<BinaryData>` per backing address. Descriptors with equal byte contents
+but different backing allocations have separate owners. The bump arena does
+not run `Drop` on descriptors, so backing ownership lives outside the arena.
 
 **2026-10-11 layout update:** `BinaryData` owns the Vec and adds a
 `#[repr(C)]` data-pointer prefix. Generated code reads this explicit prefix
@@ -63,124 +65,51 @@ promote path.  I/O results and message receive use
 
 ### 2.1  Message passing (`message.rs`) ✅
 
-`deep_copy_term()` clones the `Arc` (atomic refcount increment) and calls
-`alloc_refc_binary_from_arc()` on the target heap.  No data bytes copied.
+Copying a refc descriptor shares its backing without copying the bytes. A
+heap-backed message retains those backings while in flight. Adoption moves
+its storage, merges owners and legacy counts by address, and transfers the
+fragment's descriptor pressure. Inline and simple tuple delivery instead
+register their refc descriptors with the receiving process heap.
 
 ### 2.2  Garbage collection (`heap.rs`) ✅
 
-Implemented via option 1 (tracking list): `refc_binaries: Vec<Arc<BinaryData>>`
-on `ProcessHeap`.  After the copy phase, `retain()` drops Arcs whose raw
-pointer was not seen in a live descriptor (`live_refc_ptrs: HashSet<u64>`).
-Dropped Arcs decrement their strong count; last reference frees the backing.
+Minor GC retains backings seen in newly promoted descriptors and backings
+already associated with the old generation, since it skips old containers.
+Major GC traces both generations and drops owners absent from that trace.
+If it copies a binary projected from a borrowed ETS snapshot, it retains any
+missing backing and counts one legacy entry before releasing the snapshot.
+It does not add a legacy entry for a backing the process already owns.
 
 ### 2.3  Process exit cleanup ✅
 
-`ProcessHeap::drop` (via `refc_binaries` Vec drop) decrements all Arcs.
-Process destruction at the 4 exit points drops the heap, cleaning up
-automatically.
+Dropping the process heap releases its retained handles. The last handle
+across heaps, fragments and other owners frees the backing.
 
 ---
 
 ## Phase 2.5 — Binary virtual heap for GC triggering ✅ DONE
 
-**Status:** implemented.
+Binary pressure is a descriptor accounting estimate, not the byte size of
+binary data. The descriptor charge is 80 bytes and the threshold starts at
+256 KiB. One charge applies to each descriptor allocation or copy, even when
+its backing already has an owner. Fragment adoption adds the fragment's
+accumulated pressure to the receiving heap.
 
-**Why:** The current GC trigger only considers on-heap allocation:
+GC triggers when `binary_vheap_size >= binary_vheap_threshold`, in addition
+to the other heap triggers. Binary pressure alone does not choose a major GC.
+After a collection:
 
-```rust
-pub fn needs_gc(&self) -> bool {
-    self.bytes_allocated >= self.gc_threshold  // on-heap bytes only
-}
-```
+- Live pressure is 80 bytes per retained backing address.
+- The next threshold is the greater of 256 KiB and twice the 80-byte charge
+  for the sum of the survivors' legacy entries.
 
-A 3-word refc descriptor is 24 bytes on-heap, but it may reference
-megabytes of off-heap data via `Arc<BinaryData>`.  A process receiving 100K
-messages each containing a 10 KB binary accumulates ~24 bytes × 100K =
-2.4 MB of descriptors (under the 256 KB default threshold after a few GC
-cycles that double it) plus ~1 GB of off-heap data.  GC doesn't trigger
-often enough to sweep stale Arcs, causing unbounded accumulation.
+The legacy multiplicity counts how many handles the previous owner list would
+have retained for a backing. It includes entries for unreachable descriptors
+as long as that backing survives. This preserves the threshold without
+keeping those redundant handles or scanning them during collection.
 
-BEAM solves this with a "binary virtual heap" — a counter that tracks the
-total byte-size of off-heap binaries owned by the process and contributes
-to the GC trigger threshold.
-
-**Measured impact:** `bench_binary_send` (100K messages × 10 KB binary)
-shows ~34 ms overhead and ~9 MB extra RSS from descriptor/Arc accumulation
-and slow `retain()` sweeps.
-
-### 2.5.1  New fields on `ProcessHeap`
-
-```rust
-pub struct ProcessHeap {
-    // ... existing fields ...
-
-    /// Sum of byte-lengths of all refc binaries currently tracked by this
-    /// process (in `refc_binaries`).  Approximates off-heap memory pressure.
-    binary_vheap_size: usize,
-
-    /// GC triggers when `binary_vheap_size >= binary_vheap_threshold`.
-    binary_vheap_threshold: usize,
-}
-```
-
-Default `binary_vheap_threshold`: match BEAM's initial value of
-`BIN_VH_MIN_SIZE` (32K words = 256 KB on 64-bit).  Same ballpark as the
-on-heap threshold.
-
-### 2.5.2  Accounting — increment on allocation
-
-In `alloc_refc_binary_from_arc()`, after pushing the Arc:
-
-```rust
-self.binary_vheap_size += data.len();  // data: &Arc<BinaryData>
-```
-
-This covers all entry points: `alloc_binary_auto()` (construction),
-`deep_copy_term()` (message receive), and direct I/O results.
-
-### 2.5.3  Trigger — extend `needs_gc()`
-
-```rust
-pub fn needs_gc(&self) -> bool {
-    self.bytes_allocated >= self.gc_threshold
-        || self.binary_vheap_size >= self.binary_vheap_threshold
-}
-```
-
-### 2.5.4  Reset — after GC sweep
-
-At the end of `collect()`, after `retain()` sweeps stale Arcs:
-
-```rust
-// Recalculate binary_vheap_size from surviving Arcs.
-self.binary_vheap_size = self.refc_binaries.iter().map(|a| a.len()).sum();
-
-// Grow threshold: same doubling heuristic as on-heap.
-self.binary_vheap_threshold =
-    std::cmp::max(self.binary_vheap_size * 2, DEFAULT_BINARY_VHEAP_THRESHOLD);
-```
-
-This ensures the threshold adapts: processes that legitimately hold many
-large binaries get a higher threshold (fewer unnecessary GCs), while
-processes that were just accumulating stale descriptors get collected
-promptly.
-
-### 2.5.5  Files changed
-
-| File      | Change                                                                                             |
-|-----------|----------------------------------------------------------------------------------------------------|
-| `heap.rs` | Add fields, update `alloc_refc_binary_from_arc`, `needs_gc`, `collect`                             |
-| —         | No changes needed in `message.rs` — it calls `alloc_refc_binary_from_arc` which handles accounting |
-
-### 2.5.6  Tests
-
-| Test                               | Location  | What it validates                                               |
-|------------------------------------|-----------|-----------------------------------------------------------------|
-| `binary_vheap_triggers_gc`         | `heap.rs` | Accumulating refc binaries triggers GC before on-heap threshold |
-| `binary_vheap_threshold_grows`     | `heap.rs` | After GC with many surviving binaries, threshold doubles        |
-| `binary_vheap_shrinks_after_sweep` | `heap.rs` | After GC drops stale binaries, vheap_size decreases             |
-
-End-to-end: re-run `bench_binary_send` and verify RSS reduction.
+The runtime tests cover exact pressure boundaries, promoted slices, fragment
+adoption and binary projections from released ETS snapshots.
 
 ---
 
@@ -205,9 +134,10 @@ Create a new 3-word descriptor with:
 - Same `refc_ptr` as the source.
 - `byte_offset = source.offset + extraction_offset`.
 - `byte_len` (in header) = sub-range length.
-- Increment refcount.
+- Register the raw backing pointer with the heap, charging one descriptor
+  without retaining an extra Arc when that backing already has an owner.
 
-This is O(1) regardless of binary size.
+No data bytes are copied, regardless of binary size.
 
 ### 3.3  `binary_bytes_raw()` for sub-binaries
 
@@ -360,7 +290,7 @@ When `idle_ticks >= IDLE_COMPACT_THRESHOLD` (e.g., 10 ticks) **and**
 | Refcount type             | `Arc<BinaryData>` (was `AtomicU64`) | Same atomic refcount; less unsafe code, Rust-idiomatic      |
 | Backing allocation        | `Arc::new(BinaryData::new(bytes))`              | Simple, correct; custom allocator can come later            |
 | Build buffer              | Promote-after-build              | Simpler than mutable refc during construction               |
-| GC tracking               | Per-process `Vec<Arc<BinaryData>>`  | O(refc count) not O(heap size); `retain()` for sweep        |
+| GC tracking               | One `Arc<BinaryData>` per backing address | Sweeps visit distinct backings, not duplicate handles |
 | Sub-binary representation | Same 3-word descriptor + offset  | Reuses existing reserved layout                             |
 | Mutability                | Backing immutable after creation | Erlang binaries are immutable; `put_*` only on build buffer |
-| Binary virtual heap       | Counter + threshold (BEAM model) | GC triggers on off-heap pressure, not just on-heap size     |
+| Binary virtual heap       | Descriptor charges, distinct live pressure and legacy multiplicities | Preserves trigger policy independently of owner count |

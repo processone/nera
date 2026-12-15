@@ -656,6 +656,11 @@ impl ProcessHeap {
     }
 
     #[cfg(test)]
+    pub(crate) fn binary_vheap_threshold(&self) -> usize {
+        self.binary_vheap_threshold
+    }
+
+    #[cfg(test)]
     pub(crate) fn borrowed_heap_count(&self) -> usize {
         self.borrowed_heaps.len()
     }
@@ -1508,7 +1513,6 @@ mod tests {
 
     #[test]
     fn fragment_adoption_merges_legacy_entries_for_an_already_owned_backing() {
-        // The approved fragment transfer must move both owners and legacy pressure.
         let mut sender = ProcessHeap::new();
         let mut receiver = ProcessHeap::new();
         let bytes: Vec<u8> = (0..200).collect();
@@ -2348,7 +2352,6 @@ mod tests {
 
     #[test]
     fn gc_preserves_multiple_descriptors_sharing_one_arc() {
-        // The approved one-owner policy must preserve distinct slice windows.
         let mut heap = ProcessHeap::new();
         let bytes: Vec<u8> = (0..200).collect();
         let arc = Arc::new(BinaryData::new(bytes.clone()));
@@ -2467,7 +2470,6 @@ mod tests {
 
     #[test]
     fn binary_vheap_dedup_same_arc() {
-        // Keep the approved binary GC trigger and reset even when many slices share an owner.
         let mut heap = ProcessHeap::new();
         let bytes: Vec<u8> = (0..200).collect();
         let shared = Arc::new(BinaryData::new(bytes.clone()));
