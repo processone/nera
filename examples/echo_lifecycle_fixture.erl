@@ -34,11 +34,14 @@ loop(State) ->
         {echo, _, {started, Acceptor, Owner}} ->
             io:format("started~n", []),
             loop(State#{acceptor => Acceptor, owner => Owner});
-        {echo, _, {worker, _, _}} when is_map_key(stop_started, State) ->
-            erlang:error(accepted_after_local_stop);
-        {echo, _, {worker, Worker, Sock}} ->
-            io:format("worker~n", []),
-            loop(State#{worker => Worker, socket => Sock, phase => reading, bytes => 0});
+        {echo, Server, {worker, Worker, Sock}} ->
+            #{server := Server} = State,
+            case State of
+                #{late_workers := Count} -> loop(State#{late_workers := Count + 1});
+                _ ->
+                    io:format("worker~n", []),
+                    loop(State#{worker => Worker, socket => Sock, phase => reading, bytes => 0})
+            end;
         {echo, _, {sending, Worker, Bytes}} ->
             case State of
                 #{worker := Worker, bytes := Total} ->
@@ -52,7 +55,7 @@ loop(State) ->
             end;
         {echo, _, {stopping, Started}} ->
             io:format("stopping ~p ~p~n", [maps:get(phase, State), maps:get(bytes, State)]),
-            loop(State#{stop_started => Started});
+            loop(State#{stop_started => Started, late_workers => 0});
         {echo, _, {stopped, Result}} -> loop(State#{result => Result});
         {resume_expired_owner, Owner, Sock} ->
             {messages, Queued} = process_info(Owner, messages),
@@ -73,7 +76,9 @@ loop(State) ->
                             Other -> {Other, none}
                         end,
                     verify_no_late_close(State),
-                    io:format("server_down ~p ~p ~p ~p~n", [Reason, Result, Elapsed, Cutoff]),
+                    %% Stopping, worker events, and DOWN are ordered signals from the same server.
+                    LateWorkers = maps:get(late_workers, State, 0),
+                    io:format("server_down ~p ~p ~p ~p ~p~n", [Reason, Result, Elapsed, Cutoff, LateWorkers]),
                     loop(#{});
                 #{worker := Pid, worker_ref := Ref} ->
                     io:format("worker_down ~p~n", [Reason]),
