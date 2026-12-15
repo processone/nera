@@ -2698,7 +2698,7 @@ mod materialize_bits_tests {
         let mut source = crate::heap::ProcessHeap::new();
         let binary = source.alloc_binary_auto(&[0xa5;2048]);
         let mut target = crate::heap::ProcessHeap::new_with_capacity(4096);
-        target.alloc_binary_auto(&[0;65]); // Reserve the binary-owner vector before counting.
+        target.alloc_binary_auto(&[0;65]); // Exclude the owner table’s first allocation from the measurement.
         let mut ctx = ProcessContext::new(crate::process::ProcessId::new(1));
         ctx.heap_ptr = &mut target;
         let allocated = tikv_jemalloc_ctl::thread::allocatedp::read().unwrap();

@@ -2958,7 +2958,17 @@ mod tests {
 
     #[test]
     fn projected_ets_binary_keeps_backing_after_full_gc() {
-        let (id, _) = make_test_table("projected_binary_full_gc");
+        check_projected_binary_owner_after_full_gc(false, 262_240);
+    }
+
+    #[test]
+    fn projected_ets_binary_already_owned_does_not_add_legacy_pressure() {
+        check_projected_binary_owner_after_full_gc(true, 262_144);
+    }
+
+    fn check_projected_binary_owner_after_full_gc(already_owned: bool, expected_threshold: usize) {
+        let name = if already_owned { "owned_projection_full_gc" } else { "new_projection_full_gc" };
+        let (id, _) = make_test_table(name);
         let table = ErlTerm::small_int(id as i64);
         let key = ErlTerm::small_int(7);
         let mut source = ProcessHeap::new();
@@ -2966,11 +2976,12 @@ mod tests {
         let binary = source.alloc_binary_auto(&bytes);
         let nested = source.alloc_tuple(&[binary]);
         let row = source.alloc_tuple(&[key, nested]);
-        // SAFETY: both heaps own the inputs used below; lookup retains the ETS storage.
+        // SAFETY: source owns the complete initialized row during insertion.
         unsafe { ets_insert(table, row) }.unwrap();
         let mut receiver = ProcessHeap::new();
+        // SAFETY: the live table owns the row and lookup registers its snapshot with receiver.
         let lookup = unsafe { ets_lookup(table, key, &mut receiver) };
-        let (projected, backing) = unsafe {
+        let (projected, owner) = unsafe {
             let found = (*lookup.as_cons_ptr().unwrap()).head.as_boxed_ptr().unwrap();
             let wrapper = ErlTerm(*found.add(2));
             assert!(wrapper.is_external());
@@ -2978,23 +2989,38 @@ mod tests {
             assert!(term.is_refc_binary());
             assert!(!term.is_external());
             let ptr = *term.as_boxed_ptr().unwrap().add(crate::term::REFC_BINARY_PTR_WORD_INDEX);
-            let owner = crate::heap::clone_arc_from_raw(ptr);
-            (term, Arc::downgrade(&owner))
+            (term, crate::heap::clone_arc_from_raw(ptr))
         };
+        let backing = Arc::downgrade(&owner);
+        if already_owned {
+            receiver.alloc_refc_binary_from_arc(owner, 0, bytes.len());
+        } else {
+            drop(owner);
+        }
         assert!(ets_delete_table(table));
         drop(source);
 
-        let mut roots = [projected, ErlTerm::small_int(-7)];
-        // SAFETY: the receiver retains the lookup storage and only these roots stay live.
+        // 1,638 surviving entries put 2 × 80 × 1,638 just below the floor.
+        // A newly imported backing adds one entry; an already-owned one adds none.
+        let other_backing = Arc::new(BinaryData::new(b"GET /offers HTTP/1.1\r\n".repeat(8)));
+        let mut other = ErlTerm::nil();
+        for _ in 0..(1_638 - usize::from(already_owned)) {
+            other = receiver.alloc_refc_binary_from_arc(other_backing.clone(), 0, other_backing.len());
+        }
+        drop(other_backing);
+        let mut roots = [projected, other];
+        // SAFETY: receiver retains the lookup snapshot and the second root's backing.
         unsafe { receiver.collect_full(&mut roots) };
-        assert!(backing.upgrade().is_some(), "collection dropped live binary backing");
         assert_eq!(receiver.borrowed_heap_count(), 0);
-        assert_eq!(receiver.refc_binary_count(), 1);
+        assert_eq!(backing.strong_count(), 1, "only the receiver should own the copied backing");
+        assert_eq!(receiver.refc_binary_count(), 2);
+        assert_eq!(receiver.binary_vheap_threshold(), expected_threshold);
+        // SAFETY: full GC updated the root and the receiver owns the backing.
         assert_eq!(unsafe { roots[0].borrow(&receiver) }.binary_bytes(), Some(bytes.as_slice()));
 
-        // SAFETY: only the immediate root is needed after this collection.
+        // SAFETY: only the other binary is needed after this collection.
         unsafe { receiver.collect_full(&mut roots[1..]) };
-        assert!(backing.upgrade().is_none(), "collection kept dead binary backing");
+        assert_eq!(backing.strong_count(), 0, "collection kept dead binary backing");
     }
 
     #[test]
