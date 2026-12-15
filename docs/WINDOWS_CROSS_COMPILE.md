@@ -41,7 +41,7 @@ In that Bash shell, run:
 ```bash
 export PATH="$(cygpath -u "$NERA_MSVC_BIN"):$PATH:/usr/bin"
 command -v link.exe   # should resolve to the Visual Studio x64 linker
-! command -v 7z &&
+command -v powershell && ! command -v 7z &&
     bash scripts/dist.sh --version 0.1.1 --target x86_64-pc-windows-msvc &&
     python scripts/test-dist.py dist/nera-0.1.1-x86_64-pc-windows-msvc.zip
 ```
