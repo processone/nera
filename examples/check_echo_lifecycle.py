@@ -113,24 +113,26 @@ def probe_listener(sock):
     try:
         sock.connect(("127.0.0.1", 4000))
     except ConnectionRefusedError:
-        return "refused"
+        return "refused", False
     except ConnectionResetError:
-        return "reset"
+        return "reset", False
     try:
         sock.sendall(b"post-stop connection must not echo\x00")
-    except (ConnectionResetError, BrokenPipeError):
-        # A failed write does not prove that the peer sent no bytes.
+    except ConnectionResetError:
+        return "connected", True
+    except BrokenPipeError:
         pass
-    return "connected"
+    return "connected", False
 
 
-def probe_no_output(sock):
+def probe_no_output(sock, write_reset):
     try:
         reply = sock.recv(1)
     except ConnectionResetError:
         return "reset"
     require(reply == b"", "stopping service produced output on a new socket")
-    return "eof"
+    # The write may already have consumed the reset, leaving recv to report EOF.
+    return "reset" if write_reset else "eof"
 
 
 def pressure(driver, sock):
@@ -255,7 +257,7 @@ def stop_batch(driver, engine, trials, baseline, case):
                     "stop did not see the expected I/O phase with admitted output")
             if case == "warm_read_drain":
                 sock.sendall(b"input past the local stop must not echo\x00")
-            first_probe = probe_listener(stop_probe)
+            first_probe, write_reset = probe_listener(stop_probe)
             first_probes[first_probe] += 1
             require(idle.recv(1) == b"", "pending read did not wake on stop")
             if result == "drained":
@@ -285,7 +287,7 @@ def stop_batch(driver, engine, trials, baseline, case):
             first_bind_busy += bool(busy)
             rebind_times.append(elapsed)
             if first_probe == "connected":
-                connected_probes[probe_no_output(stop_probe)] += 1
+                connected_probes[probe_no_output(stop_probe, write_reset)] += 1
         driver.call("stop", "stopping")
         driver.finish_stop("drained")
         driver.returned_to(baseline)
