@@ -1,9 +1,8 @@
 //! Record default variables are semantic errors in both CLI entry points,
 //! even for an unused record and when warnings are suppressed.
 
-use std::process::Command;
-
-const NERA: &str = env!("CARGO_BIN_EXE_nera");
+mod support;
+use support::plain_nera;
 
 #[test]
 fn check_and_build_reject_record_default_variables() {
@@ -16,7 +15,7 @@ fn check_and_build_reject_record_default_variables() {
         std::fs::write(tmp.path().join("record_default.erl"), source).unwrap();
         for command in ["check", "build"] {
             for suppress_warnings in [false, true] {
-                let mut cmd = Command::new(NERA);
+                let mut cmd = plain_nera();
                 cmd.current_dir(tmp.path())
                     .args([command, "record_default.erl", "--no-stdlib"]);
                 if command == "build" {

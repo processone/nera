@@ -24,14 +24,17 @@ All notable milestones for the nera project are documented in this file.
   already admitted before cleanup remains available to the final poll.
 
 - Source builds on Windows x86-64 can link small Nera programs with the Visual
-  Studio MSVC linker. CI runs a bounded native smoke, including passive TCP
-  line-reader close. No Windows release archive is included.
+  Studio MSVC linker. CI runs the locked Rust workspace suite and a bounded
+  native smoke, including passive TCP line-reader close. No Windows release
+  archive is included.
 - Local Windows x86-64 MSVC ZIP builds from Git Bash work without 7-Zip by
   using Windows PowerShell to create the archive.
 - On Windows, closing a TCP socket completes a waiting passive line read with
   `{error, closed}`, even when the peer leaves its end open.
 - On Windows, `nera deps get` links local path dependencies with directory
   junctions on NTFS. Developer Mode and administrator rights are not required.
+- The formatter normalizes preprocessor directives after comments in CRLF files,
+  just as it does in LF files.
 
 ## 0.1.1 — experimental maintenance candidate
 

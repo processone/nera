@@ -44,15 +44,21 @@ class ChangeMapTest(unittest.TestCase):
 
     def test_pr2_has_a_file_no_rule_names_so_everything_runs(self):
         self.assertEqual(selected(PR2), set(changes.JOBS))
-        # Without that script the rest is documentation, benchmarks and examples.
-        self.assertEqual(selected([f for f in PR2 if f != "scripts/test-cowlib-demo.py"]), set())
+        self.assertEqual(selected([f for f in PR2 if f != "scripts/test-cowlib-demo.py"]), {"windows"})
 
     def test_pr3_runs_only_the_plugin_and_packaging_jobs(self):
         self.assertEqual(selected(PR3), {"vscode", "jetbrains", "packaging"})
 
     def test_docs_only_starts_no_job(self):
-        self.assertEqual(selected(["docs/X.md", "README.md", "tests/README.md",
-                                   "editors/emacs-nera/nera.el", "demo/a.erl"]), set())
+        self.assertEqual(selected(["docs/RELEASE.md", "README.md", "tests/README.md",
+                                   "editors/emacs-nera/nera.el"]), set())
+
+    def test_windows_runs_on_formatter_inputs_in_sample_trees(self):
+        # The workspace formatter sweeps tracked Erlang files even in sample trees.
+        for path in ("benchmarks/cowlib_bench.erl", "demo/editors/vscode/src/greeter.erl",
+                     "docs/baselines/2026-10-10/formatter_guard_probe.erl", "examples/bif_test.erl"):
+            with self.subTest(path=path):
+                self.assertEqual(selected([path]), {"windows"})
 
     def test_formatter_crate_runs_rust_and_windows_checks(self):
         self.assertEqual(selected(["crates/nera-fmt/src/lib.rs"]), {"rust", "windows"})
@@ -62,10 +68,10 @@ class ChangeMapTest(unittest.TestCase):
                          {"rust", "build", "e2e", "cowlib", "thoas", "poolboy", "cross", "windows"})
         self.assertEqual(selected(["Cargo.lock"]), selected(["erlang/stdlib/lists.erl"]))
 
-    def test_test_sources_run_rust_build_and_e2e(self):
-        want = {"rust", "build", "e2e"}
-        self.assertEqual(selected(["tests/guard_basic.erl"]), want)
-        self.assertEqual(selected(["tests/include/helpers.hrl"]), want)
+    def test_erlang_fixture_used_by_rust_runs_windows_as_well(self):
+        self.assertEqual(selected(["tests/type_spec_attrs.erl"]),
+                         {"rust", "build", "e2e", "windows"})
+        self.assertEqual(selected(["tests/include/test_record.hrl"]), {"rust", "build", "e2e"})
 
     def test_each_integration_suite_runs_with_the_build(self):
         self.assertEqual(selected(["tests/integration/cowlib/runner.py"]), {"build", "cowlib"})
@@ -87,10 +93,9 @@ class ChangeMapTest(unittest.TestCase):
         for path in (".github/workflows/windows-smoke.yml", "scripts/test-windows-smoke.py",
                      "tests/integration/windows/windows_smoke.erl", "scripts/windows-tcp-fixtures.txt"):
             self.assertEqual(selected([path]), {"windows"}, path)
-        for name in ("tcp_recv_line", "tcp_accept_kill", "tcp_recv_timeout_active"):
+        for name in ("tcp_recv_line", "tcp_accept_kill", "tcp_recv_timeout_active", "tcp_recv_fin"):
             self.assertEqual(selected([f"tests/{name}.erl"]),
                              {"rust", "build", "e2e", "windows"}, name)
-        self.assertEqual(selected(["tests/tcp_recv_fin.erl"]), {"rust", "build", "e2e"})
 
     def test_each_plugin_runs_alone(self):
         self.assertEqual(selected(["editors/vscode-nera/src/extension.ts"]), {"vscode"})

@@ -219,7 +219,8 @@ pull request changes need them:
    system, `nera test --shard K/3`, each with `-j 1`), **Cowlib**, **Thoas**,
    **Poolboy**, **Integration (macOS)** and **Cross-compile**
    use that compiler. Cross-compile also inspects Windows COFF objects on macOS.
-   **Windows native smoke** builds its own MSVC compiler and runtime; see the
+   **Windows native smoke** runs Clippy and the full locked Rust workspace suite
+   on MSVC, then builds and smoke-tests its own compiler and runtime; see the
    [Windows instructions](docs/WINDOWS_CROSS_COMPILE.md) to reproduce it.
    **Formatter checks against OTP's parser** runs with
    Rust checks: it installs Erlang/OTP and reruns the `nera-fmt` tests with
@@ -230,14 +231,16 @@ pull request changes need them:
 
 A task branch (`inf/**`) runs a separate light check, `.github/workflows/branch-check.yml`,
 on each push to it. It uses the same change map against `main` and runs the
-Linux x86_64 Rust checks (clippy and `cargo test --locked`) and Windows native
-smoke when the branch's files need them. The end-to-end, cross-compile, Cowlib,
-Thoas, Poolboy, macOS and packaging jobs still run on the batch pull request.
+Linux x86_64 Rust checks (clippy and `cargo test --locked`) and the same Windows
+Rust suite and native smoke when the branch's files need them. The end-to-end,
+cross-compile, Cowlib, Thoas, Poolboy, macOS and packaging jobs still run on the
+batch pull request.
 
 Documentation, examples and benchmarks start no job beyond the change map and
-CI result. A file that no rule names, and any change to `ci.yml`, the change
-map or its tests, starts every job; so does every push to `main` and every
-manual start. The release target file and the **Release milestone** workflow
+CI result, except that every tracked `.erl` file selects Windows because the
+Rust suite formats those files. A file that no rule names, and any change to
+`ci.yml`, the change map or its tests, starts every job; so does every push to
+`main` and every manual start. The release target file and the **Release milestone** workflow
 are the exception: they start nothing. When you add a new kind of file or job, add its rule to
 `scripts/ci/changes.py` and a case to its test.
 
