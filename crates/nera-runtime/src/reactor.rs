@@ -108,10 +108,6 @@ pub enum PendingOp {
 }
 
 impl PendingOp {
-    fn completes_on_close(&self) -> bool {
-        matches!(self, Self::Accept { .. } | Self::Recv { kind: ReceiveKind::Available | ReceiveKind::Line, .. })
-    }
-
     fn deadline(&self) -> Option<Instant> {
         match self {
             Self::Recv { deadline, .. } => *deadline,
@@ -536,31 +532,15 @@ impl IoReactor {
                 // Don't insert into pending — the fd isn't registered with
                 // the poll, so we'd never get an event.  Wake the process
                 // with an error so it doesn't hang in IO_WAIT forever.
-                let pid = op.pid();
-                let closed = match &op {
-                    PendingOp::Accept { .. } => crate::socket::get_listener(handle).is_err(),
-                    PendingOp::Recv { kind: ReceiveKind::Available | ReceiveKind::Line, .. } => {
-                        crate::socket::get_entry(handle).is_none()
-                    }
-                    _ => false,
-                };
-                let result = if closed {
-                    IoResult::Closed
-                } else {
-                    IoResult::Err(io::Error::new(e.kind(), format!("reactor register: {}", e)))
-                };
-                wake_process_with_result(pid, result);
+                let result = Self::local_close_result(
+                    handle,
+                    IoResult::Err(io::Error::new(e.kind(), format!("reactor register: {}", e))),
+                );
+                wake_process_with_result(op.pid(), result);
                 return;
             }
         } else {
-            // No fd available (socket already closed?). Don't register.
-            let pid = op.pid();
-            let result = if op.completes_on_close() {
-                IoResult::Closed
-            } else {
-                IoResult::Err(io::Error::new(io::ErrorKind::NotFound, "socket fd not found"))
-            };
-            wake_process_with_result(pid, result);
+            wake_process_with_result(op.pid(), IoResult::Closed);
             return;
         }
 
@@ -607,9 +587,7 @@ impl IoReactor {
         for tok in to_remove {
             let op = self.pending.remove(&tok).expect("pending socket operation");
             PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
-            if op.completes_on_close() {
-                wake_process_with_result(op.pid(), IoResult::Closed);
-            }
+            wake_process_with_result(op.pid(), IoResult::Closed);
         }
 
         // Every queued acceptor must complete as well as the registered head.
@@ -788,9 +766,7 @@ impl IoReactor {
     fn handle_recv(&mut self, token: Token) {
         let Some(PendingOp::Recv { pid, stream_handle, kind, mut buf, deadline }) = self.pending.remove(&token) else { return };
         if let Some(result) = crate::socket::try_receive(stream_handle, kind, &mut buf, deadline, false, ReadPath::Reactor) {
-            PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
-            self.deregister_fd(stream_handle);
-            wake_process_with_result(pid, result);
+            self.finish_stream_op(pid, stream_handle, result);
         } else {
             self.pending.insert(token, PendingOp::Recv { pid, stream_handle, kind, buf, deadline });
         }
@@ -799,11 +775,30 @@ impl IoReactor {
     fn handle_send(&mut self, token: Token) {
         let Some(PendingOp::Send { pid, stream_handle, buf, mut offset }) = self.pending.remove(&token) else { return };
         if let Some(result) = crate::socket::drive_send(stream_handle, &buf, &mut offset, crate::socket::tcp::WritePath::Reactor) {
-            PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
-            self.deregister_fd(stream_handle);
-            wake_process_with_result(pid, result);
+            self.finish_stream_op(pid, stream_handle, result);
         } else {
             self.pending.insert(token, PendingOp::Send { pid, stream_handle, buf, offset });
+        }
+    }
+
+    fn finish_stream_op(
+        &mut self,
+        pid: ProcessId,
+        handle: crate::socket::SocketHandle,
+        result: IoResult,
+    ) {
+        PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
+        self.deregister_fd(handle);
+        wake_process_with_result(pid, Self::local_close_result(handle, result));
+    }
+
+    fn local_close_result(handle: crate::socket::SocketHandle, result: IoResult) -> IoResult {
+        // Shutdown can produce readiness before the close command arrives.
+        // A removed handle distinguishes local close from an error on a live socket.
+        if matches!(result, IoResult::Err(_)) && crate::socket::get_entry(handle).is_none() {
+            IoResult::Closed
+        } else {
+            result
         }
     }
 

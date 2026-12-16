@@ -729,17 +729,6 @@ pub(crate) fn get_stream(stream_handle: SocketHandle) -> io::Result<Arc<TcpStrea
     }
 }
 
-/// Get an `Arc` clone of a listener socket.
-#[cfg(mio_supported)]
-pub(crate) fn get_listener(handle: SocketHandle) -> io::Result<Arc<TcpListener>> {
-    let entry = get_entry(handle)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not a listener"))?;
-    match &entry.socket {
-        Socket::Listener(l) => Ok(Arc::clone(l)),
-        _ => Err(io::Error::new(io::ErrorKind::NotFound, "not a listener")),
-    }
-}
-
 /// Get the raw file descriptor for a socket handle (for reactor poll registration).
 #[cfg(mio_supported)]
 pub(crate) fn get_raw_fd(handle: SocketHandle) -> Option<std::os::unix::io::RawFd> {

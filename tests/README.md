@@ -82,6 +82,12 @@ and run it separately and require `tcp_recv_fin_ok`. The same fixture runs on
 BEAM with `erlc` and `tcp_recv_fin:test/0`. See the
 [raw passive TCP FIN reproduction](../COMPATIBILITY.md#raw-passive-tcp-peer-fin-regression).
 
+`tcp_local_close` keeps the loopback peer open and closes the local socket
+while another process waits in an exact receive or a backpressured send.
+Each waiter must return `{error, closed}` within two seconds of the close.
+The generic runner skips this Mio-only fixture; Linux and macOS end-to-end jobs
+build it with `-e tcp_local_close:test` and require `tcp_local_close_ok`.
+
 The [Windows smoke script](../scripts/test-windows-smoke.py) runs the
 [listed TCP fixtures](../scripts/windows-tcp-fixtures.txt) with a native
 MSVC compiler. `tcp_accept_kill` waits until eight acceptors are blocked,

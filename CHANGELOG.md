@@ -10,6 +10,8 @@ All notable milestones for the nera project are documented in this file.
 
 - On the non-Windows standard-library TCP backend, closing a listener or
   socket wakes a pending accept or passive raw receive with `{error, closed}`.
+- On the Mio TCP backend, closing a socket locally wakes a pending exact-length
+  receive or backpressured send with `{error, closed}`.
 
 - Compiled MFA spawns copy arguments to the child before scheduling it. This
   keeps monitored stacktraces intact when the caller's heap changes.
