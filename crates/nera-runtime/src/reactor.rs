@@ -496,55 +496,45 @@ impl IoReactor {
             }
         }
 
-        // Other pending operations retain the one-op-per-handle policy.
-        if let Some(&old_token) = self.handle_to_token.get(&handle) {
-            if old_token != token
-                && self.pending.remove(&old_token).is_some() {
-                    PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
-                    self.accept_waiters.remove(handle);
-                }
-        }
-
-        // If this handle has an active-mode registration, remove it.
-        // The process is switching from active mode to passive (e.g., for
-        // gen_tcp:recv during read_data_block). We must remove the active
-        // registration so the new pending-op token gets the events.
-        // Track whether the fd was already registered in mio (for register vs reregister).
-        let had_active_reg = if let Some(active_token) = self.active_handle_to_token.remove(&handle) {
-            if self.active_regs.remove(&active_token).is_some() {
-                PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
-            }
-            true
-        } else {
-            false
-        };
-
-        // Register/reregister the fd with poll via SourceFd.
-        if let Some(fd) = crate::socket::get_raw_fd(handle) {
-            let was_registered = self.handle_to_token.contains_key(&handle) || had_active_reg;
-            let result = if was_registered {
-                self.poll.registry().reregister(&mut SourceFd(&fd), token, interest)
-            } else {
-                self.poll.registry().register(&mut SourceFd(&fd), token, interest)
-            };
-            if let Err(e) = result {
-                eprintln!("reactor: poll register error for handle {}: {}", handle, e);
-                // Don't insert into pending — the fd isn't registered with
-                // the poll, so we'd never get an event.  Wake the process
-                // with an error so it doesn't hang in IO_WAIT forever.
-                let result = Self::local_close_result(
-                    handle,
-                    IoResult::Err(io::Error::new(e.kind(), format!("reactor register: {}", e))),
-                );
-                wake_process_with_result(op.pid(), result);
-                return;
-            }
-        } else {
+        let Some(fd) = crate::socket::get_raw_fd(handle) else {
             wake_process_with_result(op.pid(), IoResult::Closed);
+            return;
+        };
+        let was_registered = self.handle_to_token.contains_key(&handle)
+            || self.active_handle_to_token.contains_key(&handle);
+        let registry = self.poll.registry();
+        let result = if was_registered {
+            registry.reregister(&mut SourceFd(&fd), token, interest)
+        } else {
+            registry.register(&mut SourceFd(&fd), token, interest)
+        };
+        if let Err(e) = result {
+            eprintln!("reactor: poll register error for handle {}: {}", handle, e);
+            let result = Self::local_close_result(
+                handle,
+                IoResult::Err(io::Error::new(e.kind(), format!("reactor register: {}", e))),
+            );
+            wake_process_with_result(op.pid(), result);
             return;
         }
 
-        self.handle_to_token.insert(handle, token);
+        // Close removes the handle before the reactor deregisters the still-live descriptor.
+        // If close won this race, keep the old waiter for that deregistration command.
+        if was_registered && crate::socket::get_entry(handle).is_none() {
+            wake_process_with_result(op.pid(), IoResult::Closed);
+            return;
+        }
+        if let Some(old_token) = self.handle_to_token.insert(handle, token) {
+            if old_token != token && self.pending.remove(&old_token).is_some() {
+                PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
+                self.accept_waiters.remove(handle);
+            }
+        }
+        if let Some(active_token) = self.active_handle_to_token.remove(&handle) {
+            if self.active_regs.remove(&active_token).is_some() {
+                PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
         self.pending.insert(token, op);
         PENDING_COUNT.fetch_add(1, Ordering::Relaxed);
 
@@ -1038,6 +1028,49 @@ mod tests {
         assert_eq!(std::net::TcpListener::bind(address).unwrap_err().kind(), io::ErrorKind::AddrInUse);
         reactor.drain_commands();
         assert!(std::net::TcpListener::bind(address).is_ok());
+    }
+
+    #[test]
+    fn closing_socket_keeps_its_waiter_when_replacement_cannot_register() {
+        if crate::socket::isolate_socket_test(
+            "reactor::tests::closing_socket_keeps_its_waiter_when_replacement_cannot_register",
+        ) {
+            return;
+        }
+        let (handle, mut reactor) = active_registration_fixture();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let socket =
+            crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let (_peer, _) = listener.accept().unwrap();
+        let first = ProcessId::new(1);
+        let receive = |pid| PendingOp::Recv {
+            pid,
+            stream_handle: socket,
+            kind: ReceiveKind::Exact(b"STATUS\r\n".len()),
+            buf: Vec::new(),
+            deadline: None,
+        };
+        handle.register_op(receive(first));
+        reactor.drain_commands();
+        let original = reactor.handle_to_token[&socket];
+        assert_eq!(
+            reactor.pending.get(&original).map(PendingOp::pid),
+            Some(first)
+        );
+
+        // NERA-644: the queued replacement runs after registry removal but before the
+        // deregistration command. Close must still find the original waiter.
+        handle.register_op(receive(ProcessId::new(2)));
+        assert!(crate::socket::remove_mio(socket, Some(&handle)));
+        let mut observed_close = false;
+        reactor.drain_commands_with(|r| {
+            if r.cmd_rx.is_empty() {
+                assert_eq!(r.pending.get(&original).map(PendingOp::pid), Some(first));
+                observed_close = true;
+            }
+        });
+        assert!(observed_close);
+        assert!(!handle.has_pending());
     }
 
     fn queue_active(handle: &ReactorHandle, socket: crate::socket::SocketHandle) {
