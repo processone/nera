@@ -9,10 +9,15 @@ fn scheduler_reference_cannot_escape_callback() {
         .split("\nuse crate::binary::BinaryData;")
         .next()
         .unwrap();
-    let directory =
-        std::env::temp_dir().join(format!("nera-scheduler-scope-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
-    let source = directory.join("scope.rs");
+    let mut scratch = tempfile::Builder::new();
+    scratch.prefix("nera-scheduler-scope-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        scratch.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let directory = scratch.tempdir().unwrap();
+    let source = directory.path().join("scope.rs");
     let prelude = r#"
 mod scheduler {
     pub struct SchedulerHandle;
@@ -29,7 +34,7 @@ mod helpers {
             .args(["--edition=2021", "--crate-type=lib", "--emit=metadata"])
             .arg(&source)
             .arg("-o")
-            .arg(directory.join("scope.rmeta"))
+            .arg(directory.path().join("scope.rmeta"))
             .output()
             .unwrap()
     };
@@ -69,5 +74,5 @@ unsafe fn stash(ctx: *mut process::ProcessContext) {
             "unexpected compilation failure: {errors}"
         );
     }
-    std::fs::remove_dir_all(directory).unwrap();
+    directory.close().unwrap();
 }
