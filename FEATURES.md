@@ -437,7 +437,9 @@ passive socket wakes waiting operations with `{error, closed}`. See the
 for the blocking pool's concurrency limits.
 On the mio reactor path, queued and in-flight registration commands keep the
 scheduler alive until registration completes or fails. This includes active
-TCP registration before any readiness event exists.
+TCP registration before any readiness event exists. Locally closing a Mio
+TCP socket wakes a pending exact-length receive or backpressured send with
+`{error, closed}` without waiting for the peer to close.
 
 ### file module
 
