@@ -57,7 +57,7 @@ next_active(Socket) ->
     end.
 
 with_pair(Fun) ->
-    {ok, Listener} = gen_tcp:listen(0, [binary, {active, false}, {packet, line}]),
+    {ok, Listener} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, binary, {active, false}, {packet, line}]),
     {ok, Port} = inet:port(Listener),
     {ok, Peer} = gen_tcp:connect({127,0,0,1}, Port, [binary, {active, false}]),
     {ok, Socket} = gen_tcp:accept(Listener),

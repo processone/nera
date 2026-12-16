@@ -16,7 +16,7 @@ test() ->
     io:format("tcp_line_close_ok~n").
 
 close_messages(Name, Mode, Bytes, Arm) ->
-    {ok, Listener} = gen_tcp:listen(0, [{active, false}, binary, {packet, line}]),
+    {ok, Listener} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}, binary, {packet, line}]),
     {ok, Port} = inet:port(Listener),
     {ok, Peer} = gen_tcp:connect({127,0,0,1}, Port, [{active, false}, binary]),
     {ok, Socket} = gen_tcp:accept(Listener),

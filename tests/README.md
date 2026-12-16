@@ -62,6 +62,11 @@ the caller's working directory.
 
 ## TCP receive timeout regression
 
+Keep TCP fixtures that use only local clients on `127.0.0.1` by passing
+`{ip, {127,0,0,1}}` to `gen_tcp:listen/2`. A loopback client alone does not
+restrict the listener. This keeps local tests off external interfaces, even
+when their compiled executables are run outside the test runner.
+
 `nera test tcp_recv_timeout` exercises the `gen_tcp:recv/3` deadline contract
 on real loopback sockets: idle reads with zero and positive lengths, zero
 polling, retained partial exact reads, data arriving before the deadline, and

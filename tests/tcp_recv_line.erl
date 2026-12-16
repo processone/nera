@@ -71,7 +71,7 @@ read(Label, Expected, Actual) ->
     ok.
 
 with_pair(F) ->
-    {ok, L} = gen_tcp:listen(0, [binary, {active, false}, {packet, line}]),
+    {ok, L} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, binary, {active, false}, {packet, line}]),
     {ok, Port} = inet:port(L),
     {ok, C} = gen_tcp:connect({127,0,0,1}, Port, [binary, {active, false}]),
     {ok, S} = gen_tcp:accept(L),

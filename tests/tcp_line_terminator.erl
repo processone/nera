@@ -76,7 +76,7 @@ once_partial_line_completed(S, C) ->
     ok.
 
 with_pair(F) ->
-    {ok, LSock} = gen_tcp:listen(0, [{active, false}, binary, {packet, line}]),
+    {ok, LSock} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}, binary, {packet, line}]),
     {ok, Port} = inet:port(LSock),
     {ok, C} = gen_tcp:connect({127,0,0,1}, Port, [{active, false}, binary]),
     {ok, S} = gen_tcp:accept(LSock),

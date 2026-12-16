@@ -83,8 +83,10 @@ platform and scope.
   match specification subset. OTP access modes such as `private` are not
   enforced. `ets:new/2` without `named_table` returns an integer where BEAM
   returns a reference.
-- **Sockets:** `gen_tcp:listen/2` ignores the `{port, P}` option when given in
-  the options list. `{active, 1}` returns `ok` but delivers no data and no
+- **Sockets:** `gen_tcp:listen/2` accepts `{ip, {A,B,C,D}}` to bind a specific
+  IPv4 address. Without `ip` it still binds all IPv4 interfaces. The listener
+  ignores the `{port, P}` option when given in the options list.
+  `{active, 1}` returns `ok` but delivers no data and no
   `tcp_passive` message. `{active, once}` and `{packet, line}` work: an active
   socket keeps each complete line's `"\r\n"` or `"\n"`. The Unix reactor
   and Windows MSVC backend both deliver continuously with `{active, true}`,

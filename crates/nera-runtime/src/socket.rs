@@ -941,9 +941,9 @@ fn recv_std(
     }
 }
 
-/// Bind a TcpListener on the given port. Returns the handle.
-pub fn listen(port: u16) -> io::Result<SocketHandle> {
-    let listener = std::net::TcpListener::bind(format!("0.0.0.0:{port}"))?;
+/// Bind and register an IPv4 listener.
+pub fn listen(ip: std::net::Ipv4Addr, port: u16) -> io::Result<SocketHandle> {
+    let listener = std::net::TcpListener::bind((ip, port))?;
     #[cfg(any(mio_supported, windows))]
     listener.set_nonblocking(true)?;
     #[cfg(mio_supported)]

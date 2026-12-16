@@ -75,7 +75,7 @@ test_sustained_throughput_ratio() ->
 %% Shared helpers
 %% -------------------------------------------------------------------
 connected_pair() ->
-    {ok, LSock} = gen_tcp:listen(0, [{active, false}, binary, {packet, line}]),
+    {ok, LSock} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}, binary, {packet, line}]),
     {ok, Port} = inet:port(LSock),
     {ok, CSock} = gen_tcp:connect({127,0,0,1}, Port, [{active, false}, binary]),
     {ok, SSock} = gen_tcp:accept(LSock),
