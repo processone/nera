@@ -1,0 +1,102 @@
+%% SKIP: standalone fixture with one entry point per TCP backend
+%% NERA-622: characterize active delivery differences rather than silently
+%% normalizing owner routing or oversized lines during the refactor.
+-module(tcp_active_backend_policy).
+-export([test/0, mio/0, winsock/0, fallback/0]).
+
+test() -> erlang:error(select_backend_entry_point).
+
+mio() -> check(caller, previous_owner, whole_line, mio).
+winsock() -> check(previous_owner, caller, retained_error, winsock).
+fallback() -> check(previous_owner, previous_owner, prefix, fallback).
+
+check(ReadyRecipient, WaitingRecipient, LongLine, Backend) ->
+    ok = with_pair(fun(S, C) -> ready_recipient(S, C, ReadyRecipient) end),
+    ok = with_pair(fun(S, C) -> waiting_recipient(S, C, WaitingRecipient) end),
+    ok = with_pair(fun(S, C) -> active_limit(S, C, LongLine) end),
+    io:format("tcp_active_backend_policy_ok ~w ~w ~w ~w~n",
+              [Backend, ReadyRecipient, WaitingRecipient, LongLine]).
+
+ready_recipient(Socket, Peer, Expected) ->
+    Owner = forwarding_owner(Socket),
+    Line = <<"ready\r\n">>,
+    ok = gen_tcp:controlling_process(Socket, Owner),
+    ok = gen_tcp:send(Peer, Line),
+    %% An exact read that cannot complete leaves the whole line in the
+    %% runtime buffer. Activation can now take its ready path without a sleep.
+    {error, timeout} = gen_tcp:recv(Socket, byte_size(Line) + 1, 200),
+    ok = inet:setopts(Socket, [{active, once}]),
+    Expected = recipient(Socket, Owner, Line),
+    ok = gen_tcp:controlling_process(Socket, self()),
+    Owner ! stop,
+    ok.
+
+waiting_recipient(Socket, Peer, Expected) ->
+    Owner = forwarding_owner(Socket),
+    Line = <<"after transfer\n">>,
+    ok = gen_tcp:controlling_process(Socket, Owner),
+    ok = inet:setopts(Socket, [{active, once}]),
+    ok = gen_tcp:controlling_process(Socket, self()),
+    ok = gen_tcp:send(Peer, Line),
+    Expected = recipient(Socket, Owner, Line),
+    Owner ! stop,
+    ok.
+
+forwarding_owner(Socket) ->
+    Parent = self(),
+    spawn_link(fun() ->
+        receive
+            {tcp, Socket, Line} ->
+                Parent ! {owner_received, self(), Line},
+                receive stop -> ok end;
+            stop -> ok
+        end
+    end).
+
+recipient(Socket, Owner, Line) ->
+    receive
+        {tcp, Socket, Line} -> caller;
+        {owner_received, Owner, Line} -> previous_owner;
+        Message -> erlang:error({unexpected_active_message, Message})
+    after 2000 -> erlang:error(active_message_missing)
+    end.
+
+active_limit(Socket, Peer, Expected) ->
+    Prefix = binary:copy(<<"x">>, 300000),
+    Line = <<Prefix/binary, "\n">>,
+    ok = inet:setopts(Socket, [{active, once}]),
+    ok = gen_tcp:send(Peer, Line),
+    case Expected of
+        whole_line ->
+            receive
+                {tcp, Socket, Line} -> ok
+            after 5000 -> erlang:error(whole_line_missing)
+            end;
+        retained_error ->
+            receive
+                {tcp_error, Socket, Reason} when is_binary(Reason) -> ok
+            after 5000 -> erlang:error(binary_line_error_missing)
+            end,
+            {ok, Line} = gen_tcp:recv(Socket, byte_size(Line), 2000),
+            ok;
+        prefix ->
+            receive
+                {tcp, Socket, Prefix} -> ok
+            after 5000 -> erlang:error(line_prefix_missing)
+            end,
+            {ok, <<"\n">>} = gen_tcp:recv(Socket, 0, 2000),
+            ok
+    end.
+
+with_pair(Fun) ->
+    {ok, Listener} = gen_tcp:listen(0, [binary, {active, false}, {packet, line}]),
+    {ok, Port} = inet:port(Listener),
+    {ok, Peer} = gen_tcp:connect({127,0,0,1}, Port, [binary, {active, false}]),
+    {ok, Socket} = gen_tcp:accept(Listener),
+    ok = gen_tcp:close(Listener),
+    try
+        Fun(Socket, Peer)
+    after
+        gen_tcp:close(Peer),
+        gen_tcp:close(Socket)
+    end.

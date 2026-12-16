@@ -19,6 +19,7 @@ use std::collections::HashMap;
 mod accept_waiters;
 use accept_waiters::AcceptWaiters;
 use std::io;
+use crate::socket::tcp::{ReadPath, ReceiveKind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -89,24 +90,11 @@ pub enum PendingOp {
         pid: ProcessId,
         listener_handle: crate::socket::SocketHandle,
     },
-    /// Waiting to read any available data from a stream.
+    /// Waiting for available bytes, an exact count, or a complete line.
     Recv {
         pid: ProcessId,
         stream_handle: crate::socket::SocketHandle,
-        deadline: Option<Instant>,
-    },
-    /// Waiting to read exactly `target_len` bytes.
-    RecvExact {
-        pid: ProcessId,
-        stream_handle: crate::socket::SocketHandle,
-        target_len: usize,
-        buf: Vec<u8>,
-        deadline: Option<Instant>,
-    },
-    /// Waiting to read until a newline character.
-    RecvLine {
-        pid: ProcessId,
-        stream_handle: crate::socket::SocketHandle,
+        kind: ReceiveKind,
         buf: Vec<u8>,
         deadline: Option<Instant>,
     },
@@ -121,14 +109,12 @@ pub enum PendingOp {
 
 impl PendingOp {
     fn completes_on_close(&self) -> bool {
-        matches!(self, Self::Accept { .. } | Self::Recv { .. } | Self::RecvLine { .. })
+        matches!(self, Self::Accept { .. } | Self::Recv { kind: ReceiveKind::Available | ReceiveKind::Line, .. })
     }
 
     fn deadline(&self) -> Option<Instant> {
         match self {
-            Self::Recv { deadline, .. }
-            | Self::RecvExact { deadline, .. }
-            | Self::RecvLine { deadline, .. } => *deadline,
+            Self::Recv { deadline, .. } => *deadline,
             _ => None,
         }
     }
@@ -138,8 +124,6 @@ impl PendingOp {
         match self {
             PendingOp::Accept { pid, .. } => *pid,
             PendingOp::Recv { pid, .. } => *pid,
-            PendingOp::RecvExact { pid, .. } => *pid,
-            PendingOp::RecvLine { pid, .. } => *pid,
             PendingOp::Send { pid, .. } => *pid,
         }
     }
@@ -149,8 +133,6 @@ impl PendingOp {
         match self {
             PendingOp::Accept { listener_handle, .. } => *listener_handle,
             PendingOp::Recv { stream_handle, .. } => *stream_handle,
-            PendingOp::RecvExact { stream_handle, .. } => *stream_handle,
-            PendingOp::RecvLine { stream_handle, .. } => *stream_handle,
             PendingOp::Send { stream_handle, .. } => *stream_handle,
         }
     }
@@ -160,8 +142,6 @@ impl PendingOp {
         match self {
             PendingOp::Accept { .. } => Interest::READABLE,
             PendingOp::Recv { .. } => Interest::READABLE,
-            PendingOp::RecvExact { .. } => Interest::READABLE,
-            PendingOp::RecvLine { .. } => Interest::READABLE,
             PendingOp::Send { .. } => Interest::WRITABLE,
         }
     }
@@ -433,12 +413,10 @@ impl IoReactor {
             PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
             let pid = op.pid();
             let handle = op.socket_handle();
-            if let PendingOp::RecvExact { buf, .. } | PendingOp::RecvLine { buf, .. } = op {
-                // A timed-out framed read must leave its consumed prefix for the next receive.
-                crate::socket::restore_recv_buffer(handle, &buf);
-            }
+            let PendingOp::Recv { buf, .. } = op else { unreachable!("only receives expire") };
+            let result = crate::socket::tcp::timed_out(handle, &buf);
             self.deregister_fd(handle);
-            wake_process_with_result(pid, IoResult::Timeout);
+            wake_process_with_result(pid, result);
         }
     }
 
@@ -561,7 +539,7 @@ impl IoReactor {
                 let pid = op.pid();
                 let closed = match &op {
                     PendingOp::Accept { .. } => crate::socket::get_listener(handle).is_err(),
-                    PendingOp::Recv { .. } | PendingOp::RecvLine { .. } => {
+                    PendingOp::Recv { kind: ReceiveKind::Available | ReceiveKind::Line, .. } => {
                         crate::socket::get_entry(handle).is_none()
                     }
                     _ => false,
@@ -599,22 +577,17 @@ impl IoReactor {
     /// Try to complete a pending operation immediately (non-blocking).
     /// If successful, removes the pending op and wakes the process.
     fn try_eager_dispatch(&mut self, token: Token) {
-        let op_kind = match self.pending.get(&token) {
-            Some(PendingOp::Accept { .. }) => 0,
-            Some(PendingOp::Recv { .. }) => 1,
-            Some(PendingOp::RecvExact { .. }) => 2,
-            Some(PendingOp::RecvLine { .. }) => 3,
-            Some(PendingOp::Send { .. }) => 4,
-            _ => return,
-        };
-        match op_kind {
-            0 => self.handle_accept(token),
-            1 => self.handle_recv(token),
-            2 => self.handle_recv_exact(token),
-            3 => self.handle_recv_line(token),
-            4 => self.handle_send(token),
-            _ => {}
+        self.dispatch_pending(token);
+    }
+
+    fn dispatch_pending(&mut self, token: Token) -> bool {
+        match self.pending.get(&token) {
+            Some(PendingOp::Accept { .. }) => self.handle_accept(token),
+            Some(PendingOp::Recv { .. }) => self.handle_recv(token),
+            Some(PendingOp::Send { .. }) => self.handle_send(token),
+            None => return false,
         }
+        true
     }
 
     fn deregister_handle(&mut self, handle: crate::socket::SocketHandle, entry: Arc<crate::socket::SocketEntry>) {
@@ -683,7 +656,7 @@ impl IoReactor {
                     }
                 } else {
                     let handle = op.socket_handle();
-                    if let PendingOp::RecvLine { buf, .. } = op {
+                    if let PendingOp::Recv { kind: ReceiveKind::Line, buf, .. } = op {
                         crate::socket::restore_recv_buffer(handle, &buf);
                     }
                     self.deregister_fd(handle);
@@ -764,26 +737,8 @@ impl IoReactor {
             return;
         }
 
-        // 2. Existing pending-op dispatch.
-        let op_kind = match self.pending.get(&token) {
-            Some(PendingOp::Accept { .. }) => 0,
-            Some(PendingOp::Recv { .. }) => 1,
-            Some(PendingOp::RecvExact { .. }) => 2,
-            Some(PendingOp::RecvLine { .. }) => 3,
-            Some(PendingOp::Send { .. }) => 4,
-            None => {
-                COUNTER_MISSING_TOKEN.fetch_add(1, Ordering::Relaxed);
-                return;
-            }
-        };
-
-        match op_kind {
-            0 => self.handle_accept(token),
-            1 => self.handle_recv(token),
-            2 => self.handle_recv_exact(token),
-            3 => self.handle_recv_line(token),
-            4 => self.handle_send(token),
-            _ => {}
+        if !self.dispatch_pending(token) {
+            COUNTER_MISSING_TOKEN.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -811,11 +766,11 @@ impl IoReactor {
                 return;
             };
             PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
-            let result = crate::socket::try_accept(listener_handle);
+            let result = crate::socket::accept(listener_handle);
             match result {
                 Ok(stream_handle) => {
-                    crate::socket::set_controlling_pid(stream_handle, pid);
-                    wake_process_with_result(pid, IoResult::OkHandle(stream_handle));
+                    let result = crate::socket::accepted_outcome(Ok(Some(stream_handle)), pid);
+                    wake_process_with_result(pid, result);
                 }
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
                     self.pending.insert(token, PendingOp::Accept { pid, listener_handle });
@@ -831,164 +786,24 @@ impl IoReactor {
     }
 
     fn handle_recv(&mut self, token: Token) {
-        let op = match self.pending.remove(&token) {
-            Some(op) => op,
-            None => return,
-        };
-        PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
-
-        if let PendingOp::Recv { pid, stream_handle, deadline } = op {
-            match crate::socket::try_recv(stream_handle) {
-                Ok(bytes) => {
-                    self.deregister_fd(stream_handle);
-                    let result = bytes.map_or(IoResult::Closed, IoResult::OkBytes);
-                    wake_process_with_result(pid, result);
-                }
-                Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    self.pending.insert(token, PendingOp::Recv { pid, stream_handle, deadline });
-                    PENDING_COUNT.fetch_add(1, Ordering::Relaxed);
-                }
-                Err(e) => {
-                    self.deregister_fd(stream_handle);
-                    let result = if e.kind() == io::ErrorKind::NotFound {
-                        IoResult::Closed
-                    } else {
-                        IoResult::Err(e)
-                    };
-                    wake_process_with_result(pid, result);
-                }
-            }
-        }
-    }
-
-    fn handle_recv_exact(&mut self, token: Token) {
-        let op = match self.pending.remove(&token) {
-            Some(op) => op,
-            None => return,
-        };
-        PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
-
-        if let PendingOp::RecvExact { pid, stream_handle, target_len, mut buf, deadline } = op {
-            let mut tmp = [0u8; 4096];
-            loop {
-                let remaining = target_len - buf.len();
-                let read_len = remaining.min(tmp.len());
-                match crate::socket::recv_into(stream_handle, &mut tmp[..read_len]) {
-                    Ok(0) => {
-                        self.deregister_fd(stream_handle);
-                        let e = io::Error::new(io::ErrorKind::UnexpectedEof, "connection closed");
-                        wake_process_with_result(pid, IoResult::Err(e));
-                        return;
-                    }
-                    Ok(n) => {
-                        buf.extend_from_slice(&tmp[..n]);
-                        if buf.len() >= target_len {
-                            buf.truncate(target_len);
-                            self.deregister_fd(stream_handle);
-                            wake_process_with_result(pid, IoResult::OkBytes(buf));
-                            return;
-                        }
-                        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                            crate::socket::restore_recv_buffer(stream_handle, &buf);
-                            self.deregister_fd(stream_handle);
-                            wake_process_with_result(pid, IoResult::Timeout);
-                            return;
-                        }
-                    }
-                    Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        // Partial accumulation — re-insert and wait for more.
-                        self.pending.insert(token, PendingOp::RecvExact {
-                            pid, stream_handle, target_len, buf, deadline,
-                        });
-                        PENDING_COUNT.fetch_add(1, Ordering::Relaxed);
-                        return;
-                    }
-                    Err(e) => {
-                        self.deregister_fd(stream_handle);
-                        wake_process_with_result(pid, IoResult::Err(e));
-                        return;
-                    }
-                }
-            }
-        }
-    }
-
-    fn handle_recv_line(&mut self, token: Token) {
-        let Some(PendingOp::RecvLine {
-            pid,
-            stream_handle,
-            mut buf,
-            deadline,
-        }) = self.pending.remove(&token)
-        else {
-            return;
-        };
-        if let Some(result) = crate::socket::try_recv_line(stream_handle, &mut buf, deadline, false) {
+        let Some(PendingOp::Recv { pid, stream_handle, kind, mut buf, deadline }) = self.pending.remove(&token) else { return };
+        if let Some(result) = crate::socket::try_receive(stream_handle, kind, &mut buf, deadline, false, ReadPath::Reactor) {
             PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
             self.deregister_fd(stream_handle);
             wake_process_with_result(pid, result);
         } else {
-            self.pending.insert(
-                token,
-                PendingOp::RecvLine {
-                    pid,
-                    stream_handle,
-                    buf,
-                    deadline,
-                },
-            );
+            self.pending.insert(token, PendingOp::Recv { pid, stream_handle, kind, buf, deadline });
         }
     }
 
     fn handle_send(&mut self, token: Token) {
-        let op = match self.pending.remove(&token) {
-            Some(op) => op,
-            None => return,
-        };
-        PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
-
-        if let PendingOp::Send { pid, stream_handle, buf, mut offset } = op {
-            let stream = match crate::socket::get_stream(stream_handle) {
-                Ok(s) => s,
-                Err(e) => {
-                    self.deregister_fd(stream_handle);
-                    wake_process_with_result(pid, IoResult::Err(e));
-                    return;
-                }
-            };
-
-            use std::io::Write;
-            loop {
-                match (&*stream).write(&buf[offset..]) {
-                    Ok(0) => {
-                        self.deregister_fd(stream_handle);
-                        let e = io::Error::new(io::ErrorKind::WriteZero, "write returned 0");
-                        wake_process_with_result(pid, IoResult::Err(e));
-                        return;
-                    }
-                    Ok(n) => {
-                        offset += n;
-                        if offset >= buf.len() {
-                            self.deregister_fd(stream_handle);
-                            wake_process_with_result(pid, IoResult::Ok);
-                            return;
-                        }
-                        // Partial write — continue draining.
-                    }
-                    Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        self.pending.insert(token, PendingOp::Send {
-                            pid, stream_handle, buf, offset,
-                        });
-                        PENDING_COUNT.fetch_add(1, Ordering::Relaxed);
-                        return;
-                    }
-                    Err(e) => {
-                        self.deregister_fd(stream_handle);
-                        wake_process_with_result(pid, IoResult::Err(e));
-                        return;
-                    }
-                }
-            }
+        let Some(PendingOp::Send { pid, stream_handle, buf, mut offset }) = self.pending.remove(&token) else { return };
+        if let Some(result) = crate::socket::drive_send(stream_handle, &buf, &mut offset, crate::socket::tcp::WritePath::Reactor) {
+            PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
+            self.deregister_fd(stream_handle);
+            wake_process_with_result(pid, result);
+        } else {
+            self.pending.insert(token, PendingOp::Send { pid, stream_handle, buf, offset });
         }
     }
 
@@ -1246,14 +1061,14 @@ mod tests {
         use std::io::Write;
         let token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
         reactor.register_pending(token, PendingOp::Recv {
-            pid: ProcessId::new(1), stream_handle: socket, deadline: Some(Instant::now()),
+            pid: ProcessId::new(1), stream_handle: socket, kind: ReceiveKind::Available, buf: Vec::new(), deadline: Some(Instant::now()),
         });
         assert!(reactor.pending.contains_key(&token));
         reactor.expire_receives();
         assert!(reactor.pending.is_empty());
         assert!(!reactor.handle_to_token.contains_key(&socket));
-        reactor.register_pending(token, PendingOp::RecvExact {
-            pid: ProcessId::new(1), stream_handle: socket, target_len: 4,
+        reactor.register_pending(token, PendingOp::Recv {
+            pid: ProcessId::new(1), stream_handle: socket, kind: ReceiveKind::Exact(4),
             buf: Vec::new(), deadline: None,
         });
         peer.write_all(b"ab").unwrap();
@@ -1261,7 +1076,7 @@ mod tests {
         reactor.poll.poll(&mut events, Some(Duration::from_secs(3))).unwrap();
         assert!(events.iter().any(|event| event.token() == token));
         reactor.handle_event(token);
-        let Some(PendingOp::RecvExact { buf, deadline, .. }) = reactor.pending.get_mut(&token) else {
+        let Some(PendingOp::Recv { kind: ReceiveKind::Exact(4), buf, deadline, .. }) = reactor.pending.get_mut(&token) else {
             panic!("incomplete read must remain pending");
         };
         assert_eq!(buf, b"ab");
@@ -1274,7 +1089,7 @@ mod tests {
         assert_eq!(crate::socket::recv_into(socket, &mut bytes).unwrap(), 2);
         assert_eq!(&bytes, b"ab");
         reactor.register_pending(token, PendingOp::Recv {
-            pid: ProcessId::new(1), stream_handle: socket, deadline: None,
+            pid: ProcessId::new(1), stream_handle: socket, kind: ReceiveKind::Available, buf: Vec::new(), deadline: None,
         });
         assert!(reactor.pending.contains_key(&token));
         peer.write_all(b"cd").unwrap();
@@ -1298,15 +1113,16 @@ mod tests {
         let (mut peer, _) = listener.accept().unwrap();
         let reader = ProcessId::new(1);
         let token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
-        reactor.register_pending(token, PendingOp::RecvLine {
+        reactor.register_pending(token, PendingOp::Recv {
             pid: reader,
+            kind: ReceiveKind::Line,
             stream_handle: socket,
             buf: Vec::new(),
             deadline: None,
         });
         peer.write_all(b"STATUS\r").unwrap();
         drive_until(&mut reactor, |r| {
-            matches!(r.pending.get(&token), Some(PendingOp::RecvLine { buf, .. }) if buf == b"STATUS\r")
+            matches!(r.pending.get(&token), Some(PendingOp::Recv { kind: ReceiveKind::Line, buf, .. }) if buf == b"STATUS\r")
         });
 
         // The socket stays open when a reader other than the owner exits.
@@ -1357,7 +1173,7 @@ mod tests {
         reactor.drain_commands();
         assert!(reactor.active_regs.is_empty());
         assert!(!handle.has_pending(), "missing socket must not retain pending work");
-        handle.register_op(PendingOp::Recv { pid: ProcessId::new(1), stream_handle: gone, deadline: None });
+        handle.register_op(PendingOp::Recv { pid: ProcessId::new(1), stream_handle: gone, kind: ReceiveKind::Available, buf: Vec::new(), deadline: None });
         assert!(handle.has_pending(), "ordinary registrations share the same queue handoff");
         drop(reactor.cmd_rx.try_recv().unwrap());
         assert!(!handle.has_pending());
