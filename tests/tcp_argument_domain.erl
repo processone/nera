@@ -13,6 +13,8 @@ test() ->
     end, [[{ip, {127,0,0,256}}], [{ip, {127,0,0,-1}}], [{ip, {127,0,0}}],
           [{ip, {127,0,0,invalid}}], [{ip, "127.0.0.1"}], [ip], [{ip}],
           [{ip,127,0,0,1}], [ip, {ip, {127,0,0,1}}]]),
+    bad(fun() -> gen_tcp:listen(0, [binary | {ip, loopback}]) end),
+    bad(fun() -> gen_tcp:listen(0, [{ip, {127,0,0,1}} | invalid]) end),
     {ok, L} = gen_tcp:listen(0, ListenOptions),
     {ok, Port} = inet:port(L),
     {ok, C} = gen_tcp:connect("127.0.0.1", Port, Options),

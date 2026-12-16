@@ -360,6 +360,10 @@ unsafe fn parse_socket_opts(opts_term: ErlTerm) -> SocketOptions {
             _ => {}
         }
     }
+    if !cursor.is_nil() {
+        // A dropped list tail can hide the intended bind address.
+        opts.bind_ip = Err(());
+    }
     opts
 }
 
