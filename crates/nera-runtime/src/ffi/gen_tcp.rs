@@ -77,8 +77,8 @@ fn recv_length(term: ErlTerm) -> Option<usize> {
 
 /// gen_tcp:listen(Port, Options) -> {ok, Handle} | {error, Reason}
 ///
-/// The accepted socket inherits the listener’s packet mode. An explicit
-/// `{ip, {A,B,C,D}}` restricts the bind; the default is all IPv4 interfaces.
+/// The accepted socket inherits the listener’s packet mode. `{ip, Address}`
+/// selects an IPv4 tuple, `loopback`, or `any` (the default).
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_gen_tcp_listen(
     ctx: *mut ProcessContext,
@@ -90,12 +90,8 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_listen(
     };
 
     let opts = parse_socket_opts(ErlTerm(opts_term));
-    let ip = match opts.ip {
-        None => Ipv4Addr::UNSPECIFIED,
-        Some(term) => match ipv4_tuple(term) {
-            Some(ip) => ip,
-            None => return raise_badarg(ctx),
-        },
+    let Ok(ip) = opts.bind_ip else {
+        return raise_badarg(ctx);
     };
     let result = socket_opened(crate::socket::listen(ip, port), context_pid(ctx), opts.packet);
     direct_result(ctx, result)
@@ -308,31 +304,48 @@ unsafe fn term_to_string(term: ErlTerm) -> Option<String> {
     None
 }
 
-#[derive(Default)]
 struct SocketOptions {
     active: Option<ActiveMode>,
     packet: Option<PacketMode>,
-    ip: Option<ErlTerm>,
+    bind_ip: Result<Ipv4Addr, ()>,
 }
 
 /// # Safety
 /// The input list and its elements must be live and unmoved by GC during the parse.
-/// A returned IP term still borrows its original backing storage.
 unsafe fn parse_socket_opts(opts_term: ErlTerm) -> SocketOptions {
-    let mut opts = SocketOptions::default();
+    let mut opts = SocketOptions {
+        active: None,
+        packet: None,
+        bind_ip: Ok(Ipv4Addr::UNSPECIFIED),
+    };
+    let atoms = global_atom_table();
     let mut cursor = opts_term;
     while let Some(cell) = cursor.as_cons_ptr() {
         let element = (*cell).head;
         cursor = (*cell).tail;
-        let Some(tuple) = element.as_boxed_ptr() else { continue };
-        let header = BoxedHeader(*tuple);
-        if header.subtype() != BOXED_TUPLE || header.arity() != 2 {
+        let (key, value) = if let Some(tuple) = element.as_boxed_ptr() {
+            let header = BoxedHeader(*tuple);
+            if header.subtype() != BOXED_TUPLE || header.arity() == 0 {
+                continue;
+            }
+            (ErlTerm(*tuple.add(1)), (header.arity() == 2).then(|| ErlTerm(*tuple.add(2))))
+        } else {
+            (element, None)
+        };
+        let key = key.as_atom_id().and_then(|id| atoms.resolve(id));
+        if key.as_deref() == Some("ip") {
+            // Even a later valid address must not hide a malformed bind option.
+            opts.bind_ip = opts.bind_ip.and_then(|_| {
+                let address = value.ok_or(())?;
+                match address.as_atom_id().and_then(|id| atoms.resolve(id)).as_deref() {
+                    Some("any") => Ok(Ipv4Addr::UNSPECIFIED),
+                    Some("loopback") => Ok(Ipv4Addr::LOCALHOST),
+                    _ => ipv4_tuple(address).ok_or(()),
+                }
+            });
             continue;
         }
-        let key = ErlTerm(*tuple.add(1));
-        let value = ErlTerm(*tuple.add(2));
-        let atoms = global_atom_table();
-        let key = key.as_atom_id().and_then(|id| atoms.resolve(id));
+        let Some(value) = value else { continue };
         let atom = value.as_atom_id().and_then(|id| atoms.resolve(id));
         match (key.as_deref(), atom.as_deref(), value.as_small_int()) {
             (Some("packet"), Some("line"), _) => opts.packet = Some(PacketMode::Line),
@@ -344,7 +357,6 @@ unsafe fn parse_socket_opts(opts_term: ErlTerm) -> SocketOptions {
             (Some("active"), Some("false"), _) | (Some("active"), _, Some(0)) => {
                 opts.active = Some(ActiveMode::Passive);
             }
-            (Some("ip"), _, _) => opts.ip = Some(value),
             _ => {}
         }
     }
@@ -638,6 +650,11 @@ mod listener_tests {
         address.ip()
     }
 
+    fn ip_options(heap: &mut ProcessHeap, address: ErlTerm) -> ErlTerm {
+        let ip = heap.alloc_tuple(&[ErlTerm::atom(global_atom_table().intern("ip")), address]);
+        heap.alloc_list_from_slice(&[ip])
+    }
+
     #[test]
     fn explicit_ip_binds_only_loopback() {
         if crate::socket::isolate_socket_test("ffi::gen_tcp::listener_tests::explicit_ip_binds_only_loopback") {
@@ -647,9 +664,11 @@ mod listener_tests {
         // though both accept a successful connection from a loopback client.
         let mut heap = ProcessHeap::new();
         let loopback = heap.alloc_tuple(&[127, 0, 0, 1].map(ErlTerm::small_int));
-        let ip = heap.alloc_tuple(&[ErlTerm::atom(global_atom_table().intern("ip")), loopback]);
-        let options = heap.alloc_list_from_slice(&[ip]);
-        assert_eq!(bound_ip(options), IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let alias = ErlTerm::atom(global_atom_table().intern("loopback"));
+        for address in [loopback, alias] {
+            let options = ip_options(&mut heap, address);
+            assert_eq!(bound_ip(options), IpAddr::V4(Ipv4Addr::LOCALHOST));
+        }
     }
 
     #[cfg(not(windows))]
@@ -658,7 +677,11 @@ mod listener_tests {
         if crate::socket::isolate_socket_test("ffi::gen_tcp::listener_tests::omitted_ip_preserves_wildcard") {
             return;
         }
-        assert_eq!(bound_ip(ErlTerm::nil()), IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        let mut heap = ProcessHeap::new();
+        let any = ip_options(&mut heap, ErlTerm::atom(global_atom_table().intern("any")));
+        for options in [ErlTerm::nil(), any] {
+            assert_eq!(bound_ip(options), IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        }
     }
 }
 

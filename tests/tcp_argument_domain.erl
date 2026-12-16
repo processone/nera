@@ -8,9 +8,11 @@ test() ->
         bad(fun() -> gen_tcp:connect("127.0.0.1", P, Options) end)
     end, [-1, 65536, 1152921504606846975, 1152921504606846976, invalid, []]),
     %% An invalid explicit bind address must never widen a listener to wildcard.
-    lists:foreach(fun(IP) ->
-        bad(fun() -> gen_tcp:listen(0, [{ip, IP} | Options]) end)
-    end, [{127,0,0,256}, {127,0,0,-1}, {127,0,0}, {127,0,0,invalid}, "127.0.0.1"]),
+    lists:foreach(fun(BindOptions) ->
+        bad(fun() -> gen_tcp:listen(0, BindOptions ++ Options) end)
+    end, [[{ip, {127,0,0,256}}], [{ip, {127,0,0,-1}}], [{ip, {127,0,0}}],
+          [{ip, {127,0,0,invalid}}], [{ip, "127.0.0.1"}], [ip], [{ip}],
+          [{ip,127,0,0,1}], [ip, {ip, {127,0,0,1}}]]),
     {ok, L} = gen_tcp:listen(0, ListenOptions),
     {ok, Port} = inet:port(L),
     {ok, C} = gen_tcp:connect("127.0.0.1", Port, Options),
