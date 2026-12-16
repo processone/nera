@@ -61,7 +61,7 @@ await_parked(Worker, Deadline) ->
 
 with_pair(Run) ->
     Options = [binary, {active, false}, {packet, raw}],
-    {ok, Listener} = gen_tcp:listen(0, Options),
+    {ok, Listener} = gen_tcp:listen(0, [{ip, {127,0,0,1}} | Options]),
     {ok, Port} = inet:port(Listener),
     {ok, Peer} = gen_tcp:connect({127, 0, 0, 1}, Port, Options),
     {ok, Socket} = gen_tcp:accept(Listener),

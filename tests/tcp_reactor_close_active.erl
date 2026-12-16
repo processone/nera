@@ -50,7 +50,7 @@ test_close_active_once() ->
 
 close_active_loop(_Mode, 0) -> ok;
 close_active_loop(Mode, N) ->
-    {ok, LSock} = gen_tcp:listen(0, [{active, false}, binary]),
+    {ok, LSock} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}, binary]),
     {ok, Port} = inet:port(LSock),
     {ok, CSock} = gen_tcp:connect({127,0,0,1}, Port, [{active, false}, binary]),
     {ok, SSock} = gen_tcp:accept(LSock),

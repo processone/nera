@@ -3,7 +3,7 @@
 test() ->
     lists:foreach(fun invalid/1,
         [0, -1, 4294967295, 8589934591, 1152921504606846976, invalid, []]),
-    {ok, L} = gen_tcp:listen(0, [binary, {active, false}]),
+    {ok, L} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, binary, {active, false}]),
     check(L), {ok, Port} = inet:port(L),
     {ok, C} = gen_tcp:connect("127.0.0.1", Port, [binary, {active, false}]),
     {ok, S} = gen_tcp:accept(L), check(C), check(S),
@@ -13,7 +13,7 @@ test() ->
     receive {tcp, S, <<43>>} -> ok after 2000 -> error(active_handle_timeout) end,
     ok = gen_tcp:close(S), ok = gen_tcp:close(C), ok = gen_tcp:close(L),
     {error, badarg} = inet:port(L),
-    {ok, Replacement} = gen_tcp:listen(0, [binary, {active, false}]),
+    {ok, Replacement} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, binary, {active, false}]),
     check(Replacement), false = L =:= Replacement,
     ok = gen_tcp:close(L), {ok, _} = inet:port(Replacement),
     ok = gen_tcp:close(Replacement), ok.

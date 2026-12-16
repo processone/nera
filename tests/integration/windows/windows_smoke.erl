@@ -22,7 +22,7 @@ start() ->
 echo() ->
     Payload = <<"STATUS\r\n">>,
     Opts = [binary, {active, false}],
-    {ok, Listener} = gen_tcp:listen(0, Opts),
+    {ok, Listener} = gen_tcp:listen(0, [{ip, {127,0,0,1}} | Opts]),
     {ok, Port} = inet:port(Listener),
     {ok, Client} = gen_tcp:connect({127,0,0,1}, Port, Opts),
     {ok, Server} = gen_tcp:accept(Listener),

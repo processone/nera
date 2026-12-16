@@ -9,7 +9,7 @@ test() ->
     halt(0).
 
 pending_close(Count) ->
-    {ok, Listener} = gen_tcp:listen(0, [{active, false}, binary]),
+    {ok, Listener} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}, binary]),
     Parent = self(),
     Pids = [spawn_link(fun() -> Parent ! {accepted, self(), gen_tcp:accept(Listener)} end)
             || _ <- lists:seq(1, Count)],
@@ -19,7 +19,7 @@ pending_close(Count) ->
 
 close_races(0) -> ok;
 close_races(N) ->
-    {ok, Listener} = gen_tcp:listen(0, [{active, false}, binary]),
+    {ok, Listener} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}, binary]),
     Parent = self(),
     Pids = [spawn_link(fun() -> Parent ! {accepted, self(), gen_tcp:accept(Listener)} end)
             || _ <- lists:seq(1, 4)],

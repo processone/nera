@@ -4,7 +4,7 @@
 
 %% Regression for recv/3 ignoring its finite timeout on an idle connection.
 test() ->
-    {ok, L} = gen_tcp:listen(0, [binary, {active, false}]),
+    {ok, L} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, binary, {active, false}]),
     {ok, Port} = inet:port(L),
     {ok, C} = gen_tcp:connect("127.0.0.1", Port, [binary, {active, false}]),
     {ok, S} = gen_tcp:accept(L),
