@@ -215,8 +215,12 @@ src/
 ├── bigint.rs         # Arbitrary-precision integer support (num-bigint)
 ├── timer.rs          # Receive and message timers, nera-timer thread
 ├── entry.rs          # C-ABI entry point, function table, process setup
-├── socket.rs         # Global socket registry (Arc<TcpStream/TcpListener>)
-├── io_pool.rs        # I/O thread pool (file I/O; lazy-started)
+├── socket.rs         # Socket registry, retained bytes, and accept/close lifecycle
+├── socket/
+│   ├── tcp.rs        # Shared TCP framing, receive/write progress, and active messages
+│   ├── mio_read.rs   # Unix inline and worker active reads
+│   └── windows.rs    # Winsock readiness, overlapped I/O, and active reader threads
+├── io_pool.rs        # Lazy-started pool for blocking I/O (including TCP without Mio)
 ├── reactor.rs        # mio event-driven reactor (epoll/kqueue)
 ├── ets.rs            # ETS table implementation (HashMap-backed)
 ├── ets_pool.rs       # mmap-backed bump allocator for ETS word buffers

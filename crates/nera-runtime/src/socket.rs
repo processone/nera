@@ -38,6 +38,9 @@ use mio::net::{TcpListener, TcpStream};
 #[cfg(not(mio_supported))]
 use std::net::{TcpListener, TcpStream};
 
+#[cfg(mio_supported)]
+pub(crate) mod mio_read;
+pub(crate) mod tcp;
 #[cfg(windows)]
 pub(crate) mod windows;
 
@@ -369,45 +372,45 @@ pub fn register(sock: Socket) -> io::Result<SocketHandle> {
     REGISTRY.write().insert(SocketEntry::new(sock))
 }
 
-/// Remove a socket from the registry. Returns `true` if it existed.
-///
-/// On mio-supported platforms, notifies the reactor to deregister the
-/// socket from the poll instance. The blocking backends wake or cancel
-/// their pending operations on removal.
+/// Remove the generation before waking I/O. Only the removal winner may
+/// shut down the stream or transfer its still-live descriptor to Mio.
 pub fn remove(handle: SocketHandle) -> bool {
     #[cfg(mio_supported)]
-    {
-        remove_mio(handle, crate::reactor::global_reactor())
-    }
-    #[cfg(windows)]
-    {
-        windows::remove(handle)
-    }
-    #[cfg(not(any(mio_supported, windows)))]
-    {
-        let Some(entry) = REGISTRY.write().remove(handle) else {
-            return false;
-        };
-        // Blocking I/O must see the handle as closed before shutdown wakes it.
-        shutdown_socket(&entry);
-        true
+    return remove_mio(handle, crate::reactor::global_reactor());
+
+    #[cfg(not(mio_supported))]
+    close_entry(handle, |entry| {
+        #[cfg(windows)]
+        windows::on_close(&entry);
+        shutdown_stream(&entry);
+        #[cfg(not(windows))]
+        if let Socket::Listener(listener) = &entry.socket {
+            wake_std_accept(&entry, listener);
+        }
+    })
+}
+
+fn close_entry(handle: SocketHandle, notify: impl FnOnce(Arc<SocketEntry>)) -> bool {
+    let Some(entry) = REGISTRY.write().remove(handle) else { return false };
+    notify(entry);
+    true
+}
+
+fn shutdown_stream(entry: &SocketEntry) {
+    if let Socket::Stream(stream) = &entry.socket {
+        let _ = stream.shutdown(std::net::Shutdown::Both);
     }
 }
 
 #[cfg(mio_supported)]
 pub(crate) fn remove_mio(handle: SocketHandle, reactor: Option<&crate::reactor::ReactorHandle>) -> bool {
-    let Some(entry) = REGISTRY.write().remove(handle) else {
-        return false;
-    };
-    if let Socket::Stream(stream) = &entry.socket {
-        let _ = stream.shutdown(std::net::Shutdown::Both);
-    }
-    // Only the removal winner may deregister, and the command must keep the
-    // descriptor alive until poll no longer uses it.
-    if let Some(reactor) = reactor {
-        reactor.send_command(crate::reactor::ReactorCommand::Deregister { handle, entry });
-    }
-    true
+    close_entry(handle, |entry| {
+        shutdown_stream(&entry);
+        // Keep the descriptor alive until poll no longer uses it.
+        if let Some(reactor) = reactor {
+            reactor.send_command(crate::reactor::ReactorCommand::Deregister { handle, entry });
+        }
+    })
 }
 
 /// Remove all sockets owned by the given process. Called on process exit
@@ -424,35 +427,25 @@ pub fn remove_all_for_pid(pid: crate::process::ProcessId) {
     }
 }
 
-/// Shut down a socket so that any in-flight I/O on Arc clones returns
-/// an error immediately on the std fallback, where I/O pool threads may
-/// be blocked in socket calls.
 #[cfg(not(any(mio_supported, windows)))]
-fn shutdown_socket(entry: &SocketEntry) {
-    match &entry.socket {
-        Socket::Stream(stream) => {
-            let _ = stream.shutdown(std::net::Shutdown::Both);
-        }
-        Socket::Listener(listener) => {
-            if entry.accept_lock.try_lock().is_some() {
-                return;
+fn wake_std_accept(entry: &SocketEntry, listener: &TcpListener) {
+    if entry.accept_lock.try_lock().is_some() {
+        return;
+    }
+    // Nonblocking mode covers a worker about to enter accept. A
+    // loopback connection wakes a worker already blocked in accept.
+    let _ = listener.set_nonblocking(true);
+    if let Ok(addr) = listener.local_addr() {
+        let addr = match addr {
+            std::net::SocketAddr::V4(a) if a.ip().is_unspecified() => {
+                (std::net::Ipv4Addr::LOCALHOST, a.port()).into()
             }
-            // Nonblocking mode covers a worker about to enter accept. A
-            // loopback connection wakes a worker already blocked in accept.
-            let _ = listener.set_nonblocking(true);
-            if let Ok(addr) = listener.local_addr() {
-                let addr = match addr {
-                    std::net::SocketAddr::V4(a) if a.ip().is_unspecified() => {
-                        (std::net::Ipv4Addr::LOCALHOST, a.port()).into()
-                    }
-                    std::net::SocketAddr::V6(a) if a.ip().is_unspecified() => {
-                        (std::net::Ipv6Addr::LOCALHOST, a.port()).into()
-                    }
-                    _ => addr,
-                };
-                let _ = TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(100));
+            std::net::SocketAddr::V6(a) if a.ip().is_unspecified() => {
+                (std::net::Ipv6Addr::LOCALHOST, a.port()).into()
             }
-        }
+            _ => addr,
+        };
+        let _ = TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(100));
     }
 }
 
@@ -472,30 +465,6 @@ pub fn get_opts(handle: SocketHandle) -> Option<SocketOpts> {
     Some(opts)
 }
 
-/// Set the active mode for a socket.
-///
-/// When going passive (`active == ActiveMode::Passive`), sends `DeregisterActive` to the
-/// reactor only if the socket was actually registered (avoids a spurious
-/// kevent syscall on the fast path where the worker read inline).
-pub fn set_active(handle: SocketHandle, active: ActiveMode) {
-    let _was_registered = with_entry_opts(handle, |opts| {
-        opts.active = active;
-        if active == ActiveMode::Passive && opts.reactor_registered {
-            opts.reactor_registered = false;
-            return true;
-        }
-        false
-    }).unwrap_or(false);
-    // When going passive, tell the reactor to deregister active-mode —
-    // but only if we actually sent a RegisterActive earlier.
-    #[cfg(mio_supported)]
-    if _was_registered {
-        if let Some(reactor) = crate::reactor::global_reactor() {
-            reactor.send_command(crate::reactor::ReactorCommand::DeregisterActive { handle });
-        }
-    }
-}
-
 /// Set the active mode flag locally without sending any reactor command.
 ///
 /// Used on the fast path when `{active, once}` completed inline — the
@@ -506,20 +475,30 @@ pub fn set_active_local(handle: SocketHandle, active: ActiveMode) {
     });
 }
 
-/// Mark whether a `RegisterActive` command was sent to the reactor for
-/// this socket. Must be called whenever `RegisterActive` is sent so that
-/// `set_active(handle, ActiveMode::Passive)` knows whether to send `DeregisterActive`.
+/// Record whether a later demotion needs to deregister Mio readiness.
 pub fn mark_reactor_registered(handle: SocketHandle, registered: bool) {
     with_entry_opts(handle, |opts| {
         opts.reactor_registered = registered;
     });
 }
 
-/// Set the packet mode for a socket.
-pub fn set_packet(handle: SocketHandle, packet: PacketMode) {
-    with_entry_opts(handle, |opts| {
+pub(crate) fn update_options(opts: &mut SocketOpts, packet: Option<PacketMode>, active: Option<ActiveMode>, normalize_passive: bool) {
+    if let Some(packet) = packet {
         opts.packet = packet;
-    });
+    }
+    if let Some(active) = active {
+        opts.active = active;
+    }
+    if active == Some(ActiveMode::Passive) || (normalize_passive && opts.active == ActiveMode::Passive) || opts.packet == PacketMode::Raw {
+        requeue_line_buffer(opts);
+    }
+}
+
+pub(crate) fn ensure_owner(opts: &mut SocketOpts, caller: crate::process::ProcessId) -> crate::process::ProcessId {
+    if opts.controlling_pid.get() == 0 {
+        opts.controlling_pid = caller;
+    }
+    opts.controlling_pid
 }
 
 /// Take the line buffer contents (drain + return). Used by the active-mode
@@ -541,17 +520,6 @@ pub fn set_controlling_pid(handle: SocketHandle, pid: crate::process::ProcessId)
     with_entry_opts(handle, |opts| {
         opts.controlling_pid = pid;
     });
-}
-
-// ---------------------------------------------------------------------------
-// Non-blocking operations (mio-supported platforms only)
-// ---------------------------------------------------------------------------
-
-/// Try a non-blocking accept on a listener. Returns the new stream handle
-/// or WouldBlock if no connection is pending.
-#[cfg(mio_supported)]
-pub fn try_accept(listener_handle: SocketHandle) -> io::Result<SocketHandle> {
-    accept(listener_handle)
 }
 
 pub(crate) fn restore_recv_buffer(handle: SocketHandle, bytes: &[u8]) {
@@ -583,6 +551,7 @@ pub(crate) fn has_recv_buffer(handle: SocketHandle) -> bool {
     with_entry_opts(handle, |opts| !opts.recv_buffer.lock().is_empty()).unwrap_or(false)
 }
 
+#[cfg(any(not(windows), test))]
 fn consume_recv_buffer(handle: SocketHandle, dest: &mut [u8], packet: PacketMode) -> usize {
     with_entry_opts(handle, |opts| drain_recv_buffer(opts, dest, packet)).unwrap_or(0)
 }
@@ -604,10 +573,12 @@ fn drain_recv_buffer(opts: &SocketOpts, dest: &mut [u8], packet: PacketMode) -> 
     n
 }
 
+#[cfg(any(not(windows), test))]
 pub(crate) fn recv_into(handle: SocketHandle, dest: &mut [u8]) -> io::Result<usize> {
     recv_into_with_packet(handle, dest, PacketMode::Raw)
 }
 
+#[cfg(any(not(windows), test))]
 fn recv_into_with_packet(
     handle: SocketHandle,
     dest: &mut [u8],
@@ -630,26 +601,18 @@ fn recv_into_with_packet(
     }
 }
 
-/// Try a non-blocking read from a stream. `None` represents clean EOF,
-/// distinct from socket errors (including `WouldBlock`).
-#[cfg(mio_supported)]
-pub fn try_recv(stream_handle: SocketHandle) -> io::Result<Option<Vec<u8>>> {
-    let mut buf = vec![0u8; 4096];
-    let n = recv_into(stream_handle, &mut buf)?;
-    if n == 0 {
-        return Ok(None);
-    }
-    buf.truncate(n);
-    Ok(Some(buf))
-}
-
-/// Try a non-blocking write to a stream. Returns bytes written or WouldBlock.
-#[cfg(mio_supported)]
-pub fn try_send(stream_handle: SocketHandle, data: &[u8]) -> io::Result<usize> {
+pub(crate) fn drive_send(
+    handle: SocketHandle,
+    data: &[u8],
+    offset: &mut usize,
+    path: tcp::WritePath,
+) -> Option<crate::process::IoResult> {
     use std::io::Write;
-
-    let stream = get_stream(stream_handle)?;
-    (&*stream).write(data)
+    let stream = match get_stream(handle) {
+        Ok(stream) => stream,
+        Err(error) => return Some(crate::process::IoResult::Err(error)),
+    };
+    tcp::write_progress(data, offset, path, |data| (&*stream).write(data))
 }
 
 // ---------------------------------------------------------------------------
@@ -697,15 +660,51 @@ pub(crate) fn accept_if_open(listener_handle: SocketHandle) -> io::Result<Option
         return Ok(None);
     }
     let (stream, _) = accepted?;
-    let packet = entry.opts.lock().packet;
+    publish_accepted(&entry, stream, listener_handle)
+}
+
+fn publish_accepted(listener: &SocketEntry, stream: TcpStream, _listener_handle: SocketHandle) -> io::Result<Option<SocketHandle>> {
+    let packet = listener.opts.lock().packet;
     let stream = SocketEntry::with_packet(Socket::Stream(Arc::new(stream)), packet);
     let mut registry = REGISTRY.write();
-    // Serialize publication with close; the wake-up connection must not escape.
+    // The fallback's blocking system call can return the loopback wake-up
+    // peer. Serialize publication with close to keep that peer private.
     #[cfg(not(any(mio_supported, windows)))]
-    if registry.get(listener_handle).is_none() {
+    if registry.get(_listener_handle).is_none() {
         return Ok(None);
     }
     registry.insert(stream).map(Some)
+}
+
+pub(crate) fn accepted_outcome(
+    accepted: io::Result<Option<SocketHandle>>,
+    owner: crate::process::ProcessId,
+) -> crate::process::IoResult {
+    use crate::process::IoResult;
+    match accepted {
+        Ok(Some(handle)) => {
+            set_controlling_pid(handle, owner);
+            IoResult::OkHandle(handle)
+        }
+        Ok(None) => IoResult::Closed,
+        #[cfg(any(mio_supported, windows))]
+        Err(error) => accept_error(error),
+        #[cfg(not(any(mio_supported, windows)))]
+        Err(error) => IoResult::Err(error),
+    }
+}
+
+#[cfg(not(mio_supported))]
+pub(crate) fn accept_blocking(
+    handle: SocketHandle,
+    owner: crate::process::ProcessId,
+    _cancelled: impl Fn() -> bool,
+) -> crate::process::IoResult {
+    #[cfg(windows)]
+    let accepted = windows::accept(handle, _cancelled).map(Some);
+    #[cfg(not(windows))]
+    let accepted = accept_if_open(handle);
+    accepted_outcome(accepted, owner)
 }
 
 #[cfg(any(mio_supported, windows))]
@@ -834,35 +833,21 @@ pub(crate) fn consume_exact_fd(
     Ok(())
 }
 
-/// Read from a stream socket. Returns the bytes read, or an IO error.
-pub fn recv(stream_handle: SocketHandle) -> io::Result<Vec<u8>> {
-    let mut buf = vec![0u8; 4096];
-    let n = recv_into(stream_handle, &mut buf)?;
-    if n == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::ConnectionAborted,
-            "closed",
-        ));
+#[cfg(not(any(mio_supported, windows)))]
+pub(crate) fn read_active_raw_once(handle: SocketHandle) -> io::Result<Vec<u8>> {
+    match tcp::read_raw(handle, 0, &mut Vec::new(), None, false, tcp::ReadPath::Std, |bytes| recv_into(handle, bytes)) {
+        Some(crate::process::IoResult::OkBytes(bytes)) => Ok(bytes),
+        Some(crate::process::IoResult::Err(error)) => Err(error),
+        _ => unreachable!("fallback active receive returns one packet or an I/O error"),
     }
-    buf.truncate(n);
-    Ok(buf)
 }
-
-/// Write to a stream socket. Returns Ok(()) or an IO error.
-pub fn send(stream_handle: SocketHandle, data: &[u8]) -> io::Result<()> {
-    use std::io::Write;
-
-    let stream = get_stream(stream_handle)?;
-    (&*stream).write_all(data)
-}
-
-const MAX_LINE_BYTES: usize = 300_000;
 
 /// Read from a stream socket up to and including the next newline (`\n`).
 /// Keep the line terminator and discard an unterminated tail at EOF, as
 /// BEAM does. Safety limit: stops after 300,000 bytes to prevent unbounded
 /// reads.
-pub fn recv_line(stream_handle: SocketHandle) -> io::Result<Vec<u8>> {
+#[cfg(any(test, not(any(mio_supported, windows))))]
+pub(crate) fn recv_line(stream_handle: SocketHandle) -> io::Result<Vec<u8>> {
     let mut line = Vec::new();
     let mut byte = [0u8; 1];
 
@@ -871,140 +856,47 @@ pub fn recv_line(stream_handle: SocketHandle) -> io::Result<Vec<u8>> {
         if n == 0 {
             return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "closed"));
         }
-        line.push(byte[0]);
-        if byte[0] == b'\n' || line.len() >= MAX_LINE_BYTES {
+        let (state, _) = tcp::append_line(&mut line, &byte, tcp::LineLimit::Prefix);
+        if state == tcp::LineState::Ready {
             return Ok(line);
         }
     }
 }
 
-fn append_line_bytes<'a>(line: &mut Vec<u8>, bytes: &'a [u8]) -> (bool, &'a [u8]) {
-    let newline = bytes.iter().position(|&b| b == b'\n');
-    let end = newline.map_or(bytes.len(), |i| i + 1);
-    line.extend_from_slice(&bytes[..end]);
-    (newline.is_some(), &bytes[end..])
-}
-
-/// None means the nonblocking reader needs another readiness event. The
-/// partial line stays with that receive until it completes or times out.
-fn read_passive_line(
-    handle: SocketHandle,
-    line: &mut Vec<u8>,
-    deadline: Option<std::time::Instant>,
-    poll_only: bool,
-    mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
-) -> Option<crate::process::IoResult> {
-    use crate::process::IoResult;
-
-    let mut chunk = [0; 4096];
-    loop {
-        // Read at most one byte past the limit, including the line ending.
-        let amount = (MAX_LINE_BYTES + 1 - line.len()).min(chunk.len());
-        match read(&mut chunk[..amount]) {
-            Ok(0) => return Some(IoResult::Closed),
-            Ok(n) => {
-                let (complete, tail) = append_line_bytes(line, &chunk[..n]);
-                if line.len() > MAX_LINE_BYTES {
-                    // A retry must not treat a suffix of the rejected line as a new packet.
-                    restore_recv_buffer(handle, line);
-                    return Some(IoResult::MessageTooLarge);
-                }
-                if complete {
-                    restore_recv_buffer(handle, tail);
-                    return Some(IoResult::OkBytes(std::mem::take(line)));
-                }
-                if poll_only {
-                    continue;
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                if deadline.is_none_or(|at| std::time::Instant::now() < at) {
-                    return None;
-                }
-                break;
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound && get_entry(handle).is_none() => {
-                return Some(IoResult::Closed);
-            }
-            Err(e) if e.kind() == io::ErrorKind::TimedOut => break,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-                if poll_only {
-                    continue;
-                }
-            }
-            Err(e) => return Some(IoResult::Err(e)),
-        }
-        if deadline.is_some_and(|at| std::time::Instant::now() >= at) {
-            break;
-        }
-    }
-    restore_recv_buffer(handle, line);
-    Some(IoResult::Timeout)
-}
-
 #[cfg(mio_supported)]
-pub(crate) fn try_recv_line(
+pub(crate) fn try_receive(
     handle: SocketHandle,
-    line: &mut Vec<u8>,
+    kind: tcp::ReceiveKind,
+    bytes: &mut Vec<u8>,
     deadline: Option<std::time::Instant>,
     poll_only: bool,
+    path: tcp::ReadPath,
 ) -> Option<crate::process::IoResult> {
-    read_passive_line(handle, line, deadline, poll_only, |chunk| {
-        recv_into_with_packet(handle, chunk, PacketMode::Line)
+    tcp::receive(handle, kind, bytes, deadline, poll_only, path, |chunk, packet| {
+        recv_into_with_packet(handle, chunk, packet)
     })
 }
 
-#[cfg(any(all(not(mio_supported), not(windows)), all(test, windows)))]
-pub(crate) fn recv_passive_line(
-    handle: SocketHandle,
-    deadline: Option<std::time::Instant>,
-    poll_only: bool,
-) -> crate::process::IoResult {
-    #[cfg(not(windows))]
-    use crate::process::IoResult;
-
+#[cfg(not(mio_supported))]
+pub(crate) fn blocking_receive_kind(handle: SocketHandle, length: usize) -> Option<tcp::ReceiveKind> {
     #[cfg(windows)]
-    return windows::recv_passive(handle, 0, PacketMode::Line, deadline, poll_only);
-
+    let packet = with_entry_opts(handle, |opts| opts.packet)?;
     #[cfg(not(windows))]
-    {
-        let stream = match get_stream(handle) {
-            Ok(stream) => stream,
-            Err(e) if e.kind() == io::ErrorKind::NotFound && get_entry(handle).is_none() => {
-                return IoResult::Closed;
-            }
-            Err(e) => return IoResult::Err(e),
-        };
-        let mut line = Vec::new();
-        let result = read_passive_line(handle, &mut line, deadline, poll_only, |chunk| {
-            if let Some(deadline) = deadline {
-                set_recv_deadline(&stream, deadline)?;
-            }
-            recv_into_with_packet(handle, chunk, PacketMode::Line)
-        })
-        .unwrap_or_else(|| {
-            // Blocking socket timeouts may report WouldBlock instead of TimedOut.
-            restore_recv_buffer(handle, &line);
-            IoResult::Timeout
-        });
-        if deadline.is_some() {
-            if let Err(e) = clear_recv_deadline(&stream) {
-                return IoResult::Err(e);
-            }
-        }
-        result
+    let packet = with_entry_opts(handle, |opts| opts.packet).unwrap_or_default();
+    let kind = tcp::ReceiveKind::new(length, packet);
+    #[cfg(not(windows))]
+    if kind != tcp::ReceiveKind::Line && get_stream(handle).is_err() {
+        return None;
     }
+    Some(kind)
 }
 
-/// Read exactly `length` bytes from a stream socket.
-pub fn recv_exact(stream_handle: SocketHandle, length: usize) -> io::Result<Vec<u8>> {
-    struct SocketReader(SocketHandle);
-    impl std::io::Read for SocketReader {
-        fn read(&mut self, dest: &mut [u8]) -> io::Result<usize> {
-            recv_into(self.0, dest)
-        }
-    }
-    read_exact_bytes(&mut SocketReader(stream_handle), length)
+#[cfg(not(mio_supported))]
+pub(crate) fn recv_blocking(handle: SocketHandle, kind: tcp::ReceiveKind, deadline: Option<std::time::Instant>, poll_only: bool) -> crate::process::IoResult {
+    #[cfg(windows)]
+    return windows::recv_passive(handle, kind, deadline, poll_only);
+    #[cfg(not(windows))]
+    recv_std(handle, kind, deadline, poll_only)
 }
 
 #[cfg(not(any(mio_supported, windows)))]
@@ -1024,121 +916,62 @@ fn clear_recv_deadline(stream: &TcpStream) -> io::Result<()> {
 }
 
 #[cfg(not(any(mio_supported, windows)))]
-pub(crate) fn recv_passive_raw(
+fn recv_std(
     handle: SocketHandle,
-    length: usize,
+    kind: tcp::ReceiveKind,
     deadline: Option<std::time::Instant>,
     poll_only: bool,
 ) -> crate::process::IoResult {
     use crate::process::IoResult;
 
-    let result = if let Some(deadline) = deadline {
-        recv_with_deadline(handle, length, deadline, poll_only)
+    let stream = if deadline.is_some() || kind == tcp::ReceiveKind::Line {
+        match get_stream(handle) {
+            Ok(stream) => Some(stream),
+            Err(error) => return if get_entry(handle).is_none() { IoResult::Closed } else { IoResult::Err(error) },
+        }
     } else {
-        let read = if length == 0 { recv(handle) } else { recv_exact(handle, length) };
-        match read {
-            Ok(bytes) => IoResult::OkBytes(bytes),
-            Err(error) => IoResult::Err(error),
-        }
+        None
     };
+    let mut bytes = Vec::new();
+    let mut result = tcp::receive(handle, kind, &mut bytes, deadline, poll_only, tcp::ReadPath::Std, |chunk, packet| {
+        if let (Some(stream), Some(at)) = (&stream, deadline) {
+            set_recv_deadline(stream, at)?;
+        }
+        recv_into_with_packet(handle, chunk, packet)
+    }).unwrap_or_else(|| tcp::timed_out(handle, &bytes));
+    if let (Some(stream), Some(_)) = (stream, deadline) {
+        if let Err(error) = clear_recv_deadline(&stream) {
+            result = IoResult::Err(error);
+        }
+    }
     // Only failed reads need close normalization; a completed read owns its bytes.
-    if matches!(result, IoResult::Err(_)) && get_entry(handle).is_none() {
-        return IoResult::Closed;
+    if kind != tcp::ReceiveKind::Line && matches!(result, IoResult::Err(_)) && get_entry(handle).is_none() {
+        IoResult::Closed
+    } else {
+        result
     }
-    result
-}
-
-#[cfg(not(any(mio_supported, windows)))]
-fn recv_with_deadline(
-    handle: SocketHandle,
-    length: usize,
-    deadline: std::time::Instant,
-    poll_only: bool,
-) -> crate::process::IoResult {
-    use crate::process::IoResult;
-    let stream = match get_stream(handle) {
-        Ok(stream) => stream,
-        Err(e) => return IoResult::Err(e),
-    };
-    let mut buf = Vec::new();
-    let result = loop {
-        if let Err(e) = set_recv_deadline(&stream, deadline) { break IoResult::Err(e); }
-        let mut tmp = [0u8; 4096];
-        let amount = if length == 0 { tmp.len() } else { (length - buf.len()).min(tmp.len()) };
-        match recv_into(handle, &mut tmp[..amount]) {
-            Ok(0) => break IoResult::Closed,
-            Ok(n) => {
-                buf.extend_from_slice(&tmp[..n]);
-                if length == 0 || buf.len() == length {
-                    break IoResult::OkBytes(std::mem::take(&mut buf));
-                }
-                if !poll_only && std::time::Instant::now() >= deadline {
-                    restore_recv_buffer(handle, &buf);
-                    break IoResult::Timeout;
-                }
-            }
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
-                restore_recv_buffer(handle, &buf);
-                break IoResult::Timeout;
-            }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => break IoResult::Err(e),
-        }
-    };
-    if let Err(e) = clear_recv_deadline(&stream) {
-        return IoResult::Err(e);
-    }
-    result
-}
-
-// Accumulate only bytes actually received. In particular, a peer that closes
-// immediately cannot force an allocation proportional to its requested length.
-fn read_exact_bytes(reader: &mut impl std::io::Read, length: usize) -> io::Result<Vec<u8>> {
-    use std::io::Read;
-    let mut buf = Vec::new();
-    reader.take(length as u64).read_to_end(&mut buf)?;
-    if buf.len() != length {
-        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "connection closed"));
-    }
-    Ok(buf)
 }
 
 /// Bind a TcpListener on the given port. Returns the handle.
 pub fn listen(port: u16) -> io::Result<SocketHandle> {
+    let listener = std::net::TcpListener::bind(format!("0.0.0.0:{port}"))?;
+    #[cfg(any(mio_supported, windows))]
+    listener.set_nonblocking(true)?;
     #[cfg(mio_supported)]
-    {
-        // Create a std listener first, set non-blocking, convert to mio.
-        let std_listener = std::net::TcpListener::bind(format!("0.0.0.0:{}", port))?;
-        std_listener.set_nonblocking(true)?;
-        let listener = TcpListener::from_std(std_listener);
-        register(Socket::Listener(Arc::new(listener)))
-    }
-    #[cfg(not(mio_supported))]
-    {
-        let listener = TcpListener::bind(format!("0.0.0.0:{}", port))?;
-        #[cfg(windows)]
-        listener.set_nonblocking(true)?;
-        register(Socket::Listener(Arc::new(listener)))
-    }
+    let listener = TcpListener::from_std(listener);
+    register(Socket::Listener(Arc::new(listener)))
 }
 
-/// Connect to a remote TCP address. Creates a client stream socket.
-///
-/// On mio platforms, performs a blocking `std::net` connect then converts
-/// to a mio non-blocking stream. On other platforms, connects directly.
+/// Connect with the blocking pool before switching engines that use Mio
+/// to nonblocking mode.
 pub fn connect(addr: &str, port: u16) -> io::Result<SocketHandle> {
+    let stream = std::net::TcpStream::connect(format!("{addr}:{port}"))?;
     #[cfg(mio_supported)]
-    {
-        let std_stream = std::net::TcpStream::connect(format!("{}:{}", addr, port))?;
-        std_stream.set_nonblocking(true)?;
-        let mio_stream = TcpStream::from_std(std_stream);
-        register(Socket::Stream(Arc::new(mio_stream)))
-    }
-    #[cfg(not(mio_supported))]
-    {
-        let stream = TcpStream::connect(format!("{}:{}", addr, port))?;
-        register(Socket::Stream(Arc::new(stream)))
-    }
+    let stream = {
+        stream.set_nonblocking(true)?;
+        TcpStream::from_std(stream)
+    };
+    register(Socket::Stream(Arc::new(stream)))
 }
 
 /// Get the local port number of a socket (listener or stream).
@@ -1207,16 +1040,35 @@ mod tests {
     // Slab encoding / ABA safety
     // ---------------------------------------------------------------
 
+    fn read_test_stream(handle: SocketHandle, length: usize) -> crate::process::IoResult {
+        #[cfg(mio_supported)]
+        return tcp::read_raw(handle, length, &mut Vec::new(), None, false, tcp::ReadPath::Reactor, |bytes| recv_into(handle, bytes)).unwrap();
+        #[cfg(not(mio_supported))]
+        recv_blocking(handle, tcp::ReceiveKind::new(length, PacketMode::Raw), None, false)
+    }
+
     #[test]
     fn exact_reader_stops_at_length_and_rejects_short_input() {
-        let mut input = std::io::Cursor::new(b"abcde");
-        assert_eq!(read_exact_bytes(&mut input, 3).unwrap(), b"abc");
-        assert_eq!(input.position(), 3);
-        assert_eq!(read_exact_bytes(&mut input, 0).unwrap(), b"");
-        assert_eq!(input.position(), 3);
-        assert_eq!(read_exact_bytes(&mut input, 3).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
-        let mut empty = std::io::Cursor::new(b"");
-        assert_eq!(read_exact_bytes(&mut empty, isize::MAX as usize).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        if isolate_socket_test("socket::tests::exact_reader_stops_at_length_and_rejects_short_input") {
+            return;
+        }
+        use crate::process::IoResult;
+        use std::io::Write;
+        let (listener, mut client, _) = make_test_pair();
+        let (server, _) = listener.accept().unwrap();
+        client.write_all(b"STAT items\r\n").unwrap();
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        #[cfg(mio_supported)]
+        let server = TcpStream::from_std(server);
+        let handle = register(Socket::Stream(Arc::new(server))).unwrap();
+        assert!(matches!(read_test_stream(handle, 5), IoResult::OkBytes(bytes) if bytes == b"STAT "));
+        assert!(matches!(read_test_stream(handle, 5), IoResult::OkBytes(bytes) if bytes == b"items"));
+        let short = read_test_stream(handle, isize::MAX as usize);
+        #[cfg(windows)]
+        assert!(matches!(short, IoResult::Closed));
+        #[cfg(not(windows))]
+        assert!(matches!(short, IoResult::Err(error) if error.kind() == io::ErrorKind::UnexpectedEof));
+        assert!(remove(handle));
     }
 
     #[test]
@@ -1454,17 +1306,17 @@ mod tests {
         let handle = register(Socket::Stream(Arc::new(server))).unwrap();
         // Line framing must leave the following binary body for a raw exact read.
         #[cfg(mio_supported)]
-        let header = try_recv_line(handle, &mut Vec::new(), None, false).unwrap();
+        let header = try_receive(handle, tcp::ReceiveKind::Line, &mut Vec::new(), None, false, tcp::ReadPath::Inline).unwrap();
         #[cfg(not(mio_supported))]
-        let header = recv_passive_line(handle, None, false);
-        let body = recv_exact(handle, 8);
+        let header = recv_blocking(handle, tcp::ReceiveKind::Line, None, false);
+        let body = read_test_stream(handle, 8);
         assert!(remove(handle));
 
         let crate::process::IoResult::OkBytes(header) = header else {
             panic!("expected a complete header");
         };
         assert_eq!(header, b"VALUE cfg 0 6\r\n");
-        assert_eq!(body.unwrap(), b"\x01\x00\n\xff\x02\x03\r\n");
+        assert!(matches!(body, crate::process::IoResult::OkBytes(bytes) if bytes == b"\x01\x00\n\xff\x02\x03\r\n"));
     }
 
     #[cfg(windows)]
@@ -1485,13 +1337,13 @@ mod tests {
         stream.set_read_timeout(Some(shared_timeout)).unwrap();
         let handle = register(Socket::Stream(Arc::clone(&stream))).unwrap();
         let deadline = Instant::now() + Duration::from_millis(250);
-        let result = recv_passive_line(handle, Some(deadline), false);
+        let result = recv_blocking(handle, tcp::ReceiveKind::Line, Some(deadline), false);
         let time_reached = Instant::now() >= deadline;
         let timeout_after_idle = stream.read_timeout().unwrap();
 
         let command = b"QUIT\r\n";
         peer.write_all(command).unwrap();
-        let line = recv_passive_line(handle, Some(Instant::now() + Duration::from_secs(2)), false);
+        let line = recv_blocking(handle, tcp::ReceiveKind::Line, Some(Instant::now() + Duration::from_secs(2)), false);
         let timeout_after_line = stream.read_timeout().unwrap();
         assert!(remove(handle));
 
@@ -1518,7 +1370,7 @@ mod tests {
         let handle = register(Socket::Stream(Arc::new(stream))).unwrap();
         let entry = get_entry(handle).unwrap();
         let idle = std::thread::spawn(move || {
-            windows::recv_passive(handle, 0, PacketMode::Raw, None, false)
+            windows::recv_passive(handle, tcp::ReceiveKind::Available, None, false)
         });
         let startup_deadline = Instant::now() + Duration::from_secs(2);
         while !entry.windows_read.is_locked() && Instant::now() < startup_deadline {
@@ -1535,7 +1387,7 @@ mod tests {
         let competing = std::thread::spawn(move || {
             for (length, packet, poll) in cases {
                 let deadline = Instant::now() + Duration::from_millis(if poll { 0 } else { 40 });
-                let result = windows::recv_passive(handle, length, packet, Some(deadline), poll);
+                let result = windows::recv_passive(handle, tcp::ReceiveKind::new(length, packet), Some(deadline), poll);
                 tx.send((result, Instant::now() >= deadline)).unwrap();
             }
         });
@@ -1618,8 +1470,7 @@ mod tests {
         );
         let result = windows::recv_passive(
             handle,
-            prefix.len(),
-            PacketMode::Raw,
+            tcp::ReceiveKind::Exact(prefix.len()),
             Some(Instant::now()),
             true,
         );
@@ -1709,16 +1560,18 @@ mod tests {
 
     #[test]
     fn recv_invalid_handle() {
-        let result = recv(encode_handle(SocketHandle::MAX_INDEX, 1));
-        assert!(result.is_err());
+        let result = recv_into(encode_handle(SocketHandle::MAX_INDEX, 1), &mut [0; 1]);
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 
     #[test]
     fn send_invalid_handle() {
-        let result = send(encode_handle(SocketHandle::MAX_INDEX, 1), b"hello");
-        assert!(result.is_err());
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
+        #[cfg(mio_supported)]
+        let path = tcp::WritePath::Inline;
+        #[cfg(not(mio_supported))]
+        let path = tcp::WritePath::Blocking;
+        let result = drive_send(encode_handle(SocketHandle::MAX_INDEX, 1), b"hello", &mut 0, path);
+        assert!(matches!(result, Some(crate::process::IoResult::Err(error)) if error.kind() == io::ErrorKind::NotFound));
     }
 
     #[test]

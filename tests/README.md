@@ -89,6 +89,34 @@ kills them, then exchanges data over a new connection without reopening the
 listener. `tcp_reactor` and `tcp_reactor_stress` assert public socket behavior
 on Windows; the Unix reactor's internal paths are not exercised there.
 
+`tcp_bif_dispatch` runs direct and dynamic TCP calls on real loopback sockets.
+It checks accepted line framing, timeout, active delivery, and cleanup when
+an owner exits. `tcp_send_backpressure` holds the peer until the writer parks,
+then reads the entire export in order and checks that the socket remains usable.
+
+Build `tcp_active_backend_policy.erl` separately with the entry point
+`-e tcp_active_backend_policy:ENTRY`. Use `mio`, `winsock`, or `fallback` for
+`ENTRY` to match the runtime under test. Require `tcp_active_backend_policy_ok`
+and the selected backend name. It checks who receives active data on ready and
+waiting paths and what happens to an oversized active line.
+
+Run `python3 scripts/test-tcp-peer-reset.py path/to/nera` to build and run the
+standalone reset fixture. Add `--macos-fallback` for the disposable std build
+on macOS, where the finite passive reset returns `einval`. A loopback peer waits for each ready byte before
+sending a TCP reset. The fixture checks the Erlang result of a pending passive
+receive and the active mailbox notification. Require `tcp_peer_reset_ok`.
+
+In a disposable copy of the source on a non-Windows host, suppress the
+`cargo:rustc-cfg=mio_supported` output in `crates/nera-runtime/build.rs` and
+build the locked release runtime before the compiler. This selects the real
+blocking fallback without changing shipping target selection. Build
+`tcp_fallback_contract.erl` with `-e tcp_fallback_contract:test` and require
+`tcp_fallback_contract_ok`. It checks one packet per activation, including
+`active,true`, completion of an already-submitted read after demotion, and
+close notification after re-arming a reader that completed one line. The
+fallback does not continuously read to EOF, as `tcp_line_close` requires.
+This exercise does not qualify every fallback operating system.
+
 ## Negative integers in messages
 
 `nera test send_negative_small_int` checks the exact mailbox values for

@@ -18,7 +18,7 @@ use parking_lot::{Condvar, Mutex};
 
 use crate::process::{IoResult, ProcessId, ProcessStatus};
 use crate::term::ErlTerm;
-use crate::atom_table::{ATOM_OK, ATOM_ERROR, ATOM_EINVAL};
+use crate::atom_table::{ATOM_OK, ATOM_ERROR};
 
 // ---------------------------------------------------------------------------
 // Types
@@ -304,44 +304,18 @@ pub(crate) fn io_result_to_term(heap: &mut crate::heap::ProcessHeap, result: IoR
         ]),
         IoResult::Err(e) => {
             let error_atom = ErlTerm::atom(ATOM_ERROR);
-            let reason_atom = ErlTerm::atom(io_error_to_atom(e));
+            let reason_atom = ErlTerm::atom(io_error_to_atom(&e));
             ErlTerm(heap.alloc_tuple(&[error_atom, reason_atom]).0)
         }
     }
 }
 
-/// Map an `io::Error` to a well-known POSIX atom ID.
-/// Mirrors the logic in `ffi.rs::io_error_to_atom_id`.
-fn io_error_to_atom(e: std::io::Error) -> u32 {
-    use std::io::ErrorKind;
-    use crate::atom_table::{
-        ATOM_EACCES, ATOM_EADDRINUSE, ATOM_EADDRNOTAVAIL,
-        ATOM_ECONNREFUSED, ATOM_ECONNRESET, ATOM_ECONNABORTED,
-        ATOM_ENOTCONN, ATOM_EPIPE, ATOM_ETIMEDOUT, ATOM_ENOENT,
-        ATOM_EEXIST, ATOM_EISDIR, ATOM_ENOSPC, ATOM_EMFILE, ATOM_ENFILE,
-    };
-    match e.kind() {
-        ErrorKind::PermissionDenied   => ATOM_EACCES,
-        ErrorKind::AddrInUse          => ATOM_EADDRINUSE,
-        ErrorKind::AddrNotAvailable   => ATOM_EADDRNOTAVAIL,
-        ErrorKind::ConnectionRefused  => ATOM_ECONNREFUSED,
-        ErrorKind::ConnectionReset    => ATOM_ECONNRESET,
-        ErrorKind::ConnectionAborted  => ATOM_ECONNABORTED,
-        ErrorKind::NotConnected       => ATOM_ENOTCONN,
-        ErrorKind::BrokenPipe         => ATOM_EPIPE,
-        ErrorKind::TimedOut           => ATOM_ETIMEDOUT,
-        ErrorKind::NotFound           => ATOM_ENOENT,
-        ErrorKind::AlreadyExists      => ATOM_EEXIST,
-        ErrorKind::NotADirectory      => crate::atom_table::global_atom_table().intern("enotdir"),
-        _ => {
-            match e.raw_os_error() {
-                Some(21) => ATOM_EISDIR,
-                Some(23) => ATOM_ENFILE,
-                Some(24) => ATOM_EMFILE,
-                Some(28) => ATOM_ENOSPC,
-                _ => ATOM_EINVAL,
-            }
-        }
+fn io_error_to_atom(error: &std::io::Error) -> u32 {
+    // The pool exposes enotdir where the direct errno mapping uses einval.
+    if error.kind() == std::io::ErrorKind::NotADirectory {
+        crate::atom_table::global_atom_table().intern("enotdir")
+    } else {
+        crate::ffi::helpers::io_error_to_atom_id(error)
     }
 }
 
