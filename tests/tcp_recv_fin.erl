@@ -63,7 +63,7 @@ await_waiting(Reader, Deadline) ->
 
 with_pair(Fun) ->
     Opts = [binary, {active, false}, {packet, raw}],
-    {ok, Listener} = gen_tcp:listen(0, Opts),
+    {ok, Listener} = gen_tcp:listen(0, [{ip, {127,0,0,1}} | Opts]),
     {ok, Port} = inet:port(Listener),
     {ok, Peer} = gen_tcp:connect({127, 0, 0, 1}, Port, Opts),
     {ok, Socket} = gen_tcp:accept(Listener),

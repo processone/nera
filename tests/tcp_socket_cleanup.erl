@@ -6,7 +6,7 @@
 
 test() ->
     %% Basic listen + close
-    {ok, LSock} = gen_tcp:listen(0, []),
+    {ok, LSock} = gen_tcp:listen(0, [{ip, {127,0,0,1}}]),
     ok = gen_tcp:close(LSock),
 
     %% Multiple listen + close cycles (verify no FD leak)
@@ -16,6 +16,6 @@ test() ->
 
 listen_close_loop(0) -> ok;
 listen_close_loop(N) ->
-    {ok, LSock} = gen_tcp:listen(0, []),
+    {ok, LSock} = gen_tcp:listen(0, [{ip, {127,0,0,1}}]),
     ok = gen_tcp:close(LSock),
     listen_close_loop(N - 1).

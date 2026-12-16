@@ -9,8 +9,10 @@ output, process messaging, `receive ... after`, file I/O, a local path
 dependency, a loopback TCP echo, the [TCP regression fixtures](../scripts/windows-tcp-fixtures.txt),
 and two monitored stacktrace regressions. The TCP fixtures check listener
 close, killed acceptors, passive close, active line framing and mode changes,
-and recovery of bytes retained by a timed-out receive. The smoke tests are not
-the full native Erlang suite or a performance gate.
+and recovery of bytes retained by a timed-out receive. The loopback fixtures
+bind to `127.0.0.1`; they do not need an inbound firewall rule. Do not grant
+firewall access to run them. The smoke tests are not the full native Erlang
+suite or a performance gate.
 
 ## Build and smoke-test on Windows
 

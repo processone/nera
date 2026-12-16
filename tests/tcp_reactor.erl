@@ -27,7 +27,7 @@ test() ->
 %% Verify all data is received and tcp_closed is delivered.
 %% -------------------------------------------------------------------
 test_active_true_raw() ->
-    {ok, LSock} = gen_tcp:listen(0, [{active, false}, binary]),
+    {ok, LSock} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}, binary]),
     {ok, Port} = inet:port(LSock),
     {ok, CSock} = gen_tcp:connect({127,0,0,1}, Port, [{active, false}, binary]),
     {ok, SSock} = gen_tcp:accept(LSock),
@@ -54,7 +54,7 @@ test_active_true_raw() ->
 %% Verify each line is delivered as a separate message.
 %% -------------------------------------------------------------------
 test_active_true_line() ->
-    {ok, LSock} = gen_tcp:listen(0, [{active, false}, binary, {packet, line}]),
+    {ok, LSock} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}, binary, {packet, line}]),
     {ok, Port} = inet:port(LSock),
     {ok, CSock} = gen_tcp:connect({127,0,0,1}, Port, [{active, false}, binary]),
     {ok, SSock} = gen_tcp:accept(LSock),
@@ -80,7 +80,7 @@ test_active_true_line() ->
 %% Verify {tcp_closed, Socket} arrives when peer closes.
 %% -------------------------------------------------------------------
 test_tcp_closed_active_once() ->
-    {ok, LSock} = gen_tcp:listen(0, [{active, false}, binary]),
+    {ok, LSock} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}, binary]),
     {ok, Port} = inet:port(LSock),
     {ok, CSock} = gen_tcp:connect({127,0,0,1}, Port, [{active, false}, binary]),
     {ok, SSock} = gen_tcp:accept(LSock),
@@ -102,7 +102,7 @@ test_tcp_closed_active_once() ->
 %% Verify {tcp_closed, Socket} eventually arrives.
 %% -------------------------------------------------------------------
 test_tcp_closed_active_true() ->
-    {ok, LSock} = gen_tcp:listen(0, [{active, false}, binary]),
+    {ok, LSock} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}, binary]),
     {ok, Port} = inet:port(LSock),
     {ok, CSock} = gen_tcp:connect({127,0,0,1}, Port, [{active, false}, binary]),
     {ok, SSock} = gen_tcp:accept(LSock),
@@ -126,7 +126,7 @@ test_tcp_closed_active_true() ->
 %% bugs without making the test slow.
 %% -------------------------------------------------------------------
 test_active_once_rapid_rearm() ->
-    {ok, LSock} = gen_tcp:listen(0, [{active, false}, binary, {packet, line}]),
+    {ok, LSock} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}, binary, {packet, line}]),
     {ok, Port} = inet:port(LSock),
     {ok, CSock} = gen_tcp:connect({127,0,0,1}, Port, [{active, false}, binary]),
     {ok, SSock} = gen_tcp:accept(LSock),
@@ -164,7 +164,7 @@ rapid_rearm_loop(SSock, CSock, N) ->
 %% set_active bug).
 %% -------------------------------------------------------------------
 test_passive_active_interleave() ->
-    {ok, LSock} = gen_tcp:listen(0, [{active, false}, binary, {packet, line}]),
+    {ok, LSock} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}, binary, {packet, line}]),
     {ok, Port} = inet:port(LSock),
     {ok, CSock} = gen_tcp:connect({127,0,0,1}, Port, [{active, false}, binary]),
     {ok, SSock} = gen_tcp:accept(LSock),
@@ -216,7 +216,7 @@ interleave_loop(SSock, CSock, N) ->
 %% reactor handles multiple fds without losing events.
 %% -------------------------------------------------------------------
 test_concurrent_connections() ->
-    {ok, LSock} = gen_tcp:listen(0, [{active, false}, binary, {packet, line}]),
+    {ok, LSock} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}, binary, {packet, line}]),
     {ok, Port} = inet:port(LSock),
 
     %% Create 10 connection pairs
@@ -271,7 +271,7 @@ close_pairs([{C, S} | Rest]) ->
 %% peek buffer used by the setopts fastpath, forcing reactor slow path.
 %% -------------------------------------------------------------------
 test_active_once_large_line() ->
-    {ok, LSock} = gen_tcp:listen(0, [{active, false}, binary, {packet, line}]),
+    {ok, LSock} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}, binary, {packet, line}]),
     {ok, Port} = inet:port(LSock),
     {ok, CSock} = gen_tcp:connect({127,0,0,1}, Port, [{active, false}, binary]),
     {ok, SSock} = gen_tcp:accept(LSock),
@@ -300,7 +300,7 @@ test_active_once_large_line() ->
 %% verify no stale events or lost data.
 %% -------------------------------------------------------------------
 test_setopts_toggle() ->
-    {ok, LSock} = gen_tcp:listen(0, [{active, false}, binary]),
+    {ok, LSock} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}, binary]),
     {ok, Port} = inet:port(LSock),
     {ok, CSock} = gen_tcp:connect({127,0,0,1}, Port, [{active, false}, binary]),
     {ok, SSock} = gen_tcp:accept(LSock),

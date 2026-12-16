@@ -1,7 +1,7 @@
 -module(tcp_iodata_domain).
 -export([test/0]).
 test() ->
-    {ok, L} = gen_tcp:listen(0, [binary, {active, false}]),
+    {ok, L} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, binary, {active, false}]),
     {ok, Port} = inet:port(L),
     {ok, C} = gen_tcp:connect("127.0.0.1", Port, [binary, {active, false}]),
     {ok, S} = gen_tcp:accept(L),

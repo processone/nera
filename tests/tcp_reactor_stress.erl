@@ -20,7 +20,7 @@ test() ->
 %% stall bug (0 ops/sec after ~55k ops) at a smaller scale.
 %% -------------------------------------------------------------------
 test_sustained_active_once() ->
-    {ok, LSock} = gen_tcp:listen(0, [{active, false}, binary, {packet, line}]),
+    {ok, LSock} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}, binary, {packet, line}]),
     {ok, Port} = inet:port(LSock),
     {ok, CSock} = gen_tcp:connect({127,0,0,1}, Port, [{active, false}, binary]),
     {ok, SSock} = gen_tcp:accept(LSock),
@@ -63,7 +63,7 @@ test_close_during_active_read() ->
 
 close_race_loop(0) -> ok;
 close_race_loop(N) ->
-    {ok, LSock} = gen_tcp:listen(0, [{active, false}, binary]),
+    {ok, LSock} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}, binary]),
     {ok, Port} = inet:port(LSock),
     {ok, CSock} = gen_tcp:connect({127,0,0,1}, Port, [{active, false}, binary]),
     {ok, SSock} = gen_tcp:accept(LSock),
@@ -93,7 +93,7 @@ wait_for_closed(Sock) ->
 %% Verifies no data loss or spurious messages.
 %% -------------------------------------------------------------------
 test_setopts_under_load() ->
-    {ok, LSock} = gen_tcp:listen(0, [{active, false}, binary]),
+    {ok, LSock} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}, binary]),
     {ok, Port} = inet:port(LSock),
     {ok, CSock} = gen_tcp:connect({127,0,0,1}, Port, [{active, false}, binary]),
     {ok, SSock} = gen_tcp:accept(LSock),
@@ -155,7 +155,7 @@ drain_until_closed(Sock, Bytes) ->
 %% connection, 20 rounds of {active, once}. No cross-contamination.
 %% -------------------------------------------------------------------
 test_multiprocess_active() ->
-    {ok, LSock} = gen_tcp:listen(0, [{active, false}, binary, {packet, line}]),
+    {ok, LSock} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}, binary, {packet, line}]),
     {ok, Port} = inet:port(LSock),
 
     Self = self(),

@@ -5,7 +5,7 @@
 %% All acceptors must survive sharing one listening socket. Previously the
 %% reactor replaced an earlier pending accept with the last registration.
 test() ->
-    {ok, Listen} = gen_tcp:listen(0, [{active, false}, binary]),
+    {ok, Listen} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}, binary]),
     {ok, Port} = inet:port(Listen),
     ok = rounds(Listen, Port, 20),
     ok = gen_tcp:close(Listen),

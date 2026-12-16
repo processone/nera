@@ -6,7 +6,7 @@
 %% leave the listener usable without a close or a wake-up connection.
 test() ->
     Options = [binary, {active, false}],
-    {ok, Listener} = gen_tcp:listen(0, Options),
+    {ok, Listener} = gen_tcp:listen(0, [{ip, {127,0,0,1}} | Options]),
     {ok, Port} = inet:port(Listener),
     Waiters = [spawn_monitor(fun () -> gen_tcp:accept(Listener) end) || _ <- lists:seq(1, 8)],
     Deadline = erlang:monotonic_time(millisecond) + 5000,

@@ -16,7 +16,7 @@ test() ->
 %% by value bytes. Verify the command is delivered as an active message
 %% and the value bytes are read via gen_tcp:recv (passive).
 test_active_once_line_framing() ->
-    {ok, LSock} = gen_tcp:listen(0, [{active, false}, binary, {packet, line}]),
+    {ok, LSock} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}, binary, {packet, line}]),
     {ok, Port} = inet:port(LSock),
     {ok, CSock} = gen_tcp:connect({127,0,0,1}, Port, [{active, false}, binary]),
     {ok, SSock} = gen_tcp:accept(LSock),
@@ -53,7 +53,7 @@ test_active_once_line_framing() ->
 
 %% Test 2: {active, once} + {packet, raw} — verify single read delivery.
 test_active_once_raw_framing() ->
-    {ok, LSock} = gen_tcp:listen(0, [{active, false}, binary]),
+    {ok, LSock} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}, binary]),
     {ok, Port} = inet:port(LSock),
     {ok, CSock} = gen_tcp:connect({127,0,0,1}, Port, [{active, false}, binary]),
     {ok, SSock} = gen_tcp:accept(LSock),
@@ -89,7 +89,7 @@ test_active_once_raw_framing() ->
 %% Test 3: Multiple {active, once} rounds — simulates a request/response
 %% protocol like memcached over several cycles.
 test_active_once_multiple_rounds() ->
-    {ok, LSock} = gen_tcp:listen(0, [{active, false}, binary, {packet, line}]),
+    {ok, LSock} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}, binary, {packet, line}]),
     {ok, Port} = inet:port(LSock),
     {ok, CSock} = gen_tcp:connect({127,0,0,1}, Port, [{active, false}, binary]),
     {ok, SSock} = gen_tcp:accept(LSock),
