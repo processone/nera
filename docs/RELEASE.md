@@ -71,20 +71,26 @@ Rules:
    For the `0.1.2` candidate, keep the existing `0.2.0` routing milestone.
    The routing milestone does not determine the release tag.
 
-1. Update version numbers in:
+1. If the workspace already matches the intended tag, leave all version and
+   dependency files unchanged. For the unsuffixed `v0.1.2` cut, the workspace,
+   distribution default and both editor packages are already `0.1.2`.
+   For a new workspace version, update:
    - Root `Cargo.toml` (`[workspace.package].version`; the CLI inherits it)
    - `Cargo.lock` (workspace packages only; do not upgrade dependencies)
    - `scripts/dist.sh` (default archive version)
    - `editors/vscode-nera/package.json`
    - `editors/jetbrains-nera/build.gradle.kts`
-   - `.github/release-target.json`: set it to the next milestone from step 0,
-     so pull requests opened after this commit go to the next release
 
-2. Commit the version bump, next target, release notes, known limits and
-   installation guidance together. Before tagging, validate this exact commit:
-   locked Rust and Erlang suites, strict lint and OTP formatter checks, relevant
+   Update `.github/release-target.json` only if routing needs to change; for
+   this cut it remains `0.2.0`.
+
+2. Commit the release notes, known limits and installation guidance, together
+   with any required version or routing changes. Before tagging, validate the
+   exact intended commit with locked Rust and Erlang suites, strict lint and
+   OTP formatter checks, relevant
    integrations, native archive smoke with installed and embedded runtimes,
-   and a version-matched package install and language-server smoke in each IDE.
+   and a version-matched package install in each IDE. Observe a live diagnostic
+   from the candidate compiler in each editor; standalone LSP is not enough.
    On Windows x64, run the locked Rust workspace with MSVC and the full native
    Erlang suite using the compiler unpacked from the ZIP. Record the expected
    skips, linker setup, package versions and archive digests. Cross-builds do
@@ -92,9 +98,10 @@ Rules:
 
    To exercise packaging, push the exact candidate commit to a temporary
    `tmp/check-release-*` branch. The branch build uses the workspace version
-   with an `-experimental` filename suffix and skips the publication job. It
-   also runs the Windows Erlang suite from the unpacked compiler. Source checks
-   and installed IDE smoke are still required. Do not tag to test packaging.
+   with an `-experimental` filename suffix and skips the publication job; a
+   bare release tag uses unsuffixed names. The rehearsal also runs the Windows
+   Erlang suite from the unpacked compiler. Source checks and installed IDE
+   smoke are still required. Do not tag to test packaging.
    ```bash
    git add -A
    git commit -m "chore(release): prepare Nera 0.1.2 candidate"

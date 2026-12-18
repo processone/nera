@@ -4,6 +4,26 @@ All notable milestones for the nera project are documented in this file.
 
 ## 0.1.2 — experimental maintenance candidate
 
+The proposed `v0.1.2` tag drops the `-experimental` suffix from the download
+names, not from Nera’s support status. The compiler and both editor packages
+remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separate.
+
+### Changes since `v0.1.2-experimental`
+
+- TCP backends share receive framing, retained bytes, write progress and socket
+  lifecycle logic while keeping their platform-specific I/O. This is not feature parity
+  ([#218](https://github.com/processone/nera/pull/218)).
+- Runtime compile probes use separate scratch directories so parallel tests
+  do not overwrite each other’s files ([#219](https://github.com/processone/nera/pull/219)).
+- Closing a local TCP socket on the Mio backend completes parked exact receives
+  and backpressured sends with `{error, closed}`, even when the peer stays open
+  ([#220](https://github.com/processone/nera/pull/220)).
+- Local TCP test listeners bind only to loopback. `gen_tcp:listen/2` accepts
+  an explicit IPv4 `{ip, Address}`; omitting it still binds all IPv4 interfaces
+  ([#221](https://github.com/processone/nera/pull/221)).
+
+### Also included in `v0.1.2-experimental`
+
 - The first Windows x86-64 MSVC distribution is an unsigned ZIP with the
   compiler, matching runtime and Erlang standard library. Visual Studio x64
   C++ Build Tools and a Windows SDK are still required to link programs.
@@ -37,9 +57,6 @@ All notable milestones for the nera project are documented in this file.
   native smoke, including passive TCP line-reader close.
 - Local Windows x86-64 MSVC ZIP builds from Git Bash work without 7-Zip by
   using Windows PowerShell to create the archive.
-- Native TCP fixtures bind only to loopback, so they do not need an inbound
-  Windows firewall rule. `gen_tcp:listen/2` supports an explicit IPv4 `{ip, Address}`
-  option; listeners without it still bind all IPv4 interfaces.
 - On Windows, closing a TCP socket completes a waiting passive line read with
   `{error, closed}`, even when the peer leaves its end open.
 - On Windows, `nera deps get` links local path dependencies with directory

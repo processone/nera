@@ -231,9 +231,10 @@ See the [toolchain refresh](baselines/2026-10-10-toolchain/README.md) for separa
 Rust and Cranelift evidence.
 
 CI now runs on pull requests and pushes to `main`. The release workflow checks
-unpacked archives on native macOS arm64, Linux x86-64 GNU and, for the 0.1.2
-candidate, Windows x64 MSVC. It still needs separate source-suite evidence
-before tagging, and the cross-built tarballs are not tested natively. See the
+unpacked archives on native macOS arm64, Linux x86-64 GNU and Windows x64 MSVC.
+The proposed unsuffixed 0.1.2 cut includes TCP and test fixes beyond the existing
+prerelease. Qualify its exact commit rather than carrying forward the earlier
+results. Keep Intel macOS and Linux arm64 GNU labeled cross-built only. See the
 [release gates](RELEASE.md#how-to-create-a-release).
 
 In the original baseline, PR #1 native Linux/macOS jobs failed on the
@@ -247,8 +248,8 @@ for the earlier remote failures and the local correction evidence.
 **Exit criterion:** version the intended dependency resolution, document/test the
 toolchain policy, and require the source checks plus archive execution tests for
 the exact release commit on the advertised native platforms. Qualify any
-editor packages included in that release with a version-matched install and
-language-server check.
+editor packages included in that release by installing each matching package
+and observing a diagnostic in the actual editor with the candidate compiler.
 
 ## Scope decisions, not automatic feature-expansion tasks
 
