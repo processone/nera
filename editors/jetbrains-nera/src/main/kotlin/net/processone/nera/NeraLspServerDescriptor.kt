@@ -60,20 +60,17 @@ class NeraLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor
             /** Files with a pending invokeLater restart check (deduplication). */
             private val pendingFiles: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-            override fun getHighlightSeverity(diagnostic: Diagnostic): HighlightSeverity {
-                val code = diagnostic.code?.get()?.toString() ?: ""
-                return when (code) {
-                    "unused_variable", "unused_function", "shadowed_variable" ->
-                        HighlightSeverity.WEAK_WARNING
-                    else -> when (diagnostic.severity) {
-                        DiagnosticSeverity.Error -> HighlightSeverity.ERROR
-                        DiagnosticSeverity.Warning -> HighlightSeverity.WARNING
-                        DiagnosticSeverity.Information -> HighlightSeverity.INFORMATION
-                        DiagnosticSeverity.Hint -> HighlightSeverity.INFORMATION
-                        else -> HighlightSeverity.WARNING
-                    }
-                }
+            override fun getHighlightSeverity(diagnostic: Diagnostic): HighlightSeverity = when (diagnostic.severity) {
+                DiagnosticSeverity.Error -> HighlightSeverity.ERROR
+                DiagnosticSeverity.Information, DiagnosticSeverity.Hint -> HighlightSeverity.INFORMATION
+                else -> HighlightSeverity.WARNING
             }
+
+            private fun usesWeakWarningStyle(diagnostic: Diagnostic): Boolean =
+                when (diagnostic.code?.get()?.toString()) {
+                    "unused_variable", "unused_function", "shadowed_variable" -> true
+                    else -> false
+                }
 
             private fun isUnusedWarning(diagnostic: Diagnostic): Boolean =
                 diagnostic.severity == DiagnosticSeverity.Warning &&
@@ -82,18 +79,22 @@ class NeraLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor
             override fun getSpecialHighlightType(diagnostic: Diagnostic): ProblemHighlightType? =
                 if (isUnusedWarning(diagnostic)) null else super.getSpecialHighlightType(diagnostic)
 
-            private fun unusedWarningAttributes(diagnostic: Diagnostic): TextAttributes? {
-                if (!isUnusedWarning(diagnostic)) return null
+            private fun warningAttributes(diagnostic: Diagnostic): TextAttributes? {
+                if (diagnostic.severity != DiagnosticSeverity.Warning) return null
+                val unused = isUnusedWarning(diagnostic)
+                val weakStyle = usesWeakWarningStyle(diagnostic)
+                if (!unused && !weakStyle) return null
+
+                // Keep the weaker appearance without lowering the severity used by Problems → File.
                 val scheme = EditorColorsManager.getInstance().globalScheme
-                val warningKey = if (getHighlightSeverity(diagnostic) == HighlightSeverity.WEAK_WARNING) {
-                    CodeInsightColors.WEAK_WARNING_ATTRIBUTES
-                } else {
-                    CodeInsightColors.WARNINGS_ATTRIBUTES
-                }
+                val key = if (weakStyle) CodeInsightColors.WEAK_WARNING_ATTRIBUTES else CodeInsightColors.WARNINGS_ATTRIBUTES
+                val style = scheme.getAttributes(key) ?: return null
+                if (!unused) return style
+
                 val dimForeground = scheme.getAttributes(CodeInsightColors.NOT_USED_ELEMENT_ATTRIBUTES)?.foregroundColor
-                    ?: return null
+                    ?: return style
                 // An unused-symbol effect can overwrite the warning underline; borrow only its foreground.
-                return scheme.getAttributes(warningKey)?.clone()?.apply { foregroundColor = dimForeground }
+                return style.clone().apply { foregroundColor = dimForeground }
             }
 
             override fun getTooltip(diagnostic: Diagnostic): String {
@@ -115,7 +116,7 @@ class NeraLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor
                 quickFixes: List<IntentionAction>,
             ) {
                 // A separate styling highlight can lose to an overlapping semantic token.
-                val attributes = unusedWarningAttributes(diagnostic)
+                val attributes = warningAttributes(diagnostic)
                 val styledHolder = if (attributes != null) {
                     object : AnnotationHolder by holder {
                         override fun newAnnotation(severity: HighlightSeverity, message: String): AnnotationBuilder =
@@ -140,12 +141,18 @@ class NeraLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor
                     lastSession = WeakReference(session)
                 }
 
+                val liveSeverity = getHighlightSeverity(diagnostic)
+                val inspectionSeverity = if (liveSeverity == HighlightSeverity.WARNING && usesWeakWarningStyle(diagnostic)) {
+                    HighlightSeverity.WEAK_WARNING
+                } else {
+                    liveSeverity
+                }
                 cache.add(
                     fileUrl,
                     NeraLspDiagnosticCache.Entry(
                         startOffset = textRange.startOffset,
                         endOffset   = textRange.endOffset,
-                        severity    = getHighlightSeverity(diagnostic),
+                        severity    = inspectionSeverity,
                         message     = diagnostic.message,
                         tooltip     = getTooltip(diagnostic),
                     ),

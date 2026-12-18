@@ -19,7 +19,7 @@ import java.awt.Color
 class NeraLspWarningHighlightTest : BasePlatformTestCase() {
     @Suppress("DEPRECATION")
     fun testUnusedBindingKeepsUnderlineAndDimmingWithOneWarning() {
-        // NERA-673: preserve both editor cues without a second Problems row or tooltip.
+        // NERA-673: retain live warning severity and both editor cues on one marker.
         val binding = "Unused"
         val source = """
             -module(unused_warning_presentation).
@@ -60,7 +60,7 @@ class NeraLspWarningHighlightTest : BasePlatformTestCase() {
 
         assertSize(1, holder)
         val warning = HighlightInfo.fromAnnotation(holder.single(), document)
-        assertEquals(HighlightSeverity.WEAK_WARNING, warning.severity)
+        assertEquals(HighlightSeverity.WARNING, warning.severity)
         assertEquals(range, TextRange(warning.startOffset, warning.endOffset))
         assertEquals(message, warning.description)
         assertTrue(warning.toolTip.orEmpty().contains("[unused_variable]</b> $message"))
