@@ -620,21 +620,56 @@ jobs:
     needs: changes
     if: needs.changes.outputs.jetbrains == 'true'
     runs-on: ubuntu-26.04
+    env:
+      JETBRAINS_JDK: '21'
     steps:
       - uses: actions/checkout@v7
 
-      # Same steps and versions as release.yml.
+      # Keep the JDK aligned with release.yml; the cache is CI-only.
       - name: Setup Java
         uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
-          java-version: '21'
+          java-version: ${{ env.JETBRAINS_JDK }}
+
+      - name: Restore Gradle dependency cache
+        id: gradle-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/jetbrains-gradle-modules
+          key: jetbrains-modules-v1-${{ runner.os }}-${{ runner.arch }}-jdk${{ env.JETBRAINS_JDK }}-${{ hashFiles('editors/jetbrains-nera/gradlew*', 'editors/jetbrains-nera/gradle/**', 'editors/jetbrains-nera/**/*.gradle*', 'editors/jetbrains-nera/**/gradle.properties') }}
+
+      - name: Install restored Gradle dependencies
+        if: steps.gradle-cache.outputs.cache-hit == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/jetbrains-gradle-home/caches/modules-2"
+          rsync -rt "$RUNNER_TEMP/jetbrains-gradle-modules/" \
+            "$RUNNER_TEMP/jetbrains-gradle-home/caches/modules-2/"
 
       - name: Build plugin
         working-directory: editors/jetbrains-nera
         env:
           CI: true
+          GRADLE_USER_HOME: ${{ runner.temp }}/jetbrains-gradle-home
         run: ./gradlew buildPlugin
+
+      - name: Stage Gradle dependencies (main pushes only)
+        id: stage-gradle-cache
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gradle-cache.outputs.cache-hit != 'true'
+        run: |
+          # Keep Gradle's resolution metadata, but let JetBrains serve the IDE installer.
+          rsync -rt --exclude='*.lock' --exclude='gc.properties' \
+            --exclude='/files-2.1/idea/ideaIU/' \
+            --include='/files-2.1/' --include='/metadata-2.*/' --exclude='/*' \
+            "$RUNNER_TEMP/jetbrains-gradle-home/caches/modules-2/" \
+            "$RUNNER_TEMP/jetbrains-gradle-modules/"
+
+      - name: Save Gradle dependency cache (main pushes only)
+        if: success() && steps.stage-gradle-cache.outcome == 'success'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/jetbrains-gradle-modules
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
 
   packaging:
     name: Packaging trial (Linux x86_64)
