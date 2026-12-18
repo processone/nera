@@ -96,6 +96,13 @@ Rules:
    skips, linker setup, package versions and archive digests. Cross-builds do
    not prove native execution on macOS Intel or Linux arm64.
 
+   The generic Erlang suite skips the standalone TCP peer-reset and active
+   backend-policy fixtures. For the TCP changes in 0.1.2, run
+   `scripts/test-tcp-peer-reset.py` with the candidate compiler on native Mio
+   and Winsock hosts. Build and run `tcp_active_backend_policy.erl` separately
+   with the matching `mio` or `winsock` entry point. Check the completion markers
+   and selected backend as described in the [TCP test guide](../tests/README.md#tcp-receive-timeout-regression).
+
    To exercise packaging, push the exact candidate commit to a temporary
    `tmp/check-release-*` branch. The branch build uses the workspace version
    with an `-experimental` filename suffix and skips the publication job; a
@@ -118,7 +125,13 @@ Rules:
 
 4. The release workflow runs automatically. Monitor progress at **Actions > Release** on GitHub.
 
-5. Once complete, a GitHub Release appears with all artifacts attached.
+5. For the unsuffixed `v0.1.2` cut, confirm GitHub shows a full release, not a
+   prerelease. Verify that the seven attached downloads have the unsuffixed
+   names in the [installation guide](USAGE.md#release-archives), the archived
+   compilers and both editor packages report version `0.1.2`, and the Release
+   run used the approved commit. Compute and record SHA-256 digests of the
+   actual downloaded tag-built files. Rehearsal digests identify different
+   files and are not published checksums.
 
 6. If the shipped version has its own milestone, close it on GitHub and move
    any pull request still open in it to the next routing milestone. Do not
