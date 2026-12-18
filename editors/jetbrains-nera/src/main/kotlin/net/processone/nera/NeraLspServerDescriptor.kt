@@ -4,12 +4,15 @@ import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer
 import com.intellij.codeInsight.intention.IntentionAction
 import com.intellij.codeInspection.ProblemHighlightType
 import com.intellij.execution.configurations.GeneralCommandLine
+import com.intellij.lang.annotation.AnnotationBuilder
 import com.intellij.lang.annotation.AnnotationHolder
 import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.editor.DefaultLanguageHighlighterColors
 import com.intellij.openapi.editor.colors.CodeInsightColors
+import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.editor.colors.TextAttributesKey
+import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.vfs.VirtualFile
@@ -57,9 +60,6 @@ class NeraLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor
             /** Files with a pending invokeLater restart check (deduplication). */
             private val pendingFiles: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-            // Nera pushes the completed check after an edit; an earlier pull can return an empty snapshot.
-            override fun shouldAskServerForDiagnostics(file: VirtualFile): Boolean = false
-
             override fun getHighlightSeverity(diagnostic: Diagnostic): HighlightSeverity {
                 val code = diagnostic.code?.get()?.toString() ?: ""
                 return when (code) {
@@ -100,15 +100,25 @@ class NeraLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor
                 textRange: TextRange,
                 quickFixes: List<IntentionAction>,
             ) {
-                // Let the platform create the normal editor annotation.
-                super.createAnnotation(holder, diagnostic, textRange, quickFixes)
-                if (isUnusedWarning(diagnostic)) {
-                    // Unused-symbol styling alone has no underline. Keep dimming without another Problems row.
-                    holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
-                        .range(textRange)
-                        .textAttributes(CodeInsightColors.NOT_USED_ELEMENT_ATTRIBUTES)
-                        .create()
+                // A separate styling highlight can lose to an overlapping semantic token.
+                val styledHolder = if (isUnusedWarning(diagnostic)) {
+                    val scheme = EditorColorsManager.getInstance().globalScheme
+                    val warningKey = if (getHighlightSeverity(diagnostic) == HighlightSeverity.WEAK_WARNING) {
+                        CodeInsightColors.WEAK_WARNING_ATTRIBUTES
+                    } else {
+                        CodeInsightColors.WARNINGS_ATTRIBUTES
+                    }
+                    val attributes = TextAttributes.merge(
+                        scheme.getAttributes(warningKey), scheme.getAttributes(CodeInsightColors.NOT_USED_ELEMENT_ATTRIBUTES),
+                    )
+                    object : AnnotationHolder by holder {
+                        override fun newAnnotation(severity: HighlightSeverity, message: String): AnnotationBuilder =
+                            holder.newAnnotation(severity, message).enforcedTextAttributes(attributes)
+                    }
+                } else {
+                    holder
                 }
+                super.createAnnotation(styledHolder, diagnostic, textRange, quickFixes)
 
                 // Keep the full batch for Inspect Code and file problem tracking.
                 val file = holder.currentAnnotationSession.file

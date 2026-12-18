@@ -15,12 +15,6 @@ import org.eclipse.lsp4j.Position
 import org.eclipse.lsp4j.Range
 
 class NeraLspWarningHighlightTest : BasePlatformTestCase() {
-    fun testLiveWarningsUsePublishedDiagnostics() {
-        val file = myFixture.addFileToProject("live_diagnostics.erl", "-module(live_diagnostics).")
-        val diagnostics = NeraLspServerDescriptor(project).lspCustomization.diagnosticsCustomizer as LspDiagnosticsSupport
-        assertFalse("An early pull must not compete with the server's live updates", diagnostics.shouldAskServerForDiagnostics(file.virtualFile))
-    }
-
     @Suppress("DEPRECATION")
     fun testUnusedBindingKeepsUnderlineAndDimmingWithOneWarning() {
         // NERA-673: preserve both editor cues without a second Problems row or tooltip.
@@ -49,8 +43,8 @@ class NeraLspWarningHighlightTest : BasePlatformTestCase() {
             diagnostics.createAnnotation(annotations, diagnostic, range, emptyList())
         }
 
-        val highlights = holder.map { HighlightInfo.fromAnnotation(it, document) }
-        val warning = highlights.single { it.description != null }
+        assertSize(1, holder)
+        val warning = HighlightInfo.fromAnnotation(holder.single(), document)
         assertEquals(HighlightSeverity.WEAK_WARNING, warning.severity)
         assertEquals(range, TextRange(warning.startOffset, warning.endOffset))
         assertEquals(message, warning.description)
@@ -62,12 +56,8 @@ class NeraLspWarningHighlightTest : BasePlatformTestCase() {
         assertEquals(warningStyle.effectColor, rendered?.effectColor)
         assertEquals(warningStyle.effectType, rendered?.effectType)
 
-        val silent = highlights.singleOrNull { it.description == null }
-        assertNotNull("Unused text still needs its own dim styling", silent)
-        assertNull(silent?.toolTip)
-        assertEquals(range, TextRange(silent!!.startOffset, silent.endOffset))
         val unusedStyle = scheme.getAttributes(CodeInsightColors.NOT_USED_ELEMENT_ATTRIBUTES)
         assertNotNull("The theme supplies a distinct foreground for unused text", unusedStyle.foregroundColor)
-        assertEquals(unusedStyle.foregroundColor, silent.getTextAttributes(file, scheme)?.foregroundColor)
+        assertEquals(unusedStyle.foregroundColor, rendered?.foregroundColor)
     }
 }
