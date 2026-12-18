@@ -48,15 +48,8 @@ class NeraLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor
         }
 
         override val diagnosticsCustomizer: LspDiagnosticsCustomizer = object : LspDiagnosticsSupport() {
-            /**
-             * Track the current [AnnotationSession] so we can detect when
-             * the platform starts processing a new file and clear the
-             * stale cache entries for it.
-             */
+            // An annotation session is the batch boundary for a file.
             private var lastSession: WeakReference<Any>? = null
-
-            /** Per-file content hash for detecting actual diagnostic changes. */
-            private val lastKnownHash = ConcurrentHashMap<String, Int>()
 
             /** Files with a pending invokeLater restart check (deduplication). */
             private val pendingFiles: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -97,8 +90,7 @@ class NeraLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor
                 // Let the platform create the normal editor annotation.
                 super.createAnnotation(holder, diagnostic, textRange, quickFixes)
 
-                // Also mirror the diagnostic into our cache so that
-                // NeraLspInspection can surface it in "Project Errors".
+                // Keep the full batch for Inspect Code and file problem tracking.
                 val file = holder.currentAnnotationSession.file
                 val fileUrl = file.virtualFile?.url ?: return
                 val cache = project.getService(NeraLspDiagnosticCache::class.java)
@@ -123,25 +115,15 @@ class NeraLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor
                     ),
                 )
 
-                // Schedule a deferred check: after all createAnnotation calls
-                // for this batch complete, commit the pending batch into the
-                // live store and compare the content hash with the previous
-                // known hash.  If changed, restart the daemon so
-                // NeraLspInspection re-runs and populates "Project Errors".
-                // On the second pass the hash will match -> no restart -> no loop.
+                // Defer publication until the annotation batch is ready. Restart only when
+                // the errors mirrored by the live inspection change, including their removal.
                 val virtualFile = file.virtualFile ?: return
                 if (pendingFiles.add(fileUrl)) {
                     ApplicationManager.getApplication().invokeLater {
                         pendingFiles.remove(fileUrl)
                         if (project.isDisposed) return@invokeLater
 
-                        // Compute hash from the pending batch before committing.
-                        val newHash = cache.getPendingHash(fileUrl)
-                        // Atomically swap pending batch into the live store.
-                        cache.commitBatch(fileUrl)
-
-                        val oldHash = lastKnownHash.put(fileUrl, newHash)
-                        if (oldHash == null || oldHash != newHash) {
+                        if (cache.commitBatch(fileUrl)) {
                             val psiFile = PsiManager.getInstance(project).findFile(virtualFile)
                             if (psiFile != null) {
                                 DaemonCodeAnalyzer.getInstance(project).restart(psiFile)

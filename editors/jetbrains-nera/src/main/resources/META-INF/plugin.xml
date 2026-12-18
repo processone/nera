@@ -48,7 +48,7 @@
         <additionalTextAttributes scheme="Darcula" file="colorSchemes/ErlangDark.xml"/>
         <additionalTextAttributes scheme="Default" file="colorSchemes/ErlangLight.xml"/>
 
-        <!-- Bridge LSP diagnostics into the "Project Errors" tab -->
+        <!-- Mirror live LSP errors and expose all cached diagnostics to batch inspections. -->
         <projectService
                 serviceImplementation="net.processone.nera.NeraLspDiagnosticCache"/>
         <localInspection
