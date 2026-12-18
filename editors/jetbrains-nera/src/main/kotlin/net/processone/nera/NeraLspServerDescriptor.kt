@@ -79,22 +79,12 @@ class NeraLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor
             override fun getSpecialHighlightType(diagnostic: Diagnostic): ProblemHighlightType? =
                 if (isUnusedWarning(diagnostic)) null else super.getSpecialHighlightType(diagnostic)
 
-            private fun warningAttributes(diagnostic: Diagnostic): TextAttributes? {
-                if (diagnostic.severity != DiagnosticSeverity.Warning) return null
-                val unused = isUnusedWarning(diagnostic)
-                val weakStyle = usesWeakWarningStyle(diagnostic)
-                if (!unused && !weakStyle) return null
-
-                // Keep the weaker appearance without lowering the severity used by Problems → File.
+            private fun unusedWarningAttributes(key: TextAttributesKey): TextAttributes? {
                 val scheme = EditorColorsManager.getInstance().globalScheme
-                val key = if (weakStyle) CodeInsightColors.WEAK_WARNING_ATTRIBUTES else CodeInsightColors.WARNINGS_ATTRIBUTES
-                val style = scheme.getAttributes(key) ?: return null
-                if (!unused) return style
-
                 val dimForeground = scheme.getAttributes(CodeInsightColors.NOT_USED_ELEMENT_ATTRIBUTES)?.foregroundColor
-                    ?: return style
+                    ?: return null
                 // An unused-symbol effect can overwrite the warning underline; borrow only its foreground.
-                return style.clone().apply { foregroundColor = dimForeground }
+                return scheme.getAttributes(key)?.clone()?.apply { foregroundColor = dimForeground }
             }
 
             override fun getTooltip(diagnostic: Diagnostic): String {
@@ -115,12 +105,17 @@ class NeraLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor
                 textRange: TextRange,
                 quickFixes: List<IntentionAction>,
             ) {
-                // A separate styling highlight can lose to an overlapping semantic token.
-                val attributes = warningAttributes(diagnostic)
-                val styledHolder = if (attributes != null) {
+                val unused = isUnusedWarning(diagnostic)
+                val weakStyle = usesWeakWarningStyle(diagnostic)
+                val styledHolder = if (diagnostic.severity == DiagnosticSeverity.Warning && (unused || weakStyle)) {
+                    val key = if (weakStyle) CodeInsightColors.WEAK_WARNING_ATTRIBUTES else CodeInsightColors.WARNINGS_ATTRIBUTES
+                    // Only dimming needs combined attributes; keep the key for editor-specific colors otherwise.
+                    val attributes = if (unused) unusedWarningAttributes(key) else null
                     object : AnnotationHolder by holder {
-                        override fun newAnnotation(severity: HighlightSeverity, message: String): AnnotationBuilder =
-                            holder.newAnnotation(severity, message).enforcedTextAttributes(attributes)
+                        override fun newAnnotation(severity: HighlightSeverity, message: String): AnnotationBuilder {
+                            val builder = holder.newAnnotation(severity, message)
+                            return if (attributes != null) builder.enforcedTextAttributes(attributes) else builder.textAttributes(key)
+                        }
                     }
                 } else {
                     holder
@@ -142,7 +137,7 @@ class NeraLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor
                 }
 
                 val liveSeverity = getHighlightSeverity(diagnostic)
-                val inspectionSeverity = if (liveSeverity == HighlightSeverity.WARNING && usesWeakWarningStyle(diagnostic)) {
+                val inspectionSeverity = if (liveSeverity == HighlightSeverity.WARNING && weakStyle) {
                     HighlightSeverity.WEAK_WARNING
                 } else {
                     liveSeverity
