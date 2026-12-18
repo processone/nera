@@ -14,9 +14,9 @@ does not mean a program runs.
   behaviour can change between releases without a deprecation period.
 - Wrong results and hangs are still being found. Compare important output with
   the BEAM before relying on it.
-- The first release, `v0.1.0`, is a full GitHub release but stays experimental
-  until 1.0. Later tags with a suffix, such as `v0.2.0-experimental`, are GitHub
-  prereleases and are never stable releases.
+- GitHub labels an unsuffixed tag such as `v0.1.2` a full release and a tag
+  such as `v0.1.2-experimental` a prerelease. Neither label changes Nera’s
+  experimental status before 1.0.
 - Do not use Nera for production services yet.
 
 ## Platforms
@@ -93,7 +93,9 @@ platform and scope.
   discard an incomplete line at peer close, and retain an active partial
   line for the next read when switching modes. On Windows, an immediate raw
   poll can recover the retained prefix after switching to passive mode.
-  Windows still uses a bounded blocking I/O pool and active reader threads.
+  On Mio, a local close completes parked exact receives and backpressured sends
+  with `{error, closed}` even if the peer stays open. Windows still uses a
+  bounded blocking I/O pool and active reader threads.
   On other builds without the reactor, the fallback handles only one packet
   per activation and can still deliver a partial line completed after
   `{active, false}`. In `{packet, line}`

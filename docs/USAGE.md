@@ -24,22 +24,25 @@ cross-built and unverified by native execution.
 ### Release archives
 
 Download the archive matching your system from
-[GitHub Releases](https://github.com/processone/nera/releases) when the version
-is published. For the proposed `v0.1.2-experimental` tag, the archives are:
+[GitHub Releases](https://github.com/processone/nera/releases). The proposed
+unsuffixed `v0.1.2` tag will use these names if published. The existing
+[`v0.1.2-experimental` prerelease](https://github.com/processone/nera/releases/tag/v0.1.2-experimental)
+uses `-experimental` after `0.1.2` in its filenames. Both cuts report `0.1.2`,
+so use the release tag and archive name to distinguish them.
 
 | Platform | Archive | Validation |
 | --- | --- | --- |
-| macOS arm64 | `nera-0.1.2-experimental-aarch64-apple-darwin.tar.gz` | Native validation required |
-| Linux x86-64 GNU | `nera-0.1.2-experimental-x86_64-unknown-linux-gnu.tar.gz` | Native validation required |
-| macOS x86-64 | `nera-0.1.2-experimental-x86_64-apple-darwin.tar.gz` | Cross-built, unverified |
-| Linux arm64 GNU | `nera-0.1.2-experimental-aarch64-unknown-linux-gnu.tar.gz` | Cross-built, unverified |
-| Windows x64 MSVC | `nera-0.1.2-experimental-x86_64-pc-windows-msvc.zip` | Unsigned; native validation required |
+| macOS arm64 | `nera-0.1.2-aarch64-apple-darwin.tar.gz` | Native validation required |
+| Linux x86-64 GNU | `nera-0.1.2-x86_64-unknown-linux-gnu.tar.gz` | Native validation required |
+| macOS x86-64 (Intel) | `nera-0.1.2-x86_64-apple-darwin.tar.gz` | Cross-built only |
+| Linux arm64 GNU | `nera-0.1.2-aarch64-unknown-linux-gnu.tar.gz` | Cross-built only |
+| Windows x64 MSVC | `nera-0.1.2-x86_64-pc-windows-msvc.zip` | Unsigned; native validation required |
 
 In the download directory, set `archive` to the filename you downloaded.
-For example, the published 0.1.0 archive for macOS arm64 is:
+For example, for the unsuffixed 0.1.2 macOS arm64 archive after publication:
 
 ```sh
-archive=nera-0.1.0-aarch64-apple-darwin.tar.gz
+archive=nera-0.1.2-aarch64-apple-darwin.tar.gz
 tar xzf "$archive"
 export PATH="$(pwd)/${archive%.tar.gz}/bin:$PATH"
 nera --version
@@ -58,14 +61,18 @@ $env:PATH = "$(Join-Path $prefix 'bin');$env:PATH"
 nera --version
 ```
 
-The ZIP is not an installer and does not include Visual Studio or the Windows
-SDK. For native output, pass an explicit `.exe` path, such as
-`nera build hello.erl -e hello:start -o hello.exe`, then run `./hello.exe`.
+The ZIP is unsigned and is not an installer. Install the Visual Studio x64
+C++ Build Tools and a Windows SDK separately. For native output, pass an
+explicit `.exe` path, such as `nera build hello.erl -e hello:start -o hello.exe`,
+then run `./hello.exe`.
 Nera remains experimental until 1.0, regardless of the GitHub release label.
-For editor support, choose the VS Code VSIX or JetBrains ZIP for the version
-of the compiler you installed.
-See the [VS Code](../editors/vscode-nera/README.md) and
-[JetBrains](../editors/jetbrains-nera/README.md) setup instructions.
+
+For editor support, take the package from the same release as your compiler:
+
+| Editor | Unsuffixed 0.1.2 package | Setup |
+| --- | --- | --- |
+| VS Code | `vscode-nera-0.1.2.vsix` | [VS Code setup](../editors/vscode-nera/README.md) |
+| JetBrains | `jetbrains-nera-0.1.2.zip` | [JetBrains setup](../editors/jetbrains-nera/README.md) |
 
 ### Build from source
 
