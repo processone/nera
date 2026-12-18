@@ -13,38 +13,61 @@ import org.eclipse.lsp4j.DiagnosticSeverity
 import org.eclipse.lsp4j.DiagnosticTag
 import org.eclipse.lsp4j.Position
 import org.eclipse.lsp4j.Range
-import java.nio.file.Files
-import java.nio.file.Path
 
 class NeraLspWarningHighlightTest : BasePlatformTestCase() {
+    fun testLiveWarningsUsePublishedDiagnostics() {
+        val file = myFixture.addFileToProject("live_diagnostics.erl", "-module(live_diagnostics).")
+        val diagnostics = NeraLspServerDescriptor(project).lspCustomization.diagnosticsCustomizer as LspDiagnosticsSupport
+        assertFalse("An early pull must not compete with the server's live updates", diagnostics.shouldAskServerForDiagnostics(file.virtualFile))
+    }
+
     @Suppress("DEPRECATION")
-    fun testUnusedBindingKeepsOneVisibleWarningWithTooltip() {
-        // NERA-673: the native warning must still underline the binding without the inspection copy.
-        val source = Files.readString(Path.of("../../tests/branch_export_warnings.erl"))
-        val file = myFixture.configureByText("branch_export_warnings.erl", source)
-        val message = "variable 'UnusedPrimary' is unused"
-        val diagnostic = Diagnostic(Range(Position(165, 19), Position(165, 32)), message, DiagnosticSeverity.Warning, "nera")
+    fun testUnusedBindingKeepsUnderlineAndDimmingWithOneWarning() {
+        // NERA-673: preserve both editor cues without a second Problems row or tooltip.
+        val binding = "Unused"
+        val source = """
+            -module(unused_warning_presentation).
+            -export([preview/0]).
+            preview() ->
+                $binding = 200,
+                ok.
+        """.trimIndent()
+        val file = myFixture.configureByText("unused_warning_presentation.erl", source)
+        val document = myFixture.editor.document
+        val range = TextRange.from(source.indexOf(binding), binding.length)
+        val line = document.getLineNumber(range.startOffset)
+        val column = range.startOffset - document.getLineStartOffset(line)
+        val message = "variable '$binding' is unused"
+        val diagnostic = Diagnostic(
+            Range(Position(line, column), Position(line, column + binding.length)), message, DiagnosticSeverity.Warning, "nera",
+        )
         diagnostic.setCode("unused_variable")
         diagnostic.tags = listOf(DiagnosticTag.Unnecessary)
-        val start = myFixture.editor.document.getLineStartOffset(165)
-        val range = TextRange(start + 19, start + 32)
         val holder = AnnotationHolderImpl(AnnotationSession(file), false)
         val diagnostics = NeraLspServerDescriptor(project).lspCustomization.diagnosticsCustomizer as LspDiagnosticsSupport
         holder.runAnnotatorWithContext(file) { _, annotations ->
             diagnostics.createAnnotation(annotations, diagnostic, range, emptyList())
         }
 
-        val highlight = HighlightInfo.fromAnnotation(holder.single(), myFixture.editor.document)
-        assertEquals(HighlightSeverity.WEAK_WARNING, highlight.severity)
-        assertEquals(range.startOffset, highlight.startOffset)
-        assertEquals(range.endOffset, highlight.endOffset)
-        assertEquals(message, highlight.description)
-        assertTrue(highlight.toolTip.orEmpty().contains("[unused_variable]</b> $message"))
+        val highlights = holder.map { HighlightInfo.fromAnnotation(it, document) }
+        val warning = highlights.single { it.description != null }
+        assertEquals(HighlightSeverity.WEAK_WARNING, warning.severity)
+        assertEquals(range, TextRange(warning.startOffset, warning.endOffset))
+        assertEquals(message, warning.description)
+        assertTrue(warning.toolTip.orEmpty().contains("[unused_variable]</b> $message"))
         val scheme = myFixture.editor.colorsScheme
         val warningStyle = scheme.getAttributes(CodeInsightColors.WEAK_WARNING_ATTRIBUTES)
-        val rendered = highlight.getTextAttributes(file, scheme)
         assertNotNull("The theme's warning style has a visible underline", warningStyle.effectColor)
+        val rendered = warning.getTextAttributes(file, scheme)
         assertEquals(warningStyle.effectColor, rendered?.effectColor)
         assertEquals(warningStyle.effectType, rendered?.effectType)
+
+        val silent = highlights.singleOrNull { it.description == null }
+        assertNotNull("Unused text still needs its own dim styling", silent)
+        assertNull(silent?.toolTip)
+        assertEquals(range, TextRange(silent!!.startOffset, silent.endOffset))
+        val unusedStyle = scheme.getAttributes(CodeInsightColors.NOT_USED_ELEMENT_ATTRIBUTES)
+        assertNotNull("The theme supplies a distinct foreground for unused text", unusedStyle.foregroundColor)
+        assertEquals(unusedStyle.foregroundColor, silent.getTextAttributes(file, scheme)?.foregroundColor)
     }
 }

@@ -8,6 +8,7 @@ import com.intellij.lang.annotation.AnnotationHolder
 import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.editor.DefaultLanguageHighlighterColors
+import com.intellij.openapi.editor.colors.CodeInsightColors
 import com.intellij.openapi.editor.colors.TextAttributesKey
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.TextRange
@@ -56,6 +57,9 @@ class NeraLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor
             /** Files with a pending invokeLater restart check (deduplication). */
             private val pendingFiles: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+            // Nera pushes the completed check after an edit; an earlier pull can return an empty snapshot.
+            override fun shouldAskServerForDiagnostics(file: VirtualFile): Boolean = false
+
             override fun getHighlightSeverity(diagnostic: Diagnostic): HighlightSeverity {
                 val code = diagnostic.code?.get()?.toString() ?: ""
                 return when (code) {
@@ -71,13 +75,12 @@ class NeraLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor
                 }
             }
 
-            override fun getSpecialHighlightType(diagnostic: Diagnostic): ProblemHighlightType? {
-                // Unused-symbol styling only dims text. Use the warning underline for the single live annotation.
-                if (diagnostic.severity == DiagnosticSeverity.Warning &&
+            private fun isUnusedWarning(diagnostic: Diagnostic): Boolean =
+                diagnostic.severity == DiagnosticSeverity.Warning &&
                     diagnostic.tags?.contains(DiagnosticTag.Unnecessary) == true
-                ) return null
-                return super.getSpecialHighlightType(diagnostic)
-            }
+
+            override fun getSpecialHighlightType(diagnostic: Diagnostic): ProblemHighlightType? =
+                if (isUnusedWarning(diagnostic)) null else super.getSpecialHighlightType(diagnostic)
 
             override fun getTooltip(diagnostic: Diagnostic): String {
                 val code = diagnostic.code?.get()?.toString()
@@ -99,6 +102,13 @@ class NeraLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor
             ) {
                 // Let the platform create the normal editor annotation.
                 super.createAnnotation(holder, diagnostic, textRange, quickFixes)
+                if (isUnusedWarning(diagnostic)) {
+                    // Unused-symbol styling alone has no underline. Keep dimming without another Problems row.
+                    holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
+                        .range(textRange)
+                        .textAttributes(CodeInsightColors.NOT_USED_ELEMENT_ATTRIBUTES)
+                        .create()
+                }
 
                 // Keep the full batch for Inspect Code and file problem tracking.
                 val file = holder.currentAnnotationSession.file
