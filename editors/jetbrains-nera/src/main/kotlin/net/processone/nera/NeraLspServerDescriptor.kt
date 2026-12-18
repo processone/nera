@@ -82,6 +82,20 @@ class NeraLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor
             override fun getSpecialHighlightType(diagnostic: Diagnostic): ProblemHighlightType? =
                 if (isUnusedWarning(diagnostic)) null else super.getSpecialHighlightType(diagnostic)
 
+            private fun unusedWarningAttributes(diagnostic: Diagnostic): TextAttributes? {
+                if (!isUnusedWarning(diagnostic)) return null
+                val scheme = EditorColorsManager.getInstance().globalScheme
+                val warningKey = if (getHighlightSeverity(diagnostic) == HighlightSeverity.WEAK_WARNING) {
+                    CodeInsightColors.WEAK_WARNING_ATTRIBUTES
+                } else {
+                    CodeInsightColors.WARNINGS_ATTRIBUTES
+                }
+                val dimForeground = scheme.getAttributes(CodeInsightColors.NOT_USED_ELEMENT_ATTRIBUTES)?.foregroundColor
+                    ?: return null
+                // An unused-symbol effect can overwrite the warning underline; borrow only its foreground.
+                return scheme.getAttributes(warningKey)?.clone()?.apply { foregroundColor = dimForeground }
+            }
+
             override fun getTooltip(diagnostic: Diagnostic): String {
                 val code = diagnostic.code?.get()?.toString()
                 val prefix = if (code != null) "<b>[$code]</b> " else ""
@@ -101,16 +115,8 @@ class NeraLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor
                 quickFixes: List<IntentionAction>,
             ) {
                 // A separate styling highlight can lose to an overlapping semantic token.
-                val styledHolder = if (isUnusedWarning(diagnostic)) {
-                    val scheme = EditorColorsManager.getInstance().globalScheme
-                    val warningKey = if (getHighlightSeverity(diagnostic) == HighlightSeverity.WEAK_WARNING) {
-                        CodeInsightColors.WEAK_WARNING_ATTRIBUTES
-                    } else {
-                        CodeInsightColors.WARNINGS_ATTRIBUTES
-                    }
-                    val attributes = TextAttributes.merge(
-                        scheme.getAttributes(warningKey), scheme.getAttributes(CodeInsightColors.NOT_USED_ELEMENT_ATTRIBUTES),
-                    )
+                val attributes = unusedWarningAttributes(diagnostic)
+                val styledHolder = if (attributes != null) {
                     object : AnnotationHolder by holder {
                         override fun newAnnotation(severity: HighlightSeverity, message: String): AnnotationBuilder =
                             holder.newAnnotation(severity, message).enforcedTextAttributes(attributes)
