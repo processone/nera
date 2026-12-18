@@ -258,6 +258,16 @@ when an entry is stale. `NERA_FMT_STRICT=1` ignores the known failures and
 Pull requests restore the Cargo caches saved by runs on `main` and save none.
 A newer push to a pull request cancels its older run.
 
+The JetBrains CI job restores a dependency-only Gradle cache keyed by runner
+OS and architecture, JDK major, and the Gradle wrapper and configuration files.
+Only a successful JetBrains build on a push to `main` saves a missing cache.
+Pull requests and manual runs can restore it but never save it. The snapshot
+omits Gradle locks, housekeeping files, the IntelliJ installer, and project
+and build state. Gradle still downloads the IDE from JetBrains and runs
+`./gradlew buildPlugin` on hits and misses. A missing, incomplete, or evicted
+cache can still encounter Maven Central rate limiting. Release does not use
+this cache.
+
 To reproduce the Rust and end-to-end checks locally with the pinned Rust
 toolchain and dependency lock:
 
