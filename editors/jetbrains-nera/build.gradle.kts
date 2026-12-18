@@ -1,3 +1,5 @@
+import org.jetbrains.intellij.platform.gradle.TestFrameworkType
+
 plugins {
     id("org.jetbrains.intellij.platform") version "2.13.1"
     kotlin("jvm") version "2.1.0"
@@ -21,8 +23,10 @@ dependencies {
             local("/Applications/RustRover.app/Contents")
         }
         // Native lexer replaces TextMate — no bundled plugin dependency needed
+        testFramework(TestFrameworkType.Bundled)
     }
     testImplementation("junit:junit:4.13.2")
+    testRuntimeOnly("org.opentest4j:opentest4j:1.3.0")
 }
 
 kotlin {
