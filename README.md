@@ -11,15 +11,15 @@ standard-library sources, so you can copy just `nera` for native builds.
 You still need a C linker.
 
 **Experimental.** Nera is not a drop-in replacement for Erlang/OTP and is not
-ready for production. The first release, `v0.1.0`, is experimental;
-Nera stays experimental until 1.0.
+ready for production. Nera stays experimental until 1.0, whether GitHub
+labels a version a release or a prerelease.
 
 ## Before you try it
 
-Nera is tested on macOS arm64 and Linux x86-64. The macOS x86-64 and Linux arm64
-archives are cross-built but have not been run. Windows x86-64 MSVC has
-[small-program smoke coverage](docs/WINDOWS_CROSS_COMPILE.md), not a supported
-release archive.
+The 0.1.2 maintenance cut targets macOS arm64, Linux x86-64 GNU and Windows
+x64 MSVC for native validation. Intel macOS and Linux arm64 GNU archives are
+cross-built only. Windows is distributed as an unsigned ZIP, not an installer;
+see the [Windows linker prerequisites](docs/WINDOWS_CROSS_COMPILE.md).
 
 Cowboy, TLS, distributed Erlang and hot code upgrades are not supported. Other
 OTP APIs are incomplete, and wrong results and hangs are still possible.
@@ -31,8 +31,10 @@ A successful `nera check` does not establish that a program runs.
 
 For a prebuilt compiler, choose an archive for your platform from
 [GitHub Releases](https://github.com/processone/nera/releases).
-You still need a C linker (`cc`) to compile Erlang programs.
-See the [installation guide](docs/USAGE.md#installation) for archive setup.
+You still need `cc` on macOS and Linux, or the x64 MSVC linker and Windows SDK
+on Windows. See the [installation guide](docs/USAGE.md#release-archives) for
+archive names and setup. The proposed `v0.1.2` cut uses unsuffixed downloads;
+see the [changelog](CHANGELOG.md) for what changed since `v0.1.2-experimental`.
 
 To build from source, install [Rust through rustup](https://rustup.rs/), Git
 and a C linker: Xcode Command Line Tools on macOS, or GCC/Clang on Linux.
@@ -79,7 +81,8 @@ server and integrations for [VS Code](editors/vscode-nera/README.md),
 [JetBrains](editors/jetbrains-nera/README.md) and
 [Emacs](editors/emacs-nera/README.md).
 You can use these tools while building and deploying with standard Erlang/OTP.
-Follow the editor's setup guide to configure the Nera executable.
+The release includes separate, version-matched VS Code and JetBrains
+packages. Follow the editor's setup guide to configure the Nera executable.
 
 ## Documentation and contributing
 
