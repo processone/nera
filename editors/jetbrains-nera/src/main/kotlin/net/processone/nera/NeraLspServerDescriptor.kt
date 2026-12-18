@@ -2,6 +2,7 @@ package net.processone.nera
 
 import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer
 import com.intellij.codeInsight.intention.IntentionAction
+import com.intellij.codeInspection.ProblemHighlightType
 import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.lang.annotation.AnnotationHolder
 import com.intellij.lang.annotation.HighlightSeverity
@@ -25,6 +26,7 @@ import com.intellij.problems.WolfTheProblemSolver
 import com.intellij.psi.PsiManager
 import org.eclipse.lsp4j.Diagnostic
 import org.eclipse.lsp4j.DiagnosticSeverity
+import org.eclipse.lsp4j.DiagnosticTag
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 
@@ -67,6 +69,14 @@ class NeraLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor
                         else -> HighlightSeverity.WARNING
                     }
                 }
+            }
+
+            override fun getSpecialHighlightType(diagnostic: Diagnostic): ProblemHighlightType? {
+                // Unused-symbol styling only dims text. Use the warning underline for the single live annotation.
+                if (diagnostic.severity == DiagnosticSeverity.Warning &&
+                    diagnostic.tags?.contains(DiagnosticTag.Unnecessary) == true
+                ) return null
+                return super.getSpecialHighlightType(diagnostic)
             }
 
             override fun getTooltip(diagnostic: Diagnostic): String {
