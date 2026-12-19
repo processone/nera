@@ -2,12 +2,17 @@ package net.processone.nera
 
 import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer
 import com.intellij.codeInsight.intention.IntentionAction
+import com.intellij.codeInspection.ProblemHighlightType
 import com.intellij.execution.configurations.GeneralCommandLine
+import com.intellij.lang.annotation.AnnotationBuilder
 import com.intellij.lang.annotation.AnnotationHolder
 import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.editor.DefaultLanguageHighlighterColors
+import com.intellij.openapi.editor.colors.CodeInsightColors
+import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.editor.colors.TextAttributesKey
+import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.vfs.VirtualFile
@@ -25,6 +30,7 @@ import com.intellij.problems.WolfTheProblemSolver
 import com.intellij.psi.PsiManager
 import org.eclipse.lsp4j.Diagnostic
 import org.eclipse.lsp4j.DiagnosticSeverity
+import org.eclipse.lsp4j.DiagnosticTag
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 
@@ -48,32 +54,37 @@ class NeraLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor
         }
 
         override val diagnosticsCustomizer: LspDiagnosticsCustomizer = object : LspDiagnosticsSupport() {
-            /**
-             * Track the current [AnnotationSession] so we can detect when
-             * the platform starts processing a new file and clear the
-             * stale cache entries for it.
-             */
+            // An annotation session is the batch boundary for a file.
             private var lastSession: WeakReference<Any>? = null
-
-            /** Per-file content hash for detecting actual diagnostic changes. */
-            private val lastKnownHash = ConcurrentHashMap<String, Int>()
 
             /** Files with a pending invokeLater restart check (deduplication). */
             private val pendingFiles: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-            override fun getHighlightSeverity(diagnostic: Diagnostic): HighlightSeverity {
-                val code = diagnostic.code?.get()?.toString() ?: ""
-                return when (code) {
-                    "unused_variable", "unused_function", "shadowed_variable" ->
-                        HighlightSeverity.WEAK_WARNING
-                    else -> when (diagnostic.severity) {
-                        DiagnosticSeverity.Error -> HighlightSeverity.ERROR
-                        DiagnosticSeverity.Warning -> HighlightSeverity.WARNING
-                        DiagnosticSeverity.Information -> HighlightSeverity.INFORMATION
-                        DiagnosticSeverity.Hint -> HighlightSeverity.INFORMATION
-                        else -> HighlightSeverity.WARNING
-                    }
+            override fun getHighlightSeverity(diagnostic: Diagnostic): HighlightSeverity = when (diagnostic.severity) {
+                DiagnosticSeverity.Error -> HighlightSeverity.ERROR
+                DiagnosticSeverity.Information, DiagnosticSeverity.Hint -> HighlightSeverity.INFORMATION
+                else -> HighlightSeverity.WARNING
+            }
+
+            private fun usesWeakWarningStyle(diagnostic: Diagnostic): Boolean =
+                when (diagnostic.code?.get()?.toString()) {
+                    "unused_variable", "unused_function", "shadowed_variable" -> true
+                    else -> false
                 }
+
+            private fun isUnusedWarning(diagnostic: Diagnostic): Boolean =
+                diagnostic.severity == DiagnosticSeverity.Warning &&
+                    diagnostic.tags?.contains(DiagnosticTag.Unnecessary) == true
+
+            override fun getSpecialHighlightType(diagnostic: Diagnostic): ProblemHighlightType? =
+                if (isUnusedWarning(diagnostic)) null else super.getSpecialHighlightType(diagnostic)
+
+            private fun unusedWarningAttributes(key: TextAttributesKey): TextAttributes? {
+                val scheme = EditorColorsManager.getInstance().globalScheme
+                val dimForeground = scheme.getAttributes(CodeInsightColors.NOT_USED_ELEMENT_ATTRIBUTES)?.foregroundColor
+                    ?: return null
+                // An unused-symbol effect can overwrite the warning underline; borrow only its foreground.
+                return scheme.getAttributes(key)?.clone()?.apply { foregroundColor = dimForeground }
             }
 
             override fun getTooltip(diagnostic: Diagnostic): String {
@@ -94,11 +105,24 @@ class NeraLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor
                 textRange: TextRange,
                 quickFixes: List<IntentionAction>,
             ) {
-                // Let the platform create the normal editor annotation.
-                super.createAnnotation(holder, diagnostic, textRange, quickFixes)
+                val unused = isUnusedWarning(diagnostic)
+                val weakStyle = usesWeakWarningStyle(diagnostic)
+                val styledHolder = if (diagnostic.severity == DiagnosticSeverity.Warning && (unused || weakStyle)) {
+                    val key = if (weakStyle) CodeInsightColors.WEAK_WARNING_ATTRIBUTES else CodeInsightColors.WARNINGS_ATTRIBUTES
+                    // Only dimming needs combined attributes; keep the key for editor-specific colors otherwise.
+                    val attributes = if (unused) unusedWarningAttributes(key) else null
+                    object : AnnotationHolder by holder {
+                        override fun newAnnotation(severity: HighlightSeverity, message: String): AnnotationBuilder {
+                            val builder = holder.newAnnotation(severity, message)
+                            return if (attributes != null) builder.enforcedTextAttributes(attributes) else builder.textAttributes(key)
+                        }
+                    }
+                } else {
+                    holder
+                }
+                super.createAnnotation(styledHolder, diagnostic, textRange, quickFixes)
 
-                // Also mirror the diagnostic into our cache so that
-                // NeraLspInspection can surface it in "Project Errors".
+                // Keep the full batch for Inspect Code and file problem tracking.
                 val file = holder.currentAnnotationSession.file
                 val fileUrl = file.virtualFile?.url ?: return
                 val cache = project.getService(NeraLspDiagnosticCache::class.java)
@@ -112,36 +136,32 @@ class NeraLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor
                     lastSession = WeakReference(session)
                 }
 
+                val liveSeverity = getHighlightSeverity(diagnostic)
+                val inspectionSeverity = if (liveSeverity == HighlightSeverity.WARNING && weakStyle) {
+                    HighlightSeverity.WEAK_WARNING
+                } else {
+                    liveSeverity
+                }
                 cache.add(
                     fileUrl,
                     NeraLspDiagnosticCache.Entry(
                         startOffset = textRange.startOffset,
                         endOffset   = textRange.endOffset,
-                        severity    = getHighlightSeverity(diagnostic),
+                        severity    = inspectionSeverity,
                         message     = diagnostic.message,
                         tooltip     = getTooltip(diagnostic),
                     ),
                 )
 
-                // Schedule a deferred check: after all createAnnotation calls
-                // for this batch complete, commit the pending batch into the
-                // live store and compare the content hash with the previous
-                // known hash.  If changed, restart the daemon so
-                // NeraLspInspection re-runs and populates "Project Errors".
-                // On the second pass the hash will match -> no restart -> no loop.
+                // Defer publication until the annotation batch is ready. Restart only when
+                // the errors mirrored by the live inspection change, including their removal.
                 val virtualFile = file.virtualFile ?: return
                 if (pendingFiles.add(fileUrl)) {
                     ApplicationManager.getApplication().invokeLater {
                         pendingFiles.remove(fileUrl)
                         if (project.isDisposed) return@invokeLater
 
-                        // Compute hash from the pending batch before committing.
-                        val newHash = cache.getPendingHash(fileUrl)
-                        // Atomically swap pending batch into the live store.
-                        cache.commitBatch(fileUrl)
-
-                        val oldHash = lastKnownHash.put(fileUrl, newHash)
-                        if (oldHash == null || oldHash != newHash) {
+                        if (cache.commitBatch(fileUrl)) {
                             val psiFile = PsiManager.getInstance(project).findFile(virtualFile)
                             if (psiFile != null) {
                                 DaemonCodeAnalyzer.getInstance(project).restart(psiFile)
