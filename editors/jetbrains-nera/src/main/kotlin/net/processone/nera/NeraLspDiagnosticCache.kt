@@ -7,19 +7,9 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * Project-level service that caches LSP diagnostics so they can be
- * served to our [NeraLspInspection].  The JetBrains platform shows
- * LSP push-diagnostics in the **File** problems tab but not in
- * **Project Errors** — that panel is fed exclusively by the inspection
- * framework.  This cache bridges the two.
- *
- * Uses double-buffering: new diagnostics are written to [pendingStore]
- * while [NeraLspInspection] reads from [store].  A [commitBatch] call
- * atomically swaps the pending list into the live store so the
- * inspection always sees a complete batch, never a partially-cleared one.
- *
- * Population happens in [NeraLspServerDescriptor]'s `createAnnotation`
- * override which is called by the platform for every LSP diagnostic.
+ * Keeps complete LSP batches for Inspect Code and mirrors errors for the live inspection.
+ * Warnings shown live in Problems → File come from the native annotations, not this cache.
+ * A pending batch is separate so an inspection never reads a partially rebuilt list.
  */
 @Service(Service.Level.PROJECT)
 class NeraLspDiagnosticCache(
@@ -32,7 +22,9 @@ class NeraLspDiagnosticCache(
         val severity: HighlightSeverity,
         val message: String,
         val tooltip: String,
-    )
+    ) {
+        val isError: Boolean get() = severity >= HighlightSeverity.ERROR
+    }
 
     /* Live store: file-url → list of diagnostics.  Read by NeraLspInspection. */
     private val store = ConcurrentHashMap<String, CopyOnWriteArrayList<Entry>>()
@@ -50,22 +42,15 @@ class NeraLspDiagnosticCache(
         pendingStore.getOrPut(fileUrl) { CopyOnWriteArrayList() }.add(entry)
     }
 
-    /**
-     * Atomically swap the pending batch for [fileUrl] into the live store.
-     * After this call, [get] returns the newly committed diagnostics.
-     */
-    fun commitBatch(fileUrl: String) {
-        val pending = pendingStore.remove(fileUrl)
-        if (pending != null) {
-            store[fileUrl] = pending
-        }
+    /** Publish the full batch and report whether the on-the-fly inspection results changed. */
+    fun commitBatch(fileUrl: String): Boolean {
+        val pending = pendingStore.remove(fileUrl) ?: return false
+        val previous = store.put(fileUrl, pending)
+        return previous.orEmpty().filter(Entry::isError) != pending.filter(Entry::isError)
     }
 
     /** Return the committed diagnostics for [fileUrl], or `null`. */
     fun get(fileUrl: String): List<Entry>? = store[fileUrl]
-
-    /** Return a content hash for [fileUrl] (from the pending batch) for change detection. */
-    fun getPendingHash(fileUrl: String): Int = pendingStore[fileUrl]?.hashCode() ?: 0
 
     /** Remove all entries for [fileUrl]. */
     fun clearFile(fileUrl: String) {
