@@ -1,0 +1,1165 @@
+#!/usr/bin/env python3
+"""Differential fuzz of the echo example on BEAM and Nera; see the reliability gate in echo_gate.md."""
+
+import argparse
+import concurrent.futures
+import contextlib
+import functools
+import json
+import os
+from pathlib import Path
+import platform
+import random
+import re
+import resource
+import select
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+
+from check_echo_gate import READY, SOURCE, TIMEOUT, digest, emit, indexed_bytes, require, socket_fds
+from check_echo_lifecycle import Driver, ListenerBusy, restart
+
+ADDRESS = ("127.0.0.1", 4000)
+STALL_SECONDS = 5
+SETTLE_SECONDS = 1
+SCENARIO_DEADLINE = 120
+LOW_NOFILE = 64
+RERUNS = 20
+SHRINK_RUNS = 5
+SHRINK_NEEDED = 3
+SHRINK_ATTEMPTS = 80
+SHRINK_SECONDS = 600
+PLANTED_SEED_LIMIT = 2000
+EXPECTED_OTP = "27.3.4.6 15.2.7.4 inet"
+FIXTURE = SOURCE.with_name("echo_lifecycle_fixture.erl")
+ENGINES = ("beam", "nera")
+RULES = ("exact_prefix", "half_close_complete", "no_stall", "sockets_baseline", "service_up")
+SPECIAL = (b"\x00\xff\r\n", b"\r\n\x00\xff", b"\xff\x00\xff\r")
+PAYLOADS = (0, 1, 2, 3, 5, 8, 13, 16, 1263, 4095, 4096, 4097, 8448, 65536, 262144, 1048576)
+SMALL_PAYLOADS = PAYLOADS[:9]
+
+# Each planted bug is a (pattern, replacement) edit of echo_server.erl made on a scratch copy.
+PLANTED_BUGS = {
+    "drop_byte_on_4096_read": (
+        "send_echo -> send_echo(Sock, Data, Server);",
+        "send_echo -> send_echo(Sock, case byte_size(Data) of 4096 -> binary:part(Data, 0, 4095);"
+        " _ -> Data end, Server);"),
+    "no_close_after_peer_reset": (
+        "_ -> Owner ! {abort, Sock}\n    end,",
+        "{echo_receive_failed, econnreset} -> ok;\n        {echo_send_failed, econnreset} -> ok;\n"
+        "        _ -> Owner ! {abort, Sock}\n    end,"),
+    "no_close_after_half_close": (
+        "normal -> Owner ! {close, Sock};",
+        "normal -> ok;"),
+}
+
+# The per-engine rules each planted bug must break, and the unplanted build must not on that seed.
+PLANTED_RULES = {
+    "drop_byte_on_4096_read": {"exact_prefix"},
+    "no_close_after_peer_reset": {"sockets_baseline"},
+    "no_close_after_half_close": {"half_close_complete", "no_stall", "sockets_baseline"},
+}
+
+
+# ---------------------------------------------------------------- scenario generation
+
+@functools.lru_cache(maxsize=256)
+def stream_bytes(client, total):
+    """Position-indexed bytes for one client, with NUL, 0xff and CRLF patterns sprinkled in.
+
+    The first word is never overwritten, so it always names the client and a reply byte that belongs
+    to another connection shows up as a different stream number.
+    """
+    words = (total + 3) // 4
+    data = bytearray(struct.pack(f"!{words}I", *[((client & 0xff) << 24) | (4 * i) for i in range(words)]))
+    del data[total:]
+    for index, offset in enumerate(range(5, max(0, total - 3), 1021)):
+        data[offset:offset + 4] = SPECIAL[index % len(SPECIAL)]
+    return bytes(data)
+
+
+def pick_size(rng):
+    return rng.choice(PAYLOADS[:13] if rng.random() < 0.9 else PAYLOADS)
+
+
+def generate_netem(rng):
+    delay = rng.choice((0, 0, 2, 5, 10, 20))
+    return {"loss": round(rng.uniform(0, 2), 2), "delay_ms": delay, "jitter_ms": delay // 2 if delay else 0,
+            "reorder": bool(delay) and rng.random() < 0.5}
+
+
+def generate_wire(seed):
+    rng = random.Random(seed * 2)
+    scenario = {"corpus": "wire", "seed": seed,
+                "netem": generate_netem(rng) if rng.random() < 0.2 else None,
+                "nofile": LOW_NOFILE if rng.random() < 0.05 else None, "clients": [], "storms": []}
+    for cid in range(rng.randint(1, 16)):
+        steps = []
+        sent = 0
+        for _ in range(rng.randint(1, 40) if rng.random() < 0.15 else rng.randint(1, 6)):
+            kind = rng.choices(("send", "echo", "idle", "oob", "half_close", "reset"),
+                               (10, 3, 1, 0.5, 1.2, 1.0))[0]
+            if kind == "send":
+                size = pick_size(rng)
+                if size >= 262144 and sent:
+                    size = rng.choice(SMALL_PAYLOADS)
+                frag = rng.choice(("whole", "byte", "rand")) if size else "whole"
+                if frag == "byte" and size > 64:
+                    frag = "rand"
+                steps.append({"op": "send", "n": size, "frag": frag,
+                              "gap_ms": rng.choice((0, 0, 1, 10, 50)) if size <= 4096 else 0,
+                              "nodelay": rng.random() < 0.5})
+                sent += size
+            elif kind == "idle":
+                steps.append({"op": "idle", "ms": rng.choice((10, 100, 500, 1000))})
+            elif kind in ("echo", "oob"):
+                steps.append({"op": kind})
+            else:
+                steps.append({"op": kind})
+                if kind in ("half_close", "reset"):
+                    break
+        scenario["clients"].append({"id": cid, "start_ms": rng.choice((0, 0, 5, 50, 200)),
+                                    "slow": rng.random() < 0.1, "steps": steps})
+    if rng.random() < 0.15:
+        scenario["storms"].append({"id": 0, "at_ms": rng.choice((0, 20, 100)), "n": rng.randint(50, 500)})
+    return scenario
+
+
+def generate_lifecycle(seed):
+    rng = random.Random(seed * 2 + 1)
+    scenario = {"corpus": "lifecycle", "seed": seed,
+                "netem": generate_netem(rng) if rng.random() < 0.2 else None,
+                "nofile": LOW_NOFILE if rng.random() < 0.05 else None, "ops": []}
+    up = False
+    open_clients = []
+    latest_open = False
+    next_client = 0
+    op_id = 0
+    for _ in range(rng.randint(6, 20)):
+        if not up:
+            op = {"op": "start"}
+            up = True
+        else:
+            choices = ["connect", "connect", "stop", "crash", "idle"]
+            if open_clients:
+                choices += ["half_close", "reset", "exchange"]
+            if latest_open:
+                choices += ["kill_worker", "kill_worker"]
+            kind = rng.choice(choices)
+            op = {"op": kind}
+            if kind == "connect":
+                op["client"] = next_client
+                op["n"] = rng.choice(SMALL_PAYLOADS[1:])
+                open_clients.append(next_client)
+                next_client += 1
+                latest_open = True
+            elif kind in ("exchange", "half_close", "reset"):
+                op["client"] = rng.choice(open_clients)
+                op["n"] = rng.choice(SMALL_PAYLOADS[1:])
+                if kind != "exchange":
+                    open_clients.remove(op["client"])
+                    latest_open = latest_open and op["client"] != next_client - 1
+            elif kind == "idle":
+                op["ms"] = rng.choice((10, 100, 500, 1000))
+            elif kind == "kill_worker":
+                open_clients.remove(next_client - 1)
+                latest_open = False
+            else:
+                up = False
+                open_clients = []
+                latest_open = False
+        op["id"] = op_id
+        op_id += 1
+        scenario["ops"].append(op)
+    return scenario
+
+
+GENERATORS = {"wire": generate_wire, "lifecycle": generate_lifecycle}
+
+
+# ---------------------------------------------------------------- environment and builds
+
+def clean_env(work, schedulers):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ERL_")}
+    env.update(HOME=str(work), ERL_CRASH_DUMP_SECONDS="0", NERA_SCHEDULERS=str(schedulers))
+    return env
+
+
+def erl_command(variant, schedulers):
+    return ["erl", "+S", f"{schedulers}:{schedulers}", "+A", "1", "-noshell", "-pa", str(variant)]
+
+
+def check_otp(work, env, schedulers):
+    otp = subprocess.check_output(erl_command(work, schedulers) + ["-eval", """
+        Root = code:root_dir(),
+        Release = erlang:system_info(otp_release),
+        {ok, Version} = file:read_file(filename:join([Root, "releases", Release, "OTP_VERSION"])),
+        {ok, L} = gen_tcp:listen(0, [binary, {active, false}, {packet, raw}]),
+        true = is_port(L),
+        ok = gen_tcp:close(L),
+        io:format("~s ~s inet~n", [string:trim(Version), erlang:system_info(version)]),
+        halt().
+    """], cwd=work, env=env, text=True).strip()
+    require(otp == EXPECTED_OTP, f"wrong OTP/ERTS/backend: {otp}")
+    return otp
+
+
+def build_variant(compiler, root, name, env, source_text=None, lifecycle=False):
+    """Compile one echo_server variant with both engines; the lifecycle fixture is built only on request."""
+    directory = root / name
+    directory.mkdir(parents=True, exist_ok=True)
+    source = directory / SOURCE.name
+    source.write_text(SOURCE.read_text() if source_text is None else source_text)
+    subprocess.run(["erlc", str(source)], cwd=directory, env={**env, "ERL_FLAGS": "+S 1:1"}, check=True)
+    subprocess.run([str(compiler), "build", str(source), "-j", "1", "-e", "echo_server:start",
+                    "-o", str(directory / "echo_server")], cwd=directory, env=env, check=True)
+    if lifecycle:
+        fixture = directory / FIXTURE.name
+        fixture.write_bytes(FIXTURE.read_bytes())
+        subprocess.run(["erlc", str(fixture)], cwd=directory, env={**env, "ERL_FLAGS": "+S 1:1"}, check=True)
+        subprocess.run([str(compiler), "build", str(source), str(fixture), "-j", "1",
+                        "-e", "echo_lifecycle_fixture:run", "-o", str(directory / "echo_lifecycle_fixture")],
+                       cwd=directory, env=env, check=True)
+    return directory
+
+
+def planted_source(bug):
+    pattern, replacement = PLANTED_BUGS[bug]
+    text = SOURCE.read_text()
+    require(text.count(pattern) == 1, f"planted bug {bug}: pattern not found exactly once in {SOURCE.name}")
+    return text.replace(pattern, replacement)
+
+
+def engine_command(engine, variant, schedulers, entry):
+    """Command for one engine; entry is 'wire' (echo_server) or 'lifecycle' (fixture)."""
+    if entry == "wire":
+        return (erl_command(variant, schedulers) + ["-eval", "echo_server:start()."] if engine == "beam"
+                else [str(variant / "echo_server")])
+    return (erl_command(variant, schedulers) + ["-eval", "ok = echo_lifecycle_fixture:run(), halt()."]
+            if engine == "beam" else [str(variant / "echo_lifecycle_fixture")])
+
+
+def raise_nofile(limit=65536):
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    target = limit if hard == resource.RLIM_INFINITY else min(limit, hard)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, target) if soft != resource.RLIM_INFINITY else soft, hard))
+
+
+# ---------------------------------------------------------------- loopback faults and probes
+
+@contextlib.contextmanager
+def netem(config):
+    if not config:
+        yield
+        return
+    command = ["tc", "qdisc", "replace", "dev", "lo", "root", "netem"]
+    if config["delay_ms"]:
+        command += ["delay", f"{config['delay_ms']}ms", f"{config['jitter_ms']}ms"]
+    if config["loss"]:
+        command += ["loss", f"{config['loss']}%"]
+    if config["reorder"]:
+        command += ["reorder", "25%", "50%"]
+    subprocess.run(command, check=True)
+    try:
+        yield
+    finally:
+        subprocess.run(["tc", "qdisc", "del", "dev", "lo", "root"], check=False)
+
+
+def tcp_states(port=None):
+    """Count TCP sockets by state in this network namespace, optionally for one local port."""
+    names = {"01": "ESTABLISHED", "02": "SYN_SENT", "03": "SYN_RECV", "04": "FIN_WAIT1", "05": "FIN_WAIT2",
+             "06": "TIME_WAIT", "07": "CLOSE", "08": "CLOSE_WAIT", "09": "LAST_ACK", "0A": "LISTEN",
+             "0B": "CLOSING"}
+    counts = {}
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            lines = Path(table).read_text().splitlines()[1:]
+        except FileNotFoundError:
+            continue
+        for line in lines:
+            fields = line.split()
+            if port is not None and int(fields[1].rsplit(":", 1)[1], 16) != port:
+                continue
+            state = names.get(fields[3], fields[3])
+            counts[state] = counts.get(state, 0) + 1
+    return counts
+
+
+def limit_descriptors(pid, limit):
+    resource.prlimit(pid, resource.RLIMIT_NOFILE, (limit, limit))
+
+
+def exit_class(output):
+    tail = output[-2000:].lower()
+    if "emfile" in tail:
+        return "emfile"
+    if "accept_failed" in tail or "accept failed" in tail:
+        return "accept_failed"
+    return "exit"
+
+
+class Service:
+    """The wire service as one OS process, with its output in a private file."""
+
+    def __init__(self, command, cwd, env):
+        self.log = tempfile.TemporaryFile(dir=cwd)
+        self.proc = subprocess.Popen(command, cwd=cwd, env=env, stdout=self.log, stderr=self.log)
+        deadline = time.monotonic() + 10
+        while READY not in self.output():
+            require(self.proc.poll() is None and time.monotonic() < deadline,
+                    f"service did not start: {self.output()!r}")
+            time.sleep(0.01)
+
+    def output(self):
+        return os.pread(self.log.fileno(), 65536, 0)
+
+    def stop(self):
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.wait(timeout=5)
+        self.log.close()
+
+
+# ---------------------------------------------------------------- wire corpus: clients
+
+class Client:
+    """One scripted client: a writer running the steps and a reader recording every reply byte."""
+
+    def __init__(self, spec, nodelay_default=True):
+        self.spec = spec
+        self.expected = stream_bytes(spec["id"], sum(s["n"] for s in spec["steps"] if s["op"] == "send"))
+        self.sent = 0
+        self.received = bytearray()
+        self.ending = None
+        self.half_closed = False
+        self.self_reset = False
+        self.waiting_for_eof = False
+        self.progress = time.monotonic()
+        self.trace = []
+        self.sock = None
+        self.lock = threading.Lock()
+        self.done = threading.Event()
+
+    def note(self, event):
+        if len(self.trace) < 120:
+            self.trace.append(event)
+
+    def finish(self, ending):
+        with self.lock:
+            if self.ending is None:
+                self.ending = ending
+                self.note(("end", ending))
+
+    def outstanding(self):
+        return self.sent > len(self.received) or self.waiting_for_eof
+
+    def read_loop(self):
+        sock = self.sock
+        while self.ending is None:
+            try:
+                chunk = sock.recv(65536)
+            except TimeoutError:
+                if self.outstanding() and time.monotonic() - self.progress > STALL_SECONDS:
+                    self.finish("stall")
+                continue
+            except ConnectionResetError:
+                self.finish("reset")
+                break
+            except OSError:
+                if self.ending is None:
+                    self.finish("error")
+                break
+            if not chunk:
+                self.finish("eof")
+                break
+            self.note(("recv", len(chunk), round(time.monotonic() - self.progress, 3)))
+            self.received.extend(chunk)
+            self.progress = time.monotonic()
+            if self.spec["slow"]:
+                time.sleep(0.01)
+
+    def send_bytes(self, data, frag, gap, rng):
+        view = memoryview(data)
+        offset = 0
+        while offset < len(view) and self.ending is None:
+            size = 1 if frag == "byte" else (len(view) if frag == "whole" else
+                                              rng.randint(1, 1460 if len(view) <= 4096 else 16384))
+            end = min(len(view), offset + size)
+            chunk = view[offset:end]
+            while len(chunk) and self.ending is None:
+                _, writable, _ = select.select([], [self.sock], [], 0.2)
+                if writable:
+                    try:
+                        count = self.sock.send(chunk)
+                    except (BlockingIOError, TimeoutError):
+                        continue
+                    except OSError:
+                        self.finish("reset" if self.ending is None else self.ending)
+                        return
+                    chunk = chunk[count:]
+                    self.note(("sent", chunk[:count].hex()))
+                    self.sent += count
+                    self.progress = time.monotonic()
+                elif time.monotonic() - self.progress > STALL_SECONDS:
+                    self.finish("stall")
+            offset = end
+            if gap and offset < len(view):
+                time.sleep(gap / 1000)
+
+    def wait_echo(self):
+        while self.ending is None and self.outstanding():
+            time.sleep(0.005)
+
+    def run(self):
+        rng = random.Random(self.spec["id"] * 7919 + 1)
+        time.sleep(self.spec["start_ms"] / 1000)
+        try:
+            sock = socket.socket()
+            if self.spec["slow"]:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            sock.settimeout(8)
+            sock.connect(ADDRESS)
+        except ConnectionRefusedError:
+            self.finish("refused")
+            return
+        except OSError as error:
+            self.finish(f"connect_{type(error).__name__}")
+            return
+        sock.settimeout(0.2)
+        self.sock = sock
+        reader = threading.Thread(target=self.read_loop, daemon=True)
+        reader.start()
+        stream_offset = 0
+        try:
+            for step in self.spec["steps"]:
+                if self.ending is not None:
+                    break
+                op = step["op"]
+                self.note((op, step.get("n")))
+                if op == "send":
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, int(step["nodelay"]))
+                    data = self.expected[stream_offset:stream_offset + step["n"]]
+                    stream_offset += step["n"]
+                    self.send_bytes(data, step["frag"], step["gap_ms"], rng)
+                elif op == "echo":
+                    self.wait_echo()
+                elif op == "idle":
+                    time.sleep(step["ms"] / 1000)
+                elif op == "oob":
+                    with contextlib.suppress(OSError):
+                        sock.send(b"U", socket.MSG_OOB)
+                elif op == "half_close":
+                    self.half_closed = True
+                    self.waiting_for_eof = True
+                    self.progress = time.monotonic()
+                    sock.shutdown(socket.SHUT_WR)
+                elif op == "reset":
+                    self.self_reset = True
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                    self.finish("self_reset")
+        except OSError:
+            self.finish("error")
+        if self.ending is None and not self.half_closed:
+            self.wait_echo()
+            self.finish("closed")
+        while self.ending is None:
+            time.sleep(0.01)
+        reader.join(timeout=1)
+        with contextlib.suppress(OSError):
+            sock.close()
+
+    def result(self):
+        received = bytes(self.received)
+        prefix = self.expected[:len(received)]
+        first_bad = None
+        if received != prefix:
+            first_bad = next(i for i, (a, b) in enumerate(zip(received, prefix)) if a != b) \
+                if len(received) <= len(prefix) else len(prefix)
+        return {"id": self.spec["id"], "ending": self.ending, "expected": len(self.expected),
+                "received": len(received), "prefix_ok": first_bad is None, "first_bad": first_bad,
+                "half_closed": self.half_closed, "slow": self.spec["slow"], "trace": self.trace,
+                "head": received[:16].hex(), "expected_head": self.expected[:16].hex()}
+
+
+def storm(spec):
+    """Open spec['n'] connections within 100 ms, echo a few bytes on each and close."""
+    count = spec["n"]
+    outcomes = []
+    lock = threading.Lock()
+
+    def one(index):
+        time.sleep(index * 0.1 / count)
+        payload = struct.pack("!II", index, count) + b"\x00\xff"
+        try:
+            with socket.create_connection(ADDRESS, timeout=8) as sock:
+                sock.settimeout(5)
+                sock.sendall(payload)
+                reply = bytearray()
+                while len(reply) < len(payload):
+                    chunk = sock.recv(len(payload) - len(reply))
+                    if not chunk:
+                        break
+                    reply.extend(chunk)
+                good = bytes(reply) == payload
+        except OSError:
+            good = False
+        with lock:
+            outcomes.append(good)
+
+    threads = [threading.Thread(target=one, args=(i,)) for i in range(count)]
+    time.sleep(spec["at_ms"] / 1000)
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return {"id": spec["id"], "n": count, "echoed": sum(outcomes)}
+
+
+def run_wire(engine, variant, schedulers, scenario, work, env):
+    command = engine_command(engine, variant, schedulers, "wire")
+    with tempfile.TemporaryDirectory(dir=work) as cwd, netem(scenario["netem"]):
+        service = Service(command, cwd, env)
+        try:
+            if scenario["nofile"]:
+                limit_descriptors(service.proc.pid, scenario["nofile"])
+            before = socket_fds(service.proc.pid)
+            clients = [Client(spec) for spec in scenario["clients"]]
+            threads = [threading.Thread(target=client.run) for client in clients]
+            storms = []
+            storm_threads = [threading.Thread(target=lambda s=spec: storms.append(storm(s)))
+                             for spec in scenario["storms"]]
+            for thread in threads + storm_threads:
+                thread.start()
+            for thread in threads + storm_threads:
+                thread.join()
+            time.sleep(SETTLE_SECONDS)
+            up = service.proc.poll() is None
+            after = socket_fds(service.proc.pid) if up else None
+            close_wait = tcp_states(ADDRESS[1]).get("CLOSE_WAIT", 0)
+            output = service.output().decode(errors="replace")
+        finally:
+            service.stop()
+    return {"corpus": "wire", "engine": engine, "seed": scenario["seed"],
+            "clients": [client.result() for client in clients], "storms": storms,
+            "service": {"up": up, "exit": None if up else exit_class(output), "sockets_before": before,
+                        "sockets_after": after, "close_wait": close_wait,
+                        "output_tail": output[-400:]}}
+
+
+# ---------------------------------------------------------------- lifecycle corpus
+
+def settle_fds(driver):
+    previous = None
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        current = driver.fds()
+        if current == previous:
+            return current
+        previous = current
+        time.sleep(0.03)
+    return previous
+
+
+class LifecycleRun:
+    """Execute lifecycle ops against the fixture; every op appends one normalized record."""
+
+    def __init__(self, driver, scenario):
+        self.driver = driver
+        self.scenario = scenario
+        self.trace = []
+        self.clients = {}
+        self.latest = None
+        self.base = driver.fds()
+        self.up_base = None
+
+    def record(self, op, **fields):
+        self.trace.append({"id": op["id"], "op": op["op"], **fields})
+
+    def payload(self, op, tag):
+        return stream_bytes(op["id"] + 100, op.get("n", 1) or 1)[:max(1, op.get("n", 1))] + tag
+
+    def start(self, op):
+        busy, bound_ms = restart(self.driver, self.payload(op, b"\x00start"))
+        self.up_base = settle_fds(self.driver)
+        self.record(op, outcome="started", rebind_ms=round(bound_ms, 1), busy=bool(busy))
+
+    def connect(self, op):
+        sock = socket.socket()
+        self.driver.accept(sock)
+        self.clients[op["client"]] = sock
+        self.latest = op["client"]
+        from check_echo_gate import exchange
+        exchange(sock, self.payload(op, b"\xffhello"))
+        self.record(op, outcome="echoed")
+
+    def exchange(self, op):
+        from check_echo_gate import exchange
+        sock = self.clients.get(op["client"])
+        if sock is None:
+            self.record(op, outcome="skipped")
+            return
+        try:
+            exchange(sock, self.payload(op, b"\x00more"))
+            self.record(op, outcome="echoed")
+        except AssertionError as error:
+            if "early EOF" not in str(error):
+                raise
+            self.record(op, outcome="peer_closed")
+
+    def expected_sockets(self):
+        return self.up_base + len(self.clients)
+
+    def half_close(self, op):
+        sock = self.clients.pop(op["client"], None)
+        if sock is None:
+            self.record(op, outcome="skipped")
+            return
+        sock.shutdown(socket.SHUT_WR)
+        self.record(op, outcome=("eof" if sock.recv(1) == b"" else "extra_bytes"))
+        sock.close()
+        self.driver.returned_to(self.expected_sockets())
+
+    def reset(self, op):
+        sock = self.clients.pop(op["client"], None)
+        if sock is None:
+            self.record(op, outcome="skipped")
+            return
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        sock.close()
+        self.driver.returned_to(self.expected_sockets())
+        self.record(op, outcome="closed")
+
+    def idle(self, op):
+        time.sleep(op["ms"] / 1000)
+        self.record(op, outcome="idled")
+
+    def kill_worker(self, op):
+        victim = self.clients.pop(self.latest, None) if self.latest is not None else None
+        if victim is None:
+            self.record(op, outcome="skipped")
+            return
+        require(self.driver.call("kill-worker", "worker_down") == ["killed"], "worker did not die")
+        self.driver.returned_to(self.expected_sockets())
+        ending = "eof" if victim.recv(1) == b"" else "extra_bytes"
+        victim.close()
+        survivors = 0
+        from check_echo_gate import exchange
+        for sock in self.clients.values():
+            exchange(sock, b"survivor after worker loss\x00")
+            survivors += 1
+        self.record(op, outcome=ending, survivors_echoed=survivors)
+
+    def end_server(self, op, command):
+        self.driver.send(command)
+        if command == "stop":
+            self.driver.line("stopping")
+        reason, result, _elapsed, _cutoff, late = self.driver.line("server_down")
+        endings = []
+        for sock in self.clients.values():
+            try:
+                endings.append("eof" if sock.recv(1) == b"" else "extra_bytes")
+            except ConnectionResetError:
+                endings.append("reset")
+            sock.close()
+        self.clients.clear()
+        self.driver.returned_to(self.base)
+        self.record(op, outcome=f"{reason}:{result}", late_workers=int(late), client_endings=sorted(endings))
+
+    def stop(self, op):
+        self.end_server(op, "stop")
+
+    def crash(self, op):
+        self.end_server(op, "crash")
+
+    def run(self):
+        for op in self.scenario["ops"]:
+            getattr(self, op["op"])(op)
+        if self.up_base is not None and self.trace and self.trace[-1]["op"] not in ("stop", "crash"):
+            self.stop({"id": 10**6, "op": "stop"})
+        self.driver.call("finish", "echo_lifecycle_complete")
+
+
+def run_lifecycle(engine, variant, schedulers, scenario, work, env):
+    command = engine_command(engine, variant, schedulers, "lifecycle")
+    failure = None
+    with tempfile.TemporaryDirectory(dir=work) as cwd_name, netem(scenario["netem"]):
+        cwd = Path(cwd_name)
+        with tempfile.TemporaryFile(dir=cwd) as log, open(f"/proc/self/fd/{log.fileno()}", "rb") as reader:
+            proc = subprocess.Popen(command, cwd=cwd, env=env, stdout=log, stderr=log)
+            run = None
+            try:
+                driver = Driver(proc, reader, cwd)
+                driver.line("lifecycle_ready")
+                if scenario["nofile"]:
+                    limit_descriptors(proc.pid, scenario["nofile"])
+                run = LifecycleRun(driver, scenario)
+                try:
+                    run.run()
+                except (AssertionError, OSError, ListenerBusy) as error:
+                    failure = str(error) or type(error).__name__
+                exited = proc.poll() is not None
+                if not exited and failure is None:
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        exited = proc.wait(timeout=TIMEOUT) == 0
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait(timeout=5)
+                for sock in (run.clients.values() if run else ()):
+                    sock.close()
+    return {"corpus": "lifecycle", "engine": engine, "seed": scenario["seed"],
+            "trace": run.trace if run else [], "failure": failure}
+
+
+# ---------------------------------------------------------------- normalizer and rules
+
+def completeness(client):
+    if client["received"] == client["expected"]:
+        return "full"
+    return "none" if client["received"] == 0 else "partial"
+
+
+def normalize(result):
+    """Reduce one run to a sorted list of outcome atoms that a second run of the same engine may reproduce.
+
+    A client that closed or reset itself keeps no byte count, because how much of its echo
+    arrived before it left is timing; every other ending keeps full, partial or none.
+    """
+    atoms = set()
+    if result["corpus"] == "wire":
+        for client in result["clients"]:
+            detail = "any" if client["ending"] in ("self_reset",) else completeness(client)
+            atoms.add(("client", client["id"], client["ending"], detail))
+            if not client["prefix_ok"]:
+                atoms.add(("client", client["id"], "wrong_bytes"))
+        for item in result["storms"]:
+            atoms.add(("storm", item["id"], "all" if item["echoed"] == item["n"] else "short"))
+        service = result["service"]
+        atoms.add(("service", "up" if service["up"] else f"down_{service['exit']}"))
+        if service["up"]:
+            atoms.add(("sockets", "baseline" if service["sockets_after"] == service["sockets_before"] else "leak"))
+            atoms.add(("close_wait", "none" if service["close_wait"] == 0 else "present"))
+    else:
+        for step in result["trace"]:
+            atoms.add(("op", step["id"], step["op"], step["outcome"], step.get("late_workers", 0) > 0,
+                       ",".join(step.get("client_endings", []))))
+        if result["failure"]:
+            atoms.add(("failure", rule_for_failure(result["failure"])))
+    return sorted(atoms, key=repr)
+
+
+def rule_for_failure(message):
+    if "socket FDs" in message:
+        return "sockets_baseline"
+    if "missing driver marker" in message or "timed out" in message or "stall" in message:
+        return "no_stall"
+    if "wrong echo" in message or "early EOF" in message or "unexpected EOF" in message:
+        return "exact_prefix"
+    if "extra bytes" in message:
+        return "exact_prefix"
+    return "service_up"
+
+
+def failed_rules(result, scenario):
+    """Rules that one engine breaks on its own, as {rule: detail}."""
+    failures = {}
+    if result["corpus"] == "lifecycle":
+        if result["failure"]:
+            failures[rule_for_failure(result["failure"])] = result["failure"][:200]
+        for step in result["trace"]:
+            if step.get("late_workers"):
+                failures["service_up"] = f"op {step['id']} admitted a worker after stop"
+        return failures
+    service = result["service"]
+    clean = not scenario["netem"] and not scenario["nofile"]
+    for client in result["clients"]:
+        if not client["prefix_ok"]:
+            failures["exact_prefix"] = f"client {client['id']} wrong byte at {client['first_bad']}"
+        if client["ending"] == "stall" and service["up"]:
+            failures["no_stall"] = f"client {client['id']} stalled at {client['received']}/{client['expected']}"
+        if clean and client["half_closed"] and not (
+                client["ending"] == "eof" and client["received"] == client["expected"]):
+            failures.setdefault("half_close_complete",
+                                f"client {client['id']} ended {client['ending']} "
+                                f"{client['received']}/{client['expected']}")
+    if service["up"] and (service["sockets_after"] != service["sockets_before"] or service["close_wait"]):
+        failures["sockets_baseline"] = (f"sockets {service['sockets_before']} -> {service['sockets_after']}, "
+                                        f"CLOSE_WAIT {service['close_wait']}")
+    if not service["up"] and not scenario["nofile"]:
+        failures["service_up"] = f"service exited: {service['exit']}"
+    return failures
+
+
+# ---------------------------------------------------------------- engine workers and the pair runner
+
+def worker_main(args):
+    require({name for _, name in socket.if_nameindex()} == {"lo"},
+            "requires a private network namespace with loopback only")
+    raise_nofile()
+    work = Path(args.work)
+    env = clean_env(work, args.schedulers)
+    runners = {"wire": run_wire, "lifecycle": run_lifecycle}
+    for line in sys.stdin:
+        request = json.loads(line)
+        scenario = request["scenario"]
+        try:
+            variant = Path(args.variants) / request["variant"]
+            result = runners[scenario["corpus"]](args.engine_worker, variant, args.schedulers, scenario, work, env)
+            reply = {"id": request["id"], "result": result}
+        except Exception:
+            reply = {"id": request["id"], "error": traceback.format_exc()[-2000:]}
+        print(json.dumps(reply), flush=True)
+
+
+class Worker:
+    """One engine process tree in its own user and network namespace, driven over stdin and stdout."""
+
+    def __init__(self, engine, args, work):
+        self.engine = engine
+        self.args = args
+        self.work = work
+        self.proc = None
+        self.next_id = 0
+        self.lock = threading.Lock()
+
+    def start(self):
+        command = ["unshare", "-Urn", "sh", "-ec", 'ip link set lo up; exec "$@"', "sh", sys.executable,
+                   str(Path(__file__).resolve()), "--engine-worker", self.engine, "--work", str(self.work),
+                   "--variants", str(self.args.variants), "--schedulers", str(self.args.schedulers)]
+        self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                     start_new_session=True)
+
+    def kill(self):
+        if self.proc is not None and self.proc.poll() is None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(self.proc.pid, signal.SIGKILL)
+            self.proc.wait()
+        self.proc = None
+
+    def run(self, scenario, variant="base"):
+        with self.lock:
+            if self.proc is None:
+                self.start()
+            self.next_id += 1
+            self.proc.stdin.write(json.dumps({"id": self.next_id, "variant": variant, "scenario": scenario}) + "\n")
+            self.proc.stdin.flush()
+            ready, _, _ = select.select([self.proc.stdout], [], [], SCENARIO_DEADLINE)
+            if not ready:
+                self.kill()
+                raise RuntimeError(f"{self.engine} worker exceeded {SCENARIO_DEADLINE}s on seed {scenario['seed']}")
+            line = self.proc.stdout.readline()
+            if not line:
+                self.kill()
+                raise RuntimeError(f"{self.engine} worker exited on seed {scenario['seed']}")
+            reply = json.loads(line)
+            if "error" in reply:
+                raise RuntimeError(f"{self.engine} harness error on seed {scenario['seed']}: {reply['error']}")
+            return reply["result"]
+
+
+class Pair:
+    """Both engines for one slot; a pair runs the same scenario on both engines at the same time."""
+
+    def __init__(self, args, work):
+        self.workers = {engine: Worker(engine, args, work) for engine in ENGINES}
+
+    def run(self, scenario, variant="base"):
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            futures = {e: pool.submit(w.run, scenario, variant) for e, w in self.workers.items()}
+            return {e: f.result() for e, f in futures.items()}
+
+    def close(self):
+        for worker in self.workers.values():
+            worker.kill()
+
+
+def atoms_of(results):
+    return {engine: {tuple(atom) for atom in normalize(result)} for engine, result in results.items()}
+
+
+def atom_shape(atom):
+    """The atom without client or op numbers, so one race seen on many seeds is shrunk once."""
+    return tuple(part for part in atom if not isinstance(part, int))
+
+
+def divergent_atoms(seen):
+    """Atoms one engine showed that the other never showed in its runs."""
+    return {"beam_only": sorted(seen["beam"] - seen["nera"], key=repr),
+            "nera_only": sorted(seen["nera"] - seen["beam"], key=repr)}
+
+
+def confirm(pair, scenario, first_seen, reruns=RERUNS):
+    seen = {engine: set(atoms) for engine, atoms in first_seen.items()}
+    traces = []
+    for _ in range(reruns):
+        results = pair.run(scenario)
+        traces.append(results)
+        for engine, atoms in atoms_of(results).items():
+            seen[engine] |= atoms
+    return seen, traces
+
+
+def reproduces(pair, scenario, engine, atom):
+    """True if `atom` shows on `engine` in at least 3 of 5 runs while the other engine never shows it."""
+    other = "nera" if engine == "beam" else "beam"
+    hits = 0
+    for _ in range(SHRINK_RUNS):
+        atoms = atoms_of(pair.run(scenario))
+        if atom in atoms[other]:
+            return False
+        hits += atom in atoms[engine]
+    return hits >= SHRINK_NEEDED
+
+
+def shrink_candidates(scenario):
+    if scenario["corpus"] == "wire":
+        for index in range(len(scenario["clients"])):
+            if len(scenario["clients"]) > 1:
+                yield {**scenario, "clients": scenario["clients"][:index] + scenario["clients"][index + 1:]}
+        for index in range(len(scenario["storms"])):
+            yield {**scenario, "storms": scenario["storms"][:index] + scenario["storms"][index + 1:]}
+        for index, client in enumerate(scenario["clients"]):
+            for position in range(len(client["steps"])):
+                if len(client["steps"]) > 1:
+                    steps = client["steps"][:position] + client["steps"][position + 1:]
+                    clients = list(scenario["clients"])
+                    clients[index] = {**client, "steps": steps}
+                    yield {**scenario, "clients": clients}
+            for position, step in enumerate(client["steps"]):
+                if step["op"] == "send" and step["n"] > 1:
+                    steps = list(client["steps"])
+                    steps[position] = {**step, "n": step["n"] // 2}
+                    clients = list(scenario["clients"])
+                    clients[index] = {**client, "steps": steps}
+                    yield {**scenario, "clients": clients}
+        for field in ("netem", "nofile"):
+            if scenario[field]:
+                yield {**scenario, field: None}
+    else:
+        for index in range(len(scenario["ops"])):
+            yield {**scenario, "ops": scenario["ops"][:index] + scenario["ops"][index + 1:]}
+        for field in ("netem", "nofile"):
+            if scenario[field]:
+                yield {**scenario, field: None}
+
+
+def shrink(pair, scenario, engine, atom):
+    attempts = 0
+    changed = True
+    deadline = time.monotonic() + SHRINK_SECONDS
+    while changed and attempts < SHRINK_ATTEMPTS and time.monotonic() < deadline:
+        changed = False
+        for candidate in shrink_candidates(scenario):
+            attempts += 1
+            if attempts > SHRINK_ATTEMPTS or time.monotonic() > deadline:
+                break
+            if reproduces(pair, candidate, engine, atom):
+                scenario = candidate
+                changed = True
+                break
+    return scenario
+
+
+# ---------------------------------------------------------------- campaigns
+
+def run_seed(pair, corpus, seed):
+    scenario = GENERATORS[corpus](seed)
+    results = pair.run(scenario)
+    return scenario, results
+
+
+def planted_check(args, work, variants):
+    """Each planted bug must break a per-engine rule on a wire seed below 2,000 on both engines."""
+    env = clean_env(work, args.schedulers)
+    caught = {}
+
+    def hunt(bug, engine):
+        """First seed where the planted build breaks one of the bug's rules and the unplanted build does not."""
+        worker = Worker(engine, args, work)
+        try:
+            for seed in range(PLANTED_SEED_LIMIT):
+                scenario = generate_wire(seed)
+                planted = set(failed_rules(worker.run(scenario, bug), scenario))
+                if planted & PLANTED_RULES[bug]:
+                    unplanted = set(failed_rules(worker.run(scenario, "base"), scenario))
+                    new = (planted - unplanted) & PLANTED_RULES[bug]
+                    if new:
+                        return seed, sorted(new)
+        finally:
+            worker.kill()
+        return None, []
+
+    for bug, (pattern, replacement) in PLANTED_BUGS.items():
+        build_variant(args.nera, variants, bug, env, planted_source(bug))
+    with concurrent.futures.ThreadPoolExecutor(2 * len(PLANTED_BUGS)) as pool:
+        futures = {(bug, engine): pool.submit(hunt, bug, engine) for bug in PLANTED_BUGS for engine in ENGINES}
+        for (bug, engine), future in futures.items():
+            seed, rules = future.result()
+            caught[f"{bug}:{engine}"] = {"seed": seed, "rules": rules}
+            emit(planted_bug=bug, engine=engine, caught_at_seed=seed, rules=rules)
+    return caught
+
+
+def campaign(args, work, out):
+    """Run both corpora over the seed range; stop at the first confirmed difference."""
+    pairs = [Pair(args, work) for _ in range(args.jobs)]
+    free = list(pairs)
+    free_lock = threading.Lock()
+    counts = {engine: {rule: 0 for rule in RULES} for engine in ENGINES}
+    detail = {engine: {} for engine in ENGINES}
+    summary = {"seeds": 0, "divergences": [], "per_corpus": {}}
+    stop = threading.Event()
+    lock = threading.Lock()
+    shapes = set()
+
+    def one(corpus, seed):
+        if stop.is_set():
+            return
+        with free_lock:
+            pair = free.pop()
+        try:
+            scenario, results = run_seed(pair, corpus, seed)
+            seen = atoms_of(results)
+            row = {"corpus": corpus, "seed": seed, "failed": {}}
+            for engine, result in results.items():
+                failures = failed_rules(result, scenario)
+                row["failed"][engine] = sorted(failures)
+                with lock:
+                    for rule, text in failures.items():
+                        counts[engine][rule] += 1
+                        detail[engine].setdefault(rule, f"{corpus} seed {seed}: {text}")
+            if seen["beam"] != seen["nera"]:
+                seen_all, traces = confirm(pair, scenario, seen)
+                diff = divergent_atoms(seen_all)
+                row["divergence"] = diff
+                if diff["beam_only"] or diff["nera_only"]:
+                    engine, atom = (("beam", diff["beam_only"][0]) if diff["beam_only"]
+                                    else ("nera", diff["nera_only"][0]))
+                    shape = (corpus, engine, atom_shape(atom))
+                    with lock:
+                        known = shape in shapes
+                        shapes.add(shape)
+                    entry = {"seed": seed, "corpus": corpus, "engine": engine, "atom": list(atom)}
+                    if known:
+                        entry["same_shape_as_earlier"] = True
+                    else:
+                        minimal = shrink(pair, scenario, engine, atom)
+                        record = {**entry, "divergence": diff, "scenario": minimal,
+                                  "original_scenario": scenario, "traces": pair.run(minimal),
+                                  "first_runs": results}
+                        (out / f"divergence-{corpus}-{seed}.json").write_text(json.dumps(record, indent=1))
+                    with lock:
+                        summary["divergences"].append(entry)
+                    if not args.keep_going:
+                        stop.set()
+            with lock:
+                summary["seeds"] += 1
+                summary["per_corpus"][corpus] = summary["per_corpus"].get(corpus, 0) + 1
+                with (out / "results.jsonl").open("a") as stream:
+                    stream.write(json.dumps(row) + "\n")
+                if summary["seeds"] % 50 == 0:
+                    print(f"progress seeds={summary['seeds']} divergences={len(summary['divergences'])}",
+                          flush=True)
+        finally:
+            with free_lock:
+                free.append(pair)
+
+    corpora = ("wire", "lifecycle") if args.corpus == "both" else (args.corpus,)
+    jobs = [(corpus, seed) for corpus in corpora
+            for seed in range(args.seed_start, args.seed_start + args.seeds)]
+    try:
+        with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+            for future in [pool.submit(one, *job) for job in jobs]:
+                future.result()
+    finally:
+        for pair in pairs:
+            pair.close()
+    return counts, detail, summary
+
+
+def verdict_lines(counts, detail, summary, planted):
+    lines = []
+    for engine in ENGINES:
+        for rule in RULES:
+            failed = counts[engine][rule]
+            note = ""
+            if failed:
+                note = f" {failed} seeds, first: {detail[engine][rule]}"
+                if engine == "beam":
+                    note += " (BEAM breaks this rule: report the rule as a harness problem)"
+            lines.append(f"{'FAIL' if failed else 'PASS'} {rule} {engine}{note}")
+    differences = len(summary["divergences"])
+    lines.append(f"{'FAIL' if differences else 'PASS'} confirmed_differences both {differences}")
+    if planted is not None:
+        missed = [key for key, item in planted.items() if item["seed"] is None]
+        lines.append(f"{'FAIL' if missed else 'PASS'} planted_bugs both caught={len(planted) - len(missed)}"
+                     f"/{len(planted)}{' missed=' + ','.join(missed) if missed else ''}")
+    return lines
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--nera", type=Path, help="pinned native compiler")
+    parser.add_argument("--seeds", type=int, default=0, help="seeds per corpus")
+    parser.add_argument("--seed-start", type=int, default=0)
+    parser.add_argument("--corpus", choices=("wire", "lifecycle", "both"), default="both")
+    parser.add_argument("--schedulers", type=int, default=4, help="BEAM +S and NERA_SCHEDULERS value")
+    parser.add_argument("--jobs", type=int, default=1, help="engine pairs run in parallel")
+    parser.add_argument("--planted-bugs", action="store_true", help="first prove the harness catches three planted bugs")
+    parser.add_argument("--keep-going", action="store_true",
+                        help="rehearsal only: continue after a confirmed difference; later ones with a known shape"
+                             " are counted but not shrunk")
+    parser.add_argument("--out", type=Path, default=Path("echo-fuzz-out"))
+    parser.add_argument("--engine-worker", choices=ENGINES, help=argparse.SUPPRESS)
+    parser.add_argument("--work", help=argparse.SUPPRESS)
+    parser.add_argument("--variants", type=Path, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    require((platform.system(), platform.machine()) == ("Linux", "x86_64"), "requires Linux x86-64")
+    if args.engine_worker:
+        worker_main(args)
+        return
+    if args.nera is None:
+        parser.error("--nera is required")
+    args.nera = args.nera.resolve(strict=True)
+    args.out.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="echo-fuzz-"))
+    try:
+        env = clean_env(work, args.schedulers)
+        (work / "variants").mkdir()
+        args.variants = work / "variants"
+        otp = check_otp(work, env, args.schedulers)
+        base = build_variant(args.nera, args.variants, "base", env, lifecycle=args.corpus != "wire")
+        emit(otp_erts_backend=otp, schedulers=args.schedulers, source_sha256=digest(base / SOURCE.name),
+             compiler_sha256=digest(args.nera), beam_sha256=digest(base / "echo_server.beam"),
+             native_sha256=digest(base / "echo_server"), seeds=args.seeds, corpus=args.corpus)
+        planted = planted_check(args, work, args.variants) if args.planted_bugs else None
+        counts = {engine: {rule: 0 for rule in RULES} for engine in ENGINES}
+        detail = {engine: {} for engine in ENGINES}
+        summary = {"seeds": 0, "divergences": [], "per_corpus": {}}
+        if args.seeds:
+            counts, detail, summary = campaign(args, work, args.out)
+        lines = verdict_lines(counts, detail, summary, planted)
+        print("\n".join(lines), flush=True)
+        (args.out / "fuzz-summary.json").write_text(json.dumps(
+            {"summary": summary, "rule_failures": counts, "planted": planted, "lines": lines,
+             "schedulers": args.schedulers, "otp_erts_backend": otp}, indent=1))
+        ok = not any(line.startswith("FAIL") for line in lines)
+        if args.seeds or planted:
+            emit(result="fuzz_complete", seeds=summary["seeds"], passed=ok,
+                 stopped_early=bool(summary["divergences"]))
+        raise SystemExit(0 if ok else 1)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()
