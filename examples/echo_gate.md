@@ -116,3 +116,146 @@ socket counts. The driver records whether the first bind was busy, requires a
 bind within 150 ms, and verifies an exact echo. The crash probe checks descriptor
 recovery while the stalled peer is still open. Each engine must print
 `echo_lifecycle_complete`.
+
+## Reliability gate: differential fuzz and 24-hour soak
+
+Gate 1 shows that the example works on chosen sequences. This gate looks for what
+those sequences miss: rare TCP races and slow leaks. It runs the same
+[`echo_server.erl`](echo_server.erl) on OTP's default `inet` backend (BEAM) and on
+Nera, and compares them. It needs Linux x86-64, Python 3.11 or later, `unshare`,
+`ip`, `tc` with the `sch_netem` module, Erlang/OTP **27.3.4.6** with **ERTS
+15.2.7.4**, and the same pinned native compiler as Gate 1. The two scripts import
+helpers from `check_echo_gate.py` and `check_echo_lifecycle.py` and do not change
+them, so Gate 1's pinned input hashes stay valid. A host restart, guest pause or
+clock jump voids a soak: restart it from hour 0.
+
+Each engine runs in its own user and network namespace with only loopback. Build
+the runtime and compiler as for Gate 1, then:
+
+```sh
+python3 examples/check_echo_fuzz.py --nera target/release/nera --planted-bugs \
+    --seeds 12000 --corpus wire --schedulers 4 --jobs 2 --out fuzz-out
+python3 examples/check_echo_soak.py run --engine beam --nera target/release/nera --out soak-out
+python3 examples/check_echo_soak.py run --engine nera --nera target/release/nera --out soak-out
+python3 examples/check_echo_soak.py check --engine beam --out soak-out --fuzz-summary fuzz-out/fuzz-summary.json
+python3 examples/check_echo_soak.py check --engine nera --out soak-out --fuzz-summary fuzz-out/fuzz-summary.json
+```
+
+Run the tests of the checker itself with
+`python3 -m unittest discover -s examples -p 'test_echo_*.py'`.
+
+### Differential fuzz (`check_echo_fuzz.py`)
+
+A seed fixes a scenario, so a failing seed reproduces. Two corpora exist:
+
+- **Wire** (`--corpus wire`): 1 to 16 clients of up to 40 steps. Payloads are 0, 1,
+  2 to 16, 1,263, 4,095 to 4,097 and 8,448 bytes, and 64 KiB, 256 KiB and 1 MiB.
+  They are position-indexed and include `0x00`, `0xff` and CRLF. Steps send whole,
+  1-byte or random fragments with `TCP_NODELAY` and 0 to 50 ms gaps, half-close at
+  any point, reset with zero linger before, during or after an echo, read slowly
+  with a 4 KiB receive buffer, idle for up to 1 s, send one urgent byte, and open
+  connect storms of 50 to 500 within 100 ms.
+- **Lifecycle** (`--corpus lifecycle`): the Gate 1 lifecycle fixture connects
+  clients, then stops the server, crashes it, or kills a worker at a random step
+  and restarts it on the same port.
+
+On 20% of seeds `tc` adds netem to loopback (0 to 2% loss, 0 to 20 ms delay with
+jitter, reordering). On 5% the service runs with a 64-descriptor limit.
+
+For each client the harness records the bytes returned and the ending: EOF, reset,
+refused, or no progress for 5 s. For the service it records whether it is up, its
+socket count 1 s after the scenario and sockets in `CLOSE_WAIT`.
+
+Rules checked on each engine alone:
+
+| Rule | Meaning |
+| --- | --- |
+| `exact_prefix` | Bytes returned are an exact prefix of the bytes sent. |
+| `half_close_complete` | Without faults, a half-closed client gets every byte, then EOF. |
+| `no_stall` | No client waits 5 s without progress while the service is up. |
+| `sockets_baseline` | Sockets return to the baseline at 1 s, with no `CLOSE_WAIT`. |
+| `service_up` | The service stays up unless the scenario stopped, crashed or starved it. |
+
+A rule that BEAM fails is a problem in the harness, not in Nera, and is reported as
+such. Rule failures are not differences.
+
+Differential rule: when the two engines show different outcomes for a seed, the
+seed reruns 20 more times on each engine. A difference counts only if one engine
+shows an outcome that the other never shows in the 21 runs. An outcome is a client
+ending with its byte completeness, or a service state; a client that reset or closed
+itself keeps no byte count, because how much of its echo arrived first is timing.
+A confirmed difference is shrunk by removing clients, steps and bytes while it still
+reproduces in 3 of 5 runs, saved as `divergence-<corpus>-<seed>.json` with the
+seed, the minimal script and both traces, and stops the run. `--keep-going` is for
+rehearsals: it continues, and shrinks only the first difference of each shape.
+
+`--planted-bugs` builds three scratch copies of `echo_server.erl` with both
+engines and requires each to break a per-engine rule within the first 2,000 wire
+seeds on both engines: the last byte of any 4,096-byte read dropped, no close after
+a peer reset, and no close after a client's half-close.
+
+The run prints one `PASS` or `FAIL` line per rule and engine, then `fuzz_complete`.
+`fuzz-summary.json` holds the totals the soak checker reads.
+
+### Soak (`check_echo_soak.py`)
+
+`run` starts two lanes for one engine, each in its own namespace, with a soft
+descriptor limit of 65,536 on service and clients. The **service lane** keeps one
+service process up for the whole soak with:
+
+- 32 steady connections, each echoing a payload every 0.5 to 1.5 s and checked for
+  every byte;
+- 100 new connections per second: 75% half-close after 1 to 3 payloads, 15% reset
+  mid-exchange (a third during a 256 KiB echo), 5% connect then close, 5% slow
+  readers taking 1 MiB at 64 KiB/s;
+- a burst of 1,000 connections every 15 minutes, opened over 10 s, each echoing
+  64 KiB in 4 KiB writes, held 30 s, then half-closed;
+- a 5-minute window of 1% loss and 10 ms delay every hour;
+- a quiet check every 30 minutes: new churn stops, in-flight clients finish (at most
+  30 s), then 1 s later the lane counts sockets. Netem windows never overlap quiet
+  checks.
+
+The **restart lane** runs the lifecycle fixture, one OS process for the whole soak,
+and each minute applies one fault in rotation: stop, crash, or worker kill. After
+a stop or crash the service must bind the same port within 150 ms and echo exactly.
+After a worker kill the other client must still echo and sockets must return to
+baseline within 1 s.
+
+Both lanes sample every 10 s: RSS, PSS, peak RSS, threads, descriptors by kind, TCP
+states in the namespace, free guest memory and load. The service's output (about
+17 million lines a day) is drained into counters, and unusual lines are kept in
+`service-unusual.log`, on the disk of `--out`, not on tmpfs.
+
+`--hour-seconds` compresses the soak for rehearsals. Every interval scales with
+it; connection counts do not. With `--hours 12 --hour-seconds 150` a soak takes 30
+minutes. A compressed memory trend is per compressed hour, so a rehearsal
+exercises the rule but does not prove the 24-hour limit.
+
+`check` prints one `PASS` or `FAIL` line per rule and engine, then `soak_complete`.
+Missing evidence is a failure.
+
+| Rule | Limit |
+| --- | --- |
+| `wrong_bytes` | 0 wrong reply bytes. |
+| `hangs` | No reply 10 s late, and all 32 steady connections alive at the end. |
+| `crashes` | The service lane never exits and the fixture exits only when told. |
+| `sockets` | At each quiet check, exactly 33 sockets on the service port (the listener and 32), none in `CLOSE_WAIT`. |
+| `memory` | Resident memory trend of at most 0.5 MiB per hour over hours 2 to 24, and a last-4-hour peak of at most 110% of the peak over hours 2 to 6. |
+| `restarts` | Every stop and crash rebinds within 150 ms with an exact echo. |
+| `fuzz_differences` | 0 confirmed fuzz differences. |
+
+BEAM must pass the same rules. If it fails one, the rule is reported as faulty.
+
+### What the WSL2 rehearsal showed
+
+The harness was rehearsed on a WSL2 Linux x86-64 host before any gate run. These are
+observations to expect, not results of the gate:
+
+- `echo_server.erl` listens with OTP's default backlog. On BEAM, many clients connecting
+  at once under netem delay can lose the first byte of a connection or leave a socket
+  open. The harness reports this as a BEAM rule failure, and as a difference when Nera
+  does not show it. Raising the backlog to 1024 in a scratch copy removed it.
+- Stopping the service right after a peer reset reports `peer_reset` on BEAM and `drained`
+  on Nera, because BEAM closes the socket before it reports the worker exit.
+- Under load on the same host, about 3% of same-port rebinds took longer than 150 ms on
+  both engines, so the `restarts` rule needs a quiet host to pass.
