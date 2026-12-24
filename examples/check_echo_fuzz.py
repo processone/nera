@@ -53,24 +53,45 @@ SPECIAL = (b"\x00\xff\r\n", b"\r\n\x00\xff", b"\xff\x00\xff\r")
 PAYLOADS = (0, 1, 2, 3, 5, 8, 13, 16, 1263, 4095, 4096, 4097, 8448, 65536, 262144, 1048576)
 SMALL_PAYLOADS = PAYLOADS[:9]
 
-# Each planted bug is a (pattern, replacement) edit of echo_server.erl made on a scratch copy.
+# Each planted bug is a list of (pattern, replacement) edits of echo_server.erl made on a scratch copy.
+# BEAM closes a connection by itself when the peer closes or resets it (exit_on_close defaults to true),
+# which hides a server that forgets to close; the two close bugs therefore also turn that option off,
+# and Nera, which ignores the option, is unaffected. The byte-drop bug counts the stream's own bytes
+# because how many bytes one read returns depends on the engine and on timing.
+EXIT_ON_CLOSE_OFF = ("{show_econnreset, true}", "{show_econnreset, true},\n            {exit_on_close, false}")
 PLANTED_BUGS = {
-    "drop_byte_on_4096_read": (
-        "send_echo -> send_echo(Sock, Data, Server);",
-        "send_echo -> send_echo(Sock, case byte_size(Data) of 4096 -> binary:part(Data, 0, 4095);"
-        " _ -> Data end, Server);"),
-    "no_close_after_peer_reset": (
-        "_ -> Owner ! {abort, Sock}\n    end,",
-        "{echo_receive_failed, econnreset} -> ok;\n        {echo_send_failed, econnreset} -> ok;\n"
-        "        _ -> Owner ! {abort, Sock}\n    end,"),
-    "no_close_after_half_close": (
-        "normal -> Owner ! {close, Sock};",
-        "normal -> ok;"),
+    "drop_byte_on_4096_read": [
+        ("send_echo -> send_echo(Sock, Data, Server);",
+         "send_echo -> send_echo(Sock, planted_drop_4096th_byte(Data), Server);"),
+        ("\nsend_echo(Sock, Data, Server) ->",
+         "\nplanted_drop_4096th_byte(Data) ->\n"
+         "    Seen = case get(planted_seen) of undefined -> 0; N -> N end,\n"
+         "    Total = Seen + byte_size(Data),\n"
+         "    put(planted_seen, Total),\n"
+         "    case Seen < 4096 andalso Total >= 4096 of\n"
+         "        true ->\n"
+         "            Before = 4095 - Seen,\n"
+         "            After = Total - 4096,\n"
+         "            <<(binary:part(Data, 0, Before))/binary, (binary:part(Data, Before + 1, After))/binary>>;\n"
+         "        false -> Data\n"
+         "    end.\n\nsend_echo(Sock, Data, Server) ->"),
+    ],
+    "no_close_after_peer_reset": [
+        ("_ -> Owner ! {abort, Sock}\n    end,",
+         "{echo_receive_failed, econnreset} -> ok;\n        {echo_send_failed, econnreset} -> ok;\n"
+         "        _ -> Owner ! {abort, Sock}\n    end,"),
+        EXIT_ON_CLOSE_OFF,
+    ],
+    "no_close_after_half_close": [
+        ("normal -> Owner ! {close, Sock};", "normal -> ok;"),
+        EXIT_ON_CLOSE_OFF,
+    ],
 }
 
 # The per-engine rules each planted bug must break, and the unplanted build must not on that seed.
+# A dropped byte shows as a wrong byte when more follows it and as a short echo when nothing does.
 PLANTED_RULES = {
-    "drop_byte_on_4096_read": {"exact_prefix"},
+    "drop_byte_on_4096_read": {"exact_prefix", "no_stall", "half_close_complete"},
     "no_close_after_peer_reset": {"sockets_baseline"},
     "no_close_after_half_close": {"half_close_complete", "no_stall", "sockets_baseline"},
 }
@@ -254,10 +275,11 @@ def build_variant(compiler, root, name, env, source_text=None, lifecycle=False):
 
 
 def planted_source(bug):
-    pattern, replacement = PLANTED_BUGS[bug]
     text = SOURCE.read_text()
-    require(text.count(pattern) == 1, f"planted bug {bug}: pattern not found exactly once in {SOURCE.name}")
-    return text.replace(pattern, replacement)
+    for pattern, replacement in PLANTED_BUGS[bug]:
+        require(text.count(pattern) == 1, f"planted bug {bug}: pattern not found exactly once in {SOURCE.name}")
+        text = text.replace(pattern, replacement)
+    return text
 
 
 def engine_command(engine, variant, schedulers, entry):
@@ -1157,7 +1179,7 @@ def planted_check(args, work, variants):
             worker.kill()
         return None, []
 
-    for bug, (pattern, replacement) in PLANTED_BUGS.items():
+    for bug in PLANTED_BUGS:
         build_variant(args.nera, variants, bug, env, planted_source(bug))
     with concurrent.futures.ThreadPoolExecutor(2 * len(PLANTED_BUGS)) as pool:
         futures = {(bug, engine): pool.submit(hunt, bug, engine) for bug in PLANTED_BUGS for engine in ENGINES}
