@@ -353,6 +353,22 @@ static REGISTRY: RwLock<Registry> = RwLock::new(Registry::new());
 /// on the hot path — every worker `recv`/`send` and every reactor event
 /// dispatch goes through it. Cheap: one RwLock read-acquire, one Vec
 /// index, one generation compare, one Arc clone.
+/// Report `closed` for an error that only the local close caused.
+///
+/// Shutdown can wake a parked operation with an error before its close finishes, and the
+/// handle is already removed by then. A peer reset is not such an error: it reached the
+/// socket first, and BEAM reports it as `econnreset` even when the local close follows
+/// at once. Every backend's error normalization goes through here.
+pub(crate) fn report_local_close(handle: SocketHandle, result: crate::process::IoResult) -> crate::process::IoResult {
+    use crate::process::IoResult;
+    match &result {
+        IoResult::Err(error) if error.kind() != io::ErrorKind::ConnectionReset && get_entry(handle).is_none() => {
+            IoResult::Closed
+        }
+        _ => result,
+    }
+}
+
 pub(crate) fn get_entry(handle: SocketHandle) -> Option<Arc<SocketEntry>> {
     REGISTRY.read().get(handle).cloned()
 }
@@ -934,8 +950,8 @@ fn recv_std(
         }
     }
     // Only failed reads need close normalization; a completed read owns its bytes.
-    if kind != tcp::ReceiveKind::Line && matches!(result, IoResult::Err(_)) && get_entry(handle).is_none() {
-        IoResult::Closed
+    if kind != tcp::ReceiveKind::Line {
+        report_local_close(handle, result)
     } else {
         result
     }
@@ -1015,6 +1031,26 @@ mod tests {
     #[should_panic(expected = "did not pass exactly one test")]
     fn socket_isolation_rejects_unmatched_filter() {
         isolate_socket_test("socket::tests::missing_isolated_socket_test");
+    }
+
+    // NERA-692: a stop right after a peer reset must see econnreset, as BEAM does.
+    #[test]
+    fn local_close_hides_shutdown_errors_but_not_peer_reset() {
+        use crate::process::IoResult;
+        let (_listener, stream, _port) = make_test_pair();
+        #[cfg(mio_supported)]
+        let stream = {
+            stream.set_nonblocking(true).unwrap();
+            mio::net::TcpStream::from_std(stream)
+        };
+        let handle = register(Socket::Stream(Arc::new(stream))).unwrap();
+        let error = |kind| IoResult::Err(io::Error::from(kind));
+
+        assert!(matches!(report_local_close(handle, error(io::ErrorKind::ConnectionReset)), IoResult::Err(_)));
+        assert!(matches!(report_local_close(handle, error(io::ErrorKind::NotConnected)), IoResult::Err(_)));
+        assert!(remove(handle));
+        assert!(matches!(report_local_close(handle, error(io::ErrorKind::ConnectionReset)), IoResult::Err(_)));
+        assert!(matches!(report_local_close(handle, error(io::ErrorKind::NotConnected)), IoResult::Closed));
     }
 
     // Helper: create a std::net listener + stream pair for testing.

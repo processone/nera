@@ -274,7 +274,8 @@ observations to expect, not results of the gate:
   at once under netem delay can lose the first byte of a connection or leave a socket
   open. Raising the backlog to 1024 in a scratch copy removed it, and the harness now builds
   both engines from such a copy.
-- Stopping the service right after a peer reset reports `peer_reset` on BEAM and `drained`
-  on Nera, because BEAM closes the socket before it reports the worker exit.
+- Stopping the service right after a peer reset reported `peer_reset` on BEAM and `drained`
+  on Nera. Nera's local close hid the pending `econnreset` behind `closed`; it now keeps
+  the reset, so the two engines should agree.
 - Under load on the same host, about 3% of same-port rebinds took longer than 150 ms on
   both engines, so the `restarts` rule needs a quiet host to pass.
