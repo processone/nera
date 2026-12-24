@@ -210,8 +210,11 @@ rehearsals: it continues, and shrinks only the first difference of each shape.
 
 `--planted-bugs` builds three scratch copies of `echo_server.erl` with both
 engines and requires each to break a per-engine rule within the first 2,000 wire
-seeds on both engines: the last byte of any 4,096-byte read dropped, no close after
-a peer reset, and no close after a client's half-close.
+seeds on both engines: the 4,096th byte of a connection's stream dropped, no close after
+a peer reset, and no close after a client's half-close. BEAM closes a connection by itself
+when the peer closes or resets it, so the two no-close copies also set `{exit_on_close, false}`;
+without that BEAM could not leak, and the byte-drop counts stream bytes because the size of one
+read differs by engine and timing.
 
 The run prints one `PASS` or `FAIL` line per rule and engine, then `fuzz_complete`.
 `fuzz-summary.json` holds the totals the soak checker reads.
