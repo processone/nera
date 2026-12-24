@@ -203,6 +203,9 @@ p below 0.01), so an outcome that both engines can show rarely is not a differen
 only one engine shows in at least 7 of 21 runs is. An outcome is a client
 ending with its byte completeness, or a service state; a client that reset or closed
 itself keeps no byte count, because how much of its echo arrived first is timing.
+A service stop that directly follows a reset reads `drained` or `peer_reset` depending on whether
+the worker's reset exit is handled before the stop; both are one outcome, and every other stop
+reason stays distinct.
 A confirmed difference is shrunk by removing clients, steps and bytes while it still
 reproduces in 3 of 5 runs, saved as `divergence-<corpus>-<seed>.json` with the
 seed, the minimal script and both traces, and stops the run. `--keep-going` is for

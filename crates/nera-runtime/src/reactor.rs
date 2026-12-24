@@ -562,6 +562,7 @@ impl IoReactor {
 
     fn deregister_handle(&mut self, handle: crate::socket::SocketHandle, entry: Arc<crate::socket::SocketEntry>) {
         let _ = self.poll.registry().deregister(&mut SourceFd(&entry.socket.raw_fd()));
+        let peer_reset = crate::socket::pending_peer_reset(&entry).map(|error| error.kind());
         // Release the listener before waking any process that might rebind it.
         drop(entry);
 
@@ -577,7 +578,7 @@ impl IoReactor {
         for tok in to_remove {
             let op = self.pending.remove(&tok).expect("pending socket operation");
             PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
-            wake_process_with_result(op.pid(), IoResult::Closed);
+            wake_process_with_result(op.pid(), Self::close_result(&op, peer_reset));
         }
 
         // Every queued acceptor must complete as well as the registered head.
@@ -591,6 +592,14 @@ impl IoReactor {
             if self.active_regs.remove(&token).is_some() {
                 PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
             }
+        }
+    }
+
+    /// Only a parked receive can still observe a peer reset; any other waiter was closed locally.
+    fn close_result(op: &PendingOp, peer_reset: Option<io::ErrorKind>) -> IoResult {
+        match (op, peer_reset) {
+            (PendingOp::Recv { .. }, Some(kind)) => IoResult::Err(io::Error::from(kind)),
+            _ => IoResult::Closed,
         }
     }
 
@@ -1018,6 +1027,57 @@ mod tests {
         assert_eq!(std::net::TcpListener::bind(address).unwrap_err().kind(), io::ErrorKind::AddrInUse);
         reactor.drain_commands();
         assert!(std::net::TcpListener::bind(address).is_ok());
+    }
+
+    // NERA-695: seeds 36, 773 and 1852 of the lifecycle fuzz stop the service right after a
+    // client reset; the reset sits in the kernel when the close reaches the reactor.
+    #[test]
+    fn close_after_peer_reset_wakes_a_parked_receive_with_the_reset() {
+        if crate::socket::isolate_socket_test(
+            "reactor::tests::close_after_peer_reset_wakes_a_parked_receive_with_the_reset",
+        ) {
+            return;
+        }
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let socket =
+            crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        let receive = PendingOp::Recv {
+            pid: ProcessId::new(1),
+            stream_handle: socket,
+            kind: ReceiveKind::Available,
+            buf: Vec::new(),
+            deadline: None,
+        };
+        let entry = crate::socket::get_entry(socket).unwrap();
+        assert!(crate::socket::pending_peer_reset(&entry).is_none());
+        assert!(matches!(IoReactor::close_result(&receive, None), IoResult::Closed));
+
+        let linger = libc::linger { l_onoff: 1, l_linger: 0 };
+        let set = unsafe {
+            use std::os::unix::io::AsRawFd;
+            libc::setsockopt(
+                peer.as_raw_fd(), libc::SOL_SOCKET, libc::SO_LINGER,
+                &linger as *const _ as *const libc::c_void,
+                std::mem::size_of::<libc::linger>() as libc::socklen_t,
+            )
+        };
+        assert_eq!(set, 0);
+        drop(peer);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let kind = loop {
+            if let Some(error) = crate::socket::pending_peer_reset(&entry) {
+                break error.kind();
+            }
+            assert!(Instant::now() < deadline, "reset never reached the socket");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(kind, io::ErrorKind::ConnectionReset);
+        assert!(matches!(
+            IoReactor::close_result(&receive, Some(kind)),
+            IoResult::Err(error) if error.kind() == io::ErrorKind::ConnectionReset
+        ));
+        crate::socket::remove(socket);
     }
 
     #[test]
