@@ -9,6 +9,9 @@ the service process from a 12-compressed-hour soak. Run with
 import copy
 import json
 from pathlib import Path
+import tempfile
+import threading
+import time
 import unittest
 
 import check_echo_fuzz as fuzz
@@ -74,10 +77,28 @@ class Normalizer(unittest.TestCase):
         self.assertIn(("op", 12, "crash", "killed:crashed", False, "eof,eof"), atoms["nera"])
         self.assertIn(("op", 2, "kill_worker", "eof", False, ""), atoms["nera"])
 
-    def test_divergence_is_an_outcome_only_one_engine_showed(self):
-        seen = {"beam": {("client", 1, "eof", "full"), ("sockets", "leak")},
-                "nera": {("client", 1, "eof", "full"), ("sockets", "baseline"), ("sockets", "leak")}}
-        self.assertEqual(fuzz.divergent_atoms(seen), {"beam_only": [], "nera_only": [("sockets", "baseline")]})
+    # Intent: NERA-692 harness fix, compare outcome rates so a rare outcome both engines can show is not a difference.
+    def test_divergence_is_an_outcome_one_engine_shows_far_more_often(self):
+        counts = {"beam": {("client", 1, "eof", "full"): 21, ("sockets", "leak"): 21},
+                  "nera": {("client", 1, "eof", "full"): 21, ("sockets", "baseline"): 21}}
+        runs = {"beam": 21, "nera": 21}
+        self.assertEqual(fuzz.divergent_atoms(counts, runs),
+                         {"beam_only": [("sockets", "leak")], "nera_only": [("sockets", "baseline")]})
+
+    def test_a_rare_outcome_both_engines_show_is_not_a_difference(self):
+        # The reruns of seeds with a lost reset held an extra socket in 5 of 148 runs on each engine.
+        self.assertFalse(fuzz.rate_exceeds(5, 148, 5, 148))
+        self.assertFalse(fuzz.rate_exceeds(2, 21, 0, 21))
+        self.assertTrue(fuzz.rate_exceeds(7, 21, 0, 21))
+        self.assertFalse(fuzz.rate_exceeds(0, 21, 21, 21))
+
+    def test_runs_where_a_worker_failed_do_not_count_for_that_engine(self):
+        good = results("wire", 4)["results"]
+        failed = {"beam": {"corpus": "wire", "engine": "beam", "seed": 4, "harness_error": "boom"},
+                  "nera": good["nera"]}
+        counts, runs = fuzz.count_runs([good, failed])
+        self.assertEqual(runs, {"beam": 1, "nera": 2})
+        self.assertEqual(max(counts["nera"].values()), 2)
 
     def test_one_race_on_many_seeds_has_one_shape(self):
         self.assertEqual(fuzz.atom_shape(("op", 3, "stop", "normal:peer_reset", False, "")),
@@ -128,6 +149,135 @@ class Rules(unittest.TestCase):
         self.assertEqual(fuzz.rule_for_failure("missing driver marker: server_down"), "no_stall")
         self.assertEqual(fuzz.rule_for_failure("wrong echo for 16 bytes"), "exact_prefix")
         self.assertEqual(fuzz.rule_for_failure("rebind took 190.0 ms"), "service_up")
+
+
+class UrgentBytes(unittest.TestCase):
+    # Intent: NERA-692 harness fix, allow for Linux turning an earlier urgent byte into a normal one.
+    def test_a_second_urgent_send_lets_the_first_come_back_inline(self):
+        # The shrunk repro: 2,047 bytes, two urgent bytes, 1 byte; both engines echoed the first urgent byte inline.
+        sent = fuzz.stream_bytes(0, 2048)
+        echoed = sent[:2047] + b"U" + sent[2047:]
+        self.assertEqual(fuzz.match_stream(echoed, sent, 2), (True, 2048))
+
+    def test_a_lone_urgent_byte_never_comes_back_inline(self):
+        sent = fuzz.stream_bytes(0, 2048)
+        echoed = sent[:2047] + b"U" + sent[2047:]
+        self.assertEqual(fuzz.match_stream(echoed, sent, 1), (False, 2047))
+
+    def test_only_urgent_bytes_are_allowed_extra_and_one_fewer_than_the_urgent_sends(self):
+        sent = fuzz.stream_bytes(0, 64)
+        self.assertEqual(fuzz.match_stream(sent[:10] + b"X" + sent[10:], sent, 5), (False, 10))
+        self.assertEqual(fuzz.match_stream(sent[:10] + b"UU" + sent[10:], sent, 2), (False, 11))
+        self.assertEqual(fuzz.match_stream(sent[:10] + b"UU" + sent[10:], sent, 3), (True, 64))
+
+    def test_an_inline_urgent_byte_next_to_the_same_byte_in_the_stream_is_still_allowed(self):
+        self.assertEqual(fuzz.match_stream(b"abUUcd", b"abUcd", 2), (True, 5))
+        self.assertEqual(fuzz.match_stream(b"abUUUcd", b"abUcd", 2), (False, 4))
+
+    def test_a_half_closed_client_with_an_inline_urgent_byte_got_everything(self):
+        item = copy.deepcopy(results("wire", 4))
+        nera = item["results"]["nera"]
+        client = next(c for c in nera["clients"] if c["half_closed"])
+        client.update(received=client["expected"] + 1, stream_received=client["expected"], urgent_sent=2)
+        self.assertEqual(fuzz.failed_rules(nera, item), {})
+        client["stream_received"] -= 1
+        self.assertEqual(list(fuzz.failed_rules(nera, item)), ["half_close_complete"])
+
+
+class LostResets(unittest.TestCase):
+    # Intent: NERA-692 harness fix, exempt sockets a zero-linger reset lost to netem leaves open.
+    def lossy(self, item, held, slack):
+        nera = copy.deepcopy(item["results"]["nera"])
+        nera["service"].update(sockets_after=nera["service"]["sockets_before"] + held, reset_slack=slack)
+        return nera
+
+    def test_each_lost_reset_may_leave_one_socket(self):
+        item = results("wire", 4)
+        self.assertEqual(fuzz.failed_rules(self.lossy(item, 2, 2), item), {})
+        self.assertEqual(list(fuzz.failed_rules(self.lossy(item, 3, 2), item)), ["sockets_baseline"])
+        self.assertEqual(list(fuzz.failed_rules(self.lossy(item, 1, 0), item)), ["sockets_baseline"])
+
+    def test_held_sockets_within_the_slack_are_not_an_outcome(self):
+        item = results("wire", 4)
+        self.assertIn(("sockets", "baseline"), fuzz.normalize(self.lossy(item, 1, 1)))
+        self.assertIn(("sockets", "leak"), fuzz.normalize(self.lossy(item, 1, 0)))
+
+
+class HarnessErrors(unittest.TestCase):
+    # Intent: NERA-692 harness fix, record a harness error as that engine's miss and keep the run.
+    def test_a_harness_error_is_that_engines_miss(self):
+        reading = {"corpus": "lifecycle", "engine": "beam", "seed": 9,
+                   "harness_error": "Traceback\nAssertionError: missing driver marker: lifecycle_ready"}
+        self.assertEqual(fuzz.failed_rules(reading, {}),
+                         {"harness_error": "AssertionError: missing driver marker: lifecycle_ready"})
+        self.assertIn("harness_error", fuzz.RULES)
+
+    def test_a_failed_worker_gives_a_reading_and_the_other_engine_still_runs(self):
+        class Good:
+            def run(self, scenario, variant):
+                return {"corpus": "wire", "engine": "nera", "seed": scenario["seed"]}
+
+        class Failing:
+            def run(self, scenario, variant):
+                raise fuzz.HarnessError("beam worker exited on seed 9")
+
+        pair = fuzz.Pair.__new__(fuzz.Pair)
+        pair.workers = {"beam": Failing(), "nera": Good()}
+        readings = pair.run({"corpus": "wire", "seed": 9})
+        self.assertEqual(readings["beam"]["harness_error"], "beam worker exited on seed 9")
+        self.assertEqual(readings["nera"], {"corpus": "wire", "engine": "nera", "seed": 9})
+
+
+class Builds(unittest.TestCase):
+    # Intent: NERA-692 harness fix, build both engines from a scratch copy with a 1,024 listen backlog.
+    def test_the_scratch_copy_listens_with_a_backlog_and_the_pinned_source_does_not(self):
+        pinned = fuzz.SOURCE.read_text()
+        self.assertNotIn("backlog", pinned)
+        scratch = fuzz.with_backlog(pinned)
+        listen = scratch[scratch.index("gen_tcp:listen(4000"):]
+        self.assertIn("{reuseaddr, true},\n            {backlog, 1024},\n", listen)
+        self.assertEqual(scratch.replace("            {backlog, 1024},\n", ""), pinned)
+
+    def test_planted_copies_get_the_backlog_too(self):
+        for bug in fuzz.PLANTED_BUGS:
+            self.assertIn("{backlog, 1024}", fuzz.with_backlog(fuzz.planted_source(bug)), bug)
+
+
+class Boot(unittest.TestCase):
+    # Intent: NERA-692 harness fix, give boots their own deadline instead of Gate 1's 3 s marker wait.
+    def boot(self, delay):
+        process = type("Process", (), {"poll": lambda self: None})()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "log"
+            path.write_bytes(b"booting\n")
+            def announce():
+                with path.open("ab") as stream:
+                    stream.write(b"lifecycle_ready\n")
+
+            writer = threading.Timer(delay, announce)
+            writer.start()
+            try:
+                with path.open("rb") as log:
+                    started = time.monotonic()
+                    try:
+                        return fuzz.BootDriver(process, log, Path(directory)).line("lifecycle_ready"), None
+                    except AssertionError as error:
+                        return None, (str(error), time.monotonic() - started)
+            finally:
+                writer.join()
+
+    def test_the_boot_marker_is_waited_for_until_the_boot_deadline(self):
+        original = fuzz.BOOT_SECONDS
+        try:
+            fuzz.BOOT_SECONDS = 1.0
+            self.assertEqual(self.boot(0.3), ([], None))
+            fuzz.BOOT_SECONDS = 0.2
+            result, failure = self.boot(0.6)
+        finally:
+            fuzz.BOOT_SECONDS = original
+        self.assertIsNone(result)
+        self.assertEqual(failure[0], "missing driver marker: lifecycle_ready")
+        self.assertLess(failure[1], 0.55)
 
 
 class Corpus(unittest.TestCase):
