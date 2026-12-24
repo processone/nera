@@ -175,13 +175,32 @@ Rules checked on each engine alone:
 | `no_stall` | No client waits 5 s without progress while the service is up. |
 | `sockets_baseline` | Sockets return to the baseline at 1 s, with no `CLOSE_WAIT`. |
 | `service_up` | The service stays up unless the scenario stopped, crashed or starved it. |
+| `harness_error` | An engine's worker produced a reading for the seed. |
+
+Three allowances keep a rule from failing on what the network stack does, not the service:
+
+- **Urgent bytes.** A lone urgent byte stays out of the stream. A second urgent send makes Linux turn
+  the earlier one into a normal byte, which the service echoes. A client that sent `n` urgent bytes
+  may therefore get up to `n - 1` extra `U` bytes anywhere in its echo. `exact_prefix`,
+  `half_close_complete` and the outcome's byte completeness count only the stream bytes.
+- **Lost resets.** With netem loss, a client's zero-linger reset can be lost, and the service then
+  keeps that connection open. Each resetting client may leave one extra socket at the 1 s check.
+- **Harness errors.** When an engine's worker fails on a seed (for example its fixture misses the boot
+  deadline of 30 s, which is separate from Gate 1's 3 s marker wait), the seed counts as that engine's
+  `harness_error` miss. The run continues and still writes its summary. The seed is not compared.
+
+The harness builds both engines from a run-time scratch copy of `echo_server.erl` with a listen
+backlog of 1,024 and leaves the pinned file alone; OTP's default backlog of 5 loses connections in
+a connect storm.
 
 A rule that BEAM fails is a problem in the harness, not in Nera, and is reported as
 such. Rule failures are not differences.
 
 Differential rule: when the two engines show different outcomes for a seed, the
 seed reruns 20 more times on each engine. A difference counts only if one engine
-shows an outcome that the other never shows in the 21 runs. An outcome is a client
+shows an outcome significantly more often than the other in the 21 runs (one-sided Fisher exact test,
+p below 0.01), so an outcome that both engines can show rarely is not a difference, while one that
+only one engine shows in at least 7 of 21 runs is. An outcome is a client
 ending with its byte completeness, or a service state; a client that reset or closed
 itself keeps no byte count, because how much of its echo arrived first is timing.
 A confirmed difference is shrunk by removing clients, steps and bytes while it still
@@ -253,8 +272,8 @@ observations to expect, not results of the gate:
 
 - `echo_server.erl` listens with OTP's default backlog. On BEAM, many clients connecting
   at once under netem delay can lose the first byte of a connection or leave a socket
-  open. The harness reports this as a BEAM rule failure, and as a difference when Nera
-  does not show it. Raising the backlog to 1024 in a scratch copy removed it.
+  open. Raising the backlog to 1024 in a scratch copy removed it, and the harness now builds
+  both engines from such a copy.
 - Stopping the service right after a peer reset reports `peer_reset` on BEAM and `drained`
   on Nera, because BEAM closes the socket before it reports the worker exit.
 - Under load on the same host, about 3% of same-port rebinds took longer than 150 ms on

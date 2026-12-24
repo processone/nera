@@ -29,10 +29,10 @@ import threading
 import time
 import traceback
 
-from check_echo_fuzz import (ADDRESS, ENGINES, FIXTURE, SOURCE, build_variant, check_otp, clean_env,
-                             engine_command, netem, tcp_states)
+from check_echo_fuzz import (ADDRESS, ENGINES, FIXTURE, READY_MARKER, SOURCE, BootDriver, build_variant,
+                             check_otp, clean_env, engine_command, netem, tcp_states)
 from check_echo_gate import READY, TIMEOUT, digest, emit, exchange, require, socket_fds
-from check_echo_lifecycle import Driver, ListenerBusy, restart
+from check_echo_lifecycle import ListenerBusy, restart
 
 STEADY = 32
 CHURN_RATE = 100
@@ -504,14 +504,9 @@ class Fixture:
         self.proc = subprocess.Popen(command, cwd=work, env=env, stdout=self.log, stderr=self.log)
         self.sampler = Sampler("restart", self.proc.pid, started, samples)
         self.sampler.start()
-        self.driver = Driver(self.proc, self.reader, work)
-        for attempt in range(5):
-            try:
-                self.driver.line("lifecycle_ready")
-                break
-            except AssertionError:
-                # A replacement boots while the service lane is busy; the first boot of a lane has no such load.
-                require(attempt < 4 and self.proc.poll() is None, "fixture did not become ready")
+        self.driver = BootDriver(self.proc, self.reader, work)
+        # A replacement boots while the service lane is busy; the boot deadline covers that load.
+        self.driver.line(READY_MARKER)
         # The first start loads the service code; that cost is not a rebind, so it is paid before any fault.
         # The fixture's stop report needs one accepted worker, so the warm-up connects a client.
         self.driver.call("start", "started")
