@@ -864,6 +864,9 @@ def socket_state(service):
     return "baseline" if 0 <= held <= service.get("reset_slack", 0) else "leak"
 
 
+RESET_THEN_STOP = ("normal:drained", "normal:peer_reset")
+
+
 def normalize(result):
     """Reduce one run to a sorted list of outcome atoms that a second run of the same engine may reproduce.
 
@@ -887,8 +890,16 @@ def normalize(result):
             atoms.add(("sockets", socket_state(service)))
             atoms.add(("close_wait", "none" if service["close_wait"] == 0 else "present"))
     else:
+        previous = None
         for step in result["trace"]:
-            atoms.add(("op", step["id"], step["op"], step["outcome"], step.get("late_workers", 0) > 0,
+            outcome = step["outcome"]
+            # A stop right after a reset sees the worker's exit before or after the stop, depending on
+            # the engine's scheduling: BEAM shows peer_reset in a minority of runs and Nera never
+            # does. Either reason is a correct reading, so the two are one outcome here only.
+            if step["op"] == "stop" and previous == "reset" and outcome in RESET_THEN_STOP:
+                outcome = "normal:reset_or_drained"
+            previous = step["op"]
+            atoms.add(("op", step["id"], step["op"], outcome, step.get("late_workers", 0) > 0,
                        ",".join(step.get("client_endings", []))))
         if result["failure"]:
             atoms.add(("failure", rule_for_failure(result["failure"])))

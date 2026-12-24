@@ -1,0 +1,66 @@
+{
+ "beam": {
+  "corpus": "lifecycle",
+  "engine": "beam",
+  "seed": 36,
+  "trace": [
+   {
+    "id": 0,
+    "op": "start",
+    "outcome": "started",
+    "rebind_ms": 3.4,
+    "busy": false
+   },
+   {
+    "id": 1,
+    "op": "connect",
+    "outcome": "echoed"
+   },
+   {
+    "id": 8,
+    "op": "reset",
+    "outcome": "closed"
+   },
+   {
+    "id": 9,
+    "op": "stop",
+    "outcome": "normal:peer_reset",
+    "late_workers": 0,
+    "client_endings": []
+   }
+  ],
+  "failure": null
+ },
+ "nera": {
+  "corpus": "lifecycle",
+  "engine": "nera",
+  "seed": 36,
+  "trace": [
+   {
+    "id": 0,
+    "op": "start",
+    "outcome": "started",
+    "rebind_ms": 1.3,
+    "busy": false
+   },
+   {
+    "id": 1,
+    "op": "connect",
+    "outcome": "echoed"
+   },
+   {
+    "id": 8,
+    "op": "reset",
+    "outcome": "closed"
+   },
+   {
+    "id": 9,
+    "op": "stop",
+    "outcome": "normal:drained",
+    "late_workers": 0,
+    "client_endings": []
+   }
+  ],
+  "failure": null
+ }
+}

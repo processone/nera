@@ -105,6 +105,33 @@ class Normalizer(unittest.TestCase):
                          fuzz.atom_shape(("op", 17, "stop", "normal:peer_reset", False, "")))
 
 
+class ResetThenStop(unittest.TestCase):
+    # Intent: the captain relaxed Gate 2 only for a stop that directly follows a reset (NERA-697),
+    # on seed 36 of the NERA-695 lifecycle fuzz, where BEAM read peer_reset and Nera drained.
+    def readings(self):
+        return json.loads((FIXTURES / "reset-then-stop-seed-36.json").read_text())
+
+    def test_either_stop_reason_after_a_reset_is_one_outcome(self):
+        readings = self.readings()
+        atoms = {engine: set(fuzz.normalize(readings[engine])) for engine in fuzz.ENGINES}
+        self.assertEqual(atoms["beam"], atoms["nera"])
+
+    def test_a_stop_not_directly_after_a_reset_keeps_its_reason(self):
+        readings = self.readings()
+        for engine in fuzz.ENGINES:
+            for step in readings[engine]["trace"]:
+                if step["op"] == "reset":
+                    step["op"] = "exchange"
+        atoms = {engine: set(fuzz.normalize(readings[engine])) for engine in fuzz.ENGINES}
+        self.assertNotEqual(atoms["beam"], atoms["nera"])
+
+    def test_other_stop_reasons_after_a_reset_still_differ(self):
+        readings = self.readings()
+        readings["nera"]["trace"][-1]["outcome"] = "normal:interrupted"
+        atoms = {engine: set(fuzz.normalize(readings[engine])) for engine in fuzz.ENGINES}
+        self.assertNotEqual(atoms["beam"], atoms["nera"])
+
+
 class Rules(unittest.TestCase):
     # Intent: the per-engine rules of the card, checked on real readings.
     def test_real_clean_runs_break_no_rule(self):
