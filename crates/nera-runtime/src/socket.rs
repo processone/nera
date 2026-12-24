@@ -358,7 +358,9 @@ static REGISTRY: RwLock<Registry> = RwLock::new(Registry::new());
 /// Shutdown can wake a parked operation with an error before its close finishes, and the
 /// handle is already removed by then. A peer reset is not such an error: it reached the
 /// socket first, and BEAM reports it as `econnreset` even when the local close follows
-/// at once. Every backend's error normalization goes through here.
+/// at once. Every Unix receive path's error normalization goes through here; the Windows
+/// backend reports a removed handle as `NotFound` and never maps errors to `closed`.
+#[cfg(not(windows))]
 pub(crate) fn report_local_close(handle: SocketHandle, result: crate::process::IoResult) -> crate::process::IoResult {
     use crate::process::IoResult;
     match &result {
@@ -1034,6 +1036,7 @@ mod tests {
     }
 
     // NERA-692: a stop right after a peer reset must see econnreset, as BEAM does.
+    #[cfg(not(windows))]
     #[test]
     fn local_close_hides_shutdown_errors_but_not_peer_reset() {
         use crate::process::IoResult;
