@@ -510,7 +510,7 @@ impl IoReactor {
         };
         if let Err(e) = result {
             eprintln!("reactor: poll register error for handle {}: {}", handle, e);
-            let result = Self::local_close_result(
+            let result = crate::socket::report_local_close(
                 handle,
                 IoResult::Err(io::Error::new(e.kind(), format!("reactor register: {}", e))),
             );
@@ -779,17 +779,7 @@ impl IoReactor {
     ) {
         PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
         self.deregister_fd(handle);
-        wake_process_with_result(pid, Self::local_close_result(handle, result));
-    }
-
-    fn local_close_result(handle: crate::socket::SocketHandle, result: IoResult) -> IoResult {
-        // Shutdown can produce readiness before the close command arrives.
-        // A removed handle distinguishes local close from an error on a live socket.
-        if matches!(result, IoResult::Err(_)) && crate::socket::get_entry(handle).is_none() {
-            IoResult::Closed
-        } else {
-            result
-        }
+        wake_process_with_result(pid, crate::socket::report_local_close(handle, result));
     }
 
     // -- Persistent active-mode registration/deregistration -----------------

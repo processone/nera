@@ -18,6 +18,8 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
 - Closing a local TCP socket on the Mio backend completes parked exact receives
   and backpressured sends with `{error, closed}`, even when the peer stays open
   ([#220](https://github.com/processone/nera/pull/220)).
+- A peer reset that a local close follows at once now reaches a parked receive
+  or send as `{error, econnreset}` instead of `{error, closed}`, as on BEAM.
 - Local TCP test listeners bind only to loopback. `gen_tcp:listen/2` accepts
   an explicit IPv4 `{ip, Address}`; omitting it still binds all IPv4 interfaces
   ([#221](https://github.com/processone/nera/pull/221)).
