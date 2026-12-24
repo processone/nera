@@ -20,6 +20,8 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   ([#220](https://github.com/processone/nera/pull/220)).
 - A peer reset that a local close follows at once now reaches a parked receive
   or send as `{error, econnreset}` instead of `{error, closed}`, as on BEAM.
+  This also holds when the close reaches the reactor before the reset's readiness
+  event, so a service stopped just after a peer reset reports it.
 - Local TCP test listeners bind only to loopback. `gen_tcp:listen/2` accepts
   an explicit IPv4 `{ip, Address}`; omitting it still binds all IPv4 interfaces
   ([#221](https://github.com/processone/nera/pull/221)).
