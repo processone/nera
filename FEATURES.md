@@ -750,21 +750,21 @@ optimization as counters — on par with BEAM performance.
 
 | Module      | Notes                                        |
 |-------------|----------------------------------------------|
-| string      | String manipulation functions                |
+| string      | Nera-owned `string` module on codepoints (not grapheme clusters): the OTP 29 API plus the legacy list functions |
 | math        | pi, sin, cos, etc. (sqrt, exp, log, log10 and pow are available) |
 | os          | cmd, getenv, type, timestamp                 |
 | re          | Regular expressions                          |
 | crypto      | Cryptographic functions                      |
-| proplists   | Property list operations                     |
-| ordsets      | Partial: `from_list/1`, `is_element/2`, `add_element/2`, `subtract/2` |
-| sets         | Partial: map-backed sets, including `intersection/2` |
-| gb_trees     | General balanced trees                       |
-| gb_sets      | General balanced sets                        |
+| proplists   | Property list operations, including `compact/1`, `delete/2`, `split/2` |
+| ordsets      | Full OTP API |
+| sets         | Map-backed sets with the OTP API |
+| gb_trees     | AVL-backed; the term shape is opaque and differs from OTP |
+| gb_sets      | Built on `gb_trees`; the term shape is opaque and differs from OTP |
 | queue        | Double-ended queue                           |
-| array        | Functional arrays                            |
-| dict / orddict | Partial: map-backed dictionaries, and `orddict:find/2` |
+| array        | Map-backed; the term shape is opaque and differs from OTP |
+| dict / orddict | Map-backed `dict` and list-backed `orddict` with the OTP API |
 | erl_anno     | Partial: `new/1` for line and line/column annotations |
-| uri_string   | URI parsing and composition                  |
+| uri_string   | URI parsing and composition, with `quote/1`, `percent_decode/1`, `dissect_query/1` and `normalize/2` |
 
 ## OTP Behaviours
 
@@ -977,8 +977,8 @@ Additional scoped APIs used by EUnit:
 - `statistics(wall_clock)`: elapsed and previous-call milliseconds only.
 - `proplists:get_all_values/2`, `dict:new/0,size/1,find/2,store/3,erase/2,
   from_list/1,to_list/1`; `sets:new/0,from_list/1,to_list/1,size/1,is_element/2,
-  add_element/2,del_element/2,union/2,fold/3`. Dict/set representations are opaque
-  maps; the rest of their OTP APIs are not implemented.
+  add_element/2,del_element/2,union/2,fold/3`, and now the rest of the `dict` and
+  `sets` APIs. Dict/set representations are opaque maps.
 - `unicode:characters_to_binary/1,2,3` and `characters_to_list/1,2`: chardata in
   `latin1`, `unicode`/`utf8`, `utf16`, `utf32` and `{utf16 | utf32, big | little}`,
   with `error` and `incomplete` results. Normalization and the other `unicode`
