@@ -100,6 +100,19 @@ pub unsafe extern "C" fn nera_rt_math_log10(ctx: *mut ProcessContext, value: u64
     }
 }
 
+/// math:log2/1 — the base-2 logarithm of a positive number, as a float.
+///
+/// # Safety
+/// The context must be live and exclusively accessible, with a valid process
+/// heap. Boxed input storage must remain live and unmoved for this call.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_math_log2(ctx: *mut ProcessContext, value: u64) -> u64 {
+    match math_argument(ErlTerm(value)) {
+        Ok(number) => float_result(ctx, number.log2()),
+        Err(arithmetic) => raise_math_argument(ctx, arithmetic),
+    }
+}
+
 /// math:pow/2 — X raised to Y, both coerced to floats, as C's pow().
 ///
 /// # Safety

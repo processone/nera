@@ -2,7 +2,8 @@
 %% native built-ins are resolved first; everything here builds on them and on
 %% the nera_internal primitives.
 -module(erlang).
--export([function_exported/3, module_loaded/1,
+-export([phash/2, split_binary/2,
+         function_exported/3, module_loaded/1,
          is_port/1, nif_error/1, nif_error/2,
          system_info/1, system_flag/2, memory/0,
          unique_integer/1,
@@ -288,3 +289,14 @@ binary_to_list(Bin, Start, Stop)
 binary_to_list(_, _, _) -> erlang:error(badarg).
 
 decode_packet(Type, Bin, Options) -> nera_packet:decode(Type, Bin, Options).
+
+%% A portable hash in 1..Range. The values differ from OTP's old hash, so do
+%% not persist them or compare them across systems.
+phash(Term, Range) when is_integer(Range), Range >= 1 ->
+    erlang:phash2(Term, Range) + 1;
+phash(Term, Range) -> erlang:error(badarg, [Term, Range]).
+
+split_binary(Bin, Pos) when is_binary(Bin), is_integer(Pos), Pos >= 0,
+                            Pos =< byte_size(Bin) ->
+    {binary:part(Bin, 0, Pos), binary:part(Bin, Pos, byte_size(Bin) - Pos)};
+split_binary(Bin, Pos) -> erlang:error(badarg, [Bin, Pos]).

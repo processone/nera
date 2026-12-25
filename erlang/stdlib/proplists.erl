@@ -8,7 +8,8 @@
 -module(proplists).
 
 -export([get_value/2, get_value/3, is_defined/2, lookup/2,
-         get_bool/2, get_keys/1, get_all_values/2]).
+         get_bool/2, get_keys/1, get_all_values/2,
+         compact/1, delete/2, split/2]).
 
 %% get_value(Key, List) — return the value for Key, or 'undefined'.
 %% Bare atom Key in List counts as {Key, true}.
@@ -80,3 +81,32 @@ get_all_values(Key, [Key | Rest]) when is_atom(Key) ->
     [true | get_all_values(Key, Rest)];
 get_all_values(Key, [_ | Rest]) ->
     get_all_values(Key, Rest).
+
+%% compact(List) -> {Key, true} entries become the bare Key.
+compact(List) -> [compact_entry(E) || E <- List].
+compact_entry({Key, true}) when is_atom(Key) -> Key;
+compact_entry(E) -> E.
+
+%% delete(Key, List) -> drop every entry for Key, keeping the others in order.
+delete(Key, List) -> [E || E <- List, entry_key(E) =/= {key, Key}].
+
+%% split(List, Keys) -> {[EntriesOfKey1, ...], Rest}, all in List's order.
+split(List, Keys) ->
+    {Groups, Rest} = lists:foldl(fun(E, {Gs, Rs}) ->
+                                         case split_group(E, Keys) of
+                                             none -> {Gs, [E | Rs]};
+                                             Key -> {add_group(Key, E, Gs), Rs}
+                                         end
+                                 end, {#{}, []}, List),
+    {[lists:reverse(maps:get(K, Groups, [])) || K <- Keys], lists:reverse(Rest)}.
+
+split_group(E, Keys) ->
+    case entry_key(E) of
+        {key, K} -> case lists:member(K, Keys) of true -> K; false -> none end;
+        none -> none
+    end.
+add_group(Key, E, Gs) -> Gs#{Key => [E | maps:get(Key, Gs, [])]}.
+
+entry_key(E) when is_atom(E) -> {key, E};
+entry_key(E) when is_tuple(E), tuple_size(E) >= 1 -> {key, element(1, E)};
+entry_key(_) -> none.
