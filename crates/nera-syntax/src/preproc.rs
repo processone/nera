@@ -1896,7 +1896,7 @@ mod tests {
         let tokens = |source: &str| -> Vec<Token> {
             preprocess(source).unwrap().into_iter().map(|(t, _)| t).collect()
         };
-        let pick = |source: &str, n: i64| tokens(source).contains(&Token::Integer(n.into()));
+        let pick = |source: &str, n: i64| tokens(source).contains(&Token::Integer(n));
         let chain = "-if(false). t() -> 1. -elif(true). t() -> 2. -elif(?MISSING > 0). t() -> 3. -else. t() -> 4. -endif.";
         assert!(pick(chain, 2) && !pick(chain, 1) && !pick(chain, 3) && !pick(chain, 4));
         let first = "-if(true). t() -> 1. -elif(true). t() -> 2. -endif.";

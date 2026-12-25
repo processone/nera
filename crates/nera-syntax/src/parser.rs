@@ -2403,8 +2403,7 @@ impl<'src> Parser<'src> {
     /// `lhs` is its first operand. `/` is left alone: after a number it
     /// introduces a segment type in `<<1/integer>>`.
     fn parse_pattern_arithmetic(&mut self, mut lhs: Pattern, min_bp: u8) -> Result<Pattern, ParseError> {
-        loop {
-            let Some((info, right_bp)) = self.peek_infix_op() else { break };
+        while let Some((info, right_bp)) = self.peek_infix_op() {
             let InfixKind::BinOp(op) = info.kind else { break };
             let arithmetic = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::IntDiv | BinOp::Rem
                 | BinOp::Band | BinOp::Bor | BinOp::Bxor | BinOp::Bsl | BinOp::Bsr);
@@ -4120,6 +4119,45 @@ pub fn pattern_span(pat: &Pattern) -> Span {
 // ===========================================================================
 // Tests
 // ===========================================================================
+
+/// Evaluate `lhs op rhs` for numeric literal patterns, as erl_lint and
+/// erl_eval do for the constant expressions allowed in patterns.
+fn fold_pattern_arithmetic(op: BinOp, lhs: &Pattern, rhs: &Pattern, span: Span) -> Option<Pattern> {
+    match (lhs, rhs) {
+        (Pattern::Integer(a, _), Pattern::Integer(b, _)) => {
+            let value = match op {
+                BinOp::Add => a.checked_add(*b)?,
+                BinOp::Sub => a.checked_sub(*b)?,
+                BinOp::Mul => a.checked_mul(*b)?,
+                BinOp::IntDiv => a.checked_div(*b)?,
+                BinOp::Rem => a.checked_rem(*b)?,
+                BinOp::Band => a & b,
+                BinOp::Bor => a | b,
+                BinOp::Bxor => a ^ b,
+                BinOp::Bsl => a.checked_shl(u32::try_from(*b).ok()?).filter(|v| v >> *b == *a)?,
+                BinOp::Bsr => a >> u32::try_from(*b).ok()?.min(63),
+                _ => return None,
+            };
+            Some(Pattern::Integer(value, span))
+        }
+        (Pattern::Float(_, _), _) | (_, Pattern::Float(_, _)) => {
+            let number = |p: &Pattern| match p {
+                Pattern::Integer(n, _) => Some(*n as f64),
+                Pattern::Float(f, _) => Some(*f),
+                _ => None,
+            };
+            let (a, b) = (number(lhs)?, number(rhs)?);
+            let value = match op {
+                BinOp::Add => a + b,
+                BinOp::Sub => a - b,
+                BinOp::Mul => a * b,
+                _ => return None,
+            };
+            value.is_finite().then_some(Pattern::Float(value, span))
+        }
+        _ => None,
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -7175,44 +7213,5 @@ Example "name" \_test, 1.0.
         assert_eq!(r.module.records.len(), 1);
         assert_eq!(r.module.type_defs.len(), 1);
         assert_eq!(r.module.specs.len(), 1);
-    }
-}
-
-/// Evaluate `lhs op rhs` for numeric literal patterns, as erl_lint and
-/// erl_eval do for the constant expressions allowed in patterns.
-fn fold_pattern_arithmetic(op: BinOp, lhs: &Pattern, rhs: &Pattern, span: Span) -> Option<Pattern> {
-    match (lhs, rhs) {
-        (Pattern::Integer(a, _), Pattern::Integer(b, _)) => {
-            let value = match op {
-                BinOp::Add => a.checked_add(*b)?,
-                BinOp::Sub => a.checked_sub(*b)?,
-                BinOp::Mul => a.checked_mul(*b)?,
-                BinOp::IntDiv => a.checked_div(*b)?,
-                BinOp::Rem => a.checked_rem(*b)?,
-                BinOp::Band => a & b,
-                BinOp::Bor => a | b,
-                BinOp::Bxor => a ^ b,
-                BinOp::Bsl => a.checked_shl(u32::try_from(*b).ok()?).filter(|v| v >> *b == *a)?,
-                BinOp::Bsr => a >> u32::try_from(*b).ok()?.min(63),
-                _ => return None,
-            };
-            Some(Pattern::Integer(value, span))
-        }
-        (Pattern::Float(_, _), _) | (_, Pattern::Float(_, _)) => {
-            let number = |p: &Pattern| match p {
-                Pattern::Integer(n, _) => Some(*n as f64),
-                Pattern::Float(f, _) => Some(*f),
-                _ => None,
-            };
-            let (a, b) = (number(lhs)?, number(rhs)?);
-            let value = match op {
-                BinOp::Add => a + b,
-                BinOp::Sub => a - b,
-                BinOp::Mul => a * b,
-                _ => return None,
-            };
-            value.is_finite().then_some(Pattern::Float(value, span))
-        }
-        _ => None,
     }
 }
