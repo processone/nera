@@ -105,8 +105,36 @@ if $IS_CROSS; then
     BUILD_ARGS+=(--target "$TARGET")
     ARTIFACT_DIR="${TARGET_DIR}/${TARGET}/release"
 fi
+
+# Reproducible output: the same commit gives the same bytes in any folder.
+# See docs/RELEASE.md "Reproducible builds".
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$ROOT_DIR" log -1 --format=%ct)}"
+CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+REMAP_TARGET="$TARGET_DIR"
+if $IS_WINDOWS && command -v cygpath &>/dev/null; then
+    # rustc sees C:\... paths, not Git Bash's /c/... paths.
+    REMAP_TARGET="$(cygpath -w "$REMAP_TARGET")"
+    CARGO_HOME_DIR="$(cygpath -w "$CARGO_HOME_DIR")"
+fi
+# The unit separator keeps paths with spaces whole; plain RUSTFLAGS splits on spaces.
+SEP=$'\x1f'
+export CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:+$CARGO_ENCODED_RUSTFLAGS$SEP}--remap-path-prefix=${REMAP_TARGET}=/nera/target${SEP}--remap-path-prefix=${CARGO_HOME_DIR}=/cargo"
+case "$TARGET" in
+    *-msvc) ;;                                    # no jemalloc; cl.exe has no -g0
+    *) export CFLAGS="${CFLAGS:+$CFLAGS }-g0" ;;  # jemalloc's configure adds -g3 first; this wins
+esac
+
 cargo build "${BUILD_ARGS[@]}" -p nera-runtime
-cargo build "${BUILD_ARGS[@]}" -p nera
+case "$TARGET" in
+    *-apple-darwin)
+        # ld64 names the LTO object in its debug map and LC_UUID follows that path.
+        # Pass it to this link only: any non-remap rustflag changes every unit hash,
+        # and cranelift's remapped OUT_DIR paths contain that hash.
+        cargo rustc "${BUILD_ARGS[@]}" -p nera --bin nera -- \
+            "-Clink-arg=-Wl,-oso_prefix,${TARGET_DIR}/"
+        ;;
+    *) cargo build "${BUILD_ARGS[@]}" -p nera ;;
+esac
 NERA_BIN="${ARTIFACT_DIR}/${BIN_NAME}"
 RUNTIME_LIB="${ARTIFACT_DIR}/${RUNTIME_LIB_NAME}"
 

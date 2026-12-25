@@ -17,7 +17,20 @@ use flate2::Compression;
 
 fn main() {
     // Emit the build date as an environment variable for the `nera version` command.
-    let now = time::OffsetDateTime::now_utc();
+    // Reproducible builds pin it with SOURCE_DATE_EPOCH (seconds since 1970, UTC):
+    // https://reproducible-builds.org/specs/source-date-epoch/
+    println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+    let now = match std::env::var("SOURCE_DATE_EPOCH") {
+        Ok(epoch) => {
+            let secs: i64 = epoch
+                .trim()
+                .parse()
+                .expect("SOURCE_DATE_EPOCH must be a whole number of seconds");
+            time::OffsetDateTime::from_unix_timestamp(secs)
+                .expect("SOURCE_DATE_EPOCH is out of range")
+        }
+        Err(_) => time::OffsetDateTime::now_utc(),
+    };
     println!(
         "cargo:rustc-env=NERA_BUILD_DATE={}-{:02}-{:02}",
         now.year(),
