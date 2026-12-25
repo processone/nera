@@ -382,3 +382,10 @@ pub unsafe extern "C" fn nera_rt_allocated_bytes(ctx: *mut ProcessContext) -> u6
     let bytes = 0usize;
     integer_term(ctx, bytes as i64)
 }
+
+/// `ets:all/0`: the handle of every table.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_ets_all(ctx: *mut ProcessContext) -> u64 {
+    let handles = crate::ets::ets_all_handles();
+    with_ctx_heap(ctx, |heap| heap.alloc_list_from_slice(&handles).0)
+}

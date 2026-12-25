@@ -247,6 +247,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "nera_internal", function: "program_path", arity: 0, ffi_symbol: Some("nera_rt_program_path"), param_names: None, spec: Some("-spec program_path() -> binary() | false.") },
     BifEntry { module: "nera_internal", function: "read_timer", arity: 1, ffi_symbol: Some("nera_rt_read_timer"), param_names: None, spec: Some("-spec read_timer(Ref :: reference()) -> non_neg_integer() | false.") },
     BifEntry { module: "nera_internal", function: "allocated_bytes", arity: 0, ffi_symbol: Some("nera_rt_allocated_bytes"), param_names: None, spec: Some("-spec allocated_bytes() -> non_neg_integer().") },
+    BifEntry { module: "nera_internal", function: "ets_all", arity: 0, ffi_symbol: Some("nera_rt_ets_all"), param_names: None, spec: Some("-spec ets_all() -> [term()].") },
     BifEntry { module: "nera_internal", function: "try_process_info", arity: 2, ffi_symbol: Some("nera_rt_try_process_info"), param_names: Some(&["Pid", "Item"]), spec: Some("-spec try_process_info(pid(), atom() | [atom()]) -> tuple() | [tuple()] | undefined | unavailable.") },
     BifEntry { module: "nera_internal", function: "format_crash_term", arity: 1, ffi_symbol: Some("nera_rt_format_crash_term"), param_names: Some(&["Term"]), spec: Some("-spec format_crash_term(term()) -> binary().") },
     BifEntry { module: "nera_internal", function: "expose_call_replies", arity: 0, ffi_symbol: Some("nera_rt_expose_call_replies"), param_names: None, spec: Some("-spec expose_call_replies() -> ok.") },
