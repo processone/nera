@@ -161,6 +161,7 @@ fn check_expr(expr: &ast::Expr, diagnostics: &mut Vec<Diagnostic>) {
             check_expr(expr, diagnostics);
             for q in qualifiers {
                 match q {
+                    ast::LcQualifier::MapGenerator { .. } => {}
                     ast::LcQualifier::Generator(_, e, _)
                     | ast::LcQualifier::BinGenerator(_, e, _) => {
                         check_expr(e, diagnostics);

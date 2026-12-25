@@ -308,6 +308,7 @@ pub(crate) fn find_cursor_in_expr(expr: &ast::Expr, offset: usize, source: &str)
             if let Some(t) = find_cursor_in_expr(body, offset, source) { return Some(t); }
             for qual in quals {
                 match qual {
+                    ast::LcQualifier::MapGenerator { .. } => {}
                     ast::LcQualifier::Generator(pat, e, _) | ast::LcQualifier::BinGenerator(pat, e, _) => {
                         if let Some(t) = find_cursor_in_pattern(pat, offset, source) { return Some(t); }
                         if let Some(t) = find_cursor_in_expr(e, offset, source) { return Some(t); }

@@ -106,6 +106,7 @@ impl<'src> Formatter<'src> {
                 | Expr::Binary(..)
                 | Expr::ListComp(..)
                 | Expr::BinComp(..)
+                | Expr::MapComp(..)
                 | Expr::RecordCreate { .. }
                 | Expr::Maybe { .. }
         )
@@ -1125,7 +1126,11 @@ impl<'src> Formatter<'src> {
                 concat(base_doc, self.hanging_container_with_comments("#{", items, "}", span.expression.end))
             }
             Expr::ListComp(body, quals, span) | Expr::BinComp(body, quals, span) => {
-                self.format_comprehension(body, quals, *span, matches!(expr, Expr::BinComp(..)))
+                let kind = if matches!(expr, Expr::BinComp(..)) { CompKind::Binary } else { CompKind::List };
+                self.format_comprehension(CompBody::Expr(body), quals, *span, kind)
+            }
+            Expr::MapComp(field, quals, span) => {
+                self.format_comprehension(CompBody::Field(field), quals, *span, CompKind::Map)
             }
             Expr::Try { body, of_clauses, catch_clauses, after_body, span } => {
                 let mut parts = vec![text("try")];
@@ -1338,6 +1343,7 @@ impl<'src> Formatter<'src> {
             | Expr::Binary(..)
             | Expr::ListComp(..)
             | Expr::BinComp(..)
+            | Expr::MapComp(..)
             | Expr::Block(..)
             | Expr::Case(..)
             | Expr::If(..)
@@ -1652,20 +1658,32 @@ impl<'src> Formatter<'src> {
 
     fn format_comprehension(
         &mut self,
-        body: &Expr,
+        body: CompBody,
         quals: &[LcQualifier],
         span: Span,
-        binary: bool,
+        kind: CompKind,
     ) -> Doc {
-        let (open, close) = if binary { ("<< ", " >>") } else { ("[", "]") };
+        let binary = kind == CompKind::Binary;
+        let (open, close) = match kind {
+            CompKind::Binary => ("<< ", " >>"),
+            CompKind::Map => ("#{", "}"),
+            CompKind::List => ("[", "]"),
+        };
         // Formatting the body may already attach a trailing comment to it.
         let commented_separator = quals.first().and_then(|q| {
             let first = qualifier_span(q).start;
-            self.comprehension_separator_after_comment(body.span().end, first)
+            self.comprehension_separator_after_comment(body.end(), first)
                 .map(|separator| (separator, first))
         });
-        let body_doc = self.format_expr(body);
-        let body_doc = if binary && self.bin_comp_body_needs_parens(span.start, body) {
+        let body_doc = match body {
+            CompBody::Expr(body) => self.format_expr(body),
+            CompBody::Field(field) => self.format_map_field(field),
+        };
+        let needs_parens = match body {
+            CompBody::Expr(body) => binary && self.bin_comp_body_needs_parens(span.start, body),
+            CompBody::Field(_) => false,
+        };
+        let body_doc = if needs_parens {
             concat_all(vec![text("("), body_doc, text(")")])
         } else {
             body_doc
@@ -2113,6 +2131,16 @@ impl<'src> Formatter<'src> {
                     concat(text(" <= "), self.format_expr(expr)),
                 )
             }
+            LcQualifier::MapGenerator { key, value, source, generator } => {
+                let arrow = match generator.mode {
+                    ListGeneratorMode::Relaxed => " <- ",
+                    ListGeneratorMode::Strict => " <:- ",
+                };
+                concat_all(vec![
+                    self.format_pattern(key), text(" := ".to_string()), self.format_pattern(value),
+                    text(arrow.to_string()), self.format_expr(source),
+                ])
+            }
             LcQualifier::Filter(expr, _) => self.format_expr(expr),
         }
     }
@@ -2358,10 +2386,35 @@ fn guard_span(guard: &Guard) -> Option<Span> {
 }
 
 /// Get the span of a list comprehension qualifier.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CompKind {
+    List,
+    Binary,
+    Map,
+}
+
+/// What a comprehension produces for each element: an expression, or the
+/// `K => V` field of a map comprehension.
+#[derive(Clone, Copy)]
+enum CompBody<'a> {
+    Expr(&'a Expr),
+    Field(&'a MapField),
+}
+
+impl CompBody<'_> {
+    fn end(&self) -> usize {
+        match self {
+            CompBody::Expr(body) => body.span().end,
+            CompBody::Field(field) => field.span.end,
+        }
+    }
+}
+
 fn qualifier_span(q: &LcQualifier) -> Span {
     match q {
         LcQualifier::Generator(_, _, generator) => generator.span,
         LcQualifier::BinGenerator(_, _, span) => *span,
+        LcQualifier::MapGenerator { generator, .. } => generator.span,
         LcQualifier::Filter(_, span) => *span,
     }
 }

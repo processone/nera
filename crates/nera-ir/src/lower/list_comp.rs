@@ -252,6 +252,7 @@ impl IrBuilder {
 
         for q in qualifiers {
             match q {
+                ast::LcQualifier::MapGenerator { .. } => {}
                 ast::LcQualifier::Generator(pat, expr, generator) => {
                     groups.push((pat.clone(), expr.as_ref(), Vec::new()));
                     kinds.push(GeneratorKind::List(generator.mode));

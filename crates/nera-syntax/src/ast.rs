@@ -32,6 +32,9 @@ pub struct Module {
     pub type_refs: HashSet<AtomId>,
     /// Modules named by `-compile({parse_transform, Module})`, in source order.
     pub parse_transforms: Vec<AtomId>,
+    /// Records named by the `is_record` and `record_info` forms that
+    /// `parse_transform` expanded away; they count as used.
+    pub expanded_record_forms: HashSet<AtomId>,
     pub span: Span,
 }
 
@@ -223,6 +226,9 @@ pub enum Expr {
     ListComp(Box<Expr>, Vec<LcQualifier>, Span),
     /// A binary comprehension, e.g. `<< <<X>> || X <- List >>`.
     BinComp(Box<Expr>, Vec<LcQualifier>, Span),
+    /// A map comprehension (EEP 58), e.g. `#{K => V || K := V <- Map}`. The
+    /// field's operator is always `=>`.
+    MapComp(Box<MapField>, Vec<LcQualifier>, Span),
     /// A try/catch/after expression, optionally with `of` clauses.
     Try {
         body: Vec<Expr>,
@@ -310,6 +316,7 @@ impl Expr {
             | Expr::Map(_, s)
             | Expr::ListComp(_, _, s)
             | Expr::BinComp(_, _, s)
+            | Expr::MapComp(_, _, s)
             | Expr::Throw(_, s)
             | Expr::Catch(_, s)
             | Expr::Fun(_, _, s)
@@ -332,6 +339,8 @@ pub enum LcQualifier {
     Generator(Pattern, Box<Expr>, ListGenerator),
     /// Binary generator: `<<Pattern>> <= Expr`.
     BinGenerator(Pattern, Box<Expr>, Span),
+    /// Map generator (EEP 58): `KeyPattern := ValuePattern <- Expr`, or `<:-`.
+    MapGenerator { key: Pattern, value: Pattern, source: Box<Expr>, generator: ListGenerator },
     /// Filter: a boolean expression.
     Filter(Box<Expr>, Span),
 }

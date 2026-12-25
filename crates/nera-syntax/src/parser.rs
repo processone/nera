@@ -364,6 +364,7 @@ impl<'src> Parser<'src> {
                 behaviours,
                 type_refs,
                 parse_transforms: flags.parse_transforms,
+                expanded_record_forms: HashSet::new(),
                 span: Span::new(start, end),
             },
             errors: self.errors.iter().cloned().map(|error| self.map_error(error)).collect(),
@@ -1843,7 +1844,14 @@ impl<'src> Parser<'src> {
                 if self.check(&Token::LBrace) {
                     // Map: #{...}
                     self.advance(); // consume {
-                    let fields = self.parse_map_fields_expr()?;
+                    let mut fields = self.parse_map_fields_expr()?;
+                    // Map comprehension (EEP 58): #{K => V || Qualifiers}
+                    if fields.len() == 1 && fields[0].op == MapFieldOp::Assoc && self.eat(&Token::DoublePipe) {
+                        let qualifiers = self.parse_lc_qualifiers()?;
+                        self.expect(&Token::RBrace)?;
+                        let end = self.prev_span();
+                        return Ok(Expr::MapComp(Box::new(fields.remove(0)), qualifiers, span.merge(end)));
+                    }
                     self.expect(&Token::RBrace)?;
                     let end = self.prev_span();
                     Ok(Expr::Map(fields, span.merge(end)))
@@ -2181,6 +2189,30 @@ impl<'src> Parser<'src> {
         }
 
         if let Ok(pattern) = self.parse_pattern() {
+            // Map generator (EEP 58): KeyPattern := ValuePattern <- Expr
+            if self.eat(&Token::ColonEq) {
+                let value = self.parse_pattern()?;
+                let mode = if self.eat(&Token::LArrow) {
+                    ListGeneratorMode::Relaxed
+                } else if self.eat(&Token::StrictLArrow) {
+                    ListGeneratorMode::Strict
+                } else {
+                    return Err(ParseError::UnexpectedToken {
+                        expected: "`<-` or `<:-` after a map generator pattern".to_string(),
+                        found: self.current_description(),
+                        span: self.current_span(),
+                        hint: None,
+                    });
+                };
+                let source = self.parse_expr()?;
+                let end = self.prev_span();
+                return Ok(LcQualifier::MapGenerator {
+                    key: pattern,
+                    value,
+                    source: Box::new(source),
+                    generator: ListGenerator { mode, span: start.merge(end) },
+                });
+            }
             let mode = if self.eat(&Token::LArrow) {
                 Some(ListGeneratorMode::Relaxed)
             } else if self.eat(&Token::StrictLArrow) {
@@ -2354,6 +2386,7 @@ impl<'src> Parser<'src> {
 
     fn parse_pattern(&mut self) -> Result<Pattern, ParseError> {
         let lhs = self.parse_pattern_primary()?;
+        let lhs = self.parse_pattern_arithmetic(lhs, 10)?;
 
         // Check for match pattern (alias): P1 = P2
         if self.eat(&Token::Equals) {
@@ -2362,6 +2395,34 @@ impl<'src> Parser<'src> {
             return Ok(Pattern::Match(Box::new(lhs), Box::new(rhs), span));
         }
 
+        Ok(lhs)
+    }
+
+    /// Fold a constant arithmetic expression in a pattern, such as the
+    /// `(1 bsl ?SHIFT)` a macro leaves in a clause head (OTP's array.erl).
+    /// `lhs` is its first operand. `/` is left alone: after a number it
+    /// introduces a segment type in `<<1/integer>>`.
+    fn parse_pattern_arithmetic(&mut self, mut lhs: Pattern, min_bp: u8) -> Result<Pattern, ParseError> {
+        while let Some((info, right_bp)) = self.peek_infix_op() {
+            let InfixKind::BinOp(op) = info.kind else { break };
+            let arithmetic = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::IntDiv | BinOp::Rem
+                | BinOp::Band | BinOp::Bor | BinOp::Bxor | BinOp::Bsl | BinOp::Bsr);
+            if !arithmetic || info.left_bp < min_bp || !matches!(lhs, Pattern::Integer(..) | Pattern::Float(..)) {
+                break;
+            }
+            let op_span = self.current_span();
+            self.advance();
+            let rhs = self.parse_pattern_primary()?;
+            let rhs = self.parse_pattern_arithmetic(rhs, right_bp)?;
+            let span = pattern_span(&lhs).merge(pattern_span(&rhs));
+            lhs = fold_pattern_arithmetic(op, &lhs, &rhs, span)
+                .ok_or_else(|| ParseError::UnexpectedToken {
+                    expected: "constant expression of numbers in pattern".into(),
+                    found: "operands that do not evaluate".into(),
+                    span: op_span,
+                    hint: None,
+                })?;
+        }
         Ok(lhs)
     }
 
@@ -3083,8 +3144,12 @@ impl<'src> Parser<'src> {
     fn parse_fun_expr(&mut self, start: Span) -> Result<Expr, ParseError> {
         // throw is lexed as a keyword, but is an ordinary resolvable function.
         // Check for function reference: fun name/arity or fun M:F/A
-        if matches!(self.tokens.get(self.pos).map(|t| &t.0),
-            Some(Token::Atom | Token::QuotedAtom | Token::KwThrow | Token::KwTrue | Token::KwFalse)) {
+        // `import`, `export`, `module`, `maybe` and `else` are atoms outside
+        // their directive or expression position, as in `fun import/2`.
+        if self.tokens.get(self.pos).is_some_and(|(t, _)| {
+            matches!(t, Token::Atom | Token::QuotedAtom | Token::KwThrow | Token::KwTrue | Token::KwFalse)
+                || self.is_keyword_atom(t)
+        }) {
             let save_pos = self.pos;
             let first_id = self.expect_atom_name()?;
             let first_span = self.prev_span();
@@ -4054,6 +4119,45 @@ pub fn pattern_span(pat: &Pattern) -> Span {
 // ===========================================================================
 // Tests
 // ===========================================================================
+
+/// Evaluate `lhs op rhs` for numeric literal patterns, as erl_lint and
+/// erl_eval do for the constant expressions allowed in patterns.
+fn fold_pattern_arithmetic(op: BinOp, lhs: &Pattern, rhs: &Pattern, span: Span) -> Option<Pattern> {
+    match (lhs, rhs) {
+        (Pattern::Integer(a, _), Pattern::Integer(b, _)) => {
+            let value = match op {
+                BinOp::Add => a.checked_add(*b)?,
+                BinOp::Sub => a.checked_sub(*b)?,
+                BinOp::Mul => a.checked_mul(*b)?,
+                BinOp::IntDiv => a.checked_div(*b)?,
+                BinOp::Rem => a.checked_rem(*b)?,
+                BinOp::Band => a & b,
+                BinOp::Bor => a | b,
+                BinOp::Bxor => a ^ b,
+                BinOp::Bsl => a.checked_shl(u32::try_from(*b).ok()?).filter(|v| v >> *b == *a)?,
+                BinOp::Bsr => a >> u32::try_from(*b).ok()?.min(63),
+                _ => return None,
+            };
+            Some(Pattern::Integer(value, span))
+        }
+        (Pattern::Float(_, _), _) | (_, Pattern::Float(_, _)) => {
+            let number = |p: &Pattern| match p {
+                Pattern::Integer(n, _) => Some(*n as f64),
+                Pattern::Float(f, _) => Some(*f),
+                _ => None,
+            };
+            let (a, b) = (number(lhs)?, number(rhs)?);
+            let value = match op {
+                BinOp::Add => a + b,
+                BinOp::Sub => a - b,
+                BinOp::Mul => a * b,
+                _ => return None,
+            };
+            value.is_finite().then_some(Pattern::Float(value, span))
+        }
+        _ => None,
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -5320,6 +5424,44 @@ Example "name" \_test, 1.0.
             }
             other => panic!("expected Map pattern, got {:?}", other),
         }
+    }
+
+    /// EEP 58 syntax: a map comprehension and a map generator keep their
+    /// written shape in the parsed module (the formatter reads it).
+    #[test]
+    fn parse_map_comprehension_and_generator() {
+        let (module, _parser) = parse_ok("-module(test).\nf(M) -> #{K => V || K := V <:- M, V > 0}.");
+        let Expr::MapComp(field, qualifiers, _) = &module.functions[0].clauses[0].body[0] else {
+            panic!("expected MapComp, got {:?}", module.functions[0].clauses[0].body[0]);
+        };
+        assert_eq!(field.op, MapFieldOp::Assoc);
+        assert!(matches!(&qualifiers[0], LcQualifier::MapGenerator { generator, .. } if generator.mode == ListGeneratorMode::Strict));
+        assert!(matches!(&qualifiers[1], LcQualifier::Filter(..)));
+    }
+
+    /// OTP's array.erl matches a macro that expands to `(1 bsl 4)`; erl_lint
+    /// evaluates such constant expressions in patterns. A segment type after a
+    /// number is not a division.
+    #[test]
+    fn parse_constant_arithmetic_in_patterns() {
+        let (module, _parser) = parse_ok(
+            "-module(test).\nf((1 bsl 4)) -> a;\nf(2 * 3 + 1) -> b;\nf(-1 - 1) -> c.\ng(<<1/integer, 2:8>>) -> d.",
+        );
+        let patterns: Vec<_> = module.functions[0].clauses.iter().map(|c| &c.patterns[0]).collect();
+        assert!(matches!(patterns[0], Pattern::Integer(16, _)));
+        assert!(matches!(patterns[1], Pattern::Integer(7, _)));
+        assert!(matches!(patterns[2], Pattern::Integer(-2, _)));
+        assert!(matches!(&module.functions[1].clauses[0].patterns[0], Pattern::Binary(segments, _) if segments.len() == 2));
+    }
+
+    /// recon's `fun import/2`: `import` is an atom outside the attribute.
+    #[test]
+    fn parse_fun_reference_to_function_named_import() {
+        let (module, parser) = parse_ok("-module(test).\nf() -> fun import/2.\nimport(_, _) -> ok.");
+        let Expr::FunRef(FunRefTarget::Local(name, 2), _) = &module.functions[0].clauses[0].body[0] else {
+            panic!("expected a local fun reference, got {:?}", module.functions[0].clauses[0].body[0]);
+        };
+        assert_eq!(parser.resolve(*name), Some("import"));
     }
 
     #[test]

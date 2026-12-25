@@ -257,10 +257,12 @@ fn check_expr(
                 }
             }
         }
+        ast::Expr::MapComp(..) => {}
         ast::Expr::ListComp(body, qualifiers, _) | ast::Expr::BinComp(body, qualifiers, _) => {
             check_expr(body, defined, defined_arities, atom_names, reported, warn_clash, warnings);
             for q in qualifiers {
                 match q {
+                    ast::LcQualifier::MapGenerator { .. } => {}
                     ast::LcQualifier::Generator(_, e, _)
                     | ast::LcQualifier::BinGenerator(_, e, _)
                     | ast::LcQualifier::Filter(e, _) => {

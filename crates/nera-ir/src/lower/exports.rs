@@ -309,12 +309,14 @@ impl LaterUses {
             }
             // A comprehension runs in its own scope: what runs after it does
             // not see its bindings.
+            ast::Expr::MapComp(..) => {}
             ast::Expr::ListComp(template, qualifiers, _)
             | ast::Expr::BinComp(template, qualifiers, _) => {
                 let mut inside = Names::new();
                 self.expr(template, &mut inside);
                 for qualifier in qualifiers.iter().rev() {
                     match qualifier {
+                        ast::LcQualifier::MapGenerator { .. } => {}
                         ast::LcQualifier::Generator(pattern, source, _)
                         | ast::LcQualifier::BinGenerator(pattern, source, _) => {
                             self.head([pattern], &mut inside);

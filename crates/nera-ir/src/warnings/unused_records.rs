@@ -24,7 +24,7 @@ pub fn collect_used_record_names(
 
 /// Internal: collect used record AtomIds from a module.
 fn collect_used_record_ids(module: &ast::Module) -> HashSet<AtomId> {
-    let mut used: HashSet<AtomId> = HashSet::new();
+    let mut used: HashSet<AtomId> = module.expanded_record_forms.clone();
     for func in &module.functions {
         for clause in &func.clauses {
             for pat in &clause.patterns {
@@ -201,10 +201,12 @@ fn collect_record_refs_in_expr(expr: &ast::Expr, used: &mut HashSet<AtomId>) {
                 }
             }
         }
+        ast::Expr::MapComp(..) => {}
         ast::Expr::ListComp(body, qualifiers, _) | ast::Expr::BinComp(body, qualifiers, _) => {
             collect_record_refs_in_expr(body, used);
             for q in qualifiers {
                 match q {
+                    ast::LcQualifier::MapGenerator { .. } => {}
                     ast::LcQualifier::Generator(pat, e, _) | ast::LcQualifier::BinGenerator(pat, e, _) => {
                         collect_record_refs_in_pattern(pat, used);
                         collect_record_refs_in_expr(e, used);

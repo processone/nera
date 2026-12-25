@@ -251,6 +251,7 @@ fn find_func_span_in_expr(expr: &ast::Expr, source: &str, offset: usize) -> Opti
             if let Some(hit) = find_func_span_in_expr(body, source, offset) { return Some(hit); }
             for q in quals {
                 match q {
+                    ast::LcQualifier::MapGenerator { .. } => {}
                     ast::LcQualifier::Generator(_, e, _)
                     | ast::LcQualifier::BinGenerator(_, e, _)
                     | ast::LcQualifier::Filter(e, _) => {
@@ -553,6 +554,7 @@ fn find_rename_target_in_expr(expr: &ast::Expr, source: &str, offset: usize, cur
             if let Some(t) = find_rename_target_in_expr(body, source, offset, cur_mod) { return Some(t); }
             for q in quals {
                 match q {
+                    ast::LcQualifier::MapGenerator { .. } => {}
                     ast::LcQualifier::Generator(_, e, _)
                     | ast::LcQualifier::BinGenerator(_, e, _)
                     | ast::LcQualifier::Filter(e, _) => {
@@ -859,10 +861,12 @@ fn collect_call_spans_in_expr(
                 collect_call_spans_in_expr(&f.value, source, target_mod, name, arity, out);
             }
         }
+        ast::Expr::MapComp(..) => {}
         ast::Expr::ListComp(body, quals, _) | ast::Expr::BinComp(body, quals, _) => {
             collect_call_spans_in_expr(body, source, target_mod, name, arity, out);
             for q in quals {
                 match q {
+                    ast::LcQualifier::MapGenerator { .. } => {}
                     ast::LcQualifier::Generator(_, e, _) | ast::LcQualifier::BinGenerator(_, e, _) => {
                         collect_call_spans_in_expr(e, source, target_mod, name, arity, out);
                     }
@@ -1077,10 +1081,12 @@ fn collect_record_spans_in_expr(
                 collect_record_spans_in_expr(&f.value, source, record_name, out);
             }
         }
+        ast::Expr::MapComp(..) => {}
         ast::Expr::ListComp(body, quals, _) | ast::Expr::BinComp(body, quals, _) => {
             collect_record_spans_in_expr(body, source, record_name, out);
             for q in quals {
                 match q {
+                    ast::LcQualifier::MapGenerator { .. } => {}
                     ast::LcQualifier::Generator(pat, e, _) | ast::LcQualifier::BinGenerator(pat, e, _) => {
                         collect_record_spans_in_pattern(pat, source, record_name, out);
                         collect_record_spans_in_expr(e, source, record_name, out);
@@ -1321,6 +1327,7 @@ fn collect_var_spans_in_expr(expr: &ast::Expr, source: &str, var_name: &str, out
             collect_var_spans_in_expr(body, source, var_name, out);
             for q in quals {
                 match q {
+                    ast::LcQualifier::MapGenerator { .. } => {}
                     ast::LcQualifier::Generator(pat, e, _) | ast::LcQualifier::BinGenerator(pat, e, _) => {
                         collect_var_spans_in_pattern(pat, source, var_name, out);
                         collect_var_spans_in_expr(e, source, var_name, out);
@@ -1518,6 +1525,7 @@ fn collect_var_highlights_in_expr(
             collect_var_highlights_in_expr(body, source, var_name, writes, reads);
             for q in quals {
                 match q {
+                    ast::LcQualifier::MapGenerator { .. } => {}
                     ast::LcQualifier::Generator(pat, e, _) | ast::LcQualifier::BinGenerator(pat, e, _) => {
                         collect_var_spans_in_pattern(pat, source, var_name, writes);
                         collect_var_highlights_in_expr(e, source, var_name, writes, reads);
@@ -1751,6 +1759,7 @@ fn collect_inlay_hints_from_expr(
             collect_inlay_hints_from_expr(body, module, source, sm, project_modules, enclosing_span, out);
             for q in quals {
                 match q {
+                    ast::LcQualifier::MapGenerator { .. } => {}
                     ast::LcQualifier::Generator(_, e, _) | ast::LcQualifier::BinGenerator(_, e, _) => {
                         collect_inlay_hints_from_expr(e, module, source, sm, project_modules, enclosing_span, out);
                     }

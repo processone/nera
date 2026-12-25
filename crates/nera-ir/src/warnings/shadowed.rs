@@ -99,11 +99,13 @@ fn check_shadowed_in_expr(
         }
 
         // ── List/binary comprehension generators introduce a new scope ────
+        ast::Expr::MapComp(..) => {}
         ast::Expr::ListComp(body_expr, qualifiers, _)
         | ast::Expr::BinComp(body_expr, qualifiers, _) => {
             let mut lc_scope: HashSet<AtomId> = outer_scope.clone();
             for q in qualifiers {
                 match q {
+                    ast::LcQualifier::MapGenerator { .. } => {}
                     ast::LcQualifier::Generator(pat, source_expr, _)
                     | ast::LcQualifier::BinGenerator(pat, source_expr, _) => {
                         // The source expression is evaluated in the current scope.

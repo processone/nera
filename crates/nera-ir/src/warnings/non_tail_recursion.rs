@@ -237,11 +237,13 @@ fn walk(
             }
         }
 
+        ast::Expr::MapComp(..) => {}
         ast::Expr::ListComp(body, qualifiers, _)
         | ast::Expr::BinComp(body, qualifiers, _) => {
             walk(body, false, ctx, w);
             for q in qualifiers {
                 match q {
+                    ast::LcQualifier::MapGenerator { .. } => {}
                     ast::LcQualifier::Generator(_, e, _)
                     | ast::LcQualifier::BinGenerator(_, e, _)
                     | ast::LcQualifier::Filter(e, _) => {
@@ -400,10 +402,12 @@ fn expr_has_self_call(expr: &ast::Expr, self_name: AtomId, self_arity: u32) -> b
             clauses.iter().any(|c| body_has_self_call(&c.body, self_name, self_arity))
         }
 
+        ast::Expr::MapComp(..) => false,
         ast::Expr::ListComp(body, qualifiers, _)
         | ast::Expr::BinComp(body, qualifiers, _) => {
             expr_has_self_call(body, self_name, self_arity)
                 || qualifiers.iter().any(|q| match q {
+                    ast::LcQualifier::MapGenerator { .. } => false,
                     ast::LcQualifier::Generator(_, e, _)
                     | ast::LcQualifier::BinGenerator(_, e, _)
                     | ast::LcQualifier::Filter(e, _) => {

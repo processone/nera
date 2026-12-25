@@ -526,6 +526,7 @@ impl IrBuilder {
             }
 
             // ── List Comprehension ──
+            ast::Expr::MapComp(..) => Err(LowerError::Unsupported("map comprehension reached lowering unexpanded".into(), Some(expr.span()))),
             ast::Expr::ListComp(body_expr, qualifiers, _span) => {
                 self.lower_comprehension(body_expr, qualifiers, false)
             }
