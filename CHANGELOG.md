@@ -25,6 +25,9 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
 - Local TCP test listeners bind only to loopback. `gen_tcp:listen/2` accepts
   an explicit IPv4 `{ip, Address}`; omitting it still binds all IPv4 interfaces
   ([#221](https://github.com/processone/nera/pull/221)).
+- `gen_tcp:listen/2` applies `{backlog, N}` on every backend instead of always
+  listening with a queue of 128, which a storm of connects could overflow.
+  Omitting the option keeps 128.
 - RustRover’s File Problems view no longer lists Nera warnings twice. Warnings
   still update live and highlight their source ranges in the editor.
 

@@ -78,7 +78,8 @@ fn recv_length(term: ErlTerm) -> Option<usize> {
 /// gen_tcp:listen(Port, Options) -> {ok, Handle} | {error, Reason}
 ///
 /// The accepted socket inherits the listener’s packet mode. `{ip, Address}`
-/// selects an IPv4 tuple, `loopback`, or `any` (the default).
+/// selects an IPv4 tuple, `loopback`, or `any` (the default). `{backlog, N}`
+/// sets the kernel's listen queue; see [`listen_backlog`].
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_gen_tcp_listen(
     ctx: *mut ProcessContext,
@@ -90,10 +91,10 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_listen(
     };
 
     let opts = parse_socket_opts(ErlTerm(opts_term));
-    let Ok(ip) = opts.bind_ip else {
+    let (Ok(ip), Ok(backlog)) = (opts.bind_ip, opts.backlog) else {
         return raise_badarg(ctx);
     };
-    let result = socket_opened(crate::socket::listen(ip, port), context_pid(ctx), opts.packet);
+    let result = socket_opened(crate::socket::listen(ip, port, backlog), context_pid(ctx), opts.packet);
     direct_result(ctx, result)
 }
 
@@ -308,6 +309,22 @@ struct SocketOptions {
     active: Option<ActiveMode>,
     packet: Option<PacketMode>,
     bind_ip: Result<Ipv4Addr, ()>,
+    backlog: Result<i32, ()>,
+}
+
+/// The listen queue for `{backlog, N}`: any integer, held to the C `int` that
+/// `listen` takes, with negative values as 0.
+///
+/// BEAM documents a non-negative integer but accepts any: its inet driver
+/// sends the low 16 bits, so `-1` asks for 65,535. Nera does not copy that
+/// wrap; the kernel caps a large request at its own maximum.
+///
+/// # Safety
+/// `value` must be live and unmoved by GC.
+unsafe fn listen_backlog(value: ErlTerm) -> Option<i32> {
+    let requested = crate::bigint::term_to_bigint(value)?;
+    let fallback = if requested.sign() == num_bigint::Sign::Minus { 0 } else { i32::MAX };
+    Some(i32::try_from(&requested).unwrap_or(fallback).max(0))
 }
 
 /// # Safety
@@ -317,6 +334,7 @@ unsafe fn parse_socket_opts(opts_term: ErlTerm) -> SocketOptions {
         active: None,
         packet: None,
         bind_ip: Ok(Ipv4Addr::UNSPECIFIED),
+        backlog: Ok(crate::socket::DEFAULT_LISTEN_BACKLOG),
     };
     let atoms = global_atom_table();
     let mut cursor = opts_term;
@@ -343,6 +361,12 @@ unsafe fn parse_socket_opts(opts_term: ErlTerm) -> SocketOptions {
                     _ => ipv4_tuple(address).ok_or(()),
                 }
             });
+            continue;
+        }
+        if key.as_deref() == Some("backlog") {
+            // As on BEAM, the last backlog option wins and only its value must
+            // be an integer.
+            opts.backlog = value.and_then(|n| listen_backlog(n)).ok_or(());
             continue;
         }
         let Some(value) = value else { continue };
@@ -642,21 +666,61 @@ mod listener_tests {
     use crate::heap::ProcessHeap;
     use std::{net::IpAddr, ptr};
 
-    fn bound_ip(options: ErlTerm) -> IpAddr {
+    fn listen(options: ErlTerm) -> crate::socket::SocketHandle {
         let port = ErlTerm::small_int(0);
         let result = ErlTerm(unsafe { nera_rt_gen_tcp_listen(ptr::null_mut(), port.0, options.0) });
         let tuple = result.as_boxed_ptr().expect("listen must return a tuple");
         assert_eq!(unsafe { *tuple.add(1) }, ErlTerm::atom(ATOM_OK).0);
-        let handle = crate::socket::SocketHandle::from_term(ErlTerm(unsafe { *tuple.add(2) }))
-            .expect("listen must return a socket handle");
+        crate::socket::SocketHandle::from_term(ErlTerm(unsafe { *tuple.add(2) }))
+            .expect("listen must return a socket handle")
+    }
+
+    fn bound_ip(options: ErlTerm) -> IpAddr {
+        let handle = listen(options);
         let address = crate::socket::listener_local_addr(handle).unwrap();
         crate::socket::remove(handle);
         address.ip()
     }
 
+    fn option(heap: &mut ProcessHeap, key: &str, value: ErlTerm) -> ErlTerm {
+        let pair = heap.alloc_tuple(&[ErlTerm::atom(global_atom_table().intern(key)), value]);
+        heap.alloc_list_from_slice(&[pair])
+    }
+
     fn ip_options(heap: &mut ProcessHeap, address: ErlTerm) -> ErlTerm {
-        let ip = heap.alloc_tuple(&[ErlTerm::atom(global_atom_table().intern("ip")), address]);
-        heap.alloc_list_from_slice(&[ip])
+        option(heap, "ip", address)
+    }
+
+    /// The accept queue limit the kernel holds for a listener. For a socket in
+    /// LISTEN state, Linux reports it in TCP_INFO's `tcpi_sacked` field.
+    #[cfg(target_os = "linux")]
+    fn listen_queue(options: ErlTerm) -> u32 {
+        let handle = listen(options);
+        let fd = crate::socket::get_entry(handle).unwrap().socket.raw_fd();
+        let mut info: libc::tcp_info = unsafe { std::mem::zeroed() };
+        let mut length = std::mem::size_of::<libc::tcp_info>() as libc::socklen_t;
+        let status = unsafe {
+            libc::getsockopt(fd, libc::IPPROTO_TCP, libc::TCP_INFO, (&raw mut info).cast(), &mut length)
+        };
+        assert_eq!(status, 0, "TCP_INFO: {}", std::io::Error::last_os_error());
+        crate::socket::remove(handle);
+        info.tcpi_sacked
+    }
+
+    // Intent: NERA-713, gen_tcp:listen applies {backlog, N}. Gate 2's echo_server
+    // asks for 1,024; on main the kernel held 128 for it whatever N was.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn backlog_option_sets_the_kernel_listen_queue() {
+        if crate::socket::isolate_socket_test("ffi::gen_tcp::listener_tests::backlog_option_sets_the_kernel_listen_queue") {
+            return;
+        }
+        let somaxconn: u32 = std::fs::read_to_string("/proc/sys/net/core/somaxconn").unwrap().trim().parse().unwrap();
+        assert!(somaxconn >= 1024, "net.core.somaxconn {somaxconn} caps the queue below the requested 1,024");
+        let mut heap = ProcessHeap::new();
+        let requested = option(&mut heap, "backlog", ErlTerm::small_int(1024));
+        assert_eq!(listen_queue(requested), 1024);
+        assert_eq!(listen_queue(ErlTerm::nil()), 128, "an omitted backlog keeps the queue it had before");
     }
 
     #[test]
@@ -702,6 +766,18 @@ mod argument_tests {
             assert_eq!(tcp_port(ErlTerm::small_int(value)), None);
         }
         assert_eq!(tcp_port(ErlTerm::nil()), None);
+    }
+
+    // Intent: NERA-713, every integer {backlog, N} reaches listen as a C int.
+    #[test]
+    fn backlogs_take_any_integer_within_the_c_int_range() {
+        let backlog = |n| unsafe { listen_backlog(ErlTerm::small_int(n)) };
+        for value in [0, 5, 1024] {
+            assert_eq!(backlog(value), Some(value as i32));
+        }
+        assert_eq!(backlog(-1), Some(0));
+        assert_eq!(backlog(i64::from(i32::MAX) + 1), Some(i32::MAX));
+        assert_eq!(backlog(crate::term::SMALL_INT_MAX), Some(i32::MAX));
     }
 
     #[test]

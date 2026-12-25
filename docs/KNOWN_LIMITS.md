@@ -88,6 +88,11 @@ platform and scope.
 - **Sockets:** `gen_tcp:listen/2` accepts an IPv4 tuple, `loopback`, or `any`
   in `{ip, Address}`. Without `ip` it still binds all IPv4 interfaces. The
   listener ignores the `{port, P}` option when given in the options list.
+  `{backlog, N}` sets the listen queue on every backend, up to the kernel's
+  own limit (`net.core.somaxconn` on Linux, `kern.ipc.somaxconn` on macOS).
+  Without it the queue is 128, where BEAM's default is 5. A negative `N`
+  asks for 0 and a value above the C `int` range for its maximum; BEAM
+  instead keeps the value's low 16 bits.
   `{active, 1}` returns `ok` but delivers no data and no
   `tcp_passive` message. `{active, once}` and `{packet, line}` work: an active
   socket keeps each complete line's `"\r\n"` or `"\n"`. The Unix reactor
