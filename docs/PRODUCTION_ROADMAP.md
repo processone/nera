@@ -42,8 +42,11 @@ serving until all four gates pass for the chosen service.
   642 confirmed differences. After harness and runtime fixes, the latest
   completed run left three: two descriptor-exhaustion seeds now marked not
   comparable, and one that a harness gap explains. A rerun on the current main
-  was in progress when this was updated. No 24-hour soak has started, and
-  clean-target rollback has not been demonstrated.
+  was in progress when this was updated. No 24-hour soak has started.
+- **Gate 4 has not run.** The [deploy and rollback kit](../examples/echo_gate.md#deploy-and-roll-back-the-gate-4-kit)
+  passed a rehearsal on a GitHub-hosted Linux x86-64 runner: a clean container
+  without BEAM, a fresh build of the echo service, rollback to an OTP 27.3.4.6
+  release and back. The qualifying run must use the exact Gate 2 artifact.
 - **Libraries:** The merged native type resolution fix brings Cowlib 2.22.0
   from 31/32 to **32/32 PropEr properties** on Linux x86-64, matching the BEAM
   verdicts with PropEr 1.5.0. That includes the formerly blocked `iolist()`
