@@ -279,11 +279,10 @@ pub unsafe extern "C" fn nera_rt_os_find_executable(ctx: *mut ProcessContext, na
 fn find_executable(name: &str) -> Option<std::path::PathBuf> {
     let is_executable = |path: &std::path::Path| {
         let Ok(meta) = std::fs::metadata(path) else { return false };
-        if !meta.is_file() { return false; }
         #[cfg(unix)]
-        { use std::os::unix::fs::PermissionsExt; meta.permissions().mode() & 0o111 != 0 }
+        { use std::os::unix::fs::PermissionsExt; meta.is_file() && meta.permissions().mode() & 0o111 != 0 }
         #[cfg(not(unix))]
-        { true }
+        { meta.is_file() }
     };
     #[cfg(windows)]
     let suffixes: &[&str] = &["", ".exe", ".bat", ".cmd"];
