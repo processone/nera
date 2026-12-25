@@ -306,6 +306,28 @@ class DroppedFins(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 0.6)
 
 
+class ExitedService(unittest.TestCase):
+    # Intent: NERA-711 validation on a GitHub-hosted runner. On wire seeds 7375 and 7544 the service exits with accept
+    # emfile, and the wait for resent FINs then read its descriptors as a zombie and became a harness error on both
+    # engines, every pass: PermissionError: [Errno 13] Permission denied: '/proc/139506/fd'.
+    def setUp(self):
+        for name, value in (("socket_inodes", self.refused), ("tcp_rows", lambda: [])):
+            self.addCleanup(setattr, fuzz, name, getattr(fuzz, name))
+            setattr(fuzz, name, value)
+
+    @staticmethod
+    def refused(pid):
+        raise PermissionError(13, "Permission denied", f"/proc/{pid}/fd")
+
+    def test_an_exited_service_holds_no_connections(self):
+        self.assertEqual(fuzz.service_connections(139506), {"held": 0, "held_unlisted": 0, "connections": []})
+
+    def test_the_wait_for_resent_fins_ends_when_the_service_has_exited(self):
+        started = time.monotonic()
+        fuzz.await_closes(139506, seconds=5)
+        self.assertLess(time.monotonic() - started, 1.0)
+
+
 class LifecycleRecovery(unittest.TestCase):
     # Intent: NERA-711, lifecycle sockets_baseline and no_stall misses on netem-loss seeds. On a GitHub-hosted runner
     # all 76 socket misses followed a reset netem dropped (service end still ESTABLISHED, client end gone, never

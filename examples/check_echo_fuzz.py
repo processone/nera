@@ -400,12 +400,13 @@ def service_connections(pid):
     On loopback both ends live in this namespace, so the client's end shows whether its handshake, FIN or
     reset has reached the service. `held` marks the service ends the process `pid` holds a descriptor for;
     `held_unlisted` counts its sockets with no TCP entry: BEAM's non-TCP socket, or a connection the
-    kernel closed after a reset that the service never released.
+    kernel closed after a reset that the service never released. A service that has exited holds nothing:
+    once reaped its /proc entry is gone, and before that, as a zombie, reading its descriptors is refused.
     """
     port = ADDRESS[1]
     try:
         held = socket_inodes(pid)
-    except FileNotFoundError:
+    except (FileNotFoundError, PermissionError):
         held = set()
     rows = tcp_rows()
     clients = {row["local"]: row for row in rows if row["remote"] == port}
