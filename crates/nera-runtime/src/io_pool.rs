@@ -268,6 +268,7 @@ pub(crate) fn wake_process_with_result(pid: ProcessId, result: IoResult) {
 pub(crate) fn io_result_to_term(heap: &mut crate::heap::ProcessHeap, result: IoResult) -> ErlTerm {
     match result {
         IoResult::Ok => ErlTerm::atom(ATOM_OK),
+        IoResult::Value(value) => value.into_term(heap),
         IoResult::OkBytes(bytes) => {
             let ok_atom = ErlTerm::atom(ATOM_OK);
             let binary = heap.alloc_binary_auto(&bytes);
