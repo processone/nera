@@ -4,7 +4,7 @@
 %% ($ancestors, $initial_call in process dictionary) and integrates
 %% with error_logger for crash reports.
 %%
-%% Supports: spawn_link/1,3, spawn/1,2,3, spawn_opt/2,4, spawn_monitor/1,3,
+%% Supports: spawn_link/1..4, spawn/1..4, spawn_opt/2..5,
 %%           init_ack/1,2, init_fail/2,3, start/3,4,5, start_link/3,4,5,
 %%           start_monitor/3,4,5, hibernate/3, set_label/1, get_label/1,
 %%           stop/1,3, initial_call/1, translate_initial_call/1
@@ -12,10 +12,9 @@
 %% Not supported: spawning on another node, crash report formatting.
 
 -module(proc_lib).
--export([spawn_link/1, spawn_link/3,
-         spawn/1, spawn/2, spawn/3,
-         spawn_opt/2, spawn_opt/4,
-         spawn_monitor/1, spawn_monitor/3,
+-export([spawn_link/1, spawn_link/2, spawn_link/3, spawn_link/4,
+         spawn/1, spawn/2, spawn/3, spawn/4,
+         spawn_opt/2, spawn_opt/3, spawn_opt/4, spawn_opt/5,
          init_ack/1, init_ack/2,
          init_fail/2, init_fail/3,
          start_link/3, start_link/4, start_link/5,
@@ -52,11 +51,21 @@ spawn_opt(Fun, Opts) when is_function(Fun), is_list(Opts) ->
 spawn_opt(Mod, Fun, Args, Opts) when is_list(Opts) ->
     erlang:spawn_opt(entry(Mod, Fun, Args), Opts).
 
-spawn_monitor(Fun) when is_function(Fun) ->
-    erlang:spawn_opt(entry(Fun), [monitor]).
+%% Only the local node exists, so a node argument must be this node.
+spawn_link(Node, Fun) when Node =:= node(), is_function(Fun) ->
+    spawn_link(Fun).
 
-spawn_monitor(Mod, Fun, Args) ->
-    erlang:spawn_opt(entry(Mod, Fun, Args), [monitor]).
+spawn_link(Node, Mod, Fun, Args) when Node =:= node() ->
+    spawn_link(Mod, Fun, Args).
+
+spawn(Node, Mod, Fun, Args) when Node =:= node() ->
+    ?MODULE:spawn(Mod, Fun, Args).
+
+spawn_opt(Node, Fun, Opts) when Node =:= node(), is_function(Fun), is_list(Opts) ->
+    spawn_opt(Fun, Opts).
+
+spawn_opt(Node, Mod, Fun, Args, Opts) when Node =:= node(), is_list(Opts) ->
+    spawn_opt(Mod, Fun, Args, Opts).
 
 entry(Fun) ->
     Ancestors = ancestors_for_child(),
@@ -141,7 +150,7 @@ initial_call(Pid) when is_pid(Pid) ->
         {dictionary, Dict} ->
             case lists:keyfind('$initial_call', 1, Dict) of
                 {_, {Mod, Fun, Args}} when is_list(Args) -> {Mod, Fun, Args};
-                {_, {Mod, Fun, Arity}} -> {Mod, Fun, lists:duplicate(Arity, '_')};
+                {_, {Mod, Fun, Arity}} -> {Mod, Fun, [list_to_atom("Argument__" ++ integer_to_list(I)) || I <- lists:seq(1, Arity)]};
                 false -> false
             end;
         undefined -> false
