@@ -199,6 +199,16 @@ The harness builds both engines from a run-time scratch copy of `echo_server.erl
 backlog of 1,024 and leaves the pinned file alone; OTP's default backlog of 5 loses connections in
 a connect storm.
 
+The lifecycle corpus, and the soak's restart lane that shares its build, run the fixture with a
+further copy that also sets `{exit_on_close, false}`. Each lifecycle step that ends a connection
+waits for the service's socket count to drop before the next step. BEAM's default closes the socket
+in its driver as soon as the worker's receive fails, before the server has handled the worker's
+exit, so a later stop could still overtake that exit and read `peer_reset` (lifecycle seeds 867,
+936 and 1947 on `dfc30fe`, with a step between the reset and the stop). Nera ignores the option
+and closes the socket only when the service does; with the option off, BEAM drops it at that same
+point, so the step after a reset or half-close starts once the server has handled it on both
+engines. The restart lane has no client reset or half-close, so the option changes nothing there.
+
 A rule that BEAM fails is a problem in the harness, not in Nera, and is reported as
 such. Rule failures are not differences.
 
