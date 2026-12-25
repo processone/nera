@@ -975,9 +975,29 @@ fn recv_std(
     }
 }
 
-/// Bind and register an IPv4 listener.
-pub fn listen(ip: std::net::Ipv4Addr, port: u16) -> io::Result<SocketHandle> {
-    let listener = std::net::TcpListener::bind((ip, port))?;
+/// The listen queue `gen_tcp:listen/2` asks for without `{backlog, N}`.
+///
+/// It is the 128 that `std::net::TcpListener::bind` always passed before the
+/// option was honoured, so programs that omit it keep their queue. BEAM's own
+/// default is 5; a storm of simultaneous connects overflows a short queue.
+pub const DEFAULT_LISTEN_BACKLOG: i32 = 128;
+
+/// Bind and register an IPv4 listener whose kernel queue is `backlog` long.
+///
+/// Every backend opens its listener here. The kernel caps the queue at its
+/// own maximum, such as `net.core.somaxconn` on Linux or `kern.ipc.somaxconn`
+/// on macOS.
+pub fn listen(ip: std::net::Ipv4Addr, port: u16, backlog: i32) -> io::Result<SocketHandle> {
+    use socket2::{Domain, Protocol, Type};
+    let socket = socket2::Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
+    // As std's bind does: Berkeley stacks then rebind a port with closed
+    // connections still in TIME_WAIT at once, while on Windows the option would
+    // let another socket take over a port in use.
+    #[cfg(not(windows))]
+    socket.set_reuse_address(true)?;
+    socket.bind(&std::net::SocketAddr::from((ip, port)).into())?;
+    socket.listen(backlog)?;
+    let listener = std::net::TcpListener::from(socket);
     #[cfg(any(mio_supported, windows))]
     listener.set_nonblocking(true)?;
     #[cfg(mio_supported)]
