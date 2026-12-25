@@ -898,7 +898,9 @@ def normalize(result):
             # does. Either reason is a correct reading, so the two are one outcome here only.
             if step["op"] == "stop" and previous == "reset" and outcome in RESET_THEN_STOP:
                 outcome = "normal:reset_or_drained"
-            previous = step["op"]
+            # A step that found its client already gone did nothing, so the reset still precedes the stop.
+            if step["outcome"] != "skipped":
+                previous = step["op"]
             atoms.add(("op", step["id"], step["op"], outcome, step.get("late_workers", 0) > 0,
                        ",".join(step.get("client_endings", []))))
         if result["failure"]:
