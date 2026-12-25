@@ -177,7 +177,7 @@ Rules checked on each engine alone:
 | `service_up` | The service stays up unless the scenario stopped, crashed or starved it. |
 | `harness_error` | An engine's worker produced a reading for the seed. |
 
-Three allowances keep a rule from failing on what the network stack does, not the service:
+Four allowances keep a rule from failing on what the network stack does, not the service:
 
 - **Urgent bytes.** A lone urgent byte stays out of the stream. A second urgent send makes Linux turn
   the earlier one into a normal byte, which the service echoes. A client that sent `n` urgent bytes
@@ -188,6 +188,12 @@ Three allowances keep a rule from failing on what the network stack does, not th
 - **Harness errors.** When an engine's worker fails on a seed (for example its fixture misses the boot
   deadline of 30 s, which is separate from Gate 1's 3 s marker wait), the seed counts as that engine's
   `harness_error` miss. The run continues and still writes its summary. The seed is not compared.
+
+- **Accept emfile.** In the 64-descriptor storm, either service may exit on its own with accept
+  `emfile`, and which clients it had served by then is a race. A seed where either engine's service
+  exits this way is marked not comparable: it is not compared and cannot be a confirmed difference
+  (seeds 7375 and 7544 on `a5a3edf`). It is listed in the summary as `not_comparable` and in the
+  verdict as a `NOTE`, never as a failure; each engine's own rules still apply to it.
 
 The harness builds both engines from a run-time scratch copy of `echo_server.erl` with a listen
 backlog of 1,024 and leaves the pinned file alone; OTP's default backlog of 5 loses connections in
