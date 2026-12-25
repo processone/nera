@@ -1,0 +1,268 @@
+{
+ "source": "Gate 2 netem trace on a GitHub-hosted Ubuntu 26.04 x86-64 runner, OTP 27.3.4.6 / ERTS 15.2.7.4, 4 schedulers: the harness's reading at each rule miss (service port connections, late watch). Lifecycle readings keep one of their TIME_WAIT rows.",
+ "wire_dropped_fin": {
+  "corpus": "wire",
+  "seed": 8822,
+  "engine": "nera",
+  "netem": {
+   "loss": 1.66,
+   "delay_ms": 5,
+   "jitter_ms": 2,
+   "reorder": false
+  },
+  "failed": {
+   "sockets_baseline": "sockets 1 -> 2, CLOSE_WAIT 0"
+  },
+  "service": {
+   "up": true,
+   "exit": null,
+   "sockets_before": 1,
+   "reset_slack": 0,
+   "sockets_after": 2,
+   "close_wait": 0,
+   "miss": {
+    "tcp": {
+     "held": 2,
+     "held_unlisted": 0,
+     "connections": [
+      {
+       "remote": 39750,
+       "state": "ESTABLISHED",
+       "unacked": 0,
+       "unread": 0,
+       "timer": null,
+       "timer_ms": 0,
+       "retransmits": 0,
+       "held": true,
+       "client": {
+        "state": "FIN_WAIT1",
+        "unacked": 1,
+        "unread": 0,
+        "timer": "retransmit",
+        "timer_ms": 750,
+        "retransmits": 0
+       }
+      }
+     ]
+    },
+    "settled_after_ms": 813
+   }
+  }
+ },
+ "lifecycle_lost_reset": {
+  "corpus": "lifecycle",
+  "seed": 134,
+  "engine": "beam",
+  "netem": {
+   "loss": 1.5,
+   "delay_ms": 0,
+   "jitter_ms": 0,
+   "reorder": false
+  },
+  "failed": {
+   "sockets_baseline": "socket FDs: 2 -> 3"
+  },
+  "trace": [
+   {
+    "id": 0,
+    "op": "start",
+    "outcome": "started",
+    "rebind_ms": 3.4,
+    "busy": false
+   },
+   {
+    "id": 1,
+    "op": "connect",
+    "outcome": "echoed"
+   },
+   {
+    "id": 2,
+    "op": "idle",
+    "outcome": "idled"
+   },
+   {
+    "id": 3,
+    "op": "stop",
+    "outcome": "normal:drained",
+    "late_workers": 0,
+    "client_endings": [
+     "eof"
+    ]
+   },
+   {
+    "id": 4,
+    "op": "start",
+    "outcome": "started",
+    "rebind_ms": 1.2,
+    "busy": false
+   },
+   {
+    "id": 5,
+    "op": "connect",
+    "outcome": "echoed"
+   }
+  ],
+  "failure": "socket FDs: 2 -> 3",
+  "miss": {
+   "op": {
+    "id": 6,
+    "op": "reset"
+   },
+   "tcp": {
+    "held": 3,
+    "held_unlisted": 1,
+    "connections": [
+     {
+      "remote": 53008,
+      "state": "TIME_WAIT",
+      "unacked": 0,
+      "unread": 0,
+      "timer": "time_wait",
+      "timer_ms": 50060,
+      "retransmits": 0,
+      "held": false,
+      "client": null
+     },
+     {
+      "remote": 57158,
+      "state": "ESTABLISHED",
+      "unacked": 0,
+      "unread": 0,
+      "timer": null,
+      "timer_ms": 0,
+      "retransmits": 0,
+      "held": true,
+      "client": null
+     }
+    ]
+   },
+   "settled_after_ms": null
+  }
+ },
+ "lifecycle_lost_handshake_ack": {
+  "corpus": "lifecycle",
+  "seed": 1413,
+  "engine": "beam",
+  "netem": {
+   "loss": 0.76,
+   "delay_ms": 20,
+   "jitter_ms": 10,
+   "reorder": true
+  },
+  "failed": {
+   "no_stall": "missing driver marker: worker"
+  },
+  "trace": [
+   {
+    "id": 0,
+    "op": "start",
+    "outcome": "started",
+    "rebind_ms": 3.3,
+    "busy": false
+   },
+   {
+    "id": 1,
+    "op": "crash",
+    "outcome": "killed:crashed",
+    "late_workers": 0,
+    "client_endings": []
+   },
+   {
+    "id": 2,
+    "op": "start",
+    "outcome": "started",
+    "rebind_ms": 50.2,
+    "busy": false
+   },
+   {
+    "id": 3,
+    "op": "connect",
+    "outcome": "echoed"
+   },
+   {
+    "id": 4,
+    "op": "connect",
+    "outcome": "echoed"
+   }
+  ],
+  "failure": "missing driver marker: worker",
+  "miss": {
+   "op": {
+    "id": 5,
+    "op": "connect"
+   },
+   "tcp": {
+    "held": 4,
+    "held_unlisted": 1,
+    "connections": [
+     {
+      "remote": 32984,
+      "state": "TIME_WAIT",
+      "unacked": 0,
+      "unread": 0,
+      "timer": "time_wait",
+      "timer_ms": 1490,
+      "retransmits": 0,
+      "held": false,
+      "client": null
+     },
+     {
+      "remote": 58254,
+      "state": "SYN_RECV",
+      "unacked": 0,
+      "unread": 0,
+      "timer": "retransmit",
+      "timer_ms": 20,
+      "retransmits": 1,
+      "held": false,
+      "client": {
+       "state": "ESTABLISHED",
+       "unacked": 0,
+       "unread": 0,
+       "timer": null,
+       "timer_ms": 0,
+       "retransmits": 0
+      }
+     },
+     {
+      "remote": 58236,
+      "state": "ESTABLISHED",
+      "unacked": 0,
+      "unread": 0,
+      "timer": null,
+      "timer_ms": 0,
+      "retransmits": 0,
+      "held": true,
+      "client": {
+       "state": "ESTABLISHED",
+       "unacked": 0,
+       "unread": 0,
+       "timer": null,
+       "timer_ms": 0,
+       "retransmits": 0
+      }
+     },
+     {
+      "remote": 58218,
+      "state": "ESTABLISHED",
+      "unacked": 0,
+      "unread": 0,
+      "timer": null,
+      "timer_ms": 0,
+      "retransmits": 0,
+      "held": true,
+      "client": {
+       "state": "ESTABLISHED",
+       "unacked": 0,
+       "unread": 0,
+       "timer": null,
+       "timer_ms": 0,
+       "retransmits": 0
+      }
+     }
+    ]
+   },
+   "marker_after_ms": 111
+  }
+ }
+}
