@@ -18,14 +18,33 @@
 %%   plus client information for a call, when available
 %% - format_status/1 and format_status/2 can redact termination reports
 %%
-%% Not supported: sys protocol, code_change, hibernate_after start option.
+%% - the sys protocol: get_state, replace_state, get_status, suspend, resume
+%%   and terminate, also behind stop/1,3
+%% - send_request/2,4 with receive_response, wait_response and check_response
+%%   and the request id collections (reqids_*)
+%% - enter_loop/3,4,5 for a process started with proc_lib
+%%
+%% Not supported: code_change, hibernate_after start option, {global, _} and
+%% {via, _, _} names, multi_call.
 
 -module(gen_server).
 -export([start/3, start/4,
          start_link/3, start_link/4,
          call/2, call/3,
-         cast/2,
-         reply/2]).
+         cast/2, abcast/2, abcast/3,
+         reply/2,
+         stop/1, stop/3,
+         enter_loop/3, enter_loop/4, enter_loop/5,
+         send_request/2, send_request/4,
+         receive_response/2, receive_response/3,
+         wait_response/2, wait_response/3,
+         check_response/2, check_response/3,
+         reqids_new/0, reqids_size/1, reqids_add/3, reqids_to_list/1]).
+
+%% sys callbacks
+-export([system_continue/3, system_terminate/4,
+         system_get_state/1, system_replace_state/2,
+         format_status/2]).
 
 -export([wake/3]).
 
@@ -104,11 +123,11 @@ init_server(Mod, Args, Starter, Link, Ref, MaybeName) ->
     Server = #server{parent = Parent, module = Mod, name = Name, timer_tag = make_ref()},
     case init_mod(Mod, Args) of
         {ok, {ok, State}} ->
-            enter_loop(Starter, Ref, Server, State, infinity);
+            ack_and_loop(Starter, Ref, Server, State, infinity);
         {ok, {ok, State, Action} = Return} ->
             case handle_action(Server, Action) of
                 error -> init_failed(Mod, MaybeName, {bad_return_value, Return}, true);
-                LoopAction -> enter_loop(Starter, Ref, Server, State, LoopAction)
+                LoopAction -> ack_and_loop(Starter, Ref, Server, State, LoopAction)
             end;
         {ok, {stop, Reason}} ->
             init_failed(Mod, MaybeName, Reason, not is_shutdown(Reason));
@@ -167,7 +186,7 @@ unregister_name(Name) ->
     try unregister(Name) catch error:badarg -> ok end,
     ok.
 
-enter_loop(Starter, Ref, Server, State, LoopAction) ->
+ack_and_loop(Starter, Ref, Server, State, LoopAction) ->
     Starter ! {ack, Ref, ok},
     loop(Server, State, LoopAction).
 
@@ -217,6 +236,10 @@ receive_message(#server{parent = Parent} = Server, State, _Wait, Timer,
     %% A trapping server stops with its parent's reason; otherwise the link stops it.
     cancel_timeout(Timer),
     stop(Server, State, Exit, undefined, Reason);
+receive_message(#server{parent = Parent} = Server, State, Wait, Timer,
+                {system, From, Request}) ->
+    sys:handle_system_msg(Request, From, Parent, ?MODULE, [],
+                          {Server, State, Wait, Timer});
 receive_message(#server{timer_tag = Tag} = Server, State, Wait, Timer, {timeout, Ref, Tag}) ->
     case Timer of
         {Ref, Msg} -> dispatch_message(Server, State, Msg);
@@ -447,6 +470,211 @@ client_report(_) -> {[], []}.
 
 is_exported(Mod, Function, Arity) ->
     lists:member({Function, Arity}, Mod:module_info(exports)).
+
+%% sys callbacks. Misc carries the loop's state, so a suspended server
+%% resumes with its pending timeout.
+system_continue(_Parent, _Debug, {Server, State, Wait, Timer}) ->
+    wait_for_message(Server, State, Wait, Timer).
+
+system_terminate(Reason, _Parent, _Debug, {Server, State, _Wait, Timer}) ->
+    cancel_timeout(Timer),
+    stop(Server, State, [], undefined, Reason).
+
+system_get_state({_Server, State, _Wait, _Timer}) ->
+    {ok, State}.
+
+system_replace_state(StateFun, {Server, State, Wait, Timer}) ->
+    NState = StateFun(State),
+    {ok, NState, {Server, NState, Wait, Timer}}.
+
+format_status(_Opt, [_PDict, SysState, Parent, Debug, {#server{module = Mod, name = Name}, State, _, _}]) ->
+    [{header, "Status for generic server " ++ lists:flatten(io_lib:format("~p", [Name]))},
+     {data, [{"Status", SysState}, {"Parent", Parent}, {"Logged events", Debug}]},
+     {data, [{"State", format_state(Mod, State)}]}].
+
+format_state(Mod, State) ->
+    case is_exported(Mod, format_status, 2) of
+        true ->
+            try Mod:format_status(normal, [get(), State])
+            catch _:_ -> State
+            end;
+        false -> State
+    end.
+
+%% stop/1,3 end the server through the system protocol, so terminate/2 runs.
+stop(ServerRef) ->
+    stop(ServerRef, normal, infinity).
+
+stop(ServerRef, Reason, Timeout) ->
+    case resolve_name(ServerRef) of
+        undefined -> exit(noproc);
+        Pid -> proc_lib:stop(Pid, Reason, Timeout)
+    end.
+
+%% enter_loop/3,4,5 turn the calling process, started with proc_lib, into a
+%% server. Its parent is the first ancestor.
+enter_loop(Mod, Options, State) ->
+    enter_loop(Mod, Options, State, self(), infinity).
+
+enter_loop(Mod, Options, State, ServerName = {local, _}) ->
+    enter_loop(Mod, Options, State, ServerName, infinity);
+enter_loop(Mod, Options, State, Timeout) ->
+    enter_loop(Mod, Options, State, self(), Timeout).
+
+enter_loop(Mod, _Options, State, ServerName, Timeout) ->
+    Name = case ServerName of
+        {local, N} -> register(N, self()), N;
+        _ -> self()
+    end,
+    Parent = case get('$ancestors') of
+        [PPid | _] when is_pid(PPid) -> PPid;
+        [PName | _] when is_atom(PName) -> whereis(PName);
+        _ -> exit(process_was_not_started_by_proc_lib)
+    end,
+    Server = #server{parent = Parent, module = Mod, name = Name, timer_tag = make_ref()},
+    loop(Server, State, Timeout).
+
+%% abcast reaches only registered names on this node; there is no distribution.
+abcast(Name, Request) ->
+    abcast([node()], Name, Request).
+
+abcast(Nodes, Name, Request) when is_list(Nodes), is_atom(Name) ->
+    Local = node(),
+    lists:foreach(fun(Node) when Node =:= Local ->
+                          case whereis(Name) of
+                              undefined -> ok;
+                              Pid -> Pid ! {'$gen_cast', Request}, ok
+                          end;
+                     (_Node) -> ok
+                  end, Nodes),
+    abcast.
+
+%% send_request/2 returns a request id: the monitor reference, which is also
+%% the reply alias, so no other message can be taken for the answer.
+send_request(ServerRef, Request) ->
+    case resolve_name(ServerRef) of
+        undefined ->
+            %% A monitor on a name nobody holds yields an immediate noproc.
+            Ref = erlang:monitor(process, dead_server_name()),
+            {request, Ref, ServerRef};
+        Pid ->
+            Ref = erlang:monitor(process, Pid, [{alias, demonitor}]),
+            Pid ! {'$gen_call', {self(), [alias | Ref]}, Request},
+            {request, Ref, ServerRef}
+    end.
+
+dead_server_name() ->
+    '$nera_gen_server_noproc'.
+
+send_request(ServerRef, Request, Label, ReqIds) ->
+    ReqId = send_request(ServerRef, Request),
+    reqids_add(ReqId, Label, ReqIds).
+
+reqids_new() -> #{}.
+
+reqids_size(ReqIds) -> map_size(ReqIds).
+
+reqids_add({request, Ref, _} = ReqId, Label, ReqIds) when is_reference(Ref) ->
+    case is_map_key(Ref, ReqIds) of
+        true -> error(badarg);
+        false -> ReqIds#{Ref => {ReqId, Label}}
+    end;
+reqids_add(_, _, _) -> error(badarg).
+
+reqids_to_list(ReqIds) ->
+    [{ReqId, Label} || {_Ref, {ReqId, Label}} <- maps:to_list(ReqIds)].
+
+%% Wait for the answer, abandoning the request on timeout.
+receive_response({request, Ref, ServerRef}, Timeout) ->
+    receive
+        {[alias | Ref], Reply} ->
+            erlang:demonitor(Ref, [flush]),
+            {reply, Reply};
+        {'DOWN', Ref, process, _Object, Reason} ->
+            {error, {Reason, ServerRef}}
+    after Timeout ->
+        erlang:demonitor(Ref, [flush]),
+        timeout
+    end.
+
+%% Like receive_response/2, but a timeout leaves the request waiting.
+wait_response({request, Ref, ServerRef}, Timeout) ->
+    receive
+        {[alias | Ref], Reply} ->
+            erlang:demonitor(Ref, [flush]),
+            {reply, Reply};
+        {'DOWN', Ref, process, _Object, Reason} ->
+            {error, {Reason, ServerRef}}
+    after Timeout ->
+        timeout
+    end.
+
+%% The collection forms return {Response, Label, NewReqIds}, no_request when
+%% the collection is empty, or timeout.
+receive_response(ReqIds, Timeout, Delete) ->
+    collection_response(ReqIds, Timeout, Delete, true).
+
+wait_response(ReqIds, Timeout, Delete) ->
+    collection_response(ReqIds, Timeout, Delete, false).
+
+collection_response(ReqIds, _Timeout, _Delete, _Abandon) when map_size(ReqIds) =:= 0 ->
+    no_request;
+collection_response(ReqIds, Timeout, Delete, Abandon) ->
+    receive
+        {[alias | Ref], Reply} when is_reference(Ref), is_map_key(Ref, ReqIds) ->
+            erlang:demonitor(Ref, [flush]),
+            collection_result({reply, Reply}, Ref, ReqIds, Delete);
+        {'DOWN', Ref, process, _Object, Reason} when is_map_key(Ref, ReqIds) ->
+            {{request, _, ServerRef}, _} = maps:get(Ref, ReqIds),
+            collection_result({error, {Reason, ServerRef}}, Ref, ReqIds, Delete)
+    after Timeout ->
+        case Abandon of
+            true -> maps:foreach(fun(Ref, _) -> erlang:demonitor(Ref, [flush]) end, ReqIds);
+            false -> ok
+        end,
+        timeout
+    end.
+
+collection_result(Response, Ref, ReqIds, Delete) ->
+    {_ReqId, Label} = maps:get(Ref, ReqIds),
+    Rest = case Delete of
+        true -> maps:remove(Ref, ReqIds);
+        false -> ReqIds
+    end,
+    {Response, Label, Rest}.
+
+%% check_response matches an arbitrary message against the request, so a
+%% process that already took the message from its mailbox can finish it.
+check_response({'DOWN', Ref, process, _Object, Reason}, {request, Ref, ServerRef}) ->
+    {error, {Reason, ServerRef}};
+check_response({[alias | Ref], Reply}, {request, Ref, _ServerRef}) ->
+    erlang:demonitor(Ref, [flush]),
+    {reply, Reply};
+check_response(_Msg, {request, _Ref, _ServerRef}) ->
+    no_reply.
+
+check_response(Msg, ReqIds, Delete) ->
+    case Msg of
+        {[alias | Ref], Reply} when is_reference(Ref) ->
+            case maps:is_key(Ref, ReqIds) of
+                true ->
+                    erlang:demonitor(Ref, [flush]),
+                    collection_result({reply, Reply}, Ref, ReqIds, Delete);
+                false -> no_reply
+            end;
+        {'DOWN', Ref, process, _Object, Reason} when is_reference(Ref) ->
+            case maps:is_key(Ref, ReqIds) of
+                true ->
+                    {{request, _, ServerRef}, _} = maps:get(Ref, ReqIds),
+                    collection_result({error, {Reason, ServerRef}}, Ref, ReqIds, Delete);
+                false -> no_reply
+            end;
+        _ ->
+            case map_size(ReqIds) of
+                0 -> no_request;
+                _ -> no_reply
+            end
+    end.
 
 %% call/2 — synchronous call with default timeout (5000ms).
 call(ServerRef, Request) ->

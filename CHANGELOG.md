@@ -14,6 +14,13 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   bodies and guards, EEP 58 map comprehensions and map generators, `-elif`, constant
   arithmetic such as `(1 bsl 4)` in patterns, U+00A0 as white space and
   `fun import/2` for a local function named `import`.
+- New standard modules `sys`, `gen_event`, `gen_statem` and `alarm_handler`, and
+  a fuller `proc_lib`, `gen_server` and `supervisor`: the sys protocol for
+  hand-written special processes (`sys:handle_system_msg/6`), `proc_lib:hibernate/3`,
+  `set_label/1`, `gen_server:stop/1,3`, `send_request/2,4` and `receive_response`,
+  and supervisors with `one_for_all`, `rest_for_one`, map child specs,
+  `restart_child/2`, `delete_child/2` and `count_children/1`. Their lifecycle
+  traces are compared against BEAM in the tests.
 - TCP backends share receive framing, retained bytes, write progress and socket
   lifecycle logic while keeping their platform-specific I/O. This is not feature parity
   ([#218](https://github.com/processone/nera/pull/218)).
