@@ -151,11 +151,25 @@ addresses() ->
     {error, einval} = inet:parse_ipv6_address("12345::"),
     {ok, {16#fe80, 0, 0, 0, 0, 0, 0, 1}} = inet:parse_ipv6_address("fe80::1%"),
     {ok, {16#fe80, 0, 0, 0, 0, 0, 0, 1}} = inet:parse_ipv6_address("fe80::1%eth0"),
+    {ok, {16#fe80, 0, 0, 0, 0, 0, 0, 1}} = inet:parse_ipv6_address("fe80::1%7"),
+    {ok, {16#fe80, 7, 0, 0, 0, 0, 0, 1}} = inet:parse_ipv6_address("fe80::1%07"),
+    {ok, {16#ff02, 300, 0, 0, 0, 0, 0, 1}} = inet:parse_ipv6strict_address("ff02::1%0300"),
+    {ok, {16#fe80, 7, 0, 0, 0, 0, 0, 1}} = inet:parse_address("fe80::1%007"),
+    {error, einval} = inet:parse_ipv6_address("fe80::1%0eth"),
+    {error, einval} = inet:parse_ipv6_address("fe80::1%065536"),
+    {error, einval} = inet:parse_ipv6_address("fe90::1%01"),
+    {error, einval} = inet:parse_ipv6_address("::1%1"),
+    "fe80::1%07" = inet:ntoa({16#fe80, 7, 0, 0, 0, 0, 0, 1}),
+    "ff02::1%0300" = inet:ntoa({16#ff02, 300, 0, 0, 0, 0, 0, 1}),
+    "fe80::%03" = inet:ntoa({16#fe80, 3, 0, 0, 0, 0, 0, 0}),
+    "fe80::1" = inet:ntoa({16#fe80, 0, 0, 0, 0, 0, 0, 1}),
+    "fe81:1::1" = inet:ntoa({16#fe81, 1, 0, 0, 0, 0, 0, 1}),
     "::1" = inet:ntoa({0, 0, 0, 0, 0, 0, 0, 1}),
     "1.2.3.4" = inet:ntoa({1, 2, 3, 4}),
     {error, eafnosupport} = inet:getaddrs({1, 2, 3, 4}, inet6),
     {error, einval} = inet:getaddrs({1, 2, 3, 4, 5}, inet),
     {ok, [{0, 0, 0, 0, 0, 0, 0, 1}]} = inet:getaddrs({0, 0, 0, 0, 0, 0, 0, 1}, inet6),
+    ok = tcp_modules(),
     ok.
 
 %% Counters hold the bytes of each direction, summed across several reads.
@@ -190,17 +204,32 @@ queued_accept() ->
     [ok = gen_tcp:close(X) || X <- [C1, C2, S1, S2, L]],
     ok.
 
-%% A connect to an address that never answers ends at its deadline; a refused
-%% port is a different error.
+%% A connect that nobody answers ends at its deadline with timeout. A loopback
+%% listener with a backlog of 0 that never accepts stops answering once its
+%% queue is full. Linux then drops the connection attempts, so a connect must
+%% expire near the 300 ms asked for. macOS and Windows answer with a reset
+%% instead, which leaves nothing to expire; there the test only requires that
+%% reset, since a refusal is not an expiry.
 connect_expiry() ->
-    Start = erlang:monotonic_time(millisecond),
-    Result = gen_tcp:connect({10, 255, 255, 1}, 81, [], 300),
-    Elapsed = erlang:monotonic_time(millisecond) - Start,
-    case Result of
-        {error, timeout} -> true = Elapsed >= 250 andalso Elapsed < 3000;
-        {error, _Unreachable} -> ok
+    {ok, L} = gen_tcp:listen(0, [{ip, {127, 0, 0, 1}}, {backlog, 0}, {active, false}]),
+    {ok, Port} = inet:port(L),
+    {Held, Outcome} = fill_queue(Port, [], 400),
+    case {Outcome, filelib:is_dir("/proc/self")} of
+        {{timeout, Elapsed}, true} -> true = Elapsed >= 250 andalso Elapsed < 5000;
+        {{error, econnreset}, false} -> ok
     end,
+    [ok = gen_tcp:close(C) || C <- Held],
+    ok = gen_tcp:close(L),
     ok.
+
+fill_queue(_Port, _Held, 0) -> exit(queue_never_filled);
+fill_queue(Port, Held, Left) ->
+    Start = erlang:monotonic_time(millisecond),
+    case gen_tcp:connect({127, 0, 0, 1}, Port, [{active, false}], 300) of
+        {ok, C} -> fill_queue(Port, [C | Held], Left - 1);
+        {error, timeout} -> {Held, {timeout, erlang:monotonic_time(millisecond) - Start}};
+        {error, econnreset} -> {Held, {error, econnreset}}
+    end.
 
 %% Only the owner hands a datagram socket over, and only to a live process.
 udp_ownership() ->
@@ -221,11 +250,57 @@ udp_ownership() ->
     receive {other, {error, _}} -> ok after 2000 -> exit(no_reply) end,
     ok = gen_udp:close(A),
     ok = gen_udp:close(B),
+    ok = udp_owner_exit().
+
+%% A socket handed to a process closes when that process exits.
+udp_owner_exit() ->
+    {ok, S} = gen_udp:open(0, [binary, {ip, {127, 0, 0, 1}}, {active, false}]),
+    Owner = spawn(fun() -> receive stop -> ok end end),
+    ok = gen_udp:controlling_process(S, Owner),
+    {error, _} = gen_udp:controlling_process(S, self()),
+    Ref = erlang:monitor(process, Owner),
+    Owner ! stop,
+    receive {'DOWN', Ref, _, _, _} -> ok end,
+    {error, closed} = gen_udp:recv(S, 0, 1000),
     ok.
 
-%% The system refuses an option it cannot apply and the call reports it.
+%% Options asked for at listen time and with setopts take effect, and a socket
+%% that is gone reports einval. Nera does not turn reuseaddr on for Windows
+%% sockets, where it would let another process take a port in use, so only
+%% the other platforms are asked to show it.
 option_errors() ->
-    {ok, L} = gen_tcp:listen(0, [{ip, {127, 0, 0, 1}}, {reuseaddr, true}, {active, false}]),
-    {ok, [{reuseaddr, true}]} = inet:getopts(L, [reuseaddr]),
+    {ok, L} = gen_tcp:listen(0, [{ip, {127, 0, 0, 1}}, {reuseaddr, false}, {active, false}]),
+    case os:getenv("OS") of
+        "Windows_NT" -> ok;
+        _ ->
+            {ok, [{reuseaddr, false}]} = inet:getopts(L, [reuseaddr]),
+            ok = inet:setopts(L, [{reuseaddr, true}]),
+            {ok, [{reuseaddr, true}]} = inet:getopts(L, [reuseaddr])
+    end,
     ok = gen_tcp:close(L),
+    {error, einval} = inet:setopts(L, [{nodelay, true}]),
+    ok.
+
+%% Explicit family choices beat the family of an address; without one the last
+%% {ip, Address} or {ifaddr, Address} decides, and the Address argument comes
+%% first.
+tcp_modules() ->
+    V4 = {1, 2, 3, 4},
+    V6 = {0, 0, 0, 0, 0, 0, 0, 1},
+    {inet_tcp, [{ip, V6}]} = inet:tcp_module([{ip, V6}, inet]),
+    {inet_tcp, [{ip, V6}]} = inet:tcp_module([inet, {ip, V6}]),
+    {inet6_tcp, [{ip, V6}]} = inet:tcp_module([{ip, V6}]),
+    {inet6_tcp, [{ip, V4}, {ip, V6}]} = inet:tcp_module([{ip, V4}, {ip, V6}]),
+    {inet_tcp, [{ip, V6}, {ip, V4}]} = inet:tcp_module([{ip, V6}, {ip, V4}]),
+    {inet6_tcp, [{ifaddr, V4}, {ip, V6}]} = inet:tcp_module([{ifaddr, V4}, {ip, V6}]),
+    {inet6_tcp, []} = inet:tcp_module([inet6, inet]),
+    {inet_tcp, []} = inet:tcp_module([inet, inet6]),
+    {local_tcp, []} = inet:tcp_module([local]),
+    {foo, []} = inet:tcp_module([inet, {tcp_module, foo}]),
+    {b, []} = inet:tcp_module([{tcp_module, a}, {tcp_module, b}]),
+    {inet_tcp, [{ip, any}]} = inet:tcp_module([{ip, any}], V6),
+    {inet6_tcp, [binary]} = inet:tcp_module([binary], V6),
+    {local_tcp, [binary]} = inet:tcp_module([binary], {local, "x"}),
+    {inet_tcp, [binary]} = inet:tcp_module([binary], V4),
+    {inet_tcp, [{ip, V4}]} = inet:tcp_module([{ip, V4}], V6),
     ok.

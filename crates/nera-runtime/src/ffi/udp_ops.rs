@@ -67,23 +67,24 @@ pub unsafe extern "C" fn nera_rt_udp_close(_ctx: *mut ProcessContext, handle: u6
 /// Only the owner may hand the socket over, and only to a live process.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_udp_controlling_process(ctx: *mut ProcessContext, handle: u64, pid: u64) -> u64 {
-    let Some(entry) = handle_arg(handle).and_then(udp_handle::get) else {
-        return reply(ctx, IoValue::error("closed"));
-    };
-    let Some(pid) = ErlTerm(pid).as_pid_id() else {
+    let Some(handle) = handle_arg(handle) else { return reply(ctx, IoValue::error("closed")) };
+    let Some(target) = ErlTerm(pid).as_pid_id() else {
         return raise_badarg(ctx);
     };
-    if *entry.owner.lock() != (*ctx).pid {
-        return reply(ctx, IoValue::error("not_owner"));
-    }
-    let alive = with_sched_from_ctx(ctx, |sched| {
-        sched.is_some_and(|s| s.process_table.get(&pid).is_some())
+    let caller = (*ctx).pid;
+    let result = with_sched_from_ctx(ctx, |sched| {
+        udp_handle::transfer(handle, caller, target, || {
+            sched
+                .and_then(|s| s.process_table.get(&target))
+                .is_some_and(|entry| entry.published_status() != crate::process::ASTATUS_EXITED)
+        })
     });
-    if !alive {
-        return reply(ctx, IoValue::error("einval"));
-    }
-    *entry.owner.lock() = pid;
-    reply(ctx, IoValue::ok_atom())
+    reply(ctx, match result {
+        Ok(()) => IoValue::ok_atom(),
+        Err(udp_handle::Transfer::Closed) => IoValue::error("closed"),
+        Err(udp_handle::Transfer::NotOwner) => IoValue::error("not_owner"),
+        Err(udp_handle::Transfer::TargetGone) => IoValue::error("einval"),
+    })
 }
 
 /// `nera_udp:sockname(Handle)` -> `{ok, {Ip, Port}} | {error, Posix}`

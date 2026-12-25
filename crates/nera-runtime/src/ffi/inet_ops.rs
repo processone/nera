@@ -236,13 +236,16 @@ fn interface_addresses() -> IoValue {
     IoValue::error("enotsup")
 }
 
-/// `nera_inet:service(Name)` -> `{ok, Port} | {error, service}` from the
-/// system's service database (`/etc/services` on Unix).
+/// `nera_inet:service(Name, Protocol)` -> `{ok, Port} | {error, service}` from
+/// the system's service database (`/etc/services` on Unix) for `"tcp"` or
+/// `"udp"`. Windows has no lookup here: every name is `{error, service}`.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_inet_service(ctx: *mut ProcessContext, name: u64) -> u64 {
-    let Some(name) = term_to_string(ErlTerm(name)) else { return raise_badarg(ctx) };
+pub unsafe extern "C" fn nera_rt_inet_service(ctx: *mut ProcessContext, name: u64, protocol: u64) -> u64 {
+    let (Some(name), Some(protocol)) = (term_to_string(ErlTerm(name)), term_to_string(ErlTerm(protocol))) else {
+        return raise_badarg(ctx);
+    };
     submit_io_and_wait(ctx, Box::new(move || {
-        IoResult::Value(match service_port(&name) {
+        IoResult::Value(match service_port(&name, &protocol) {
             Some(port) => IoValue::ok(IoValue::Int(i64::from(port))),
             None => IoValue::error("service"),
         })
@@ -250,13 +253,14 @@ pub unsafe extern "C" fn nera_rt_inet_service(ctx: *mut ProcessContext, name: u6
 }
 
 #[cfg(unix)]
-fn service_port(name: &str) -> Option<u16> {
+fn service_port(name: &str, protocol: &str) -> Option<u16> {
     // getservbyname returns static storage, so lookups take turns.
     static LOOKUP: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
     let name = std::ffi::CString::new(name).ok()?;
+    let protocol = std::ffi::CString::new(protocol).ok()?;
     let _turn = LOOKUP.lock();
     // SAFETY: name is NUL-terminated; the result is read before the lock drops.
-    let entry = unsafe { libc::getservbyname(name.as_ptr(), std::ptr::null()) };
+    let entry = unsafe { libc::getservbyname(name.as_ptr(), protocol.as_ptr()) };
     if entry.is_null() {
         return None;
     }
@@ -264,6 +268,6 @@ fn service_port(name: &str) -> Option<u16> {
 }
 
 #[cfg(not(unix))]
-fn service_port(_name: &str) -> Option<u16> {
+fn service_port(_name: &str, _protocol: &str) -> Option<u16> {
     None
 }

@@ -7,6 +7,7 @@
 -export([test/0]).
 
 test() ->
+    ok = named_service(),
     ok = unrecv_counts(),
     {ok, Host} = inet_res:getbyname("localhost", a),
     hostent = element(1, Host),
@@ -41,4 +42,16 @@ unrecv_counts() ->
     ok = gen_tcp:close(C),
     ok = gen_tcp:close(S),
     ok = gen_tcp:close(L),
+    ok.
+
+%% A named service gives only the protocols the system lists it for, each with
+%% its own port, and an invalid port or unknown name is a service error (BEAM
+%% answers enoname, so this is native only).
+named_service() ->
+    {ok, Infos} = net:getaddrinfo("127.0.0.1", "http"),
+    true = lists:member({stream, tcp, 80},
+                        [{T, P, Port} || #{socktype := T, protocol := P, addr := #{port := Port}} <- Infos]),
+    true = lists:all(fun(#{protocol := P}) -> P =:= tcp orelse P =:= udp end, Infos),
+    {error, service} = net:getaddrinfo("127.0.0.1", "65536"),
+    {error, service} = net:getaddrinfo("127.0.0.1", "no-such-service-xyz"),
     ok.

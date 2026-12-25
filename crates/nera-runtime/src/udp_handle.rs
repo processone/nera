@@ -36,6 +36,37 @@ pub(crate) fn close(handle: u64) -> bool {
     SOCKETS.lock().remove(&handle).is_some()
 }
 
+/// Why a hand-over was refused.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Transfer {
+    Closed,
+    NotOwner,
+    TargetGone,
+}
+
+/// Hands a socket from its owner to `to`. The registry lock is held across the
+/// owner check, the liveness check and the assignment, and the owner-exit sweep
+/// takes the same lock after the exit is published: a target that exits first
+/// is refused, one that exits later is swept with its new socket.
+pub(crate) fn transfer(
+    handle: u64,
+    from: ProcessId,
+    to: ProcessId,
+    target_alive: impl FnOnce() -> bool,
+) -> Result<(), Transfer> {
+    let sockets = SOCKETS.lock();
+    let entry = sockets.get(&handle).ok_or(Transfer::Closed)?;
+    let mut owner = entry.owner.lock();
+    if *owner != from {
+        return Err(Transfer::NotOwner);
+    }
+    if !target_alive() {
+        return Err(Transfer::TargetGone);
+    }
+    *owner = to;
+    Ok(())
+}
+
 pub(crate) fn close_all_for_pid(pid: ProcessId) {
     SOCKETS.lock().retain(|_, entry| *entry.owner.lock() != pid);
 }
@@ -57,5 +88,21 @@ mod tests {
         let next = register(open(), owner);
         assert!(next > kept && next > first);
         assert!(close(next) && close(kept));
+    }
+
+    // Intent: a socket handed to a process that is gone, or by a process that
+    // does not own it, stays with its owner (review finding udp-owner-handoff-exit-race).
+    #[test]
+    fn transfer_checks_owner_and_liveness_under_the_lock() {
+        let (a, b) = (ProcessId::new(7_201), ProcessId::new(7_202));
+        let handle = register(UdpSocket::bind("127.0.0.1:0").unwrap(), a);
+        assert_eq!(transfer(handle, b, b, || true), Err(Transfer::NotOwner));
+        assert_eq!(transfer(handle, a, b, || false), Err(Transfer::TargetGone));
+        assert!(transfer(handle, a, b, || true).is_ok());
+        close_all_for_pid(a);
+        assert!(get(handle).is_some());
+        close_all_for_pid(b);
+        assert!(get(handle).is_none());
+        assert_eq!(transfer(handle, b, a, || true), Err(Transfer::Closed));
     }
 }

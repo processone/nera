@@ -108,7 +108,7 @@ ipv4_from_parts(_) ->
     {error, einval}.
 
 %% ipv6_address(String): colon-hex groups with one "::", an optional trailing
-%% strict dotted quad and an optional %zone suffix, which is dropped.
+%% strict dotted quad and an optional %zone suffix (see scope_id/1).
 ipv6_address(Cs) ->
     case ipv6strict_address(Cs) of
         {ok, _} = Ok -> Ok;
@@ -123,16 +123,26 @@ ipv6_address(Cs) ->
 ipv6strict_address(Cs) when is_list(Cs) ->
     case split_zone(Cs, []) of
         {ok, Addr, none} -> v6(Addr);
-        {ok, Addr, _Zone} ->
+        {ok, Addr, Zone} ->
             %% Only link-local unicast and link-local multicast name a zone.
-            case v6(Addr) of
-                {ok, {16#fe80, _, _, _, _, _, _, _}} = Ok -> Ok;
-                {ok, {16#ff02, _, _, _, _, _, _, _}} = Ok -> Ok;
+            case {v6(Addr), scope_id(Zone)} of
+                {{ok, {W, _, C, D, E, F, G, H}}, {ok, Scope}} when W =:= 16#fe80; W =:= 16#ff02 ->
+                    {ok, {W, Scope, C, D, E, F, G, H}};
                 _ -> {error, einval}
             end
     end;
 ipv6strict_address(_) ->
     {error, einval}.
+
+%% As OTP reads a zone: one starting with 0 is a decimal scope id that fits
+%% 16 bits and replaces the address's second word, as ntoa/1 writes it back;
+%% any other zone name is accepted and carries no id.
+scope_id([$0 | _] = Digits) ->
+    case digits(Digits, 10, 0) of
+        {ok, N} when N =< 16#ffff -> {ok, N};
+        _ -> error
+    end;
+scope_id(_) -> {ok, 0}.
 
 split_zone([$% | Zone], Acc) when Acc =/= [] ->
     {ok, lists:reverse(Acc), Zone};
@@ -236,6 +246,9 @@ ntoa({0, 0, 0, 0, 0, 0, G, H}) when ?IS_WORD(G), ?IS_WORD(H) ->
     "::" ++ ntoa({G bsr 8, G band 255, H bsr 8, H band 255});
 ntoa({0, 0, 0, 0, 0, 16#ffff, G, H}) when ?IS_WORD(G), ?IS_WORD(H) ->
     "::ffff:" ++ ntoa({G bsr 8, G band 255, H bsr 8, H band 255});
+ntoa({W, B, C, D, E, F, G, H}) when (W =:= 16#fe80 orelse W =:= 16#ff02), B =/= 0,
+        ?IS_WORD(B), ?IS_WORD(C), ?IS_WORD(D), ?IS_WORD(E), ?IS_WORD(F), ?IS_WORD(G), ?IS_WORD(H) ->
+    compress([W, 0, C, D, E, F, G, H]) ++ "%0" ++ integer_to_list(B);
 ntoa({A, B, C, D, E, F, G, H} = Addr) when ?IS_WORD(A), ?IS_WORD(B), ?IS_WORD(C),
         ?IS_WORD(D), ?IS_WORD(E), ?IS_WORD(F), ?IS_WORD(G), ?IS_WORD(H) ->
     compress(tuple_to_list(Addr));

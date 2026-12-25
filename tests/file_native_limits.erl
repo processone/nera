@@ -1,7 +1,7 @@
 %% SCRATCH_CWD
 %% EXPECT: file_native_limits_ok
 %% Where Nera is stricter than BEAM on purpose, so this test does not run on
-%% BEAM: a raw file is usable only by the process that opened it, and the
+%% BEAM: Nera opens every file as a raw file, usable only by the process that opened it, and the
 %% `sync` open option is refused. It also holds what BEAM does not offer: a
 %% fun as the sendfile sink, and checks on owner ids and chunk sizes.
 -module(file_native_limits).
@@ -11,7 +11,7 @@ test() ->
     F = "file_native_limits.dat",
     ok = file:write_file(F, <<"hello">>),
     {error, enotsup} = file:open(F, [read, sync]),
-    {ok, Fd} = file:open(F, [read, binary]),
+    {ok, Fd} = file:open(F, [read, binary, raw]),
     Parent = self(),
     spawn_link(fun() ->
         Parent ! {other, file:read(Fd, 1), file:close(Fd)}
@@ -25,13 +25,21 @@ test() ->
     io:format("file_native_limits_ok~n"),
     ok.
 
-%% pwrite writes at its offset even when the file was opened for append.
+%% pwrite leaves the file position alone. Where the system honours the offset
+%% of an append-mode file it writes there; Linux appends regardless, as
+%% pwrite(2) documents, and so does BEAM. A /proc directory marks Linux.
 positional_write_in_append_mode(F) ->
     {ok, Fd} = file:open(F, [read, append, binary]),
+    {ok, 2} = file:position(Fd, 2),
     ok = file:pwrite(Fd, 0, <<"J">>),
+    {ok, 2} = file:position(Fd, cur),
     ok = file:close(Fd),
-    {ok, <<"Jello">>} = file:read_file(F),
-    ok.
+    Expected = case filelib:is_dir("/proc/self") of
+        true -> <<"helloJ">>;
+        false -> <<"Jello">>
+    end,
+    {ok, Expected} = file:read_file(F),
+    ok = file:write_file(F, <<"hello">>).
 
 metadata_and_sendfile(F) ->
     {error, einval} = file:change_owner(F, 4294967295),

@@ -97,8 +97,29 @@ mod tests {
         let kept = pending.clone();
         let published = kept.publish().expect("first publish");
         assert!(get(published).is_some() && pending.publish().is_none());
-        drop(Unpublished::new(open("e"), owner));
+        assert!(close(published, owner));
         assert!(!close(second, owner), "only the owner may close");
         assert!(close(second, ProcessId::new(7_002)));
+    }
+
+    // Intent: an open whose completion never reaches its process closes the
+    // descriptor (review finding file-open-cancel-leak). The write end of a
+    // pipe shows it: the read end sees end of file only once every copy is closed.
+    #[cfg(unix)]
+    #[test]
+    fn discarded_open_closes_its_descriptor() {
+        use std::os::fd::FromRawFd;
+        let mut ends = [0 as libc::c_int; 2];
+        assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0);
+        let mut reader = unsafe { File::from_raw_fd(ends[0]) };
+        let pending = Unpublished::new(unsafe { File::from_raw_fd(ends[1]) }, ProcessId::new(7_003));
+        let duplicate = pending.clone();
+        let mut byte = [0u8; 1];
+        unsafe { libc::fcntl(ends[0], libc::F_SETFL, libc::O_NONBLOCK) };
+        let open = std::io::Read::read(&mut reader, &mut byte).unwrap_err();
+        assert_eq!(open.kind(), std::io::ErrorKind::WouldBlock);
+        drop(pending);
+        drop(duplicate);
+        assert_eq!(std::io::Read::read(&mut reader, &mut byte).unwrap(), 0);
     }
 }

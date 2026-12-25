@@ -422,12 +422,12 @@ functions as compiled Erlang in `erlang/stdlib/maps.erl`.
 | setopts/2   | ✅      | `{active, once}`, `{active, true}`, `{active, false}`, `{packet, line}`, `{packet, raw}` |
 | port/1      | ✅      | Returns port number for a socket             |
 | peername/1, sockname/1 | ✅ | IPv4 tuples; `{error, enotconn}` for a listener's peer |
-| getopts/2   | ✅      | Reads `active`, `packet`, `nodelay`, `keepalive`, `reuseaddr`, `sndbuf`, `recbuf`, `linger`; `mode`, `buffer` and the other options this runtime does not model answer OTP's defaults. `setopts/2` and the listen/connect options now apply `nodelay`, `keepalive`, `reuseaddr`, `sndbuf` and `recbuf` |
-| getstat/1,2 | ✅      | `recv_oct`, `recv_cnt`, `send_oct`, `send_cnt` count bytes and calls; `recv_max`, `recv_dvi`, `send_max` and `send_pend` are 0. Active-mode reads on Windows are not counted yet |
+| getopts/2   | ✅      | Reads `active`, `packet`, `nodelay`, `keepalive`, `reuseaddr`, `sndbuf`, `recbuf`, `linger`; `mode`, `buffer` and the other options this runtime does not model answer OTP's defaults. `setopts/2` and the listen and connect options apply `nodelay`, `keepalive`, `sndbuf`, `recbuf`, `linger` and `reuseaddr`, and a refused option is an error. Listeners start with `reuseaddr` on, unlike BEAM, except on Windows, where Nera never enables it because it would let another process take a port in use |
+| getstat/1,2 | ✅      | `recv_oct`, `recv_cnt`, `send_oct`, `send_cnt` count bytes and calls; `recv_max`, `recv_dvi`, `send_max` and `send_pend` are 0. Each count is the bytes the system delivered or accepted, once, in active and passive mode on every platform; data pushed back with `unrecv` is not counted again, unlike BEAM |
 | getaddr/2, getaddrs/2, gethostbyname/1,2,3 | ✅ | IPv4 only, through the system resolver; `inet6` answers `nxdomain` except for an address literal |
-| parse_address/1 and the strict and IPv4/IPv6 forms, ntoa/1, is_ipv4_address/1, is_ipv6_address/1 | ✅ | Matches OTP, including IPv6 zones and strict parsing |
+| parse_address/1 and the strict and IPv4/IPv6 forms, ntoa/1, is_ipv4_address/1, is_ipv6_address/1 | ✅ | Matches OTP, including strict parsing and IPv4 text mapped into IPv6. A zone starting with `0` and digits (`fe80::1%07`) is the scope id in the second word, which `ntoa/1` writes back; any other zone name is accepted and dropped |
 | gethostname/0, getifaddrs/0 | ✅ | `getifaddrs` lists IPv4 addresses on Unix; other platforms answer `{error, enotsup}` |
-| format_error/1, start_timer/1, stop_timer/1, timeout/1, tcp_module/2 | ✅ | |
+| format_error/1, start_timer/1, stop_timer/1, timeout/1, tcp_module/1,2 | ✅ | Returns `{Module, RemainingOptions}`: an explicit `{tcp_module, M}` or family option wins, else the last `{ip, A}` or `{ifaddr, A}` decides, else the address argument |
 | getfd/1     | ⚠️      | `{error, enotsup}`: sockets have no file descriptor to give |
 
 ### gen_udp module
@@ -443,7 +443,7 @@ functions as compiled Erlang in `erlang/stdlib/maps.erl`.
 | inet_db:add_ns/1, gethostname/0, res_option/1 | ✅ | Settings only; lookups use the system resolver |
 | inet_res:getbyname/2,3 | ✅ | Type `a` only, through the system resolver (BEAM asks DNS and skips `/etc/hosts`) |
 | inet_res:nnslookup/5 | ⚠️ | `{error, enotsup}`: Nera has no DNS client |
-| net:getaddrinfo/2 | ✅ | IPv4 stream and datagram results |
+| net:getaddrinfo/2 | ✅ | IPv4 stream and datagram results. A numeric service serves both protocols; a name is looked up per protocol in the system's service list and gives only the protocols it has. Named services are not resolved on Windows (`{error, service}`) |
 | zlib:compress/1, gzip/1 | ✅ | |
 
 Socket handles are plain integers (GC-safe). Blocking I/O operations are
@@ -476,7 +476,7 @@ TCP socket wakes a pending exact-length receive or backpressured send with
 | read_file/1    | ✅      | Returns `{ok, Binary}` or error |
 | write_file/2   | ✅      | Writes binary data to file      |
 | list_dir/1     | ✅      | Returns `{ok, Filenames}` or error, in no set order; leaves out names that are not UTF-8. Like the two above, a filename that is neither a binary nor a flat list raises `badarg`. |
-| open/2, close/1, read/2, read_line/1, write/2, position/2, pread/2,3, pwrite/2,3, truncate/1, sync/1, datasync/1 | ✅ | Every open file is a raw file: `raw` is accepted and implied, and reads return a list unless `binary` is given. Only the owner process may use the handle (another process gets `einval`), and a file closes when its owner exits or a cancelled open completes. `read_line` drops a CR before the LF. `pwrite` keeps its position in append mode. `sync` and `compressed` are rejected with `enotsup`; `delayed_write` and `read_ahead` are accepted and ignored |
+| open/2, close/1, read/2, read_line/1, write/2, position/2, pread/2,3, pwrite/2,3, truncate/1, sync/1, datasync/1 | ✅ | Every open file is a raw file: `raw` is accepted and implied, and reads return a list unless `binary` is given. A file closes when its owner exits or a cancelled open completes. Another process using the handle gets `einval`, which BEAM's raw files do not enforce. `read_line` drops a CR before the LF. `pwrite` never moves the file position; in append mode it writes at the offset on macOS and Windows and at the end on Linux, as `pwrite(2)` and BEAM do there. `sync` and `compressed` are rejected with `enotsup`; `delayed_write` and `read_ahead` are accepted and ignored |
 | delete/1, rename/2, copy/2,3, make_dir/1, del_dir/1, make_symlink/2, read_link/1, get_cwd/0, set_cwd/1 | ✅ | Errors match BEAM's atoms, such as `eexist` for a non-empty directory. `copy` takes a name, `{Name, Modes}` or an open file for either end |
 | read_file_info/1,2, read_link_info/1,2, write_file_info/2,3, change_mode/2, change_owner/2,3, change_group/2 | ✅ | `#file_info{}` with POSIX times; `local` time uses the platform's offset, which is 0 on Windows |
 | consult/1, script/1 | ✅ | Literal terms only: atoms, numbers, strings, tuples, lists, maps and binaries. A variable or call is a `{error, {Line, erl_parse, _}}`; `script/1` returns the last term and does not evaluate |

@@ -216,30 +216,34 @@ stop_timer(false) -> false;
 stop_timer(Deadline) -> timeout(Deadline).
 
 %% tcp_module(Options, Address) -> {Module, RemainingOptions}. The family
-%% options and {tcp_module, M} are consumed; an {ip, A} or {ifaddr, A} address
-%% selects its family, else the Address argument does.
+%% options and {tcp_module, M} are consumed. An explicit choice wins: the last
+%% {tcp_module, M}, else the first of inet, inet6 and local. Without one, the
+%% family follows the last {ip, A} or {ifaddr, A} hint (which stays in the
+%% options), starting from the Address argument.
 tcp_module(Options) -> tcp_module(Options, undefined).
 
 tcp_module(Options, Address) ->
-    tcp_module(Options, Address, undefined, []).
+    tcp_module(Options, Address, undefined, undefined, []).
 
-tcp_module([], Address, Found, Rest) ->
-    {case Found of undefined -> module_of(Address); _ -> Found end, lists:reverse(Rest)};
-tcp_module([{tcp_module, Module} | T], Address, _Found, Rest) ->
-    tcp_module(T, Address, Module, Rest);
-tcp_module([inet | T], Address, Found, Rest) -> tcp_module(T, Address, default(Found, inet_tcp), Rest);
-tcp_module([inet6 | T], Address, Found, Rest) -> tcp_module(T, Address, default(Found, inet6_tcp), Rest);
-tcp_module([local | T], Address, Found, Rest) -> tcp_module(T, Address, default(Found, local_tcp), Rest);
-tcp_module([{Key, A} = Option | T], Address, Found, Rest) when Key =:= ip; Key =:= ifaddr ->
-    case module_of(A) of
-        inet_tcp -> tcp_module(T, Address, Found, [Option | Rest]);
-        Module -> tcp_module(T, Address, default(Found, Module), [Option | Rest])
-    end;
-tcp_module([Option | T], Address, Found, Rest) ->
-    tcp_module(T, Address, Found, [Option | Rest]).
+tcp_module([], Hint, Module, Family, Rest) ->
+    Chosen = case {Module, Family} of
+        {undefined, undefined} -> module_of(Hint);
+        {undefined, _} -> Family;
+        _ -> Module
+    end,
+    {Chosen, lists:reverse(Rest)};
+tcp_module([{tcp_module, M} | T], Hint, _Module, Family, Rest) ->
+    tcp_module(T, Hint, M, Family, Rest);
+tcp_module([inet | T], Hint, Module, Family, Rest) -> tcp_module(T, Hint, Module, first(Family, inet_tcp), Rest);
+tcp_module([inet6 | T], Hint, Module, Family, Rest) -> tcp_module(T, Hint, Module, first(Family, inet6_tcp), Rest);
+tcp_module([local | T], Hint, Module, Family, Rest) -> tcp_module(T, Hint, Module, first(Family, local_tcp), Rest);
+tcp_module([{Key, A} = Option | T], _Hint, Module, Family, Rest) when Key =:= ip; Key =:= ifaddr ->
+    tcp_module(T, A, Module, Family, [Option | Rest]);
+tcp_module([Option | T], Hint, Module, Family, Rest) ->
+    tcp_module(T, Hint, Module, Family, [Option | Rest]).
 
-default(undefined, Module) -> Module;
-default(Found, _) -> Found.
+first(undefined, Module) -> Module;
+first(Found, _) -> Found.
 
 module_of(Address) when is_tuple(Address), tuple_size(Address) =:= 8 -> inet6_tcp;
 module_of({local, _}) -> local_tcp;

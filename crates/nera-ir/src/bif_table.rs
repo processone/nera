@@ -490,7 +490,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "nera_inet", function: "getopt", arity: 2, ffi_symbol: Some("nera_rt_inet_getopt"), param_names: None, spec: Some("-spec getopt(Arg1, Arg2) -> term().") },
     BifEntry { module: "nera_inet", function: "stat", arity: 2, ffi_symbol: Some("nera_rt_inet_stat"), param_names: None, spec: Some("-spec stat(Arg1, Arg2) -> term().") },
     BifEntry { module: "nera_inet", function: "resolve", arity: 1, ffi_symbol: Some("nera_rt_inet_resolve"), param_names: None, spec: Some("-spec resolve(Arg1) -> term().") },
-    BifEntry { module: "nera_inet", function: "service", arity: 1, ffi_symbol: Some("nera_rt_inet_service"), param_names: None, spec: Some("-spec service(Arg1) -> term().") },
+    BifEntry { module: "nera_inet", function: "service", arity: 2, ffi_symbol: Some("nera_rt_inet_service"), param_names: None, spec: Some("-spec service(Arg1, Arg2) -> term().") },
     BifEntry { module: "nera_inet", function: "hostname", arity: 0, ffi_symbol: Some("nera_rt_inet_hostname"), param_names: None, spec: Some("-spec hostname() -> term().") },
     BifEntry { module: "nera_inet", function: "ifaddrs", arity: 0, ffi_symbol: Some("nera_rt_inet_ifaddrs"), param_names: None, spec: Some("-spec ifaddrs() -> term().") },
     // nera_udp: datagram primitives behind erlang/stdlib/gen_udp.erl.

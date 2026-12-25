@@ -50,7 +50,7 @@ fn is_a_directory() -> io::Error {
 }
 
 /// A raw file belongs to the process that opened it; any other caller finds
-/// no such file, as on BEAM.
+/// no such file. Nera enforces this on purpose; BEAM's raw files do not.
 fn with_file<R>(handle: u64, caller: ProcessId, f: impl FnOnce(&mut File) -> io::Result<R>) -> io::Result<R> {
     let open = file_handle::get(handle).filter(|open| open.owner == caller).ok_or_else(bad_fd)?;
     let mut file = open.file.lock();
@@ -96,6 +96,28 @@ fn positional<R>(file: &mut File, f: impl FnOnce(&File) -> io::Result<R>) -> io:
 #[cfg(not(windows))]
 fn positional<R>(file: &mut File, f: impl FnOnce(&File) -> io::Result<R>) -> io::Result<R> {
     f(file)
+}
+
+/// Bytes the read buffer grows by per step; a count larger than the file must
+/// not size the buffer, only the data actually read does.
+const READ_STEP: usize = 1 << 20;
+
+/// Reads up to `count` bytes at `at`, growing the buffer as data arrives so
+/// that an oversized count over a short file allocates only what it reads.
+fn read_at_most(file: &File, count: usize, at: u64) -> io::Result<Vec<u8>> {
+    let mut data: Vec<u8> = Vec::new();
+    while data.len() < count {
+        let step = (count - data.len()).min(READ_STEP);
+        let start = data.len();
+        data.try_reserve(step).map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+        data.resize(start + step, 0);
+        let n = read_at(file, &mut data[start..], at + start as u64)?;
+        data.truncate(start + n);
+        if n == 0 {
+            break;
+        }
+    }
+    Ok(data)
 }
 
 fn read_up_to(file: &mut File, count: usize) -> io::Result<Vec<u8>> {
@@ -204,16 +226,7 @@ pub unsafe extern "C" fn nera_rt_file_pread(ctx: *mut ProcessContext, handle: u6
     let caller = (*ctx).pid;
     run(ctx, move || {
         let data = with_file(handle, caller, |file| {
-            let mut data = vec![0; count];
-            let mut filled = 0;
-            while filled < count {
-                match positional(file, |file| read_at(file, &mut data[filled..], position + filled as u64))? {
-                    0 => break,
-                    n => filled += n,
-                }
-            }
-            data.truncate(filled);
-            Ok(data)
+            positional(file, |file| read_at_most(file, count, position))
         })?;
         Ok(if data.is_empty() && count > 0 { IoValue::atom("eof") } else { bytes(data) })
     })
@@ -641,4 +654,35 @@ fn local_offset(posix: i64) -> i64 {
 #[cfg(not(unix))]
 fn local_offset(_posix: i64) -> i64 {
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn short_file(len: usize) -> File {
+        let path = std::env::temp_dir().join(format!("nera-pread-{}-{len}", std::process::id()));
+        let mut file = File::create(&path).unwrap();
+        file.write_all(&vec![7u8; len]).unwrap();
+        drop(file);
+        let file = File::open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        file
+    }
+
+    // Intent: a pread count far beyond the file must not size the buffer (review
+    // finding pread-eager-allocation); an eager `vec![0; count]` aborts here.
+    #[test]
+    fn oversized_count_reads_only_the_file() {
+        let file = short_file(10);
+        assert_eq!(read_at_most(&file, usize::MAX / 2, 4).unwrap(), vec![7u8; 6]);
+        assert!(read_at_most(&file, usize::MAX / 2, 100).unwrap().is_empty());
+    }
+
+    #[test]
+    fn reads_across_steps() {
+        let file = short_file(READ_STEP + 5);
+        assert_eq!(read_at_most(&file, READ_STEP + 100, 1).unwrap().len(), READ_STEP + 4);
+    }
 }
