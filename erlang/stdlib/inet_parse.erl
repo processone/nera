@@ -110,7 +110,15 @@ ipv4_from_parts(_) ->
 %% ipv6_address(String): colon-hex groups with one "::", an optional trailing
 %% strict dotted quad and an optional %zone suffix, which is dropped.
 ipv6_address(Cs) ->
-    ipv6strict_address(Cs).
+    case ipv6strict_address(Cs) of
+        {ok, _} = Ok -> Ok;
+        {error, _} = Error ->
+            %% IPv4 text maps into ::ffff:0:0/96.
+            case ipv4_address(Cs) of
+                {ok, {A, B, C, D}} -> {ok, {0, 0, 0, 0, 0, 16#ffff, A * 256 + B, C * 256 + D}};
+                {error, _} -> Error
+            end
+    end.
 
 ipv6strict_address(Cs) when is_list(Cs) ->
     case split_zone(Cs, []) of
@@ -126,7 +134,7 @@ ipv6strict_address(Cs) when is_list(Cs) ->
 ipv6strict_address(_) ->
     {error, einval}.
 
-split_zone([$% | Zone], Acc) when Zone =/= [], Acc =/= [] ->
+split_zone([$% | Zone], Acc) when Acc =/= [] ->
     {ok, lists:reverse(Acc), Zone};
 split_zone([$% | _], _) -> {ok, "%", bad};
 split_zone([C | Rest], Acc) -> split_zone(Rest, [C | Acc]);

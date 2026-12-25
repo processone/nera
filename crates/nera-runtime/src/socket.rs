@@ -162,7 +162,9 @@ impl SocketStats {
     }
 }
 
-/// Counts bytes a reader took from the socket; the socket may already be gone.
+/// Counts bytes taken from the OS by a reader that has no entry in hand; the
+/// socket may already be gone. Bytes served from the retained buffer were
+/// counted when they were first read.
 pub(crate) fn count_received(handle: SocketHandle, n: usize) {
     if let Some(entry) = get_entry(handle) {
         entry.stats.received(n);
@@ -656,10 +658,9 @@ fn recv_into_with_packet(
     dest: &mut [u8],
     packet: PacketMode,
 ) -> io::Result<usize> {
-    let stream = get_stream(handle)?;
+    let (entry, stream) = get_stream_entry(handle)?;
     let buffered = consume_recv_buffer(handle, dest, packet);
     if buffered > 0 {
-        count_received(handle, buffered);
         return Ok(buffered);
     }
     #[cfg(mio_supported)]
@@ -673,7 +674,7 @@ fn recv_into_with_packet(
         (&*stream).read(dest)
     };
     if let Ok(n) = read {
-        count_received(handle, n);
+        entry.stats.received(n);
     }
     read
 }
@@ -685,13 +686,13 @@ pub(crate) fn drive_send(
     path: tcp::WritePath,
 ) -> Option<crate::process::IoResult> {
     use std::io::Write;
-    let stream = match get_stream(handle) {
-        Ok(stream) => stream,
+    let (entry, stream) = match get_stream_entry(handle) {
+        Ok(found) => found,
         Err(error) => return Some(crate::process::IoResult::Err(error)),
     };
     tcp::write_progress(data, offset, path, |data| {
         let written = (&*stream).write(data);
-        if let (Ok(n), Some(entry)) = (&written, get_entry(handle)) {
+        if let Ok(n) = &written {
             entry.stats.sent(*n);
         }
         written
@@ -803,6 +804,19 @@ pub(crate) fn accept_error(error: io::Error) -> crate::process::IoResult {
 /// Get an `Arc` clone of a stream socket for I/O without holding the
 /// registry lock.  Returns `NotFound` if the handle is absent or is a
 /// listener.
+/// The stream with its entry, for readers and writers that also count traffic.
+pub(crate) fn get_stream_entry(stream_handle: SocketHandle) -> io::Result<(Arc<SocketEntry>, Arc<TcpStream>)> {
+    let entry = get_entry(stream_handle)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not a stream"))?;
+    match &entry.socket {
+        Socket::Stream(s) => {
+            let stream = Arc::clone(s);
+            Ok((entry, stream))
+        }
+        _ => Err(io::Error::new(io::ErrorKind::NotFound, "not a stream")),
+    }
+}
+
 pub(crate) fn get_stream(stream_handle: SocketHandle) -> io::Result<Arc<TcpStream>> {
     let entry = get_entry(stream_handle)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not a stream"))?;
@@ -882,6 +896,7 @@ pub(crate) fn consume_exact_fd(
     dest: &mut [u8],
 ) -> io::Result<()> {
     let mut offset = consume_recv_buffer(handle, dest, PacketMode::Raw);
+    let retained = offset;
     while offset < dest.len() {
         let n = unsafe {
             libc::recv(
@@ -902,7 +917,7 @@ pub(crate) fn consume_exact_fd(
         }
         offset += n as usize;
     }
-    count_received(handle, offset);
+    count_received(handle, offset - retained);
     Ok(())
 }
 
@@ -1038,6 +1053,17 @@ pub const DEFAULT_LISTEN_BACKLOG: i32 = 128;
 /// own maximum, such as `net.core.somaxconn` on Linux or `kern.ipc.somaxconn`
 /// on macOS.
 pub fn listen(ip: std::net::Ipv4Addr, port: u16, backlog: i32) -> io::Result<SocketHandle> {
+    listen_with(ip, port, backlog, &[])
+}
+
+/// As [`listen`], applying the caller's kernel options before the bind, where
+/// `reuseaddr` and the buffer sizes must be set to take effect.
+pub fn listen_with(
+    ip: std::net::Ipv4Addr,
+    port: u16,
+    backlog: i32,
+    options: &[(KernelOption, i64)],
+) -> io::Result<SocketHandle> {
     use socket2::{Domain, Protocol, Type};
     let socket = socket2::Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
     // As std's bind does: Berkeley stacks then rebind a port with closed
@@ -1045,6 +1071,8 @@ pub fn listen(ip: std::net::Ipv4Addr, port: u16, backlog: i32) -> io::Result<Soc
     // let another socket take over a port in use.
     #[cfg(not(windows))]
     socket.set_reuse_address(true)?;
+    let bare = socket2::SockRef::from(&socket);
+    options.iter().try_for_each(|(option, value)| apply_option(&bare, *option, *value))?;
     socket.bind(&std::net::SocketAddr::from((ip, port)).into())?;
     socket.listen(backlog)?;
     let listener = std::net::TcpListener::from(socket);
@@ -1158,14 +1186,8 @@ pub fn kernel_option(handle: SocketHandle, option: KernelOption) -> io::Result<(
     })
 }
 
-/// Sets the options `inet:setopts` accepts for the kernel. Each is applied
-/// to streams and listeners alike; an option the platform lacks fails.
-pub fn set_kernel_option(handle: SocketHandle, option: KernelOption, value: i64) -> io::Result<()> {
-    let entry = get_entry(handle).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    let sock: socket2::SockRef<'_> = match &entry.socket {
-        Socket::Stream(s) => socket2::SockRef::from(&**s),
-        Socket::Listener(l) => socket2::SockRef::from(&**l),
-    };
+/// Applies one kernel option to a socket, open or not yet bound.
+fn apply_option(sock: &socket2::SockRef<'_>, option: KernelOption, value: i64) -> io::Result<()> {
     match option {
         KernelOption::NoDelay => sock.set_tcp_nodelay(value != 0),
         KernelOption::KeepAlive => sock.set_keepalive(value != 0),
@@ -1180,6 +1202,17 @@ pub fn set_kernel_option(handle: SocketHandle, option: KernelOption, value: i64)
             sock.set_linger((value >= 0).then(|| std::time::Duration::from_secs(value as u64)))
         }
     }
+}
+
+/// Sets the options `inet:setopts` accepts for the kernel on a registered
+/// socket, stopping at the first the system refuses.
+pub fn set_kernel_options(handle: SocketHandle, options: &[(KernelOption, i64)]) -> io::Result<()> {
+    let entry = get_entry(handle).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let sock: socket2::SockRef<'_> = match &entry.socket {
+        Socket::Stream(s) => socket2::SockRef::from(&**s),
+        Socket::Listener(l) => socket2::SockRef::from(&**l),
+    };
+    options.iter().try_for_each(|(option, value)| apply_option(&sock, *option, *value))
 }
 
 /// Get the local address of a listener. Useful for tests.

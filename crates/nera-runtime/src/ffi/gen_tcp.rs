@@ -94,10 +94,7 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_listen(
     let (Ok(ip), Ok(backlog)) = (opts.bind_ip, opts.backlog) else {
         return raise_badarg(ctx);
     };
-    let opened = crate::socket::listen(ip, port, backlog);
-    if let Ok(handle) = &opened {
-        apply_kernel_options(*handle, &opts.kernel);
-    }
+    let opened = crate::socket::listen_with(ip, port, backlog, &opts.kernel);
     let result = socket_opened(opened, context_pid(ctx), opts.packet);
     direct_result(ctx, result)
 }
@@ -344,14 +341,6 @@ pub(super) fn kernel_option_named(name: &str) -> Option<KernelOption> {
     })
 }
 
-/// Applies the kernel options a caller asked for. Like the options this
-/// runtime does not model, one the platform refuses is not an error.
-fn apply_kernel_options(handle: crate::socket::SocketHandle, kernel: &[(KernelOption, i64)]) {
-    for (option, value) in kernel {
-        let _ = crate::socket::set_kernel_option(handle, *option, *value);
-    }
-}
-
 /// # Safety
 /// The input list and its elements must be live and unmoved by GC during the parse.
 unsafe fn parse_socket_opts(opts_term: ErlTerm) -> SocketOptions {
@@ -487,10 +476,12 @@ unsafe fn connect_with_timeout(
     let SocketOptions { packet: packet_mode, kernel, .. } = parse_socket_opts(ErlTerm(opts_term));
 
     submit_io_and_wait(ctx, Box::new(move || {
-        let opened = crate::socket::connect_within(&addr_str, port, timeout);
-        if let Ok(handle) = &opened {
-            apply_kernel_options(*handle, &kernel);
-        }
+        let opened = crate::socket::connect_within(&addr_str, port, timeout).and_then(|handle| {
+            crate::socket::set_kernel_options(handle, &kernel).inspect_err(|_| {
+                crate::socket::remove(handle);
+            })?;
+            Ok(handle)
+        });
         socket_opened(opened, self_pid, packet_mode)
     }))
 }
@@ -645,7 +636,9 @@ pub unsafe extern "C" fn nera_rt_inet_setopts(
     };
 
     let SocketOptions { active, packet, kernel, .. } = parse_socket_opts(ErlTerm(opts_term));
-    apply_kernel_options(handle, &kernel);
+    if let Err(error) = crate::socket::set_kernel_options(handle, &kernel) {
+        return socket_error(ctx, io_error_to_atom_id(&error));
+    }
 
     #[cfg(windows)]
     {

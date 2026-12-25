@@ -35,5 +35,7 @@ test() ->
     {error, {_, erl_parse, _}} = file:consult("fc_nodot.config"),
     ok = file:write_file("fc_empty.config", <<"  % nothing\n">>),
     {ok, []} = file:consult("fc_empty.config"),
+    ok = file:write_file("fc_lit.config", <<"[36#zz, 2#101, \"é\", $é, 'é'].\n"/utf8>>),
+    {ok, [[1295, 5, [233], 233, 'é']]} = file:consult("fc_lit.config"),
     io:format("file_consult_ok~n"),
     ok.

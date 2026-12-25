@@ -13,6 +13,7 @@ test() ->
     reads(F),
     appends(F),
     errors(F),
+    crlf(F),
     ok = file:delete(F),
     io:format("file_handles_ok~n"),
     ok.
@@ -100,3 +101,13 @@ errors(F) ->
     {error, einval} = file:position(Fd, cur),
     {error, einval} = file:read(Fd, 1),
     {error, eisdir} = file:open(".", [read, raw]).
+
+%% read_line turns a CRLF line end into LF.
+crlf(F) ->
+    ok = file:write_file(F, <<"one\r\ntwo\r\nthree">>),
+    {ok, Fd} = file:open(F, [read, binary]),
+    {ok, <<"one\n">>} = file:read_line(Fd),
+    {ok, <<"two\n">>} = file:read_line(Fd),
+    {ok, <<"three">>} = file:read_line(Fd),
+    ok = file:close(Fd),
+    ok = file:write_file(F, <<"hello\nworld\nlast">>).

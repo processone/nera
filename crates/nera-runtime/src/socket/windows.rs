@@ -206,7 +206,7 @@ pub(crate) fn set_options(
                 continue;
             };
             let result = std::mem::replace(&mut readiness, Ok(false))
-                .and_then(|ready| read_active_chunk(stream, &mut opts, ready));
+                .and_then(|ready| read_active_chunk(stream, &mut opts, ready, &entry.stats));
             match result {
                 Ok(ActiveRead::Wait) => {
                     // Readiness does not own bytes. Release both locks while
@@ -251,6 +251,7 @@ fn read_active_chunk(
     stream: &TcpStream,
     opts: &mut SocketOpts,
     ready: bool,
+    stats: &super::SocketStats,
 ) -> io::Result<ActiveRead> {
     let mut chunk = [0; 4096];
     let amount = if opts.packet == PacketMode::Line {
@@ -265,7 +266,11 @@ fn read_active_chunk(
     } else if ready {
         match read_chunk(stream, Some(Instant::now()), chunk, || false) {
             Err(e) if e.kind() == io::ErrorKind::TimedOut => return Ok(ActiveRead::Wait),
-            result => result?,
+            result => {
+                let n = result?;
+                stats.received(n);
+                n
+            }
         }
     } else {
         return Ok(ActiveRead::Wait);

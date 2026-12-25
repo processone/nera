@@ -32,9 +32,42 @@ pub(crate) fn get(handle: u64) -> Option<Arc<OpenFile>> {
     FILES.lock().get(&handle).cloned()
 }
 
-pub(crate) fn close(handle: u64) -> bool {
-    FILES.lock().remove(&handle).is_some()
+/// Only the owner may close a raw file.
+pub(crate) fn close(handle: u64, caller: ProcessId) -> bool {
+    let mut files = FILES.lock();
+    if files.get(&handle).is_some_and(|open| open.owner == caller) {
+        files.remove(&handle);
+        return true;
+    }
+    false
 }
+
+/// A file opened on the I/O pool, not yet handed to its process. It is
+/// registered only when the completion reaches the process, so a process
+/// that exited while the open ran never gets a descriptor it cannot close:
+/// the last clone dropped unpublished closes the file.
+#[derive(Clone, Debug)]
+pub struct Unpublished(Arc<(ProcessId, Mutex<Option<File>>)>);
+
+impl Unpublished {
+    pub fn new(file: File, owner: ProcessId) -> Self {
+        Self(Arc::new((owner, Mutex::new(Some(file)))))
+    }
+
+    /// The handle, or `None` if this was published already.
+    pub fn publish(&self) -> Option<u64> {
+        let file = self.0 .1.lock().take()?;
+        Some(register(file, self.0 .0))
+    }
+}
+
+impl PartialEq for Unpublished {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Unpublished {}
 
 pub(crate) fn close_all_for_pid(pid: ProcessId) {
     FILES.lock().retain(|_, open| open.owner != pid);
@@ -53,13 +86,19 @@ mod tests {
         let owner = ProcessId::new(7_001);
         let first = register(open("a"), owner);
         let second = register(open("b"), ProcessId::new(7_002));
-        assert!(close(first));
-        assert!(!close(first));
+        assert!(close(first, owner));
+        assert!(!close(first, owner));
         let third = register(open("c"), owner);
         assert!(third > second && third > first);
         close_all_for_pid(owner);
         assert!(get(third).is_none());
         assert!(get(second).is_some());
-        assert!(close(second));
+        let pending = Unpublished::new(open("d"), owner);
+        let kept = pending.clone();
+        let published = kept.publish().expect("first publish");
+        assert!(get(published).is_some() && pending.publish().is_none());
+        drop(Unpublished::new(open("e"), owner));
+        assert!(!close(second, owner), "only the owner may close");
+        assert!(close(second, ProcessId::new(7_002)));
     }
 }

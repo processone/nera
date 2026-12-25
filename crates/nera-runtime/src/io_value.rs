@@ -20,6 +20,8 @@ pub enum IoValue {
     Text(String),
     Tuple(Vec<IoValue>),
     List(Vec<IoValue>),
+    /// A file opened on the pool; it gets its handle when it reaches the process.
+    Opened(crate::file_handle::Unpublished),
 }
 
 impl IoValue {
@@ -71,6 +73,11 @@ impl IoValue {
                 let terms: Vec<ErlTerm> = items.into_iter().map(|item| item.into_term(heap)).collect();
                 heap.alloc_list_from_slice(&terms)
             }
+            // A second delivery of the same completion finds the file gone.
+            Self::Opened(file) => match file.publish() {
+                Some(handle) => Self::ok(Self::Int(handle as i64)).into_term(heap),
+                None => Self::error("einval").into_term(heap),
+            },
         }
     }
 }

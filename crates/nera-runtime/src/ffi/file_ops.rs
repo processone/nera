@@ -16,7 +16,7 @@ use super::file_io::term_to_filename;
 use super::helpers::*;
 use crate::file_handle;
 use crate::io_value::IoValue;
-use crate::process::{IoResult, ProcessContext};
+use crate::process::{IoResult, ProcessContext, ProcessId};
 use crate::term::ErlTerm;
 
 pub(crate) const OPEN_READ: i64 = 1;
@@ -49,14 +49,53 @@ fn is_a_directory() -> io::Error {
     return io::Error::new(io::ErrorKind::IsADirectory, "is a directory");
 }
 
-fn with_file<R>(handle: u64, f: impl FnOnce(&mut File) -> io::Result<R>) -> io::Result<R> {
-    let open = file_handle::get(handle).ok_or_else(bad_fd)?;
+/// A raw file belongs to the process that opened it; any other caller finds
+/// no such file, as on BEAM.
+fn with_file<R>(handle: u64, caller: ProcessId, f: impl FnOnce(&mut File) -> io::Result<R>) -> io::Result<R> {
+    let open = file_handle::get(handle).filter(|open| open.owner == caller).ok_or_else(bad_fd)?;
     let mut file = open.file.lock();
     f(&mut file)
 }
 
 fn bytes(data: Vec<u8>) -> IoValue {
     IoValue::ok(IoValue::Bytes(data))
+}
+
+/// Reads or writes at an offset without using the file's position, so an
+/// append-mode file still writes where it was told (Linux appends regardless,
+/// as `pwrite(2)` documents and BEAM inherits).
+#[cfg(unix)]
+fn read_at(file: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
+    std::os::unix::fs::FileExt::read_at(file, buf, at)
+}
+
+#[cfg(unix)]
+fn write_at(file: &File, buf: &[u8], at: u64) -> io::Result<usize> {
+    std::os::unix::fs::FileExt::write_at(file, buf, at)
+}
+
+#[cfg(windows)]
+fn read_at(file: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
+    std::os::windows::fs::FileExt::seek_read(file, buf, at)
+}
+
+#[cfg(windows)]
+fn write_at(file: &File, buf: &[u8], at: u64) -> io::Result<usize> {
+    std::os::windows::fs::FileExt::seek_write(file, buf, at)
+}
+
+/// Windows' positional calls move the file pointer; put it back there.
+#[cfg(windows)]
+fn positional<R>(file: &mut File, f: impl FnOnce(&File) -> io::Result<R>) -> io::Result<R> {
+    let before = file.stream_position()?;
+    let result = f(file);
+    file.seek(SeekFrom::Start(before))?;
+    result
+}
+
+#[cfg(not(windows))]
+fn positional<R>(file: &mut File, f: impl FnOnce(&File) -> io::Result<R>) -> io::Result<R> {
+    f(file)
 }
 
 fn read_up_to(file: &mut File, count: usize) -> io::Result<Vec<u8>> {
@@ -90,7 +129,7 @@ pub unsafe extern "C" fn nera_rt_file_open(ctx: *mut ProcessContext, path: u64, 
         if file.metadata()?.is_dir() {
             return Err(is_a_directory());
         }
-        Ok(IoValue::ok(IoValue::Int(file_handle::register(file, owner) as i64)))
+        Ok(IoValue::Opened(file_handle::Unpublished::new(file, owner)))
     })
 }
 
@@ -98,7 +137,7 @@ pub unsafe extern "C" fn nera_rt_file_open(ctx: *mut ProcessContext, path: u64, 
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_file_close(ctx: *mut ProcessContext, handle: u64) -> u64 {
     let Some(handle) = handle_arg(handle) else { return raise_badarg(ctx) };
-    let closed = file_handle::close(handle);
+    let closed = file_handle::close(handle, (*ctx).pid);
     with_ctx_heap(ctx, |heap| {
         let value = if closed { IoValue::ok_atom() } else { IoValue::error("einval") };
         value.into_term(heap).0
@@ -111,8 +150,9 @@ pub unsafe extern "C" fn nera_rt_file_read(ctx: *mut ProcessContext, handle: u64
     let (Some(handle), Some(count)) = (handle_arg(handle), int_arg(count).and_then(|n| usize::try_from(n).ok())) else {
         return raise_badarg(ctx);
     };
+    let caller = (*ctx).pid;
     run(ctx, move || {
-        let data = with_file(handle, |file| read_up_to(file, count))?;
+        let data = with_file(handle, caller, |file| read_up_to(file, count))?;
         Ok(if data.is_empty() && count > 0 { IoValue::atom("eof") } else { bytes(data) })
     })
 }
@@ -124,8 +164,9 @@ pub unsafe extern "C" fn nera_rt_file_read(ctx: *mut ProcessContext, handle: u64
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_file_read_line(ctx: *mut ProcessContext, handle: u64) -> u64 {
     let Some(handle) = handle_arg(handle) else { return raise_badarg(ctx) };
+    let caller = (*ctx).pid;
     run(ctx, move || {
-        let line = with_file(handle, |file| {
+        let line = with_file(handle, caller, |file| {
             let mut line = Vec::new();
             loop {
                 let block = read_up_to(file, 4096)?;
@@ -133,6 +174,10 @@ pub unsafe extern "C" fn nera_rt_file_read_line(ctx: *mut ProcessContext, handle
                     Some(end) => {
                         line.extend_from_slice(&block[..=end]);
                         file.seek(SeekFrom::Current(-((block.len() - end - 1) as i64)))?;
+                        // A CR that ended the previous block is already in `line`.
+                        if line.len() >= 2 && line[line.len() - 2] == b'\r' {
+                            line.remove(line.len() - 2);
+                        }
                         return Ok(line);
                     }
                     None => line.extend_from_slice(&block),
@@ -156,13 +201,19 @@ pub unsafe extern "C" fn nera_rt_file_pread(ctx: *mut ProcessContext, handle: u6
     ) else {
         return raise_badarg(ctx);
     };
+    let caller = (*ctx).pid;
     run(ctx, move || {
-        let data = with_file(handle, |file| {
-            let before = file.stream_position()?;
-            file.seek(SeekFrom::Start(position))?;
-            let data = read_up_to(file, count);
-            file.seek(SeekFrom::Start(before))?;
-            data
+        let data = with_file(handle, caller, |file| {
+            let mut data = vec![0; count];
+            let mut filled = 0;
+            while filled < count {
+                match positional(file, |file| read_at(file, &mut data[filled..], position + filled as u64))? {
+                    0 => break,
+                    n => filled += n,
+                }
+            }
+            data.truncate(filled);
+            Ok(data)
         })?;
         Ok(if data.is_empty() && count > 0 { IoValue::atom("eof") } else { bytes(data) })
     })
@@ -174,8 +225,9 @@ pub unsafe extern "C" fn nera_rt_file_write(ctx: *mut ProcessContext, handle: u6
     let (Some(handle), Some(data)) = (handle_arg(handle), iodata_to_bytes(ErlTerm(data))) else {
         return raise_badarg(ctx);
     };
+    let caller = (*ctx).pid;
     run(ctx, move || {
-        with_file(handle, |file| file.write_all(&data))?;
+        with_file(handle, caller, |file| file.write_all(&data))?;
         Ok(IoValue::ok_atom())
     })
 }
@@ -190,13 +242,17 @@ pub unsafe extern "C" fn nera_rt_file_pwrite(ctx: *mut ProcessContext, handle: u
     ) else {
         return raise_badarg(ctx);
     };
+    let caller = (*ctx).pid;
     run(ctx, move || {
-        with_file(handle, |file| {
-            let before = file.stream_position()?;
-            file.seek(SeekFrom::Start(position))?;
-            let written = file.write_all(&data);
-            file.seek(SeekFrom::Start(before))?;
-            written
+        with_file(handle, caller, |file| {
+            let mut done = 0;
+            while done < data.len() {
+                match positional(file, |file| write_at(file, &data[done..], position + done as u64))? {
+                    0 => return Err(io::ErrorKind::WriteZero.into()),
+                    n => done += n,
+                }
+            }
+            Ok(())
         })?;
         Ok(IoValue::ok_atom())
     })
@@ -209,13 +265,14 @@ pub unsafe extern "C" fn nera_rt_file_position(ctx: *mut ProcessContext, handle:
     let (Some(handle), Some(whence), Some(offset)) = (handle_arg(handle), int_arg(whence), int_arg(offset)) else {
         return raise_badarg(ctx);
     };
+    let caller = (*ctx).pid;
     run(ctx, move || {
         let target = match whence {
             0 => SeekFrom::Start(u64::try_from(offset).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?),
             1 => SeekFrom::Current(offset),
             _ => SeekFrom::End(offset),
         };
-        let position = with_file(handle, |file| file.seek(target))?;
+        let position = with_file(handle, caller, |file| file.seek(target))?;
         Ok(IoValue::ok(IoValue::Int(position as i64)))
     })
 }
@@ -224,8 +281,9 @@ pub unsafe extern "C" fn nera_rt_file_position(ctx: *mut ProcessContext, handle:
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_file_truncate(ctx: *mut ProcessContext, handle: u64) -> u64 {
     let Some(handle) = handle_arg(handle) else { return raise_badarg(ctx) };
+    let caller = (*ctx).pid;
     run(ctx, move || {
-        with_file(handle, |file| {
+        with_file(handle, caller, |file| {
             let position = file.stream_position()?;
             file.set_len(position)
         })?;
@@ -238,8 +296,9 @@ pub unsafe extern "C" fn nera_rt_file_truncate(ctx: *mut ProcessContext, handle:
 pub unsafe extern "C" fn nera_rt_file_sync(ctx: *mut ProcessContext, handle: u64, data_only: u64) -> u64 {
     let Some(handle) = handle_arg(handle) else { return raise_badarg(ctx) };
     let data_only = ErlTerm(data_only) == ErlTerm::atom(crate::atom_table::ATOM_TRUE);
+    let caller = (*ctx).pid;
     run(ctx, move || {
-        with_file(handle, |file| if data_only { file.sync_data() } else { file.sync_all() })?;
+        with_file(handle, caller, |file| if data_only { file.sync_data() } else { file.sync_all() })?;
         Ok(IoValue::ok_atom())
     })
 }
@@ -376,19 +435,48 @@ pub unsafe extern "C" fn nera_rt_file_set_info(ctx: *mut ProcessContext, path: u
             set_mode(&path, mode)?;
         }
         if atime.is_some() || mtime.is_some() {
-            let file = File::open(&path)?;
-            let at = |secs: i64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs.max(0) as u64);
-            let mut times = std::fs::FileTimes::new();
-            if let Some(secs) = atime {
-                times = times.set_accessed(at(secs));
-            }
-            if let Some(secs) = mtime {
-                times = times.set_modified(at(secs));
-            }
-            file.set_times(times)?;
+            set_times(&path, atime, mtime)?;
         }
         Ok(IoValue::ok_atom())
     })
+}
+
+/// Sets access and modification times (POSIX seconds) without needing read
+/// access to the file's data, so a mode-0 file can still be touched.
+#[cfg(unix)]
+fn set_times(path: &str, atime: Option<i64>, mtime: Option<i64>) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(Path::new(path).as_os_str().as_bytes())
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let spec = |secs: Option<i64>| match secs {
+        Some(secs) => libc::timespec { tv_sec: secs as libc::time_t, tv_nsec: 0 },
+        None => libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT },
+    };
+    let times = [spec(atime), spec(mtime)];
+    // SAFETY: c_path is NUL-terminated and times holds the two timespecs the call reads.
+    let status = unsafe { libc::utimensat(libc::AT_FDCWD, c_path.as_ptr(), times.as_ptr(), 0) };
+    if status == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// FILE_WRITE_ATTRIBUTES alone, with backup semantics so a directory opens too.
+#[cfg(windows)]
+fn set_times(path: &str, atime: Option<i64>, mtime: Option<i64>) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let file = OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let at = |secs: i64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs.max(0) as u64);
+    let mut times = std::fs::FileTimes::new();
+    if let Some(secs) = atime {
+        times = times.set_accessed(at(secs));
+    }
+    if let Some(secs) = mtime {
+        times = times.set_modified(at(secs));
+    }
+    file.set_times(times)
 }
 
 fn global_atom_table_intern(name: &str) -> u32 {
@@ -412,8 +500,16 @@ fn set_mode(path: &str, mode: i64) -> io::Result<()> {
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_file_set_owner(ctx: *mut ProcessContext, path: u64, uid: u64, gid: u64) -> u64 {
     let Some(path) = term_to_filename(ErlTerm(path)) else { return raise_badarg(ctx) };
-    let id = |term: u64| ErlTerm(term).as_small_int().and_then(|n| u32::try_from(n).ok());
-    let (uid, gid) = (id(uid), id(gid));
+    // `undefined` leaves an id alone; any other value must be a usable id, and
+    // u32::MAX is chown's own "unchanged" marker.
+    let id = |term: u64| match ErlTerm(term).as_small_int() {
+        Some(n) => u32::try_from(n).ok().filter(|id| *id != u32::MAX).map(Some).ok_or(()),
+        None if ErlTerm(term) == ErlTerm::atom(global_atom_table_intern("undefined")) => Ok(None),
+        None => Err(()),
+    };
+    let (Ok(uid), Ok(gid)) = (id(uid), id(gid)) else {
+        return raise_badarg(ctx);
+    };
     run(ctx, move || {
         set_owner(&path, uid, gid)?;
         Ok(IoValue::ok_atom())
@@ -511,15 +607,6 @@ pub unsafe extern "C" fn nera_rt_file_rename(ctx: *mut ProcessContext, from: u64
         std::fs::rename(&from, &to)?;
         Ok(IoValue::ok_atom())
     })
-}
-
-/// `nera_file:copy(From, To)` -> `{ok, BytesCopied} | {error, Posix}`
-#[no_mangle]
-pub unsafe extern "C" fn nera_rt_file_copy(ctx: *mut ProcessContext, from: u64, to: u64) -> u64 {
-    let (Some(from), Some(to)) = (term_to_filename(ErlTerm(from)), term_to_filename(ErlTerm(to))) else {
-        return raise_badarg(ctx);
-    };
-    run(ctx, move || Ok(IoValue::ok(IoValue::Int(std::fs::copy(&from, &to)? as i64))))
 }
 
 /// `nera_file:get_cwd()` -> `{ok, Dir} | {error, Posix}`

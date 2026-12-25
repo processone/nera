@@ -7,6 +7,7 @@
 -export([test/0]).
 
 test() ->
+    ok = unrecv_counts(),
     {ok, Host} = inet_res:getbyname("localhost", a),
     hostent = element(1, Host),
     "localhost" = element(2, Host),
@@ -24,3 +25,20 @@ test() ->
     ok = gen_tcp:close(L),
     io:format("inet_resolver_native_ok~n"),
     halt(0).
+
+%% Data pushed back with unrecv came from the system once; BEAM counts it a
+%% second time, Nera does not, so this expectation is native only.
+unrecv_counts() ->
+    {ok, L} = gen_tcp:listen(0, [{ip, {127, 0, 0, 1}}, {active, false}, binary]),
+    {ok, Port} = inet:port(L),
+    {ok, C} = gen_tcp:connect({127, 0, 0, 1}, Port, [{active, false}, binary]),
+    {ok, S} = gen_tcp:accept(L, 2000),
+    ok = gen_tcp:send(C, <<"abcdef">>),
+    {ok, <<"abc">>} = gen_tcp:recv(S, 3, 2000),
+    ok = gen_tcp:unrecv(S, <<"abc">>),
+    {ok, <<"abcdef">>} = gen_tcp:recv(S, 6, 2000),
+    {ok, [{recv_oct, 6}]} = inet:getstat(S, [recv_oct]),
+    ok = gen_tcp:close(C),
+    ok = gen_tcp:close(S),
+    ok = gen_tcp:close(L),
+    ok.

@@ -5,7 +5,7 @@
 -export([peername/1, sockname/1, getopts/2, getstat/1, getstat/2,
          getaddr/2, getaddrs/2, gethostname/0, getifaddrs/0, getfd/1,
          gethostbyname/1, gethostbyname/2, gethostbyname/3, format_error/1,
-         start_timer/1, stop_timer/1, timeout/1, tcp_module/2]).
+         start_timer/1, stop_timer/1, timeout/1, tcp_module/1, tcp_module/2]).
 -export([parse_address/1, parse_ipv4_address/1, parse_ipv4strict_address/1,
          parse_ipv6_address/1, parse_ipv6strict_address/1, parse_strict_address/1,
          ntoa/1, is_ipv4_address/1, is_ipv6_address/1]).
@@ -41,7 +41,7 @@ is_word(N) -> is_integer(N) andalso N >= 0 andalso N =< 65535.
 
 %% Sockets are small integers; the nera_inet primitives answer for them.
 
-peername({udp_socket, _, _}) -> {error, enotconn};
+peername({udp_socket, Handle, _}) -> nera_udp:peername(Handle);
 peername(Socket) -> nera_inet:peername(Socket).
 sockname({udp_socket, Handle, _}) -> nera_udp:sockname(Handle);
 sockname(Socket) -> nera_inet:sockname(Socket).
@@ -152,16 +152,20 @@ getaddr(Address, Family) ->
         {error, _} = Error -> Error
     end.
 
-getaddrs({_, _, _, _} = Address, inet) ->
-    case is_ipv4_address(Address) of
-        true -> {ok, [Address]};
-        false -> {error, einval}
+getaddrs({_, _, _, _} = Address, Family) ->
+    case {Family, is_ipv4_address(Address)} of
+        {inet, true} -> {ok, [Address]};
+        {inet, false} -> {error, einval};
+        _ -> {error, eafnosupport}
     end;
-getaddrs({_, _, _, _, _, _, _, _} = Address, inet6) ->
-    case is_ipv6_address(Address) of
-        true -> {ok, [Address]};
-        false -> {error, einval}
+getaddrs({_, _, _, _, _, _, _, _} = Address, Family) ->
+    case {Family, is_ipv6_address(Address)} of
+        {inet6, true} -> {ok, [Address]};
+        {inet6, false} -> {error, einval};
+        _ -> {error, eafnosupport}
     end;
+getaddrs(Address, _Family) when is_tuple(Address) ->
+    {error, einval};
 getaddrs(Address, Family) when is_list(Address); is_atom(Address) ->
     case lists:member(Family, [inet, inet6]) of
         false -> {error, einval};
@@ -211,5 +215,34 @@ timeout(Deadline) -> max(0, Deadline - erlang:monotonic_time(millisecond)).
 stop_timer(false) -> false;
 stop_timer(Deadline) -> timeout(Deadline).
 
-tcp_module(_Options, Address) when tuple_size(Address) =:= 8 -> inet6_tcp;
-tcp_module(_Options, _Address) -> inet_tcp.
+%% tcp_module(Options, Address) -> {Module, RemainingOptions}. The family
+%% options and {tcp_module, M} are consumed; an {ip, A} or {ifaddr, A} address
+%% selects its family, else the Address argument does.
+tcp_module(Options) -> tcp_module(Options, undefined).
+
+tcp_module(Options, Address) ->
+    tcp_module(Options, Address, undefined, []).
+
+tcp_module([], Address, Found, Rest) ->
+    {case Found of undefined -> module_of(Address); _ -> Found end, lists:reverse(Rest)};
+tcp_module([{tcp_module, Module} | T], Address, _Found, Rest) ->
+    tcp_module(T, Address, Module, Rest);
+tcp_module([inet | T], Address, Found, Rest) -> tcp_module(T, Address, default(Found, inet_tcp), Rest);
+tcp_module([inet6 | T], Address, Found, Rest) -> tcp_module(T, Address, default(Found, inet6_tcp), Rest);
+tcp_module([local | T], Address, Found, Rest) -> tcp_module(T, Address, default(Found, local_tcp), Rest);
+tcp_module([{Key, A} = Option | T], Address, Found, Rest) when Key =:= ip; Key =:= ifaddr ->
+    case module_of(A) of
+        inet_tcp -> tcp_module(T, Address, Found, [Option | Rest]);
+        Module -> tcp_module(T, Address, default(Found, Module), [Option | Rest])
+    end;
+tcp_module([Option | T], Address, Found, Rest) ->
+    tcp_module(T, Address, Found, [Option | Rest]).
+
+default(undefined, Module) -> Module;
+default(Found, _) -> Found.
+
+module_of(Address) when is_tuple(Address), tuple_size(Address) =:= 8 -> inet6_tcp;
+module_of({local, _}) -> local_tcp;
+module_of({_, {local, _}}) -> local_tcp;
+module_of({_, Address}) when is_tuple(Address), tuple_size(Address) =:= 8 -> inet6_tcp;
+module_of(_) -> inet_tcp.

@@ -61,7 +61,7 @@ open_flags([append | T], F, B) -> open_flags(T, F bor ?APPEND bor ?WRITE, B);
 open_flags([exclusive | T], F, B) -> open_flags(T, F bor ?EXCLUSIVE, B);
 open_flags([binary | T], F, _) -> open_flags(T, F, true);
 open_flags([raw | T], F, B) -> open_flags(T, F, B);
-open_flags([sync | T], F, B) -> open_flags(T, F, B);
+open_flags([sync | _], _, _) -> {error, enotsup};
 open_flags([directory | T], F, B) -> open_flags(T, F, B);
 open_flags([{read_ahead, N} | T], F, B) when is_integer(N), N > 0 -> open_flags(T, F, B);
 open_flags([{delayed_write, S, D} | T], F, B) when is_integer(S), is_integer(D) -> open_flags(T, F, B);
@@ -283,22 +283,32 @@ write_file_info(_, _, _) ->
 
 apply_info(Path, Info, ATime, MTime) ->
     Mode = Info#file_info.mode,
+    Uid = Info#file_info.uid,
+    Gid = Info#file_info.gid,
     case (Mode =:= undefined orelse is_integer(Mode))
-            andalso optional_id(Info#file_info.uid) andalso optional_id(Info#file_info.gid) of
+            andalso is_optional_int(Uid) andalso is_optional_int(Gid) of
         false -> {error, badarg};
         true ->
+          case valid_id(Uid) andalso valid_id(Gid) of
+            false -> {error, einval};
+            true ->
             case guard(fun() -> nera_file:set_info(Path, Mode, ATime, MTime) end) of
                 ok ->
-                    case {Info#file_info.uid, Info#file_info.gid} of
+                    case {Uid, Gid} of
                         {undefined, undefined} -> ok;
-                        {Uid, Gid} -> guard(fun() -> nera_file:set_owner(Path, Uid, Gid) end)
+                        _ -> guard(fun() -> nera_file:set_owner(Path, Uid, Gid) end)
                     end;
                 {error, _} = Error -> Error
             end
+          end
     end.
 
-optional_id(undefined) -> true;
-optional_id(Id) -> is_integer(Id).
+is_optional_int(undefined) -> true;
+is_optional_int(Value) -> is_integer(Value).
+
+%% 16#FFFFFFFF is chown's "leave unchanged", so it is not a usable id.
+valid_id(undefined) -> true;
+valid_id(Id) -> Id >= 0 andalso Id < 16#FFFFFFFF.
 
 change_mode(Name, Mode) when is_integer(Mode) ->
     write_file_info(Name, #file_info{mode = Mode}, [{time, posix}]);
@@ -320,46 +330,54 @@ change_group(Name, Gid) ->
 copy(Source, Destination) ->
     copy(Source, Destination, infinity).
 
-copy(Source, Destination, infinity) ->
-    case {path(Source), path(Destination)} of
-        {error, _} -> {error, badarg};
-        {_, error} -> {error, badarg};
-        {S, D} -> guard(fun() -> nera_file:copy(S, D) end)
-    end;
-copy(Source, Destination, Length) when is_integer(Length), Length >= 0 ->
-    case {path(Source), path(Destination)} of
-        {error, _} -> {error, badarg};
-        {_, error} -> {error, badarg};
-        {S, D} -> copy_bytes(S, D, Length)
+%% A name, {Name, Modes} or an open file serves as either end; only the files
+%% opened here are closed. One loop copies bytes for every length, so the
+%% destination never takes the source's permissions.
+copy(Source, Destination, Length)
+        when Length =:= infinity; is_integer(Length), Length >= 0 ->
+    case open_end(Source, [read, binary]) of
+        {ok, In, CloseIn} ->
+            Result = case open_end(Destination, [write, binary]) of
+                {ok, Out, CloseOut} ->
+                    R = copy_chunks(In, Out, Length, 0),
+                    CloseOut(),
+                    R;
+                {error, _} = Error -> Error
+            end,
+            CloseIn(),
+            Result;
+        {error, _} = Error -> Error
     end;
 copy(_, _, _) ->
     {error, badarg}.
 
-copy_bytes(Source, Destination, Length) ->
-    case open(Source, [read, binary]) of
-        {ok, In} ->
-            Result = case open(Destination, [write, binary]) of
-                {ok, Out} ->
-                    R = copy_chunks(In, Out, Length, 0),
-                    close(Out),
-                    R;
-                {error, _} = Error -> Error
-            end,
-            close(In),
-            Result;
-        {error, _} = Error -> Error
-    end.
+open_end({file_descriptor, nera_file, _} = Fd, _) ->
+    {ok, Fd, fun() -> ok end};
+open_end({Name, Modes}, Base) when is_list(Modes) ->
+    opened(open(Name, Modes ++ Base));
+open_end(Name, Base) ->
+    opened(open(Name, Base)).
 
-copy_chunks(_, _, Length, Copied) when Copied >= Length -> {ok, Copied};
+opened({ok, Fd}) -> {ok, Fd, fun() -> close(Fd) end};
+opened({error, _} = Error) -> Error.
+
 copy_chunks(In, Out, Length, Copied) ->
-    case read(In, min(65536, Length - Copied)) of
-        {ok, Data} ->
-            case write(Out, Data) of
-                ok -> copy_chunks(In, Out, Length, Copied + byte_size(Data));
+    Want = case Length of
+        infinity -> 65536;
+        _ -> min(65536, Length - Copied)
+    end,
+    case Want =< 0 of
+        true -> {ok, Copied};
+        false ->
+            case read(In, Want) of
+                {ok, Data} ->
+                    case write(Out, Data) of
+                        ok -> copy_chunks(In, Out, Length, Copied + iolist_size(Data));
+                        {error, _} = Error -> Error
+                    end;
+                eof -> {ok, Copied};
                 {error, _} = Error -> Error
-            end;
-        eof -> {ok, Copied};
-        {error, _} = Error -> Error
+            end
     end.
 
 %% ---------------------------------------------------------------------------
@@ -371,25 +389,37 @@ copy_chunks(In, Out, Length, Copied) ->
 %% every backend; no platform sendfile call is needed.
 sendfile({file_descriptor, nera_file, #{handle := Handle}}, Socket, Offset, Bytes, Options)
         when is_integer(Offset), Offset >= 0, is_integer(Bytes), Bytes >= 0, is_list(Options) ->
-    ChunkSize = case lists:keyfind(chunk_size, 1, Options) of
-        {chunk_size, N} when is_integer(N), N > 0 -> N;
-        _ -> 20 * 1024 * 1024
-    end,
-    send_chunks(Handle, Socket, Offset, Bytes, ChunkSize, 0);
+    case chunk_size(Options) of
+        error -> {error, badarg};
+        ChunkSize ->
+            Send = case is_function(Socket, 1) of
+                true -> Socket;
+                false -> fun(Data) -> gen_tcp:send(Socket, Data) end
+            end,
+            send_chunks(Handle, Send, Offset, Bytes, ChunkSize, 0)
+    end;
 sendfile(_, _, _, _, _) ->
     {error, badarg}.
 
+%% OTP's default chunk is 20 MB and its largest is 128 MB.
+chunk_size(Options) ->
+    case lists:keyfind(chunk_size, 1, Options) of
+        false -> 20 * 1024 * 1024;
+        {chunk_size, N} when is_integer(N), N > 0 -> min(N, 128 * 1024 * 1024);
+        _ -> error
+    end.
+
 send_chunks(_, _, _, Bytes, _, Sent) when Bytes > 0, Sent >= Bytes ->
     {ok, Sent};
-send_chunks(Handle, Socket, Offset, Bytes, ChunkSize, Sent) ->
+send_chunks(Handle, Send, Offset, Bytes, ChunkSize, Sent) ->
     Want = case Bytes of
         0 -> ChunkSize;
         _ -> min(ChunkSize, Bytes - Sent)
     end,
     case nera_file:pread(Handle, Offset + Sent, Want) of
         {ok, Data} ->
-            case gen_tcp:send(Socket, Data) of
-                ok -> send_chunks(Handle, Socket, Offset, Bytes, ChunkSize, Sent + byte_size(Data));
+            case Send(Data) of
+                ok -> send_chunks(Handle, Send, Offset, Bytes, ChunkSize, Sent + byte_size(Data));
                 {error, _} = Error -> Error
             end;
         eof -> {ok, Sent};

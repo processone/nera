@@ -33,5 +33,16 @@ test() ->
     ["fo_a/two.erl"] = filelib:fold_files("fo_a", "\\.erl$", false, fun(F, A) -> [F | A] end, []),
     3 = filelib:fold_files("fo_a", "^(one|two|three)\\.", true, fun(_, N) -> N + 1 end, 0),
     [] = filelib:fold_files("fo_none", ".*", true, fun(F, A) -> [F | A] end, []),
+    %% a regular file in the path stops ensure_dir; a missing one is created
+    ok = file:write_file("fo_plain", <<"x">>),
+    {error, enotdir} = filelib:ensure_dir("fo_plain/sub/file"),
+    ok = filelib:ensure_dir("fo_a/new/deeper/file"),
+    true = filelib:is_dir("fo_a/new/deeper"),
+    %% fold_files visits regular files only: a directory named like a match
+    %% and a link to nothing are left out
+    ok = file:make_dir("fo_a/dir.erl"),
+    ok = file:make_symlink("fo_nowhere", "fo_a/dangling.erl"),
+    ["fo_a/b/one.erl", "fo_a/two.erl"] = lists:sort(
+        filelib:fold_files("fo_a", "\\.erl$", true, fun(F, A) -> [F | A] end, [])),
     io:format("filelib_ops_ok~n"),
     ok.

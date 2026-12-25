@@ -490,6 +490,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "nera_inet", function: "getopt", arity: 2, ffi_symbol: Some("nera_rt_inet_getopt"), param_names: None, spec: Some("-spec getopt(Arg1, Arg2) -> term().") },
     BifEntry { module: "nera_inet", function: "stat", arity: 2, ffi_symbol: Some("nera_rt_inet_stat"), param_names: None, spec: Some("-spec stat(Arg1, Arg2) -> term().") },
     BifEntry { module: "nera_inet", function: "resolve", arity: 1, ffi_symbol: Some("nera_rt_inet_resolve"), param_names: None, spec: Some("-spec resolve(Arg1) -> term().") },
+    BifEntry { module: "nera_inet", function: "service", arity: 1, ffi_symbol: Some("nera_rt_inet_service"), param_names: None, spec: Some("-spec service(Arg1) -> term().") },
     BifEntry { module: "nera_inet", function: "hostname", arity: 0, ffi_symbol: Some("nera_rt_inet_hostname"), param_names: None, spec: Some("-spec hostname() -> term().") },
     BifEntry { module: "nera_inet", function: "ifaddrs", arity: 0, ffi_symbol: Some("nera_rt_inet_ifaddrs"), param_names: None, spec: Some("-spec ifaddrs() -> term().") },
     // nera_udp: datagram primitives behind erlang/stdlib/gen_udp.erl.
@@ -497,6 +498,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "nera_udp", function: "close", arity: 1, ffi_symbol: Some("nera_rt_udp_close"), param_names: None, spec: Some("-spec close(Arg1) -> term().") },
     BifEntry { module: "nera_udp", function: "controlling_process", arity: 2, ffi_symbol: Some("nera_rt_udp_controlling_process"), param_names: None, spec: Some("-spec controlling_process(Arg1, Arg2) -> term().") },
     BifEntry { module: "nera_udp", function: "sockname", arity: 1, ffi_symbol: Some("nera_rt_udp_sockname"), param_names: None, spec: Some("-spec sockname(Arg1) -> term().") },
+    BifEntry { module: "nera_udp", function: "peername", arity: 1, ffi_symbol: Some("nera_rt_udp_peername"), param_names: None, spec: Some("-spec peername(Arg1) -> term().") },
     BifEntry { module: "nera_udp", function: "connect", arity: 3, ffi_symbol: Some("nera_rt_udp_connect"), param_names: None, spec: Some("-spec connect(Arg1, Arg2, Arg3) -> term().") },
     BifEntry { module: "nera_udp", function: "send", arity: 4, ffi_symbol: Some("nera_rt_udp_send"), param_names: None, spec: Some("-spec send(Arg1, Arg2, Arg3, Arg4) -> term().") },
     BifEntry { module: "nera_udp", function: "recv", arity: 3, ffi_symbol: Some("nera_rt_udp_recv"), param_names: None, spec: Some("-spec recv(Arg1, Arg2, Arg3) -> term().") },
@@ -521,7 +523,6 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "nera_file", function: "del_dir", arity: 1, ffi_symbol: Some("nera_rt_file_del_dir"), param_names: None, spec: Some("-spec del_dir(Arg1) -> term().") },
     BifEntry { module: "nera_file", function: "set_cwd", arity: 1, ffi_symbol: Some("nera_rt_file_set_cwd"), param_names: None, spec: Some("-spec set_cwd(Arg1) -> term().") },
     BifEntry { module: "nera_file", function: "rename", arity: 2, ffi_symbol: Some("nera_rt_file_rename"), param_names: None, spec: Some("-spec rename(Arg1, Arg2) -> term().") },
-    BifEntry { module: "nera_file", function: "copy", arity: 2, ffi_symbol: Some("nera_rt_file_copy"), param_names: None, spec: Some("-spec copy(Arg1, Arg2) -> term().") },
     BifEntry { module: "nera_file", function: "get_cwd", arity: 0, ffi_symbol: Some("nera_rt_file_get_cwd"), param_names: None, spec: Some("-spec get_cwd() -> term().") },
     BifEntry { module: "nera_file", function: "local_offset", arity: 1, ffi_symbol: Some("nera_rt_file_local_offset"), param_names: None, spec: Some("-spec local_offset(Arg1) -> term().") },
 

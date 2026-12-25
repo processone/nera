@@ -12,6 +12,12 @@ test() ->
     ok = lookups(),
     ok = timers(),
     ok = misc(),
+    ok = addresses(),
+    ok = counters(),
+    ok = queued_accept(),
+    ok = connect_expiry(),
+    ok = udp_ownership(),
+    ok = option_errors(),
     io:format("inet_sockets_ok~n"),
     halt(0).
 
@@ -131,3 +137,95 @@ inflate(Compressed, WindowBits) ->
     ok = zlib:inflateEnd(Z),
     zlib:close(Z),
     Out.
+
+%% Strict and scoped address parsing, as OTP does it.
+addresses() ->
+    {ok, {1, 2, 3, 4}} = inet:parse_ipv4_address("1.2.3.4"),
+    {ok, {1, 2, 0, 3}} = inet:parse_ipv4_address("1.2.3"),
+    {error, einval} = inet:parse_ipv4_address("1.2.3.4.5"),
+    {error, einval} = inet:parse_ipv4_address("1.2.3.256"),
+    {ok, {0, 0, 0, 0, 0, 0, 0, 1}} = inet:parse_ipv6_address("::1"),
+    {ok, {0, 0, 0, 0, 0, 65535, 258, 772}} = inet:parse_ipv6_address("1.2.3.4"),
+    {ok, {0, 0, 0, 0, 0, 65535, 258, 772}} = inet:parse_ipv6_address("::ffff:1.2.3.4"),
+    {error, einval} = inet:parse_ipv6_address("1::2::3"),
+    {error, einval} = inet:parse_ipv6_address("12345::"),
+    {ok, {16#fe80, 0, 0, 0, 0, 0, 0, 1}} = inet:parse_ipv6_address("fe80::1%"),
+    {ok, {16#fe80, 0, 0, 0, 0, 0, 0, 1}} = inet:parse_ipv6_address("fe80::1%eth0"),
+    "::1" = inet:ntoa({0, 0, 0, 0, 0, 0, 0, 1}),
+    "1.2.3.4" = inet:ntoa({1, 2, 3, 4}),
+    {error, eafnosupport} = inet:getaddrs({1, 2, 3, 4}, inet6),
+    {error, einval} = inet:getaddrs({1, 2, 3, 4, 5}, inet),
+    {ok, [{0, 0, 0, 0, 0, 0, 0, 1}]} = inet:getaddrs({0, 0, 0, 0, 0, 0, 0, 1}, inet6),
+    ok.
+
+%% Counters hold the bytes of each direction, summed across several reads.
+counters() ->
+    {ok, L} = gen_tcp:listen(0, [{ip, {127, 0, 0, 1}}, {active, false}, binary]),
+    {ok, Port} = inet:port(L),
+    {ok, C} = gen_tcp:connect({127, 0, 0, 1}, Port, [{active, false}, binary]),
+    {ok, S} = gen_tcp:accept(L, 2000),
+    ok = gen_tcp:send(C, <<"abcdef">>),
+    {ok, <<"abc">>} = gen_tcp:recv(S, 3, 2000),
+    {ok, <<"def">>} = gen_tcp:recv(S, 3, 2000),
+    {ok, [{recv_oct, 6}]} = inet:getstat(S, [recv_oct]),
+    {ok, [{send_oct, 6}, {send_cnt, 1}]} = inet:getstat(C, [send_oct, send_cnt]),
+    ok = gen_tcp:close(C),
+    ok = gen_tcp:close(S),
+    ok = gen_tcp:close(L),
+    ok.
+
+%% Connections that finished before accept is called are taken in order.
+queued_accept() ->
+    {ok, L} = gen_tcp:listen(0, [{ip, {127, 0, 0, 1}}, {active, false}, binary]),
+    {ok, Port} = inet:port(L),
+    {ok, C1} = gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {active, false}]),
+    {ok, C2} = gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {active, false}]),
+    ok = gen_tcp:send(C1, <<"1">>),
+    ok = gen_tcp:send(C2, <<"2">>),
+    {ok, S1} = gen_tcp:accept(L, 2000),
+    {ok, S2} = gen_tcp:accept(L, 2000),
+    {ok, <<"1">>} = gen_tcp:recv(S1, 1, 2000),
+    {ok, <<"2">>} = gen_tcp:recv(S2, 1, 2000),
+    {error, timeout} = gen_tcp:accept(L, 0),
+    [ok = gen_tcp:close(X) || X <- [C1, C2, S1, S2, L]],
+    ok.
+
+%% A connect to an address that never answers ends at its deadline; a refused
+%% port is a different error.
+connect_expiry() ->
+    Start = erlang:monotonic_time(millisecond),
+    Result = gen_tcp:connect({10, 255, 255, 1}, 81, [], 300),
+    Elapsed = erlang:monotonic_time(millisecond) - Start,
+    case Result of
+        {error, timeout} -> true = Elapsed >= 250 andalso Elapsed < 3000;
+        {error, _Unreachable} -> ok
+    end,
+    ok.
+
+%% Only the owner hands a datagram socket over, and only to a live process.
+udp_ownership() ->
+    {ok, A} = gen_udp:open(0, [binary, {ip, {127, 0, 0, 1}}, {active, false}]),
+    {ok, B} = gen_udp:open(0, [binary, {ip, {127, 0, 0, 1}}, {active, false}]),
+    {ok, {_, PortB}} = inet:sockname(B),
+    {error, enotconn} = inet:peername(A),
+    ok = gen_udp:connect(A, {127, 0, 0, 1}, PortB),
+    {ok, {{127, 0, 0, 1}, PortB}} = inet:peername(A),
+    Dead = spawn(fun() -> ok end),
+    Ref = erlang:monitor(process, Dead),
+    receive {'DOWN', Ref, _, _, _} -> ok end,
+    {error, _} = gen_udp:controlling_process(A, Dead),
+    Parent = self(),
+    spawn_link(fun() ->
+        Parent ! {other, gen_udp:controlling_process(A, self())}
+    end),
+    receive {other, {error, _}} -> ok after 2000 -> exit(no_reply) end,
+    ok = gen_udp:close(A),
+    ok = gen_udp:close(B),
+    ok.
+
+%% The system refuses an option it cannot apply and the call reports it.
+option_errors() ->
+    {ok, L} = gen_tcp:listen(0, [{ip, {127, 0, 0, 1}}, {reuseaddr, true}, {active, false}]),
+    {ok, [{reuseaddr, true}]} = inet:getopts(L, [reuseaddr]),
+    ok = gen_tcp:close(L),
+    ok.

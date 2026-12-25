@@ -7,9 +7,13 @@
 
 %% parse(Binary) -> {ok, [Term]} | {error, {Line, erl_scan | erl_parse, Description}}
 parse(Binary) when is_binary(Binary) ->
-    case scan(binary_to_list(Binary), 1, []) of
-        {ok, Tokens} -> terms(Tokens, []);
-        {error, _} = Error -> Error
+    case unicode:characters_to_list(Binary) of
+        Text when is_list(Text) ->
+            case scan(Text, 1, []) of
+                {ok, Tokens} -> terms(Tokens, []);
+                {error, _} = Error -> Error
+            end;
+        _ -> {error, {1, erl_scan, {illegal, character}}}
     end.
 
 %% ---------------------------------------------------------------------------
@@ -131,6 +135,12 @@ hex_digit(C) when C >= $a, C =< $f -> C - $a + 10;
 hex_digit(C) when C >= $A, C =< $F -> C - $A + 10;
 hex_digit(_) -> error.
 
+%% Digits of any base up to 36.
+digit(C) when C >= $0, C =< $9 -> C - $0;
+digit(C) when C >= $a, C =< $z -> C - $a + 10;
+digit(C) when C >= $A, C =< $Z -> C - $A + 10;
+digit(_) -> error.
+
 %% number(Text) -> {{integer | float, 0, Value}, Rest} | error. The line is
 %% filled in by the caller.
 number(Text) ->
@@ -170,7 +180,7 @@ digits(Rest, Acc) -> {lists:reverse(Acc), Rest}.
 based(Text, Base) -> based(Text, Base, 0, 0).
 
 based([C | T], Base, N, Count) ->
-    case hex_digit(C) of
+    case digit(C) of
         D when D =/= error, D < Base -> based(T, Base, N * Base + D, Count + 1);
         _ when Count > 0 -> {{integer, 0, N}, [C | T]};
         _ -> error

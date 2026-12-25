@@ -52,7 +52,17 @@ copies() ->
     {ok, <<"0123">>} = file:read_file("fp_dst4"),
     {ok, 10} = file:copy("fp_src", "fp_dst10", 100),
     {error, enoent} = file:copy("fp_missing", "fp_dst"),
-    lists:foreach(fun file:delete/1, ["fp_src", "fp_dst", "fp_dst4", "fp_dst10"]).
+    %% open files serve as either end, and the copy leaves them open
+    {ok, Src} = file:open("fp_src", [read, binary]),
+    {ok, Dst} = file:open("fp_dst_fd", [write, binary]),
+    {ok, 10} = file:copy(Src, Dst),
+    {ok, 0} = file:copy(Src, Dst),
+    ok = file:close(Src),
+    ok = file:close(Dst),
+    {ok, <<"0123456789">>} = file:read_file("fp_dst_fd"),
+    {ok, 10} = file:copy({"fp_src", [read]}, {"fp_dst_modes", [write]}),
+    {ok, <<"0123456789">>} = file:read_file("fp_dst_modes"),
+    lists:foreach(fun file:delete/1, ["fp_src", "fp_dst", "fp_dst4", "fp_dst10", "fp_dst_fd", "fp_dst_modes"]).
 
 info() ->
     ok = file:write_file("fp_info", <<"12345">>),
@@ -81,6 +91,12 @@ info() ->
                               [{time, universal}]),
     {ok, #file_info{mtime = {{2001, 9, 9}, {1, 46, 40}}}} =
         file:read_file_info("fp_info", [{time, universal}]),
+    %% times of a file the owner cannot read or write are still set
+    ok = file:change_mode("fp_info", 0),
+    ok = file:write_file_info("fp_info", #file_info{mtime = 1000000001}, [{time, posix}]),
+    {ok, #file_info{mtime = 1000000001, mode = M3}} = file:read_file_info("fp_info", [{time, posix}]),
+    0 = M3 band 8#777,
+    ok = file:change_mode("fp_info", 8#644),
     {error, enoent} = file:write_file_info("fp_none", #file_info{mode = 8#644}),
     {error, enoent} = file:change_mode("fp_none", 8#644),
     ok = file:delete("fp_info").

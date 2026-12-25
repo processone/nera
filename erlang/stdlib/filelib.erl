@@ -159,13 +159,17 @@ ensure_dir(Name) ->
             case is_dir(Dir) of
                 true -> ok;
                 false ->
-                    case ensure_dir(Dir) of
-                        ok ->
-                            case file:make_dir(Dir) of
-                                {error, eexist} -> ok;
-                                Other -> Other
+                    %% OTP ignores the parent's result and lets make_dir report the
+                    %% real cause, such as enotdir for a file in the path.
+                    _ = ensure_dir(Dir),
+                    case file:make_dir(Dir) of
+                        {error, eexist} = Exists ->
+                            %% Another process may have made it, but a file is no directory.
+                            case is_dir(Dir) of
+                                true -> ok;
+                                false -> Exists
                             end;
-                        {error, _} = Error -> Error
+                        Other -> Other
                     end
             end
     end.
@@ -214,13 +218,18 @@ fold_dir(Dir, Pattern, Recursive, Fun, Acc) ->
 fold_names([], _, _, _, _, Acc) -> Acc;
 fold_names([Name | Rest], Dir, Pattern, Recursive, Fun, Acc) ->
     Path = join(Dir, Name),
-    Acc1 = case is_dir(Path) of
-        true when Recursive -> fold_dir(Path, Pattern, Recursive, Fun, Acc);
-        true -> Acc;
-        false ->
+    %% element(3) of a #file_info{} is its type; links are followed.
+    Type = case file:read_file_info(Path) of
+        {ok, Info} -> element(3, Info);
+        {error, _} -> other
+    end,
+    Acc1 = case Type of
+        directory when Recursive -> fold_dir(Path, Pattern, Recursive, Fun, Acc);
+        regular ->
             case nera_regex:matches(Pattern, Name) of
                 true -> Fun(Path, Acc);
                 false -> Acc
-            end
+            end;
+        _ -> Acc
     end,
     fold_names(Rest, Dir, Pattern, Recursive, Fun, Acc1).

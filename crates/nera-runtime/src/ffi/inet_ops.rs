@@ -235,3 +235,35 @@ fn v4(address: *const libc::sockaddr) -> Option<Ipv4Addr> {
 fn interface_addresses() -> IoValue {
     IoValue::error("enotsup")
 }
+
+/// `nera_inet:service(Name)` -> `{ok, Port} | {error, service}` from the
+/// system's service database (`/etc/services` on Unix).
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_inet_service(ctx: *mut ProcessContext, name: u64) -> u64 {
+    let Some(name) = term_to_string(ErlTerm(name)) else { return raise_badarg(ctx) };
+    submit_io_and_wait(ctx, Box::new(move || {
+        IoResult::Value(match service_port(&name) {
+            Some(port) => IoValue::ok(IoValue::Int(i64::from(port))),
+            None => IoValue::error("service"),
+        })
+    }))
+}
+
+#[cfg(unix)]
+fn service_port(name: &str) -> Option<u16> {
+    // getservbyname returns static storage, so lookups take turns.
+    static LOOKUP: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let name = std::ffi::CString::new(name).ok()?;
+    let _turn = LOOKUP.lock();
+    // SAFETY: name is NUL-terminated; the result is read before the lock drops.
+    let entry = unsafe { libc::getservbyname(name.as_ptr(), std::ptr::null()) };
+    if entry.is_null() {
+        return None;
+    }
+    Some(u16::from_be(unsafe { (*entry).s_port } as u16))
+}
+
+#[cfg(not(unix))]
+fn service_port(_name: &str) -> Option<u16> {
+    None
+}
