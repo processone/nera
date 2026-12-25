@@ -143,7 +143,11 @@ fn read_passive(
         if n > 0 {
             return Ok(n);
         }
-        read_chunk(stream, deadline, chunk, || get_entry(handle).is_none())
+        let read = read_chunk(stream, deadline, chunk, || get_entry(handle).is_none());
+        if let Ok(n) = read {
+            entry.stats.received(n);
+        }
+        read
     };
     let mut bytes = Vec::new();
     tcp::receive(

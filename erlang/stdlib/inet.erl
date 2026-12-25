@@ -1,6 +1,11 @@
 %% Project-owned subset of inet. setopts/2 and port/1 are native; the rest is
 %% shared Erlang over a few native primitives, the same on every backend.
 -module(inet).
+-record(hostent, {h_name, h_aliases = [], h_addrtype, h_length, h_addr_list = []}).
+-export([peername/1, sockname/1, getopts/2, getstat/1, getstat/2,
+         getaddr/2, getaddrs/2, gethostname/0, getifaddrs/0, getfd/1,
+         gethostbyname/1, gethostbyname/2, gethostbyname/3, format_error/1,
+         start_timer/1, stop_timer/1, timeout/1, tcp_module/2]).
 -export([parse_address/1, parse_ipv4_address/1, parse_ipv4strict_address/1,
          parse_ipv6_address/1, parse_ipv6strict_address/1, parse_strict_address/1,
          ntoa/1, is_ipv4_address/1, is_ipv6_address/1]).
@@ -33,3 +38,176 @@ is_ipv6_address(_) -> false.
 
 is_octet(N) -> is_integer(N) andalso N >= 0 andalso N =< 255.
 is_word(N) -> is_integer(N) andalso N >= 0 andalso N =< 65535.
+
+%% Sockets are small integers; the nera_inet primitives answer for them.
+
+peername(Socket) -> nera_inet:peername(Socket).
+sockname(Socket) -> nera_inet:sockname(Socket).
+
+getopts(Socket, Options) when is_list(Options) ->
+    getopts(Socket, Options, []);
+getopts(_Socket, _Options) ->
+    {error, einval}.
+
+getopts(_Socket, [], Acc) -> {ok, lists:reverse(Acc)};
+getopts(Socket, [Option | Rest], Acc) when is_atom(Option) ->
+    case getopt(Socket, Option) of
+        {ok, Value} -> getopts(Socket, Rest, [{Option, Value} | Acc]);
+        {error, _} = Error -> Error
+    end;
+getopts(_Socket, _Options, _Acc) ->
+    {error, einval}.
+
+%% Options this runtime does not model answer OTP's defaults.
+getopt(Socket, Option) ->
+    case fixed_option(Option) of
+        {ok, _} = Fixed ->
+            case nera_inet:sockname(Socket) of
+                {ok, _} -> Fixed;
+                {error, _} = Error -> Error
+            end;
+        error -> nera_inet:getopt(Socket, Option)
+    end.
+
+fixed_option(mode) -> {ok, binary};
+fixed_option(header) -> {ok, 0};
+fixed_option(buffer) -> {ok, 1460};
+fixed_option(delay_send) -> {ok, false};
+fixed_option(exit_on_close) -> {ok, true};
+fixed_option(send_timeout) -> {ok, infinity};
+fixed_option(send_timeout_close) -> {ok, false};
+fixed_option(deliver) -> {ok, term};
+fixed_option(packet_size) -> {ok, 0};
+fixed_option(read_packets) -> {ok, 4};
+fixed_option(high_watermark) -> {ok, 8192};
+fixed_option(low_watermark) -> {ok, 4096};
+fixed_option(priority) -> {ok, 0};
+fixed_option(tos) -> {ok, 0};
+fixed_option(_) -> error.
+
+getstat(Socket) ->
+    getstat(Socket, [recv_oct, recv_cnt, recv_max, recv_avg, recv_dvi,
+                     send_oct, send_cnt, send_max, send_avg, send_pend]).
+
+getstat(Socket, Options) when is_list(Options) ->
+    getstat(Socket, Options, []);
+getstat(_Socket, _Options) ->
+    {error, einval}.
+
+getstat(_Socket, [], Acc) -> {ok, lists:reverse(Acc)};
+getstat(Socket, [Option | Rest], Acc) ->
+    case stat(Socket, Option) of
+        {ok, Value} -> getstat(Socket, Rest, [{Option, Value} | Acc]);
+        {error, _} = Error -> Error
+    end.
+
+stat(Socket, Option) when Option =:= recv_oct; Option =:= recv_cnt;
+                          Option =:= send_oct; Option =:= send_cnt ->
+    nera_inet:stat(Socket, Option);
+stat(Socket, recv_avg) -> average(Socket, recv_oct, recv_cnt);
+stat(Socket, send_avg) -> average(Socket, send_oct, send_cnt);
+stat(Socket, Option) when Option =:= recv_max; Option =:= recv_dvi;
+                          Option =:= send_max; Option =:= send_pend ->
+    case nera_inet:stat(Socket, recv_oct) of
+        {ok, _} -> {ok, 0};
+        {error, _} = Error -> Error
+    end;
+stat(_Socket, _Option) ->
+    {error, einval}.
+
+average(Socket, Octets, Count) ->
+    case {nera_inet:stat(Socket, Octets), nera_inet:stat(Socket, Count)} of
+        {{ok, _}, {ok, 0}} -> {ok, 0};
+        {{ok, O}, {ok, C}} -> {ok, O div C};
+        {{error, _} = Error, _} -> Error
+    end.
+
+gethostname() -> nera_inet:hostname().
+
+%% One entry per interface name; each holds its flags and every IPv4
+%% address and netmask pair, as OTP reports them.
+getifaddrs() ->
+    case nera_inet:ifaddrs() of
+        {ok, Entries} -> {ok, group_interfaces(Entries, [])};
+        {error, _} = Error -> Error
+    end.
+
+group_interfaces([], Acc) -> lists:reverse(Acc);
+group_interfaces([{Name, Flags, Addr, Mask} | Rest], Acc) ->
+    Pair = [{addr, Addr}, {netmask, Mask}],
+    case lists:keyfind(Name, 1, Acc) of
+        {Name, Fields} ->
+            group_interfaces(Rest, lists:keyreplace(Name, 1, Acc, {Name, Fields ++ Pair}));
+        false ->
+            group_interfaces(Rest, [{Name, [{flags, Flags} | Pair]} | Acc])
+    end.
+
+getfd(_Socket) -> {error, enotsup}.
+
+getaddr(Address, Family) ->
+    case getaddrs(Address, Family) of
+        {ok, [First | _]} -> {ok, First};
+        {error, _} = Error -> Error
+    end.
+
+getaddrs({_, _, _, _} = Address, inet) ->
+    case is_ipv4_address(Address) of
+        true -> {ok, [Address]};
+        false -> {error, einval}
+    end;
+getaddrs({_, _, _, _, _, _, _, _} = Address, inet6) ->
+    case is_ipv6_address(Address) of
+        true -> {ok, [Address]};
+        false -> {error, einval}
+    end;
+getaddrs(Address, Family) when is_list(Address); is_atom(Address) ->
+    case lists:member(Family, [inet, inet6]) of
+        false -> {error, einval};
+        true -> resolve_name(Address, Family)
+    end;
+getaddrs(_Address, _Family) ->
+    {error, nxdomain}.
+
+resolve_name(Name, Family) ->
+    case inet_parse:address(Name) of
+        {ok, Ip} when Family =:= inet, tuple_size(Ip) =:= 4 -> {ok, [Ip]};
+        {ok, Ip} when Family =:= inet6, tuple_size(Ip) =:= 8 -> {ok, [Ip]};
+        {ok, _} -> {error, nxdomain};
+        {error, _} when Family =:= inet -> nera_inet:resolve(Name);
+        {error, _} -> {error, nxdomain}
+    end.
+
+gethostbyname(Name) -> gethostbyname(Name, inet).
+
+gethostbyname(Name, Family) ->
+    case getaddrs(Name, Family) of
+        {ok, Addresses} ->
+            Length = case Family of inet -> 4; inet6 -> 16 end,
+            {ok, #hostent{h_name = hostent_name(Name), h_addrtype = Family,
+                          h_length = Length, h_addr_list = Addresses}};
+        {error, _} = Error -> Error
+    end.
+
+gethostbyname(Name, Family, _Timeout) -> gethostbyname(Name, Family).
+
+hostent_name(Name) when is_atom(Name) -> atom_to_list(Name);
+hostent_name(Name) -> Name.
+
+format_error(exbadport) -> "invalid port state";
+format_error(exbadseq) -> "bad command sequence";
+format_error(system_limit) -> "a system limit was hit, probably not enough ports";
+format_error(Tag) -> file:format_error(Tag).
+
+%% A timer is false for infinity, else the deadline in monotonic
+%% milliseconds, which is all start_timer/timeout/stop_timer share.
+start_timer(infinity) -> false;
+start_timer(Timeout) -> erlang:monotonic_time(millisecond) + Timeout.
+
+timeout(false) -> infinity;
+timeout(Deadline) -> max(0, Deadline - erlang:monotonic_time(millisecond)).
+
+stop_timer(false) -> false;
+stop_timer(Deadline) -> timeout(Deadline).
+
+tcp_module(_Options, Address) when tuple_size(Address) =:= 8 -> inet6_tcp;
+tcp_module(_Options, _Address) -> inet_tcp.

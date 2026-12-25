@@ -481,6 +481,17 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "file", function: "list_dir",   arity: 1, ffi_symbol: Some("nera_rt_file_list_dir"),   param_names: Some(&["Dir"]), spec: Some("-spec list_dir(Dir) -> {ok, Filenames} | {error, Reason}.") },
     BifEntry { module: "file", function: "get_cwd", arity: 0, ffi_symbol: Some("nera_rt_file_get_cwd"), param_names: None, spec: Some("-spec get_cwd() -> {ok, Dir} | {error, enoent} when Dir :: string().") },
     BifEntry { module: "file", function: "write_file", arity: 2, ffi_symbol: Some("nera_rt_file_write_file"), param_names: Some(&["Filename", "Bytes"]), spec: Some("-spec write_file(Filename, Bytes) -> ok | {error, Reason}.") },
+    // Sockets: introspection and half-close; erlang/stdlib/inet.erl wraps the nera_inet ones.
+    BifEntry { module: "gen_tcp", function: "connect", arity: 4, ffi_symbol: Some("nera_rt_gen_tcp_connect_4"), param_names: None, spec: None },
+    BifEntry { module: "gen_tcp", function: "shutdown", arity: 2, ffi_symbol: Some("nera_rt_gen_tcp_shutdown"), param_names: None, spec: None },
+    BifEntry { module: "gen_tcp", function: "unrecv", arity: 2, ffi_symbol: Some("nera_rt_gen_tcp_unrecv"), param_names: None, spec: None },
+    BifEntry { module: "nera_inet", function: "peername", arity: 1, ffi_symbol: Some("nera_rt_inet_peername"), param_names: None, spec: None },
+    BifEntry { module: "nera_inet", function: "sockname", arity: 1, ffi_symbol: Some("nera_rt_inet_sockname"), param_names: None, spec: None },
+    BifEntry { module: "nera_inet", function: "getopt", arity: 2, ffi_symbol: Some("nera_rt_inet_getopt"), param_names: None, spec: None },
+    BifEntry { module: "nera_inet", function: "stat", arity: 2, ffi_symbol: Some("nera_rt_inet_stat"), param_names: None, spec: None },
+    BifEntry { module: "nera_inet", function: "resolve", arity: 1, ffi_symbol: Some("nera_rt_inet_resolve"), param_names: None, spec: None },
+    BifEntry { module: "nera_inet", function: "hostname", arity: 0, ffi_symbol: Some("nera_rt_inet_hostname"), param_names: None, spec: None },
+    BifEntry { module: "nera_inet", function: "ifaddrs", arity: 0, ffi_symbol: Some("nera_rt_inet_ifaddrs"), param_names: None, spec: None },
     // nera_file: native primitives behind erlang/stdlib/file.erl.
     BifEntry { module: "nera_file", function: "open", arity: 2, ffi_symbol: Some("nera_rt_file_open"), param_names: None, spec: None },
     BifEntry { module: "nera_file", function: "close", arity: 1, ffi_symbol: Some("nera_rt_file_close"), param_names: None, spec: None },

@@ -122,6 +122,9 @@ pub struct SocketOpts {
 pub struct SocketEntry {
     pub socket: Socket,
     pub opts: Mutex<SocketOpts>,
+    /// Traffic counters behind `inet:getstat`. Relaxed: they are read for
+    /// reporting only and order nothing.
+    pub stats: SocketStats,
     // Serializes Winsock reads across the active and passive paths, including
     // handing any bytes won by a cancelled read back to the next reader.
     #[cfg(windows)]
@@ -130,6 +133,40 @@ pub struct SocketEntry {
     windows_active_ready: parking_lot::Condvar,
     #[cfg(not(any(mio_supported, windows)))]
     accept_lock: Mutex<()>,
+}
+
+/// Bytes and packets moved through one socket, as `inet:getstat` reports them.
+#[derive(Default)]
+pub struct SocketStats {
+    pub recv_oct: std::sync::atomic::AtomicU64,
+    pub recv_cnt: std::sync::atomic::AtomicU64,
+    pub send_oct: std::sync::atomic::AtomicU64,
+    pub send_cnt: std::sync::atomic::AtomicU64,
+}
+
+impl SocketStats {
+    fn add(octets: &std::sync::atomic::AtomicU64, packets: &std::sync::atomic::AtomicU64, n: usize) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if n > 0 {
+            octets.fetch_add(n as u64, Relaxed);
+            packets.fetch_add(1, Relaxed);
+        }
+    }
+
+    pub fn received(&self, n: usize) {
+        Self::add(&self.recv_oct, &self.recv_cnt, n);
+    }
+
+    pub fn sent(&self, n: usize) {
+        Self::add(&self.send_oct, &self.send_cnt, n);
+    }
+}
+
+/// Counts bytes a reader took from the socket; the socket may already be gone.
+pub(crate) fn count_received(handle: SocketHandle, n: usize) {
+    if let Some(entry) = get_entry(handle) {
+        entry.stats.received(n);
+    }
 }
 
 impl SocketEntry {
@@ -141,6 +178,7 @@ impl SocketEntry {
         Arc::new(Self {
             socket,
             opts: Mutex::new(SocketOpts { packet, ..SocketOpts::default() }),
+            stats: SocketStats::default(),
             #[cfg(windows)]
             windows_read: Mutex::new(()),
             #[cfg(windows)]
@@ -621,18 +659,23 @@ fn recv_into_with_packet(
     let stream = get_stream(handle)?;
     let buffered = consume_recv_buffer(handle, dest, packet);
     if buffered > 0 {
+        count_received(handle, buffered);
         return Ok(buffered);
     }
     #[cfg(mio_supported)]
-    {
+    let read = {
         use std::os::unix::io::AsRawFd;
         consume_fd(stream.as_raw_fd(), dest)
-    }
+    };
     #[cfg(not(mio_supported))]
-    {
+    let read = {
         use std::io::Read;
         (&*stream).read(dest)
+    };
+    if let Ok(n) = read {
+        count_received(handle, n);
     }
+    read
 }
 
 pub(crate) fn drive_send(
@@ -646,7 +689,13 @@ pub(crate) fn drive_send(
         Ok(stream) => stream,
         Err(error) => return Some(crate::process::IoResult::Err(error)),
     };
-    tcp::write_progress(data, offset, path, |data| (&*stream).write(data))
+    tcp::write_progress(data, offset, path, |data| {
+        let written = (&*stream).write(data);
+        if let (Ok(n), Some(entry)) = (&written, get_entry(handle)) {
+            entry.stats.sent(*n);
+        }
+        written
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -853,6 +902,7 @@ pub(crate) fn consume_exact_fd(
         }
         offset += n as usize;
     }
+    count_received(handle, offset);
     Ok(())
 }
 
@@ -1008,7 +1058,30 @@ pub fn listen(ip: std::net::Ipv4Addr, port: u16, backlog: i32) -> io::Result<Soc
 /// Connect with the blocking pool before switching engines that use Mio
 /// to nonblocking mode.
 pub fn connect(addr: &str, port: u16) -> io::Result<SocketHandle> {
-    let stream = std::net::TcpStream::connect(format!("{addr}:{port}"))?;
+    connect_within(addr, port, None)
+}
+
+/// As [`connect`], giving up on each resolved address after `timeout`.
+/// An expired attempt reads as `timeout`, as `gen_tcp:connect/4` reports it.
+pub fn connect_within(addr: &str, port: u16, timeout: Option<std::time::Duration>) -> io::Result<SocketHandle> {
+    let stream = match timeout {
+        None => std::net::TcpStream::connect(format!("{addr}:{port}"))?,
+        Some(timeout) => {
+            use std::net::ToSocketAddrs;
+            let mut last = io::Error::from(io::ErrorKind::NotFound);
+            let mut connected = None;
+            for target in format!("{addr}:{port}").to_socket_addrs()? {
+                match std::net::TcpStream::connect_timeout(&target, timeout) {
+                    Ok(stream) => {
+                        connected = Some(stream);
+                        break;
+                    }
+                    Err(error) => last = error,
+                }
+            }
+            connected.ok_or(last)?
+        }
+    };
     #[cfg(mio_supported)]
     let stream = {
         stream.set_nonblocking(true)?;
@@ -1023,6 +1096,89 @@ pub fn local_port(handle: SocketHandle) -> Option<u16> {
     match &entry.socket {
         Socket::Listener(l) => l.local_addr().ok().map(|a| a.port()),
         Socket::Stream(s) => s.local_addr().ok().map(|a| a.port()),
+    }
+}
+
+/// The remote end of a stream: `ENOTCONN` for a listener, as `inet:peername` reports it.
+pub fn peer_addr(handle: SocketHandle) -> io::Result<std::net::SocketAddr> {
+    let entry = get_entry(handle).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    match &entry.socket {
+        Socket::Stream(s) => s.peer_addr(),
+        Socket::Listener(_) => Err(io::ErrorKind::NotConnected.into()),
+    }
+}
+
+pub fn local_addr(handle: SocketHandle) -> io::Result<std::net::SocketAddr> {
+    let entry = get_entry(handle).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    match &entry.socket {
+        Socket::Stream(s) => s.local_addr(),
+        Socket::Listener(l) => l.local_addr(),
+    }
+}
+
+/// Half-close or close a stream: `Read`, `Write` or `Both`.
+pub fn shutdown(handle: SocketHandle, how: std::net::Shutdown) -> io::Result<()> {
+    let entry = get_entry(handle).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    match &entry.socket {
+        Socket::Stream(s) => s.shutdown(how),
+        Socket::Listener(_) => Err(io::ErrorKind::NotConnected.into()),
+    }
+}
+
+/// A kernel-level option the socket reports for `inet:getopts`.
+#[derive(Clone, Copy, Debug)]
+pub enum KernelOption {
+    NoDelay,
+    KeepAlive,
+    ReuseAddr,
+    SendBuffer,
+    RecvBuffer,
+    Linger,
+}
+
+/// Reads one kernel option; `Linger` is `(on, seconds)`, the others are
+/// numbers with booleans as 0 or 1.
+pub fn kernel_option(handle: SocketHandle, option: KernelOption) -> io::Result<(i64, i64)> {
+    let entry = get_entry(handle).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let sock: socket2::SockRef<'_> = match &entry.socket {
+        Socket::Stream(s) => socket2::SockRef::from(&**s),
+        Socket::Listener(l) => socket2::SockRef::from(&**l),
+    };
+    let flag = |on: bool| (i64::from(on), 0);
+    Ok(match option {
+        KernelOption::NoDelay => flag(sock.tcp_nodelay()?),
+        KernelOption::KeepAlive => flag(sock.keepalive()?),
+        KernelOption::ReuseAddr => flag(sock.reuse_address()?),
+        KernelOption::SendBuffer => (sock.send_buffer_size()? as i64, 0),
+        KernelOption::RecvBuffer => (sock.recv_buffer_size()? as i64, 0),
+        KernelOption::Linger => match sock.linger()? {
+            Some(seconds) => (1, seconds.as_secs() as i64),
+            None => (0, 0),
+        },
+    })
+}
+
+/// Sets the options `inet:setopts` accepts for the kernel. Each is applied
+/// to streams and listeners alike; an option the platform lacks fails.
+pub fn set_kernel_option(handle: SocketHandle, option: KernelOption, value: i64) -> io::Result<()> {
+    let entry = get_entry(handle).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let sock: socket2::SockRef<'_> = match &entry.socket {
+        Socket::Stream(s) => socket2::SockRef::from(&**s),
+        Socket::Listener(l) => socket2::SockRef::from(&**l),
+    };
+    match option {
+        KernelOption::NoDelay => sock.set_tcp_nodelay(value != 0),
+        KernelOption::KeepAlive => sock.set_keepalive(value != 0),
+        // Winsock's SO_REUSEADDR lets another socket take a port in use.
+        #[cfg(windows)]
+        KernelOption::ReuseAddr => Ok(()),
+        #[cfg(not(windows))]
+        KernelOption::ReuseAddr => sock.set_reuse_address(value != 0),
+        KernelOption::SendBuffer => sock.set_send_buffer_size(value.max(0) as usize),
+        KernelOption::RecvBuffer => sock.set_recv_buffer_size(value.max(0) as usize),
+        KernelOption::Linger => {
+            sock.set_linger((value >= 0).then(|| std::time::Duration::from_secs(value as u64)))
+        }
     }
 }
 
