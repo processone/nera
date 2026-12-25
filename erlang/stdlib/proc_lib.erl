@@ -88,8 +88,8 @@ run_fun(Fun) ->
     try Fun()
     catch
         Class:Reason ->
-            error_logger:error_msg("Error in process ~p: ~p:~p~n",
-                                   [self(), Class, Reason]),
+            report_crash(Class, Reason, "Error in process ~p: ~p:~p~n",
+                         [self(), Class, Reason]),
             erlang:exit(Reason)
     end.
 
@@ -97,10 +97,16 @@ run_mfa(Mod, Fun, Args) ->
     try apply(Mod, Fun, Args)
     catch
         Class:Reason ->
-            error_logger:error_msg("Error in process ~p (~p:~p/~p): ~p:~p~n",
-                                   [self(), Mod, Fun, length(Args), Class, Reason]),
+            report_crash(Class, Reason, "Error in process ~p (~p:~p/~p): ~p:~p~n",
+                         [self(), Mod, Fun, length(Args), Class, Reason]),
             erlang:exit(Reason)
     end.
+
+%% As in OTP, leaving with exit(normal) or a shutdown reason is not a crash.
+report_crash(exit, normal, _Format, _Args) -> ok;
+report_crash(exit, shutdown, _Format, _Args) -> ok;
+report_crash(exit, {shutdown, _}, _Format, _Args) -> ok;
+report_crash(_Class, _Reason, Format, Args) -> error_logger:error_msg(Format, Args).
 
 %% Hibernate and resume in M:F(A) with proc_lib's crash handling, as OTP does.
 hibernate(Mod, Fun, Args) when is_atom(Mod), is_atom(Fun), is_list(Args) ->
@@ -264,8 +270,8 @@ start_init(_Parent, Ancestors, Mod, Fun, Args) ->
     try apply(Mod, Fun, Args)
     catch
         Class:Reason:Stacktrace ->
-            error_logger:error_msg("Error in process ~p (~p:~p/~p): ~p:~p~n",
-                                   [self(), Mod, Fun, length(Args), Class, Reason]),
+            report_crash(Class, Reason, "Error in process ~p (~p:~p/~p): ~p:~p~n",
+                         [self(), Mod, Fun, length(Args), Class, Reason]),
             %% Preserve OTP's exit envelope, not just the caught reason.
             case Class of
                 error -> erlang:exit({Reason, Stacktrace});

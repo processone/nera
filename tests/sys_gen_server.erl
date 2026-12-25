@@ -57,7 +57,7 @@ test() ->
     t(stop_noproc, catch gen_server:stop(P3)),
     io:format("sys_gen_server_ok~n").
 
-t(Tag, Value) -> io:format("~p: ~p~n", [Tag, Value]).
+t(Tag, Value) -> io:format("~p: ~w~n", [Tag, Value]).
 
 init(Arg) -> {ok, Arg}.
 
