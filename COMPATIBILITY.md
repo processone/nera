@@ -46,6 +46,7 @@ a dependency, or using the editor tools does not establish runtime compatibility
 | **Cowlib cookie/date upstream suites** (same pin) | **Not working yet** (full upstream scope) | 2026-10-12; macOS arm64; OTP 29.0.5; main `bff545c`, integration candidate `c40c17d` | Historical main `bff545c`: BEAM cookie 54/54, date 7/7, PropEr 1,000 trials; all 61 native cases blocked by missing Cowlib support. Integration candidate (since merged into main): native cookie 53/54 (one unchanged assertion fails on attribute ordering), date 7/7; original assertions via external adapter, not native EUnit. PropEr remains BEAM-only. Candidate corpus passes cookie 34/34, date 26/26, qs 29/29. [Main and integration evidence](tests/integration/cowlib/README.md#main-integration-and-cookiedate-upstream-suites--2026-10-12). |
 | **PropEr 1.5.0** (`5640d0715d4b346676267504d8e84398e2a29f75`) | **Tested — scoped pass** (native generation/shrinking probe) | 2026-10-15; main `4e14b65` plus `lists:sublist/2`; macOS arm64; build/reference OTP 29; pinned OTP 27.3 `rand` and `ordsets` | Real native generators/shrinkers: three seeds repeated twice, **600 composite trials**, **18 failing/shrinking quickchecks**, **36 counterexample/boundary replays** per engine. Complete generated/shrink traces match BEAM; integer/list/binary minima are 10, `[0,0,0]`, `<<0,0,0>>`. `lists:sublist/2` regression passes on both engines. Explicit BEAM build-time preparation and external dependencies were required; since 2026-12-08 the original sources build natively without preparation ([generated-function probe evidence](tests/integration/proper/native-transforms-evidence.json)), and this generation probe was not rerun that way. No full PropEr, native Cowlib property-suite or other-platform claim; OTP 28/29 `rand` still needs zipped generators. [Reproduction and limits](tests/integration/proper/README.md), [generation evidence](tests/integration/proper/generation-evidence.json), [initial bootstrap](tests/integration/proper/bootstrap-evidence.json). |
 | **PropEr 1.5.0 — Erlang types in native properties** (`5640d0715d4b346676267504d8e84398e2a29f75`) | **Tested — scoped pass** | Linux x86-64; Rust 1.100.0; OTP 27.3.4.6 | From pristine sources, both engines agree on the message, macro and opaque-constructor properties and the deliberately false control. The native run reports `missing_constructor_specs` for an exported opaque with missing or incomplete constructor metadata instead of testing with a different generator. [Recorded verdicts](tests/integration/proper/native-type-results.md#proper-typed-message-run), [type syntax coverage and reproduction](tests/integration/proper/README.md#erlang-types-in-native-properties). |
+| **Erlang library corpus — OTP coverage** (41 libraries at pinned commits) | **Not working yet** (static coverage only; 1,013 of 1,433 probed OTP calls missing) | 2026-12-25; main `bfc65401`; macOS arm64; OTP 29.1.3 | Only Cowlib, Poolboy and mimerl resolve fully; nine libraries stop on language or preprocessor errors and three on an include file the check cannot find. [Measured tiers and libraries](#otp-coverage--2026-12-25). |
 | **Cowboy 2.20.0** (`0a51d96698e1496720f9e13b4c1b91106dcc8a49`) | **Not working yet** (analysis only; execution not reached) | 2026-10-23; resolver on main `a6dcd8c`; fresh runtime and release compiler; macOS 27 arm64; Rust 1.99.0; OTP 29.0.4 | The combined dependency check passes both Ranch BIF blockers and lowers all 83 modules: 68 external modules plus 15 bundled modules. It then exits 1 with 90 unresolved calls and 90 warnings. Remaining gaps include `zlib` compression APIs and other unsupported OTP calls; this is not successful Cowboy compilation. The earlier isolated HTTP/2 check reports 56 unresolved-call diagnostics. No server build, link or execution is established. [Pins, commands, regressions and limits](#cowboy-analysis--2026-10-20). |
 | **Poolboy 1.5.2** (`29be47db8c2be38b18c908e43a80ebb7b9b6116b`) | **Tested — scoped pass** | 2026-12-14; macOS arm64; Rust 1.100.0; OTP 29.1.3 | The same pinned dependency and lifecycle fixture pass natively and on OTP. Covers checkout/checkin, capacity, overflow retirement, borrower exit, worker replacement and monitored shutdown. [Original errors, commands and limits](#poolboy-152-worker-lifecycle). |
 | **OneCached** (upstream revision not pinned in the restart baseline) | **Historical — needs revalidation** | Historical performance runs; not revalidated in the 2026-10-10 restart baseline | Native execution and benchmarking are described in the [performance record](docs/ONECACHED_PERFORMANCE_PLAN.md). The [restart assessment](docs/PROJECT_STATUS.md) requires pinned sources, dependencies and reproducible build/start/stop commands; external-module tests remain skipped there. These results are not a current release gate. |
@@ -1091,3 +1092,147 @@ On the same platform and OTP version, the Cowlib 2.22.0 canonical demo
 comparison (`python3 scripts/test-cowlib-demo.py`) still reports its two
 known byte-order differences: `cookie.setcookie` and
 `http.merge_pseudo_headers`. All other lines match.
+
+## OTP coverage — 2026-12-25
+
+This measures which OTP calls 41 widely used Erlang libraries make and how
+`nera check` resolves them. Nera main `bfc65401`, release build, macOS arm64,
+OTP 29.1.3. The libraries are the pinned commits in
+`scripts/otp-coverage/corpus.txt`; reproduce with `scripts/otp_coverage.py`,
+a manual step that fetches them from GitHub into a folder outside the checkout.
+
+It counts static calls in each library's `src/` tree: remote calls, `fun M:F/A`
+references and auto-imported BIFs. Behaviour callbacks are excluded. A call is
+**missing** when `nera check` reports it unresolved or not defined. The check
+runs nothing, so this is not runtime compatibility.
+
+- **Distinct OTP functions called:** 1,434 (`erlang:is_record/2` is a language
+  form and is not probed). Probed: 1,433. Missing: **1,013**.
+- **Libraries fully resolved:** 3 of 41 (Cowlib, Poolboy and mimerl).
+- **Libraries stopped early:** 12 of 41. Nine stop on a language or
+  preprocessor error: `lexer error` (hackney), `record_info/2` (elli, p1_utils,
+  jsx), `is_record/2` (mochiweb), `-elif` (opentelemetry), `import` as a local
+  fun name (recon), a `)` where an expression is expected (fast_xml) and an
+  undefined macro (ejabberd). Three stop on an include file that this check
+  does not find: `quicer/include/quicer.hrl` (emqtt), `cowlib/include/cow_inline.hrl`
+  (Cowboy) and a header of the xmpp library itself. The per-library check
+  passes only each library's own include folders and a folder of application
+  links, so dependency headers are not on its include path.
+
+The tiers group the missing calls by the parts that would resolve them. Parts
+A to E are the missing standard library, core runtime, behaviours, files and
+sockets, and TLS. A library's calls can span several tiers.
+
+### Tiers
+
+| Tier | Missing functions | Libraries needing it |
+| --- | ---: | ---: |
+| A stdlib data | 274 | 34 |
+| B core BIFs and runtime | 136 | 35 |
+| C behaviours and logger | 78 | 23 |
+| D files and sockets | 92 | 22 |
+| E crypto and TLS | 81 | 16 |
+| F NIF loading | 1 | 6 |
+| T tooling | 208 | 17 |
+| X distribution | 28 | 9 |
+| Y other OTP apps | 115 | 6 |
+
+Libraries fully resolved once each tier and the ones before it are done:
+
+| Through tier | Libraries resolved |
+| --- | ---: |
+| A stdlib data | 4 |
+| B core BIFs and runtime | 6 |
+| C behaviours and logger | 10 |
+| D files and sockets | 11 |
+| E crypto and TLS | 18 |
+| F NIF loading | 20 |
+| T tooling | 29 |
+| X distribution | 35 |
+| Y other OTP apps | 41 |
+
+### Libraries
+
+Each library's missing count comes from the union check. The status column is
+its own `nera check --src` run.
+
+| Library | OTP functions | Missing | Tiers with missing calls | `nera check --src` | First blocker |
+| --- | ---: | ---: | --- | --- | --- |
+| DeadZen_goldrush | 85 | 30 | A, B, C, T | unresolved (exit 1) | - |
+| Nordix_eredis | 72 | 7 | A, C, D, E | unresolved (exit 1) | - |
+| beam-telemetry_telemetry | 37 | 3 | B, C | unresolved (exit 1) | - |
+| benoitc_erlang-idna | 38 | 5 | A, B, C | unresolved (exit 1) | - |
+| benoitc_hackney | 265 | 78 | A, B, C, D, E, T | stopped (exit 1) | error: lexer error |
+| benoitc_mimerl | 1 | 0 | - | clean (exit 0) | - |
+| benoitc_unicode_util_compat | 21 | 2 | A, B | unresolved (exit 1) | - |
+| certifi_erlang-certifi | 21 | 9 | A, B, E | unresolved (exit 1) | - |
+| davisp_jiffy | 28 | 9 | A, B, F, Y | unresolved (exit 1) | - |
+| deadtrickster_ssl_verify_fun.erl | 19 | 4 | A, D, E | unresolved (exit 1) | - |
+| devinus_poolboy | 37 | 0 | - | clean (exit 0) | - |
+| elli-lib_elli | 98 | 31 | A, B, C, D, E, X | stopped (exit 1) | error: compiler-specific record_info/2 is not supported |
+| emqx_emqtt | 140 | 32 | A, B, C, D, E | include (exit 1) | error: cannot read include file: quicer/include/quicer.hrl |
+| epgsql_epgsql | 112 | 18 | A, B, D, E | unresolved (exit 1) | - |
+| eproxus_meck | 98 | 31 | A, B, T, X | unresolved (exit 1) | - |
+| erlang-lager_lager | 196 | 73 | A, B, C, D, T | unresolved (exit 1) | - |
+| erlware_erlware_commons | 154 | 66 | A, B, C, D, T | unresolved (exit 1) | - |
+| ferd_recon | 133 | 45 | A, B, C, D, T, X | stopped (exit 1) | error: unexpected token: expected '(', found 'import' |
+| inaka_worker_pool | 84 | 20 | A, B, C | unresolved (exit 1) | - |
+| jlouis_fuse | 43 | 10 | B, C | unresolved (exit 1) | - |
+| mochi_mochiweb | 245 | 112 | A, B, C, D, E, T, Y | stopped (exit 1) | error: compiler-specific is_record/2 is not supported |
+| mysql-otp_mysql-otp | 97 | 21 | A, B, C, D, E | unresolved (exit 1) | - |
+| ninenines_cowboy | 117 | 20 | A, B, C, D, E, T | include (exit 1) | error: cannot read include file: cowlib/include/cow_inline.hrl |
+| ninenines_cowlib | 99 | 0 | - | clean (exit 0) | - |
+| ninenines_gun | 142 | 41 | A, B, C, D, E, T | unresolved (exit 1) | - |
+| ninenines_ranch | 188 | 71 | A, B, C, D, E, T, X | unresolved (exit 1) | - |
+| open-telemetry_opentelemetry-erlang | 205 | 55 | A, B, C, D, Y | stopped (exit 1) | error: unexpected -elif (unsupported) without matching -ifdef/-ifndef |
+| potatosalad_erlang-jose | 165 | 60 | A, B, E | unresolved (exit 1) | - |
+| processone_cache_tab | 70 | 12 | B, C, F, X | unresolved (exit 1) | - |
+| processone_ejabberd | 753 | 466 | A, B, C, D, E, T, X, Y | stopped (exit 1) | error: undefined macro: ALL_DEFS |
+| processone_fast_xml | 223 | 131 | A, B, D, F, T | stopped (exit 1) | error: unexpected token: expected '(', found ')' |
+| processone_fast_yaml | 24 | 4 | A, B, D, F | unresolved (exit 1) | - |
+| processone_p1_utils | 195 | 94 | A, B, C, D, E, T, X, Y | stopped (exit 1) | error: compiler-specific record_info/2 is not supported |
+| processone_stringprep | 4 | 3 | B, F | unresolved (exit 1) | - |
+| processone_xmpp | 154 | 57 | A, B, D, E, F, T | include (exit 1) | error: cannot read include file: `XmppAddr.hrl` in its own `src/` |
+| processone_yconf | 86 | 30 | A, B, D | unresolved (exit 1) | - |
+| proper-testing_proper | 353 | 175 | A, B, C, T, X | unresolved (exit 1) | - |
+| sile_jsone | 43 | 4 | A, B | unresolved (exit 1) | - |
+| talentdeficit_jsx | 36 | 1 | A | stopped (exit 1) | error: compiler-specific record_info/2 is not supported |
+| uwiger_gproc | 146 | 35 | A, B, C, T, X, Y | unresolved (exit 1) | - |
+| uwiger_parse_trans | 139 | 78 | A, B, D, T | unresolved (exit 1) | - |
+
+### Modules with the most missing functions
+
+| Module | Tier | Missing functions | Libraries calling a missing function |
+| --- | --- | ---: | ---: |
+| erl_syntax | T tooling | 77 | 9 |
+| mnesia | Y other OTP apps | 67 | 2 |
+| erlang | X distribution | 53 | 31 |
+| string | A stdlib data | 48 | 19 |
+| erl_types | T tooling | 40 | 1 |
+| gb_sets | A stdlib data | 35 | 3 |
+| file | D files and sockets | 34 | 16 |
+| ssl | E crypto and TLS | 30 | 11 |
+| array | A stdlib data | 29 | 1 |
+| inet | D files and sockets | 26 | 16 |
+| gb_trees | A stdlib data | 23 | 4 |
+| logger | C behaviours and logger | 22 | 13 |
+| code | B core BIFs and runtime | 21 | 20 |
+| crypto | E crypto and TLS | 21 | 6 |
+| ets | B core BIFs and runtime | 21 | 15 |
+| public_key | E crypto and TLS | 21 | 9 |
+| orddict | A stdlib data | 18 | 10 |
+| lists | A stdlib data | 14 | 12 |
+| calendar | A stdlib data | 13 | 11 |
+| io_lib | A stdlib data | 13 | 14 |
+
+### Reproduce
+
+```sh
+cargo build --release --locked -p nera
+python3 scripts/otp_coverage.py --work "$(mktemp -d)"
+python3 scripts/test-otp-coverage.py
+```
+
+The script prints the report and writes the raw data, the missing list and one
+`nera check` output per library to the work folder. Rerun it after a re-pin or
+a compiler change, and quote the difference from this section.

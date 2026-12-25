@@ -17,6 +17,32 @@ serving until all four gates pass for the chosen service.
 | 3. Performance budgets | 1–2 engineer-weeks | Agree on service-specific throughput, p99 latency, peak and steady RSS, and CPU budgets. Measure the same pinned service on Nera and BEAM on Linux under ordinary load and bursts. This is a measurement estimate, not time to optimize a budget miss. |
 | 4. Deploy and roll back | 1–2 engineer-weeks | Record checksums and runtime dependencies for the exact artifact. Install it on a clean target without BEAM, verify startup, health and crash reporting, exercise graceful restart, and demonstrate rollback to a working BEAM deployment. |
 
+## OTP coverage track
+
+Standard OTP coverage is a separate track. It is not a pilot gate, and the
+pilot estimate above excludes it. Measured on Nera main `bfc65401`, the 41
+widely used Erlang libraries in the [coverage report](../COMPATIBILITY.md#otp-coverage--2026-12-25)
+call 1,434 distinct OTP functions. `nera check` reports 1,013 of the 1,433
+probed functions missing. Only 3 libraries resolve fully. The track is planned
+as these parts:
+
+| Part | Effort | Measured gap it closes |
+| --- | ---: | --- |
+| 1. Coverage report and this track | 0.5 wk | The measurement above; rerun after each part |
+| 2. Language forms, compiler only | 1–1.5 wk | `record_info/2`, `is_record/2`, map comprehensions, `-elif`, macros in `-define` bodies, a no-break space and a local fun named `import`; 9 libraries stop on these |
+| 3. Core BIFs and runtime calls | 2–3 wk | 136 functions in 35 libraries, such as `function_exported/3` and calls in `code`, `application`, `ets`, `os` and `re` |
+| 4. Standard library data modules | 2–4 wk | 274 functions in 34 libraries (`string`, `filename`, `dict`, `gb_trees`, `calendar`, `array`, `digraph` and others); Nera writes its own minimal versions, and the part stops for review if build time grows over 20 percent |
+| 5. Logger and behaviours | 1–2 wk | 78 functions in 23 libraries, mostly `logger` |
+| 6. Behaviour runtime modules | 3–5 wk | `gen_statem`, `gen_event`, `sys`, `proc_lib` and `supervisor` calls |
+| 7. File and socket I/O | 3–5 wk | 92 functions in 22 libraries (`file`, `filelib`, `inet`, `gen_tcp`); changes shared backend code and gets a careful review |
+| 8. NIF loading (optional) | research | Sized after parts 2 to 7 |
+
+Parts 1 to 7 are estimated at 12.5 to 21 engineer-weeks, about six weeks of
+wall time with parallel work. Counting only the missing calls in each tier,
+11 libraries would resolve fully once tiers A to D (parts 3 to 7) are done, 18
+after TLS (tier E) and 20 after NIF loading (tier F). These are static
+predictions; each part reruns the measurement and quotes the delta.
+
 ## Where things stand
 
 - **Runtime:** The late-reply difference is fixed for finite local `gen_server`
