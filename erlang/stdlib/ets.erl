@@ -6,7 +6,8 @@
          match_object/2, delete_object/2, match_delete/2, take/2,
          foldl/3, foldr/3, safe_fixtable/2,
          update_counter/4,
-         select/3, select/1, select_count/2]).
+         select/3, select/1, select_count/2,
+         match_spec_compile/1, match_spec_run/2]).
 
 all() -> nera_internal:ets_all().
 
@@ -119,3 +120,12 @@ chunk(Rows, Limit) ->
 %% The specification's bodies must return true for the objects to count.
 select_count(Table, Spec) ->
     length([true || true <- nera_ms:run(Spec, ets:tab2list(Table))]).
+
+%% A compiled specification is the specification itself, tagged.
+match_spec_compile(Spec) when is_list(Spec) ->
+    nera_ms:run(Spec, []),
+    {nera_match_spec, Spec};
+match_spec_compile(_) -> erlang:error(badarg).
+
+match_spec_run(Objects, {nera_match_spec, Spec}) when is_list(Objects) -> nera_ms:run(Spec, Objects);
+match_spec_run(_, _) -> erlang:error(badarg).

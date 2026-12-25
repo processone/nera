@@ -24,6 +24,13 @@ test() ->
     Dev ! {report, self()},
     receive {got, "x1"} -> ok end,
     [] = [A || A <- init:get_plain_arguments(), A =:= none],
+    "no such file or directory" = erl_posix_msg:message(enoent),
+    "connection refused" = erl_posix_msg:message(econnrefused),
+    "unknown POSIX error: not_an_error" = erl_posix_msg:message(not_an_error),
+    ok = error_logger:start(),
+    MS = ets:match_spec_compile([{{'$1', '$2'}, [{'>', '$2', 1}], ['$1']}]),
+    [b, c] = ets:match_spec_run([{a, 1}, {b, 2}, {c, 3}], MS),
+    true = is_list(lists:flatten(erl_error:format_exception(error, badarg, [{m, f, 1, []}]))),
     io:format("core_bif_code_io_ok~n").
 
 device() -> device_loop([]).
