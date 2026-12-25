@@ -1229,6 +1229,7 @@ fn cancel_process_io(
     reactor.cancel_for_pid(pid);
     crate::socket::remove_all_for_pid(pid);
     crate::file_handle::close_all_for_pid(pid);
+    crate::udp_handle::close_all_for_pid(pid);
 }
 
 fn shutdown_io(io_pool: &IoPool) {

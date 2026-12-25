@@ -492,6 +492,14 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "nera_inet", function: "resolve", arity: 1, ffi_symbol: Some("nera_rt_inet_resolve"), param_names: None, spec: None },
     BifEntry { module: "nera_inet", function: "hostname", arity: 0, ffi_symbol: Some("nera_rt_inet_hostname"), param_names: None, spec: None },
     BifEntry { module: "nera_inet", function: "ifaddrs", arity: 0, ffi_symbol: Some("nera_rt_inet_ifaddrs"), param_names: None, spec: None },
+    // nera_udp: datagram primitives behind erlang/stdlib/gen_udp.erl.
+    BifEntry { module: "nera_udp", function: "open", arity: 2, ffi_symbol: Some("nera_rt_udp_open"), param_names: None, spec: None },
+    BifEntry { module: "nera_udp", function: "close", arity: 1, ffi_symbol: Some("nera_rt_udp_close"), param_names: None, spec: None },
+    BifEntry { module: "nera_udp", function: "controlling_process", arity: 2, ffi_symbol: Some("nera_rt_udp_controlling_process"), param_names: None, spec: None },
+    BifEntry { module: "nera_udp", function: "sockname", arity: 1, ffi_symbol: Some("nera_rt_udp_sockname"), param_names: None, spec: None },
+    BifEntry { module: "nera_udp", function: "connect", arity: 3, ffi_symbol: Some("nera_rt_udp_connect"), param_names: None, spec: None },
+    BifEntry { module: "nera_udp", function: "send", arity: 4, ffi_symbol: Some("nera_rt_udp_send"), param_names: None, spec: None },
+    BifEntry { module: "nera_udp", function: "recv", arity: 3, ffi_symbol: Some("nera_rt_udp_recv"), param_names: None, spec: None },
     // nera_file: native primitives behind erlang/stdlib/file.erl.
     BifEntry { module: "nera_file", function: "open", arity: 2, ffi_symbol: Some("nera_rt_file_open"), param_names: None, spec: None },
     BifEntry { module: "nera_file", function: "close", arity: 1, ffi_symbol: Some("nera_rt_file_close"), param_names: None, spec: None },

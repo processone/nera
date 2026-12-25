@@ -84,6 +84,7 @@ mod gen_tcp;
 mod file_io;
 mod file_ops;
 mod inet_ops;
+mod udp_ops;
 mod misc;
 mod core_bifs;
 

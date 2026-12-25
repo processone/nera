@@ -41,7 +41,9 @@ is_word(N) -> is_integer(N) andalso N >= 0 andalso N =< 65535.
 
 %% Sockets are small integers; the nera_inet primitives answer for them.
 
+peername({udp_socket, _, _}) -> {error, enotconn};
 peername(Socket) -> nera_inet:peername(Socket).
+sockname({udp_socket, Handle, _}) -> nera_udp:sockname(Handle);
 sockname(Socket) -> nera_inet:sockname(Socket).
 
 getopts(Socket, Options) when is_list(Options) ->

@@ -70,6 +70,7 @@ pub mod socket;
 pub mod io_pool;
 pub mod io_value;
 pub(crate) mod file_handle;
+pub(crate) mod udp_handle;
 #[cfg(mio_supported)]
 pub mod reactor;
 pub mod ets_pool;
