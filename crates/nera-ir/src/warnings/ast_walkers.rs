@@ -338,6 +338,7 @@ fn collect_refs(expr: &ast::Expr, refs: &mut HashSet<AtomId>, scoping: RefScopin
                 collect_refs(&field.value, refs, scoping);
             }
         }
+        ast::Expr::MapComp(..) => {}
         ast::Expr::ListComp(body, qualifiers, _) | ast::Expr::BinComp(body, qualifiers, _)
             if scoping == RefScoping::Lexical =>
         {
@@ -348,6 +349,7 @@ fn collect_refs(expr: &ast::Expr, refs: &mut HashSet<AtomId>, scoping: RefScopin
             let mut earlier = HashSet::new();
             for q in qualifiers {
                 match q {
+                    ast::LcQualifier::MapGenerator { .. } => {}
                     ast::LcQualifier::Generator(pat, expr, _)
                     | ast::LcQualifier::BinGenerator(pat, expr, _) => {
                         // Later pattern reads refer to earlier generators, not
@@ -524,6 +526,7 @@ pub(super) fn collect_comprehension_refs(
     let mut local = HashSet::new();
     for q in qualifiers {
         match q {
+            ast::LcQualifier::MapGenerator { .. } => {}
             ast::LcQualifier::Generator(pat, expr, _)
             | ast::LcQualifier::BinGenerator(pat, expr, _) => {
                 collect_pattern_refs(pat, &mut local);

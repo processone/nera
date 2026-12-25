@@ -245,10 +245,12 @@ fn check_nested_guards(
             check_nested_guards(lhs, context, diagnostics);
             check_nested_guards(rhs, context, diagnostics);
         }
+        ast::Expr::MapComp(..) => {}
         ast::Expr::ListComp(expr, qualifiers, _) | ast::Expr::BinComp(expr, qualifiers, _) => {
             check_nested_guards(expr, context, diagnostics);
             for q in qualifiers {
                 match q {
+                    ast::LcQualifier::MapGenerator { .. } => {}
                     ast::LcQualifier::Generator(_, e, _)
                     | ast::LcQualifier::BinGenerator(_, e, _) => {
                         check_nested_guards(e, context, diagnostics);
@@ -502,6 +504,7 @@ fn validate_guard_expr(
         ast::Expr::FunRef(_, span) => emit_illegal_guard_expr(*span, diagnostics),
         ast::Expr::Throw(_, span) => emit_illegal_guard_expr(*span, diagnostics),
         ast::Expr::Catch(_, span) => emit_illegal_guard_expr(*span, diagnostics),
+        ast::Expr::MapComp(..) => {}
         ast::Expr::ListComp(_, _, span) => emit_illegal_guard_expr(*span, diagnostics),
         ast::Expr::BinComp(_, _, span) => emit_illegal_guard_expr(*span, diagnostics),
         ast::Expr::Try { span, .. } => emit_illegal_guard_expr(*span, diagnostics),

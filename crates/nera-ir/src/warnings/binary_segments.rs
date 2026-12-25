@@ -307,10 +307,12 @@ fn check_expr(expr: &ast::Expr, diagnostics: &mut Vec<Diagnostic>) {
             check_expr(lhs, diagnostics);
             check_expr(rhs, diagnostics);
         }
+        ast::Expr::MapComp(..) => {}
         ast::Expr::ListComp(expr, qualifiers, _) | ast::Expr::BinComp(expr, qualifiers, _) => {
             check_expr(expr, diagnostics);
             for q in qualifiers {
                 match q {
+                    ast::LcQualifier::MapGenerator { .. } => {}
                     ast::LcQualifier::Generator(pat, e, _)
                     | ast::LcQualifier::BinGenerator(pat, e, _) => {
                         check_pattern(pat, diagnostics);

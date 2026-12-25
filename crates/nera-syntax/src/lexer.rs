@@ -273,6 +273,14 @@ mod tests {
         );
     }
 
+    /// erl_scan treats U+00A0 as white space (hackney's hackney_happy.erl).
+    #[test]
+    fn lex_no_break_space_as_whitespace() {
+        let source = "a\u{a0}=\u{a0}1";
+        let kinds: Vec<_> = Lexer::lex_all(source).unwrap().into_iter().map(|(t, _)| t).collect();
+        assert_eq!(kinds, vec![Token::Atom, Token::Equals, Token::Integer(1)]);
+    }
+
     #[test]
     fn lex_numeric_separators_for_cow_hpack() {
         for (source, expected) in [

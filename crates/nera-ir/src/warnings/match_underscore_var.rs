@@ -217,11 +217,13 @@ fn check_expr(
         ast::Expr::RecordAccess { base, .. } => {
             check_expr(base, scope, atom_names, warnings);
         }
+        ast::Expr::MapComp(..) => {}
         ast::Expr::ListComp(body_expr, qualifiers, _)
         | ast::Expr::BinComp(body_expr, qualifiers, _) => {
             let mut lc_scope = scope.clone();
             for q in qualifiers {
                 match q {
+                    ast::LcQualifier::MapGenerator { .. } => {}
                     ast::LcQualifier::Generator(pat, source_expr, _)
                     | ast::LcQualifier::BinGenerator(pat, source_expr, _) => {
                         check_expr(source_expr, &lc_scope, atom_names, warnings);

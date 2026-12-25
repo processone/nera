@@ -392,10 +392,10 @@ impl<'src> Preprocessor<'src> {
                         }
                     }
                     Some("elif") => {
-                        errors.push(ParseError::UnexpectedDirective {
-                            directive: "elif (unsupported)".into(), span: tokens[pos].1,
-                        });
-                        self.skip_to_dot(&tokens, &mut pos);
+                        if let Err(e) = self.parse_elif(&tokens, &mut pos) {
+                            errors.push(e);
+                            self.skip_to_dot(&tokens, &mut pos);
+                        }
                         continue;
                     }
                     Some("if") => {
@@ -855,40 +855,70 @@ impl<'src> Preprocessor<'src> {
     /// Unsupported expressions are rejected rather than selecting a wrong branch.
     fn parse_if(&mut self, tokens: &[(Token, Span)], pos: &mut usize) -> Result<(), ParseError> {
         let start = tokens[*pos].1;
-        *pos += 2;
-        let begin = *pos;
-        self.skip_to_dot(tokens, pos);
-        let end = *pos;
         let parent_active = self.is_active();
-        let active = if parent_active {
-            let mut expanded = Vec::new();
-            let mut i = begin;
-            while i < end {
-                if tokens[i].0 == Token::Question {
-                    let mut errors = Vec::new();
-                    expanded.extend(self.expand_source_macro(tokens, &mut i, &mut errors)?.tokens);
-                    if let Some(error) = errors.into_iter().next() { return Err(error); }
-                } else {
-                    expanded.push(tokens[i].clone());
-                    i += 1;
-                }
-            }
-            let mut parser = crate::parser::Parser::with_tokens(
-                &self.combined_source, expanded, Default::default())
-                .with_expansion_spans(&self.expansions);
-            let expr = parser.parse_condition()
-                .map_err(|error| self.expansions.map_error(error))?;
-            let names = parser.atom_names();
-            eval_condition(&expr, &names).ok_or(ParseError::UnexpectedToken {
-                expected: "supported constant boolean expression in -if".into(),
-                found: "unsupported conditional expression".into(), span: start, hint: None,
-            })?
-        } else { false };
+        let active = self.eval_if_condition(tokens, pos, parent_active)?;
         self.cond_stack.push(CondState {
             active: parent_active && active, seen_else: false,
             if_was_true: active, open_span: start,
         });
         Ok(())
+    }
+
+    /// `-elif(Cond).` selects its branch only when no earlier branch of the
+    /// same conditional did, and its condition is not evaluated otherwise
+    /// (OTP's epp skips it, so it may mention undefined macros).
+    fn parse_elif(&mut self, tokens: &[(Token, Span)], pos: &mut usize) -> Result<(), ParseError> {
+        let start = tokens[*pos].1;
+        let Some(cond) = self.cond_stack.last() else {
+            return Err(ParseError::UnexpectedDirective { directive: "elif".into(), span: start });
+        };
+        if cond.seen_else {
+            return Err(ParseError::UnexpectedDirective {
+                directive: "elif (after else)".into(), span: start,
+            });
+        }
+        let earlier_taken = cond.if_was_true;
+        let parent_active = self.cond_stack[..self.cond_stack.len() - 1].iter().all(|c| c.active);
+        let active = self.eval_if_condition(tokens, pos, parent_active && !earlier_taken)?;
+        let cond = self.cond_stack.last_mut().unwrap();
+        cond.active = parent_active && !earlier_taken && active;
+        cond.if_was_true = earlier_taken || active;
+        Ok(())
+    }
+
+    /// Consume `-if(...).` or `-elif(...).` at `pos` and evaluate it when
+    /// `evaluate` holds; a skipped condition is consumed unread.
+    fn eval_if_condition(
+        &mut self, tokens: &[(Token, Span)], pos: &mut usize, evaluate: bool,
+    ) -> Result<bool, ParseError> {
+        let start = tokens[*pos].1;
+        *pos += 2;
+        let begin = *pos;
+        self.skip_to_dot(tokens, pos);
+        let end = *pos;
+        if !evaluate { return Ok(false); }
+        let mut expanded = Vec::new();
+        let mut i = begin;
+        while i < end {
+            if tokens[i].0 == Token::Question {
+                let mut errors = Vec::new();
+                expanded.extend(self.expand_source_macro(tokens, &mut i, &mut errors)?.tokens);
+                if let Some(error) = errors.into_iter().next() { return Err(error); }
+            } else {
+                expanded.push(tokens[i].clone());
+                i += 1;
+            }
+        }
+        let mut parser = crate::parser::Parser::with_tokens(
+            &self.combined_source, expanded, Default::default())
+            .with_expansion_spans(&self.expansions);
+        let expr = parser.parse_condition()
+            .map_err(|error| self.expansions.map_error(error))?;
+        let names = parser.atom_names();
+        eval_condition(&expr, &names).ok_or(ParseError::UnexpectedToken {
+            expected: "supported constant boolean expression in -if".into(),
+            found: "unsupported conditional expression".into(), span: start, hint: None,
+        })
     }
 
     /// Parse `-ifdef(NAME).` or `-ifndef(NAME).`
@@ -1852,10 +1882,30 @@ mod tests {
             assert!(preprocess(&source).is_ok(), "{condition}");
         }
         assert!(preprocess("-if(false). -if(?MISSING > 0). test() -> ?NO. -endif. -else. test() -> ok. -endif.").is_ok());
-        for source in ["-if(false). -elif(true). test() -> ok. -endif.",
-            "-if(true, false). test() -> ok. -endif.",
+        for source in ["-if(true, false). test() -> ok. -endif.",
             "-if true. test() -> ok. -endif.", "-if(erlang:self()). test() -> ok. -endif.",
             "-if(1). test() -> ok. -endif.", "-if(?MISSING >= 25). test() -> ok. -endif."] {
+            assert!(preprocess(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn elif_selects_first_true_branch_and_skips_later_conditions() {
+        // OTP 29 epp semantics: later -elif conditions are not evaluated once
+        // a branch was taken, so they may use undefined macros.
+        let tokens = |source: &str| -> Vec<Token> {
+            preprocess(source).unwrap().into_iter().map(|(t, _)| t).collect()
+        };
+        let pick = |source: &str, n: i64| tokens(source).contains(&Token::Integer(n));
+        let chain = "-if(false). t() -> 1. -elif(true). t() -> 2. -elif(?MISSING > 0). t() -> 3. -else. t() -> 4. -endif.";
+        assert!(pick(chain, 2) && !pick(chain, 1) && !pick(chain, 3) && !pick(chain, 4));
+        let first = "-if(true). t() -> 1. -elif(true). t() -> 2. -endif.";
+        assert!(pick(first, 1) && !pick(first, 2));
+        let fallthrough = "-if(false). t() -> 1. -elif(false). t() -> 2. -else. t() -> 4. -endif.";
+        assert!(pick(fallthrough, 4) && !pick(fallthrough, 2));
+        let nested = "-if(false). -if(true). t() -> 1. -elif(true). t() -> 2. -endif. -elif(true). t() -> 5. -endif.";
+        assert!(pick(nested, 5) && !pick(nested, 1) && !pick(nested, 2));
+        for source in ["-elif(true).", "-if(true). -else. -elif(true). -endif."] {
             assert!(preprocess(source).is_err(), "{source}");
         }
     }

@@ -37,10 +37,10 @@ cases = [
     ("guard_reimport", "-compile(no_auto_import). -import(erlang,[length/1]). f() -> case [] of X when length(X)>0 -> yes; _ -> no end.", None, None),
     ("extension", "f() -> phash2(a).", "undefined_function", "undefined"),
     ("qualified_extension", "f() -> erlang:phash2(a).", None, None),
-    ("record_form", "-record(r,{x}). f() -> is_record({},r).", None, "compiler-specific"),
-    ("record_guard", "-record(r,{x}). f() -> case {} of X when is_record(X,r) -> yes; _ -> no end.", None, "compiler-specific"),
-    ("qualified_record_guard", "-record(r,{x}). f() -> case {} of X when erlang:is_record(X,r,2) -> yes; _ -> no end.", None, "compiler-specific"),
-    ("nested_record_guard", "-record(r,{x}). f() -> (fun(X) when is_record(X,r) -> yes; (_) -> no end)({}).", None, "compiler-specific"),
+    ("record_form", "-record(r,{x}). f() -> is_record({},r).", None, None),
+    ("record_guard", "-record(r,{x}). f() -> case {} of X when is_record(X,r) -> yes; _ -> no end.", None, None),
+    ("qualified_record_guard", "-record(r,{x}). f() -> case {} of X when erlang:is_record(X,r,2) -> yes; _ -> no end.", None, None),
+    ("nested_record_guard", "-record(r,{x}). f() -> (fun(X) when is_record(X,r) -> yes; (_) -> no end)({}).", None, None),
     ("merged_get_keys", "f() -> get_keys(active).", None, None),
     ("missing_native", "f() -> alias().", None, "erlang:alias/0"),
 ]
@@ -69,8 +69,6 @@ with tempfile.TemporaryDirectory(prefix="nera-import-resolution-") as work:
                 assert nera_token in text, (name, text)
             else:
                 assert result.returncode == 0, (name, text)
-            if name in ("record_form", "record_guard", "qualified_record_guard", "nested_record_guard"):
-                assert result.returncode == 1, (name, text)
             if name in ("local_clash", "local_fun_clash"):
                 assert "call_to_redefined_bif" in otp and result.returncode == 0
             if name == "import_clash":

@@ -120,6 +120,7 @@ pub(super) fn collect_possible_bindings(expr: &ast::Expr, bindings: &mut HashSet
 /// keep their bindings local on every path.
 fn collect_bindings(expr: &ast::Expr, scope: &mut HashSet<AtomId>, paths: Paths) {
     match expr {
+        ast::Expr::MapComp(..) => {}
         ast::Expr::Match(pat, rhs, _) => {
             collect_pattern_bindings(pat, scope);
             collect_bindings(rhs, scope, paths);
@@ -468,11 +469,13 @@ fn check_unbound_in_expr(
         }
 
         // ── List/binary comprehension ──
+        ast::Expr::MapComp(..) => {}
         ast::Expr::ListComp(body_expr, qualifiers, _)
         | ast::Expr::BinComp(body_expr, qualifiers, _) => {
             let mut lc_scope = scope.clone();
             for q in qualifiers {
                 match q {
+                    ast::LcQualifier::MapGenerator { .. } => {}
                     ast::LcQualifier::Generator(pat, source_expr, _)
                     | ast::LcQualifier::BinGenerator(pat, source_expr, _) => {
                         // Like erlc, generator sources and patterns allow local
