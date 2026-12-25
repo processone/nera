@@ -9,6 +9,8 @@ the service process from a 12-compressed-hour soak. Run with
 import copy
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -289,6 +291,66 @@ class Builds(unittest.TestCase):
     def test_planted_copies_get_the_backlog_too(self):
         for bug in fuzz.PLANTED_BUGS:
             self.assertIn("{backlog, 1024}", fuzz.with_backlog(fuzz.planted_source(bug)), bug)
+
+
+# The probe suspends the server so it cannot handle the worker's exit, resets the client, then reports
+# whether the accepted socket is still open, and again once the server runs.
+CLOSE_PROBE = """
+-module(close_probe).
+-export([run/0]).
+
+run() ->
+    Self = self(),
+    {Server, Ref} = spawn_monitor(fun () -> echo_server:start(Self) end),
+    receive
+        {echo, Server, {started, _, _}} -> ok;
+        {'DOWN', Ref, process, Server, Why} -> exit({server_down, Why})
+    after 5000 -> exit(no_start)
+    end,
+    {ok, Client} = gen_tcp:connect({127, 0, 0, 1}, 4000, [binary, {active, false}]),
+    Sock = receive {echo, Server, {worker, _, S}} -> S after 5000 -> exit(no_worker) end,
+    true = erlang:suspend_process(Server),
+    ok = inet:setopts(Client, [{linger, {true, 0}}]),
+    ok = gen_tcp:close(Client),
+    timer:sleep(200),
+    Held = descriptor(Sock),
+    true = erlang:resume_process(Server),
+    timer:sleep(200),
+    io:format("probe ~p ~p~n", [Held, descriptor(Sock)]).
+
+descriptor(Sock) ->
+    case inet:sockname(Sock) of
+        {ok, _} -> open;
+        {error, _} -> closed
+    end.
+"""
+
+
+@unittest.skipUnless(shutil.which("erl") and shutil.which("erlc"), "needs Erlang/OTP")
+class LifecycleCopy(unittest.TestCase):
+    # Intent: lifecycle seeds 867, 936 and 1947 of the Gate 2 fuzz on dfc30fe, where a stop after a reset read
+    # peer_reset on BEAM and drained on Nera because BEAM's driver dropped the socket before the server
+    # handled the reset worker's exit, and the harness's socket wait let the stop overtake that exit.
+    def probe(self, source_text):
+        """('open' or 'closed' while the server is suspended after a client reset, the same once it runs)."""
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / fuzz.SOURCE.name).write_text(source_text)
+            (folder / "close_probe.erl").write_text(CLOSE_PROBE)
+            for module in (fuzz.SOURCE.name, "close_probe.erl"):
+                subprocess.run(["erlc", module], cwd=folder, check=True, capture_output=True)
+            output = subprocess.run(["erl", "-noshell", "-pa", ".", "-eval", "close_probe:run(), halt()."],
+                                    cwd=folder, check=True, capture_output=True, text=True, timeout=30).stdout
+        words = [line.split() for line in output.splitlines() if line.startswith("probe ")]
+        self.assertEqual(len(words), 1, output)
+        return tuple(words[0][1:])
+
+    def test_the_lifecycle_copy_keeps_a_reset_socket_until_the_server_handles_the_exit(self):
+        lifecycle = fuzz.lifecycle_source(fuzz.with_backlog(fuzz.SOURCE.read_text()))
+        self.assertEqual(self.probe(lifecycle), ("open", "closed"))
+
+    def test_beams_default_drops_a_reset_socket_before_the_server_handles_the_exit(self):
+        self.assertEqual(self.probe(fuzz.with_backlog(fuzz.SOURCE.read_text())), ("closed", "closed"))
 
 
 class Boot(unittest.TestCase):
