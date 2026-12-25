@@ -389,3 +389,147 @@ pub unsafe extern "C" fn nera_rt_ets_all(ctx: *mut ProcessContext) -> u64 {
     let handles = crate::ets::ets_all_handles();
     with_ctx_heap(ctx, |heap| heap.alloc_list_from_slice(&handles).0)
 }
+
+// ---------------------------------------------------------------------------
+// Regular expressions (the re module)
+// ---------------------------------------------------------------------------
+
+mod regex_engine {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    pub const CASELESS: u32 = 1;
+    pub const MULTILINE: u32 = 2;
+    pub const DOTALL: u32 = 4;
+    pub const EXTENDED: u32 = 8;
+    pub const UNGREEDY: u32 = 16;
+    pub const UNICODE: u32 = 32;
+    pub const ANCHORED: u32 = 64;
+
+    /// Subject or pattern bytes as text, with the byte position of each text
+    /// byte in the original. Without the unicode option the bytes are
+    /// Latin-1, as in PCRE's default mode; each byte above 127 is one character.
+    pub struct Text {
+        pub text: String,
+        pub positions: Option<Vec<usize>>,
+    }
+
+    impl Text {
+        pub fn new(bytes: &[u8], unicode: bool) -> Option<Text> {
+            if unicode {
+                return std::str::from_utf8(bytes).ok().map(|s| Text { text: s.to_owned(), positions: None });
+            }
+            if bytes.is_ascii() {
+                return Some(Text { text: String::from_utf8_lossy(bytes).into_owned(), positions: None });
+            }
+            let mut text = String::with_capacity(bytes.len() * 2);
+            let mut positions = Vec::with_capacity(bytes.len() * 2 + 1);
+            for (index, &byte) in bytes.iter().enumerate() {
+                let c = char::from(byte);
+                for _ in 0..c.len_utf8() { positions.push(index); }
+                text.push(c);
+            }
+            positions.push(bytes.len());
+            Some(Text { text, positions: Some(positions) })
+        }
+
+        /// Position in the original bytes of a byte position in `text`.
+        pub fn original(&self, at: usize) -> usize {
+            self.positions.as_ref().map_or(at, |p| p[at])
+        }
+
+        /// Position in `text` of a byte position in the original bytes.
+        pub fn internal(&self, at: usize) -> usize {
+            match &self.positions {
+                None => at,
+                Some(p) => p.iter().position(|&o| o >= at).unwrap_or(p.len() - 1),
+            }
+        }
+    }
+
+    type Key = (Vec<u8>, u32);
+    static CACHE: OnceLock<Mutex<HashMap<Key, Arc<fancy_regex::Regex>>>> = OnceLock::new();
+
+    pub fn compile(pattern: &[u8], flags: u32) -> Result<Arc<fancy_regex::Regex>, String> {
+        let cache = CACHE.get_or_init(Default::default);
+        let key = (pattern.to_vec(), flags);
+        if let Some(found) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            return Ok(found.clone());
+        }
+        let source = Text::new(pattern, flags & UNICODE != 0).ok_or("this version of PCRE is not compiled with PCRE_UTF8 support")?;
+        let mut inline = String::new();
+        for (bit, letter) in [(CASELESS, 'i'), (MULTILINE, 'm'), (DOTALL, 's'), (EXTENDED, 'x'), (UNGREEDY, 'U')] {
+            if flags & bit != 0 { inline.push(letter); }
+        }
+        let full = if inline.is_empty() { source.text } else { format!("(?{inline}){}", source.text) };
+        let regex = fancy_regex::RegexBuilder::new(&full).build().map_err(|e| e.to_string())?;
+        let regex = Arc::new(regex);
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() >= 256 { guard.clear(); }
+        guard.insert(key, regex.clone());
+        Ok(regex)
+    }
+}
+
+unsafe fn binary_bytes<'a>(term: u64) -> Option<&'a [u8]> {
+    let (ptr, len) = binary_data(ErlTerm(term))?;
+    Some(std::slice::from_raw_parts(ptr, len))
+}
+
+/// `nera_internal:re_info(Pattern, Flags)`: `{NumberOfGroups, [{Name, Index}]}`,
+/// or the error message as a binary when the pattern does not compile.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_re_info(ctx: *mut ProcessContext, pattern: u64, flags: u64) -> u64 {
+    let (Some(pattern), Some(flags)) = (binary_bytes(pattern), ErlTerm(flags).as_small_int()) else { return raise_badarg(ctx) };
+    match regex_engine::compile(pattern, flags as u32) {
+        Err(message) => binary_term(ctx, message.as_bytes()),
+        Ok(regex) => with_ctx_heap(ctx, |heap| {
+            let names: Vec<_> = regex.capture_names().enumerate()
+                .filter_map(|(index, name)| name.map(|n| (index, n.to_owned()))).collect();
+            let pairs: Vec<_> = names.iter().map(|(index, name)| {
+                let bin = heap.alloc_binary_auto(name.as_bytes());
+                heap.alloc_tuple(&[bin, ErlTerm::small_int(*index as i64)])
+            }).collect();
+            let list = heap.alloc_list_from_slice(&pairs);
+            heap.alloc_tuple(&[ErlTerm::small_int(regex.captures_len() as i64 - 1), list]).0
+        }),
+    }
+}
+
+/// `nera_internal:re_exec(Pattern, Flags, Subject, Offset)`: `false` when
+/// nothing matches at or after the byte `Offset`, else the list of `{Start,
+/// Length}` byte ranges of the whole match and each group, `{-1, 0}` for a
+/// group that took no part.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_re_exec(ctx: *mut ProcessContext, pattern: u64, flags: u64, subject: u64, offset: u64) -> u64 {
+    let (Some(pattern), Some(flags), Some(subject), Some(offset)) =
+        (binary_bytes(pattern), ErlTerm(flags).as_small_int(), binary_bytes(subject), ErlTerm(offset).as_small_int())
+    else { return raise_badarg(ctx) };
+    let flags = flags as u32;
+    let Ok(regex) = regex_engine::compile(pattern, flags) else { return raise_badarg(ctx) };
+    let Some(text) = regex_engine::Text::new(subject, flags & regex_engine::UNICODE != 0) else { return raise_badarg(ctx) };
+    let Ok(offset) = usize::try_from(offset) else { return raise_badarg(ctx) };
+    if offset > subject.len() { return raise_badarg(ctx) }
+    let start = text.internal(offset);
+    if !text.text.is_char_boundary(start) { return raise_badarg(ctx) }
+    let captures = match regex.captures_from_pos(&text.text, start) {
+        Ok(Some(captures)) => captures,
+        Ok(None) => return boolean(false),
+        Err(_) => return boolean(false),
+    };
+    let whole = captures.get(0).expect("group 0 always matches");
+    if flags & regex_engine::ANCHORED != 0 && whole.start() != start { return boolean(false) }
+    with_ctx_heap(ctx, |heap| {
+        let ranges: Vec<_> = (0..captures.len()).map(|index| {
+            let (from, len) = match captures.get(index) {
+                Some(m) => {
+                    let (from, to) = (text.original(m.start()), text.original(m.end()));
+                    (from as i64, (to - from) as i64)
+                }
+                None => (-1, 0),
+            };
+            heap.alloc_tuple(&[ErlTerm::small_int(from), ErlTerm::small_int(len)])
+        }).collect();
+        heap.alloc_list_from_slice(&ranges).0
+    })
+}
