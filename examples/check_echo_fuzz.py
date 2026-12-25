@@ -252,25 +252,46 @@ def with_backlog(text):
     return text.replace(pattern, pattern + f"            {{backlog, {LISTEN_BACKLOG}}},\n")
 
 
+def lifecycle_source(text):
+    """The service source the lifecycle corpus runs: the wire copy with BEAM's exit_on_close turned off.
+
+    Every lifecycle step that ends a connection waits for the service's socket count to drop before the
+    next step. Nera, which ignores the option, closes the socket only when the service does, after the
+    server has handled the worker's exit. BEAM's default closes it in the driver as soon as the worker's
+    receive fails, before the server sees the exit, so a later stop could overtake that exit and read
+    peer_reset (lifecycle seeds 867, 936 and 1947 on dfc30fe). With the option off, the socket drops at
+    the same point of the service's own order on both engines.
+    """
+    pattern, replacement = EXIT_ON_CLOSE_OFF
+    require(text.count(pattern) == 1, f"{SOURCE.name}: exit_on_close anchor not found exactly once")
+    return text.replace(pattern, replacement)
+
+
 def build_variant(compiler, root, name, env, source_text=None, lifecycle=False):
     """Compile one echo_server variant with both engines from a scratch copy that has the larger listen backlog.
 
-    The lifecycle fixture is built only on request.
+    The lifecycle fixture is built only on request, in the variant's lifecycle folder, from lifecycle_source.
     """
     directory = root / name
     directory.mkdir(parents=True, exist_ok=True)
     source = directory / SOURCE.name
     source.write_text(with_backlog(SOURCE.read_text() if source_text is None else source_text))
-    subprocess.run(["erlc", str(source)], cwd=directory, env={**env, "ERL_FLAGS": "+S 1:1"}, check=True)
+    erlc_env = {**env, "ERL_FLAGS": "+S 1:1"}
+    subprocess.run(["erlc", str(source)], cwd=directory, env=erlc_env, check=True)
     subprocess.run([str(compiler), "build", str(source), "-j", "1", "-e", "echo_server:start",
                     "-o", str(directory / "echo_server")], cwd=directory, env=env, check=True)
     if lifecycle:
-        fixture = directory / FIXTURE.name
+        folder = directory / "lifecycle"
+        folder.mkdir(exist_ok=True)
+        service = folder / SOURCE.name
+        service.write_text(lifecycle_source(source.read_text()))
+        fixture = folder / FIXTURE.name
         fixture.write_bytes(FIXTURE.read_bytes())
-        subprocess.run(["erlc", str(fixture)], cwd=directory, env={**env, "ERL_FLAGS": "+S 1:1"}, check=True)
-        subprocess.run([str(compiler), "build", str(source), str(fixture), "-j", "1",
-                        "-e", "echo_lifecycle_fixture:run", "-o", str(directory / "echo_lifecycle_fixture")],
-                       cwd=directory, env=env, check=True)
+        for module in (service, fixture):
+            subprocess.run(["erlc", str(module)], cwd=folder, env=erlc_env, check=True)
+        subprocess.run([str(compiler), "build", str(service), str(fixture), "-j", "1",
+                        "-e", "echo_lifecycle_fixture:run", "-o", str(folder / "echo_lifecycle_fixture")],
+                       cwd=folder, env=env, check=True)
     return directory
 
 
@@ -287,8 +308,9 @@ def engine_command(engine, variant, schedulers, entry):
     if entry == "wire":
         return (erl_command(variant, schedulers) + ["-eval", "echo_server:start()."] if engine == "beam"
                 else [str(variant / "echo_server")])
-    return (erl_command(variant, schedulers) + ["-eval", "ok = echo_lifecycle_fixture:run(), halt()."]
-            if engine == "beam" else [str(variant / "echo_lifecycle_fixture")])
+    folder = variant / "lifecycle"
+    return (erl_command(folder, schedulers) + ["-eval", "ok = echo_lifecycle_fixture:run(), halt()."]
+            if engine == "beam" else [str(folder / "echo_lifecycle_fixture")])
 
 
 def raise_nofile(limit=65536):

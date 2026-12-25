@@ -652,7 +652,7 @@ def run_command(args):
             "kernel": platform.release(), "nofile_soft": NOFILE, "source_sha256": digest(base / SOURCE.name),
             "compiler_sha256": digest(nera), "beam_sha256": digest(base / "echo_server.beam"),
             "native_sha256": digest(base / "echo_server"),
-            "native_fixture_sha256": digest(base / "echo_lifecycle_fixture")}, indent=1))
+            "native_fixture_sha256": digest(base / "lifecycle" / "echo_lifecycle_fixture")}, indent=1))
         for lane in ("service", "restart"):
             command = ["unshare", "-Urn", "sh", "-ec", 'ip link set lo up; exec "$@"', "sh", sys.executable,
                        str(Path(__file__).resolve()), "lane", "--lane", lane, "--engine", args.engine,
