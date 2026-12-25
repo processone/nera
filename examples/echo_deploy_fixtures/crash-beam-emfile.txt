@@ -1,0 +1,23 @@
+echo service crash report
+run: 6
+engine: beam
+release: aacd99e60373
+pid: 77
+exited: 2026-12-25T11:28:33Z
+uptime_ms: 343.6
+exit: status 1
+crash dump: /opt/echo/var/log/erl_crash-6.dump
+
+--- service output of run 6 (bytes 744-1073 of service.log) ---
+Listening on port 4000
+Client connected
+Client disconnected
+Client connected
+Client connected
+Client connected
+Client connected
+Error! Failed to eval: echo_server:start().
+
+Runtime terminating during boot ({acceptor_stopped,{accept_failed,emfile}})
+
+Crash dump is being written to: /opt/echo/var/log/erl_crash-6.dump...done

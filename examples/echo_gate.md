@@ -291,3 +291,157 @@ observations to expect, not results of the gate:
   the reset, so the two engines should agree.
 - Under load on the same host, about 3% of same-port rebinds took longer than 150 ms on
   both engines, so the `restarts` rule needs a quiet host to pass.
+
+## Deploy and roll back: the Gate 4 kit
+
+Gate 4 installs the exact artifact on a clean target with its checksums and runtime
+dependencies on record. It verifies startup, health and crash reporting, exercises a
+graceful restart, and rolls back to a working BEAM deployment.
+[`echo_deploy.py`](echo_deploy.py) is that kit for the echo service, and
+[`check_echo_deploy.py`](check_echo_deploy.py) runs the whole sequence on one target. Both use
+only Python's standard library. The kit prepares the gate; a rehearsal does not qualify Nera.
+
+### Package on the build host
+
+The build host needs Linux x86-64, `readelf` and Erlang/OTP **27.3.4.6** with **ERTS
+15.2.7.4**. Give it the exact native executable, never a rebuild: fresh builds of identical
+sources can give different binaries. For the qualifying run that is the Gate 2 soak's
+`echo_server`, built from the scratch copy with the 1,024 backlog, with the compiler and runtime
+archive that built it:
+
+```sh
+python3 examples/echo_deploy.py package --native gate2/echo_server --source gate2/echo_server.erl \
+    --compiler gate2/nera --runtime gate2/libnera_runtime.a --out echo-kit
+```
+
+`--erl` selects another `erl` than the one on `PATH`. The bundle holds:
+
+- `native/echo_server`: the artifact, byte for byte.
+- `beam/`: an OTP 27.3.4.6 release of the same source, made with `systools`. It includes ERTS,
+  `kernel` and `stdlib`, so the rollback needs no Erlang installation on the target either. It
+  starts the service with `-eval 'echo_server:start().'`, as the Gate 1 and Gate 2 checks do.
+- `source/echo_server.erl` and `kit/` with both scripts.
+- `manifest.json`: the sha256, size and executable bit of every file; the sha256 of the source,
+  compiler and runtime archive; the OTP and ERTS versions; and both engines' commands. For every
+  ELF file it records, from `readelf`, the program interpreter, needed libraries, run paths and
+  required symbol versions. `glibc_required` is the newest `GLIBC_` version any of them needs.
+
+### Install on a clean target
+
+The target needs Linux x86-64, glibc at least `glibc_required`, and Python 3.9 or later. Copy
+the bundle there and run:
+
+```sh
+python3 echo-kit/kit/echo_deploy.py install echo-kit --prefix /opt/echo
+```
+
+Install refuses when a file differs from the manifest, when Erlang/OTP is on `PATH` or in its
+usual places, when glibc is too old, or when the dynamic loader cannot resolve a needed library.
+It asks the loader with `ld.so --list`, which is what `ldd` runs. It copies the bundle to
+`/opt/echo/releases/<id>/`, where `<id>` starts the artifact's sha256, and checks the copy again.
+Then it points `/opt/echo/current` at the native engine. The bundle can be deleted afterwards.
+
+The service binds port 4000 on every interface. Run it only on an isolated network, such as a
+container started with `--network none`.
+
+### Run, restart, crash and roll back
+
+```sh
+kit="python3 /opt/echo/releases/<id>/kit/echo_deploy.py"
+$kit start --prefix /opt/echo        # supervisor and service; waits for the ready line, then probes
+$kit health                          # probe 127.0.0.1:4000
+$kit status --prefix /opt/echo
+$kit restart --prefix /opt/echo      # graceful restart, then probe
+$kit crash-check --prefix /opt/echo --mode emfile    # or --mode kill
+$kit rollback --prefix /opt/echo     # switch to the BEAM release, restart, probe
+$kit forward --prefix /opt/echo      # back to the native artifact
+$kit verify /opt/echo                # the installed release against its manifest
+$kit stop --prefix /opt/echo
+```
+
+`start` runs the kit's supervisor in the background. It starts the current engine with a clean
+environment and writes the service's output to `var/log/service.log`. It records every start,
+ready line and exit in `var/log/events.jsonl`. When the service exits without being asked, the
+supervisor writes `var/log/crash-<run>.txt` with the exit status or signal and that run's output.
+A BEAM crash dump is kept as `erl_crash-<run>.dump`. The supervisor starts the service again after
+1 s and, like systemd's default limit, gives up after five failures within 10 s. Logs are not
+rotated.
+
+The health probe first sends 14 bytes with NUL, 0xff and CRLF and checks their exact echo on the
+open connection. It then sends 8,448 position-indexed bytes and half-closes, and requires the
+exact echo followed by EOF, all within 5 s. It fails on Gate 2's planted builds that drop the
+4,096th byte or never close after a half-close.
+
+A graceful restart sends SIGTERM and waits up to 5 s for the process to exit; a SIGKILL after that
+is recorded. It then starts the current engine and waits for `Listening on port 4000`. Neither
+engine runs the service's own 200 ms drain on SIGTERM: `echo_server:stop/1` needs a caller inside
+the VM, and the service has no control protocol. Nera's runtime installs no SIGTERM handler, so the
+native process ends at once and the kernel closes its connections. BEAM logs `SIGTERM received -
+shutting down` and runs `init:stop()`, which kills the service's processes. It exits with status 0
+after about one second. Either way, an open connection ends with EOF or a reset.
+
+`crash-check --mode emfile` crashes the running service for real. It lowers the process's
+descriptor limit with `prlimit` and connects until accept fails with `emfile`. The acceptor exits
+with `{accept_failed, emfile}` and the server with `{acceptor_stopped, ...}`. The check requires
+the runtime's own report in the crash file: `Error in process <0.N.0>: exit:...` from Nera, or
+`Runtime terminating during boot (...)` and a crash dump from BEAM. It also requires the restart
+and a passing probe. `--mode kill` sends SIGKILL, as the kernel's out-of-memory killer would. It
+requires the supervisor's record of the signal, the restart and a passing probe.
+
+`rollback` points `current` at the BEAM release and restarts the service; `forward` points it back
+at the native artifact. Installing a new release points `current` at its native engine for the
+next start or restart; reinstalling the current release keeps the engine it runs.
+
+### The Gate 4 sequence (`check_echo_deploy.py`)
+
+On the target, with an empty prefix:
+
+```sh
+python3 echo-kit/kit/check_echo_deploy.py --bundle echo-kit --prefix /opt/echo --out deploy-out \
+    --expect-native-sha256 <sha256 of the Gate 2 artifact>
+```
+
+It prints one `PASS` or `FAIL` line per step, then `deploy_complete`.
+`deploy-out/deploy-results.json` holds each step's readings, and `deploy-out/logs/` the service
+log, events and crash files.
+
+| Step | Passes when |
+| --- | --- |
+| `clean_target` | Linux x86-64, no Erlang/OTP, no `nera` compiler and nothing installed at the prefix. |
+| `bundle_matches_manifest` | Every file matches, dependencies were recorded, and the artifact has the expected sha256. |
+| `tampered_bundle_refused` | Install refuses a copy whose artifact has one changed byte, and installs nothing. |
+| `install` | Install succeeds and points at the native engine. |
+| `start_native` | Ready line and passing probe. `/proc/<pid>/exe` is the installed artifact with the manifest's sha256, and the process maps no file of the BEAM release. |
+| `graceful_restart_native`, `graceful_restart_beam` | The old process ends on SIGTERM, or exits 0, without SIGKILL or leftover processes. An idle client gets EOF or a reset within 2 s. The new process is ready within 5 s of the SIGTERM and passes the probe. |
+| `crash_report_native_emfile`, `crash_report_beam_emfile` | Non-zero exit and a runtime report of `{acceptor_stopped,{accept_failed,emfile}}`; BEAM also wrote a crash dump. A new process passes the probe. |
+| `crash_report_native_kill`, `crash_report_beam_kill` | The exit is recorded as SIGKILL with a crash file, and a new process passes the probe. |
+| `rollback_to_beam` | The running executable is the release's `beam.smp` with the manifest's sha256, and the probe passes. |
+| `forward_to_native` | The native artifact runs again and passes the probe. |
+| `stop` | The supervisor and service exit without SIGKILL, and port 4000 is free. |
+
+### What the GitHub-hosted rehearsal showed
+
+The kit was rehearsed on a GitHub-hosted Ubuntu 24.04 x86-64 runner. It used a fresh build of the
+service, not the Gate 2 artifact, and OTP 27.3.4.6 from `erlef/setup-beam`. The target was an
+`ubuntu:24.04` container with only `python3` added, started with `--init --network none`. It had
+glibc 2.39 and Python 3.12.3. All 14 steps passed. These are observations to expect, not results
+of the gate:
+
+- The native executable needs `libm.so.6`, `libgcc_s.so.1`, `libc.so.6` and the loader, and glibc
+  2.34. The BEAM release built there needs glibc 2.38, so `glibc_required` was 2.38. Its
+  `beam.smp` also needs `libtinfo.so.6`, `libz.so.1` and `libstdc++.so.6`; the target had them.
+- The native service was ready about 10 ms after start. It ended about 1 ms after SIGTERM, and the
+  restarted one was ready about 12 ms after the signal.
+- BEAM exited with status 0 about 1.07 s after SIGTERM, and its replacement was ready about 1.2 s
+  after the signal.
+- The probe took about 1 ms. Each emfile crash ended with exit status 1 and the runtime report
+  `{acceptor_stopped,{accept_failed,emfile}}`; BEAM also wrote its crash dump.
+- Install refused an Ubuntu 24.04 target with the `erlang-base` package, naming `/usr/bin/erl`. It
+  refused an Alpine 3.21 target because it has no glibc.
+- In a `busybox:glibc` container, which has no `libgcc_s.so.1`, `ld.so --list` printed no listing.
+  It exited with status 127 and the error `cannot open shared object file`. Install treats any
+  failed listing as a refusal and shows the loader's error.
+
+Run the kit's tests with
+`NERA_COMPILER=target/release/nera python3 -m unittest discover -s examples -p 'test_echo_*.py'`.
+Without `NERA_COMPILER`, the health probe cases skip.

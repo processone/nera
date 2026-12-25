@@ -1,0 +1,13 @@
+echo service crash report
+run: 3
+engine: nera
+release: aacd99e60373
+pid: 36
+exited: 2026-12-25T11:28:30Z
+uptime_ms: 51.0
+exit: signal SIGKILL
+
+--- service output of run 3 (bytes 463-523 of service.log) ---
+Listening on port 4000
+Client connected
+Client disconnected

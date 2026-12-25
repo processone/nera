@@ -1,0 +1,21 @@
+echo service crash report
+run: 2
+engine: nera
+release: aacd99e60373
+pid: 29
+exited: 2026-12-25T11:28:29Z
+uptime_ms: 70.8
+exit: status 1
+
+--- service output of run 2 (bytes 77-463 of service.log) ---
+Listening on port 4000
+Client connected
+Client disconnected
+Client connected
+Client connected
+Client connected
+Client connected
+Error in process <0.1.0>: exit:{acceptor_stopped,{accept_failed,emfile}}
+Stacktrace (most recent call first):
+  echo_server:serve/5 (echo_server.erl, line 168)
+reactor stats: events=5 missing_token=0 active_reads=0 setopts_fastpath=0 pending=0 active_regs=0
