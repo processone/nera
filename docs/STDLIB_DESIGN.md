@@ -323,6 +323,7 @@ These are implemented and shipped in `erlang/stdlib/`:
 | `queue`            | none (pure)                         | Double-ended queue                           |
 | `timer`            | send_after, spawn                   | Timer utilities (apply_after, send_interval) ✅ |
 | `io_lib`           | none (pure)                         | I/O formatting utilities                     |
+| `erlang`, `os`, `ets`, `io`, `code`, `init`, `re`, `erl_posix_msg`, `error_logger`, `erl_error` | `nera_internal` primitives | Calls that extend the native BIF module of the same name ✅ |
 
 **Note on pure modules**: `lists`, `string`, `proplists`, and similar
 modules contain no process interaction. They could theoretically be Tier 2
