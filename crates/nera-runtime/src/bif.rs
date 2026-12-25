@@ -51,7 +51,7 @@ pub unsafe fn bif_io_format_1(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Resul
 
 /// `io:format/2` -- formatted output with arguments.
 ///
-/// Width, precision and padding use the same formatter as `io_lib` and `error_logger`.
+/// Width, precision and padding use the same formatter as `io_lib`.
 /// # Safety
 /// All input terms and reachable objects must remain live and unmoved by GC
 /// for this call. Binary backing bytes must not be concurrently mutated.

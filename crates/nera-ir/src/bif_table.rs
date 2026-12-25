@@ -227,6 +227,8 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "nera_internal", function: "try_process_info", arity: 2, ffi_symbol: Some("nera_rt_try_process_info"), param_names: Some(&["Pid", "Item"]), spec: Some("-spec try_process_info(pid(), atom() | [atom()]) -> tuple() | [tuple()] | undefined | unavailable.") },
     BifEntry { module: "nera_internal", function: "format_crash_term", arity: 1, ffi_symbol: Some("nera_rt_format_crash_term"), param_names: Some(&["Term"]), spec: Some("-spec format_crash_term(term()) -> binary().") },
     BifEntry { module: "nera_internal", function: "expose_call_replies", arity: 0, ffi_symbol: Some("nera_rt_expose_call_replies"), param_names: None, spec: Some("-spec expose_call_replies() -> ok.") },
+    BifEntry { module: "nera_internal", function: "write_stderr", arity: 1, ffi_symbol: Some("nera_rt_write_stderr"), param_names: Some(&["Chardata"]), spec: Some("-spec write_stderr(unicode:chardata()) -> ok.") },
+    BifEntry { module: "nera_internal", function: "local_utc_offset", arity: 1, ffi_symbol: Some("nera_rt_local_utc_offset"), param_names: Some(&["UnixSeconds"]), spec: Some("-spec local_utc_offset(integer()) -> integer().") },
     BifEntry { module: "nera_internal", function: "json_object_map", arity: 1, ffi_symbol: Some("nera_rt_json_object_map"), param_names: Some(&["Members"]), spec: Some("-spec json_object_map([{term(), term()}]) -> map().") },
 
     // -------------------------------------------------------------------------
@@ -293,11 +295,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "io_lib", function: "format", arity: 2, ffi_symbol: Some("nera_rt_io_lib_format"), param_names: Some(&["Format", "Data"]), spec: Some("-spec format(Format, Data) -> chars().") },
 
     // -------------------------------------------------------------------------
-    // error_logger module
     // -------------------------------------------------------------------------
-    BifEntry { module: "error_logger", function: "info_msg",    arity: 2, ffi_symbol: Some("nera_rt_error_logger_info_msg"),    param_names: Some(&["Format", "Data"]), spec: Some("-spec info_msg(Format, Data) -> ok.") },
-    BifEntry { module: "error_logger", function: "warning_msg", arity: 2, ffi_symbol: Some("nera_rt_error_logger_warning_msg"), param_names: Some(&["Format", "Data"]), spec: Some("-spec warning_msg(Format, Data) -> ok.") },
-    BifEntry { module: "error_logger", function: "error_msg",   arity: 2, ffi_symbol: Some("nera_rt_error_logger_error_msg"),   param_names: Some(&["Format", "Data"]), spec: Some("-spec error_msg(Format, Data) -> ok.") },
 
     // -------------------------------------------------------------------------
     // maps module

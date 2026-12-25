@@ -1,9 +1,9 @@
 %% Regression: error_logger must consume the same directives and arguments as io:format/2.
 %% EXPECT: error_logger_format_ok
-%% EXPECT_STDERR: logger warning: 'λ endpoint' café λ done
-%% EXPECT_STDERR: logger info: 00FF 1.25 ~ connected
-%% EXPECT_STDERR: logger error: [1,2|...] [65,80,73] resumed
-%% EXPECT_STDERR: FORMAT ERROR: "logger invalid count ~b" - [unknown]
+%% EXPECT: logger warning: 'λ endpoint' café λ done
+%% EXPECT: logger info: 00FF 1.25 ~ connected
+%% EXPECT: logger error: [1,2|...] [65,80,73] resumed
+%% EXPECT: FORMAT ERROR: "logger invalid count ~b" - [unknown]
 -module(error_logger_format).
 -export([test/0]).
 
