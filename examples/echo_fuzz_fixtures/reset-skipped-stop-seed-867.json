@@ -1,0 +1,76 @@
+{
+  "beam": {
+    "corpus": "lifecycle",
+    "engine": "beam",
+    "seed": 867,
+    "trace": [
+      {
+        "id": 0,
+        "op": "start",
+        "outcome": "started",
+        "rebind_ms": 4.6,
+        "busy": false
+      },
+      {
+        "id": 7,
+        "op": "connect",
+        "outcome": "echoed"
+      },
+      {
+        "id": 9,
+        "op": "reset",
+        "outcome": "closed"
+      },
+      {
+        "id": 11,
+        "op": "half_close",
+        "outcome": "skipped"
+      },
+      {
+        "id": 1000000,
+        "op": "stop",
+        "outcome": "normal:peer_reset",
+        "late_workers": 0,
+        "client_endings": []
+      }
+    ],
+    "failure": null
+  },
+  "nera": {
+    "corpus": "lifecycle",
+    "engine": "nera",
+    "seed": 867,
+    "trace": [
+      {
+        "id": 0,
+        "op": "start",
+        "outcome": "started",
+        "rebind_ms": 1.2,
+        "busy": false
+      },
+      {
+        "id": 7,
+        "op": "connect",
+        "outcome": "echoed"
+      },
+      {
+        "id": 9,
+        "op": "reset",
+        "outcome": "closed"
+      },
+      {
+        "id": 11,
+        "op": "half_close",
+        "outcome": "skipped"
+      },
+      {
+        "id": 1000000,
+        "op": "stop",
+        "outcome": "normal:drained",
+        "late_workers": 0,
+        "client_endings": []
+      }
+    ],
+    "failure": null
+  }
+}
