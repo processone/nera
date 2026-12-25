@@ -116,6 +116,14 @@ class ResetThenStop(unittest.TestCase):
         atoms = {engine: set(fuzz.normalize(readings[engine])) for engine in fuzz.ENGINES}
         self.assertEqual(atoms["beam"], atoms["nera"])
 
+    # Intent: the captain's "diagnose 867" (NERA-695 lifecycle seed 867, 1 scheduler): the minimal script
+    # is reset, a half_close of a client that no longer exists (skipped), then stop.
+    def test_a_skipped_step_between_a_reset_and_the_stop_does_not_hide_the_reset(self):
+        readings = json.loads((FIXTURES / "reset-skipped-stop-seed-867.json").read_text())
+        self.assertEqual([s["outcome"] for s in readings["beam"]["trace"]][-2:], ["skipped", "normal:peer_reset"])
+        atoms = {engine: set(fuzz.normalize(readings[engine])) for engine in fuzz.ENGINES}
+        self.assertEqual(atoms["beam"], atoms["nera"])
+
     def test_a_stop_not_directly_after_a_reset_keeps_its_reason(self):
         readings = self.readings()
         for engine in fuzz.ENGINES:
