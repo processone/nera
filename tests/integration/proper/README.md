@@ -277,8 +277,8 @@ controls completed successfully; incomplete/blocked attempts exit 1.
 - `?OTP_RELEASE` comes from the selected installation's
   `releases/start_erl.data`, including header and editor preprocessing.
   `-if(...)` supports integer-literal comparisons and boolean operators,
-  expanded macros and nested inactive branches. Other constant guards and
-  `-elif` are rejected; full Erlang conditional evaluation is not claimed.
+  expanded macros, `-elif` and nested inactive branches. Other constant
+  guards are rejected; full Erlang conditional evaluation is not claimed.
 - `get/0` returns process-local key/value pairs without removing them. Tests
   cover compound values, replacement, erasure, preserved snapshots, dynamic
   calls and process isolation; order is not assumed.

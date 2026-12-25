@@ -255,10 +255,12 @@ fn check_expr(
                 }
             }
         }
+        ast::Expr::MapComp(..) => {}
         ast::Expr::ListComp(body, qualifiers, _) | ast::Expr::BinComp(body, qualifiers, _) => {
             check_expr(body, record_defs, atom_names, diagnostics);
             for q in qualifiers {
                 match q {
+                    ast::LcQualifier::MapGenerator { .. } => {}
                     ast::LcQualifier::Generator(pat, e, _) | ast::LcQualifier::BinGenerator(pat, e, _) => {
                         check_pattern(pat, record_defs, atom_names, diagnostics);
                         check_expr(e, record_defs, atom_names, diagnostics);

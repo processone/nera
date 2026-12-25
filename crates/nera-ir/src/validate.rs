@@ -464,12 +464,14 @@ fn find_in_expr(
             }
             None
         }
+        ast::Expr::MapComp(..) => None,
         ast::Expr::ListComp(body, quals, _) | ast::Expr::BinComp(body, quals, _) => {
             if let Some(s) = find_in_expr(body, atoms, tm, tf, ta) {
                 return Some(s);
             }
             for q in quals {
                 match q {
+                    ast::LcQualifier::MapGenerator { .. } => {}
                     ast::LcQualifier::Generator(_, gen_expr, _)
                     | ast::LcQualifier::BinGenerator(_, gen_expr, _) => {
                         if let Some(s) = find_in_expr(gen_expr, atoms, tm, tf, ta) {

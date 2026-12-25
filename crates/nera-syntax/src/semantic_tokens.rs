@@ -297,6 +297,36 @@ fn collect_guard(
 
 // ── Expressions ─────────────────────────────────────────────────────────
 
+/// Collect tokens from comprehension qualifiers, extending `scope` with the
+/// names each generator binds for the qualifiers after it.
+fn collect_qualifiers(
+    qualifiers: &[ast::LcQualifier],
+    tokens: &mut Vec<SemanticToken>,
+    source: &str,
+    scope: &mut HashSet<AtomId>,
+    deprecated: &HashSet<(AtomId, u32)>,
+    is_bif: &dyn Fn(&str, u32) -> bool,
+) {
+    for qual in qualifiers {
+        match qual {
+            ast::LcQualifier::Generator(pat, expr, _) | ast::LcQualifier::BinGenerator(pat, expr, _) => {
+                collect_expr(expr, tokens, source, scope, deprecated, is_bif);
+                let mut new_bindings = HashSet::new();
+                collect_pattern(pat, tokens, source, scope, &mut new_bindings, deprecated, is_bif);
+                scope.extend(new_bindings);
+            }
+            ast::LcQualifier::MapGenerator { key, value, source: expr, .. } => {
+                collect_expr(expr, tokens, source, scope, deprecated, is_bif);
+                let mut new_bindings = HashSet::new();
+                collect_pattern(key, tokens, source, scope, &mut new_bindings, deprecated, is_bif);
+                collect_pattern(value, tokens, source, scope, &mut new_bindings, deprecated, is_bif);
+                scope.extend(new_bindings);
+            }
+            ast::LcQualifier::Filter(expr, _) => collect_expr(expr, tokens, source, scope, deprecated, is_bif),
+        }
+    }
+}
+
 /// Collect tokens from an expression.
 ///
 /// `scope` is mutable: body-level match expressions extend it so that
@@ -490,21 +520,15 @@ fn collect_expr(
         ast::Expr::ListComp(template, qualifiers, _)
         | ast::Expr::BinComp(template, qualifiers, _) => {
             let mut lc_scope = scope.clone();
-            for qual in qualifiers {
-                match qual {
-                    ast::LcQualifier::Generator(pat, expr, _)
-                    | ast::LcQualifier::BinGenerator(pat, expr, _) => {
-                        collect_expr(expr, tokens, source, &mut lc_scope, deprecated, is_bif);
-                        let mut new_bindings = HashSet::new();
-                        collect_pattern(pat, tokens, source, &lc_scope, &mut new_bindings, deprecated, is_bif);
-                        lc_scope.extend(new_bindings);
-                    }
-                    ast::LcQualifier::Filter(expr, _) => {
-                        collect_expr(expr, tokens, source, &mut lc_scope, deprecated, is_bif);
-                    }
-                }
-            }
+            collect_qualifiers(qualifiers, tokens, source, &mut lc_scope, deprecated, is_bif);
             collect_expr(template, tokens, source, &mut lc_scope, deprecated, is_bif);
+        }
+
+        ast::Expr::MapComp(field, qualifiers, _) => {
+            let mut lc_scope = scope.clone();
+            collect_qualifiers(qualifiers, tokens, source, &mut lc_scope, deprecated, is_bif);
+            collect_expr(&field.key, tokens, source, &mut lc_scope, deprecated, is_bif);
+            collect_expr(&field.value, tokens, source, &mut lc_scope, deprecated, is_bif);
         }
 
         ast::Expr::Try {

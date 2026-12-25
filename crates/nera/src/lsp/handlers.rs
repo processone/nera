@@ -3107,6 +3107,7 @@ pub(crate) fn collect_expr_folds(
             collect_expr_folds(e, sm, ranges);
             for qual in quals {
                 match qual {
+                    nera_syntax::ast::LcQualifier::MapGenerator { .. } => {}
                     nera_syntax::ast::LcQualifier::Generator(_, e, _)
                     | nera_syntax::ast::LcQualifier::BinGenerator(_, e, _) => {
                         collect_expr_folds(e, sm, ranges);

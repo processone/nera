@@ -10,6 +10,10 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
 
 ### Changes since `v0.1.2-experimental`
 
+- Nera compiles OTP 29 forms it used to reject: `record_info/2`, `is_record/2,3` in
+  bodies and guards, EEP 58 map comprehensions and map generators, `-elif`, constant
+  arithmetic such as `(1 bsl 4)` in patterns, U+00A0 as white space and
+  `fun import/2` for a local function named `import`.
 - TCP backends share receive framing, retained bytes, write progress and socket
   lifecycle logic while keeping their platform-specific I/O. This is not feature parity
   ([#218](https://github.com/processone/nera/pull/218)).

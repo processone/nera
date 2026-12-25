@@ -263,11 +263,13 @@ fn check_unreachable_in_expr(
         ast::Expr::RecordAccess { base, .. } => {
             check_unreachable_in_expr(base, scope, atom_names, warnings);
         }
+        ast::Expr::MapComp(..) => {}
         ast::Expr::ListComp(body, qualifiers, _) | ast::Expr::BinComp(body, qualifiers, _) => {
             // Generator patterns bind names for later qualifiers and the body.
             let mut lc_scope = scope.clone();
             for q in qualifiers {
                 match q {
+                    ast::LcQualifier::MapGenerator { .. } => {}
                     ast::LcQualifier::Generator(pat, e, _)
                     | ast::LcQualifier::BinGenerator(pat, e, _) => {
                         check_unreachable_in_expr(e, &lc_scope, atom_names, warnings);

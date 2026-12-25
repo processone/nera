@@ -379,6 +379,7 @@ fn check_unused_in_expr(
         ast::Expr::RecordAccess { base, .. } => {
             check_unused_in_expr(base, atom_names, warnings, outer_scope, used_after);
         }
+        ast::Expr::MapComp(..) => {}
         ast::Expr::ListComp(body, qualifiers, _) | ast::Expr::BinComp(body, qualifiers, _) => {
             // Generator patterns bind names for later qualifiers and the body.
             let mut later_refs = HashSet::new();
@@ -386,6 +387,7 @@ fn check_unused_in_expr(
             let mut continuations = Vec::with_capacity(qualifiers.len());
             for q in qualifiers.iter().rev() {
                 match q {
+                    ast::LcQualifier::MapGenerator { .. } => {}
                     ast::LcQualifier::Generator(pat, expr, _)
                     | ast::LcQualifier::BinGenerator(pat, expr, _) => {
                         // The generator head shadows earlier names, but its
@@ -406,6 +408,7 @@ fn check_unused_in_expr(
             let mut lc_scope = outer_scope.clone();
             for (q, later_refs) in qualifiers.iter().zip(continuations.iter().rev()) {
                 match q {
+                    ast::LcQualifier::MapGenerator { .. } => {}
                     ast::LcQualifier::Generator(pat, expr, _)
                     | ast::LcQualifier::BinGenerator(pat, expr, _) => {
                         check_unused_in_expr(expr, atom_names, warnings, &lc_scope, later_refs);

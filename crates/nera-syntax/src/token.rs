@@ -24,7 +24,7 @@ pub enum LexError {
 /// matched by their dedicated token variant rather than the `Atom` regex.
 #[derive(Logos, Debug, Clone, PartialEq)]
 #[logos(error = LexError)]
-#[logos(skip r"[ \t\r\n\f]+")]       // skip whitespace
+#[logos(skip r"[ \t\r\n\f\u{00A0}]+")]       // skip whitespace
 pub enum Token {
     // ── Comments ─────────────────────────────────────────────
     /// Line comment starting with one or more `%` characters.

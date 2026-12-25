@@ -61,7 +61,8 @@ and known differences from BEAM.
 | Named funs (fun Name(...) -> ... end)       | ✅      | With self-recursion           |
 | 3-part catch (Class:Reason:Stacktrace)      | ✅      | OTP 21+ binding; raising function first, then callers, 8 frames at most, as on BEAM |
 | maybe expression (OTP 25+)                  | ✅      | `?=` cond match, else clauses, bare `catch Expr` at the start of the body |
-| Map comprehensions (OTP 26+)                | ❌      |                               |
+| Map comprehensions (OTP 26+)                | ✅      | `#{K => V \|\| ...}` and `K := V <- Map` generators, relaxed and strict (`<:-`); expanded to `maps:from_list/1` over `maps:to_list/1` pairs |
+| record_info/2, is_record/2,3                | ✅      | Literal record name and kind, local or `erlang:is_record`; expanded from the record definition, as `erl_expand_records` does |
 | Sigils / triple-quoted strings (OTP 27+)    | ❌      |                               |
 
 ## Control Flow
@@ -798,7 +799,7 @@ applications with supervision trees (validated with OneCached).
 | -include_lib                  | ✅      | Resolves via app registry (OTP + deps + project apps), including nested headers |
 | -record declaration           | ✅      | Desugared to tuples at IR level                       |
 | Multi-module compilation      | ✅      | Direct cross-module linking                           |
-| -if constant conditions      | Partial | Integer-literal comparisons and boolean operators, including macro expansion; unsupported guards and `-elif` remain unsupported |
+| -if constant conditions      | Partial | Integer-literal comparisons and boolean operators, including macro expansion; `-elif` follows OTP's first-true-branch rule; unsupported guards remain unsupported |
 | ?OTP_RELEASE                 | ✅      | Major release from the selected external OTP installation's `releases/start_erl.data`; undefined when unavailable |
 | Parse transforms              | 🔶     | Nera applies EUnit's `eunit_autoexport` and PropEr's `vararg` and `proper_transformer` itself; other transforms need the explicit BEAM preparation helper, so BEAM is required at build time only |
 | ?MODULE / ?MODULE_STRING      | ✅      | Built-in preprocessor macros                          |
