@@ -147,7 +147,7 @@ fn local_offset_seconds(unix_seconds: i64) -> i64 {
     // SAFETY: `tm` is plain data and localtime_r writes only to it.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     if unsafe { libc::localtime_r(&time, &mut tm) }.is_null() { return 0; }
-    i64::from(tm.tm_gmtoff)
+    tm.tm_gmtoff
 }
 
 /// Windows exposes only the zone's current rule, so earlier daylight saving
