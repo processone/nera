@@ -35,6 +35,7 @@ test() ->
     [] = filelib:fold_files("fo_none", ".*", true, fun(F, A) -> [F | A] end, []),
     %% a regular file in the path stops ensure_dir; a missing one is created
     ok = file:write_file("fo_plain", <<"x">>),
+    {error, eexist} = filelib:ensure_dir("fo_plain/file"),
     {error, enotdir} = filelib:ensure_dir("fo_plain/sub/file"),
     ok = filelib:ensure_dir("fo_a/new/deeper/file"),
     true = filelib:is_dir("fo_a/new/deeper"),
