@@ -34,6 +34,8 @@ SETTLE_SECONDS = 1
 SCENARIO_DEADLINE = 120
 # A fixture boots slowly under netem on BEAM (5.2 s seen against Gate 1's 3 s marker deadline), so boots wait on their own clock.
 BOOT_SECONDS = 30
+# After a rule miss, how long the harness keeps watching to record whether the miss clears by itself.
+LATE_SECONDS = 10
 LISTEN_BACKLOG = 1024
 READY_MARKER = "lifecycle_ready"
 # One-sided Fisher exact limit for calling a rare outcome a difference between engines.
@@ -340,12 +342,20 @@ def netem(config):
         subprocess.run(["tc", "qdisc", "del", "dev", "lo", "root"], check=False)
 
 
-def tcp_states(port=None):
-    """Count TCP sockets by state in this network namespace, optionally for one local port."""
-    names = {"01": "ESTABLISHED", "02": "SYN_SENT", "03": "SYN_RECV", "04": "FIN_WAIT1", "05": "FIN_WAIT2",
-             "06": "TIME_WAIT", "07": "CLOSE", "08": "CLOSE_WAIT", "09": "LAST_ACK", "0A": "LISTEN",
-             "0B": "CLOSING"}
-    counts = {}
+TCP_STATES = {"01": "ESTABLISHED", "02": "SYN_SENT", "03": "SYN_RECV", "04": "FIN_WAIT1", "05": "FIN_WAIT2",
+              "06": "TIME_WAIT", "07": "CLOSE", "08": "CLOSE_WAIT", "09": "LAST_ACK", "0A": "LISTEN",
+              "0B": "CLOSING"}
+TCP_TIMERS = {"00": None, "01": "retransmit", "02": "keepalive", "03": "time_wait", "04": "probe"}
+
+
+def tcp_rows():
+    """Every TCP socket in this network namespace, as read from /proc/net/tcp and tcp6.
+
+    The timer's remaining time is in clock ticks; `retransmits` is how many retransmission timeouts in a
+    row the socket has had, or a SYN_RECV entry's SYN-ACK resends. A socket in CLOSE is not listed.
+    """
+    tick_ms = 1000 / os.sysconf("SC_CLK_TCK")
+    rows = []
     for table in ("/proc/net/tcp", "/proc/net/tcp6"):
         try:
             lines = Path(table).read_text().splitlines()[1:]
@@ -353,11 +363,74 @@ def tcp_states(port=None):
             continue
         for line in lines:
             fields = line.split()
-            if port is not None and int(fields[1].rsplit(":", 1)[1], 16) != port:
-                continue
-            state = names.get(fields[3], fields[3])
-            counts[state] = counts.get(state, 0) + 1
+            timer, when = fields[5].split(":")
+            rows.append({"local": int(fields[1].rsplit(":", 1)[1], 16), "remote": int(fields[2].rsplit(":", 1)[1], 16),
+                         "state": TCP_STATES.get(fields[3], fields[3]),
+                         "unacked": int(fields[4].split(":")[0], 16), "unread": int(fields[4].split(":")[1], 16),
+                         "timer": TCP_TIMERS.get(timer, timer), "timer_ms": round(int(when, 16) * tick_ms),
+                         "retransmits": int(fields[6], 16), "inode": int(fields[9])})
+    return rows
+
+
+def tcp_states(port=None):
+    """Count TCP sockets by state in this network namespace, optionally for one local port."""
+    counts = {}
+    for row in tcp_rows():
+        if port is None or row["local"] == port:
+            counts[row["state"]] = counts.get(row["state"], 0) + 1
     return counts
+
+
+def socket_inodes(pid):
+    inodes = set()
+    for fd in Path(f"/proc/{pid}/fd").iterdir():
+        with contextlib.suppress(FileNotFoundError):
+            link = os.readlink(fd)
+            if link.startswith("socket:["):
+                inodes.add(int(link[8:-1]))
+    return inodes
+
+
+def connection_trace(pid):
+    """The service port's connections at a rule miss, each service end beside its client's end.
+
+    On loopback both ends live in this namespace. A service end whose client end is absent lost the
+    client's reset; one whose client end is in FIN_WAIT1 has not yet received the client's FIN. `held`
+    marks the ends the service process holds a descriptor for; `held_unlisted` counts its sockets with no
+    TCP entry (BEAM's non-TCP socket, or a connection the kernel closed that the service never released).
+    """
+    port = ADDRESS[1]
+    try:
+        held = socket_inodes(pid)
+    except FileNotFoundError:
+        held = set()
+    rows = tcp_rows()
+    by_port = {row["local"]: row for row in rows if row["remote"] == port}
+    connections = []
+    for row in rows:
+        if row["local"] != port or row["state"] == "LISTEN":
+            continue
+        client = by_port.get(row["remote"])
+        connections.append({**{k: row[k] for k in ("remote", "state", "unacked", "unread", "timer", "timer_ms",
+                                                    "retransmits")},
+                            "held": row["inode"] in held,
+                            "client": None if client is None else {k: client[k] for k in (
+                                "state", "unacked", "unread", "timer", "timer_ms", "retransmits")}})
+    listed = {row["inode"] for row in rows}
+    return {"held": len(held), "held_unlisted": len(held - listed), "connections": connections}
+
+
+def late_watch(condition, seconds=LATE_SECONDS):
+    """Milliseconds after a rule miss until `condition()` held, polled for `seconds`; None if it never did.
+
+    A miss that clears later was waiting on TCP recovery; one that never clears is still held.
+    """
+    started = time.monotonic()
+    while time.monotonic() - started < seconds:
+        if condition():
+            return round((time.monotonic() - started) * 1000)
+        time.sleep(0.01)
+    return None
 
 
 def limit_descriptors(pid, limit):
@@ -696,6 +769,12 @@ def run_wire(engine, variant, schedulers, scenario, work, env):
             up = service.proc.poll() is None
             after = socket_fds(service.proc.pid) if up else None
             close_wait = tcp_states(ADDRESS[1]).get("CLOSE_WAIT", 0)
+            miss = None
+            if up and (not 0 <= after - before <= reset_slack or close_wait):
+                def settled():
+                    return (0 <= socket_fds(service.proc.pid) - before <= reset_slack
+                            and not tcp_states(ADDRESS[1]).get("CLOSE_WAIT", 0))
+                miss = {"tcp": connection_trace(service.proc.pid), "settled_after_ms": late_watch(settled)}
             output = service.output().decode(errors="replace")
         finally:
             service.stop()
@@ -703,7 +782,7 @@ def run_wire(engine, variant, schedulers, scenario, work, env):
             "clients": [client.result() for client in clients], "storms": storms,
             "service": {"up": up, "exit": None if up else exit_class(output), "sockets_before": before,
                         "reset_slack": reset_slack, "sockets_after": after, "close_wait": close_wait,
-                        "output_tail": output[-400:]}}
+                        "output_tail": output[-400:], **({"miss": miss} if miss else {})}}
 
 
 # ---------------------------------------------------------------- lifecycle corpus
@@ -731,6 +810,7 @@ class LifecycleRun:
         self.latest = None
         self.base = driver.fds()
         self.up_base = None
+        self.op = None
 
     def record(self, op, **fields):
         self.trace.append({"id": op["id"], "op": op["op"], **fields})
@@ -833,15 +913,47 @@ class LifecycleRun:
 
     def run(self):
         for op in self.scenario["ops"]:
+            self.op = op
             getattr(self, op["op"])(op)
         if self.up_base is not None and self.trace and self.trace[-1]["op"] not in ("stop", "crash"):
-            self.stop({"id": 10**6, "op": "stop"})
+            self.op = {"id": 10**6, "op": "stop"}
+            self.stop(self.op)
         self.driver.call("finish", "echo_lifecycle_complete")
+
+
+def lifecycle_miss(driver, run, failure):
+    """What the harness saw at a lifecycle rule miss: the op, the service port's connections, and whether
+    the socket count or the awaited marker arrived within LATE_SECONDS after the miss."""
+    miss = {"op": {key: run.op[key] for key in ("id", "op")} if run.op else None}
+    counts = re.fullmatch(r"socket FDs: (\d+) -> (\d+)", failure)
+    marker = re.fullmatch(r"missing driver marker: (\S+)", failure)
+    try:
+        miss["tcp"] = connection_trace(driver.process.pid)
+        if counts:
+            miss["settled_after_ms"] = late_watch(lambda: driver.fds() == int(counts[1]))
+        elif marker:
+            miss["marker_after_ms"] = late_watch(lambda: marker_seen(driver, marker[1]))
+    except OSError as error:
+        miss["watch_error"] = str(error)
+    return miss
+
+
+def marker_seen(driver, marker):
+    """True once the driver's log has a complete line starting with `marker`; reads on from the driver's offset."""
+    while True:
+        offset = driver.log.tell()
+        line = driver.log.readline()
+        if not line.endswith(b"\n"):
+            driver.log.seek(offset)
+            return False
+        words = line.decode(errors="replace").split()
+        if words and words[0] == marker:
+            return True
 
 
 def run_lifecycle(engine, variant, schedulers, scenario, work, env):
     command = engine_command(engine, variant, schedulers, "lifecycle")
-    failure = None
+    failure = miss = None
     with tempfile.TemporaryDirectory(dir=work) as cwd_name, netem(scenario["netem"]):
         cwd = Path(cwd_name)
         with tempfile.TemporaryFile(dir=cwd) as log, open(f"/proc/self/fd/{log.fileno()}", "rb") as reader:
@@ -857,6 +969,7 @@ def run_lifecycle(engine, variant, schedulers, scenario, work, env):
                     run.run()
                 except (AssertionError, OSError, ListenerBusy) as error:
                     failure = str(error) or type(error).__name__
+                    miss = lifecycle_miss(driver, run, failure)
                 exited = proc.poll() is not None
                 if not exited and failure is None:
                     with contextlib.suppress(subprocess.TimeoutExpired):
@@ -868,7 +981,7 @@ def run_lifecycle(engine, variant, schedulers, scenario, work, env):
                 for sock in (run.clients.values() if run else ()):
                     sock.close()
     return {"corpus": "lifecycle", "engine": engine, "seed": scenario["seed"],
-            "trace": run.trace if run else [], "failure": failure}
+            "trace": run.trace if run else [], "failure": failure, **({"miss": miss} if miss else {})}
 
 
 # ---------------------------------------------------------------- normalizer and rules
@@ -1195,6 +1308,11 @@ def service_starved(results):
                and result["service"]["exit"] == "emfile" for result in results.values())
 
 
+def miss_record(result):
+    """The harness's own observation of a rule miss (connections and late watch), if it took one."""
+    return result.get("miss") or result.get("service", {}).get("miss")
+
+
 def run_seed(pair, corpus, seed):
     scenario = GENERATORS[corpus](seed)
     results = pair.run(scenario)
@@ -1262,6 +1380,11 @@ def campaign(args, work, out):
             for engine, result in results.items():
                 failures = failed_rules(result, scenario)
                 row["failed"][engine] = sorted(failures)
+                if failures:
+                    row.setdefault("detail", {})[engine] = failures
+                    seen_miss = miss_record(result)
+                    if seen_miss:
+                        row.setdefault("miss", {})[engine] = seen_miss
                 with lock:
                     for rule, text in failures.items():
                         counts[engine][rule] += 1
