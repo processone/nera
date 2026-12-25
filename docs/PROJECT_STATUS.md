@@ -1,6 +1,6 @@
 # Nera public-preview status
 
-Release status updated **2026-12-13** (baseline text below dated 2026-10-10).
+Release status updated **2026-12-25** (baseline text below dated 2026-10-10).
 This is the active restart and preview-readiness record.
 The wider roadmaps are design/history documents, not release checklists.
 
@@ -17,7 +17,10 @@ The follow-up is recorded with its tests and baseline; remote CI results below
 refer to the earlier PR head.
 [v0.1.0](https://github.com/processone/nera/releases/tag/v0.1.0) is published.
 It is an **experimental** release (milestone A), not the public preview
-described in the rest of this record.
+described in the rest of this record. The unsuffixed
+[v0.1.2 release](https://github.com/processone/nera/releases/tag/v0.1.2) was
+published on December 20, 2026. It keeps Nera experimental and adds an unsigned
+Windows x64 MSVC ZIP.
 
 ## Experimental release gates — 2026-11-12
 
@@ -257,7 +260,7 @@ and observing a diagnostic in the actual editor with the candidate compiler.
   1.5.2 lifecycle. See the [compatibility record](../COMPATIBILITY.md#poolboy-152-worker-lifecycle)
   for the macOS comparison and the limits of ETS and dynamic supervision.
 - **Late replies / process aliases:** finite local `gen_server` calls now
-  close their reply alias on timeout. See the [scoped regression](../COMPATIBILITY.md#finite-local-gen_server-call-regression)
+  close their reply alias on timeout (fixed in 0.1.2, [ebafdb79](https://github.com/processone/nera/commit/ebafdb793408943c04586137bd1fd9ff58f61907)). See the [scoped regression](../COMPATIBILITY.md#finite-local-gen_server-call-regression)
   for the BEAM comparison and what remains unsupported.
 - **OneCached:** reference-workload tooling exists, but its harness defaults to
   externally prepared binaries and the test suite skips external modules. Pin
@@ -276,14 +279,22 @@ See the [proposed v0.2.0 preparation milestones](PRODUCTION_ROADMAP.md#proposed-
 for release planning. They do not define the v0.2.0 scope or replace the
 preview-readiness work below.
 
-1. Review the three separate P0 repairs and their recorded evidence.
-2. Verify CI for the published deprecation and cross-compilation isolation fixes.
+1. Rerun Gate 1 on the current runtime. The passing run was on `af539c3`, the
+   v0.1.2 commit; `3c92cd04` and `a5a3edf2` changed the reactor and socket code
+   after it.
+2. Finish Gate 2: a fuzz run that passes on the current main, then the 24-hour
+   soak of both engines. Gate 1 is not a substitute for it.
+3. Review the three separate P0 repairs and their recorded evidence.
+4. Verify CI for the published deprecation and cross-compilation isolation fixes.
    Investigate TCP failures with retained diagnostics and completion assertions.
-3. Resolve or explicitly bound late-reply compatibility, freeze dependencies,
-   and complete source-test and target-native archive gates in CI.
-4. Pin and exercise the reference service, publish the supported subset, then
+5. Freeze dependencies, and complete source-test and target-native archive gates
+   in CI for the exact release commit. Late-reply compatibility for finite local
+   calls is fixed in 0.1.2; document the remaining alias limits.
+6. Pin and exercise the reference service, publish the supported subset, then
    reassess against a new exact-commit baseline on both proposed platforms.
 
 Rustfmt/Clippy cleanup is recorded separately from runtime correctness. Fuzz
-targets and proptests exist, but their existence is not evidence of a successful
-fuzz campaign or comprehensive memory-safety verification.
+targets and proptests exist. Differential echo fuzz campaigns have run since
+December 23, 2026 (see the [production roadmap](PRODUCTION_ROADMAP.md#where-things-stand));
+none has passed Gate 2 yet. Neither is evidence of comprehensive memory-safety
+verification.
