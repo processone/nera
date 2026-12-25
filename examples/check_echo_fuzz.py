@@ -34,6 +34,11 @@ SETTLE_SECONDS = 1
 SCENARIO_DEADLINE = 120
 # A fixture boots slowly under netem on BEAM (5.2 s seen against Gate 1's 3 s marker deadline), so boots wait on their own clock.
 BOOT_SECONDS = 30
+# After a rule miss, how long the harness keeps watching to record whether the miss clears by itself.
+LATE_SECONDS = 10
+# Under netem loss, the longest the harness waits for TCP to resend a dropped SYN, SYN-ACK, ACK, segment or
+# FIN: three resends at Linux's 1 s initial timeout take 1 + 2 + 4 s, and two after the 3 s fallback 3 + 6 s.
+RECOVERY_SECONDS = 10
 LISTEN_BACKLOG = 1024
 READY_MARKER = "lifecycle_ready"
 # One-sided Fisher exact limit for calling a rare outcome a difference between engines.
@@ -340,12 +345,20 @@ def netem(config):
         subprocess.run(["tc", "qdisc", "del", "dev", "lo", "root"], check=False)
 
 
-def tcp_states(port=None):
-    """Count TCP sockets by state in this network namespace, optionally for one local port."""
-    names = {"01": "ESTABLISHED", "02": "SYN_SENT", "03": "SYN_RECV", "04": "FIN_WAIT1", "05": "FIN_WAIT2",
-             "06": "TIME_WAIT", "07": "CLOSE", "08": "CLOSE_WAIT", "09": "LAST_ACK", "0A": "LISTEN",
-             "0B": "CLOSING"}
-    counts = {}
+TCP_STATES = {"01": "ESTABLISHED", "02": "SYN_SENT", "03": "SYN_RECV", "04": "FIN_WAIT1", "05": "FIN_WAIT2",
+              "06": "TIME_WAIT", "07": "CLOSE", "08": "CLOSE_WAIT", "09": "LAST_ACK", "0A": "LISTEN",
+              "0B": "CLOSING"}
+TCP_TIMERS = {"00": None, "01": "retransmit", "02": "keepalive", "03": "time_wait", "04": "probe"}
+
+
+def tcp_rows():
+    """Every TCP socket in this network namespace, as read from /proc/net/tcp and tcp6.
+
+    The timer's remaining time is in clock ticks; `retransmits` is how many retransmission timeouts in a
+    row the socket has had, or a SYN_RECV entry's SYN-ACK resends. A socket in CLOSE is not listed.
+    """
+    tick_ms = 1000 / os.sysconf("SC_CLK_TCK")
+    rows = []
     for table in ("/proc/net/tcp", "/proc/net/tcp6"):
         try:
             lines = Path(table).read_text().splitlines()[1:]
@@ -353,11 +366,117 @@ def tcp_states(port=None):
             continue
         for line in lines:
             fields = line.split()
-            if port is not None and int(fields[1].rsplit(":", 1)[1], 16) != port:
-                continue
-            state = names.get(fields[3], fields[3])
-            counts[state] = counts.get(state, 0) + 1
+            timer, when = fields[5].split(":")
+            rows.append({"local": int(fields[1].rsplit(":", 1)[1], 16), "remote": int(fields[2].rsplit(":", 1)[1], 16),
+                         "state": TCP_STATES.get(fields[3], fields[3]),
+                         "unacked": int(fields[4].split(":")[0], 16), "unread": int(fields[4].split(":")[1], 16),
+                         "timer": TCP_TIMERS.get(timer, timer), "timer_ms": round(int(when, 16) * tick_ms),
+                         "retransmits": int(fields[6], 16), "inode": int(fields[9])})
+    return rows
+
+
+def tcp_states(port=None):
+    """Count TCP sockets by state in this network namespace, optionally for one local port."""
+    counts = {}
+    for row in tcp_rows():
+        if port is None or row["local"] == port:
+            counts[row["state"]] = counts.get(row["state"], 0) + 1
     return counts
+
+
+def socket_inodes(pid):
+    inodes = set()
+    for fd in Path(f"/proc/{pid}/fd").iterdir():
+        with contextlib.suppress(FileNotFoundError):
+            link = os.readlink(fd)
+            if link.startswith("socket:["):
+                inodes.add(int(link[8:-1]))
+    return inodes
+
+
+def service_connections(pid):
+    """The service port's connections, each service end beside its client's end.
+
+    On loopback both ends live in this namespace, so the client's end shows whether its handshake, FIN or
+    reset has reached the service. `held` marks the service ends the process `pid` holds a descriptor for;
+    `held_unlisted` counts its sockets with no TCP entry: BEAM's non-TCP socket, or a connection the
+    kernel closed after a reset that the service never released. A service that has exited holds nothing:
+    once reaped its /proc entry is gone, and before that, as a zombie, reading its descriptors is refused.
+    """
+    port = ADDRESS[1]
+    try:
+        held = socket_inodes(pid)
+    except (FileNotFoundError, PermissionError):
+        held = set()
+    rows = tcp_rows()
+    clients = {row["local"]: row for row in rows if row["remote"] == port}
+    fields = ("state", "unacked", "unread", "timer", "timer_ms", "retransmits")
+    connections = []
+    for row in rows:
+        if row["local"] != port or row["state"] == "LISTEN":
+            continue
+        client = clients.get(row["remote"])
+        connections.append({"remote": row["remote"], **{key: row[key] for key in fields}, "held": row["inode"] in held,
+                            "client": None if client is None else {key: client[key] for key in fields}})
+    listed = {row["inode"] for row in rows}
+    return {"held": len(held), "held_unlisted": len(held - listed), "connections": connections}
+
+
+def connection_from(connections, port):
+    return next((item for item in connections if item["remote"] == port), None)
+
+
+def reset_lost(connections, port):
+    """True when the zero-linger reset sent from client port `port` never reached the service's kernel.
+
+    A reset that arrives closes the service end, which then leaves the kernel's table, and TCP never
+    resends a reset. So a service end still ESTABLISHED once the client end is gone is a reset netem
+    dropped: the service cannot know the client left.
+    """
+    item = connection_from(connections, port)
+    return item is not None and item["state"] == "ESTABLISHED" and item["client"] is None
+
+
+def handshake_pending(connections, port):
+    """True while the service's kernel still waits for the last handshake ACK from client port `port`.
+
+    connect() returns once the client has the SYN-ACK. If netem drops the client's ACK, the service end
+    stays SYN_RECV and resends its SYN-ACK after 1 s, then 2 s and 4 s; until then there is nothing to accept.
+    """
+    item = connection_from(connections, port)
+    return item is not None and item["state"] == "SYN_RECV"
+
+
+def closes_in_flight(connections):
+    """Connections whose client FIN the service's kernel has not acknowledged (client end FIN_WAIT1)."""
+    return sum(item["client"] is not None and item["client"]["state"] == "FIN_WAIT1" for item in connections)
+
+
+def await_closes(pid, seconds=RECOVERY_SECONDS):
+    """Wait until no client's FIN to the service is unacknowledged, for at most `seconds`.
+
+    The 1 s socket check gives the service 1 s after each client's close reaches it. Under netem loss a
+    dropped FIN is resent only after the client's retransmission timeout, which can pass the 1 s check:
+    on a GitHub-hosted runner all 43 wire misses of the netem storm seeds had a client end still FIN_WAIT1
+    or cleared within 2.1 s. A service that stops reading keeps the client's FIN queued behind its data,
+    and the check after this wait still catches it.
+    """
+    deadline = time.monotonic() + seconds
+    while closes_in_flight(service_connections(pid)["connections"]) and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
+def late_watch(condition, seconds=LATE_SECONDS):
+    """Milliseconds after a rule miss until `condition()` held, polled for `seconds`; None if it never did.
+
+    A miss that clears later was waiting on TCP recovery; one that never clears is still held.
+    """
+    started = time.monotonic()
+    while time.monotonic() - started < seconds:
+        if condition():
+            return round((time.monotonic() - started) * 1000)
+        time.sleep(0.01)
+    return None
 
 
 def limit_descriptors(pid, limit):
@@ -374,11 +493,40 @@ def exit_class(output):
 
 
 class BootDriver(Driver):
-    """Gate 1's driver with a boot wait that has its own deadline.
+    """Gate 1's driver with a boot wait that has its own deadline, and, under netem loss, accepts that
+    wait out TCP's own recovery.
 
     Driver.line takes Gate 1's 3 s limit, and that file stays pinned, so the boot marker is waited
     for here with BOOT_SECONDS; every other marker keeps Gate 1's wait.
     """
+
+    def __init__(self, process, log, work, lossy=False):
+        super().__init__(process, log, work)
+        self.lossy = lossy
+
+    def accept(self, sock):
+        """Connect a client and wait for the service to admit its worker.
+
+        Under netem loss TCP's own recovery can outlast Gate 1's 3 s waits. A dropped SYN is resent after
+        1 s and 3 s. A dropped handshake ACK leaves the service end in SYN_RECV until a resent SYN-ACK gets
+        through, 1 s and then 3 s after the first. A connection whose handshake was resent starts with a 3 s
+        retransmission timeout, so one dropped echo segment or FIN reaches the client after its 3 s read
+        limit. So the client socket keeps RECOVERY_SECONDS for connect and every read, and Gate 1's wait
+        for the worker marker starts once the service's kernel holds the connection.
+        """
+        if not self.lossy:
+            return super().accept(sock)
+        sock.settimeout(RECOVERY_SECONDS)
+        sock.connect(ADDRESS)
+        port = sock.getsockname()[1]
+        deadline = time.monotonic() + RECOVERY_SECONDS
+        while handshake_pending(self.connections(), port) and time.monotonic() < deadline:
+            time.sleep(0.005)
+        self.line("worker")
+        return sock
+
+    def connections(self):
+        return service_connections(self.process.pid)["connections"]
 
     def line(self, marker):
         if marker != READY_MARKER:
@@ -688,14 +836,22 @@ def run_wire(engine, variant, schedulers, scenario, work, env):
                 thread.start()
             for thread in threads + storm_threads:
                 thread.join()
+            lossy = bool(scenario["netem"]) and scenario["netem"]["loss"] > 0
+            if lossy:
+                await_closes(service.proc.pid)
             time.sleep(SETTLE_SECONDS)
             # With netem loss, a client's zero-linger reset can be lost, and the service then
             # keeps that connection open for good; each such client may leave one socket behind.
-            lossy = bool(scenario["netem"]) and scenario["netem"]["loss"] > 0
             reset_slack = sum(client.ending == "self_reset" for client in clients) if lossy else 0
             up = service.proc.poll() is None
             after = socket_fds(service.proc.pid) if up else None
             close_wait = tcp_states(ADDRESS[1]).get("CLOSE_WAIT", 0)
+            miss = None
+            if up and (not 0 <= after - before <= reset_slack or close_wait):
+                def settled():
+                    return (0 <= socket_fds(service.proc.pid) - before <= reset_slack
+                            and not tcp_states(ADDRESS[1]).get("CLOSE_WAIT", 0))
+                miss = {"tcp": service_connections(service.proc.pid), "settled_after_ms": late_watch(settled)}
             output = service.output().decode(errors="replace")
         finally:
             service.stop()
@@ -703,7 +859,7 @@ def run_wire(engine, variant, schedulers, scenario, work, env):
             "clients": [client.result() for client in clients], "storms": storms,
             "service": {"up": up, "exit": None if up else exit_class(output), "sockets_before": before,
                         "reset_slack": reset_slack, "sockets_after": after, "close_wait": close_wait,
-                        "output_tail": output[-400:]}}
+                        "output_tail": output[-400:], **({"miss": miss} if miss else {})}}
 
 
 # ---------------------------------------------------------------- lifecycle corpus
@@ -731,6 +887,9 @@ class LifecycleRun:
         self.latest = None
         self.base = driver.fds()
         self.up_base = None
+        self.op = None
+        # Client ports whose reset netem dropped: the service keeps each of those connections until it ends.
+        self.lost_resets = set()
 
     def record(self, op, **fields):
         self.trace.append({"id": op["id"], "op": op["op"], **fields})
@@ -767,7 +926,7 @@ class LifecycleRun:
             self.record(op, outcome="peer_closed")
 
     def expected_sockets(self):
-        return self.up_base + len(self.clients)
+        return self.up_base + len(self.clients) + len(self.lost_resets)
 
     def half_close(self, op):
         sock = self.clients.pop(op["client"], None)
@@ -784,9 +943,18 @@ class LifecycleRun:
         if sock is None:
             self.record(op, outcome="skipped")
             return
+        port = sock.getsockname()[1]
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
         sock.close()
-        self.driver.returned_to(self.expected_sockets())
+        try:
+            self.driver.returned_to(self.expected_sockets())
+        except AssertionError:
+            if not (self.driver.lossy and reset_lost(self.driver.connections(), port)):
+                raise
+            self.lost_resets.add(port)
+            self.driver.returned_to(self.expected_sockets())
+            self.record(op, outcome="closed", reset_lost=True)
+            return
         self.record(op, outcome="closed")
 
     def idle(self, op):
@@ -822,6 +990,7 @@ class LifecycleRun:
                 endings.append("reset")
             sock.close()
         self.clients.clear()
+        self.lost_resets.clear()
         self.driver.returned_to(self.base)
         self.record(op, outcome=f"{reason}:{result}", late_workers=int(late), client_endings=sorted(endings))
 
@@ -833,22 +1002,54 @@ class LifecycleRun:
 
     def run(self):
         for op in self.scenario["ops"]:
+            self.op = op
             getattr(self, op["op"])(op)
         if self.up_base is not None and self.trace and self.trace[-1]["op"] not in ("stop", "crash"):
-            self.stop({"id": 10**6, "op": "stop"})
+            self.op = {"id": 10**6, "op": "stop"}
+            self.stop(self.op)
         self.driver.call("finish", "echo_lifecycle_complete")
+
+
+def lifecycle_miss(driver, run, failure):
+    """What the harness saw at a lifecycle rule miss: the op, the service port's connections, and whether
+    the socket count or the awaited marker arrived within LATE_SECONDS after the miss."""
+    miss = {"op": {key: run.op[key] for key in ("id", "op")} if run.op else None}
+    counts = re.fullmatch(r"socket FDs: (\d+) -> (\d+)", failure)
+    marker = re.fullmatch(r"missing driver marker: (\S+)", failure)
+    try:
+        miss["tcp"] = service_connections(driver.process.pid)
+        if counts:
+            miss["settled_after_ms"] = late_watch(lambda: driver.fds() == int(counts[1]))
+        elif marker:
+            miss["marker_after_ms"] = late_watch(lambda: marker_seen(driver, marker[1]))
+    except OSError as error:
+        miss["watch_error"] = str(error)
+    return miss
+
+
+def marker_seen(driver, marker):
+    """True once the driver's log has a complete line starting with `marker`; reads on from the driver's offset."""
+    while True:
+        offset = driver.log.tell()
+        line = driver.log.readline()
+        if not line.endswith(b"\n"):
+            driver.log.seek(offset)
+            return False
+        words = line.decode(errors="replace").split()
+        if words and words[0] == marker:
+            return True
 
 
 def run_lifecycle(engine, variant, schedulers, scenario, work, env):
     command = engine_command(engine, variant, schedulers, "lifecycle")
-    failure = None
+    failure = miss = None
     with tempfile.TemporaryDirectory(dir=work) as cwd_name, netem(scenario["netem"]):
         cwd = Path(cwd_name)
         with tempfile.TemporaryFile(dir=cwd) as log, open(f"/proc/self/fd/{log.fileno()}", "rb") as reader:
             proc = subprocess.Popen(command, cwd=cwd, env=env, stdout=log, stderr=log)
             run = None
             try:
-                driver = BootDriver(proc, reader, cwd)
+                driver = BootDriver(proc, reader, cwd, lossy=bool(scenario["netem"]) and scenario["netem"]["loss"] > 0)
                 driver.line(READY_MARKER)
                 if scenario["nofile"]:
                     limit_descriptors(proc.pid, scenario["nofile"])
@@ -857,6 +1058,7 @@ def run_lifecycle(engine, variant, schedulers, scenario, work, env):
                     run.run()
                 except (AssertionError, OSError, ListenerBusy) as error:
                     failure = str(error) or type(error).__name__
+                    miss = lifecycle_miss(driver, run, failure)
                 exited = proc.poll() is not None
                 if not exited and failure is None:
                     with contextlib.suppress(subprocess.TimeoutExpired):
@@ -868,7 +1070,7 @@ def run_lifecycle(engine, variant, schedulers, scenario, work, env):
                 for sock in (run.clients.values() if run else ()):
                     sock.close()
     return {"corpus": "lifecycle", "engine": engine, "seed": scenario["seed"],
-            "trace": run.trace if run else [], "failure": failure}
+            "trace": run.trace if run else [], "failure": failure, **({"miss": miss} if miss else {})}
 
 
 # ---------------------------------------------------------------- normalizer and rules
@@ -1195,6 +1397,11 @@ def service_starved(results):
                and result["service"]["exit"] == "emfile" for result in results.values())
 
 
+def miss_record(result):
+    """The harness's own observation of a rule miss (connections and late watch), if it took one."""
+    return result.get("miss") or result.get("service", {}).get("miss")
+
+
 def run_seed(pair, corpus, seed):
     scenario = GENERATORS[corpus](seed)
     results = pair.run(scenario)
@@ -1262,6 +1469,11 @@ def campaign(args, work, out):
             for engine, result in results.items():
                 failures = failed_rules(result, scenario)
                 row["failed"][engine] = sorted(failures)
+                if failures:
+                    row.setdefault("detail", {})[engine] = failures
+                    seen_miss = miss_record(result)
+                    if seen_miss:
+                        row.setdefault("miss", {})[engine] = seen_miss
                 with lock:
                     for rule, text in failures.items():
                         counts[engine][rule] += 1
