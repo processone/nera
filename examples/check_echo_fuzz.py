@@ -1160,6 +1160,17 @@ def shrink(pair, scenario, engine, atom):
 
 # ---------------------------------------------------------------- campaigns
 
+def service_starved(results):
+    """True when a wire service exited on its own with accept emfile.
+
+    The 64-descriptor storm decides which accept fails, so the exit is a race of the OS and of the
+    service's own accept loop. The clients that follow it are the engines' scheduling, not a behaviour
+    to compare.
+    """
+    return any(result["corpus"] == "wire" and "service" in result and not result["service"]["up"]
+               and result["service"]["exit"] == "emfile" for result in results.values())
+
+
 def run_seed(pair, corpus, seed):
     scenario = GENERATORS[corpus](seed)
     results = pair.run(scenario)
@@ -1208,7 +1219,7 @@ def campaign(args, work, out):
     free_lock = threading.Lock()
     counts = {engine: {rule: 0 for rule in RULES} for engine in ENGINES}
     detail = {engine: {} for engine in ENGINES}
-    summary = {"seeds": 0, "divergences": [], "per_corpus": {}}
+    summary = {"seeds": 0, "divergences": [], "not_comparable": [], "per_corpus": {}}
     stop = threading.Event()
     lock = threading.Lock()
     shapes = set()
@@ -1222,6 +1233,7 @@ def campaign(args, work, out):
             scenario, results = run_seed(pair, corpus, seed)
             seen = atoms_of(results)
             errored = any("harness_error" in result for result in results.values())
+            starved = not errored and service_starved(results)
             row = {"corpus": corpus, "seed": seed, "failed": {}}
             for engine, result in results.items():
                 failures = failed_rules(result, scenario)
@@ -1231,7 +1243,11 @@ def campaign(args, work, out):
                         counts[engine][rule] += 1
                         detail[engine].setdefault(rule, f"{corpus} seed {seed}: {text}")
             # A seed where an engine's worker failed has no reading to compare; it stays a miss for that engine.
-            if seen["beam"] != seen["nera"] and not errored:
+            if starved:
+                row["not_comparable"] = "service_emfile"
+                with lock:
+                    summary["not_comparable"].append({"corpus": corpus, "seed": seed})
+            if seen["beam"] != seen["nera"] and not errored and not starved:
                 counts_all, runs_all, traces = confirm(pair, scenario, results)
                 diff = divergent_atoms(counts_all, runs_all)
                 row["divergence"] = {**diff, "runs": runs_all}
@@ -1293,6 +1309,10 @@ def verdict_lines(counts, detail, summary, planted):
             lines.append(f"{'FAIL' if failed else 'PASS'} {rule} {engine}{note}")
     differences = len(summary["divergences"])
     lines.append(f"{'FAIL' if differences else 'PASS'} confirmed_differences both {differences}")
+    skipped = summary.get("not_comparable", [])
+    if skipped:
+        lines.append(f"NOTE not_comparable both {len(skipped)} seeds (service exit emfile): "
+                     + ",".join(str(item["seed"]) for item in skipped[:20]))
     if planted is not None:
         missed = [key for key, item in planted.items() if item["seed"] is None]
         lines.append(f"{'FAIL' if missed else 'PASS'} planted_bugs both caught={len(planted) - len(missed)}"
@@ -1338,7 +1358,7 @@ def main():
         planted = planted_check(args, work, args.variants) if args.planted_bugs else None
         counts = {engine: {rule: 0 for rule in RULES} for engine in ENGINES}
         detail = {engine: {} for engine in ENGINES}
-        summary = {"seeds": 0, "divergences": [], "per_corpus": {}}
+        summary = {"seeds": 0, "divergences": [], "not_comparable": [], "per_corpus": {}}
         if args.seeds:
             counts, detail, summary = campaign(args, work, args.out)
         lines = verdict_lines(counts, detail, summary, planted)

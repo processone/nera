@@ -171,6 +171,19 @@ class Rules(unittest.TestCase):
         self.assertEqual(list(fuzz.failed_rules(down, item)), ["service_up"])
         self.assertEqual(fuzz.failed_rules(down, {**item, "nofile": 64}), {})
 
+    # Intent: the captain asked that a seed where the service exits with accept emfile be not
+    # comparable (seeds 7375 and 7544 on a5a3edf in the 64-descriptor storm).
+    def test_a_service_that_exits_with_emfile_makes_the_seed_not_comparable(self):
+        item = results("wire", 4)
+        self.assertFalse(fuzz.service_starved(item["results"]))
+        for engine in fuzz.ENGINES:
+            starved = copy.deepcopy(item["results"])
+            starved[engine]["service"].update(up=False, exit="emfile", sockets_after=None)
+            self.assertTrue(fuzz.service_starved(starved), engine)
+            other = copy.deepcopy(item["results"])
+            other[engine]["service"].update(up=False, exit="accept_failed", sockets_after=None)
+            self.assertFalse(fuzz.service_starved(other), engine)
+
     def test_driver_failures_map_to_the_rule_they_break(self):
         self.assertEqual(fuzz.rule_for_failure("socket FDs: 3 -> 4"), "sockets_baseline")
         self.assertEqual(fuzz.rule_for_failure("missing driver marker: server_down"), "no_stall")
