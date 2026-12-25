@@ -406,8 +406,16 @@ consult(Name) ->
         {error, _} = Error -> Error
     end.
 
+%% script/1 evaluates a file of expressions and returns the last value. Nera
+%% has no evaluator, so a script made only of literal terms is accepted and a
+%% script that computes anything gets a parse error for the first expression
+%% that is not a term.
 script(Name) ->
-    consult(Name).
+    case consult(Name) of
+        {ok, []} -> {ok, []};
+        {ok, Terms} -> {ok, lists:last(Terms)};
+        {error, _} = Error -> Error
+    end.
 
 read_file(Name) ->
     case path(Name) of

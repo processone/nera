@@ -1,0 +1,37 @@
+%% SCRATCH_CWD
+%% EXPECT: filelib_ops_ok
+%% filelib's file queries, ensure_dir/1, wildcard/2 and fold_files/5, which
+%% Ranch, mochiweb, elli and the logger handlers call. Each expectation is also
+%% asserted on BEAM: this module runs unchanged under erlc and erl.
+-module(filelib_ops).
+-export([test/0]).
+
+test() ->
+    ok = filelib:ensure_dir("fo_a/b/c/file.txt"),
+    true = filelib:is_dir("fo_a/b/c"),
+    ok = filelib:ensure_dir("fo_a/b/c/file.txt"),
+    ok = filelib:ensure_dir("fo_flat.txt"),
+    ok = file:write_file("fo_a/b/c/file.txt", <<"12345">>),
+    ok = file:write_file("fo_a/b/one.erl", <<"x">>),
+    ok = file:write_file("fo_a/two.erl", <<"yy">>),
+    ok = file:write_file("fo_a/three.beam", <<>>),
+    true = filelib:is_file("fo_a/two.erl"),
+    true = filelib:is_file("fo_a"),
+    false = filelib:is_file("fo_none"),
+    true = filelib:is_dir("fo_a"),
+    false = filelib:is_dir("fo_a/two.erl"),
+    true = filelib:is_regular("fo_a/two.erl"),
+    false = filelib:is_regular("fo_a"),
+    5 = filelib:file_size("fo_a/b/c/file.txt"),
+    0 = filelib:file_size("fo_none"),
+    {ok, "fo_a/two.erl"} = filelib:find_file("two.erl", "fo_a"),
+    {error, not_found} = filelib:find_file("none.erl", "fo_a"),
+    ["one.erl"] = filelib:wildcard("*.erl", "fo_a/b"),
+    ["b", "three.beam", "two.erl"] = filelib:wildcard("*", "fo_a"),
+    ["fo_a/b/one.erl", "fo_a/two.erl"] = lists:sort(
+        filelib:fold_files("fo_a", "\\.erl$", true, fun(F, A) -> [F | A] end, [])),
+    ["fo_a/two.erl"] = filelib:fold_files("fo_a", "\\.erl$", false, fun(F, A) -> [F | A] end, []),
+    3 = filelib:fold_files("fo_a", "^(one|two|three)\\.", true, fun(_, N) -> N + 1 end, 0),
+    [] = filelib:fold_files("fo_none", ".*", true, fun(F, A) -> [F | A] end, []),
+    io:format("filelib_ops_ok~n"),
+    ok.
