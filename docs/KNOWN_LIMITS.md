@@ -70,6 +70,20 @@ platform and scope.
 
 ## Missing or partial OTP
 
+- **Standard OTP coverage:** of 1,433 probed OTP functions called by 41 widely used
+  libraries, 1,013 are missing from `nera check`, and only 3 libraries resolve
+  fully. The largest gaps are the standard library data modules (`string`,
+  `dict`, `gb_trees` and others), `file`, `inet`, `logger`, `gen_event`,
+  `gen_statem` and `sys`. Nine libraries also stop on language forms. See the
+  [coverage report](../COMPATIBILITY.md#otp-coverage--2026-12-25) and the
+  [OTP coverage track](PRODUCTION_ROADMAP.md#otp-coverage-track).
+- **`gen_tcp`:** `accept/2`, `connect/4`, `shutdown/2` and `unrecv/2` are
+  missing.
+- **`proc_lib`:** `spawn/2`, `hibernate/3`, `init_fail/2` and `set_label/1` are
+  missing.
+- **`application`:** besides `get_env/1`, `get_all_env/1`, `get_key/2`,
+  `set_env/3`, `load/1`, `loaded_applications/0` and `which_applications/0,1` are
+  missing.
 - **`ssl` / TLS:** not implemented.
 - **Distributed Erlang** (`net_kernel`, `node/0`, remote spawn, `rpc`): not
   implemented. Nera runs single-node programs.
@@ -77,7 +91,8 @@ platform and scope.
 - **`supervisor`:** supports `one_for_one` and temporary `simple_one_for_one`
   children. `start_child/2`, `terminate_child/2` and `which_children/1` support
   that dynamic strategy only. Other restart strategies and map specs are not
-  supported.
+  supported. `count_children/1`, `delete_child/2` and `restart_child/2` are
+  missing.
 - **`proc_lib`:** `start_link/3,5` reports a child dying before `init_ack`,
   and `start_link/5` honors finite timeouts, but still ignores spawn options.
 - **`application`:** `get_env/1` is missing.
