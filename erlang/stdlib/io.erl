@@ -9,8 +9,7 @@ fwrite(Device, Format, Data) -> format(Device, Format, Data).
 
 put_chars(standard_io, Chars) -> io:put_chars(Chars);
 put_chars(standard_error, Chars) ->
-    nera_internal:write_stderr(unicode:characters_to_binary(Chars)),
-    ok;
+    nera_internal:write_stderr(Chars);
 put_chars(Device, Chars) when is_pid(Device) ->
     request(Device, {put_chars, unicode, Chars});
 put_chars(_, _) -> erlang:error(badarg).

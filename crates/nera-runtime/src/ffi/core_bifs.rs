@@ -137,41 +137,6 @@ pub unsafe extern "C" fn nera_rt_runtime_info(ctx: *mut ProcessContext, key: u64
 }
 
 // ---------------------------------------------------------------------------
-// Time zone
-// ---------------------------------------------------------------------------
-
-/// Seconds east of UTC in the local zone at the instant `unix_seconds`.
-#[cfg(unix)]
-fn local_offset_seconds(unix_seconds: i64) -> i64 {
-    let Some(time) = libc::time_t::try_from(unix_seconds).ok() else { return 0 };
-    // SAFETY: `tm` is plain data and localtime_r writes only to it.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    if unsafe { libc::localtime_r(&time, &mut tm) }.is_null() { return 0; }
-    tm.tm_gmtoff
-}
-
-/// Windows exposes only the zone's current rule, so earlier daylight saving
-/// periods use today's bias; this is the zone information API's limit.
-#[cfg(windows)]
-fn local_offset_seconds(_unix_seconds: i64) -> i64 {
-    use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
-    // The API's return value for daylight saving time in effect; windows-sys does not export it.
-    const TIME_ZONE_ID_DAYLIGHT: u32 = 2;
-    // SAFETY: the structure is plain data that the call fills.
-    let mut info: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
-    let id = unsafe { GetTimeZoneInformation(&mut info) };
-    let minutes = info.Bias + if id == TIME_ZONE_ID_DAYLIGHT { info.DaylightBias } else { info.StandardBias };
-    -i64::from(minutes) * 60
-}
-
-/// `nera_internal:local_utc_offset(UnixSeconds)` in seconds east of UTC.
-#[no_mangle]
-pub unsafe extern "C" fn nera_rt_local_utc_offset(ctx: *mut ProcessContext, seconds: u64) -> u64 {
-    let Some(seconds) = ErlTerm(seconds).as_small_int() else { return raise_badarg(ctx) };
-    integer_term(ctx, local_offset_seconds(seconds))
-}
-
-// ---------------------------------------------------------------------------
 // Operating system
 // ---------------------------------------------------------------------------
 
@@ -328,15 +293,6 @@ pub unsafe extern "C" fn nera_rt_os_cmd(ctx: *mut ProcessContext, command: u64) 
 // ---------------------------------------------------------------------------
 // Standard streams and arguments
 // ---------------------------------------------------------------------------
-
-/// Writes bytes to standard error, unbuffered like BEAM's `standard_error`.
-#[no_mangle]
-pub unsafe extern "C" fn nera_rt_write_stderr(ctx: *mut ProcessContext, data: u64) -> u64 {
-    use std::io::Write;
-    let Some(bytes) = iodata_to_bytes(ErlTerm(data)) else { return raise_badarg(ctx) };
-    let _ = std::io::stderr().lock().write_all(&bytes);
-    ErlTerm::atom(crate::atom_table::ATOM_OK).0
-}
 
 /// `nera_internal:read_stdin_line()`: `{ok, Line}` with the newline, or `{ok, <<>>}` at end of input.
 #[no_mangle]
