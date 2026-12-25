@@ -35,8 +35,8 @@ test() ->
     match = re:run("hello", MP, [{capture, none}]),
     nomatch = re:run("Hello", MP),
     {error, {_, _}} = re:compile("("),
-    {match, [{0, 2}]} = re:run(<<"é">>, ".", [unicode, {capture, first, index}]),
-    {match, [{0, 1}]} = re:run(<<"é">>, ".", [{capture, first, index}]),
+    {match, [{0, 2}]} = re:run(<<"é"/utf8>>, ".", [unicode, {capture, first, index}]),
+    {match, [{0, 1}]} = re:run(<<"é"/utf8>>, ".", [{capture, first, index}]),
     {match, [{0, 1}]} = re:run("ab", "a(?=b)", [{capture, first, index}]),
     {match, [{0, 4}]} = re:run("abab", "(ab)\\1", [{capture, first, index}]),
     io:format("core_bif_re_ok~n").
