@@ -91,7 +91,7 @@ mod tests {
     }
 
     // Intent: a socket handed to a process that is gone, or by a process that
-    // does not own it, stays with its owner (review finding udp-owner-handoff-exit-race).
+    // does not own it, stays with its owner.
     #[test]
     fn transfer_checks_owner_and_liveness_under_the_lock() {
         let (a, b) = (ProcessId::new(7_201), ProcessId::new(7_202));
@@ -104,5 +104,25 @@ mod tests {
         close_all_for_pid(b);
         assert!(get(handle).is_none());
         assert_eq!(transfer(handle, b, a, || true), Err(Transfer::Closed));
+    }
+
+    // Intent: when the target's exit cleanup starts while a hand-over is deciding,
+    // the cleanup waits for the assignment and then closes the socket, so a dead
+    // process never keeps one. The liveness check starts the sweep and gives it
+    // time to run into the lock; a transfer that released the lock before
+    // assigning would let the sweep pass and leave the socket open.
+    #[test]
+    fn exit_sweep_during_transfer_closes_the_new_socket() {
+        let (a, b) = (ProcessId::new(7_301), ProcessId::new(7_302));
+        let handle = register(UdpSocket::bind("127.0.0.1:0").unwrap(), a);
+        let mut sweeper = None;
+        let result = transfer(handle, a, b, || {
+            sweeper = Some(std::thread::spawn(move || close_all_for_pid(b)));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            true
+        });
+        sweeper.unwrap().join().unwrap();
+        assert!(result.is_ok());
+        assert!(get(handle).is_none(), "the sweep ran before the assignment");
     }
 }

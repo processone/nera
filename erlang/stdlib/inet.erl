@@ -246,6 +246,8 @@ first(undefined, Module) -> Module;
 first(Found, _) -> Found.
 
 module_of(Address) when is_tuple(Address), tuple_size(Address) =:= 8 -> inet6_tcp;
+module_of(#{family := inet6}) -> inet6_tcp;
+module_of(#{}) -> inet_tcp;
 module_of({local, _}) -> local_tcp;
 module_of({_, {local, _}}) -> local_tcp;
 module_of({_, Address}) when is_tuple(Address), tuple_size(Address) =:= 8 -> inet6_tcp;

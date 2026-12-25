@@ -158,6 +158,10 @@ addresses() ->
     {error, einval} = inet:parse_ipv6_address("fe80::1%0eth"),
     {error, einval} = inet:parse_ipv6_address("fe80::1%065536"),
     {error, einval} = inet:parse_ipv6_address("fe90::1%01"),
+    {error, einval} = inet:parse_ipv6_address("fe80:1::1%07"),
+    {error, einval} = inet:parse_ipv6strict_address("fe80:1::1%eth0"),
+    {error, einval} = inet:parse_address("ff02:5::1%"),
+    {ok, {16#fe80, 1, 0, 0, 0, 0, 0, 1}} = inet:parse_ipv6_address("fe80:1::1"),
     {error, einval} = inet:parse_ipv6_address("::1%1"),
     "fe80::1%07" = inet:ntoa({16#fe80, 7, 0, 0, 0, 0, 0, 1}),
     "ff02::1%0300" = inet:ntoa({16#ff02, 300, 0, 0, 0, 0, 0, 1}),
@@ -250,7 +254,8 @@ udp_ownership() ->
     receive {other, {error, _}} -> ok after 2000 -> exit(no_reply) end,
     ok = gen_udp:close(A),
     ok = gen_udp:close(B),
-    ok = udp_owner_exit().
+    ok = udp_owner_exit(),
+    ok = udp_handoff_races_exit(100).
 
 %% A socket handed to a process closes when that process exits.
 udp_owner_exit() ->
@@ -303,4 +308,28 @@ tcp_modules() ->
     {local_tcp, [binary]} = inet:tcp_module([binary], {local, "x"}),
     {inet_tcp, [binary]} = inet:tcp_module([binary], V4),
     {inet_tcp, [{ip, V4}]} = inet:tcp_module([{ip, V4}], V6),
+    Map6 = #{family => inet6, addr => V6, port => 0},
+    Map4 = #{family => inet, addr => V4, port => 0},
+    {inet6_tcp, []} = inet:tcp_module([], Map6),
+    {inet_tcp, []} = inet:tcp_module([], Map4),
+    {inet6_tcp, [{ifaddr, Map6}]} = inet:tcp_module([{ifaddr, Map6}]),
+    {inet_tcp, [{ifaddr, Map4}]} = inet:tcp_module([{ifaddr, Map4}], V6),
+    {inet_tcp, [{ifaddr, Map6}]} = inet:tcp_module([inet, {ifaddr, Map6}]),
     ok.
+
+%% A socket handed to a process that is exiting is either refused or closed
+%% with it, never left open under a dead owner. Each round hands it over while
+%% the target exits and then looks at the socket.
+udp_handoff_races_exit(0) -> ok;
+udp_handoff_races_exit(N) ->
+    {ok, S} = gen_udp:open(0, [binary, {ip, {127, 0, 0, 1}}, {active, false}]),
+    Target = spawn(fun() -> receive stop -> ok end end),
+    Ref = erlang:monitor(process, Target),
+    spawn(fun() -> Target ! stop end),
+    Handed = gen_udp:controlling_process(S, Target),
+    receive {'DOWN', Ref, _, _, _} -> ok end,
+    case Handed of
+        ok -> {error, closed} = gen_udp:recv(S, 0, 1000);
+        {error, _} -> ok = gen_udp:close(S)
+    end,
+    udp_handoff_races_exit(N - 1).

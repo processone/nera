@@ -27,18 +27,20 @@ test() ->
 
 %% pwrite leaves the file position alone. Where the system honours the offset
 %% of an append-mode file it writes there; Linux appends regardless, as
-%% pwrite(2) documents, and so does BEAM. A /proc directory marks Linux.
+%% pwrite(2) documents, and so does BEAM. A /proc directory marks Linux. Windows opens an append file
+%% without data-write access, so a positional write there is refused.
 positional_write_in_append_mode(F) ->
     {ok, Fd} = file:open(F, [read, append, binary]),
     {ok, 2} = file:position(Fd, 2),
-    ok = file:pwrite(Fd, 0, <<"J">>),
+    Written = file:pwrite(Fd, 0, <<"J">>),
     {ok, 2} = file:position(Fd, cur),
     ok = file:close(Fd),
-    Expected = case filelib:is_dir("/proc/self") of
-        true -> <<"helloJ">>;
-        false -> <<"Jello">>
+    {Written, Contents} = case {os:getenv("OS"), filelib:is_dir("/proc/self")} of
+        {"Windows_NT", _} -> {{error, enotsup}, <<"hello">>};
+        {_, true} -> {ok, <<"helloJ">>};
+        {_, false} -> {ok, <<"Jello">>}
     end,
-    {ok, Expected} = file:read_file(F),
+    {ok, Contents} = file:read_file(F),
     ok = file:write_file(F, <<"hello">>).
 
 metadata_and_sendfile(F) ->

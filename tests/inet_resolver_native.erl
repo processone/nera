@@ -44,14 +44,24 @@ unrecv_counts() ->
     ok = gen_tcp:close(L),
     ok.
 
-%% A named service gives only the protocols the system lists it for, each with
-%% its own port, and an invalid port or unknown name is a service error (BEAM
+%% A named service gives exactly the protocols the system lists it for, each
+%% with its own port: the results are the union of the per-protocol lookups, so
+%% a service listed for one protocol has no record for the other. Windows has no
+%% name lookup here. An invalid port or unknown name is a service error (BEAM
 %% answers enoname, so this is native only).
 named_service() ->
-    {ok, Infos} = net:getaddrinfo("127.0.0.1", "http"),
-    true = lists:member({stream, tcp, 80},
-                        [{T, P, Port} || #{socktype := T, protocol := P, addr := #{port := Port}} <- Infos]),
-    true = lists:all(fun(#{protocol := P}) -> P =:= tcp orelse P =:= udp end, Infos),
+    Listed = [{Type, Protocol, Port}
+              || {Type, Protocol} <- [{dgram, udp}, {stream, tcp}],
+                 {ok, Port} <- [nera_inet:service("http", atom_to_list(Protocol))]],
+    case os:getenv("OS") of
+        "Windows_NT" ->
+            [] = Listed,
+            {error, service} = net:getaddrinfo("127.0.0.1", "http");
+        _ ->
+            true = lists:member({stream, tcp, 80}, Listed),
+            {ok, Infos} = net:getaddrinfo("127.0.0.1", "http"),
+            Listed = [{T, P, Port} || #{socktype := T, protocol := P, addr := #{port := Port}} <- Infos]
+    end,
     {error, service} = net:getaddrinfo("127.0.0.1", "65536"),
     {error, service} = net:getaddrinfo("127.0.0.1", "no-such-service-xyz"),
     ok.

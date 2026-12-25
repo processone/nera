@@ -16,15 +16,18 @@ use crate::process::ProcessId;
 
 pub(crate) struct OpenFile {
     pub(crate) owner: ProcessId,
+    /// Opened for append, where Windows grants no data-write access for a positional write.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) append: bool,
     pub(crate) file: Mutex<File>,
 }
 
 static NEXT_HANDLE: AtomicU64 = AtomicU64::new(1);
 static FILES: LazyLock<Mutex<HashMap<u64, Arc<OpenFile>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-pub(crate) fn register(file: File, owner: ProcessId) -> u64 {
+pub(crate) fn register(file: File, owner: ProcessId, append: bool) -> u64 {
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
-    FILES.lock().insert(handle, Arc::new(OpenFile { owner, file: Mutex::new(file) }));
+    FILES.lock().insert(handle, Arc::new(OpenFile { owner, append, file: Mutex::new(file) }));
     handle
 }
 
@@ -47,17 +50,17 @@ pub(crate) fn close(handle: u64, caller: ProcessId) -> bool {
 /// that exited while the open ran never gets a descriptor it cannot close:
 /// the last clone dropped unpublished closes the file.
 #[derive(Clone, Debug)]
-pub struct Unpublished(Arc<(ProcessId, Mutex<Option<File>>)>);
+pub struct Unpublished(Arc<(ProcessId, bool, Mutex<Option<File>>)>);
 
 impl Unpublished {
-    pub fn new(file: File, owner: ProcessId) -> Self {
-        Self(Arc::new((owner, Mutex::new(Some(file)))))
+    pub fn new(file: File, owner: ProcessId, append: bool) -> Self {
+        Self(Arc::new((owner, append, Mutex::new(Some(file)))))
     }
 
     /// The handle, or `None` if this was published already.
     pub fn publish(&self) -> Option<u64> {
-        let file = self.0 .1.lock().take()?;
-        Some(register(file, self.0 .0))
+        let file = self.0 .2.lock().take()?;
+        Some(register(file, self.0 .0, self.0 .1))
     }
 }
 
@@ -84,16 +87,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let open = |name: &str| File::create(dir.path().join(name)).unwrap();
         let owner = ProcessId::new(7_001);
-        let first = register(open("a"), owner);
-        let second = register(open("b"), ProcessId::new(7_002));
+        let first = register(open("a"), owner, false);
+        let second = register(open("b"), ProcessId::new(7_002), false);
         assert!(close(first, owner));
         assert!(!close(first, owner));
-        let third = register(open("c"), owner);
+        let third = register(open("c"), owner, false);
         assert!(third > second && third > first);
         close_all_for_pid(owner);
         assert!(get(third).is_none());
         assert!(get(second).is_some());
-        let pending = Unpublished::new(open("d"), owner);
+        let pending = Unpublished::new(open("d"), owner, false);
         let kept = pending.clone();
         let published = kept.publish().expect("first publish");
         assert!(get(published).is_some() && pending.publish().is_none());
@@ -103,7 +106,7 @@ mod tests {
     }
 
     // Intent: an open whose completion never reaches its process closes the
-    // descriptor (review finding file-open-cancel-leak). The write end of a
+    // descriptor The write end of a
     // pipe shows it: the read end sees end of file only once every copy is closed.
     #[cfg(unix)]
     #[test]
@@ -112,10 +115,10 @@ mod tests {
         let mut ends = [0 as libc::c_int; 2];
         assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0);
         let mut reader = unsafe { File::from_raw_fd(ends[0]) };
-        let pending = Unpublished::new(unsafe { File::from_raw_fd(ends[1]) }, ProcessId::new(7_003));
+        let pending = Unpublished::new(unsafe { File::from_raw_fd(ends[1]) }, ProcessId::new(7_003), false);
         let duplicate = pending.clone();
         let mut byte = [0u8; 1];
-        unsafe { libc::fcntl(ends[0], libc::F_SETFL, libc::O_NONBLOCK) };
+        assert_eq!(unsafe { libc::fcntl(ends[0], libc::F_SETFL, libc::O_NONBLOCK) }, 0, "nonblocking setup");
         let open = std::io::Read::read(&mut reader, &mut byte).unwrap_err();
         assert_eq!(open.kind(), std::io::ErrorKind::WouldBlock);
         drop(pending);

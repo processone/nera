@@ -126,7 +126,7 @@ ipv6strict_address(Cs) when is_list(Cs) ->
         {ok, Addr, Zone} ->
             %% Only link-local unicast and link-local multicast name a zone.
             case {v6(Addr), scope_id(Zone)} of
-                {{ok, {W, _, C, D, E, F, G, H}}, {ok, Scope}} when W =:= 16#fe80; W =:= 16#ff02 ->
+                {{ok, {W, 0, C, D, E, F, G, H}}, {ok, Scope}} when W =:= 16#fe80; W =:= 16#ff02 ->
                     {ok, {W, Scope, C, D, E, F, G, H}};
                 _ -> {error, einval}
             end
@@ -135,7 +135,7 @@ ipv6strict_address(_) ->
     {error, einval}.
 
 %% As OTP reads a zone: one starting with 0 is a decimal scope id that fits
-%% 16 bits and replaces the address's second word, as ntoa/1 writes it back;
+%% 16 bits and replaces the address's second word, which must be 0, as ntoa/1 writes it back;
 %% any other zone name is accepted and carries no id.
 scope_id([$0 | _] = Digits) ->
     case digits(Digits, 10, 0) of

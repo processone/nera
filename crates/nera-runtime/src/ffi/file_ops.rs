@@ -50,7 +50,7 @@ fn is_a_directory() -> io::Error {
 }
 
 /// A raw file belongs to the process that opened it; any other caller finds
-/// no such file. Nera enforces this on purpose; BEAM's raw files do not.
+/// no such file (`einval`). OTP rejects a non-owner too, with another error.
 fn with_file<R>(handle: u64, caller: ProcessId, f: impl FnOnce(&mut File) -> io::Result<R>) -> io::Result<R> {
     let open = file_handle::get(handle).filter(|open| open.owner == caller).ok_or_else(bad_fd)?;
     let mut file = open.file.lock();
@@ -151,7 +151,7 @@ pub unsafe extern "C" fn nera_rt_file_open(ctx: *mut ProcessContext, path: u64, 
         if file.metadata()?.is_dir() {
             return Err(is_a_directory());
         }
-        Ok(IoValue::Opened(file_handle::Unpublished::new(file, owner)))
+        Ok(IoValue::Opened(file_handle::Unpublished::new(file, owner, flags & OPEN_APPEND != 0)))
     })
 }
 
@@ -257,6 +257,12 @@ pub unsafe extern "C" fn nera_rt_file_pwrite(ctx: *mut ProcessContext, handle: u
     };
     let caller = (*ctx).pid;
     run(ctx, move || {
+        // Windows opens an append file with append access only, which cannot
+        // write at an offset; say so rather than append where none was asked.
+        #[cfg(windows)]
+        if file_handle::get(handle).is_some_and(|open| open.owner == caller && open.append) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         with_file(handle, caller, |file| {
             let mut done = 0;
             while done < data.len() {
@@ -661,28 +667,31 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    fn short_file(len: usize) -> File {
-        let path = std::env::temp_dir().join(format!("nera-pread-{}-{len}", std::process::id()));
-        let mut file = File::create(&path).unwrap();
-        file.write_all(&vec![7u8; len]).unwrap();
-        drop(file);
-        let file = File::open(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
+    /// A file whose byte at offset `i` is `i % 251`, so a read of the wrong
+    /// region differs from a read of the right one.
+    fn patterned_file(len: usize) -> File {
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&(0..len).map(|i| (i % 251) as u8).collect::<Vec<_>>()).unwrap();
         file
     }
 
-    // Intent: a pread count far beyond the file must not size the buffer (review
-    // finding pread-eager-allocation); an eager `vec![0; count]` aborts here.
+    fn pattern(from: usize, to: usize) -> Vec<u8> {
+        (from..to).map(|i| (i % 251) as u8).collect()
+    }
+
+    // Intent: a pread count far beyond the file must not size the buffer; an
+    // eager `vec![0; count]` aborts here.
     #[test]
     fn oversized_count_reads_only_the_file() {
-        let file = short_file(10);
-        assert_eq!(read_at_most(&file, usize::MAX / 2, 4).unwrap(), vec![7u8; 6]);
+        let file = patterned_file(10);
+        assert_eq!(read_at_most(&file, usize::MAX / 2, 4).unwrap(), pattern(4, 10));
         assert!(read_at_most(&file, usize::MAX / 2, 100).unwrap().is_empty());
     }
 
+    // Intent: a read longer than one step continues at the right offset.
     #[test]
     fn reads_across_steps() {
-        let file = short_file(READ_STEP + 5);
-        assert_eq!(read_at_most(&file, READ_STEP + 100, 1).unwrap().len(), READ_STEP + 4);
+        let file = patterned_file(READ_STEP + 5);
+        assert_eq!(read_at_most(&file, READ_STEP + 100, 1).unwrap(), pattern(1, READ_STEP + 5));
     }
 }
