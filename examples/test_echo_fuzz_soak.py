@@ -2,14 +2,17 @@
 
 The fixtures are real data from the A8 WSL2 rehearsal (BEAM and Nera on OTP 27.3.4.6, Nera built from the
 pinned runtime): client and service readings of wire and lifecycle seeds, and 10-second samples of
-the service process from a 12-compressed-hour soak. Run with
+the service process from a 12-compressed-hour soak. `netem-recovery-misses.json` holds what the harness saw
+at rule misses on netem-loss seeds on a GitHub-hosted runner. Run with
 `python3 -m unittest discover -s examples -p 'test_echo_*.py'`.
 """
 
 import copy
 import json
 from pathlib import Path
+import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
@@ -17,6 +20,7 @@ import time
 import unittest
 
 import check_echo_fuzz as fuzz
+import check_echo_lifecycle as lifecycle
 import check_echo_soak as soak
 
 FIXTURES = Path(__file__).with_name("echo_fuzz_fixtures")
@@ -251,6 +255,188 @@ class LostResets(unittest.TestCase):
         item = results("wire", 4)
         self.assertIn(("sockets", "baseline"), fuzz.normalize(self.lossy(item, 1, 1)))
         self.assertIn(("sockets", "leak"), fuzz.normalize(self.lossy(item, 1, 0)))
+
+
+def recovery_miss(name):
+    """A real reading the harness took at a netem rule miss on a GitHub-hosted runner."""
+    return copy.deepcopy(json.loads((FIXTURES / "netem-recovery-misses.json").read_text())[name])
+
+
+class Readings:
+    """Stands in for service_connections: returns `before` until `switch_at` seconds have passed, then `after`."""
+
+    def __init__(self, before, after=None, switch_at=None):
+        self.before, self.after, self.switch_at = before, after, switch_at
+        self.started = time.monotonic()
+
+    def __call__(self, pid):
+        late = self.switch_at is not None and time.monotonic() - self.started >= self.switch_at
+        return self.after if late else self.before
+
+
+class DroppedFins(unittest.TestCase):
+    # Intent: NERA-711, wire sockets_baseline misses on netem-loss seeds. On a GitHub-hosted runner 42 of 43 had a
+    # client end still FIN_WAIT1 at the 1 s check, its FIN dropped by netem and not yet resent; all 43 cleared
+    # within 2.1 s.
+    def setUp(self):
+        self.reading = recovery_miss("wire_dropped_fin")["service"]["miss"]["tcp"]
+        landed = copy.deepcopy(self.reading)
+        connection = landed["connections"][0]
+        connection.update(state="CLOSE_WAIT", client={**connection["client"], "state": "FIN_WAIT2", "unacked": 0,
+                                                      "timer": None, "timer_ms": 0})
+        self.landed = landed
+        original = fuzz.service_connections
+        self.addCleanup(setattr, fuzz, "service_connections", original)
+
+    def test_a_client_fin_still_being_resent_is_in_flight_and_one_that_landed_is_not(self):
+        self.assertEqual(fuzz.closes_in_flight(self.reading["connections"]), 1)
+        self.assertEqual(fuzz.closes_in_flight(self.landed["connections"]), 0)
+
+    def test_the_socket_check_waits_until_the_resent_fin_lands(self):
+        fuzz.service_connections = Readings(self.reading, self.landed, switch_at=0.3)
+        started = time.monotonic()
+        fuzz.await_closes(pid=1, seconds=5)
+        self.assertGreaterEqual(time.monotonic() - started, 0.3)
+        self.assertLess(time.monotonic() - started, 1.0)
+
+    def test_a_fin_that_never_lands_stops_the_wait_at_its_bound(self):
+        fuzz.service_connections = Readings(self.reading)
+        started = time.monotonic()
+        fuzz.await_closes(pid=1, seconds=0.2)
+        self.assertLess(time.monotonic() - started, 0.6)
+
+
+class LifecycleRecovery(unittest.TestCase):
+    # Intent: NERA-711, lifecycle sockets_baseline and no_stall misses on netem-loss seeds. On a GitHub-hosted runner
+    # all 76 socket misses followed a reset netem dropped (service end still ESTABLISHED, client end gone, never
+    # settled); all 40 worker markers came after Gate 1's 3 s wait, 34 with the service end in SYN_RECV after a
+    # dropped handshake ACK; and 6 connects or reads timed out at Gate 1's 3 s limit.
+    def setUp(self):
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.listener.settimeout(5)
+        self.addCleanup(self.listener.close)
+        self.patch(fuzz, "ADDRESS", self.listener.getsockname())
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.work = Path(directory.name)
+        self.process = type("Process", (), {"pid": 1, "poll": lambda self: None})()
+
+    def patch(self, module, name, value):
+        self.addCleanup(setattr, module, name, getattr(module, name))
+        setattr(module, name, value)
+
+    def gate_1_timeout(self, seconds):
+        for module in (fuzz, lifecycle):
+            self.patch(module, "TIMEOUT", seconds)
+
+    def client(self):
+        sock = socket.socket()
+        self.addCleanup(sock.close)
+        sock.bind(("127.0.0.1", 0))
+        return sock, sock.getsockname()[1]
+
+    def reset_run(self, lossy, keep_client_row):
+        """A run whose last client resets while the service still holds the socket count of the lost-reset reading."""
+        miss = recovery_miss("lifecycle_lost_reset")
+        expected, held = map(int, re.fullmatch(r"socket FDs: (\d+) -> (\d+)", miss["failure"]).groups())
+        sock, port = self.client()
+        sock.connect(fuzz.ADDRESS)
+        rows = miss["miss"]["tcp"]["connections"]
+        service_end = next(row for row in rows if row["state"] == "ESTABLISHED")
+        rows = [row for row in rows if row is not service_end]
+        if keep_client_row:
+            rows.append(dict(service_end, remote=port))
+        self.patch(fuzz, "service_connections", Readings({"connections": rows}))
+        driver = fuzz.BootDriver(self.process, None, self.work, lossy=lossy)
+        driver.fds = lambda: held
+        run = fuzz.LifecycleRun(driver, {"ops": []})
+        run.up_base = expected
+        run.clients = {0: sock}
+        return run, {"id": miss["miss"]["op"]["id"], "op": "reset", "client": 0}, miss["failure"], held
+
+    def test_a_reset_netem_dropped_is_counted_until_the_service_ends(self):
+        run, op, _failure, held = self.reset_run(lossy=True, keep_client_row=True)
+        run.reset(op)
+        self.assertEqual(run.trace, [{"id": op["id"], "op": "reset", "outcome": "closed", "reset_lost": True}])
+        self.assertEqual(run.expected_sockets(), held)
+
+    def test_without_netem_loss_a_socket_held_after_a_reset_is_a_miss(self):
+        run, op, failure, _held = self.reset_run(lossy=False, keep_client_row=True)
+        with self.assertRaisesRegex(AssertionError, f"^{failure}$"):
+            run.reset(op)
+
+    def test_a_socket_held_after_a_reset_that_arrived_is_a_miss_under_loss(self):
+        run, op, failure, _held = self.reset_run(lossy=True, keep_client_row=False)
+        with self.assertRaisesRegex(AssertionError, f"^{failure}$"):
+            run.reset(op)
+
+    def accept(self, handshake_seconds, marker_seconds):
+        """BootDriver.accept under loss while the service end stays SYN_RECV for `handshake_seconds` and the worker
+        marker is logged after `marker_seconds`; returns the seconds accept took, or its failure."""
+        miss = recovery_miss("lifecycle_lost_handshake_ack")["miss"]["tcp"]
+        pending = next(row for row in miss["connections"] if row["state"] == "SYN_RECV")
+        admitted = next(row for row in miss["connections"] if row["state"] == "ESTABLISHED")
+        sock, port = self.client()
+        self.patch(fuzz, "service_connections", Readings(
+            {"connections": [dict(pending, remote=port)]},
+            {"connections": [dict(admitted, remote=port)]} if handshake_seconds is not None else None,
+            switch_at=handshake_seconds))
+        path = self.work / "log"
+        path.write_bytes(b"")
+
+        def admit():
+            with path.open("ab") as stream:
+                stream.write(b"worker\n")
+
+        writer = threading.Timer(marker_seconds, admit)
+        writer.start()
+        self.addCleanup(writer.cancel)
+        with path.open("rb") as log:
+            started = time.monotonic()
+            try:
+                fuzz.BootDriver(self.process, log, self.work, lossy=True).accept(sock)
+            except AssertionError as error:
+                return str(error)
+            return time.monotonic() - started
+
+    def test_the_worker_marker_wait_starts_once_the_handshake_ack_lands(self):
+        self.gate_1_timeout(0.3)
+        took = self.accept(handshake_seconds=0.5, marker_seconds=0.6)
+        self.assertIsInstance(took, float)
+        self.assertGreaterEqual(took, 0.6)
+
+    def test_a_handshake_that_never_completes_is_still_a_marker_miss(self):
+        self.gate_1_timeout(0.2)
+        self.patch(fuzz, "RECOVERY_SECONDS", 0.3)
+        self.assertEqual(self.accept(handshake_seconds=None, marker_seconds=5), "missing driver marker: worker")
+
+    def test_an_echo_resent_after_gate_1s_read_limit_still_reaches_the_client(self):
+        self.gate_1_timeout(0.2)
+        self.patch(fuzz, "RECOVERY_SECONDS", 2)
+        sock, port = self.client()
+        admitted = next(row for row in recovery_miss("lifecycle_lost_handshake_ack")["miss"]["tcp"]["connections"]
+                        if row["state"] == "ESTABLISHED")
+        self.patch(fuzz, "service_connections", Readings({"connections": [dict(admitted, remote=port)]}))
+        path = self.work / "log"
+        path.write_bytes(b"worker\n")
+
+        def serve():
+            server, _ = self.listener.accept()
+            with server:
+                data = server.recv(64)
+                time.sleep(0.5)
+                server.sendall(data)
+
+        service = threading.Thread(target=serve)
+        service.start()
+        self.addCleanup(service.join)
+        with path.open("rb") as log:
+            driver = fuzz.BootDriver(self.process, log, self.work, lossy=True)
+            driver.fds = lambda: 0
+            run = fuzz.LifecycleRun(driver, {"ops": []})
+            run.connect({"id": 0, "op": "connect", "client": 0})
+        run.clients[0].close()
+        self.assertEqual(run.trace, [{"id": 0, "op": "connect", "outcome": "echoed"}])
 
 
 class HarnessErrors(unittest.TestCase):

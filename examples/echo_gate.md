@@ -177,14 +177,24 @@ Rules checked on each engine alone:
 | `service_up` | The service stays up unless the scenario stopped, crashed or starved it. |
 | `harness_error` | An engine's worker produced a reading for the seed. |
 
-Four allowances keep a rule from failing on what the network stack does, not the service:
+Five allowances keep a rule from failing on what the network stack does, not the service:
 
 - **Urgent bytes.** A lone urgent byte stays out of the stream. A second urgent send makes Linux turn
   the earlier one into a normal byte, which the service echoes. A client that sent `n` urgent bytes
   may therefore get up to `n - 1` extra `U` bytes anywhere in its echo. `exact_prefix`,
   `half_close_complete` and the outcome's byte completeness count only the stream bytes.
-- **Lost resets.** With netem loss, a client's zero-linger reset can be lost, and the service then
-  keeps that connection open. Each resetting client may leave one extra socket at the 1 s check.
+- **Lost resets.** With netem loss, a client's zero-linger reset can be lost, and TCP never resends
+  a reset, so the service keeps that connection open. In the wire corpus each resetting client may
+  leave one extra socket at the 1 s check. In the lifecycle corpus a reset counts as lost only when
+  the service's end of that connection is still `ESTABLISHED` and the client's end is gone; the
+  service then keeps one extra socket until it stops or crashes. A socket the service still holds
+  after a reset that arrived fails `sockets_baseline`.
+- **TCP recovery.** With netem loss, TCP resends a dropped SYN, SYN-ACK, handshake ACK, segment or
+  FIN only after its retransmission timeout: 1 s at first, 3 s once a handshake packet was resent,
+  doubling at each resend. The harness then waits up to 10 s for that recovery. Before the wire socket
+  check, it waits until the service's kernel has acknowledged every client's FIN. In the lifecycle
+  corpus, connect and every client read get 10 s, and Gate 1's 3 s wait for the worker marker
+  starts once the service's end has left `SYN_RECV`. Without loss every wait keeps its usual limit.
 - **Harness errors.** When an engine's worker fails on a seed (for example its fixture misses the boot
   deadline of 30 s, which is separate from Gate 1's 3 s marker wait), the seed counts as that engine's
   `harness_error` miss. The run continues and still writes its summary. The seed is not compared.
@@ -236,7 +246,11 @@ without that BEAM could not leak, and the byte-drop counts stream bytes because 
 read differs by engine and timing.
 
 The run prints one `PASS` or `FAIL` line per rule and engine, then `fuzz_complete`.
-`fuzz-summary.json` holds the totals the soak checker reads.
+`fuzz-summary.json` holds the totals the soak checker reads. `results.jsonl` holds one row per
+seed. When an engine breaks a rule, its row also holds the rule's text and what the harness saw at
+the miss: the op or check that missed, and the service port's connections with each service end
+beside its client's end (TCP state, unacknowledged bytes, retransmit timer and count). It also
+records whether the socket count or the awaited marker arrived within 10 s afterwards.
 
 ### Soak (`check_echo_soak.py`)
 
