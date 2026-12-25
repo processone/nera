@@ -994,3 +994,11 @@ The list corpus is in `scripts/fixtures/base64_list_corpus.erl`. It supersedes
 the frozen pre-native list error semantics without changing the historical
 benchmark module. Fairness assertions are about progress, not a bound on GC or
 allocator latency.
+
+## Behaviour traces against BEAM
+
+`sys_gen_server.erl`, `gen_event_basic.erl`, `alarm_handler_basic.erl`,
+`gen_statem_basic.erl`, `supervisor_strategies.erl` and `sys_special_process.erl`
+print `tag: value` trace lines. `scripts/compare-beam-trace.sh NAME` builds a
+test natively with the working-tree stdlib, runs the same module on BEAM
+(`erl` on the path) and diffs the normalised lines (pids masked).

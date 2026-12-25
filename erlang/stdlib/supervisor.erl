@@ -3,7 +3,11 @@
 %% Supports:
 %% - start_link/2, start_link/3 (with {local, Name} registration)
 %% - one_for_one and temporary simple_one_for_one children
-%% - Child spec format: {Id, {Mod, Fun, Args}, Restart, Shutdown, Type, Modules}
+%% - one_for_one, one_for_all and rest_for_one strategies
+%% - Child specs as tuples {Id, {Mod, Fun, Args}, Restart, Shutdown, Type, Modules}
+%%   or maps, and supervisor flags as a tuple or a map
+%% - start_child/2, terminate_child/2, restart_child/2, delete_child/2,
+%%   which_children/1 and count_children/1 on static children
 %% - Restart types: permanent, temporary, transient
 %% - Monitors children and restarts on crash, trying a failed restart again
 %% - MaxR/MaxT restart intensity limiting
@@ -15,11 +19,17 @@
 %%   shutdown setting: last started first for static children, concurrently
 %%   for dynamic children
 %%
-%% Not supported: one_for_all, rest_for_one, non-temporary dynamic children,
-%%                static child management, count_children.
+%% Not supported: non-temporary dynamic children, auto_shutdown, significant
+%%                children, {global, _} names, get_childspec/2,
+%%                check_childspecs/1.
 %%
 -module(supervisor).
--export([start_link/2, start_link/3, start_child/2, terminate_child/2, which_children/1]).
+-export([start_link/2, start_link/3, start_child/2, terminate_child/2, which_children/1,
+         restart_child/2, delete_child/2, count_children/1]).
+-export([system_continue/3, system_terminate/4, system_get_state/1,
+         system_replace_state/2]).
+
+-record(sup, {parent, strategy, maxr, maxt, log = [], children = []}).
 
 start_child(Supervisor, ExtraArgs) ->
     gen_server:call(Supervisor, {start_child, ExtraArgs}, infinity).
@@ -29,6 +39,15 @@ terminate_child(Supervisor, Pid) ->
 
 which_children(Supervisor) ->
     gen_server:call(Supervisor, which_children, infinity).
+
+restart_child(Supervisor, Id) ->
+    gen_server:call(Supervisor, {restart_child, Id}, infinity).
+
+delete_child(Supervisor, Id) ->
+    gen_server:call(Supervisor, {delete_child, Id}, infinity).
+
+count_children(Supervisor) ->
+    gen_server:call(Supervisor, count_children, infinity).
 
 %% start_link/3 — start a named supervisor.
 %% Example: supervisor:start_link({local, my_sup}, my_sup_mod, []).
@@ -131,7 +150,8 @@ start_supervision(Mod, SupFlags, ChildSpecs, MaybeName, Parent, Ref) ->
             init_failed(Mod, MaybeName, Reason, true);
         {started, Strategy, MaxR, MaxT, Children} ->
             Parent ! {sup_ack, Ref, ok},
-            supervisor_loop(Parent, Strategy, MaxR, MaxT, [], Children);
+            supervisor_loop(#sup{parent = Parent, strategy = Strategy, maxr = MaxR,
+                                 maxt = MaxT, children = Children});
         {failed_to_start_child, Id, Reason, Started} ->
             terminate_children(Started),
             %% The child's failure is already logged; OTP does not report a
@@ -154,7 +174,8 @@ start_children_safely(SupFlags, ChildSpecs) ->
         Class:Reason:Stacktrace -> {'EXIT', Class, Reason, Stacktrace}
     end.
 
-start_strategy(simple_one_for_one, _, _, [Template]) ->
+start_strategy(simple_one_for_one, _, _, [Template0]) ->
+    Template = normalize_spec(Template0),
     case check_childspec(Template) of
         {ok, _} when element(3, Template) =:= temporary -> {dynamic, Template};
         {ok, _} -> {start_spec, {unsupported_restart_type, element(3, Template)}};
@@ -162,8 +183,9 @@ start_strategy(simple_one_for_one, _, _, [Template]) ->
     end;
 start_strategy(simple_one_for_one, _, _, ChildSpecs) ->
     {bad_start_spec, ChildSpecs};
-start_strategy(Strategy, MaxR, MaxT, ChildSpecs) ->
+start_strategy(Strategy, MaxR, MaxT, ChildSpecs0) ->
     %% Validate every spec before starting any child.
+    ChildSpecs = [normalize_spec(Spec) || Spec <- ChildSpecs0],
     case check_startspec(ChildSpecs, []) of
         ok ->
             case start_children(ChildSpecs, []) of
@@ -222,6 +244,10 @@ flush_exit(Pid) ->
 
 parse_sup_flags({Strategy, MaxR, MaxT}) ->
     {Strategy, MaxR, MaxT};
+parse_sup_flags(Flags) when is_map(Flags) ->
+    {maps:get(strategy, Flags, one_for_one),
+     maps:get(intensity, Flags, 1),
+     maps:get(period, Flags, 5)};
 parse_sup_flags(Strategy) when is_atom(Strategy) ->
     {Strategy, 5, 10}.
 
@@ -239,6 +265,21 @@ check_startspec([ChildSpec | Rest], Ids) ->
         Error ->
             Error
     end.
+
+%% A map spec becomes the tuple form, with OTP's defaults: permanent, a
+%% worker's shutdown of 5000 ms or infinity for a supervisor, and the start
+%% module as the only module. An incomplete map is left as it is, so the
+%% check reports it.
+normalize_spec(#{id := Id, start := {M, _, _} = MFA} = Spec) ->
+    Type = maps:get(type, Spec, worker),
+    Shutdown = case maps:find(shutdown, Spec) of
+        {ok, Value} -> Value;
+        error when Type =:= supervisor -> infinity;
+        error -> 5000
+    end,
+    {Id, MFA, maps:get(restart, Spec, permanent), Shutdown, Type,
+     maps:get(modules, Spec, [M])};
+normalize_spec(Spec) -> Spec.
 
 check_childspec({Id, MFA, Restart, Shutdown, Type, Modules}) ->
     try
@@ -325,10 +366,13 @@ start_result({error, _Reason} = Error) -> Error;
 start_result(Other) -> {error, Other}.
 
 %% Main supervisor loop — trap_exit is on, so we receive EXIT messages.
-%% Parent is the process that started the supervisor. RestartLog is a list of
-%% timestamps (seconds) of recent restarts.
-supervisor_loop(Parent, Strategy, MaxR, MaxT, RestartLog, Children) ->
+%% RestartLog is a list of timestamps (seconds) of recent restarts. Children
+%% are in start order; a child's pid is undefined when it is stopped and
+%% {restarting, Tag} while a failed restart waits to be tried again.
+supervisor_loop(#sup{parent = Parent, children = Children} = Sup) ->
     receive
+        {system, From, Request} ->
+            sys:handle_system_msg(Request, From, Parent, ?MODULE, [], Sup);
         {'EXIT', Parent, Reason} ->
             %% As in OTP, the parent's exit, or an exit signal from it, stops
             %% the supervisor with that reason, after its children.
@@ -341,38 +385,146 @@ supervisor_loop(Parent, Strategy, MaxR, MaxT, RestartLog, Children) ->
                         true ->
                             error_logger:info_msg("Supervisor: restarting ~p (reason: ~p)~n",
                                                   [Id, Reason]),
-                            restart_child(Parent, Strategy, MaxR, MaxT, RestartLog,
-                                          Id, ChildSpec, Children);
+                            %% The child is gone; only the others may need stopping.
+                            Stopped = set_child(Id, undefined, Children),
+                            restart(Id, Sup#sup{children = Stopped});
+                        false when Restart =:= temporary ->
+                            supervisor_loop(Sup#sup{children = remove_child(Id, Children)});
                         false ->
-                            NewChildren = remove_child(Pid, Children),
-                            supervisor_loop(Parent, Strategy, MaxR, MaxT, RestartLog, NewChildren)
+                            supervisor_loop(Sup#sup{children = set_child(Id, undefined, Children)})
                     end;
                 none ->
-                    %% Unknown child, ignore
-                    supervisor_loop(Parent, Strategy, MaxR, MaxT, RestartLog, Children)
+                    %% Unknown process, ignore
+                    supervisor_loop(Sup)
             end;
         {'$supervisor_try_again_restart', Id, Tag} ->
             case find_child_by_id(Id, Children) of
-                {ok, {Id, {restarting, Tag}, ChildSpec}} ->
-                    restart_child(Parent, Strategy, MaxR, MaxT, RestartLog,
-                                  Id, ChildSpec, Children);
+                {ok, {Id, {restarting, Tag}, _ChildSpec}} ->
+                    restart(Id, Sup#sup{children = set_child(Id, undefined, Children)});
                 _ ->
-                    supervisor_loop(Parent, Strategy, MaxR, MaxT, RestartLog, Children)
+                    supervisor_loop(Sup)
             end;
         {'$gen_call', From, Request} ->
-            case Request of
-                {start_child, _} -> gen_server:reply(From, {error, unsupported});
-                {terminate_child, _} -> gen_server:reply(From, {error, unsupported});
-                which_children -> gen_server:reply(From, {error, unsupported});
-                _ -> ok
-            end,
-            supervisor_loop(Parent, Strategy, MaxR, MaxT, RestartLog, Children);
+            {Reply, NewSup} = static_request(Request, Sup),
+            gen_server:reply(From, Reply),
+            supervisor_loop(NewSup);
         _Other ->
-            supervisor_loop(Parent, Strategy, MaxR, MaxT, RestartLog, Children)
+            supervisor_loop(Sup)
+    end.
+
+%% --- sys callbacks ---
+
+system_continue(_Parent, _Debug, #sup{} = Sup) ->
+    supervisor_loop(Sup);
+system_continue(_Parent, _Debug, {dynamic, Parent, Template, Children}) ->
+    dynamic_loop(Parent, Template, Children).
+
+system_terminate(Reason, _Parent, _Debug, #sup{children = Children}) ->
+    stop_supervisor(Reason, Children);
+system_terminate(Reason, _Parent, _Debug, {dynamic, _Parent2, Template, Children}) ->
+    terminate_dynamic_children(Template, Children),
+    exit_supervisor(Reason).
+
+system_get_state(#sup{children = Children}) ->
+    {ok, Children};
+system_get_state({dynamic, _Parent, _Template, Children}) ->
+    {ok, maps:keys(Children)}.
+
+system_replace_state(StateFun, #sup{children = Children} = Sup) ->
+    NewChildren = StateFun(Children),
+    {ok, NewChildren, Sup#sup{children = NewChildren}};
+system_replace_state(StateFun, {dynamic, Parent, Template, Children}) ->
+    New = StateFun(Children),
+    {ok, New, {dynamic, Parent, Template, New}}.
+
+%% --- requests on static children ---
+
+static_request({start_child, Spec0}, #sup{children = Children} = Sup) ->
+    Spec = normalize_spec(Spec0),
+    case check_childspec(Spec) of
+        {ok, Id} ->
+            case find_child_by_id(Id, Children) of
+                {ok, {Id, Pid, _}} when is_pid(Pid) -> {{error, {already_started, Pid}}, Sup};
+                {ok, _} -> {{error, already_present}, Sup};
+                none ->
+                    {_, MFA, Restart, _, _, _} = Spec,
+                    case start_child_info(MFA) of
+                        {ok, undefined} when Restart =:= temporary ->
+                            {{ok, undefined}, Sup};
+                        {ok, Pid} ->
+                            {{ok, Pid}, Sup#sup{children = Children ++ [{Id, Pid, Spec}]}};
+                        {ok, Pid, Info} ->
+                            {{ok, Pid, Info}, Sup#sup{children = Children ++ [{Id, Pid, Spec}]}};
+                        {error, _} = Error ->
+                            {Error, Sup}
+                    end
+            end;
+        Error ->
+            {{error, Error}, Sup}
+    end;
+static_request({terminate_child, Id}, #sup{children = Children} = Sup) ->
+    case find_child_by_id(Id, Children) of
+        {ok, {_, Pid, {_, _, Restart, _, _, _} = Spec}} when is_pid(Pid) ->
+            terminate_child({Id, Pid, Spec}),
+            Next = case Restart of
+                temporary -> remove_child(Id, Children);
+                _ -> set_child(Id, undefined, Children)
+            end,
+            {ok, Sup#sup{children = Next}};
+        {ok, {_, {restarting, _}, _}} ->
+            {ok, Sup#sup{children = set_child(Id, undefined, Children)}};
+        {ok, _} ->
+            {ok, Sup};
+        none ->
+            {{error, not_found}, Sup}
+    end;
+static_request({restart_child, Id}, #sup{children = Children} = Sup) ->
+    case find_child_by_id(Id, Children) of
+        {ok, {_, Pid, _}} when is_pid(Pid) -> {{error, running}, Sup};
+        {ok, {_, {restarting, _}, _}} -> {{error, restarting}, Sup};
+        {ok, {_, undefined, {_, MFA, _, _, _, _}}} ->
+            case start_child_info(MFA) of
+                {ok, undefined} -> {{ok, undefined}, Sup};
+                {ok, NewPid} -> {{ok, NewPid}, Sup#sup{children = set_child(Id, NewPid, Children)}};
+                {ok, NewPid, Info} ->
+                    {{ok, NewPid, Info}, Sup#sup{children = set_child(Id, NewPid, Children)}};
+                {error, _} = Error -> {Error, Sup}
+            end;
+        none -> {{error, not_found}, Sup}
+    end;
+static_request({delete_child, Id}, #sup{children = Children} = Sup) ->
+    case find_child_by_id(Id, Children) of
+        {ok, {_, Pid, _}} when is_pid(Pid) -> {{error, running}, Sup};
+        {ok, {_, {restarting, _}, _}} -> {{error, restarting}, Sup};
+        {ok, _} -> {ok, Sup#sup{children = remove_child(Id, Children)}};
+        none -> {{error, not_found}, Sup}
+    end;
+static_request(which_children, #sup{children = Children} = Sup) ->
+    {[{Id, which_pid(Pid), Type, Modules}
+      || {Id, Pid, {_, _, _, _, Type, Modules}} <- lists:reverse(Children)], Sup};
+static_request(count_children, #sup{children = Children} = Sup) ->
+    Specs = length(Children),
+    Active = length([x || {_, Pid, _} <- Children, is_pid(Pid)]),
+    Sups = length([x || {_, _, {_, _, _, _, supervisor, _}} <- Children]),
+    {[{specs, Specs}, {active, Active}, {supervisors, Sups}, {workers, Specs - Sups}], Sup};
+static_request(_Request, Sup) ->
+    {{error, unsupported}, Sup}.
+
+which_pid({restarting, _}) -> restarting;
+which_pid(Pid) -> Pid.
+
+%% Like do_start_child/1, keeping the extra information of {ok, Pid, Info}.
+start_child_info(MFA) ->
+    case call_child_start(MFA) of
+        {ok, Pid, Info} -> {ok, Pid, Info};
+        Result -> Result
     end.
 
 dynamic_loop(Parent, Template, Children) ->
     receive
+        {system, From, Request} ->
+            sys:handle_system_msg(Request, From, Parent, ?MODULE, [],
+                                  {dynamic, Parent, Template, Children});
         {'EXIT', Parent, Reason} ->
             terminate_dynamic_children(Template, Children),
             exit_supervisor(Reason);
@@ -408,6 +560,15 @@ dynamic_request({terminate_child, _Id}, _Template, Children) ->
     {{error, simple_one_for_one}, Children};
 dynamic_request(which_children, {_, _, _, _, Type, Modules}, Children) ->
     {[{undefined, Pid, Type, Modules} || Pid <- maps:keys(Children)], Children};
+dynamic_request(count_children, {_, _, _, _, Type, _}, Children) ->
+    Active = map_size(Children),
+    {[{specs, 1}, {active, Active},
+      {supervisors, case Type of supervisor -> Active; worker -> 0 end},
+      {workers, case Type of worker -> Active; supervisor -> 0 end}], Children};
+dynamic_request({restart_child, _Id}, _Template, Children) ->
+    {{error, simple_one_for_one}, Children};
+dynamic_request({delete_child, _Id}, _Template, Children) ->
+    {{error, simple_one_for_one}, Children};
 dynamic_request(_Request, _Template, Children) ->
     {{error, unsupported}, Children}.
 
@@ -471,18 +632,17 @@ find_child_by_pid(Pid, [{Id, Pid, ChildSpec} | _Rest]) ->
 find_child_by_pid(Pid, [_ | Rest]) ->
     find_child_by_pid(Pid, Rest).
 
-remove_child(_Pid, []) -> [];
-remove_child(Pid, [{_Id, Pid, _Spec} | Rest]) -> Rest;
-remove_child(Pid, [Child | Rest]) ->
-    [Child | remove_child(Pid, Rest)].
-
-%% Restart a child, as OTP does. Each try counts against the restart limit,
-%% and past it the supervisor stops its other children and exits with
-%% shutdown. A try that fails marks the child restarting and is made again
-%% once the messages already waiting have been handled; the tag makes only
-%% that one message start the next try. A restart that returns ignore keeps
-%% the child as not running.
-restart_child(Parent, Strategy, MaxR, MaxT, RestartLog, Id, ChildSpec, Children) ->
+%% Restart after a child stopped, as OTP does. Each try counts against the
+%% restart limit, and past it the supervisor stops its other children and
+%% exits with shutdown. one_for_all also restarts the other children, and
+%% rest_for_one the ones started after it: those are stopped first, last
+%% started first, and temporary ones are dropped. A try whose child fails to
+%% start marks that child restarting and is made again once the messages
+%% already waiting have been handled; the tag makes only that one message
+%% start the next try. A restart that returns ignore keeps the child as not
+%% running.
+restart(Id, #sup{strategy = Strategy, maxr = MaxR, maxt = MaxT, log = RestartLog,
+                 children = Children} = Sup) ->
     Now = erlang:system_time(second),
     NewLog = [Now | prune_restart_log(RestartLog, Now, MaxT)],
     case length(NewLog) > MaxR of
@@ -493,25 +653,91 @@ restart_child(Parent, Strategy, MaxR, MaxT, RestartLog, Id, ChildSpec, Children)
             terminate_children([C || {CId, _, _} = C <- Children, CId =/= Id]),
             exit(shutdown);
         false ->
-            {_Id, MFA, _Restart, _Shutdown, _Type, _Modules} = ChildSpec,
-            NewChildren = case do_start_child(MFA) of
-                {ok, NewPid} ->
-                    replace_child(Id, NewPid, ChildSpec, Children);
-                {error, Reason} ->
-                    error_logger:error_msg("Supervisor: restart of ~p failed: ~p~n",
-                                           [Id, Reason]),
-                    Tag = make_ref(),
-                    self() ! {'$supervisor_try_again_restart', Id, Tag},
-                    replace_child(Id, {restarting, Tag}, ChildSpec, Children)
-            end,
-            supervisor_loop(Parent, Strategy, MaxR, MaxT, NewLog, NewChildren)
+            {Before, ToRestart} = split_for_strategy(Strategy, Id, Children),
+            Kept = stop_and_prune(ToRestart, Id),
+            Sup1 = Sup#sup{log = NewLog},
+            start_in_order(Sup1, Before, Kept)
     end.
 
-replace_child(_Id, _NewPid, _ChildSpec, []) -> [];
-replace_child(Id, NewPid, ChildSpec, [{Id, _OldPid, _OldSpec} | Rest]) ->
-    [{Id, NewPid, ChildSpec} | Rest];
-replace_child(Id, NewPid, ChildSpec, [Child | Rest]) ->
-    [Child | replace_child(Id, NewPid, ChildSpec, Rest)].
+%% The children that stay as they are, and those the strategy restarts:
+%% the failed child and, depending on the strategy, the ones after it or all.
+split_for_strategy(one_for_one, Id, Children) ->
+    split_at(Id, Children, only);
+split_for_strategy(rest_for_one, Id, Children) ->
+    split_at(Id, Children, rest);
+split_for_strategy(one_for_all, _Id, Children) ->
+    {[], Children}.
+
+split_at(Id, Children, Mode) ->
+    {Before, [Failed | After]} = lists:splitwith(fun({CId, _, _}) -> CId =/= Id end, Children),
+    case Mode of
+        only -> {Before ++ [Failed | After], [Failed]};
+        rest -> {Before, [Failed | After]}
+    end.
+
+%% Stop the running children among those to restart, last started first, and
+%% drop the temporary ones. Returns the ones to start again, in start order.
+stop_and_prune(ToRestart, Id) ->
+    lists:foreach(fun({CId, Pid, _} = Child) when is_pid(Pid), CId =/= Id -> terminate_child(Child);
+                     (_) -> ok
+                  end, lists:reverse(ToRestart)),
+    [{CId, undefined, Spec} || {CId, _, {_, _, Restart, _, _, _} = Spec} <- ToRestart,
+                               Restart =/= temporary orelse CId =:= Id].
+
+%% Start the children in order. For one_for_one only the failed child is in
+%% ToStart and Before holds all children, itself included.
+start_in_order(#sup{strategy = one_for_one} = Sup, All, [{Id, _, Spec}]) ->
+    {_Id, MFA, _Restart, _Shutdown, _Type, _Modules} = Spec,
+    case do_start_child(MFA) of
+        {ok, NewPid} ->
+            supervisor_loop(Sup#sup{children = set_child(Id, NewPid, All)});
+        {error, Reason} ->
+            error_logger:error_msg("Supervisor: restart of ~p failed: ~p~n", [Id, Reason]),
+            try_again(Sup, Id, All)
+    end;
+start_in_order(Sup, Before, ToStart) ->
+    start_all(Sup, Before, ToStart, []).
+
+%% Start the listed children one after the other. A child that fails to start
+%% is marked restarting, and the ones after it stay stopped until its retry.
+start_all(Sup, Before, [], Started) ->
+    supervisor_loop(Sup#sup{children = Before ++ lists:reverse(Started)});
+start_all(Sup, Before, [{Id, _, Spec} | Rest], Started) ->
+    {_Id, MFA, Restart, _Shutdown, _Type, _Modules} = Spec,
+    case do_start_child(MFA) of
+        {ok, undefined} when Restart =:= temporary ->
+            start_all(Sup, Before, Rest, Started);
+        {ok, NewPid} ->
+            start_all(Sup, Before, Rest, [{Id, NewPid, Spec} | Started]);
+        {error, Reason} ->
+            error_logger:error_msg("Supervisor: restart of ~p failed: ~p~n", [Id, Reason]),
+            Tag = make_ref(),
+            self() ! {'$supervisor_try_again_restart', Id, Tag},
+            Failed = {Id, {restarting, Tag}, Spec},
+            Waiting = [{CId, undefined, CSpec} || {CId, _, CSpec} <- Rest],
+            supervisor_loop(Sup#sup{children = Before ++ lists:reverse(Started) ++ [Failed | Waiting]})
+    end.
+
+try_again(Sup, Id, All) ->
+    Tag = make_ref(),
+    self() ! {'$supervisor_try_again_restart', Id, Tag},
+    {ok, {_, _, Spec}} = find_child_by_id(Id, All),
+    supervisor_loop(Sup#sup{children = replace_child(Id, {restarting, Tag}, Spec, All)}).
+
+set_child(Id, NewPid, Children) ->
+    [case C of
+         {Id, _, Spec} -> {Id, NewPid, Spec};
+         _ -> C
+     end || C <- Children].
+
+remove_child(Id, Children) ->
+    [C || {CId, _, _} = C <- Children, CId =/= Id].
+
+replace_child(Id, NewPid, ChildSpec, Children) ->
+    [case C of
+         {Id, _, _} -> {Id, NewPid, ChildSpec};
+         _ -> C
+     end || C <- Children].
 
 %% Stop the children, then exit with Reason. OTP reports a reason that is not
 %% a shutdown as a crash.
