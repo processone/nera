@@ -35,6 +35,7 @@ mod test_storage;
 // ── Embedded stdlib ──────────────────────────────────────────────────
 
 include!(concat!(env!("OUT_DIR"), "/embedded_stdlib.rs"));
+include!(concat!(env!("OUT_DIR"), "/embedded_includes.rs"));
 
 // ── Embedded runtime library ────────────────────────────────────────
 
@@ -592,7 +593,24 @@ impl BuildOpts {
 
 // ── Entry point ──────────────────────────────────────────────────────
 
+/// Stack for the thread that runs the command. Windows gives the main thread
+/// 1 MiB, which a debug build exhausts while analysing a module with about
+/// sixty functions such as `logger`; Unix main threads get 8 MiB. Pages are
+/// committed only when touched.
+const COMMAND_STACK_BYTES: usize = 256 * 1024 * 1024;
+
 fn main() {
+    let worker = std::thread::Builder::new()
+        .name("nera-main".into())
+        .stack_size(COMMAND_STACK_BYTES)
+        .spawn(run_command)
+        .expect("failed to start the command thread");
+    if worker.join().is_err() {
+        std::process::exit(101);
+    }
+}
+
+fn run_command() {
     let cli = Cli::parse();
 
     let result = match cli.command {
@@ -1466,6 +1484,7 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
         {
             let resolver = include_lib_resolver.clone();
             preproc.set_include_lib_resolver(Box::new(move |path| resolver(path)));
+            preproc.set_bundled_includes(EMBEDDED_INCLUDES);
         }
         let processed = preproc.process(tokens);
 

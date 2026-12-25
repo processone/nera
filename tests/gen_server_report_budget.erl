@@ -14,6 +14,7 @@
 -export([test/0, broken_sink/0, shared_broken_sink/0, broken_stdout/0, init/1, handle_cast/2]).
 
 test() ->
+    ok = to_stderr(),
     cache_expired = stop(shared_cache_report, expire_shared_tree),
     cache_expired = stop(text_cache_report, expire_text),
     cache_expired = stop(cache_summary_report, expire_summary),
@@ -22,6 +23,7 @@ test() ->
 
 %% The native launcher check runs this with a pipe whose read end is closed.
 broken_sink() ->
+    ok = to_stderr(),
     ok = original_error_reason(),
     io:format("gen_server_broken_sink_ok~n").
 
@@ -32,11 +34,15 @@ shared_broken_sink() ->
     broken_sink().
 
 broken_stdout() ->
+    ok = to_stderr(),
     ok = expect_stdout_error(format_flush, fun() -> io:format("closed output pipe") end),
     ok = expect_stdout_error(format_write, fun() -> io:format("closed ~s pipe~n", ["output"]) end),
     ok = expect_stdout_error(fwrite, fun() -> io:fwrite("closed ~s pipe~n", ["output"]) end),
     ok = expect_stdout_error(put_chars, fun() -> io:put_chars("closed output pipe\n") end),
     error_logger:info_msg("gen_server_broken_stdout_reported~n", []).
+
+to_stderr() ->
+    logger:set_handler_config(default, config, #{type => standard_error}).
 
 expect_stdout_error(Writer, Write) ->
     try Write() of

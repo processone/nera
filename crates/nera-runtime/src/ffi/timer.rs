@@ -217,9 +217,73 @@ pub unsafe extern "C" fn nera_rt_universaltime(ctx: *mut ProcessContext) -> u64 
     })
 }
 
+/// Days since 1970-01-01 of a proleptic Gregorian date (Hinnant's algorithm).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// Seconds the local timezone is ahead of UTC at the given Unix time, from
+/// the reentrant local conversion (no `tm_gmtoff`, which Windows lacks).
+fn local_utc_offset(seconds: i64) -> Option<i64> {
+    #[allow(clippy::useless_conversion)]
+    let time: libc::time_t = seconds.try_into().ok()?;
+    let mut date = std::mem::MaybeUninit::<libc::tm>::uninit();
+    // SAFETY: time is initialized; date points to writable tm storage that
+    // the platform function fully initializes on success.
+    unsafe {
+        #[cfg(unix)]
+        if libc::localtime_r(&time, date.as_mut_ptr()).is_null() {
+            return None;
+        }
+        #[cfg(windows)]
+        if libc::localtime_s(date.as_mut_ptr(), &time) != 0 {
+            return None;
+        }
+        #[cfg(not(any(unix, windows)))]
+        return None;
+        let date = date.assume_init();
+        let local = days_from_civil(
+            i64::from(date.tm_year) + 1900,
+            i64::from(date.tm_mon) + 1,
+            i64::from(date.tm_mday),
+        ) * 86_400
+            + i64::from(date.tm_hour) * 3_600
+            + i64::from(date.tm_min) * 60
+            + i64::from(date.tm_sec);
+        Some(local - seconds)
+    }
+}
+
+/// nera_internal:local_utc_offset/1 — the local timezone's offset from UTC in
+/// seconds at a Unix time, so `logger_formatter` can print local timestamps.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_local_utc_offset(ctx: *mut ProcessContext, seconds_term: u64) -> u64 {
+    let Some(seconds) = ErlTerm(seconds_term).as_small_int() else {
+        return raise_badarg(ctx);
+    };
+    match local_utc_offset(seconds) {
+        Some(offset) => ErlTerm::small_int(offset).0,
+        None => raise_badarg(ctx),
+    }
+}
+
 #[cfg(test)]
 mod utc_tests {
     use super::*;
+
+    #[test]
+    fn civil_days_match_known_dates() {
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(2000, 3, 1), 11_017);
+        assert_eq!(days_from_civil(2026, 12, 25), 20_812);
+        assert_eq!(days_from_civil(1969, 12, 31), -1);
+    }
+
     #[test]
     fn known_utc_boundaries() {
         for (seconds, expected) in [

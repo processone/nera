@@ -27,6 +27,7 @@
 -export([test/0, init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
 test() ->
+    ok = logger:set_handler_config(default, config, #{type => standard_error}),
     true = register(report_client, self()),
     Server = start(failed_call_stop, connection_open),
     Ref = monitor(process, Server),

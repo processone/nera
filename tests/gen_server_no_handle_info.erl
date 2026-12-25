@@ -13,6 +13,7 @@
 -export([init/1, handle_call/3, handle_cast/2, terminate/2]).
 
 test() ->
+    ok = logger:set_handler_config(default, config, #{type => standard_error}),
     {ok, Server} = gen_server:start(?MODULE, self(), []),
     Ref = monitor(process, Server),
     ok = gen_server:cast(Server, {set, before_messages}),

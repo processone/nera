@@ -271,6 +271,10 @@ jobs:
         if: matrix.part == 1
         run: python3 scripts/test-stacktrace-order.py
 
+      - name: Logger output on BEAM
+        if: matrix.part == 1 && matrix.slug == 'linux'
+        run: python3 scripts/test-logger.py
+
       - name: Private native test storage
         if: matrix.part == 1
         run: python3 scripts/test-test-storage.py

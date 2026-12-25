@@ -39,7 +39,7 @@
 //! - [`tuple_ops`] — tuple element access, tuple_size
 //! - [`map_ops`] — map allocation, get, put, merge, keys, values, …
 //! - [`binary_ops`] — binary alloc, pattern matching, split, conversions
-//! - [`io_format`] — `io:format`, `error_logger`, term pretty-printing
+//! - [`io_format`] — `io:format`, term pretty-printing
 //! - [`process`] — spawn, send, link, monitor, register, process_info
 //! - [`receive`] — selective receive protocol, resume state
 //! - [`exception`] — throw, error, exit, stack tracing
