@@ -31,7 +31,6 @@ opt(Key, Opts, Default) ->
 
 decode(raw, Bin, Max, _) -> decode(0, Bin, Max, 0);
 decode(0, <<>>, _, _) -> {more, undefined};
-decode(0, Bin, Max, _) when Max =/= 0, byte_size(Bin) > Max -> {error, invalid};
 decode(0, Bin, _, _) -> {ok, Bin, <<>>};
 decode(N, Bin, Max, _) when N =:= 1; N =:= 2; N =:= 4 ->
     Bits = N * 8,
@@ -77,37 +76,42 @@ decode(_, _, _, _) -> erlang:error(badarg).
 
 %% A request or response line, or a header with its folded continuation lines.
 http(Kind, Bin, Max, AsBin) ->
-    case http_line(Kind, Bin) of
+    case http_end(Kind, Bin, 0) of
         more when Max =/= 0, byte_size(Bin) > Max -> {error, invalid};
         more -> {more, undefined};
-        {Line, Rest} when Max =/= 0, byte_size(Bin) - byte_size(Rest) > Max -> {error, invalid};
-        {Line, Rest} ->
+        End when Max =/= 0, End > Max -> {error, invalid};
+        End ->
+            <<Raw:End/binary, Rest/binary>> = Bin,
+            Line = strip_cr(strip_lf(Raw)),
             case Kind of
-                request_line -> {ok, http_first_line(Line, AsBin), Rest};
-                header -> {ok, http_header(Line, AsBin), Rest}
+                request_line -> {ok, http_first_line(Line, Raw, AsBin), Rest};
+                header -> {ok, http_header(Line, Raw, AsBin), Rest}
             end
     end.
 
-http_line(Kind, Bin) ->
-    case binary:match(Bin, <<"\n">>) of
+%% The byte count through the line's newline. A header line whose newline is
+%% followed by a space or tab goes on, and the next byte must be present to tell.
+http_end(Kind, Bin, From) ->
+    case binary:match(Bin, <<"\n">>, [{scope, {From, byte_size(Bin) - From}}]) of
         nomatch -> more;
         {Pos, 1} ->
-            <<Raw:Pos/binary, $\n, Rest/binary>> = Bin,
-            Line = strip_cr(Raw),
+            End = Pos + 1,
+            Empty = Pos =:= 0 orelse (Pos =:= 1 andalso binary:first(Bin) =:= $\r),
             case Kind of
-                header when Line =/= <<>> ->
-                    case Rest of
-                        <<>> -> more;
-                        <<C, _/binary>> when C =:= $\s; C =:= $\t ->
-                            case http_line(Kind, Rest) of
-                                more -> more;
-                                {Next, Rest1} -> {<<Line/binary, $\s, (trim(Next))/binary>>, Rest1}
-                            end;
-                        _ -> {Line, Rest}
+                header when not Empty ->
+                    case Bin of
+                        <<_:End/binary, C, _/binary>> when C =:= $\s; C =:= $\t -> http_end(Kind, Bin, End);
+                        <<_:End/binary, _, _/binary>> -> End;
+                        _ -> more
                     end;
-                _ -> {Line, Rest}
+                _ -> End
             end
     end.
+
+strip_lf(Bin) ->
+    Size = byte_size(Bin) - 1,
+    <<Head:Size/binary, $\n>> = Bin,
+    Head.
 
 strip_cr(Bin) ->
     Size = byte_size(Bin) - 1,
@@ -131,15 +135,14 @@ trim_tail(Bin) ->
 %% Space separated tokens; a run of spaces counts once.
 words(Bin) -> [W || W <- binary:split(Bin, <<" ">>, [global]), W =/= <<>>].
 
-http_header(<<>>, _) -> http_eoh;
-http_header(Line, AsBin) ->
-    {Name, Value} = case binary:split(Line, <<":">>) of
-        [N, V] -> {N, trim(V)};
-        [N] -> {N, <<>>}
-    end,
-    {Bit, Field} = header_field(Name),
-    Reserved = Name,
-    {http_header, Bit, field(Field, AsBin), str(Reserved, AsBin), str(Value, AsBin)}.
+http_header(<<>>, _, _) -> http_eoh;
+http_header(Line, Raw, AsBin) ->
+    case binary:split(Line, <<":">>) of
+        [Name, Value] ->
+            {Bit, Field} = header_field(Name),
+            {http_header, Bit, field(Field, AsBin), str(Name, AsBin), str(trim_head(Value), AsBin)};
+        _ -> {http_error, str(Raw, AsBin)}
+    end.
 
 field(Atom, _) when is_atom(Atom) -> Atom;
 field(Bin, AsBin) -> str(Bin, AsBin).
@@ -167,35 +170,35 @@ normalize(<<C, Rest/binary>>, Upper, Acc) ->
 str(Bin, true) -> Bin;
 str(Bin, false) -> binary_to_list(Bin).
 
-http_first_line(<<"HTTP/", _/binary>> = Line, AsBin) ->
+http_first_line(<<"HTTP/", _/binary>> = Line, Raw, AsBin) ->
     case words(Line) of
         [Vsn, Status | Reason] ->
             case {version(Vsn), string_to_int(Status)} of
                 {{ok, V}, {ok, Code}} ->
                     {http_response, V, Code, str(join(Reason), AsBin)};
-                _ -> {http_error, str(Line, AsBin)}
+                _ -> {http_error, str(Raw, AsBin)}
             end;
-        _ -> {http_error, str(Line, AsBin)}
+        _ -> {http_error, str(Raw, AsBin)}
     end;
-http_first_line(Line, AsBin) ->
+http_first_line(Line, Raw, AsBin) ->
     case binary:split(Line, <<" ">>, [global]) of
-        [Method, Uri] -> request(Method, Uri, {0, 9}, Line, AsBin);
+        [Method, Uri] -> request(Method, Uri, {0, 9}, Raw, AsBin);
         [Method, Uri, Vsn] ->
             case version(Vsn) of
-                {ok, V} -> request(Method, Uri, V, Line, AsBin);
-                error -> {http_error, str(Line, AsBin)}
+                {ok, V} -> request(Method, Uri, V, Raw, AsBin);
+                error -> {http_error, str(Raw, AsBin)}
             end;
-        _ -> {http_error, str(Line, AsBin)}
+        _ -> {http_error, str(Raw, AsBin)}
     end.
 
 join([]) -> <<>>;
 join([H]) -> H;
 join([H | T]) -> <<H/binary, $\s, (join(T))/binary>>.
 
-request(Method, Uri, Vsn, Line, AsBin) ->
+request(Method, Uri, Vsn, Raw, AsBin) ->
     case Method =/= <<>> andalso Uri =/= <<>> of
         true -> {http_request, method(Method, AsBin), uri(Uri, AsBin), Vsn};
-        false -> {http_error, str(Line, AsBin)}
+        false -> {http_error, str(Raw, AsBin)}
     end.
 
 method(M, AsBin) ->
