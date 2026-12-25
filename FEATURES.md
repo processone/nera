@@ -403,7 +403,7 @@ functions as compiled Erlang in `erlang/stdlib/maps.erl`.
 
 | Function              | Status | Notes                                        |
 |-----------------------|--------|----------------------------------------------|
-| listen/2              | ✅      | Supports `{packet, line}`, `binary` options  |
+| listen/2              | ✅      | Supports `{packet, line}`, `binary`, `{ip, Address}` and `{backlog, N}` options |
 | accept/1              | ✅      | Inherits listener socket options             |
 | recv/2,3              | ✅      | Receive with finite millisecond timeout, zero polling, or infinity |
 | send/2                | ✅      | Binary, iolist (nested lists/binaries)       |

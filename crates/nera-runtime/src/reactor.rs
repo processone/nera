@@ -1006,7 +1006,7 @@ mod tests {
             return;
         }
         let (handle, mut reactor) = active_registration_fixture();
-        let listener = crate::socket::listen(std::net::Ipv4Addr::LOCALHOST, 0).unwrap();
+        let listener = crate::socket::listen(std::net::Ipv4Addr::LOCALHOST, 0, crate::socket::DEFAULT_LISTEN_BACKLOG).unwrap();
         let address = crate::socket::listener_local_addr(listener).unwrap();
         let in_flight = crate::socket::get_entry(listener).unwrap();
 
@@ -1347,7 +1347,7 @@ mod tests {
             active_regs: HashMap::new(),
             active_handle_to_token: HashMap::new(),
         };
-        let listener = crate::socket::listen(std::net::Ipv4Addr::LOCALHOST, 0).unwrap();
+        let listener = crate::socket::listen(std::net::Ipv4Addr::LOCALHOST, 0, crate::socket::DEFAULT_LISTEN_BACKLOG).unwrap();
         let port = crate::socket::local_port(listener).unwrap();
         let first = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
         let second = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));

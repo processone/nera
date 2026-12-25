@@ -15,6 +15,17 @@ test() ->
           [{ip,127,0,0,1}], [ip, {ip, {127,0,0,1}}]]),
     bad(fun() -> gen_tcp:listen(0, [binary | {ip, loopback}]) end),
     bad(fun() -> gen_tcp:listen(0, [{ip, {127,0,0,1}} | invalid]) end),
+    %% As on BEAM, the last backlog option wins and its value must be an integer.
+    lists:foreach(fun(BacklogOptions) ->
+        bad(fun() -> gen_tcp:listen(0, BacklogOptions ++ ListenOptions) end)
+    end, [[{backlog, invalid}], [{backlog, 1.5}], [{backlog, "5"}], [backlog],
+          [{backlog, 5}, {backlog, invalid}]]),
+    %% BEAM accepts any integer backlog, negative and huge ones included.
+    lists:foreach(fun(BacklogOptions) ->
+        {ok, B} = gen_tcp:listen(0, BacklogOptions ++ ListenOptions),
+        ok = gen_tcp:close(B)
+    end, [[{backlog, 0}], [{backlog, 5}], [{backlog, 1024}], [{backlog, -1}],
+          [{backlog, 1152921504606846976}], [{backlog, invalid}, {backlog, 5}]]),
     {ok, L} = gen_tcp:listen(0, ListenOptions),
     {ok, Port} = inet:port(L),
     {ok, C} = gen_tcp:connect("127.0.0.1", Port, Options),
