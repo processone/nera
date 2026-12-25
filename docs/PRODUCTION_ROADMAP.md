@@ -19,14 +19,31 @@ serving until all four gates pass for the chosen service.
 
 ## Where things stand
 
-- **Runtime:** The [late-reply probe](baselines/2026-10-10/late_reply_probe.erl)
-  still queued a timed-out `gen_server` reply on Nera that BEAM discarded in
-  the Linux retest. The [passive TCP EOF fix](https://github.com/processone/nera/commit/baf1d9b48ede7d961b8329ffb5666d19187b2311)
-  passed the clean FIN and echo half-close retests, but the reset probe still
-  retained sockets on Nera where BEAM did not. The echo workload does not use
-  timed `gen_server` calls. Neither it nor the earlier Redis and OneCached
-  benchmarks qualify a production service. The service soak and clean-target
-  rollback have not been demonstrated.
+- **Runtime:** The late-reply difference is fixed for finite local `gen_server`
+  calls. A timed-out call now revokes its reply alias, so a standard late reply
+  no longer reaches the caller's mailbox ([ebafdb79](https://github.com/processone/nera/commit/ebafdb793408943c04586137bd1fd9ff58f61907),
+  shipped in 0.1.2). The [late-reply probe](baselines/2026-10-10/late_reply_probe.erl)
+  documents the October 2026 reproduction. The [passive TCP EOF fix](https://github.com/processone/nera/commit/baf1d9b48ede7d961b8329ffb5666d19187b2311)
+  passed the clean FIN and echo half-close retests, and the reset socket leak
+  is fixed: the strict echo matrix now shows no extra sockets after resets.
+- **Gate 1 (runtime correctness) passed on Linux x86-64.** The strict passive echo matrix passed
+  72 of 72 batches against BEAM on main at `af539c3`, the v0.1.2 commit. The
+  run used an Ubuntu 26.04 guest with 4 vCPUs and 8 GiB under Hyper-V on a
+  Windows host, not WSL2. The slowest same-port restart took 4.1 ms against the
+  150 ms limit, and every one-second socket check showed zero extra sockets.
+  A CI job also ran on the host during the run; no restart came near the limit.
+  Runtime changes made after that commit (`3c92cd04` and
+  `a5a3edf2`, which report a peer reset that a local close follows) have not
+  yet had a Gate 1 rerun. The echo workload does not use timed `gen_server`
+  calls. Neither it nor the earlier Redis and OneCached benchmarks qualify a
+  production service.
+- **Gate 2 has not passed.** Differential fuzz campaigns have run on two Linux
+  guests since December 23, 2026. The first run failed its rules and recorded
+  642 confirmed differences. After harness and runtime fixes, the latest
+  completed run left three: two descriptor-exhaustion seeds now marked not
+  comparable, and one that a harness gap explains. A rerun on the current main
+  was in progress when this was updated. No 24-hour soak has started, and
+  clean-target rollback has not been demonstrated.
 - **Libraries:** The merged native type resolution fix brings Cowlib 2.22.0
   from 31/32 to **32/32 PropEr properties** on Linux x86-64, matching the BEAM
   verdicts with PropEr 1.5.0. That includes the formerly blocked `iolist()`
@@ -36,9 +53,10 @@ serving until all four gates pass for the chosen service.
 - **Platforms and packaging:** The [assessment CI run](https://github.com/processone/nera/actions/runs/48961152615)
   passed native suites on Linux x86-64 and macOS arm64, plus the Linux x86-64
   install smoke. Linux arm64 and macOS x86-64 were cross-built, not qualified by
-  execution. The experimental 0.1.2 candidate adds an unsigned Windows x64 MSVC
-  ZIP. It requires separate native qualification and is not yet a published
-  release. Earlier releases, including [v0.1.1](https://github.com/processone/nera/releases/tag/v0.1.1),
+  execution. The unsuffixed [v0.1.2 release](https://github.com/processone/nera/releases/tag/v0.1.2),
+  published on December 20, 2026, adds an unsigned Windows x64 MSVC ZIP. The
+  release workflow runs its package checks before it publishes. Earlier
+  releases, including [v0.1.1](https://github.com/processone/nera/releases/tag/v0.1.1),
   remain experimental. A passing install smoke is not proof of service readiness.
 
 For the supported language and OTP subset, see [Known limits](KNOWN_LIMITS.md)
@@ -47,8 +65,8 @@ and the [project baseline](PROJECT_STATUS.md).
 ## Proposed v0.2.0 preparation milestones
 
 The [release target](../.github/release-target.json) routes future pull requests
-to `0.2.0` independently of the 0.1.2 candidate. That routing neither publishes
-0.1.2 nor commits to a v0.2.0 release. The v0.2.0 track is experimental; the public
+to `0.2.0`, separate from the published 0.1.2 release. That routing does not
+commit to a v0.2.0 release. The v0.2.0 track is experimental; the public
 announcement still waits for plain-HTTP Cowboy. The sequence below is separate
 from the four Linux pilot gates and does not set a release date.
 
@@ -59,8 +77,8 @@ from the four Linux pilot gates and does not set a release date.
 2. **Close only in-scope blockers.** If Linux echo qualification is in scope,
    finish the existing [forced-stop restart investigation](../examples/echo_gate.md#check-worker-loss-local-stop-and-restart).
    Qualify Cowboy over plain HTTP before a separate public announcement.
-   Resolve the timed `gen_server` late-reply difference if
-   claiming parity; otherwise document it as an explicit limit.
+   The finite local `gen_server` late-reply difference is fixed in 0.1.2;
+   document the remaining alias limits in [known limits](KNOWN_LIMITS.md).
 3. **Prepare the release candidate.** Write versioned release notes and update
    [known limits](KNOWN_LIMITS.md) and installation guidance. Follow the
    [release process](RELEASE.md#how-to-create-a-release) to identify or create

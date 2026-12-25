@@ -1,6 +1,6 @@
 # Known limits of Nera
 
-Scope: the **0.1.2 maintenance candidate**. Nera is **experimental**. This page
+Scope: the published **0.1.2 maintenance release**. Nera is **experimental**. This page
 lists what does not work, what is unverified and what behaves differently from
 Erlang/OTP, so you can decide whether Nera fits before you try it.
 
@@ -23,10 +23,10 @@ does not mean a program runs.
 
 | Platform | State |
 | --- | --- |
-| macOS arm64 | Native validation target; the candidate archive must pass native execution before publication. |
-| Linux x86-64 GNU | Native validation target; the candidate archive must pass native execution before publication. |
+| macOS arm64 | Native validation target; the release workflow runs native archive checks before it publishes. |
+| Linux x86-64 GNU | Native validation target; the release workflow runs native archive checks before it publishes. |
 | macOS x86-64, Linux arm64 GNU | Cross-built only; no native archive validation. |
-| Windows x86-64 MSVC | [Unsigned experimental ZIP candidate](WINDOWS_CROSS_COMPILE.md); native qualification required. No installer, Windows arm64, MinGW or Unix reactor parity. |
+| Windows x86-64 MSVC | [Unsigned experimental ZIP](WINDOWS_CROSS_COMPILE.md), published in 0.1.2; the release workflow runs native archive checks before it publishes. No installer, Windows arm64, MinGW or Unix reactor parity. |
 
 CI runs on pull requests. A `v*` tag starts the Release workflow; it publishes
 only after the tag matches the workspace version and all package jobs pass.
@@ -59,9 +59,11 @@ platform and scope.
   2.22.0 (157/157 and 27/27, as on BEAM). Cowlib's seeded date property
   passes natively, with the same 6,000 trials as on BEAM. The other upstream
   suites were last run on the 2.20.0 pin.
-- **Passive TCP echo:** the example is included. This candidate does not
-  qualify the Linux pilot or guarantee restart latency, a production soak
-  result, or throughput.
+- **Passive TCP echo:** the example is included. Its Gate 1 matrix passed on
+  Linux x86-64 at the v0.1.2 commit, but the runtime changed afterwards and
+  Gate 2 (fuzzing and a 24-hour soak) has not passed. The release therefore does
+  not qualify the Linux pilot, and it guarantees no restart latency, soak result
+  or throughput.
 - **Poolboy:** the [pinned 1.5.2 lifecycle](../COMPATIBILITY.md#poolboy-152-worker-lifecycle) passes on macOS arm64; full upstream and OTP compatibility are not established.
 - **Thoas** (JSON) passes its recorded checks. **PropEr** passes a scoped probe.
 - **OneCached:** worked in early runs, which have not been revalidated.
@@ -139,8 +141,10 @@ These are real differences from the BEAM that we have reproduced.
 
 - TCP tests failed twice in one early full run for reasons that were never
   explained. They have passed since, but the cause is not proven.
-- No long-running soak test and no fuzzing campaign has been run. Fuzz targets
-  and property tests exist; their existence is not evidence of a campaign.
+- Differential echo fuzzing has run on two Linux guests since December 23,
+  2026. No run has passed Gate 2 yet, and no 24-hour soak has started. Fuzz
+  targets and property tests exist, but only the recorded runs count as fuzzing
+  evidence.
 - Benchmark figures are historical, from one Apple M4 Pro, and
   have not been revalidated.
 - Binary size: a hello-world program links to a 47 MB executable.
