@@ -235,7 +235,9 @@ pub unsafe extern "C" fn nera_rt_os_getenv(ctx: *mut ProcessContext, name: u64) 
 pub unsafe extern "C" fn nera_rt_unique_integer(ctx: *mut ProcessContext) -> u64 {
     static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
     match NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |value| value.checked_add(1)) {
-        Ok(value) => integer_term(ctx, value),
+        // try_update returns the counter before the increment; the first value
+        // handed out is 1 so that [positive] holds without a second counter.
+        Ok(previous) => integer_term(ctx, previous + 1),
         Err(_) => raise_error(ctx, ErlTerm::atom(global_atom_table().intern("system_limit")).0),
     }
 }

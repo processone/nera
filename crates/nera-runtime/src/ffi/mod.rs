@@ -83,6 +83,7 @@ mod timer;
 mod gen_tcp;
 mod file_io;
 mod misc;
+mod core_bifs;
 
 // Re-exports for other runtime modules.
 pub(crate) use helpers::binary_data;
