@@ -247,6 +247,14 @@ pub struct Preprocessor<'src> {
     /// Takes the raw path (e.g. `"kernel/include/file.hrl"`) and returns
     /// the resolved absolute path, or `None` if the app is not found.
     include_lib_resolver: Option<std::rc::Rc<IncludeLibResolver>>,
+    /// Headers shipped inside the compiler, as `(include_lib path, source)`.
+    /// Tried only after the resolver and the include paths find nothing, so an
+    /// installed OTP or a project's own header of the same name wins.
+    bundled_includes: &'static [(&'static str, &'static str)],
+    /// Offset in `source` of the `?` that began the macro expansion now in
+    /// progress. A `?LINE` in a macro body reports that line, as in OTP, not
+    /// the line of the definition; one in an argument keeps its own.
+    expansion_site: Option<usize>,
 }
 
 impl<'src> Preprocessor<'src> {
@@ -273,6 +281,8 @@ impl<'src> Preprocessor<'src> {
             used_macros: HashSet::new(),
             missing_includes: Vec::new(),
             include_lib_resolver: None,
+            bundled_includes: &[],
+            expansion_site: None,
         }
     }
 
@@ -300,6 +310,12 @@ impl<'src> Preprocessor<'src> {
     /// cannot be found.
     pub fn set_include_lib_resolver(&mut self, resolver: Box<IncludeLibResolver>) {
         self.include_lib_resolver = Some(resolver.into());
+    }
+
+    /// Set the headers the compiler carries for `-include_lib` paths nothing
+    /// else resolves, so that e.g. `kernel/include/logger.hrl` works without OTP.
+    pub fn set_bundled_includes(&mut self, includes: &'static [(&'static str, &'static str)]) {
+        self.bundled_includes = includes;
     }
 
     /// Whether these lexer tokens can use the project's include paths or OTP release.
@@ -1100,15 +1116,25 @@ impl<'src> Preprocessor<'src> {
                 span: include_span,
             }
         })?;
+        self.process_included_source(include_path, &include_source, include_span)
+    }
 
-        let mut child = Preprocessor::new(&include_source, include_path);
+    /// Lex, preprocess and merge the text of an included file.
+    fn process_included_source(
+        &mut self,
+        include_path: &Path,
+        include_source: &str,
+        include_span: Span,
+    ) -> Result<AnnotatedTokens, ParseError> {
+        let mut child = Preprocessor::new(include_source, include_path);
         child.include_depth = self.include_depth + 1;
-        let result = Lexer::lex_all(&include_source).and_then(|tokens| {
+        let result = Lexer::lex_all(include_source).and_then(|tokens| {
             child.macros = self.macros.clone();
             child.module_name = self.module_name.clone();
             child.expansion_depth = self.expansion_depth;
             child.include_paths = self.include_paths.clone();
             child.include_lib_resolver = self.include_lib_resolver.clone();
+            child.bundled_includes = self.bundled_includes;
             child.preprocess(tokens)
         });
 
@@ -1224,6 +1250,10 @@ impl<'src> Preprocessor<'src> {
         if let Some(resolved) = self.find_include(&path) {
             return self.process_included_file(&resolved, span);
         }
+        if let Some((_, source)) = self.bundled_includes.iter().find(|(name, _)| *name == path) {
+            let shown = PathBuf::from(format!("<nera>/{path}"));
+            return self.process_included_source(&shown, source, span);
+        }
         Err(ParseError::IncludeError { path, span })
     }
 
@@ -1273,9 +1303,17 @@ impl<'src> Preprocessor<'src> {
         sites: &[(usize, Span)],
     ) -> Result<AnnotatedTokens, ParseError> {
         let start = *pos;
+        let outermost = self.expansion_site.is_none();
+        if outermost {
+            self.expansion_site = Some(self.expansions.origin(tokens[*pos].1).start);
+        }
         let expanded = self.expand_macro_tokens(
             tokens, pos, errors, substituted_name, source_tokens, sites,
-        )?;
+        );
+        if outermost {
+            self.expansion_site = None;
+        }
+        let expanded = expanded?;
         if let (
             [(Token::Atom | Token::QuotedAtom | Token::KwThrow | Token::KwTrue | Token::KwFalse, _)],
             Some((Token::LParen, open)),
@@ -1388,7 +1426,14 @@ impl<'src> Preprocessor<'src> {
                 return builtin(self, Token::Atom, combined_span);
             }
             "LINE" => {
-                let line = self.line_number(self.expansions.origin(question_span).start);
+                let written = source_tokens
+                    .binary_search_by_key(&question_span.start, |(_, span)| span.start)
+                    .is_ok();
+                let at = match self.expansion_site {
+                    Some(site) if !written => site,
+                    _ => self.expansions.origin(question_span).start,
+                };
+                let line = self.line_number(at);
                 return builtin(self, Token::Integer(line), combined_span);
             }
             "FILE" => {
@@ -1887,6 +1932,27 @@ mod tests {
     }
 
     #[test]
+    fn line_inside_a_macro_body_is_the_invocation_line() {
+        // erlc reports the line of the outermost ?MACRO use, not the -define line.
+        let src = "-module(test).\n-define(HERE, ?LINE).\n-define(NEST, {?HERE, ?LINE}).\n\nf() -> ?HERE.\ng() -> ?NEST.\n";
+        let ints: Vec<i64> = token_kinds(&preprocess(src).unwrap())
+            .into_iter()
+            .filter_map(|t| if let Token::Integer(n) = t { Some(n) } else { None })
+            .collect();
+        assert_eq!(ints, vec![5, 6, 6]);
+    }
+
+    #[test]
+    fn bundled_include_lib_resolves_without_an_otp_install() {
+        static BUNDLE: &[(&str, &str)] = &[("kernel/include/demo.hrl", "-define(DEMO, 7).\n")];
+        let src = "-module(test).\n-include_lib(\"kernel/include/demo.hrl\").\nf() -> ?DEMO.\n";
+        let mut pp = Preprocessor::new(src, Path::new("test.erl"));
+        pp.set_bundled_includes(BUNDLE);
+        let tokens = pp.process(Lexer::lex_all(src).unwrap()).unwrap().tokens;
+        assert!(token_kinds(&tokens).contains(&Token::Integer(7)));
+    }
+
+    #[test]
     fn test_predefined_module() {
         let src = "-module(mymod).\nstart() -> ?MODULE.";
         let tokens = preprocess(src).unwrap();
@@ -2101,7 +2167,7 @@ b() -> ok.
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         let functions = &parsed.module.functions;
         let Expr::Tuple(values, _) = &functions[0].clauses[0].body[0] else { panic!("expected the line tuple") };
-        assert!(matches!(values.as_slice(), [Expr::Integer(1, _), Expr::Integer(1, _), Expr::Integer(1, _)]));
+        assert!(matches!(values.as_slice(), [Expr::Integer(2, _), Expr::Integer(2, _), Expr::Integer(2, _)]));
         // erlc spells an absolute path under the working directory relative to it.
         let file = &functions[1].clauses[0].body[0];
         assert!(matches!(file, Expr::String(value, _) if value == "src/example.erl"), "{file:?}");

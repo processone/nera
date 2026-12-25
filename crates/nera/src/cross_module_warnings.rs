@@ -197,6 +197,11 @@ pub(crate) fn analyze_module_macro_warnings(
         if let Some(ref span) = w.span {
             let file_id = multi_sm.file_id_for_offset(span.start);
             if file_id != 0 {
+                // A library header defines its whole macro set for every user,
+                // so a project cannot act on the ones it leaves unused.
+                if multi_sm.segment_filename(file_id).is_some_and(is_library_header) {
+                    continue;
+                }
                 // Macro is from an included file — defer.
                 let macro_name = extract_macro_name_from_warning(&w.message);
                 if !macro_name.is_empty() {
@@ -213,6 +218,23 @@ pub(crate) fn analyze_module_macro_warnings(
     }
 
     (immediate, deferred)
+}
+
+/// Whether a header comes from the compiler's own bundle or from an OTP
+/// application directory such as `.../lib/kernel-11.0.4/include/logger.hrl`.
+fn is_library_header(filename: &str) -> bool {
+    if filename.starts_with("<nera>/") {
+        return true;
+    }
+    let parts: Vec<&str> = filename.split(['/', '\\']).collect();
+    parts.windows(2).any(|w| {
+        w[1] == "include"
+            && w[0].rsplit_once('-').is_some_and(|(app, vsn)| {
+                !app.is_empty()
+                    && vsn.starts_with(|c: char| c.is_ascii_digit())
+                    && vsn.chars().all(|c| c.is_ascii_digit() || c == '.')
+            })
+    })
 }
 
 /// Resolve deferred .hrl macro warnings: only keep those for macros not

@@ -28,6 +28,14 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
 - `gen_tcp:listen/2` applies `{backlog, N}` on every backend instead of always
   listening with a queue of 128, which a storm of connects could overflow.
   Omitting the option keeps 128.
+- `logger` is available: `?LOG_*` macros from a bundled `kernel/include/logger.hrl`
+  that `-include_lib("kernel/include/logger.hrl")` resolves without an OTP
+  install, the logging API, process metadata, handler and filter management,
+  level and module filtering, `logger_formatter` and a default handler that
+  prints OTP's single-line format on stdout. `error_logger` now forwards into
+  logger, so its output goes to stdout with a timestamp and level prefix
+  instead of stderr. `?LINE` inside a macro body now reports the line of the
+  invocation.
 - RustRover’s File Problems view no longer lists Nera warnings twice. Warnings
   still update live and highlight their source ranges in the editor.
 

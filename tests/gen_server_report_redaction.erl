@@ -19,6 +19,7 @@
 -export([test/0, init/1, handle_cast/2, format_status/1, format_status/2]).
 
 test() ->
+    ok = logger:set_handler_config(default, config, #{type => standard_error}),
     Reason = {connection_closed, private_reason_fixture},
     stop(modern_redaction, ?MODULE, active, {close, private_request_fixture}, Reason),
     stop(invalid_redactor, ?MODULE, invalid, {close, private_request_fixture}, Reason),

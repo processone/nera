@@ -83,6 +83,7 @@ impl ProjectIncludes {
         preproc.set_include_paths(self.paths.clone());
         let resolver = self.resolver.clone();
         preproc.set_include_lib_resolver(Box::new(move |path| resolver(path)));
+        preproc.set_bundled_includes(crate::EMBEDDED_INCLUDES);
         if let Some(release) = self.otp_release {
             preproc.set_otp_release(release);
         }

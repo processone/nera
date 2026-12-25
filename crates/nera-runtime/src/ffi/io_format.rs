@@ -1,4 +1,4 @@
-//! FFI entry points for `io`, `io_lib`, and `error_logger`.
+//! FFI entry points for `io` and `io_lib`.
 
 #![allow(unused_unsafe)]
 
@@ -6,27 +6,6 @@ use crate::bif;
 use crate::process::ProcessContext;
 use crate::term::*;
 use super::helpers::*;
-
-/// Get a formatted wall-clock timestamp: "HH:MM:SS".
-fn format_timestamp() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    // Convert to HH:MM:SS (UTC)
-    let time_of_day = secs % 86400;
-    let hours = time_of_day / 3600;
-    let minutes = (time_of_day % 3600) / 60;
-    let seconds = time_of_day % 60;
-    format!("{:02}:{:02}:{:02}", hours, minutes, seconds)
-}
-
-/// Check if stderr is a TTY (for color support).
-fn is_tty() -> bool {
-    use std::io::IsTerminal;
-    std::io::stderr().is_terminal()
-}
 
 /// io:format/2 - formatted output.
 /// fmt_term is an ErlTerm list (string), args_term is an ErlTerm list.
@@ -69,108 +48,11 @@ pub unsafe extern "C" fn nera_rt_io_format_1(ctx: *mut ProcessContext, fmt_term:
     }
 }
 
-// ANSI color escape sequences for log output.
-const ANSI_RESET: &str  = "\x1b[0m";
-const ANSI_BOLD: &str   = "\x1b[1m";
-const ANSI_DIM: &str    = "\x1b[2m";
-const ANSI_RED: &str    = "\x1b[31m";
-const ANSI_YELLOW: &str = "\x1b[33m";
-const ANSI_CYAN: &str   = "\x1b[36m";
-
-/// Core error_logger output function.
-///
-/// Prints a formatted log line to stderr with optional ANSI colors:
-///
-///   12:34:56 [info]  <0.42.0> Connection accepted on port 11211
-///   12:34:56 [error] <0.42.0> TCP error on #Port<5>: econnreset
-///
-/// Level: 0=info, 1=warning, 2=error
-#[no_mangle]
-pub unsafe extern "C" fn nera_rt_error_logger_msg(
-    ctx: *mut ProcessContext,
-    level_term: u64,
-    fmt_term: u64,
-    args_term: u64,
-) -> u64 {
-    let level = ErlTerm(level_term).as_small_int().unwrap_or(0);
-
-    let fmt = ErlTerm(fmt_term);
-    let args = ErlTerm(args_term);
-    let body = crate::io_format::format_output(fmt, args).unwrap_or_else(|()| {
-        // A bad log format must not raise in the process reporting the error.
-        format!(
-            "FORMAT ERROR: {} - {}",
-            bif::format_term_with_strings(fmt, true),
-            bif::format_term_with_strings(args, true),
-        )
-    });
-
-    // Get metadata
-    let timestamp = format_timestamp();
-    let pid = if !ctx.is_null() {
-        unsafe { (*ctx).pid }
-    } else {
-        crate::process::ProcessId::new(0)
-    };
-
-    let use_color = is_tty();
-
-    // Build the log line
-    let (level_tag, level_color) = match level {
-        0 => ("info ", ANSI_CYAN),
-        1 => ("warn ", ANSI_YELLOW),
-        _ => ("error", ANSI_RED),
-    };
-
-    // Trim trailing newlines from body (we add our own)
-    let body = body.trim_end_matches('\n');
-
-    use std::io::Write;
-    crate::diagnostic_stderr::write_diagnostic(|stderr| {
-        if use_color {
-            writeln!(
-                stderr,
-                "{dim}{ts}{reset} {color}{bold}[{tag}]{reset} {dim}<0.{pid}.0>{reset} {body}",
-                dim = ANSI_DIM,
-                ts = timestamp,
-                reset = ANSI_RESET,
-                color = level_color,
-                bold = ANSI_BOLD,
-                tag = level_tag,
-                pid = pid,
-                body = body,
-            )
-        } else {
-            writeln!(stderr, "{timestamp} [{level_tag}] <0.{pid}.0> {body}")
-        }
-    });
-
-    ErlTerm::atom(crate::atom_table::ATOM_OK).0
-}
-
 /// Render a single bounded diagnostic field as UTF-8 for the bundled server.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_format_crash_term(ctx: *mut ProcessContext, term: u64) -> u64 {
     let rendered = bif::format_crash_term(ErlTerm(term), true);
     with_ctx_heap(ctx, |heap| heap.alloc_binary_auto(rendered.as_bytes()).0)
-}
-
-/// error_logger:info_msg/2
-#[no_mangle]
-pub unsafe extern "C" fn nera_rt_error_logger_info_msg(ctx: *mut ProcessContext, fmt: u64, args: u64) -> u64 {
-    nera_rt_error_logger_msg(ctx, ErlTerm::small_int(0).0, fmt, args)
-}
-
-/// error_logger:warning_msg/2
-#[no_mangle]
-pub unsafe extern "C" fn nera_rt_error_logger_warning_msg(ctx: *mut ProcessContext, fmt: u64, args: u64) -> u64 {
-    nera_rt_error_logger_msg(ctx, ErlTerm::small_int(1).0, fmt, args)
-}
-
-/// error_logger:error_msg/2
-#[no_mangle]
-pub unsafe extern "C" fn nera_rt_error_logger_error_msg(ctx: *mut ProcessContext, fmt: u64, args: u64) -> u64 {
-    nera_rt_error_logger_msg(ctx, ErlTerm::small_int(2).0, fmt, args)
 }
 
 /// Write Unicode chardata to the default standard output.
@@ -182,6 +64,21 @@ pub unsafe extern "C" fn nera_rt_io_put_chars(ctx: *mut ProcessContext, chars: u
     if crate::io_format::write_stdout(bytes).is_err() {
         return raise_badarg(ctx);
     }
+    ErlTerm::atom(crate::atom_table::ATOM_OK).0
+}
+
+/// nera_internal:write_stderr/1 — write Unicode chardata to standard error,
+/// for logger's `standard_error` handlers and its own failure reports.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_write_stderr(ctx: *mut ProcessContext, chars: u64) -> u64 {
+    let converted = super::unicode::nera_rt_unicode_characters_to_binary(ctx, chars);
+    let Some((ptr, len)) = binary_data(ErlTerm(converted)) else { return raise_badarg(ctx); };
+    let bytes = std::slice::from_raw_parts(ptr, len);
+    crate::diagnostic_stderr::write_diagnostic(|stderr| {
+        use std::io::Write;
+        stderr.write_all(bytes)?;
+        stderr.flush()
+    });
     ErlTerm::atom(crate::atom_table::ATOM_OK).0
 }
 

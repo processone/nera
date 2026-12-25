@@ -794,8 +794,17 @@ The printable list regressions `io_format_printable_list` and
 | `sup_test_worker.erl`    | Supervised worker process              | ~4         |
 | `application_start_ignore.erl` | application:start/1 when the application's start/2 returns the `ignore` of its top supervisor: `{error, {bad_return, {{Mod, start, [Type, Args]}, ignore}}}` as on BEAM (checked there with an `.app` file); helper module `_ignored_app.erl` | 1 |
 | `error_logger_basic.erl` | error_logger info/error/warning smoke test | 6 |
-| `error_logger_format.erl` | Exact message bodies on stderr for Unicode, dynamic integer fields, float precision, term depth, ignored arguments and invalid formats; checked against OTP 29 | 4 |
+| `error_logger_format.erl` | Exact message bodies, printed by the default logger handler on stdout, for Unicode, dynamic integer fields, float precision, term depth, ignored arguments and invalid formats; checked against OTP 29 | 4 |
 | `error_logger_map_format.erl` | `info_msg`, `warning_msg`, `error_msg` and `io:format` print the same order and separators for short maps with built-in atom and integer keys; also run on BEAM | 4 output bodies |
+| `logger_macros.erl` | `?LOG_*` macros at arities 1 to 3 and `?LOG/2..4`, `?LOCATION` metadata with the invocation line, `logger:allow/2`, lazy fun messages and report callbacks; helper module `_logger_capture.erl`; also run on BEAM by `scripts/test-logger.py` | Output compared |
+| `logger_setup.erl` | Primary and handler configuration, level and module-level filtering, process metadata and its priority, primary and handler filters, `get_*` readers; also run on BEAM | Output compared |
+| `logger_handlers.erl` | Handler add/remove/change callbacks, failing handlers and filters removed, handler order by id; also run on BEAM | Output compared |
+| `logger_default_h.erl` | Default handler single-line output, `error_logger` forwarding into logger, format errors; also run on BEAM | Output compared |
+| `logger_formatter_time.erl` | `logger_formatter` time offsets, templates, depth and size limits; also run on BEAM under a fixed time zone | Output compared |
+
+`python3 scripts/test-logger.py` builds every `tests/logger_*.erl` natively
+and compiles it for OTP, runs both under `TZ=Europe/Paris`, and requires the
+same stdout and exit status. It exits 77 when `erl` or `erlc` is missing.
 
 `python3 scripts/test-timed-call-poll.py` runs the compiled timeout branch
 with a reply admitted just before revocation. A disposable instrumented

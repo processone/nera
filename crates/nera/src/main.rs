@@ -35,6 +35,7 @@ mod test_storage;
 // ── Embedded stdlib ──────────────────────────────────────────────────
 
 include!(concat!(env!("OUT_DIR"), "/embedded_stdlib.rs"));
+include!(concat!(env!("OUT_DIR"), "/embedded_includes.rs"));
 
 // ── Embedded runtime library ────────────────────────────────────────
 
@@ -1466,6 +1467,7 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
         {
             let resolver = include_lib_resolver.clone();
             preproc.set_include_lib_resolver(Box::new(move |path| resolver(path)));
+            preproc.set_bundled_includes(EMBEDDED_INCLUDES);
         }
         let processed = preproc.process(tokens);
 
