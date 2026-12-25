@@ -154,7 +154,9 @@ fn local_offset_seconds(unix_seconds: i64) -> i64 {
 /// periods use today's bias; this is the zone information API's limit.
 #[cfg(windows)]
 fn local_offset_seconds(_unix_seconds: i64) -> i64 {
-    use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION, TIME_ZONE_ID_DAYLIGHT};
+    use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    // The API's return value for daylight saving time in effect; windows-sys does not export it.
+    const TIME_ZONE_ID_DAYLIGHT: u32 = 2;
     // SAFETY: the structure is plain data that the call fills.
     let mut info: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
     let id = unsafe { GetTimeZoneInformation(&mut info) };
