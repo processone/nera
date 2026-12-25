@@ -143,6 +143,11 @@ platform and scope.
   mode a passive `gen_tcp:recv/2,3` with length zero returns one complete line.
   A positive length still requests that many bytes; BEAM rejects it with
   `{error, einval}`.
+- **Sockets, files and resolver:** `gen_udp` is passive and IPv4 only, and
+  `inet:port/1` does not accept a UDP socket (use `inet:sockname/1`). Name
+  lookup is IPv4 through the system resolver. `file:script/1` does not
+  evaluate. `filelib:fold_files/5` supports the small regular-expression
+  subset listed in FEATURES.md.
 - **Process aliases:** only `monitor(process, Pid, [{alias, demonitor}])`
   for local PIDs is implemented. Finite `gen_server` calls, including `call/2`,
   drop standard replies sent after revocation. This does not suppress messages

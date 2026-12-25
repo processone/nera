@@ -409,8 +409,11 @@ functions as compiled Erlang in `erlang/stdlib/maps.erl`.
 | recv/2,3              | ✅      | Receive with finite millisecond timeout, zero polling, or infinity |
 | send/2                | ✅      | Binary, iolist (nested lists/binaries)       |
 | close/1               | ✅      |                                              |
-| connect/3             | ✅      |                                              |
+| connect/3,4           | ✅      | IPv4 only; `Timeout` bounds each attempt, a timeout reports `{error, timeout}` |
 | controlling_process/2 | ✅      |                                              |
+| accept/2              | ✅      | A finite timeout runs `accept/1` in a helper process; a helper killed between accepting and handing over the socket drops that one connection |
+| shutdown/2            | ✅      | `read`, `write` or `read_write`              |
+| unrecv/2              | ✅      | Puts bytes back in front of the unread data  |
 
 ### inet module
 
@@ -418,6 +421,30 @@ functions as compiled Erlang in `erlang/stdlib/maps.erl`.
 |-------------|--------|----------------------------------------------|
 | setopts/2   | ✅      | `{active, once}`, `{active, true}`, `{active, false}`, `{packet, line}`, `{packet, raw}` |
 | port/1      | ✅      | Returns port number for a socket             |
+| peername/1, sockname/1 | ✅ | IPv4 tuples; `{error, enotconn}` for a listener's peer |
+| getopts/2   | ✅      | Reads `active`, `packet`, `nodelay`, `keepalive`, `reuseaddr`, `sndbuf`, `recbuf`, `linger`; `mode`, `buffer` and the other options this runtime does not model answer OTP's defaults. `setopts/2` and the listen/connect options now apply `nodelay`, `keepalive`, `reuseaddr`, `sndbuf` and `recbuf` |
+| getstat/1,2 | ✅      | `recv_oct`, `recv_cnt`, `send_oct`, `send_cnt` count bytes and calls; `recv_max`, `recv_dvi`, `send_max` and `send_pend` are 0. Active-mode reads on Windows are not counted yet |
+| getaddr/2, getaddrs/2, gethostbyname/1,2,3 | ✅ | IPv4 only, through the system resolver; `inet6` answers `nxdomain` except for an address literal |
+| parse_address/1 and the strict and IPv4/IPv6 forms, ntoa/1, is_ipv4_address/1, is_ipv6_address/1 | ✅ | Matches OTP, including IPv6 zones and strict parsing |
+| gethostname/0, getifaddrs/0 | ✅ | `getifaddrs` lists IPv4 addresses on Unix; other platforms answer `{error, enotsup}` |
+| format_error/1, start_timer/1, stop_timer/1, timeout/1, tcp_module/2 | ✅ | |
+| getfd/1     | ⚠️      | `{error, enotsup}`: sockets have no file descriptor to give |
+
+### gen_udp module
+
+| Function | Status | Notes |
+|----------|--------|-------|
+| open/1,2, close/1, connect/3, controlling_process/2, recv/2,3, send/2,4 | ✅ | Passive only, IPv4; `{active, true}` and `{active, once}` answer `{error, einval}`. Without an `active` option the socket is passive, not active as on BEAM |
+
+### inet_db, inet_res, net, zlib
+
+| Function | Status | Notes |
+|----------|--------|-------|
+| inet_db:add_ns/1, gethostname/0, res_option/1 | ✅ | Settings only; lookups use the system resolver |
+| inet_res:getbyname/2,3 | ✅ | Type `a` only, through the system resolver (BEAM asks DNS and skips `/etc/hosts`) |
+| inet_res:nnslookup/5 | ⚠️ | `{error, enotsup}`: Nera has no DNS client |
+| net:getaddrinfo/2 | ✅ | IPv4 stream and datagram results |
+| zlib:compress/1, gzip/1 | ✅ | |
 
 Socket handles are plain integers (GC-safe). Blocking I/O operations are
 dispatched to an async I/O thread pool so scheduler threads stay free for
@@ -449,12 +476,19 @@ TCP socket wakes a pending exact-length receive or backpressured send with
 | read_file/1    | ✅      | Returns `{ok, Binary}` or error |
 | write_file/2   | ✅      | Writes binary data to file      |
 | list_dir/1     | ✅      | Returns `{ok, Filenames}` or error, in no set order; leaves out names that are not UTF-8. Like the two above, a filename that is neither a binary nor a flat list raises `badarg`. |
+| open/2, close/1, read/2, read_line/1, write/2, position/2, pread/2,3, pwrite/2,3, truncate/1, sync/1, datasync/1 | ✅ | Every open file is a raw file: `raw` and `binary` are accepted and implied, and a file closes when its owner exits. Compressed, `delayed_write` and `read_ahead` options are accepted and ignored |
+| delete/1, rename/2, copy/2,3, make_dir/1, del_dir/1, make_symlink/2, read_link/1, get_cwd/0, set_cwd/1 | ✅ | Errors match BEAM's atoms, such as `eexist` for a non-empty directory |
+| read_file_info/1,2, read_link_info/1,2, write_file_info/2,3, change_mode/2, change_owner/2,3, change_group/2 | ✅ | `#file_info{}` with POSIX times; `local` time uses the platform's offset, which is 0 on Windows |
+| consult/1, script/1 | ✅ | Literal terms only: atoms, numbers, strings, tuples, lists, maps and binaries. A variable or call is a `{error, {Line, erl_parse, _}}`; `script/1` returns the last term and does not evaluate |
+| format_error/1, sendfile/5 | ✅ | `sendfile` reads and sends in chunks rather than calling the kernel's `sendfile` |
 
 ### filelib module
 
 | Function | Status | Notes |
 |----------|--------|-------|
-| wildcard/1 | ✅ | Project-owned Erlang stdlib; Unix paths. `*` and `?` only: `**`, `[...]`, `{...}` and `\` raise `{unsupported_wildcard, Pattern}`. |
+| wildcard/1,2 | ✅ | Project-owned Erlang stdlib; Unix paths. `*` and `?` only: `**`, `[...]`, `{...}` and `\` raise `{unsupported_wildcard, Pattern}`. `wildcard/2` takes a working directory. |
+| is_file/1, is_dir/1, is_regular/1, file_size/1, find_file/2, ensure_dir/1 | ✅ | |
+| fold_files/5 | ✅ | The regular expression is a small matcher: literals, `.`, classes, `\d \w \s`, groups, alternation, `* + ? {n,m}`, anchors. Other syntax raises `badarg` |
 
 ### lists module
 

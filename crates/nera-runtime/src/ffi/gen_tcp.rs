@@ -348,7 +348,7 @@ pub(super) fn kernel_option_named(name: &str) -> Option<KernelOption> {
 /// runtime does not model, one the platform refuses is not an error.
 fn apply_kernel_options(handle: crate::socket::SocketHandle, kernel: &[(KernelOption, i64)]) {
     for (option, value) in kernel {
-        let _ = crate::socket::set_kernel_option(handle, option.clone(), *value);
+        let _ = crate::socket::set_kernel_option(handle, *option, *value);
     }
 }
 

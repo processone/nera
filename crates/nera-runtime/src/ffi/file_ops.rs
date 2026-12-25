@@ -545,7 +545,10 @@ fn local_offset(posix: i64) -> i64 {
     if unsafe { libc::localtime_r(&time, &mut tm) }.is_null() {
         return 0;
     }
-    i64::from(tm.tm_gmtoff)
+    // tm_gmtoff is a 32-bit long on some targets.
+    #[allow(clippy::useless_conversion)]
+    let offset = i64::from(tm.tm_gmtoff);
+    offset
 }
 
 #[cfg(not(unix))]
