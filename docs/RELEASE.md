@@ -169,6 +169,16 @@ Native macOS/Linux release jobs compile and run an unpacked archive, then remove
 its external library and repeat to check embedding. Cross-target execution still
 needs equivalent verification.
 
+#### Reproducible builds
+
+`scripts/dist.sh` sets `SOURCE_DATE_EPOCH` to the commit time, so the build date
+shown by `nera version` is the commit's UTC day. Two builds of one commit in
+different folders yield identical `bin/nera` and `lib/libnera_runtime.a`;
+`scripts/test-reproducible-build.py` checks it. The `.tar.gz` and `.zip`
+archives still carry file timestamps and are not byte-identical, so compare the
+two files inside. Builds on different machines also need the same toolchain and
+system linker. Only macOS arm64 is verified; Linux x86_64 and Windows are not.
+
 ### `build-windows` (native x64 MSVC)
 
 Uses the Visual Studio x64 toolchain and `scripts/dist.sh` to package

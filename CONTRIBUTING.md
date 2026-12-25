@@ -190,6 +190,23 @@ location; symlink cache entries are treated as obstructions on every platform.
 Also run `scripts/test-dist.py` on a native distribution to cover both installed
 and embedded lookup.
 
+#### Reproducible release builds
+
+`scripts/dist.sh` produces byte-identical `bin/nera` and `lib/libnera_runtime.a`
+for one commit in any build folder, including one with spaces (macOS arm64
+verified; Linux x86_64 is expected to match but is not yet verified, and the
+Windows MSVC build applies only the date and path remaps). The script exports
+`SOURCE_DATE_EPOCH` (default: the commit time), remaps the target folder and
+Cargo home through `CARGO_ENCODED_RUSTFLAGS`, appends `-g0` to `CFLAGS` on
+non-MSVC targets, and on macOS links the compiler with `cargo rustc` and
+`-Wl,-oso_prefix`. Keep the linker argument out of rustflags: any non-remap
+rustflag changes every unit hash, which cranelift's remapped paths contain. Do
+not use Cargo `trim-paths` (unstable), `-ffile-prefix-map` in `CFLAGS` (the cc
+crate splits paths with spaces) or `-no_uuid`. A plain `cargo build` stays
+folder-dependent. After changing `dist.sh`, `build.rs` or native build flags, run
+`python3 scripts/test-reproducible-build.py`, then
+`scripts/test-allocator-config.py` and `scripts/test-dist.py`.
+
 The home fallback at `$HOME/.nera-runtime` retains one uncompressed archive,
 normally about 30 MB per compiler build. Builds with identical embedded runtimes
 share that archive. Nera does not prune these files. When no Nera build is
