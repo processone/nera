@@ -1355,7 +1355,7 @@ mod tests {
 
     #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos")))]
     #[test]
-    fn a_failed_preparation_fails_the_wait_and_is_not_retried() {
+    fn a_failed_preparation_fails_the_pipe_take_and_is_not_retried() {
         let prepared = sys::Prepared::new();
         prepared.prepare(|| Err(std::io::Error::other("pipe limit")));
         prepared.prepare(|| panic!("retried after failure"));
