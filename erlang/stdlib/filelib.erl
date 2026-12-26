@@ -206,7 +206,8 @@ trim_slashes(Path, KeepRoot) ->
 %% fold_files(Dir, RegExp, Recursive, Fun, Acc) calls Fun(Path, Acc) for each
 %% file in Dir whose own name matches RegExp, descending when Recursive is true.
 fold_files(Dir, RegExp, Recursive, Fun, Acc) when is_function(Fun, 2) ->
-    {ok, Pattern} = re:compile(RegExp, [unicode]),
+    %% re takes UTF-8 binaries; a character list holds code points.
+    {ok, Pattern} = re:compile(unicode:characters_to_binary(RegExp), [unicode]),
     fold_dir(filename:flatten(Dir), Pattern, Recursive, Fun, Acc).
 
 fold_dir(Dir, Pattern, Recursive, Fun, Acc) ->
@@ -226,7 +227,7 @@ fold_names([Name | Rest], Dir, Pattern, Recursive, Fun, Acc) ->
     Acc1 = case Type of
         directory when Recursive -> fold_dir(Path, Pattern, Recursive, Fun, Acc);
         regular ->
-            case re:run(Name, Pattern, [{capture, none}]) of
+            case re:run(unicode:characters_to_binary(Name), Pattern, [{capture, none}]) of
                 match -> Fun(Path, Acc);
                 nomatch -> Acc
             end;

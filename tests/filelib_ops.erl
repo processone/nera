@@ -36,6 +36,17 @@ test() ->
     %% mandatory literal matches the bare literal
     ok = file:write_file("fo_a/b.txt", <<"x">>),
     ["fo_a/b.txt"] = filelib:fold_files("fo_a", "^(a?)+b\\.txt$", false, fun(F, A) -> [F | A] end, []),
+    %% names and patterns hold code points: U+00E9 and a character above 255
+    Accent = [$f, 16#E9, $.] ++ "erl",
+    Wide = [$w, 16#4E2D, $.] ++ "erl",
+    ok = file:write_file(("fo_a/" ++ Accent), <<"x">>),
+    ok = file:write_file(("fo_a/" ++ Wide), <<"x">>),
+    [Found] = filelib:fold_files("fo_a", [16#E9, "\\.erl$"], false, fun(F, A) -> [F | A] end, []),
+    Found = "fo_a/" ++ Accent,
+    [FoundWide] = filelib:fold_files("fo_a", "^w.*\\.erl$", false, fun(F, A) -> [F | A] end, []),
+    FoundWide = "fo_a/" ++ Wide,
+    ok = file:delete(("fo_a/" ++ Accent)),
+    ok = file:delete(("fo_a/" ++ Wide)),
     [] = filelib:fold_files("fo_none", ".*", true, fun(F, A) -> [F | A] end, []),
     %% a regular file in the path stops ensure_dir; a missing one is created
     ok = file:write_file("fo_plain", <<"x">>),
