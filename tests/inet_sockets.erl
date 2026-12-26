@@ -225,17 +225,17 @@ queued_accept() ->
 
 %% A connect that nobody answers ends at its deadline with timeout. A loopback
 %% listener with a backlog of 0 that never accepts stops answering once its
-%% queue is full. Linux then drops the connection attempts, so a connect must
-%% expire near the 300 ms asked for. macOS and Windows answer with a reset
-%% instead, which leaves nothing to expire; there the test only requires that
-%% reset, since a refusal is not an expiry.
+%% queue is full. Whether the kernel then drops the connection attempts or
+%% resets them depends on the OS and its version, even on one OS (macOS
+%% runners have shown both). A drop must expire near the 300 ms asked for; a
+%% reset is a refusal, not an expiry, and only has to be reported as such.
 connect_expiry() ->
     {ok, L} = gen_tcp:listen(0, [{ip, {127, 0, 0, 1}}, {backlog, 0}, {active, false}]),
     {ok, Port} = inet:port(L),
     {Held, Outcome} = fill_queue(Port, [], 400),
-    case {Outcome, filelib:is_dir("/proc/self")} of
-        {{timeout, Elapsed}, true} -> true = Elapsed >= 250 andalso Elapsed < 5000;
-        {{error, econnreset}, false} -> ok
+    case Outcome of
+        {timeout, Elapsed} -> true = Elapsed >= 250 andalso Elapsed < 5000;
+        {error, econnreset} -> ok
     end,
     [ok = gen_tcp:close(C) || C <- Held],
     ok = gen_tcp:close(L),
