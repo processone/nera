@@ -15,15 +15,40 @@ test() ->
     ok = refused_port_with_no_time_left_is_a_timeout(),
     io:format("timed_wait_native_ok~n").
 
-%% The fun answers at the deadline, so its reply and the caller's timer race;
-%% either order must give timeout, for a late value and for a late raise.
+%% The fun answers at the deadline, so its reply and the caller's timer race.
+%% The fun reports the time it answered; an answer made before the deadline may
+%% be returned, one made at or after it must come back as timeout, for a value
+%% and for a raise alike (a helper stopped before answering gives timeout),
+%% and nothing may be left in the mailbox.
 late_results_are_timeouts(0) -> ok;
 late_results_are_timeouts(N) ->
-    Sleep = fun(D) -> receive after max(0, D - erlang:monotonic_time(millisecond)) -> ok end end,
-    {error, timeout} = nera_wait:within(40, fun(D) -> Sleep(D), value end),
-    {error, timeout} = nera_wait:within(40, fun(D) -> Sleep(D), erlang:error(boom) end),
+    Self = self(),
+    Answer = fun(D, Finish) ->
+        receive after max(0, D - erlang:monotonic_time(millisecond)) -> ok end,
+        Self ! {answered, D, erlang:monotonic_time(millisecond)},
+        Finish()
+    end,
+    Value = nera_wait:within(40, fun(D) -> Answer(D, fun() -> value end) end),
+    ok = check(Value, value),
+    Raised = try nera_wait:within(40, fun(D) -> Answer(D, fun() -> erlang:error(boom) end) end)
+             catch error:boom -> raised end,
+    ok = check(Raised, raised),
     receive Stale -> exit({stale_message, Stale}) after 20 -> ok end,
     late_results_are_timeouts(N - 1).
+
+check(Result, Answer) ->
+    receive
+        {answered, D, At} when At >= D ->
+            {error, timeout} = Result,
+            ok;
+        {answered, _, _} ->
+            true = lists:member(Result, [Answer, {error, timeout}]),
+            ok
+    after 1 ->
+        %% The helper was stopped before it answered.
+        {error, timeout} = Result,
+        ok
+    end.
 
 infinity_waits_for_the_result() ->
     value = nera_wait:within(infinity, fun(infinity) -> receive after 50 -> value end end),
