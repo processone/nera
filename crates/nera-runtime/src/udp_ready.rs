@@ -386,37 +386,66 @@ mod sys {
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos"))]
     pub(super) fn prepare() {}
 
-    /// The outcome of `prepare`: `None` until it runs, then the pair until the
-    /// first wait takes it, then an error. A failed or missing preparation is
-    /// never repaired later, as creating the pipe after child launches can
-    /// overlap would let a child keep its descriptors.
+    /// The one-use pipe made at runtime start. Preparing, taking and the
+    /// terminal state change under a single lock, so a concurrent start can
+    /// never see a gap and create a second pipe after child launches can
+    /// overlap, which would let a child keep its descriptors. A failed or
+    /// missing preparation is reported by the first wait and never repaired.
     #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos")))]
-    static PREPARED: parking_lot::Mutex<Option<std::io::Result<(WakeTx, WakeRx)>>> = parking_lot::Mutex::new(None);
+    enum Slot {
+        Unprepared,
+        Ready(std::io::Result<(WakeTx, WakeRx)>),
+        Taken,
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos")))]
+    pub(super) struct Prepared(parking_lot::Mutex<Slot>);
+
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos")))]
+    impl Prepared {
+        pub(super) const fn new() -> Self {
+            Prepared(parking_lot::Mutex::new(Slot::Unprepared))
+        }
+
+        pub(super) fn prepare(&self, create: impl FnOnce() -> std::io::Result<(WakeTx, WakeRx)>) {
+            let mut slot = self.0.lock();
+            if matches!(*slot, Slot::Unprepared) {
+                *slot = Slot::Ready(create());
+            }
+        }
+
+        pub(super) fn take(&self) -> std::io::Result<(WakeTx, WakeRx)> {
+            match std::mem::replace(&mut *self.0.lock(), Slot::Taken) {
+                Slot::Ready(pair) => pair,
+                Slot::Unprepared => Err(std::io::Error::other("the wake pipe was not prepared at runtime start")),
+                Slot::Taken => Err(std::io::Error::other("the wake pipe was already taken")),
+            }
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos")))]
+    static PREPARED: Prepared = Prepared::new();
 
     #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos")))]
     pub(super) fn prepare() {
-        let mut prepared = PREPARED.lock();
-        if prepared.is_none() {
-            *prepared = Some(create_inheritable_then_configured());
-        }
+        PREPARED.prepare(create_inheritable_then_configured);
     }
 
+    /// Test watchers get their own pair so they neither consume the runtime's
+    /// one-use pipe nor depend on whether another test prepared it.
     #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos")))]
+    #[cfg(test)]
     pub(super) fn wake_pair() -> std::io::Result<(WakeTx, WakeRx)> {
-        let taken = PREPARED.lock().take();
-        match taken {
-            Some(prepared) => {
-                *PREPARED.lock() = Some(Err(std::io::Error::other("the wake pipe was already taken")));
-                prepared
-            }
-            #[cfg(test)]
-            None => create_inheritable_then_configured(),
-            #[cfg(not(test))]
-            None => Err(std::io::Error::other("the wake pipe was not prepared at runtime start")),
-        }
+        create_inheritable_then_configured()
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos")))]
+    #[cfg(not(test))]
+    pub(super) fn wake_pair() -> std::io::Result<(WakeTx, WakeRx)> {
+        PREPARED.take()
+    }
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos")))]
     fn create_inheritable_then_configured() -> std::io::Result<(WakeTx, WakeRx)> {
         let mut fds = [0; 2];
         if unsafe { libc::pipe(fds.as_mut_ptr()) } < 0 {
@@ -1304,5 +1333,55 @@ mod tests {
             .status()
             .unwrap();
         assert_eq!(status.code(), Some(0), "a wake pipe end was placed in a standard slot (17) or setup failed (18)");
+    }
+
+    // Startup-state contract of the one-use pipe, on a private instance so
+    // it neither takes nor depends on the runtime's own prepared pair.
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos")))]
+    #[test]
+    fn the_prepared_pipe_is_taken_once_and_never_recreated() {
+        let prepared = sys::Prepared::new();
+        assert!(prepared.take().err().unwrap().to_string().contains("not prepared"));
+        // The failed take is terminal: a later start cannot reopen creation.
+        prepared.prepare(|| panic!("created after a take"));
+
+        let prepared = sys::Prepared::new();
+        prepared.prepare(sys::wake_pair);
+        prepared.prepare(|| panic!("created twice"));
+        assert!(prepared.take().is_ok());
+        assert!(prepared.take().err().unwrap().to_string().contains("already taken"));
+        prepared.prepare(|| panic!("created after a take"));
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos")))]
+    #[test]
+    fn a_failed_preparation_fails_the_wait_and_is_not_retried() {
+        let prepared = sys::Prepared::new();
+        prepared.prepare(|| Err(std::io::Error::other("pipe limit")));
+        prepared.prepare(|| panic!("retried after failure"));
+        assert!(prepared.take().err().unwrap().to_string().contains("pipe limit"));
+        assert!(prepared.take().err().unwrap().to_string().contains("already taken"));
+    }
+
+    // Concurrent takes see exactly one pair; no interleaving can find the
+    // slot empty and unprepared between the take and its terminal mark.
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos")))]
+    #[test]
+    fn concurrent_takes_get_one_pair_and_creation_never_reruns() {
+        for _ in 0..200 {
+            let prepared = std::sync::Arc::new(sys::Prepared::new());
+            prepared.prepare(sys::wake_pair);
+            let handles: Vec<_> = (0..4)
+                .map(|_| {
+                    let prepared = prepared.clone();
+                    std::thread::spawn(move || {
+                        prepared.prepare(|| panic!("created while taking"));
+                        prepared.take().is_ok()
+                    })
+                })
+                .collect();
+            let wins = handles.into_iter().map(|h| h.join().unwrap()).filter(|won| *won).count();
+            assert_eq!(wins, 1);
+        }
     }
 }
