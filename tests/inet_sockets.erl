@@ -433,6 +433,12 @@ tcp_modules() ->
     {inet_tcp, [{ifaddr, Map6}]} = inet:tcp_module([inet, {ifaddr, Map6}]),
     ok.
 
+handoff_closed_errors() ->
+    case code:which(nera_wait) of
+        non_existing -> [closed, einval];
+        _ -> [closed]
+    end.
+
 %% A socket handed to a process that is exiting is either refused or closed
 %% with it, never left open under a dead owner. Each round hands it over while
 %% the target exits and then looks at the socket.
@@ -446,10 +452,10 @@ udp_handoff_races_exit(N) ->
     receive {'DOWN', Ref, _, _, _} -> ok end,
     case Handed of
         ok ->
-            %% BEAM answers a receive on a port closed by its owner's exit
-            %% with einval or closed, depending on when it looks.
+            %% Only BEAM may answer einval for a port closed by its owner's
+            %% exit; Nera promises closed, as udp_owner_exit/0 checks.
             {error, Why} = gen_udp:recv(S, 0, 1000),
-            true = lists:member(Why, [closed, einval]);
+            true = lists:member(Why, handoff_closed_errors());
         {error, _} -> ok = gen_udp:close(S)
     end,
     udp_handoff_races_exit(N - 1).
