@@ -8,4 +8,6 @@ tcp_reactor_stress
 tcp_recv_close
 tcp_recv_line
 tcp_recv_timeout_active
+inet_accept_native
+gen_udp_passive
 platform_contracts

@@ -314,7 +314,7 @@ udp_idle_waiters() ->
         {ok, {_, Port}} = inet:sockname(S),
         Pid = spawn(fun() ->
             Parent ! {ready, self()},
-            gen_udp:recv(S, 0, infinity)
+            Parent ! {result, self(), gen_udp:recv(S, 0, infinity)}
         end),
         ok = gen_udp:controlling_process(S, Pid),
         {Pid, S, Port}
@@ -322,23 +322,39 @@ udp_idle_waiters() ->
     [receive {ready, Pid} -> ok after 5000 -> exit(no_waiter) end || {Pid, _, _} <- Waiters],
     {ok, Probe} = gen_udp:open(0, [binary, {ip, {127, 0, 0, 1}}, {active, false}]),
     {error, timeout} = gen_udp:recv(Probe, 0, 50),
-    ok = file:write_file("udp_idle_probe.dat", <<"x">>),
-    {ok, <<"x">>} = file:read_file("udp_idle_probe.dat"),
-    ok = file:delete("udp_idle_probe.dat"),
+    ProbeFile = "udp_idle_probe_" ++ integer_to_list(erlang:unique_integer([positive])) ++ ".dat",
+    ok = file:write_file(ProbeFile, <<"x">>),
+    {ok, <<"x">>} = file:read_file(ProbeFile),
+    ok = file:delete(ProbeFile),
     {Pid1, S1, Port1} = hd(Waiters),
     ok = gen_udp:send(Probe, {127, 0, 0, 1}, Port1, <<"ping">>),
-    Ref = erlang:monitor(process, Pid1),
-    receive {'DOWN', Ref, _, _, _} -> ok after 2000 -> exit(waiter_kept_waiting) end,
+    receive
+        {result, Pid1, {ok, {{127, 0, 0, 1}, _, <<"ping">>}}} -> ok;
+        {result, Pid1, Other} -> exit({waiter_got, Other})
+    after 2000 -> exit(waiter_kept_waiting) end,
+    %% a process that does not own the socket may wait on it and be cancelled
+    %% without closing the owner's socket
+    {Pid2, S2, Port2} = lists:nth(2, Waiters),
+    Foreign = spawn(fun() -> _ = gen_udp:recv(S2, 0, infinity) end),
+    FRef = erlang:monitor(process, Foreign),
+    {error, timeout} = gen_udp:recv(Probe, 0, 50),
+    exit(Foreign, kill),
+    receive {'DOWN', FRef, _, _, _} -> ok after 2000 -> exit(foreign_not_killed) end,
+    ok = gen_udp:send(Probe, {127, 0, 0, 1}, Port2, <<"after">>),
+    receive
+        {result, Pid2, {ok, {_, _, <<"after">>}}} -> ok;
+        {result, Pid2, Other2} -> exit({owner_socket_broken, Other2})
+    after 2000 -> exit(owner_socket_not_served) end,
     [begin
          R = erlang:monitor(process, Pid),
          exit(Pid, kill),
          receive {'DOWN', R, _, _, _} -> ok after 2000 -> exit(not_killed) end
-     end || {Pid, _, _} <- tl(Waiters)],
+     end || {Pid, _, _} <- tl(tl(Waiters))],
     %% the killed waiters' sockets are gone: their ports can be bound again
     [begin
          {ok, Again} = gen_udp:open(Port, [binary, {ip, {127, 0, 0, 1}}, {active, false}]),
          ok = gen_udp:close(Again)
-     end || {_, _, Port} <- tl(Waiters)],
+     end || {_, _, Port} <- tl(tl(Waiters))],
     _ = S1,
     ok = gen_udp:close(Probe),
     ok.
