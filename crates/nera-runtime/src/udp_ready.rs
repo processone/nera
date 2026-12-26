@@ -214,12 +214,31 @@ fn apply(command: Command, watches: &mut HashMap<u64, Vec<Waiter>>) {
     }
 }
 
+/// Ends every held wait with an error.
+fn fail_all(watches: &mut HashMap<u64, Vec<Waiter>>, held: &AtomicUsize) {
+    for waiters in watches.values_mut() {
+        for w in waiters.drain(..) {
+            wake(&w, "error");
+        }
+    }
+    watches.clear();
+    held.store(0, Ordering::Release);
+}
+
 fn run(wake_socket: sys::WakeRx, rx: Receiver<Command>, poll: PollFn, held: Arc<AtomicUsize>) {
     let mut watches: HashMap<u64, Vec<Waiter>> = HashMap::new();
     loop {
         for _ in 0..COMMANDS_PER_TURN {
-            let Ok(command) = rx.try_recv() else { break };
-            apply(command, &mut watches);
+            match rx.try_recv() {
+                Ok(command) => apply(command, &mut watches),
+                Err(crossbeam_channel::TryRecvError::Empty) => break,
+                // No sender is left to wake or answer: nothing can start a
+                // wait again, so end the ones held and stop.
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    fail_all(&mut watches, &held);
+                    return;
+                }
+            }
         }
         {
             let parked = PARKED.lock();
@@ -258,13 +277,7 @@ fn run(wake_socket: sys::WakeRx, rx: Receiver<Command>, poll: PollFn, held: Arc<
         if poll(&wake_socket, &mut probes, timeout, &mut woken).is_err() {
             // A poll that fails for good cannot report readiness: every wait
             // is ended with an error instead of parking with no source.
-            for waiters in watches.values_mut() {
-                for w in waiters.drain(..) {
-                    wake(&w, "error");
-                }
-            }
-            watches.clear();
-            held.store(0, Ordering::Release);
+            fail_all(&mut watches, &held);
             // A blocked thread must not keep the watched sockets' descriptors.
             drop(probes);
             // Nothing can be polled, so block for the next command rather
@@ -284,13 +297,7 @@ fn run(wake_socket: sys::WakeRx, rx: Receiver<Command>, poll: PollFn, held: Arc<
                 // interrupted: end every wait and answer later ones the same
                 // way instead of parking them.
                 drop(probes);
-                for waiters in watches.values_mut() {
-                    for w in waiters.drain(..) {
-                        wake(&w, "error");
-                    }
-                }
-                watches.clear();
-                held.store(0, Ordering::Release);
+                fail_all(&mut watches, &held);
                 while let Ok(command) = rx.recv() {
                     if let Command::Wait { waiter, .. } = command {
                         wake(&waiter, "error");
@@ -344,29 +351,68 @@ mod sys {
             return Err(std::io::Error::last_os_error());
         }
         let (rx, tx) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
-        Ok((WakeTx(tx), WakeRx(rx)))
+        Ok((WakeTx(above_std(tx)?), WakeRx(above_std(rx)?)))
+    }
+
+    /// Keeps the private descriptors out of the standard slots, which a
+    /// process started with a standard stream closed would otherwise hand to
+    /// the lowest free descriptor. The duplicate is close-on-exec and shares
+    /// the original's nonblocking state; the original closes here.
+    fn above_std(fd: OwnedFd) -> std::io::Result<OwnedFd> {
+        if fd.as_raw_fd() > 2 {
+            return Ok(fd);
+        }
+        let lifted = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
+        if lifted < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(unsafe { OwnedFd::from_raw_fd(lifted) })
+    }
+
+    #[cfg(test)]
+    impl WakeTx {
+        pub(super) fn raw_fd(&self) -> i32 {
+            self.0.as_raw_fd()
+        }
+    }
+
+    #[cfg(test)]
+    impl WakeRx {
+        pub(super) fn raw_fd(&self) -> i32 {
+            self.0.as_raw_fd()
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos"))]
     pub(super) fn prepare() {}
 
-    /// The pair made by `prepare`, if it ran and nobody has taken it yet.
+    /// The outcome of `prepare`: `None` until it runs, then the pair until the
+    /// first wait takes it, then an error. A failed or missing preparation is
+    /// never repaired later, as creating the pipe after child launches can
+    /// overlap would let a child keep its descriptors.
     #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos")))]
-    static PREPARED: parking_lot::Mutex<Option<(WakeTx, WakeRx)>> = parking_lot::Mutex::new(None);
+    static PREPARED: parking_lot::Mutex<Option<std::io::Result<(WakeTx, WakeRx)>>> = parking_lot::Mutex::new(None);
 
     #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos")))]
     pub(super) fn prepare() {
-        *PREPARED.lock() = create_inheritable_then_configured().ok();
+        let mut prepared = PREPARED.lock();
+        if prepared.is_none() {
+            *prepared = Some(create_inheritable_then_configured());
+        }
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos")))]
     pub(super) fn wake_pair() -> std::io::Result<(WakeTx, WakeRx)> {
-        match PREPARED.lock().take() {
-            Some(pair) => Ok(pair),
-            // Only when `prepare` did not run, as in an embedding that skips
-            // the runtime's init: the descriptors are inheritable for the
-            // few calls below.
+        let taken = PREPARED.lock().take();
+        match taken {
+            Some(prepared) => {
+                *PREPARED.lock() = Some(Err(std::io::Error::other("the wake pipe was already taken")));
+                prepared
+            }
+            #[cfg(test)]
             None => create_inheritable_then_configured(),
+            #[cfg(not(test))]
+            None => Err(std::io::Error::other("the wake pipe was not prepared at runtime start")),
         }
     }
 
@@ -378,6 +424,7 @@ mod sys {
         }
         // Owned first so an error below closes both ends.
         let (rx, tx) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        let (rx, tx) = (above_std(rx)?, above_std(tx)?);
         for fd in [&rx, &tx] {
             let raw = fd.as_raw_fd();
             let cloexec = unsafe { libc::fcntl(raw, libc::F_SETFD, libc::FD_CLOEXEC) };
@@ -547,15 +594,31 @@ const SETUP_BUDGET: Duration = Duration::from_millis(500);
 /// made within `budget` in total.
 #[cfg(any(windows, test))]
 fn tcp_pair(budget: Duration) -> std::io::Result<(std::net::TcpStream, std::net::TcpStream)> {
-    use std::net::{TcpListener, TcpStream};
+    tcp_pair_with(budget, |addr, remaining| std::net::TcpStream::connect_timeout(addr, remaining))
+}
+
+/// `connect` receives only the time left of `budget`, and the pair is refused
+/// if configuring it ran past the budget.
+#[cfg(any(windows, test))]
+fn tcp_pair_with(
+    budget: Duration,
+    connect: impl FnOnce(&std::net::SocketAddr, Duration) -> std::io::Result<std::net::TcpStream>,
+) -> std::io::Result<(std::net::TcpStream, std::net::TcpStream)> {
     let end = Instant::now() + budget;
-    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
     listener.set_nonblocking(true)?;
-    let tx = TcpStream::connect_timeout(&listener.local_addr()?, budget)?;
+    let remaining = end.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(std::io::ErrorKind::TimedOut.into());
+    }
+    let tx = connect(&listener.local_addr()?, remaining)?;
     let rx = accept_own(|| listener.accept(), tx.local_addr()?, end)?;
     tx.set_nodelay(true)?;
     tx.set_nonblocking(true)?;
     rx.set_nonblocking(true)?;
+    if Instant::now() >= end {
+        return Err(std::io::ErrorKind::TimedOut.into());
+    }
     Ok((tx, rx))
 }
 
@@ -1060,6 +1123,27 @@ mod tests {
         until("byte arrives", || (&rx).read(&mut byte).is_ok_and(|n| n == 1));
     }
 
+    // Connect gets only what is left of the budget, not the whole budget again,
+    // and a pair that is not finished within the budget is refused.
+    #[test]
+    fn the_tcp_pair_connect_gets_the_time_left_and_a_late_pair_is_refused() {
+        let budget = Duration::from_secs(5);
+        let mut offered = None;
+        let pair = tcp_pair_with(budget, |addr, remaining| {
+            offered = Some(remaining);
+            std::net::TcpStream::connect_timeout(addr, remaining)
+        });
+        assert!(pair.is_ok());
+        assert!(offered.unwrap() < budget, "connect was offered the whole budget again: {offered:?}");
+
+        let late = tcp_pair_with(Duration::from_millis(40), |addr, remaining| {
+            let stream = std::net::TcpStream::connect_timeout(addr, remaining);
+            std::thread::sleep(Duration::from_millis(60));
+            stream
+        });
+        assert_eq!(late.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+    }
+
     // A stream of other peers that never stops cannot hold the rendezvous past
     // its budget, and the own connection arriving after the budget is refused.
     #[test]
@@ -1195,5 +1279,30 @@ mod tests {
         // channel dead and returns once the command senders are gone.
         drop((silent, channel));
         thread.join().unwrap();
+    }
+
+    // A process whose standard streams are closed would give the lowest free
+    // descriptors to the wake pipe. The child closes them, as an embedding
+    // might have, and reports whether either end landed in a standard slot.
+    #[cfg(unix)]
+    #[test]
+    fn the_wake_pipe_stays_out_of_the_standard_descriptor_slots() {
+        if std::env::var_os("NERA_WAKE_STD_PROBE").is_some() {
+            for fd in 0..3 {
+                unsafe { libc::close(fd) };
+            }
+            let code = match sys::wake_pair() {
+                Ok((tx, rx)) if tx.raw_fd() > 2 && rx.raw_fd() > 2 => 0,
+                Ok(_) => 17,
+                Err(_) => 18,
+            };
+            std::process::exit(code);
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "udp_ready::tests::the_wake_pipe_stays_out_of_the_standard_descriptor_slots", "--test-threads=1"])
+            .env("NERA_WAKE_STD_PROBE", "1")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(0), "a wake pipe end was placed in a standard slot (17) or setup failed (18)");
     }
 }

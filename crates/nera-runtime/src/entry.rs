@@ -129,6 +129,8 @@ pub extern "C" fn nera_runtime_init() {
 pub unsafe extern "C" fn nera_runtime_start(
     entry_fn: ErlFn,
 ) {
+    #[cfg(any(unix, windows))]
+    crate::udp_ready::prepare();
     let _ = global_atom_table();
     // Ensure the global function table is initialized.
     let _ = global_function_table();
@@ -163,6 +165,8 @@ pub unsafe extern "C" fn nera_runtime_start_mfa(
 ) {
     use crate::term::ErlTerm;
 
+    #[cfg(any(unix, windows))]
+    crate::udp_ready::prepare();
     let _ = global_atom_table();
     let _ = global_function_table();
 
