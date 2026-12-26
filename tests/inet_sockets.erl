@@ -368,8 +368,9 @@ udp_idle_waiters() ->
          receive {'DOWN', R, _, _, _} -> ok after 2000 -> exit(not_killed) end
      end || {Pid, _, _} <- tl(Waiters)],
     %% the killed waiters' sockets are gone: their ports can be bound again.
-    %% The readiness thread drops its descriptor after the owner's exit is
-    %% published, so the port is free a moment after DOWN, not at it.
+    %% DOWN announces the owner's exit; the readiness thread drops the
+    %% descriptor afterwards, so the port is free some time after DOWN and the
+    %% rebind waits for it, up to a deadline.
     [rebind(Port, erlang:monotonic_time(millisecond) + 2000) || {_, _, Port} <- tl(Waiters)],
     _ = S1,
     ok = gen_udp:close(Probe),
