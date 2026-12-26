@@ -86,6 +86,7 @@ wait_for(Handle, Direction, Deadline, Pause, Operation) ->
                         ready -> retry(Handle, Direction, Deadline, Pause, Operation);
                         timeout -> {error, timeout};
                         closed -> {error, closed};
+                        error -> {error, eio};
                         nap ->
                             Nap = case Left of -1 -> Pause; _ -> min(Pause, Left) end,
                             receive after Nap -> ok end,

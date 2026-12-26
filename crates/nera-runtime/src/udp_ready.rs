@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::UdpSocket;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::Mutex;
@@ -24,6 +24,8 @@ use crate::process::{IoResult, ProcessId};
 /// Commands handled per loop turn, so a burst of exits cannot hold back the
 /// readiness and deadline work that follows the drain.
 const COMMANDS_PER_TURN: usize = 64;
+/// Wake datagrams read per loop turn, for the same reason.
+const DRAIN_PER_TURN: usize = 16;
 
 struct Waiter {
     pid: ProcessId,
@@ -40,63 +42,81 @@ enum Command {
 struct Channel {
     tx: Sender<Command>,
     wake: UdpSocket,
+    /// Waits this channel's thread holds.
+    held: Arc<AtomicUsize>,
 }
 
-static CHANNEL: OnceLock<Channel> = OnceLock::new();
+/// The shared thread, or why it could not start. A failed start is answered
+/// to every wait as an error rather than as readiness.
+static CHANNEL: OnceLock<Result<Channel, ()>> = OnceLock::new();
 /// Processes with a wait that the thread has not yet completed or dropped:
 /// exits of any other process queue nothing here.
 static PARKED: LazyLock<Mutex<HashSet<ProcessId>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 #[cfg(test)]
+static CANCELS_SENT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
 static OUTCOMES: LazyLock<Mutex<Vec<(ProcessId, String)>>> = LazyLock::new(|| Mutex::new(Vec::new()));
-/// Waits the thread holds right now.
-static WAITING: AtomicUsize = AtomicUsize::new(0);
 
-fn channel() -> &'static Channel {
-    CHANNEL.get_or_init(|| {
-        let rx_socket = UdpSocket::bind(("127.0.0.1", 0)).expect("udp readiness wake socket");
-        rx_socket.set_nonblocking(true).expect("udp readiness wake socket");
-        let wake = UdpSocket::bind(("127.0.0.1", 0)).expect("udp readiness wake sender");
-        wake.connect(rx_socket.local_addr().expect("udp readiness wake address"))
-            .expect("udp readiness wake sender");
-        let (tx, rx) = crossbeam_channel::unbounded();
-        std::thread::Builder::new()
-            .name("nera-udp-ready".into())
-            .spawn(move || run(rx_socket, rx))
-            .expect("udp readiness thread");
-        Channel { tx, wake }
-    })
+type PollFn = fn(&UdpSocket, &mut [(u64, Probe)], Option<Duration>, &mut bool) -> std::io::Result<()>;
+
+fn start(poll: PollFn) -> std::io::Result<Channel> {
+    let rx_socket = UdpSocket::bind(("127.0.0.1", 0))?;
+    rx_socket.set_nonblocking(true)?;
+    let wake = UdpSocket::bind(("127.0.0.1", 0))?;
+    // A full wake queue means the thread is already due to run, so a send
+    // that would block is as good as one that went through.
+    wake.set_nonblocking(true)?;
+    wake.connect(rx_socket.local_addr()?)?;
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let held = Arc::new(AtomicUsize::new(0));
+    let thread_held = Arc::clone(&held);
+    std::thread::Builder::new()
+        .name("nera-udp-ready".into())
+        .spawn(move || run(rx_socket, rx, poll, thread_held))?;
+    Ok(Channel { tx, wake, held })
 }
 
-fn send(command: Command) {
-    let channel = channel();
+fn channel() -> Result<&'static Channel, ()> {
+    CHANNEL.get_or_init(|| start(sys::poll).map_err(|_| ())).as_ref().map_err(|_| ())
+}
+
+fn notify(channel: &Channel, command: Command) {
     let _ = channel.tx.send(command);
     let _ = channel.wake.send(&[1]);
 }
 
 /// Parks `pid` until `handle` is readable (or writable), `deadline` passes or
-/// the socket closes. The caller sets its status to I/O wait.
-pub(crate) fn wait(handle: u64, pid: ProcessId, write: bool, deadline: Option<Instant>) {
+/// the socket closes. The caller sets its status to I/O wait. `Err` means the
+/// readiness thread is unavailable and nothing was parked.
+pub(crate) fn wait(handle: u64, pid: ProcessId, write: bool, deadline: Option<Instant>) -> Result<(), ()> {
+    submit(channel()?, handle, pid, write, deadline);
+    Ok(())
+}
+
+fn submit(channel: &Channel, handle: u64, pid: ProcessId, write: bool, deadline: Option<Instant>) {
     PARKED.lock().insert(pid);
-    send(Command::Wait { handle, waiter: Waiter { pid, write, deadline } });
+    notify(channel, Command::Wait { handle, waiter: Waiter { pid, write, deadline } });
 }
 
 /// Drops the wait of an exited process, if it has one.
 pub(crate) fn cancel_for_pid(pid: ProcessId) {
-    if PARKED.lock().contains(&pid) {
-        send(Command::Cancel(pid));
+    if let (true, Ok(channel)) = (PARKED.lock().contains(&pid), channel()) {
+        #[cfg(test)]
+        CANCELS_SENT.fetch_add(1, Ordering::SeqCst);
+        notify(channel, Command::Cancel(pid));
     }
 }
 
 /// Wakes the waiters of a socket that was closed.
 pub(crate) fn closed(handle: u64) {
-    if CHANNEL.get().is_some() {
-        send(Command::Closed(handle));
+    if let Some(Ok(channel)) = CHANNEL.get() {
+        notify(channel, Command::Closed(handle));
     }
 }
 
 /// Number of waits the readiness thread holds.
 pub(crate) fn waiting() -> usize {
-    WAITING.load(Ordering::Acquire)
+    CHANNEL.get().and_then(|c| c.as_ref().ok()).map_or(0, |c| c.held.load(Ordering::Acquire))
 }
 
 fn wake(pid: ProcessId, outcome: &str) {
@@ -115,25 +135,29 @@ struct Probe {
     can_write: bool,
 }
 
-fn run(wake_socket: UdpSocket, rx: Receiver<Command>) {
+fn apply(command: Command, watches: &mut HashMap<u64, Vec<Waiter>>) {
+    match command {
+        Command::Wait { handle, waiter } => watches.entry(handle).or_default().push(waiter),
+        Command::Cancel(pid) => {
+            for waiters in watches.values_mut() {
+                waiters.retain(|w| w.pid != pid);
+            }
+            PARKED.lock().remove(&pid);
+        }
+        Command::Closed(handle) => {
+            for w in watches.remove(&handle).unwrap_or_default() {
+                wake(w.pid, "closed");
+            }
+        }
+    }
+}
+
+fn run(wake_socket: UdpSocket, rx: Receiver<Command>, poll: PollFn, held: Arc<AtomicUsize>) {
     let mut watches: HashMap<u64, Vec<Waiter>> = HashMap::new();
     loop {
         for _ in 0..COMMANDS_PER_TURN {
             let Ok(command) = rx.try_recv() else { break };
-            match command {
-                Command::Wait { handle, waiter } => watches.entry(handle).or_default().push(waiter),
-                Command::Cancel(pid) => {
-                    for waiters in watches.values_mut() {
-                        waiters.retain(|w| w.pid != pid);
-                    }
-                    PARKED.lock().remove(&pid);
-                }
-                Command::Closed(handle) => {
-                    for w in watches.remove(&handle).unwrap_or_default() {
-                        wake(w.pid, "closed");
-                    }
-                }
-            }
+            apply(command, &mut watches);
         }
 
         let mut probes: Vec<(u64, Probe)> = Vec::new();
@@ -154,7 +178,7 @@ fn run(wake_socket: UdpSocket, rx: Receiver<Command>) {
             }
         }
         watches.retain(|_, waiters| !waiters.is_empty());
-        WAITING.store(watches.values().map(Vec::len).sum(), Ordering::Release);
+        held.store(watches.values().map(Vec::len).sum(), Ordering::Release);
 
         let timeout = if rx.is_empty() {
             watches.values().flatten().filter_map(|w| w.deadline).min()
@@ -163,10 +187,34 @@ fn run(wake_socket: UdpSocket, rx: Receiver<Command>) {
             Some(std::time::Duration::ZERO)
         };
         let mut woken = false;
-        sys::poll(&wake_socket, &mut probes, timeout, &mut woken);
+        if poll(&wake_socket, &mut probes, timeout, &mut woken).is_err() {
+            // A poll that fails for good cannot report readiness: every wait
+            // is ended with an error instead of parking with no source.
+            for waiters in watches.values_mut() {
+                for w in waiters.drain(..) {
+                    wake(w.pid, "error");
+                }
+            }
+            watches.clear();
+            held.store(0, Ordering::Release);
+            // Nothing can be polled, so block for the next command rather
+            // than retry a failing poll in a tight loop.
+            match rx.recv() {
+                Ok(command) => apply(command, &mut watches),
+                Err(_) => return,
+            }
+            continue;
+        }
         if woken {
+            // Every notification means the same thing, so a bounded drain
+            // loses nothing: the next poll sees the wake socket again if
+            // bytes remain.
             let mut sink = [0u8; 64];
-            while wake_socket.recv(&mut sink).is_ok() {}
+            for _ in 0..DRAIN_PER_TURN {
+                if wake_socket.recv(&mut sink).is_err() {
+                    break;
+                }
+            }
         }
 
         // Deadlines first: a packet that arrives after a waiter's deadline
@@ -190,7 +238,7 @@ fn run(wake_socket: UdpSocket, rx: Receiver<Command>) {
             }
         }
         watches.retain(|_, waiters| !waiters.is_empty());
-        WAITING.store(watches.values().map(Vec::len).sum(), Ordering::Release);
+        held.store(watches.values().map(Vec::len).sum(), Ordering::Release);
     }
 }
 
@@ -201,7 +249,7 @@ mod sys {
     use std::os::fd::AsRawFd;
     use std::time::Duration;
 
-    pub(super) fn poll(wake: &UdpSocket, probes: &mut [(u64, Probe)], timeout: Option<Duration>, woken: &mut bool) {
+    pub(super) fn poll(wake: &UdpSocket, probes: &mut [(u64, Probe)], timeout: Option<Duration>, woken: &mut bool) -> std::io::Result<()> {
         let mut fds = vec![libc::pollfd { fd: wake.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
         for (_, p) in probes.iter() {
             let mut events = 0;
@@ -210,11 +258,14 @@ mod sys {
             fds.push(libc::pollfd { fd: p.socket.socket.as_raw_fd(), events, revents: 0 });
         }
         let ms = timeout.map_or(-1, |t| t.as_millis().min(i32::MAX as u128 - 1) as i32 + 1);
-        // EINTR or any other failure leaves every revents at zero: the loop
-        // runs again and polls afresh.
         let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
-        if ready <= 0 {
-            return;
+        if ready < 0 {
+            let error = std::io::Error::last_os_error();
+            // An interrupted poll only runs the loop again.
+            return if error.kind() == std::io::ErrorKind::Interrupted { Ok(()) } else { Err(error) };
+        }
+        if ready == 0 {
+            return Ok(());
         }
         *woken = fds[0].revents != 0;
         let failed = libc::POLLERR | libc::POLLHUP | libc::POLLNVAL;
@@ -222,6 +273,7 @@ mod sys {
             p.can_read = p.want_read && fd.revents & (libc::POLLIN | failed) != 0;
             p.can_write = p.want_write && fd.revents & (libc::POLLOUT | failed) != 0;
         }
+        Ok(())
     }
 }
 
@@ -235,7 +287,7 @@ mod sys {
         WSAPoll, POLLERR, POLLHUP, POLLNVAL, POLLRDNORM, POLLWRNORM, WSAPOLLFD,
     };
 
-    pub(super) fn poll(wake: &UdpSocket, probes: &mut [(u64, Probe)], timeout: Option<Duration>, woken: &mut bool) {
+    pub(super) fn poll(wake: &UdpSocket, probes: &mut [(u64, Probe)], timeout: Option<Duration>, woken: &mut bool) -> std::io::Result<()> {
         let mut fds = vec![WSAPOLLFD { fd: wake.as_raw_socket() as usize, events: POLLRDNORM as i16, revents: 0 }];
         for (_, p) in probes.iter() {
             let mut events = 0;
@@ -245,8 +297,11 @@ mod sys {
         }
         let ms = timeout.map_or(-1, |t| t.as_millis().min(i32::MAX as u128 - 1) as i32 + 1);
         let ready = unsafe { WSAPoll(fds.as_mut_ptr(), fds.len() as u32, ms) };
-        if ready <= 0 {
-            return;
+        if ready < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if ready == 0 {
+            return Ok(());
         }
         *woken = fds[0].revents != 0;
         let failed = (POLLERR | POLLHUP | POLLNVAL) as i16;
@@ -254,6 +309,7 @@ mod sys {
             p.can_read = p.want_read && fd.revents & (POLLRDNORM as i16 | failed) != 0;
             p.can_write = p.want_write && fd.revents & (POLLWRNORM as i16 | failed) != 0;
         }
+        Ok(())
     }
 }
 
@@ -299,8 +355,8 @@ mod tests {
         let sender = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
         sender.send_to(b"x", addr).unwrap();
         let (reader, writer) = (ProcessId::new(9101), ProcessId::new(9102));
-        wait(handle, reader, false, None);
-        wait(handle, writer, true, None);
+        wait(handle, reader, false, None).unwrap();
+        wait(handle, writer, true, None).unwrap();
         until("both ready", || outcome(reader).is_some() && outcome(writer).is_some());
         assert_eq!(outcome(reader).as_deref(), Some("ready"));
         assert_eq!(outcome(writer).as_deref(), Some("ready"));
@@ -315,11 +371,11 @@ mod tests {
         reset();
         let (handle, _keep, addr) = socket();
         let (reader, writer) = (ProcessId::new(9111), ProcessId::new(9112));
-        wait(handle, reader, false, None);
-        wait(handle, writer, true, None);
+        wait(handle, reader, false, None).unwrap();
+        wait(handle, writer, true, None).unwrap();
         until("writer released", || outcome(writer).is_some());
         assert_eq!(outcome(writer).as_deref(), Some("ready"));
-        assert_eq!(waiting(), 1);
+        until("only the reader held", || waiting() == 1);
         assert_eq!(outcome(reader), None);
         UdpSocket::bind(("127.0.0.1", 0)).unwrap().send_to(b"x", addr).unwrap();
         until("reader released", || outcome(reader).is_some());
@@ -336,7 +392,7 @@ mod tests {
         let (handle, _keep, addr) = socket();
         UdpSocket::bind(("127.0.0.1", 0)).unwrap().send_to(b"x", addr).unwrap();
         let pid = ProcessId::new(9121);
-        wait(handle, pid, false, Some(Instant::now() - Duration::from_millis(1)));
+        wait(handle, pid, false, Some(Instant::now() - Duration::from_millis(1))).unwrap();
         until("outcome", || outcome(pid).is_some());
         assert_eq!(outcome(pid).as_deref(), Some("timeout"));
         crate::udp_handle::close(handle);
@@ -349,8 +405,8 @@ mod tests {
         let (first, _keep1, _) = socket();
         let (second, _keep2, _) = socket();
         let (timed, closing) = (ProcessId::new(9131), ProcessId::new(9132));
-        wait(first, timed, false, Some(Instant::now() + Duration::from_millis(30)));
-        wait(second, closing, false, None);
+        wait(first, timed, false, Some(Instant::now() + Duration::from_millis(30))).unwrap();
+        wait(second, closing, false, None).unwrap();
         until("timeout", || outcome(timed).is_some());
         assert_eq!(outcome(timed).as_deref(), Some("timeout"));
         assert_eq!(outcome(closing), None);
@@ -368,16 +424,67 @@ mod tests {
         reset();
         let (handle, _keep, _) = socket();
         let (gone, stays) = (ProcessId::new(9141), ProcessId::new(9142));
-        wait(handle, gone, false, None);
-        wait(handle, stays, false, None);
+        wait(handle, gone, false, None).unwrap();
+        wait(handle, stays, false, None).unwrap();
         until("two waits", || waiting() == 2);
+        let sent = CANCELS_SENT.load(Ordering::SeqCst);
         cancel_for_pid(ProcessId::new(9143));
-        assert!(!PARKED.lock().contains(&ProcessId::new(9143)));
+        assert_eq!(CANCELS_SENT.load(Ordering::SeqCst), sent, "a process that never waited queues no cancel");
         cancel_for_pid(gone);
+        assert_eq!(CANCELS_SENT.load(Ordering::SeqCst), sent + 1);
         until("one wait", || waiting() == 1);
         assert_eq!(outcome(gone), None, "a cancelled wait is dropped, not woken");
         assert_eq!(outcome(stays), None);
         crate::udp_handle::close(handle);
         until("closed", || outcome(stays).is_some());
+    }
+
+    fn failing_poll(_: &UdpSocket, _: &mut [(u64, Probe)], _: Option<Duration>, _: &mut bool) -> std::io::Result<()> {
+        Err(std::io::Error::from_raw_os_error(9))
+    }
+
+    // A poll that cannot work must end every wait with an error, and later
+    // waits too, instead of leaving them parked or spinning.
+    #[test]
+    fn failing_poll_ends_every_wait_with_an_error() {
+        let _serial = SERIAL.lock();
+        reset();
+        let channel = start(failing_poll).unwrap();
+        let (handle, _keep, _) = socket();
+        let (first, second) = (ProcessId::new(9151), ProcessId::new(9152));
+        submit(&channel, handle, first, false, None);
+        until("first error", || outcome(first).is_some());
+        assert_eq!(outcome(first).as_deref(), Some("error"));
+        submit(&channel, handle, second, true, None);
+        until("second error", || outcome(second).is_some());
+        assert_eq!(outcome(second).as_deref(), Some("error"));
+        assert_eq!(channel.held.load(Ordering::Acquire), 0);
+        crate::udp_handle::close(handle);
+    }
+
+    // A stream of notifications must not hold back a deadline: the wait ends
+    // while the flood is still running.
+    #[test]
+    fn notification_flood_does_not_hold_back_a_deadline() {
+        let _serial = SERIAL.lock();
+        reset();
+        let channel = Arc::new(start(sys::poll).unwrap());
+        let (handle, _keep, _) = socket();
+        let pid = ProcessId::new(9161);
+        let flood_until = Instant::now() + Duration::from_millis(1500);
+        let flooder = {
+            let channel = Arc::clone(&channel);
+            std::thread::spawn(move || {
+                while Instant::now() < flood_until {
+                    notify(&channel, Command::Cancel(ProcessId::new(9169)));
+                }
+            })
+        };
+        submit(&channel, handle, pid, false, Some(Instant::now() + Duration::from_millis(50)));
+        until("timeout during the flood", || outcome(pid).is_some());
+        assert!(Instant::now() < flood_until, "the deadline waited for the flood to stop");
+        assert_eq!(outcome(pid).as_deref(), Some("timeout"));
+        flooder.join().unwrap();
+        crate::udp_handle::close(handle);
     }
 }

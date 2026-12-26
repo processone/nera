@@ -434,7 +434,7 @@ functions as compiled Erlang in `erlang/stdlib/maps.erl`.
 
 | Function | Status | Notes |
 |----------|--------|-------|
-| open/1,2, close/1, connect/3, controlling_process/2, recv/2,3, send/2,4 | ✅ | Passive only, IPv4; `{active, true}` and `{active, once}` answer `{error, einval}`. Without an `active` option the socket is passive, not active as on BEAM. Sockets are nonblocking. An idle `recv` or a backpressured `send` parks in one shared readiness thread (a level-triggered `poll` on Unix, `WSAPoll` on Windows): it holds no worker, runs no timer, wakes when a datagram arrives and stops when the process is killed or the socket is closed. Targets without that thread (Windows) retry every 1 to 10 ms instead |
+| open/1,2, close/1, connect/3, controlling_process/2, recv/2,3, send/2,4 | ✅ | Passive only, IPv4; `{active, true}` and `{active, once}` answer `{error, einval}`. Without an `active` option the socket is passive, not active as on BEAM. Sockets are nonblocking. An idle `recv` or a backpressured `send` parks in one shared readiness thread (a level-triggered `poll` on Unix, `WSAPoll` on Windows): it holds no worker, runs no timer, wakes when a datagram arrives and stops when the process is killed or the socket is closed. A target with no descriptor poll retries every 1 to 10 ms instead; a readiness thread that cannot start or poll answers `{error, eio}` |
 
 ### inet_db, inet_res, net, zlib
 

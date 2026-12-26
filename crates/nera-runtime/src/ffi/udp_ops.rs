@@ -206,7 +206,9 @@ pub unsafe extern "C" fn nera_rt_udp_wait(ctx: *mut ProcessContext, handle: u64,
     {
         let deadline = u64::try_from(timeout).ok()
             .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms));
-        crate::udp_ready::wait(handle, (*ctx).pid, direction != 0, deadline);
+        if crate::udp_ready::wait(handle, (*ctx).pid, direction != 0, deadline).is_err() {
+            return reply(ctx, IoValue::atom("error"));
+        }
         (*ctx).status = crate::process::STATUS_IO_WAIT;
         ErlTerm::nil().0
     }
