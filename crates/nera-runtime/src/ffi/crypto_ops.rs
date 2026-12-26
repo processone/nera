@@ -82,3 +82,16 @@ mod tests {
         assert!(digest("sha3_256", b"").is_none());
     }
 }
+
+#[cfg(test)]
+mod backend_probe {
+    // RFC 4231 test case 1.
+    #[test]
+    fn hmac_sha256_rfc4231_case1() {
+        use aws_lc_rs::hmac;
+        let key = hmac::Key::new(hmac::HMAC_SHA256, &[0x0b; 20]);
+        let tag = hmac::sign(&key, b"Hi There");
+        let hex: String = tag.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
+    }
+}
