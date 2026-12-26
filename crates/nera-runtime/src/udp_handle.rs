@@ -67,7 +67,16 @@ pub(crate) fn transfer(
     Ok(())
 }
 
+/// The pids whose exit sweeps have reached the registry lock, so a test can wait
+/// for the sweep to be contending before it lets a hand-over finish.
+#[cfg(test)]
+static SWEEP_REACHED: Mutex<Vec<ProcessId>> = Mutex::new(Vec::new());
+
 pub(crate) fn close_all_for_pid(pid: ProcessId) {
+    #[cfg(test)]
+    {
+        SWEEP_REACHED.lock().push(pid);
+    }
     SOCKETS.lock().retain(|_, entry| *entry.owner.lock() != pid);
 }
 
@@ -106,11 +115,11 @@ mod tests {
         assert_eq!(transfer(handle, b, a, || true), Err(Transfer::Closed));
     }
 
-    // Intent: when the target's exit cleanup starts while a hand-over is deciding,
-    // the cleanup waits for the assignment and then closes the socket, so a dead
-    // process never keeps one. The liveness check starts the sweep and gives it
-    // time to run into the lock; a transfer that released the lock before
-    // assigning would let the sweep pass and leave the socket open.
+    // Intent: when the target's exit cleanup reaches the registry while a
+    // hand-over is deciding, the cleanup waits for the assignment and then
+    // closes the socket, so a dead process never keeps one. The liveness check
+    // waits until the sweep has started (bounded), so a transfer that released
+    // the lock before assigning would let the sweep pass and leave the socket open.
     #[test]
     fn exit_sweep_during_transfer_closes_the_new_socket() {
         let (a, b) = (ProcessId::new(7_301), ProcessId::new(7_302));
@@ -118,7 +127,13 @@ mod tests {
         let mut sweeper = None;
         let result = transfer(handle, a, b, || {
             sweeper = Some(std::thread::spawn(move || close_all_for_pid(b)));
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !SWEEP_REACHED.lock().contains(&b) {
+                assert!(std::time::Instant::now() < limit, "the sweep never started");
+                std::thread::yield_now();
+            }
+            // The sweep has begun; the lock it needs is still ours.
+            std::thread::sleep(std::time::Duration::from_millis(20));
             true
         });
         sweeper.unwrap().join().unwrap();

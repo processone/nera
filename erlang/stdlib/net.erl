@@ -1,10 +1,10 @@
 -module(net).
--export([getaddrinfo/2]).
+-export([getaddrinfo/2, service_ports/2]).
 
 %% IPv4 results only, one entry per socket type, like the system resolver
 %% returns them.
 getaddrinfo(Host, Service) ->
-    case service_ports(Service) of
+    case service_ports(Service, fun(Name, Protocol) -> nera_inet:service(Name, Protocol) end) of
         {ok, Ports} -> addrinfo(Host, Ports);
         error -> {error, service}
     end.
@@ -21,8 +21,12 @@ addrinfo(Host, Ports) ->
         {error, _} -> {error, nxdomain}
     end.
 
-service_ports(undefined) -> {ok, both(0)};
-service_ports(Service) when is_list(Service), Service =/= [] ->
+%% service_ports(Service, Lookup) -> {ok, [{Type, Protocol, Port}]} | error.
+%% Lookup(Name, "tcp" | "udp") answers {ok, Port} or {error, service}; it is a
+%% parameter so the per-protocol result can be checked against a chosen service
+%% table.
+service_ports(undefined, _Lookup) -> {ok, both(0)};
+service_ports(Service, Lookup) when is_list(Service), Service =/= [] ->
     case lists:all(fun(C) -> C >= $0 andalso C =< $9 end, Service) of
         true ->
             case list_to_integer(Service) of
@@ -32,11 +36,11 @@ service_ports(Service) when is_list(Service), Service =/= [] ->
         false ->
             case [{Type, Protocol, Port}
                   || {Type, Protocol} <- [{dgram, udp}, {stream, tcp}],
-                     {ok, Port} <- [nera_inet:service(Service, atom_to_list(Protocol))]] of
+                     {ok, Port} <- [Lookup(Service, atom_to_list(Protocol))]] of
                 [] -> error;
                 Found -> {ok, Found}
             end
     end;
-service_ports(_) -> error.
+service_ports(_, _) -> error.
 
 both(Port) -> [{dgram, udp, Port}, {stream, tcp, Port}].
