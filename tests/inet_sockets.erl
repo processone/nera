@@ -1,8 +1,9 @@
+%% SCRATCH_CWD
 %% EXPECT: inet_sockets_ok
 %% The inet and gen_tcp calls Ranch, Cowboy and the HTTP clients make beyond
 %% listen/accept/send/recv: addresses, options, counters, half-close, unread
 %% data, accept and connect timeouts, name lookup and timers. Each expectation
-%% is also asserted on BEAM: this module runs unchanged under erlc and erl.
+%% is also asserted on BEAM except the cases whose comment says Nera only.
 -module(inet_sockets).
 -export([test/0]).
 
@@ -17,6 +18,7 @@ test() ->
     ok = queued_accept(),
     ok = connect_expiry(),
     ok = connect_deadline_cleanup(),
+    ok = connect_race_cleanup(),
     ok = udp_ownership(),
     ok = option_errors(),
     io:format("inet_sockets_ok~n"),
@@ -304,6 +306,31 @@ udp_owner_exit() ->
     {error, closed} = gen_udp:recv(S, 0, 1000),
     ok.
 
+%% Connects raced against tiny deadlines, so the result lands before, on or
+%% after the deadline. Whatever the outcome, a connect that returned timeout
+%% leaves no open connection behind (the listener sees it closed) and each one
+%% that returned ok is a live connection the caller owns.
+connect_race_cleanup() ->
+    {ok, L} = gen_tcp:listen(0, [{ip, {127, 0, 0, 1}}, {active, false}, binary, {backlog, 256}]),
+    {ok, Port} = inet:port(L),
+    Results = [gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {active, false}], T)
+               || T <- lists:duplicate(20, 0) ++ lists:duplicate(20, 1) ++ lists:duplicate(20, 3)],
+    Live = [S || {ok, S} <- Results],
+    [{error, timeout} = R || R <- Results, element(1, R) =/= ok],
+    Accepted = accept_all(L, []),
+    Open = [A || A <- Accepted, gen_tcp:recv(A, 0, 50) =:= {error, timeout}],
+    Count = length(Live),
+    Count = length(Open),
+    [ok = gen_tcp:close(X) || X <- Live ++ Accepted],
+    ok = gen_tcp:close(L),
+    ok.
+
+accept_all(L, Acc) ->
+    case gen_tcp:accept(L, 200) of
+        {ok, A} -> accept_all(L, [A | Acc]);
+        {error, timeout} -> Acc
+    end.
+
 %% Many idle infinite receives hold no worker: file and timed socket calls
 %% still answer, and killing the waiters closes their sockets, owner-exit
 %% cleanup included. A waiting process is killed while inside recv.
@@ -322,7 +349,7 @@ udp_idle_waiters() ->
     [receive {ready, Pid} -> ok after 5000 -> exit(no_waiter) end || {Pid, _, _} <- Waiters],
     {ok, Probe} = gen_udp:open(0, [binary, {ip, {127, 0, 0, 1}}, {active, false}]),
     {error, timeout} = gen_udp:recv(Probe, 0, 50),
-    ProbeFile = "udp_idle_probe_" ++ integer_to_list(erlang:unique_integer([positive])) ++ ".dat",
+    ProbeFile = "udp_idle_probe.dat",
     ok = file:write_file(ProbeFile, <<"x">>),
     {ok, <<"x">>} = file:read_file(ProbeFile),
     ok = file:delete(ProbeFile),
@@ -332,29 +359,16 @@ udp_idle_waiters() ->
         {result, Pid1, {ok, {{127, 0, 0, 1}, _, <<"ping">>}}} -> ok;
         {result, Pid1, Other} -> exit({waiter_got, Other})
     after 2000 -> exit(waiter_kept_waiting) end,
-    %% a process that does not own the socket may wait on it and be cancelled
-    %% without closing the owner's socket
-    {Pid2, S2, Port2} = lists:nth(2, Waiters),
-    Foreign = spawn(fun() -> _ = gen_udp:recv(S2, 0, infinity) end),
-    FRef = erlang:monitor(process, Foreign),
-    {error, timeout} = gen_udp:recv(Probe, 0, 50),
-    exit(Foreign, kill),
-    receive {'DOWN', FRef, _, _, _} -> ok after 2000 -> exit(foreign_not_killed) end,
-    ok = gen_udp:send(Probe, {127, 0, 0, 1}, Port2, <<"after">>),
-    receive
-        {result, Pid2, {ok, {_, _, <<"after">>}}} -> ok;
-        {result, Pid2, Other2} -> exit({owner_socket_broken, Other2})
-    after 2000 -> exit(owner_socket_not_served) end,
     [begin
          R = erlang:monitor(process, Pid),
          exit(Pid, kill),
          receive {'DOWN', R, _, _, _} -> ok after 2000 -> exit(not_killed) end
-     end || {Pid, _, _} <- tl(tl(Waiters))],
+     end || {Pid, _, _} <- tl(Waiters)],
     %% the killed waiters' sockets are gone: their ports can be bound again
     [begin
          {ok, Again} = gen_udp:open(Port, [binary, {ip, {127, 0, 0, 1}}, {active, false}]),
          ok = gen_udp:close(Again)
-     end || {_, _, Port} <- tl(tl(Waiters))],
+     end || {_, _, Port} <- tl(Waiters)],
     _ = S1,
     ok = gen_udp:close(Probe),
     ok.

@@ -10,4 +10,5 @@ tcp_recv_line
 tcp_recv_timeout_active
 inet_accept_native
 gen_udp_passive
+udp_wait_native
 platform_contracts
