@@ -704,6 +704,23 @@ pub(crate) fn drive_send(
 // for backward compatibility on mio platforms)
 // ---------------------------------------------------------------------------
 
+/// Takes a connection that is already waiting: `WouldBlock` when none is,
+/// `Unsupported` where the listener only has a blocking accept.
+#[cfg(mio_supported)]
+pub(crate) fn try_accept(listener_handle: SocketHandle) -> io::Result<SocketHandle> {
+    accept(listener_handle)
+}
+
+#[cfg(windows)]
+pub(crate) fn try_accept(listener_handle: SocketHandle) -> io::Result<SocketHandle> {
+    windows::try_accept(listener_handle)
+}
+
+#[cfg(not(any(mio_supported, windows)))]
+pub(crate) fn try_accept(_listener_handle: SocketHandle) -> io::Result<SocketHandle> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// Accept a connection on a listener socket. Returns the new stream
 /// handle, or an IO error.
 #[cfg(windows)]
@@ -1086,30 +1103,7 @@ pub fn listen_with(
 /// Connect with the blocking pool before switching engines that use Mio
 /// to nonblocking mode.
 pub fn connect(addr: &str, port: u16) -> io::Result<SocketHandle> {
-    connect_within(addr, port, None)
-}
-
-/// As [`connect`], giving up on each resolved address after `timeout`.
-/// An expired attempt reads as `timeout`, as `gen_tcp:connect/4` reports it.
-pub fn connect_within(addr: &str, port: u16, timeout: Option<std::time::Duration>) -> io::Result<SocketHandle> {
-    let stream = match timeout {
-        None => std::net::TcpStream::connect(format!("{addr}:{port}"))?,
-        Some(timeout) => {
-            use std::net::ToSocketAddrs;
-            let mut last = io::Error::from(io::ErrorKind::NotFound);
-            let mut connected = None;
-            for target in format!("{addr}:{port}").to_socket_addrs()? {
-                match std::net::TcpStream::connect_timeout(&target, timeout) {
-                    Ok(stream) => {
-                        connected = Some(stream);
-                        break;
-                    }
-                    Err(error) => last = error,
-                }
-            }
-            connected.ok_or(last)?
-        }
-    };
+    let stream = std::net::TcpStream::connect(format!("{addr}:{port}"))?;
     #[cfg(mio_supported)]
     let stream = {
         stream.set_nonblocking(true)?;

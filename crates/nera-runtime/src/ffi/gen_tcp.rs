@@ -189,6 +189,30 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_accept(
     }
 }
 
+/// `nera_tcp:try_accept(LSock)` -> `{ok, Handle} | {error, eagain} | {error, Reason}`
+///
+/// Takes a connection that is already waiting and never blocks, so
+/// `gen_tcp:accept/2` can check the queue first and then wait in Erlang
+/// against its own deadline.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_tcp_try_accept(ctx: *mut ProcessContext, lsock_term: u64) -> u64 {
+    let Some(handle) = crate::socket::SocketHandle::from_term(ErlTerm(lsock_term)) else {
+        return socket_error(ctx, crate::atom_table::ATOM_CLOSED);
+    };
+    let self_pid = context_pid(ctx);
+    let result = match crate::socket::try_accept(handle) {
+        Ok(stream_handle) => crate::socket::accepted_outcome(Ok(Some(stream_handle)), self_pid),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+            return socket_error(ctx, global_atom_table().intern("eagain"));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+            return socket_error(ctx, global_atom_table().intern("enotsup"));
+        }
+        Err(e) => crate::socket::accept_error(e),
+    };
+    with_ctx_heap(ctx, |heap| crate::io_pool::io_result_to_term(heap, result).0)
+}
+
 /// gen_tcp:recv/2 is recv/3 with an infinite timeout.
 ///
 /// # Safety
@@ -432,37 +456,6 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_connect(
     port_term: u64,
     opts_term: u64,
 ) -> u64 {
-    connect_with_timeout(ctx, addr_term, port_term, opts_term, None)
-}
-
-/// gen_tcp:connect(Address, Port, Options, Timeout) -> {ok, Handle} | {error, Reason}
-///
-/// `Timeout` bounds each connection attempt: `infinity` or milliseconds.
-#[no_mangle]
-pub unsafe extern "C" fn nera_rt_gen_tcp_connect_4(
-    ctx: *mut ProcessContext,
-    addr_term: u64,
-    port_term: u64,
-    opts_term: u64,
-    timeout_term: u64,
-) -> u64 {
-    let timeout = ErlTerm(timeout_term);
-    let limit = match timeout.as_small_int() {
-        Some(ms) if ms >= 0 => Some(std::time::Duration::from_millis(ms as u64)),
-        Some(_) => return raise_badarg(ctx),
-        None if timeout.as_atom_id().and_then(|id| global_atom_table().resolve(id)).as_deref() == Some("infinity") => None,
-        None => return raise_badarg(ctx),
-    };
-    connect_with_timeout(ctx, addr_term, port_term, opts_term, limit)
-}
-
-unsafe fn connect_with_timeout(
-    ctx: *mut ProcessContext,
-    addr_term: u64,
-    port_term: u64,
-    opts_term: u64,
-    timeout: Option<std::time::Duration>,
-) -> u64 {
     let Some(port) = tcp_port(ErlTerm(port_term)) else {
         return raise_badarg(ctx);
     };
@@ -476,7 +469,7 @@ unsafe fn connect_with_timeout(
     let SocketOptions { packet: packet_mode, kernel, .. } = parse_socket_opts(ErlTerm(opts_term));
 
     submit_io_and_wait(ctx, Box::new(move || {
-        let opened = crate::socket::connect_within(&addr_str, port, timeout).and_then(|handle| {
+        let opened = crate::socket::connect(&addr_str, port).and_then(|handle| {
             crate::socket::set_kernel_options(handle, &kernel).inspect_err(|_| {
                 crate::socket::remove(handle);
             })?;

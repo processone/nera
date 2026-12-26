@@ -12,7 +12,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use super::helpers::*;
 use crate::io_value::IoValue;
-use crate::process::{IoResult, ProcessContext};
+use crate::process::ProcessContext;
 use crate::term::ErlTerm;
 use crate::udp_handle;
 

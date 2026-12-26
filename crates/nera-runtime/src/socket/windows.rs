@@ -77,6 +77,23 @@ fn wait_readable(socket: &impl AsRawSocket) -> io::Result<bool> {
     }
 }
 
+/// One nonblocking accept attempt, serialized with removal like `wait_accept`.
+pub(crate) fn try_accept(handle: SocketHandle) -> io::Result<SocketHandle> {
+    let entry = get_entry(handle).ok_or(io::ErrorKind::NotFound)?;
+    let Socket::Listener(listener) = &entry.socket else {
+        return Err(io::ErrorKind::NotFound.into());
+    };
+    let (stream, _) = {
+        let registry = REGISTRY.read();
+        if registry.get(handle).is_none() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        listener.accept()?
+    };
+    stream.set_nonblocking(false)?;
+    publish_accepted(&entry, stream, handle)?.ok_or_else(|| io::ErrorKind::NotFound.into())
+}
+
 pub(crate) fn accept(
     handle: SocketHandle,
     cancelled: impl Fn() -> bool,

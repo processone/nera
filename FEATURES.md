@@ -409,9 +409,9 @@ functions as compiled Erlang in `erlang/stdlib/maps.erl`.
 | recv/2,3              | ✅      | Receive with finite millisecond timeout, zero polling, or infinity |
 | send/2                | ✅      | Binary, iolist (nested lists/binaries)       |
 | close/1               | ✅      |                                              |
-| connect/3,4           | ✅      | IPv4 only; `Timeout` bounds each attempt, a timeout reports `{error, timeout}` |
+| connect/3,4           | ✅      | IPv4 only; `Timeout` bounds the whole call, queueing, name lookup, every address and the handover, and expiry reports `{error, timeout}`. A connect already under way when it expires cannot be interrupted and finishes in the background; its socket is then closed. The socket is passive until `connect/4` returns, then takes the requested `{active, _}` |
 | controlling_process/2 | ✅      |                                              |
-| accept/2              | ✅      | A finite timeout runs `accept/1` in a helper process; a helper killed between accepting and handing over the socket drops that one connection |
+| accept/2              | ✅      | A connection already queued is taken first, even with timeout 0. Then the listener is polled every 1 to 10 ms until the deadline, so an accepted connection is never dropped at the deadline. `infinity` waits in the reactor. Not available on targets without a nonblocking listener (`{error, enotsup}`) |
 | shutdown/2            | ✅      | `read`, `write` or `read_write`              |
 | unrecv/2              | ✅      | Puts bytes back in front of the unread data  |
 
@@ -434,7 +434,7 @@ functions as compiled Erlang in `erlang/stdlib/maps.erl`.
 
 | Function | Status | Notes |
 |----------|--------|-------|
-| open/1,2, close/1, connect/3, controlling_process/2, recv/2,3, send/2,4 | ✅ | Passive only, IPv4; `{active, true}` and `{active, once}` answer `{error, einval}`. Without an `active` option the socket is passive, not active as on BEAM |
+| open/1,2, close/1, connect/3, controlling_process/2, recv/2,3, send/2,4 | ✅ | Passive only, IPv4; `{active, true}` and `{active, once}` answer `{error, einval}`. Without an `active` option the socket is passive, not active as on BEAM. Sockets are nonblocking and a wait is a retry loop in the calling process (1 ms growing to 10 ms), so an idle `recv` holds no worker, a killed process stops waiting at once, and a datagram can arrive up to 10 ms before the waiter looks for it |
 
 ### inet_db, inet_res, net, zlib
 

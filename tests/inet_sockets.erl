@@ -16,6 +16,7 @@ test() ->
     ok = counters(),
     ok = queued_accept(),
     ok = connect_expiry(),
+    ok = connect_deadline_cleanup(),
     ok = udp_ownership(),
     ok = option_errors(),
     io:format("inet_sockets_ok~n"),
@@ -235,6 +236,27 @@ connect_expiry() ->
         {{error, econnreset}, false} -> ok
     end,
     [ok = gen_tcp:close(C) || C <- Held],
+    ok = gen_tcp:close(L),
+    ok.
+
+%% A connect that gives up at its deadline leaves nothing open: one the kernel
+%% finishes afterwards is closed, so the listener's peer sees EOF. With a zero
+%% deadline the call usually returns before the connect starts, so the
+%% listener may see no connection at all; a connect that finishes first is a
+%% valid result and is closed here.
+connect_deadline_cleanup() ->
+    {ok, L} = gen_tcp:listen(0, [{ip, {127, 0, 0, 1}}, {active, false}, binary]),
+    {ok, Port} = inet:port(L),
+    case gen_tcp:connect({127, 0, 0, 1}, Port, [{active, false}], 0) of
+        {ok, C} -> ok = gen_tcp:close(C);
+        {error, timeout} ->
+            case gen_tcp:accept(L, 500) of
+                {error, timeout} -> ok;
+                {ok, S} ->
+                    {error, closed} = gen_tcp:recv(S, 1, 5000),
+                    ok = gen_tcp:close(S)
+            end
+    end,
     ok = gen_tcp:close(L),
     ok.
 

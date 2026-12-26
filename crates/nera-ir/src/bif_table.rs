@@ -482,7 +482,6 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "file", function: "get_cwd", arity: 0, ffi_symbol: Some("nera_rt_file_get_cwd"), param_names: None, spec: Some("-spec get_cwd() -> {ok, Dir} | {error, enoent} when Dir :: string().") },
     BifEntry { module: "file", function: "write_file", arity: 2, ffi_symbol: Some("nera_rt_file_write_file"), param_names: Some(&["Filename", "Bytes"]), spec: Some("-spec write_file(Filename, Bytes) -> ok | {error, Reason}.") },
     // Sockets: introspection and half-close; erlang/stdlib/inet.erl wraps the nera_inet ones.
-    BifEntry { module: "gen_tcp", function: "connect", arity: 4, ffi_symbol: Some("nera_rt_gen_tcp_connect_4"), param_names: None, spec: Some("-spec connect(Arg1, Arg2, Arg3, Arg4) -> term().") },
     BifEntry { module: "gen_tcp", function: "shutdown", arity: 2, ffi_symbol: Some("nera_rt_gen_tcp_shutdown"), param_names: None, spec: Some("-spec shutdown(Arg1, Arg2) -> term().") },
     BifEntry { module: "gen_tcp", function: "unrecv", arity: 2, ffi_symbol: Some("nera_rt_gen_tcp_unrecv"), param_names: None, spec: Some("-spec unrecv(Arg1, Arg2) -> term().") },
     BifEntry { module: "nera_inet", function: "peername", arity: 1, ffi_symbol: Some("nera_rt_inet_peername"), param_names: None, spec: Some("-spec peername(Arg1) -> term().") },
@@ -500,6 +499,8 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "nera_udp", function: "sockname", arity: 1, ffi_symbol: Some("nera_rt_udp_sockname"), param_names: None, spec: Some("-spec sockname(Arg1) -> term().") },
     BifEntry { module: "nera_udp", function: "peername", arity: 1, ffi_symbol: Some("nera_rt_udp_peername"), param_names: None, spec: Some("-spec peername(Arg1) -> term().") },
     BifEntry { module: "nera_udp", function: "connect", arity: 3, ffi_symbol: Some("nera_rt_udp_connect"), param_names: None, spec: Some("-spec connect(Arg1, Arg2, Arg3) -> term().") },
+    // nera_tcp: nonblocking steps behind the Erlang-level waits of gen_tcp.
+    BifEntry { module: "nera_tcp", function: "try_accept", arity: 1, ffi_symbol: Some("nera_rt_tcp_try_accept"), param_names: None, spec: Some("-spec try_accept(ListenSocket) -> {ok, Socket} | {error, eagain | closed | atom()}.") },
     BifEntry { module: "nera_udp", function: "send", arity: 4, ffi_symbol: Some("nera_rt_udp_send"), param_names: None, spec: Some("-spec send(Arg1, Arg2, Arg3, Arg4) -> term().") },
     BifEntry { module: "nera_udp", function: "recv", arity: 2, ffi_symbol: Some("nera_rt_udp_recv"), param_names: None, spec: Some("-spec recv(Arg1, Arg2) -> term().") },
     // nera_file: native primitives behind erlang/stdlib/file.erl.
