@@ -445,7 +445,11 @@ udp_handoff_races_exit(N) ->
     Handed = gen_udp:controlling_process(S, Target),
     receive {'DOWN', Ref, _, _, _} -> ok end,
     case Handed of
-        ok -> {error, closed} = gen_udp:recv(S, 0, 1000);
+        ok ->
+            %% BEAM answers a receive on a port closed by its owner's exit
+            %% with einval or closed, depending on when it looks.
+            {error, Why} = gen_udp:recv(S, 0, 1000),
+            true = lists:member(Why, [closed, einval]);
         {error, _} -> ok = gen_udp:close(S)
     end,
     udp_handoff_races_exit(N - 1).
