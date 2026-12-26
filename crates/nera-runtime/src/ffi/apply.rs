@@ -376,7 +376,6 @@ pub(super) unsafe fn apply_impl(
         (Some("erlang"), Some("binary_to_existing_atom"), 2) => Some(nera_rt_binary_to_existing_atom(ctx, arg_terms[0], arg_terms[1])),
         (Some("erlang"), Some("is_process_alive"), 1) => Some(nera_rt_is_process_alive(ctx, arg_terms[0])),
         (Some("erlang"), Some("universaltime"), 0) => Some(nera_rt_universaltime(ctx)),
-        (Some("nera_time"), Some("local_offset"), 1) => Some(super::timer::nera_rt_local_utc_offset(ctx, arg_terms[0])),
         (Some("erlang"), Some("system_time"), 1) => Some(nera_rt_system_time_1(ctx, arg_terms[0])),
         (Some("erlang"), Some("monotonic_time"), 0) => Some(nera_rt_monotonic_time(ctx)),
         (Some("erlang"), Some("monotonic_time"), 1) => Some(nera_rt_monotonic_time_1(ctx, arg_terms[0])),

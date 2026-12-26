@@ -149,39 +149,6 @@ pub unsafe extern "C" fn nera_rt_cancel_timer_2(ctx: *mut ProcessContext, ref_te
     if asynchronous || !info { ErlTerm::atom(crate::atom_table::ATOM_OK).0 } else { result }
 }
 
-/// Seconds that local time is ahead of UTC at the given Unix instant, as the
-/// platform's time zone database reports it. Non-Unix targets have no
-/// implementation yet and report UTC.
-#[cfg(unix)]
-fn local_utc_offset_at(unix_seconds: i64) -> i64 {
-    let instant = unix_seconds as libc::time_t;
-    // SAFETY: tm is plain data that localtime_r fills in, and instant outlives the call.
-    unsafe {
-        let mut broken_down: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&instant, &mut broken_down).is_null() {
-            0
-        } else {
-            broken_down.tm_gmtoff as i64
-        }
-    }
-}
-
-#[cfg(not(unix))]
-fn local_utc_offset_at(_unix_seconds: i64) -> i64 {
-    0
-}
-
-/// nera_time:local_offset/1 — the local UTC offset in seconds at a Unix
-/// instant given in whole seconds. The calendar module builds the local-time
-/// conversions on it.
-#[no_mangle]
-pub unsafe extern "C" fn nera_rt_local_utc_offset(ctx: *mut ProcessContext, unix_seconds: u64) -> u64 {
-    match ErlTerm(unix_seconds).as_small_int() {
-        Some(seconds) => ErlTerm::small_int(local_utc_offset_at(seconds)).0,
-        None => raise_badarg(ctx),
-    }
-}
-
 /// erlang:system_time/1 — returns wall-clock time in the specified unit.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_system_time_1(ctx: *mut ProcessContext, unit_term: u64) -> u64 {

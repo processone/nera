@@ -209,7 +209,6 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "erlang", function: "monotonic_time", arity: 0, ffi_symbol: Some("nera_rt_monotonic_time"),   param_names: None, spec: Some("-spec monotonic_time() -> integer().") },
     BifEntry { module: "erlang", function: "monotonic_time", arity: 1, ffi_symbol: Some("nera_rt_monotonic_time_1"), param_names: None, spec: Some("-spec monotonic_time(Unit) -> integer() when Unit :: time_unit().") },
     BifEntry { module: "erlang", function: "universaltime", arity: 0, ffi_symbol: Some("nera_rt_universaltime"), param_names: None, spec: Some("-spec universaltime() -> calendar:datetime().") },
-    BifEntry { module: "nera_time", function: "local_offset", arity: 1, ffi_symbol: Some("nera_rt_local_utc_offset"), param_names: Some(&["UnixSeconds"]), spec: Some("-spec local_offset(UnixSeconds :: integer()) -> integer().") },
     BifEntry { module: "erlang", function: "system_time",    arity: 1, ffi_symbol: Some("nera_rt_system_time_1"),    param_names: None, spec: Some("-spec system_time(Unit) -> integer() when Unit :: time_unit().") },
     BifEntry { module: "erlang", function: "send_after",     arity: 3, ffi_symbol: Some("nera_rt_send_after"),       param_names: Some(&["Time", "Dest", "Msg"]), spec: Some("-spec send_after(Time, Dest, Msg) -> TimerRef when Time :: non_neg_integer().") },
 

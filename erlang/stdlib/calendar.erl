@@ -130,7 +130,7 @@ seconds_to_daystime(Secs) when is_integer(Secs) ->
 
 %% Local time is UTC plus the zone offset in force at that instant, which the
 %% runtime reads from the platform's time zone database.
-local_offset(UnixSecs) -> nera_time:local_offset(UnixSecs).
+local_offset(UnixSecs) -> nera_internal:local_utc_offset(UnixSecs).
 
 universal_time_to_local_time(DateTime) ->
     Unix = universal_time_to_system_time(DateTime),
