@@ -1103,7 +1103,42 @@ pub fn listen_with(
 /// Connect with the blocking pool before switching engines that use Mio
 /// to nonblocking mode.
 pub fn connect(addr: &str, port: u16) -> io::Result<SocketHandle> {
-    let stream = std::net::TcpStream::connect(format!("{addr}:{port}"))?;
+    connect_until(addr, port, None)
+}
+
+/// As [`connect`] within `deadline`: no address is tried once it has passed,
+/// and an attempt gets only the time that is left. A name lookup in progress
+/// cannot be interrupted, so the deadline is checked after it. Expiry is a
+/// `TimedOut` error without an OS code, unlike a connection the system timed
+/// out, which carries `ETIMEDOUT`.
+pub fn connect_until(addr: &str, port: u16, deadline: Option<std::time::Instant>) -> io::Result<SocketHandle> {
+    let expired = || io::Error::new(io::ErrorKind::TimedOut, "connect deadline");
+    let stream = match deadline {
+        None => std::net::TcpStream::connect(format!("{addr}:{port}"))?,
+        Some(deadline) => {
+            use std::net::ToSocketAddrs;
+            let mut last = expired();
+            let mut connected = None;
+            if std::time::Instant::now() >= deadline {
+                return Err(last);
+            }
+            for target in format!("{addr}:{port}").to_socket_addrs()? {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    last = expired();
+                    break;
+                }
+                match std::net::TcpStream::connect_timeout(&target, left) {
+                    Ok(stream) => {
+                        connected = Some(stream);
+                        break;
+                    }
+                    Err(error) => last = error,
+                }
+            }
+            connected.ok_or(last)?
+        }
+    };
     #[cfg(mio_supported)]
     let stream = {
         stream.set_nonblocking(true)?;

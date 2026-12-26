@@ -409,9 +409,9 @@ functions as compiled Erlang in `erlang/stdlib/maps.erl`.
 | recv/2,3              | ✅      | Receive with finite millisecond timeout, zero polling, or infinity |
 | send/2                | ✅      | Binary, iolist (nested lists/binaries)       |
 | close/1               | ✅      |                                              |
-| connect/3,4           | ✅      | IPv4 only; `Timeout` bounds the whole call, queueing, name lookup, every address and the handover, and expiry reports `{error, timeout}`. A connect already under way when it expires cannot be interrupted and finishes in the background; its socket is then closed. The socket is passive until `connect/4` returns, then takes the requested `{active, _}` |
+| connect/3,4           | ✅      | IPv4 only. `Timeout` bounds the whole `connect/4` call: option handling, waiting for a worker, every address and the handover; expiry reports `{error, timeout}`. No attempt starts after the deadline and each one gets only the time left. The system's name lookup cannot be interrupted: the caller stops waiting for it at the deadline and its result is dropped. If the caller exits during the call, the connected socket is closed. `connect/4` applies a requested `{active, _}` once the socket is the caller's; `connect/3` leaves the socket passive |
 | controlling_process/2 | ✅      |                                              |
-| accept/2              | ✅      | A connection already queued is taken first, even with timeout 0. Then the listener is polled every 1 to 10 ms until the deadline, so an accepted connection is never dropped at the deadline. `infinity` waits in the reactor. Not available on targets without a nonblocking listener (`{error, enotsup}`) |
+| accept/2              | ✅      | A connection already queued is taken first, even with timeout 0. Then the listener is polled every 1 to 10 ms until the deadline, and a poll after the deadline takes nothing. `infinity` uses `accept/1`, which waits in the reactor (in the I/O pool on Windows). Not available on targets without a nonblocking listener (`{error, enotsup}`) |
 | shutdown/2            | ✅      | `read`, `write` or `read_write`              |
 | unrecv/2              | ✅      | Puts bytes back in front of the unread data  |
 
@@ -424,7 +424,7 @@ functions as compiled Erlang in `erlang/stdlib/maps.erl`.
 | peername/1, sockname/1 | ✅ | IPv4 tuples; `{error, enotconn}` for a listener's peer |
 | getopts/2   | ✅      | Reads `active`, `packet`, `nodelay`, `keepalive`, `reuseaddr`, `sndbuf`, `recbuf`, `linger`; `mode`, `buffer` and the other options this runtime does not model answer OTP's defaults. `setopts/2` and the listen and connect options apply `nodelay`, `keepalive`, `sndbuf`, `recbuf` and `reuseaddr`, and a refused option is an error. `linger` can be read with `getopts/2` but is not applied. Listeners start with `reuseaddr` on, unlike BEAM, except on Windows, where Nera never enables it because it would let another process take a port in use |
 | getstat/1,2 | ✅      | `recv_oct`, `recv_cnt`, `send_oct`, `send_cnt` are totals of bytes and of operating-system reads and writes, not of `recv` and `send` calls; `recv_max`, `recv_dvi`, `send_max` and `send_pend` are 0. Each total counts what the system delivered or accepted, once, in active and passive mode on every platform; data pushed back with `unrecv` is not counted again, unlike BEAM |
-| getaddr/2, getaddrs/2, gethostbyname/1,2,3 | ✅ | IPv4 only, through the system resolver; `inet6` answers `nxdomain` except for an address literal |
+| getaddr/2, getaddrs/2, gethostbyname/1,2,3 | ✅ | IPv4 only, through the system resolver; `inet6` answers `nxdomain` except for an address literal. The `gethostbyname/3` timeout bounds the caller's wait: at the deadline it returns `{error, timeout}` and the system lookup finishes unseen |
 | parse_address/1 and the strict and IPv4/IPv6 forms, ntoa/1, is_ipv4_address/1, is_ipv6_address/1 | ✅ | Matches OTP, including strict parsing and IPv4 text mapped into IPv6. A zone starting with `0` and digits (`fe80::1%07`) is the scope id in the second word, which `ntoa/1` writes back; any other zone name is accepted and dropped. A zone on an address whose second word is not 0 is `einval` |
 | gethostname/0, getifaddrs/0 | ✅ | `getifaddrs` lists IPv4 addresses on Unix; other platforms answer `{error, enotsup}` |
 | format_error/1, start_timer/1, stop_timer/1, timeout/1, tcp_module/1,2 | ✅ | Timers are real: `start_timer/1` returns a reference that delivers `{timeout, Timer, inet}`, `timeout/1` the time left, `stop_timer/1` cancels and flushes a delivered timeout. `tcp_module` returns `{Module, RemainingOptions}`: an explicit `{tcp_module, M}` or family option wins, else the last `{ip, A}` or `{ifaddr, A}` decides, else the address argument; an IPv6 socket-address map selects `inet6_tcp` |
@@ -434,14 +434,14 @@ functions as compiled Erlang in `erlang/stdlib/maps.erl`.
 
 | Function | Status | Notes |
 |----------|--------|-------|
-| open/1,2, close/1, connect/3, controlling_process/2, recv/2,3, send/2,4 | ✅ | Passive only, IPv4; `{active, true}` and `{active, once}` answer `{error, einval}`. Without an `active` option the socket is passive, not active as on BEAM. Sockets are nonblocking and a wait is a retry loop in the calling process (1 ms growing to 10 ms), so an idle `recv` holds no worker, a killed process stops waiting at once, and a datagram can arrive up to 10 ms before the waiter looks for it |
+| open/1,2, close/1, connect/3, controlling_process/2, recv/2,3, send/2,4 | ✅ | Passive only, IPv4; `{active, true}` and `{active, once}` answer `{error, einval}`. Without an `active` option the socket is passive, not active as on BEAM. Sockets are nonblocking. An idle `recv` or a backpressured `send` parks in one shared readiness thread (Linux and macOS): it holds no worker, runs no timer, wakes when a datagram arrives and stops when the process is killed or the socket is closed. Targets without that thread (Windows) retry every 1 to 10 ms instead |
 
 ### inet_db, inet_res, net, zlib
 
 | Function | Status | Notes |
 |----------|--------|-------|
 | inet_db:add_ns/1, gethostname/0, res_option/1 | ✅ | Settings only; lookups use the system resolver |
-| inet_res:getbyname/2,3 | ✅ | Type `a` only, through the system resolver (BEAM asks DNS and skips `/etc/hosts`) |
+| inet_res:getbyname/2,3 | ✅ | The timeout of `getbyname/3` bounds the caller's wait as for `gethostbyname/3`. Type `a` only, through the system resolver (BEAM asks DNS and skips `/etc/hosts`) |
 | inet_res:nnslookup/5 | ⚠️ | `{error, enotsup}`: Nera has no DNS client |
 | net:getaddrinfo/2 | ✅ | IPv4 stream and datagram results. A numeric service serves both protocols; a name is looked up per protocol in the system's service list and gives only the protocols it has. Named services are not resolved on Windows (`{error, service}`) |
 | zlib:compress/1, gzip/1 | ✅ | |

@@ -78,7 +78,7 @@ platform and scope.
   [coverage report](../COMPATIBILITY.md#otp-coverage--2026-12-25) and the
   [OTP coverage track](PRODUCTION_ROADMAP.md#otp-coverage-track).
 - **`gen_tcp`:** a finite `accept/2` timeout polls every 1 to 10 ms, and a
-  `connect/4` still under way at its deadline finishes in the background.
+  `connect/4` caps each attempt by its deadline, but a name lookup under way at the deadline finishes in the background.
 - **`proc_lib`:** `spawn/2`, `hibernate/3`, `init_fail/2` and `set_label/1` are
   missing.
 - **`application`:** besides `get_env/1`, `get_all_env/1`, `get_key/2`,
@@ -146,7 +146,7 @@ platform and scope.
 - **Sockets, files and resolver:** `gen_udp` is passive and IPv4 only, and
   `inet:port/1` does not accept a UDP socket (use `inet:sockname/1`). Name
   lookup is IPv4 through the system resolver. `file:script/1` does not
-  evaluate. `gen_udp` waits by polling every 1 to 10 ms, not by readiness.
+  evaluate. `gen_udp` waits on a readiness thread on Linux and macOS and by retrying every 1 to 10 ms elsewhere.
 - **Process aliases:** only `monitor(process, Pid, [{alias, demonitor}])`
   for local PIDs is implemented. Finite `gen_server` calls, including `call/2`,
   drop standard replies sent after revocation. This does not suppress messages

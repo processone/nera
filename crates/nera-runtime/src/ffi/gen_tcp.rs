@@ -456,6 +456,34 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_connect(
     port_term: u64,
     opts_term: u64,
 ) -> u64 {
+    connect_within(ctx, addr_term, port_term, opts_term, None)
+}
+
+/// `nera_tcp:connect(Address, Port, Options, RemainingMs)`: as connect/3 within
+/// the time left. Queued work that starts after the deadline connects to
+/// nothing, and each address attempt is capped by the time left.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_tcp_connect_until(
+    ctx: *mut ProcessContext,
+    addr_term: u64,
+    port_term: u64,
+    opts_term: u64,
+    remaining_term: u64,
+) -> u64 {
+    let Some(ms) = ErlTerm(remaining_term).as_small_int().and_then(|ms| u64::try_from(ms).ok()) else {
+        return raise_badarg(ctx);
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+    connect_within(ctx, addr_term, port_term, opts_term, Some(deadline))
+}
+
+unsafe fn connect_within(
+    ctx: *mut ProcessContext,
+    addr_term: u64,
+    port_term: u64,
+    opts_term: u64,
+    deadline: Option<std::time::Instant>,
+) -> u64 {
     let Some(port) = tcp_port(ErlTerm(port_term)) else {
         return raise_badarg(ctx);
     };
@@ -469,13 +497,18 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_connect(
     let SocketOptions { packet: packet_mode, kernel, .. } = parse_socket_opts(ErlTerm(opts_term));
 
     submit_io_and_wait(ctx, Box::new(move || {
-        let opened = crate::socket::connect(&addr_str, port).and_then(|handle| {
+        let opened = crate::socket::connect_until(&addr_str, port, deadline).and_then(|handle| {
             crate::socket::set_kernel_options(handle, &kernel).inspect_err(|_| {
                 crate::socket::remove(handle);
             })?;
             Ok(handle)
         });
-        socket_opened(opened, self_pid, packet_mode)
+        match opened {
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut && e.raw_os_error().is_none() => {
+                crate::process::IoResult::Value(crate::io_value::IoValue::error("timeout"))
+            }
+            opened => socket_opened(opened, self_pid, packet_mode),
+        }
     }))
 }
 

@@ -194,7 +194,8 @@ gethostbyname(Name, Family) ->
         {error, _} = Error -> Error
     end.
 
-gethostbyname(Name, Family, _Timeout) -> gethostbyname(Name, Family).
+gethostbyname(Name, Family, Timeout) ->
+    nera_wait:within(Timeout, fun() -> gethostbyname(Name, Family) end).
 
 hostent_name(Name) when is_atom(Name) -> atom_to_list(Name);
 hostent_name(Name) -> Name.

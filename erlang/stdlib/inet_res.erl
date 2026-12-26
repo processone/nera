@@ -12,7 +12,8 @@ getbyname(Name, Type) when is_atom(Type) ->
 getbyname(_Name, _Type) ->
     erlang:error(badarg).
 
-getbyname(Name, Type, _Timeout) -> getbyname(Name, Type).
+getbyname(Name, Type, Timeout) ->
+    nera_wait:within(Timeout, fun() -> getbyname(Name, Type) end).
 
 %% Sending a query to a chosen nameserver needs the DNS wire protocol.
 nnslookup(_Name, _Class, _Type, _Nameservers, _Timeout) ->
