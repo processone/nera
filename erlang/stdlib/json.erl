@@ -1,11 +1,13 @@
 %% Project-owned JSON decoder with the results, callbacks and error reasons of
-%% OTP's json:decode/1,3. No OTP implementation is vendored. Encoding is not
-%% provided.
+%% OTP's json:decode/1,3. No OTP implementation is vendored. The encoder
+%% returns iodata and takes the same Encoder callback as OTP.
 %%
 %% Nesting lives in an explicit stack, so input depth never grows the call
 %% stack.
 -module(json).
 -export([decode/1, decode/3]).
+-export([encode/1, encode/2, encode_value/2, encode_atom/2, encode_list/2,
+         encode_key_value_list/2]).
 
 -record(decoders, {
     array_start = fun(_) -> [] end,
@@ -318,3 +320,55 @@ float_value(Binary, Token, Acc, Stack, D) ->
     catch
         _:_ -> error({unexpected_sequence, Token})
     end.
+
+%% ---- Encoding -------------------------------------------------------------
+
+encode(Term) -> encode(Term, fun encode_value/2).
+
+encode(Term, Encoder) when is_function(Encoder, 2) -> Encoder(Term, Encoder).
+
+%% The default encoder: Encode is called again for every nested value.
+encode_value(Value, _Encode) when is_integer(Value) -> integer_to_binary(Value);
+encode_value(Value, _Encode) when is_float(Value) -> float_to_binary(Value, [short]);
+encode_value(Value, Encode) when is_atom(Value) -> encode_atom(Value, Encode);
+encode_value(Value, _Encode) when is_binary(Value) -> escape_string(Value);
+encode_value(Value, Encode) when is_list(Value) -> encode_list(Value, Encode);
+encode_value(Value, Encode) when is_map(Value) ->
+    encode_key_value_list(maps:to_list(Value), Encode);
+encode_value(Value, _Encode) -> erlang:error({unsupported_type, Value}).
+
+encode_atom(null, _Encode) -> <<"null">>;
+encode_atom(true, _Encode) -> <<"true">>;
+encode_atom(false, _Encode) -> <<"false">>;
+encode_atom(Atom, _Encode) -> escape_string(atom_to_binary(Atom, utf8)).
+
+encode_list(List, Encode) when is_list(List) ->
+    [$[ | join_items([Encode(Item, Encode) || Item <- List], $,)] ++ [$]].
+
+encode_key_value_list(List, Encode) when is_list(List) ->
+    Pairs = [[encode_key(K), $:, Encode(V, Encode)] || {K, V} <- List],
+    [${ | join_items(Pairs, $,)] ++ [$}].
+
+encode_key(Key) when is_binary(Key) -> escape_string(Key);
+encode_key(Key) when is_atom(Key) -> escape_string(atom_to_binary(Key, utf8));
+encode_key(Key) when is_integer(Key) -> escape_string(integer_to_binary(Key));
+encode_key(Key) when is_float(Key) -> escape_string(float_to_binary(Key, [short])).
+
+join_items([], _) -> [];
+join_items([H | T], Sep) -> [H | [[Sep, X] || X <- T]].
+
+%% Quote, backslash and control characters are escaped; other characters,
+%% non-ASCII included, stay as UTF-8.
+escape_string(Bin) -> [$", escape_chars(Bin), $"].
+
+escape_chars(<<>>) -> [];
+escape_chars(<<$", T/binary>>) -> ["\\\"" | escape_chars(T)];
+escape_chars(<<$\\, T/binary>>) -> ["\\\\" | escape_chars(T)];
+escape_chars(<<$\n, T/binary>>) -> ["\\n" | escape_chars(T)];
+escape_chars(<<$\r, T/binary>>) -> ["\\r" | escape_chars(T)];
+escape_chars(<<$\t, T/binary>>) -> ["\\t" | escape_chars(T)];
+escape_chars(<<$\b, T/binary>>) -> ["\\b" | escape_chars(T)];
+escape_chars(<<$\f, T/binary>>) -> ["\\f" | escape_chars(T)];
+escape_chars(<<C, T/binary>>) when C < 32 ->
+    [io_lib:format("\\u~4.16.0B", [C]) | escape_chars(T)];
+escape_chars(<<C, T/binary>>) -> [C | escape_chars(T)].

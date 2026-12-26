@@ -1153,6 +1153,46 @@ fn publish_embedded_runtime(staging: tempfile::NamedTempFile, path: PathBuf) -> 
     Some(path)
 }
 
+/// Keeps the stdlib modules a program can reach and drops the rest, so build
+/// time and binary size follow what the program uses. Reachability is lexical:
+/// a module is kept when its name appears as a word anywhere in an already
+/// kept source, which also covers dynamic `apply(Mod, ...)` with a literal
+/// atom. Names built at run time or hidden in an `-include`d header are not
+/// seen, so programs that load stdlib modules that way must name them.
+fn prune_unreachable_stdlib(user_sources: &[SourceInput], stdlib: Vec<SourceInput>) -> Vec<SourceInput> {
+    fn words(text: &str) -> impl Iterator<Item = &str> {
+        text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| !w.is_empty())
+    }
+    let texts: Vec<Option<String>> = stdlib.iter().map(|m| m.read_source().ok()).collect();
+    let index: HashMap<String, usize> = stdlib.iter().enumerate().map(|(i, m)| (m.module_name(), i)).collect();
+    let mut keep = vec![false; stdlib.len()];
+    let mut pending: Vec<usize> = Vec::new();
+    let visit = |text: &str, keep: &mut Vec<bool>, pending: &mut Vec<usize>| {
+        for w in words(text) {
+            if let Some(&i) = index.get(w) {
+                if !keep[i] {
+                    keep[i] = true;
+                    pending.push(i);
+                }
+            }
+        }
+    };
+    for m in user_sources {
+        match m.read_source() {
+            Ok(text) => visit(&text, &mut keep, &mut pending),
+            // An unreadable user file fails later with its own error; keep everything until then.
+            Err(_) => return stdlib,
+        }
+    }
+    while let Some(i) = pending.pop() {
+        match &texts[i] {
+            Some(text) => visit(text, &mut keep, &mut pending),
+            None => return stdlib,
+        }
+    }
+    stdlib.into_iter().zip(keep).filter_map(|(m, k)| k.then_some(m)).collect()
+}
+
 /// Find the stdlib directory containing built-in Erlang modules (e.g. lists.erl).
 ///
 /// Search strategy (mirrors `Linker::find_runtime_lib()`):
@@ -1398,6 +1438,7 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
                     to_prepend.push(SourceInput::File(sf));
                 }
             }
+            let mut to_prepend = prune_unreachable_stdlib(&sources, to_prepend);
             to_prepend.extend(sources);
             sources = to_prepend;
         } else {
@@ -1419,6 +1460,7 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
                     });
                 }
             }
+            let mut to_prepend = prune_unreachable_stdlib(&sources, to_prepend);
             to_prepend.extend(sources);
             sources = to_prepend;
         }
@@ -1942,6 +1984,22 @@ fn compile(opts: &BuildOpts) -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
+    // Stdlib pruning keeps build time and binary size tied to what a program
+    // uses: only modules named from user code, transitively, stay.
+    #[test]
+    fn prune_keeps_modules_reachable_by_name_only() {
+        use super::{prune_unreachable_stdlib, SourceInput};
+        let emb = |name: &str, source: &'static str| SourceInput::Embedded { name: name.to_string(), source };
+        let user = [emb("app", "-module(app).\nrun() -> a:f().")];
+        let stdlib = vec![
+            emb("a", "-module(a).\nf() -> b:g()."),
+            emb("b", "-module(b).\ng() -> ok."),
+            emb("c", "-module(c).\nh() -> ok."),
+        ];
+        let kept: Vec<String> = prune_unreachable_stdlib(&user, stdlib).iter().map(|m| m.module_name()).collect();
+        assert_eq!(kept, vec!["a".to_string(), "b".to_string()]);
+    }
+
     use super::*;
     use std::fs;
 

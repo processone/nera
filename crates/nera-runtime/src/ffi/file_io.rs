@@ -1,4 +1,4 @@
-//! File I/O operations: read_file, write_file, list_dir.
+//! File I/O operations: read_file, write_file, list_dir, get_cwd.
 
 #![allow(unused_unsafe)]
 
@@ -112,4 +112,31 @@ pub unsafe extern "C" fn nera_rt_file_list_dir(
             Err(e) => IoResult::Err(e),
         }
     }))
+}
+
+/// file:get_cwd() -> {ok, Dir} | {error, enoent}
+///
+/// The working directory as a character list. Reading it is a single cheap
+/// call, so it runs on the calling scheduler instead of the I/O pool.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_file_get_cwd(ctx: *mut ProcessContext) -> u64 {
+    let ok = ErlTerm::atom(crate::atom_table::ATOM_OK);
+    match std::env::current_dir() {
+        Ok(dir) => {
+            let points: Vec<_> = dir
+                .to_string_lossy()
+                .chars()
+                .map(|c| ErlTerm::small_int(c as i64))
+                .collect();
+            with_ctx_heap(ctx, |heap| {
+                let chars = heap.alloc_list_from_slice(&points);
+                heap.alloc_tuple(&[ok, chars]).0
+            })
+        }
+        Err(_) => {
+            let reason = ErlTerm::atom(crate::atom_table::global_atom_table().intern("enoent"));
+            let error = ErlTerm::atom(crate::atom_table::global_atom_table().intern("error"));
+            with_ctx_heap(ctx, |heap| heap.alloc_tuple(&[error, reason]).0)
+        }
+    }
 }

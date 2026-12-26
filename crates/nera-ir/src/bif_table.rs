@@ -46,6 +46,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "math", function: "exp", arity: 1, ffi_symbol: Some("nera_rt_math_exp"), param_names: Some(&["X"]), spec: Some("-spec exp(X :: number()) -> float().") },
     BifEntry { module: "math", function: "log", arity: 1, ffi_symbol: Some("nera_rt_math_log"), param_names: Some(&["X"]), spec: Some("-spec log(X :: number()) -> float().") },
     BifEntry { module: "math", function: "log10", arity: 1, ffi_symbol: Some("nera_rt_math_log10"), param_names: Some(&["X"]), spec: Some("-spec log10(X :: number()) -> float().") },
+    BifEntry { module: "math", function: "log2", arity: 1, ffi_symbol: Some("nera_rt_math_log2"), param_names: Some(&["X"]), spec: Some("-spec log2(X :: number()) -> float().") },
     BifEntry { module: "math", function: "pow", arity: 2, ffi_symbol: Some("nera_rt_math_pow"), param_names: Some(&["X", "Y"]), spec: Some("-spec pow(X :: number(), Y :: number()) -> float().") },
     BifEntry { module: "erlang", function: "round", arity: 1, ffi_symbol: Some("nera_rt_round"), param_names: None, spec: Some("-spec round(Number) -> integer().") },
     BifEntry { module: "erlang", function: "trunc", arity: 1, ffi_symbol: Some("nera_rt_trunc"), param_names: None, spec: Some("-spec trunc(Number) -> integer().") },
@@ -379,6 +380,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "binary", function: "split", arity: 3, ffi_symbol: Some("nera_rt_binary_split_3"), param_names: Some(&["Subject", "Pattern", "Options"]), spec: Some("-spec split(Subject, Pattern, Options) -> Parts when Parts :: [binary()].") },
     BifEntry { module: "binary", function: "part",  arity: 3, ffi_symbol: Some("nera_rt_binary_part"),    param_names: Some(&["Subject", "Start", "Length"]), spec: Some("-spec part(Subject, Start, Length) -> binary().") },
     BifEntry { module: "string", function: "lowercase", arity: 1, ffi_symbol: Some("nera_rt_string_lowercase"), param_names: Some(&["String"]), spec: Some("-spec lowercase(String) -> unicode:chardata().") },
+    BifEntry { module: "string", function: "uppercase", arity: 1, ffi_symbol: Some("nera_rt_string_uppercase"), param_names: Some(&["String"]), spec: Some("-spec uppercase(String) -> unicode:chardata().") },
     BifEntry { module: "string", function: "slice", arity: 3, ffi_symbol: Some("nera_rt_string_slice"), param_names: Some(&["String", "Start", "Length"]), spec: Some("-spec slice(String, Start, Length) -> unicode:chardata().") },
     BifEntry { module: "string", function: "trim", arity: 3, ffi_symbol: Some("nera_rt_string_trim"), param_names: Some(&["String", "Direction", "Characters"]), spec: Some("-spec trim(String, Direction, Characters) -> unicode:chardata().") },
     BifEntry { module: "binary", function: "first", arity: 1, ffi_symbol: Some("nera_rt_binary_first"), param_names: Some(&["Subject"]), spec: Some("-spec first(Subject) -> byte().") },
@@ -477,6 +479,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     // -------------------------------------------------------------------------
     BifEntry { module: "file", function: "read_file",  arity: 1, ffi_symbol: Some("nera_rt_file_read_file"),  param_names: None, spec: Some("-spec read_file(Filename) -> {ok, Binary} | {error, Reason}.") },
     BifEntry { module: "file", function: "list_dir",   arity: 1, ffi_symbol: Some("nera_rt_file_list_dir"),   param_names: Some(&["Dir"]), spec: Some("-spec list_dir(Dir) -> {ok, Filenames} | {error, Reason}.") },
+    BifEntry { module: "file", function: "get_cwd", arity: 0, ffi_symbol: Some("nera_rt_file_get_cwd"), param_names: None, spec: Some("-spec get_cwd() -> {ok, Dir} | {error, enoent} when Dir :: string().") },
     BifEntry { module: "file", function: "write_file", arity: 2, ffi_symbol: Some("nera_rt_file_write_file"), param_names: Some(&["Filename", "Bytes"]), spec: Some("-spec write_file(Filename, Bytes) -> ok | {error, Reason}.") },
 
     // -------------------------------------------------------------------------

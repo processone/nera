@@ -1,6 +1,7 @@
 %% Project-owned RFC 3986 URI operations. No OTP or Cowlib source is vendored.
 -module(uri_string).
 -export([parse/1, normalize/1, recompose/1, resolve/3]).
+-export([dissect_query/1, normalize/2, percent_decode/1, quote/1]).
 
 parse(U) when is_binary(U); is_list(U) ->
     try parse_chars(chars(U), is_binary(U)) catch throw:E -> E end.
@@ -224,3 +225,70 @@ inherit([],_,M) -> M;
 inherit([K|T],B,M) -> case maps:find(K,B) of error->inherit(T,B,M); {ok,V}->inherit(T,B,M#{K=>V}) end.
 clean_path(M) -> Old=maps:get(path,M),M#{path=>like(dots(chars(Old),[]),Old)}.
 directory(P) -> case split_at($/,lists:reverse(P)) of {_,none}->[]; {_,T}->lists:reverse([$/|T]) end.
+
+%% normalize(Uri, [return_map]) gives the normalized components as a map.
+normalize(U, []) -> normalize(U);
+normalize(U, [return_map]) -> try normalize_map(to_map(U)) catch throw:E -> E end.
+
+%% Every byte except the unreserved A-Z a-z 0-9 - . _ ~ becomes %HH, so the
+%% result of a list (codepoints) or binary input is plain ASCII.
+quote(S) when is_binary(S); is_list(S) ->
+    Out = quote_all(unicode:characters_to_binary(S)),
+    case is_binary(S) of
+        true -> list_to_binary(Out);
+        false -> Out
+    end.
+
+quote_all(<<>>) -> [];
+quote_all(<<C, T/binary>>) ->
+    case unreserved(C) of
+        true -> [C | quote_all(T)];
+        false -> percent_bytes([C]) ++ quote_all(T)
+    end.
+
+%% %HH becomes its byte; text decodes back to characters for a list input.
+%% A % that is not followed by two characters stays as it is.
+percent_decode(S) when is_binary(S); is_list(S) ->
+    try decode_bytes(unicode:characters_to_binary(S)) of
+        Bytes when is_binary(S) -> Bytes;
+        Bytes -> unicode:characters_to_list(Bytes)
+    catch throw:E -> E end.
+
+dissect_query(S) when is_binary(S); is_list(S) ->
+    Bin = is_binary(S),
+    Text = case Bin of
+               true -> S;
+               false -> unicode:characters_to_binary(S)
+           end,
+    try [query_pair(P, Bin) || P <- binary:split(Text, <<"&">>, [global]), Text =/= <<>>]
+    catch throw:{error, invalid_percent_encoding, Frag} ->
+              {error, invalid_percent_encoding, case Bin of
+                                                    true -> Frag;
+                                                    false -> unicode:characters_to_list(Frag)
+                                                end}
+    end.
+
+query_pair(Pair, Bin) ->
+    case binary:split(Pair, <<"=">>) of
+        [K, V] -> {query_text(K, Bin), query_text(V, Bin)};
+        [K] -> {query_text(K, Bin), true}
+    end.
+
+query_text(Bin0, AsBinary) ->
+    Spaced = << <<(case C of $+ -> $\s; _ -> C end)>> || <<C>> <= Bin0 >>,
+    Decoded = decode_bytes(Spaced),
+    case AsBinary of
+        true -> Decoded;
+        false -> unicode:characters_to_list(Decoded)
+    end.
+
+decode_bytes(<<>>) -> <<>>;
+decode_bytes(<<$%, A, B, T/binary>> = All) ->
+    case {hex(A), hex(B)} of
+        {bad, _} -> throw({error, invalid_percent_encoding, binary:part(All, 0, 3)});
+        {_, bad} -> throw({error, invalid_percent_encoding, binary:part(All, 0, 3)});
+        {X, Y} -> Rest = decode_bytes(T), <<(X * 16 + Y), Rest/binary>>
+    end;
+decode_bytes(<<C, T/binary>>) ->
+    Rest = decode_bytes(T),
+    <<C, Rest/binary>>.
