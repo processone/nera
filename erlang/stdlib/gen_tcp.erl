@@ -58,64 +58,81 @@ connect(Address, Port, Options, Timeout) when is_integer(Timeout), Timeout >= 0 
     Parent = self(),
     Ref = make_ref(),
     {Active, Passive} = split_active(Options),
-    {Helper, Monitor} = spawn_monitor(fun() ->
-        connect_helper(Parent, Ref, Address, Port, Passive, Deadline)
+    Helper = spawn(fun() ->
+        receive {Ref, {reply, Alias}} ->
+            run_helper(Alias, Parent, Ref, Address, Port, Passive, Deadline)
+        end
     end),
+    %% The helper answers through an alias that demonitor revokes: a reply
+    %% sent after the caller stopped waiting is dropped, so giving up never
+    %% waits for the helper to be scheduled or to exit.
+    Alias = erlang:monitor(process, Helper, [{alias, demonitor}]),
+    Helper ! {Ref, {reply, Alias}},
     receive
         {Ref, {ok, Socket}} ->
-            case erlang:monotonic_time(millisecond) >= Deadline of
+            case expired(Deadline) of
                 true ->
                     Helper ! {Ref, abort},
-                    abandon(Helper, Monitor, Ref),
+                    give_up(Helper, Alias),
                     {error, timeout};
                 false ->
                     Helper ! {Ref, go},
                     receive
                         {Ref, handed} ->
-                            demonitor(Monitor, [flush]),
-                            case erlang:monotonic_time(millisecond) >= Deadline of
+                            demonitor(Alias, [flush]),
+                            case expired(Deadline) of
                                 true -> gen_tcp:close(Socket), {error, timeout};
                                 false -> set_active(Socket, Active)
                             end;
                         {Ref, {error, _} = Error} ->
-                            demonitor(Monitor, [flush]),
+                            demonitor(Alias, [flush]),
                             Error;
-                        {'DOWN', Monitor, process, Helper, _} ->
+                        {'DOWN', Alias, process, Helper, _} ->
                             gen_tcp:close(Socket),
-                            {error, closed}
-                    after max(0, Deadline - erlang:monotonic_time(millisecond)) ->
+                            case expired(Deadline) of
+                                true -> {error, timeout};
+                                false -> {error, closed}
+                            end
+                    after left(Deadline) ->
                         %% The caller holds the socket term, so whoever owns
                         %% the socket after the helper is gone, closing it
                         %% leaves nothing owned and unreachable.
-                        exit(Helper, kill),
-                        abandon(Helper, Monitor, Ref),
+                        give_up(Helper, Alias),
                         gen_tcp:close(Socket),
                         {error, timeout}
                     end
             end;
         {Ref, {raised, Class, Reason}} ->
-            demonitor(Monitor, [flush]),
+            demonitor(Alias, [flush]),
             erlang:raise(Class, Reason, []);
         {Ref, {error, _} = Error} ->
-            demonitor(Monitor, [flush]),
+            demonitor(Alias, [flush]),
             Error;
-        {'DOWN', Monitor, process, Helper, _} ->
-            {error, closed}
-    after max(0, Deadline - erlang:monotonic_time(millisecond)) ->
-        exit(Helper, kill),
-        abandon(Helper, Monitor, Ref),
+        {'DOWN', Alias, process, Helper, _} ->
+            case expired(Deadline) of
+                true -> {error, timeout};
+                false -> {error, closed}
+            end
+    after left(Deadline) ->
+        give_up(Helper, Alias),
         {error, timeout}
     end;
 connect(_Address, _Port, _Options, _Timeout) ->
     erlang:error(badarg).
 
-%% Waits for the helper to be gone, which orders every message it sent before
-%% the DOWN, then drops them.
-abandon(Helper, Monitor, Ref) ->
-    receive {'DOWN', Monitor, process, Helper, _} -> ok end,
-    flush_connect(Ref).
+expired(Deadline) -> erlang:monotonic_time(millisecond) >= Deadline.
+
+left(Deadline) -> max(0, Deadline - erlang:monotonic_time(millisecond)).
+
+%% Revokes the helper's reply address and stops it; nothing is joined.
+give_up(Helper, Alias) ->
+    demonitor(Alias, [flush]),
+    exit(Helper, kill).
 
 connect_helper(Parent, Ref, Address, Port, Options, Deadline) ->
+    run_helper(Parent, Parent, Ref, Address, Port, Options, Deadline).
+
+run_helper(Reply, Parent, Ref, Address, Port, Options, Deadline) ->
     Caller = erlang:monitor(process, Parent),
     Left = max(0, Deadline - erlang:monotonic_time(millisecond)),
     Result = try nera_tcp:connect(Address, Port, Options, Left)
@@ -123,12 +140,13 @@ connect_helper(Parent, Ref, Address, Port, Options, Deadline) ->
              end,
     case Result of
         {ok, Socket} ->
-            Parent ! {Ref, {ok, Socket}},
+            Reply ! {Ref, {ok, Socket}},
             receive
                 {Ref, go} ->
+                    hold(),
                     case erlang:monotonic_time(millisecond) >= Deadline of
                         true -> gen_tcp:close(Socket);
-                        false -> hand_over(Socket, Parent, Ref)
+                        false -> hand_over(Reply, Socket, Parent, Ref)
                     end;
                 {Ref, abort} ->
                     gen_tcp:close(Socket);
@@ -136,25 +154,32 @@ connect_helper(Parent, Ref, Address, Port, Options, Deadline) ->
                     gen_tcp:close(Socket)
             end;
         Other ->
-            Parent ! {Ref, Other}
+            Reply ! {Ref, Other}
     end.
 
-hand_over(Socket, Parent, Ref) ->
+%% A fixture that registers the name nera_tcp_connect_gate holds the helper
+%% between taking go and handing the socket over, until it sends release.
+hold() ->
+    case whereis(nera_tcp_connect_gate) of
+        undefined -> ok;
+        Gate ->
+            Gate ! {held, self()},
+            receive release -> ok end
+    end.
+
+hand_over(Reply, Socket, Parent, Ref) ->
     case gen_tcp:controlling_process(Socket, Parent) of
         ok ->
             %% A caller that exited before the transfer was swept already;
             %% close what it can no longer own.
             case is_process_alive(Parent) of
-                true -> Parent ! {Ref, handed};
+                true -> Reply ! {Ref, handed};
                 false -> gen_tcp:close(Socket)
             end;
         {error, _} = Error ->
             gen_tcp:close(Socket),
-            Parent ! {Ref, Error}
+            Reply ! {Ref, Error}
     end.
-
-flush_connect(Ref) ->
-    receive {Ref, _} -> flush_connect(Ref) after 0 -> ok end.
 
 split_active(Options) when is_list(Options) ->
     Actives = [A || {active, A} <- Options],

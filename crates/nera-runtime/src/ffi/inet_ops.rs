@@ -140,8 +140,27 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_unrecv(ctx: *mut ProcessContext, sock: 
 /// `nera_inet:resolve(Name)` -> `{ok, [Ip]} | {error, nxdomain}`, IPv4 only.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_inet_resolve(ctx: *mut ProcessContext, name: u64) -> u64 {
+    resolve(ctx, name, None)
+}
+
+/// `nera_inet:resolve(Name, RemainingMs)`: as `resolve/1`, but a request that
+/// reaches a worker after the time has run out answers `{error, timeout}`
+/// without starting the system lookup. A lookup already running is not
+/// interrupted.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_inet_resolve_within(ctx: *mut ProcessContext, name: u64, remaining: u64) -> u64 {
+    let Some(ms) = ErlTerm(remaining).as_small_int().and_then(|ms| u64::try_from(ms).ok()) else {
+        return raise_badarg(ctx);
+    };
+    resolve(ctx, name, Some(std::time::Instant::now() + std::time::Duration::from_millis(ms)))
+}
+
+unsafe fn resolve(ctx: *mut ProcessContext, name: u64, deadline: Option<std::time::Instant>) -> u64 {
     let Some(name) = term_to_string(ErlTerm(name)) else { return raise_badarg(ctx) };
     submit_io_and_wait(ctx, Box::new(move || {
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            return IoResult::Value(IoValue::error("timeout"));
+        }
         let found = (name.as_str(), 0).to_socket_addrs().map(|addrs| {
             let mut ips: Vec<Ipv4Addr> = addrs
                 .filter_map(|a| match a.ip() {

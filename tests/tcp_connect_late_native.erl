@@ -16,6 +16,7 @@ test() ->
     ok = caller_exits_before_go(L, Port),
     ok = go_after_deadline(L, Port),
     ok = go_in_time(L, Port),
+    ok = public_timeout_while_helper_held(L, Port),
     ok = gen_tcp:close(L),
     io:format("tcp_connect_late_native_ok~n").
 
@@ -68,3 +69,27 @@ go_in_time(L, Port) ->
     ok = gen_tcp:close(Socket),
     {error, closed} = gen_tcp:recv(Peer, 0, 2000),
     ok = gen_tcp:close(Peer).
+
+%% connect/4 itself, with the helper held after it took go: the caller must
+%% return timeout at its deadline without waiting for the helper, leave no
+%% reply behind, and leave the connection closed for the peer.
+public_timeout_while_helper_held(L, Port) ->
+    true = register(nera_tcp_connect_gate, self()),
+    Test = self(),
+    Caller = spawn(fun() ->
+        Started = erlang:monotonic_time(millisecond),
+        Result = gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {active, false}], 300),
+        Elapsed = erlang:monotonic_time(millisecond) - Started,
+        Stale = receive Message -> {stale, Message} after 100 -> none end,
+        Test ! {done, Result, Elapsed, Stale}
+    end),
+    Helper = receive {held, H} -> H after 2000 -> exit(helper_not_held) end,
+    receive
+        {done, {error, timeout}, Elapsed, none} when Elapsed >= 280, Elapsed < 1000 -> ok;
+        {done, Other, Elapsed2, Stale2} -> exit({caller_returned, Other, Elapsed2, Stale2})
+    after 3000 -> exit(caller_did_not_return)
+    end,
+    Helper ! release,
+    ok = peer_closed(L),
+    true = unregister(nera_tcp_connect_gate),
+    ok.

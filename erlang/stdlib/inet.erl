@@ -179,7 +179,11 @@ resolve_name(Name, Family) ->
         {ok, Ip} when Family =:= inet, tuple_size(Ip) =:= 4 -> {ok, [Ip]};
         {ok, Ip} when Family =:= inet6, tuple_size(Ip) =:= 8 -> {ok, [Ip]};
         {ok, _} -> {error, nxdomain};
-        {error, _} when Family =:= inet -> nera_inet:resolve(Name);
+        {error, _} when Family =:= inet ->
+            case get(nera_resolve_deadline) of
+                undefined -> nera_inet:resolve(Name);
+                Deadline -> nera_inet:resolve(Name, max(0, Deadline - erlang:monotonic_time(millisecond)))
+            end;
         {error, _} -> {error, nxdomain}
     end.
 
@@ -194,8 +198,13 @@ gethostbyname(Name, Family) ->
         {error, _} = Error -> Error
     end.
 
+%% The deadline is kept in the helper's own process dictionary, where the
+%% resolver call finds it and hands the time left to the worker.
 gethostbyname(Name, Family, Timeout) ->
-    nera_wait:within(Timeout, fun() -> gethostbyname(Name, Family) end).
+    nera_wait:within(Timeout, fun(Deadline) ->
+        _ = Deadline =/= infinity andalso put(nera_resolve_deadline, Deadline),
+        gethostbyname(Name, Family)
+    end).
 
 hostent_name(Name) when is_atom(Name) -> atom_to_list(Name);
 hostent_name(Name) -> Name.
