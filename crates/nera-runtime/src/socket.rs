@@ -165,6 +165,7 @@ impl SocketStats {
 /// Counts bytes taken from the OS by a reader that has no entry in hand; the
 /// socket may already be gone. Bytes served from the retained buffer were
 /// counted when they were first read.
+#[cfg(mio_supported)]
 pub(crate) fn count_received(handle: SocketHandle, n: usize) {
     if let Some(entry) = get_entry(handle) {
         entry.stats.received(n);
@@ -834,6 +835,7 @@ pub(crate) fn get_stream_entry(stream_handle: SocketHandle) -> io::Result<(Arc<S
     }
 }
 
+#[cfg(not(windows))]
 pub(crate) fn get_stream(stream_handle: SocketHandle) -> io::Result<Arc<TcpStream>> {
     let entry = get_entry(stream_handle)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not a stream"))?;

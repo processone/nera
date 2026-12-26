@@ -588,12 +588,12 @@ mod sys {
     }
 
     pub(super) fn poll(wake: &WakeRx, probes: &mut [(u64, Probe)], timeout: Option<Duration>, woken: &mut bool) -> std::io::Result<()> {
-        let mut fds = vec![WSAPOLLFD { fd: wake.0.as_raw_socket() as usize, events: POLLRDNORM as i16, revents: 0 }];
+        let mut fds = vec![WSAPOLLFD { fd: wake.0.as_raw_socket() as usize, events: POLLRDNORM, revents: 0 }];
         for (_, p) in probes.iter() {
             let mut events = 0;
             if p.want_read { events |= POLLRDNORM; }
             if p.want_write { events |= POLLWRNORM; }
-            fds.push(WSAPOLLFD { fd: p.socket.socket.as_raw_socket() as usize, events: events as i16, revents: 0 });
+            fds.push(WSAPOLLFD { fd: p.socket.socket.as_raw_socket() as usize, events, revents: 0 });
         }
         let ms = timeout.map_or(-1, |t| t.as_millis().min(i32::MAX as u128 - 1) as i32 + 1);
         let ready = unsafe { WSAPoll(fds.as_mut_ptr(), fds.len() as u32, ms) };
@@ -604,10 +604,10 @@ mod sys {
             return Ok(());
         }
         *woken = fds[0].revents != 0;
-        let failed = (POLLERR | POLLHUP | POLLNVAL) as i16;
+        let failed = POLLERR | POLLHUP | POLLNVAL;
         for ((_, p), fd) in probes.iter_mut().zip(&fds[1..]) {
-            p.can_read = p.want_read && fd.revents & (POLLRDNORM as i16 | failed) != 0;
-            p.can_write = p.want_write && fd.revents & (POLLWRNORM as i16 | failed) != 0;
+            p.can_read = p.want_read && fd.revents & (POLLRDNORM | failed) != 0;
+            p.can_write = p.want_write && fd.revents & (POLLWRNORM | failed) != 0;
         }
         Ok(())
     }
@@ -1337,7 +1337,7 @@ mod tests {
 
     // Startup-state contract of the one-use pipe, on a private instance so
     // it neither takes nor depends on the runtime's own prepared pair.
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos")))]
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos"))))]
     #[test]
     fn the_prepared_pipe_is_taken_once_and_never_recreated() {
         let prepared = sys::Prepared::new();
@@ -1353,7 +1353,7 @@ mod tests {
         prepared.prepare(|| panic!("created after a take"));
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos")))]
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos"))))]
     #[test]
     fn a_failed_preparation_fails_the_pipe_take_and_is_not_retried() {
         let prepared = sys::Prepared::new();
@@ -1365,7 +1365,7 @@ mod tests {
 
     // Concurrent takes see exactly one pair; no interleaving can find the
     // slot empty and unprepared between the take and its terminal mark.
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos")))]
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos"))))]
     #[test]
     fn concurrent_takes_get_one_pair_and_creation_never_reruns() {
         for _ in 0..200 {
