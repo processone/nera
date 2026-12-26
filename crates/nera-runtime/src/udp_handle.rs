@@ -67,17 +67,21 @@ pub(crate) fn transfer(
     Ok(())
 }
 
-/// The pids whose exit sweeps have reached the registry lock, so a test can wait
-/// for the sweep to be contending before it lets a hand-over finish.
-#[cfg(test)]
-static SWEEP_REACHED: Mutex<Vec<ProcessId>> = Mutex::new(Vec::new());
-
 pub(crate) fn close_all_for_pid(pid: ProcessId) {
-    #[cfg(test)]
-    {
-        SWEEP_REACHED.lock().push(pid);
-    }
-    SOCKETS.lock().retain(|_, entry| *entry.owner.lock() != pid);
+    sweep(pid, || {});
+}
+
+/// `on_contended` runs when the registry lock is already held, so a test can
+/// observe the sweep waiting on a hand-over instead of guessing with a delay.
+fn sweep(pid: ProcessId, on_contended: impl FnOnce()) {
+    let mut sockets = match SOCKETS.try_lock() {
+        Some(sockets) => sockets,
+        None => {
+            on_contended();
+            SOCKETS.lock()
+        }
+    };
+    sockets.retain(|_, entry| *entry.owner.lock() != pid);
 }
 
 #[cfg(test)]
@@ -118,22 +122,27 @@ mod tests {
     // Intent: when the target's exit cleanup reaches the registry while a
     // hand-over is deciding, the cleanup waits for the assignment and then
     // closes the socket, so a dead process never keeps one. The liveness check
-    // waits until the sweep has started (bounded), so a transfer that released
-    // the lock before assigning would let the sweep pass and leave the socket open.
+    // returns only after the sweep has found the lock held (bounded wait); a
+    // transfer that released the lock before assigning would let the sweep pass
+    // without contending and the wait would fail.
     #[test]
     fn exit_sweep_during_transfer_closes_the_new_socket() {
+        use std::sync::atomic::{AtomicBool, Ordering};
         let (a, b) = (ProcessId::new(7_301), ProcessId::new(7_302));
         let handle = register(UdpSocket::bind("127.0.0.1:0").unwrap(), a);
+        let contended = Arc::new(AtomicBool::new(false));
         let mut sweeper = None;
         let result = transfer(handle, a, b, || {
-            sweeper = Some(std::thread::spawn(move || close_all_for_pid(b)));
+            let seen = contended.clone();
+            sweeper = Some(std::thread::spawn(move || {
+                sweep(b, || seen.store(true, Ordering::SeqCst))
+            }));
             let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while !SWEEP_REACHED.lock().contains(&b) {
-                assert!(std::time::Instant::now() < limit, "the sweep never started");
+            while !contended.load(Ordering::SeqCst) {
+                assert!(std::time::Instant::now() < limit, "the sweep never met the held lock");
                 std::thread::yield_now();
             }
-            // The sweep has begun; the lock it needs is still ours.
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            assert!(!sweeper.as_ref().unwrap().is_finished());
             true
         });
         sweeper.unwrap().join().unwrap();

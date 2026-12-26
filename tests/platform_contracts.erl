@@ -2,8 +2,9 @@
 %% EXPECT: platform_contracts_ok
 %% Behavior that differs by platform, kept in one small module so the Windows
 %% smoke job runs it too: a positional write on an append-mode file, and named
-%% services. Native only: BEAM answers enoname for a service error and appends
-%% on every platform.
+%% services. Native only: these assert Nera's own contracts (positional writes
+%% on append-mode files, per-protocol service lookup, enotsup where the platform
+%% cannot honour the call), not results shared with BEAM.
 -module(platform_contracts).
 -export([test/0]).
 
