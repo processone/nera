@@ -458,7 +458,8 @@ mod tests {
         submit(&channel, handle, second, true, None);
         until("second error", || outcome(second).is_some());
         assert_eq!(outcome(second).as_deref(), Some("error"));
-        assert_eq!(channel.held.load(Ordering::Acquire), 0);
+        // The count is published after the waiters are woken.
+        until("no held waits", || channel.held.load(Ordering::Acquire) == 0);
         crate::udp_handle::close(handle);
     }
 
