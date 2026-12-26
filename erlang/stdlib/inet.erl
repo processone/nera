@@ -204,16 +204,30 @@ format_error(exbadseq) -> "bad command sequence";
 format_error(system_limit) -> "a system limit was hit, probably not enough ports";
 format_error(Tag) -> file:format_error(Tag).
 
-%% A timer is false for infinity, else the deadline in monotonic
-%% milliseconds, which is all start_timer/timeout/stop_timer share.
+%% As in OTP, a finite timer is a timer reference that delivers
+%% {timeout, Timer, inet} to the caller; infinity is false. timeout/1 is the
+%% time left, read from the runtime's timer wheel.
 start_timer(infinity) -> false;
-start_timer(Timeout) -> erlang:monotonic_time(millisecond) + Timeout.
+start_timer(Timeout) -> erlang:start_timer(Timeout, self(), inet).
 
 timeout(false) -> infinity;
-timeout(Deadline) -> max(0, Deadline - erlang:monotonic_time(millisecond)).
+timeout(Timer) ->
+    case nera_internal:read_timer(Timer) of
+        false -> 0;
+        Left -> Left
+    end.
 
+%% Returns the time that was left, or false when the timer had already fired;
+%% a delivered timeout is removed from the mailbox so it cannot reach a later
+%% receive.
 stop_timer(false) -> false;
-stop_timer(Deadline) -> timeout(Deadline).
+stop_timer(Timer) ->
+    case erlang:cancel_timer(Timer) of
+        false ->
+            receive {timeout, Timer, _} -> false after 0 -> false end;
+        Left ->
+            Left
+    end.
 
 %% tcp_module(Options, Address) -> {Module, RemainingOptions}. The family
 %% options and {tcp_module, M} are consumed. An explicit choice wins: the last

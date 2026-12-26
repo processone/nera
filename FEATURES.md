@@ -427,7 +427,7 @@ functions as compiled Erlang in `erlang/stdlib/maps.erl`.
 | getaddr/2, getaddrs/2, gethostbyname/1,2,3 | ✅ | IPv4 only, through the system resolver; `inet6` answers `nxdomain` except for an address literal |
 | parse_address/1 and the strict and IPv4/IPv6 forms, ntoa/1, is_ipv4_address/1, is_ipv6_address/1 | ✅ | Matches OTP, including strict parsing and IPv4 text mapped into IPv6. A zone starting with `0` and digits (`fe80::1%07`) is the scope id in the second word, which `ntoa/1` writes back; any other zone name is accepted and dropped. A zone on an address whose second word is not 0 is `einval` |
 | gethostname/0, getifaddrs/0 | ✅ | `getifaddrs` lists IPv4 addresses on Unix; other platforms answer `{error, enotsup}` |
-| format_error/1, start_timer/1, stop_timer/1, timeout/1, tcp_module/1,2 | ✅ | Returns `{Module, RemainingOptions}`: an explicit `{tcp_module, M}` or family option wins, else the last `{ip, A}` or `{ifaddr, A}` decides, else the address argument; an IPv6 socket-address map selects `inet6_tcp` |
+| format_error/1, start_timer/1, stop_timer/1, timeout/1, tcp_module/1,2 | ✅ | Timers are real: `start_timer/1` returns a reference that delivers `{timeout, Timer, inet}`, `timeout/1` the time left, `stop_timer/1` cancels and flushes a delivered timeout. `tcp_module` returns `{Module, RemainingOptions}`: an explicit `{tcp_module, M}` or family option wins, else the last `{ip, A}` or `{ifaddr, A}` decides, else the address argument; an IPv6 socket-address map selects `inet6_tcp` |
 | getfd/1     | ⚠️      | `{error, enotsup}`: sockets have no file descriptor to give |
 
 ### gen_udp module

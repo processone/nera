@@ -103,7 +103,19 @@ timers() ->
     Timer = inet:start_timer(60000),
     Left = inet:timeout(Timer),
     true = is_integer(Left) andalso Left > 0 andalso Left =< 60000,
-    _ = inet:stop_timer(Timer),
+    Cancelled = inet:stop_timer(Timer),
+    true = is_integer(Cancelled) andalso Cancelled > 0 andalso Cancelled =< 60000,
+    0 = inet:timeout(Timer),
+    %% a delivered timeout is flushed by stop_timer; a stopped one never arrives
+    Fired = inet:start_timer(0),
+    receive after 50 -> ok end,
+    false = inet:stop_timer(Fired),
+    receive {timeout, Fired, inet} -> exit(timeout_not_flushed) after 0 -> ok end,
+    Second = inet:start_timer(10),
+    true = is_integer(inet:stop_timer(Second)),
+    receive {timeout, Second, inet} -> exit(stopped_timer_fired) after 100 -> ok end,
+    Delivered = inet:start_timer(10),
+    {timeout, Delivered, inet} = receive {timeout, Delivered, inet} = M -> M after 2000 -> exit(no_timeout) end,
     ok.
 
 misc() ->
