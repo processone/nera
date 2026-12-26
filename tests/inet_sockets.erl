@@ -267,6 +267,7 @@ udp_ownership() ->
     ok = gen_udp:close(A),
     ok = gen_udp:close(B),
     ok = udp_owner_exit(),
+    ok = udp_idle_waiters(),
     ok = udp_handoff_races_exit(100).
 
 %% A socket handed to a process closes when that process exits.
@@ -279,6 +280,45 @@ udp_owner_exit() ->
     Owner ! stop,
     receive {'DOWN', Ref, _, _, _} -> ok end,
     {error, closed} = gen_udp:recv(S, 0, 1000),
+    ok.
+
+%% Many idle infinite receives hold no worker: file and timed socket calls
+%% still answer, and killing the waiters closes their sockets, owner-exit
+%% cleanup included. A waiting process is killed while inside recv.
+udp_idle_waiters() ->
+    Parent = self(),
+    Waiters = [begin
+        {ok, S} = gen_udp:open(0, [binary, {ip, {127, 0, 0, 1}}, {active, false}]),
+        {ok, {_, Port}} = inet:sockname(S),
+        Pid = spawn(fun() ->
+            Parent ! {ready, self()},
+            gen_udp:recv(S, 0, infinity)
+        end),
+        ok = gen_udp:controlling_process(S, Pid),
+        {Pid, S, Port}
+    end || _ <- lists:seq(1, 80)],
+    [receive {ready, Pid} -> ok after 5000 -> exit(no_waiter) end || {Pid, _, _} <- Waiters],
+    {ok, Probe} = gen_udp:open(0, [binary, {ip, {127, 0, 0, 1}}, {active, false}]),
+    {error, timeout} = gen_udp:recv(Probe, 0, 50),
+    ok = file:write_file("udp_idle_probe.dat", <<"x">>),
+    {ok, <<"x">>} = file:read_file("udp_idle_probe.dat"),
+    ok = file:delete("udp_idle_probe.dat"),
+    {Pid1, S1, Port1} = hd(Waiters),
+    ok = gen_udp:send(Probe, {127, 0, 0, 1}, Port1, <<"ping">>),
+    Ref = erlang:monitor(process, Pid1),
+    receive {'DOWN', Ref, _, _, _} -> ok after 2000 -> exit(waiter_kept_waiting) end,
+    [begin
+         R = erlang:monitor(process, Pid),
+         exit(Pid, kill),
+         receive {'DOWN', R, _, _, _} -> ok after 2000 -> exit(not_killed) end
+     end || {Pid, _, _} <- tl(Waiters)],
+    %% the killed waiters' sockets are gone: their ports can be bound again
+    [begin
+         {ok, Again} = gen_udp:open(Port, [binary, {ip, {127, 0, 0, 1}}, {active, false}]),
+         ok = gen_udp:close(Again)
+     end || {_, _, Port} <- tl(Waiters)],
+    _ = S1,
+    ok = gen_udp:close(Probe),
     ok.
 
 %% Options asked for at listen time and with setopts take effect, and a socket

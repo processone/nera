@@ -1,13 +1,14 @@
 //! Native primitives behind `gen_udp`, called by `erlang/stdlib/gen_udp.erl`.
 //!
-//! The Erlang layer owns option parsing and result shapes. Receiving polls in
-//! short slices so a socket closed by another process ends the wait.
+//! The Erlang layer owns option parsing, result shapes and every wait. A
+//! socket is nonblocking, so receive and send answer at once and never hold a
+//! scheduler or pool thread; the caller retries from Erlang, where a killed
+//! process or a closed socket ends the wait.
 
 #![allow(unused_unsafe)]
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::time::{Duration, Instant};
 
 use super::helpers::*;
 use crate::io_value::IoValue;
@@ -17,9 +18,6 @@ use crate::udp_handle;
 
 /// The largest payload a UDP datagram carries.
 const MAX_DATAGRAM: usize = 65_535;
-
-/// How long one blocking read lasts before the socket is checked for close.
-const POLL_SLICE: Duration = Duration::from_millis(50);
 
 unsafe fn reply(ctx: *mut ProcessContext, value: IoValue) -> u64 {
     with_ctx_heap(ctx, |heap| value.into_term(heap).0)
@@ -50,6 +48,7 @@ pub unsafe extern "C" fn nera_rt_udp_open(ctx: *mut ProcessContext, ip: u64, por
     let owner = (*ctx).pid;
     reply(ctx, IoValue::from_result(
         std::net::UdpSocket::bind(SocketAddr::from((ip, port)))
+            .and_then(|socket| socket.set_nonblocking(true).map(|()| socket))
             .map(|socket| IoValue::ok(IoValue::Int(udp_handle::register(socket, owner) as i64))),
     ))
 }
@@ -147,51 +146,40 @@ pub unsafe extern "C" fn nera_rt_udp_send(ctx: *mut ProcessContext, handle: u64,
             None => entry.socket.send(&bytes),
         })
         .map(|_| IoValue::ok_atom());
-    reply(ctx, IoValue::from_result(result))
+    match result {
+        Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => reply(ctx, IoValue::error("eagain")),
+        result => reply(ctx, IoValue::from_result(result)),
+    }
 }
 
-/// `nera_udp:recv(Handle, Length, TimeoutMs)` -> `{ok, {Ip, Port, Data}}`,
-/// `{error, timeout}` or `{error, closed}`. A negative timeout waits forever.
-/// `Length` 0 takes a whole datagram; a longer datagram is cut to `Length`.
-/// The receive buffer never exceeds the largest UDP payload, whatever `Length`.
+/// `nera_udp:recv(Handle, Length)` -> `{ok, {Ip, Port, Data}}`, `{error, eagain}`
+/// when no datagram is queued, or `{error, closed}`. `Length` 0 takes a whole
+/// datagram; a longer datagram is cut to `Length`. The receive buffer never
+/// exceeds the largest UDP payload, whatever `Length`.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_udp_recv(ctx: *mut ProcessContext, handle: u64, length: u64, timeout: u64) -> u64 {
-    let (Some(handle), Some(length), Some(timeout)) = (
+pub unsafe extern "C" fn nera_rt_udp_recv(ctx: *mut ProcessContext, handle: u64, length: u64) -> u64 {
+    let (Some(handle), Some(length)) = (
         handle_arg(handle),
         ErlTerm(length).as_small_int().and_then(|n| usize::try_from(n).ok()),
-        ErlTerm(timeout).as_small_int(),
     ) else {
         return raise_badarg(ctx);
     };
-    let deadline = u64::try_from(timeout).ok().map(|ms| Instant::now() + Duration::from_millis(ms));
-    submit_io_and_wait(ctx, Box::new(move || {
-        let mut buffer = vec![0u8; MAX_DATAGRAM];
-        loop {
-            let Some(entry) = udp_handle::get(handle) else {
-                return IoResult::Value(IoValue::error("closed"));
-            };
-            let slice = deadline
-                .map_or(POLL_SLICE, |at| at.saturating_duration_since(Instant::now()).min(POLL_SLICE))
-                .max(Duration::from_millis(1));
-            if entry.socket.set_read_timeout(Some(slice)).is_err() {
-                return IoResult::Value(IoValue::error("closed"));
+    let Some(entry) = udp_handle::get(handle) else {
+        return reply(ctx, IoValue::error("closed"));
+    };
+    let mut buffer = vec![0u8; MAX_DATAGRAM];
+    loop {
+        return match entry.socket.recv_from(&mut buffer) {
+            Ok((n, from)) => {
+                let IpAddr::V4(ip) = from.ip() else { continue };
+                reply(ctx, IoValue::ok(IoValue::Tuple(vec![
+                    ip_value(ip),
+                    IoValue::Int(i64::from(from.port())),
+                    IoValue::Bytes(buffer[..if length == 0 { n } else { n.min(length) }].to_vec()),
+                ])))
             }
-            match entry.socket.recv_from(&mut buffer) {
-                Ok((n, from)) => {
-                    let IpAddr::V4(ip) = from.ip() else { continue };
-                    return IoResult::Value(IoValue::ok(IoValue::Tuple(vec![
-                        ip_value(ip),
-                        IoValue::Int(i64::from(from.port())),
-                        IoValue::Bytes(buffer[..if length == 0 { n } else { n.min(length) }].to_vec()),
-                    ])));
-                }
-                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
-                    if deadline.is_some_and(|at| Instant::now() >= at) {
-                        return IoResult::Value(IoValue::error("timeout"));
-                    }
-                }
-                Err(e) => return IoResult::Value(IoValue::from_error(&e)),
-            }
-        }
-    }))
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => reply(ctx, IoValue::error("eagain")),
+            Err(e) => reply(ctx, IoValue::from_error(&e)),
+        };
+    }
 }

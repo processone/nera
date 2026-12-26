@@ -52,14 +52,37 @@ connect({udp_socket, Handle, _}, Host, Port) ->
 
 recv(Socket, Length) -> recv(Socket, Length, infinity).
 
+%% The native receive answers at once, so waiting happens here: a process that
+%% is killed stops waiting, a socket closed by another process ends the wait,
+%% and no scheduler or pool thread is held while the socket is idle. The
+%% retry interval grows from 1 ms to POLL_MAX_MS to bound the idle wake-ups.
+-define(POLL_MAX_MS, 10).
+
 recv({udp_socket, Handle, Mode}, Length, Timeout) when is_integer(Length), Length >= 0 ->
-    Wait = case Timeout of
-        infinity -> -1;
-        Ms when is_integer(Ms), Ms >= 0 -> Ms
+    Deadline = case Timeout of
+        infinity -> infinity;
+        Ms when is_integer(Ms), Ms >= 0 -> erlang:monotonic_time(millisecond) + Ms
     end,
-    case nera_udp:recv(Handle, Length, Wait) of
+    case recv_until(Handle, Length, Deadline, 1) of
         {ok, {Ip, Port, Data}} -> {ok, {Ip, Port, packet(Mode, Data)}};
         {error, _} = Error -> Error
+    end.
+
+recv_until(Handle, Length, Deadline, Pause) ->
+    case nera_udp:recv(Handle, Length) of
+        {error, eagain} ->
+            Left = case Deadline of
+                infinity -> infinity;
+                _ -> Deadline - erlang:monotonic_time(millisecond)
+            end,
+            if
+                Left =/= infinity, Left =< 0 -> {error, timeout};
+                true ->
+                    Wait = if Left =:= infinity -> Pause; true -> min(Pause, Left) end,
+                    receive after Wait -> ok end,
+                    recv_until(Handle, Length, Deadline, min(Pause * 2, ?POLL_MAX_MS))
+            end;
+        Other -> Other
     end.
 
 packet(binary, Data) -> Data;
@@ -74,5 +97,12 @@ send(Socket, Host, Port, Packet) ->
         {error, _} = Error -> Error
     end.
 
-send_to({udp_socket, Handle, _}, Ip, Port, Packet) ->
-    nera_udp:send(Handle, Ip, Port, Packet).
+%% A full send buffer is retried like an idle receive, so it never blocks a
+%% scheduler thread.
+send_to({udp_socket, Handle, _} = Socket, Ip, Port, Packet) ->
+    case nera_udp:send(Handle, Ip, Port, Packet) of
+        {error, eagain} ->
+            receive after 1 -> ok end,
+            send_to(Socket, Ip, Port, Packet);
+        Other -> Other
+    end.

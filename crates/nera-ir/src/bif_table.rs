@@ -501,7 +501,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "nera_udp", function: "peername", arity: 1, ffi_symbol: Some("nera_rt_udp_peername"), param_names: None, spec: Some("-spec peername(Arg1) -> term().") },
     BifEntry { module: "nera_udp", function: "connect", arity: 3, ffi_symbol: Some("nera_rt_udp_connect"), param_names: None, spec: Some("-spec connect(Arg1, Arg2, Arg3) -> term().") },
     BifEntry { module: "nera_udp", function: "send", arity: 4, ffi_symbol: Some("nera_rt_udp_send"), param_names: None, spec: Some("-spec send(Arg1, Arg2, Arg3, Arg4) -> term().") },
-    BifEntry { module: "nera_udp", function: "recv", arity: 3, ffi_symbol: Some("nera_rt_udp_recv"), param_names: None, spec: Some("-spec recv(Arg1, Arg2, Arg3) -> term().") },
+    BifEntry { module: "nera_udp", function: "recv", arity: 2, ffi_symbol: Some("nera_rt_udp_recv"), param_names: None, spec: Some("-spec recv(Arg1, Arg2) -> term().") },
     // nera_file: native primitives behind erlang/stdlib/file.erl.
     BifEntry { module: "nera_file", function: "open", arity: 2, ffi_symbol: Some("nera_rt_file_open"), param_names: None, spec: Some("-spec open(Arg1, Arg2) -> term().") },
     BifEntry { module: "nera_file", function: "close", arity: 1, ffi_symbol: Some("nera_rt_file_close"), param_names: None, spec: Some("-spec close(Arg1) -> term().") },
