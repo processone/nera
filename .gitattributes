@@ -3,5 +3,7 @@ docs/baselines/**/*.patch whitespace=-blank-at-eol
 
 /scripts/dist.sh text eol=lf
 
+CHANGELOG.md merge=union
+
 # This fixture compares an escaped physical newline with a literal LF.
 /tests/escape_sequences.erl text eol=lf
