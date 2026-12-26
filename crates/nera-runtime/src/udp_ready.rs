@@ -9,9 +9,9 @@
 //! socket that is already ready when its wait is registered (or whose edge
 //! arrived between a failed try and the registration) is seen at once.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::UdpSocket;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -31,15 +31,16 @@ struct Waiter {
     pid: ProcessId,
     write: bool,
     deadline: Option<Instant>,
-    /// Cleared by `submit` when the thread could not be woken to see this
-    /// wait: the caller was told it failed, so the thread must drop it.
-    live: Arc<AtomicBool>,
+    /// Names this wait in `PARKED`; the thread acts on the waiter only while
+    /// that entry still carries this id.
+    id: u64,
 }
 
 enum Command {
     Wait { handle: u64, waiter: Waiter },
-    Cancel(ProcessId),
-    Closed(u64),
+    /// Nothing to apply: the thread drops waiters that were completed or
+    /// cancelled elsewhere at the start of every turn, and this starts one.
+    Sweep,
 }
 
 struct Channel {
@@ -55,9 +56,14 @@ type SendWake = fn(&UdpSocket) -> std::io::Result<()>;
 /// The shared thread, or why it could not start. A failed start is answered
 /// to every wait as an error rather than as readiness.
 static CHANNEL: OnceLock<Result<Channel, ()>> = OnceLock::new();
-/// Processes with a wait that the thread has not yet completed or dropped:
-/// exits of any other process queue nothing here.
-static PARKED: LazyLock<Mutex<HashSet<ProcessId>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+/// Each parked process with its wait's id and socket. Whoever removes the
+/// entry owns the wait's single outcome: the thread when it completes the
+/// wait, a closer or a cancelling exit directly, or `submit` when the thread
+/// could not be told. A stale waiter in the thread can then never act on a
+/// later wait of the same process, and close and cancel do not depend on the
+/// thread being reachable. Exits of processes with no entry queue nothing.
+static PARKED: LazyLock<Mutex<HashMap<ProcessId, (u64, u64)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static NEXT_WAIT: AtomicU64 = AtomicU64::new(1);
 #[cfg(test)]
 static CANCELS_SENT: AtomicUsize = AtomicUsize::new(0);
 #[cfg(test)]
@@ -120,28 +126,67 @@ pub(crate) fn wait(handle: u64, pid: ProcessId, write: bool, deadline: Option<In
 }
 
 fn submit(channel: &Channel, handle: u64, pid: ProcessId, write: bool, deadline: Option<Instant>) -> Result<(), ()> {
-    PARKED.lock().insert(pid);
-    let live = Arc::new(AtomicBool::new(true));
-    let waiter = Waiter { pid, write, deadline, live: Arc::clone(&live) };
-    notify(channel, Command::Wait { handle, waiter }).inspect_err(|()| {
-        live.store(false, Ordering::Release);
-        PARKED.lock().remove(&pid);
-    })
+    let id = NEXT_WAIT.fetch_add(1, Ordering::Relaxed);
+    PARKED.lock().insert(pid, (id, handle));
+    let waiter = Waiter { pid, write, deadline, id };
+    match notify(channel, Command::Wait { handle, waiter }) {
+        Ok(()) => Ok(()),
+        // Unless the thread already took the wait and is publishing its
+        // outcome, in which case the caller is parked on that outcome.
+        Err(()) if claim(pid, id) => Err(()),
+        Err(()) => Ok(()),
+    }
+}
+
+/// Takes the outcome of `pid`'s wait `id`; false when someone else has it.
+fn claim(pid: ProcessId, id: u64) -> bool {
+    let mut parked = PARKED.lock();
+    if parked.get(&pid).is_some_and(|(parked_id, _)| *parked_id == id) {
+        parked.remove(&pid);
+        true
+    } else {
+        false
+    }
 }
 
 /// Drops the wait of an exited process, if it has one.
 pub(crate) fn cancel_for_pid(pid: ProcessId) {
-    if let (true, Ok(channel)) = (PARKED.lock().contains(&pid), channel()) {
+    cancel_waits(CHANNEL.get().and_then(|c| c.as_ref().ok()), pid);
+}
+
+fn cancel_waits(channel: Option<&Channel>, pid: ProcessId) {
+    if PARKED.lock().remove(&pid).is_some() {
         #[cfg(test)]
         CANCELS_SENT.fetch_add(1, Ordering::SeqCst);
-        let _ = notify(channel, Command::Cancel(pid));
+        // The thread drops its copy at its next turn; a failed nudge only
+        // delays that, as the wait can no longer complete.
+        if let Some(channel) = channel {
+            let _ = notify(channel, Command::Sweep);
+        }
     }
 }
 
 /// Wakes the waiters of a socket that was closed.
 pub(crate) fn closed(handle: u64) {
-    if let Some(Ok(channel)) = CHANNEL.get() {
-        let _ = notify(channel, Command::Closed(handle));
+    close_waits(CHANNEL.get().and_then(|c| c.as_ref().ok()), handle);
+}
+
+fn close_waits(channel: Option<&Channel>, handle: u64) {
+    let hit: Vec<ProcessId> = {
+        let mut parked = PARKED.lock();
+        let hit: Vec<_> = parked.iter().filter(|(_, (_, h))| *h == handle).map(|(pid, _)| *pid).collect();
+        for pid in &hit {
+            parked.remove(pid);
+        }
+        hit
+    };
+    // A poll already blocked on this socket cannot be reached if the wake
+    // fails, so the waiters are answered here rather than by the thread.
+    for pid in hit {
+        publish(pid, "closed");
+    }
+    if let Some(channel) = channel {
+        let _ = notify(channel, Command::Sweep);
     }
 }
 
@@ -150,11 +195,13 @@ pub(crate) fn waiting() -> usize {
     CHANNEL.get().and_then(|c| c.as_ref().ok()).map_or(0, |c| c.held.load(Ordering::Acquire))
 }
 
-fn wake(pid: ProcessId, outcome: &str) {
-    // A process whose wait was failed or cancelled is not parked here.
-    if !PARKED.lock().remove(&pid) {
-        return;
+fn wake(waiter: &Waiter, outcome: &str) {
+    if claim(waiter.pid, waiter.id) {
+        publish(waiter.pid, outcome);
     }
+}
+
+fn publish(pid: ProcessId, outcome: &str) {
     #[cfg(test)]
     OUTCOMES.lock().push((pid, outcome.to_string()));
     crate::io_pool::wake_process_with_result(pid, IoResult::Value(IoValue::atom(outcome)));
@@ -171,22 +218,8 @@ struct Probe {
 
 fn apply(command: Command, watches: &mut HashMap<u64, Vec<Waiter>>) {
     match command {
-        Command::Wait { handle, waiter } => {
-            if waiter.live.load(Ordering::Acquire) {
-                watches.entry(handle).or_default().push(waiter);
-            }
-        }
-        Command::Cancel(pid) => {
-            for waiters in watches.values_mut() {
-                waiters.retain(|w| w.pid != pid);
-            }
-            PARKED.lock().remove(&pid);
-        }
-        Command::Closed(handle) => {
-            for w in watches.remove(&handle).unwrap_or_default() {
-                wake(w.pid, "closed");
-            }
-        }
+        Command::Wait { handle, waiter } => watches.entry(handle).or_default().push(waiter),
+        Command::Sweep => {}
     }
 }
 
@@ -196,6 +229,12 @@ fn run(wake_socket: UdpSocket, rx: Receiver<Command>, poll: PollFn, held: Arc<At
         for _ in 0..COMMANDS_PER_TURN {
             let Ok(command) = rx.try_recv() else { break };
             apply(command, &mut watches);
+        }
+        {
+            let parked = PARKED.lock();
+            for waiters in watches.values_mut() {
+                waiters.retain(|w| parked.get(&w.pid).is_some_and(|(id, _)| *id == w.id));
+            }
         }
 
         let mut probes: Vec<(u64, Probe)> = Vec::new();
@@ -210,7 +249,7 @@ fn run(wake_socket: UdpSocket, rx: Receiver<Command>, poll: PollFn, held: Arc<At
                 })),
                 None => {
                     for w in waiters.drain(..) {
-                        wake(w.pid, "closed");
+                        wake(&w, "closed");
                     }
                 }
             }
@@ -230,7 +269,7 @@ fn run(wake_socket: UdpSocket, rx: Receiver<Command>, poll: PollFn, held: Arc<At
             // is ended with an error instead of parking with no source.
             for waiters in watches.values_mut() {
                 for w in waiters.drain(..) {
-                    wake(w.pid, "error");
+                    wake(&w, "error");
                 }
             }
             watches.clear();
@@ -263,7 +302,7 @@ fn run(wake_socket: UdpSocket, rx: Receiver<Command>, poll: PollFn, held: Arc<At
                 .partition(|w| w.deadline.is_some_and(|d| d <= now));
             *waiters = rest;
             for w in expired {
-                wake(w.pid, "timeout");
+                wake(&w, "timeout");
             }
         }
         for (handle, probe) in &probes {
@@ -272,7 +311,7 @@ fn run(wake_socket: UdpSocket, rx: Receiver<Command>, poll: PollFn, held: Arc<At
                 .partition(|w| if w.write { probe.can_write } else { probe.can_read });
             *waiters = rest;
             for w in ready {
-                wake(w.pid, "ready");
+                wake(&w, "ready");
             }
         }
         watches.retain(|_, waiters| !waiters.is_empty());
@@ -354,6 +393,7 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
     /// The readiness thread and its tables are process-wide.
@@ -555,47 +595,182 @@ mod tests {
         let channel = Channel { tx, wake, held: Arc::new(AtomicUsize::new(0)), send_wake };
         let pid = ProcessId::new(9171);
         assert!(submit(&channel, 1, pid, false, None).is_err());
-        assert!(!PARKED.lock().contains(&pid));
+        assert!(!PARKED.lock().contains_key(&pid));
     }
 
     static ARMED: AtomicBool = AtomicBool::new(false);
     static RELEASE: AtomicBool = AtomicBool::new(false);
+    static FAIL_SEND: AtomicBool = AtomicBool::new(false);
+    static POLLS: AtomicUsize = AtomicUsize::new(0);
 
-    /// A poll that is blocked, as an idle one is, until released.
+    /// A poll that is blocked, as an idle one is, until released; after the
+    /// release it fails, which parks the thread on its command queue.
     fn blocked_poll(_: &UdpSocket, _: &mut [(u64, Probe)], _: Option<Duration>, _: &mut bool) -> std::io::Result<()> {
+        POLLS.fetch_add(1, Ordering::SeqCst);
         ARMED.store(true, Ordering::SeqCst);
         while !RELEASE.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(1));
         }
-        Ok(())
-    }
-
-    fn failing_send(_: &UdpSocket) -> std::io::Result<()> {
         Err(std::io::Error::from_raw_os_error(9))
     }
 
+    fn switchable_send(wake: &UdpSocket) -> std::io::Result<()> {
+        if FAIL_SEND.load(Ordering::SeqCst) {
+            return Err(std::io::Error::from_raw_os_error(9));
+        }
+        send_wake(wake)
+    }
+
+    /// A readiness thread whose first poll is blocked and armed.
+    struct Blocked {
+        channel: Option<Channel>,
+        thread_refs: Arc<AtomicUsize>,
+    }
+
+    impl Blocked {
+        fn start() -> Self {
+            reset();
+            ARMED.store(false, Ordering::SeqCst);
+            RELEASE.store(false, Ordering::SeqCst);
+            FAIL_SEND.store(false, Ordering::SeqCst);
+            POLLS.store(0, Ordering::SeqCst);
+            let channel = start_with(blocked_poll, switchable_send).unwrap();
+            until("poll armed", || ARMED.load(Ordering::SeqCst));
+            Blocked { thread_refs: Arc::clone(&channel.held), channel: Some(channel) }
+        }
+
+        fn channel(&self) -> &Channel {
+            self.channel.as_ref().unwrap()
+        }
+
+        /// Releases the poll, waits for the thread to process what was
+        /// queued (its second poll follows the command that ends the first
+        /// turn), checks it holds nothing, and waits for it to exit.
+        fn finish(mut self) {
+            RELEASE.store(true, Ordering::SeqCst);
+            until("queued commands processed", || POLLS.load(Ordering::SeqCst) >= 2);
+            assert_eq!(self.channel().held.load(Ordering::Acquire), 0);
+            self.channel = None;
+            until("thread ended", || Arc::strong_count(&self.thread_refs) == 1);
+        }
+    }
+
+    impl Drop for Blocked {
+        // A failed assertion still lets the thread end.
+        fn drop(&mut self) {
+            RELEASE.store(true, Ordering::SeqCst);
+        }
+    }
+
     // A wake that cannot be sent while the thread is blocked in poll cannot be
-    // made up later by shortening future polls: the wait fails, and the
+    // made up later by shortening future polls: the new wait fails, and the
     // thread drops the command it finds afterwards instead of waking a
     // process that was told the wait failed.
     #[test]
     fn failed_wake_on_a_blocked_poll_fails_the_wait_and_drops_it() {
         let _serial = SERIAL.lock();
-        reset();
-        ARMED.store(false, Ordering::SeqCst);
-        RELEASE.store(false, Ordering::SeqCst);
-        let channel = start_with(blocked_poll, failing_send).unwrap();
-        until("poll armed", || ARMED.load(Ordering::SeqCst));
+        let blocked = Blocked::start();
         let (handle, _keep, _) = socket();
+        FAIL_SEND.store(true, Ordering::SeqCst);
         let pid = ProcessId::new(9181);
-        assert!(submit(&channel, handle, pid, false, None).is_err());
-        assert!(!PARKED.lock().contains(&pid));
-        RELEASE.store(true, Ordering::SeqCst);
-        // The released thread registers nothing for the failed wait.
-        until("command consumed", || channel.tx.is_empty());
-        std::thread::sleep(Duration::from_millis(30));
-        assert_eq!(channel.held.load(Ordering::Acquire), 0);
+        assert!(submit(blocked.channel(), handle, pid, false, None).is_err());
+        assert!(!PARKED.lock().contains_key(&pid));
+        blocked.finish();
         assert_eq!(outcome(pid), None);
+        crate::udp_handle::close(handle);
+    }
+
+    // A wait already parked behind a blocked poll is ended by its socket's
+    // close even when the wake for the close cannot be sent.
+    #[test]
+    fn close_ends_a_parked_wait_when_its_wake_fails() {
+        let _serial = SERIAL.lock();
+        let blocked = Blocked::start();
+        let (handle, _keep, _) = socket();
+        let (waiting_pid, other) = (ProcessId::new(9191), ProcessId::new(9192));
+        submit(blocked.channel(), handle, waiting_pid, false, None).unwrap();
+        submit(blocked.channel(), handle + 1000, other, false, None).unwrap();
+        FAIL_SEND.store(true, Ordering::SeqCst);
+        close_waits(Some(blocked.channel()), handle);
+        assert_eq!(outcome(waiting_pid).as_deref(), Some("closed"));
+        assert_eq!(outcome(other), None, "another socket's wait stays parked");
+        assert!(PARKED.lock().contains_key(&other));
+        cancel_waits(None, other);
+        blocked.finish();
+        assert_eq!(outcome(other), None);
+        crate::udp_handle::close(handle);
+    }
+
+    // The same for an exiting process: its wait is gone at once, whether or
+    // not the thread can be woken, and never completes afterwards.
+    #[test]
+    fn cancel_ends_a_parked_wait_when_its_wake_fails() {
+        let _serial = SERIAL.lock();
+        let blocked = Blocked::start();
+        let (handle, _keep, _) = socket();
+        let (gone, stays) = (ProcessId::new(9193), ProcessId::new(9194));
+        submit(blocked.channel(), handle, gone, false, None).unwrap();
+        submit(blocked.channel(), handle, stays, false, None).unwrap();
+        FAIL_SEND.store(true, Ordering::SeqCst);
+        cancel_waits(Some(blocked.channel()), gone);
+        assert!(!PARKED.lock().contains_key(&gone));
+        assert!(PARKED.lock().contains_key(&stays), "another process keeps its wait");
+        cancel_waits(None, stays);
+        blocked.finish();
+        assert_eq!((outcome(gone), outcome(stays)), (None, None));
+        crate::udp_handle::close(handle);
+    }
+
+    static STOP: AtomicBool = AtomicBool::new(false);
+    static RACE_PID: AtomicUsize = AtomicUsize::new(0);
+
+    /// A poll that finds every wanted direction ready at once.
+    fn ready_poll(_: &UdpSocket, probes: &mut [(u64, Probe)], _: Option<Duration>, _: &mut bool) -> std::io::Result<()> {
+        if STOP.load(Ordering::SeqCst) {
+            return Err(std::io::Error::from_raw_os_error(9));
+        }
+        if probes.is_empty() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        for (_, p) in probes.iter_mut() {
+            p.can_read = p.want_read;
+            p.can_write = p.want_write;
+        }
+        Ok(())
+    }
+
+    /// A wake send that returns its error only after the thread has taken the
+    /// wait and published its outcome.
+    fn send_failing_after_completion(_: &UdpSocket) -> std::io::Result<()> {
+        let pid = ProcessId::new(RACE_PID.load(Ordering::SeqCst) as u64);
+        let end = Instant::now() + Duration::from_secs(5);
+        while PARKED.lock().contains_key(&pid) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Err(std::io::Error::from_raw_os_error(9))
+    }
+
+    // A wait the thread completed before the failed send returned has one
+    // outcome, and the caller is told it parked rather than that it failed:
+    // an error answer next to a delivered result would let the result reach
+    // that process's next wait.
+    #[test]
+    fn a_wait_completed_before_its_wake_error_is_reported_parked() {
+        let _serial = SERIAL.lock();
+        reset();
+        STOP.store(false, Ordering::SeqCst);
+        let channel = start_with(ready_poll, send_failing_after_completion).unwrap();
+        let alive = Arc::clone(&channel.held);
+        let (handle, _keep, _) = socket();
+        let pid = ProcessId::new(9195);
+        RACE_PID.store(9195, Ordering::SeqCst);
+        let result = submit(&channel, handle, pid, false, None);
+        STOP.store(true, Ordering::SeqCst);
+        assert!(result.is_ok(), "the wait completed, so the caller parks on its outcome");
+        assert_eq!(outcome(pid).as_deref(), Some("ready"));
+        assert_eq!(OUTCOMES.lock().iter().filter(|(p, _)| *p == pid).count(), 1);
+        drop(channel);
+        until("thread ended", || Arc::strong_count(&alive) == 1);
         crate::udp_handle::close(handle);
     }
 

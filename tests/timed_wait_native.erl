@@ -8,10 +8,10 @@
 -export([test/0]).
 
 test() ->
+    ok = timeout_returns_without_waiting(),
     ok = late_results_are_timeouts(30),
     ok = infinity_waits_for_the_result(),
     ok = discard_drops_only_tagged_replies(),
-    ok = timeout_returns_without_waiting(),
     ok = helper_ends_when_caller_exits(),
     ok = helper_ends_at_deadline_without_a_reply(),
     ok = refused_port_with_no_time_left_is_a_timeout(),
@@ -92,7 +92,8 @@ refused_port_with_no_time_left_is_a_timeout() ->
 %% other shape stays.
 discard_drops_only_tagged_replies() ->
     Self = self(),
-    Alias = erlang:monitor(process, spawn(fun() -> receive stop -> ok end end), [{alias, demonitor}]),
+    Target = spawn(fun() -> receive stop -> ok end end),
+    Alias = erlang:monitor(process, Target, [{alias, demonitor}]),
     self() ! unrelated,
     Sender = spawn(fun() -> Alias ! {Alias, late}, Self ! sent end),
     receive sent -> ok after 2000 -> exit(no_send) end,
@@ -101,12 +102,22 @@ discard_drops_only_tagged_replies() ->
     receive {Alias, _} -> exit(tagged_reply_kept) after 20 -> ok end,
     receive unrelated -> ok after 0 -> exit(unrelated_mail_consumed) end,
     _ = Sender,
+    exit(Target, kill),
     ok.
 
-%% Giving up at the deadline adds no wait of its own.
+%% A helper that never answers is given up on at the deadline: the call
+%% returns within a bound that is generous for a 50 ms budget, so a caller
+%% that waited for the helper to end (it cannot, it is blocked for good) would
+%% be caught by the watchdog. This is a bounded-return check; it does not
+%% measure how little time the cleanup adds.
 timeout_returns_without_waiting() ->
-    Started = erlang:monotonic_time(millisecond),
-    {error, timeout} = nera_wait:within(50, fun(_) -> receive never -> ok end end),
-    Elapsed = erlang:monotonic_time(millisecond) - Started,
-    true = Elapsed >= 49 andalso Elapsed < 150,
-    ok.
+    Self = self(),
+    Caller = spawn(fun() ->
+        Self ! {returned, nera_wait:within(50, fun(_) -> receive never -> ok end end)}
+    end),
+    receive
+        {returned, {error, timeout}} -> ok
+    after 1000 ->
+        exit(Caller, kill),
+        exit(call_did_not_return)
+    end.

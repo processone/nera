@@ -320,9 +320,10 @@ mod lookup_tests {
         (super::super::helpers::monotonic_nanos() / 1_000_000) as u64
     }
 
-    /// Queues a lookup behind a busy single worker and returns what it answers
-    /// once the worker is released after `wait`.
-    fn queued_lookup(deadline_ms: u64, wait: Duration) -> IoValue {
+    /// Queues a lookup with `budget` left behind a busy single worker, checks
+    /// it is still waiting there with time left, and returns what it answers
+    /// once the worker is released: after the budget is spent if `expire`.
+    fn queued_lookup(budget: Duration, expire: bool) -> IoValue {
         let pool = IoPool::new(1);
         let (release, held) = channel::<()>();
         let (started_tx, started) = channel::<()>();
@@ -332,6 +333,8 @@ mod lookup_tests {
             IoResult::Ok
         }));
         started.recv().unwrap();
+        let deadline_ms = now_ms() + budget.as_millis() as u64;
+        assert!(now_ms() < deadline_ms, "the request enters the queue with time left");
         let (answer_tx, answer) = channel();
         let job = lookup_job("localhost".to_owned(), Some(deadline_ms));
         pool.submit(ProcessId::new(9202), Box::new(move || {
@@ -341,7 +344,12 @@ mod lookup_tests {
             }
             result
         }));
-        std::thread::sleep(wait);
+        assert!(answer.try_recv().is_err(), "the only worker is busy, so the request is queued");
+        if expire {
+            while now_ms() <= deadline_ms {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
         release.send(()).unwrap();
         let found = answer.recv_timeout(Duration::from_secs(5)).unwrap();
         pool.shutdown();
@@ -352,15 +360,12 @@ mod lookup_tests {
     // while the only worker is busy, must not start the system lookup.
     #[test]
     fn deadline_that_passes_in_the_queue_answers_timeout() {
-        let started = Instant::now();
-        let found = queued_lookup(now_ms() + 30, Duration::from_millis(120));
-        assert!(started.elapsed() >= Duration::from_millis(120));
-        assert_eq!(found, IoValue::error("timeout"));
+        assert_eq!(queued_lookup(Duration::from_millis(30), true), IoValue::error("timeout"));
     }
 
     #[test]
     fn deadline_with_time_left_after_the_queue_resolves_localhost() {
-        let found = queued_lookup(now_ms() + 30_000, Duration::from_millis(60));
+        let found = queued_lookup(Duration::from_secs(30), false);
         assert_eq!(found, IoValue::ok(IoValue::List(vec![ip_value(Ipv4Addr::LOCALHOST)])));
     }
 
