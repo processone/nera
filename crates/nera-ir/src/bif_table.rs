@@ -488,6 +488,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "nera_inet", function: "sockname", arity: 1, ffi_symbol: Some("nera_rt_inet_sockname"), param_names: None, spec: Some("-spec sockname(Arg1) -> term().") },
     BifEntry { module: "nera_inet", function: "getopt", arity: 2, ffi_symbol: Some("nera_rt_inet_getopt"), param_names: None, spec: Some("-spec getopt(Arg1, Arg2) -> term().") },
     BifEntry { module: "nera_inet", function: "stat", arity: 2, ffi_symbol: Some("nera_rt_inet_stat"), param_names: None, spec: Some("-spec stat(Arg1, Arg2) -> term().") },
+    BifEntry { module: "nera_inet", function: "resolve", arity: 2, ffi_symbol: Some("nera_rt_inet_resolve_within"), param_names: None, spec: Some("-spec resolve(Name, RemainingMs) -> {ok, [tuple()]} | {error, nxdomain | timeout} when Name :: term(), RemainingMs :: non_neg_integer().") },
     BifEntry { module: "nera_inet", function: "resolve", arity: 1, ffi_symbol: Some("nera_rt_inet_resolve"), param_names: None, spec: Some("-spec resolve(Arg1) -> term().") },
     BifEntry { module: "nera_inet", function: "service", arity: 2, ffi_symbol: Some("nera_rt_inet_service"), param_names: None, spec: Some("-spec service(Arg1, Arg2) -> term().") },
     BifEntry { module: "nera_inet", function: "hostname", arity: 0, ffi_symbol: Some("nera_rt_inet_hostname"), param_names: None, spec: Some("-spec hostname() -> term().") },
@@ -527,7 +528,6 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "nera_file", function: "del_dir", arity: 1, ffi_symbol: Some("nera_rt_file_del_dir"), param_names: None, spec: Some("-spec del_dir(Arg1) -> term().") },
     BifEntry { module: "nera_file", function: "set_cwd", arity: 1, ffi_symbol: Some("nera_rt_file_set_cwd"), param_names: None, spec: Some("-spec set_cwd(Arg1) -> term().") },
     BifEntry { module: "nera_file", function: "rename", arity: 2, ffi_symbol: Some("nera_rt_file_rename"), param_names: None, spec: Some("-spec rename(Arg1, Arg2) -> term().") },
-    BifEntry { module: "nera_file", function: "get_cwd", arity: 0, ffi_symbol: Some("nera_rt_nera_file_get_cwd"), param_names: None, spec: Some("-spec get_cwd() -> term().") },
     BifEntry { module: "nera_file", function: "local_offset", arity: 1, ffi_symbol: Some("nera_rt_file_local_offset"), param_names: None, spec: Some("-spec local_offset(Arg1) -> term().") },
 
     // -------------------------------------------------------------------------

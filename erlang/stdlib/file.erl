@@ -10,7 +10,7 @@
          read_link/1, read_link_info/1, read_link_info/2,
          read_file_info/1, read_file_info/2, write_file_info/2, write_file_info/3,
          change_mode/2, change_owner/2, change_owner/3, change_group/2,
-         copy/2, copy/3, consult/1, script/1, get_cwd/0, set_cwd/1,
+         copy/2, copy/3, consult/1, script/1, set_cwd/1,
          format_error/1, sendfile/5]).
 
 -record(file_info, {size, type, access, atime, mtime, ctime, mode, links,
@@ -206,7 +206,6 @@ make_symlink(Target, Link) ->
         {T, L} -> guard(fun() -> nera_file:make_symlink(T, L) end)
     end.
 
-get_cwd() -> nera_file:get_cwd().
 
 %% ---------------------------------------------------------------------------
 %% File information
