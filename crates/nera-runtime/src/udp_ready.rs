@@ -594,7 +594,7 @@ const SETUP_BUDGET: Duration = Duration::from_millis(500);
 /// made within `budget` in total.
 #[cfg(any(windows, test))]
 fn tcp_pair(budget: Duration) -> std::io::Result<(std::net::TcpStream, std::net::TcpStream)> {
-    tcp_pair_with(budget, |addr, remaining| std::net::TcpStream::connect_timeout(addr, remaining))
+    tcp_pair_with(budget, std::net::TcpStream::connect_timeout)
 }
 
 /// `connect` receives only the time left of `budget`, and the pair is refused
