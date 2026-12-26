@@ -334,7 +334,6 @@ mod lookup_tests {
         }));
         started.recv().unwrap();
         let deadline_ms = now_ms() + budget.as_millis() as u64;
-        assert!(now_ms() < deadline_ms, "the request enters the queue with time left");
         let (answer_tx, answer) = channel();
         let job = lookup_job("localhost".to_owned(), Some(deadline_ms));
         pool.submit(ProcessId::new(9202), Box::new(move || {
@@ -344,6 +343,7 @@ mod lookup_tests {
             }
             result
         }));
+        assert!(now_ms() < deadline_ms, "the request is queued with time left");
         assert!(answer.try_recv().is_err(), "the only worker is busy, so the request is queued");
         if expire {
             while now_ms() <= deadline_ms {
@@ -360,7 +360,7 @@ mod lookup_tests {
     // while the only worker is busy, must not start the system lookup.
     #[test]
     fn deadline_that_passes_in_the_queue_answers_timeout() {
-        assert_eq!(queued_lookup(Duration::from_millis(30), true), IoValue::error("timeout"));
+        assert_eq!(queued_lookup(Duration::from_millis(300), true), IoValue::error("timeout"));
     }
 
     #[test]

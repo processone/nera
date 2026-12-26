@@ -10,7 +10,7 @@
 //! arrived between a failed try and the registration) is seen at once.
 
 use std::collections::HashMap;
-use std::net::UdpSocket;
+use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
@@ -46,12 +46,15 @@ enum Command {
 struct Channel {
     tx: Sender<Command>,
     wake: UdpSocket,
+    /// Where the thread's wake socket listens, for a send that needs no
+    /// socket of the channel's own.
+    wake_addr: SocketAddr,
     /// Waits this channel's thread holds.
     held: Arc<AtomicUsize>,
     send_wake: SendWake,
 }
 
-type SendWake = fn(&UdpSocket) -> std::io::Result<()>;
+type SendWake = fn(&UdpSocket, SocketAddr) -> std::io::Result<()>;
 
 /// The shared thread, or why it could not start. A failed start is answered
 /// to every wait as an error rather than as readiness.
@@ -82,25 +85,36 @@ fn start_with(poll: PollFn, send_wake: SendWake) -> std::io::Result<Channel> {
     // A full wake queue means the thread is already due to run, so a send
     // that would block is as good as one that went through.
     wake.set_nonblocking(true)?;
-    wake.connect(rx_socket.local_addr()?)?;
+    let wake_addr = rx_socket.local_addr()?;
+    wake.connect(wake_addr)?;
     let (tx, rx) = crossbeam_channel::unbounded();
     let held = Arc::new(AtomicUsize::new(0));
     let thread_held = Arc::clone(&held);
     std::thread::Builder::new()
         .name("nera-udp-ready".into())
         .spawn(move || run(rx_socket, rx, poll, thread_held))?;
-    Ok(Channel { tx, wake, held, send_wake })
+    Ok(Channel { tx, wake, wake_addr, held, send_wake })
 }
 
 fn channel() -> Result<&'static Channel, ()> {
     CHANNEL.get_or_init(|| start(sys::poll).map_err(|_| ())).as_ref().map_err(|_| ())
 }
 
-/// Sends one wake datagram. A full queue means the thread is already due to
-/// run, so it counts as sent; an interrupted send is retried.
-fn send_wake(wake: &UdpSocket) -> std::io::Result<()> {
+/// Sends one wake datagram, from a fresh socket if the channel's own cannot
+/// send: a poll already blocked is only reached by a datagram, and it holds
+/// the descriptors of every socket it watches, so a close or cancel that
+/// could not wake it would leave a closed socket's port bound. A full queue
+/// means the thread is already due to run, so it counts as sent.
+fn send_wake(wake: &UdpSocket, addr: SocketAddr) -> std::io::Result<()> {
+    send_datagram(|| wake.send(&[1])).or_else(|_| {
+        let fresh = UdpSocket::bind(("127.0.0.1", 0))?;
+        send_datagram(|| fresh.send_to(&[1], addr))
+    })
+}
+
+fn send_datagram(mut send: impl FnMut() -> std::io::Result<usize>) -> std::io::Result<()> {
     loop {
-        match wake.send(&[1]) {
+        match send() {
             Ok(_) => return Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -115,7 +129,7 @@ fn send_wake(wake: &UdpSocket) -> std::io::Result<()> {
 /// rather than park on it.
 fn notify(channel: &Channel, command: Command) -> Result<(), ()> {
     channel.tx.send(command).map_err(|_| ())?;
-    (channel.send_wake)(&channel.wake).map_err(|_| ())
+    (channel.send_wake)(&channel.wake, channel.wake_addr).map_err(|_| ())
 }
 
 /// Parks `pid` until `handle` is readable (or writable), `deadline` passes or
@@ -591,8 +605,9 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded();
         drop(rx);
         let wake = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
-        wake.connect(wake.local_addr().unwrap()).unwrap();
-        let channel = Channel { tx, wake, held: Arc::new(AtomicUsize::new(0)), send_wake };
+        let wake_addr = wake.local_addr().unwrap();
+        wake.connect(wake_addr).unwrap();
+        let channel = Channel { tx, wake, wake_addr, held: Arc::new(AtomicUsize::new(0)), send_wake };
         let pid = ProcessId::new(9171);
         assert!(submit(&channel, 1, pid, false, None).is_err());
         assert!(!PARKED.lock().contains_key(&pid));
@@ -601,7 +616,9 @@ mod tests {
     static ARMED: AtomicBool = AtomicBool::new(false);
     static RELEASE: AtomicBool = AtomicBool::new(false);
     static FAIL_SEND: AtomicBool = AtomicBool::new(false);
+    static FRESH_WORKS: AtomicBool = AtomicBool::new(false);
     static POLLS: AtomicUsize = AtomicUsize::new(0);
+    static HOLDS_SOCKET: AtomicBool = AtomicBool::new(false);
 
     /// A poll that is blocked, as an idle one is, until released; after the
     /// release it fails, which parks the thread on its command queue.
@@ -614,51 +631,95 @@ mod tests {
         Err(std::io::Error::from_raw_os_error(9))
     }
 
-    fn switchable_send(wake: &UdpSocket) -> std::io::Result<()> {
-        if FAIL_SEND.load(Ordering::SeqCst) {
-            return Err(std::io::Error::from_raw_os_error(9));
+    /// A poll that stays blocked, holding the sockets it watches, until a
+    /// wake datagram arrives, as the real one does.
+    fn wake_aware_poll(wake: &UdpSocket, probes: &mut [(u64, Probe)], _: Option<Duration>, woken: &mut bool) -> std::io::Result<()> {
+        POLLS.fetch_add(1, Ordering::SeqCst);
+        ARMED.store(true, Ordering::SeqCst);
+        if !probes.is_empty() {
+            HOLDS_SOCKET.store(true, Ordering::SeqCst);
         }
-        send_wake(wake)
+        let mut sink = [0u8; 8];
+        loop {
+            if RELEASE.load(Ordering::SeqCst) {
+                return Err(std::io::Error::from_raw_os_error(9));
+            }
+            if wake.recv(&mut sink).is_ok() {
+                *woken = true;
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
-    /// A readiness thread whose first poll is blocked and armed.
-    struct Blocked {
+    /// The channel's own socket fails while `FAIL_SEND` is set; a fresh one
+    /// still works while `FRESH_WORKS` is.
+    fn switchable_send(wake: &UdpSocket, addr: SocketAddr) -> std::io::Result<()> {
+        if !FAIL_SEND.load(Ordering::SeqCst) {
+            return send_wake(wake, addr);
+        }
+        if FRESH_WORKS.load(Ordering::SeqCst) {
+            return UdpSocket::bind(("127.0.0.1", 0))?.send_to(&[1], addr).map(|_| ());
+        }
+        Err(std::io::Error::from_raw_os_error(9))
+    }
+
+    /// A readiness thread under test. Dropping it, also when an assertion
+    /// failed, releases its poll and waits for the thread to end, so the next
+    /// test never shares its flags with it.
+    struct Running {
         channel: Option<Channel>,
         thread_refs: Arc<AtomicUsize>,
     }
 
-    impl Blocked {
-        fn start() -> Self {
+    impl Running {
+        fn start(poll: PollFn, send: SendWake) -> Self {
             reset();
-            ARMED.store(false, Ordering::SeqCst);
-            RELEASE.store(false, Ordering::SeqCst);
-            FAIL_SEND.store(false, Ordering::SeqCst);
+            for flag in [&ARMED, &RELEASE, &FAIL_SEND, &FRESH_WORKS, &HOLDS_SOCKET] {
+                flag.store(false, Ordering::SeqCst);
+            }
             POLLS.store(0, Ordering::SeqCst);
-            let channel = start_with(blocked_poll, switchable_send).unwrap();
+            let channel = start_with(poll, send).unwrap();
+            Running { thread_refs: Arc::clone(&channel.held), channel: Some(channel) }
+        }
+
+        fn armed(poll: PollFn, send: SendWake) -> Self {
+            let running = Running::start(poll, send);
             until("poll armed", || ARMED.load(Ordering::SeqCst));
-            Blocked { thread_refs: Arc::clone(&channel.held), channel: Some(channel) }
+            running
         }
 
         fn channel(&self) -> &Channel {
             self.channel.as_ref().unwrap()
         }
 
+        fn end(&mut self) {
+            RELEASE.store(true, Ordering::SeqCst);
+            self.channel = None;
+            let end = Instant::now() + Duration::from_secs(5);
+            while Arc::strong_count(&self.thread_refs) > 1 {
+                assert!(Instant::now() < end || std::thread::panicking(), "the readiness thread did not end");
+                if Instant::now() >= end {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
         /// Releases the poll, waits for the thread to process what was
         /// queued (its second poll follows the command that ends the first
-        /// turn), checks it holds nothing, and waits for it to exit.
+        /// turn), checks it holds nothing, and ends it.
         fn finish(mut self) {
             RELEASE.store(true, Ordering::SeqCst);
             until("queued commands processed", || POLLS.load(Ordering::SeqCst) >= 2);
             assert_eq!(self.channel().held.load(Ordering::Acquire), 0);
-            self.channel = None;
-            until("thread ended", || Arc::strong_count(&self.thread_refs) == 1);
+            self.end();
         }
     }
 
-    impl Drop for Blocked {
-        // A failed assertion still lets the thread end.
+    impl Drop for Running {
         fn drop(&mut self) {
-            RELEASE.store(true, Ordering::SeqCst);
+            self.end();
         }
     }
 
@@ -669,7 +730,7 @@ mod tests {
     #[test]
     fn failed_wake_on_a_blocked_poll_fails_the_wait_and_drops_it() {
         let _serial = SERIAL.lock();
-        let blocked = Blocked::start();
+        let blocked = Running::armed(blocked_poll, switchable_send);
         let (handle, _keep, _) = socket();
         FAIL_SEND.store(true, Ordering::SeqCst);
         let pid = ProcessId::new(9181);
@@ -681,11 +742,11 @@ mod tests {
     }
 
     // A wait already parked behind a blocked poll is ended by its socket's
-    // close even when the wake for the close cannot be sent.
+    // close even when no wake can be sent.
     #[test]
     fn close_ends_a_parked_wait_when_its_wake_fails() {
         let _serial = SERIAL.lock();
-        let blocked = Blocked::start();
+        let blocked = Running::armed(blocked_poll, switchable_send);
         let (handle, _keep, _) = socket();
         let (waiting_pid, other) = (ProcessId::new(9191), ProcessId::new(9192));
         submit(blocked.channel(), handle, waiting_pid, false, None).unwrap();
@@ -706,7 +767,7 @@ mod tests {
     #[test]
     fn cancel_ends_a_parked_wait_when_its_wake_fails() {
         let _serial = SERIAL.lock();
-        let blocked = Blocked::start();
+        let blocked = Running::armed(blocked_poll, switchable_send);
         let (handle, _keep, _) = socket();
         let (gone, stays) = (ProcessId::new(9193), ProcessId::new(9194));
         submit(blocked.channel(), handle, gone, false, None).unwrap();
@@ -721,12 +782,35 @@ mod tests {
         crate::udp_handle::close(handle);
     }
 
-    static STOP: AtomicBool = AtomicBool::new(false);
+    // The poll holds the descriptor of every socket it watches, so a closed
+    // socket's port stays bound until the poll returns. When the channel's own
+    // wake socket cannot send, close still reaches the poll, which then lets
+    // go of the descriptor.
+    #[test]
+    fn close_releases_the_port_held_by_an_armed_poll_when_the_channel_socket_fails() {
+        let _serial = SERIAL.lock();
+        let mut running = Running::start(wake_aware_poll, switchable_send);
+        let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        let addr = socket.local_addr().unwrap();
+        let handle = crate::udp_handle::register(socket, ProcessId::new(9000));
+        let pid = ProcessId::new(9196);
+        submit(running.channel(), handle, pid, false, None).unwrap();
+        until("poll holds the socket", || HOLDS_SOCKET.load(Ordering::SeqCst));
+        assert!(UdpSocket::bind(addr).is_err(), "the watched port is bound");
+        FAIL_SEND.store(true, Ordering::SeqCst);
+        FRESH_WORKS.store(true, Ordering::SeqCst);
+        crate::udp_handle::close(handle);
+        close_waits(Some(running.channel()), handle);
+        assert_eq!(outcome(pid).as_deref(), Some("closed"));
+        until("port released", || UdpSocket::bind(addr).is_ok());
+        running.end();
+    }
+
     static RACE_PID: AtomicUsize = AtomicUsize::new(0);
 
     /// A poll that finds every wanted direction ready at once.
     fn ready_poll(_: &UdpSocket, probes: &mut [(u64, Probe)], _: Option<Duration>, _: &mut bool) -> std::io::Result<()> {
-        if STOP.load(Ordering::SeqCst) {
+        if RELEASE.load(Ordering::SeqCst) {
             return Err(std::io::Error::from_raw_os_error(9));
         }
         if probes.is_empty() {
@@ -741,10 +825,10 @@ mod tests {
 
     /// A wake send that returns its error only after the thread has taken the
     /// wait and published its outcome.
-    fn send_failing_after_completion(_: &UdpSocket) -> std::io::Result<()> {
+    fn send_failing_after_completion(_: &UdpSocket, _: SocketAddr) -> std::io::Result<()> {
         let pid = ProcessId::new(RACE_PID.load(Ordering::SeqCst) as u64);
         let end = Instant::now() + Duration::from_secs(5);
-        while PARKED.lock().contains_key(&pid) && Instant::now() < end {
+        while outcome(pid).is_none() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(1));
         }
         Err(std::io::Error::from_raw_os_error(9))
@@ -757,26 +841,27 @@ mod tests {
     #[test]
     fn a_wait_completed_before_its_wake_error_is_reported_parked() {
         let _serial = SERIAL.lock();
-        reset();
-        STOP.store(false, Ordering::SeqCst);
-        let channel = start_with(ready_poll, send_failing_after_completion).unwrap();
-        let alive = Arc::clone(&channel.held);
+        let running = Running::start(ready_poll, send_failing_after_completion);
         let (handle, _keep, _) = socket();
         let pid = ProcessId::new(9195);
         RACE_PID.store(9195, Ordering::SeqCst);
-        let result = submit(&channel, handle, pid, false, None);
-        STOP.store(true, Ordering::SeqCst);
+        let result = submit(running.channel(), handle, pid, false, None);
         assert!(result.is_ok(), "the wait completed, so the caller parks on its outcome");
         assert_eq!(outcome(pid).as_deref(), Some("ready"));
         assert_eq!(OUTCOMES.lock().iter().filter(|(p, _)| *p == pid).count(), 1);
-        drop(channel);
-        until("thread ended", || Arc::strong_count(&alive) == 1);
+        drop(running);
         crate::udp_handle::close(handle);
     }
 
+    // A channel socket that cannot send is replaced by a fresh one, so a
+    // blocked poll can still be reached.
     #[test]
-    fn a_wake_that_cannot_be_sent_is_an_error() {
+    fn a_wake_that_fails_on_the_channel_socket_is_sent_from_a_fresh_one() {
+        let listener = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let unconnected = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
-        assert!(send_wake(&unconnected).is_err(), "an unconnected socket cannot send");
+        send_wake(&unconnected, listener.local_addr().unwrap()).unwrap();
+        let mut byte = [0u8; 1];
+        assert_eq!(listener.recv(&mut byte).unwrap(), 1);
     }
 }
