@@ -153,12 +153,18 @@ pub unsafe extern "C" fn nera_rt_inet_resolve_within(ctx: *mut ProcessContext, n
     let Some(ms) = ErlTerm(deadline).as_small_int().and_then(|ms| u64::try_from(ms).ok()) else {
         return raise_badarg(ctx);
     };
-    resolve(ctx, name, Some(super::helpers::instant_at_monotonic_ms(ms)))
+    resolve(ctx, name, Some(ms))
 }
 
-unsafe fn resolve(ctx: *mut ProcessContext, name: u64, deadline: Option<std::time::Instant>) -> u64 {
+unsafe fn resolve(ctx: *mut ProcessContext, name: u64, deadline_ms: Option<u64>) -> u64 {
     let Some(name) = term_to_string(ErlTerm(name)) else { return raise_badarg(ctx) };
-    submit_io_and_wait(ctx, Box::new(move || lookup_ipv4(&name, deadline)))
+    submit_io_and_wait(ctx, lookup_job(name, deadline_ms))
+}
+
+/// The work a lookup queues: the deadline is turned into an instant only when
+/// a worker takes the request, so time spent queued counts against it.
+fn lookup_job(name: String, deadline_ms: Option<u64>) -> crate::io_pool::IoWork {
+    Box::new(move || lookup_ipv4(&name, deadline_ms.map(super::helpers::instant_at_monotonic_ms)))
 }
 
 /// The worker's lookup: an expired request is answered without starting the
@@ -297,7 +303,10 @@ fn service_port(_name: &str, _protocol: &str) -> Option<u16> {
 #[cfg(test)]
 mod lookup_tests {
     use super::*;
+    use crate::io_pool::IoPool;
     use crate::io_value::IoValue;
+    use crate::process::ProcessId;
+    use std::sync::mpsc::channel;
     use std::time::{Duration, Instant};
 
     fn value(result: IoResult) -> IoValue {
@@ -307,19 +316,58 @@ mod lookup_tests {
         }
     }
 
-    // A request queued with time left whose deadline passes before a worker
-    // takes it must not start the system lookup.
+    fn now_ms() -> u64 {
+        (super::super::helpers::monotonic_nanos() / 1_000_000) as u64
+    }
+
+    /// Queues a lookup behind a busy single worker and returns what it answers
+    /// once the worker is released after `wait`.
+    fn queued_lookup(deadline_ms: u64, wait: Duration) -> IoValue {
+        let pool = IoPool::new(1);
+        let (release, held) = channel::<()>();
+        let (started_tx, started) = channel::<()>();
+        pool.submit(ProcessId::new(9201), Box::new(move || {
+            started_tx.send(()).unwrap();
+            held.recv().unwrap();
+            IoResult::Ok
+        }));
+        started.recv().unwrap();
+        let (answer_tx, answer) = channel();
+        let job = lookup_job("localhost".to_owned(), Some(deadline_ms));
+        pool.submit(ProcessId::new(9202), Box::new(move || {
+            let result = job();
+            if let IoResult::Value(v) = &result {
+                answer_tx.send(v.clone()).unwrap();
+            }
+            result
+        }));
+        std::thread::sleep(wait);
+        release.send(()).unwrap();
+        let found = answer.recv_timeout(Duration::from_secs(5)).unwrap();
+        pool.shutdown();
+        found
+    }
+
+    // A request with time left when it was queued, whose deadline passes
+    // while the only worker is busy, must not start the system lookup.
     #[test]
-    fn deadline_that_passes_while_queued_answers_timeout() {
-        let deadline = Instant::now() + Duration::from_millis(20);
-        std::thread::sleep(Duration::from_millis(60));
-        assert_eq!(value(lookup_ipv4("localhost", Some(deadline))), IoValue::error("timeout"));
+    fn deadline_that_passes_in_the_queue_answers_timeout() {
+        let started = Instant::now();
+        let found = queued_lookup(now_ms() + 30, Duration::from_millis(120));
+        assert!(started.elapsed() >= Duration::from_millis(120));
+        assert_eq!(found, IoValue::error("timeout"));
     }
 
     #[test]
-    fn deadline_with_time_left_resolves_localhost() {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        let found = value(lookup_ipv4("localhost", Some(deadline)));
+    fn deadline_with_time_left_after_the_queue_resolves_localhost() {
+        let found = queued_lookup(now_ms() + 30_000, Duration::from_millis(60));
         assert_eq!(found, IoValue::ok(IoValue::List(vec![ip_value(Ipv4Addr::LOCALHOST)])));
+    }
+
+    #[test]
+    fn expired_request_does_not_resolve() {
+        let deadline = Instant::now();
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(value(lookup_ipv4("localhost", Some(deadline))), IoValue::error("timeout"));
     }
 }

@@ -156,12 +156,7 @@ left(Deadline) -> max(0, Deadline - erlang:monotonic_time(millisecond)).
 give_up(Helper, Alias, Ref) ->
     demonitor(Alias, [flush]),
     exit(Helper, kill),
-    drain(Ref).
-
-%% One millisecond rather than none: a zero-wait receive can miss a reply that
-%% was admitted before the alias was revoked but is not visible yet.
-drain(Ref) ->
-    receive {Ref, _} -> drain(Ref) after 1 -> ok end.
+    nera_wait:discard(Ref).
 
 connect_helper(Parent, Ref, Address, Port, Options, Deadline) ->
     run_helper(Parent, Parent, Ref, Address, Port, Options, Deadline, fun() -> ok end).

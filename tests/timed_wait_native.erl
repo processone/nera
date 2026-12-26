@@ -10,6 +10,8 @@
 test() ->
     ok = late_results_are_timeouts(30),
     ok = infinity_waits_for_the_result(),
+    ok = discard_drops_only_tagged_replies(),
+    ok = timeout_returns_without_waiting(),
     ok = helper_ends_when_caller_exits(),
     ok = helper_ends_at_deadline_without_a_reply(),
     ok = refused_port_with_no_time_left_is_a_timeout(),
@@ -84,4 +86,27 @@ refused_port_with_no_time_left_is_a_timeout() ->
     {ok, Port} = inet:port(L),
     ok = gen_tcp:close(L),
     {error, timeout} = gen_tcp:connect({127, 0, 0, 1}, Port, [], 0),
+    ok.
+
+%% A reply admitted before the alias was revoked is dropped, and mail of any
+%% other shape stays.
+discard_drops_only_tagged_replies() ->
+    Self = self(),
+    Alias = erlang:monitor(process, spawn(fun() -> receive stop -> ok end end), [{alias, demonitor}]),
+    self() ! unrelated,
+    Sender = spawn(fun() -> Alias ! {Alias, late}, Self ! sent end),
+    receive sent -> ok after 2000 -> exit(no_send) end,
+    erlang:demonitor(Alias, [flush]),
+    nera_wait:discard(Alias),
+    receive {Alias, _} -> exit(tagged_reply_kept) after 20 -> ok end,
+    receive unrelated -> ok after 0 -> exit(unrelated_mail_consumed) end,
+    _ = Sender,
+    ok.
+
+%% Giving up at the deadline adds no wait of its own.
+timeout_returns_without_waiting() ->
+    Started = erlang:monotonic_time(millisecond),
+    {error, timeout} = nera_wait:within(50, fun(_) -> receive never -> ok end end),
+    Elapsed = erlang:monotonic_time(millisecond) - Started,
+    true = Elapsed >= 49 andalso Elapsed < 150,
     ok.

@@ -6,7 +6,7 @@
 %% process the caller cannot reach. Fun takes the absolute deadline in
 %% milliseconds of erlang:monotonic_time, or infinity.
 -module(nera_wait).
--export([within/2]).
+-export([within/2, discard/1]).
 
 within(Timeout, Fun) when Timeout =:= infinity; is_integer(Timeout), Timeout >= 0 ->
     Deadline = case Timeout of
@@ -47,13 +47,19 @@ within(Timeout, Fun) when Timeout =:= infinity; is_integer(Timeout), Timeout >= 
     after wait_ms(Deadline) ->
         demonitor(Alias, [flush]),
         exit(Helper, kill),
-        %% Demonitor stops new replies; one admitted before it is still queued,
-        %% and a zero-wait receive can miss it (measured: 22 of 25 timeouts).
-        receive {Alias, _} -> ok after 1 -> ok end,
+        discard(Alias),
         {error, timeout}
     end;
 within(_Timeout, _Fun) ->
     erlang:error(badarg).
+
+%% Drops the replies tagged Tag that were admitted before the caller revoked
+%% its alias. Admitted replies wait in the process inbox, which a zero-wait
+%% receive does not look at until they are exposed (22 of 25 timeouts missed
+%% one in a probe); mail with any other shape is left alone.
+discard(Tag) ->
+    nera_internal:expose_call_replies(),
+    receive {Tag, _} -> discard(Tag) after 0 -> ok end.
 
 wait_ms(infinity) -> infinity;
 wait_ms(Deadline) -> max(0, Deadline - erlang:monotonic_time(millisecond)).

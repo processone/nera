@@ -31,6 +31,9 @@ struct Waiter {
     pid: ProcessId,
     write: bool,
     deadline: Option<Instant>,
+    /// Cleared by `submit` when the thread could not be woken to see this
+    /// wait: the caller was told it failed, so the thread must drop it.
+    live: Arc<AtomicBool>,
 }
 
 enum Command {
@@ -44,15 +47,10 @@ struct Channel {
     wake: UdpSocket,
     /// Waits this channel's thread holds.
     held: Arc<AtomicUsize>,
-    /// Set when a wake datagram could not be sent for a reason other than a
-    /// full queue; the thread then polls on a short timeout so it still
-    /// finds every command.
-    wake_unreliable: Arc<AtomicBool>,
+    send_wake: SendWake,
 }
 
-/// How long the thread may sleep in one poll while wake datagrams cannot be
-/// trusted to arrive.
-const UNRELIABLE_WAKE_POLL: Duration = Duration::from_millis(10);
+type SendWake = fn(&UdpSocket) -> std::io::Result<()>;
 
 /// The shared thread, or why it could not start. A failed start is answered
 /// to every wait as an error rather than as readiness.
@@ -68,6 +66,10 @@ static OUTCOMES: LazyLock<Mutex<Vec<(ProcessId, String)>>> = LazyLock::new(|| Mu
 type PollFn = fn(&UdpSocket, &mut [(u64, Probe)], Option<Duration>, &mut bool) -> std::io::Result<()>;
 
 fn start(poll: PollFn) -> std::io::Result<Channel> {
+    start_with(poll, send_wake)
+}
+
+fn start_with(poll: PollFn, send_wake: SendWake) -> std::io::Result<Channel> {
     let rx_socket = UdpSocket::bind(("127.0.0.1", 0))?;
     rx_socket.set_nonblocking(true)?;
     let wake = UdpSocket::bind(("127.0.0.1", 0))?;
@@ -78,45 +80,36 @@ fn start(poll: PollFn) -> std::io::Result<Channel> {
     let (tx, rx) = crossbeam_channel::unbounded();
     let held = Arc::new(AtomicUsize::new(0));
     let thread_held = Arc::clone(&held);
-    let wake_unreliable = Arc::new(AtomicBool::new(false));
-    let thread_unreliable = Arc::clone(&wake_unreliable);
     std::thread::Builder::new()
         .name("nera-udp-ready".into())
-        .spawn(move || run(rx_socket, rx, poll, thread_held, thread_unreliable))?;
-    Ok(Channel { tx, wake, held, wake_unreliable })
+        .spawn(move || run(rx_socket, rx, poll, thread_held))?;
+    Ok(Channel { tx, wake, held, send_wake })
 }
 
 fn channel() -> Result<&'static Channel, ()> {
     CHANNEL.get_or_init(|| start(sys::poll).map_err(|_| ())).as_ref().map_err(|_| ())
 }
 
-/// Queues a command and wakes the thread. `Err` means the thread is gone and
-/// the command will never run. A full wake queue means the thread is already
-/// due to run; any other send failure is covered by `wake_unreliable`.
-fn notify(channel: &Channel, command: Command) -> Result<(), ()> {
-    channel.tx.send(command).map_err(|_| ())?;
-    if let Err(error) = channel.wake.send(&[1]) {
-        if wake_failure_is_hard(&error) {
-            channel.wake_unreliable.store(true, Ordering::Release);
+/// Sends one wake datagram. A full queue means the thread is already due to
+/// run, so it counts as sent; an interrupted send is retried.
+fn send_wake(wake: &UdpSocket) -> std::io::Result<()> {
+    loop {
+        match wake.send(&[1]) {
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
         }
     }
-    Ok(())
 }
 
-fn wake_failure_is_hard(error: &std::io::Error) -> bool {
-    !matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted)
-}
-
-/// The longest the thread sleeps in one poll: the nearest deadline, none when
-/// commands are already queued, and never past `UNRELIABLE_WAKE_POLL` when
-/// wake datagrams have failed.
-fn poll_timeout(commands_queued: bool, nearest: Option<Duration>, wake_unreliable: bool) -> Option<Duration> {
-    let base = if commands_queued { Some(Duration::ZERO) } else { nearest };
-    if wake_unreliable {
-        Some(base.map_or(UNRELIABLE_WAKE_POLL, |b| b.min(UNRELIABLE_WAKE_POLL)))
-    } else {
-        base
-    }
+/// Queues a command and wakes the thread. `Err` means the thread may not see
+/// the command until something else wakes it, or never: a poll already
+/// blocked cannot be shortened afterwards, so the caller must fail its wait
+/// rather than park on it.
+fn notify(channel: &Channel, command: Command) -> Result<(), ()> {
+    channel.tx.send(command).map_err(|_| ())?;
+    (channel.send_wake)(&channel.wake).map_err(|_| ())
 }
 
 /// Parks `pid` until `handle` is readable (or writable), `deadline` passes or
@@ -128,7 +121,10 @@ pub(crate) fn wait(handle: u64, pid: ProcessId, write: bool, deadline: Option<In
 
 fn submit(channel: &Channel, handle: u64, pid: ProcessId, write: bool, deadline: Option<Instant>) -> Result<(), ()> {
     PARKED.lock().insert(pid);
-    notify(channel, Command::Wait { handle, waiter: Waiter { pid, write, deadline } }).inspect_err(|()| {
+    let live = Arc::new(AtomicBool::new(true));
+    let waiter = Waiter { pid, write, deadline, live: Arc::clone(&live) };
+    notify(channel, Command::Wait { handle, waiter }).inspect_err(|()| {
+        live.store(false, Ordering::Release);
         PARKED.lock().remove(&pid);
     })
 }
@@ -155,7 +151,10 @@ pub(crate) fn waiting() -> usize {
 }
 
 fn wake(pid: ProcessId, outcome: &str) {
-    PARKED.lock().remove(&pid);
+    // A process whose wait was failed or cancelled is not parked here.
+    if !PARKED.lock().remove(&pid) {
+        return;
+    }
     #[cfg(test)]
     OUTCOMES.lock().push((pid, outcome.to_string()));
     crate::io_pool::wake_process_with_result(pid, IoResult::Value(IoValue::atom(outcome)));
@@ -172,7 +171,11 @@ struct Probe {
 
 fn apply(command: Command, watches: &mut HashMap<u64, Vec<Waiter>>) {
     match command {
-        Command::Wait { handle, waiter } => watches.entry(handle).or_default().push(waiter),
+        Command::Wait { handle, waiter } => {
+            if waiter.live.load(Ordering::Acquire) {
+                watches.entry(handle).or_default().push(waiter);
+            }
+        }
         Command::Cancel(pid) => {
             for waiters in watches.values_mut() {
                 waiters.retain(|w| w.pid != pid);
@@ -187,7 +190,7 @@ fn apply(command: Command, watches: &mut HashMap<u64, Vec<Waiter>>) {
     }
 }
 
-fn run(wake_socket: UdpSocket, rx: Receiver<Command>, poll: PollFn, held: Arc<AtomicUsize>, wake_unreliable: Arc<AtomicBool>) {
+fn run(wake_socket: UdpSocket, rx: Receiver<Command>, poll: PollFn, held: Arc<AtomicUsize>) {
     let mut watches: HashMap<u64, Vec<Waiter>> = HashMap::new();
     loop {
         for _ in 0..COMMANDS_PER_TURN {
@@ -215,9 +218,12 @@ fn run(wake_socket: UdpSocket, rx: Receiver<Command>, poll: PollFn, held: Arc<At
         watches.retain(|_, waiters| !waiters.is_empty());
         held.store(watches.values().map(Vec::len).sum(), Ordering::Release);
 
-        let nearest = watches.values().flatten().filter_map(|w| w.deadline).min()
-            .map(|d| d.saturating_duration_since(Instant::now()));
-        let timeout = poll_timeout(!rx.is_empty(), nearest, wake_unreliable.load(Ordering::Acquire));
+        let timeout = if rx.is_empty() {
+            watches.values().flatten().filter_map(|w| w.deadline).min()
+                .map(|d| d.saturating_duration_since(Instant::now()))
+        } else {
+            Some(Duration::ZERO)
+        };
         let mut woken = false;
         if poll(&wake_socket, &mut probes, timeout, &mut woken).is_err() {
             // A poll that fails for good cannot report readiness: every wait
@@ -546,28 +552,56 @@ mod tests {
         drop(rx);
         let wake = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
         wake.connect(wake.local_addr().unwrap()).unwrap();
-        let channel = Channel { tx, wake, held: Arc::new(AtomicUsize::new(0)), wake_unreliable: Arc::new(AtomicBool::new(false)) };
+        let channel = Channel { tx, wake, held: Arc::new(AtomicUsize::new(0)), send_wake };
         let pid = ProcessId::new(9171);
         assert!(submit(&channel, 1, pid, false, None).is_err());
         assert!(!PARKED.lock().contains(&pid));
     }
 
+    static ARMED: AtomicBool = AtomicBool::new(false);
+    static RELEASE: AtomicBool = AtomicBool::new(false);
+
+    /// A poll that is blocked, as an idle one is, until released.
+    fn blocked_poll(_: &UdpSocket, _: &mut [(u64, Probe)], _: Option<Duration>, _: &mut bool) -> std::io::Result<()> {
+        ARMED.store(true, Ordering::SeqCst);
+        while !RELEASE.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    }
+
+    fn failing_send(_: &UdpSocket) -> std::io::Result<()> {
+        Err(std::io::Error::from_raw_os_error(9))
+    }
+
+    // A wake that cannot be sent while the thread is blocked in poll cannot be
+    // made up later by shortening future polls: the wait fails, and the
+    // thread drops the command it finds afterwards instead of waking a
+    // process that was told the wait failed.
     #[test]
-    fn poll_sleeps_only_as_long_as_the_wake_can_be_trusted() {
-        let second = Some(Duration::from_secs(1));
-        assert_eq!(poll_timeout(false, second, false), second);
-        assert_eq!(poll_timeout(false, None, false), None);
-        assert_eq!(poll_timeout(true, second, false), Some(Duration::ZERO));
-        assert_eq!(poll_timeout(false, second, true), Some(UNRELIABLE_WAKE_POLL));
-        assert_eq!(poll_timeout(false, None, true), Some(UNRELIABLE_WAKE_POLL));
-        assert_eq!(poll_timeout(false, Some(Duration::from_millis(3)), true), Some(Duration::from_millis(3)));
+    fn failed_wake_on_a_blocked_poll_fails_the_wait_and_drops_it() {
+        let _serial = SERIAL.lock();
+        reset();
+        ARMED.store(false, Ordering::SeqCst);
+        RELEASE.store(false, Ordering::SeqCst);
+        let channel = start_with(blocked_poll, failing_send).unwrap();
+        until("poll armed", || ARMED.load(Ordering::SeqCst));
+        let (handle, _keep, _) = socket();
+        let pid = ProcessId::new(9181);
+        assert!(submit(&channel, handle, pid, false, None).is_err());
+        assert!(!PARKED.lock().contains(&pid));
+        RELEASE.store(true, Ordering::SeqCst);
+        // The released thread registers nothing for the failed wait.
+        until("command consumed", || channel.tx.is_empty());
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(channel.held.load(Ordering::Acquire), 0);
+        assert_eq!(outcome(pid), None);
+        crate::udp_handle::close(handle);
     }
 
     #[test]
-    fn only_a_full_queue_or_interrupt_is_a_soft_wake_failure() {
-        use std::io::{Error, ErrorKind};
-        assert!(!wake_failure_is_hard(&Error::from(ErrorKind::WouldBlock)));
-        assert!(!wake_failure_is_hard(&Error::from(ErrorKind::Interrupted)));
-        assert!(wake_failure_is_hard(&Error::from_raw_os_error(9)));
+    fn a_wake_that_cannot_be_sent_is_an_error() {
+        let unconnected = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        assert!(send_wake(&unconnected).is_err(), "an unconnected socket cannot send");
     }
 }
