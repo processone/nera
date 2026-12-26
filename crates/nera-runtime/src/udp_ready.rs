@@ -106,8 +106,15 @@ fn channel() -> Result<&'static Channel, ()> {
 /// could not wake it would leave a closed socket's port bound. A full queue
 /// means the thread is already due to run, so it counts as sent.
 fn send_wake(wake: &UdpSocket, addr: SocketAddr) -> std::io::Result<()> {
-    send_datagram(|| wake.send(&[1])).or_else(|_| {
+    send_wake_with(|| wake.send(&[1]), addr)
+}
+
+/// `primary` is the channel's own send. The fresh socket is nonblocking like
+/// it, as this runs inside close, wait and exit cleanup on a scheduler.
+fn send_wake_with(primary: impl FnMut() -> std::io::Result<usize>, addr: SocketAddr) -> std::io::Result<()> {
+    send_datagram(primary).or_else(|_| {
         let fresh = UdpSocket::bind(("127.0.0.1", 0))?;
+        fresh.set_nonblocking(true)?;
         send_datagram(|| fresh.send_to(&[1], addr))
     })
 }
@@ -652,14 +659,14 @@ mod tests {
         }
     }
 
-    /// The channel's own socket fails while `FAIL_SEND` is set; a fresh one
-    /// still works while `FRESH_WORKS` is.
+    /// The channel's own socket fails while `FAIL_SEND` is set; the production
+    /// fresh-socket fallback still runs while `FRESH_WORKS` is.
     fn switchable_send(wake: &UdpSocket, addr: SocketAddr) -> std::io::Result<()> {
         if !FAIL_SEND.load(Ordering::SeqCst) {
             return send_wake(wake, addr);
         }
         if FRESH_WORKS.load(Ordering::SeqCst) {
-            return UdpSocket::bind(("127.0.0.1", 0))?.send_to(&[1], addr).map(|_| ());
+            return send_wake_with(|| Err(std::io::Error::from_raw_os_error(9)), addr);
         }
         Err(std::io::Error::from_raw_os_error(9))
     }
@@ -789,7 +796,7 @@ mod tests {
     #[test]
     fn close_releases_the_port_held_by_an_armed_poll_when_the_channel_socket_fails() {
         let _serial = SERIAL.lock();
-        let mut running = Running::start(wake_aware_poll, switchable_send);
+        let mut running = Running::armed(wake_aware_poll, switchable_send);
         let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
         let addr = socket.local_addr().unwrap();
         let handle = crate::udp_handle::register(socket, ProcessId::new(9000));
