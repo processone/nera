@@ -80,7 +80,10 @@ accept_timeout() ->
     ok = gen_tcp:close(L),
     {error, closed} = gen_tcp:accept(L, 10),
     Client ! stop,
-    {error, econnrefused} = gen_tcp:connect({127, 0, 0, 1}, Port, [], 1000),
+    %% Nothing listens any more. macOS sometimes answers a connect that races
+    %% the listener's teardown with a reset instead of a refusal; both reject it.
+    {error, Why} = gen_tcp:connect({127, 0, 0, 1}, Port, [], 1000),
+    true = lists:member(Why, [econnrefused, econnreset]),
     ok.
 
 lookups() ->
@@ -364,14 +367,22 @@ udp_idle_waiters() ->
          exit(Pid, kill),
          receive {'DOWN', R, _, _, _} -> ok after 2000 -> exit(not_killed) end
      end || {Pid, _, _} <- tl(Waiters)],
-    %% the killed waiters' sockets are gone: their ports can be bound again
-    [begin
-         {ok, Again} = gen_udp:open(Port, [binary, {ip, {127, 0, 0, 1}}, {active, false}]),
-         ok = gen_udp:close(Again)
-     end || {_, _, Port} <- tl(Waiters)],
+    %% the killed waiters' sockets are gone: their ports can be bound again.
+    %% The readiness thread drops its descriptor after the owner's exit is
+    %% published, so the port is free a moment after DOWN, not at it.
+    [rebind(Port, erlang:monotonic_time(millisecond) + 2000) || {_, _, Port} <- tl(Waiters)],
     _ = S1,
     ok = gen_udp:close(Probe),
     ok.
+
+rebind(Port, Deadline) ->
+    case gen_udp:open(Port, [binary, {ip, {127, 0, 0, 1}}, {active, false}]) of
+        {ok, Again} -> ok = gen_udp:close(Again);
+        {error, eaddrinuse} ->
+            true = erlang:monotonic_time(millisecond) < Deadline,
+            timer:sleep(5),
+            rebind(Port, Deadline)
+    end.
 
 %% Options asked for at listen time and with setopts take effect, and a socket
 %% that is gone reports einval. Nera does not turn reuseaddr on for Windows
