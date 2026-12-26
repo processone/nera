@@ -26,7 +26,8 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   `fold_files`, `inet` addresses, options, counters and lookups, `gen_tcp`
   `connect/4`, `accept/2`, `shutdown/2` and `unrecv/2`, passive `gen_udp`,
   and `zlib:compress/1` and `gzip/1`. `inet_res:nnslookup/5` and `inet:getfd/1`
-  answer `{error, enotsup}`. See `FEATURES.md` for each call's limits.
+  answer `{error, enotsup}` and `file:script/1` does not evaluate, so 89 of the 92
+  listed calls are supported and 3 are deferred. See `FEATURES.md` for each call's limits.
 - TCP backends share receive framing, retained bytes, write progress and socket
   lifecycle logic while keeping their platform-specific I/O. This is not feature parity
   ([#218](https://github.com/processone/nera/pull/218)).

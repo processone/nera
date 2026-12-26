@@ -6,6 +6,10 @@ on it, as NERA-716's coverage report did. A control probe that adds a call to
 a function that does not exist must fail, so a passing run cannot come from a
 check that accepts anything.
 
+A passing run states that the names resolve, not that every call works: the
+DEFERRED calls resolve but answer `{error, enotsup}` or do less than OTP, and
+the report lists them so the result is not read as full support.
+
 usage: scripts/test-otp-coverage-d.py [path/to/nera]
 """
 import os
@@ -16,6 +20,14 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIST = os.path.join(ROOT, "scripts", "otp-coverage-files-sockets.txt")
 NERA = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "target", "release", "nera")
+
+
+# Calls that resolve but are not implemented to OTP's behavior, with what is missing.
+DEFERRED = {
+    "inet:getfd/1": "answers {error, enotsup}: sockets have no file descriptor to give",
+    "inet_res:nnslookup/5": "answers {error, enotsup}: there is no DNS client",
+    "file:script/1": "returns the last literal term; it does not evaluate expressions",
+}
 
 
 def listed():
@@ -53,7 +65,12 @@ def main():
     if control_code == 0:
         print("FAIL: the check accepted a call to a missing module")
         return 1
+    unknown = sorted(set(DEFERRED) - set(mfas))
+    assert not unknown, f"deferred calls not in the list: {unknown}"
     print(f"PASS: all {len(mfas)} functions resolve; a missing one is rejected")
+    print(f"{len(mfas) - len(DEFERRED)} are supported; {len(DEFERRED)} are deferred:")
+    for name, why in sorted(DEFERRED.items()):
+        print(f"  {name}: {why}")
     return 0
 
 
