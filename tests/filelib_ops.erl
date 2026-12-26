@@ -45,5 +45,9 @@ test() ->
     ok = file:make_symlink("fo_nowhere", "fo_a/dangling.erl"),
     ["fo_a/b/one.erl", "fo_a/two.erl"] = lists:sort(
         filelib:fold_files("fo_a", "\\.erl$", true, fun(F, A) -> [F | A] end, [])),
+    %% the expression engine is re's: an optional group repeated before a
+    %% mandatory literal matches the bare literal
+    ok = file:write_file("fo_a/b.txt", <<"x">>),
+    ["fo_a/b.txt"] = filelib:fold_files("fo_a", "^(a?)+b\\.txt$", false, fun(F, A) -> [F | A] end, []),
     io:format("filelib_ops_ok~n"),
     ok.

@@ -488,7 +488,7 @@ TCP socket wakes a pending exact-length receive or backpressured send with
 |----------|--------|-------|
 | wildcard/1,2 | ✅ | Project-owned Erlang stdlib; Unix paths. `*` and `?` only: `**`, `[...]`, `{...}` and `\` raise `{unsupported_wildcard, Pattern}`. `wildcard/2` takes a working directory. |
 | is_file/1, is_dir/1, is_regular/1, file_size/1, find_file/2, ensure_dir/1 | ✅ | |
-| fold_files/5 | ✅ | The regular expression is a small matcher: literals, `.`, classes, `\d \w \s`, groups, alternation, `* + ? {n,m}`, anchors. Other syntax raises `badarg` |
+| fold_files/5 | ✅ | The regular expression is compiled and matched by `re`, so it accepts the syntax `re` documents; only regular files are visited |
 
 ### lists module
 
