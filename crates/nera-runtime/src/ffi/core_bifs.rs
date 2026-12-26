@@ -283,7 +283,14 @@ pub unsafe extern "C" fn nera_rt_os_cmd(ctx: *mut ProcessContext, command: u64) 
             c
         };
         child.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        match child.output() {
+        child.stdout(std::process::Stdio::piped());
+        // Never overlaps the creation of the UDP wake pipe on platforms whose
+        // pipes are inheritable until configured.
+        let spawned = {
+            let _spawning = crate::udp_ready::CHILD_SPAWN.read();
+            child.spawn()
+        };
+        match spawned.and_then(|child| child.wait_with_output()) {
             Ok(output) => IoResult::OkBytes(output.stdout),
             Err(error) => IoResult::Err(error),
         }

@@ -53,6 +53,10 @@ struct Channel {
     send_wake: SendWake,
 }
 
+/// Held for writing while a platform without an atomic close-on-exec pipe
+/// creates the wake pipe, and for reading around every child spawn.
+pub(crate) static CHILD_SPAWN: parking_lot::RwLock<()> = parking_lot::RwLock::new(());
+
 type SendWake = fn(&sys::WakeTx) -> std::io::Result<()>;
 
 /// The shared thread, or why it could not start. A failed start is answered
@@ -257,6 +261,8 @@ fn run(wake_socket: sys::WakeRx, rx: Receiver<Command>, poll: PollFn, held: Arc<
             }
             watches.clear();
             held.store(0, Ordering::Release);
+            // A blocked thread must not keep the watched sockets' descriptors.
+            drop(probes);
             // Nothing can be polled, so block for the next command rather
             // than retry a failing poll in a tight loop.
             match rx.recv() {
@@ -269,7 +275,25 @@ fn run(wake_socket: sys::WakeRx, rx: Receiver<Command>, poll: PollFn, held: Arc<
             // Every notification means the same thing, so a bounded drain
             // loses nothing: the next poll sees the wake channel again if
             // bytes remain.
-            wake_socket.drain(DRAIN_PER_TURN);
+            if wake_socket.drain(DRAIN_PER_TURN).is_err() {
+                // The wake channel is gone, so no later poll can be
+                // interrupted: end every wait and answer later ones the same
+                // way instead of parking them.
+                drop(probes);
+                for waiters in watches.values_mut() {
+                    for w in waiters.drain(..) {
+                        wake(&w, "error");
+                    }
+                }
+                watches.clear();
+                held.store(0, Ordering::Release);
+                while let Ok(command) = rx.recv() {
+                    if let Command::Wait { waiter, .. } = command {
+                        wake(&waiter, "error");
+                    }
+                }
+                return;
+            }
         }
 
         // Deadlines first: a packet that arrives after a waiter's deadline
@@ -311,36 +335,50 @@ mod sys {
 
     pub(super) fn wake_pair() -> std::io::Result<(WakeTx, WakeRx)> {
         let mut fds = [0; 2];
-        if unsafe { libc::pipe(fds.as_mut_ptr()) } < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        // Owned first so an error below closes both ends.
-        let (rx, tx) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
-        for fd in [&rx, &tx] {
-            let raw = fd.as_raw_fd();
-            // pipe2 is not on every Unix, so the flags are set after creation.
-            let cloexec = unsafe { libc::fcntl(raw, libc::F_SETFD, libc::FD_CLOEXEC) };
-            let flags = unsafe { libc::fcntl(raw, libc::F_GETFL) };
-            if cloexec < 0 || flags < 0 || unsafe { libc::fcntl(raw, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos"))]
+        {
+            if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } < 0 {
                 return Err(std::io::Error::last_os_error());
             }
+            let (rx, tx) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+            return Ok((WakeTx(tx), WakeRx(rx)));
         }
-        Ok((WakeTx(tx), WakeRx(rx)))
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos")))]
+        {
+            // Without pipe2 the descriptors are inheritable until fcntl runs,
+            // so a child started in that window would keep them. Child
+            // creation takes the read side of this lock around its spawn.
+            let _creating = super::CHILD_SPAWN.write();
+            if unsafe { libc::pipe(fds.as_mut_ptr()) } < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // Owned first so an error below closes both ends.
+            let (rx, tx) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+            for fd in [&rx, &tx] {
+                let raw = fd.as_raw_fd();
+                let cloexec = unsafe { libc::fcntl(raw, libc::F_SETFD, libc::FD_CLOEXEC) };
+                let flags = unsafe { libc::fcntl(raw, libc::F_GETFL) };
+                if cloexec < 0 || flags < 0 || unsafe { libc::fcntl(raw, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok((WakeTx(tx), WakeRx(rx)))
+        }
     }
 
     impl WakeTx {
-        /// A full pipe is readable already, so the thread will run: it counts
-        /// as signalled.
-        pub(super) fn signal(&self) -> std::io::Result<()> {
+        /// Writes one wake byte. `Ok(false)` means the pipe is full: it is
+        /// readable already, so the thread will run.
+        pub(super) fn try_signal(&self) -> std::io::Result<bool> {
             loop {
                 let written = unsafe { libc::write(self.0.as_raw_fd(), [1u8].as_ptr().cast(), 1) };
                 if written >= 0 {
-                    return Ok(());
+                    return Ok(true);
                 }
                 let error = std::io::Error::last_os_error();
                 match error.kind() {
                     std::io::ErrorKind::Interrupted => continue,
-                    std::io::ErrorKind::WouldBlock => return Ok(()),
+                    std::io::ErrorKind::WouldBlock => return Ok(false),
                     _ => return Err(error),
                 }
             }
@@ -348,12 +386,24 @@ mod sys {
     }
 
     impl WakeRx {
-        /// Reads at most `limit` pending bytes; returns how many.
-        pub(super) fn drain(&self, limit: usize) -> usize {
+        /// Reads at most `limit` pending bytes and returns how many. `Err` means
+        /// the write end is gone or the descriptor failed, which no later poll
+        /// can repair.
+        pub(super) fn drain(&self, limit: usize) -> std::io::Result<usize> {
             let mut buf = [0u8; 64];
             let n = limit.min(buf.len());
             let read = unsafe { libc::read(self.0.as_raw_fd(), buf.as_mut_ptr().cast(), n) };
-            if read < 0 { 0 } else { read as usize }
+            if read > 0 {
+                return Ok(read as usize);
+            }
+            if read == 0 {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            }
+            let error = std::io::Error::last_os_error();
+            match error.kind() {
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted => Ok(0),
+                _ => Err(error),
+            }
         }
     }
 
@@ -401,16 +451,30 @@ mod sys {
     pub(super) struct WakeTx(TcpStream);
     pub(super) struct WakeRx(TcpStream);
 
+    /// Longest the startup rendezvous may take. It runs inside the first
+    /// wait, on a scheduler, so a loopback that does not answer must fail the
+    /// wait rather than hold the scheduler.
+    const SETUP_BUDGET: Duration = Duration::from_millis(500);
+
     pub(super) fn wake_pair() -> std::io::Result<(WakeTx, WakeRx)> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
-        let tx = TcpStream::connect(listener.local_addr()?)?;
+        listener.set_nonblocking(true)?;
+        let end = std::time::Instant::now() + SETUP_BUDGET;
+        let tx = TcpStream::connect_timeout(&listener.local_addr()?, SETUP_BUDGET)?;
+        let own = tx.local_addr()?;
         // Another local process could connect first; only our own client's
         // connection is the wake channel.
-        let own = tx.local_addr()?;
         let rx = loop {
-            let (rx, from) = listener.accept()?;
-            if from == own {
-                break rx;
+            match listener.accept() {
+                Ok((rx, from)) if from == own => break rx,
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if std::time::Instant::now() >= end {
+                        return Err(std::io::ErrorKind::TimedOut.into());
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(e) => return Err(e),
             }
         };
         tx.set_nodelay(true)?;
@@ -420,13 +484,13 @@ mod sys {
     }
 
     impl WakeTx {
-        /// A full send buffer is readable on the other side already, so it
-        /// counts as signalled.
-        pub(super) fn signal(&self) -> std::io::Result<()> {
+        /// Writes one wake byte. `Ok(false)` means the send buffer is full:
+        /// the other side is readable already, so the thread will run.
+        pub(super) fn try_signal(&self) -> std::io::Result<bool> {
             loop {
                 match (&self.0).write(&[1]) {
-                    Ok(_) => return Ok(()),
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+                    Ok(_) => return Ok(true),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(false),
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(e) => return Err(e),
                 }
@@ -435,10 +499,17 @@ mod sys {
     }
 
     impl WakeRx {
-        pub(super) fn drain(&self, limit: usize) -> usize {
+        /// Reads at most `limit` pending bytes and returns how many. `Err`
+        /// means the peer is gone or the socket failed.
+        pub(super) fn drain(&self, limit: usize) -> std::io::Result<usize> {
             let mut buf = [0u8; 64];
             let n = limit.min(buf.len());
-            (&self.0).read(&mut buf[..n]).unwrap_or(0)
+            match (&self.0).read(&mut buf[..n]) {
+                Ok(0) => Err(std::io::ErrorKind::UnexpectedEof.into()),
+                Ok(n) => Ok(n),
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => Ok(0),
+                Err(e) => Err(e),
+            }
         }
     }
 
@@ -465,6 +536,12 @@ mod sys {
             p.can_write = p.want_write && fd.revents & (POLLWRNORM as i16 | failed) != 0;
         }
         Ok(())
+    }
+}
+
+impl sys::WakeTx {
+    fn signal(&self) -> std::io::Result<()> {
+        self.try_signal().map(|_| ())
     }
 }
 
@@ -636,11 +713,7 @@ mod tests {
             return Ok(());
         }
         let mut left = 0;
-        loop {
-            let n = wake.drain(64);
-            if n == 0 {
-                break;
-            }
+        while let Ok(n @ 1..) = wake.drain(64) {
             left += n;
         }
         FLOOD_LEFT.store(left, Ordering::SeqCst);
@@ -708,7 +781,7 @@ mod tests {
             if RELEASE.load(Ordering::SeqCst) {
                 return Err(std::io::Error::from_raw_os_error(9));
             }
-            if wake.drain(8) > 0 {
+            if wake.drain(8).is_ok_and(|n| n > 0) {
                 *woken = true;
                 return Ok(());
             }
@@ -911,14 +984,83 @@ mod tests {
         crate::udp_handle::close(handle);
     }
 
-    // A pipe nobody drains fills up; a full pipe is already readable, so the
-    // thread will run and the send counts as delivered.
+    // A pipe nobody drains fills up. The send that finds it full is counted as
+    // signalled because the pipe is readable, and draining makes room again.
+    #[cfg(unix)]
     #[test]
-    fn a_full_wake_channel_still_counts_as_signalled() {
+    fn a_full_wake_channel_counts_as_signalled_and_is_readable() {
         let (tx, rx) = sys::wake_pair().unwrap();
-        for _ in 0..200_000 {
-            tx.signal().unwrap();
+        let mut sent = 0usize;
+        while tx.try_signal().unwrap() {
+            sent += 1;
+            assert!(sent < 10_000_000, "the wake pipe never filled");
         }
-        assert!(rx.drain(8) > 0);
+        assert!(tx.signal().is_ok(), "a full channel is still signalled");
+        assert!(rx.drain(8).unwrap() > 0, "a full channel is readable");
+        assert!(tx.try_signal().unwrap(), "draining made room");
+    }
+
+    /// Runs the thread over a wake channel whose write end is gone, with the
+    /// real poll adapter, and returns the channel the thread was given.
+    /// `queued` runs first, so its commands are the thread's first turn.
+    fn thread_with_dead_wake(queued: impl FnOnce(&Channel)) -> Channel {
+        let (live_tx, live_rx) = sys::wake_pair().unwrap();
+        // Kept open for the life of the test so the senders' signal succeeds.
+        std::mem::forget(live_rx);
+        let (dead_tx, wake_rx) = sys::wake_pair().unwrap();
+        drop(dead_tx);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let held = Arc::new(AtomicUsize::new(0));
+        let thread_held = Arc::clone(&held);
+        let channel = Channel { tx, wake: live_tx, held, send_wake: sys::WakeTx::signal };
+        queued(&channel);
+        std::thread::spawn(move || run(wake_rx, rx, sys::poll, thread_held));
+        channel
+    }
+
+    // A wake channel that has lost its peer ends the waits with an error, lets
+    // go of the watched socket and answers later waits the same way, instead of
+    // spinning on the dead channel or leaving receivers parked.
+    #[test]
+    fn a_dead_wake_channel_fails_waits_and_releases_the_socket() {
+        let _serial = SERIAL.lock();
+        reset();
+        let bound = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        let addr = bound.local_addr().unwrap();
+        let handle = crate::udp_handle::register(bound, ProcessId::new(9000));
+        let first = ProcessId::new(9197);
+        // Queued before the thread starts, so it holds the socket in its
+        // first poll, which finds the wake channel dead.
+        let channel = thread_with_dead_wake(|channel| submit(channel, handle, first, false, None).unwrap());
+        until("first wait ends", || outcome(first).is_some());
+        assert_eq!(outcome(first).as_deref(), Some("error"));
+        crate::udp_handle::close(handle);
+        assert!(UdpSocket::bind(addr).is_ok(), "the thread kept the closed socket");
+        let later = ProcessId::new(9198);
+        let (handle, _keep, _) = socket();
+        let _ = submit(&channel, handle, later, false, None);
+        until("later wait ends", || outcome(later).is_some());
+        assert_eq!(outcome(later).as_deref(), Some("error"));
+        crate::udp_handle::close(handle);
+    }
+
+    // The real poll adapter, not a stand-in, is interrupted by close and
+    // lets go of the descriptor it was holding.
+    #[test]
+    fn close_interrupts_the_real_poll_and_releases_the_port() {
+        let _serial = SERIAL.lock();
+        reset();
+        let channel = start(sys::poll).unwrap();
+        let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        let addr = socket.local_addr().unwrap();
+        let handle = crate::udp_handle::register(socket, ProcessId::new(9000));
+        let pid = ProcessId::new(9199);
+        submit(&channel, handle, pid, false, None).unwrap();
+        until("thread holds the wait", || channel.held.load(Ordering::Acquire) == 1);
+        assert!(UdpSocket::bind(addr).is_err(), "the watched port is bound");
+        crate::udp_handle::close(handle);
+        close_waits(Some(&channel), handle);
+        assert_eq!(outcome(pid).as_deref(), Some("closed"));
+        until("port released", || UdpSocket::bind(addr).is_ok());
     }
 }
