@@ -230,7 +230,8 @@ def erl_command(variant, schedulers):
     return ["erl", "+S", f"{schedulers}:{schedulers}", "+A", "1", "-noshell", "-pa", str(variant)]
 
 
-def check_otp(work, env, schedulers):
+def check_otp(work, env, schedulers, expected=EXPECTED_OTP):
+    """The OTP version, ERTS version and TCP backend of `erl`; any other than `expected` fails unless it is None."""
     otp = subprocess.check_output(erl_command(work, schedulers) + ["-eval", """
         Root = code:root_dir(),
         Release = erlang:system_info(otp_release),
@@ -241,7 +242,7 @@ def check_otp(work, env, schedulers):
         io:format("~s ~s inet~n", [string:trim(Version), erlang:system_info(version)]),
         halt().
     """], cwd=work, env=env, text=True).strip()
-    require(otp == EXPECTED_OTP, f"wrong OTP/ERTS/backend: {otp}")
+    require(expected is None or otp == expected, f"wrong OTP/ERTS/backend: {otp}")
     return otp
 
 
