@@ -72,6 +72,8 @@ pub mod io_value;
 pub(crate) mod file_handle;
 pub(crate) mod udp_handle;
 #[cfg(mio_supported)]
+pub(crate) mod udp_ready;
+#[cfg(mio_supported)]
 pub mod reactor;
 pub mod ets_pool;
 pub mod ets;

@@ -52,10 +52,12 @@ connect({udp_socket, Handle, _}, Host, Port) ->
 
 recv(Socket, Length) -> recv(Socket, Length, infinity).
 
-%% The native receive answers at once, so waiting happens here: a process that
-%% is killed stops waiting, a socket closed by another process ends the wait,
-%% and no scheduler or pool thread is held while the socket is idle. The
-%% retry interval grows from 1 ms to POLL_MAX_MS to bound the idle wake-ups.
+%% The native receive and send answer at once. Waiting happens here: an idle
+%% receive parks in the runtime's readiness thread (nothing runs while no
+%% datagram is queued, and a datagram wakes the waiter at once); a killed
+%% process stops waiting, and a socket closed by another process ends the wait.
+%% Where the platform has no readiness source the wait answers nap and the
+%% caller retries after a pause growing from 1 ms to POLL_MAX_MS.
 -define(POLL_MAX_MS, 10).
 
 recv({udp_socket, Handle, Mode}, Length, Timeout) when is_integer(Length), Length >= 0 ->
@@ -63,24 +65,32 @@ recv({udp_socket, Handle, Mode}, Length, Timeout) when is_integer(Length), Lengt
         infinity -> infinity;
         Ms when is_integer(Ms), Ms >= 0 -> erlang:monotonic_time(millisecond) + Ms
     end,
-    case recv_until(Handle, Length, Deadline, 1) of
+    case wait_for(Handle, 0, Deadline, 1, fun() -> nera_udp:recv(Handle, Length) end) of
         {ok, {Ip, Port, Data}} -> {ok, {Ip, Port, packet(Mode, Data)}};
         {error, _} = Error -> Error
     end.
 
-recv_until(Handle, Length, Deadline, Pause) ->
-    case nera_udp:recv(Handle, Length) of
+%% Tries the operation; on eagain waits for readiness (Direction 0 read, 1
+%% write) within the deadline and tries again.
+wait_for(Handle, Direction, Deadline, Pause, Operation) ->
+    case Operation() of
         {error, eagain} ->
             Left = case Deadline of
-                infinity -> infinity;
-                _ -> Deadline - erlang:monotonic_time(millisecond)
+                infinity -> -1;
+                _ -> max(0, Deadline - erlang:monotonic_time(millisecond))
             end,
-            if
-                Left =/= infinity, Left =< 0 -> {error, timeout};
-                true ->
-                    Wait = if Left =:= infinity -> Pause; true -> min(Pause, Left) end,
-                    receive after Wait -> ok end,
-                    recv_until(Handle, Length, Deadline, min(Pause * 2, ?POLL_MAX_MS))
+            case Left =:= 0 of
+                true -> {error, timeout};
+                false ->
+                    case nera_udp:wait(Handle, Direction, Left) of
+                        ready -> wait_for(Handle, Direction, Deadline, Pause, Operation);
+                        timeout -> {error, timeout};
+                        closed -> {error, closed};
+                        nap ->
+                            Nap = case Left of -1 -> Pause; _ -> min(Pause, Left) end,
+                            receive after Nap -> ok end,
+                            wait_for(Handle, Direction, Deadline, min(Pause * 2, ?POLL_MAX_MS), Operation)
+                    end
             end;
         Other -> Other
     end.
@@ -97,12 +107,5 @@ send(Socket, Host, Port, Packet) ->
         {error, _} = Error -> Error
     end.
 
-%% A full send buffer is retried like an idle receive, so it never blocks a
-%% scheduler thread.
-send_to({udp_socket, Handle, _} = Socket, Ip, Port, Packet) ->
-    case nera_udp:send(Handle, Ip, Port, Packet) of
-        {error, eagain} ->
-            receive after 1 -> ok end,
-            send_to(Socket, Ip, Port, Packet);
-        Other -> Other
-    end.
+send_to({udp_socket, Handle, _}, Ip, Port, Packet) ->
+    wait_for(Handle, 1, infinity, 1, fun() -> nera_udp:send(Handle, Ip, Port, Packet) end).

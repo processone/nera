@@ -33,7 +33,20 @@ pub(crate) fn get(handle: u64) -> Option<Arc<UdpEntry>> {
 }
 
 pub(crate) fn close(handle: u64) -> bool {
-    SOCKETS.lock().remove(&handle).is_some()
+    let removed = SOCKETS.lock().remove(&handle).is_some();
+    if removed {
+        announce_closed(&[handle]);
+    }
+    removed
+}
+
+/// Waiters on a closed socket must hear of it: the system forgets a closed
+/// descriptor silently.
+fn announce_closed(_handles: &[u64]) {
+    #[cfg(mio_supported)]
+    for handle in _handles {
+        crate::udp_ready::closed(*handle);
+    }
 }
 
 /// Why a hand-over was refused.
@@ -81,7 +94,15 @@ fn sweep(pid: ProcessId, on_contended: impl FnOnce()) {
             SOCKETS.lock()
         }
     };
-    sockets.retain(|_, entry| *entry.owner.lock() != pid);
+    let gone: Vec<u64> = sockets.iter()
+        .filter(|(_, entry)| *entry.owner.lock() == pid)
+        .map(|(handle, _)| *handle)
+        .collect();
+    for handle in &gone {
+        sockets.remove(handle);
+    }
+    drop(sockets);
+    announce_closed(&gone);
 }
 
 #[cfg(test)]

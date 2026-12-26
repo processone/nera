@@ -183,3 +183,36 @@ pub unsafe extern "C" fn nera_rt_udp_recv(ctx: *mut ProcessContext, handle: u64,
         };
     }
 }
+
+/// `nera_udp:wait(Handle, Direction, TimeoutMs)` -> `ready | timeout | closed | nap`.
+///
+/// Parks the caller until the socket can be read (`Direction` 0) or written
+/// (1), the timeout passes (negative waits forever) or the socket closes,
+/// without holding a worker or a timer. `nap` is the answer where no
+/// readiness source exists: the caller sleeps briefly and tries again.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_udp_wait(ctx: *mut ProcessContext, handle: u64, direction: u64, timeout: u64) -> u64 {
+    let (Some(handle), Some(direction), Some(timeout)) = (
+        handle_arg(handle),
+        ErlTerm(direction).as_small_int(),
+        ErlTerm(timeout).as_small_int(),
+    ) else {
+        return raise_badarg(ctx);
+    };
+    if udp_handle::get(handle).is_none() {
+        return reply(ctx, IoValue::atom("closed"));
+    }
+    #[cfg(mio_supported)]
+    {
+        let deadline = u64::try_from(timeout).ok()
+            .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms));
+        crate::udp_ready::wait(handle, (*ctx).pid, direction != 0, deadline);
+        (*ctx).status = crate::process::STATUS_IO_WAIT;
+        ErlTerm::nil().0
+    }
+    #[cfg(not(mio_supported))]
+    {
+        let _ = (direction, timeout);
+        reply(ctx, IoValue::atom("nap"))
+    }
+}

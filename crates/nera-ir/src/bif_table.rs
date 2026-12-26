@@ -501,6 +501,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "nera_udp", function: "connect", arity: 3, ffi_symbol: Some("nera_rt_udp_connect"), param_names: None, spec: Some("-spec connect(Arg1, Arg2, Arg3) -> term().") },
     // nera_tcp: nonblocking steps behind the Erlang-level waits of gen_tcp.
     BifEntry { module: "nera_tcp", function: "try_accept", arity: 1, ffi_symbol: Some("nera_rt_tcp_try_accept"), param_names: None, spec: Some("-spec try_accept(ListenSocket) -> {ok, Socket} | {error, eagain | closed | atom()}.") },
+    BifEntry { module: "nera_udp", function: "wait", arity: 3, ffi_symbol: Some("nera_rt_udp_wait"), param_names: None, spec: Some("-spec wait(Handle, Direction, TimeoutMs) -> ready | timeout | closed | nap when Handle :: integer(), Direction :: 0 | 1, TimeoutMs :: integer().") },
     BifEntry { module: "nera_udp", function: "send", arity: 4, ffi_symbol: Some("nera_rt_udp_send"), param_names: None, spec: Some("-spec send(Arg1, Arg2, Arg3, Arg4) -> term().") },
     BifEntry { module: "nera_udp", function: "recv", arity: 2, ffi_symbol: Some("nera_rt_udp_recv"), param_names: None, spec: Some("-spec recv(Arg1, Arg2) -> term().") },
     // nera_file: native primitives behind erlang/stdlib/file.erl.
