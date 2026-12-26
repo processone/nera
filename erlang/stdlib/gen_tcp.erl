@@ -2,7 +2,9 @@
 %% send, recv and close stay native. The waits are written once, in Erlang, so
 %% every backend shares them.
 -module(gen_tcp).
--export([accept/2, connect/4]).
+%% connect_helper/6 is exported so a fixture can play the caller and hold the
+%% helper's completion at each step of the handover; callers use connect/4.
+-export([accept/2, connect/4, connect_helper/6]).
 
 -define(POLL_MAX_MS, 10).
 
