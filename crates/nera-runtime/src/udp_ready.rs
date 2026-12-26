@@ -5,12 +5,14 @@
 //! waited-on socket and wakes the process when it is ready, when its deadline
 //! passes, or when the socket is closed. The wait protocol, deadlines and
 //! cancellation are shared by every platform; `sys` is the only part that
-//! differs, one level-triggered descriptor poll per OS. Level-triggered, so a
-//! socket that is already ready when its wait is registered (or whose edge
-//! arrived between a failed try and the registration) is seen at once.
+//! differs, one level-triggered descriptor poll per OS and the wake channel
+//! that interrupts it. Level-triggered, so a socket that is already ready when
+//! its wait is registered (or whose edge arrived between a failed try and the
+//! registration) is seen at once. The wake channel is created at startup and
+//! needs no new descriptor and no datagram delivery to signal, so a close can
+//! always reach a poll that holds the closed socket's descriptor.
 
 use std::collections::HashMap;
-use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
@@ -24,7 +26,7 @@ use crate::process::{IoResult, ProcessId};
 /// Commands handled per loop turn, so a burst of exits cannot hold back the
 /// readiness and deadline work that follows the drain.
 const COMMANDS_PER_TURN: usize = 64;
-/// Wake datagrams read per loop turn, for the same reason.
+/// Wake bytes read per loop turn, for the same reason.
 const DRAIN_PER_TURN: usize = 16;
 
 struct Waiter {
@@ -45,16 +47,13 @@ enum Command {
 
 struct Channel {
     tx: Sender<Command>,
-    wake: UdpSocket,
-    /// Where the thread's wake socket listens, for a send that needs no
-    /// socket of the channel's own.
-    wake_addr: SocketAddr,
+    wake: sys::WakeTx,
     /// Waits this channel's thread holds.
     held: Arc<AtomicUsize>,
     send_wake: SendWake,
 }
 
-type SendWake = fn(&UdpSocket, SocketAddr) -> std::io::Result<()>;
+type SendWake = fn(&sys::WakeTx) -> std::io::Result<()>;
 
 /// The shared thread, or why it could not start. A failed start is answered
 /// to every wait as an error rather than as readiness.
@@ -72,62 +71,25 @@ static CANCELS_SENT: AtomicUsize = AtomicUsize::new(0);
 #[cfg(test)]
 static OUTCOMES: LazyLock<Mutex<Vec<(ProcessId, String)>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
-type PollFn = fn(&UdpSocket, &mut [(u64, Probe)], Option<Duration>, &mut bool) -> std::io::Result<()>;
+type PollFn = fn(&sys::WakeRx, &mut [(u64, Probe)], Option<Duration>, &mut bool) -> std::io::Result<()>;
 
 fn start(poll: PollFn) -> std::io::Result<Channel> {
-    start_with(poll, send_wake)
+    start_with(poll, sys::WakeTx::signal)
 }
 
 fn start_with(poll: PollFn, send_wake: SendWake) -> std::io::Result<Channel> {
-    let rx_socket = UdpSocket::bind(("127.0.0.1", 0))?;
-    rx_socket.set_nonblocking(true)?;
-    let wake = UdpSocket::bind(("127.0.0.1", 0))?;
-    // A full wake queue means the thread is already due to run, so a send
-    // that would block is as good as one that went through.
-    wake.set_nonblocking(true)?;
-    let wake_addr = rx_socket.local_addr()?;
-    wake.connect(wake_addr)?;
+    let (wake, wake_rx) = sys::wake_pair()?;
     let (tx, rx) = crossbeam_channel::unbounded();
     let held = Arc::new(AtomicUsize::new(0));
     let thread_held = Arc::clone(&held);
     std::thread::Builder::new()
         .name("nera-udp-ready".into())
-        .spawn(move || run(rx_socket, rx, poll, thread_held))?;
-    Ok(Channel { tx, wake, wake_addr, held, send_wake })
+        .spawn(move || run(wake_rx, rx, poll, thread_held))?;
+    Ok(Channel { tx, wake, held, send_wake })
 }
 
 fn channel() -> Result<&'static Channel, ()> {
     CHANNEL.get_or_init(|| start(sys::poll).map_err(|_| ())).as_ref().map_err(|_| ())
-}
-
-/// Sends one wake datagram, from a fresh socket if the channel's own cannot
-/// send: a poll already blocked is only reached by a datagram, and it holds
-/// the descriptors of every socket it watches, so a close or cancel that
-/// could not wake it would leave a closed socket's port bound. A full queue
-/// means the thread is already due to run, so it counts as sent.
-fn send_wake(wake: &UdpSocket, addr: SocketAddr) -> std::io::Result<()> {
-    send_wake_with(|| wake.send(&[1]), addr)
-}
-
-/// `primary` is the channel's own send. The fresh socket is nonblocking like
-/// it, as this runs inside close, wait and exit cleanup on a scheduler.
-fn send_wake_with(primary: impl FnMut() -> std::io::Result<usize>, addr: SocketAddr) -> std::io::Result<()> {
-    send_datagram(primary).or_else(|_| {
-        let fresh = UdpSocket::bind(("127.0.0.1", 0))?;
-        fresh.set_nonblocking(true)?;
-        send_datagram(|| fresh.send_to(&[1], addr))
-    })
-}
-
-fn send_datagram(mut send: impl FnMut() -> std::io::Result<usize>) -> std::io::Result<()> {
-    loop {
-        match send() {
-            Ok(_) => return Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        }
-    }
 }
 
 /// Queues a command and wakes the thread. `Err` means the thread may not see
@@ -136,7 +98,7 @@ fn send_datagram(mut send: impl FnMut() -> std::io::Result<usize>) -> std::io::R
 /// rather than park on it.
 fn notify(channel: &Channel, command: Command) -> Result<(), ()> {
     channel.tx.send(command).map_err(|_| ())?;
-    (channel.send_wake)(&channel.wake, channel.wake_addr).map_err(|_| ())
+    (channel.send_wake)(&channel.wake).map_err(|_| ())
 }
 
 /// Parks `pid` until `handle` is readable (or writable), `deadline` passes or
@@ -201,8 +163,8 @@ fn close_waits(channel: Option<&Channel>, handle: u64) {
         }
         hit
     };
-    // A poll already blocked on this socket cannot be reached if the wake
-    // fails, so the waiters are answered here rather than by the thread.
+    // The waiters are answered here, not by the thread, so a closer never
+    // depends on the thread being reachable.
     for pid in hit {
         publish(pid, "closed");
     }
@@ -244,7 +206,7 @@ fn apply(command: Command, watches: &mut HashMap<u64, Vec<Waiter>>) {
     }
 }
 
-fn run(wake_socket: UdpSocket, rx: Receiver<Command>, poll: PollFn, held: Arc<AtomicUsize>) {
+fn run(wake_socket: sys::WakeRx, rx: Receiver<Command>, poll: PollFn, held: Arc<AtomicUsize>) {
     let mut watches: HashMap<u64, Vec<Waiter>> = HashMap::new();
     loop {
         for _ in 0..COMMANDS_PER_TURN {
@@ -305,14 +267,9 @@ fn run(wake_socket: UdpSocket, rx: Receiver<Command>, poll: PollFn, held: Arc<At
         }
         if woken {
             // Every notification means the same thing, so a bounded drain
-            // loses nothing: the next poll sees the wake socket again if
+            // loses nothing: the next poll sees the wake channel again if
             // bytes remain.
-            let mut sink = [0u8; 64];
-            for _ in 0..DRAIN_PER_TURN {
-                if wake_socket.recv(&mut sink).is_err() {
-                    break;
-                }
-            }
+            wake_socket.drain(DRAIN_PER_TURN);
         }
 
         // Deadlines first: a packet that arrives after a waiter's deadline
@@ -343,12 +300,65 @@ fn run(wake_socket: UdpSocket, rx: Receiver<Command>, poll: PollFn, held: Arc<At
 #[cfg(unix)]
 mod sys {
     use super::Probe;
-    use std::net::UdpSocket;
-    use std::os::fd::AsRawFd;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::time::Duration;
 
-    pub(super) fn poll(wake: &UdpSocket, probes: &mut [(u64, Probe)], timeout: Option<Duration>, woken: &mut bool) -> std::io::Result<()> {
-        let mut fds = vec![libc::pollfd { fd: wake.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
+    /// Write end of the wake pipe. A pipe is created once at startup, so
+    /// signalling needs neither a fresh descriptor nor a datagram that can be
+    /// dropped.
+    pub(super) struct WakeTx(OwnedFd);
+    pub(super) struct WakeRx(OwnedFd);
+
+    pub(super) fn wake_pair() -> std::io::Result<(WakeTx, WakeRx)> {
+        let mut fds = [0; 2];
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // Owned first so an error below closes both ends.
+        let (rx, tx) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        for fd in [&rx, &tx] {
+            let raw = fd.as_raw_fd();
+            // pipe2 is not on every Unix, so the flags are set after creation.
+            let cloexec = unsafe { libc::fcntl(raw, libc::F_SETFD, libc::FD_CLOEXEC) };
+            let flags = unsafe { libc::fcntl(raw, libc::F_GETFL) };
+            if cloexec < 0 || flags < 0 || unsafe { libc::fcntl(raw, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok((WakeTx(tx), WakeRx(rx)))
+    }
+
+    impl WakeTx {
+        /// A full pipe is readable already, so the thread will run: it counts
+        /// as signalled.
+        pub(super) fn signal(&self) -> std::io::Result<()> {
+            loop {
+                let written = unsafe { libc::write(self.0.as_raw_fd(), [1u8].as_ptr().cast(), 1) };
+                if written >= 0 {
+                    return Ok(());
+                }
+                let error = std::io::Error::last_os_error();
+                match error.kind() {
+                    std::io::ErrorKind::Interrupted => continue,
+                    std::io::ErrorKind::WouldBlock => return Ok(()),
+                    _ => return Err(error),
+                }
+            }
+        }
+    }
+
+    impl WakeRx {
+        /// Reads at most `limit` pending bytes; returns how many.
+        pub(super) fn drain(&self, limit: usize) -> usize {
+            let mut buf = [0u8; 64];
+            let n = limit.min(buf.len());
+            let read = unsafe { libc::read(self.0.as_raw_fd(), buf.as_mut_ptr().cast(), n) };
+            if read < 0 { 0 } else { read as usize }
+        }
+    }
+
+    pub(super) fn poll(wake: &WakeRx, probes: &mut [(u64, Probe)], timeout: Option<Duration>, woken: &mut bool) -> std::io::Result<()> {
+        let mut fds = vec![libc::pollfd { fd: wake.0.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
         for (_, p) in probes.iter() {
             let mut events = 0;
             if p.want_read { events |= libc::POLLIN; }
@@ -378,15 +388,62 @@ mod sys {
 #[cfg(windows)]
 mod sys {
     use super::Probe;
-    use std::net::UdpSocket;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
     use std::os::windows::io::AsRawSocket;
     use std::time::Duration;
     use windows_sys::Win32::Networking::WinSock::{
         WSAPoll, POLLERR, POLLHUP, POLLNVAL, POLLRDNORM, POLLWRNORM, WSAPOLLFD,
     };
 
-    pub(super) fn poll(wake: &UdpSocket, probes: &mut [(u64, Probe)], timeout: Option<Duration>, woken: &mut bool) -> std::io::Result<()> {
-        let mut fds = vec![WSAPOLLFD { fd: wake.as_raw_socket() as usize, events: POLLRDNORM as i16, revents: 0 }];
+    /// Windows has no pipe WSAPoll accepts, so the wake channel is a loopback
+    /// stream pair connected once at startup.
+    pub(super) struct WakeTx(TcpStream);
+    pub(super) struct WakeRx(TcpStream);
+
+    pub(super) fn wake_pair() -> std::io::Result<(WakeTx, WakeRx)> {
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let tx = TcpStream::connect(listener.local_addr()?)?;
+        // Another local process could connect first; only our own client's
+        // connection is the wake channel.
+        let own = tx.local_addr()?;
+        let rx = loop {
+            let (rx, from) = listener.accept()?;
+            if from == own {
+                break rx;
+            }
+        };
+        tx.set_nodelay(true)?;
+        tx.set_nonblocking(true)?;
+        rx.set_nonblocking(true)?;
+        Ok((WakeTx(tx), WakeRx(rx)))
+    }
+
+    impl WakeTx {
+        /// A full send buffer is readable on the other side already, so it
+        /// counts as signalled.
+        pub(super) fn signal(&self) -> std::io::Result<()> {
+            loop {
+                match (&self.0).write(&[1]) {
+                    Ok(_) => return Ok(()),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+    }
+
+    impl WakeRx {
+        pub(super) fn drain(&self, limit: usize) -> usize {
+            let mut buf = [0u8; 64];
+            let n = limit.min(buf.len());
+            (&self.0).read(&mut buf[..n]).unwrap_or(0)
+        }
+    }
+
+    pub(super) fn poll(wake: &WakeRx, probes: &mut [(u64, Probe)], timeout: Option<Duration>, woken: &mut bool) -> std::io::Result<()> {
+        let mut fds = vec![WSAPOLLFD { fd: wake.0.as_raw_socket() as usize, events: POLLRDNORM as i16, revents: 0 }];
         for (_, p) in probes.iter() {
             let mut events = 0;
             if p.want_read { events |= POLLRDNORM; }
@@ -414,6 +471,7 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::UdpSocket;
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
@@ -538,7 +596,7 @@ mod tests {
         until("closed", || outcome(stays).is_some());
     }
 
-    fn failing_poll(_: &UdpSocket, _: &mut [(u64, Probe)], _: Option<Duration>, _: &mut bool) -> std::io::Result<()> {
+    fn failing_poll(_: &sys::WakeRx, _: &mut [(u64, Probe)], _: Option<Duration>, _: &mut bool) -> std::io::Result<()> {
         Err(std::io::Error::from_raw_os_error(9))
     }
 
@@ -569,7 +627,7 @@ mod tests {
     /// A poll whose first turn reports the wake socket readable once the test
     /// has queued its datagrams, and whose second turn counts what the first
     /// turn left behind before failing, which ends the thread.
-    fn flood_poll(wake: &UdpSocket, _: &mut [(u64, Probe)], _: Option<Duration>, woken: &mut bool) -> std::io::Result<()> {
+    fn flood_poll(wake: &sys::WakeRx, _: &mut [(u64, Probe)], _: Option<Duration>, woken: &mut bool) -> std::io::Result<()> {
         if FLOOD_POLLS.fetch_add(1, Ordering::SeqCst) == 0 {
             while !FLOOD_READY.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(1));
@@ -577,10 +635,13 @@ mod tests {
             *woken = true;
             return Ok(());
         }
-        let mut sink = [0u8; 64];
         let mut left = 0;
-        while wake.recv(&mut sink).is_ok() {
-            left += 1;
+        loop {
+            let n = wake.drain(64);
+            if n == 0 {
+                break;
+            }
+            left += n;
         }
         FLOOD_LEFT.store(left, Ordering::SeqCst);
         Err(std::io::Error::from_raw_os_error(9))
@@ -597,7 +658,7 @@ mod tests {
         let channel = start(flood_poll).unwrap();
         let sent = DRAIN_PER_TURN * 4;
         for _ in 0..sent {
-            channel.wake.send(&[1]).unwrap();
+            channel.wake.signal().unwrap();
         }
         FLOOD_READY.store(true, Ordering::SeqCst);
         until("second poll", || FLOOD_LEFT.load(Ordering::SeqCst) != usize::MAX);
@@ -611,10 +672,8 @@ mod tests {
         let _serial = SERIAL.lock();
         let (tx, rx) = crossbeam_channel::unbounded();
         drop(rx);
-        let wake = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
-        let wake_addr = wake.local_addr().unwrap();
-        wake.connect(wake_addr).unwrap();
-        let channel = Channel { tx, wake, wake_addr, held: Arc::new(AtomicUsize::new(0)), send_wake };
+        let (wake, _wake_rx) = sys::wake_pair().unwrap();
+        let channel = Channel { tx, wake, held: Arc::new(AtomicUsize::new(0)), send_wake: sys::WakeTx::signal };
         let pid = ProcessId::new(9171);
         assert!(submit(&channel, 1, pid, false, None).is_err());
         assert!(!PARKED.lock().contains_key(&pid));
@@ -623,13 +682,12 @@ mod tests {
     static ARMED: AtomicBool = AtomicBool::new(false);
     static RELEASE: AtomicBool = AtomicBool::new(false);
     static FAIL_SEND: AtomicBool = AtomicBool::new(false);
-    static FRESH_WORKS: AtomicBool = AtomicBool::new(false);
     static POLLS: AtomicUsize = AtomicUsize::new(0);
     static HOLDS_SOCKET: AtomicBool = AtomicBool::new(false);
 
     /// A poll that is blocked, as an idle one is, until released; after the
     /// release it fails, which parks the thread on its command queue.
-    fn blocked_poll(_: &UdpSocket, _: &mut [(u64, Probe)], _: Option<Duration>, _: &mut bool) -> std::io::Result<()> {
+    fn blocked_poll(_: &sys::WakeRx, _: &mut [(u64, Probe)], _: Option<Duration>, _: &mut bool) -> std::io::Result<()> {
         POLLS.fetch_add(1, Ordering::SeqCst);
         ARMED.store(true, Ordering::SeqCst);
         while !RELEASE.load(Ordering::SeqCst) {
@@ -639,19 +697,18 @@ mod tests {
     }
 
     /// A poll that stays blocked, holding the sockets it watches, until a
-    /// wake datagram arrives, as the real one does.
-    fn wake_aware_poll(wake: &UdpSocket, probes: &mut [(u64, Probe)], _: Option<Duration>, woken: &mut bool) -> std::io::Result<()> {
+    /// wake byte arrives, as the real one does.
+    fn wake_aware_poll(wake: &sys::WakeRx, probes: &mut [(u64, Probe)], _: Option<Duration>, woken: &mut bool) -> std::io::Result<()> {
         POLLS.fetch_add(1, Ordering::SeqCst);
         ARMED.store(true, Ordering::SeqCst);
         if !probes.is_empty() {
             HOLDS_SOCKET.store(true, Ordering::SeqCst);
         }
-        let mut sink = [0u8; 8];
         loop {
             if RELEASE.load(Ordering::SeqCst) {
                 return Err(std::io::Error::from_raw_os_error(9));
             }
-            if wake.recv(&mut sink).is_ok() {
+            if wake.drain(8) > 0 {
                 *woken = true;
                 return Ok(());
             }
@@ -659,16 +716,12 @@ mod tests {
         }
     }
 
-    /// The channel's own socket fails while `FAIL_SEND` is set; the production
-    /// fresh-socket fallback still runs while `FRESH_WORKS` is.
-    fn switchable_send(wake: &UdpSocket, addr: SocketAddr) -> std::io::Result<()> {
-        if !FAIL_SEND.load(Ordering::SeqCst) {
-            return send_wake(wake, addr);
+    /// The wake fails while `FAIL_SEND` is set.
+    fn switchable_send(wake: &sys::WakeTx) -> std::io::Result<()> {
+        if FAIL_SEND.load(Ordering::SeqCst) {
+            return Err(std::io::Error::from_raw_os_error(9));
         }
-        if FRESH_WORKS.load(Ordering::SeqCst) {
-            return send_wake_with(|| Err(std::io::Error::from_raw_os_error(9)), addr);
-        }
-        Err(std::io::Error::from_raw_os_error(9))
+        wake.signal()
     }
 
     /// A readiness thread under test. Dropping it, also when an assertion
@@ -682,7 +735,7 @@ mod tests {
     impl Running {
         fn start(poll: PollFn, send: SendWake) -> Self {
             reset();
-            for flag in [&ARMED, &RELEASE, &FAIL_SEND, &FRESH_WORKS, &HOLDS_SOCKET] {
+            for flag in [&ARMED, &RELEASE, &FAIL_SEND, &HOLDS_SOCKET] {
                 flag.store(false, Ordering::SeqCst);
             }
             POLLS.store(0, Ordering::SeqCst);
@@ -790,13 +843,13 @@ mod tests {
     }
 
     // The poll holds the descriptor of every socket it watches, so a closed
-    // socket's port stays bound until the poll returns. When the channel's own
-    // wake socket cannot send, close still reaches the poll, which then lets
-    // go of the descriptor.
+    // socket's port stays bound until the poll returns. The wake channel is
+    // not a datagram socket and is made at startup, so close reaches the poll
+    // whatever the UDP stack does, and the poll then lets go of the descriptor.
     #[test]
-    fn close_releases_the_port_held_by_an_armed_poll_when_the_channel_socket_fails() {
+    fn close_releases_the_port_held_by_an_armed_poll() {
         let _serial = SERIAL.lock();
-        let mut running = Running::armed(wake_aware_poll, switchable_send);
+        let mut running = Running::armed(wake_aware_poll, sys::WakeTx::signal);
         let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
         let addr = socket.local_addr().unwrap();
         let handle = crate::udp_handle::register(socket, ProcessId::new(9000));
@@ -804,8 +857,6 @@ mod tests {
         submit(running.channel(), handle, pid, false, None).unwrap();
         until("poll holds the socket", || HOLDS_SOCKET.load(Ordering::SeqCst));
         assert!(UdpSocket::bind(addr).is_err(), "the watched port is bound");
-        FAIL_SEND.store(true, Ordering::SeqCst);
-        FRESH_WORKS.store(true, Ordering::SeqCst);
         crate::udp_handle::close(handle);
         close_waits(Some(running.channel()), handle);
         assert_eq!(outcome(pid).as_deref(), Some("closed"));
@@ -816,7 +867,7 @@ mod tests {
     static RACE_PID: AtomicUsize = AtomicUsize::new(0);
 
     /// A poll that finds every wanted direction ready at once.
-    fn ready_poll(_: &UdpSocket, probes: &mut [(u64, Probe)], _: Option<Duration>, _: &mut bool) -> std::io::Result<()> {
+    fn ready_poll(_: &sys::WakeRx, probes: &mut [(u64, Probe)], _: Option<Duration>, _: &mut bool) -> std::io::Result<()> {
         if RELEASE.load(Ordering::SeqCst) {
             return Err(std::io::Error::from_raw_os_error(9));
         }
@@ -832,7 +883,7 @@ mod tests {
 
     /// A wake send that returns its error only after the thread has taken the
     /// wait and published its outcome.
-    fn send_failing_after_completion(_: &UdpSocket, _: SocketAddr) -> std::io::Result<()> {
+    fn send_failing_after_completion(_: &sys::WakeTx) -> std::io::Result<()> {
         let pid = ProcessId::new(RACE_PID.load(Ordering::SeqCst) as u64);
         let end = Instant::now() + Duration::from_secs(5);
         while outcome(pid).is_none() && Instant::now() < end {
@@ -860,15 +911,14 @@ mod tests {
         crate::udp_handle::close(handle);
     }
 
-    // A channel socket that cannot send is replaced by a fresh one, so a
-    // blocked poll can still be reached.
+    // A pipe nobody drains fills up; a full pipe is already readable, so the
+    // thread will run and the send counts as delivered.
     #[test]
-    fn a_wake_that_fails_on_the_channel_socket_is_sent_from_a_fresh_one() {
-        let listener = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
-        listener.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let unconnected = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
-        send_wake(&unconnected, listener.local_addr().unwrap()).unwrap();
-        let mut byte = [0u8; 1];
-        assert_eq!(listener.recv(&mut byte).unwrap(), 1);
+    fn a_full_wake_channel_still_counts_as_signalled() {
+        let (tx, rx) = sys::wake_pair().unwrap();
+        for _ in 0..200_000 {
+            tx.signal().unwrap();
+        }
+        assert!(rx.drain(8) > 0);
     }
 }
