@@ -33,6 +33,9 @@
          splitwith/2,
          mapfoldl/3]).
 -export([prefix/2]).
+-export([concat/1, droplast/1, flatlength/1, keymap/3, mapfoldr/3, nthtail/2,
+         search/2, sublist/3, umerge/1, umerge/2, umerge/3, uniq/1,
+         zip3/4, zipwith3/5]).
 
 %% map(Fun, List) -> [Fun(Elem) || Elem <- List]
 %% Tail-recursive with accumulator to avoid stack overflow on large lists.
@@ -215,9 +218,9 @@ zipwith(F, L, R) when is_function(F, 2) -> zipwith(F, L, R, []).
 zipwith(_, [], [], Acc) -> lists:reverse(Acc);
 zipwith(F, [A | L], [B | R], Acc) -> zipwith(F, L, R, [F(A, B) | Acc]).
 
-zipwith3(F, L, M, R) when is_function(F, 3) -> zipwith3(F, L, M, R, []).
-zipwith3(_, [], [], [], Acc) -> lists:reverse(Acc);
-zipwith3(F, [A | L], [B | M], [C | R], Acc) -> zipwith3(F, L, M, R, [F(A, B, C) | Acc]).
+zipwith3(F, L, M, R) when is_function(F, 3) -> zipwith3_acc(F, L, M, R, []).
+zipwith3_acc(_, [], [], [], Acc) -> lists:reverse(Acc);
+zipwith3_acc(F, [A | L], [B | M], [C | R], Acc) -> zipwith3_acc(F, L, M, R, [F(A, B, C) | Acc]).
 
 %% unzip/1 — split a list of pairs into two lists
 unzip(L) -> unzip(L, [], []).
@@ -473,3 +476,84 @@ suffix(Suffix, List) ->
     end.
 suffix_drop(0, List) -> List;
 suffix_drop(N, [_ | Rest]) -> suffix_drop(N - 1, Rest).
+
+%% concat(Things) -> string(); atoms, integers, floats and strings.
+concat(Things) when is_list(Things) -> lists:append([concat_item(T) || T <- Things]).
+concat_item(T) when is_atom(T) -> atom_to_list(T);
+concat_item(T) when is_integer(T) -> integer_to_list(T);
+concat_item(T) when is_float(T) -> float_to_list(T);
+concat_item(T) when is_list(T) -> T.
+
+droplast([_]) -> [];
+droplast([H | T]) -> [H | droplast(T)].
+
+flatlength(List) -> length(flatten(List)).
+
+keymap(Fun, Index, TupleList) when is_function(Fun, 1), is_integer(Index), Index >= 1 ->
+    [setelement(Index, T, Fun(element(Index, T))) || T <- TupleList].
+
+%% Like mapfoldl/3, but visits the elements from the last one back.
+mapfoldr(Fun, Acc0, List) when is_function(Fun, 2) ->
+    {Rev, Acc} = mapfoldl(Fun, Acc0, lists:reverse(List)),
+    {lists:reverse(Rev), Acc}.
+
+nthtail(0, List) when is_list(List) -> List;
+nthtail(N, [_ | T]) when is_integer(N), N > 0 -> nthtail(N - 1, T).
+
+search(Pred, [H | T]) when is_function(Pred, 1) ->
+    case Pred(H) of
+        true -> {value, H};
+        false -> search(Pred, T)
+    end;
+search(Pred, []) when is_function(Pred, 1) -> false.
+
+sublist(List, Start, Len) when is_integer(Start), Start >= 1,
+                               is_integer(Len), Len >= 0 ->
+    sublist(nthtail(Start - 1, List), Len).
+
+umerge(Lists) -> umerge_all(Lists).
+umerge_all([]) -> [];
+umerge_all([L]) -> L;
+umerge_all([A, B | Rest]) -> umerge_all([umerge(A, B) | Rest]).
+
+umerge(L1, L2) -> umerge(fun(A, B) -> A =< B end, L1, L2).
+
+%% Both lists are sorted by Fun; of two elements that Fun orders both ways,
+%% the one from the first list stays.
+umerge(Fun, L1, L2) when is_function(Fun, 2) -> umerge_acc(Fun, L1, L2, []).
+umerge_acc(_, [], L2, Acc) -> lists:reverse(Acc, L2);
+umerge_acc(_, L1, [], Acc) -> lists:reverse(Acc, L1);
+umerge_acc(F, [H1 | T1] = L1, [H2 | T2] = L2, Acc) ->
+    case F(H1, H2) of
+        true ->
+            case F(H2, H1) of
+                true -> umerge_acc(F, T1, T2, [H1 | Acc]);
+                false -> umerge_acc(F, T1, L2, [H1 | Acc])
+            end;
+        false -> umerge_acc(F, L1, T2, [H2 | Acc])
+    end.
+
+%% Keeps the first of each term, with exact equality (1 and 1.0 differ).
+uniq(List) -> uniq(List, #{}, []).
+uniq([], _, Acc) -> lists:reverse(Acc);
+uniq([H | T], Seen, Acc) ->
+    case maps:is_key(H, Seen) of
+        true -> uniq(T, Seen, Acc);
+        false -> uniq(T, Seen#{H => true}, [H | Acc])
+    end.
+
+zip3(L1, L2, L3, How) ->
+    zipwith3(fun(A, B, C) -> {A, B, C} end, L1, L2, L3, How).
+
+%% How is fail (lengths must match), trim, or {pad, {D1, D2, D3}}.
+zipwith3(F, L1, L2, L3, How) when is_function(F, 3) -> zw3(F, L1, L2, L3, How, []).
+zw3(_, [], [], [], _, Acc) -> lists:reverse(Acc);
+zw3(F, [A | T1], [B | T2], [C | T3], How, Acc) -> zw3(F, T1, T2, T3, How, [F(A, B, C) | Acc]);
+zw3(_, _, _, _, trim, Acc) -> lists:reverse(Acc);
+zw3(F, L1, L2, L3, {pad, {D1, D2, D3}} = How, Acc) ->
+    {A, T1} = pad_head(L1, D1),
+    {B, T2} = pad_head(L2, D2),
+    {C, T3} = pad_head(L3, D3),
+    zw3(F, T1, T2, T3, How, [F(A, B, C) | Acc]).
+pad_head([H | T], _) -> {H, T};
+pad_head([], D) -> {D, []}.

@@ -228,6 +228,40 @@ pub unsafe extern "C" fn nera_rt_string_lowercase(ctx: *mut ProcessContext, inpu
     codepoint_list(ctx, lowered.into_iter())
 }
 
+/// string:uppercase/1. Full Unicode uppercase mapping applied one codepoint at
+/// a time, as string:lowercase/1 does for lowercase. Result shapes follow
+/// string:lowercase/1.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_string_uppercase(ctx: *mut ProcessContext, input: u64) -> u64 {
+    let input = ErlTerm(input);
+    if input.is_nil() { return input.0; }
+    if input.is_binary() {
+        let (ptr, len) = binary_data(input).unwrap();
+        let bytes = std::slice::from_raw_parts(ptr, len);
+        let text = match std::str::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(e) => return raise_badarg_rest(ctx, input, e.valid_up_to()),
+        };
+        let upper = text.to_uppercase();
+        if upper.as_bytes() == bytes {
+            return input.0;
+        }
+        return with_ctx_heap(ctx, |heap| heap.alloc_binary_auto(upper.as_bytes()).0);
+    }
+    if !input.is_cons() {
+        return raise_badarg_with(ctx, input);
+    }
+    let text = match decode_chardata(input) {
+        Ok(text) => text,
+        Err(error) => return raise_input_error(ctx, error),
+    };
+    let upper = text.to_uppercase();
+    if is_flat_codepoint_list(input) && upper == text {
+        return input.0;
+    }
+    codepoint_list(ctx, upper.chars())
+}
+
 enum IntArg { Small(i64), BigPositive, BigNegative }
 
 unsafe fn int_arg(term: ErlTerm) -> Option<IntArg> {

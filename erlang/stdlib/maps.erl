@@ -15,7 +15,7 @@
 %%   Erlang so they can call user-supplied funs with proper TCO and
 %%   yield semantics.
 -module(maps).
--export([iterator/1, next/1, map/2, filter/2, filtermap/2, fold/3, foreach/2,
+-export([iterator/1, iterator/2, next/1, map/2, filter/2, filtermap/2, fold/3, foreach/2,
          with/2, without/2,
          update_with/3, update_with/4,
          groups_from_list/2, groups_from_list/3,
@@ -31,6 +31,14 @@ iterator(M) ->
 
 iterator_1([]) -> none;
 iterator_1([{K, V} | T]) -> {K, V, iterator_1(T)}.
+
+%% Order is ordered, reversed or a fun(KeyA, KeyB) -> boolean() sorting keys.
+iterator(M, ordered) when is_map(M) -> iterator_1(lists:sort(maps:to_list(M)));
+iterator(M, reversed) when is_map(M) ->
+    iterator_1(lists:reverse(lists:sort(maps:to_list(M))));
+iterator(M, Fun) when is_map(M), is_function(Fun, 2) ->
+    iterator_1(lists:sort(fun({A, _}, {B, _}) -> Fun(A, B) end, maps:to_list(M)));
+iterator(_, _) -> error(badarg).
 
 %% next(Iterator) -> {Key, Value, NextIterator} | none
 %% Anything but an iterator raises badarg.
