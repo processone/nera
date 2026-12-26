@@ -94,11 +94,13 @@ The generic runner skips this Mio-only fixture; Linux and macOS end-to-end jobs
 build it with `-e tcp_local_close:test` and require `tcp_local_close_ok`.
 
 The [Windows smoke script](../scripts/test-windows-smoke.py) runs the
-[listed TCP fixtures](../scripts/windows-tcp-fixtures.txt) with a native
-MSVC compiler. `tcp_accept_kill` waits until eight acceptors are blocked,
+[listed fixtures](../scripts/windows-tcp-fixtures.txt) with a native
+MSVC compiler: the TCP fixtures below and `platform_contracts`, which asserts
+append-mode positional writes and named-service lookup per platform. `tcp_accept_kill` waits until eight acceptors are blocked,
 kills them, then exchanges data over a new connection without reopening the
 listener. `tcp_reactor` and `tcp_reactor_stress` assert public socket behavior
 on Windows; the Unix reactor's internal paths are not exercised there.
+`inet_accept_native`, `gen_udp_passive`, `udp_wait_native`, `tcp_connect_late_native` and `timed_wait_native` cover finite accept, the nonblocking UDP wait with its cancellation, late connect completions, and the timed helpers' deadline and caller-exit rules on Nera only.
 
 `tcp_bif_dispatch` runs direct and dynamic TCP calls on real loopback sockets.
 It checks accepted line framing, timeout, active delivery, and cleanup when

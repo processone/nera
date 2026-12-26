@@ -237,6 +237,9 @@ src/
     ├── exception.rs      # nera_rt_raise, halt/0,1
     ├── file_io.rs        # File read/write FFI
     ├── gen_tcp.rs        # TCP socket FFI (connect, accept, send, recv, active mode)
+    ├── inet_ops.rs       # socket addresses, options, counters, resolver (nera_inet primitives)
+    ├── udp_ops.rs        # passive datagram sockets (nera_udp primitives)
+    ├── file_ops.rs       # raw file handles and path operations (nera_file primitives)
     ├── helpers.rs        # Shared FFI helpers
     ├── io_format.rs      # io:format, io_lib:format
     ├── list_ops.rs       # List BIFs (reverse, member, keyfind, nth, etc.)
@@ -436,7 +439,7 @@ The IR lowering emits a scan loop: fail_block calls `receive_next`, updates the 
 | ETS                     | Done   | `new`, `insert`, `lookup`, `delete`, `select`, `match`, `update_counter`, etc.                 |
 | Timers                  | Done   | `erlang:send_after/3`, `timer:send_after/2,3`, `timer:cancel/1`                                |
 | TCP sockets             | Done   | `gen_tcp:listen/connect/accept/send/recv/close`, active mode                                   |
-| File I/O                | Done   | `file:read_file/1`, `file:write_file/2`                                                        |
+| File I/O                | Done   | `file:read_file/1`, `file:write_file/2`, raw handles, path operations, `consult` (see FEATURES.md) |
 | halt/0,1                | Done   | Immediate process exit                                                                         |
 
 ### BIFs

@@ -77,8 +77,8 @@ platform and scope.
   `gen_statem` and `sys`. Nine libraries also stop on language forms. See the
   [coverage report](../COMPATIBILITY.md#otp-coverage--2026-12-25) and the
   [OTP coverage track](PRODUCTION_ROADMAP.md#otp-coverage-track).
-- **`gen_tcp`:** `accept/2`, `connect/4`, `shutdown/2` and `unrecv/2` are
-  missing.
+- **`gen_tcp`:** a finite `accept/2` timeout polls every 1 to 10 ms, and a
+  `connect/4` caps each attempt by its deadline, but a name lookup under way at the deadline finishes in the background.
 - **`proc_lib`:** `spawn/2`, `hibernate/3`, `init_fail/2` and `set_label/1` are
   missing.
 - **`application`:** besides `get_env/1`, `get_all_env/1`, `get_key/2`,
@@ -143,6 +143,10 @@ platform and scope.
   mode a passive `gen_tcp:recv/2,3` with length zero returns one complete line.
   A positive length still requests that many bytes; BEAM rejects it with
   `{error, einval}`.
+- **Sockets, files and resolver:** `gen_udp` is passive and IPv4 only, and
+  `inet:port/1` does not accept a UDP socket (use `inet:sockname/1`). Name
+  lookup is IPv4 through the system resolver. `file:script/1` does not
+  evaluate. `gen_udp` waits on one readiness thread on Unix and Windows (a descriptor poll, `poll` or `WSAPoll`); only a platform with neither retries every 1 to 10 ms.
 - **Process aliases:** only `monitor(process, Pid, [{alias, demonitor}])`
   for local PIDs is implemented. Finite `gen_server` calls, including `call/2`,
   drop standard replies sent after revocation. This does not suppress messages
