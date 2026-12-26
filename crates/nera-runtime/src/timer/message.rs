@@ -121,6 +121,15 @@ impl MessageTimers {
         Some(u64::try_from(remaining_ns.div_ceil(1_000_000)).unwrap_or(u64::MAX))
     }
 
+    /// The milliseconds left on the timer registered under `id`, rounded up,
+    /// or None once it was delivered or cancelled. The timer stays armed.
+    pub(crate) fn remaining(&self, id: u64, now_ns: u128) -> Option<u64> {
+        let timer = self.find(id)?;
+        timer.delivery.lock().as_ref()?;
+        let remaining_ns = timer.key.0.saturating_sub(now_ns);
+        Some(u64::try_from(remaining_ns.div_ceil(1_000_000)).unwrap_or(u64::MAX))
+    }
+
     /// The process must have published Exited, closing registration for this pid.
     pub(crate) fn cancel_for_destination(&self, pid: ProcessId) {
         let ids = self.registry.lock().by_pid.remove(&pid);

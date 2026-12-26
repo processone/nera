@@ -87,7 +87,15 @@ platform and scope.
 - **`ssl` / TLS:** not implemented.
 - **Distributed Erlang** (`net_kernel`, `node/0`, remote spawn, `rpc`): not
   implemented. Nera runs single-node programs.
-- **Hot code upgrade and code loading:** not supported.
+- **Hot code upgrade and code loading:** not supported. Every module is linked
+  into the program, so `code:load_binary/3`, `load_file/1`, `delete/1`,
+  `add_patha/1`, `add_pathsz/1`, `get_object_code/1`, `objfile_extension/0`,
+  `stick_mod/1` and `unstick_mod/1` are not provided. `code:which/1` answers
+  `preloaded` for a linked module and `non_existing` otherwise, and
+  `code:lib_dir/1,2` and `priv_dir/1` look for `lib/App[-Vsn]` beside the
+  executable.
+- **`erlang:function_exported/3`:** answers for functions compiled from Erlang
+  source, not for natively implemented ones such as `lists:reverse/1`.
 - **`supervisor`:** supports `one_for_one` and temporary `simple_one_for_one`
   children. `start_child/2`, `terminate_child/2` and `which_children/1` support
   that dynamic strategy only. Other restart strategies and map specs are not
@@ -95,9 +103,20 @@ platform and scope.
   missing.
 - **`proc_lib`:** `start_link/3,5` reports a child dying before `init_ack`,
   and `start_link/5` honors finite timeouts, but still ignores spawn options.
-- **`application`:** `get_env/1` is missing.
+- **`application`:** there are no `.app` files. An application is described by
+  `application:load({application, App, Keys})` or found through its `App_app`
+  callback module. `stop/1` calls the callback's `stop/1` but does not shut
+  down the supervision tree.
+- **`re`:** runs on a Rust engine that has lookaround and backreferences but
+  not all of PCRE. `$` without `multiline` matches only at the very end, and
+  newline, `bsr` and match-limit options are ignored. Compiled patterns are
+  `{re_pattern, ...}` tuples holding the source, not PCRE bytecode.
 - **ETS:** `ets:match/2` and `ets:select/2` support a restricted, guard-free
-  match specification subset. OTP access modes such as `private` are not
+  match specification subset; `ets:match_object/2`, `match_delete/2`,
+  `select_count/2` and `match_spec_run/2` accept the full guard syntax but
+  scan a snapshot, and `ets:take/2`, `delete_object/2` and `update_counter/4`
+  with a default are not atomic. `ets:fun2ms/1`, `setopts/2`,
+  `select_replace/2` and `tab2file/2`, `file2tab/1` are missing. OTP access modes such as `private` are not
   enforced. `ets:new/2` without `named_table` returns an integer where BEAM
   returns a reference.
 - **Sockets:** `gen_tcp:listen/2` accepts an IPv4 tuple, `loopback`, or `any`

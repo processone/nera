@@ -72,6 +72,23 @@ pub unsafe extern "C" fn nera_rt_start_timer(ctx: *mut ProcessContext, time_term
     message_timer(ctx, time_term, dest_term, msg_term, true)
 }
 
+/// erlang:read_timer/1 — milliseconds left on a timer, or `false` once it has fired or was cancelled.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_read_timer(ctx: *mut ProcessContext, ref_term: u64) -> u64 {
+    let reference = ErlTerm(ref_term);
+    if !reference.is_reference() {
+        return raise_badarg(ctx);
+    }
+    // Resource references have a different payload domain, never a timer ID.
+    let remaining = if *reference.as_boxed_ptr().unwrap() == ReferenceKind::Ordinary.header().0 {
+        let id = *reference.as_boxed_ptr().unwrap().add(REFERENCE_ID_WORD_INDEX);
+        with_sched_from_ctx(ctx, |scheduler| scheduler.and_then(|s| s.timer_wheel.read_message_timer(id)))
+    } else {
+        None
+    };
+    remaining.map_or(ErlTerm::atom(crate::atom_table::ATOM_FALSE).0, |ms| integer_term(ctx, ms as i64))
+}
+
 /// erlang:cancel_timer/1 — synchronous cancellation with remaining-time info.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_cancel_timer(ctx: *mut ProcessContext, ref_term: u64) -> u64 {
