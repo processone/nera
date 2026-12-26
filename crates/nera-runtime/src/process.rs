@@ -839,6 +839,8 @@ pub enum IoResult {
     OkHandle(crate::socket::SocketHandle),
     /// Successful write/send with no payload.
     Ok,
+    /// A result already shaped as the term the caller returns.
+    Value(crate::io_value::IoValue),
     /// A socket was closed while its operation was pending.
     Closed,
     /// A TCP receive deadline elapsed without completing the read.

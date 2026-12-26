@@ -122,6 +122,9 @@ pub struct SocketOpts {
 pub struct SocketEntry {
     pub socket: Socket,
     pub opts: Mutex<SocketOpts>,
+    /// Traffic counters behind `inet:getstat`. Relaxed: they are read for
+    /// reporting only and order nothing.
+    pub stats: SocketStats,
     // Serializes Winsock reads across the active and passive paths, including
     // handing any bytes won by a cancelled read back to the next reader.
     #[cfg(windows)]
@@ -130,6 +133,43 @@ pub struct SocketEntry {
     windows_active_ready: parking_lot::Condvar,
     #[cfg(not(any(mio_supported, windows)))]
     accept_lock: Mutex<()>,
+}
+
+/// Bytes and packets moved through one socket, as `inet:getstat` reports them.
+#[derive(Default)]
+pub struct SocketStats {
+    pub recv_oct: std::sync::atomic::AtomicU64,
+    pub recv_cnt: std::sync::atomic::AtomicU64,
+    pub send_oct: std::sync::atomic::AtomicU64,
+    pub send_cnt: std::sync::atomic::AtomicU64,
+}
+
+impl SocketStats {
+    fn add(octets: &std::sync::atomic::AtomicU64, packets: &std::sync::atomic::AtomicU64, n: usize) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if n > 0 {
+            octets.fetch_add(n as u64, Relaxed);
+            packets.fetch_add(1, Relaxed);
+        }
+    }
+
+    pub fn received(&self, n: usize) {
+        Self::add(&self.recv_oct, &self.recv_cnt, n);
+    }
+
+    pub fn sent(&self, n: usize) {
+        Self::add(&self.send_oct, &self.send_cnt, n);
+    }
+}
+
+/// Counts bytes taken from the OS by a reader that has no entry in hand; the
+/// socket may already be gone. Bytes served from the retained buffer were
+/// counted when they were first read.
+#[cfg(mio_supported)]
+pub(crate) fn count_received(handle: SocketHandle, n: usize) {
+    if let Some(entry) = get_entry(handle) {
+        entry.stats.received(n);
+    }
 }
 
 impl SocketEntry {
@@ -141,6 +181,7 @@ impl SocketEntry {
         Arc::new(Self {
             socket,
             opts: Mutex::new(SocketOpts { packet, ..SocketOpts::default() }),
+            stats: SocketStats::default(),
             #[cfg(windows)]
             windows_read: Mutex::new(()),
             #[cfg(windows)]
@@ -618,21 +659,25 @@ fn recv_into_with_packet(
     dest: &mut [u8],
     packet: PacketMode,
 ) -> io::Result<usize> {
-    let stream = get_stream(handle)?;
+    let (entry, stream) = get_stream_entry(handle)?;
     let buffered = consume_recv_buffer(handle, dest, packet);
     if buffered > 0 {
         return Ok(buffered);
     }
     #[cfg(mio_supported)]
-    {
+    let read = {
         use std::os::unix::io::AsRawFd;
         consume_fd(stream.as_raw_fd(), dest)
-    }
+    };
     #[cfg(not(mio_supported))]
-    {
+    let read = {
         use std::io::Read;
         (&*stream).read(dest)
+    };
+    if let Ok(n) = read {
+        entry.stats.received(n);
     }
+    read
 }
 
 pub(crate) fn drive_send(
@@ -642,17 +687,40 @@ pub(crate) fn drive_send(
     path: tcp::WritePath,
 ) -> Option<crate::process::IoResult> {
     use std::io::Write;
-    let stream = match get_stream(handle) {
-        Ok(stream) => stream,
+    let (entry, stream) = match get_stream_entry(handle) {
+        Ok(found) => found,
         Err(error) => return Some(crate::process::IoResult::Err(error)),
     };
-    tcp::write_progress(data, offset, path, |data| (&*stream).write(data))
+    tcp::write_progress(data, offset, path, |data| {
+        let written = (&*stream).write(data);
+        if let Ok(n) = &written {
+            entry.stats.sent(*n);
+        }
+        written
+    })
 }
 
 // ---------------------------------------------------------------------------
 // Blocking operations (used by I/O pool on non-mio platforms, and kept
 // for backward compatibility on mio platforms)
 // ---------------------------------------------------------------------------
+
+/// Takes a connection that is already waiting: `WouldBlock` when none is,
+/// `Unsupported` where the listener only has a blocking accept.
+#[cfg(mio_supported)]
+pub(crate) fn try_accept(listener_handle: SocketHandle) -> io::Result<SocketHandle> {
+    accept(listener_handle)
+}
+
+#[cfg(windows)]
+pub(crate) fn try_accept(listener_handle: SocketHandle) -> io::Result<SocketHandle> {
+    windows::try_accept(listener_handle)
+}
+
+#[cfg(not(any(mio_supported, windows)))]
+pub(crate) fn try_accept(_listener_handle: SocketHandle) -> io::Result<SocketHandle> {
+    Err(io::ErrorKind::Unsupported.into())
+}
 
 /// Accept a connection on a listener socket. Returns the new stream
 /// handle, or an IO error.
@@ -754,6 +822,20 @@ pub(crate) fn accept_error(error: io::Error) -> crate::process::IoResult {
 /// Get an `Arc` clone of a stream socket for I/O without holding the
 /// registry lock.  Returns `NotFound` if the handle is absent or is a
 /// listener.
+/// The stream with its entry, for readers and writers that also count traffic.
+pub(crate) fn get_stream_entry(stream_handle: SocketHandle) -> io::Result<(Arc<SocketEntry>, Arc<TcpStream>)> {
+    let entry = get_entry(stream_handle)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not a stream"))?;
+    match &entry.socket {
+        Socket::Stream(s) => {
+            let stream = Arc::clone(s);
+            Ok((entry, stream))
+        }
+        _ => Err(io::Error::new(io::ErrorKind::NotFound, "not a stream")),
+    }
+}
+
+#[cfg(not(windows))]
 pub(crate) fn get_stream(stream_handle: SocketHandle) -> io::Result<Arc<TcpStream>> {
     let entry = get_entry(stream_handle)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not a stream"))?;
@@ -833,6 +915,7 @@ pub(crate) fn consume_exact_fd(
     dest: &mut [u8],
 ) -> io::Result<()> {
     let mut offset = consume_recv_buffer(handle, dest, PacketMode::Raw);
+    let retained = offset;
     while offset < dest.len() {
         let n = unsafe {
             libc::recv(
@@ -853,6 +936,7 @@ pub(crate) fn consume_exact_fd(
         }
         offset += n as usize;
     }
+    count_received(handle, offset - retained);
     Ok(())
 }
 
@@ -988,6 +1072,17 @@ pub const DEFAULT_LISTEN_BACKLOG: i32 = 128;
 /// own maximum, such as `net.core.somaxconn` on Linux or `kern.ipc.somaxconn`
 /// on macOS.
 pub fn listen(ip: std::net::Ipv4Addr, port: u16, backlog: i32) -> io::Result<SocketHandle> {
+    listen_with(ip, port, backlog, &[])
+}
+
+/// As [`listen`], applying the caller's kernel options before the bind, where
+/// `reuseaddr` and the buffer sizes must be set to take effect.
+pub fn listen_with(
+    ip: std::net::Ipv4Addr,
+    port: u16,
+    backlog: i32,
+    options: &[(KernelOption, i64)],
+) -> io::Result<SocketHandle> {
     use socket2::{Domain, Protocol, Type};
     let socket = socket2::Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
     // As std's bind does: Berkeley stacks then rebind a port with closed
@@ -995,6 +1090,8 @@ pub fn listen(ip: std::net::Ipv4Addr, port: u16, backlog: i32) -> io::Result<Soc
     // let another socket take over a port in use.
     #[cfg(not(windows))]
     socket.set_reuse_address(true)?;
+    let bare = socket2::SockRef::from(&socket);
+    options.iter().try_for_each(|(option, value)| apply_option(&bare, *option, *value))?;
     socket.bind(&std::net::SocketAddr::from((ip, port)).into())?;
     socket.listen(backlog)?;
     let listener = std::net::TcpListener::from(socket);
@@ -1008,7 +1105,42 @@ pub fn listen(ip: std::net::Ipv4Addr, port: u16, backlog: i32) -> io::Result<Soc
 /// Connect with the blocking pool before switching engines that use Mio
 /// to nonblocking mode.
 pub fn connect(addr: &str, port: u16) -> io::Result<SocketHandle> {
-    let stream = std::net::TcpStream::connect(format!("{addr}:{port}"))?;
+    connect_until(addr, port, None)
+}
+
+/// As [`connect`] within `deadline`: no address is tried once it has passed,
+/// and an attempt gets only the time that is left. A name lookup in progress
+/// cannot be interrupted, so the deadline is checked after it. Expiry is a
+/// `TimedOut` error without an OS code, unlike a connection the system timed
+/// out, which carries `ETIMEDOUT`.
+pub fn connect_until(addr: &str, port: u16, deadline: Option<std::time::Instant>) -> io::Result<SocketHandle> {
+    let expired = || io::Error::new(io::ErrorKind::TimedOut, "connect deadline");
+    let stream = match deadline {
+        None => std::net::TcpStream::connect(format!("{addr}:{port}"))?,
+        Some(deadline) => {
+            use std::net::ToSocketAddrs;
+            let mut last = expired();
+            let mut connected = None;
+            if std::time::Instant::now() >= deadline {
+                return Err(last);
+            }
+            for target in format!("{addr}:{port}").to_socket_addrs()? {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    last = expired();
+                    break;
+                }
+                match std::net::TcpStream::connect_timeout(&target, left) {
+                    Ok(stream) => {
+                        connected = Some(stream);
+                        break;
+                    }
+                    Err(error) => last = error,
+                }
+            }
+            connected.ok_or(last)?
+        }
+    };
     #[cfg(mio_supported)]
     let stream = {
         stream.set_nonblocking(true)?;
@@ -1024,6 +1156,94 @@ pub fn local_port(handle: SocketHandle) -> Option<u16> {
         Socket::Listener(l) => l.local_addr().ok().map(|a| a.port()),
         Socket::Stream(s) => s.local_addr().ok().map(|a| a.port()),
     }
+}
+
+/// The remote end of a stream: `ENOTCONN` for a listener, as `inet:peername` reports it.
+pub fn peer_addr(handle: SocketHandle) -> io::Result<std::net::SocketAddr> {
+    let entry = get_entry(handle).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    match &entry.socket {
+        Socket::Stream(s) => s.peer_addr(),
+        Socket::Listener(_) => Err(io::ErrorKind::NotConnected.into()),
+    }
+}
+
+pub fn local_addr(handle: SocketHandle) -> io::Result<std::net::SocketAddr> {
+    let entry = get_entry(handle).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    match &entry.socket {
+        Socket::Stream(s) => s.local_addr(),
+        Socket::Listener(l) => l.local_addr(),
+    }
+}
+
+/// Half-close or close a stream: `Read`, `Write` or `Both`.
+pub fn shutdown(handle: SocketHandle, how: std::net::Shutdown) -> io::Result<()> {
+    let entry = get_entry(handle).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    match &entry.socket {
+        Socket::Stream(s) => s.shutdown(how),
+        Socket::Listener(_) => Err(io::ErrorKind::NotConnected.into()),
+    }
+}
+
+/// A kernel-level option the socket reports for `inet:getopts`.
+#[derive(Clone, Copy, Debug)]
+pub enum KernelOption {
+    NoDelay,
+    KeepAlive,
+    ReuseAddr,
+    SendBuffer,
+    RecvBuffer,
+    Linger,
+}
+
+/// Reads one kernel option; `Linger` is `(on, seconds)`, the others are
+/// numbers with booleans as 0 or 1.
+pub fn kernel_option(handle: SocketHandle, option: KernelOption) -> io::Result<(i64, i64)> {
+    let entry = get_entry(handle).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let sock: socket2::SockRef<'_> = match &entry.socket {
+        Socket::Stream(s) => socket2::SockRef::from(&**s),
+        Socket::Listener(l) => socket2::SockRef::from(&**l),
+    };
+    let flag = |on: bool| (i64::from(on), 0);
+    Ok(match option {
+        KernelOption::NoDelay => flag(sock.tcp_nodelay()?),
+        KernelOption::KeepAlive => flag(sock.keepalive()?),
+        KernelOption::ReuseAddr => flag(sock.reuse_address()?),
+        KernelOption::SendBuffer => (sock.send_buffer_size()? as i64, 0),
+        KernelOption::RecvBuffer => (sock.recv_buffer_size()? as i64, 0),
+        KernelOption::Linger => match sock.linger()? {
+            Some(seconds) => (1, seconds.as_secs() as i64),
+            None => (0, 0),
+        },
+    })
+}
+
+/// Applies one kernel option to a socket, open or not yet bound.
+fn apply_option(sock: &socket2::SockRef<'_>, option: KernelOption, value: i64) -> io::Result<()> {
+    match option {
+        KernelOption::NoDelay => sock.set_tcp_nodelay(value != 0),
+        KernelOption::KeepAlive => sock.set_keepalive(value != 0),
+        // Winsock's SO_REUSEADDR lets another socket take a port in use.
+        #[cfg(windows)]
+        KernelOption::ReuseAddr => Ok(()),
+        #[cfg(not(windows))]
+        KernelOption::ReuseAddr => sock.set_reuse_address(value != 0),
+        KernelOption::SendBuffer => sock.set_send_buffer_size(value.max(0) as usize),
+        KernelOption::RecvBuffer => sock.set_recv_buffer_size(value.max(0) as usize),
+        KernelOption::Linger => {
+            sock.set_linger((value >= 0).then(|| std::time::Duration::from_secs(value as u64)))
+        }
+    }
+}
+
+/// Sets the options `inet:setopts` accepts for the kernel on a registered
+/// socket, stopping at the first the system refuses.
+pub fn set_kernel_options(handle: SocketHandle, options: &[(KernelOption, i64)]) -> io::Result<()> {
+    let entry = get_entry(handle).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let sock: socket2::SockRef<'_> = match &entry.socket {
+        Socket::Stream(s) => socket2::SockRef::from(&**s),
+        Socket::Listener(l) => socket2::SockRef::from(&**l),
+    };
+    options.iter().try_for_each(|(option, value)| apply_option(&sock, *option, *value))
 }
 
 /// Get the local address of a listener. Useful for tests.

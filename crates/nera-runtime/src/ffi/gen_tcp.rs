@@ -2,7 +2,7 @@
 
 #![allow(unused_unsafe)]
 
-use crate::socket::{ActiveMode, PacketMode};
+use crate::socket::{ActiveMode, KernelOption, PacketMode};
 use crate::atom_table::*;
 use crate::process::ProcessContext;
 use crate::term::*;
@@ -64,7 +64,7 @@ fn deliver_blocking_tcp(
 
 // Validate numeric arguments once at the FFI boundary, before network I/O.
 #[inline]
-fn tcp_port(term: ErlTerm) -> Option<u16> {
+pub(super) fn tcp_port(term: ErlTerm) -> Option<u16> {
     u16::try_from(term.as_small_int()?).ok()
 }
 
@@ -94,7 +94,8 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_listen(
     let (Ok(ip), Ok(backlog)) = (opts.bind_ip, opts.backlog) else {
         return raise_badarg(ctx);
     };
-    let result = socket_opened(crate::socket::listen(ip, port, backlog), context_pid(ctx), opts.packet);
+    let opened = crate::socket::listen_with(ip, port, backlog, &opts.kernel);
+    let result = socket_opened(opened, context_pid(ctx), opts.packet);
     direct_result(ctx, result)
 }
 
@@ -188,6 +189,30 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_accept(
     }
 }
 
+/// `nera_tcp:try_accept(LSock)` -> `{ok, Handle} | {error, eagain} | {error, Reason}`
+///
+/// Takes a connection that is already waiting and never blocks, so
+/// `gen_tcp:accept/2` can check the queue first and then wait in Erlang
+/// against its own deadline.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_tcp_try_accept(ctx: *mut ProcessContext, lsock_term: u64) -> u64 {
+    let Some(handle) = crate::socket::SocketHandle::from_term(ErlTerm(lsock_term)) else {
+        return socket_error(ctx, crate::atom_table::ATOM_CLOSED);
+    };
+    let self_pid = context_pid(ctx);
+    let result = match crate::socket::try_accept(handle) {
+        Ok(stream_handle) => crate::socket::accepted_outcome(Ok(Some(stream_handle)), self_pid),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+            return socket_error(ctx, global_atom_table().intern("eagain"));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+            return socket_error(ctx, global_atom_table().intern("enotsup"));
+        }
+        Err(e) => crate::socket::accept_error(e),
+    };
+    with_ctx_heap(ctx, |heap| crate::io_pool::io_result_to_term(heap, result).0)
+}
+
 /// gen_tcp:recv/2 is recv/3 with an infinite timeout.
 ///
 /// # Safety
@@ -239,7 +264,7 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_send(
 
 /// # Safety
 /// The tuple, if present, must remain live and unmoved by GC during this call.
-unsafe fn ipv4_tuple(term: ErlTerm) -> Option<Ipv4Addr> {
+pub(super) unsafe fn ipv4_tuple(term: ErlTerm) -> Option<Ipv4Addr> {
     let tuple = term.as_boxed_ptr()?;
     let header = BoxedHeader(*tuple);
     if header.subtype() != BOXED_TUPLE || header.arity() != 4 {
@@ -261,7 +286,7 @@ unsafe fn ipv4_tuple(term: ErlTerm) -> Option<Ipv4Addr> {
 /// # Safety
 /// All input terms and reachable objects must remain live and unmoved by GC
 /// for this call. Binary backing bytes must not be concurrently mutated.
-unsafe fn term_to_string(term: ErlTerm) -> Option<String> {
+pub(super) unsafe fn term_to_string(term: ErlTerm) -> Option<String> {
     // Atom (e.g., localhost)
     if let Some(atom_id) = term.as_atom_id() {
         return global_atom_table().resolve(atom_id);
@@ -310,6 +335,8 @@ struct SocketOptions {
     packet: Option<PacketMode>,
     bind_ip: Result<Ipv4Addr, ()>,
     backlog: Result<i32, ()>,
+    /// Kernel options in the order given; a later one overrides an earlier.
+    kernel: Vec<(KernelOption, i64)>,
 }
 
 /// The listen queue for `{backlog, N}`: any integer, held to the C `int` that
@@ -327,6 +354,17 @@ unsafe fn listen_backlog(value: ErlTerm) -> Option<i32> {
     Some(i32::try_from(&requested).unwrap_or(fallback).max(0))
 }
 
+pub(super) fn kernel_option_named(name: &str) -> Option<KernelOption> {
+    Some(match name {
+        "nodelay" => KernelOption::NoDelay,
+        "keepalive" => KernelOption::KeepAlive,
+        "reuseaddr" => KernelOption::ReuseAddr,
+        "sndbuf" => KernelOption::SendBuffer,
+        "recbuf" => KernelOption::RecvBuffer,
+        _ => return None,
+    })
+}
+
 /// # Safety
 /// The input list and its elements must be live and unmoved by GC during the parse.
 unsafe fn parse_socket_opts(opts_term: ErlTerm) -> SocketOptions {
@@ -335,6 +373,7 @@ unsafe fn parse_socket_opts(opts_term: ErlTerm) -> SocketOptions {
         packet: None,
         bind_ip: Ok(Ipv4Addr::UNSPECIFIED),
         backlog: Ok(crate::socket::DEFAULT_LISTEN_BACKLOG),
+        kernel: Vec::new(),
     };
     let atoms = global_atom_table();
     let mut cursor = opts_term;
@@ -371,6 +410,17 @@ unsafe fn parse_socket_opts(opts_term: ErlTerm) -> SocketOptions {
         }
         let Some(value) = value else { continue };
         let atom = value.as_atom_id().and_then(|id| atoms.resolve(id));
+        if let Some(option) = key.as_deref().and_then(kernel_option_named) {
+            let number = match atom.as_deref() {
+                Some("true") => Some(1),
+                Some("false") => Some(0),
+                _ => value.as_small_int(),
+            };
+            if let Some(number) = number {
+                opts.kernel.push((option, number));
+            }
+            continue;
+        }
         match (key.as_deref(), atom.as_deref(), value.as_small_int()) {
             (Some("packet"), Some("line"), _) => opts.packet = Some(PacketMode::Line),
             (Some("packet"), Some("raw"), _) | (Some("packet"), _, Some(0)) => {
@@ -406,6 +456,35 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_connect(
     port_term: u64,
     opts_term: u64,
 ) -> u64 {
+    connect_within(ctx, addr_term, port_term, opts_term, None)
+}
+
+/// `nera_tcp:connect(Address, Port, Options, DeadlineMs)`: as connect/3 before
+/// the absolute deadline, in `erlang:monotonic_time(millisecond)`. Queued work
+/// that starts after the deadline connects to nothing, and each address
+/// attempt is capped by the time left.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_tcp_connect_until(
+    ctx: *mut ProcessContext,
+    addr_term: u64,
+    port_term: u64,
+    opts_term: u64,
+    deadline_term: u64,
+) -> u64 {
+    let Some(ms) = ErlTerm(deadline_term).as_small_int().and_then(|ms| u64::try_from(ms).ok()) else {
+        return raise_badarg(ctx);
+    };
+    let deadline = super::helpers::instant_at_monotonic_ms(ms);
+    connect_within(ctx, addr_term, port_term, opts_term, Some(deadline))
+}
+
+unsafe fn connect_within(
+    ctx: *mut ProcessContext,
+    addr_term: u64,
+    port_term: u64,
+    opts_term: u64,
+    deadline: Option<std::time::Instant>,
+) -> u64 {
     let Some(port) = tcp_port(ErlTerm(port_term)) else {
         return raise_badarg(ctx);
     };
@@ -416,10 +495,21 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_connect(
         None => return raise_badarg(ctx),
     };
 
-    let SocketOptions { packet: packet_mode, .. } = parse_socket_opts(ErlTerm(opts_term));
+    let SocketOptions { packet: packet_mode, kernel, .. } = parse_socket_opts(ErlTerm(opts_term));
 
     submit_io_and_wait(ctx, Box::new(move || {
-        socket_opened(crate::socket::connect(&addr_str, port), self_pid, packet_mode)
+        let opened = crate::socket::connect_until(&addr_str, port, deadline).and_then(|handle| {
+            crate::socket::set_kernel_options(handle, &kernel).inspect_err(|_| {
+                crate::socket::remove(handle);
+            })?;
+            Ok(handle)
+        });
+        match opened {
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut && e.raw_os_error().is_none() => {
+                crate::process::IoResult::Value(crate::io_value::IoValue::error("timeout"))
+            }
+            opened => socket_opened(opened, self_pid, packet_mode),
+        }
     }))
 }
 
@@ -572,7 +662,10 @@ pub unsafe extern "C" fn nera_rt_inet_setopts(
         return ErlTerm::atom(ATOM_OK).0;
     };
 
-    let SocketOptions { active, packet, .. } = parse_socket_opts(ErlTerm(opts_term));
+    let SocketOptions { active, packet, kernel, .. } = parse_socket_opts(ErlTerm(opts_term));
+    if let Err(error) = crate::socket::set_kernel_options(handle, &kernel) {
+        return socket_error(ctx, io_error_to_atom_id(&error));
+    }
 
     #[cfg(windows)]
     {

@@ -77,6 +77,23 @@ fn wait_readable(socket: &impl AsRawSocket) -> io::Result<bool> {
     }
 }
 
+/// One nonblocking accept attempt, serialized with removal like `wait_accept`.
+pub(crate) fn try_accept(handle: SocketHandle) -> io::Result<SocketHandle> {
+    let entry = get_entry(handle).ok_or(io::ErrorKind::NotFound)?;
+    let Socket::Listener(listener) = &entry.socket else {
+        return Err(io::ErrorKind::NotFound.into());
+    };
+    let (stream, _) = {
+        let registry = REGISTRY.read();
+        if registry.get(handle).is_none() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        listener.accept()?
+    };
+    stream.set_nonblocking(false)?;
+    publish_accepted(&entry, stream, handle)?.ok_or_else(|| io::ErrorKind::NotFound.into())
+}
+
 pub(crate) fn accept(
     handle: SocketHandle,
     cancelled: impl Fn() -> bool,
@@ -143,7 +160,11 @@ fn read_passive(
         if n > 0 {
             return Ok(n);
         }
-        read_chunk(stream, deadline, chunk, || get_entry(handle).is_none())
+        let read = read_chunk(stream, deadline, chunk, || get_entry(handle).is_none());
+        if let Ok(n) = read {
+            entry.stats.received(n);
+        }
+        read
     };
     let mut bytes = Vec::new();
     tcp::receive(
@@ -202,7 +223,7 @@ pub(crate) fn set_options(
                 continue;
             };
             let result = std::mem::replace(&mut readiness, Ok(false))
-                .and_then(|ready| read_active_chunk(stream, &mut opts, ready));
+                .and_then(|ready| read_active_chunk(stream, &mut opts, ready, &entry.stats));
             match result {
                 Ok(ActiveRead::Wait) => {
                     // Readiness does not own bytes. Release both locks while
@@ -247,6 +268,7 @@ fn read_active_chunk(
     stream: &TcpStream,
     opts: &mut SocketOpts,
     ready: bool,
+    stats: &super::SocketStats,
 ) -> io::Result<ActiveRead> {
     let mut chunk = [0; 4096];
     let amount = if opts.packet == PacketMode::Line {
@@ -261,7 +283,11 @@ fn read_active_chunk(
     } else if ready {
         match read_chunk(stream, Some(Instant::now()), chunk, || false) {
             Err(e) if e.kind() == io::ErrorKind::TimedOut => return Ok(ActiveRead::Wait),
-            result => result?,
+            result => {
+                let n = result?;
+                stats.received(n);
+                n
+            }
         }
     } else {
         return Ok(ActiveRead::Wait);
