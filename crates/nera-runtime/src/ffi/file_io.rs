@@ -16,7 +16,7 @@ use super::helpers::*;
 /// # Safety
 /// All input terms and reachable objects must remain live and unmoved by GC
 /// for this call. Binary backing bytes must not be concurrently mutated.
-unsafe fn term_to_filename(term: ErlTerm) -> Option<String> {
+pub(super) unsafe fn term_to_filename(term: ErlTerm) -> Option<String> {
     if term.is_binary() {
         // Binary → extract raw bytes → UTF-8 string
         let bytes = unsafe { term.binary_bytes_any()? };

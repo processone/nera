@@ -77,6 +77,12 @@ pub(super) fn monotonic_nanos() -> i64 {
     start.elapsed().as_nanos() as i64
 }
 
+/// The instant of an absolute `erlang:monotonic_time(millisecond)` value, so a
+/// deadline computed in Erlang is the same moment when a worker applies it.
+pub(super) fn instant_at_monotonic_ms(ms: u64) -> Instant {
+    *MONOTONIC_START.get_or_init(Instant::now) + std::time::Duration::from_millis(ms)
+}
+
 /// Borrow the process heap for one non-reentrant operation.
 ///
 /// # Safety
