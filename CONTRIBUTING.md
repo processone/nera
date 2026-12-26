@@ -392,7 +392,8 @@ Do not include AI or LLM co-author references, AI `Co-Authored-By` trailers, or 
 - **Tested**: includes unit tests for new code, and an end-to-end test
   (in `tests/`) if adding a user-visible feature
 - **Documented**: update `FEATURES.md` or `CHANGELOG.md` if the change
-  affects user-facing behavior
+  affects user-facing behavior. Parallel changelog entries use a union merge
+  so they combine in batches instead of conflicting.
 - **Clean**: no unrelated formatting changes or refactors mixed in
 
 ## Code Organization
