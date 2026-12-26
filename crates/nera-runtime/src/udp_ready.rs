@@ -53,9 +53,13 @@ struct Channel {
     send_wake: SendWake,
 }
 
-/// Held for writing while a platform without an atomic close-on-exec pipe
-/// creates the wake pipe, and for reading around every child spawn.
-pub(crate) static CHILD_SPAWN: parking_lot::RwLock<()> = parking_lot::RwLock::new(());
+/// Creates, before any program code can start a child process, the wake pipe
+/// of a platform whose pipes are inheritable until configured, so the later
+/// first wait neither waits on nor races a child launch. Elsewhere pipes are
+/// created close-on-exec atomically and there is nothing to do.
+pub(crate) fn prepare() {
+    sys::prepare();
+}
 
 type SendWake = fn(&sys::WakeTx) -> std::io::Result<()>;
 
@@ -333,37 +337,56 @@ mod sys {
     pub(super) struct WakeTx(OwnedFd);
     pub(super) struct WakeRx(OwnedFd);
 
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos"))]
     pub(super) fn wake_pair() -> std::io::Result<(WakeTx, WakeRx)> {
         let mut fds = [0; 2];
-        #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos"))]
-        {
-            if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } < 0 {
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let (rx, tx) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        Ok((WakeTx(tx), WakeRx(rx)))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos"))]
+    pub(super) fn prepare() {}
+
+    /// The pair made by `prepare`, if it ran and nobody has taken it yet.
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos")))]
+    static PREPARED: parking_lot::Mutex<Option<(WakeTx, WakeRx)>> = parking_lot::Mutex::new(None);
+
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos")))]
+    pub(super) fn prepare() {
+        *PREPARED.lock() = create_inheritable_then_configured().ok();
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos")))]
+    pub(super) fn wake_pair() -> std::io::Result<(WakeTx, WakeRx)> {
+        match PREPARED.lock().take() {
+            Some(pair) => Ok(pair),
+            // Only when `prepare` did not run, as in an embedding that skips
+            // the runtime's init: the descriptors are inheritable for the
+            // few calls below.
+            None => create_inheritable_then_configured(),
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos")))]
+    fn create_inheritable_then_configured() -> std::io::Result<(WakeTx, WakeRx)> {
+        let mut fds = [0; 2];
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // Owned first so an error below closes both ends.
+        let (rx, tx) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        for fd in [&rx, &tx] {
+            let raw = fd.as_raw_fd();
+            let cloexec = unsafe { libc::fcntl(raw, libc::F_SETFD, libc::FD_CLOEXEC) };
+            let flags = unsafe { libc::fcntl(raw, libc::F_GETFL) };
+            if cloexec < 0 || flags < 0 || unsafe { libc::fcntl(raw, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            let (rx, tx) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
-            return Ok((WakeTx(tx), WakeRx(rx)));
         }
-        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos")))]
-        {
-            // Without pipe2 the descriptors are inheritable until fcntl runs,
-            // so a child started in that window would keep them. Child
-            // creation takes the read side of this lock around its spawn.
-            let _creating = super::CHILD_SPAWN.write();
-            if unsafe { libc::pipe(fds.as_mut_ptr()) } < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            // Owned first so an error below closes both ends.
-            let (rx, tx) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
-            for fd in [&rx, &tx] {
-                let raw = fd.as_raw_fd();
-                let cloexec = unsafe { libc::fcntl(raw, libc::F_SETFD, libc::FD_CLOEXEC) };
-                let flags = unsafe { libc::fcntl(raw, libc::F_GETFL) };
-                if cloexec < 0 || flags < 0 || unsafe { libc::fcntl(raw, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-            }
-            Ok((WakeTx(tx), WakeRx(rx)))
-        }
+        Ok((WakeTx(tx), WakeRx(rx)))
     }
 
     impl WakeTx {
@@ -439,7 +462,7 @@ mod sys {
 mod sys {
     use super::Probe;
     use std::io::{Read, Write};
-    use std::net::{TcpListener, TcpStream};
+    use std::net::TcpStream;
     use std::os::windows::io::AsRawSocket;
     use std::time::Duration;
     use windows_sys::Win32::Networking::WinSock::{
@@ -451,35 +474,10 @@ mod sys {
     pub(super) struct WakeTx(TcpStream);
     pub(super) struct WakeRx(TcpStream);
 
-    /// Longest the startup rendezvous may take. It runs inside the first
-    /// wait, on a scheduler, so a loopback that does not answer must fail the
-    /// wait rather than hold the scheduler.
-    const SETUP_BUDGET: Duration = Duration::from_millis(500);
+    pub(super) fn prepare() {}
 
     pub(super) fn wake_pair() -> std::io::Result<(WakeTx, WakeRx)> {
-        let listener = TcpListener::bind(("127.0.0.1", 0))?;
-        listener.set_nonblocking(true)?;
-        let end = std::time::Instant::now() + SETUP_BUDGET;
-        let tx = TcpStream::connect_timeout(&listener.local_addr()?, SETUP_BUDGET)?;
-        let own = tx.local_addr()?;
-        // Another local process could connect first; only our own client's
-        // connection is the wake channel.
-        let rx = loop {
-            match listener.accept() {
-                Ok((rx, from)) if from == own => break rx,
-                Ok(_) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if std::time::Instant::now() >= end {
-                        return Err(std::io::ErrorKind::TimedOut.into());
-                    }
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                Err(e) => return Err(e),
-            }
-        };
-        tx.set_nodelay(true)?;
-        tx.set_nonblocking(true)?;
-        rx.set_nonblocking(true)?;
+        let (tx, rx) = super::tcp_pair(super::SETUP_BUDGET)?;
         Ok((WakeTx(tx), WakeRx(rx)))
     }
 
@@ -536,6 +534,52 @@ mod sys {
             p.can_write = p.want_write && fd.revents & (POLLWRNORM as i16 | failed) != 0;
         }
         Ok(())
+    }
+}
+
+/// Longest the Windows startup rendezvous may take. It runs inside the first
+/// wait, on a scheduler, so a loopback that does not answer must fail the wait
+/// rather than hold the scheduler.
+#[cfg(windows)]
+const SETUP_BUDGET: Duration = Duration::from_millis(500);
+
+/// A connected loopback stream pair `(writer, reader)`, both nonblocking,
+/// made within `budget` in total.
+#[cfg(any(windows, test))]
+fn tcp_pair(budget: Duration) -> std::io::Result<(std::net::TcpStream, std::net::TcpStream)> {
+    use std::net::{TcpListener, TcpStream};
+    let end = Instant::now() + budget;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let tx = TcpStream::connect_timeout(&listener.local_addr()?, budget)?;
+    let rx = accept_own(|| listener.accept(), tx.local_addr()?, end)?;
+    tx.set_nodelay(true)?;
+    tx.set_nonblocking(true)?;
+    rx.set_nonblocking(true)?;
+    Ok((tx, rx))
+}
+
+/// Accepts until the connection from `own` arrives; another local process
+/// could connect first. The budget is checked before every accept and once
+/// more at completion, so a stream of other peers cannot hold the caller.
+#[cfg(any(windows, test))]
+fn accept_own<S>(
+    mut accept: impl FnMut() -> std::io::Result<(S, std::net::SocketAddr)>,
+    own: std::net::SocketAddr,
+    end: Instant,
+) -> std::io::Result<S> {
+    loop {
+        if Instant::now() >= end {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        match accept() {
+            Ok((stream, from)) if from == own => {
+                return if Instant::now() < end { Ok(stream) } else { Err(std::io::ErrorKind::TimedOut.into()) };
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(1)),
+            Err(e) => return Err(e),
+        }
     }
 }
 
@@ -985,7 +1029,8 @@ mod tests {
     }
 
     // A pipe nobody drains fills up. The send that finds it full is counted as
-    // signalled because the pipe is readable, and draining makes room again.
+    // signalled because the pipe is readable. Some kernels free write room
+    // only after a whole buffer is consumed, so the drain is repeated.
     #[cfg(unix)]
     #[test]
     fn a_full_wake_channel_counts_as_signalled_and_is_readable() {
@@ -997,25 +1042,96 @@ mod tests {
         }
         assert!(tx.signal().is_ok(), "a full channel is still signalled");
         assert!(rx.drain(8).unwrap() > 0, "a full channel is readable");
-        assert!(tx.try_signal().unwrap(), "draining made room");
+        let mut drains = 0;
+        while !tx.try_signal().unwrap() {
+            assert!(rx.drain(64).unwrap() > 0, "still readable while full");
+            drains += 1;
+            assert!(drains < 100_000, "draining never made room");
+        }
     }
 
-    /// Runs the thread over a wake channel whose write end is gone, with the
-    /// real poll adapter, and returns the channel the thread was given.
-    /// `queued` runs first, so its commands are the thread's first turn.
-    fn thread_with_dead_wake(queued: impl FnOnce(&Channel)) -> Channel {
-        let (live_tx, live_rx) = sys::wake_pair().unwrap();
-        // Kept open for the life of the test so the senders' signal succeeds.
-        std::mem::forget(live_rx);
-        let (dead_tx, wake_rx) = sys::wake_pair().unwrap();
-        drop(dead_tx);
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let held = Arc::new(AtomicUsize::new(0));
-        let thread_held = Arc::clone(&held);
-        let channel = Channel { tx, wake: live_tx, held, send_wake: sys::WakeTx::signal };
-        queued(&channel);
-        std::thread::spawn(move || run(wake_rx, rx, sys::poll, thread_held));
-        channel
+    // The pair is made within its budget.
+    #[test]
+    fn the_tcp_pair_is_made() {
+        let (tx, rx) = tcp_pair(Duration::from_secs(5)).unwrap();
+        use std::io::{Read, Write};
+        (&tx).write_all(&[1]).unwrap();
+        let mut byte = [0u8; 1];
+        until("byte arrives", || (&rx).read(&mut byte).is_ok_and(|n| n == 1));
+    }
+
+    // A stream of other peers that never stops cannot hold the rendezvous past
+    // its budget, and the own connection arriving after the budget is refused.
+    #[test]
+    fn other_peers_cannot_hold_the_rendezvous_past_its_budget() {
+        let own: std::net::SocketAddr = "127.0.0.1:50001".parse().unwrap();
+        let other: std::net::SocketAddr = "127.0.0.1:50002".parse().unwrap();
+        let start = Instant::now();
+        let mut calls = 0;
+        let result = accept_own(
+            || {
+                calls += 1;
+                std::thread::sleep(Duration::from_millis(1));
+                if start.elapsed() > Duration::from_secs(3) {
+                    return Err(std::io::Error::other("held past the budget"));
+                }
+                Ok(((), other))
+            },
+            own,
+            start + Duration::from_millis(50),
+        );
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(1), "{calls} accepts held the rendezvous");
+
+        let late = Instant::now();
+        let result = accept_own(
+            || {
+                std::thread::sleep(Duration::from_millis(30));
+                Ok(((), own))
+            },
+            own,
+            late + Duration::from_millis(10),
+        );
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::TimedOut, "an own connection after the budget is refused");
+        assert!(accept_own(|| Ok(((), own)), own, Instant::now() + Duration::from_secs(5)).is_ok());
+    }
+
+    /// The thread's side of a wake channel whose write end is gone, running
+    /// the real poll adapter. `queued` runs first, so its commands are the
+    /// thread's first turn. The test owns the auxiliary endpoint and the thread.
+    struct DeadWake {
+        channel: Option<Channel>,
+        _live_rx: sys::WakeRx,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl DeadWake {
+        fn start(queued: impl FnOnce(&Channel)) -> Self {
+            let (live_tx, live_rx) = sys::wake_pair().unwrap();
+            let (dead_tx, wake_rx) = sys::wake_pair().unwrap();
+            drop(dead_tx);
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let held = Arc::new(AtomicUsize::new(0));
+            let thread_held = Arc::clone(&held);
+            let channel = Channel { tx, wake: live_tx, held, send_wake: sys::WakeTx::signal };
+            queued(&channel);
+            let thread = std::thread::spawn(move || run(wake_rx, rx, sys::poll, thread_held));
+            DeadWake { channel: Some(channel), _live_rx: live_rx, thread: Some(thread) }
+        }
+
+        fn channel(&self) -> &Channel {
+            self.channel.as_ref().unwrap()
+        }
+    }
+
+    impl Drop for DeadWake {
+        // The thread ends when the last sender is dropped.
+        fn drop(&mut self) {
+            self.channel.take();
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
     }
 
     // A wake channel that has lost its peer ends the waits with an error, lets
@@ -1031,36 +1147,53 @@ mod tests {
         let first = ProcessId::new(9197);
         // Queued before the thread starts, so it holds the socket in its
         // first poll, which finds the wake channel dead.
-        let channel = thread_with_dead_wake(|channel| submit(channel, handle, first, false, None).unwrap());
+        let dead = DeadWake::start(|channel| submit(channel, handle, first, false, None).unwrap());
         until("first wait ends", || outcome(first).is_some());
         assert_eq!(outcome(first).as_deref(), Some("error"));
         crate::udp_handle::close(handle);
         assert!(UdpSocket::bind(addr).is_ok(), "the thread kept the closed socket");
         let later = ProcessId::new(9198);
         let (handle, _keep, _) = socket();
-        let _ = submit(&channel, handle, later, false, None);
+        let _ = submit(dead.channel(), handle, later, false, None);
         until("later wait ends", || outcome(later).is_some());
         assert_eq!(outcome(later).as_deref(), Some("error"));
         crate::udp_handle::close(handle);
     }
 
-    // The real poll adapter, not a stand-in, is interrupted by close and
-    // lets go of the descriptor it was holding.
+    fn no_wake(_: &sys::WakeTx) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    // The real poll adapter, not a stand-in, is interrupted by close and lets
+    // go of the descriptor it was holding. The wait is queued without any
+    // wake byte and before the thread starts, so its only watched poll blocks on a clean pipe and
+    // the close notification is the one thing that can end it.
     #[test]
     fn close_interrupts_the_real_poll_and_releases_the_port() {
         let _serial = SERIAL.lock();
         reset();
-        let channel = start(sys::poll).unwrap();
-        let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
-        let addr = socket.local_addr().unwrap();
-        let handle = crate::udp_handle::register(socket, ProcessId::new(9000));
+        let (wake, wake_rx) = sys::wake_pair().unwrap();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let held = Arc::new(AtomicUsize::new(0));
+        let thread_held = Arc::clone(&held);
+        let (spare_tx, _spare_rx) = sys::wake_pair().unwrap();
+        let silent = Channel { tx: tx.clone(), wake: spare_tx, held: Arc::clone(&held), send_wake: no_wake };
+        let channel = Channel { tx, wake, held, send_wake: sys::WakeTx::signal };
+        let bound = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        let addr = bound.local_addr().unwrap();
+        let handle = crate::udp_handle::register(bound, ProcessId::new(9000));
         let pid = ProcessId::new(9199);
-        submit(&channel, handle, pid, false, None).unwrap();
+        submit(&silent, handle, pid, false, None).unwrap();
+        let thread = std::thread::spawn(move || run(wake_rx, rx, sys::poll, thread_held));
         until("thread holds the wait", || channel.held.load(Ordering::Acquire) == 1);
         assert!(UdpSocket::bind(addr).is_err(), "the watched port is bound");
         crate::udp_handle::close(handle);
         close_waits(Some(&channel), handle);
         assert_eq!(outcome(pid).as_deref(), Some("closed"));
         until("port released", || UdpSocket::bind(addr).is_ok());
+        // Closing the write end is what ends the thread: it finds the wake
+        // channel dead and returns once the command senders are gone.
+        drop((silent, channel));
+        thread.join().unwrap();
     }
 }
