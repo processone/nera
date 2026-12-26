@@ -21,6 +21,7 @@ tikv-jemalloc-ctl = { git = "https://github.com/tikv/jemallocator", rev = "9d6e3
 
 [dependencies]
 bumpalo = "3.20"
+crossbeam-channel = "0.5"
 crossbeam-deque = "0.8"
 crossbeam-queue = "0.3"
 crossbeam-utils = "0.8"
@@ -43,7 +44,6 @@ fancy-regex = "0.14"
 # Keep these targets in sync with the reactor gate in build.rs.
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "ios"))'.dependencies]
 mio = { version = "1", features = ["net", "os-poll", "os-ext"] }
-crossbeam-channel = "0.5"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Networking_WinSock", "Win32_Security", "Win32_System_IO", "Win32_System_Threading"] }
