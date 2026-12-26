@@ -30,6 +30,20 @@ DEFERRED = {
 }
 
 
+# Calls that work with a stated limit; each is a documented difference from OTP,
+# not a stub. The static probe cannot tell them from full support.
+PARTIAL = {
+    "file:consult/1": "literal terms only; no expressions",
+    "file:open/2": "every handle is raw; the sync and compressed modes are rejected",
+    "inet:getifaddrs/0": "IPv4 addresses on Unix only; {error, enotsup} elsewhere",
+    "inet:getstat/1": "recv_max, recv_dvi, send_max and send_pend are always 0",
+    "inet:getstat/2": "recv_max, recv_dvi, send_max and send_pend are always 0",
+    "inet_res:getbyname/2": "address records only, through the system resolver",
+    "inet_res:getbyname/3": "address records only; the timeout bounds the caller's wait, not the lookup",
+    "net:getaddrinfo/2": "IPv4 only; named services are not resolved on Windows",
+}
+
+
 def listed():
     with open(LIST) as f:
         return [l.strip() for l in f if l.strip() and not l.startswith("#")]
@@ -65,12 +79,16 @@ def main():
     if control_code == 0:
         print("FAIL: the check accepted a call to a missing module")
         return 1
-    unknown = sorted(set(DEFERRED) - set(mfas))
-    assert not unknown, f"deferred calls not in the list: {unknown}"
+    unknown = sorted((set(DEFERRED) | set(PARTIAL)) - set(mfas))
+    assert not unknown, f"deferred or partial calls not in the list: {unknown}"
+    full = len(mfas) - len(DEFERRED) - len(PARTIAL)
     print(f"PASS: all {len(mfas)} functions resolve; a missing one is rejected")
-    print(f"{len(mfas) - len(DEFERRED)} are supported; {len(DEFERRED)} are deferred:")
-    for name, why in sorted(DEFERRED.items()):
-        print(f"  {name}: {why}")
+    print("Resolving is all this probe shows. By the notes in FEATURES.md:")
+    print(f"{full} are implemented without a recorded limit, {len(PARTIAL)} with a limit, {len(DEFERRED)} deferred.")
+    for title, group in (("With a limit", PARTIAL), ("Deferred", DEFERRED)):
+        print(f"{title}:")
+        for name, why in sorted(group.items()):
+            print(f"  {name}: {why}")
     return 0
 
 
