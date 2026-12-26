@@ -71,12 +71,24 @@ connect(Address, Port, Options, Timeout) when is_integer(Timeout), Timeout >= 0 
                     receive
                         {Ref, handed} ->
                             demonitor(Monitor, [flush]),
-                            set_active(Socket, Active);
+                            case erlang:monotonic_time(millisecond) >= Deadline of
+                                true -> gen_tcp:close(Socket), {error, timeout};
+                                false -> set_active(Socket, Active)
+                            end;
                         {Ref, {error, _} = Error} ->
                             demonitor(Monitor, [flush]),
                             Error;
                         {'DOWN', Monitor, process, Helper, _} ->
+                            gen_tcp:close(Socket),
                             {error, closed}
+                    after max(0, Deadline - erlang:monotonic_time(millisecond)) ->
+                        %% The caller holds the socket term, so whoever owns
+                        %% the socket after the helper is gone, closing it
+                        %% leaves nothing owned and unreachable.
+                        exit(Helper, kill),
+                        abandon(Helper, Monitor, Ref),
+                        gen_tcp:close(Socket),
+                        {error, timeout}
                     end
             end;
         {Ref, {raised, Class, Reason}} ->
@@ -112,17 +124,9 @@ connect_helper(Parent, Ref, Address, Port, Options, Deadline) ->
             Parent ! {Ref, {ok, Socket}},
             receive
                 {Ref, go} ->
-                    case gen_tcp:controlling_process(Socket, Parent) of
-                        ok ->
-                            %% A caller that exited before the transfer was
-                            %% swept already; close what it can no longer own.
-                            case is_process_alive(Parent) of
-                                true -> Parent ! {Ref, handed};
-                                false -> gen_tcp:close(Socket)
-                            end;
-                        {error, _} = Error ->
-                            gen_tcp:close(Socket),
-                            Parent ! {Ref, Error}
+                    case erlang:monotonic_time(millisecond) >= Deadline of
+                        true -> gen_tcp:close(Socket);
+                        false -> hand_over(Socket, Parent, Ref)
                     end;
                 {Ref, abort} ->
                     gen_tcp:close(Socket);
@@ -131,6 +135,20 @@ connect_helper(Parent, Ref, Address, Port, Options, Deadline) ->
             end;
         Other ->
             Parent ! {Ref, Other}
+    end.
+
+hand_over(Socket, Parent, Ref) ->
+    case gen_tcp:controlling_process(Socket, Parent) of
+        ok ->
+            %% A caller that exited before the transfer was swept already;
+            %% close what it can no longer own.
+            case is_process_alive(Parent) of
+                true -> Parent ! {Ref, handed};
+                false -> gen_tcp:close(Socket)
+            end;
+        {error, _} = Error ->
+            gen_tcp:close(Socket),
+            Parent ! {Ref, Error}
     end.
 
 flush_connect(Ref) ->

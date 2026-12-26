@@ -56,7 +56,7 @@ recv(Socket, Length) -> recv(Socket, Length, infinity).
 %% receive parks in the runtime's readiness thread (nothing runs while no
 %% datagram is queued, and a datagram wakes the waiter at once); a killed
 %% process stops waiting, and a socket closed by another process ends the wait.
-%% Where the platform has no readiness source the wait answers nap and the
+%% Only a platform with no descriptor poll answers nap, and then the
 %% caller retries after a pause growing from 1 ms to POLL_MAX_MS.
 -define(POLL_MAX_MS, 10).
 
@@ -83,16 +83,24 @@ wait_for(Handle, Direction, Deadline, Pause, Operation) ->
                 true -> {error, timeout};
                 false ->
                     case nera_udp:wait(Handle, Direction, Left) of
-                        ready -> wait_for(Handle, Direction, Deadline, Pause, Operation);
+                        ready -> retry(Handle, Direction, Deadline, Pause, Operation);
                         timeout -> {error, timeout};
                         closed -> {error, closed};
                         nap ->
                             Nap = case Left of -1 -> Pause; _ -> min(Pause, Left) end,
                             receive after Nap -> ok end,
-                            wait_for(Handle, Direction, Deadline, min(Pause * 2, ?POLL_MAX_MS), Operation)
+                            retry(Handle, Direction, Deadline, min(Pause * 2, ?POLL_MAX_MS), Operation)
                     end
             end;
         Other -> Other
+    end.
+
+%% A retry after the deadline would take a packet that arrived too late; it
+%% stays queued for the next receive.
+retry(Handle, Direction, Deadline, Pause, Operation) ->
+    case Deadline =/= infinity andalso erlang:monotonic_time(millisecond) >= Deadline of
+        true -> {error, timeout};
+        false -> wait_for(Handle, Direction, Deadline, Pause, Operation)
     end.
 
 packet(binary, Data) -> Data;

@@ -146,7 +146,7 @@ platform and scope.
 - **Sockets, files and resolver:** `gen_udp` is passive and IPv4 only, and
   `inet:port/1` does not accept a UDP socket (use `inet:sockname/1`). Name
   lookup is IPv4 through the system resolver. `file:script/1` does not
-  evaluate. `gen_udp` waits on a readiness thread on Linux and macOS and by retrying every 1 to 10 ms elsewhere.
+  evaluate. `gen_udp` waits on one readiness thread on Unix and Windows (a descriptor poll, `poll` or `WSAPoll`); only a platform with neither retries every 1 to 10 ms.
 - **Process aliases:** only `monitor(process, Pid, [{alias, demonitor}])`
   for local PIDs is implemented. Finite `gen_server` calls, including `call/2`,
   drop standard replies sent after revocation. This does not suppress messages

@@ -630,7 +630,7 @@ pub unsafe extern "C" fn nera_rt_file_rename(ctx: *mut ProcessContext, from: u64
 
 /// `nera_file:get_cwd()` -> `{ok, Dir} | {error, Posix}`
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_file_get_cwd(ctx: *mut ProcessContext) -> u64 {
+pub unsafe extern "C" fn nera_rt_nera_file_get_cwd(ctx: *mut ProcessContext) -> u64 {
     run(ctx, || Ok(IoValue::ok(IoValue::Text(std::env::current_dir()?.to_string_lossy().into_owned()))))
 }
 

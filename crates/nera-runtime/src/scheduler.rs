@@ -1230,7 +1230,7 @@ fn cancel_process_io(
     crate::socket::remove_all_for_pid(pid);
     crate::file_handle::close_all_for_pid(pid);
     crate::udp_handle::close_all_for_pid(pid);
-    #[cfg(mio_supported)]
+    #[cfg(any(unix, windows))]
     crate::udp_ready::cancel_for_pid(pid);
 }
 

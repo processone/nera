@@ -40,6 +40,11 @@ PARTIAL = {
     "inet:getstat/2": "recv_max, recv_dvi, send_max and send_pend are always 0",
     "inet_res:getbyname/2": "address records only, through the system resolver",
     "inet_res:getbyname/3": "address records only; the timeout bounds the caller's wait, not the lookup",
+    "filelib:wildcard/2": "only * and ? in patterns; Unix paths",
+    "file:pwrite/3": "append-mode handles write at the end on Linux and are rejected on Windows",
+    "gen_tcp:connect/4": "IPv4 only; the timeout bounds the caller's whole wait, but a system name lookup already running is not interrupted",
+    "gen_udp:open/1": "passive IPv4 sockets only",
+    "gen_udp:open/2": "passive IPv4 sockets only",
     "net:getaddrinfo/2": "IPv4 only; named services are not resolved on Windows",
 }
 
@@ -84,7 +89,8 @@ def main():
     full = len(mfas) - len(DEFERRED) - len(PARTIAL)
     print(f"PASS: all {len(mfas)} functions resolve; a missing one is rejected")
     print("Resolving is all this probe shows. By the notes in FEATURES.md:")
-    print(f"{full} are implemented without a recorded limit, {len(PARTIAL)} with a limit, {len(DEFERRED)} deferred.")
+    print(f"{len(DEFERRED)} are deferred and {len(PARTIAL)} have a limit listed here; "
+          f"for the other {full} this probe records no limit, and FEATURES.md is the inventory of each call's limits.")
     for title, group in (("With a limit", PARTIAL), ("Deferred", DEFERRED)):
         print(f"{title}:")
         for name, why in sorted(group.items()):

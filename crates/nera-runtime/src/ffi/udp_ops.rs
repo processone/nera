@@ -188,8 +188,8 @@ pub unsafe extern "C" fn nera_rt_udp_recv(ctx: *mut ProcessContext, handle: u64,
 ///
 /// Parks the caller until the socket can be read (`Direction` 0) or written
 /// (1), the timeout passes (negative waits forever) or the socket closes,
-/// without holding a worker or a timer. `nap` is the answer where no
-/// readiness source exists: the caller sleeps briefly and tries again.
+/// without holding a worker or a timer. `nap` is the answer on a platform
+/// with no descriptor poll: the caller sleeps briefly and tries again.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_udp_wait(ctx: *mut ProcessContext, handle: u64, direction: u64, timeout: u64) -> u64 {
     let (Some(handle), Some(direction), Some(timeout)) = (
@@ -202,7 +202,7 @@ pub unsafe extern "C" fn nera_rt_udp_wait(ctx: *mut ProcessContext, handle: u64,
     if udp_handle::get(handle).is_none() {
         return reply(ctx, IoValue::atom("closed"));
     }
-    #[cfg(mio_supported)]
+    #[cfg(any(unix, windows))]
     {
         let deadline = u64::try_from(timeout).ok()
             .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms));
@@ -210,9 +210,20 @@ pub unsafe extern "C" fn nera_rt_udp_wait(ctx: *mut ProcessContext, handle: u64,
         (*ctx).status = crate::process::STATUS_IO_WAIT;
         ErlTerm::nil().0
     }
-    #[cfg(not(mio_supported))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (direction, timeout);
         reply(ctx, IoValue::atom("nap"))
     }
+}
+
+/// `nera_udp:waiting()` -> the number of waits the readiness thread holds, for
+/// tests that must see a parked wait appear and a cancelled one go.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_udp_waiting(_ctx: *mut ProcessContext) -> u64 {
+    #[cfg(any(unix, windows))]
+    let held = crate::udp_ready::waiting();
+    #[cfg(not(any(unix, windows)))]
+    let held = 0;
+    ErlTerm::small_int(held as i64).0
 }

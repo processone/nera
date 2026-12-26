@@ -43,7 +43,7 @@ pub(crate) fn close(handle: u64) -> bool {
 /// Waiters on a closed socket must hear of it: the system forgets a closed
 /// descriptor silently.
 fn announce_closed(_handles: &[u64]) {
-    #[cfg(mio_supported)]
+    #[cfg(any(unix, windows))]
     for handle in _handles {
         crate::udp_ready::closed(*handle);
     }

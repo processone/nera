@@ -180,6 +180,12 @@ fn io_worker_loop(
             }
         };
 
+        // A request cancelled while it waited in the queue is never started:
+        // a killed caller's lookup or connect must not take a worker.
+        if pending.lock().get(&request.owner_pid) != Some(&request.id) {
+            continue;
+        }
+
         // Execute the blocking I/O operation
         let result = (request.work)();
 
@@ -346,6 +352,41 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(100));
         assert!(!pool.has_pending());
 
+        pool.shutdown();
+        pool.join();
+    }
+
+    #[test]
+    fn request_cancelled_while_queued_never_runs() {
+        use std::sync::atomic::AtomicBool;
+        let pool = IoPool::new(1);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let blocker = crate::process::ProcessId::new(7001);
+        pool.submit(blocker, Box::new(move || {
+            started_tx.send(()).unwrap();
+            let _ = release_rx.recv();
+            IoResult::Ok
+        }));
+        started_rx.recv().unwrap(); // the only worker is now busy
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&ran);
+        let queued = crate::process::ProcessId::new(7002);
+        pool.submit(queued, Box::new(move || {
+            flag.store(true, Ordering::SeqCst);
+            IoResult::Ok
+        }));
+        pool.cancel_for_pid(queued);
+        // The marker is queued behind the cancelled request on the same worker.
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let marker = crate::process::ProcessId::new(7003);
+        pool.submit(marker, Box::new(move || {
+            done_tx.send(()).unwrap();
+            IoResult::Ok
+        }));
+        release_tx.send(()).unwrap();
+        done_rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert!(!ran.load(Ordering::SeqCst), "cancelled queued work ran");
         pool.shutdown();
         pool.join();
     }
