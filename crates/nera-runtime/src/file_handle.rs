@@ -105,9 +105,9 @@ mod tests {
         assert!(close(second, ProcessId::new(7_002)));
     }
 
-    // Intent: an open whose completion never reaches its process closes the
-    // descriptor The write end of a
-    // pipe shows it: the read end sees end of file only once every copy is closed.
+    // An open whose completion never reaches its process closes the
+    // descriptor. The write end of a pipe shows it: the read end sees end of
+    // file only once every copy is closed.
     #[cfg(unix)]
     #[test]
     fn discarded_open_closes_its_descriptor() {
