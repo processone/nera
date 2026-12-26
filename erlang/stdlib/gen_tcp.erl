@@ -2,9 +2,12 @@
 %% send, recv and close stay native. The waits are written once, in Erlang, so
 %% every backend shares them.
 -module(gen_tcp).
-%% connect_helper/6 is exported so a fixture can play the caller and hold the
-%% helper's completion at each step of the handover; callers use connect/4.
--export([accept/2, connect/4, connect_helper/6]).
+%% connect_helper/6 and connect_held/5 are exported for fixtures: the first
+%% lets one play the caller of the helper, the second runs connect/4's own code
+%% with a Hold fun the helper calls between taking go and handing the socket
+%% over, so a test can delay that step; helper_main/7 is the helper's entry,
+%% so a test can start one whose caller never answers. Callers use connect/4.
+-export([accept/2, connect/4, connect_helper/6, connect_held/5, helper_main/7]).
 
 -define(POLL_MAX_MS, 10).
 
@@ -54,15 +57,16 @@ connect(Address, Port, Options, infinity) ->
         {error, _} = Error -> Error
     end;
 connect(Address, Port, Options, Timeout) when is_integer(Timeout), Timeout >= 0 ->
+    connect_held(Address, Port, Options, Timeout, fun() -> ok end);
+connect(_Address, _Port, _Options, _Timeout) ->
+    erlang:error(badarg).
+
+connect_held(Address, Port, Options, Timeout, Hold) when is_integer(Timeout), Timeout >= 0 ->
     Deadline = erlang:monotonic_time(millisecond) + Timeout,
     Parent = self(),
     Ref = make_ref(),
     {Active, Passive} = split_active(Options),
-    Helper = spawn(fun() ->
-        receive {Ref, {reply, Alias}} ->
-            run_helper(Alias, Parent, Ref, Address, Port, Passive, Deadline)
-        end
-    end),
+    Helper = spawn(fun() -> helper_main(Parent, Ref, Address, Port, Passive, Deadline, Hold) end),
     %% The helper answers through an alias that demonitor revokes: a reply
     %% sent after the caller stopped waiting is dropped, so giving up never
     %% waits for the helper to be scheduled or to exit.
@@ -73,7 +77,7 @@ connect(Address, Port, Options, Timeout) when is_integer(Timeout), Timeout >= 0 
             case expired(Deadline) of
                 true ->
                     Helper ! {Ref, abort},
-                    give_up(Helper, Alias),
+                    give_up(Helper, Alias, Ref),
                     {error, timeout};
                 false ->
                     Helper ! {Ref, go},
@@ -86,7 +90,7 @@ connect(Address, Port, Options, Timeout) when is_integer(Timeout), Timeout >= 0 
                             end;
                         {Ref, {error, _} = Error} ->
                             demonitor(Alias, [flush]),
-                            Error;
+                            by_deadline(Deadline, Error);
                         {'DOWN', Alias, process, Helper, _} ->
                             gen_tcp:close(Socket),
                             case expired(Deadline) of
@@ -97,45 +101,74 @@ connect(Address, Port, Options, Timeout) when is_integer(Timeout), Timeout >= 0 
                         %% The caller holds the socket term, so whoever owns
                         %% the socket after the helper is gone, closing it
                         %% leaves nothing owned and unreachable.
-                        give_up(Helper, Alias),
+                        give_up(Helper, Alias, Ref),
                         gen_tcp:close(Socket),
                         {error, timeout}
                     end
             end;
         {Ref, {raised, Class, Reason}} ->
             demonitor(Alias, [flush]),
-            erlang:raise(Class, Reason, []);
+            case expired(Deadline) of
+                true -> {error, timeout};
+                false -> erlang:raise(Class, Reason, [])
+            end;
         {Ref, {error, _} = Error} ->
             demonitor(Alias, [flush]),
-            Error;
+            by_deadline(Deadline, Error);
         {'DOWN', Alias, process, Helper, _} ->
             case expired(Deadline) of
                 true -> {error, timeout};
                 false -> {error, closed}
             end
     after left(Deadline) ->
-        give_up(Helper, Alias),
+        give_up(Helper, Alias, Ref),
         {error, timeout}
     end;
-connect(_Address, _Port, _Options, _Timeout) ->
+connect_held(_Address, _Port, _Options, _Timeout, _Hold) ->
     erlang:error(badarg).
+
+%% The helper watches the caller from the start and waits for its reply
+%% address no longer than the deadline, so a caller that exits before sending
+%% it, or never does, does not strand the helper.
+helper_main(Parent, Ref, Address, Port, Options, Deadline, Hold) ->
+    Caller = erlang:monitor(process, Parent),
+    receive
+        {Ref, {reply, Alias}} ->
+            erlang:demonitor(Caller, [flush]),
+            run_helper(Alias, Parent, Ref, Address, Port, Options, Deadline, Hold);
+        {'DOWN', Caller, process, Parent, _} -> ok
+    after left(Deadline) -> ok
+    end.
+
+%% A result that arrives at or after the deadline is a timeout, whatever it is.
+by_deadline(Deadline, Result) ->
+    case expired(Deadline) of
+        true -> {error, timeout};
+        false -> Result
+    end.
 
 expired(Deadline) -> erlang:monotonic_time(millisecond) >= Deadline.
 
 left(Deadline) -> max(0, Deadline - erlang:monotonic_time(millisecond)).
 
-%% Revokes the helper's reply address and stops it; nothing is joined.
-give_up(Helper, Alias) ->
+%% Revokes the helper's reply address, stops it and drops the replies it had
+%% already delivered; nothing is joined.
+give_up(Helper, Alias, Ref) ->
     demonitor(Alias, [flush]),
-    exit(Helper, kill).
+    exit(Helper, kill),
+    drain(Ref).
+
+%% One millisecond rather than none: a zero-wait receive can miss a reply that
+%% was admitted before the alias was revoked but is not visible yet.
+drain(Ref) ->
+    receive {Ref, _} -> drain(Ref) after 1 -> ok end.
 
 connect_helper(Parent, Ref, Address, Port, Options, Deadline) ->
-    run_helper(Parent, Parent, Ref, Address, Port, Options, Deadline).
+    run_helper(Parent, Parent, Ref, Address, Port, Options, Deadline, fun() -> ok end).
 
-run_helper(Reply, Parent, Ref, Address, Port, Options, Deadline) ->
+run_helper(Reply, Parent, Ref, Address, Port, Options, Deadline, Hold) ->
     Caller = erlang:monitor(process, Parent),
-    Left = max(0, Deadline - erlang:monotonic_time(millisecond)),
-    Result = try nera_tcp:connect(Address, Port, Options, Left)
+    Result = try nera_tcp:connect(Address, Port, Options, Deadline)
              catch Class:Reason -> {raised, Class, Reason}
              end,
     case Result of
@@ -143,7 +176,7 @@ run_helper(Reply, Parent, Ref, Address, Port, Options, Deadline) ->
             Reply ! {Ref, {ok, Socket}},
             receive
                 {Ref, go} ->
-                    hold(),
+                    Hold(),
                     case erlang:monotonic_time(millisecond) >= Deadline of
                         true -> gen_tcp:close(Socket);
                         false -> hand_over(Reply, Socket, Parent, Ref)
@@ -152,19 +185,11 @@ run_helper(Reply, Parent, Ref, Address, Port, Options, Deadline) ->
                     gen_tcp:close(Socket);
                 {'DOWN', Caller, process, Parent, _} ->
                     gen_tcp:close(Socket)
+            after left(Deadline) ->
+                gen_tcp:close(Socket)
             end;
         Other ->
             Reply ! {Ref, Other}
-    end.
-
-%% A fixture that registers the name nera_tcp_connect_gate holds the helper
-%% between taking go and handing the socket over, until it sends release.
-hold() ->
-    case whereis(nera_tcp_connect_gate) of
-        undefined -> ok;
-        Gate ->
-            Gate ! {held, self()},
-            receive release -> ok end
     end.
 
 hand_over(Reply, Socket, Parent, Ref) ->

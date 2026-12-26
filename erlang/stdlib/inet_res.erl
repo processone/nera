@@ -14,8 +14,10 @@ getbyname(_Name, _Type) ->
 
 getbyname(Name, a, Timeout) ->
     inet:gethostbyname(Name, inet, Timeout);
-getbyname(Name, Type, _Timeout) ->
-    getbyname(Name, Type).
+getbyname(Name, Type, Timeout) when Timeout =:= infinity; is_integer(Timeout), Timeout >= 0 ->
+    getbyname(Name, Type);
+getbyname(_Name, _Type, _Timeout) ->
+    erlang:error(badarg).
 
 %% Sending a query to a chosen nameserver needs the DNS wire protocol.
 nnslookup(_Name, _Class, _Type, _Nameservers, _Timeout) ->

@@ -13,9 +13,18 @@ within(Timeout, Fun) when Timeout =:= infinity; is_integer(Timeout), Timeout >= 
         infinity -> infinity;
         _ -> erlang:monotonic_time(millisecond) + Timeout
     end,
+    Parent = self(),
+    %% The helper watches the caller from the start, so a caller that exits
+    %% before handing over its reply address does not strand it; the wait for
+    %% that address is also bounded by the deadline.
     Helper = spawn(fun() ->
-        receive {alias, Alias} ->
-            Alias ! {Alias, try {ok, Fun(Deadline)} catch Class:Reason -> {raised, Class, Reason} end}
+        Caller = erlang:monitor(process, Parent),
+        receive
+            {alias, Alias} ->
+                erlang:demonitor(Caller, [flush]),
+                Alias ! {Alias, try {ok, Fun(Deadline)} catch Class:Reason -> {raised, Class, Reason} end};
+            {'DOWN', Caller, process, Parent, _} -> ok
+        after wait_ms(Deadline) -> ok
         end
     end),
     Alias = erlang:monitor(process, Helper, [{alias, demonitor}]),
@@ -26,12 +35,21 @@ within(Timeout, Fun) when Timeout =:= infinity; is_integer(Timeout), Timeout >= 
             finish(Deadline, Result);
         {Alias, {raised, Class, Reason}} ->
             demonitor(Alias, [flush]),
-            erlang:raise(Class, Reason, []);
+            case expired(Deadline) of
+                true -> {error, timeout};
+                false -> erlang:raise(Class, Reason, [])
+            end;
         {'DOWN', Alias, process, Helper, Reason} ->
-            erlang:error({helper_down, Reason})
+            case expired(Deadline) of
+                true -> {error, timeout};
+                false -> erlang:error({helper_down, Reason})
+            end
     after wait_ms(Deadline) ->
         demonitor(Alias, [flush]),
         exit(Helper, kill),
+        %% Demonitor stops new replies; one admitted before it is still queued,
+        %% and a zero-wait receive can miss it (measured: 22 of 25 timeouts).
+        receive {Alias, _} -> ok after 1 -> ok end,
         {error, timeout}
     end;
 within(_Timeout, _Fun) ->
@@ -41,9 +59,11 @@ wait_ms(infinity) -> infinity;
 wait_ms(Deadline) -> max(0, Deadline - erlang:monotonic_time(millisecond)).
 
 %% A result that lands after the deadline is not delivered as success.
-finish(infinity, Result) -> Result;
 finish(Deadline, Result) ->
-    case erlang:monotonic_time(millisecond) >= Deadline of
+    case expired(Deadline) of
         true -> {error, timeout};
         false -> Result
     end.
+
+expired(infinity) -> false;
+expired(Deadline) -> erlang:monotonic_time(millisecond) >= Deadline.

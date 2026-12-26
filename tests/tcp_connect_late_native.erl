@@ -70,15 +70,15 @@ go_in_time(L, Port) ->
     {error, closed} = gen_tcp:recv(Peer, 0, 2000),
     ok = gen_tcp:close(Peer).
 
-%% connect/4 itself, with the helper held after it took go: the caller must
+%% connect/4's own code, with the helper held (through connect_held/5) after it took go: the caller must
 %% return timeout at its deadline without waiting for the helper, leave no
 %% reply behind, and leave the connection closed for the peer.
 public_timeout_while_helper_held(L, Port) ->
-    true = register(nera_tcp_connect_gate, self()),
     Test = self(),
+    Hold = fun() -> Test ! {held, self()}, receive release -> ok end end,
     Caller = spawn(fun() ->
         Started = erlang:monotonic_time(millisecond),
-        Result = gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {active, false}], 300),
+        Result = gen_tcp:connect_held({127, 0, 0, 1}, Port, [binary, {active, false}], 300, Hold),
         Elapsed = erlang:monotonic_time(millisecond) - Started,
         Stale = receive Message -> {stale, Message} after 100 -> none end,
         Test ! {done, Result, Elapsed, Stale}
@@ -90,6 +90,4 @@ public_timeout_while_helper_held(L, Port) ->
     after 3000 -> exit(caller_did_not_return)
     end,
     Helper ! release,
-    ok = peer_closed(L),
-    true = unregister(nera_tcp_connect_gate),
-    ok.
+    ok = peer_closed(L).

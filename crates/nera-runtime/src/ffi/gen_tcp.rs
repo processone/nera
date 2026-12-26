@@ -459,21 +459,22 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_connect(
     connect_within(ctx, addr_term, port_term, opts_term, None)
 }
 
-/// `nera_tcp:connect(Address, Port, Options, RemainingMs)`: as connect/3 within
-/// the time left. Queued work that starts after the deadline connects to
-/// nothing, and each address attempt is capped by the time left.
+/// `nera_tcp:connect(Address, Port, Options, DeadlineMs)`: as connect/3 before
+/// the absolute deadline, in `erlang:monotonic_time(millisecond)`. Queued work
+/// that starts after the deadline connects to nothing, and each address
+/// attempt is capped by the time left.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_tcp_connect_until(
     ctx: *mut ProcessContext,
     addr_term: u64,
     port_term: u64,
     opts_term: u64,
-    remaining_term: u64,
+    deadline_term: u64,
 ) -> u64 {
-    let Some(ms) = ErlTerm(remaining_term).as_small_int().and_then(|ms| u64::try_from(ms).ok()) else {
+    let Some(ms) = ErlTerm(deadline_term).as_small_int().and_then(|ms| u64::try_from(ms).ok()) else {
         return raise_badarg(ctx);
     };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+    let deadline = super::helpers::instant_at_monotonic_ms(ms);
     connect_within(ctx, addr_term, port_term, opts_term, Some(deadline))
 }
 

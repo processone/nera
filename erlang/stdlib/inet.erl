@@ -152,45 +152,48 @@ getaddr(Address, Family) ->
         {error, _} = Error -> Error
     end.
 
-getaddrs({_, _, _, _} = Address, Family) ->
+getaddrs(Address, Family) -> getaddrs(Address, Family, infinity).
+
+%% Deadline is the absolute time, in erlang:monotonic_time(millisecond), after
+%% which a queued system lookup is not started; infinity never expires.
+getaddrs({_, _, _, _} = Address, Family, _Deadline) ->
     case {Family, is_ipv4_address(Address)} of
         {inet, true} -> {ok, [Address]};
         {inet, false} -> {error, einval};
         _ -> {error, eafnosupport}
     end;
-getaddrs({_, _, _, _, _, _, _, _} = Address, Family) ->
+getaddrs({_, _, _, _, _, _, _, _} = Address, Family, _Deadline) ->
     case {Family, is_ipv6_address(Address)} of
         {inet6, true} -> {ok, [Address]};
         {inet6, false} -> {error, einval};
         _ -> {error, eafnosupport}
     end;
-getaddrs(Address, _Family) when is_tuple(Address) ->
+getaddrs(Address, _Family, _Deadline) when is_tuple(Address) ->
     {error, einval};
-getaddrs(Address, Family) when is_list(Address); is_atom(Address) ->
+getaddrs(Address, Family, Deadline) when is_list(Address); is_atom(Address) ->
     case lists:member(Family, [inet, inet6]) of
         false -> {error, einval};
-        true -> resolve_name(Address, Family)
+        true -> resolve_name(Address, Family, Deadline)
     end;
-getaddrs(_Address, _Family) ->
+getaddrs(_Address, _Family, _Deadline) ->
     {error, nxdomain}.
 
-resolve_name(Name, Family) ->
+resolve_name(Name, Family, Deadline) ->
     case inet_parse:address(Name) of
         {ok, Ip} when Family =:= inet, tuple_size(Ip) =:= 4 -> {ok, [Ip]};
         {ok, Ip} when Family =:= inet6, tuple_size(Ip) =:= 8 -> {ok, [Ip]};
         {ok, _} -> {error, nxdomain};
-        {error, _} when Family =:= inet ->
-            case get(nera_resolve_deadline) of
-                undefined -> nera_inet:resolve(Name);
-                Deadline -> nera_inet:resolve(Name, max(0, Deadline - erlang:monotonic_time(millisecond)))
-            end;
+        {error, _} when Family =:= inet, Deadline =:= infinity -> nera_inet:resolve(Name);
+        {error, _} when Family =:= inet -> nera_inet:resolve(Name, Deadline);
         {error, _} -> {error, nxdomain}
     end.
 
 gethostbyname(Name) -> gethostbyname(Name, inet).
 
-gethostbyname(Name, Family) ->
-    case getaddrs(Name, Family) of
+gethostbyname(Name, Family) -> hostent(Name, Family, infinity).
+
+hostent(Name, Family, Deadline) ->
+    case getaddrs(Name, Family, Deadline) of
         {ok, Addresses} ->
             Length = case Family of inet -> 4; inet6 -> 16 end,
             {ok, #hostent{h_name = hostent_name(Name), h_addrtype = Family,
@@ -198,13 +201,11 @@ gethostbyname(Name, Family) ->
         {error, _} = Error -> Error
     end.
 
-%% The deadline is kept in the helper's own process dictionary, where the
-%% resolver call finds it and hands the time left to the worker.
+%% An untimed call resolves in the caller. A finite one runs in a helper the
+%% caller stops waiting for at the deadline, which it hands to the lookup.
+gethostbyname(Name, Family, infinity) -> gethostbyname(Name, Family);
 gethostbyname(Name, Family, Timeout) ->
-    nera_wait:within(Timeout, fun(Deadline) ->
-        _ = Deadline =/= infinity andalso put(nera_resolve_deadline, Deadline),
-        gethostbyname(Name, Family)
-    end).
+    nera_wait:within(Timeout, fun(Deadline) -> hostent(Name, Family, Deadline) end).
 
 hostent_name(Name) when is_atom(Name) -> atom_to_list(Name);
 hostent_name(Name) -> Name.

@@ -143,41 +143,44 @@ pub unsafe extern "C" fn nera_rt_inet_resolve(ctx: *mut ProcessContext, name: u6
     resolve(ctx, name, None)
 }
 
-/// `nera_inet:resolve(Name, RemainingMs)`: as `resolve/1`, but a request that
-/// reaches a worker after the time has run out answers `{error, timeout}`
-/// without starting the system lookup. A lookup already running is not
+/// `nera_inet:resolve(Name, DeadlineMs)`: as `resolve/1`, but a request that
+/// reaches a worker after the absolute deadline, in
+/// `erlang:monotonic_time(millisecond)`, answers `{error, timeout}` without
+/// starting the system lookup. A lookup already running is not
 /// interrupted.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_inet_resolve_within(ctx: *mut ProcessContext, name: u64, remaining: u64) -> u64 {
-    let Some(ms) = ErlTerm(remaining).as_small_int().and_then(|ms| u64::try_from(ms).ok()) else {
+pub unsafe extern "C" fn nera_rt_inet_resolve_within(ctx: *mut ProcessContext, name: u64, deadline: u64) -> u64 {
+    let Some(ms) = ErlTerm(deadline).as_small_int().and_then(|ms| u64::try_from(ms).ok()) else {
         return raise_badarg(ctx);
     };
-    resolve(ctx, name, Some(std::time::Instant::now() + std::time::Duration::from_millis(ms)))
+    resolve(ctx, name, Some(super::helpers::instant_at_monotonic_ms(ms)))
 }
 
 unsafe fn resolve(ctx: *mut ProcessContext, name: u64, deadline: Option<std::time::Instant>) -> u64 {
     let Some(name) = term_to_string(ErlTerm(name)) else { return raise_badarg(ctx) };
-    submit_io_and_wait(ctx, Box::new(move || {
-        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
-            return IoResult::Value(IoValue::error("timeout"));
-        }
-        let found = (name.as_str(), 0).to_socket_addrs().map(|addrs| {
-            let mut ips: Vec<Ipv4Addr> = addrs
-                .filter_map(|a| match a.ip() {
-                    IpAddr::V4(ip) => Some(ip),
-                    IpAddr::V6(_) => None,
-                })
-                .collect();
-            ips.dedup();
-            ips
-        });
-        IoResult::Value(match found {
-            Ok(ips) if !ips.is_empty() => {
-                IoValue::ok(IoValue::List(ips.into_iter().map(ip_value).collect()))
-            }
-            _ => IoValue::error("nxdomain"),
-        })
-    }))
+    submit_io_and_wait(ctx, Box::new(move || lookup_ipv4(&name, deadline)))
+}
+
+/// The worker's lookup: an expired request is answered without starting the
+/// system call, which cannot be interrupted once running.
+fn lookup_ipv4(name: &str, deadline: Option<std::time::Instant>) -> IoResult {
+    if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+        return IoResult::Value(IoValue::error("timeout"));
+    }
+    let found = (name, 0).to_socket_addrs().map(|addrs| {
+        let mut ips: Vec<Ipv4Addr> = addrs
+            .filter_map(|a| match a.ip() {
+                IpAddr::V4(ip) => Some(ip),
+                IpAddr::V6(_) => None,
+            })
+            .collect();
+        ips.dedup();
+        ips
+    });
+    IoResult::Value(match found {
+        Ok(ips) if !ips.is_empty() => IoValue::ok(IoValue::List(ips.into_iter().map(ip_value).collect())),
+        _ => IoValue::error("nxdomain"),
+    })
 }
 
 /// `nera_inet:hostname()` -> `{ok, String}`
@@ -289,4 +292,34 @@ fn service_port(name: &str, protocol: &str) -> Option<u16> {
 #[cfg(not(unix))]
 fn service_port(_name: &str, _protocol: &str) -> Option<u16> {
     None
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::*;
+    use crate::io_value::IoValue;
+    use std::time::{Duration, Instant};
+
+    fn value(result: IoResult) -> IoValue {
+        match result {
+            IoResult::Value(v) => v,
+            _ => panic!("lookup answers a value"),
+        }
+    }
+
+    // A request queued with time left whose deadline passes before a worker
+    // takes it must not start the system lookup.
+    #[test]
+    fn deadline_that_passes_while_queued_answers_timeout() {
+        let deadline = Instant::now() + Duration::from_millis(20);
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(value(lookup_ipv4("localhost", Some(deadline))), IoValue::error("timeout"));
+    }
+
+    #[test]
+    fn deadline_with_time_left_resolves_localhost() {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let found = value(lookup_ipv4("localhost", Some(deadline)));
+        assert_eq!(found, IoValue::ok(IoValue::List(vec![ip_value(Ipv4Addr::LOCALHOST)])));
+    }
 }

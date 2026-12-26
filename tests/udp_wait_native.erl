@@ -1,8 +1,10 @@
 %% EXPECT: udp_wait_native_ok
 %% How gen_udp waits on Nera: every pending receive is one registered wait in
 %% the runtime's readiness thread, a wait of a killed non-owner is removed
-%% without touching the owner's wait or socket, and a datagram that arrives
-%% after a receive timed out stays queued for the next receive. The wait count
+%% without touching the owner's wait or socket, and a datagram sent after a
+%% receive has completed with timeout is received by the next receive. The
+%% window between a wait being ready and its retry is covered by the Rust
+%% tests in udp_ready.rs, not here. The wait count
 %% is a Nera runtime call, so this module is not run on BEAM.
 -module(udp_wait_native).
 -export([test/0]).

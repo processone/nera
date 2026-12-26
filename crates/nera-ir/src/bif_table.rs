@@ -488,7 +488,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "nera_inet", function: "sockname", arity: 1, ffi_symbol: Some("nera_rt_inet_sockname"), param_names: None, spec: Some("-spec sockname(Arg1) -> term().") },
     BifEntry { module: "nera_inet", function: "getopt", arity: 2, ffi_symbol: Some("nera_rt_inet_getopt"), param_names: None, spec: Some("-spec getopt(Arg1, Arg2) -> term().") },
     BifEntry { module: "nera_inet", function: "stat", arity: 2, ffi_symbol: Some("nera_rt_inet_stat"), param_names: None, spec: Some("-spec stat(Arg1, Arg2) -> term().") },
-    BifEntry { module: "nera_inet", function: "resolve", arity: 2, ffi_symbol: Some("nera_rt_inet_resolve_within"), param_names: None, spec: Some("-spec resolve(Name, RemainingMs) -> {ok, [tuple()]} | {error, nxdomain | timeout} when Name :: term(), RemainingMs :: non_neg_integer().") },
+    BifEntry { module: "nera_inet", function: "resolve", arity: 2, ffi_symbol: Some("nera_rt_inet_resolve_within"), param_names: None, spec: Some("-spec resolve(Name, DeadlineMs) -> {ok, [tuple()]} | {error, nxdomain | timeout} when Name :: term(), DeadlineMs :: non_neg_integer().") },
     BifEntry { module: "nera_inet", function: "resolve", arity: 1, ffi_symbol: Some("nera_rt_inet_resolve"), param_names: None, spec: Some("-spec resolve(Arg1) -> term().") },
     BifEntry { module: "nera_inet", function: "service", arity: 2, ffi_symbol: Some("nera_rt_inet_service"), param_names: None, spec: Some("-spec service(Arg1, Arg2) -> term().") },
     BifEntry { module: "nera_inet", function: "hostname", arity: 0, ffi_symbol: Some("nera_rt_inet_hostname"), param_names: None, spec: Some("-spec hostname() -> term().") },
@@ -501,7 +501,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "nera_udp", function: "peername", arity: 1, ffi_symbol: Some("nera_rt_udp_peername"), param_names: None, spec: Some("-spec peername(Arg1) -> term().") },
     BifEntry { module: "nera_udp", function: "connect", arity: 3, ffi_symbol: Some("nera_rt_udp_connect"), param_names: None, spec: Some("-spec connect(Arg1, Arg2, Arg3) -> term().") },
     // nera_tcp: nonblocking steps behind the Erlang-level waits of gen_tcp.
-    BifEntry { module: "nera_tcp", function: "connect", arity: 4, ffi_symbol: Some("nera_rt_tcp_connect_until"), param_names: None, spec: Some("-spec connect(Address, Port, Options, RemainingMs) -> {ok, Socket} | {error, term()}.") },
+    BifEntry { module: "nera_tcp", function: "connect", arity: 4, ffi_symbol: Some("nera_rt_tcp_connect_until"), param_names: None, spec: Some("-spec connect(Address, Port, Options, DeadlineMs) -> {ok, Socket} | {error, term()}.") },
     BifEntry { module: "nera_tcp", function: "try_accept", arity: 1, ffi_symbol: Some("nera_rt_tcp_try_accept"), param_names: None, spec: Some("-spec try_accept(ListenSocket) -> {ok, Socket} | {error, eagain | closed | atom()}.") },
     BifEntry { module: "nera_udp", function: "waiting", arity: 0, ffi_symbol: Some("nera_rt_udp_waiting"), param_names: None, spec: Some("-spec waiting() -> non_neg_integer().") },
     BifEntry { module: "nera_udp", function: "wait", arity: 3, ffi_symbol: Some("nera_rt_udp_wait"), param_names: None, spec: Some("-spec wait(Handle, Direction, TimeoutMs) -> ready | timeout | closed | nap when Handle :: integer(), Direction :: 0 | 1, TimeoutMs :: integer().") },
