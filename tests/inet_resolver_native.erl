@@ -13,6 +13,10 @@ test() ->
     "localhost" = element(2, Host),
     inet = element(4, Host),
     true = lists:member({127, 0, 0, 1}, element(6, Host)),
+    %% A lookup whose time is already spent answers timeout without starting;
+    %% with time left the same call resolves.
+    {error, timeout} = nera_inet:resolve("localhost", 0),
+    {ok, [_ | _]} = nera_inet:resolve("localhost", 5000),
     {ok, Same} = inet_res:getbyname("localhost", a, 1000),
     Host = Same,
     {error, nxdomain} = inet_res:getbyname("localhost", mx),
