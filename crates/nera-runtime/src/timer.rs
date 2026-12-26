@@ -123,6 +123,11 @@ impl TimerWheel {
         self.messages.cancel(id, current_time_ns())
     }
 
+    /// Milliseconds left on a message timer without cancelling it.
+    pub(crate) fn read_message_timer(&self, id: u64) -> Option<u64> {
+        self.messages.remaining(id, current_time_ns())
+    }
+
     /// Cancel pid-addressed message timers after publishing the destination's exit.
     pub(crate) fn cancel_message_timers_for_destination(&self, pid: ProcessId) {
         self.messages.cancel_for_destination(pid);

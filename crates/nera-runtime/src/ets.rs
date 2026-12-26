@@ -1286,6 +1286,17 @@ fn new_table(name: u32, opts: &[(String, ErlTerm)], owner_pid: ProcessId, heir: 
     Some((id, is_named))
 }
 
+/// The handles `ets:all/0` lists: the name of a `named_table`, otherwise the table ID.
+pub fn ets_all_handles() -> Vec<ErlTerm> {
+    let mut tables: Vec<(TableId, Option<u32>)> = registry().tables.read().unwrap().iter()
+        .map(|(id, table)| (*id, table.named.then_some(table.name))).collect();
+    tables.sort_unstable_by_key(|(id, _)| *id);
+    tables.into_iter().map(|(id, name)| match name {
+        Some(name) => ErlTerm::atom(name),
+        None => ErlTerm::small_int(id as i64),
+    }).collect()
+}
+
 /// Unconditionally delete an owner's tables, for explicit test cleanup.
 /// Scheduler exit cleanup uses `cleanup_tables_owned_by` to honour heirs.
 pub fn delete_tables_owned_by(pid: ProcessId) {

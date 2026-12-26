@@ -228,7 +228,7 @@ mod tests {
     }
 }
 
-fn runtime_scheduler_threads() -> usize {
+pub(crate) fn runtime_scheduler_threads() -> usize {
     let requested = std::env::var_os("NERA_SCHEDULERS");
     let result = match requested.as_ref() {
         Some(value) => value
