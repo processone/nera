@@ -88,6 +88,39 @@ platform and scope.
   as written and `modules` is not filled in. Besides `get_env/1`, `get_all_env/1`, `get_key/2`,
   `set_env/3`, `load/1`, `loaded_applications/0` and `which_applications/0,1` are
   missing.
+- **`crypto`:** `hash/2` and `strong_rand_bytes/1` plus `mac/4`, `macN/5`,
+  `pbkdf2_hmac/5`, `hash_equals/2`, `exor/2`, `bytes_to_integer/1`, `mod_pow/3`,
+  `rand_uniform/2`, `supports/0`, `crypto_one_time/4,5`, `crypto_one_time_aead/6,7`,
+  `crypto_init/4`, `crypto_update/2`, `generate_key/2,3`, `compute_key/4`,
+  `sign/4,5` and `verify/5,6` work for HMAC over MD5, SHA-1 and SHA-2, AES
+  CBC, CTR, CFB128, ECB and GCM, ChaCha20-Poly1305, ECDH and ECDSA on P-256,
+  P-384 and P-521, Ed25519, X25519, and RSA PKCS#1 v1.5 and PSS. `mac/3` is
+  defined but only raises, as every OTP type that takes no digest is
+  unsupported. Other algorithms (SHA-3, RIPEMD, CMAC, DES, RC4, Ed448, X448,
+  DH, SRP, brainpool and binary curves) raise `notsup` or OTP's `badarg`, and
+  `crypto_final/1`, `hash_init/1` and the other streaming hash calls are
+  missing. `supports/0` lists only what works, which is far fewer entries than OTP's and in a different order; its `kems` list is empty where OTP 29.1.3 lists ML-KEM, since there are no KEM calls. Not supported, so callers that need them fail: `mac(poly1305, ...)`
+  and raw ChaCha20 (jose's XChaCha20-Poly1305 path), because aws-lc-rs exposes
+  neither. Limits: GCM needs a 12-byte IV; ChaCha20-Poly1305 takes the 16-byte
+  tag only, where OTP also accepts shorter ones; streaming ciphers cover CTR,
+  CBC and ECB without padding (not CFB), and the state is an opaque native
+  resource that holds the key and is released, with the key wiped, when the last process, message or table row holding it is gone; `{digest, D}` messages are not signed or
+  verified; RSA signing needs the full eight-part key. RSA PSS needs an
+  explicit `rsa_pss_saltlen` of `-1` (the digest length, which jose uses) or a
+  length of 0 to 65535 that the key and digest leave room for; OTP's default and `-2` choose or detect the length,
+  which aws-lc-rs cannot do, so they raise `notsup` when signing and when
+  verifying. An MGF1 digest other than the signing digest raises `notsup`.
+  ECDSA signs and verifies with SHA-224, SHA-256, SHA-384 and SHA-512 on
+  P-256, P-384 and P-521; it also verifies SHA-1 on P-256 and P-521 only.
+  Keys are integers or binaries, never iodata. RSA keys are generated at 2048,
+  3072 or 4096 bits with exponent 65537. `pbkdf2_hmac/5` and RSA key generation
+  run on the scheduler, so a very high iteration count (a SCRAM server can ask
+  for one) blocks other processes until it ends. `pbkdf2_hmac/5` refuses an
+  iteration count or key length above 2^31-1 with OTP 29.1.3's `Must be <=
+  INT_MAX`, before it allocates or derives anything. Error terms, file names
+  and line numbers follow OTP 29.1.3, whose C line numbers differ from other
+  releases; `tests/crypto_nera_limits.erl` holds the cases where Nera
+  deliberately differs and is not run on a BEAM.
 - **`ssl` / TLS:** not implemented. `ssl`, `public_key` and `asn1` count as
   started applications, as `crypto` does, so `application:ensure_all_started/1`
   passes for libraries such as Ranch that list `ssl`; calling the `ssl` module

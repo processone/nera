@@ -141,12 +141,14 @@ pub(crate) struct CompactHeap {
     words_len: usize,
     /// Ownership anchors for reference-counted binaries.
     refc_binaries: Vec<Arc<BinaryData>>,
+    /// Owned resources whose handles this heap holds; released with the heap.
+    resources: Vec<crate::resource::ResourceOwner>,
 }
 
 impl CompactHeap {
     /// Consume an exclusive pool reservation, or create an empty heap.
     pub(crate) fn from_pool(allocation: Option<EtsAllocation>) -> Self {
-        CompactHeap { allocation, words_len: 0, refc_binaries: Vec::new() }
+        CompactHeap { allocation, words_len: 0, refc_binaries: Vec::new(), resources: Vec::new() }
     }
 
     /// Allocate `n` words from the pre-reserved buffer and return a pointer.
@@ -698,6 +700,12 @@ impl CopyTarget for CompactHeap {
                 }
                 BOXED_REFERENCE => {
                     let ref_id = unsafe { *ptr.add(REFERENCE_ID_WORD_INDEX) };
+                    // SAFETY: ptr is a live reference descriptor.
+                    if let Some(owner) = unsafe { crate::resource::owned_id(ptr) }
+                        .and_then(crate::resource::owner_by_id)
+                    {
+                        self.resources.push(owner);
+                    }
                     let words = self.alloc_words(REFERENCE_TOTAL_WORDS);
                     unsafe {
                         *words = header.0;
@@ -746,6 +754,12 @@ impl CopyTarget for ProcessHeap {
                 }
                 crate::term::BOXED_REFERENCE => {
                     let ref_id = unsafe { *ptr.add(crate::term::REFERENCE_ID_WORD_INDEX) };
+                    // SAFETY: ptr is a live reference descriptor.
+                    if let Some(id) = unsafe { crate::resource::owned_id(ptr) } {
+                        if let Some(owner) = crate::resource::owner_by_id(id) {
+                            self.retain_resource(id, owner);
+                        }
+                    }
                     let words = self.alloc_words(crate::term::REFERENCE_TOTAL_WORDS);
                     unsafe {
                         *words = header.0;

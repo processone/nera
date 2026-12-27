@@ -49,8 +49,8 @@ unsafe impl crate::resource::ReferenceResource for AtomicArray {
 }
 
 impl AtomicArray {
-    // Header bit 6 lies above the subtype/kind namespace and is copied by GC/ETS.
-    pub(crate) const UNSIGNED_FLAG: u64 = 1 << 6;
+    // The first header bit above the kind field; GC and ETS copy it with the header.
+    pub(crate) const UNSIGNED_FLAG: u64 = 1 << crate::term::REFERENCE_FLAGS_SHIFT;
 }
 
 impl crate::resource::ResourceRef<AtomicArray> {
