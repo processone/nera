@@ -434,6 +434,10 @@ generate_key(Type, _, _) when Type =/= rsa, Type =/= ecdh, Type =/= eddsa, Type 
 ec_key(Curve, undefined) ->
     [Pub, Priv] = native(generate, [curve_name(Curve)]),
     {Pub, Priv};
+%% Raw Ed25519 and X25519 seeds must be binaries (evp.c 271); only the NIST
+%% curves take integers and pad short scalars.
+ec_key(Curve, Private) when (Curve =:= ed25519 orelse Curve =:= x25519), not is_binary(Private) ->
+    erlang:error({error, {"evp.c", 271}, "Can't get max size"});
 ec_key(Curve, Private) ->
     Name = curve_name(Curve),
     [Pub, Priv] = native(from_private, [Name, ec_private(Name, Private, {"ec.c", 293, "Bad private key"})]),
@@ -470,7 +474,7 @@ compute_key(ecdh, OthersPublic, MyPrivate, Curve) ->
         erlang:error({error, {"ec.c", 84}, "Bad curve def. Expect 5-tuple."}),
     case Name of
         x25519 -> compute_key(eddh, OthersPublic, MyPrivate, x25519);
-        _ -> native(dh, [Name, dh_public(OthersPublic), ec_private(Name, MyPrivate, ?DH_PRIVATE)])
+        _ -> nist_agreement(Name, dh_public(OthersPublic), MyPrivate)
     end;
 %% OTP's x25519 agreement (evp.c) checks the private key before the peer.
 compute_key(eddh, OthersPublic, MyPrivate, x25519) ->
@@ -490,6 +494,16 @@ compute_key(Type, _, _, _) when Type =:= dh; Type =:= srp ->
     erlang:error(notsup);
 compute_key(_, _, _, _) ->
     erlang:error(badarg).
+
+%% OTP imports the peer (ecdh.c 74-80) before it checks the private term (91-92),
+%% so a bad private term is reported only once the peer has imported.
+nist_agreement(Name, Peer, MyPrivate) ->
+    try ec_private(Name, MyPrivate, ?DH_PRIVATE) of
+        Private -> native(dh, [Name, Peer, Private])
+    catch error:Refused ->
+        _ = native(dh, [Name, Peer, ec_private(Name, 1, ?DH_PRIVATE)]),
+        erlang:error(Refused)
+    end.
 
 %% ---------------------------------------------------------------------
 %% Signatures

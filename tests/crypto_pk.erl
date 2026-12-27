@@ -257,11 +257,23 @@ key_form_matrix() ->
     ok = bad_at("pkey.c", 712, "Couldn't get EDDSA public key",
                  fun() -> crypto:verify(eddsa, none, <<"m">>, Sig, [[Ed], ed25519]) end),
     ok = bad_at("ec.c", 293, "Bad private key", fun() -> crypto:generate_key(ecdh, secp256r1, [<<5>>]) end),
+    %% Raw seeds are binaries only; the NIST curves take integers and padded scalars.
+    ok = raw_seed_errors([[<<1>>], 5, foo]),
+    %% OTP imports the peer before it looks at the private term.
+    {error, {"ecdh.c", 80}, "Can't do fromdata"} =
+        catch_error(fun() -> crypto:compute_key(ecdh, <<1, 2>>, [EPriv], secp256r1) end),
+    ok = bad_at("ecdh.c", 92, PeerText, fun() -> crypto:compute_key(ecdh, EPub, [EPriv], secp256r1) end),
     %% Raw key generation from a wrong-size seed, and an unknown ECDSA digest.
     {error, {"evp.c", 273}, "Can't EVP_PKEY_new_raw_private_key"} =
         catch_error(fun() -> crypto:generate_key(eddsa, ed25519, <<1>>) end),
     ok = bad_at("pkey.c", 278, "Bad digest type",
                 fun() -> crypto:sign(ecdsa, nodigest, <<"m">>, [EPriv, secp256r1]) end),
+    ok.
+
+raw_seed_errors(Seeds) ->
+    [{error, {"evp.c", 271}, "Can't get max size"} =
+         catch_error(fun() -> crypto:generate_key(Type, Curve, Seed) end)
+     || Seed <- Seeds, {Type, Curve} <- [{eddsa, ed25519}, {eddh, x25519}, {ecdh, x25519}]],
     ok.
 
 int(Bin) -> lists:foldl(fun(B, Acc) -> Acc * 256 + B end, 0, binary_to_list(Bin)).

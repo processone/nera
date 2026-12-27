@@ -179,11 +179,11 @@ handle_is_not_a_monitor() ->
     self() ! {down_like, H, a, b, c},
     self() ! {down_like, H, x, y, z},
     true = erlang:demonitor(H, [flush]),
-    receive {decoy, not_a_reference, 1, 2, 3} -> ok after 0 -> flush_removed_the_decoy end,
-    receive {down_like, H, x, y, z} -> ok after 0 -> flush_removed_the_wrong_message end,
-    receive {down_like, _, _, _, _} -> flush_removed_nothing_or_two after 0 -> ok end,
+    ok = receive {decoy, not_a_reference, 1, 2, 3} -> ok after 0 -> flush_removed_the_decoy end,
+    ok = receive {down_like, H, x, y, z} -> ok after 0 -> flush_removed_the_wrong_message end,
+    ok = receive {down_like, _, _, _, _} -> flush_removed_nothing_or_two after 0 -> ok end,
     Pid ! stop,
-    receive {'DOWN', Mon, process, Pid, normal} -> ok after 2000 -> monitor_was_removed end.
+    ok = receive {'DOWN', Mon, process, Pid, normal} -> ok after 2000 -> monitor_was_removed end.
 
 streaming() ->
     Key = h("2b7e151628aed2a6abf7158809cf4f3c"),
