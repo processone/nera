@@ -152,8 +152,9 @@ rsa_known_answers() ->
     true = crypto:verify(rsa, sha256, h("0000000000000000000000000000000000000000"), h("0658c68fe0895646056d9bca422a64fe48813b4e14f0c8c4122e56d345b6813dc6286ffde014617e351c7af0a0d2c0f285def79cb734e1e055a25fa6fddc1c07da17b4b235c637413b1849c24311fa72331f4c0458c364a4916de8619b884d7e37288fad12926fc091f4851686a04fd0a504dbce3db370663a6ea6128fea86c2ca94c63e0d34d7f2c845b5d71d9a5e544451f524a451acb85c49bba7864e0a34a48613a819caf3dfd0d510c940f1df21c3373915be1f3509a557fa4d5a4e9f273e85467961133e2482c0907386454228fb0246638616fc31bbb6fa7c2361b8035994eec69a923f4c0bb0ba8696dfe8b1400c2398d7b343fdf498b1116c8de602"), Pub, Pss),
     true = crypto:verify(rsa, sha256, h("0000000000000000000000000000000000000000"), h("0658c68fe0895646056d9bca422a64fe48813b4e14f0c8c4122e56d345b6813dc6286ffde014617e351c7af0a0d2c0f285def79cb734e1e055a25fa6fddc1c07da17b4b235c637413b1849c24311fa72331f4c0458c364a4916de8619b884d7e37288fad12926fc091f4851686a04fd0a504dbce3db370663a6ea6128fea86c2ca94c63e0d34d7f2c845b5d71d9a5e544451f524a451acb85c49bba7864e0a34a48613a819caf3dfd0d510c940f1df21c3373915be1f3509a557fa4d5a4e9f273e85467961133e2482c0907386454228fb0246638616fc31bbb6fa7c2361b8035994eec69a923f4c0bb0ba8696dfe8b1400c2398d7b343fdf498b1116c8de602"), Pub,
                          [{rsa_padding, rsa_pkcs1_pss_padding}, {rsa_pss_saltlen, -1}]),
-    true = crypto:verify(rsa, sha256, h("0000000000000000000000000000000000000000"), h("0658c68fe0895646056d9bca422a64fe48813b4e14f0c8c4122e56d345b6813dc6286ffde014617e351c7af0a0d2c0f285def79cb734e1e055a25fa6fddc1c07da17b4b235c637413b1849c24311fa72331f4c0458c364a4916de8619b884d7e37288fad12926fc091f4851686a04fd0a504dbce3db370663a6ea6128fea86c2ca94c63e0d34d7f2c845b5d71d9a5e544451f524a451acb85c49bba7864e0a34a48613a819caf3dfd0d510c940f1df21c3373915be1f3509a557fa4d5a4e9f273e85467961133e2482c0907386454228fb0246638616fc31bbb6fa7c2361b8035994eec69a923f4c0bb0ba8696dfe8b1400c2398d7b343fdf498b1116c8de602"), Pub,
-                         [{rsa_padding, rsa_pkcs1_pss_padding}]),
+    %% OTP's default and -2 choose the salt length; aws-lc-rs cannot, so no guess is made.
+    notsup = catch_error(fun() -> crypto:verify(rsa, sha256, h("0000000000000000000000000000000000000000"), h("0658c68fe0895646056d9bca422a64fe48813b4e14f0c8c4122e56d345b6813dc6286ffde014617e351c7af0a0d2c0f285def79cb734e1e055a25fa6fddc1c07da17b4b235c637413b1849c24311fa72331f4c0458c364a4916de8619b884d7e37288fad12926fc091f4851686a04fd0a504dbce3db370663a6ea6128fea86c2ca94c63e0d34d7f2c845b5d71d9a5e544451f524a451acb85c49bba7864e0a34a48613a819caf3dfd0d510c940f1df21c3373915be1f3509a557fa4d5a4e9f273e85467961133e2482c0907386454228fb0246638616fc31bbb6fa7c2361b8035994eec69a923f4c0bb0ba8696dfe8b1400c2398d7b343fdf498b1116c8de602"), Pub,
+                         [{rsa_padding, rsa_pkcs1_pss_padding}]) end),
     false = crypto:verify(rsa, sha256, h("0000000000000000000000000000000000000000"), h("0658c68fe0895646056d9bca422a64fe48813b4e14f0c8c4122e56d345b6813dc6286ffde014617e351c7af0a0d2c0f285def79cb734e1e055a25fa6fddc1c07da17b4b235c637413b1849c24311fa72331f4c0458c364a4916de8619b884d7e37288fad12926fc091f4851686a04fd0a504dbce3db370663a6ea6128fea86c2ca94c63e0d34d7f2c845b5d71d9a5e544451f524a451acb85c49bba7864e0a34a48613a819caf3dfd0d510c940f1df21c3373915be1f3509a557fa4d5a4e9f273e85467961133e2482c0907386454228fb0246638616fc31bbb6fa7c2361b8035994eec69a923f4c0bb0ba8696dfe8b1400c2398d7b343fdf498b1116c8de602"), Pub,
                           [{rsa_padding, rsa_pkcs1_pss_padding}, {rsa_pss_saltlen, 20}]),
     false = crypto:verify(rsa, sha256, h("313233343030"), h("67d1d1c0a398148625317c3f5e44b738bdf461c27a59594b39ebb2aebef233c7809379e54411411b82d2e7ac88f989b58373d532c758baea121878ce9759441738d121881c1fa2d04421f02dd565b12770d844611ed1873a0b64d822709a6b78d6d3892b294404bce6711001d6c3a54546c76a1d17819674b0be904497a233b466fe4becc832dee740f9ab79e5b9f5db0b0f9aac0084ba05cebf42303b5ca2ad95e3d61b29ed6475545c02e93e7b0e118af92f5cddb1faeb2cbc23c9e69c120e29df7fe31991e887b3b29e77688c60e80be65cccf3d7861a7a14c39e6a6e5645568e2cc5e4a17b75db1dd415aadb45e112a9b582b2ff6e82a43d7a7347b7b56d"), Pub, Pss),
@@ -169,23 +170,38 @@ options_and_key_forms() ->
     S20 = crypto:sign(rsa, sha256, Msg, Priv, Pss ++ [{rsa_pss_saltlen, 20}]),
     true = crypto:verify(rsa, sha256, Msg, S20, Pub, Pss ++ [{rsa_pss_saltlen, 20}]),
     false = crypto:verify(rsa, sha256, Msg, S20, Pub, Pss ++ [{rsa_pss_saltlen, -1}]),
-    S0 = crypto:sign(rsa, sha256, Msg, Priv, Pss),
-    true = crypto:verify(rsa, sha256, Msg, S0, Pub, Pss ++ [{rsa_pss_saltlen, 32}]),
-    true = crypto:verify(rsa, sha256, Msg, S0, Pub, Pss),
-    true = crypto:verify(rsa, sha256, Msg, S0, Pub, Pss ++ [{rsa_mgf1_md, sha256}]),
-    ok = bad_at("pkey.c", 319, "Bad option", fun() -> crypto:sign(rsa, sha256, Msg, Priv, [{foo, 1}]) end),
-    ok = bad_at("pkey.c", 319, "Bad option", fun() -> crypto:sign(rsa, sha256, Msg, Priv, [{signature_md, sha256}]) end),
-    ok = bad_at("pkey.c", 316, "Bad value in option rsa_pss_saltlen",
+    %% The default and -2 pick the salt length, which is not supported either way.
+    notsup = catch_error(fun() -> crypto:sign(rsa, sha256, Msg, Priv, Pss) end),
+    notsup = catch_error(fun() -> crypto:sign(rsa, sha256, Msg, Priv, Pss ++ [{rsa_pss_saltlen, -2}]) end),
+    notsup = catch_error(fun() -> crypto:verify(rsa, sha256, Msg, S20, Pub, Pss) end),
+    notsup = catch_error(fun() -> crypto:verify(rsa, sha256, Msg, S20, Pub, Pss ++ [{rsa_pss_saltlen, -2}]) end),
+    S32 = crypto:sign(rsa, sha256, Msg, Priv, Pss ++ [{rsa_pss_saltlen, -1}]),
+    true = crypto:verify(rsa, sha256, Msg, S32, Pub, Pss ++ [{rsa_pss_saltlen, 32}]),
+    true = crypto:verify(rsa, sha256, Msg, S32, Pub, Pss ++ [{rsa_pss_saltlen, -1}, {rsa_mgf1_md, sha256}]),
+    %% PKCS#1 ignores the salt setting.
+    P1 = crypto:sign(rsa, sha256, Msg, Priv),
+    true = crypto:verify(rsa, sha256, Msg, P1, Pub, [{rsa_pss_saltlen, -2}]),
+    %% Public components with leading zero bytes or as integers are the same key.
+    [E, N, D, P, Q, DP, DQ, QI] = Priv,
+    ZeroLed = [<<0, E/binary>>, <<0, N/binary>>, D, P, Q, DP, DQ, QI],
+    P1 = crypto:sign(rsa, sha256, Msg, ZeroLed),
+    IntKey = [int(X) || X <- Priv],
+    P1 = crypto:sign(rsa, sha256, Msg, IntKey),
+    true = crypto:verify(rsa, sha256, Msg, P1, [<<0, E/binary>>, <<0, N/binary>>]),
+    true = crypto:verify(rsa, sha256, Msg, P1, [int(E), int(N)]),
+    ok = bad_at("pkey.c", 466, "Bad option", fun() -> crypto:sign(rsa, sha256, Msg, Priv, [{foo, 1}]) end),
+    ok = bad_at("pkey.c", 466, "Bad option", fun() -> crypto:sign(rsa, sha256, Msg, Priv, [{signature_md, sha256}]) end),
+    ok = bad_at("pkey.c", 463, "Bad value in option rsa_pss_saltlen",
                 fun() -> crypto:sign(rsa, sha256, Msg, Priv, Pss ++ [{rsa_pss_saltlen, -3}]) end),
-    ok = bad_at("pkey.c", 310, "Bad value in option rsa_padding",
+    ok = bad_at("pkey.c", 457, "Bad value in option rsa_padding",
                 fun() -> crypto:sign(rsa, sha256, Msg, Priv, [{rsa_padding, foo}]) end),
-    ok = bad_at("pkey.c", 254, "Expected a list", fun() -> crypto:sign(rsa, sha256, Msg, Priv, x) end),
+    ok = bad_at("pkey.c", 400, "Expected a list", fun() -> crypto:sign(rsa, sha256, Msg, Priv, x) end),
     %% ECDSA and EdDSA take no options.
-    ok = bad_at("pkey.c", 271, "Only RSA supports Options",
+    ok = bad_at("pkey.c", 417, "Only RSA supports Options",
                 fun() -> crypto:sign(ecdsa, sha256, Msg, [5, secp256r1], [{foo, 1}]) end),
-    ok = bad_at("pkey.c", 271, "Only RSA supports Options",
+    ok = bad_at("pkey.c", 417, "Only RSA supports Options",
                 fun() -> crypto:sign(eddsa, none, Msg, [<<5:256>>, ed25519], [{foo, 1}]) end),
-    ok = bad_at("pkey.c", 271, "Only RSA supports Options",
+    ok = bad_at("pkey.c", 417, "Only RSA supports Options",
                 fun() -> crypto:verify(ecdsa, sha256, Msg, <<>>, [<<4>>, secp256r1], [{foo, 1}]) end),
     %% P-256 with SHA-512 is a valid pairing.
     {EPub, EPriv} = crypto:generate_key(ecdh, secp256r1),
@@ -203,11 +219,52 @@ options_and_key_forms() ->
     Shared = crypto:compute_key(ecdh, P5, Priv2, secp256r1),
     Shared = crypto:compute_key(ecdh, Pub2, 5, secp256r1),
     %% The algorithm must match the curve.
-    ok = bad_at("ec.c", 389, "Couldn't get Curve definition",
+    ok = bad_at("ec.c", 391, "Couldn't get Curve definition",
                 fun() -> crypto:generate_key(ecdh, ed25519) end),
     function_clause = catch_error(fun() -> crypto:generate_key(eddsa, secp256r1) end),
     function_clause = catch_error(fun() -> crypto:generate_key(eddh, secp256r1) end),
+    ok = key_form_matrix(),
     ok.
+
+%% compute_key pairs each type with its curves; keys are integers or binaries,
+%% never iodata, on every path that takes one.
+key_form_matrix() ->
+    {XPub, XPriv} = crypto:generate_key(eddh, x25519),
+    {XPub2, XPriv2} = crypto:generate_key(ecdh, x25519),
+    Same = crypto:compute_key(eddh, XPub2, XPriv, x25519),
+    Same = crypto:compute_key(ecdh, XPub, XPriv2, x25519),
+    notsup = catch_error(fun() -> crypto:compute_key(eddh, XPub, XPriv, x448) end),
+    function_clause = catch_error(fun() -> crypto:compute_key(eddh, XPub, XPriv, secp256r1) end),
+    function_clause = catch_error(fun() -> crypto:compute_key(eddh, XPub, XPriv, ed25519) end),
+    {error, {"ec.c", 82}, "Bad curve def. Expect 5-tuple."} =
+        catch_error(fun() -> crypto:compute_key(ecdh, XPub, XPriv, ed25519) end),
+    {EPub, EPriv} = crypto:generate_key(ecdh, secp256r1),
+    {Ed, EdSeed} = crypto:generate_key(eddsa, ed25519),
+    Sig = crypto:sign(eddsa, none, <<"m">>, [EdSeed, ed25519]),
+    %% Iodata is not a key form. The description is OTP's; the C line differs
+    %% between releases, so only the file is pinned.
+    Refused = fun(File, Desc, F) ->
+        case catch_error(F) of
+            {badarg, {File, _Line}, Desc} -> ok;
+            Other -> {wrong, Other}
+        end
+    end,
+    PeerText = "Bad peer public key; binary expected",
+    ok = Refused("ecdh.c", PeerText, fun() -> crypto:compute_key(ecdh, [EPub], EPriv, secp256r1) end),
+    ok = Refused("ecdh.c", PeerText, fun() -> crypto:compute_key(ecdh, EPub, [EPriv], secp256r1) end),
+    ok = Refused("ecdh.c", PeerText, fun() -> crypto:compute_key(eddh, [XPub], XPriv, x25519) end),
+    ok = Refused("pkey.c", "Couldn't get ECDSA public key",
+                 fun() -> crypto:verify(ecdsa, sha256, <<"m">>, <<>>, [[EPub], secp256r1]) end),
+    ok = Refused("pkey.c", "Couldn't get ECDSA private key",
+                 fun() -> crypto:sign(ecdsa, sha256, <<"m">>, [[EPriv], secp256r1]) end),
+    ok = Refused("pkey.c", "Couldn't get EDDSA private key",
+                 fun() -> crypto:sign(eddsa, none, <<"m">>, [[EdSeed], ed25519]) end),
+    ok = Refused("pkey.c", "Couldn't get EDDSA public key",
+                 fun() -> crypto:verify(eddsa, none, <<"m">>, Sig, [[Ed], ed25519]) end),
+    ok = Refused("ec.c", "Bad private key", fun() -> crypto:generate_key(ecdh, secp256r1, [<<5>>]) end),
+    ok.
+
+int(Bin) -> lists:foldl(fun(B, Acc) -> Acc * 256 + B end, 0, binary_to_list(Bin)).
 
 bad_at(File, Line, Desc, F) ->
     case catch_error(F) of

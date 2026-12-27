@@ -1,0 +1,275 @@
+//! `crypto:crypto_init/4` and `crypto:crypto_update/2` state: one opaque native
+//! resource that owns the key, the chaining block and the buffered bytes. The
+//! reference is not an atomics array or any other readable term, so Erlang code
+//! cannot reach the key through a public API.
+//!
+//! Lifetime follows the other typed resources (atomics, zlib): the allocation
+//! is retained until the node stops.
+
+use super::crypto_native::{block_cipher, Out};
+use super::helpers::{binary_data_bits, flatten_iolist, raise_badarg, with_ctx_heap};
+use crate::atom_table::{global_atom_table, ATOM_FALSE, ATOM_TRUE};
+use crate::process::ProcessContext;
+use crate::resource::{ReferenceResource, ResourceRef};
+use crate::term::ErlTerm;
+use std::sync::{Arc, Mutex};
+
+const BLOCK: usize = 16;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Mode {
+    Ctr,
+    Cbc,
+    Ecb,
+}
+
+#[derive(Clone)]
+struct Inner {
+    /// CTR counter, or the CBC chaining block.
+    block: [u8; BLOCK],
+    /// Bytes of a partial block carried to the next update (CBC and ECB).
+    pending: Vec<u8>,
+    /// Bytes already used of the current CTR block.
+    offset: usize,
+}
+
+pub(crate) struct CryptoState {
+    mode: Mode,
+    encrypt: bool,
+    key: Vec<u8>,
+    inner: Mutex<Inner>,
+}
+
+// SAFETY: this is the sole native type associated with this resource kind.
+unsafe impl ReferenceResource for CryptoState {
+    const KIND: crate::term::ReferenceKind = crate::term::ReferenceKind::Crypto;
+}
+
+impl CryptoState {
+    pub(crate) fn new(mode: Mode, key: &[u8], iv: &[u8; BLOCK], encrypt: bool) -> Self {
+        CryptoState {
+            mode,
+            encrypt,
+            key: key.to_vec(),
+            inner: Mutex::new(Inner { block: *iv, pending: Vec::new(), offset: 0 }),
+        }
+    }
+
+    /// Process `data` and advance the state. The state is replaced only after
+    /// the cipher succeeded, so a failed call leaves it as it was.
+    pub(crate) fn update(&self, data: &[u8]) -> Result<Vec<u8>, Out> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut next = guard.clone();
+        let out = match self.mode {
+            Mode::Ctr => {
+                let mut input = vec![0u8; next.offset];
+                input.extend_from_slice(data);
+                let full = block_cipher("ctr", &self.key, &next.block, &input, true, "none")?;
+                let total = next.offset + data.len();
+                let counter = u128::from_be_bytes(next.block).wrapping_add((total / BLOCK) as u128);
+                next.block = counter.to_be_bytes();
+                next.offset = total % BLOCK;
+                full[input.len() - data.len()..].to_vec()
+            }
+            Mode::Cbc | Mode::Ecb => {
+                let mut all = std::mem::take(&mut next.pending);
+                all.extend_from_slice(data);
+                let whole = all.len() / BLOCK * BLOCK;
+                let rest = all.split_off(whole);
+                let name = if self.mode == Mode::Cbc { "cbc" } else { "ecb" };
+                let out = if all.is_empty() {
+                    Vec::new()
+                } else {
+                    block_cipher(name, &self.key, &next.block, &all, self.encrypt, "none")?
+                };
+                if self.mode == Mode::Cbc && !all.is_empty() {
+                    let chain = if self.encrypt { &out } else { &all };
+                    next.block.copy_from_slice(&chain[chain.len() - BLOCK..]);
+                }
+                next.pending = rest;
+                out
+            }
+        };
+        *guard = next;
+        Ok(out)
+    }
+}
+
+/// crypto:nera_state_new(Mode, Key, IV, Encrypt) -> state reference. `crypto.erl`
+/// has already checked the key and IV sizes, so a wrong size here is badarg.
+///
+/// # Safety
+/// `ctx` must be the live process context and the terms its live arguments.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_crypto_state_new(
+    ctx: *mut ProcessContext,
+    mode_term: u64,
+    key_term: u64,
+    iv_term: u64,
+    encrypt_term: u64,
+) -> u64 {
+    let atoms = global_atom_table();
+    let mode = match ErlTerm(mode_term)
+        .as_atom_id()
+        .and_then(|id| atoms.resolve(id))
+        .as_deref()
+    {
+        Some("ctr") => Mode::Ctr,
+        Some("cbc") => Mode::Cbc,
+        Some("ecb") => Mode::Ecb,
+        _ => return raise_badarg(ctx),
+    };
+    let encrypt = match ErlTerm(encrypt_term).as_atom_id() {
+        Some(id) if id == ATOM_TRUE => true,
+        Some(id) if id == ATOM_FALSE => false,
+        _ => return raise_badarg(ctx),
+    };
+    let (Some((kp, kb)), Some((ip, ib))) =
+        (binary_data_bits(ErlTerm(key_term)), binary_data_bits(ErlTerm(iv_term)))
+    else {
+        return raise_badarg(ctx);
+    };
+    if kb % 8 != 0 || ![128, 192, 256].contains(&kb) || ib != BLOCK * 8 {
+        return raise_badarg(ctx);
+    }
+    let key = std::slice::from_raw_parts(kp, kb / 8);
+    let mut iv = [0u8; BLOCK];
+    iv.copy_from_slice(std::slice::from_raw_parts(ip, BLOCK));
+    let state = Arc::new(CryptoState::new(mode, key, &iv, encrypt));
+    let resource = ResourceRef::from_immortal_arc(state);
+    with_ctx_heap(ctx, |heap| resource.to_term(heap).0)
+}
+
+/// crypto:nera_state_update(State, Data) -> binary, or the atom `bad_state`
+/// when State is not a crypto state, or `bad_data` when Data is not iodata. The
+/// state is checked first, as OTP does.
+///
+/// # Safety
+/// `ctx` must be the live process context and the terms its live arguments.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_crypto_state_update(
+    ctx: *mut ProcessContext,
+    state_term: u64,
+    data_term: u64,
+) -> u64 {
+    let atoms = global_atom_table();
+    let Some(state) = ResourceRef::<CryptoState>::from_term(ErlTerm(state_term)) else {
+        return ErlTerm::atom(atoms.intern("bad_state")).0;
+    };
+    let mut data = Vec::new();
+    if !flatten_iolist(ErlTerm(data_term), &mut data) {
+        return ErlTerm::atom(atoms.intern("bad_data")).0;
+    }
+    match state.get().update(&data) {
+        Ok(out) => with_ctx_heap(ctx, |heap| heap.alloc_binary_auto(&out).0),
+        Err(Out::Fail(desc)) => with_ctx_heap(ctx, |heap| {
+            let tag = ErlTerm::atom(atoms.intern("nera_fail"));
+            let text = heap.alloc_binary_auto(desc.as_bytes());
+            heap.alloc_tuple(&[tag, text]).0
+        }),
+        Err(_) => raise_badarg(ctx),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // NIST SP 800-38A F.5.1 (CTR-AES128), F.2.1 (CBC-AES128), F.1.1 (ECB-AES128).
+    const KEY: [u8; 16] = [
+        0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f, 0x3c,
+    ];
+    const PLAIN: [u8; 32] = [
+        0x6b, 0xc1, 0xbe, 0xe2, 0x2e, 0x40, 0x9f, 0x96, 0xe9, 0x3d, 0x7e, 0x11, 0x73, 0x93, 0x17, 0x2a,
+        0xae, 0x2d, 0x8a, 0x57, 0x1e, 0x03, 0xac, 0x9c, 0x9e, 0xb7, 0x6f, 0xac, 0x45, 0xaf, 0x8e, 0x51,
+    ];
+    const CTR_IV: [u8; 16] = [
+        0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff,
+    ];
+    const CTR_CIPHER: [u8; 32] = [
+        0x87, 0x4d, 0x61, 0x91, 0xb6, 0x20, 0xe3, 0x26, 0x1b, 0xef, 0x68, 0x64, 0x99, 0x0d, 0xb6, 0xce,
+        0x98, 0x06, 0xf6, 0x6b, 0x79, 0x70, 0xfd, 0xff, 0x86, 0x17, 0x18, 0x7b, 0xb9, 0xff, 0xfd, 0xff,
+    ];
+    const CBC_IV: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+    const CBC_CIPHER: [u8; 32] = [
+        0x76, 0x49, 0xab, 0xac, 0x81, 0x19, 0xb2, 0x46, 0xce, 0xe9, 0x8e, 0x9b, 0x12, 0xe9, 0x19, 0x7d,
+        0x50, 0x86, 0xcb, 0x9b, 0x50, 0x72, 0x19, 0xee, 0x95, 0xdb, 0x11, 0x3a, 0x91, 0x76, 0x78, 0xb2,
+    ];
+
+    fn run_pieces(state: &CryptoState, data: &[u8], cuts: &[usize]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut at = 0;
+        for &cut in cuts.iter().chain(std::iter::once(&data.len())) {
+            out.extend(state.update(&data[at..cut]).unwrap());
+            at = cut;
+        }
+        out
+    }
+
+    #[test]
+    fn ctr_stream_matches_sp800_38a_for_any_split() {
+        for cuts in [&[][..], &[5], &[16], &[3, 20], &[1, 2, 3, 31]] {
+            let state = CryptoState::new(Mode::Ctr, &KEY, &CTR_IV, true);
+            assert_eq!(run_pieces(&state, &PLAIN, cuts), CTR_CIPHER, "{cuts:?}");
+        }
+    }
+
+    #[test]
+    fn cbc_stream_matches_sp800_38a_for_any_split_both_ways() {
+        for cuts in [&[][..], &[5], &[16], &[15, 17], &[1, 2, 3, 31]] {
+            let enc = CryptoState::new(Mode::Cbc, &KEY, &CBC_IV, true);
+            assert_eq!(run_pieces(&enc, &PLAIN, cuts), CBC_CIPHER, "{cuts:?}");
+            let dec = CryptoState::new(Mode::Cbc, &KEY, &CBC_IV, false);
+            assert_eq!(run_pieces(&dec, &CBC_CIPHER, cuts), PLAIN, "{cuts:?}");
+        }
+    }
+
+    #[test]
+    fn ecb_stream_buffers_a_partial_block() {
+        let whole = CryptoState::new(Mode::Ecb, &KEY, &[0; 16], true).update(&PLAIN).unwrap();
+        assert_eq!(&whole[..16], &[
+            0x3a, 0xd7, 0x7b, 0xb4, 0x0d, 0x7a, 0x36, 0x60, 0xa8, 0x9e, 0xca, 0xf3, 0x24, 0x66, 0xef, 0x97,
+        ]);
+        let state = CryptoState::new(Mode::Ecb, &KEY, &[0; 16], true);
+        assert_eq!(run_pieces(&state, &PLAIN, &[7]), whole);
+    }
+
+    #[test]
+    fn a_failed_update_leaves_the_state_as_it_was() {
+        // A 5-byte key is refused by the cipher; the counter must not move.
+        let bad = CryptoState::new(Mode::Ctr, &KEY[..5], &CTR_IV, true);
+        assert!(bad.update(b"abc").is_err());
+        let inner = bad.inner.lock().unwrap();
+        assert_eq!((inner.block, inner.offset, inner.pending.len()), (CTR_IV, 0, 0));
+    }
+
+    #[test]
+    fn resource_header_is_not_an_atomics_array() {
+        let mut heap = crate::heap::ProcessHeap::new();
+        let state = Arc::new(CryptoState::new(Mode::Ctr, &KEY, &CTR_IV, true));
+        let term = ResourceRef::from_immortal_arc(state).to_term(&mut heap);
+        // SAFETY: the term was just built on a live heap.
+        unsafe {
+            assert!(term.is_reference());
+            assert!(ResourceRef::<CryptoState>::from_term(term).is_some());
+            assert!(ResourceRef::<crate::atomics_module::AtomicArray>::from_term(term).is_none());
+            assert!(ResourceRef::<crate::zlib_module::ZStream>::from_term(term).is_none());
+            let atomic = crate::atomics_module::atomics_new(14, false).to_term(&mut heap);
+            assert!(ResourceRef::<CryptoState>::from_term(atomic).is_none());
+        }
+    }
+
+    #[test]
+    fn identity_survives_message_copy() {
+        let mut heap = crate::heap::ProcessHeap::new();
+        let state = Arc::new(CryptoState::new(Mode::Ctr, &KEY, &CTR_IV, true));
+        let term = ResourceRef::from_immortal_arc(state).to_term(&mut heap);
+        // SAFETY: term is a live root on `heap`.
+        let fragment = unsafe { crate::message::MessageFragment::from_term(term) };
+        let mut receiver = crate::heap::ProcessHeap::new();
+        let copy = fragment.copy_to_heap(&mut receiver);
+        // SAFETY: the receiver heap owns the copied descriptor.
+        let resource = unsafe { ResourceRef::<CryptoState>::from_term(copy) }.unwrap();
+        assert_eq!(resource.get().update(&PLAIN).unwrap(), CTR_CIPHER);
+    }
+}

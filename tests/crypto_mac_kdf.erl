@@ -24,9 +24,9 @@ test() ->
     <<>> = crypto:macN(hmac, md5, binary:copy(<<16#0b>>, 16), <<"Hi There">>, 0),
     H1 = h("b617318655057264e28bc0b6fb378c8ef146be00"),
     H1 = crypto:mac(hmac, sha, Key, <<"Hi There">>),
-    ok = bad_at("mac.c", 264, "Bad digest algorithm for HMAC", fun() -> crypto:mac(hmac, foo, <<>>, <<>>) end),
-    ok = bad_at("mac.c", 234, "Unknown mac algorithm", fun() -> crypto:mac(foo, sha256, <<>>, <<>>) end),
-    ok = bad_at("mac.c", 176, "Bad text", fun() -> crypto:mac(hmac, sha256, <<"k">>, foo) end),
+    ok = bad_at("mac.c", 281, "Bad digest algorithm for HMAC", fun() -> crypto:mac(hmac, foo, <<>>, <<>>) end),
+    ok = bad_at("mac.c", 251, "Unknown mac algorithm", fun() -> crypto:mac(foo, sha256, <<>>, <<>>) end),
+    ok = bad_at("mac.c", 193, "Bad text", fun() -> crypto:mac(hmac, sha256, <<"k">>, foo) end),
     badarg = (catch_error(fun() -> crypto:mac(hmac, sha256, foo, <<"d">>) end)),
 
     lists:foreach(fun({Iter, Len, Want, P, S}) ->
@@ -37,17 +37,23 @@ test() ->
           {4096, 20, "4b007901b765489abead49d926f721d065a429c1", "password", "salt"},
           {4096, 25, "3d2eec4fe41c849b80c8d83662c0e44a8b291a964cf2f07038",
            "passwordPASSWORDpassword", "saltSALTsaltSALTsaltSALTsaltSALTsalt"}]),
-    ok = bad_at("pbkdf2_hmac.c", 34, "Bad digest type", fun() -> crypto:pbkdf2_hmac(foo, <<"p">>, <<"s">>, 1, 20) end),
-    ok = bad_at("pbkdf2_hmac.c", 38, "Not eligible digest type", fun() -> crypto:pbkdf2_hmac(md5, <<"p">>, <<"s">>, 1, 20) end),
-    ok = bad_at("pbkdf2_hmac.c", 41, "Not binary", fun() -> crypto:pbkdf2_hmac(sha, "p", <<"s">>, 1, 20) end),
-    ok = bad_at("pbkdf2_hmac.c", 44, "Not binary", fun() -> crypto:pbkdf2_hmac(sha, <<"p">>, ["s"], 1, 20) end),
-    ok = bad_at("pbkdf2_hmac.c", 77, "Must be > 0", fun() -> crypto:pbkdf2_hmac(sha, <<"p">>, <<"s">>, 0, 20) end),
-    ok = bad_at("pbkdf2_hmac.c", 82, "Must be > 0", fun() -> crypto:pbkdf2_hmac(sha, <<"p">>, <<"s">>, 1, 0) end),
-    ok = bad_at("pbkdf2_hmac.c", 75, "Not integer", fun() -> crypto:pbkdf2_hmac(sha, <<"p">>, <<"s">>, a, 20) end),
-    ok = bad_at("pbkdf2_hmac.c", 80, "Not integer", fun() -> crypto:pbkdf2_hmac(sha, <<"p">>, <<"s">>, 1, -1) end),
-    %% A key longer than the block counter can address is refused, not allocated.
-    {error, {"pbkdf2_hmac.c", 54}, "Can't allocate binary"} =
-        catch_error(fun() -> crypto:pbkdf2_hmac(sha, <<"p">>, <<"s">>, 1, 1 bsl 40) end),
+    ok = bad_at("pbkdf2_hmac.c", 36, "Bad digest type", fun() -> crypto:pbkdf2_hmac(foo, <<"p">>, <<"s">>, 1, 20) end),
+    ok = bad_at("pbkdf2_hmac.c", 40, "Not eligible digest type", fun() -> crypto:pbkdf2_hmac(md5, <<"p">>, <<"s">>, 1, 20) end),
+    ok = bad_at("pbkdf2_hmac.c", 43, "Not binary", fun() -> crypto:pbkdf2_hmac(sha, "p", <<"s">>, 1, 20) end),
+    ok = bad_at("pbkdf2_hmac.c", 48, "Not binary", fun() -> crypto:pbkdf2_hmac(sha, <<"p">>, ["s"], 1, 20) end),
+    ok = bad_at("pbkdf2_hmac.c", 87, "Must be > 0", fun() -> crypto:pbkdf2_hmac(sha, <<"p">>, <<"s">>, 0, 20) end),
+    ok = bad_at("pbkdf2_hmac.c", 92, "Must be > 0", fun() -> crypto:pbkdf2_hmac(sha, <<"p">>, <<"s">>, 1, 0) end),
+    ok = bad_at("pbkdf2_hmac.c", 85, "Not integer", fun() -> crypto:pbkdf2_hmac(sha, <<"p">>, <<"s">>, a, 20) end),
+    ok = bad_at("pbkdf2_hmac.c", 90, "Not integer", fun() -> crypto:pbkdf2_hmac(sha, <<"p">>, <<"s">>, 1, -1) end),
+
+    %% A call with two faults reports the count checks before the digest and
+    %% the byte arguments, and Iter before KeyLen.
+    ok = bad_at("pbkdf2_hmac.c", 87, "Must be > 0", fun() -> crypto:pbkdf2_hmac(foo, <<"p">>, <<"s">>, 0, 20) end),
+    ok = bad_at("pbkdf2_hmac.c", 92, "Must be > 0", fun() -> crypto:pbkdf2_hmac(foo, <<"p">>, <<"s">>, 1, 0) end),
+    ok = bad_at("pbkdf2_hmac.c", 87, "Must be > 0", fun() -> crypto:pbkdf2_hmac(sha, "p", <<"s">>, 0, 20) end),
+    ok = bad_at("pbkdf2_hmac.c", 85, "Not integer", fun() -> crypto:pbkdf2_hmac(sha, <<"p">>, ["s"], a, -1) end),
+    ok = bad_at("pbkdf2_hmac.c", 87, "Must be > 0", fun() -> crypto:pbkdf2_hmac(sha, <<"p">>, <<"s">>, 0, 0) end),
+    ok = bad_at("pbkdf2_hmac.c", 36, "Bad digest type", fun() -> crypto:pbkdf2_hmac(foo, "p", <<"s">>, 1, 20) end),
 
     true = crypto:hash_equals(<<1, 2>>, <<1, 2>>),
     false = crypto:hash_equals(<<1, 2>>, <<1, 3>>),

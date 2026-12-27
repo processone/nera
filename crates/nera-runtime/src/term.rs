@@ -172,6 +172,7 @@ pub(crate) enum ReferenceKind {
     Atomics = 1,
     Counters = 2,
     Zlib = 3,
+    Crypto = 4,
 }
 
 impl ReferenceKind {

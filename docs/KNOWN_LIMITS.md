@@ -88,30 +88,38 @@ platform and scope.
   as written and `modules` is not filled in. Besides `get_env/1`, `get_all_env/1`, `get_key/2`,
   `set_env/3`, `load/1`, `loaded_applications/0` and `which_applications/0,1` are
   missing.
-- **`crypto`:** `hash/2` and `strong_rand_bytes/1` plus `mac/3,4`, `macN/5`,
+- **`crypto`:** `hash/2` and `strong_rand_bytes/1` plus `mac/4`, `macN/5`,
   `pbkdf2_hmac/5`, `hash_equals/2`, `exor/2`, `bytes_to_integer/1`, `mod_pow/3`,
   `rand_uniform/2`, `supports/0`, `crypto_one_time/4,5`, `crypto_one_time_aead/6,7`,
   `crypto_init/4`, `crypto_update/2`, `generate_key/2,3`, `compute_key/4`,
   `sign/4,5` and `verify/5,6` work for HMAC over MD5, SHA-1 and SHA-2, AES
   CBC, CTR, CFB128, ECB and GCM, ChaCha20-Poly1305, ECDH and ECDSA on P-256,
-  P-384 and P-521, Ed25519, X25519, and RSA PKCS#1 v1.5 and PSS. Other
-  algorithms (SHA-3, RIPEMD, CMAC, DES, RC4, Ed448, X448, DH, SRP, brainpool
-  and binary curves) raise `notsup` or OTP's `badarg`, and `crypto_final/1`,
-  `hash_init/1` and the other streaming hash calls are missing. Not supported,
-  so callers that need them fail: `mac(poly1305, ...)` and raw ChaCha20 (jose's
-  XChaCha20-Poly1305 path), because aws-lc-rs exposes neither. Limits: GCM
-  needs a 12-byte IV; ChaCha20-Poly1305 takes the 16-byte tag only, where OTP
-  also accepts shorter ones; streaming ciphers cover CTR, CBC and ECB without
-  padding (not CFB); `{digest, D}` messages are not signed or verified; RSA
-  signing needs the full eight-part key; a PSS salt length is honored, but a
-  verification that gives none (or `-2`) tries the digest length and the
-  maximum only, and an MGF1 digest other than the signing digest raises
-  `notsup`; ECDSA signs with SHA-224, 256, 384 or 512 on every curve and also
-  verifies SHA-1; RSA keys are generated at 2048, 3072 or 4096 bits with
-  exponent 65537. `pbkdf2_hmac/5` and RSA key generation run on the scheduler,
-  so a very high iteration count (a SCRAM server can ask for one) blocks other
-  processes until it ends. Error file and line numbers follow OTP 27; OTP 29
-  parity is checked by running `tests/crypto_*.erl` on a BEAM.
+  P-384 and P-521, Ed25519, X25519, and RSA PKCS#1 v1.5 and PSS. `mac/3` is
+  defined but only raises, as every OTP type that takes no digest is
+  unsupported. Other algorithms (SHA-3, RIPEMD, CMAC, DES, RC4, Ed448, X448,
+  DH, SRP, brainpool and binary curves) raise `notsup` or OTP's `badarg`, and
+  `crypto_final/1`, `hash_init/1` and the other streaming hash calls are
+  missing. Not supported, so callers that need them fail: `mac(poly1305, ...)`
+  and raw ChaCha20 (jose's XChaCha20-Poly1305 path), because aws-lc-rs exposes
+  neither. Limits: GCM needs a 12-byte IV; ChaCha20-Poly1305 takes the 16-byte
+  tag only, where OTP also accepts shorter ones; streaming ciphers cover CTR,
+  CBC and ECB without padding (not CFB), and the state is an opaque native
+  resource kept until the node stops; `{digest, D}` messages are not signed or
+  verified; RSA signing needs the full eight-part key. RSA PSS needs an
+  explicit `rsa_pss_saltlen` of `-1` (the digest length, which jose uses) or a
+  length of 0 or more; OTP's default and `-2` choose or detect the length,
+  which aws-lc-rs cannot do, so they raise `notsup` when signing and when
+  verifying. An MGF1 digest other than the signing digest raises `notsup`.
+  ECDSA signs and verifies with SHA-224, SHA-256, SHA-384 and SHA-512 on every
+  curve the backend offers and also verifies SHA-1. Keys are integers or
+  binaries, never iodata. RSA keys are generated at 2048, 3072 or 4096 bits
+  with exponent 65537. `pbkdf2_hmac/5` and RSA key generation run on the
+  scheduler, so a very high iteration count (a SCRAM server can ask for one)
+  blocks other processes until it ends; a derived key longer than 2^32 hash
+  blocks is refused with `Can't allocate binary`, where OTP 29.1.3 raises
+  `Must be <= INT_MAX`. Error file and line numbers follow OTP 29.1.3
+  (checked with `tests/crypto_*.erl` on that release); other releases number
+  the C lines differently.
 - **`ssl` / TLS:** not implemented. `ssl`, `public_key` and `asn1` count as
   started applications, as `crypto` does, so `application:ensure_all_started/1`
   passes for libraries such as Ranch that list `ssl`; calling the `ssl` module

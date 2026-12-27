@@ -264,8 +264,8 @@ fn iv128(iv: &[u8]) -> Result<FixedLength<16>, Out> {
 /// AES in CBC, CTR or ECB. `padding` is `default`, `none`, `zero` or `pkcs7`.
 /// `default` is OTP's boolean-flag form: whole blocks only, and a trailing
 /// partial block is dropped. An explicit `none` raises for a partial block, and
-/// `zero` pads on encryption but cannot finish a partial block on decryption.
-fn block_cipher(
+/// `zero` pads on encryption; both fail to finish a partial block on decryption.
+pub(super) fn block_cipher(
     mode: &str,
     key: &[u8],
     iv: &[u8],
@@ -283,8 +283,8 @@ fn block_cipher(
     let partial = !data.len().is_multiple_of(BLOCK);
     if !stream && partial && !padded {
         match (padding, encrypt) {
-            ("none", _) => return Err(Fail("Padding 'none' but unfilled last block")),
-            ("zero", false) => return Err(Fail("Can't finalize")),
+            ("none", true) => return Err(Fail("Padding 'none' but unfilled last block")),
+            ("none" | "zero", false) => return Err(Fail("Can't finalize")),
             _ => {}
         }
     }
@@ -568,15 +568,22 @@ fn rsa_padding(name: &str) -> Result<RsaSignaturePadding, Out> {
     }
 }
 
-/// OTP's `rsa_pss_saltlen`: -1 is the digest length, -2 lets OpenSSL pick (the
-/// digest length when signing), and a non-negative value is used as given.
-fn salt_length(salt: i64, auto_is_digest: bool) -> Result<RsaPssSaltLength, Out> {
+/// OTP's `rsa_pss_saltlen`: -1 is the digest length and a non-negative value is
+/// used as given. OTP's -2 (detect or pick the length) has no aws-lc-rs
+/// equivalent, so it is refused here and `crypto.erl` reports it as notsup.
+fn salt_length(salt: i64) -> Result<RsaPssSaltLength, Out> {
     match salt {
         -1 => Ok(RsaPssSaltLength::Digest),
-        -2 if auto_is_digest => Ok(RsaPssSaltLength::Digest),
         0..=0xffff => Ok(RsaPssSaltLength::Custom(salt as u16)),
         _ => Err(Fail("Bad salt length")),
     }
+}
+
+/// An RSA integer as big-endian bytes without leading zeros, which is the form
+/// aws-lc-rs wants for public components and OTP callers may or may not send.
+fn trim_zeros(bytes: &[u8]) -> &[u8] {
+    let first = bytes.iter().position(|b| *b != 0).unwrap_or(bytes.len());
+    &bytes[first..]
 }
 
 fn rsa_sign(a: &[Arg]) -> Result<Vec<u8>, Out> {
@@ -585,7 +592,7 @@ fn rsa_sign(a: &[Arg]) -> Result<Vec<u8>, Out> {
     let comp = |i: usize| bin(a, 4 + i);
     // OTP lists the key as [E, N, D, P, Q, DP, DQ, QInv].
     let pair = RsaKeyPair::from_components(&KeyPairComponents {
-        public_key: PublicKeyComponents { n: comp(1)?, e: comp(0)? },
+        public_key: PublicKeyComponents { n: trim_zeros(comp(1)?), e: trim_zeros(comp(0)?) },
         d: comp(2)?,
         p: comp(3)?,
         q: comp(4)?,
@@ -595,9 +602,10 @@ fn rsa_sign(a: &[Arg]) -> Result<Vec<u8>, Out> {
     })
     .map_err(|_| Fail("Couldn't get RSA private key"))?;
     let alg = ecdsa_digest(dig).ok_or(Fail("Bad digest type"))?;
+    let length = if padding == RsaSignaturePadding::PSS { salt_length(salt)? } else { RsaPssSaltLength::Digest };
     let enc = RsaSignatureEncoding::get(padding, alg)
         .ok_or(Fail("Bad digest type"))?
-        .copy_with_pss_salt_length(salt_length(salt, true)?);
+        .copy_with_pss_salt_length(length);
     let mut sig = vec![0u8; pair.public_modulus_len()];
     pair.sign(&enc, &SystemRandom::new(), msg, &mut sig).map_err(|_| Fail("Cipher operation failed"))?;
     Ok(sig)
@@ -606,8 +614,7 @@ fn rsa_sign(a: &[Arg]) -> Result<Vec<u8>, Out> {
 fn rsa_verify(a: &[Arg]) -> Result<bool, Out> {
     let (padding, dig) = (rsa_padding(atom(a, 0)?)?, atom(a, 1)?);
     let (salt, msg, sig) = (int(a, 2)?, bin(a, 3)?, bin(a, 4)?);
-    let strip = |b: &[u8]| b.iter().skip_while(|x| **x == 0).copied().collect::<Vec<u8>>();
-    let key = PublicKeyComponents { e: strip(bin(a, 5)?), n: strip(bin(a, 6)?) };
+    let key = PublicKeyComponents { e: trim_zeros(bin(a, 5)?), n: trim_zeros(bin(a, 6)?) };
     let check = |params: &RsaParameters| key.verify(params, msg, sig).is_ok();
     let base: &RsaParameters = match (padding, dig) {
         (RsaSignaturePadding::PKCS1, "sha") => &signature::RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY,
@@ -616,13 +623,7 @@ fn rsa_verify(a: &[Arg]) -> Result<bool, Out> {
         _ => RsaParameters::get(padding, ecdsa_digest(dig).ok_or(Fail("Bad digest type"))?, KeySize::Rsa2048)
             .ok_or(Fail("Bad digest type"))?,
     };
-    if padding == RsaSignaturePadding::PSS && salt == -2 {
-        // OpenSSL's automatic detection is not in aws-lc-rs: accept the two
-        // lengths signers use, the digest length and the maximum.
-        return Ok(check(&base.copy_with_pss_salt_length(RsaPssSaltLength::Digest))
-            || check(&base.copy_with_pss_salt_length(RsaPssSaltLength::Max)));
-    }
-    let length = if padding == RsaSignaturePadding::PSS { salt_length(salt, false)? } else { RsaPssSaltLength::Digest };
+    let length = if padding == RsaSignaturePadding::PSS { salt_length(salt)? } else { RsaPssSaltLength::Digest };
     Ok(check(&base.copy_with_pss_salt_length(length)))
 }
 
@@ -699,14 +700,31 @@ mod tests {
     fn h(s: &str) -> Vec<u8> {
         (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
     }
-    fn b(s: &str) -> Arg<'static> {
-        Arg::Bin(Box::leak(h(s).into_boxed_slice()))
+    /// An argument the test owns; `call` lends it to the dispatcher for one call.
+    enum Item {
+        Bin(Vec<u8>),
+        Atom(String),
+        Int(i64),
     }
-    fn raw(s: &[u8]) -> Arg<'static> {
-        Arg::Bin(Box::leak(s.to_vec().into_boxed_slice()))
+    fn call(op: &str, items: &[Item]) -> Out {
+        let args: Vec<Arg> = items
+            .iter()
+            .map(|i| match i {
+                Item::Bin(v) => Arg::Bin(v),
+                Item::Atom(s) => Arg::Atom(s.clone()),
+                Item::Int(n) => Arg::Int(*n),
+            })
+            .collect();
+        run(op, &args)
     }
-    fn a(s: &str) -> Arg<'static> {
-        Arg::Atom(s.to_string())
+    fn b(s: &str) -> Item {
+        Item::Bin(h(s))
+    }
+    fn raw(s: &[u8]) -> Item {
+        Item::Bin(s.to_vec())
+    }
+    fn a(s: &str) -> Item {
+        Item::Atom(s.to_string())
     }
     fn unwrap_bin(o: Out) -> Vec<u8> {
         match o {
@@ -724,18 +742,18 @@ mod tests {
             ("sha384", "afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59cfaea9ea9076ede7f4af152e8b2fa9cb6"),
             ("sha512", "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854"),
         ] {
-            let got = run("mac", &[a(digest), raw(&key), raw(b"Hi There")]);
+            let got = call("mac", &[a(digest), raw(&key), raw(b"Hi There")]);
             assert_eq!(unwrap_bin(got), h(want), "{digest}");
         }
-        let got = run("mac", &[a("sha256"), raw(b"Jefe"), raw(b"what do ya want for nothing?")]);
+        let got = call("mac", &[a("sha256"), raw(b"Jefe"), raw(b"what do ya want for nothing?")]);
         assert_eq!(unwrap_bin(got), h("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"));
     }
 
     #[test]
     fn hmac_md5_and_sha1_match_rfc2202() {
-        let got = run("mac", &[a("md5"), raw(&[0x0b; 16]), raw(b"Hi There")]);
+        let got = call("mac", &[a("md5"), raw(&[0x0b; 16]), raw(b"Hi There")]);
         assert_eq!(unwrap_bin(got), h("9294727a3638bb1c13f48ef8158bfc9d"));
-        let got = run("mac", &[a("sha"), raw(&[0x0b; 20]), raw(b"Hi There")]);
+        let got = call("mac", &[a("sha"), raw(&[0x0b; 20]), raw(b"Hi There")]);
         assert_eq!(unwrap_bin(got), h("b617318655057264e28bc0b6fb378c8ef146be00"));
     }
 
@@ -754,9 +772,21 @@ mod tests {
             ),
         ];
         for (iter, len, want, pass, salt) in cases {
-            let got = run("pbkdf2", &[a("sha"), raw(pass.as_bytes()), raw(salt.as_bytes()), Arg::Int(iter), Arg::Int(len)]);
+            let got = call("pbkdf2", &[a("sha"), raw(pass.as_bytes()), raw(salt.as_bytes()), Item::Int(iter), Item::Int(len)]);
             assert_eq!(unwrap_bin(got), h(want), "{iter} iterations");
         }
+    }
+
+    /// Nera's own guard: a derived key longer than the u32 block counter can
+    /// address is refused before anything is allocated. OTP 29.1.3 refuses it
+    /// with its own badarg, so this is not part of the shared Erlang suite.
+    #[test]
+    fn pbkdf2_refuses_a_key_the_block_counter_cannot_address() {
+        let too_long = (u32::MAX as i64 + 1) * 20 + 1;
+        let got = call("pbkdf2", &[a("sha"), raw(b"p"), raw(b"s"), Item::Int(1), Item::Int(too_long)]);
+        assert_eq!(got, Out::Fail("Derived key too long"));
+        let one_tib = call("pbkdf2", &[a("sha"), raw(b"p"), raw(b"s"), Item::Int(1), Item::Int(1 << 40)]);
+        assert_eq!(one_tib, Out::Fail("Derived key too long"));
     }
 
     #[test]
@@ -764,7 +794,7 @@ mod tests {
         let key = "2b7e151628aed2a6abf7158809cf4f3c";
         let pt = "6bc1bee22e409f96e93d7e117393172a";
         let cipher = |mode: &str, iv: &str, data: &str, enc: &str, pad: &str| {
-            unwrap_bin(run("cipher", &[a(mode), b(key), b(iv), b(data), a(enc), a(pad)]))
+            unwrap_bin(call("cipher", &[a(mode), b(key), b(iv), b(data), a(enc), a(pad)]))
         };
         let zero_iv = "00000000000000000000000000000000";
         let cbc_iv = "000102030405060708090a0b0c0d0e0f";
@@ -780,28 +810,28 @@ mod tests {
     fn aes_padding_round_trips_and_rejects_bad_padding() {
         let key = [7u8; 16];
         let iv = [9u8; 16];
-        let sealed = unwrap_bin(run("cipher", &[a("cbc"), raw(&key), raw(&iv), raw(b"abc"), a("true"), a("pkcs7")]));
+        let sealed = unwrap_bin(call("cipher", &[a("cbc"), raw(&key), raw(&iv), raw(b"abc"), a("true"), a("pkcs7")]));
         assert_eq!(sealed.len(), 16);
-        let opened = unwrap_bin(run("cipher", &[a("cbc"), raw(&key), raw(&iv), raw(&sealed), a("false"), a("pkcs7")]));
+        let opened = unwrap_bin(call("cipher", &[a("cbc"), raw(&key), raw(&iv), raw(&sealed), a("false"), a("pkcs7")]));
         assert_eq!(opened, b"abc");
-        let zero = unwrap_bin(run("cipher", &[a("cbc"), raw(&key), raw(&iv), raw(b"abc"), a("true"), a("zero")]));
+        let zero = unwrap_bin(call("cipher", &[a("cbc"), raw(&key), raw(&iv), raw(b"abc"), a("true"), a("zero")]));
         assert_eq!(zero.len(), 16);
-        let bad = run("cipher", &[a("cbc"), raw(&key), raw(&iv), raw(&[1u8; 16]), a("false"), a("pkcs7")]);
+        let bad = call("cipher", &[a("cbc"), raw(&key), raw(&iv), raw(&[1u8; 16]), a("false"), a("pkcs7")]);
         assert!(matches!(bad, Out::Fail(_)), "{bad:?}");
-        let short_key = run("cipher", &[a("cbc"), raw(&key[..5]), raw(&iv), raw(b"abc"), a("true"), a("none")]);
+        let short_key = call("cipher", &[a("cbc"), raw(&key[..5]), raw(&iv), raw(b"abc"), a("true"), a("none")]);
         assert_eq!(short_key, Out::Fail("Bad key size"));
-        let short_iv = run("cipher", &[a("cbc"), raw(&key), raw(&iv[..5]), raw(b"abc"), a("true"), a("none")]);
+        let short_iv = call("cipher", &[a("cbc"), raw(&key), raw(&iv[..5]), raw(b"abc"), a("true"), a("none")]);
         assert_eq!(short_iv, Out::Fail("Bad iv size"));
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn aead_args(cipher: &str, key: &str, iv: &str, data: &str, aad: &str, tag_len: i64, enc: &str, tag: &str) -> Vec<Arg<'static>> {
-        vec![a(cipher), b(key), b(iv), b(data), b(aad), Arg::Int(tag_len), a(enc), b(tag)]
+    fn aead_args(cipher: &str, key: &str, iv: &str, data: &str, aad: &str, tag_len: i64, enc: &str, tag: &str) -> Vec<Item> {
+        vec![a(cipher), b(key), b(iv), b(data), b(aad), Item::Int(tag_len), a(enc), b(tag)]
     }
 
     #[test]
     fn gcm_matches_the_specification_test_cases() {
-        let out = run("aead", &aead_args("aes_gcm", "00000000000000000000000000000000", "000000000000000000000000", "00000000000000000000000000000000", "", 16, "true", ""));
+        let out = call("aead", &aead_args("aes_gcm", "00000000000000000000000000000000", "000000000000000000000000", "00000000000000000000000000000000", "", 16, "true", ""));
         assert_eq!(out, Out::Bins(vec![h("0388dace60b6a392f328c2b971b2fe78"), h("ab6e47d42cec13bdf53a67b21257bddf")]));
 
         let (key, iv) = ("feffe9928665731c6d6a8f9467308308", "cafebabefacedbaddecaf888");
@@ -809,16 +839,16 @@ mod tests {
         let aad = "feedfacedeadbeeffeedfacedeadbeefabaddad2";
         let ct = "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091";
         let tag = "5bc94fbc3221a5db94fae95ae7121a47";
-        let sealed = run("aead", &aead_args("aes_gcm", key, iv, pt, aad, 16, "true", ""));
+        let sealed = call("aead", &aead_args("aes_gcm", key, iv, pt, aad, 16, "true", ""));
         assert_eq!(sealed, Out::Bins(vec![h(ct), h(tag)]));
-        let opened = run("aead", &aead_args("aes_gcm", key, iv, ct, aad, 0, "false", tag));
+        let opened = call("aead", &aead_args("aes_gcm", key, iv, ct, aad, 0, "false", tag));
         assert_eq!(opened, Out::Bin(h(pt)));
         // A shorter tag is checked against the prefix of the full one; the next call flips its last byte.
-        let short = run("aead", &aead_args("aes_gcm", key, iv, ct, aad, 0, "false", &tag[..16]));
+        let short = call("aead", &aead_args("aes_gcm", key, iv, ct, aad, 0, "false", &tag[..16]));
         assert_eq!(short, Out::Bin(h(pt)));
-        let wrong = run("aead", &aead_args("aes_gcm", key, iv, ct, aad, 0, "false", "5bc94fbc3221a5db94fae95ae7121a48"));
+        let wrong = call("aead", &aead_args("aes_gcm", key, iv, ct, aad, 0, "false", "5bc94fbc3221a5db94fae95ae7121a48"));
         assert_eq!(wrong, Out::ErrorAtom);
-        let wrong_short = run("aead", &aead_args("aes_gcm", key, iv, ct, aad, 0, "false", "5bc94fbc3221a5dc"));
+        let wrong_short = call("aead", &aead_args("aes_gcm", key, iv, ct, aad, 0, "false", "5bc94fbc3221a5dc"));
         assert_eq!(wrong_short, Out::ErrorAtom);
     }
 
@@ -830,9 +860,9 @@ mod tests {
         let pt = hex_of(b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.");
         let ct = "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b6116";
         let tag = "1ae10b594f09e26a7e902ecbd0600691";
-        let sealed = run("aead", &aead_args("chacha20_poly1305", key, iv, &pt, aad, 16, "true", ""));
+        let sealed = call("aead", &aead_args("chacha20_poly1305", key, iv, &pt, aad, 16, "true", ""));
         assert_eq!(sealed, Out::Bins(vec![h(ct), h(tag)]));
-        let opened = run("aead", &aead_args("chacha20_poly1305", key, iv, ct, aad, 0, "false", tag));
+        let opened = call("aead", &aead_args("chacha20_poly1305", key, iv, ct, aad, 0, "false", tag));
         assert_eq!(opened, Out::Bin(h(&pt)));
     }
 
@@ -847,10 +877,10 @@ mod tests {
             ("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb", "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c", "72", "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"),
         ];
         for (seed, public, msg, sig) in cases {
-            assert_eq!(unwrap_bin(run("eddsa_sign", &[b(msg), b(seed)])), h(sig));
-            assert_eq!(run("from_private", &[a("ed25519"), b(seed)]), Out::Bins(vec![h(public), h(seed)]));
-            assert_eq!(run("eddsa_verify", &[b(msg), b(sig), b(public)]), Out::Bool(true));
-            assert_eq!(run("eddsa_verify", &[b("ff"), b(sig), b(public)]), Out::Bool(false));
+            assert_eq!(unwrap_bin(call("eddsa_sign", &[b(msg), b(seed)])), h(sig));
+            assert_eq!(call("from_private", &[a("ed25519"), b(seed)]), Out::Bins(vec![h(public), h(seed)]));
+            assert_eq!(call("eddsa_verify", &[b(msg), b(sig), b(public)]), Out::Bool(true));
+            assert_eq!(call("eddsa_verify", &[b("ff"), b(sig), b(public)]), Out::Bool(false));
         }
     }
 
@@ -859,10 +889,10 @@ mod tests {
         let alice = "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a";
         let bob_pub = "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f";
         assert_eq!(
-            run("from_private", &[a("x25519"), b(alice)]),
+            call("from_private", &[a("x25519"), b(alice)]),
             Out::Bins(vec![h("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"), h(alice)])
         );
-        let shared = unwrap_bin(run("dh", &[a("x25519"), b(bob_pub), b(alice)]));
+        let shared = unwrap_bin(call("dh", &[a("x25519"), b(bob_pub), b(alice)]));
         assert_eq!(shared, h("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"));
     }
 
@@ -870,11 +900,11 @@ mod tests {
     fn ecdh_p256_matches_the_cavs_vector() {
         let d = "7d7dc5f71eb29ddaf80d6214632eeae03d9058af1fb6d22ed80badb62bc1a534";
         let peer = "04700c48f77f56584c5cc632ca65640db91b6bacce3a4df6b42ce7cc838833d287db71e509e3fd9b060ddb20ba5c51dcc5948d46fbf640dfe0441782cab85fa4ac";
-        let z = unwrap_bin(run("dh", &[a("secp256r1"), b(peer), b(d)]));
+        let z = unwrap_bin(call("dh", &[a("secp256r1"), b(peer), b(d)]));
         assert_eq!(z, h("46fc62106420ff012e54a434fbdd2d25ccc5852060561e68040dd7778997bd7b"));
         let public = "04ead218590119e8876b29146ff89ca61770c4edbbf97d38ce385ed281d8a6b23028af61281fd35e2fa7002523acc85a429cb06ee6648325389f59edfce1405141";
-        assert_eq!(run("from_private", &[a("secp256r1"), b(d)]), Out::Bins(vec![h(public), h(d)]));
-        let off_curve = run("dh", &[a("secp256r1"), b("0400"), b(d)]);
+        assert_eq!(call("from_private", &[a("secp256r1"), b(d)]), Out::Bins(vec![h(public), h(d)]));
+        let off_curve = call("dh", &[a("secp256r1"), b("0400"), b(d)]);
         assert!(matches!(off_curve, Out::Fail(_)));
     }
 
@@ -900,48 +930,48 @@ mod tests {
         let private = "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721";
         let public = "0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299";
         let sig = der_sig("efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716", "f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8");
-        let verify = |msg: &[u8], sig: &[u8]| run("ecdsa_verify", &[a("sha256"), a("secp256r1"), raw(msg), raw(sig), b(public)]);
+        let verify = |msg: &[u8], sig: &[u8]| call("ecdsa_verify", &[a("sha256"), a("secp256r1"), raw(msg), raw(sig), b(public)]);
         assert_eq!(verify(b"sample", &sig), Out::Bool(true));
         assert_eq!(verify(b"Sample", &sig), Out::Bool(false));
-        let mine = unwrap_bin(run("ecdsa_sign", &[a("sha256"), a("secp256r1"), raw(b"sample"), b(private)]));
+        let mine = unwrap_bin(call("ecdsa_sign", &[a("sha256"), a("secp256r1"), raw(b"sample"), b(private)]));
         assert_eq!(verify(b"sample", &mine), Out::Bool(true));
-        let bad_key = run("ecdsa_verify", &[a("sha256"), a("secp256r1"), raw(b"sample"), raw(&sig), b("0401")]);
+        let bad_key = call("ecdsa_verify", &[a("sha256"), a("secp256r1"), raw(b"sample"), raw(&sig), b("0401")]);
         assert_eq!(bad_key, Out::Fail("Couldn't get ECDSA public key"));
     }
 
     #[test]
     fn ecdsa_signs_with_every_sha2_digest_on_every_curve() {
         for (curve, dig) in [("secp256r1", "sha256"), ("secp384r1", "sha384"), ("secp521r1", "sha512"), ("secp521r1", "sha256"), ("secp256r1", "sha512"), ("secp384r1", "sha256")] {
-            let Out::Bins(pair) = run("generate", &[a(curve)]) else { panic!("generate {curve}") };
-            let sig = unwrap_bin(run("ecdsa_sign", &[a(dig), a(curve), raw(b"m"), raw(&pair[1])]));
-            let ok = run("ecdsa_verify", &[a(dig), a(curve), raw(b"m"), raw(&sig), raw(&pair[0])]);
+            let Out::Bins(pair) = call("generate", &[a(curve)]) else { panic!("generate {curve}") };
+            let sig = unwrap_bin(call("ecdsa_sign", &[a(dig), a(curve), raw(b"m"), raw(&pair[1])]));
+            let ok = call("ecdsa_verify", &[a(dig), a(curve), raw(b"m"), raw(&sig), raw(&pair[0])]);
             assert_eq!(ok, Out::Bool(true), "{curve} {dig}");
-            let no = run("ecdsa_verify", &[a(dig), a(curve), raw(b"n"), raw(&sig), raw(&pair[0])]);
+            let no = call("ecdsa_verify", &[a(dig), a(curve), raw(b"n"), raw(&sig), raw(&pair[0])]);
             assert_eq!(no, Out::Bool(false), "{curve} {dig}");
         }
-        let unknown = run("ecdsa_sign", &[a("md5"), a("secp256r1"), raw(b"m"), raw(&[1u8; 32])]);
+        let unknown = call("ecdsa_sign", &[a("md5"), a("secp256r1"), raw(b"m"), raw(&[1u8; 32])]);
         assert_eq!(unknown, Out::Fail("Bad digest type"));
     }
 
     #[test]
     fn rsa_signs_and_verifies_pkcs1_and_pss() {
-        let Out::Bins(key) = run("rsa_generate", &[Arg::Int(2048), b("010001")]) else { panic!("generate") };
+        let Out::Bins(key) = call("rsa_generate", &[Item::Int(2048), b("010001")]) else { panic!("generate") };
         assert_eq!(key.len(), 8);
         assert_eq!(key[0], vec![1, 0, 1]);
         assert_eq!(key[1].len(), 256);
-        let key_args = |head: Vec<Arg<'static>>| -> Vec<Arg<'static>> { head.into_iter().chain(key.iter().map(|k| raw(k))).collect() };
+        let key_args = |head: Vec<Item>| -> Vec<Item> { head.into_iter().chain(key.iter().map(|k| raw(k))).collect() };
         for padding in ["pkcs1", "pss"] {
             for dig in ["sha256", "sha384", "sha512"] {
-                let sig = unwrap_bin(run("rsa_sign", &key_args(vec![a(padding), a(dig), Arg::Int(-1), raw(b"m")])));
+                let sig = unwrap_bin(call("rsa_sign", &key_args(vec![a(padding), a(dig), Item::Int(-1), raw(b"m")])));
                 assert_eq!(sig.len(), 256);
                 let verify = |msg: &[u8], sig: &[u8]| {
-                    run("rsa_verify", &[a(padding), a(dig), Arg::Int(-1), raw(msg), raw(sig), raw(&key[0]), raw(&key[1])])
+                    call("rsa_verify", &[a(padding), a(dig), Item::Int(-1), raw(msg), raw(sig), raw(&key[0]), raw(&key[1])])
                 };
                 assert_eq!(verify(b"m", &sig), Out::Bool(true), "{padding} {dig}");
                 assert_eq!(verify(b"n", &sig), Out::Bool(false), "{padding} {dig}");
             }
         }
-        assert_eq!(run("rsa_generate", &[Arg::Int(1000), b("010001")]), Out::Fail("Bad modulus size"));
+        assert_eq!(call("rsa_generate", &[Item::Int(1000), b("010001")]), Out::Fail("Bad modulus size"));
     }
 
 
@@ -953,13 +983,13 @@ mod tests {
     fn rsa_wycheproof_known_answers() {
         let n = "a2b451a07d0aa5f96e455671513550514a8a5b462ebef717094fa1fee82224e637f9746d3f7cafd31878d80325b6ef5a1700f65903b469429e89d6eac8845097b5ab393189db92512ed8a7711a1253facd20f79c15e8247f3d3e42e46e48c98e254a2fe9765313a03eff8f17e1a029397a1fa26a8dce26f490ed81299615d9814c22da610428e09c7d9658594266f5c021d0fceca08d945a12be82de4d1ece6b4c03145b5d3495d4ed5411eb878daf05fd7afc3e09ada0f1126422f590975a1969816f48698bcbba1b4d9cae79d460d8f9f85e7975005d9bc22c4e5ac0f7c1a45d12569a62807d3b9a02e5a530e773066f453d1f5b4c2e9cf7820283f742b9d5";
         let verify = |padding: &str, salt: i64, msg: &str, sig: &str| {
-            run("rsa_verify", &[a(padding), a("sha256"), Arg::Int(salt), b(msg), b(sig), b("010001"), b(n)])
+            call("rsa_verify", &[a(padding), a("sha256"), Item::Int(salt), b(msg), b(sig), b("010001"), b(n)])
         };
         assert_eq!(verify("pkcs1", -1, "0000000000000000000000000000000000000000", "8a1b220cb2ab415dc760eb7f5bb10335a3cca269d7dbbf7d0962ba79f9cf7b43a5fc09c99a1584f07403473d6c189a836897a5b6f8ea9fa22d601e6ba5f7411fe27c638b81b1a22363583a80fce8c7df3e40fb51bd0e60d0a6653f79f3bcb7ec3e9dc14cfb5b31ab1735bca692d50ac03f979dda92747c6430f8045efa3513ba6e0ce3e9e35570e1c30c8ebe589b44192e1344ca83dfa576fc6fdc7bf1cd7cee875b001c8c02ce8d602769e4bd9d241c4857182a0089a8b67644e73eef105c550efa47a40874289395ac0c4e02fd4ba98e130a4c2d1b95521c6af4a002ac3bdc6e52122ae4c08cc3da1c896e059acbddec574ac0432f6103dd97273d8803c102"), Out::Bool(true));
         assert_eq!(verify("pkcs1", -1, "313233343030", "8a0e82d4f334aca72a718b6f8f643f69c6048d619d5eba71263a5d2d3ac7a7af133b780c7595ca2c982c006e861948f543cd0210c758691f9626842c25de2843ea314ca8eff285d47e0cffa54180af416004017034962a80a5959c3d3f1bfc154a4824462a93c014f6dfe920824f414a6e30e0e5944d480b99949ec7bf64c4a7461575933b17d7d6b0178b5192392ace3ed8469e8ac1dacae51ad5d3ad73dcb213e056d04596e64d8c0703def3110c7cecc93ba8ac8059f0f3d66b89d8712c62b41d407e4b4a104f4569558b0290c213cad6d0653898b9df8f4a453ab07d13bfb7598d505abbd0c4987e4f1ac66e1a523e113e370ab7cf990f0cc63f50f4f0a4"), Out::Bool(false));
         assert_eq!(verify("pss", 32, "0000000000000000000000000000000000000000", "0658c68fe0895646056d9bca422a64fe48813b4e14f0c8c4122e56d345b6813dc6286ffde014617e351c7af0a0d2c0f285def79cb734e1e055a25fa6fddc1c07da17b4b235c637413b1849c24311fa72331f4c0458c364a4916de8619b884d7e37288fad12926fc091f4851686a04fd0a504dbce3db370663a6ea6128fea86c2ca94c63e0d34d7f2c845b5d71d9a5e544451f524a451acb85c49bba7864e0a34a48613a819caf3dfd0d510c940f1df21c3373915be1f3509a557fa4d5a4e9f273e85467961133e2482c0907386454228fb0246638616fc31bbb6fa7c2361b8035994eec69a923f4c0bb0ba8696dfe8b1400c2398d7b343fdf498b1116c8de602"), Out::Bool(true));
         assert_eq!(verify("pss", -1, "0000000000000000000000000000000000000000", "0658c68fe0895646056d9bca422a64fe48813b4e14f0c8c4122e56d345b6813dc6286ffde014617e351c7af0a0d2c0f285def79cb734e1e055a25fa6fddc1c07da17b4b235c637413b1849c24311fa72331f4c0458c364a4916de8619b884d7e37288fad12926fc091f4851686a04fd0a504dbce3db370663a6ea6128fea86c2ca94c63e0d34d7f2c845b5d71d9a5e544451f524a451acb85c49bba7864e0a34a48613a819caf3dfd0d510c940f1df21c3373915be1f3509a557fa4d5a4e9f273e85467961133e2482c0907386454228fb0246638616fc31bbb6fa7c2361b8035994eec69a923f4c0bb0ba8696dfe8b1400c2398d7b343fdf498b1116c8de602"), Out::Bool(true));
-        assert_eq!(verify("pss", -2, "0000000000000000000000000000000000000000", "0658c68fe0895646056d9bca422a64fe48813b4e14f0c8c4122e56d345b6813dc6286ffde014617e351c7af0a0d2c0f285def79cb734e1e055a25fa6fddc1c07da17b4b235c637413b1849c24311fa72331f4c0458c364a4916de8619b884d7e37288fad12926fc091f4851686a04fd0a504dbce3db370663a6ea6128fea86c2ca94c63e0d34d7f2c845b5d71d9a5e544451f524a451acb85c49bba7864e0a34a48613a819caf3dfd0d510c940f1df21c3373915be1f3509a557fa4d5a4e9f273e85467961133e2482c0907386454228fb0246638616fc31bbb6fa7c2361b8035994eec69a923f4c0bb0ba8696dfe8b1400c2398d7b343fdf498b1116c8de602"), Out::Bool(true));
+        assert_eq!(verify("pss", -2, "0000000000000000000000000000000000000000", "0658c68fe0895646056d9bca422a64fe48813b4e14f0c8c4122e56d345b6813dc6286ffde014617e351c7af0a0d2c0f285def79cb734e1e055a25fa6fddc1c07da17b4b235c637413b1849c24311fa72331f4c0458c364a4916de8619b884d7e37288fad12926fc091f4851686a04fd0a504dbce3db370663a6ea6128fea86c2ca94c63e0d34d7f2c845b5d71d9a5e544451f524a451acb85c49bba7864e0a34a48613a819caf3dfd0d510c940f1df21c3373915be1f3509a557fa4d5a4e9f273e85467961133e2482c0907386454228fb0246638616fc31bbb6fa7c2361b8035994eec69a923f4c0bb0ba8696dfe8b1400c2398d7b343fdf498b1116c8de602"), Out::Fail("Bad salt length"));
         assert_eq!(verify("pss", 20, "0000000000000000000000000000000000000000", "0658c68fe0895646056d9bca422a64fe48813b4e14f0c8c4122e56d345b6813dc6286ffde014617e351c7af0a0d2c0f285def79cb734e1e055a25fa6fddc1c07da17b4b235c637413b1849c24311fa72331f4c0458c364a4916de8619b884d7e37288fad12926fc091f4851686a04fd0a504dbce3db370663a6ea6128fea86c2ca94c63e0d34d7f2c845b5d71d9a5e544451f524a451acb85c49bba7864e0a34a48613a819caf3dfd0d510c940f1df21c3373915be1f3509a557fa4d5a4e9f273e85467961133e2482c0907386454228fb0246638616fc31bbb6fa7c2361b8035994eec69a923f4c0bb0ba8696dfe8b1400c2398d7b343fdf498b1116c8de602"), Out::Bool(false));
         assert_eq!(verify("pss", 32, "313233343030", "67d1d1c0a398148625317c3f5e44b738bdf461c27a59594b39ebb2aebef233c7809379e54411411b82d2e7ac88f989b58373d532c758baea121878ce9759441738d121881c1fa2d04421f02dd565b12770d844611ed1873a0b64d822709a6b78d6d3892b294404bce6711001d6c3a54546c76a1d17819674b0be904497a233b466fe4becc832dee740f9ab79e5b9f5db0b0f9aac0084ba05cebf42303b5ca2ad95e3d61b29ed6475545c02e93e7b0e118af92f5cddb1faeb2cbc23c9e69c120e29df7fe31991e887b3b29e77688c60e80be65cccf3d7861a7a14c39e6a6e5645568e2cc5e4a17b75db1dd415aadb45e112a9b582b2ff6e82a43d7a7347b7b56d"), Out::Bool(false));
     }
@@ -971,19 +1001,19 @@ mod tests {
     fn chacha20_poly1305_refuses_short_tags_both_ways() {
         let key = "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f";
         let iv = "070000004041424344454647";
-        let seal = |len| run("aead", &aead_args("chacha20_poly1305", key, iv, "00", "", len, "true", ""));
+        let seal = |len| call("aead", &aead_args("chacha20_poly1305", key, iv, "00", "", len, "true", ""));
         assert_eq!(seal(8), Out::Fail("Can't get Tag"));
         assert!(matches!(seal(16), Out::Bins(_)));
-        let open = run("aead", &aead_args("chacha20_poly1305", key, iv, "00", "", 0, "false", "0011223344556677"));
+        let open = call("aead", &aead_args("chacha20_poly1305", key, iv, "00", "", 0, "false", "0011223344556677"));
         assert_eq!(open, Out::Fail("Bad tag"));
     }
 
     #[test]
     fn hash_equals_and_exor() {
-        assert_eq!(run("equals", &[b("0102"), b("0102")]), Out::Bool(true));
-        assert_eq!(run("equals", &[b("0102"), b("0103")]), Out::Bool(false));
-        assert_eq!(run("equals", &[b("01"), b("0102")]), Out::Bool(false));
-        assert_eq!(run("exor", &[b("0102"), b("0303")]), Out::Bin(vec![2, 1]));
-        assert!(matches!(run("exor", &[b("01"), b("0303")]), Out::Fail(_)));
+        assert_eq!(call("equals", &[b("0102"), b("0102")]), Out::Bool(true));
+        assert_eq!(call("equals", &[b("0102"), b("0103")]), Out::Bool(false));
+        assert_eq!(call("equals", &[b("01"), b("0102")]), Out::Bool(false));
+        assert_eq!(call("exor", &[b("0102"), b("0303")]), Out::Bin(vec![2, 1]));
+        assert!(matches!(call("exor", &[b("01"), b("0303")]), Out::Fail(_)));
     }
 }
