@@ -99,7 +99,7 @@ platform and scope.
   unsupported. Other algorithms (SHA-3, RIPEMD, CMAC, DES, RC4, Ed448, X448,
   DH, SRP, brainpool and binary curves) raise `notsup` or OTP's `badarg`, and
   `crypto_final/1`, `hash_init/1` and the other streaming hash calls are
-  missing. Not supported, so callers that need them fail: `mac(poly1305, ...)`
+  missing. `supports/0` lists only what works, which is far fewer entries than OTP's and in a different order; its `kems` list is empty where OTP 29.1.3 lists ML-KEM, since there are no KEM calls. Not supported, so callers that need them fail: `mac(poly1305, ...)`
   and raw ChaCha20 (jose's XChaCha20-Poly1305 path), because aws-lc-rs exposes
   neither. Limits: GCM needs a 12-byte IV; ChaCha20-Poly1305 takes the 16-byte
   tag only, where OTP also accepts shorter ones; streaming ciphers cover CTR,

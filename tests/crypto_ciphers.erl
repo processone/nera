@@ -173,9 +173,13 @@ handle_is_not_a_monitor() ->
     true = erlang:demonitor(H),
     true = erlang:demonitor(H, [flush]),
     false = erlang:demonitor(H, [info]),
+    %% The decoy is first in the mailbox and has a non-reference second field;
+    %% flushing H must skip it and remove only the first tuple carrying H.
+    self() ! {decoy, not_a_reference, 1, 2, 3},
     self() ! {down_like, H, a, b, c},
     self() ! {down_like, H, x, y, z},
     true = erlang:demonitor(H, [flush]),
+    receive {decoy, not_a_reference, 1, 2, 3} -> ok after 0 -> flush_removed_the_decoy end,
     receive {down_like, H, x, y, z} -> ok after 0 -> flush_removed_the_wrong_message end,
     receive {down_like, _, _, _, _} -> flush_removed_nothing_or_two after 0 -> ok end,
     Pid ! stop,

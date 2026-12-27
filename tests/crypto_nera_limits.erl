@@ -8,6 +8,8 @@
 -export([test/0]).
 
 test() ->
+    %% OTP 29.1.3 lists mlkem512, mlkem768 and mlkem1024; Nera has no KEM calls.
+    [] = proplists:get_value(kems, crypto:supports()),
     {Pub, Priv} = crypto:generate_key(rsa, {2048, 65537}),
     Msg = <<"m">>,
     Pss = [{rsa_padding, rsa_pkcs1_pss_padding}],

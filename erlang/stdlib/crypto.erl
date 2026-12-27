@@ -202,6 +202,7 @@ supports() ->
                 aes_256_ecb, aes_192_ecb, aes_128_ecb,
                 aes_256_gcm, aes_192_gcm, aes_128_gcm,
                 chacha20_poly1305, aes_cbc, aes_ecb, aes_ctr, aes_gcm]},
+     {kems, []},
      {public_keys, [rsa, ecdsa, ecdh, eddsa, eddh]},
      {macs, [hmac]},
      {curves, [secp256r1, prime256v1, secp384r1, secp521r1, ed25519, x25519]},

@@ -87,13 +87,13 @@ ecdsa_p256() ->
     ok.
 
 errors() ->
-    {badarg, {_, _}, "Couldn't get Curve definition"} =
+    {badarg, {"ec.c", 391}, "Couldn't get Curve definition"} =
         catch_error(fun() -> crypto:generate_key(ecdh, foo) end),
-    {error, {_, _}, "Can't do fromdata"} =
+    {error, {"ecdh.c", 80}, "Can't do fromdata"} =
         catch_error(fun() -> crypto:compute_key(ecdh, <<1, 2>>, <<1:256>>, secp256r1) end),
-    {badarg, {_, _}, "Couldn't get ECDSA public key"} =
+    {badarg, {"pkey.c", 703}, "Couldn't get ECDSA public key"} =
         catch_error(fun() -> crypto:verify(ecdsa, sha256, <<"m">>, <<0>>, [<<1>>, secp256r1]) end),
-    {badarg, {_, _}, "Bad digest type"} =
+    {badarg, {"pkey.c", 278}, "Bad digest type"} =
         catch_error(fun() -> crypto:sign(ecdsa, foo, <<"m">>, [<<1:256>>, secp256r1]) end),
     ok.
 

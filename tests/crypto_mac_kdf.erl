@@ -92,6 +92,7 @@ test() ->
     [sha256, sha] = [X || X <- [sha256, sha], lists:member(X, proplists:get_value(hashs, Sup))],
     true = lists:member(aes_128_gcm, proplists:get_value(ciphers, Sup)),
     true = lists:member(eddsa, proplists:get_value(public_keys, Sup)),
+    true = is_list(proplists:get_value(kems, Sup)),
         io:format("ok~n").
 
 catch_error(F) ->
