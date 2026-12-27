@@ -14,6 +14,7 @@ mio() ->
     %% The count's line and notice are queued first, so the one-shot line, which
     %% answers the same process, must not overtake them (OTP 29 order).
     ok = with_pair(fun inline_once_follows_a_count_in_order/2),
+    ok = with_pair(fun inline_once_is_visible_to_an_immediate_receive/2),
     check(caller, previous_owner, whole_line, mio).
 winsock() -> check(previous_owner, caller, retained_error, winsock).
 fallback() -> check(previous_owner, previous_owner, prefix, fallback).
@@ -33,6 +34,14 @@ inline_once_follows_a_count_in_order(Socket, Peer) ->
     Expected = [{tcp, Socket, <<"a\n">>}, {tcp_passive, Socket}, {tcp, Socket, <<"b\n">>}],
     Expected = collect(),
     ok.
+
+%% The line is read inside setopts and written to the owner's mailbox before it
+%% returns, so a receive with a zero timeout finds it, as on main.
+inline_once_is_visible_to_an_immediate_receive(Socket, Peer) ->
+    ok = gen_tcp:send(Peer, <<"r\n">>),
+    timer:sleep(100),
+    ok = inet:setopts(Socket, [{active, once}]),
+    receive {tcp, Socket, <<"r\n">>} -> ok after 0 -> erlang:error(inline_line_not_visible) end.
 
 collect() ->
     receive M -> [M | collect()] after 200 -> [] end.

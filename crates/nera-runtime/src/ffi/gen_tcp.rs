@@ -54,8 +54,10 @@ fn spawn_active_reader(handle: crate::socket::SocketHandle, dest_pid: crate::pro
     });
 }
 
-/// Queue an active-mode message for a process other than the caller's, from
-/// any thread.
+/// Queue an active-mode message in a process's inbox, from any thread. The
+/// process may be the caller: the message then waits behind everything already
+/// queued for it, which is what keeps counted data, its `tcp_passive` and later
+/// reads in wire order.
 pub(crate) fn deliver_fragment(
     handle: crate::socket::SocketHandle,
     dest_pid: crate::process::ProcessId,
@@ -756,6 +758,19 @@ unsafe fn apply_socket_options(
     // count and packet are committed, with no read or top-up in between. A
     // refused count changes nothing; a kernel failure after an earlier option
     // succeeded leaves that option applied.
+    // Counted data and notices an earlier call queued for this process become
+    // visible first, so a one-shot message the inline read writes straight to
+    // the mailbox follows them and is still there for an immediate receive.
+    // This runs before the gate: exposing the inbox can run a read turn that
+    // takes it.
+    #[cfg(mio_supported)]
+    if !requests.is_empty() && !ctx.is_null() {
+        if let Some(sched) = crate::scheduler::global_scheduler() {
+            if let Some(me) = sched.process_table.get(&self_pid).map(|entry| entry.clone()) {
+                super::process::expose_current_inbox(ctx, &me);
+            }
+        }
+    }
     #[cfg(mio_supported)]
     let _gate = entry.active_gate.lock();
     // Neither Unix nor Windows has a reader that can spend a count, so an
@@ -818,19 +833,12 @@ unsafe fn apply_socket_options(
             // Only a count routes to the owner; `once` and `true` keep
             // answering the process that called `setopts`.
             let to_owner = mode == ActiveMode::Counted;
-            // A caller that is also the owner may already have counted data
-            // and `tcp_passive` queued in its inbox from earlier in this turn;
-            // a direct mailbox write would overtake them, so it goes through
-            // the inbox too. The recipient is the caller either way.
-            let caller = context_pid(ctx);
             let settled = read_active(handle, ReadTurn::Inline, |route, message| {
                 if matches!(message, crate::socket::tcp::ActiveMessage::Data(_)) {
                     crate::reactor::COUNTER_SETOPTS_FASTPATH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
                 if to_owner || matches!(message, crate::socket::tcp::ActiveMessage::Passive) {
                     deliver_fragment(handle, route.owner, message);
-                } else if caller == route.owner {
-                    deliver_fragment(handle, caller, message);
                 } else {
                     deliver_active_inline(ctx, handle, message);
                 }

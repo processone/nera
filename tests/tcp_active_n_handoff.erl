@@ -191,9 +191,11 @@ a_running_count_reads_bytes_returned_by_a_packet_change(S, C) ->
     ok.
 
 %% A count ran for a while and was demoted. A timed receive that follows ends at
-%% its own deadline, neither early nor late, and the next receive still gets
-%% its line, and a one-shot read that waits is not cut short. On the fallback this is the counted reader's polling wait and read
-%% turn living beside a legacy receive.
+%% its own deadline, neither early nor late, and the next receive still gets its
+%% line. This observes the finite deadline only: each timed receive sets and
+%% clears the socket's timeout itself, so a timeout a counted reader left behind
+%% is hidden here. That leak is observed by replaces_other_modes in
+%% tcp_active_n, whose one-shot read follows a count with no receive between.
 a_timed_receive_after_a_count_keeps_its_own_deadline(S, C) ->
     ok = inet:setopts(S, [{active, 2}]),
     ok = gen_tcp:send(C, <<"1\n">>),
@@ -205,8 +207,7 @@ a_timed_receive_after_a_count_keeps_its_own_deadline(S, C) ->
     true = Elapsed >= 550 andalso Elapsed < 1200,
     ok = gen_tcp:send(C, <<"2\n">>),
     {ok, <<"2\n">>} = gen_tcp:recv(S, 0, 1000),
-    %% A one-shot read that waits longer than the counted reader's polling
-    %% interval is not cut short by a deadline the counted reader left behind.
+    %% A one-shot read that waits is still answered after the receives above.
     ok = inet:setopts(S, [{active, once}]),
     [] = msgs(),
     ok = gen_tcp:send(C, <<"3\n">>),

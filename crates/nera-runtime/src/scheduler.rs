@@ -2284,7 +2284,7 @@ mod tests {
             // SAFETY: the running process exclusively owns this live term.
             let fragment = unsafe { MessageFragment::from_term(signal) };
             entry.inbox.push(MessageFragment::ExitSignal { message: Box::new(fragment), normal_self_exit: false });
-            crate::process::expose_inbox_prefix(&entry, &mut proc.heap, &mut proc.mailbox);
+            crate::process::expose_inbox_prefix(&entry, proc.id, &mut proc.heap, &mut proc.mailbox);
             assert!(entry.inbox.is_empty());
             assert_eq!(proc.mailbox.visible_len(), 0);
             let woke = if io_wait {
