@@ -40,6 +40,7 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   `public_key` and `asn1` count as present until TLS lands. `ets:match/2`,
   `select/2`, `select_delete/2` and `match_delete/2` accept nested patterns and
   guards on every table type, which Ranch's `ranch_server:init/1` needs.
+- Restored compilation of the non-Windows blocking TCP fallback.
 - TCP backends share receive framing, retained bytes, write progress and socket
   lifecycle logic while keeping their platform-specific I/O. This is not feature parity
   ([#218](https://github.com/processone/nera/pull/218)).
