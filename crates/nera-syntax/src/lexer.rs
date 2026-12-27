@@ -127,6 +127,21 @@ impl<'src> Iterator for Lexer<'src> {
 
 #[cfg(test)]
 mod tests {
+    /// OTP 29 `erl_scan` rejects these: text after the opening quotes, a line
+    /// less indented than the closing quotes, and a missing closing line.
+    #[test]
+    fn triple_quoted_strings_erl_scan_rejects_do_not_lex() {
+        for source in [
+            "\"\"\"a\n\"\"\"",
+            "\"\"\"\n a\n  \"\"\"",
+            "\"\"\"\n \ta\n  \"\"\"",
+            "\"\"\"\n  a\"\"\"",
+            "\"\"\"\n  a\n  x\"\"\"",
+        ] {
+            assert!(Lexer::lex_all(source).is_err(), "{source:?}");
+        }
+    }
+
     use super::*;
 
     #[test]

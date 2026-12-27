@@ -146,7 +146,8 @@ Use these options to choose inputs or inspect a build:
 | Option | Purpose |
 | --- | --- |
 | `--src DIR` | Recursively discover `.erl` files; repeat for more directories. |
-| `-I DIR` | Add an include search path; repeat as needed. |
+| `-I DIR` | Add an include search path; repeat as needed. `-include("x.hrl")` looks in the including file's folder, then its own application's `include` folder, then these paths, as erlc does under rebar3. |
+| `-D NAME`, `-D NAME=VALUE` | Define a macro as `erlc -D` does: `NAME` is `true` and `VALUE` is read as an Erlang term. Repeat as needed, on `nera build` and `nera check`. `defines = ["NAME", "NAME=VALUE"]` in the `[project]` section of `nera.toml` does the same; the command line's definitions come after it. |
 | `--deps-dir DIR` | Scan subdirectories as OTP applications. |
 | `-o NAME` | Name the executable; default `a.out`. |
 | `-e MODULE:FUNCTION` | Select the zero-argument entry point. |

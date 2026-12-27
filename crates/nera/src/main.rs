@@ -147,6 +147,11 @@ enum Command {
         #[arg(short = 'I', long = "include")]
         include_paths: Vec<PathBuf>,
 
+        /// Define a macro as `erlc -D` does: NAME is `true`, NAME=VALUE reads VALUE
+        /// as an Erlang term (repeatable)
+        #[arg(short = 'D', long = "define", value_name = "NAME[=VALUE]")]
+        defines: Vec<String>,
+
         /// Dependency directory — scan each subdirectory as an OTP app (repeatable)
         #[arg(long = "deps-dir")]
         deps_dirs: Vec<PathBuf>,
@@ -223,6 +228,11 @@ enum Command {
         /// Include search path for -include() directives (repeatable)
         #[arg(short = 'I', long = "include")]
         include_paths: Vec<PathBuf>,
+
+        /// Define a macro as `erlc -D` does: NAME is `true`, NAME=VALUE reads VALUE
+        /// as an Erlang term (repeatable)
+        #[arg(short = 'D', long = "define", value_name = "NAME[=VALUE]")]
+        defines: Vec<String>,
 
         /// Dependency directory — scan each subdirectory as an OTP app (repeatable)
         #[arg(long = "deps-dir")]
@@ -374,6 +384,9 @@ pub(crate) struct ProjectConfig {
     /// Report unavailable remote targets as runtime undef instead of build errors.
     #[serde(default)]
     defer_undefined: bool,
+    /// Macros defined for every module, as `erlc -D` does: `NAME` or `NAME=VALUE`.
+    #[serde(default)]
+    pub(crate) defines: Vec<String>,
 }
 
 /// Walk up from `start_dir` (or CWD if `None`) to find `nera.toml`.
@@ -408,6 +421,8 @@ pub(crate) struct BuildOpts {
     files: Vec<PathBuf>,
     src_dirs: Vec<PathBuf>,
     include_paths: Vec<PathBuf>,
+    /// `NAME` or `NAME=VALUE` macro definitions: `nera.toml` ones, then the command line's.
+    defines: Vec<String>,
     deps_dirs: Vec<PathBuf>,
     /// Conventional `tests/` folder compiled with the sources when it exists.
     /// `None` when the command line names the sources without `--src`.
@@ -429,6 +444,13 @@ pub(crate) struct BuildOpts {
 }
 
 impl BuildOpts {
+    /// Add the command line's `-D` definitions after `nera.toml`'s, so that a
+    /// repeated name takes the command line's value.
+    fn with_defines(mut self, defines: Vec<String>) -> Self {
+        self.defines.extend(defines);
+        self
+    }
+
     /// Resolve build options from CLI flags, falling back to `nera.toml` defaults.
     ///
     /// When `project_root` is provided (e.g. from the LSP), `nera.toml` is
@@ -569,10 +591,13 @@ impl BuildOpts {
             cfg.otp.as_ref()?.root.as_ref().map(|r| root.join(r))
         });
 
+        let defines = toml_cfg.as_ref().map(|(_, cfg)| cfg.project.defines.clone()).unwrap_or_default();
+
         Ok(BuildOpts {
             files,
             src_dirs,
             include_paths,
+            defines,
             deps_dirs,
             tests_dir,
             output,
@@ -618,7 +643,7 @@ fn run_command() {
         Command::Init => deps::cmd_init(),
         Command::Deps { action } => cmd_deps(action),
         Command::Build {
-            files, src_dirs, include_paths, deps_dirs,
+            files, src_dirs, include_paths, defines, deps_dirs,
             output, entry, emit_ir, emit_obj, no_stdlib, no_warnings,
             target, linker, verbose, jobs,
         } => {
@@ -626,7 +651,7 @@ fn run_command() {
                 files, src_dirs, include_paths, deps_dirs,
                 output, entry, emit_ir, emit_obj, no_stdlib, no_warnings,
                 target, linker, verbose, None,
-            );
+            ).map(|opts| opts.with_defines(defines));
             match opts {
                 Ok(mut opts) => {
                     if let Some(jobs) = jobs {
@@ -638,10 +663,10 @@ fn run_command() {
             }
         }
         Command::Check {
-            files, src_dirs, include_paths, deps_dirs,
+            files, src_dirs, include_paths, defines, deps_dirs,
             no_stdlib, no_warnings, verbose,
         } => {
-            cmd_check(files, src_dirs, include_paths, deps_dirs, no_stdlib, no_warnings, verbose)
+            cmd_check(files, src_dirs, include_paths, defines, deps_dirs, no_stdlib, no_warnings, verbose)
         }
         Command::Fmt { files, check, width, indent, stdout } => {
             cmd_fmt(files, check, width, indent, stdout)
@@ -809,6 +834,7 @@ fn cmd_check(
     files: Vec<PathBuf>,
     src_dirs: Vec<PathBuf>,
     include_paths: Vec<PathBuf>,
+    defines: Vec<String>,
     deps_dirs: Vec<PathBuf>,
     no_stdlib: bool,
     no_warnings: bool,
@@ -818,7 +844,7 @@ fn cmd_check(
         files, src_dirs, include_paths, deps_dirs,
         None, None, false, false, no_stdlib, no_warnings,
         None, None, verbose, None,
-    )?;
+    )?.with_defines(defines);
     let result = check(&opts)?;
     if result.warning_count > 0 {
         eprintln!("All checks passed ({}).", make_summary(0, result.warning_count));
@@ -1523,6 +1549,7 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
         if !include_paths.is_empty() {
             preproc.set_include_paths(include_paths.clone());
         }
+        preproc.set_defines(&opts.defines)?;
         {
             let resolver = include_lib_resolver.clone();
             preproc.set_include_lib_resolver(Box::new(move |path| resolver(path)));

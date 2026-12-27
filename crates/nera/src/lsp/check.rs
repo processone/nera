@@ -1871,7 +1871,9 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         let root = project.path();
         let module = root.join("src/service.erl");
         let uri = Url::from_file_path(&module).unwrap();
-        let first = root.join("include/limits.hrl");
+        // Neither folder is the application's own `include`, which would win
+        // over any configured path.
+        let first = root.join("first/limits.hrl");
         let next = root.join("generated/limits.hrl");
         let config = root.join("nera.toml");
         let source = "-module(service).\n-include(\"limits.hrl\").\n";
@@ -1881,7 +1883,7 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
             std::fs::create_dir(header.parent().unwrap()).unwrap();
             std::fs::write(header, "-define(MAX, 1.0e309).\n").unwrap();
         }
-        std::fs::write(&config, "[project]\nname = \"service\"\n").unwrap();
+        std::fs::write(&config, "[project]\nname = \"service\"\ninclude = [\"first\"]\n").unwrap();
         let cache = super::super::ProjectIncludeCache::default();
         let quick = |path: &Path| {
             let result = super::check_single_file_from_source(&uri, source, || cache.discover(root));

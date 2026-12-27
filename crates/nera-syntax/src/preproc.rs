@@ -213,6 +213,25 @@ impl ExpansionSpans {
     }
 }
 
+/// The `include` folder of the application a source file belongs to: the
+/// nearest enclosing folder holding one, not looking past an application root.
+fn own_app_include(file: &Path) -> Option<PathBuf> {
+    let dir = std::path::absolute(file.parent().unwrap_or(Path::new("."))).ok()?;
+    for ancestor in dir.ancestors() {
+        let include = ancestor.join("include");
+        if include.is_dir() {
+            return Some(include);
+        }
+        let has_app_src = std::fs::read_dir(ancestor.join("src")).is_ok_and(|mut entries| {
+            entries.any(|e| e.is_ok_and(|e| e.file_name().to_string_lossy().ends_with(".app.src")))
+        });
+        if has_app_src {
+            return None;
+        }
+    }
+    None
+}
+
 /// Token-level Erlang preprocessor.
 pub struct Preprocessor<'src> {
     include_depth: usize,
@@ -255,6 +274,11 @@ pub struct Preprocessor<'src> {
     /// progress. A `?LINE` in a macro body reports that line, as in OTP, not
     /// the line of the definition; one in an argument keeps its own.
     expansion_site: Option<usize>,
+    /// The `include` folder of the application that owns the file being
+    /// compiled: `None` before the first lookup, `Some(None)` when it has none.
+    /// Included files keep their includer's value, since the application is
+    /// the one being compiled, not the one the header lives in.
+    app_include: Option<Option<PathBuf>>,
 }
 
 impl<'src> Preprocessor<'src> {
@@ -283,7 +307,35 @@ impl<'src> Preprocessor<'src> {
             include_lib_resolver: None,
             bundled_includes: &[],
             expansion_site: None,
+            app_include: None,
         }
+    }
+
+    /// Define macros as `erlc -D` does: `NAME` is `true`, `NAME=VALUE` reads
+    /// VALUE as an Erlang term. An error names the definition that failed.
+    pub fn set_defines(&mut self, defines: &[String]) -> Result<(), String> {
+        for define in defines {
+            let (name, value) = define.split_once('=').unwrap_or((define, "true"));
+            let name = name.trim();
+            let valid = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '@');
+            if !valid {
+                return Err(format!("invalid macro name in -D {define}"));
+            }
+            let tokens = Lexer::lex_all(value)
+                .map_err(|_| format!("-D {define}: the value is not an Erlang term"))?;
+            if tokens.is_empty() {
+                return Err(format!("-D {define}: the value is not an Erlang term"));
+            }
+            // Every depth differs from usize::MAX, so each use copies the
+            // value's text into the combined source its spans point into.
+            self.macros.insert((name.to_string(), None), MacroDef::Object {
+                body: tokens,
+                source: Rc::from(value),
+                source_depth: usize::MAX,
+            });
+        }
+        Ok(())
     }
 
     /// Supply the release of the selected external OTP installation.
@@ -1163,6 +1215,7 @@ impl<'src> Preprocessor<'src> {
             child.module_name = self.module_name.clone();
             child.expansion_depth = self.expansion_depth;
             child.include_paths = self.include_paths.clone();
+            child.app_include = self.app_include.clone();
             child.include_lib_resolver = self.include_lib_resolver.clone();
             child.bundled_includes = self.bundled_includes;
             child.preprocess(tokens)
@@ -1243,8 +1296,17 @@ impl<'src> Preprocessor<'src> {
     fn find_include(&mut self, path: &str) -> Option<PathBuf> {
         let path = Path::new(path);
         let parent = self.file_path.parent().unwrap_or(Path::new("."));
+        // erlc under rebar3 searches the including file's directory, then the
+        // application's own include folder, then the -I paths.
+        let app_include = self.app_include
+            .get_or_insert_with(|| own_app_include(&self.file_path))
+            .clone()
+            .filter(|_| !path.is_absolute());
         let extra = self.include_paths.iter().filter(|_| !path.is_absolute());
-        for candidate in std::iter::once(parent.join(path)).chain(extra.map(|dir| dir.join(path))) {
+        let searched = std::iter::once(parent.to_path_buf())
+            .chain(app_include)
+            .chain(extra.cloned());
+        for candidate in searched.map(|dir| dir.join(path)) {
             if candidate.exists() {
                 return Some(candidate);
             }
