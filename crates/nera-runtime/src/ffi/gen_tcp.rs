@@ -762,11 +762,6 @@ pub unsafe extern "C" fn nera_rt_inet_setopts(
     apply_socket_options(ctx, handle, &active, packet, &kernel)
 }
 
-/// Exposures of the caller's inbox after the first, each draining what the
-/// previous one's readiness turns queued behind earlier messages.
-#[cfg(mio_supported)]
-const EXPOSURE_PASSES: usize = 4;
-
 #[cfg(not(windows))]
 enum OptionsFailure {
     Invalid,
@@ -795,7 +790,7 @@ unsafe fn apply_socket_options(
     // refused count changes nothing; a kernel failure after an earlier option
     // succeeded leaves that option applied.
     #[cfg(mio_supported)]
-    let mut gate = Some(entry.active_gate.lock());
+    let gate = entry.active_gate.lock();
     // Neither Unix nor Windows has a reader that can spend a count, so an
     // integer `active` stays the no-op it was; advertising credits nobody can
     // spend would leave the socket silent and apparently active.
@@ -859,40 +854,23 @@ unsafe fn apply_socket_options(
             // A one-shot message the inline read writes straight to the mailbox
             // must follow everything already queued for the caller: counted
             // data and `tcp_passive` from earlier calls and from this call's
-            // own notices, and the lines a queued readiness notification reads
-            // when it runs. The new mode is already committed, so those turns
-            // read under it (a demotion reads nothing). That holds for the
-            // owner and, after a transfer, for a former owner whose inbox still
-            // holds this socket's messages. The turns take the gate, so it is
-            // released around the exposure and the live state read again once
-            // it is held. A notification that runs queues its message behind
-            // what is still queued, so the exposure repeats, at most
-            // `EXPOSURE_PASSES` more times, while a message of this socket
-            // waits for the caller; one still waiting after that keeps the
-            // inline message queued behind it.
+            // own notices. That holds for the owner and, after a transfer, for
+            // a former owner whose inbox still holds this socket's messages.
+            // Readiness notifications in the exposed prefix do not read: the
+            // new mode is committed, and the line they would take belongs to
+            // this call's own read, as on main. The gate stays held through
+            // the exposure, so no worker turn can take that line either.
             if matches!(mode, ActiveMode::Once | ActiveMode::Active)
                 && !ctx.is_null()
                 && (controlling_pid == self_pid || entry.has_queued_for(self_pid))
             {
-                drop(gate.take());
                 #[cfg(test)]
-                OPEN_GATE.with(|hook| if let Some(hook) = hook.take() { hook(handle) });
+                DURING_EXPOSURE.with(|hook| if let Some(hook) = hook.take() { hook(handle) });
                 if let Some(me) = crate::scheduler::global_scheduler().and_then(|sched| sched.process_table.get(&self_pid).map(|e| e.clone())) {
-                    super::process::expose_current_inbox(ctx, &me);
-                    for _ in 0..EXPOSURE_PASSES {
-                        if !entry.has_queued_for(self_pid) {
-                            break;
-                        }
-                        super::process::expose_current_inbox(ctx, &me);
-                    }
+                    super::process::expose_current_inbox_without_reads(ctx, &me);
                 }
-                gate = Some(entry.active_gate.lock());
             }
-            // Another process may have changed the mode or the owner while the
-            // gate was open: read and register under what is live now.
-            let Some((live_mode, live_owner)) = crate::socket::with_entry_opts(handle, |opts| (opts.active, opts.controlling_pid)) else {
-                return ErlTerm::atom(ATOM_OK).0;
-            };
+            let (live_mode, live_owner) = (mode, controlling_pid);
             if live_mode != ActiveMode::Passive {
                 let settled = read_active(handle, ReadTurn::Inline, |route, message| {
                     if matches!(message, crate::socket::tcp::ActiveMessage::Data(_)) {
@@ -928,11 +906,11 @@ unsafe fn apply_socket_options(
     ErlTerm::atom(ATOM_OK).0
 }
 
-// Runs once while `setopts` has released the gate to expose queued mail, in
-// place of another process changing the socket at that moment.
+// Runs once while `setopts` holds the gate and is about to expose the caller's
+// inbox, so a test can start another process's worker against the socket.
 #[cfg(all(test, mio_supported))]
 thread_local! {
-    static OPEN_GATE: std::cell::Cell<Option<fn(crate::socket::SocketHandle)>> = const { std::cell::Cell::new(None) };
+    static DURING_EXPOSURE: std::cell::Cell<Option<fn(crate::socket::SocketHandle)>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -1169,18 +1147,36 @@ mod setopts_boundary_tests {
     enum Message {
         Data(Vec<u8>),
         Passive,
+        /// Any other shape, with what was found.
+        Unexpected(String),
     }
 
     impl Message {
-        fn of(term: ErlTerm, heap: &crate::heap::ProcessHeap, _handle: crate::socket::SocketHandle) -> Message {
-            let ptr = term.as_boxed_ptr().expect("a socket message tuple");
-            // SAFETY: a live tuple on the guarded heap; word 0 is its header.
-            let (arity, third) = unsafe { (crate::term::BoxedHeader(*ptr).arity(), ErlTerm(*ptr.add(3))) };
-            if arity == 3 {
-                // SAFETY: the third element of a data tuple is a binary on `heap`.
-                Message::Data(unsafe { third.borrow(heap) }.binary_bytes().expect("data binary").to_vec())
-            } else {
-                Message::Passive
+        /// Reads `{tcp, Socket, Data}` or `{tcp_passive, Socket}` for `handle`,
+        /// looking only at elements the tuple's arity says exist.
+        fn of(term: ErlTerm, heap: &crate::heap::ProcessHeap, handle: crate::socket::SocketHandle) -> Message {
+            let Some(ptr) = term.as_boxed_ptr() else {
+                return Message::Unexpected(format!("not a tuple: {:#x}", term.0));
+            };
+            let atoms = crate::atom_table::global_atom_table();
+            // SAFETY: a live boxed term on the guarded heap; word 0 is its header
+            // and the elements the header counts follow it.
+            unsafe {
+                let arity = crate::term::BoxedHeader(*ptr).arity();
+                let element = |n: usize| ErlTerm(*ptr.add(n));
+                if !(2..=3).contains(&arity) || element(2) != handle.to_term() {
+                    return Message::Unexpected(format!("arity {arity}, socket word {:#x}", element(2).0));
+                }
+                match (arity, element(1)) {
+                    (3, tag) if tag == ErlTerm::atom(atoms.intern("tcp")) => {
+                        match element(3).borrow(heap).binary_bytes() {
+                            Some(bytes) => Message::Data(bytes.to_vec()),
+                            None => Message::Unexpected("data is not a binary".into()),
+                        }
+                    }
+                    (2, tag) if tag == ErlTerm::atom(atoms.intern("tcp_passive")) => Message::Passive,
+                    (_, tag) => Message::Unexpected(format!("tag word {:#x}", tag.0)),
+                }
             }
         }
     }
@@ -1197,10 +1193,13 @@ mod setopts_boundary_tests {
             return;
         }
         let mut socket = harness(CALLER);
+        // The readiness notification precedes the counted messages in the inbox.
+        socket.ready(CALLER);
         socket.queue(CALLER, ActiveMessage::Data(b"a\n"));
         socket.queue(CALLER, ActiveMessage::Passive);
         socket.send(b"b\n");
         assert_eq!(socket.setopts(ActiveMode::Once.into()), [data(b"a\n"), Message::Passive, data(b"b\n")]);
+        assert_eq!(socket.caller.inbox.len(), 1, "the notification waits for its normal turn");
     }
 
     /// The same mail, after the socket moved to another process: the former
@@ -1211,10 +1210,12 @@ mod setopts_boundary_tests {
             return;
         }
         let mut socket = harness(OTHER);
+        socket.ready(CALLER);
         socket.queue(CALLER, ActiveMessage::Data(b"a\n"));
         socket.queue(CALLER, ActiveMessage::Passive);
         socket.send(b"b\n");
         assert_eq!(socket.setopts(ActiveMode::Once.into()), [data(b"a\n"), Message::Passive, data(b"b\n")]);
+        assert_eq!(socket.caller.inbox.len(), 1, "the notification waits for its normal turn");
     }
 
     /// A readiness notification is queued ahead of the demotion. The line it
@@ -1232,32 +1233,39 @@ mod setopts_boundary_tests {
         assert_eq!(socket.recv(), Some(b"b\n".to_vec()));
     }
 
-    /// Another process takes the socket and arms a count while `setopts` has
-    /// the gate open: the line is read under that count and goes to its owner.
+    /// Another process's worker turn for this socket starts while `setopts`
+    /// exposes the caller's inbox, after the caller committed `once`. The turn
+    /// waits for the gate, so the line goes to the caller's own read and the
+    /// worker then finds the socket passive.
     #[test]
-    fn a_count_armed_while_the_gate_is_open_routes_the_line_to_its_owner() {
-        if crate::socket::isolate_socket_test("ffi::gen_tcp::setopts_boundary_tests::a_count_armed_while_the_gate_is_open_routes_the_line_to_its_owner") {
+    fn a_worker_turn_started_during_the_exposure_cannot_take_the_callers_line() {
+        if crate::socket::isolate_socket_test("ffi::gen_tcp::setopts_boundary_tests::a_worker_turn_started_during_the_exposure_cannot_take_the_callers_line") {
             return;
+        }
+        thread_local! {
+            static WORKER: std::cell::RefCell<Option<std::thread::JoinHandle<Vec<Vec<u8>>>>> = const { std::cell::RefCell::new(None) };
         }
         let mut socket = harness(CALLER);
         socket.queue(CALLER, ActiveMessage::Passive);
         socket.send(b"b\n");
-        OPEN_GATE.with(|hook| hook.set(Some(|handle| {
-            let entry = crate::socket::get_entry(handle).unwrap();
-            let _gate = entry.active_gate.lock();
-            crate::socket::with_entry_opts(handle, |opts| {
-                opts.controlling_pid = OTHER;
-                opts.active = ActiveMode::Counted;
-                opts.active_count = 1;
+        DURING_EXPOSURE.with(|hook| hook.set(Some(|handle| {
+            let worker = std::thread::spawn(move || {
+                let mut published = Vec::new();
+                crate::process::run_worker_read_turn(
+                    handle,
+                    &AtomicBool::new(true),
+                    false,
+                    |_, _, message| if let ActiveMessage::Data(bytes) = message { published.push(bytes.to_vec()) },
+                    || (),
+                );
+                published
             });
+            // Long enough for a turn that is not held back to read the line.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            WORKER.with(|slot| *slot.borrow_mut() = Some(worker));
         })));
-        assert_eq!(socket.setopts(ActiveMode::Once.into()), [Message::Passive], "the caller gets only what was queued for it");
-        let queued = socket.other.inbox.len();
-        let mut other = socket.other.lock_for_runtime();
-        other.drain_inbox();
-        let proc = &mut *other;
-        let heap = &proc.heap;
-        let delivered: Vec<_> = proc.mailbox.messages().map(|m| Message::of(m, heap, socket.handle)).collect();
-        assert_eq!((queued, delivered), (2, vec![data(b"b\n"), Message::Passive]));
+        assert_eq!(socket.setopts(ActiveMode::Once.into()), [Message::Passive, data(b"b\n")]);
+        let published = WORKER.with(|slot| slot.borrow_mut().take()).unwrap().join().unwrap();
+        assert_eq!(published, Vec::<Vec<u8>>::new(), "the worker must find nothing left to read");
     }
 }

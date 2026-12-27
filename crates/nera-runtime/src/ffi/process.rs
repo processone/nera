@@ -208,6 +208,16 @@ pub(super) unsafe fn expose_current_inbox(ctx: *mut ProcessContext, entry: &Proc
     }
 }
 
+/// `expose_current_inbox` for `setopts`: readiness notifications in the
+/// prefix keep their place in the inbox and do not read.
+#[cfg(mio_supported)]
+pub(super) unsafe fn expose_current_inbox_without_reads(ctx: *mut ProcessContext, entry: &ProcessEntry) {
+    let (heap, mailbox) = ((*ctx).heap_ptr, (*ctx).mailbox_ptr);
+    if !heap.is_null() && !mailbox.is_null() {
+        crate::process::expose_inbox_prefix_deferring_reads(entry, (*ctx).pid, &mut *heap, &mut *mailbox);
+    }
+}
+
 /// Make replies admitted before timeout cleanup visible to the final poll.
 /// # Safety
 /// `ctx` must describe the exclusively executing caller with live heap and

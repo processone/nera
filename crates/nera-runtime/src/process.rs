@@ -665,6 +665,8 @@ fn drain_inbox_with(entry: &ProcessEntry, proc: &mut Process, #[cfg(mio_supporte
         bounded: false,
         #[cfg(mio_supported)]
         to_inbox,
+        #[cfg(mio_supported)]
+        deferred_reads: None,
     };
     let Some(second) = entry.inbox.pop() else {
         receiver.deliver(entry, first);
@@ -696,17 +698,36 @@ pub(crate) fn expose_inbox_prefix(
         mailbox,
         #[cfg(mio_supported)]
         crate::ffi::deliver_fragment_for,
+        #[cfg(mio_supported)]
+        false,
     );
+}
+
+/// Like `expose_inbox_prefix`, but a readiness notification in the prefix does
+/// not read: `setopts` has just committed a one-shot mode and its own inline
+/// read must take the next line, not a notification queued for the previous
+/// owner. The notifications go back to the inbox, after the exposed mail.
+#[cfg(mio_supported)]
+pub(crate) fn expose_inbox_prefix_deferring_reads(
+    entry: &ProcessEntry,
+    pid: ProcessId,
+    heap: &mut ProcessHeap,
+    mailbox: &mut Mailbox,
+) {
+    expose_inbox_prefix_with(entry, pid, heap, mailbox, crate::ffi::deliver_fragment_for, true);
 }
 
 /// `expose_inbox_prefix` with the route a legacy read queues behind earlier
 /// messages by, so a test can stage the boundary without a live scheduler.
+/// `defer_reads` keeps readiness notifications from reading while the prefix
+/// is exposed.
 fn expose_inbox_prefix_with(
     entry: &ProcessEntry,
     #[cfg_attr(not(mio_supported), allow(unused_variables))] pid: ProcessId,
     heap: &mut ProcessHeap,
     mailbox: &mut Mailbox,
     #[cfg(mio_supported)] to_inbox: InboxRoute,
+    #[cfg(mio_supported)] defer_reads: bool,
 ) {
     if entry.inbox.is_empty() {
         return;
@@ -722,9 +743,15 @@ fn expose_inbox_prefix_with(
         bounded: true,
         #[cfg(mio_supported)]
         to_inbox,
+        #[cfg(mio_supported)]
+        deferred_reads: defer_reads.then(Vec::new),
     };
     while let Some(fragment) = entry.inbox.pop() {
         if matches!(fragment, MessageFragment::InboxBoundary) {
+            #[cfg(mio_supported)]
+            for read in receiver.deferred_reads.take().into_iter().flatten() {
+                entry.inbox.push(read);
+            }
             return;
         }
         receiver.deliver(entry, fragment);
@@ -744,6 +771,9 @@ struct InboxReceiver<'a> {
     /// messages: the owner's inbox.
     #[cfg(mio_supported)]
     to_inbox: InboxRoute,
+    /// Readiness notifications held back while an exposure must not read.
+    #[cfg(mio_supported)]
+    deferred_reads: Option<Vec<MessageFragment>>,
 }
 
 #[cfg(mio_supported)]
@@ -760,6 +790,11 @@ impl InboxReceiver<'_> {
                     #[cfg(not(mio_supported))]
                     in_flight.store(false, Ordering::Release);
                 } else {
+                    #[cfg(mio_supported)]
+                    if let Some(deferred) = &mut self.deferred_reads {
+                        deferred.push(MessageFragment::ActiveReadReady { stream_handle, in_flight });
+                        return;
+                    }
                     handle_active_read_on_worker(self, stream_handle, &in_flight);
                 }
             }
@@ -4272,7 +4307,7 @@ mod tests {
         let (handle, socket, _peer) = socket_pair();
         let mut guard = entry.lock_for_runtime();
         let proc = &mut *guard;
-        let mut receiver = InboxReceiver { heap: &mut proc.heap, mailbox: &mut proc.mailbox, exited: false, pid: proc.id, bounded: false, to_inbox: queue_for_owner };
+        let mut receiver = InboxReceiver { heap: &mut proc.heap, mailbox: &mut proc.mailbox, exited: false, pid: proc.id, bounded: false, to_inbox: queue_for_owner, deferred_reads: None };
         publish_on_worker(
             &mut receiver,
             &socket,
@@ -4352,7 +4387,7 @@ mod tests {
         let pass = |guard: &mut crate::process::RuntimeProcessGuard<'_>| {
             let proc = &mut **guard;
             if bounded {
-                expose_inbox_prefix_with(&entry, proc.id, &mut proc.heap, &mut proc.mailbox, queue_for_owner);
+                expose_inbox_prefix_with(&entry, proc.id, &mut proc.heap, &mut proc.mailbox, queue_for_owner, false);
             } else {
                 drain_inbox_with(&entry, proc, queue_for_owner);
             }

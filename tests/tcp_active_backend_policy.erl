@@ -64,9 +64,11 @@ a_former_owner_reads_once_behind_its_own_counted_messages(Socket, Peer) ->
     Holder = spawn_link(fun() -> receive stop -> ok end end),
     ok = gen_tcp:controlling_process(Socket, Holder),
     ok = inet:setopts(Socket, [{active, once}]),
-    receive {tcp, Socket, <<"a\n">>} -> ok after 0 -> erlang:error(first_line_not_visible) end,
-    receive {tcp_passive, Socket} -> ok after 0 -> erlang:error(notice_not_visible) end,
-    receive {tcp, Socket, <<"b\n">>} -> ok after 0 -> erlang:error(one_shot_line_not_visible) end,
+    %% Each receive takes the oldest message, so the order itself is checked.
+    First = receive A -> A after 0 -> none end,
+    Second = receive B -> B after 0 -> none end,
+    Third = receive C -> C after 0 -> none end,
+    [{tcp, Socket, <<"a\n">>}, {tcp_passive, Socket}, {tcp, Socket, <<"b\n">>}] = [First, Second, Third],
     Holder ! stop,
     ok.
 
