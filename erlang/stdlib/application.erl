@@ -1,9 +1,11 @@
 %% Application management for a single-node native program.
 %%
-%% A native program has no .app files or code path. An application's
-%% specification is registered with load({application, App, Keys}); an
-%% application started without one runs the conventional App_app callback
-%% module. Environment values live in a table owned by a small controller
+%% A native program has no .app files or code path. The build registers the
+%% specification of every application it compiles (nera_app_specs:specs/0),
+%% and load({application, App, Keys}) registers more. An application started
+%% without a specification runs the conventional App_app callback module; one
+%% whose specification has no mod key is a library application, with no
+%% process. Environment values live in a table owned by a small controller
 %% process that starts on first use.
 %%
 %% The application a process belongs to is the one whose top supervisor is
@@ -29,22 +31,31 @@ load(Application) -> load(Application, []).
 
 load({application, App, Keys}, _Distributed) when is_atom(App), is_list(Keys) ->
     ensure_table(),
-    case ets:member(?TABLE, {spec, App}) of
+    case ets:member(?TABLE, {spec, App}) andalso not ets:member(?TABLE, {registered, App}) of
         true -> {error, {already_loaded, App}};
         false ->
-            ets:insert(?TABLE, {{spec, App}, Keys}),
-            %% Values set before the application loaded win over its defaults.
-            [ets:insert_new(?TABLE, {{env, App, K}, V}) || {K, V} <- proplists:get_value(env, Keys, [])],
-            ok
+            %% A hand-written specification replaces the one the build registered.
+            ets:delete(?TABLE, {registered, App}),
+            register_spec(App, Keys)
     end;
 load({application, _, _}, _) -> {error, badarg};
 load(App, _) when is_atom(App) ->
     ensure_table(),
     case ets:member(?TABLE, {spec, App}) of
-        true -> {error, {already_loaded, App}};
+        true ->
+            case ets:member(?TABLE, {registered, App}) of
+                true -> ets:delete(?TABLE, {registered, App}), ok;
+                false -> {error, {already_loaded, App}}
+            end;
         false -> {error, {"no such file or directory", atom_to_list(App) ++ ".app"}}
     end;
 load(_, _) -> {error, badarg}.
+
+register_spec(App, Keys) ->
+    ets:insert(?TABLE, {{spec, App}, Keys}),
+    %% Values set before the application loaded win over its defaults.
+    [ets:insert_new(?TABLE, {{env, App, K}, V}) || {K, V} <- proplists:get_value(env, Keys, [])],
+    ok.
 
 unload(App) when is_atom(App) ->
     ensure_table(),
@@ -55,6 +66,7 @@ unload(App) when is_atom(App) ->
                 false -> {error, {not_loaded, App}};
                 true ->
                     ets:delete(?TABLE, {spec, App}),
+                    ets:delete(?TABLE, {registered, App}),
                     [ets:delete(?TABLE, K) || {K = {env, A, _}, _} <- ets:tab2list(?TABLE), A =:= App],
                     ok
             end
@@ -82,15 +94,23 @@ start_app(App, _Type) ->
     case missing_dependency(Keys) of
         {ok, Dep} -> {error, {not_started, Dep}};
         none ->
-            {Mod, Args} = case proplists:get_value(mod, Keys) of
-                {M, A} -> {M, A};
-                undefined -> {app_module(App), []}
-            end,
-            case erlang:module_loaded(Mod) of
-                true -> run_start(App, Mod, Args);
-                false -> {error, {"no such file or directory", atom_to_list(App) ++ ".app"}}
+            case {proplists:get_value(mod, Keys), ets:member(?TABLE, {spec, App})} of
+                {{Mod, Args}, _} -> start_module(App, Mod, Args);
+                %% A loaded specification without mod is a library application.
+                {undefined, true} -> library_started(App);
+                {undefined, false} -> start_module(App, app_module(App), [])
             end
     end.
+
+start_module(App, Mod, Args) ->
+    case erlang:module_loaded(Mod) of
+        true -> run_start(App, Mod, Args);
+        false -> {error, {"no such file or directory", atom_to_list(App) ++ ".app"}}
+    end.
+
+library_started(App) ->
+    ets:insert(?TABLE, {{running, App}, {undefined, undefined, []}}),
+    ok.
 
 run_start(App, Mod, Args) ->
             Previous = erlang:put('$nera_application', App),
@@ -128,6 +148,9 @@ stop(App) when is_atom(App) ->
         false ->
             case ets:lookup(?TABLE, {running, App}) of
                 [] -> {error, {not_started, App}};
+                [{_, {undefined, undefined, _}}] ->
+                    ets:delete(?TABLE, {running, App}),
+                    ok;
                 [{_, {Mod, Pid, State}}] ->
                     ets:delete(?TABLE, {running, App}),
                     ets:delete(?TABLE, {pid, Pid}),
@@ -189,7 +212,12 @@ app_module(App) -> list_to_atom(atom_to_list(App) ++ "_app").
 is_builtin_app(sasl) -> true;
 is_builtin_app(kernel) -> true;
 is_builtin_app(stdlib) -> true;
+%% ssl, public_key and asn1 count as present, as crypto does, until the TLS
+%% stack lands.
 is_builtin_app(crypto) -> true;
+is_builtin_app(ssl) -> true;
+is_builtin_app(public_key) -> true;
+is_builtin_app(asn1) -> true;
 is_builtin_app(_) -> false.
 
 %%% Environment
@@ -375,10 +403,26 @@ start_controller() ->
 controller(Caller, Ref) ->
     try
         ets:new(?TABLE, [named_table, public, set]),
+        register_built_specs(),
         Caller ! {Ref, ready}
     catch error:badarg -> exit(already_started)
     end,
     controller_loop().
+
+%% Specifications of the applications the build compiled.
+register_built_specs() ->
+    case erlang:module_loaded(nera_app_specs) of
+        true ->
+            lists:foreach(fun({application, App, Keys}) when is_atom(App), is_list(Keys) ->
+                                  case ets:member(?TABLE, {spec, App}) of
+                                      true -> ok;
+                                      false -> ets:insert(?TABLE, {{registered, App}, true}),
+                                               register_spec(App, Keys)
+                                  end;
+                             (_) -> ok
+                          end, erlang:apply(nera_app_specs, specs, []));
+        false -> ok
+    end.
 
 controller_loop() ->
     receive _ -> controller_loop() end.

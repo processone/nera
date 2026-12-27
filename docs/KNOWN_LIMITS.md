@@ -81,10 +81,16 @@ platform and scope.
   `connect/4` caps each attempt by its deadline, but a name lookup under way at the deadline finishes in the background.
 - **`proc_lib`:** `spawn/2`, `hibernate/3`, `init_fail/2` and `set_label/1` are
   missing.
-- **`application`:** besides `get_env/1`, `get_all_env/1`, `get_key/2`,
+- **`application`:** `nera build` registers the specification of each
+  application it compiles (`src/*.app.src`, else `ebin/*.app`, for the project
+  and each `--deps-dir` application); `{vsn, git}` and similar values are kept
+  as written and `modules` is not filled in. Besides `get_env/1`, `get_all_env/1`, `get_key/2`,
   `set_env/3`, `load/1`, `loaded_applications/0` and `which_applications/0,1` are
   missing.
-- **`ssl` / TLS:** not implemented.
+- **`ssl` / TLS:** not implemented. `ssl`, `public_key` and `asn1` count as
+  started applications, as `crypto` does, so `application:ensure_all_started/1`
+  passes for libraries such as Ranch that list `ssl`; calling the `ssl` module
+  fails until tier E lands.
 - **Distributed Erlang** (`net_kernel`, `node/0`, remote spawn, `rpc`): not
   implemented. Nera runs single-node programs.
 - **Hot code upgrade and code loading:** not supported. Every module is linked
@@ -103,19 +109,21 @@ platform and scope.
   missing.
 - **`proc_lib`:** `start_link/3,5` reports a child dying before `init_ack`,
   and `start_link/5` honors finite timeouts, but still ignores spawn options.
-- **`application`:** there are no `.app` files. An application is described by
-  `application:load({application, App, Keys})` or found through its `App_app`
-  callback module. `stop/1` calls the callback's `stop/1` but does not shut
-  down the supervision tree.
+- **`application`:** a native program reads no `.app` file at run time. An
+  application is described by the specification the build registered, by
+  `application:load({application, App, Keys})`, which replaces it, or is found
+  through its `App_app` callback module. A loaded specification without `mod`
+  is a library application. `stop/1` calls the callback's `stop/1` but does not
+  shut down the supervision tree.
 - **`re`:** runs on a Rust engine that has lookaround and backreferences but
   not all of PCRE. `$` without `multiline` matches only at the very end, and
   newline, `bsr` and match-limit options are ignored. Compiled patterns are
   `{re_pattern, ...}` tuples holding the source, not PCRE bytecode.
-- **ETS:** `ets:match/2` and `ets:select/2` support a restricted, guard-free
-  match specification subset; `ets:match_object/2`, `match_delete/2`,
-  `select_count/2` and `match_spec_run/2` accept the full guard syntax but
-  scan a snapshot, and `ets:take/2`, `delete_object/2` and `update_counter/4`
-  with a default are not atomic. `ets:fun2ms/1`, `setopts/2`,
+- **ETS:** `ets:match/2`, `select/2`, `select_delete/2`, `match_object/2`,
+  `match_delete/2`, `select_count/2` and `match_spec_run/2` accept nested
+  patterns and the full guard syntax. Flat heads without guards run natively;
+  the rest scan a snapshot, and `ets:take/2`, `delete_object/2` and
+  `update_counter/4` with a default are not atomic. `ets:fun2ms/1`, `setopts/2`,
   `select_replace/2` and `tab2file/2`, `file2tab/1` are missing. OTP access modes such as `private` are not
   enforced. `ets:new/2` without `named_table` returns an integer where BEAM
   returns a reference.

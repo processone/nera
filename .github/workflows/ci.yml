@@ -279,6 +279,10 @@ jobs:
         if: matrix.part == 1
         run: python3 scripts/test-test-storage.py
 
+      - name: Application specs registered by the build
+        if: matrix.part == 1
+        run: python3 scripts/test-app-specs.py
+
   cowlib:
     name: Cowlib (Linux x86_64)
     needs: [changes, build]
