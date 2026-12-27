@@ -99,6 +99,26 @@ pub fn unescape(text: &str) -> String {
     out
 }
 
+/// The value of a triple-quoted string token (EEP 64): the lines between the
+/// opening line and the closing one, without the closing line's indentation
+/// and without the last line break. Nothing is unescaped, and a line break
+/// is `\n` whichever way the source wrote it. The lexer has already checked
+/// that the token is well formed.
+pub fn triple_quoted(token: &str) -> String {
+    let quotes = token.len() - token.trim_start_matches('"').len();
+    let body = &token[quotes..token.len() - quotes];
+    let Some((_, body)) = body.split_once('\n') else { return String::new() };
+    let mut lines: Vec<&str> = body.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
+    let closing = lines.pop().unwrap_or("");
+    let indent_len = closing.len() - closing.trim_start_matches([' ', '\t']).len();
+    let indent = &closing[..indent_len];
+    lines
+        .iter()
+        .map(|line| line.strip_prefix(indent).unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Write `text` as the inside of a string, quoted atom or character literal,
 /// as OTP's `io_lib:write_string/2` and `io_lib:write_char/1` write it: a
 /// named escape for each control character that has one (`\n`, `\t`, `\r`,
@@ -135,6 +155,22 @@ pub fn escape_literal(text: &str, delimiter: Option<char>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// OTP 29 `erl_scan:string/1` readings of triple-quoted strings.
+    #[test]
+    fn triple_quoted_strings_read_as_erl_scan() {
+        for (token, expected) in [
+            ("\"\"\"\n  a\n    b \\n \"q\"\n  \"\"\"", "a\n  b \\n \"q\""),
+            ("\"\"\"  \n  a\n\n  b\n  \"\"\"", "a\n\nb"),
+            ("\"\"\"\n\"\"\"", ""),
+            ("\"\"\"\n  a  \n  \"\"\"", "a  "),
+            ("\"\"\"\r\n  a\r\n  \"\"\"", "a"),
+            ("\"\"\"\"\n  a \"\"\" b\n  \"\"\"\"", "a \"\"\" b"),
+            ("\"\"\"\n\ta\n\t\"\"\"", "a"),
+        ] {
+            assert_eq!(triple_quoted(token), expected, "{token:?}");
+        }
+    }
 
     /// OTP 29 `erl_scan:string/1` readings of the hexadecimal, control,
     /// delete and unknown escapes, and of a backslash before a newline.

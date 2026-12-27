@@ -63,7 +63,8 @@ and known differences from BEAM.
 | maybe expression (OTP 25+)                  | ✅      | `?=` cond match, else clauses, bare `catch Expr` at the start of the body |
 | Map comprehensions (OTP 26+)                | ✅      | `#{K => V \|\| ...}` and `K := V <- Map` generators, relaxed and strict (`<:-`); expanded to `maps:from_list/1` over `maps:to_list/1` pairs |
 | record_info/2, is_record/2,3                | ✅      | Literal record name and kind, local or `erlang:is_record`; expanded from the record definition, as `erl_expand_records` does |
-| Sigils / triple-quoted strings (OTP 27+)    | ❌      |                               |
+| Triple-quoted strings (OTP 27+)             | ✅      | EEP 64: verbatim, closing line's indentation removed, as `erl_scan` |
+| Sigils (OTP 27+)                            | ❌      |                               |
 
 ## Control Flow
 
@@ -962,7 +963,8 @@ fun also reports the BIF and actual arguments first, including built-ins such as
 | Feature                    | Status | Notes                                     |
 |----------------------------|--------|-------------------------------------------|
 | --src directory scanning   | ✅      | Recursive .erl discovery                  |
-| -I / --include paths       | ✅      | Repeatable include dirs                   |
+| -I / --include paths       | ✅      | Repeatable; own app's include/ comes first |
+| -D NAME[=VALUE] defines    | ✅      | Repeatable; also `defines` in nera.toml   |
 | --deps-dir (OTP apps)      | ✅      | rebar3 dependency scanning                |
 | nera init                  | ✅      | Initialize project in current directory   |
 | nera deps get              | ✅      | Fetch hex.pm, git, and path dependencies  |

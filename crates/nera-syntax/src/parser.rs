@@ -4,7 +4,7 @@ use string_interner::{DefaultStringInterner, DefaultSymbol, Symbol};
 
 use crate::ast::*;
 use crate::error::ParseError;
-use crate::escape::unescape;
+use crate::escape::{triple_quoted, unescape};
 use crate::lexer::Lexer;
 use crate::span::Span;
 use crate::token::Token;
@@ -1683,16 +1683,12 @@ impl<'src> Parser<'src> {
             }
 
             // ── String literal (with implicit concatenation) ──
-            Token::String => {
-                let raw = self.slice_at(self.pos);
-                let content = &raw[1..raw.len() - 1];
-                let mut s = unescape(content);
+            Token::String | Token::TripleString => {
+                let mut s = self.string_token_value();
                 self.advance();
                 // Adjacent string literals are concatenated (Erlang standard)
-                while self.check(&Token::String) {
-                    let raw = self.slice_at(self.pos);
-                    let next = &raw[1..raw.len() - 1];
-                    s.push_str(&unescape(next));
+                while self.check(&Token::String) || self.check(&Token::TripleString) {
+                    s.push_str(&self.string_token_value());
                     self.advance();
                 }
                 let full_span = span.merge(self.prev_span());
@@ -2010,7 +2006,7 @@ impl<'src> Parser<'src> {
                     // Check if the token after 'maybe' can start a maybe body expression
                     matches!(next,
                         Token::Integer(_) | Token::BigInteger(_) | Token::Float(_) | Token::Atom | Token::QuotedAtom
-                        | Token::Variable | Token::String | Token::KwTrue | Token::KwFalse
+                        | Token::Variable | Token::String | Token::TripleString | Token::KwTrue | Token::KwFalse
                         | Token::KwCase | Token::KwIf | Token::KwReceive | Token::KwNot
                         | Token::KwBnot | Token::KwCatch | Token::KwFun | Token::KwModule
                         | Token::KwExport | Token::KwImport | Token::KwThrow | Token::KwBegin | Token::KwMaybe
@@ -2263,6 +2259,7 @@ impl<'src> Parser<'src> {
                 | Token::QuotedAtom
                 | Token::Variable
                 | Token::String
+                | Token::TripleString
                 | Token::KwTrue
                 | Token::KwFalse
                 | Token::KwCase
@@ -2512,15 +2509,12 @@ impl<'src> Parser<'src> {
                     }),
                 }
             }
-            Token::String => {
-                let raw = self.slice_at(self.pos);
-                let mut content = unescape(&raw[1..raw.len() - 1]);
+            Token::String | Token::TripleString => {
+                let mut content = self.string_token_value();
                 self.advance();
                 // Adjacent string literals are concatenated (Erlang standard)
-                while self.check(&Token::String) {
-                    let raw = self.slice_at(self.pos);
-                    let next = &raw[1..raw.len() - 1];
-                    content.push_str(&unescape(next));
+                while self.check(&Token::String) || self.check(&Token::TripleString) {
+                    content.push_str(&self.string_token_value());
                     self.advance();
                 }
                 let str_span = span.merge(self.prev_span());
@@ -2710,6 +2704,7 @@ impl<'src> Parser<'src> {
                 | Token::Atom
                 | Token::QuotedAtom
                 | Token::String
+                | Token::TripleString
                 | Token::KwTrue
                 | Token::KwFalse
                 | Token::KwThrow
@@ -3906,6 +3901,16 @@ impl<'src> Parser<'src> {
                 };
                 format!("{} '{}'", desc, spelling)
             }
+        }
+    }
+
+    /// The text of the string token at the current position.
+    fn string_token_value(&self) -> String {
+        let raw = self.slice_at(self.pos);
+        if self.check(&Token::TripleString) {
+            triple_quoted(raw)
+        } else {
+            unescape(&raw[1..raw.len() - 1])
         }
     }
 
