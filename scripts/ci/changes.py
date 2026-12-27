@@ -14,7 +14,7 @@ Rules, first match wins:
   * Documentation and sample trees start no job, nor do the release target
     file and its workflow. Every tracked .erl change also starts Windows,
     because its Rust formatter tests read every tracked .erl file.
-  * Runtime crate, Cargo manifest, lock and toolchain changes also start
+  * Runtime crate, workspace Cargo.toml, lock and toolchain changes also start
     `fallback`, a step of the Linux Rust job that lints nera-runtime with the
     blocking TCP fallback selected; no shipping build compiles that fallback.
   * A file that no rule names starts every job, so a new kind of file is

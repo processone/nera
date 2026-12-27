@@ -245,7 +245,7 @@ pull request changes need them:
    **Packaging trial** (Linux x86_64, publishes nothing) build on their own.
    On Linux, **Rust checks** also lint `nera-runtime` with
    `NERA_RUNTIME_TCP_FALLBACK=1` when the change map selects `fallback`: for
-   changes to the runtime crate, a Cargo manifest, the lock or the toolchain.
+   changes to the runtime crate, the workspace `Cargo.toml`, the lock or the toolchain.
    Linux and macOS build the Mio reactor and Windows builds Winsock, so no other
    job compiles the blocking TCP fallback.
 4. **CI result** always runs last and fails if any started job failed. Jobs the
