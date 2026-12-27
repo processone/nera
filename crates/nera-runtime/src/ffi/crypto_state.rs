@@ -54,6 +54,8 @@ unsafe impl ReferenceResource for CryptoState {
 
 impl CryptoState {
     fn wipe_secrets(&mut self) {
+        #[cfg(test)]
+        WIPES.with(|count| count.set(count.get() + 1));
         wipe(&mut self.key);
         let inner = self.inner.get_mut().unwrap_or_else(|e| e.into_inner());
         wipe(&mut inner.block);
@@ -75,6 +77,12 @@ fn wipe(bytes: &mut [u8]) {
         unsafe { std::ptr::write_volatile(byte, 0) };
     }
     std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Destructor runs of `wipe_secrets` on this thread, for the Drop test.
+    static WIPES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl CryptoState {
@@ -361,6 +369,7 @@ mod tests {
         // SAFETY: the receiver heap owns the copied descriptor.
         let resource = unsafe { owned_from_term::<CryptoState>(copy) }.unwrap();
         assert_eq!(resource.update(&PLAIN).unwrap(), CTR_CIPHER);
+        drop(resource);
         drop(receiver);
         assert!(weak.upgrade().is_none(), "the last heap released the state");
     }
@@ -400,39 +409,50 @@ mod tests {
         assert!(weak.upgrade().is_none());
     }
 
-    /// A snapshot read zero-copy from an ETS row is traced by a major GC that
-    /// must keep its handle and its binary backing apart: both need a
-    /// process-owned retention afterwards, and neither may be built from the
-    /// other's pointer.
+    /// A row read by `ets_lookup` borrows the table's storage; a major GC must
+    /// then keep the handle and the binary backing apart, retain each for the
+    /// reader after the table is gone, and release them with the reader's last
+    /// root.
     #[test]
-    fn major_gc_over_a_borrowed_snapshot_retains_a_handle_and_a_binary_separately() {
+    fn a_looked_up_row_keeps_its_handle_and_binary_after_the_table_is_deleted() {
+        let name = crate::atom_table::global_atom_table().intern("crypto_state_lookup_row");
+        let table_id = crate::ets::ets_new(
+            name,
+            &[("set".into(), ErlTerm::nil())],
+            crate::process::ProcessId::new(0),
+        )
+        .unwrap();
+        let table = ErlTerm::small_int(table_id as i64);
         let mut source = crate::heap::ProcessHeap::new();
         let (handle, weak) = handle(&mut source);
         let big = source.alloc_binary_auto(&[7u8; 200]);
-        let row = source.alloc_tuple(&[handle, big]);
-        let mut pool = crate::ets_pool::EtsRegionPool::new();
-        // SAFETY: row is a live root on `source`.
-        let words = unsafe { crate::ets::count_heap_words(row) };
-        let mut compact = crate::ets::CompactHeap::from_pool(Some(pool.alloc(words)));
-        // SAFETY: as above.
-        let stored = unsafe { crate::ets::deep_copy_into_compact(row, &mut compact) };
-        let range = compact.test_range();
-        let bytes = range.end - range.start;
-        let compact = Arc::new(compact);
-        drop(source);
-
+        let row = source.alloc_tuple(&[ErlTerm::small_int(1), handle, big]);
         let mut reader = crate::heap::ProcessHeap::new();
-        reader.retain_borrowed_heap(compact.clone(), range, bytes);
-        let mut roots = [stored.with_external_bit()];
-        // SAFETY: the borrowed snapshot stays retained across the collection.
-        unsafe { reader.collect_full(&mut roots) };
-        drop(compact);
-        assert!(weak.upgrade().is_some(), "the reader owns the handle once the table is gone");
+        // SAFETY: row and the key are live on their heaps for these calls.
+        let mut found = unsafe {
+            crate::ets::ets_insert(table, row).unwrap();
+            crate::ets::ets_lookup(table, ErlTerm::small_int(1), &mut reader)
+        };
+        assert!(crate::ets::ets_delete_table(table));
+        drop(source);
+        assert!(weak.upgrade().is_some(), "the row's snapshot still holds the handle");
+
+        // SAFETY: found is the only root; the borrowed snapshot is retained.
+        unsafe { reader.collect_full(std::slice::from_mut(&mut found)) };
         assert_eq!(reader.resource_count(), 1);
         assert_eq!(reader.refc_binary_count(), 1);
-        // SAFETY: roots[0] was rewritten by the collection.
+        // SAFETY: the collection rewrote `found` into the reader's own heap.
+        unsafe {
+            let tuple = (*found.as_cons_ptr().unwrap()).head.as_boxed_ptr().unwrap();
+            let state = owned_from_term::<CryptoState>(ErlTerm(*tuple.add(2))).unwrap();
+            assert_eq!(state.update(&PLAIN).unwrap(), CTR_CIPHER, "the recovered state is usable");
+            drop(state);
+            let bytes = ErlTerm(*tuple.add(3)).binary_bytes_any().unwrap();
+            assert_eq!(bytes, &[7u8; 200][..]);
+        }
+        // SAFETY: no roots remain.
         unsafe { reader.collect_full(&mut []) };
-        assert!(weak.upgrade().is_none());
+        assert!(weak.upgrade().is_none(), "the last root released the state");
         assert_eq!(reader.resource_count(), 0);
         assert_eq!(reader.refc_binary_count(), 0);
     }
@@ -471,12 +491,11 @@ mod tests {
     }
 
     #[test]
-    fn drop_zeroes_the_key_and_buffered_bytes() {
+    fn wipe_secrets_zeroes_the_key_and_buffered_bytes() {
         let state = CryptoState::new(Mode::Cbc, &KEY, &CTR_IV, true, 0);
         state.update(&PLAIN[..5]).unwrap();
         let mut state = std::mem::ManuallyDrop::new(state);
         assert!(state.key.iter().any(|b| *b != 0));
-        // Wipe without freeing so the buffers can still be read.
         state.wipe_secrets();
         assert!(state.key.iter().all(|b| *b == 0));
         let inner = state.inner.get_mut().unwrap();
@@ -484,5 +503,18 @@ mod tests {
         assert!(inner.pending.iter().all(|b| *b == 0));
         // SAFETY: dropped exactly once here.
         unsafe { std::mem::ManuallyDrop::drop(&mut state) };
+    }
+
+    /// Dropping the last owner runs the destructor, which wipes and forgets
+    /// the id; a heap that merely goes out of scope reaches it the same way.
+    #[test]
+    fn dropping_the_last_owner_wipes_and_forgets_the_state() {
+        let before = WIPES.with(|count| count.get());
+        let state = CryptoState::create(Mode::Ctr, &KEY, &CTR_IV, true);
+        let id = state.owned_id();
+        assert!(resource::owner_by_id(id).is_some());
+        drop(state);
+        assert_eq!(WIPES.with(|count| count.get()), before + 1);
+        assert!(resource::owner_by_id(id).is_none());
     }
 }

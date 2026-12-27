@@ -246,6 +246,15 @@ key_form_matrix() ->
     %% eddh reports from evp.c; line 170 is OTP 29.1.3's.
     {badarg, {"evp.c", 170}, "Binary expected"} =
         catch_error(fun() -> crypto:compute_key(eddh, [XPub], XPriv, x25519) end),
+    %% x25519 agreement (also reached through ecdh) checks the private key first.
+    {badarg, {"evp.c", 160}, "Not a valid raw private key"} =
+        catch_error(fun() -> crypto:compute_key(ecdh, XPub, <<1>>, x25519) end),
+    {badarg, {"evp.c", 157}, "Binary expected"} =
+        catch_error(fun() -> crypto:compute_key(eddh, [XPub], [XPriv], x25519) end),
+    {badarg, {"evp.c", 173}, "Not a raw public peer key"} =
+        catch_error(fun() -> crypto:compute_key(eddh, <<1>>, XPriv, x25519) end),
+    {badarg, {"pkey.c", 712}, "Couldn't get EDDSA public key"} =
+        catch_error(fun() -> crypto:verify(eddsa, none, <<"m">>, Sig, [<<1>>, ed25519]) end),
     ok = Refused("pkey.c", "Couldn't get ECDSA public key",
                  fun() -> crypto:verify(ecdsa, sha256, <<"m">>, <<>>, [[EPub], secp256r1]) end),
     ok = Refused("pkey.c", "Couldn't get ECDSA private key",

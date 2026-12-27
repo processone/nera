@@ -1097,9 +1097,12 @@ pub unsafe extern "C" fn nera_rt_demonitor_2(
 ) -> u64 {
     use crate::atom_table::{ATOM_FALSE, ATOM_TRUE};
 
-    let Some(ref_id) = monitor_ref_id(ErlTerm(ref_term)) else {
+    let reference = ErlTerm(ref_term);
+    if !reference.is_reference() {
         return raise_badarg(ctx);
-    };
+    }
+    // A resource reference is never a monitor: its payload is another domain.
+    let ref_id = ordinary_reference_id(reference).unwrap_or(NO_MONITOR);
     let (mut flush, mut info) = (false, false);
     let mut tail = ErlTerm(options);
     if !tail.is_nil() {
@@ -1139,7 +1142,7 @@ pub unsafe extern "C" fn nera_rt_demonitor_2(
             let header = BoxedHeader(*ptr);
             header.subtype() == BOXED_TUPLE
                 && header.arity() == 5
-                && monitor_ref_id(ErlTerm(*ptr.add(2))) == Some(ref_id)
+                && ordinary_reference_id(ErlTerm(*ptr.add(2))) == Some(ref_id)
         });
     }
     ErlTerm::atom(if info && !removed { ATOM_FALSE } else { ATOM_TRUE }).0
@@ -1148,19 +1151,17 @@ pub unsafe extern "C" fn nera_rt_demonitor_2(
 /// `demonitor(Ref)` — remove a monitor.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_demonitor(ctx: *mut ProcessContext, ref_term: u64) -> u64 {
-    let Some(ref_id) = monitor_ref_id(ErlTerm(ref_term)) else {
+    let reference = ErlTerm(ref_term);
+    if !reference.is_reference() {
         return raise_badarg(ctx);
-    };
+    }
+    let ref_id = ordinary_reference_id(reference).unwrap_or(NO_MONITOR);
     remove_monitor(ctx, ref_id);
     ErlTerm::atom(crate::atom_table::ATOM_TRUE).0
 }
 
-/// # Safety
-/// Boxed storage reachable from `term` must be live and unmoved for this read.
-unsafe fn monitor_ref_id(term: ErlTerm) -> Option<crate::process::MonitorRef> {
-    let ptr = term.as_boxed_ptr()?;
-    (BoxedHeader(*ptr).subtype() == BOXED_REFERENCE).then(|| *ptr.add(REFERENCE_ID_WORD_INDEX))
-}
+/// The monitor id no real monitor has, for a reference that is not an ordinary one.
+const NO_MONITOR: crate::process::MonitorRef = crate::process::MonitorRef::MAX;
 
 /// # Safety
 /// `ctx` must own the caller's live OTP state and meet the scheduler accessor's

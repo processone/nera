@@ -247,7 +247,7 @@ Maintainers with OTP 29.0.4 installed can verify the catalogue with
 | crypto:crypto_one_time/4,5, crypto_init/4, crypto_update/2 | ✅ | AES 128, 192, 256 in CBC, CTR, CFB128 (one-shot only) and ECB; padding none, pkcs_padding or zero (streaming: none only) |
 | crypto:crypto_one_time_aead/6,7 | ✅ | AES-GCM and ChaCha20-Poly1305, tags of 1 to 16 bytes (ChaCha20-Poly1305 takes 16 only); GCM needs a 12-byte IV |
 | crypto:generate_key/2,3, compute_key/4 | ✅ | ecdh on secp256r1, secp384r1, secp521r1 and x25519, eddh x25519, eddsa ed25519, rsa 2048, 3072 or 4096 bits with exponent 65537 |
-| crypto:sign/4,5, verify/5,6 | ✅ | ecdsa (SHA-224/256/384/512 on each curve), eddsa (ed25519), rsa PKCS#1 v1.5 and PSS (PSS needs an explicit `rsa_pss_saltlen` of -1 or 0 and up; the default and -2 raise notsup); ecdsa and eddsa take no options; `{digest, D}` messages raise notsup |
+| crypto:sign/4,5, verify/5,6 | ✅ | ecdsa (SHA-224/256/384/512 on each curve), eddsa (ed25519), rsa PKCS#1 v1.5 and PSS (PSS needs an explicit `rsa_pss_saltlen` of -1 (digest length) or a length up to 65535 that the key and digest leave room for; the default and -2 raise notsup); ecdsa and eddsa take no options; `{digest, D}` messages raise notsup |
 | list_to_bitstring/1 | ✅      | Bytes and bitstrings, nested lists and bitstring tails, packed bit by bit; direct, apply and fun calls |
 | os:getenv/1        | ✅      | Character-list names (including nested lists), Unicode environment values; no getenv/0 or mutation APIs |
 | binary_to_list/1    | ✅      |                       |

@@ -2,8 +2,8 @@
 %% Where Nera's crypto deliberately differs from OTP 29, as the captain chose
 %% when reviewing the crypto change: aws-lc-rs cannot detect an RSA-PSS salt
 %% length, produce an MGF1 digest other than the signing digest, or run X448.
-%% These cases raise notsup here and succeed on OTP, so this file is not run
-%% on a BEAM.
+%% These cases raise notsup here where OTP signs, verifies or (for X448 with
+%% X448 keys) agrees a key, so this file is not run on a BEAM.
 -module(crypto_nera_limits).
 -export([test/0]).
 

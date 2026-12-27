@@ -132,6 +132,11 @@ test() ->
                 fun() -> crypto:crypto_one_time_aead(aes_256_gcm, GKey, GIV, GPt, GAad, 16, true) end),
     ok = bad_at("aead.c", 222, "Not aead cipher",
                 fun() -> crypto:crypto_one_time_aead(aes_128_cbc, GKey, GIV, GPt, GAad, 16, true) end),
+    ok = bad_at("aead.c", 215, "binary too long",
+                fun() -> crypto:crypto_one_time_aead(aes_128_gcm, GKey, GIV, GPt, GAad, 16#80000000, true) end),
+    %% A tag OpenSSL cannot set fails the open; it is not an exception.
+    error = crypto:crypto_one_time_aead(aes_128_gcm, GKey, GIV, GCt, GAad, <<>>, false),
+    error = crypto:crypto_one_time_aead(aes_128_gcm, GKey, GIV, GCt, GAad, <<GTag/binary, 0>>, false),
     ok = bad_at("aead.c", 281, "Bad IV length",
                 fun() -> crypto:crypto_one_time_aead(chacha20_poly1305, <<0:256>>, <<0:96, 1>>, GPt, GAad, 16, true) end),
 

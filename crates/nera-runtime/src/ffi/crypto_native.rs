@@ -119,6 +119,11 @@ fn dispatch(op: &str, a: &[Arg]) -> Result<Out, Out> {
             Bin(key.sign(bin(a, 0)?).as_ref().to_vec())
         }
         "eddsa_verify" => {
+            // OTP refuses a public key that is not a raw 32-byte point instead
+            // of reporting a failed verification.
+            if bin(a, 2)?.len() != 32 {
+                return Err(Fail("Couldn't get EDDSA public key"));
+            }
             let key = UnparsedPublicKey::new(&signature::ED25519, bin(a, 2)?);
             Bool(key.verify(bin(a, 0)?, bin(a, 1)?).is_ok())
         }
@@ -210,6 +215,16 @@ fn mac_len(digest: &str) -> Option<usize> {
     })
 }
 
+/// OTP 29.1.3's INT_MAX limits on both counts and both byte strings.
+fn pbkdf2_limits(iter: i64, len: i64, pass_len: usize, salt_len: usize) -> Result<(), Out> {
+    let max = i64::from(i32::MAX);
+    let too_long = |n: usize| i64::try_from(n).map_or(true, |n| n > max);
+    if iter > max || len > max || too_long(pass_len) || too_long(salt_len) {
+        return Err(Fail("Must be <= INT_MAX"));
+    }
+    Ok(())
+}
+
 /// RFC 8018 section 5.2 over [`Keyed`], so every HMAC digest OTP accepts works.
 /// Both counts are the caller's: like OTP 29.1.3 they are limited to INT_MAX, and
 /// the output is reserved fallibly, before any work starts.
@@ -218,9 +233,7 @@ fn pbkdf2(digest: &str, pass: &[u8], salt: &[u8], iter: i64, len: i64) -> Result
     if iter < 1 || len < 1 {
         return Err(Fail("Must be > 0"));
     }
-    if iter > i64::from(i32::MAX) || len > i64::from(i32::MAX) {
-        return Err(Fail("Must be <= INT_MAX"));
-    }
+    pbkdf2_limits(iter, len, pass.len(), salt.len())?;
     // At most INT_MAX / hlen blocks, so the u32 block counter cannot overflow.
     let len = len as usize;
     let mut out = Vec::new();
@@ -389,6 +402,10 @@ fn aead_op(
             .seal_in_place_separate_tag(nonce()?, Aad::from(aad), &mut buf)
             .map_err(|_| Fail("Cipher operation failed"))?;
         return Ok(Bins(vec![buf, full.as_ref()[..tag_len as usize].to_vec()]));
+    }
+    if cipher == "aes_gcm" && (tag.is_empty() || tag.len() > 16) {
+        // OpenSSL cannot set such a tag, which OTP reports as a failed open.
+        return Ok(ErrorAtom);
     }
     if tag.is_empty() || tag.len() > 16 {
         return Err(Fail("Bad tag"));
@@ -778,16 +795,19 @@ mod tests {
         }
     }
 
-    /// OTP 29.1.3 refuses counts above INT_MAX before it allocates. The control
-    /// uses values whose allocation or derivation would not finish if the guard
-    /// failed; with the guard it returns at once.
+    /// OTP 29.1.3 refuses counts and sizes above INT_MAX before it allocates.
+    /// The control calls the limit check alone, so a regression cannot reach
+    /// an allocation or a derivation.
     #[test]
-    fn pbkdf2_refuses_counts_above_int_max_before_working() {
-        let over = i64::from(i32::MAX) + 1;
-        for (iter, len) in [(1, over), (1, 1 << 40), (over, 20), (1 << 40, 1 << 40)] {
-            let got = call("pbkdf2", &[a("sha"), raw(b"p"), raw(b"s"), Item::Int(iter), Item::Int(len)]);
-            assert_eq!(got, Out::Fail("Must be <= INT_MAX"), "{iter} {len}");
-        }
+    fn pbkdf2_limits_follow_int_max() {
+        let max = i64::from(i32::MAX);
+        let refused = Err(Fail("Must be <= INT_MAX"));
+        assert_eq!(pbkdf2_limits(max, max, 0, 0), Ok(()));
+        assert_eq!(pbkdf2_limits(max + 1, 20, 1, 1), refused);
+        assert_eq!(pbkdf2_limits(1, max + 1, 1, 1), refused);
+        assert_eq!(pbkdf2_limits(1 << 40, 1 << 40, 1, 1), refused);
+        assert_eq!(pbkdf2_limits(1, 20, max as usize + 1, 1), refused);
+        assert_eq!(pbkdf2_limits(1, 20, 1, max as usize + 1), refused);
     }
 
     #[test]

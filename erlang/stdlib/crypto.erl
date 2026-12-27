@@ -46,8 +46,11 @@ native_error(Op, Desc) when Op =:= cipher ->
         "Can't finalize" -> erlang:error({error, {"api_ng.c", 636}, Desc});
         _ -> erlang:error({error, {"api_ng.c", 400}, Desc})
     end;
-native_error(Op, "Can't EVP_PKEY_new_raw_private_key" = Desc)
-  when Op =:= from_private; Op =:= eddsa_sign ->
+native_error(eddsa_sign, "Can't EVP_PKEY_new_raw_private_key") ->
+    bad("pkey.c", 520, "Couldn't get EDDSA private key");
+native_error(eddsa_verify, "Couldn't get EDDSA public key" = Desc) ->
+    bad("pkey.c", 712, Desc);
+native_error(from_private, "Can't EVP_PKEY_new_raw_private_key" = Desc) ->
     erlang:error({error, {"evp.c", 151}, Desc});
 native_error(aead, "Can't get Tag" = Desc) ->
     erlang:error({error, {"aead.c", 332}, Desc});
@@ -62,8 +65,10 @@ native_error(Op, Desc) when Op =:= generate; Op =:= from_private ->
 native_error(dh, Desc) ->
     erlang:error({error, {"ecdh.c", 78}, Desc});
 native_error(Op, Desc) when Op =:= ecdsa_sign; Op =:= ecdsa_verify ->
-    case Desc of
-        "Bad digest type" -> bad("pkey.c", 138, Desc);
+    case {Op, Desc} of
+        {_, "Bad digest type"} -> bad("pkey.c", 138, Desc);
+        {ecdsa_sign, "Couldn't get ECDSA private key"} -> bad("pkey.c", 511, Desc);
+        {ecdsa_verify, "Couldn't get ECDSA public key"} -> bad("pkey.c", 703, Desc);
         _ -> bad("pkey.c", 440, Desc)
     end;
 native_error(_, Desc) ->
@@ -98,8 +103,8 @@ macN(Type, SubType, Key, Data, MacLength) when is_integer(MacLength), MacLength 
 
 %% OTP 29.1.3 order (pbkdf2_hmac.c): Iter type and > 0, KeyLen type and > 0
 %% (all in the outer NIF), then digest, Pass, Salt, then Iter and KeyLen against
-%% INT_MAX, all before the output is allocated. Pass and Salt sizes above
-%% INT_MAX cannot occur here: the runtime holds no binary that large.
+%% INT_MAX, all before the output is allocated. Pass and Salt are limited to
+%% INT_MAX bytes as well, checked right after their type.
 pbkdf2_hmac(Digest, Pass, Salt, Iter, KeyLen) ->
     is_integer(Iter) andalso Iter >= 0 andalso Iter < 1 bsl 64
         orelse bad("pbkdf2_hmac.c", 85, "Not integer"),
@@ -110,7 +115,9 @@ pbkdf2_hmac(Digest, Pass, Salt, Iter, KeyLen) ->
     lists:member(Digest, [sha, sha224, sha256, sha384, sha512])
         orelse pbkdf2_digest_error(Digest),
     is_binary(Pass) orelse bad("pbkdf2_hmac.c", 43, "Not binary"),
+    byte_size(Pass) =< 16#7fffffff orelse bad("pbkdf2_hmac.c", 45, "Must be <= INT_MAX"),
     is_binary(Salt) orelse bad("pbkdf2_hmac.c", 48, "Not binary"),
+    byte_size(Salt) =< 16#7fffffff orelse bad("pbkdf2_hmac.c", 50, "Must be <= INT_MAX"),
     Iter =< 16#7fffffff orelse bad("pbkdf2_hmac.c", 56, "Must be <= INT_MAX"),
     KeyLen =< 16#7fffffff orelse bad("pbkdf2_hmac.c", 61, "Must be <= INT_MAX"),
     native(pbkdf2, [Digest, Pass, Salt, Iter, KeyLen]).
@@ -320,6 +327,9 @@ aead(Cipher, Key, IV, InText, AAD, TagOrLength, Flag) ->
             true -> bad("aead.c", 201, "Bad Tag length");
             false -> {0, aead_iodata(TagOrLength, 205, "non-binary Tag")}
         end,
+    (TagLength =< 16#7fffffff andalso byte_size(Tag) =< 16#7fffffff andalso byte_size(K) =< 16#7fffffff
+     andalso byte_size(V) =< 16#7fffffff andalso byte_size(T) =< 16#7fffffff
+     andalso byte_size(A) =< 16#7fffffff) orelse bad("aead.c", 215, "binary too long"),
     {Native, KeyBytes} = aead_cipher(Cipher, byte_size(K)),
     KeyBytes =:= any orelse byte_size(K) =:= KeyBytes
         orelse bad("aead.c", 218, "Unknown cipher or invalid key size"),
@@ -455,10 +465,20 @@ compute_key(ecdh, OthersPublic, MyPrivate, Curve) ->
     Name = curve_name(Curve),
     lists:member(Name, [ed25519, ed448]) andalso
         erlang:error({error, {"ec.c", 84}, "Bad curve def. Expect 5-tuple."}),
-    native(dh, [Name, dh_public(OthersPublic), ec_private(Name, MyPrivate, ?DH_PRIVATE)]);
+    case Name of
+        x25519 -> compute_key(eddh, OthersPublic, MyPrivate, x25519);
+        _ -> native(dh, [Name, dh_public(OthersPublic), ec_private(Name, MyPrivate, ?DH_PRIVATE)])
+    end;
+%% OTP's x25519 agreement (evp.c) checks the private key before the peer.
 compute_key(eddh, OthersPublic, MyPrivate, x25519) ->
-    native(dh, [x25519, public_bin(OthersPublic, ?EDDH_PEER),
-                ec_private(x25519, MyPrivate, ?EDDH_PRIVATE)]);
+    Private = private_bin(MyPrivate, ?EDDH_PRIVATE),
+    byte_size(Private) =:= 32 orelse bad("evp.c", 160, "Not a valid raw private key"),
+    Peer = public_bin(OthersPublic, ?EDDH_PEER),
+    byte_size(Peer) =:= 32 orelse bad("evp.c", 173, "Not a raw public peer key"),
+    try native(dh, [x25519, Peer, Private])
+    catch error:{error, {"ecdh.c", 78}, _} ->
+        erlang:error({error, {"evp.c", 189}, "Can't EVP_PKEY_derive"})
+    end;
 compute_key(eddh, _, _, x448) ->
     erlang:error(notsup);
 compute_key(eddh, _, _, _) ->

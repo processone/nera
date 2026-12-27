@@ -107,7 +107,7 @@ platform and scope.
   resource that holds the key and is released, with the key wiped, when the last process, message or table row holding it is gone; `{digest, D}` messages are not signed or
   verified; RSA signing needs the full eight-part key. RSA PSS needs an
   explicit `rsa_pss_saltlen` of `-1` (the digest length, which jose uses) or a
-  length of 0 to 65535; OTP's default and `-2` choose or detect the length,
+  length of 0 to 65535 that the key and digest leave room for; OTP's default and `-2` choose or detect the length,
   which aws-lc-rs cannot do, so they raise `notsup` when signing and when
   verifying. An MGF1 digest other than the signing digest raises `notsup`.
   ECDSA signs and verifies with SHA-224, SHA-256, SHA-384 and SHA-512 on
