@@ -257,11 +257,15 @@ key_form_matrix() ->
     ok = bad_at("pkey.c", 712, "Couldn't get EDDSA public key",
                  fun() -> crypto:verify(eddsa, none, <<"m">>, Sig, [[Ed], ed25519]) end),
     ok = bad_at("ec.c", 293, "Bad private key", fun() -> crypto:generate_key(ecdh, secp256r1, [<<5>>]) end),
-    %% Raw seeds are binaries only; the NIST curves take integers and padded scalars.
-    ok = raw_seed_errors([[<<1>>], foo, -1]),
+    %% Raw seeds are binaries or integers; anything else fails at evp.c 271.
+    ok = raw_seed_errors([[<<1>>], foo]),
     %% Integers convert first: 5 is one byte (wrong length), a 32-byte value works.
     {error, {"evp.c", 273}, "Can't EVP_PKEY_new_raw_private_key"} =
         catch_error(fun() -> crypto:generate_key(eddsa, ed25519, 5) end),
+    {error, {"evp.c", 273}, "Can't EVP_PKEY_new_raw_private_key"} =
+        catch_error(fun() -> crypto:generate_key(eddsa, ed25519, -1) end),
+    %% A negative integer converts to two's-complement bytes: this is 0x80 then 31 zeros.
+    {_, <<16#80, 0:248>>} = crypto:generate_key(eddsa, ed25519, -(1 bsl 255)),
     %% RFC 8032 section 7.1, test 1.
     RfcSeed = 16#9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60,
     {<<16#d7, 16#5a, 16#98, 16#01, _/binary>>, <<RfcSeed:256>>} = crypto:generate_key(eddsa, ed25519, RfcSeed),
@@ -269,6 +273,9 @@ key_form_matrix() ->
     {error, {"ecdh.c", 80}, "Can't do fromdata"} =
         catch_error(fun() -> crypto:compute_key(ecdh, <<1, 2>>, [EPriv], secp256r1) end),
     ok = bad_at("ecdh.c", 92, PeerText, fun() -> crypto:compute_key(ecdh, EPub, [EPriv], secp256r1) end),
+    %% An unknown curve name fails before any key is looked at.
+    {error, {"ec.c", 84}, "Bad curve def. Expect 5-tuple."} =
+        catch_error(fun() -> crypto:compute_key(ecdh, <<1, 2>>, [EPriv], nocurve) end),
     %% Raw key generation from a wrong-size seed, and an unknown ECDSA digest.
     {error, {"evp.c", 273}, "Can't EVP_PKEY_new_raw_private_key"} =
         catch_error(fun() -> crypto:generate_key(eddsa, ed25519, <<1>>) end),

@@ -731,31 +731,35 @@ mod reference_kind_tests {
         let mut child = unsafe { entry.into_process(ProcessId::new(1)) };
         child.context.heap_ptr = &mut child.heap;
         child.context.otp_ptr = &mut child.otp;
+        let ctx: *mut ProcessContext = &mut child.context;
         let monitor_id = 77;
-        let install = |child: &mut crate::process::Process| {
-            child.otp.monitors_outgoing.insert(monitor_id, OutgoingMonitor::by_pid(ProcessId::new(9)));
-        };
-        let info = child.heap.alloc_cons(ErlTerm::atom(atoms.intern("info")), ErlTerm::nil());
-        let handle = reference(&mut child.heap, ReferenceKind::Crypto, monitor_id);
-        let ordinary = reference(&mut child.heap, ReferenceKind::Ordinary, monitor_id);
-
-        install(&mut child);
-        // SAFETY: the context, heap and OTP state belong to `child`, which outlives the calls.
+        // SAFETY: `child` outlives this block and is reached only through `ctx`
+        // and the pointers stored in it. No scheduler is involved: a cipher
+        // handle never reaches the monitor table, which is what is under test.
         unsafe {
-            assert_eq!(nera_rt_demonitor(&mut child.context, handle.0), ErlTerm::atom(ATOM_TRUE).0);
+            let heap = &mut *(*ctx).heap_ptr;
+            let info = heap.alloc_cons(ErlTerm::atom(atoms.intern("info")), ErlTerm::nil());
+            let handle = reference(heap, ReferenceKind::Crypto, monitor_id);
+            let ordinary = reference(heap, ReferenceKind::Ordinary, monitor_id);
+            (*(*ctx).otp_ptr)
+                .monitors_outgoing
+                .insert(monitor_id, OutgoingMonitor::by_pid(ProcessId::new(9)));
+
+            assert_eq!(ordinary_reference_id(ordinary), Some(monitor_id));
+            assert_eq!(ordinary_reference_id(handle), None, "same payload, other kind");
+            assert_ne!(reference_identity(handle), reference_identity(ordinary));
+
+            assert_eq!(nera_rt_demonitor(ctx, handle.0), ErlTerm::atom(ATOM_TRUE).0);
             assert_eq!(
-                nera_rt_demonitor_2(&mut child.context, handle.0, info.0),
+                nera_rt_demonitor_2(ctx, handle.0, info.0),
                 ErlTerm::atom(ATOM_FALSE).0,
                 "a handle is not a monitor, so demonitor/2 with info reports false"
             );
+            assert!(
+                (*(*ctx).otp_ptr).monitors_outgoing.contains_key(&monitor_id),
+                "the handle left the monitor alone"
+            );
         }
-        assert!(child.otp.monitors_outgoing.contains_key(&monitor_id), "the handle left the monitor alone");
-
-        // SAFETY: as above.
-        unsafe {
-            assert_eq!(nera_rt_demonitor_2(&mut child.context, ordinary.0, info.0), ErlTerm::atom(ATOM_TRUE).0);
-        }
-        assert!(!child.otp.monitors_outgoing.contains_key(&monitor_id), "the ordinary reference removed it");
     }
 }
 

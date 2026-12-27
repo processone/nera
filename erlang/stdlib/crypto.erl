@@ -435,17 +435,26 @@ ec_key(Curve, undefined) ->
     [Pub, Priv] = native(generate, [curve_name(Curve)]),
     {Pub, Priv};
 %% Raw Ed25519 and X25519 seeds are binaries or integers, which OTP converts
-%% first; any other term fails at evp.c 271 and a wrong length at 273. Only the
+%% first (unsigned bytes, or two's-complement bytes for a negative integer); any other term fails at evp.c 271 and a wrong length at 273. Only the
 %% NIST curves pad short scalars.
-ec_key(Curve, Private) when (Curve =:= ed25519 orelse Curve =:= x25519),
-                            is_integer(Private), Private >= 0 ->
-    ec_key(Curve, binary:encode_unsigned(Private));
+ec_key(Curve, Private) when (Curve =:= ed25519 orelse Curve =:= x25519), is_integer(Private) ->
+    ec_key(Curve, int_to_bin(Private));
 ec_key(Curve, Private) when (Curve =:= ed25519 orelse Curve =:= x25519), not is_binary(Private) ->
     erlang:error({error, {"evp.c", 271}, "Can't get max size"});
 ec_key(Curve, Private) ->
     Name = curve_name(Curve),
     [Pub, Priv] = native(from_private, [Name, ec_private(Name, Private, {"ec.c", 293, "Bad private key"})]),
     {Pub, Priv}.
+
+%% OTP's crypto:int_to_bin/1: minimal big-endian bytes, signed when negative.
+int_to_bin(X) when X < 0 -> int_to_bin_neg(X, []);
+int_to_bin(X) -> int_to_bin_pos(X, []).
+
+int_to_bin_pos(0, Ds = [_ | _]) -> list_to_binary(Ds);
+int_to_bin_pos(X, Ds) -> int_to_bin_pos(X bsr 8, [X band 255 | Ds]).
+
+int_to_bin_neg(-1, Ds = [MSB | _]) when MSB >= 16#80 -> list_to_binary(Ds);
+int_to_bin_neg(X, Ds) -> int_to_bin_neg(X bsr 8, [X band 255 | Ds]).
 
 %% A private key arrives as a binary or an integer. Integers and short binaries
 %% of the NIST curves are left-padded to the curve's scalar size.
@@ -474,11 +483,13 @@ curve_name(_) -> bad("ec.c", 391, "Couldn't get Curve definition").
 
 compute_key(ecdh, OthersPublic, MyPrivate, Curve) ->
     Name = curve_name(Curve),
-    lists:member(Name, [ed25519, ed448]) andalso
-        erlang:error({error, {"ec.c", 84}, "Bad curve def. Expect 5-tuple."}),
     case Name of
         x25519 -> compute_key(eddh, OthersPublic, MyPrivate, x25519);
-        _ -> nist_agreement(Name, dh_public(OthersPublic), MyPrivate)
+        x448 -> compute_key(eddh, OthersPublic, MyPrivate, x448);
+        _ when Name =:= secp256r1; Name =:= secp384r1; Name =:= secp521r1 ->
+            nist_agreement(Name, dh_public(OthersPublic), MyPrivate);
+        %% Any other name is no curve definition, before any key is looked at.
+        _ -> erlang:error({error, {"ec.c", 84}, "Bad curve def. Expect 5-tuple."})
     end;
 %% OTP's x25519 agreement (evp.c) checks the private key before the peer.
 compute_key(eddh, OthersPublic, MyPrivate, x25519) ->
