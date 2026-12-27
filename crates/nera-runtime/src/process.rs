@@ -501,19 +501,18 @@ pub struct ProcessGuard<'a> {
 #[cfg(mio_supported)]
 impl ProcessEntry {
     /// Release the read slot of every readiness notification an exited process
-    /// never ran. A count that moved on to a live owner is armed again; without
-    /// this the notification dies in the inbox and that owner never hears of
-    /// bytes already in the kernel. Other fragments stay queued.
+    /// never ran, among the fragments queued when this starts. A count that
+    /// moved on to a live owner is armed again; without this the notification
+    /// dies in the inbox and that owner never hears of bytes already in the
+    /// kernel. The scan is bounded by the queue's length at entry, so mail that
+    /// keeps arriving cannot hold the exit; other fragments are put back.
     pub(crate) fn abandon_queued_reads(&self) {
-        let mut kept = Vec::new();
-        while let Some(fragment) = self.inbox.pop() {
-            match fragment {
-                MessageFragment::ActiveReadReady { .. } => crate::reactor::abandon_read(&fragment),
-                other => kept.push(other),
+        for _ in 0..self.inbox.len() {
+            match self.inbox.pop() {
+                Some(fragment @ MessageFragment::ActiveReadReady { .. }) => crate::reactor::abandon_read(&fragment),
+                Some(other) => self.inbox.push(other),
+                None => break,
             }
-        }
-        for fragment in kept {
-            self.inbox.push(fragment);
         }
     }
 }
@@ -4208,6 +4207,33 @@ mod tests {
         // SAFETY: a live tuple on the guarded heap.
         let data = unsafe { ErlTerm(*ptr.add(3)).borrow(&guard.heap) };
         assert_eq!(data.binary_bytes(), Some(b"first\n".as_slice()));
+    }
+
+    /// Cleanup ends while ordinary mail keeps arriving, and a readiness
+    /// notification queued before it is released.
+    #[test]
+    #[cfg(mio_supported)]
+    fn exit_cleanup_ends_while_mail_keeps_arriving() {
+        let entry = Arc::new(ProcessEntry::new(Process::new(ProcessId::new(1))));
+        let in_flight = Arc::new(AtomicBool::new(true));
+        entry.inbox.push(MessageFragment::ActiveReadReady {
+            stream_handle: crate::socket::SocketHandle::try_from_raw((1 << 32) | 125).unwrap(),
+            in_flight: Arc::clone(&in_flight),
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let producer = {
+            let (entry, stop) = (Arc::clone(&entry), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    entry.inbox.push(MessageFragment::Immediate(crate::message::ImmediateTerm::new(ErlTerm::small_int(1))));
+                    std::thread::yield_now();
+                }
+            })
+        };
+        entry.abandon_queued_reads();
+        stop.store(true, Ordering::Relaxed);
+        producer.join().unwrap();
+        assert!(!in_flight.load(Ordering::SeqCst));
     }
 
     /// A readiness notification an exiting process never ran gives its slot back.

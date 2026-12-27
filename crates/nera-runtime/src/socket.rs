@@ -1039,7 +1039,7 @@ pub(crate) fn read_active_raw_once(handle: SocketHandle) -> io::Result<Vec<u8>> 
 
 /// How long a fallback reader waits in the kernel before it looks at the
 /// socket's options again.
-#[cfg(not(any(mio_supported, windows)))]
+#[cfg(all(unix, not(mio_supported)))]
 const FALLBACK_WAKE_MS: i32 = 20;
 
 /// Wait until the counted reader has something to do: bytes a passive receive
@@ -1047,7 +1047,7 @@ const FALLBACK_WAKE_MS: i32 = 20;
 /// first and last come from option changes that send no wire data, so the wait
 /// is a poll that looks at the options between kernel waits rather than one
 /// blocking call that only the peer can end.
-#[cfg(not(any(mio_supported, windows)))]
+#[cfg(all(unix, not(mio_supported)))]
 fn wait_readable_std(handle: SocketHandle) {
     let Ok(stream) = get_stream(handle) else { return };
     loop {
@@ -1090,25 +1090,12 @@ fn recv_nowait(stream: &TcpStream, dest: &mut [u8]) -> io::Result<Option<usize>>
     }
 }
 
+/// A target that is neither Unix nor Windows has no way to wait or read without
+/// touching deadlines other readers share, so a count delivers nothing there, as
+/// before this change: the reader retires and clears its flag.
 #[cfg(all(not(unix), not(windows)))]
-fn poll_readable(stream: &TcpStream, wait_ms: i32) -> bool {
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(wait_ms as u64)));
-    let ready = stream.peek(&mut [0u8; 1]).is_ok();
-    let _ = stream.set_read_timeout(None);
-    ready
-}
-
-#[cfg(all(not(unix), not(windows)))]
-fn recv_nowait(stream: &TcpStream, dest: &mut [u8]) -> io::Result<Option<usize>> {
-    use io::Read;
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(1)));
-    let read = (&*stream).read(dest);
-    let _ = stream.set_read_timeout(None);
-    match read {
-        Ok(n) => Ok(Some(n)),
-        Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => Ok(None),
-        Err(error) => Err(error),
-    }
+pub(crate) fn run_counted_reader(handle: SocketHandle) {
+    with_entry_opts(handle, |opts| opts.fallback_reader = false);
 }
 
 /// The fallback's reader for `{active, N}`: it delivers up to the count and
@@ -1120,7 +1107,7 @@ fn recv_nowait(stream: &TcpStream, dest: &mut [u8]) -> io::Result<Option<usize>>
 /// the bytes first leaves the round idle. The reader checks the mode and clears
 /// its flag under the same lock a top-up sets it under, so a top-up finds
 /// either a live reader or none.
-#[cfg(not(any(mio_supported, windows)))]
+#[cfg(all(unix, not(mio_supported)))]
 pub(crate) fn run_counted_reader(handle: SocketHandle) {
     let Some(entry) = get_entry(handle) else { return };
     let Socket::Stream(stream) = &entry.socket else { return };
@@ -1138,7 +1125,7 @@ pub(crate) fn run_counted_reader(handle: SocketHandle) {
             let outcome = active_read::read_step(
                 opts,
                 u32::MAX,
-                active_read::ReadPolicy { lines: tcp::LineLimit::Prefix, reason: tcp::ReasonTerm::Binary, inline: false },
+                active_read::ReadPolicy { lines: tcp::LineLimit::Prefix, reason: tcp::ReasonTerm::Binary, inline: false, stop_on_partial: false },
                 |chunk| {
                     let read = recv_nowait(stream, chunk);
                     if let Ok(Some(n)) = read {

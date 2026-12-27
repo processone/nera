@@ -247,7 +247,7 @@ pub(crate) fn set_options(
             let outcome = read_step(
                 &mut opts,
                 u32::MAX,
-                ReadPolicy { lines: LineLimit::Reject, reason: ReasonTerm::Binary, inline: false },
+                ReadPolicy { lines: LineLimit::Reject, reason: ReasonTerm::Binary, inline: false, stop_on_partial: false },
                 |chunk| {
                     if let Some(error) = failed.take() {
                         return Err(error);

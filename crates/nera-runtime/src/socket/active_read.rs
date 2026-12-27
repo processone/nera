@@ -61,6 +61,11 @@ pub(crate) struct ReadPolicy {
     /// The inline `setopts` read reports a reset on a line socket as an error
     /// term rather than as `tcp_closed`.
     pub inline: bool,
+    /// Stop at the first partial line instead of reading on. The Unix inline
+    /// read for `once` and `true` does this, as before the shared step: the
+    /// rest of the line is left for the worker, which answers the process that
+    /// registered the socket, not a caller that is not its owner.
+    pub stop_on_partial: bool,
 }
 
 /// Read and publish up to `cap` messages under the mode's own budget. `source`
@@ -106,6 +111,7 @@ pub(crate) fn read_step(
             Ok(Some(n)) => {
                 let (state, tail) = append_line(&mut opts.line_buffer, &chunk[..n], policy.lines);
                 match state {
+                    LineState::Partial if policy.stop_on_partial => break,
                     LineState::Partial => {}
                     LineState::Ready => {
                         super::push_front_recv_buffer(opts, tail);
@@ -161,7 +167,7 @@ mod tests {
     }
 
     fn style() -> ReadPolicy {
-        ReadPolicy { lines: LineLimit::Reject, reason: ReasonTerm::Binary, inline: false }
+        ReadPolicy { lines: LineLimit::Reject, reason: ReasonTerm::Binary, inline: false, stop_on_partial: false }
     }
 
     fn counted(count: u16, packet: PacketMode) -> SocketOpts {
@@ -278,5 +284,25 @@ mod tests {
             |_, m| if let ActiveMessage::Data(b) = m { seen.push(b.len()) },
         );
         assert_eq!(seen, [4 * MAX_READS as usize + 1]);
+    }
+
+    #[test]
+    fn an_inline_legacy_read_stops_at_the_first_partial_line_and_keeps_it() {
+        let mut opts = SocketOpts { active: ActiveMode::Active, packet: PacketMode::Line, ..SocketOpts::default() };
+        let mut chunks = VecDeque::from([b"ab".as_slice(), b"c\n".as_slice()]);
+        let policy = ReadPolicy { stop_on_partial: true, ..style() };
+        let outcome = read_step(
+            &mut opts,
+            1,
+            policy,
+            |buf| match chunks.pop_front() {
+                Some(c) => { buf[..c.len()].copy_from_slice(c); Ok(Some(c.len())) }
+                None => Ok(None),
+            },
+            |_, _| panic!("a partial line is not a message"),
+        );
+        assert!(outcome.active);
+        assert_eq!(opts.line_buffer, b"ab");
+        assert_eq!(chunks.len(), 1, "the second chunk is left for the worker");
     }
 }

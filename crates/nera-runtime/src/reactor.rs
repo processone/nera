@@ -451,11 +451,7 @@ impl IoReactor {
                 }
                 ReactorCommand::RearmActive { stream_handle } => {
                     if let Some(&token) = self.active_handle_to_token.get(&stream_handle) {
-                        if let Some(fd) = crate::socket::get_raw_fd(stream_handle) {
-                            let _ = self.poll.registry().reregister(
-                                &mut SourceFd(&fd), token, Interest::READABLE,
-                            );
-                        }
+                        self.rearm_read(stream_handle, token);
                         if crate::socket::has_recv_buffer(stream_handle) {
                             self.handle_event(token);
                         }
@@ -483,7 +479,12 @@ impl IoReactor {
 
     fn register_pending(&mut self, token: Token, op: PendingOp) {
         let handle = op.socket_handle();
-        let interest = op.interest();
+        // A send parked on a counting socket keeps its counted reads: the one
+        // registration the descriptor has listens for both, and a read event
+        // is passed on to the count's own registration.
+        let counted_send = matches!(op, PendingOp::Send { .. })
+            && crate::socket::with_entry_opts(handle, |opts| opts.active == ActiveMode::Counted).unwrap_or(false);
+        let interest = if counted_send { Interest::READABLE | Interest::WRITABLE } else { op.interest() };
 
         // Several processes may accept on the same listener. Keep the first
         // suspended process registered and queue the others behind it instead
@@ -531,9 +532,11 @@ impl IoReactor {
                 self.accept_waiters.remove(handle);
             }
         }
-        if let Some(active_token) = self.active_handle_to_token.remove(&handle) {
-            if self.active_regs.remove(&active_token).is_some() {
-                PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
+        if !counted_send {
+            if let Some(active_token) = self.active_handle_to_token.remove(&handle) {
+                if self.active_regs.remove(&active_token).is_some() {
+                    PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
+                }
             }
         }
         self.pending.insert(token, op);
@@ -628,6 +631,28 @@ impl IoReactor {
         }
     }
 
+    /// Re-arm a count's read edge. While a send is parked the descriptor has one
+    /// registration, the send's, so the edge is re-armed there with both
+    /// interests; otherwise under the count's own token.
+    fn rearm_read(&mut self, handle: crate::socket::SocketHandle, active_token: Token) {
+        let Some(fd) = crate::socket::get_raw_fd(handle) else { return };
+        let parked_send = self
+            .handle_to_token
+            .get(&handle)
+            .filter(|token| matches!(self.pending.get(token), Some(PendingOp::Send { .. })))
+            .copied();
+        let _ = match parked_send {
+            Some(token) => self.poll.registry().reregister(
+                &mut SourceFd(&fd), token, Interest::READABLE | Interest::WRITABLE),
+            None => {
+                let registry = self.poll.registry();
+                registry
+                    .reregister(&mut SourceFd(&fd), active_token, Interest::READABLE)
+                    .or_else(|_| registry.register(&mut SourceFd(&fd), active_token, Interest::READABLE))
+            }
+        };
+    }
+
     fn cancel_for_pid(&mut self, pid: ProcessId) {
         // A dead acceptor may be queued rather than the registered head.
         self.accept_waiters.cancel(pid);
@@ -720,11 +745,8 @@ impl IoReactor {
             // isn't lost — the worker will re-peek after clearing
             // in_flight.
             if reg.in_flight.load(Ordering::Acquire) {
-                if let Some(fd) = crate::socket::get_raw_fd(reg.stream_handle) {
-                    let _ = self.poll.registry().reregister(
-                        &mut SourceFd(&fd), token, Interest::READABLE,
-                    );
-                }
+                let handle = reg.stream_handle;
+                self.rearm_read(handle, token);
                 return;
             }
             reg.in_flight.store(true, Ordering::Release);
@@ -743,8 +765,16 @@ impl IoReactor {
             return;
         }
 
+        let parked_send = match self.pending.get(&token) {
+            Some(PendingOp::Send { stream_handle, .. }) => Some(*stream_handle),
+            _ => None,
+        };
         if !self.dispatch_pending(token) {
             COUNTER_MISSING_TOKEN.fetch_add(1, Ordering::Relaxed);
+        }
+        // A readable edge on a parked send's registration belongs to the count.
+        if let Some(active_token) = parked_send.and_then(|handle| self.active_handle_to_token.get(&handle).copied()) {
+            self.handle_event(active_token);
         }
     }
 
@@ -833,8 +863,14 @@ impl IoReactor {
             matches!(opts.active, ActiveMode::Once | ActiveMode::Active)
         })
         .unwrap_or(false);
-        if !legacy && self.handle_to_token.contains_key(&stream_handle) {
-            return;
+        if !legacy {
+            if let Some(&parked) = self.handle_to_token.get(&stream_handle) {
+                let counted = crate::socket::with_entry_opts(stream_handle, |opts| opts.active == ActiveMode::Counted).unwrap_or(false);
+                if counted && matches!(self.pending.get(&parked), Some(PendingOp::Send { .. })) {
+                    self.attach_read_to_parked_send(stream_handle, controlling_pid, parked);
+                }
+                return;
+            }
         }
         // If already registered under the same handle, reuse the existing
         // token — just reregister to re-arm the kqueue/epoll edge trigger.
@@ -844,9 +880,12 @@ impl IoReactor {
                 reg.controlling_pid = controlling_pid;
             }
             if let Some(fd) = crate::socket::get_raw_fd(stream_handle) {
-                let _ = self.poll.registry().reregister(
-                    &mut SourceFd(&fd), existing_token, Interest::READABLE,
-                );
+                // A parked send's completion deregistered the descriptor, so
+                // epoll needs a fresh add where kqueue accepts a reregister.
+                let registry = self.poll.registry();
+                if registry.reregister(&mut SourceFd(&fd), existing_token, Interest::READABLE).is_err() {
+                    let _ = registry.register(&mut SourceFd(&fd), existing_token, Interest::READABLE);
+                }
             }
         } else {
             // New registration — allocate a unique token.
@@ -886,6 +925,38 @@ impl IoReactor {
             if let Some(&token) = self.active_handle_to_token.get(&stream_handle) {
                 self.handle_event(token);
             }
+        }
+    }
+
+    /// Keep a count's read registration beside a parked send: the maps get the
+    /// count's token, the descriptor stays under the send's token with both
+    /// interests, and bytes already waiting are read now.
+    fn attach_read_to_parked_send(&mut self, handle: crate::socket::SocketHandle, controlling_pid: ProcessId, parked: Token) {
+        let token = match self.active_handle_to_token.get(&handle).copied() {
+            Some(token) => {
+                if let Some(reg) = self.active_regs.get_mut(&token) {
+                    reg.controlling_pid = controlling_pid;
+                }
+                token
+            }
+            None => {
+                let token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
+                self.active_regs.insert(token, ActiveReg {
+                    controlling_pid,
+                    stream_handle: handle,
+                    in_flight: Arc::new(AtomicBool::new(false)),
+                });
+                self.active_handle_to_token.insert(handle, token);
+                PENDING_COUNT.fetch_add(1, Ordering::Relaxed);
+                token
+            }
+        };
+        if let Some(fd) = crate::socket::get_raw_fd(handle) {
+            let _ = self.poll.registry().reregister(
+                &mut SourceFd(&fd), parked, Interest::READABLE | Interest::WRITABLE);
+        }
+        if crate::socket::has_recv_buffer(handle) {
+            self.handle_event(token);
         }
     }
 
@@ -959,21 +1030,34 @@ impl IoReactor {
 /// when a count has since moved to a live owner, ask for the edge again, since
 /// the bytes that raised it are still unread.
 pub(crate) fn abandon_read(fragment: &crate::message::MessageFragment) {
+    abandon_read_with(
+        fragment,
+        |pid| {
+            crate::scheduler::global_scheduler()
+                .and_then(|sched| sched.process_table.get(&pid).map(|entry| entry.published_status() != ASTATUS_EXITED))
+                .unwrap_or(false)
+        },
+        |handle| {
+            if let Some(reactor) = global_reactor() {
+                reactor.send_command(ReactorCommand::RearmActive { stream_handle: handle });
+            }
+        },
+    );
+}
+
+fn abandon_read_with(
+    fragment: &crate::message::MessageFragment,
+    alive: impl Fn(ProcessId) -> bool,
+    rearm: impl FnOnce(crate::socket::SocketHandle),
+) {
     let crate::message::MessageFragment::ActiveReadReady { stream_handle, in_flight } = fragment else { return };
     in_flight.store(false, Ordering::Release);
     let owner = crate::socket::with_entry_opts(*stream_handle, |opts| {
         (opts.active == ActiveMode::Counted).then_some(opts.controlling_pid)
     })
     .flatten();
-    let alive = owner.is_some_and(|pid| {
-        crate::scheduler::global_scheduler()
-            .and_then(|sched| sched.process_table.get(&pid).map(|entry| entry.published_status() != ASTATUS_EXITED))
-            .unwrap_or(false)
-    });
-    if alive {
-        if let Some(reactor) = global_reactor() {
-            reactor.send_command(ReactorCommand::RearmActive { stream_handle: *stream_handle });
-        }
+    if owner.is_some_and(alive) {
+        rearm(*stream_handle);
     }
 }
 
@@ -1198,6 +1282,43 @@ mod tests {
         handle.send_command(ReactorCommand::RegisterActive {
             stream_handle: socket, controlling_pid: ProcessId::new(1),
         });
+    }
+
+    /// A readiness notification stranded with an exited old owner is released,
+    /// and the edge is asked for again only when a live process now owns the
+    /// count: the bytes that raised it are still in the kernel.
+    #[test]
+    fn abandoned_readiness_is_rearmed_for_the_live_owner_only() {
+        if crate::socket::isolate_socket_test(
+            "reactor::tests::abandoned_readiness_is_rearmed_for_the_live_owner_only",
+        ) {
+            return;
+        }
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let socket = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let (_peer, _) = listener.accept().unwrap();
+        let (old, new) = (ProcessId::new(1), ProcessId::new(2));
+        crate::socket::with_entry_opts(socket, |opts| {
+            opts.active = ActiveMode::Counted;
+            opts.active_count = 3;
+            opts.controlling_pid = new;
+        });
+        let stranded = |in_flight: &Arc<AtomicBool>| crate::message::MessageFragment::ActiveReadReady {
+            stream_handle: socket, in_flight: Arc::clone(in_flight),
+        };
+        let in_flight = Arc::new(AtomicBool::new(true));
+        let mut rearmed = Vec::new();
+        abandon_read_with(&stranded(&in_flight), |pid| pid == new, |handle| rearmed.push(handle));
+        assert!(!in_flight.load(Ordering::SeqCst));
+        assert_eq!(rearmed, [socket]);
+
+        // The count's owner is the exited process: nobody can read, so no re-arm.
+        crate::socket::with_entry_opts(socket, |opts| opts.controlling_pid = old);
+        in_flight.store(true, Ordering::SeqCst);
+        abandon_read_with(&stranded(&in_flight), |pid| pid == new, |handle| rearmed.push(handle));
+        assert!(!in_flight.load(Ordering::SeqCst));
+        assert_eq!(rearmed.len(), 1);
+        crate::socket::remove(socket);
     }
 
     /// A top-up queues `RegisterActive`, a demotion lands before the reactor

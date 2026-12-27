@@ -6,7 +6,11 @@
 
 test() -> erlang:error(select_backend_entry_point).
 
-mio() -> check(caller, previous_owner, whole_line, mio).
+mio() ->
+    %% A retained line longer than one read chunk is not complete after the first
+    %% chunk, so the inline read leaves it to the registered owner.
+    ok = with_pair(fun(S, C) -> ready_recipient(S, C, previous_owner, long_line()) end),
+    check(caller, previous_owner, whole_line, mio).
 winsock() -> check(previous_owner, caller, retained_error, winsock).
 fallback() -> check(previous_owner, previous_owner, prefix, fallback).
 
@@ -17,9 +21,13 @@ check(ReadyRecipient, WaitingRecipient, LongLine, Backend) ->
     io:format("tcp_active_backend_policy_ok ~w ~w ~w ~w~n",
               [Backend, ReadyRecipient, WaitingRecipient, LongLine]).
 
+long_line() -> <<(binary:copy(<<"x">>, 5000))/binary, "\n">>.
+
 ready_recipient(Socket, Peer, Expected) ->
+    ready_recipient(Socket, Peer, Expected, <<"ready\r\n">>).
+
+ready_recipient(Socket, Peer, Expected, Line) ->
     Owner = forwarding_owner(Socket),
-    Line = <<"ready\r\n">>,
     ok = gen_tcp:controlling_process(Socket, Owner),
     ok = gen_tcp:send(Peer, Line),
     %% An exact read that cannot complete leaves the whole line in the

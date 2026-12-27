@@ -53,11 +53,16 @@ pub(crate) fn read_active(
         ReadTurn::Worker { bounded: false } => WORKER_TURN_MESSAGES,
         _ => 1,
     };
-    let style = ReadPolicy { lines: LineLimit::Unbounded, reason: if inline { ReasonTerm::Binary } else { ReasonTerm::Atom }, inline };
     let outcome = super::with_entry_opts(handle, |opts| {
         if opts.active == super::ActiveMode::Passive {
             return None;
         }
+        let style = ReadPolicy {
+            lines: LineLimit::Unbounded,
+            reason: if inline { ReasonTerm::Binary } else { ReasonTerm::Atom },
+            inline,
+            stop_on_partial: inline && opts.active != super::ActiveMode::Counted,
+        };
         Some(read_step(
             opts,
             cap,
@@ -88,5 +93,53 @@ pub(crate) fn read_active(
             // reactor sends the next readiness.
             Settled { delivery, active: outcome.active || outcome.more }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::socket::{ActiveMode, PacketMode};
+    use crate::socket::tcp::ActiveMessage;
+
+    /// A retained line longer than one turn's read bound is finished by the next
+    /// turn with no new write from the peer.
+    #[test]
+    fn a_long_retained_line_continues_across_turns_without_new_bytes() {
+        if crate::socket::isolate_socket_test(
+            "socket::mio_read::tests::a_long_retained_line_continues_across_turns_without_new_bytes",
+        ) {
+            return;
+        }
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let socket = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let (_peer, _) = listener.accept().unwrap();
+        let mut line = vec![b'x'; 300_000];
+        line.push(b'\n');
+        crate::socket::with_entry_opts(socket, |opts| {
+            opts.active = ActiveMode::Counted;
+            opts.active_count = 1;
+            opts.packet = PacketMode::Line;
+            opts.controlling_pid = crate::process::ProcessId::new(5);
+            opts.recv_buffer.lock().extend(line.iter().copied());
+        });
+        let mut sizes = Vec::new();
+        let mut notices = 0;
+        let mut turn = || {
+            read_active(socket, ReadTurn::Worker { bounded: false }, |_, message| match message {
+                ActiveMessage::Data(bytes) => sizes.push(bytes.len()),
+                ActiveMessage::Passive => notices += 1,
+                _ => {}
+            })
+        };
+        let first = turn();
+        assert!(first.active, "the count stays armed after a bound stop");
+        assert!(first.delivery == Delivery::Pending);
+        let held = crate::socket::with_entry_opts(socket, |opts| opts.line_buffer.len()).unwrap();
+        assert_eq!(held, 64 * 4096);
+        let second = turn();
+        assert!(!second.active && second.delivery == Delivery::Packet);
+        assert_eq!((sizes, notices), (vec![300_001], 1));
+        crate::socket::remove(socket);
     }
 }
