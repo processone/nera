@@ -10,6 +10,10 @@ mio() ->
     %% A retained line longer than one read chunk is not complete after the first
     %% chunk, so the inline read leaves it to the registered owner.
     ok = with_pair(fun(S, C) -> ready_recipient(S, C, previous_owner, long_line()) end),
+    %% Two lines wait; the owner arms a count of one and then once in one turn.
+    %% The count's line and notice are queued first, so the one-shot line, which
+    %% answers the same process, must not overtake them (OTP 29 order).
+    ok = with_pair(fun inline_once_follows_a_count_in_order/2),
     check(caller, previous_owner, whole_line, mio).
 winsock() -> check(previous_owner, caller, retained_error, winsock).
 fallback() -> check(previous_owner, previous_owner, prefix, fallback).
@@ -20,6 +24,18 @@ check(ReadyRecipient, WaitingRecipient, LongLine, Backend) ->
     ok = with_pair(fun(S, C) -> active_limit(S, C, LongLine) end),
     io:format("tcp_active_backend_policy_ok ~w ~w ~w ~w~n",
               [Backend, ReadyRecipient, WaitingRecipient, LongLine]).
+
+inline_once_follows_a_count_in_order(Socket, Peer) ->
+    ok = gen_tcp:send(Peer, <<"a\nb\n">>),
+    timer:sleep(100),
+    ok = inet:setopts(Socket, [{active, 1}]),
+    ok = inet:setopts(Socket, [{active, once}]),
+    Expected = [{tcp, Socket, <<"a\n">>}, {tcp_passive, Socket}, {tcp, Socket, <<"b\n">>}],
+    Expected = collect(),
+    ok.
+
+collect() ->
+    receive M -> [M | collect()] after 200 -> [] end.
 
 long_line() -> <<(binary:copy(<<"x">>, 5000))/binary, "\n">>.
 

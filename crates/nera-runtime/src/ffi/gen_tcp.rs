@@ -818,12 +818,19 @@ unsafe fn apply_socket_options(
             // Only a count routes to the owner; `once` and `true` keep
             // answering the process that called `setopts`.
             let to_owner = mode == ActiveMode::Counted;
+            // A caller that is also the owner may already have counted data
+            // and `tcp_passive` queued in its inbox from earlier in this turn;
+            // a direct mailbox write would overtake them, so it goes through
+            // the inbox too. The recipient is the caller either way.
+            let caller = context_pid(ctx);
             let settled = read_active(handle, ReadTurn::Inline, |route, message| {
                 if matches!(message, crate::socket::tcp::ActiveMessage::Data(_)) {
                     crate::reactor::COUNTER_SETOPTS_FASTPATH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
                 if to_owner || matches!(message, crate::socket::tcp::ActiveMessage::Passive) {
                     deliver_fragment(handle, route.owner, message);
+                } else if caller == route.owner {
+                    deliver_fragment(handle, caller, message);
                 } else {
                     deliver_active_inline(ctx, handle, message);
                 }

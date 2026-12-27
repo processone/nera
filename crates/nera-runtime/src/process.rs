@@ -760,6 +760,31 @@ fn handle_active_read_on_worker(
     stream_handle: crate::socket::SocketHandle,
     in_flight: &std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
+    run_worker_read_turn(
+        stream_handle,
+        in_flight,
+        proc.bounded,
+        |route, message| publish_on_worker(proc, stream_handle, route, message, crate::ffi::deliver_fragment),
+        || {
+            if let Some(reactor) = crate::reactor::global_reactor() {
+                reactor.send_command(crate::reactor::ReactorCommand::RearmActive { stream_handle });
+            }
+        },
+    );
+}
+
+/// One worker turn for a readiness notification: read, publish, release the
+/// notification's slot and, when the socket is still active, ask `rearm` for
+/// the edge again. Publication and re-arming are parameters so a test can
+/// stage the turn and the reactor's answer to it.
+#[cfg(mio_supported)]
+pub(crate) fn run_worker_read_turn(
+    stream_handle: crate::socket::SocketHandle,
+    in_flight: &std::sync::atomic::AtomicBool,
+    bounded: bool,
+    publish: impl FnMut(crate::socket::active_read::Route, crate::socket::tcp::ActiveMessage<'_>),
+    rearm: impl FnOnce(),
+) {
     use crate::socket::mio_read::{read_active, Delivery, ReadTurn};
 
     let Some(entry) = crate::socket::get_entry(stream_handle) else {
@@ -772,9 +797,7 @@ fn handle_active_read_on_worker(
     // goes: a count follows the live owner through its inbox, which keeps the
     // data behind anything already queued for it. The legacy modes answer the
     // process that registered them.
-    let settled = read_active(stream_handle, ReadTurn::Worker { bounded: proc.bounded }, |route, message| {
-        publish_on_worker(proc, stream_handle, route, message, crate::ffi::deliver_fragment);
-    });
+    let settled = read_active(stream_handle, ReadTurn::Worker { bounded }, publish);
     drop(gate);
     if settled.delivery == Delivery::Unavailable {
         in_flight.store(false, Ordering::Release);
@@ -788,9 +811,7 @@ fn handle_active_read_on_worker(
     // that reads until WouldBlock, active stays set and re-arm is needed.
     in_flight.store(false, Ordering::Release);
     if settled.active {
-        if let Some(reactor) = crate::reactor::global_reactor() {
-            reactor.send_command(crate::reactor::ReactorCommand::RearmActive { stream_handle });
-        }
+        rearm();
     }
 }
 

@@ -17,6 +17,7 @@ test() ->
     ok = with_pair(fun waiting_receive_takes_a_later_line_after_demotion/2),
     ok = with_pair(fun waiting_receive_takes_a_line_started_before_demotion/2),
     ok = with_pair(fun a_running_count_reads_bytes_returned_by_a_packet_change/2),
+    ok = with_pair(fun a_timed_receive_after_a_count_keeps_its_own_deadline/2),
     io:format("tcp_active_n_handoff_ok~n").
 
 with_pair(Fun) ->
@@ -187,6 +188,29 @@ a_running_count_reads_bytes_returned_by_a_packet_change(S, C) ->
     [{tcp, S, <<"b">>}] = msgs(),
     ok = gen_tcp:send(C, <<"x">>),
     [{tcp, S, <<"x">>}, {tcp_passive, S}] = msgs(),
+    ok.
+
+%% A count ran for a while and was demoted. A timed receive that follows ends at
+%% its own deadline, neither early nor late, and the next receive still gets
+%% its line, and a one-shot read that waits is not cut short. On the fallback this is the counted reader's polling wait and read
+%% turn living beside a legacy receive.
+a_timed_receive_after_a_count_keeps_its_own_deadline(S, C) ->
+    ok = inet:setopts(S, [{active, 2}]),
+    ok = gen_tcp:send(C, <<"1\n">>),
+    [{tcp, S, <<"1\n">>}] = msgs(),
+    ok = inet:setopts(S, [{active, false}]),
+    Start = erlang:monotonic_time(millisecond),
+    {error, timeout} = gen_tcp:recv(S, 0, 600),
+    Elapsed = erlang:monotonic_time(millisecond) - Start,
+    true = Elapsed >= 550 andalso Elapsed < 1200,
+    ok = gen_tcp:send(C, <<"2\n">>),
+    {ok, <<"2\n">>} = gen_tcp:recv(S, 0, 1000),
+    %% A one-shot read that waits longer than the counted reader's polling
+    %% interval is not cut short by a deadline the counted reader left behind.
+    ok = inet:setopts(S, [{active, once}]),
+    [] = msgs(),
+    ok = gen_tcp:send(C, <<"3\n">>),
+    [{tcp, S, <<"3\n">>}] = msgs(),
     ok.
 
 %% The receiving process is not the owner, which keeps the owner's mailbox

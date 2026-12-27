@@ -873,11 +873,13 @@ impl IoReactor {
     // -- Persistent active-mode registration/deregistration -----------------
 
     fn handle_register_active(&mut self, stream_handle: crate::socket::SocketHandle, controlling_pid: ProcessId) {
-        // A parked operation owns the descriptor's registration. Arming a count
-        // now would replace its writable token and strand the operation, so the
-        // count waits: `resume_active` arms it when the operation leaves. The
+        // A parked operation owns the descriptor's registration, and arming a
+        // count must not replace its token. A parked send is the exception: it
+        // listens for reads too, so the count is attached beside it and its read
+        // edges are handed to the count. Any other parked operation makes the
+        // count wait; `resume_active` arms it when the operation leaves. The
         // mode is read now, not when the command was queued: a demotion that
-        // landed since makes the command obsolete and it is dropped the same way.
+        // landed since makes the command obsolete and it is dropped.
         let legacy = crate::socket::with_entry_opts(stream_handle, |opts| {
             matches!(opts.active, ActiveMode::Once | ActiveMode::Active)
         })
@@ -1391,6 +1393,54 @@ mod tests {
         crate::socket::remove(socket);
     }
 
+    /// A worker turn that stops at its read bound asks for the edge again; the
+    /// reactor answers from the bytes it still holds, with no peer write, and the
+    /// next turn delivers the whole line and one passive notice.
+    #[test]
+    fn a_worker_turn_that_ends_at_the_read_bound_is_continued_by_the_reactor() {
+        if crate::socket::isolate_socket_test(
+            "reactor::tests::a_worker_turn_that_ends_at_the_read_bound_is_continued_by_the_reactor",
+        ) {
+            return;
+        }
+        use crate::socket::tcp::ActiveMessage;
+        let (commands, mut reactor) = active_registration_fixture();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let socket = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let (_peer, _) = listener.accept().unwrap();
+        let owner = ProcessId::new(2);
+        let mut line = vec![b'x'; 300_000];
+        line.push(b'\n');
+        crate::socket::with_entry_opts(socket, |opts| {
+            opts.active = ActiveMode::Counted;
+            opts.active_count = 1;
+            opts.packet = crate::socket::PacketMode::Line;
+            opts.controlling_pid = owner;
+            opts.recv_buffer.lock().extend(line.iter().copied());
+        });
+        reactor.handle_register_active(socket, owner);
+        let token = reactor.active_handle_to_token[&socket];
+        let in_flight = Arc::clone(&reactor.active_regs[&token].in_flight);
+        let (mut sizes, mut notices) = (Vec::new(), 0);
+        let mut publish = |_: crate::socket::active_read::Route, message: ActiveMessage<'_>| match message {
+            ActiveMessage::Data(bytes) => sizes.push(bytes.len()),
+            ActiveMessage::Passive => notices += 1,
+            _ => {}
+        };
+
+        in_flight.store(true, Ordering::SeqCst);
+        crate::process::run_worker_read_turn(socket, &in_flight, false, &mut publish, || {
+            commands.send_command(ReactorCommand::RearmActive { stream_handle: socket });
+        });
+        assert!(!in_flight.load(Ordering::SeqCst), "the worker releases its slot");
+        reactor.drain_commands();
+        assert!(in_flight.load(Ordering::SeqCst), "the reactor never dispatched the bytes it still holds");
+
+        crate::process::run_worker_read_turn(socket, &in_flight, false, &mut publish, || {});
+        assert_eq!((sizes, notices), (vec![300_001], 1));
+        crate::socket::remove(socket);
+    }
+
     /// A counting socket with a send parked behind a peer that is not reading:
     /// the count's registration is attached beside it.
     fn counted_socket_with_parked_send(
@@ -1412,6 +1462,55 @@ mod tests {
         reactor.handle_register_active(socket, ProcessId::new(1));
         assert!(reactor.active_handle_to_token.contains_key(&socket));
         (socket, token, peer)
+    }
+
+    /// The count's last credit is spent while a send is still parked. The send
+    /// then finishes through the reactor's normal completion; the count's
+    /// preserved token is retired, and a passive receive parked afterwards
+    /// hears the peer.
+    #[test]
+    fn a_send_completing_after_the_count_ends_leaves_the_socket_able_to_park_a_receive() {
+        if crate::socket::isolate_socket_test(
+            "reactor::tests::a_send_completing_after_the_count_ends_leaves_the_socket_able_to_park_a_receive",
+        ) {
+            return;
+        }
+        use std::io::{Read, Write};
+        let (_handle, mut reactor) = active_registration_fixture();
+        let (socket, send_token, mut peer) = counted_socket_with_parked_send(&mut reactor);
+        crate::socket::with_entry_opts(socket, |opts| { opts.active = ActiveMode::Passive; opts.active_count = 0; });
+        let mut writer = peer.try_clone().unwrap();
+        peer.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+        let mut sink = vec![0u8; 1 << 20];
+        let mut events = Events::with_capacity(8);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while reactor.pending.contains_key(&send_token) {
+            assert!(Instant::now() < deadline, "the parked send never finished");
+            while peer.read(&mut sink).map(|n| n > 0).unwrap_or(false) {}
+            reactor.poll.poll(&mut events, Some(Duration::from_millis(20))).unwrap();
+            for event in events.iter().filter(|event| event.token() == send_token) {
+                reactor.handle_event_dir(send_token, event.is_readable(), event.is_writable());
+            }
+        }
+        assert!(reactor.active_handle_to_token.is_empty() && reactor.active_regs.is_empty(),
+            "the finished send left the count's token behind");
+
+        let recv_token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
+        reactor.register_pending(recv_token, PendingOp::Recv {
+            pid: ProcessId::new(4), stream_handle: socket, kind: crate::socket::tcp::ReceiveKind::Available,
+            buf: Vec::new(), deadline: None,
+        });
+        assert!(reactor.pending.contains_key(&recv_token), "the receive must park");
+        writer.write_all(b"ping").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while reactor.pending.contains_key(&recv_token) {
+            assert!(Instant::now() < deadline, "the parked receive never heard the peer");
+            reactor.poll.poll(&mut events, Some(Duration::from_millis(20))).unwrap();
+            for event in events.iter().filter(|event| event.token() == recv_token) {
+                reactor.handle_event_dir(recv_token, event.is_readable(), event.is_writable());
+            }
+        }
+        crate::socket::remove(socket);
     }
 
     /// The count's last credit makes the socket passive and its first owner
