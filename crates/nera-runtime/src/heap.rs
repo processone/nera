@@ -267,11 +267,13 @@ pub struct ProcessHeap {
     old_binary_bytes: usize,
     /// Major GC is due when `old_binary_bytes` reaches this.
     old_binary_threshold: usize,
-    /// One retained owner per live handle target of an owned resource kind
-    /// (see `resource::ReferenceResource::OWNED`), keyed by allocation address.
-    /// Swept with `refc_binaries`: the address sets are disjoint, so the same
-    /// liveness sets decide both. Dropping the last owner releases the resource.
+    /// One retained owner per live handle of an owned resource kind (see
+    /// `resource::ReferenceResource::OWNED`), keyed by resource id. It is
+    /// swept with its own liveness sets, never with the binary ones: a
+    /// resource is not binary backing. Dropping the last owner releases it.
     resources: BTreeMap<u64, crate::resource::ResourceOwner>,
+    /// Ids of resources reachable from promoted descriptors; see `old_refc_ptrs`.
+    old_resource_ids: HashSet<u64>,
     /// One charge per retained backing after GC, plus a charge per descriptor
     /// allocated or adopted since GC.
     binary_vheap_size: usize,
@@ -422,6 +424,7 @@ impl ProcessHeap {
             old_binary_bytes: 0,
             old_binary_threshold: DEFAULT_OLD_BINARY_THRESHOLD,
             resources: BTreeMap::new(),
+            old_resource_ids: HashSet::new(),
             binary_vheap_size: 0,
             binary_vheap_threshold: DEFAULT_BINARY_VHEAP_THRESHOLD,
             borrowed_heaps: BTreeMap::new(),
@@ -453,6 +456,7 @@ impl ProcessHeap {
             old_binary_bytes: 0,
             old_binary_threshold: DEFAULT_OLD_BINARY_THRESHOLD,
             resources: BTreeMap::new(),
+            old_resource_ids: HashSet::new(),
             binary_vheap_size: 0,
             binary_vheap_threshold: DEFAULT_BINARY_VHEAP_THRESHOLD,
             borrowed_heaps: BTreeMap::new(),
@@ -654,20 +658,20 @@ impl ProcessHeap {
     ) -> ErlTerm {
         assert!(T::OWNED, "alloc_resource is for owned resource kinds");
         let ptr = self.alloc_words(REFERENCE_TOTAL_WORDS);
-        let address = Arc::as_ptr(&owner) as u64;
+        let id = owner.owned_id();
         // SAFETY: both reserved words are initialized before the term is used.
         unsafe {
             ptr.write(T::KIND.header().0 | owner.flags());
-            ptr.add(crate::term::REFERENCE_ID_WORD_INDEX).write(address);
+            ptr.add(crate::term::REFERENCE_ID_WORD_INDEX).write(id);
         }
-        self.retain_resource(address, owner);
+        self.retain_resource(id, owner);
         // SAFETY: the allocation reserves u64-aligned words.
         unsafe { ErlTerm::boxed_unchecked(ptr as *const u64) }
     }
 
     /// Keep an owned resource alive for a descriptor copied into this heap.
-    pub(crate) fn retain_resource(&mut self, address: u64, owner: crate::resource::ResourceOwner) {
-        self.resources.entry(address).or_insert(owner);
+    pub(crate) fn retain_resource(&mut self, id: u64, owner: crate::resource::ResourceOwner) {
+        self.resources.entry(id).or_insert(owner);
     }
 
     #[cfg(test)]
@@ -756,8 +760,8 @@ impl ProcessHeap {
         self.young.adopt_chunks(fragment.young);
         self.young_bytes_allocated += fragment.young_bytes_allocated;
         self.binary_vheap_size += fragment.binary_vheap_size;
-        for (address, owner) in fragment.resources {
-            self.retain_resource(address, owner);
+        for (id, owner) in fragment.resources {
+            self.retain_resource(id, owner);
         }
         if self.refc_binaries.is_empty() && self.old_refc_ptrs.is_empty() {
             self.refc_binaries = fragment.refc_binaries;
@@ -967,6 +971,7 @@ impl ProcessHeap {
 
         let promoted_bytes = copier.bytes_copied;
         let live_refc_ptrs = copier.live_refc_ptrs;
+        let live_resource_ids = copier.live_resource_ids;
 
         // Give a large, freshly traced promotion headroom instead of copying
         // it again on the next scheduler slice. Do not double the accumulated
@@ -1018,8 +1023,9 @@ impl ProcessHeap {
         }
         self.refc_binaries
             .retain(|address, _| self.old_refc_ptrs.contains(address));
+        self.old_resource_ids.extend(live_resource_ids);
         self.resources
-            .retain(|address, _| self.old_refc_ptrs.contains(address));
+            .retain(|id, _| self.old_resource_ids.contains(id));
         self.update_binary_vheap();
     }
 
@@ -1032,7 +1038,7 @@ impl ProcessHeap {
 
         let bytes_copied = copier.bytes_copied;
         let live_refc_ptrs = std::mem::take(&mut copier.live_refc_ptrs);
-        let live_resources = std::mem::take(&mut copier.live_resources);
+        let live_resource_ids = std::mem::take(&mut copier.live_resource_ids);
         let live_external_ptrs = std::mem::take(&mut copier.live_external_ptrs);
 
         // Install copier's arena as the new old gen.
@@ -1057,12 +1063,12 @@ impl ProcessHeap {
 
         // Sweep refc binaries, binary vheap, borrowed heaps.
         self.sweep_refc_binaries(&live_refc_ptrs);
+        self.resources.retain(|id, _| live_resource_ids.contains(id));
         if !self.borrowed_heaps.is_empty() {
             // A handle read zero-copy from an ETS snapshot has no process owner.
-            for (&address, &header) in &live_resources {
-                if let Entry::Vacant(slot) = self.resources.entry(address) {
-                    // SAFETY: the retained snapshot keeps the allocation alive.
-                    if let Some(owner) = unsafe { crate::resource::owner_of(header, address) } {
+            for &id in &live_resource_ids {
+                if let Entry::Vacant(slot) = self.resources.entry(id) {
+                    if let Some(owner) = crate::resource::owner_by_id(id) {
                         slot.insert(owner);
                     }
                 }
@@ -1089,6 +1095,7 @@ impl ProcessHeap {
             self.old_binary_bytes.saturating_mul(2),
             DEFAULT_OLD_BINARY_THRESHOLD,
         );
+        self.old_resource_ids = live_resource_ids;
         self.update_binary_vheap();
         let sole_snapshot_bytes = if self.borrowed_heaps.len() == 1 {
             self.borrowed_heap_bytes
@@ -1111,8 +1118,6 @@ impl ProcessHeap {
     /// seen during the live-data copy phase.
     fn sweep_refc_binaries(&mut self, live_refc_ptrs: &HashSet<u64>) {
         self.refc_binaries
-            .retain(|address, _| live_refc_ptrs.contains(address));
-        self.resources
             .retain(|address, _| live_refc_ptrs.contains(address));
     }
 
@@ -1208,8 +1213,8 @@ struct GcCopier<'a> {
     forwarding: HashMap<usize, usize>,
     /// Raw Arc pointers encountered during live-data traversal.
     live_refc_ptrs: HashSet<u64>,
-    /// Owned-resource handle targets met in a major trace, with their headers.
-    live_resources: HashMap<u64, u64>,
+    /// Ids of owned resources whose handles the trace met.
+    live_resource_ids: HashSet<u64>,
     /// Addresses of marked pointers encountered during a major collection.
     live_external_ptrs: HashSet<usize>,
     /// Bytes copied (allocated in major, promoted in minor).
@@ -1227,7 +1232,7 @@ impl<'a> GcCopier<'a> {
             pending: Vec::new(),
             forwarding: HashMap::with_capacity(obj_estimate),
             live_refc_ptrs: HashSet::new(),
-            live_resources: HashMap::new(),
+            live_resource_ids: HashSet::new(),
             live_external_ptrs: HashSet::new(),
             bytes_copied: 0,
         }
@@ -1242,7 +1247,7 @@ impl<'a> GcCopier<'a> {
             pending: Vec::new(),
             forwarding: HashMap::with_capacity(obj_estimate),
             live_refc_ptrs: HashSet::new(),
-            live_resources: HashMap::new(),
+            live_resource_ids: HashSet::new(),
             live_external_ptrs: HashSet::new(),
             bytes_copied: 0,
         }
@@ -1272,9 +1277,8 @@ impl<'a> GcCopier<'a> {
     /// # Safety
     /// `descriptor` points at a live reference descriptor.
     unsafe fn mark_live_resource(&mut self, descriptor: *const u64) {
-        if let Some((header, address)) = crate::resource::owned_address(descriptor) {
-            self.live_refc_ptrs.insert(address);
-            self.live_resources.insert(address, header);
+        if let Some(id) = crate::resource::owned_id(descriptor) {
+            self.live_resource_ids.insert(id);
         }
     }
 

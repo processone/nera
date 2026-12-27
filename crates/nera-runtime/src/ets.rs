@@ -701,8 +701,8 @@ impl CopyTarget for CompactHeap {
                 BOXED_REFERENCE => {
                     let ref_id = unsafe { *ptr.add(REFERENCE_ID_WORD_INDEX) };
                     // SAFETY: ptr is a live reference descriptor.
-                    if let Some(owner) = unsafe { crate::resource::owned_address(ptr) }
-                        .and_then(|(h, a)| unsafe { crate::resource::owner_of(h, a) })
+                    if let Some(owner) = unsafe { crate::resource::owned_id(ptr) }
+                        .and_then(crate::resource::owner_by_id)
                     {
                         self.resources.push(owner);
                     }
@@ -755,9 +755,9 @@ impl CopyTarget for ProcessHeap {
                 crate::term::BOXED_REFERENCE => {
                     let ref_id = unsafe { *ptr.add(crate::term::REFERENCE_ID_WORD_INDEX) };
                     // SAFETY: ptr is a live reference descriptor.
-                    if let Some((h, a)) = unsafe { crate::resource::owned_address(ptr) } {
-                        if let Some(owner) = unsafe { crate::resource::owner_of(h, a) } {
-                            self.retain_resource(a, owner);
+                    if let Some(id) = unsafe { crate::resource::owned_id(ptr) } {
+                        if let Some(owner) = crate::resource::owner_by_id(id) {
+                            self.retain_resource(id, owner);
                         }
                     }
                     let words = self.alloc_words(crate::term::REFERENCE_TOTAL_WORDS);

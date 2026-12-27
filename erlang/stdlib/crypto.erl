@@ -388,6 +388,10 @@ curve_name(_) -> bad("ec.c", 391, "Couldn't get Curve definition").
 
 -define(DH_PEER, {"ecdh.c", 57, "Bad peer public key; binary expected"}).
 -define(DH_PRIVATE, {"ecdh.c", 92, "Bad peer public key; binary expected"}).
+%% eddh reports key-form errors from evp.c. Line 170 (peer) is read from OTP
+%% 29.1.3; line 157 (private) is taken from its source and not yet observed.
+-define(EDDH_PEER, {"evp.c", 170, "Binary expected"}).
+-define(EDDH_PRIVATE, {"evp.c", 157, "Binary expected"}).
 
 compute_key(ecdh, OthersPublic, MyPrivate, Curve) ->
     Name = curve_name(Curve),
@@ -395,7 +399,8 @@ compute_key(ecdh, OthersPublic, MyPrivate, Curve) ->
         erlang:error({error, {"ec.c", 84}, "Bad curve def. Expect 5-tuple."}),
     native(dh, [Name, dh_public(OthersPublic), ec_private(Name, MyPrivate, ?DH_PRIVATE)]);
 compute_key(eddh, OthersPublic, MyPrivate, x25519) ->
-    native(dh, [x25519, dh_public(OthersPublic), ec_private(x25519, MyPrivate, ?DH_PRIVATE)]);
+    native(dh, [x25519, public_bin(OthersPublic, ?EDDH_PEER),
+                ec_private(x25519, MyPrivate, ?EDDH_PRIVATE)]);
 compute_key(eddh, _, _, x448) ->
     erlang:error(notsup);
 compute_key(eddh, _, _, _) ->
@@ -459,12 +464,13 @@ key_bin(Key) when is_binary(Key) -> Key;
 key_bin(Key) when is_integer(Key), Key >= 0 -> binary:encode_unsigned(Key);
 key_bin(_) -> erlang:error(badarg).
 
-%% EC private keys are integers or binaries; public points are binaries.
+%% EC keys are non-negative integers or binaries, never iodata.
 private_bin(Key, _Where) when is_binary(Key) -> Key;
 private_bin(Key, _Where) when is_integer(Key), Key >= 0 -> binary:encode_unsigned(Key);
 private_bin(_, {File, Line, Desc}) -> bad(File, Line, Desc).
 
 public_bin(Key, _Where) when is_binary(Key) -> Key;
+public_bin(Key, _Where) when is_integer(Key), Key >= 0 -> binary:encode_unsigned(Key);
 public_bin(_, {File, Line, Desc}) -> bad(File, Line, Desc).
 
 dh_public(Key) -> public_bin(Key, ?DH_PEER).

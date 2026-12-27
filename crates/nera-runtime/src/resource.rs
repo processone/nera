@@ -1,8 +1,10 @@
 //! Typed direct references to node-retained resources.
 //! The reference header identifies the pointee type before any pointer is read.
 
+use std::collections::BTreeMap;
 use std::ptr::NonNull;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::heap::ProcessHeap;
 use crate::term::{
@@ -16,13 +18,18 @@ use crate::term::{
 /// flags() must remain immutable and return only permitted bits. Descriptor
 /// dispatch relies on this mapping.
 ///
-/// OWNED kinds are released with their last handle: the allocation is an
-/// `Arc` that every heap, message and ETS table holding a descriptor retains,
-/// and [`owner_of`] must know the kind. Other kinds live until the node stops; only `OWNED` kinds are released with their last handle.
+/// OWNED kinds are released with their last handle: they are built with
+/// [`new_owned`], the descriptor's id word is a registry id rather than an
+/// address, and every heap, message and ETS table holding a descriptor retains
+/// the `Arc`. Other kinds live until the node stops.
 pub(crate) unsafe trait ReferenceResource: Send + Sync + 'static {
     const KIND: ReferenceKind;
     const FLAGS_MASK: u64 = 0;
     const OWNED: bool = false;
+    /// The registry id of an owned resource; unused otherwise.
+    fn owned_id(&self) -> u64 {
+        0
+    }
     fn flags(&self) -> u64 {
         0
     }
@@ -32,36 +39,65 @@ pub(crate) unsafe trait ReferenceResource: Send + Sync + 'static {
 /// can hold any kind.
 pub(crate) type ResourceOwner = Arc<dyn std::any::Any + Send + Sync>;
 
-/// Whether descriptors of this kind keep their allocation alive.
-pub(crate) const fn is_owned_kind(kind: ReferenceKind) -> bool {
-    matches!(kind, ReferenceKind::Crypto)
+/// Owned resources are named by a stable id, never by an address. The id is
+/// stored in the descriptor's id word, is never reused, and keeps meaning the
+/// same resource inside persistent_term keys and comparisons after the
+/// allocation is gone. Every copier, collector and table reaches the
+/// allocation only through this registry.
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+static REGISTRY: Mutex<BTreeMap<u64, Weak<dyn std::any::Any + Send + Sync>>> =
+    Mutex::new(BTreeMap::new());
+
+fn registry() -> std::sync::MutexGuard<'static, BTreeMap<u64, Weak<dyn std::any::Any + Send + Sync>>> {
+    REGISTRY.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// The allocation behind a reference descriptor of an owned kind, with its
-/// strong count raised; None for any other reference.
-///
-/// # Safety
-/// `header` and `address` are the two words of a descriptor whose allocation
-/// is still alive, as every live descriptor's is.
-pub(crate) unsafe fn owner_of(header: u64, address: u64) -> Option<ResourceOwner> {
-    match ReferenceKind::of_header(header)? {
-        ReferenceKind::Crypto => {
-            let pointer = address as *const crate::ffi::crypto_state::CryptoState;
-            Arc::increment_strong_count(pointer);
-            Some(Arc::from_raw(pointer))
-        }
-        _ => None,
-    }
+/// Create an owned resource. `build` receives the new id, which the value must
+/// return from `ReferenceResource::owned_id` and pass to [`release`] on drop.
+pub(crate) fn new_owned<T: ReferenceResource>(build: impl FnOnce(u64) -> T) -> Arc<T> {
+    assert!(T::OWNED, "new_owned is for owned resource kinds");
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    Arc::new_cyclic(|weak| {
+        let erased: Weak<dyn std::any::Any + Send + Sync> = weak.clone();
+        registry().insert(id, erased);
+        build(id)
+    })
 }
 
-/// The address word of an owned-kind descriptor, for GC and copy bookkeeping.
+/// Forget a resource's id; called from its destructor.
+pub(crate) fn release(id: u64) {
+    registry().remove(&id);
+}
+
+/// The live allocation behind an id, with its strong count raised; None once
+/// the last owner has dropped.
+pub(crate) fn owner_by_id(id: u64) -> Option<ResourceOwner> {
+    registry().get(&id)?.upgrade()
+}
+
+/// The id of an owned-kind descriptor, for GC and copy bookkeeping.
 ///
 /// # Safety
 /// `descriptor` points at a reference descriptor.
-pub(crate) unsafe fn owned_address(descriptor: *const u64) -> Option<(u64, u64)> {
-    let header = descriptor.read();
-    let kind = ReferenceKind::of_header(header)?;
-    is_owned_kind(kind).then(|| (header, descriptor.add(REFERENCE_ID_WORD_INDEX).read()))
+pub(crate) unsafe fn owned_id(descriptor: *const u64) -> Option<u64> {
+    let kind = ReferenceKind::of_header(descriptor.read())?;
+    matches!(kind, ReferenceKind::Crypto).then(|| descriptor.add(REFERENCE_ID_WORD_INDEX).read())
+}
+
+/// A live owned resource read from a handle term, kept alive by the returned
+/// `Arc` for the whole use, whatever happens to the heap that held the handle.
+///
+/// # Safety
+/// `term` must be a live, initialized term.
+pub(crate) unsafe fn owned_from_term<T: ReferenceResource>(term: ErlTerm) -> Option<Arc<T>> {
+    if !T::OWNED {
+        return None;
+    }
+    let descriptor = term.as_boxed_ptr()?;
+    if descriptor.read() & !T::FLAGS_MASK != T::KIND.header().0 {
+        return None;
+    }
+    owner_by_id(descriptor.add(REFERENCE_ID_WORD_INDEX).read())?.downcast::<T>().ok()
 }
 
 pub(crate) struct ResourceRef<T: ReferenceResource> {
@@ -91,7 +127,8 @@ impl<T: ReferenceResource> ResourceRef<T> {
     pub(crate) unsafe fn from_term(term: ErlTerm) -> Option<Self> {
         let descriptor = term.as_boxed_ptr()?;
         let header = descriptor.read();
-        if header & !T::FLAGS_MASK != T::KIND.header().0 {
+        // An owned kind's id word is not an address: use `owned_from_term`.
+        if T::OWNED || header & !T::FLAGS_MASK != T::KIND.header().0 {
             return None;
         }
         let pointer = NonNull::new(descriptor.add(REFERENCE_ID_WORD_INDEX).read() as *mut T)?;

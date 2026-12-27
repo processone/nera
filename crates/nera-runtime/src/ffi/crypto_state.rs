@@ -5,13 +5,13 @@
 //!
 //! The allocation is released with its last handle: every heap, message
 //! fragment and ETS table that holds a descriptor retains the `Arc`
-//! (`resource::owner_of`), and dropping the last one zeroes the key.
+//! (`resource::owner_by_id`), and dropping the last one zeroes the key.
 
 use super::crypto_native::{block_cipher, Out};
-use super::helpers::{binary_data_bits, flatten_iolist, raise_badarg, with_ctx_heap};
+use super::helpers::{binary_data_bits, iodata_to_bytes, raise_badarg, with_ctx_heap};
 use crate::atom_table::{global_atom_table, ATOM_FALSE, ATOM_TRUE};
 use crate::process::ProcessContext;
-use crate::resource::{ReferenceResource, ResourceRef};
+use crate::resource::{self, owned_from_term, ReferenceResource};
 use crate::term::ErlTerm;
 use std::sync::{Arc, Mutex};
 
@@ -39,12 +39,17 @@ pub(crate) struct CryptoState {
     encrypt: bool,
     key: Vec<u8>,
     inner: Mutex<Inner>,
+    /// Registry id carried by every handle; see `resource::new_owned`.
+    id: u64,
 }
 
 // SAFETY: this is the sole native type associated with this resource kind.
 unsafe impl ReferenceResource for CryptoState {
     const KIND: crate::term::ReferenceKind = crate::term::ReferenceKind::Crypto;
     const OWNED: bool = true;
+    fn owned_id(&self) -> u64 {
+        self.id
+    }
 }
 
 impl CryptoState {
@@ -58,6 +63,7 @@ impl CryptoState {
 
 impl Drop for CryptoState {
     fn drop(&mut self) {
+        resource::release(self.id);
         self.wipe_secrets();
     }
 }
@@ -72,8 +78,14 @@ fn wipe(bytes: &mut [u8]) {
 }
 
 impl CryptoState {
-    pub(crate) fn new(mode: Mode, key: &[u8], iv: &[u8; BLOCK], encrypt: bool) -> Self {
+    /// A new owned state, registered under a fresh handle id.
+    pub(crate) fn create(mode: Mode, key: &[u8], iv: &[u8; BLOCK], encrypt: bool) -> Arc<Self> {
+        resource::new_owned(|id| Self::new(mode, key, iv, encrypt, id))
+    }
+
+    fn new(mode: Mode, key: &[u8], iv: &[u8; BLOCK], encrypt: bool, id: u64) -> Self {
         CryptoState {
+            id,
             mode,
             encrypt,
             key: key.to_vec(),
@@ -161,13 +173,13 @@ pub unsafe extern "C" fn nera_rt_crypto_state_new(
     let key = std::slice::from_raw_parts(kp, kb / 8);
     let mut iv = [0u8; BLOCK];
     iv.copy_from_slice(std::slice::from_raw_parts(ip, BLOCK));
-    let state = Arc::new(CryptoState::new(mode, key, &iv, encrypt));
+    let state = CryptoState::create(mode, key, &iv, encrypt);
     with_ctx_heap(ctx, |heap| heap.alloc_resource(state).0)
 }
 
-/// crypto:nera_state_update(State, Data) -> binary, or the atom `bad_state`
-/// when State is not a crypto state, or `bad_data` when Data is not iodata. The
-/// state is checked first, as OTP does.
+/// crypto:nera_state_update(State, Data) -> binary, or the atom `bad_data` when
+/// Data is not iodata, or `bad_state` when State is not a crypto state. Data is
+/// checked first, as OTP does. A bare byte is not iodata at the root.
 ///
 /// # Safety
 /// `ctx` must be the live process context and the terms its live arguments.
@@ -178,14 +190,13 @@ pub unsafe extern "C" fn nera_rt_crypto_state_update(
     data_term: u64,
 ) -> u64 {
     let atoms = global_atom_table();
-    let Some(state) = ResourceRef::<CryptoState>::from_term(ErlTerm(state_term)) else {
+    let Some(data) = iodata_to_bytes(ErlTerm(data_term)) else {
+        return ErlTerm::atom(atoms.intern("bad_data")).0;
+    };
+    let Some(state) = owned_from_term::<CryptoState>(ErlTerm(state_term)) else {
         return ErlTerm::atom(atoms.intern("bad_state")).0;
     };
-    let mut data = Vec::new();
-    if !flatten_iolist(ErlTerm(data_term), &mut data) {
-        return ErlTerm::atom(atoms.intern("bad_data")).0;
-    }
-    match state.get().update(&data) {
+    match state.update(&data) {
         Ok(out) => with_ctx_heap(ctx, |heap| heap.alloc_binary_auto(&out).0),
         Err(Out::Fail(desc)) => with_ctx_heap(ctx, |heap| {
             let tag = ErlTerm::atom(atoms.intern("nera_fail"));
@@ -199,6 +210,7 @@ pub unsafe extern "C" fn nera_rt_crypto_state_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::resource::ResourceRef;
 
     // NIST SP 800-38A F.5.1 (CTR-AES128), F.2.1 (CBC-AES128), F.1.1 (ECB-AES128).
     const KEY: [u8; 16] = [
@@ -234,7 +246,7 @@ mod tests {
     #[test]
     fn ctr_stream_matches_sp800_38a_for_any_split() {
         for cuts in [&[][..], &[5], &[16], &[3, 20], &[1, 2, 3, 31]] {
-            let state = CryptoState::new(Mode::Ctr, &KEY, &CTR_IV, true);
+            let state = CryptoState::create(Mode::Ctr, &KEY, &CTR_IV, true);
             assert_eq!(run_pieces(&state, &PLAIN, cuts), CTR_CIPHER, "{cuts:?}");
         }
     }
@@ -242,34 +254,34 @@ mod tests {
     #[test]
     fn cbc_stream_matches_sp800_38a_for_any_split_both_ways() {
         for cuts in [&[][..], &[5], &[16], &[15, 17], &[1, 2, 3, 31]] {
-            let enc = CryptoState::new(Mode::Cbc, &KEY, &CBC_IV, true);
+            let enc = CryptoState::create(Mode::Cbc, &KEY, &CBC_IV, true);
             assert_eq!(run_pieces(&enc, &PLAIN, cuts), CBC_CIPHER, "{cuts:?}");
-            let dec = CryptoState::new(Mode::Cbc, &KEY, &CBC_IV, false);
+            let dec = CryptoState::create(Mode::Cbc, &KEY, &CBC_IV, false);
             assert_eq!(run_pieces(&dec, &CBC_CIPHER, cuts), PLAIN, "{cuts:?}");
         }
     }
 
     #[test]
     fn ecb_stream_buffers_a_partial_block() {
-        let whole = CryptoState::new(Mode::Ecb, &KEY, &[0; 16], true).update(&PLAIN).unwrap();
+        let whole = CryptoState::create(Mode::Ecb, &KEY, &[0; 16], true).update(&PLAIN).unwrap();
         assert_eq!(&whole[..16], &[
             0x3a, 0xd7, 0x7b, 0xb4, 0x0d, 0x7a, 0x36, 0x60, 0xa8, 0x9e, 0xca, 0xf3, 0x24, 0x66, 0xef, 0x97,
         ]);
-        let state = CryptoState::new(Mode::Ecb, &KEY, &[0; 16], true);
+        let state = CryptoState::create(Mode::Ecb, &KEY, &[0; 16], true);
         assert_eq!(run_pieces(&state, &PLAIN, &[7]), whole);
     }
 
     #[test]
     fn a_failed_update_leaves_the_state_as_it_was() {
         // A 5-byte key is refused by the cipher; the counter must not move.
-        let bad = CryptoState::new(Mode::Ctr, &KEY[..5], &CTR_IV, true);
+        let bad = CryptoState::create(Mode::Ctr, &KEY[..5], &CTR_IV, true);
         assert!(bad.update(b"abc").is_err());
         let inner = bad.inner.lock().unwrap();
         assert_eq!((inner.block, inner.offset, inner.pending.len()), (CTR_IV, 0, 0));
     }
 
     fn handle(heap: &mut crate::heap::ProcessHeap) -> (ErlTerm, std::sync::Weak<CryptoState>) {
-        let state = Arc::new(CryptoState::new(Mode::Ctr, &KEY, &CTR_IV, true));
+        let state = CryptoState::create(Mode::Ctr, &KEY, &CTR_IV, true);
         let weak = Arc::downgrade(&state);
         (heap.alloc_resource(state), weak)
     }
@@ -281,11 +293,11 @@ mod tests {
         // SAFETY: the term was just built on a live heap.
         unsafe {
             assert!(term.is_reference());
-            assert!(ResourceRef::<CryptoState>::from_term(term).is_some());
+            assert!(owned_from_term::<CryptoState>(term).is_some());
             assert!(ResourceRef::<crate::atomics_module::AtomicArray>::from_term(term).is_none());
             assert!(ResourceRef::<crate::zlib_module::ZStream>::from_term(term).is_none());
             let atomic = crate::atomics_module::atomics_new(14, false).to_term(&mut heap);
-            assert!(ResourceRef::<CryptoState>::from_term(atomic).is_none());
+            assert!(owned_from_term::<CryptoState>(atomic).is_none());
         }
     }
 
@@ -332,8 +344,8 @@ mod tests {
         drop(heap);
         assert!(weak.upgrade().is_some(), "the copy outlives the sender");
         // SAFETY: the receiver heap owns the copied descriptor.
-        let resource = unsafe { ResourceRef::<CryptoState>::from_term(copy) }.unwrap();
-        assert_eq!(resource.get().update(&PLAIN).unwrap(), CTR_CIPHER);
+        let resource = unsafe { owned_from_term::<CryptoState>(copy) }.unwrap();
+        assert_eq!(resource.update(&PLAIN).unwrap(), CTR_CIPHER);
         drop(receiver);
         assert!(weak.upgrade().is_none(), "the last heap released the state");
     }
@@ -368,14 +380,14 @@ mod tests {
         drop(compact);
         assert!(weak.upgrade().is_some(), "a copy read from the row holds it too");
         // SAFETY: the reader heap owns the copied descriptor.
-        assert!(unsafe { ResourceRef::<CryptoState>::from_term(copy) }.is_some());
+        assert!(unsafe { owned_from_term::<CryptoState>(copy) }.is_some());
         drop(reader);
         assert!(weak.upgrade().is_none());
     }
 
     #[test]
     fn drop_zeroes_the_key_and_buffered_bytes() {
-        let state = CryptoState::new(Mode::Cbc, &KEY, &CTR_IV, true);
+        let state = CryptoState::new(Mode::Cbc, &KEY, &CTR_IV, true, 0);
         state.update(&PLAIN[..5]).unwrap();
         let mut state = std::mem::ManuallyDrop::new(state);
         assert!(state.key.iter().any(|b| *b != 0));

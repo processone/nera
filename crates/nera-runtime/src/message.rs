@@ -619,9 +619,9 @@ impl<'a> TermCopier<'a> {
                 unsafe {
                     std::ptr::copy_nonoverlapping(src_header_ptr, new_ptr, REFERENCE_TOTAL_WORDS);
                     // An owned resource stays alive as long as any heap holds a handle.
-                    if let Some((header, address)) = crate::resource::owned_address(src_header_ptr) {
-                        if let Some(owner) = crate::resource::owner_of(header, address) {
-                            self.target.retain_resource(address, owner);
+                    if let Some(id) = crate::resource::owned_id(src_header_ptr) {
+                        if let Some(owner) = crate::resource::owner_by_id(id) {
+                            self.target.retain_resource(id, owner);
                         }
                     }
                 }

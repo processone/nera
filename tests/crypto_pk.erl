@@ -243,7 +243,9 @@ key_form_matrix() ->
     PeerText = "Bad peer public key; binary expected",
     ok = Refused("ecdh.c", PeerText, fun() -> crypto:compute_key(ecdh, [EPub], EPriv, secp256r1) end),
     ok = Refused("ecdh.c", PeerText, fun() -> crypto:compute_key(ecdh, EPub, [EPriv], secp256r1) end),
-    ok = Refused("ecdh.c", PeerText, fun() -> crypto:compute_key(eddh, [XPub], XPriv, x25519) end),
+    %% eddh reports from evp.c; line 170 is OTP 29.1.3's.
+    {badarg, {"evp.c", 170}, "Binary expected"} =
+        catch_error(fun() -> crypto:compute_key(eddh, [XPub], XPriv, x25519) end),
     ok = Refused("pkey.c", "Couldn't get ECDSA public key",
                  fun() -> crypto:verify(ecdsa, sha256, <<"m">>, <<>>, [[EPub], secp256r1]) end),
     ok = Refused("pkey.c", "Couldn't get ECDSA private key",
