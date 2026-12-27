@@ -2438,6 +2438,23 @@ mod tests {
         });
     }
 
+    /// An exit published through the scheduler's own path releases a readiness
+    /// notification still queued for the process; the exit, not only the
+    /// cleanup helper, owns this.
+    #[test]
+    #[cfg(mio_supported)]
+    fn publishing_an_exit_releases_a_queued_read_notification() {
+        let scheduler = Scheduler::new(1);
+        let (_pid, entry) = running_process(&scheduler);
+        let in_flight = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        entry.inbox.push(crate::message::MessageFragment::ActiveReadReady {
+            stream_handle: crate::socket::SocketHandle::try_from_raw((1 << 32) | 126).unwrap(),
+            in_flight: Arc::clone(&in_flight),
+        });
+        entry.lock_for_runtime().publish_exit(&scheduler.timer_wheel, &scheduler.process_table);
+        assert!(!in_flight.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
     // demonitor/2 with flush removes only a 'DOWN' already delivered: a
     // monitor its owner removed must deliver none when the monitored process
     // exits, as on BEAM, or the stray 'DOWN' lands in the owner's mailbox

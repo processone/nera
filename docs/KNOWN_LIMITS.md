@@ -136,7 +136,9 @@ platform and scope.
   Without it the queue is 128, where BEAM's default is 5. A negative `N`
   asks for 0 and a value above the C `int` range for its maximum; BEAM
   instead keeps the value's low 16 bits.
-  `{active, N}` follows OTP's counter on every backend: it adds to a running
+  `{active, N}` follows OTP's counter on the Unix reactor, Windows and the
+  Unix fallback; on a target that is neither Unix nor Windows an integer
+  `active` is accepted and has no effect. It adds to a running
   count, delivers that many messages, then sends `{tcp_passive, Socket}` and
   leaves the socket passive. `{active, once}` and `{packet, line}` work: an active
   socket keeps each complete line's `"\r\n"` or `"\n"`. The Unix reactor

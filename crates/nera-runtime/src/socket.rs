@@ -1091,8 +1091,8 @@ fn recv_nowait(stream: &TcpStream, dest: &mut [u8]) -> io::Result<Option<usize>>
 }
 
 /// A target that is neither Unix nor Windows has no way to wait or read without
-/// touching deadlines other readers share, so a count delivers nothing there, as
-/// before this change: the reader retires and clears its flag.
+/// touching deadlines other readers share. `setopts` leaves an integer `active`
+/// uncommitted there, so no count ever starts this reader; it only clears its flag.
 #[cfg(all(not(unix), not(windows)))]
 pub(crate) fn run_counted_reader(handle: SocketHandle) {
     with_entry_opts(handle, |opts| opts.fallback_reader = false);

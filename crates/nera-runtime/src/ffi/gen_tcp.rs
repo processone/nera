@@ -758,6 +758,15 @@ unsafe fn apply_socket_options(
     // succeeded leaves that option applied.
     #[cfg(mio_supported)]
     let _gate = entry.active_gate.lock();
+    // Neither Unix nor Windows has a reader that can spend a count, so an
+    // integer `active` stays the no-op it was; advertising credits nobody can
+    // spend would leave the socket silent and apparently active.
+    #[cfg(all(not(unix), not(windows)))]
+    let requests: &[crate::socket::ActiveRequest] = &requests
+        .iter()
+        .copied()
+        .filter(|request| !matches!(request, crate::socket::ActiveRequest::Count(_)))
+        .collect::<Vec<_>>();
     let activating = !requests.is_empty();
     let committed = crate::socket::with_entry_opts(handle, |opts| {
         let resolved = if activating {
