@@ -47,7 +47,7 @@ with_raw_pair(Fun) ->
 %% A reader still blocked on a closed socket may report it after the case
 %% ends; the next case must not see that message.
 drain() ->
-    receive _ -> drain() after 100 -> ok end.
+    receive _ -> drain() after 50 -> ok end.
 
 active(S) ->
     {ok, [{active, A}]} = inet:getopts(S, [active]),
@@ -69,7 +69,7 @@ delivers_n_then_passive(S, C) ->
     ok.
 
 msgs() ->
-    receive M -> [M | msgs()] after 150 -> [] end.
+    receive M -> [M | msgs()] after 100 -> [] end.
 
 %% Data already waiting when the count is set.
 pending_data_exhausts_count_at_once(S, C) ->
