@@ -7,6 +7,11 @@ use std::process::Command;
 
 const NERA: &str = env!("CARGO_BIN_EXE_nera");
 
+/// __nera_metadata.o carries the compile date. Without a pin, builds on either
+/// side of 00:00 UTC write different dates and fail the comparison.
+const SOURCE_DATE_EPOCH: &str = "1798329599"; // 2026-12-26 23:59:59 UTC
+const PINNED_DAY: &[u8] = b"2026-12-26";
+
 /// Modules of very different sizes, listed so that source order is not
 /// largest-first: the parallel schedule differs from the one-thread one.
 fn write_sources(dir: &Path) -> Vec<PathBuf> {
@@ -50,6 +55,7 @@ fn build_objects(jobs: &str, files: &[PathBuf]) -> Vec<(String, Vec<u8>)> {
         .arg("build")
         .args(files)
         .args(["-e", "app_main:start", "--emit-obj", "--no-warnings", "-j", jobs])
+        .env("SOURCE_DATE_EPOCH", SOURCE_DATE_EPOCH)
         .output()
         .unwrap();
     assert!(
@@ -76,6 +82,11 @@ fn parallel_build_objects_are_byte_identical_to_one_thread() {
     // Five user modules, the stdlib modules every build adds, and the metadata object.
     assert!(one.len() > 5, "expected stdlib objects too, got {}", one.len());
     assert!(one.iter().any(|(n, _)| n == "big_table.o"));
+    let (_, metadata) = one.iter().find(|(n, _)| n == "__nera_metadata.o").expect("metadata object");
+    assert!(
+        metadata.windows(PINNED_DAY.len()).any(|w| w == PINNED_DAY),
+        "the metadata object must carry SOURCE_DATE_EPOCH's day, not the clock's"
+    );
 
     for jobs in ["2", "8"] {
         let many = build_objects(jobs, &files);
