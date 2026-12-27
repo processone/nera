@@ -259,6 +259,9 @@ demotion_keeps_next_line_for_passive_reads(S, C) ->
     [{tcp_passive, S}] = msgs(),
     false = active(S),
     ok = gen_tcp:send(C, <<"b\n">>),
+    %% The blocked read of the old count, where one exists, takes the line
+    %% before the passive receive asks for it.
+    timer:sleep(300),
     {ok, <<"b\n">>} = gen_tcp:recv(S, 0, 2000),
     [] = msgs(),
     ok.
