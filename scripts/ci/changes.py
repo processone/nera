@@ -14,6 +14,9 @@ Rules, first match wins:
   * Documentation and sample trees start no job, nor do the release target
     file and its workflow. Every tracked .erl change also starts Windows,
     because its Rust formatter tests read every tracked .erl file.
+  * Runtime crate, Cargo manifest, lock and toolchain changes also start
+    `fallback`, a step of the Linux Rust job that lints nera-runtime with the
+    blocking TCP fallback selected; no shipping build compiles that fallback.
   * A file that no rule names starts every job, so a new kind of file is
     never silently skipped.
   * Pushes to main and manual starts run every job (see `--event`).
@@ -24,6 +27,7 @@ import sys
 
 JOBS = (
     "rust",
+    "fallback",
     "build",
     "e2e",
     "cowlib",
@@ -44,6 +48,8 @@ COMPILER_JOBS = frozenset({"e2e", "cowlib", "thoas", "poolboy", "cross"})
 RUST = frozenset({"rust"})
 WINDOWS = frozenset({"windows"})
 COMPILER = RUST | COMPILER_JOBS | WINDOWS | {"build"}
+# `fallback` is a step of the Linux Rust job, so it never goes without RUST.
+RUNTIME = COMPILER | {"fallback"}
 TEST_SOURCES = frozenset({"rust", "build", "e2e"})
 PACKAGING = frozenset({"vscode", "jetbrains", "packaging"})
 
@@ -52,6 +58,7 @@ DOC_PREFIXES = ("docs/", "benchmarks/", "examples/", "demo/", "editors/emacs-ner
 # (path prefix, jobs). Checked in order after the special cases in `jobs_for`.
 PREFIX_RULES = (
     ("crates/nera-fmt/", RUST | WINDOWS),
+    ("crates/nera-runtime/", RUNTIME),
     ("crates/", COMPILER),
     ("erlang/", COMPILER),
     ("tests/include/", TEST_SOURCES),
@@ -64,9 +71,9 @@ PREFIX_RULES = (
 )
 
 EXACT_RULES = {
-    "Cargo.toml": COMPILER,
-    "Cargo.lock": COMPILER,
-    "rust-toolchain.toml": COMPILER,
+    "Cargo.toml": RUNTIME,
+    "Cargo.lock": RUNTIME,
+    "rust-toolchain.toml": RUNTIME,
     "scripts/test-cross.sh": frozenset({"build", "cross"}),
     "scripts/test-windows-smoke.py": WINDOWS,
     "scripts/windows-tcp-fixtures.txt": WINDOWS,

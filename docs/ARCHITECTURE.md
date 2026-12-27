@@ -369,7 +369,7 @@ The IR lowering emits a scan loop: fail_block calls `receive_next`, updates the 
 
 ### I/O Architecture
 
-**mio reactor** (`reactor.rs`): Event-driven I/O using mio (epoll/kqueue). Gated behind `#[cfg(mio_supported)]` (Linux/macOS/BSD; Windows falls back to I/O pool).
+**mio reactor** (`reactor.rs`): Event-driven I/O using mio (epoll/kqueue). Gated behind `#[cfg(mio_supported)]` (Linux/macOS/BSD; Windows falls back to I/O pool). Building with `NERA_RUNTIME_TCP_FALLBACK=1` leaves the cfg off so checks can compile the blocking fallback; release builds never set it.
 
 - Single `nera-reactor` thread runs `mio::Poll`, dispatches readiness events
 - Reactor does NOT own sockets — they live in a global socket registry as `Arc<mio::net::TcpStream/TcpListener>`
