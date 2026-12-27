@@ -417,7 +417,7 @@ pub(crate) fn report_local_close(handle: SocketHandle, result: crate::process::I
 /// A close can reach the reactor ahead of the readiness event for a reset that is already
 /// in the kernel, so waking the parked receive with `closed` would hide a reset BEAM reports.
 /// The pending socket error is read here, from the entry the reactor still holds.
-#[cfg(not(windows))]
+#[cfg(mio_supported)]
 pub(crate) fn pending_peer_reset(entry: &SocketEntry) -> Option<io::Error> {
     match &entry.socket {
         Socket::Stream(stream) => match stream.take_error() {
@@ -809,7 +809,6 @@ pub(crate) fn accept_blocking(
     accepted_outcome(accepted, owner)
 }
 
-#[cfg(any(mio_supported, windows))]
 pub(crate) fn accept_error(error: io::Error) -> crate::process::IoResult {
     use crate::process::IoResult;
 
