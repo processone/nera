@@ -1,3 +1,9 @@
+# Pinned Erlang library corpus for scripts/otp_coverage.py.
+# Each line: repository, commit, then optional fields, shell-quoted.
+#   define=NAME[=VALUE]   a macro the library's own build sets, passed as nera -D
+#   asn1=PATH            an ASN.1 source compiled with erlc before the checks
+#   exclude="PATH: REASON"  a build-time generator left out of the scan and checks
+#   header-only          a header dependency, linked for include_lib and not counted
 DeadZen/goldrush 57e71f2789632a085f0963e1244644fdcb1941b9
 Nordix/eredis 502cd22b32dce6900f3d6b2746c808a269108ff4
 beam-telemetry/telemetry 7f91a90acff2b94716219179b8c5a78ce023f89b
@@ -10,7 +16,7 @@ davisp/jiffy 400d8ab210eb61754bd178d9e2d267d91cb5abdc
 deadtrickster/ssl_verify_fun.erl 483c65ccdb6d9730ef24965bb302e9dae26df461
 devinus/poolboy 9212a8770edb149ee7ca0bca353855e215f7cba5
 elli-lib/elli c874c42b5d5c1fb7477bc1655134d1de9cbe0223
-emqx/emqtt b3ef6873d0ad23390cf4a2a4bb605785a4d8c4bb
+emqx/emqtt b3ef6873d0ad23390cf4a2a4bb605785a4d8c4bb define=BUILD_WITHOUT_QUIC
 epgsql/epgsql 7a1c2774afcf7b73f5c8ae24c665d165b030ebfb
 eproxus/meck 1ba886e60f840e3dfdde08c0561f0a974a99ee21
 erlang-lager/lager e6b31784e65b838a10d0a533f4b838da8029e402
@@ -27,15 +33,16 @@ ninenines/ranch 0309a98e766d14445d9bf3863f21d737a150f883
 open-telemetry/opentelemetry-erlang 92b6f9c6b19bfd56733be821ab47152902ccb887
 potatosalad/erlang-jose 4de24ea4b63dd7256b796921252c69958248a05c
 processone/cache_tab b3d083a8bca01464402d091aace98211aae8d1ce
-processone/ejabberd 10d2b01f9a1bad75fb7372059bea3befe96aeb3f
-processone/fast_xml 91a03f8000639eeb4bc4d0401cd12f241f45bedd
+processone/ejabberd 10d2b01f9a1bad75fb7372059bea3befe96aeb3f define=ALL_DEFS=[]
+processone/fast_xml 91a03f8000639eeb4bc4d0401cd12f241f45bedd "exclude=src/fxml_gen.erl: build-time code generator; it uses the fxml_gen_pt parse transform, which nera does not run (tier T)" "exclude=src/fxml_gen_pt.erl: parse transform of the build-time generator; nera does not run parse transforms (tier T)"
 processone/fast_yaml f322e4b5f371cd4b11a9607bf4ed3eae21b8f5b4
 processone/p1_utils da6da6b95406268c027be1a04136a829dcfa3895
 processone/stringprep 8fcf2e26df196d3d103d2963d1a16c6bae237c30
-processone/xmpp a68c557d6c1e705d6ea8ea28067ab2cdd9a2d350
+processone/xmpp a68c557d6c1e705d6ea8ea28067ab2cdd9a2d350 asn1=asn1/XmppAddr.asn1
 processone/yconf 76c3ab8a328a978655aeb958e1ac33d5c77983a2
 proper-testing/proper 9b0da8778206b0f264c942fabca45d0f9bda2e7b
 sile/jsone 91edab0f4ced8c42fa644c5a2abf0cfe8e822614
 talentdeficit/jsx 1d3407aa9752430ec0a06111ac1b046ffafdca22
 uwiger/gproc 5107b387c8af6426394dc6e573c27211fc7e20bc
 uwiger/parse_trans d99fb36755c813a5db23e6f93741aa58323ef911
+tsloughter/grpcbox d5cbf31010f898622093b134c65aa6e905145884 header-only

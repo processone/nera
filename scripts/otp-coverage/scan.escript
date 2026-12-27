@@ -1,34 +1,63 @@
 #!/usr/bin/env escript
 %% Inventory the OTP calls made by each library's src/ tree.
-%% Usage: scan.escript CORPUS_DIR OUT_TSV
+%% Usage: scan.escript CORPUS_DIR OUT_TSV SPEC_TSV
 %% Writes one tab-separated row per call site: kind, library, file, module,
 %% function, arity. Kinds: call (remote call, fun M:F/A reference, or an
 %% unqualified call to an imported or auto-imported BIF) and behaviour.
 %% Only targets whose module lives under code:root_dir() are written.
+%% SPEC_TSV holds `library<TAB>kind<TAB>value` rows written by
+%% scripts/otp_coverage.py: `library` names a folder of the corpus to scan,
+%% `define` gives a macro as the library's own build sets it (NAME or
+%% NAME=VALUE), and `exclude` names a file, relative to the library, that is
+%% a build-time generator and is left out.
 %% Run with ERL_LIBS pointing at a folder of application-name symlinks so
 %% include_lib/1 resolves.
-main([Corpus, Out]) ->
+main([Corpus, Out, Spec]) ->
     Root = code:root_dir(),
-    Repos = lists:sort(filelib:wildcard(filename:join(Corpus, "*"))),
+    {Libs, Defines, Excludes} = read_spec(Spec),
     IncDirs = lists:usort([filename:dirname(F) || F <- filelib:fold_files(Corpus, "\\.hrl$", true, fun(X, A) -> [X|A] end, []), not lists:member("test", filename:split(F))]),
     {ok, Fd} = file:open(Out, [write]),
-    lists:foreach(fun(Repo) -> scan_repo(Repo, Root, IncDirs, Fd) end, Repos),
+    lists:foreach(fun(Lib) ->
+                          Macros = [macro(D) || D <- proplists:get_all_values(Lib, Defines)],
+                          Skip = proplists:get_all_values(Lib, Excludes),
+                          scan_repo(filename:join(Corpus, Lib), Root, IncDirs, Macros, Skip, Fd)
+                  end, Libs),
     file:close(Fd).
 
-scan_repo(Repo, Root, IncDirs, Fd) ->
+read_spec(Spec) ->
+    {ok, Bin} = file:read_file(Spec),
+    Lines = string:split(unicode:characters_to_list(Bin), "\n", all),
+    Rows = [string:split(Line, "\t", all) || Line <- Lines, Line =/= ""],
+    Libs = [Lib || [Lib, "library", _] <- Rows],
+    Defines = [{Lib, Value} || [Lib, "define", Value] <- Rows],
+    Excludes = [{Lib, Path} || [Lib, "exclude", Path] <- Rows],
+    {Libs, Defines, Excludes}.
+
+%% A define without a value is true, as erlc -D NAME defines it.
+macro(Define) ->
+    case string:split(Define, "=") of
+        [Name] -> {list_to_atom(Name), true};
+        [Name, Term] ->
+            {ok, Tokens, _} = erl_scan:string(Term ++ "."),
+            {ok, Value} = erl_parse:parse_term(Tokens),
+            {list_to_atom(Name), Value}
+    end.
+
+scan_repo(Repo, Root, IncDirs, Macros, Skip, Fd) ->
     Name = filename:basename(Repo),
     Files = [F || F <- filelib:fold_files(Repo, "\\.erl$", true, fun(X, A) -> [X|A] end, []),
                   lists:member("src", filename:split(F)),
                   not lists:member("deps", filename:split(F)),
                   not lists:member("_build", filename:split(F)),
                   not lists:member("test", filename:split(F)),
-                  not lists:member("examples", filename:split(F))],
-    lists:foreach(fun(F) -> scan_file(Name, F, Root, IncDirs, Fd) end, Files).
+                  not lists:member("examples", filename:split(F)),
+                  not lists:member(relative(F, Name), Skip)],
+    lists:foreach(fun(F) -> scan_file(Name, F, Root, IncDirs, Macros, Fd) end, Files).
 
-scan_file(Name, F, Root, IncDirs, Fd) ->
+scan_file(Name, F, Root, IncDirs, Macros, Fd) ->
     Incs = [filename:dirname(F), filename:join(filename:dirname(filename:dirname(F)), "include") | IncDirs],
     Rel = relative(F, Name),
-    case epp:parse_file(F, [{includes, Incs}, {macros, []}]) of
+    case epp:parse_file(F, [{includes, Incs}, {macros, Macros}]) of
         {ok, Forms} ->
             Local = sets:from_list([{Fn, A} || {function, _, Fn, A, _} <- Forms]),
             Imports = lists:append([[{Fn, A, M} || {Fn, A} <- L] || {attribute, _, import, {M, L}} <- Forms]),
