@@ -51,7 +51,7 @@ native_error(eddsa_sign, "Can't EVP_PKEY_new_raw_private_key") ->
 native_error(eddsa_verify, "Couldn't get EDDSA public key" = Desc) ->
     bad("pkey.c", 712, Desc);
 native_error(from_private, "Can't EVP_PKEY_new_raw_private_key" = Desc) ->
-    erlang:error({error, {"evp.c", 151}, Desc});
+    erlang:error({error, {"evp.c", 273}, Desc});
 native_error(aead, "Can't get Tag" = Desc) ->
     erlang:error({error, {"aead.c", 332}, Desc});
 native_error(aead, "Bad key size") ->
@@ -62,11 +62,13 @@ native_error(aead, Desc) ->
     bad("aead.c", 100, Desc);
 native_error(Op, Desc) when Op =:= generate; Op =:= from_private ->
     bad("ec.c", 391, Desc);
+native_error(dh, "Can't do peer fromdata") ->
+    erlang:error({error, {"ecdh.c", 80}, "Can't do fromdata"});
 native_error(dh, Desc) ->
-    erlang:error({error, {"ecdh.c", 78}, Desc});
+    erlang:error({error, {"ecdh.c", 100}, Desc});
 native_error(Op, Desc) when Op =:= ecdsa_sign; Op =:= ecdsa_verify ->
     case {Op, Desc} of
-        {_, "Bad digest type"} -> bad("pkey.c", 138, Desc);
+        {_, "Bad digest type"} -> bad("pkey.c", 278, Desc);
         {ecdsa_sign, "Couldn't get ECDSA private key"} -> bad("pkey.c", 511, Desc);
         {ecdsa_verify, "Couldn't get ECDSA public key"} -> bad("pkey.c", 703, Desc);
         _ -> bad("pkey.c", 440, Desc)
@@ -476,7 +478,7 @@ compute_key(eddh, OthersPublic, MyPrivate, x25519) ->
     Peer = public_bin(OthersPublic, ?EDDH_PEER),
     byte_size(Peer) =:= 32 orelse bad("evp.c", 173, "Not a raw public peer key"),
     try native(dh, [x25519, Peer, Private])
-    catch error:{error, {"ecdh.c", 78}, _} ->
+    catch error:{error, {"ecdh.c", _}, _} ->
         erlang:error({error, {"evp.c", 189}, "Can't EVP_PKEY_derive"})
     end;
 compute_key(eddh, _, _, x448) ->

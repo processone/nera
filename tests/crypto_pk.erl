@@ -232,17 +232,10 @@ key_form_matrix() ->
     {EPub, EPriv} = crypto:generate_key(ecdh, secp256r1),
     {Ed, EdSeed} = crypto:generate_key(eddsa, ed25519),
     Sig = crypto:sign(eddsa, none, <<"m">>, [EdSeed, ed25519]),
-    %% Iodata is not a key form. The description is OTP's; the C line differs
-    %% between releases, so only the file is pinned.
-    Refused = fun(File, Desc, F) ->
-        case catch_error(F) of
-            {badarg, {File, _Line}, Desc} -> ok;
-            Other -> {wrong, Other}
-        end
-    end,
+    %% Iodata is not a key form; every term below is OTP 29.1.3's.
     PeerText = "Bad peer public key; binary expected",
-    ok = Refused("ecdh.c", PeerText, fun() -> crypto:compute_key(ecdh, [EPub], EPriv, secp256r1) end),
-    ok = Refused("ecdh.c", PeerText, fun() -> crypto:compute_key(ecdh, EPub, [EPriv], secp256r1) end),
+    ok = bad_at("ecdh.c", 57, PeerText, fun() -> crypto:compute_key(ecdh, [EPub], EPriv, secp256r1) end),
+    ok = bad_at("ecdh.c", 92, PeerText, fun() -> crypto:compute_key(ecdh, EPub, [EPriv], secp256r1) end),
     %% eddh reports from evp.c; line 170 is OTP 29.1.3's.
     {badarg, {"evp.c", 170}, "Binary expected"} =
         catch_error(fun() -> crypto:compute_key(eddh, [XPub], XPriv, x25519) end),
@@ -255,15 +248,20 @@ key_form_matrix() ->
         catch_error(fun() -> crypto:compute_key(eddh, <<1>>, XPriv, x25519) end),
     {badarg, {"pkey.c", 712}, "Couldn't get EDDSA public key"} =
         catch_error(fun() -> crypto:verify(eddsa, none, <<"m">>, Sig, [<<1>>, ed25519]) end),
-    ok = Refused("pkey.c", "Couldn't get ECDSA public key",
+    ok = bad_at("pkey.c", 703, "Couldn't get ECDSA public key",
                  fun() -> crypto:verify(ecdsa, sha256, <<"m">>, <<>>, [[EPub], secp256r1]) end),
-    ok = Refused("pkey.c", "Couldn't get ECDSA private key",
+    ok = bad_at("pkey.c", 511, "Couldn't get ECDSA private key",
                  fun() -> crypto:sign(ecdsa, sha256, <<"m">>, [[EPriv], secp256r1]) end),
-    ok = Refused("pkey.c", "Couldn't get EDDSA private key",
+    ok = bad_at("pkey.c", 520, "Couldn't get EDDSA private key",
                  fun() -> crypto:sign(eddsa, none, <<"m">>, [[EdSeed], ed25519]) end),
-    ok = Refused("pkey.c", "Couldn't get EDDSA public key",
+    ok = bad_at("pkey.c", 712, "Couldn't get EDDSA public key",
                  fun() -> crypto:verify(eddsa, none, <<"m">>, Sig, [[Ed], ed25519]) end),
-    ok = Refused("ec.c", "Bad private key", fun() -> crypto:generate_key(ecdh, secp256r1, [<<5>>]) end),
+    ok = bad_at("ec.c", 293, "Bad private key", fun() -> crypto:generate_key(ecdh, secp256r1, [<<5>>]) end),
+    %% Raw key generation from a wrong-size seed, and an unknown ECDSA digest.
+    {error, {"evp.c", 273}, "Can't EVP_PKEY_new_raw_private_key"} =
+        catch_error(fun() -> crypto:generate_key(eddsa, ed25519, <<1>>) end),
+    ok = bad_at("pkey.c", 278, "Bad digest type",
+                fun() -> crypto:sign(ecdsa, nodigest, <<"m">>, [EPriv, secp256r1]) end),
     ok.
 
 int(Bin) -> lists:foldl(fun(B, Acc) -> Acc * 256 + B end, 0, binary_to_list(Bin)).

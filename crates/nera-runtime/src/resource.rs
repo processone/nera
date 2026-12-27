@@ -69,6 +69,11 @@ pub(crate) fn release(id: u64) {
     registry().remove(&id);
 }
 
+#[cfg(test)]
+pub(crate) fn is_registered(id: u64) -> bool {
+    registry().contains_key(&id)
+}
+
 /// The live allocation behind an id, with its strong count raised; None once
 /// the last owner has dropped.
 pub(crate) fn owner_by_id(id: u64) -> Option<ResourceOwner> {

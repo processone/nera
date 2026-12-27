@@ -391,6 +391,8 @@ fn aead_op(
     };
     let nonce = || Nonce::try_assume_unique_for_key(iv).map_err(|_| Fail("Bad iv size"));
     let ukey = || LessSafeKey::new(aead::UnboundKey::new(alg, key).expect("key length checked"));
+    // OTP 29.1.3 aead.c:281 rejects the nonce before it reads the tag (:332, :351).
+    nonce()?;
     if encrypt {
         // aws-lc-rs seals ChaCha20-Poly1305 with the full tag only, and a short
         // tag could not be opened again, so both directions refuse it.
@@ -503,7 +505,7 @@ fn dh(curve: &str, other_public: &[u8], private: &[u8]) -> Result<Vec<u8>, Out> 
     agreement::agree(
         &key,
         agreement::UnparsedPublicKey::new(alg, other_public),
-        Fail("Can't do fromdata"),
+        Fail("Can't do peer fromdata"),
         |s| Ok(s.to_vec()),
     )
 }

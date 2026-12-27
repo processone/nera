@@ -224,6 +224,16 @@ pub unsafe extern "C" fn nera_rt_expose_call_replies(ctx: *mut ProcessContext) -
     ErlTerm::atom(crate::atom_table::ATOM_OK).0
 }
 
+/// The kind header and id word of a reference of any kind, which together name
+/// it; `None` for a term that is not a reference.
+///
+/// # Safety
+/// Boxed storage reachable from `term` must be live and unmoved for this read.
+unsafe fn reference_identity(term: ErlTerm) -> Option<(u64, u64)> {
+    let ptr = term.as_boxed_ptr()?;
+    (BoxedHeader(*ptr).subtype() == BOXED_REFERENCE).then(|| (*ptr, *ptr.add(REFERENCE_ID_WORD_INDEX)))
+}
+
 /// # Safety
 /// Boxed storage reachable from `term` must be live and unmoved for this read.
 unsafe fn ordinary_reference_id(term: ErlTerm) -> Option<crate::process::MonitorRef> {
@@ -1101,8 +1111,10 @@ pub unsafe extern "C" fn nera_rt_demonitor_2(
     if !reference.is_reference() {
         return raise_badarg(ctx);
     }
-    // A resource reference is never a monitor: its payload is another domain.
-    let ref_id = ordinary_reference_id(reference).unwrap_or(NO_MONITOR);
+    // A resource reference is never a monitor: its payload is another domain,
+    // so only an ordinary reference reaches the monitor table.
+    let ref_id = ordinary_reference_id(reference);
+    let identity = reference_identity(reference);
     let (mut flush, mut info) = (false, false);
     let mut tail = ErlTerm(options);
     if !tail.is_nil() {
@@ -1127,7 +1139,7 @@ pub unsafe extern "C" fn nera_rt_demonitor_2(
         }
     }
 
-    let removed = remove_monitor(ctx, ref_id);
+    let removed = ref_id.is_some_and(|id| remove_monitor(ctx, id));
     if flush && !removed {
         // Exit propagation removes the monitor and pushes the DOWN under the
         // owner's lock. Compiled code runs under that same lock after draining
@@ -1142,7 +1154,7 @@ pub unsafe extern "C" fn nera_rt_demonitor_2(
             let header = BoxedHeader(*ptr);
             header.subtype() == BOXED_TUPLE
                 && header.arity() == 5
-                && ordinary_reference_id(ErlTerm(*ptr.add(2))) == Some(ref_id)
+                && reference_identity(ErlTerm(*ptr.add(2))) == identity
         });
     }
     ErlTerm::atom(if info && !removed { ATOM_FALSE } else { ATOM_TRUE }).0
@@ -1155,13 +1167,11 @@ pub unsafe extern "C" fn nera_rt_demonitor(ctx: *mut ProcessContext, ref_term: u
     if !reference.is_reference() {
         return raise_badarg(ctx);
     }
-    let ref_id = ordinary_reference_id(reference).unwrap_or(NO_MONITOR);
-    remove_monitor(ctx, ref_id);
+    if let Some(ref_id) = ordinary_reference_id(reference) {
+        remove_monitor(ctx, ref_id);
+    }
     ErlTerm::atom(crate::atom_table::ATOM_TRUE).0
 }
-
-/// The monitor id no real monitor has, for a reference that is not an ordinary one.
-const NO_MONITOR: crate::process::MonitorRef = crate::process::MonitorRef::MAX;
 
 /// # Safety
 /// `ctx` must own the caller's live OTP state and meet the scheduler accessor's

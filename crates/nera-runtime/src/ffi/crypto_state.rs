@@ -409,13 +409,14 @@ mod tests {
         assert!(weak.upgrade().is_none());
     }
 
-    /// A row read by `ets_lookup` borrows the table's storage; a major GC must
-    /// then keep the handle and the binary backing apart, retain each for the
-    /// reader after the table is gone, and release them with the reader's last
-    /// root.
-    #[test]
-    fn a_looked_up_row_keeps_its_handle_and_binary_after_the_table_is_deleted() {
-        let name = crate::atom_table::global_atom_table().intern("crypto_state_lookup_row");
+    /// A row stored as `{1, {Handle, Big}}`, inserted into a fresh table and read
+    /// back with `ets_lookup`, which borrows the table's storage.
+    fn looked_up_row(
+        table_name: &str,
+        source: &mut crate::heap::ProcessHeap,
+        reader: &mut crate::heap::ProcessHeap,
+    ) -> (ErlTerm, std::sync::Weak<CryptoState>, ErlTerm) {
+        let name = crate::atom_table::global_atom_table().intern(table_name);
         let table_id = crate::ets::ets_new(
             name,
             &[("set".into(), ErlTerm::nil())],
@@ -423,33 +424,76 @@ mod tests {
         )
         .unwrap();
         let table = ErlTerm::small_int(table_id as i64);
-        let mut source = crate::heap::ProcessHeap::new();
-        let (handle, weak) = handle(&mut source);
+        let (handle, weak) = handle(source);
         let big = source.alloc_binary_auto(&[7u8; 200]);
-        let row = source.alloc_tuple(&[ErlTerm::small_int(1), handle, big]);
-        let mut reader = crate::heap::ProcessHeap::new();
+        let nested = source.alloc_tuple(&[handle, big]);
+        let row = source.alloc_tuple(&[ErlTerm::small_int(1), nested]);
         // SAFETY: row and the key are live on their heaps for these calls.
-        let mut found = unsafe {
+        let found = unsafe {
             crate::ets::ets_insert(table, row).unwrap();
-            crate::ets::ets_lookup(table, ErlTerm::small_int(1), &mut reader)
+            crate::ets::ets_lookup(table, ErlTerm::small_int(1), reader)
         };
         assert!(crate::ets::ets_delete_table(table));
+        (found, weak, table)
+    }
+
+    /// The handle and binary inside a looked-up row, as unmarked terms in the
+    /// table's storage, the shape a process projects them to.
+    ///
+    /// # Safety
+    /// `found` is a live `ets_lookup` result whose snapshot is retained.
+    unsafe fn projected_pair(found: ErlTerm) -> (ErlTerm, ErlTerm) {
+        let row = (*found.as_cons_ptr().unwrap()).head.as_boxed_ptr().unwrap();
+        let wrapper = ErlTerm(*row.add(2));
+        assert!(wrapper.is_external());
+        let nested = wrapper.as_boxed_ptr().unwrap();
+        (ErlTerm(*nested.add(1)), ErlTerm(*nested.add(2)))
+    }
+
+    /// A major GC that roots the whole looked-up row keeps its snapshot, and
+    /// with it the handle, until the reader's heap goes away.
+    #[test]
+    fn a_rooted_lookup_snapshot_holds_the_handle_until_the_reader_is_dropped() {
+        let mut source = crate::heap::ProcessHeap::new();
+        let mut reader = crate::heap::ProcessHeap::new();
+        let (mut found, weak, _) = looked_up_row("crypto_state_rooted_row", &mut source, &mut reader);
         drop(source);
         assert!(weak.upgrade().is_some(), "the row's snapshot still holds the handle");
-
         // SAFETY: found is the only root; the borrowed snapshot is retained.
         unsafe { reader.collect_full(std::slice::from_mut(&mut found)) };
+        assert_eq!(reader.borrowed_heap_count(), 1, "the marked snapshot is kept");
+        assert!(weak.upgrade().is_some());
+        drop(reader);
+        assert!(weak.upgrade().is_none(), "dropping the reader released the snapshot");
+    }
+
+    /// Roots projected out of the snapshot are traced: the handle and the
+    /// binary backing move to the reader, the snapshot goes, and the last root
+    /// releases them.
+    #[test]
+    fn projected_row_values_keep_their_handle_and_binary_after_the_table_is_deleted() {
+        let mut source = crate::heap::ProcessHeap::new();
+        let mut reader = crate::heap::ProcessHeap::new();
+        let (found, weak, _) = looked_up_row("crypto_state_projected_row", &mut source, &mut reader);
+        drop(source);
+        // SAFETY: found's snapshot is retained by the reader until the collection.
+        let mut roots = unsafe {
+            let (handle, big) = projected_pair(found);
+            [handle, big]
+        };
+        // SAFETY: both roots are live terms in the retained snapshot.
+        unsafe { reader.collect_full(&mut roots) };
+        assert_eq!(reader.borrowed_heap_count(), 0, "the snapshot is gone");
         assert_eq!(reader.resource_count(), 1);
         assert_eq!(reader.refc_binary_count(), 1);
-        // SAFETY: the collection rewrote `found` into the reader's own heap.
+        // SAFETY: the collection rewrote the roots into the reader's own heap.
         unsafe {
-            let tuple = (*found.as_cons_ptr().unwrap()).head.as_boxed_ptr().unwrap();
-            let state = owned_from_term::<CryptoState>(ErlTerm(*tuple.add(2))).unwrap();
+            let state = owned_from_term::<CryptoState>(roots[0]).unwrap();
             assert_eq!(state.update(&PLAIN).unwrap(), CTR_CIPHER, "the recovered state is usable");
             drop(state);
-            let bytes = ErlTerm(*tuple.add(3)).binary_bytes_any().unwrap();
-            assert_eq!(bytes, &[7u8; 200][..]);
+            assert_eq!(roots[1].binary_bytes_any().unwrap(), &[7u8; 200][..]);
         }
+        assert!(weak.upgrade().is_some());
         // SAFETY: no roots remain.
         unsafe { reader.collect_full(&mut []) };
         assert!(weak.upgrade().is_none(), "the last root released the state");
@@ -496,11 +540,12 @@ mod tests {
         state.update(&PLAIN[..5]).unwrap();
         let mut state = std::mem::ManuallyDrop::new(state);
         assert!(state.key.iter().any(|b| *b != 0));
+        assert_eq!(state.inner.get_mut().unwrap().pending, PLAIN[..5]);
         state.wipe_secrets();
         assert!(state.key.iter().all(|b| *b == 0));
         let inner = state.inner.get_mut().unwrap();
         assert!(inner.block.iter().all(|b| *b == 0));
-        assert!(inner.pending.iter().all(|b| *b == 0));
+        assert_eq!(inner.pending, [0u8; 5], "the five buffered bytes are zeroed in place");
         // SAFETY: dropped exactly once here.
         unsafe { std::mem::ManuallyDrop::drop(&mut state) };
     }
@@ -512,9 +557,9 @@ mod tests {
         let before = WIPES.with(|count| count.get());
         let state = CryptoState::create(Mode::Ctr, &KEY, &CTR_IV, true);
         let id = state.owned_id();
-        assert!(resource::owner_by_id(id).is_some());
+        assert!(resource::is_registered(id));
         drop(state);
         assert_eq!(WIPES.with(|count| count.get()), before + 1);
-        assert!(resource::owner_by_id(id).is_none());
+        assert!(!resource::is_registered(id), "the destructor removed the registry entry");
     }
 }

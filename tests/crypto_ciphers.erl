@@ -139,6 +139,13 @@ test() ->
     error = crypto:crypto_one_time_aead(aes_128_gcm, GKey, GIV, GCt, GAad, <<GTag/binary, 0>>, false),
     ok = bad_at("aead.c", 281, "Bad IV length",
                 fun() -> crypto:crypto_one_time_aead(chacha20_poly1305, <<0:256>>, <<0:96, 1>>, GPt, GAad, 16, true) end),
+    %% A bad nonce is reported before any tag problem (aead.c 281 before 351).
+    ok = bad_at("aead.c", 281, "Bad IV length",
+                fun() -> crypto:crypto_one_time_aead(aes_128_gcm, GKey, <<>>, GCt, GAad, <<>>, false) end),
+    ok = bad_at("aead.c", 281, "Bad IV length",
+                fun() -> crypto:crypto_one_time_aead(aes_128_gcm, GKey, <<>>, GCt, GAad, <<GTag/binary, 0>>, false) end),
+    ok = bad_at("aead.c", 281, "Bad IV length",
+                fun() -> crypto:crypto_one_time_aead(chacha20_poly1305, <<0:256>>, <<>>, GPt, GAad, <<0:64>>, false) end),
 
     %% RFC 8439 section 2.8.2.
     CKey = h("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"),
@@ -152,9 +159,28 @@ test() ->
     error = crypto:crypto_one_time_aead(chacha20_poly1305, CKey, CIV, CCt, CAad, <<0:128>>, false),
 
     ok = streaming(),
+    ok = handle_is_not_a_monitor(),
     io:format("ok~n").
 
 %% The state updates in place, so any split of the input gives one-shot output.
+%% A cipher handle is a reference, but never a monitor: demonitor leaves the
+%% monitors alone and flush still removes the first mailbox tuple carrying it.
+handle_is_not_a_monitor() ->
+    Key = h("2b7e151628aed2a6abf7158809cf4f3c"),
+    IV = h("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"),
+    H = crypto:crypto_init(aes_128_ctr, Key, IV, true),
+    {Pid, Mon} = spawn_monitor(fun() -> receive stop -> ok end end),
+    true = erlang:demonitor(H),
+    true = erlang:demonitor(H, [flush]),
+    false = erlang:demonitor(H, [info]),
+    self() ! {down_like, H, a, b, c},
+    self() ! {down_like, H, x, y, z},
+    true = erlang:demonitor(H, [flush]),
+    receive {down_like, H, x, y, z} -> ok after 0 -> flush_removed_the_wrong_message end,
+    receive {down_like, _, _, _, _} -> flush_removed_nothing_or_two after 0 -> ok end,
+    Pid ! stop,
+    receive {'DOWN', Mon, process, Pid, normal} -> ok after 2000 -> monitor_was_removed end.
+
 streaming() ->
     Key = h("2b7e151628aed2a6abf7158809cf4f3c"),
     IV = h("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"),
