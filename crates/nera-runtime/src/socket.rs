@@ -2166,8 +2166,8 @@ mod tests {
             &[ActiveMode::Active.into()],
             Some(PacketMode::Line),
             &[],
-            move |_, message| {
-                let _ = tx.send(message);
+            move |_, _| {
+                let _ = tx.send(());
             },
         )
         .unwrap();
