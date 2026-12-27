@@ -642,6 +642,12 @@ impl ProcessHeap {
         let address = Arc::as_ptr(&owner.backing) as u64;
         match self.refc_binaries.entry(address) {
             Entry::Vacant(slot) => {
+                // A minor GC may already have marked this backing old while
+                // only a borrowed ETS snapshot owned it; this is its first
+                // process owner, so it must be charged now.
+                if self.old_refc_ptrs.contains(&address) {
+                    self.old_binary_bytes += owner.backing.len();
+                }
                 slot.insert(owner);
             }
             Entry::Occupied(mut slot) => {
@@ -712,7 +718,7 @@ impl ProcessHeap {
         self.young.adopt_chunks(fragment.young);
         self.young_bytes_allocated += fragment.young_bytes_allocated;
         self.binary_vheap_size += fragment.binary_vheap_size;
-        if self.refc_binaries.is_empty() {
+        if self.refc_binaries.is_empty() && self.old_refc_ptrs.is_empty() {
             self.refc_binaries = fragment.refc_binaries;
         } else {
             for owner in fragment.refc_binaries.into_values() {
@@ -789,23 +795,32 @@ impl ProcessHeap {
             && (self.borrowed_heaps.len() != 1 || self.borrowed_heap_bytes > self.single_snapshot_headroom)
     }
 
+    /// Backings kept only because minor GCs promoted them reached the
+    /// threshold: the initial 256 KiB, then twice the bytes that survived the
+    /// last major GC. Separate from the 80-byte per-descriptor vheap charge.
+    fn has_old_binary_pressure(&self) -> bool {
+        self.old_binary_bytes >= self.old_binary_threshold
+    }
+
     /// Returns `true` if any GC trigger condition is met.
     pub fn needs_gc(&self) -> bool {
         self.young_bytes_allocated >= self.gc_threshold
             || self.old_bytes_allocated >= self.old_gc_threshold
             || self.binary_vheap_size >= self.binary_vheap_threshold
+            || self.has_old_binary_pressure()
             || self.has_borrowed_heap_pressure()
             || self.exceeds_max_heap_size()
     }
 
     /// Returns `true` if a major (full) GC should run instead of minor.
-    /// Binary vheap pressure does NOT trigger major GC — minor GC sweeps
-    /// refc binaries too, so it's sufficient for binary-heavy workloads.
+    /// Binary vheap pressure alone does NOT trigger major GC — minor GC sweeps
+    /// young refc binaries. Backings promoted by minor GCs are only freed by a
+    /// major GC, so old-binary pressure does.
     fn needs_major_gc(&self) -> bool {
         self.old_bytes_allocated >= self.old_gc_threshold
             || self.has_borrowed_heap_pressure()
             || self.minor_gc_count >= self.max_minor_gcs
-            || self.old_binary_bytes >= self.old_binary_threshold
+            || self.has_old_binary_pressure()
     }
 
     /// Returns `true` if the heap is oversized and should be compacted.
@@ -2418,6 +2433,28 @@ mod tests {
     }
 
     #[test]
+    fn old_binary_pressure_makes_needs_gc_true() {
+        // Scheduler slices gate on needs_gc(); promoted backings alone must pass it.
+        let mut heap = ProcessHeap::new();
+        assert!(!heap.needs_gc());
+        heap.old_binary_bytes = heap.old_binary_threshold;
+        assert!(heap.needs_gc());
+        assert!(heap.needs_major_gc());
+    }
+
+    #[test]
+    fn first_owner_of_marked_backing_is_charged() {
+        let mut heap = ProcessHeap::new();
+        let data = Arc::new(BinaryData::new(vec![0u8; 5000]));
+        // A minor GC marked this backing old while only an ETS snapshot owned it.
+        heap.old_refc_ptrs.insert(Arc::as_ptr(&data) as u64);
+        heap.retain_refc_binary(data.clone());
+        assert_eq!(heap.old_binary_bytes, 5000);
+        heap.retain_refc_binary(data);
+        assert_eq!(heap.old_binary_bytes, 5000);
+    }
+
+    #[test]
     fn binary_vheap_triggers_gc() {
         let mut heap = ProcessHeap::new();
         // On-heap allocation is far below the 256 KiB threshold.
@@ -2478,7 +2515,12 @@ mod tests {
         assert!(heap.binary_vheap_threshold >= expected_vheap * 2,
             "threshold ({}) should be >= 2 * live size ({})",
             heap.binary_vheap_threshold, expected_vheap * 2);
-        // With the grown threshold, needs_gc should be false.
+        // The minor GC promoted 6.7 MB of backings, so a major GC is due;
+        // after it the old-binary limit follows the survivors.
+        assert!(heap.needs_gc());
+        unsafe { heap.collect(&mut terms) };
+        assert_eq!(heap.refc_binaries.len(), count);
+        // With the grown thresholds, needs_gc should be false.
         assert!(!heap.needs_gc());
     }
 

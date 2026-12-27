@@ -96,7 +96,10 @@ its backing already has an owner. Fragment adoption adds the fragment's
 accumulated pressure to the receiving heap.
 
 GC triggers when `binary_vheap_size >= binary_vheap_threshold`, in addition
-to the other heap triggers. Binary pressure alone does not choose a major GC.
+to the other heap triggers. Binary vheap pressure alone does not choose a major GC. Separately, the bytes of
+backings kept only because a minor GC promoted them make a major GC due once they
+reach 256 KiB; after a major GC the limit is max(2 x surviving backing bytes, 256 KiB).
+The 80-byte descriptor charge is unchanged.
 After a collection:
 
 - Live pressure is 80 bytes per retained backing address.
