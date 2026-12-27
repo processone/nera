@@ -45,6 +45,17 @@ FALLBACK_FIX = [
     "CHANGELOG.md",
     "crates/nera-runtime/src/socket.rs",
 ]
+# "chore(otp-coverage): measure each library as its own build sees it" (ef6cd5da):
+# only the coverage tool and its docs. The report's docs start no job.
+COVERAGE_ONLY = [
+    "COMPATIBILITY.md",
+    "docs/KNOWN_LIMITS.md",
+    "docs/PRODUCTION_ROADMAP.md",
+    "scripts/otp-coverage/corpus.txt",
+    "scripts/otp-coverage/scan.escript",
+    "scripts/otp_coverage.py",
+    "scripts/test-otp-coverage.py",
+]
 COMPILER_SET = {"rust", "build", "e2e", "cowlib", "thoas", "poolboy", "cross", "windows"}
 
 
@@ -133,6 +144,35 @@ class ChangeMapTest(unittest.TestCase):
     def test_push_and_manual_start_run_everything(self):
         for event in ("push", "workflow_dispatch"):
             self.assertEqual(selected([], event), set(changes.JOBS))
+
+    def test_coverage_tool_change_runs_only_the_quick_coverage_job(self):
+        # Intent: the captain's pick on card-8466323f-nera-dev-review-2026-12-27 -
+        # a change to the OTP coverage tool runs one quick job, not the Rust build.
+        self.assertEqual(selected(COVERAGE_ONLY), {"coverage"})
+
+    def test_coverage_tool_files_each_start_only_the_coverage_job(self):
+        for path in ("scripts/otp_coverage.py", "scripts/otp-coverage/scan.escript",
+                     "scripts/otp-coverage/corpus.txt", "scripts/otp-coverage-files-sockets.txt",
+                     "scripts/test-otp-coverage.py", "scripts/test-otp-coverage-d.py"):
+            with self.subTest(path=path):
+                self.assertEqual(selected([path]), {"coverage"})
+
+    def test_coverage_tool_patterns_do_not_match_neighbours(self):
+        # A file under the same folder names but outside the tool's patterns is unnamed,
+        # so it starts every job rather than the quick one.
+        for path in ("scripts/otp-coverage/nested/deeper.py", "scripts/otp-coverage-notes.md.bak",
+                     "scripts/test-otp-coverage.sh"):
+            with self.subTest(path=path):
+                self.assertEqual(selected([path]), set(changes.JOBS))
+
+    def test_coverage_tool_change_with_compiler_change_runs_both(self):
+        self.assertEqual(selected(COVERAGE_ONLY + ["crates/nera/src/main.rs"]),
+                         {"coverage"} | COMPILER_SET)
+
+    def test_gitattributes_starts_every_job(self):
+        # Intent: .gitattributes sets line endings that tests read, so a change to it
+        # runs every job, and every job's checkout applies it.
+        self.assertEqual(selected([".gitattributes"]), set(changes.JOBS))
 
     def test_union_of_several_files(self):
         self.assertEqual(selected(["crates/nera-fmt/src/lib.rs", "editors/vscode-nera/package.json"]),
