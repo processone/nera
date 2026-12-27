@@ -43,12 +43,13 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
 - Restored compilation of the non-Windows blocking TCP fallback.
 - New `crypto` calls on aws-lc-rs, which the libraries epgsql, mochiweb, jose,
   ejabberd, xmpp and p1_utils use: HMAC (`mac/3,4`, `macN/5`), `pbkdf2_hmac/5`,
-  AES CBC, CTR, ECB and GCM and ChaCha20-Poly1305 (`crypto_one_time/4,5`,
+  AES CBC, CTR, CFB128, ECB and GCM and ChaCha20-Poly1305 (`crypto_one_time/4,5`,
   `crypto_one_time_aead/6,7`, `crypto_init/4`, `crypto_update/2`), ECDH, ECDSA,
   Ed25519, X25519 and RSA (`generate_key/2,3`, `compute_key/4`, `sign/4,5`,
   `verify/5,6`), and `hash_equals/2`, `exor/2`, `bytes_to_integer/1`,
   `mod_pow/3`, `rand_uniform/2` and `supports/0`. The vectors are published ones;
-  the limits are in `docs/KNOWN_LIMITS.md`.
+  the limits are in `docs/KNOWN_LIMITS.md`. `mac(poly1305, ...)` and raw ChaCha20,
+  which jose's XChaCha20-Poly1305 path needs, are not available.
 - TCP backends share receive framing, retained bytes, write progress and socket
   lifecycle logic while keeping their platform-specific I/O. This is not feature parity
   ([#218](https://github.com/processone/nera/pull/218)).

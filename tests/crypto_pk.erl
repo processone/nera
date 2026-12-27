@@ -17,7 +17,9 @@ test() ->
     ok = errors(),
     ok = roundtrips(),
     ok = interop(),
-        io:format("ok~n").
+    ok = rsa_known_answers(),
+    ok = options_and_key_forms(),
+    io:format("ok~n").
 
 x25519() ->
     Alice = h("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"),
@@ -137,6 +139,81 @@ interop() ->
     Cbc = crypto:crypto_one_time(aes_256_cbc, Key, IV, binary:part(Pt, 0, 96), true),
     Ecb = crypto:crypto_one_time(aes_256_ecb, Key, binary:part(Pt, 0, 96), true),
     ok.
+
+%% Wycheproof (C2SP, testvectors_v1) rsa_signature_2048_sha256_test.json and
+%% rsa_pss_2048_sha256_mgf1_32_test.json, which share one 2048-bit key. Case
+%% tcId 2 of each is valid; tcId 9 (BER-encoded padding) and tcId 62 (modified
+%% hash byte) are invalid.
+rsa_known_answers() ->
+    Pub = [h("010001"), h("a2b451a07d0aa5f96e455671513550514a8a5b462ebef717094fa1fee82224e637f9746d3f7cafd31878d80325b6ef5a1700f65903b469429e89d6eac8845097b5ab393189db92512ed8a7711a1253facd20f79c15e8247f3d3e42e46e48c98e254a2fe9765313a03eff8f17e1a029397a1fa26a8dce26f490ed81299615d9814c22da610428e09c7d9658594266f5c021d0fceca08d945a12be82de4d1ece6b4c03145b5d3495d4ed5411eb878daf05fd7afc3e09ada0f1126422f590975a1969816f48698bcbba1b4d9cae79d460d8f9f85e7975005d9bc22c4e5ac0f7c1a45d12569a62807d3b9a02e5a530e773066f453d1f5b4c2e9cf7820283f742b9d5")],
+    Pss = [{rsa_padding, rsa_pkcs1_pss_padding}, {rsa_pss_saltlen, 32}],
+    true = crypto:verify(rsa, sha256, h("0000000000000000000000000000000000000000"), h("8a1b220cb2ab415dc760eb7f5bb10335a3cca269d7dbbf7d0962ba79f9cf7b43a5fc09c99a1584f07403473d6c189a836897a5b6f8ea9fa22d601e6ba5f7411fe27c638b81b1a22363583a80fce8c7df3e40fb51bd0e60d0a6653f79f3bcb7ec3e9dc14cfb5b31ab1735bca692d50ac03f979dda92747c6430f8045efa3513ba6e0ce3e9e35570e1c30c8ebe589b44192e1344ca83dfa576fc6fdc7bf1cd7cee875b001c8c02ce8d602769e4bd9d241c4857182a0089a8b67644e73eef105c550efa47a40874289395ac0c4e02fd4ba98e130a4c2d1b95521c6af4a002ac3bdc6e52122ae4c08cc3da1c896e059acbddec574ac0432f6103dd97273d8803c102"), Pub),
+    false = crypto:verify(rsa, sha256, h("313233343030"), h("8a0e82d4f334aca72a718b6f8f643f69c6048d619d5eba71263a5d2d3ac7a7af133b780c7595ca2c982c006e861948f543cd0210c758691f9626842c25de2843ea314ca8eff285d47e0cffa54180af416004017034962a80a5959c3d3f1bfc154a4824462a93c014f6dfe920824f414a6e30e0e5944d480b99949ec7bf64c4a7461575933b17d7d6b0178b5192392ace3ed8469e8ac1dacae51ad5d3ad73dcb213e056d04596e64d8c0703def3110c7cecc93ba8ac8059f0f3d66b89d8712c62b41d407e4b4a104f4569558b0290c213cad6d0653898b9df8f4a453ab07d13bfb7598d505abbd0c4987e4f1ac66e1a523e113e370ab7cf990f0cc63f50f4f0a4"), Pub),
+    true = crypto:verify(rsa, sha256, h("0000000000000000000000000000000000000000"), h("0658c68fe0895646056d9bca422a64fe48813b4e14f0c8c4122e56d345b6813dc6286ffde014617e351c7af0a0d2c0f285def79cb734e1e055a25fa6fddc1c07da17b4b235c637413b1849c24311fa72331f4c0458c364a4916de8619b884d7e37288fad12926fc091f4851686a04fd0a504dbce3db370663a6ea6128fea86c2ca94c63e0d34d7f2c845b5d71d9a5e544451f524a451acb85c49bba7864e0a34a48613a819caf3dfd0d510c940f1df21c3373915be1f3509a557fa4d5a4e9f273e85467961133e2482c0907386454228fb0246638616fc31bbb6fa7c2361b8035994eec69a923f4c0bb0ba8696dfe8b1400c2398d7b343fdf498b1116c8de602"), Pub, Pss),
+    true = crypto:verify(rsa, sha256, h("0000000000000000000000000000000000000000"), h("0658c68fe0895646056d9bca422a64fe48813b4e14f0c8c4122e56d345b6813dc6286ffde014617e351c7af0a0d2c0f285def79cb734e1e055a25fa6fddc1c07da17b4b235c637413b1849c24311fa72331f4c0458c364a4916de8619b884d7e37288fad12926fc091f4851686a04fd0a504dbce3db370663a6ea6128fea86c2ca94c63e0d34d7f2c845b5d71d9a5e544451f524a451acb85c49bba7864e0a34a48613a819caf3dfd0d510c940f1df21c3373915be1f3509a557fa4d5a4e9f273e85467961133e2482c0907386454228fb0246638616fc31bbb6fa7c2361b8035994eec69a923f4c0bb0ba8696dfe8b1400c2398d7b343fdf498b1116c8de602"), Pub,
+                         [{rsa_padding, rsa_pkcs1_pss_padding}, {rsa_pss_saltlen, -1}]),
+    true = crypto:verify(rsa, sha256, h("0000000000000000000000000000000000000000"), h("0658c68fe0895646056d9bca422a64fe48813b4e14f0c8c4122e56d345b6813dc6286ffde014617e351c7af0a0d2c0f285def79cb734e1e055a25fa6fddc1c07da17b4b235c637413b1849c24311fa72331f4c0458c364a4916de8619b884d7e37288fad12926fc091f4851686a04fd0a504dbce3db370663a6ea6128fea86c2ca94c63e0d34d7f2c845b5d71d9a5e544451f524a451acb85c49bba7864e0a34a48613a819caf3dfd0d510c940f1df21c3373915be1f3509a557fa4d5a4e9f273e85467961133e2482c0907386454228fb0246638616fc31bbb6fa7c2361b8035994eec69a923f4c0bb0ba8696dfe8b1400c2398d7b343fdf498b1116c8de602"), Pub,
+                         [{rsa_padding, rsa_pkcs1_pss_padding}]),
+    false = crypto:verify(rsa, sha256, h("0000000000000000000000000000000000000000"), h("0658c68fe0895646056d9bca422a64fe48813b4e14f0c8c4122e56d345b6813dc6286ffde014617e351c7af0a0d2c0f285def79cb734e1e055a25fa6fddc1c07da17b4b235c637413b1849c24311fa72331f4c0458c364a4916de8619b884d7e37288fad12926fc091f4851686a04fd0a504dbce3db370663a6ea6128fea86c2ca94c63e0d34d7f2c845b5d71d9a5e544451f524a451acb85c49bba7864e0a34a48613a819caf3dfd0d510c940f1df21c3373915be1f3509a557fa4d5a4e9f273e85467961133e2482c0907386454228fb0246638616fc31bbb6fa7c2361b8035994eec69a923f4c0bb0ba8696dfe8b1400c2398d7b343fdf498b1116c8de602"), Pub,
+                          [{rsa_padding, rsa_pkcs1_pss_padding}, {rsa_pss_saltlen, 20}]),
+    false = crypto:verify(rsa, sha256, h("313233343030"), h("67d1d1c0a398148625317c3f5e44b738bdf461c27a59594b39ebb2aebef233c7809379e54411411b82d2e7ac88f989b58373d532c758baea121878ce9759441738d121881c1fa2d04421f02dd565b12770d844611ed1873a0b64d822709a6b78d6d3892b294404bce6711001d6c3a54546c76a1d17819674b0be904497a233b466fe4becc832dee740f9ab79e5b9f5db0b0f9aac0084ba05cebf42303b5ca2ad95e3d61b29ed6475545c02e93e7b0e118af92f5cddb1faeb2cbc23c9e69c120e29df7fe31991e887b3b29e77688c60e80be65cccf3d7861a7a14c39e6a6e5645568e2cc5e4a17b75db1dd415aadb45e112a9b582b2ff6e82a43d7a7347b7b56d"), Pub, Pss),
+    ok.
+
+%% Option and key-form handling, with the error terms OTP raises.
+options_and_key_forms() ->
+    Msg = <<"m">>,
+    Priv = rsa_key(),
+    Pub = rsa_pub(),
+    Pss = [{rsa_padding, rsa_pkcs1_pss_padding}],
+    %% A salt length is honored: a signature made with 20 verifies only at 20.
+    S20 = crypto:sign(rsa, sha256, Msg, Priv, Pss ++ [{rsa_pss_saltlen, 20}]),
+    true = crypto:verify(rsa, sha256, Msg, S20, Pub, Pss ++ [{rsa_pss_saltlen, 20}]),
+    false = crypto:verify(rsa, sha256, Msg, S20, Pub, Pss ++ [{rsa_pss_saltlen, -1}]),
+    S0 = crypto:sign(rsa, sha256, Msg, Priv, Pss),
+    true = crypto:verify(rsa, sha256, Msg, S0, Pub, Pss ++ [{rsa_pss_saltlen, 32}]),
+    true = crypto:verify(rsa, sha256, Msg, S0, Pub, Pss),
+    true = crypto:verify(rsa, sha256, Msg, S0, Pub, Pss ++ [{rsa_mgf1_md, sha256}]),
+    ok = bad_at("pkey.c", 319, "Bad option", fun() -> crypto:sign(rsa, sha256, Msg, Priv, [{foo, 1}]) end),
+    ok = bad_at("pkey.c", 319, "Bad option", fun() -> crypto:sign(rsa, sha256, Msg, Priv, [{signature_md, sha256}]) end),
+    ok = bad_at("pkey.c", 316, "Bad value in option rsa_pss_saltlen",
+                fun() -> crypto:sign(rsa, sha256, Msg, Priv, Pss ++ [{rsa_pss_saltlen, -3}]) end),
+    ok = bad_at("pkey.c", 310, "Bad value in option rsa_padding",
+                fun() -> crypto:sign(rsa, sha256, Msg, Priv, [{rsa_padding, foo}]) end),
+    ok = bad_at("pkey.c", 254, "Expected a list", fun() -> crypto:sign(rsa, sha256, Msg, Priv, x) end),
+    %% ECDSA and EdDSA take no options.
+    ok = bad_at("pkey.c", 271, "Only RSA supports Options",
+                fun() -> crypto:sign(ecdsa, sha256, Msg, [5, secp256r1], [{foo, 1}]) end),
+    ok = bad_at("pkey.c", 271, "Only RSA supports Options",
+                fun() -> crypto:sign(eddsa, none, Msg, [<<5:256>>, ed25519], [{foo, 1}]) end),
+    ok = bad_at("pkey.c", 271, "Only RSA supports Options",
+                fun() -> crypto:verify(ecdsa, sha256, Msg, <<>>, [<<4>>, secp256r1], [{foo, 1}]) end),
+    %% P-256 with SHA-512 is a valid pairing.
+    {EPub, EPriv} = crypto:generate_key(ecdh, secp256r1),
+    ESig = crypto:sign(ecdsa, sha512, Msg, [EPriv, secp256r1]),
+    true = crypto:verify(ecdsa, sha512, Msg, ESig, [EPub, secp256r1]),
+    %% Private keys as integers or short binaries, padded to the scalar size.
+    {P5, <<0:248, 5>>} = crypto:generate_key(ecdh, secp256r1, 5),
+    {P5, <<0:248, 5>>} = crypto:generate_key(ecdh, secp256r1, <<5>>),
+    {_, <<0:(65 * 8), 5>>} = crypto:generate_key(ecdh, secp521r1, 5),
+    ESig5 = crypto:sign(ecdsa, sha256, Msg, [5, secp256r1]),
+    ESig5b = crypto:sign(ecdsa, sha256, Msg, [<<0:248, 5>>, secp256r1]),
+    true = crypto:verify(ecdsa, sha256, Msg, ESig5, [P5, secp256r1]),
+    true = crypto:verify(ecdsa, sha256, Msg, ESig5b, [P5, secp256r1]),
+    {Pub2, Priv2} = crypto:generate_key(ecdh, secp256r1),
+    Shared = crypto:compute_key(ecdh, P5, Priv2, secp256r1),
+    Shared = crypto:compute_key(ecdh, Pub2, 5, secp256r1),
+    %% The algorithm must match the curve.
+    ok = bad_at("ec.c", 389, "Couldn't get Curve definition",
+                fun() -> crypto:generate_key(ecdh, ed25519) end),
+    function_clause = catch_error(fun() -> crypto:generate_key(eddsa, secp256r1) end),
+    function_clause = catch_error(fun() -> crypto:generate_key(eddh, secp256r1) end),
+    ok.
+
+bad_at(File, Line, Desc, F) ->
+    case catch_error(F) of
+        {badarg, {File, Line}, Desc} -> ok;
+        Other -> {wrong, Other}
+    end.
 
 catch_error(F) ->
     try F() of V -> {unexpected, V}

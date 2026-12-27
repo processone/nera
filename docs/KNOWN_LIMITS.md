@@ -93,18 +93,25 @@ platform and scope.
   `rand_uniform/2`, `supports/0`, `crypto_one_time/4,5`, `crypto_one_time_aead/6,7`,
   `crypto_init/4`, `crypto_update/2`, `generate_key/2,3`, `compute_key/4`,
   `sign/4,5` and `verify/5,6` work for HMAC over MD5, SHA-1 and SHA-2, AES
-  CBC, CTR, ECB and GCM, ChaCha20-Poly1305, ECDH and ECDSA on P-256, P-384 and
-  P-521, Ed25519, X25519, and RSA PKCS#1 v1.5 and PSS. Other algorithms (SHA-3,
-  RIPEMD, CMAC, Poly1305, DES, RC4, Ed448, X448, DH, SRP, brainpool and
-  binary curves) raise `notsup` or OTP's `badarg`, and `crypto_final/1`,
-  `hash_init/1` and the other streaming hash calls are missing. Limits: GCM
-  needs a 12-byte IV; streaming ciphers take no padding; `{digest, D}` messages
-  are not signed or verified; RSA signing needs the full eight-part key and
-  PSS uses a salt as long as the digest; ECDSA signs with SHA-256 on P-256,
-  SHA-384 on P-384 and SHA-224, 256, 384 or 512 on P-521, and RSA keys are
-  generated at 2048, 3072 or 4096 bits with exponent 65537. Tests use the
-  published vectors and compare with OTP 27, not OTP 29. The calls run on the
-  scheduler thread: a very large PBKDF2 count blocks it.
+  CBC, CTR, CFB128, ECB and GCM, ChaCha20-Poly1305, ECDH and ECDSA on P-256,
+  P-384 and P-521, Ed25519, X25519, and RSA PKCS#1 v1.5 and PSS. Other
+  algorithms (SHA-3, RIPEMD, CMAC, DES, RC4, Ed448, X448, DH, SRP, brainpool
+  and binary curves) raise `notsup` or OTP's `badarg`, and `crypto_final/1`,
+  `hash_init/1` and the other streaming hash calls are missing. Not supported,
+  so callers that need them fail: `mac(poly1305, ...)` and raw ChaCha20 (jose's
+  XChaCha20-Poly1305 path), because aws-lc-rs exposes neither. Limits: GCM
+  needs a 12-byte IV; ChaCha20-Poly1305 takes the 16-byte tag only, where OTP
+  also accepts shorter ones; streaming ciphers cover CTR, CBC and ECB without
+  padding (not CFB); `{digest, D}` messages are not signed or verified; RSA
+  signing needs the full eight-part key; a PSS salt length is honored, but a
+  verification that gives none (or `-2`) tries the digest length and the
+  maximum only, and an MGF1 digest other than the signing digest raises
+  `notsup`; ECDSA signs with SHA-224, 256, 384 or 512 on every curve and also
+  verifies SHA-1; RSA keys are generated at 2048, 3072 or 4096 bits with
+  exponent 65537. `pbkdf2_hmac/5` and RSA key generation run on the scheduler,
+  so a very high iteration count (a SCRAM server can ask for one) blocks other
+  processes until it ends. Error file and line numbers follow OTP 27; OTP 29
+  parity is checked by running `tests/crypto_*.erl` on a BEAM.
 - **`ssl` / TLS:** not implemented. `ssl`, `public_key` and `asn1` count as
   started applications, as `crypto` does, so `application:ensure_all_started/1`
   passes for libraries such as Ranch that list `ssl`; calling the `ssl` module

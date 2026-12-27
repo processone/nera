@@ -23,6 +23,13 @@ test() ->
     T1 = crypto:crypto_one_time(aes_ctr, Key, CtrIV, Pt, true),
     <<16#87, 16#4d, 16#61, 16#91>> = crypto:crypto_one_time(aes_128_ctr, Key, CtrIV, <<16#6b, 16#c1, 16#be, 16#e2>>, true),
 
+    %% AES-CFB128, NIST SP 800-38A F.3.13 and F.3.14; any length, no padding.
+    Cfb1 = h("3b3fd92eb72dad20333449f8e83cfb4a"),
+    Cfb1 = crypto:crypto_one_time(aes_128_cfb128, Key, IV, Pt, true),
+    Pt = crypto:crypto_one_time(aes_128_cfb128, Key, IV, Cfb1, false),
+    <<16#3b, 16#3f, 16#d9>> = crypto:crypto_one_time(aes_cfb128, Key, IV, <<16#6b, 16#c1, 16#be>>, true),
+    ok = bad_at("api_ng.c", 307, "Bad iv size", fun() -> crypto:crypto_one_time(aes_128_cfb128, Key, Pt, true) end),
+
     %% PKCS#7 and zero padding round trip.
     Padded = crypto:crypto_one_time(aes_128_cbc, Key, IV, <<"abc">>,
                                     [{encrypt, true}, {padding, pkcs_padding}]),

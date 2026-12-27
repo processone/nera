@@ -244,10 +244,10 @@ Maintainers with OTP 29.0.4 installed can verify the catalogue with
 | crypto:strong_rand_bytes/1 | ✅ | OS secure generator; badarg for negative or non-integer N |
 | crypto:mac/3,4, macN/5, pbkdf2_hmac/5 | ✅ | HMAC over md5, sha, sha224, sha256, sha384 and sha512; errors are OTP's `{badarg, {File, Line}, Text}`; cmac and poly1305 raise notsup |
 | crypto:hash_equals/2, exor/2, bytes_to_integer/1, mod_pow/3, rand_uniform/2, supports/0 | ✅ | Non-negative integers only for mod_pow and rand_uniform; supports/0 lists only what works |
-| crypto:crypto_one_time/4,5, crypto_init/4, crypto_update/2 | ✅ | AES 128, 192, 256 in CBC, CTR and ECB; padding none, pkcs_padding or zero (streaming: none only) |
-| crypto:crypto_one_time_aead/6,7 | ✅ | AES-GCM and ChaCha20-Poly1305, tags of 1 to 16 bytes (ChaCha20 decrypts 16 only); GCM needs a 12-byte IV |
+| crypto:crypto_one_time/4,5, crypto_init/4, crypto_update/2 | ✅ | AES 128, 192, 256 in CBC, CTR, CFB128 (one-shot only) and ECB; padding none, pkcs_padding or zero (streaming: none only) |
+| crypto:crypto_one_time_aead/6,7 | ✅ | AES-GCM and ChaCha20-Poly1305, tags of 1 to 16 bytes (ChaCha20-Poly1305 takes 16 only); GCM needs a 12-byte IV |
 | crypto:generate_key/2,3, compute_key/4 | ✅ | ecdh on secp256r1, secp384r1, secp521r1 and x25519, eddh x25519, eddsa ed25519, rsa 2048, 3072 or 4096 bits with exponent 65537 |
-| crypto:sign/4,5, verify/5,6 | ✅ | ecdsa, eddsa (ed25519), rsa PKCS#1 v1.5 and PSS (salt as long as the digest); `{digest, D}` messages raise notsup |
+| crypto:sign/4,5, verify/5,6 | ✅ | ecdsa, eddsa (ed25519), rsa PKCS#1 v1.5 and PSS (`rsa_pss_saltlen` honored; verifying with none tries the digest length and the maximum); ecdsa and eddsa take no options; `{digest, D}` messages raise notsup |
 | list_to_bitstring/1 | ✅      | Bytes and bitstrings, nested lists and bitstring tails, packed bit by bit; direct, apply and fun calls |
 | os:getenv/1        | ✅      | Character-list names (including nested lists), Unicode environment values; no getenv/0 or mutation APIs |
 | binary_to_list/1    | ✅      |                       |

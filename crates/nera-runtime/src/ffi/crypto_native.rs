@@ -17,9 +17,12 @@ use aws_lc_rs::encoding::{AsBigEndian, AsDer, Curve25519SeedBin, EcPrivateKeyBin
 use aws_lc_rs::hmac;
 use aws_lc_rs::iv::FixedLength;
 use aws_lc_rs::rand::SystemRandom;
-use aws_lc_rs::rsa::{KeyPair as RsaKeyPair, KeyPairComponents, KeySize, PublicKeyComponents};
+use aws_lc_rs::rsa::{
+    KeyPair as RsaKeyPair, KeyPairComponents, KeySize, PublicKeyComponents, RsaParameters,
+    RsaPssSaltLength, RsaSignaturePadding,
+};
 use aws_lc_rs::signature::{
-    self, EcdsaCurve, EcdsaKeyPair, EcdsaSignatureFormat, EcdsaSigningAlgorithm,
+    self, RsaSignatureEncoding, EcdsaCurve, EcdsaKeyPair, EcdsaSignatureFormat, EcdsaSigningAlgorithm,
     EcdsaVerificationAlgorithm, Ed25519KeyPair, KeyPair, UnparsedPublicKey, VerificationAlgorithm,
 };
 use md5::{Digest as _, Md5};
@@ -271,12 +274,14 @@ fn block_cipher(
     padding: &str,
 ) -> Result<Vec<u8>, Out> {
     let ukey = aes_key(key)?;
-    let padded = padding == "pkcs7" && mode != "ctr";
+    // CTR and CFB are stream modes: any length, no padding.
+    let stream = mode == "ctr" || mode == "cfb";
+    let padded = padding == "pkcs7" && !stream;
     if mode != "ecb" {
         iv128(iv)?;
     }
     let partial = !data.len().is_multiple_of(BLOCK);
-    if mode != "ctr" && partial && !padded {
+    if !stream && partial && !padded {
         match (padding, encrypt) {
             ("none", _) => return Err(Fail("Padding 'none' but unfilled last block")),
             ("zero", false) => return Err(Fail("Can't finalize")),
@@ -284,10 +289,10 @@ fn block_cipher(
         }
     }
     let mut buf = data.to_vec();
-    if encrypt && padding == "zero" && mode != "ctr" && !buf.len().is_multiple_of(BLOCK) {
+    if encrypt && padding == "zero" && !stream && !buf.len().is_multiple_of(BLOCK) {
         buf.resize(buf.len().div_ceil(BLOCK) * BLOCK, 0);
     }
-    if !padded && mode != "ctr" {
+    if !padded && !stream {
         buf.truncate(buf.len() / BLOCK * BLOCK);
     }
     let ctx_iv = || -> Result<FixedLength<16>, Out> { iv128(iv) };
@@ -322,6 +327,7 @@ fn block_cipher(
             let (k, ctx) = match m {
                 "cbc" => (EncryptingKey::cbc(ukey), EncryptionContext::Iv128(ctx_iv()?)),
                 "ctr" => (EncryptingKey::ctr(ukey), EncryptionContext::Iv128(ctx_iv()?)),
+                "cfb" => (EncryptingKey::cfb128(ukey), EncryptionContext::Iv128(ctx_iv()?)),
                 "ecb" => (EncryptingKey::ecb(ukey), EncryptionContext::None),
                 _ => return Err(Fail("Unknown cipher")),
             };
@@ -331,6 +337,7 @@ fn block_cipher(
             let (k, ctx) = match m {
                 "cbc" => (DecryptingKey::cbc(ukey), DecryptionContext::Iv128(ctx_iv()?)),
                 "ctr" => (DecryptingKey::ctr(ukey), DecryptionContext::Iv128(ctx_iv()?)),
+                "cfb" => (DecryptingKey::cfb128(ukey), DecryptionContext::Iv128(ctx_iv()?)),
                 "ecb" => (DecryptingKey::ecb(ukey), DecryptionContext::None),
                 _ => return Err(Fail("Unknown cipher")),
             };
@@ -371,7 +378,9 @@ fn aead_op(
     let nonce = || Nonce::try_assume_unique_for_key(iv).map_err(|_| Fail("Bad iv size"));
     let ukey = || LessSafeKey::new(aead::UnboundKey::new(alg, key).expect("key length checked"));
     if encrypt {
-        if !(1..=16).contains(&tag_len) {
+        // aws-lc-rs seals ChaCha20-Poly1305 with the full tag only, and a short
+        // tag could not be opened again, so both directions refuse it.
+        if !(1..=16).contains(&tag_len) || (cipher == "chacha20_poly1305" && tag_len != 16) {
             return Err(Fail("Can't get Tag"));
         }
         let mut buf = data.to_vec();
@@ -551,9 +560,29 @@ fn ecdsa_verify(dig: &str, curve: &str, msg: &[u8], sig: &[u8], public: &[u8]) -
 
 // ---- RSA -----------------------------------------------------------------
 
+fn rsa_padding(name: &str) -> Result<RsaSignaturePadding, Out> {
+    match name {
+        "pkcs1" => Ok(RsaSignaturePadding::PKCS1),
+        "pss" => Ok(RsaSignaturePadding::PSS),
+        _ => Err(Fail("Bad padding")),
+    }
+}
+
+/// OTP's `rsa_pss_saltlen`: -1 is the digest length, -2 lets OpenSSL pick (the
+/// digest length when signing), and a non-negative value is used as given.
+fn salt_length(salt: i64, auto_is_digest: bool) -> Result<RsaPssSaltLength, Out> {
+    match salt {
+        -1 => Ok(RsaPssSaltLength::Digest),
+        -2 if auto_is_digest => Ok(RsaPssSaltLength::Digest),
+        0..=0xffff => Ok(RsaPssSaltLength::Custom(salt as u16)),
+        _ => Err(Fail("Bad salt length")),
+    }
+}
+
 fn rsa_sign(a: &[Arg]) -> Result<Vec<u8>, Out> {
-    let (padding, dig, msg) = (atom(a, 0)?, atom(a, 1)?, bin(a, 2)?);
-    let comp = |i: usize| bin(a, 3 + i);
+    let (padding, dig) = (rsa_padding(atom(a, 0)?)?, atom(a, 1)?);
+    let (salt, msg) = (int(a, 2)?, bin(a, 3)?);
+    let comp = |i: usize| bin(a, 4 + i);
     // OTP lists the key as [E, N, D, P, Q, DP, DQ, QInv].
     let pair = RsaKeyPair::from_components(&KeyPairComponents {
         public_key: PublicKeyComponents { n: comp(1)?, e: comp(0)? },
@@ -565,35 +594,36 @@ fn rsa_sign(a: &[Arg]) -> Result<Vec<u8>, Out> {
         qInv: comp(7)?,
     })
     .map_err(|_| Fail("Couldn't get RSA private key"))?;
-    let enc: &'static dyn signature::RsaEncoding = match (padding, dig) {
-        ("pkcs1", "sha256") => &signature::RSA_PKCS1_SHA256,
-        ("pkcs1", "sha384") => &signature::RSA_PKCS1_SHA384,
-        ("pkcs1", "sha512") => &signature::RSA_PKCS1_SHA512,
-        ("pss", "sha256") => &signature::RSA_PSS_SHA256,
-        ("pss", "sha384") => &signature::RSA_PSS_SHA384,
-        ("pss", "sha512") => &signature::RSA_PSS_SHA512,
-        _ => return Err(Fail("Bad digest type")),
-    };
+    let alg = ecdsa_digest(dig).ok_or(Fail("Bad digest type"))?;
+    let enc = RsaSignatureEncoding::get(padding, alg)
+        .ok_or(Fail("Bad digest type"))?
+        .copy_with_pss_salt_length(salt_length(salt, true)?);
     let mut sig = vec![0u8; pair.public_modulus_len()];
-    pair.sign(enc, &SystemRandom::new(), msg, &mut sig).map_err(|_| Fail("Cipher operation failed"))?;
+    pair.sign(&enc, &SystemRandom::new(), msg, &mut sig).map_err(|_| Fail("Cipher operation failed"))?;
     Ok(sig)
 }
 
 fn rsa_verify(a: &[Arg]) -> Result<bool, Out> {
-    let (padding, dig, msg, sig) = (atom(a, 0)?, atom(a, 1)?, bin(a, 2)?, bin(a, 3)?);
-    let params: &signature::RsaParameters = match (padding, dig) {
-        ("pkcs1", "sha") => &signature::RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY,
-        ("pkcs1", "sha256") => &signature::RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY,
-        ("pkcs1", "sha384") => &signature::RSA_PKCS1_2048_8192_SHA384,
-        ("pkcs1", "sha512") => &signature::RSA_PKCS1_1024_8192_SHA512_FOR_LEGACY_USE_ONLY,
-        ("pss", "sha256") => &signature::RSA_PSS_2048_8192_SHA256,
-        ("pss", "sha384") => &signature::RSA_PSS_2048_8192_SHA384,
-        ("pss", "sha512") => &signature::RSA_PSS_2048_8192_SHA512,
-        _ => return Err(Fail("Bad digest type")),
-    };
+    let (padding, dig) = (rsa_padding(atom(a, 0)?)?, atom(a, 1)?);
+    let (salt, msg, sig) = (int(a, 2)?, bin(a, 3)?, bin(a, 4)?);
     let strip = |b: &[u8]| b.iter().skip_while(|x| **x == 0).copied().collect::<Vec<u8>>();
-    let key = PublicKeyComponents { e: strip(bin(a, 4)?), n: strip(bin(a, 5)?) };
-    Ok(key.verify(params, msg, sig).is_ok())
+    let key = PublicKeyComponents { e: strip(bin(a, 5)?), n: strip(bin(a, 6)?) };
+    let check = |params: &RsaParameters| key.verify(params, msg, sig).is_ok();
+    let base: &RsaParameters = match (padding, dig) {
+        (RsaSignaturePadding::PKCS1, "sha") => &signature::RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY,
+        (RsaSignaturePadding::PKCS1, "sha256") => &signature::RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY,
+        (RsaSignaturePadding::PKCS1, "sha512") => &signature::RSA_PKCS1_1024_8192_SHA512_FOR_LEGACY_USE_ONLY,
+        _ => RsaParameters::get(padding, ecdsa_digest(dig).ok_or(Fail("Bad digest type"))?, KeySize::Rsa2048)
+            .ok_or(Fail("Bad digest type"))?,
+    };
+    if padding == RsaSignaturePadding::PSS && salt == -2 {
+        // OpenSSL's automatic detection is not in aws-lc-rs: accept the two
+        // lengths signers use, the digest length and the maximum.
+        return Ok(check(&base.copy_with_pss_salt_length(RsaPssSaltLength::Digest))
+            || check(&base.copy_with_pss_salt_length(RsaPssSaltLength::Max)));
+    }
+    let length = if padding == RsaSignaturePadding::PSS { salt_length(salt, false)? } else { RsaPssSaltLength::Digest };
+    Ok(check(&base.copy_with_pss_salt_length(length)))
 }
 
 /// RSA key generation: aws-lc-rs makes 2048, 3072 and 4096-bit keys with the
@@ -902,16 +932,50 @@ mod tests {
         let key_args = |head: Vec<Arg<'static>>| -> Vec<Arg<'static>> { head.into_iter().chain(key.iter().map(|k| raw(k))).collect() };
         for padding in ["pkcs1", "pss"] {
             for dig in ["sha256", "sha384", "sha512"] {
-                let sig = unwrap_bin(run("rsa_sign", &key_args(vec![a(padding), a(dig), raw(b"m")])));
+                let sig = unwrap_bin(run("rsa_sign", &key_args(vec![a(padding), a(dig), Arg::Int(-1), raw(b"m")])));
                 assert_eq!(sig.len(), 256);
                 let verify = |msg: &[u8], sig: &[u8]| {
-                    run("rsa_verify", &[a(padding), a(dig), raw(msg), raw(sig), raw(&key[0]), raw(&key[1])])
+                    run("rsa_verify", &[a(padding), a(dig), Arg::Int(-1), raw(msg), raw(sig), raw(&key[0]), raw(&key[1])])
                 };
                 assert_eq!(verify(b"m", &sig), Out::Bool(true), "{padding} {dig}");
                 assert_eq!(verify(b"n", &sig), Out::Bool(false), "{padding} {dig}");
             }
         }
         assert_eq!(run("rsa_generate", &[Arg::Int(1000), b("010001")]), Out::Fail("Bad modulus size"));
+    }
+
+
+    /// Wycheproof (C2SP, testvectors_v1) rsa_signature_2048_sha256_test.json and
+    /// rsa_pss_2048_sha256_mgf1_32_test.json share this 2048-bit key. Cases
+    /// tcId 2 are valid signatures; tcId 9 (BER-encoded padding) and tcId 62
+    /// (modified hash byte) are invalid ones.
+    #[test]
+    fn rsa_wycheproof_known_answers() {
+        let n = "a2b451a07d0aa5f96e455671513550514a8a5b462ebef717094fa1fee82224e637f9746d3f7cafd31878d80325b6ef5a1700f65903b469429e89d6eac8845097b5ab393189db92512ed8a7711a1253facd20f79c15e8247f3d3e42e46e48c98e254a2fe9765313a03eff8f17e1a029397a1fa26a8dce26f490ed81299615d9814c22da610428e09c7d9658594266f5c021d0fceca08d945a12be82de4d1ece6b4c03145b5d3495d4ed5411eb878daf05fd7afc3e09ada0f1126422f590975a1969816f48698bcbba1b4d9cae79d460d8f9f85e7975005d9bc22c4e5ac0f7c1a45d12569a62807d3b9a02e5a530e773066f453d1f5b4c2e9cf7820283f742b9d5";
+        let verify = |padding: &str, salt: i64, msg: &str, sig: &str| {
+            run("rsa_verify", &[a(padding), a("sha256"), Arg::Int(salt), b(msg), b(sig), b("010001"), b(n)])
+        };
+        assert_eq!(verify("pkcs1", -1, "0000000000000000000000000000000000000000", "8a1b220cb2ab415dc760eb7f5bb10335a3cca269d7dbbf7d0962ba79f9cf7b43a5fc09c99a1584f07403473d6c189a836897a5b6f8ea9fa22d601e6ba5f7411fe27c638b81b1a22363583a80fce8c7df3e40fb51bd0e60d0a6653f79f3bcb7ec3e9dc14cfb5b31ab1735bca692d50ac03f979dda92747c6430f8045efa3513ba6e0ce3e9e35570e1c30c8ebe589b44192e1344ca83dfa576fc6fdc7bf1cd7cee875b001c8c02ce8d602769e4bd9d241c4857182a0089a8b67644e73eef105c550efa47a40874289395ac0c4e02fd4ba98e130a4c2d1b95521c6af4a002ac3bdc6e52122ae4c08cc3da1c896e059acbddec574ac0432f6103dd97273d8803c102"), Out::Bool(true));
+        assert_eq!(verify("pkcs1", -1, "313233343030", "8a0e82d4f334aca72a718b6f8f643f69c6048d619d5eba71263a5d2d3ac7a7af133b780c7595ca2c982c006e861948f543cd0210c758691f9626842c25de2843ea314ca8eff285d47e0cffa54180af416004017034962a80a5959c3d3f1bfc154a4824462a93c014f6dfe920824f414a6e30e0e5944d480b99949ec7bf64c4a7461575933b17d7d6b0178b5192392ace3ed8469e8ac1dacae51ad5d3ad73dcb213e056d04596e64d8c0703def3110c7cecc93ba8ac8059f0f3d66b89d8712c62b41d407e4b4a104f4569558b0290c213cad6d0653898b9df8f4a453ab07d13bfb7598d505abbd0c4987e4f1ac66e1a523e113e370ab7cf990f0cc63f50f4f0a4"), Out::Bool(false));
+        assert_eq!(verify("pss", 32, "0000000000000000000000000000000000000000", "0658c68fe0895646056d9bca422a64fe48813b4e14f0c8c4122e56d345b6813dc6286ffde014617e351c7af0a0d2c0f285def79cb734e1e055a25fa6fddc1c07da17b4b235c637413b1849c24311fa72331f4c0458c364a4916de8619b884d7e37288fad12926fc091f4851686a04fd0a504dbce3db370663a6ea6128fea86c2ca94c63e0d34d7f2c845b5d71d9a5e544451f524a451acb85c49bba7864e0a34a48613a819caf3dfd0d510c940f1df21c3373915be1f3509a557fa4d5a4e9f273e85467961133e2482c0907386454228fb0246638616fc31bbb6fa7c2361b8035994eec69a923f4c0bb0ba8696dfe8b1400c2398d7b343fdf498b1116c8de602"), Out::Bool(true));
+        assert_eq!(verify("pss", -1, "0000000000000000000000000000000000000000", "0658c68fe0895646056d9bca422a64fe48813b4e14f0c8c4122e56d345b6813dc6286ffde014617e351c7af0a0d2c0f285def79cb734e1e055a25fa6fddc1c07da17b4b235c637413b1849c24311fa72331f4c0458c364a4916de8619b884d7e37288fad12926fc091f4851686a04fd0a504dbce3db370663a6ea6128fea86c2ca94c63e0d34d7f2c845b5d71d9a5e544451f524a451acb85c49bba7864e0a34a48613a819caf3dfd0d510c940f1df21c3373915be1f3509a557fa4d5a4e9f273e85467961133e2482c0907386454228fb0246638616fc31bbb6fa7c2361b8035994eec69a923f4c0bb0ba8696dfe8b1400c2398d7b343fdf498b1116c8de602"), Out::Bool(true));
+        assert_eq!(verify("pss", -2, "0000000000000000000000000000000000000000", "0658c68fe0895646056d9bca422a64fe48813b4e14f0c8c4122e56d345b6813dc6286ffde014617e351c7af0a0d2c0f285def79cb734e1e055a25fa6fddc1c07da17b4b235c637413b1849c24311fa72331f4c0458c364a4916de8619b884d7e37288fad12926fc091f4851686a04fd0a504dbce3db370663a6ea6128fea86c2ca94c63e0d34d7f2c845b5d71d9a5e544451f524a451acb85c49bba7864e0a34a48613a819caf3dfd0d510c940f1df21c3373915be1f3509a557fa4d5a4e9f273e85467961133e2482c0907386454228fb0246638616fc31bbb6fa7c2361b8035994eec69a923f4c0bb0ba8696dfe8b1400c2398d7b343fdf498b1116c8de602"), Out::Bool(true));
+        assert_eq!(verify("pss", 20, "0000000000000000000000000000000000000000", "0658c68fe0895646056d9bca422a64fe48813b4e14f0c8c4122e56d345b6813dc6286ffde014617e351c7af0a0d2c0f285def79cb734e1e055a25fa6fddc1c07da17b4b235c637413b1849c24311fa72331f4c0458c364a4916de8619b884d7e37288fad12926fc091f4851686a04fd0a504dbce3db370663a6ea6128fea86c2ca94c63e0d34d7f2c845b5d71d9a5e544451f524a451acb85c49bba7864e0a34a48613a819caf3dfd0d510c940f1df21c3373915be1f3509a557fa4d5a4e9f273e85467961133e2482c0907386454228fb0246638616fc31bbb6fa7c2361b8035994eec69a923f4c0bb0ba8696dfe8b1400c2398d7b343fdf498b1116c8de602"), Out::Bool(false));
+        assert_eq!(verify("pss", 32, "313233343030", "67d1d1c0a398148625317c3f5e44b738bdf461c27a59594b39ebb2aebef233c7809379e54411411b82d2e7ac88f989b58373d532c758baea121878ce9759441738d121881c1fa2d04421f02dd565b12770d844611ed1873a0b64d822709a6b78d6d3892b294404bce6711001d6c3a54546c76a1d17819674b0be904497a233b466fe4becc832dee740f9ab79e5b9f5db0b0f9aac0084ba05cebf42303b5ca2ad95e3d61b29ed6475545c02e93e7b0e118af92f5cddb1faeb2cbc23c9e69c120e29df7fe31991e887b3b29e77688c60e80be65cccf3d7861a7a14c39e6a6e5645568e2cc5e4a17b75db1dd415aadb45e112a9b582b2ff6e82a43d7a7347b7b56d"), Out::Bool(false));
+    }
+
+    /// Review decision: ChaCha20-Poly1305 takes the full 16-byte tag in both
+    /// directions, since aws-lc-rs cannot open what a short seal produces. OTP
+    /// itself accepts shorter tags, so this is a stated difference.
+    #[test]
+    fn chacha20_poly1305_refuses_short_tags_both_ways() {
+        let key = "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f";
+        let iv = "070000004041424344454647";
+        let seal = |len| run("aead", &aead_args("chacha20_poly1305", key, iv, "00", "", len, "true", ""));
+        assert_eq!(seal(8), Out::Fail("Can't get Tag"));
+        assert!(matches!(seal(16), Out::Bins(_)));
+        let open = run("aead", &aead_args("chacha20_poly1305", key, iv, "00", "", 0, "false", "0011223344556677"));
+        assert_eq!(open, Out::Fail("Bad tag"));
     }
 
     #[test]

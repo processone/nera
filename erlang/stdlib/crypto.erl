@@ -2,11 +2,13 @@
 %% hash/2 and strong_rand_bytes/1 stay native. This module owns argument forms
 %% and error terms; the arithmetic is in the runtime.
 %%
-%% Differences from OTP 29, all of them errors rather than wrong answers:
+%% Differences from OTP 29, all of them errors rather than wrong answers; the
+%% full list is the crypto entry of docs/KNOWN_LIMITS.md:
 %%  * only the algorithms in supports/0 exist; others raise notsup or OTP's
 %%    "Bad digest type" style badarg;
 %%  * `{digest, D}` messages are not signed or verified;
-%%  * GCM needs a 12-byte IV, and RSA signing needs the full CRT key list;
+%%  * GCM needs a 12-byte IV, ChaCha20-Poly1305 a 16-byte tag, and RSA signing
+%%    the full CRT key list;
 %%  * crypto_init/crypto_update cover AES CTR, CBC and ECB without padding.
 -module(crypto).
 -export([mac/3, mac/4, macN/5, pbkdf2_hmac/5, hash_equals/2, exor/2,
@@ -175,6 +177,7 @@ supports() ->
     [{hashs, [sha512, sha384, sha256, sha224, sha, md5]},
      {ciphers, [aes_256_ctr, aes_192_ctr, aes_128_ctr,
                 aes_256_cbc, aes_192_cbc, aes_128_cbc,
+                aes_256_cfb128, aes_192_cfb128, aes_128_cfb128, aes_cfb128,
                 aes_256_ecb, aes_192_ecb, aes_128_ecb,
                 aes_256_gcm, aes_192_gcm, aes_128_gcm,
                 chacha20_poly1305, aes_cbc, aes_ecb, aes_ctr, aes_gcm]},
@@ -207,6 +210,10 @@ one_time(Cipher, Key, IV, Data, FlagOrOptions) ->
     D = bin(Data),
     native(cipher, [Mode, K, V, D, Encrypt, Padding]).
 
+block_cipher(aes_128_cfb128) -> {cfb, 16};
+block_cipher(aes_192_cfb128) -> {cfb, 24};
+block_cipher(aes_256_cfb128) -> {cfb, 32};
+block_cipher(aes_cfb128) -> {cfb, any};
 block_cipher(aes_128_cbc) -> {cbc, 16};
 block_cipher(aes_192_cbc) -> {cbc, 24};
 block_cipher(aes_256_cbc) -> {cbc, 32};
@@ -311,6 +318,7 @@ crypto_init(Cipher, Key, IV, FlagOrOptions) ->
     K = bin(Key),
     check_key_size(KeyBytes, K),
     {Encrypt, Padding} = cipher_options(FlagOrOptions),
+    Mode =/= cfb orelse erlang:error(notsup),
     lists:member(Padding, [none, default]) orelse erlang:error(notsup),
     V = case Mode of
             ecb -> <<0:128>>;
@@ -486,7 +494,8 @@ sign(eddsa, _, _Msg, [_, Curve], _Options) when Curve =/= ed25519 ->
     erlang:error(notsup);
 sign(rsa, DigestType, Msg, Key, Options) when length(Key) =:= 8 ->
     [E, N, D, P, Q, DP, DQ, QI] = [integer_bytes(X) || X <- Key],
-    native(rsa_sign, [rsa_padding(Options), DigestType, bin(Msg), E, N, D, P, Q, DP, DQ, QI]);
+    {Padding, Salt} = rsa_options(Options, DigestType),
+    native(rsa_sign, [Padding, DigestType, Salt, bin(Msg), E, N, D, P, Q, DP, DQ, QI]);
 sign(rsa, _, _, _, _) ->
     erlang:error(notsup);
 sign(_, _, _, _, _) ->
@@ -506,7 +515,8 @@ verify(eddsa, none, Msg, Signature, [Public, ed25519], Options) ->
 verify(eddsa, _, _Msg, _Sig, [_, Curve], _Options) when Curve =/= ed25519 ->
     erlang:error(notsup);
 verify(rsa, DigestType, Msg, Signature, [E, N], Options) ->
-    native(rsa_verify, [rsa_padding(Options), DigestType, bin(Msg), bin(Signature),
+    {Padding, Salt} = rsa_options(Options, DigestType),
+    native(rsa_verify, [Padding, DigestType, Salt, bin(Msg), bin(Signature),
                         integer_bytes(E), integer_bytes(N)]);
 verify(_, _, _, _, _, _) ->
     erlang:error(badarg).
@@ -518,15 +528,33 @@ integer_bytes(X) when is_integer(X) -> binary:encode_unsigned(X);
 integer_bytes(X) when is_binary(X) -> X;
 integer_bytes(_) -> erlang:error(badarg).
 
-%% PSS signs with a salt as long as the digest, which is OTP's default of -1;
-%% another salt length cannot be asked of aws-lc-rs.
-rsa_padding(Options) ->
-    case proplists:get_value(rsa_padding, Options, rsa_pkcs1_padding) of
-        rsa_pkcs1_padding -> pkcs1;
-        rsa_pkcs1_pss_padding ->
-            case proplists:get_value(rsa_pss_saltlen, Options, -1) of
-                -1 -> pss;
-                _ -> erlang:error(notsup)
-            end;
-        _ -> erlang:error(notsup)
-    end.
+%% Options as OTP reads them. A salt length of -1 is the digest length and -2
+%% lets the verifier detect it; aws-lc-rs cannot detect, so a verification with
+%% -2 or no setting tries the digest length and the maximum. The MGF1 digest
+%% must be the signing digest, the only one aws-lc-rs offers.
+rsa_options(Options, Digest) when is_list(Options) ->
+    {Padding, Salt, Mgf} = rsa_options(Options, pkcs1, -2, Digest),
+    Mgf =:= Digest orelse erlang:error(notsup),
+    {Padding, Salt};
+rsa_options(_, _) ->
+    bad("pkey.c", 254, "Expected a list").
+
+rsa_options([], Padding, Salt, Mgf) -> {Padding, Salt, Mgf};
+rsa_options([{rsa_padding, rsa_pkcs1_padding} | Rest], _, Salt, Mgf) ->
+    rsa_options(Rest, pkcs1, Salt, Mgf);
+rsa_options([{rsa_padding, rsa_pkcs1_pss_padding} | Rest], _, Salt, Mgf) ->
+    rsa_options(Rest, pss, Salt, Mgf);
+rsa_options([{rsa_padding, P} | _], _, _, _)
+  when P =:= rsa_x931_padding; P =:= rsa_no_padding; P =:= rsa_pkcs1_oaep_padding;
+       P =:= rsa_sslv23_padding ->
+    erlang:error(notsup);
+rsa_options([{rsa_padding, _} | _], _, _, _) ->
+    bad("pkey.c", 310, "Bad value in option rsa_padding");
+rsa_options([{rsa_pss_saltlen, L} | Rest], Padding, _, Mgf) when is_integer(L), L >= -2 ->
+    rsa_options(Rest, Padding, L, Mgf);
+rsa_options([{rsa_pss_saltlen, _} | _], _, _, _) ->
+    bad("pkey.c", 316, "Bad value in option rsa_pss_saltlen");
+rsa_options([{rsa_mgf1_md, Md} | Rest], Padding, Salt, _) when is_atom(Md) ->
+    rsa_options(Rest, Padding, Salt, Md);
+rsa_options([_ | _], _, _, _) ->
+    bad("pkey.c", 319, "Bad option").
