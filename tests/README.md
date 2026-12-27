@@ -100,7 +100,16 @@ append-mode positional writes and named-service lookup per platform. `tcp_accept
 kills them, then exchanges data over a new connection without reopening the
 listener. `tcp_reactor` and `tcp_reactor_stress` assert public socket behavior
 on Windows; the Unix reactor's internal paths are not exercised there.
-`inet_accept_native`, `gen_udp_passive`, `udp_wait_native`, `tcp_connect_late_native` and `timed_wait_native` cover finite accept, the nonblocking UDP wait with its cancellation, late connect completions, and the timed helpers' deadline and caller-exit rules on Nera only.
+`inet_accept_native` checks that a zero-timeout accept returns `{error, timeout}`
+on an empty listener before and after a loopback connection is accepted, and
+`{error, closed}` after the listener closes. The latter distinguishes a poll
+from returning a timeout without trying to accept.
+`gen_udp_passive`, `udp_wait_native`, `tcp_connect_late_native` and `timed_wait_native`
+cover the nonblocking UDP wait with its cancellation, late connect completions,
+and the timed helpers' deadline and caller-exit rules on Nera only.
+
+The end-to-end `inet_sockets` fixture checks accept order with two loopback
+connections and bounded timeouts.
 
 `tcp_bif_dispatch` runs direct and dynamic TCP calls on real loopback sockets.
 It checks accepted line framing, timeout, active delivery, and cleanup when
