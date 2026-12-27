@@ -158,6 +158,11 @@ Use these options to choose inputs or inspect a build:
 Run `nera build --help` for the full option list. User modules shadow
 standard-library modules with the same name.
 
+A program reports the UTC day it was built through `nera:compile_date/0`. Set
+`SOURCE_DATE_EPOCH` (seconds since 1970) to pin that day, as reproducible
+builds do, so the date no longer changes the objects `nera build` writes. A
+value that is not a whole number of seconds stops the build.
+
 ## Projects and dependencies
 
 Create a project with `nera new myapp`, then `cd myapp`.

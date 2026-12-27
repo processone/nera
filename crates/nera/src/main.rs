@@ -696,13 +696,34 @@ fn cmd_version() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Return the current UTC date as "YYYY-MM-DD" without external crates.
-fn format_utc_date() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
+/// The compile date a program reports through `nera:compile_date/0`.
+///
+/// SOURCE_DATE_EPOCH pins it, as build.rs pins the compiler's own build date,
+/// so the same sources give the same objects on any day:
+/// https://reproducible-builds.org/specs/source-date-epoch/
+/// The specification asks a build to fail on a malformed value rather than
+/// fall back to the clock.
+fn compile_date(source_date_epoch: Option<&std::ffi::OsStr>) -> Result<String, String> {
+    let secs = match source_date_epoch {
+        Some(value) => value
+            .to_str()
+            .and_then(|text| text.trim().parse::<i64>().ok())
+            .ok_or_else(|| {
+                format!("SOURCE_DATE_EPOCH must be a whole number of seconds since 1970, got {value:?}")
+            })?,
+        None => {
+            use std::time::{SystemTime, UNIX_EPOCH};
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs() as i64
+        }
+    };
+    Ok(format_utc_date(secs))
+}
+
+/// Return the UTC date of a Unix timestamp as "YYYY-MM-DD" without external crates.
+fn format_utc_date(secs: i64) -> String {
     // Civil date from Unix timestamp (Howard Hinnant's algorithm)
     let days = secs.div_euclid(86400) + 719_468;
     let era = days.div_euclid(146_097);
@@ -1959,7 +1980,7 @@ fn compile(opts: &BuildOpts) -> Result<(), Box<dyn std::error::Error>> {
 
     // Generate metadata object with compiler version and compilation date
     let meta_path = PathBuf::from("__nera_metadata.o");
-    let compile_date = format_utc_date();
+    let compile_date = compile_date(std::env::var_os("SOURCE_DATE_EPOCH").as_deref())?;
     let meta_bytes = compiler.generate_metadata_object(
         env!("CARGO_PKG_VERSION"),
         &compile_date,

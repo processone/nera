@@ -68,6 +68,10 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   invocation.
 - RustRover’s File Problems view no longer lists Nera warnings twice. Warnings
   still update live and highlight their source ranges in the editor.
+- `nera build` takes the compile date that `nera:compile_date/0` reports from
+  `SOURCE_DATE_EPOCH` when it is set, so the build date no longer changes the
+  objects it writes. A value that is not a whole number of seconds stops the
+  build.
 
 ### Also included in `v0.1.2-experimental`
 
