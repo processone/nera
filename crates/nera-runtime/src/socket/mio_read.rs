@@ -1,7 +1,7 @@
 //! Mio stream reads that can run inline or on the worker owning the mailbox.
 
 use super::tcp::{line_boundary, ActiveMessage, ReasonTerm};
-use super::{ActiveState, PacketMode, SocketHandle};
+use super::{ActiveMode, ActiveRequest, PacketMode, SocketHandle};
 use std::io::ErrorKind;
 use std::os::unix::io::AsRawFd;
 
@@ -50,15 +50,17 @@ pub(crate) struct Settled {
 /// Read under the socket's mode, charge what was sent to it and send
 /// `{tcp_passive, Socket}` after the data when an `{active, N}` count ran out.
 ///
-/// `limit` is the most data messages this read may send. `publish` is a mode
-/// the inline `setopts` path sets only after its read, so a worker woken by
-/// readiness cannot read the same bytes before it.
+/// `limit` is the most data messages this read may send. `publish` holds the
+/// `{active, X}` options the inline `setopts` path applies only after its read,
+/// so a worker woken by readiness cannot read the same bytes before it. They
+/// are applied to the live count, under the same lock that charges the read,
+/// so a concurrent top-up and this read's credits never overwrite each other.
 pub(crate) fn read_active(
     handle: SocketHandle,
     packet: PacketMode,
     limit: u32,
     turn: ReadTurn,
-    publish: Option<ActiveState>,
+    publish: &[ActiveRequest],
     mut send: impl FnMut(ActiveMessage<'_>),
 ) -> Settled {
     let mut sent = 0;
@@ -72,14 +74,13 @@ pub(crate) fn read_active(
         return Settled { delivery, active: false };
     }
     let (notice, active) = super::with_entry_opts(handle, |opts| {
-        if let Some(state) = publish {
-            super::publish_active(opts, state);
-        }
-        let notice = super::account_delivered(opts, sent);
+        let applied = super::apply_active(opts, publish).unwrap_or(false);
+        let notice = super::account_delivered(opts, sent) || applied;
         if delivery == Delivery::Ended {
-            super::publish_active(opts, ActiveState { mode: super::ActiveMode::Passive, count: 0, notice: false });
+            opts.active = ActiveMode::Passive;
+            opts.active_count = 0;
         }
-        (notice, opts.active != super::ActiveMode::Passive)
+        (notice, opts.active != ActiveMode::Passive)
     })
     .unwrap_or((false, false));
     if notice {

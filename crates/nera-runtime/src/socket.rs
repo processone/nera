@@ -110,6 +110,11 @@ pub struct SocketOpts {
     pub active: ActiveMode,
     /// Messages left while `active` is `Counted`; zero otherwise.
     pub active_count: u16,
+    /// A fallback reader thread is blocked on this socket. Only one may be,
+    /// so a top-up of the count never starts a second reader that could
+    /// split a line or consume bytes after the count ran out.
+    #[cfg(not(any(mio_supported, windows)))]
+    pub fallback_reader: bool,
     pub packet: PacketMode,
     /// PID of the controlling process (receives active-mode messages).
     pub controlling_pid: crate::process::ProcessId,
@@ -587,28 +592,55 @@ pub(crate) struct ActiveState {
     pub notice: bool,
 }
 
-/// Work out what an `{active, X}` request does; `Err(())` is OTP's `einval`
-/// and leaves the socket unchanged.
+/// Work out what a list of `{active, X}` options does to a socket in `mode`
+/// with `count` messages left; `Err(())` is OTP's `einval` and leaves the
+/// socket unchanged.
 ///
 /// OTP adds an integer to the running count, or to zero when the socket is not
 /// counting (`true`, `once` and `false` all start from zero). A sum above zero
 /// keeps counting, and any other sum makes the socket passive with a
 /// notification, including `0` on a socket that was already passive.
-pub(crate) fn resolve_active(opts: &SocketOpts, request: ActiveRequest) -> Result<ActiveState, ()> {
-    match request {
-        ActiveRequest::Mode(mode) => Ok(ActiveState { mode, count: 0, notice: false }),
-        ActiveRequest::Count(n) => {
-            let running = if opts.active == ActiveMode::Counted { i64::from(opts.active_count) } else { 0 };
-            let sum = running + n;
-            if !ACTIVE_COUNT_RANGE.contains(&n) || !ACTIVE_COUNT_RANGE.contains(&sum) {
-                return Err(());
-            }
-            Ok(match u16::try_from(sum) {
-                Ok(count) if count > 0 => ActiveState { mode: ActiveMode::Counted, count, notice: false },
-                _ => ActiveState { mode: ActiveMode::Passive, count: 0, notice: true },
-            })
+/// Within one list the first option sets the kind: later integers add to a
+/// first integer, and every other later option is ignored (read from BEAM:
+/// `[{active, 4}, {active, true}]` counts 4, `[{active, true}, {active, 3}]`
+/// stays `true`, `[{active, 2}, {active, -1}, {active, 5}]` counts 6).
+pub(crate) fn resolve_active(mode: ActiveMode, count: u16, requests: &[ActiveRequest]) -> Result<ActiveState, ()> {
+    let mut state = ActiveState { mode, count, notice: false };
+    let counting = matches!(requests.first(), Some(ActiveRequest::Count(_)));
+    for (index, request) in requests.iter().enumerate() {
+        if index > 0 && !(counting && matches!(request, ActiveRequest::Count(_))) {
+            continue;
         }
+        let next = match *request {
+            ActiveRequest::Mode(mode) => ActiveState { mode, count: 0, notice: false },
+            ActiveRequest::Count(n) => {
+                let running = if state.mode == ActiveMode::Counted { i64::from(state.count) } else { 0 };
+                let sum = running + n;
+                if !ACTIVE_COUNT_RANGE.contains(&n) || !ACTIVE_COUNT_RANGE.contains(&sum) {
+                    return Err(());
+                }
+                match u16::try_from(sum) {
+                    Ok(count) if count > 0 => ActiveState { mode: ActiveMode::Counted, count, notice: false },
+                    _ => ActiveState { mode: ActiveMode::Passive, count: 0, notice: true },
+                }
+            }
+        };
+        state = ActiveState { notice: state.notice || next.notice, ..next };
     }
+    Ok(state)
+}
+
+/// The mode and count of a socket, without copying its buffers.
+pub(crate) fn current_active(handle: SocketHandle) -> Option<(ActiveMode, u16)> {
+    with_entry_opts(handle, |opts| (opts.active, opts.active_count))
+}
+
+/// Apply requests to a socket's live count under its option lock, so a
+/// concurrent top-up or a read charging credits never works from a stale copy.
+pub(crate) fn apply_active(opts: &mut SocketOpts, requests: &[ActiveRequest]) -> Result<bool, ()> {
+    let state = resolve_active(opts.active, opts.active_count, requests)?;
+    publish_active(opts, state);
+    Ok(state.notice)
 }
 
 pub(crate) fn publish_active(opts: &mut SocketOpts, state: ActiveState) {
@@ -653,19 +685,14 @@ pub(crate) fn account_delivered(opts: &mut SocketOpts, delivered: u32) -> bool {
 pub(crate) fn update_options(
     opts: &mut SocketOpts,
     packet: Option<PacketMode>,
-    active: Option<ActiveRequest>,
+    active: &[ActiveRequest],
     normalize_passive: bool,
 ) -> Result<bool, ()> {
-    let mut notice = false;
-    if let Some(request) = active {
-        let state = resolve_active(opts, request)?;
-        notice = state.notice;
-        publish_active(opts, state);
-    }
+    let notice = apply_active(opts, active)?;
     if let Some(packet) = packet {
         opts.packet = packet;
     }
-    if opts.active == ActiveMode::Passive && (active.is_some() || normalize_passive)
+    if opts.active == ActiveMode::Passive && (!active.is_empty() || normalize_passive)
         || opts.packet == PacketMode::Raw
     {
         requeue_line_buffer(opts);
@@ -1494,9 +1521,28 @@ mod tests {
             (counting(3), ActiveRequest::Mode(Active), Ok((Active, 0, false))),
         ];
         for ((mode, count), request, expected) in cases {
-            let opts = SocketOpts { active: mode, active_count: count, ..SocketOpts::default() };
-            let got = resolve_active(&opts, request).map(|state| (state.mode, state.count, state.notice));
+            let got = resolve_active(mode, count, &[request]).map(|state| (state.mode, state.count, state.notice));
             assert_eq!(got, expected, "{mode:?} {count} then {request:?}");
+        }
+    }
+
+    /// Outcomes read from BEAM (OTP 27) for lists of `{active, X}` options.
+    #[test]
+    fn a_list_of_active_options_follows_the_first_kind() {
+        use ActiveMode::{Active, Counted, Once, Passive};
+        let count = |n| ActiveRequest::Count(n);
+        let cases = [
+            (vec![count(2), count(3)], Ok((Counted, 5))),
+            (vec![count(2), count(-1), count(5)], Ok((Counted, 6))),
+            (vec![count(4), ActiveRequest::Mode(Active)], Ok((Counted, 4))),
+            (vec![count(3), ActiveRequest::Mode(Passive)], Ok((Counted, 3))),
+            (vec![ActiveRequest::Mode(Active), count(3)], Ok((Active, 0))),
+            (vec![ActiveRequest::Mode(Once), count(3)], Ok((Once, 0))),
+            (vec![count(32767), count(1)], Err(())),
+        ];
+        for (requests, expected) in cases {
+            let got = resolve_active(Passive, 0, &requests).map(|state| (state.mode, state.count));
+            assert_eq!(got, expected, "{requests:?}");
         }
     }
 
@@ -1894,7 +1940,7 @@ mod tests {
         windows::set_options(
             handle,
             pid,
-            Some(ActiveMode::Active.into()),
+            &[ActiveMode::Active.into()],
             Some(PacketMode::Line),
             move |_, message| {
                 let _ = tx.send(message);
@@ -1905,7 +1951,7 @@ mod tests {
         windows::set_options(
             handle,
             pid,
-            Some(ActiveMode::Passive.into()),
+            &[ActiveMode::Passive.into()],
             Some(PacketMode::Raw),
             |_, _| {},
         )

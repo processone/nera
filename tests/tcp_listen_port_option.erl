@@ -22,6 +22,17 @@ test() ->
     {ok, Q} = inet:port(L3),
     ok = gen_tcp:close(L3),
 
+    %% Only the winning port has to be in range; the argument must be an integer.
+    Free = free_port(),
+    {ok, L5} = gen_tcp:listen(99999, [{ip, {127,0,0,1}}, {port, Free}]),
+    {ok, Free} = inet:port(L5),
+    ok = gen_tcp:close(L5),
+    {ok, L6} = gen_tcp:listen(Free, [{ip, {127,0,0,1}}, {port, 99999}, {port, Free}]),
+    ok = gen_tcp:close(L6),
+    ok = bad(Free, [{ip, {127,0,0,1}}, {port, Free}, {port, 99999}]),
+    ok = bad(99999, [{ip, {127,0,0,1}}]),
+    ok = bad(not_a_port, [{ip, {127,0,0,1}}, {port, Free}]),
+
     %% The option's port is not an ephemeral fallback when port 0 is the argument.
     {ok, L4} = gen_tcp:listen(0, [{ip, {127,0,0,1}}]),
     {ok, Port4} = inet:port(L4),
@@ -38,3 +49,10 @@ free_port() ->
 connects(P) ->
     {ok, C} = gen_tcp:connect({127,0,0,1}, P, []),
     ok = gen_tcp:close(C).
+
+bad(Port, Opts) ->
+    try gen_tcp:listen(Port, Opts) of
+        Other -> erlang:error({listen_should_fail, Other})
+    catch
+        _:badarg -> ok
+    end.

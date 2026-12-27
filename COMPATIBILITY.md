@@ -429,6 +429,17 @@ natively and as a renamed library on BEAM. Native execution reports
 This fixture does not establish Ranch/Cowboy integration, other native
 platforms or spawn-option support.
 
+## TCP port option and active count regression — 2026-12-27
+
+`gen_tcp:listen(0, [{port, P} | Opts])` bound an ephemeral port, and
+`inet:setopts(S, [{active, N}])` answered `ok` but delivered nothing. Both
+block a Ranch and Cowboy listener. `tests/tcp_listen_port_option.erl` and
+`tests/tcp_active_n.erl` reject the build before the change and pass after it,
+natively, on the Unix reactor and on a disposable blocking-fallback build, and
+on BEAM with OTP 27.3 and OTP 29.2.1. Their expected
+values were read from BEAM. This is a scoped regression of two socket calls,
+not a successful Ranch or Cowboy startup: neither was run for this change.
+
 ## Cowboy analysis — 2026-10-20
 
 Cowboy **2.20.0** (`0a51d96698e1496720f9e13b4c1b91106dcc8a49`)

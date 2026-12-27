@@ -374,7 +374,7 @@ The IR lowering emits a scan loop: fail_block calls `receive_next`, updates the 
 - Single `nera-reactor` thread runs `mio::Poll`, dispatches readiness events
 - Reactor does NOT own sockets — they live in a global socket registry as `Arc<mio::net::TcpStream/TcpListener>`
 - FFI functions try non-blocking I/O first (fast path), fall back to reactor on `WouldBlock`
-- Active mode (`{active, once|true}`) uses reactor-driven reads
+- Active mode (`{active, once|true|N}`) uses reactor-driven reads. `{active, N}` keeps its count in `SocketOpts`; `socket::resolve_active` and `account_delivered` apply and charge it under the socket's option lock, and `mio_read::read_active` stops at the count and sends `{tcp_passive, Socket}`. The Windows reader and the fallback reader call the same accounting
 - Commands sent via `crossbeam-channel` + `mio::Waker`
 - `ASTATUS_IO_WAIT (=4)`: Distinct from receive-waiting; `try_wake_io()` CAS `IO_WAIT→READY`
 

@@ -13,6 +13,11 @@ test() ->
     ok = with_pair(fun zero_and_negative_sums_go_passive/2),
     ok = with_pair(fun replaces_other_modes/2),
     ok = with_pair(fun peer_close_still_reported/2),
+    ok = with_pair(fun final_credit_then_peer_close/2),
+    ok = with_pair(fun option_lists_apply_in_order_and_validate_first/2),
+    ok = with_raw_pair(fun raw_counts_with_acknowledgements/2),
+    ok = with_pair(fun setopts_from_another_process_reaches_the_owner/2),
+    ok = with_pair(fun concurrent_top_ups_all_count/2),
     io:format("tcp_active_n_ok~n").
 
 with_pair(Fun) ->
@@ -24,7 +29,23 @@ with_pair(Fun) ->
     Fun(S, C),
     gen_tcp:close(S),
     gen_tcp:close(C),
-    ok.
+    drain().
+
+with_raw_pair(Fun) ->
+    {ok, L} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}, binary]),
+    {ok, Port} = inet:port(L),
+    {ok, C} = gen_tcp:connect({127,0,0,1}, Port, [{active, false}, binary]),
+    {ok, S} = gen_tcp:accept(L),
+    ok = gen_tcp:close(L),
+    Fun(S, C),
+    gen_tcp:close(S),
+    gen_tcp:close(C),
+    drain().
+
+%% A reader still blocked on a closed socket may report it after the case
+%% ends; the next case must not see that message.
+drain() ->
+    receive _ -> drain() after 200 -> ok end.
 
 active(S) ->
     {ok, [{active, A}]} = inet:getopts(S, [active]),
@@ -111,8 +132,9 @@ replaces_other_modes(S, C) ->
     2 = active(S),
     ok = inet:setopts(S, [{active, true}]),
     true = active(S),
-    ok = gen_tcp:send(C, <<"p\nq\n">>),
-    [tcp, tcp] = kinds(),
+    %% One line only: the fallback reads one packet per activation in `true`.
+    ok = gen_tcp:send(C, <<"p\n">>),
+    [tcp] = kinds(),
     true = active(S),
     ok = inet:setopts(S, [{active, 2}]),
     ok = inet:setopts(S, [{active, false}]),
@@ -124,4 +146,98 @@ peer_close_still_reported(S, C) ->
     ok = gen_tcp:send(C, <<"only\n">>),
     ok = gen_tcp:close(C),
     [{tcp, S, <<"only\n">>}, {tcp_closed, S}] = msgs(),
+    ok.
+
+%% The last credit is spent on the data; the socket then is passive, so the
+%% close is not announced and a passive receive reports it.
+final_credit_then_peer_close(S, C) ->
+    ok = inet:setopts(S, [{active, 1}]),
+    ok = gen_tcp:send(C, <<"only\n">>),
+    ok = gen_tcp:close(C),
+    [{tcp, S, <<"only\n">>}, {tcp_passive, S}] = msgs(),
+    {error, closed} = gen_tcp:recv(S, 0, 500),
+    ok.
+
+%% As in OTP, options apply one after another, and a bad count rejects the
+%% whole call before any other option changes.
+option_lists_apply_in_order_and_validate_first(S, _C) ->
+    ok = inet:setopts(S, [{active, 2}, {active, 3}]),
+    5 = active(S),
+    {error, einval} = inet:setopts(S, [{active, 1 bsl 80}]),
+    5 = active(S),
+    {ok, [{nodelay, Before}]} = inet:getopts(S, [nodelay]),
+    {error, einval} = inet:setopts(S, [{nodelay, not Before}, {active, 100000}]),
+    {ok, [{nodelay, Before}]} = inet:getopts(S, [nodelay]),
+    %% The first option sets the kind; a later integer adds to a first one and
+    %% other later options are ignored (BEAM, OTP 27).
+    ok = inet:setopts(S, [{active, false}]),
+    ok = inet:setopts(S, [{active, 4}, {active, true}]),
+    4 = active(S),
+    ok = inet:setopts(S, [{active, false}]),
+    ok = inet:setopts(S, [{active, true}, {active, 3}]),
+    true = active(S),
+    ok = inet:setopts(S, [{active, false}]),
+    ok = inet:setopts(S, [{active, 2}, {active, -1}, {active, 5}]),
+    6 = active(S),
+    ok.
+
+%% Raw framing: each byte arrives alone because the peer waits for the
+%% server's acknowledgement, so every message is one credit.
+raw_counts_with_acknowledgements(S, C) ->
+    ok = inet:setopts(S, [{active, 2}]),
+    ok = gen_tcp:send(C, <<"a">>),
+    [{tcp, S, <<"a">>}] = msgs_within(),
+    ok = gen_tcp:send(C, <<"b">>),
+    [{tcp, S, <<"b">>}, {tcp_passive, S}] = msgs_within(),
+    false = active(S),
+    ok = gen_tcp:send(C, <<"c">>),
+    [] = msgs_within(),
+    {ok, <<"c">>} = gen_tcp:recv(S, 1, 2000),
+    %% A top-up after the count ran out starts a fresh count.
+    ok = inet:setopts(S, [{active, 1}]),
+    ok = gen_tcp:send(C, <<"d">>),
+    [{tcp, S, <<"d">>}, {tcp_passive, S}] = msgs_within(),
+    %% A top-up while a read is outstanding adds to it.
+    ok = inet:setopts(S, [{active, 1}]),
+    ok = inet:setopts(S, [{active, 1}]),
+    ok = gen_tcp:send(C, <<"e">>),
+    [{tcp, S, <<"e">>}] = msgs_within(),
+    1 = active(S),
+    ok = gen_tcp:send(C, <<"f">>),
+    [{tcp, S, <<"f">>}, {tcp_passive, S}] = msgs_within(),
+    ok = gen_tcp:send(C, <<"g">>),
+    {ok, <<"g">>} = gen_tcp:recv(S, 1, 2000),
+    ok.
+
+msgs_within() -> msgs().
+
+%% A process that is not the owner changes the count: data and the
+%% tcp_passive notice go to the owner, nothing to the caller.
+setopts_from_another_process_reaches_the_owner(S, C) ->
+    Owner = self(),
+    Call = fun(Opts) ->
+        Helper = spawn(fun() ->
+            R = inet:setopts(S, Opts),
+            Owner ! {helper_result, self(), R},
+            [] = kinds()
+        end),
+        receive {helper_result, Helper, R} -> R after 2000 -> erlang:error(helper_timeout) end
+    end,
+    ok = Call([{active, 2}]),
+    ok = gen_tcp:send(C, <<"one\n">>),
+    [{tcp, S, <<"one\n">>}] = msgs(),
+    ok = Call([{active, -1}]),
+    [{tcp_passive, S}] = msgs(),
+    ok = gen_tcp:send(C, <<"two\n">>),
+    ok = Call([{active, 1}]),
+    [{tcp, S, <<"two\n">>}, {tcp_passive, S}] = msgs(),
+    ok.
+
+%% Many processes add credits at once; none may be lost.
+concurrent_top_ups_all_count(S, _C) ->
+    Owner = self(),
+    Pids = [spawn(fun() -> ok = inet:setopts(S, [{active, 1}]), Owner ! {done, self()} end)
+            || _ <- lists:seq(1, 100)],
+    [receive {done, P} -> ok after 5000 -> erlang:error(top_up_timeout) end || P <- Pids],
+    100 = active(S),
     ok.

@@ -177,7 +177,7 @@ pub enum ReactorCommand {
         handle: crate::socket::SocketHandle,
     },
     /// Re-arm edge trigger for an active-mode socket after worker finishes
-    /// reading. Sent by worker threads instead of using shared_registry
+    /// reading, unless an `{active, N}` count or `once` just left it passive. Sent by worker threads instead of using shared_registry
     /// to ensure reliable re-arm on the reactor's own poll.
     RearmActive {
         stream_handle: crate::socket::SocketHandle,

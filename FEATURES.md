@@ -405,7 +405,7 @@ functions as compiled Erlang in `erlang/stdlib/maps.erl`.
 
 | Function              | Status | Notes                                        |
 |-----------------------|--------|----------------------------------------------|
-| listen/2              | ✅      | Supports `{packet, line}`, `binary`, `{ip, Address}` and `{backlog, N}` options |
+| listen/2              | ✅      | Supports `{packet, line}`, `binary`, `{ip, Address}`, `{backlog, N}` and `{port, P}` options; the last `{port, P}` replaces the port argument, as in OTP, and only the port that wins must be in range |
 | accept/1              | ✅      | Inherits listener socket options             |
 | recv/2,3              | ✅      | Receive with finite millisecond timeout, zero polling, or infinity |
 | send/2                | ✅      | Binary, iolist (nested lists/binaries)       |
@@ -420,7 +420,7 @@ functions as compiled Erlang in `erlang/stdlib/maps.erl`.
 
 | Function    | Status | Notes                                        |
 |-------------|--------|----------------------------------------------|
-| setopts/2   | ✅      | `{active, once}`, `{active, true}`, `{active, false}`, `{packet, line}`, `{packet, raw}` |
+| setopts/2   | ✅      | `{active, once}`, `{active, true}`, `{active, false}`, `{active, N}`, `{packet, line}`, `{packet, raw}`. `{active, N}` adds to a running count, delivers that many messages, then `{tcp_passive, Socket}` and leaves the socket passive; a sum of 0 or less goes passive at once with the notice, and a count outside -32768..32767 is `{error, einval}` before any option changes. Messages and notices go to the socket's owner. On builds without the reactor or Windows reader, a count keeps one reader thread; `true` still reads one packet per activation |
 | port/1      | ✅      | Returns port number for a socket             |
 | peername/1, sockname/1 | ✅ | IPv4 tuples; `{error, enotconn}` for a listener's peer |
 | getopts/2   | ✅      | Reads `active`, `packet`, `nodelay`, `keepalive`, `reuseaddr`, `sndbuf`, `recbuf`, `linger`; `mode`, `buffer` and the other options this runtime does not model answer OTP's defaults. `setopts/2` and the listen and connect options apply `nodelay`, `keepalive`, `sndbuf`, `recbuf` and `reuseaddr`, and a refused option is an error. `linger` can be read with `getopts/2` but is not applied. Listeners start with `reuseaddr` on, unlike BEAM, except on Windows, where Nera never enables it because it would let another process take a port in use |

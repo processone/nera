@@ -182,7 +182,7 @@ fn read_passive(
 pub(crate) fn set_options(
     handle: SocketHandle,
     pid: ProcessId,
-    active: Option<ActiveRequest>,
+    active: &[ActiveRequest],
     packet: Option<PacketMode>,
     deliver: impl Fn(ProcessId, Arrival) + Send + 'static,
 ) -> Result<(), ()> {

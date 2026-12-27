@@ -2,7 +2,6 @@
 
 use super::{restore_recv_buffer, SocketHandle};
 use crate::atom_table::global_atom_table;
-#[cfg(not(mio_supported))]
 use crate::heap::FragmentHeap;
 use crate::heap::ProcessHeap;
 use crate::process::IoResult;
@@ -397,7 +396,6 @@ impl MessageHeap for ProcessHeap {
     }
 }
 
-#[cfg(not(mio_supported))]
 impl MessageHeap for FragmentHeap {
     fn tcp_binary(&mut self, bytes: &[u8]) -> ErlTerm {
         self.alloc_binary_auto(bytes)

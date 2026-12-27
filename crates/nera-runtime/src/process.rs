@@ -722,7 +722,7 @@ fn handle_active_read_on_worker(
         in_flight.store(false, Ordering::Release);
         return;
     }
-    let settled = read_active(stream_handle, packet, limit, ReadTurn::Worker { bounded: proc.bounded }, None, |message| {
+    let settled = read_active(stream_handle, packet, limit, ReadTurn::Worker { bounded: proc.bounded }, &[], |message| {
         let term = message.into_term(stream_handle, proc.heap);
         proc.mailbox.send(term);
     });
