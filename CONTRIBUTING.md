@@ -248,13 +248,18 @@ pull request changes need them:
    changes to the runtime crate, the workspace `Cargo.toml`, the lock or the toolchain.
    Linux and macOS build the Mio reactor and Windows builds Winsock, so no other
    job compiles the blocking TCP fallback.
+   **OTP coverage tool** is a quick job with OTP and Python and no Rust build. It
+   runs `scripts/test-otp-coverage.py` when the change map selects `coverage`: the
+   files `scripts/otp_coverage.py`, `scripts/otp-coverage/`, `scripts/otp-coverage-*.txt`
+   and `scripts/test-otp-coverage*.py`. A change to those files runs only this job.
 4. **CI result** always runs last and fails if any started job failed. Jobs the
    change map skips count as passed.
 
 A task branch (`inf/**`) runs a separate light check, `.github/workflows/branch-check.yml`,
 on each push to it. It uses the same change map against `main` and runs the
 Linux x86_64 Rust checks (clippy, `cargo test --locked` and the fallback lint) and the same Windows
-Rust suite and native smoke when the branch's files need them. The end-to-end,
+Rust suite and native smoke when the branch's files need them, and the OTP coverage
+tool's quick job when its files change. The end-to-end,
 cross-compile, Cowlib, Thoas, Poolboy, macOS and packaging jobs still run on the
 batch pull request.
 

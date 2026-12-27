@@ -79,6 +79,33 @@ jobs:
         if: steps.map.outputs.rust != 'true'
         run: echo "The change map selects no Rust checks for this branch."
 
+  # Quick: OTP and Python only, no Rust build. Runs when the OTP coverage tool changes.
+  coverage:
+    name: OTP coverage tool (quick)
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Map changed files to jobs
+        id: map
+        run: |
+          set -euo pipefail
+          git diff --name-only "origin/main...HEAD" | python3 scripts/ci/changes.py --event pull_request
+
+      - name: Install BEAM reference
+        if: steps.map.outputs.coverage == 'true'
+        uses: ./.github/actions/setup-otp
+
+      - name: Coverage tool tests
+        if: steps.map.outputs.coverage == 'true'
+        run: python3 scripts/test-otp-coverage.py
+
+      - name: No coverage tool checks selected
+        if: steps.map.outputs.coverage != 'true'
+        run: echo "The change map selects no OTP coverage checks for this branch."
+
   windows:
     needs: branch-check
     if: ${{ !cancelled() && needs.branch-check.outputs.windows == 'true' }}
