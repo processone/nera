@@ -12,7 +12,7 @@ esac
 case "$TARGET" in
     x86_64-apple-darwin) EXPECTED='Mach-O 64-bit.*x86_64' ;;
     aarch64-unknown-linux-gnu) EXPECTED='ELF 64-bit.*ARM aarch64' ;;
-    x86_64-pc-windows-msvc) EXPECTED='(Intel amd64|x86-64) COFF object' ;;
+    x86_64-pc-windows-msvc) EXPECTED='' ;;
     *) echo "unsupported smoke-test target: $TARGET" >&2; exit 2 ;;
 esac
 
@@ -30,5 +30,14 @@ ERLANG
 
 "$COMPILER" build hello.erl --target "$TARGET" --emit-obj -v
 test -s hello.o
-file hello.o | tee object-format.txt
-grep -Eq "$EXPECTED" object-format.txt
+if [ "$TARGET" = x86_64-pc-windows-msvc ]; then
+    # file(1) reports "data" for a COFF object whose section count passes its
+    # magic limit, which a runtime this size reaches; read the machine field
+    # (0x8664, little endian) instead.
+    machine="$(od -An -tx1 -N2 hello.o | tr -d ' \n')"
+    echo "COFF machine bytes: $machine" | tee object-format.txt
+    test "$machine" = 6486
+else
+    file hello.o | tee object-format.txt
+    grep -Eq "$EXPECTED" object-format.txt
+fi
