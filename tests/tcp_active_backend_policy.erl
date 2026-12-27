@@ -16,6 +16,7 @@ mio() ->
     ok = with_pair(fun inline_once_follows_a_count_in_order/2),
     ok = with_pair(fun inline_once_is_visible_to_an_immediate_receive/2),
     ok = with_pair(fun inline_once_follows_notices_of_its_own_option_list/2),
+    ok = with_pair(fun a_former_owner_reads_once_behind_its_own_counted_messages/2),
     check(caller, previous_owner, whole_line, mio).
 winsock() -> check(previous_owner, caller, retained_error, winsock).
 fallback() -> check(previous_owner, previous_owner, prefix, fallback).
@@ -51,6 +52,22 @@ inline_once_follows_notices_of_its_own_option_list(Socket, Peer) ->
     {error, timeout} = gen_tcp:recv(Socket, 3, 200),
     ok = inet:setopts(Socket, [{active, once}, {active, 0}]),
     [{tcp_passive, Socket}, {tcp, Socket, <<"m\n">>}] = collect(),
+    ok.
+
+%% The caller arms a count that queues a line and tcp_passive for itself,
+%% hands the socket to another process and then asks for one more packet while
+%% not the owner: all three messages must be there for an immediate receive.
+a_former_owner_reads_once_behind_its_own_counted_messages(Socket, Peer) ->
+    ok = gen_tcp:send(Peer, <<"a\nb\n">>),
+    timer:sleep(100),
+    ok = inet:setopts(Socket, [{active, 1}]),
+    Holder = spawn_link(fun() -> receive stop -> ok end end),
+    ok = gen_tcp:controlling_process(Socket, Holder),
+    ok = inet:setopts(Socket, [{active, once}]),
+    receive {tcp, Socket, <<"a\n">>} -> ok after 0 -> erlang:error(first_line_not_visible) end,
+    receive {tcp_passive, Socket} -> ok after 0 -> erlang:error(notice_not_visible) end,
+    receive {tcp, Socket, <<"b\n">>} -> ok after 0 -> erlang:error(one_shot_line_not_visible) end,
+    Holder ! stop,
     ok.
 
 collect() ->

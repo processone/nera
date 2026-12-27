@@ -168,14 +168,20 @@ pub struct SocketEntry {
     /// Orders every change of the active mode with every active read on one
     /// socket: a count moves only between whole reads, so a read never works
     /// from credits another process has since taken or added. Held across a
-    /// `setopts` transition and its inline read, and across a worker's read.
+    /// worker's read and across a `setopts` transition and its inline read,
+    /// except while `setopts` exposes its caller's queued mail: it releases the
+    /// gate then and rereads the live mode and owner when it retakes it.
     #[cfg(mio_supported)]
     pub active_gate: Mutex<()>,
     /// Messages of this socket queued in an inbox and not yet in a mailbox,
     /// per recipient. A read that finds some for its recipient queues its own
     /// message behind them, whatever other mail the recipient has, to keep the
-    /// socket's wire order. A leaf lock: take it with nothing else acquired.
-    queued: Mutex<Vec<(crate::process::ProcessId, usize)>>,
+    /// socket's wire order. A leaf lock: it may be taken under the gate or the
+    /// option lock, and nothing else is acquired while it is held.
+    /// Shared with the fragments counted in it, which keep only this tally
+    /// alive, never the entry and its descriptor.
+    #[cfg_attr(not(any(mio_supported, test)), allow(dead_code))]
+    queued: Arc<Mutex<Vec<(crate::process::ProcessId, usize)>>>,
 }
 
 /// Bytes and packets moved through one socket, as `inet:getstat` reports them.
@@ -225,21 +231,23 @@ impl SocketEntry {
             fallback_read: Mutex::new(()),
             #[cfg(mio_supported)]
             active_gate: Mutex::new(()),
-            queued: Mutex::new(Vec::new()),
+            queued: Arc::new(Mutex::new(Vec::new())),
         })
     }
 }
 
 /// One active-mode message in a recipient's inbox, counted against its socket
 /// until dropped. Received, or discarded with the inbox, it stops counting.
+/// It holds the socket's tally only, so a queued message never keeps a closed
+/// socket's descriptor open.
 pub struct QueuedMessage {
-    entry: Arc<SocketEntry>,
+    tally: Arc<Mutex<Vec<(crate::process::ProcessId, usize)>>>,
     recipient: crate::process::ProcessId,
 }
 
 impl Drop for QueuedMessage {
     fn drop(&mut self) {
-        let mut queued = self.entry.queued.lock();
+        let mut queued = self.tally.lock();
         if let Some(at) = queued.iter().position(|(pid, _)| *pid == self.recipient) {
             queued[at].1 -= 1;
             if queued[at].1 == 0 {
@@ -255,7 +263,7 @@ impl SocketEntry {
     /// the registry.
     #[cfg(any(mio_supported, test))]
     pub(crate) fn queue_for(
-        self: &Arc<Self>,
+        &self,
         recipient: crate::process::ProcessId,
         message: crate::message::MessageFragment,
     ) -> crate::message::MessageFragment {
@@ -267,7 +275,7 @@ impl SocketEntry {
         drop(queued);
         crate::message::MessageFragment::SocketMessage {
             message: Box::new(message),
-            queued: QueuedMessage { entry: Arc::clone(self), recipient },
+            queued: QueuedMessage { tally: Arc::clone(&self.queued), recipient },
         }
     }
 
@@ -1556,6 +1564,27 @@ pub(crate) fn isolate_socket_test(test: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// A message still queued in an inbox never keeps a closed socket's
+    /// descriptor open: close releases the entry whatever the inbox holds.
+    #[test]
+    fn a_queued_message_does_not_keep_a_closed_socket_alive() {
+        if isolate_socket_test("socket::tests::a_queued_message_does_not_keep_a_closed_socket_alive") {
+            return;
+        }
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let handle = connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let entry = get_entry(handle).unwrap();
+        let fragment = entry.queue_for(
+            crate::process::ProcessId::new(1),
+            crate::message::MessageFragment::Immediate(crate::message::ImmediateTerm::new(crate::term::ErlTerm::small_int(1))),
+        );
+        let weak = Arc::downgrade(&entry);
+        drop(entry);
+        remove(handle);
+        assert!(weak.upgrade().is_none(), "the queued message kept the closed socket's entry alive");
+        drop(fragment);
+    }
+
     /// A queued message counts for its recipient alone and only while the
     /// fragment lives: a former owner's backlog does not hold back the new
     /// owner's reads, and an inbox dropped with its process releases the count.

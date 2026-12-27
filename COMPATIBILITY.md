@@ -435,16 +435,19 @@ platforms or spawn-option support.
 `inet:setopts(S, [{active, N}])` answered `ok` but delivered nothing. Ranch
 calls the first form, so it could not listen on its configured port.
 
-Result at the final head of this change, run on macOS arm64 only: the three
-fixtures pass natively ten times each with the Unix reactor (kqueue) and once
-each on BEAM OTP 29. `tcp_active_backend_policy:mio` passes natively and the
-fallback entry passes on a disposable blocking-fallback build of the same
-sources, which also runs `tcp_fallback_contract`. Earlier heads of this change
-also passed on Linux x86_64 (WSL2), on OTP 27 and OTP 29.2.1. A GitHub-hosted
-Ubuntu runner passed the echo gate and its FIN and receive-timeout checks on
-the sources of an earlier head, not this one; those three checks have not been
-run at this head. The Windows backend was compile-checked and linted for
-`x86_64-pc-windows-msvc` only; it was not run, and epoll was not run. Cowboy and Ranch were not run for
+Results on macOS arm64 only, for the sources committed with this entry: the
+three fixtures pass natively ten times each with the Unix reactor (kqueue) and
+once each on BEAM OTP 29. `tcp_active_backend_policy:mio` passes natively. The
+fallback entry and `tcp_fallback_contract`, `tcp_active_n`,
+`tcp_active_n_handoff` and `tcp_listen_port_option` pass on a disposable
+blocking-fallback build of the same sources, built successfully and run from
+that build's own binary. The Rust tests in `ffi::gen_tcp::setopts_boundary_tests`
+drive `setopts` with queued mail and ready bytes. Earlier heads of this change
+also passed on Linux x86_64 (WSL2), on OTP 27 and OTP 29.2.1. The echo gate and
+its FIN and receive-timeout checks passed on a GitHub-hosted Ubuntu runner for
+the sources of an earlier head only; they have not been run at this head. The
+Windows backend was compile-checked and linted for `x86_64-pc-windows-msvc`
+only; it was not run, and epoll was not run. Cowboy and Ranch were not run for
 this change, so this is a scoped regression of two socket calls, not a
 successful listener startup.
 

@@ -828,7 +828,10 @@ unsafe fn apply_socket_options(
         // ownership transfer and with the reads that follow.
         if let Some(owner) = owner {
             for _ in 0..notices {
+                #[cfg(mio_supported)]
                 deliver_fragment_for(&entry, handle, owner, crate::socket::tcp::ActiveMessage::Passive);
+                #[cfg(not(mio_supported))]
+                deliver_fragment(handle, owner, crate::socket::tcp::ActiveMessage::Passive);
             }
         }
         let deregister = activating && mode == ActiveMode::Passive && std::mem::take(&mut opts.reactor_registered);
@@ -858,13 +861,22 @@ unsafe fn apply_socket_options(
             // data and `tcp_passive` from earlier calls and from this call's
             // own notices, and the lines a queued readiness notification reads
             // when it runs. The new mode is already committed, so those turns
-            // read under it (a demotion reads nothing). They take the gate, so
-            // it is released around the exposure and the live state read again
-            // once it is held. A notification that runs queues its message
-            // behind what is still queued, so the exposure repeats until
-            // nothing of this socket waits for the caller.
-            if matches!(mode, ActiveMode::Once | ActiveMode::Active) && !ctx.is_null() && controlling_pid == self_pid {
+            // read under it (a demotion reads nothing). That holds for the
+            // owner and, after a transfer, for a former owner whose inbox still
+            // holds this socket's messages. The turns take the gate, so it is
+            // released around the exposure and the live state read again once
+            // it is held. A notification that runs queues its message behind
+            // what is still queued, so the exposure repeats, at most
+            // `EXPOSURE_PASSES` more times, while a message of this socket
+            // waits for the caller; one still waiting after that keeps the
+            // inline message queued behind it.
+            if matches!(mode, ActiveMode::Once | ActiveMode::Active)
+                && !ctx.is_null()
+                && (controlling_pid == self_pid || entry.has_queued_for(self_pid))
+            {
                 drop(gate.take());
+                #[cfg(test)]
+                OPEN_GATE.with(|hook| if let Some(hook) = hook.take() { hook(handle) });
                 if let Some(me) = crate::scheduler::global_scheduler().and_then(|sched| sched.process_table.get(&self_pid).map(|e| e.clone())) {
                     super::process::expose_current_inbox(ctx, &me);
                     for _ in 0..EXPOSURE_PASSES {
@@ -914,6 +926,13 @@ unsafe fn apply_socket_options(
     drop(gate);
 
     ErlTerm::atom(ATOM_OK).0
+}
+
+// Runs once while `setopts` has released the gate to expose queued mail, in
+// place of another process changing the socket at that moment.
+#[cfg(all(test, mio_supported))]
+thread_local! {
+    static OPEN_GATE: std::cell::Cell<Option<fn(crate::socket::SocketHandle)>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -1046,5 +1065,199 @@ mod argument_tests {
         let maximum = usize::try_from(crate::term::SMALL_INT_MAX).ok()
             .filter(|&n| n <= isize::MAX as usize);
         assert_eq!(recv_length(ErlTerm::small_int(crate::term::SMALL_INT_MAX)), maximum);
+    }
+}
+
+/// `setopts` called through its production entry point, with the caller's
+/// inbox, a retained or ready line and mail already queued for the caller.
+#[cfg(all(test, mio_supported))]
+mod setopts_boundary_tests {
+    use super::*;
+    use crate::message::MessageFragment;
+    use crate::process::{Process, ProcessEntry, ProcessId};
+    use crate::socket::tcp::ActiveMessage;
+    use crate::socket::{ActiveMode, ActiveRequest, PacketMode};
+    use std::io::Write;
+    use std::sync::{atomic::AtomicBool, Arc};
+
+    const CALLER: ProcessId = ProcessId::new(1);
+    const OTHER: ProcessId = ProcessId::new(2);
+
+    struct Harness {
+        handle: crate::socket::SocketHandle,
+        entry: Arc<crate::socket::SocketEntry>,
+        peer: std::net::TcpStream,
+        caller: Arc<ProcessEntry>,
+        other: Arc<ProcessEntry>,
+    }
+
+    /// A loopback socket owned by `owner`, and two processes the scheduler knows.
+    fn harness(owner: ProcessId) -> Harness {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let handle = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        let entry = crate::socket::get_entry(handle).unwrap();
+        crate::socket::with_entry_opts(handle, |opts| {
+            opts.packet = PacketMode::Line;
+            opts.controlling_pid = owner;
+        });
+        let (reactor, _) = crate::reactor::spawn_reactor();
+        let table = Arc::new(crate::scheduler::ProcessRegistry::default());
+        let caller = Arc::new(ProcessEntry::new(Process::new(CALLER)));
+        let other = Arc::new(ProcessEntry::new(Process::new(OTHER)));
+        table.insert(CALLER, Arc::clone(&caller));
+        table.insert(OTHER, Arc::clone(&other));
+        crate::scheduler::set_global_scheduler(Arc::new(crate::scheduler::SchedulerHandle {
+            injector: Arc::new(crossbeam_deque::Injector::new()),
+            process_table: table,
+            next_pid: Arc::new(crate::process::ProcessIdAllocator::starting_at(3)),
+            runnable_count: Arc::new(std::sync::atomic::AtomicI64::new(0)),
+            alive_count: Arc::new(std::sync::atomic::AtomicI64::new(2)),
+            registered_names: Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new())),
+            timer_wheel: Arc::new(crate::timer::TimerWheel::new()),
+            worker_notify: Arc::new((parking_lot::Mutex::new(()), parking_lot::Condvar::new())),
+            io_pool: Arc::new(crate::io_pool::IoPool::new(1)),
+            reactor,
+            worker_inboxes: Arc::new(Vec::new()),
+            num_workers: 0,
+            worker_threads: Arc::new(Vec::new()),
+            dispatch_rr: std::sync::atomic::AtomicU32::new(0),
+        }));
+        Harness { handle, entry, peer, caller, other }
+    }
+
+    impl Harness {
+        /// A line written by the peer. The loopback delivers it within
+        /// milliseconds; waiting a fixed time keeps the test off socket internals.
+        fn send(&mut self, line: &[u8]) {
+            self.peer.write_all(line).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+
+        /// What a counted read or earlier `setopts` left in `pid`'s inbox.
+        fn queue(&self, pid: ProcessId, message: ActiveMessage<'_>) {
+            deliver_fragment_for(&self.entry, self.handle, pid, message);
+        }
+
+        fn ready(&self, pid: ProcessId) {
+            let to = if pid == CALLER { &self.caller } else { &self.other };
+            to.inbox.push(MessageFragment::ActiveReadReady { stream_handle: self.handle, in_flight: Arc::new(AtomicBool::new(true)) });
+        }
+
+        /// `inet:setopts(Socket, [Request])` as the caller; its mailbox follows.
+        fn setopts(&self, request: ActiveRequest) -> Vec<Message> {
+            let mut guard = self.caller.lock_for_runtime();
+            let proc = &mut *guard;
+            let mut ctx = crate::process::ProcessContext::new(CALLER);
+            ctx.heap_ptr = &mut proc.heap;
+            ctx.mailbox_ptr = &mut proc.mailbox;
+            // SAFETY: the context points at the guarded heap and mailbox, which outlive the call.
+            let result = unsafe { apply_socket_options(&mut ctx, self.handle, &[request], None, &[]) };
+            assert_eq!(result, ErlTerm::atom(ATOM_OK).0);
+            let handle_term = self.handle;
+            let heap = &proc.heap;
+            proc.mailbox.messages().map(|message| Message::of(message, heap, handle_term)).collect()
+        }
+
+        /// The next line a passive receive takes from the socket.
+        fn recv(&self) -> Option<Vec<u8>> {
+            crate::socket::recv_line(self.handle).ok()
+        }
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Message {
+        Data(Vec<u8>),
+        Passive,
+    }
+
+    impl Message {
+        fn of(term: ErlTerm, heap: &crate::heap::ProcessHeap, _handle: crate::socket::SocketHandle) -> Message {
+            let ptr = term.as_boxed_ptr().expect("a socket message tuple");
+            // SAFETY: a live tuple on the guarded heap; word 0 is its header.
+            let (arity, third) = unsafe { (crate::term::BoxedHeader(*ptr).arity(), ErlTerm(*ptr.add(3))) };
+            if arity == 3 {
+                // SAFETY: the third element of a data tuple is a binary on `heap`.
+                Message::Data(unsafe { third.borrow(heap) }.binary_bytes().expect("data binary").to_vec())
+            } else {
+                Message::Passive
+            }
+        }
+    }
+
+    fn data(bytes: &[u8]) -> Message {
+        Message::Data(bytes.to_vec())
+    }
+
+    /// A counted line and its `tcp_passive` wait in the owner's inbox while the
+    /// next line is ready: `{active, once}` returns all three at once, in wire order.
+    #[test]
+    fn once_returns_queued_counted_messages_and_the_ready_line_in_order() {
+        if crate::socket::isolate_socket_test("ffi::gen_tcp::setopts_boundary_tests::once_returns_queued_counted_messages_and_the_ready_line_in_order") {
+            return;
+        }
+        let mut socket = harness(CALLER);
+        socket.queue(CALLER, ActiveMessage::Data(b"a\n"));
+        socket.queue(CALLER, ActiveMessage::Passive);
+        socket.send(b"b\n");
+        assert_eq!(socket.setopts(ActiveMode::Once.into()), [data(b"a\n"), Message::Passive, data(b"b\n")]);
+    }
+
+    /// The same mail, after the socket moved to another process: the former
+    /// owner's one-shot read still answers it, behind its own queued messages.
+    #[test]
+    fn a_former_owner_gets_its_queued_messages_and_the_ready_line_in_order() {
+        if crate::socket::isolate_socket_test("ffi::gen_tcp::setopts_boundary_tests::a_former_owner_gets_its_queued_messages_and_the_ready_line_in_order") {
+            return;
+        }
+        let mut socket = harness(OTHER);
+        socket.queue(CALLER, ActiveMessage::Data(b"a\n"));
+        socket.queue(CALLER, ActiveMessage::Passive);
+        socket.send(b"b\n");
+        assert_eq!(socket.setopts(ActiveMode::Once.into()), [data(b"a\n"), Message::Passive, data(b"b\n")]);
+    }
+
+    /// A readiness notification is queued ahead of the demotion. The line it
+    /// would read stays on the socket for the receive that follows.
+    #[test]
+    fn a_demotion_leaves_the_ready_line_to_the_next_passive_receive() {
+        if crate::socket::isolate_socket_test("ffi::gen_tcp::setopts_boundary_tests::a_demotion_leaves_the_ready_line_to_the_next_passive_receive") {
+            return;
+        }
+        let mut socket = harness(CALLER);
+        crate::socket::set_active_local(socket.handle, ActiveMode::Active);
+        socket.ready(CALLER);
+        socket.send(b"b\n");
+        assert_eq!(socket.setopts(ActiveMode::Passive.into()), []);
+        assert_eq!(socket.recv(), Some(b"b\n".to_vec()));
+    }
+
+    /// Another process takes the socket and arms a count while `setopts` has
+    /// the gate open: the line is read under that count and goes to its owner.
+    #[test]
+    fn a_count_armed_while_the_gate_is_open_routes_the_line_to_its_owner() {
+        if crate::socket::isolate_socket_test("ffi::gen_tcp::setopts_boundary_tests::a_count_armed_while_the_gate_is_open_routes_the_line_to_its_owner") {
+            return;
+        }
+        let mut socket = harness(CALLER);
+        socket.queue(CALLER, ActiveMessage::Passive);
+        socket.send(b"b\n");
+        OPEN_GATE.with(|hook| hook.set(Some(|handle| {
+            let entry = crate::socket::get_entry(handle).unwrap();
+            let _gate = entry.active_gate.lock();
+            crate::socket::with_entry_opts(handle, |opts| {
+                opts.controlling_pid = OTHER;
+                opts.active = ActiveMode::Counted;
+                opts.active_count = 1;
+            });
+        })));
+        assert_eq!(socket.setopts(ActiveMode::Once.into()), [Message::Passive], "the caller gets only what was queued for it");
+        let queued = socket.other.inbox.len();
+        let mut other = socket.other.lock_for_runtime();
+        other.drain_inbox();
+        let proc = &mut *other;
+        let heap = &proc.heap;
+        let delivered: Vec<_> = proc.mailbox.messages().map(|m| Message::of(m, heap, socket.handle)).collect();
+        assert_eq!((queued, delivered), (2, vec![data(b"b\n"), Message::Passive]));
     }
 }
