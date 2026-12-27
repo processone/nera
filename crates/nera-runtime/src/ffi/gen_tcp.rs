@@ -1112,9 +1112,10 @@ mod setopts_boundary_tests {
             crate::socket::with_entry_opts(self.handle, |opts| opts.recv_buffer.lock().extend(line.iter().copied()));
         }
 
-        /// Whether `line` is still retained on the socket.
-        fn retains(&self, line: &[u8]) -> bool {
-            crate::socket::with_entry_opts(self.handle, |opts| opts.recv_buffer.lock().iter().copied().eq(line.iter().copied())).unwrap_or(false)
+        /// The passive receive `gen_tcp:recv/2` starts for a line-framed socket.
+        fn recv(&self) -> Option<crate::process::IoResult> {
+            let mut buf = Vec::new();
+            crate::socket::try_receive(self.handle, crate::socket::tcp::ReceiveKind::Line, &mut buf, None, true, crate::socket::tcp::ReadPath::Inline)
         }
 
         /// What a counted read or earlier `setopts` left in `pid`'s inbox.
@@ -1235,22 +1236,26 @@ mod setopts_boundary_tests {
         socket.ready(CALLER);
         socket.retain(b"b\n");
         assert_eq!(socket.setopts(ActiveMode::Passive.into()), []);
-        assert!(socket.retains(b"b\n"), "the line stays on the socket for the next passive receive");
+        assert!(
+            matches!(socket.recv(), Some(crate::process::IoResult::OkBytes(bytes)) if bytes == b"b\n"),
+            "the next passive receive gets the line the demotion left"
+        );
     }
 
-    /// While `setopts` exposes the caller's inbox, after committing `once`, the
-    /// socket's gate stays held, so no worker turn can take the line. The
-    /// caller's own read gets it and a later worker turn finds the socket passive.
+    /// The socket's gate, which active read turns and option changes take, stays
+    /// held while `setopts` exposes the caller's inbox after committing `once`.
+    /// The caller's own read takes the line; a worker turn run afterwards finds
+    /// the socket passive and publishes nothing.
     #[test]
-    fn a_worker_turn_started_during_the_exposure_cannot_take_the_callers_line() {
-        if crate::socket::isolate_socket_test("ffi::gen_tcp::setopts_boundary_tests::a_worker_turn_started_during_the_exposure_cannot_take_the_callers_line") {
+    fn the_gate_stays_held_through_the_exposure_and_a_later_worker_turn_finds_nothing() {
+        if crate::socket::isolate_socket_test("ffi::gen_tcp::setopts_boundary_tests::the_gate_stays_held_through_the_exposure_and_a_later_worker_turn_finds_nothing") {
             return;
         }
         let socket = harness(CALLER);
         socket.queue(CALLER, ActiveMessage::Passive);
         socket.retain(b"b\n");
-        // A worker turn would have to take this gate before it reads, so while
-        // the exposure runs the gate must be held.
+        // An active read turn takes this gate before it reads, so it must be
+        // held while the exposure runs.
         DURING_EXPOSURE.with(|hook| hook.set(Some(|handle| {
             let entry = crate::socket::get_entry(handle).unwrap();
             assert!(entry.active_gate.try_lock().is_none(), "the gate must stay held through the exposure");
