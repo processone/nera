@@ -66,8 +66,8 @@ pub enum Token {
     #[regex(r#""([^"\\]|\\(\^(.|\n)|[^^]))*""#, legal_escapes)]
     String,
 
-    /// Triple-quoted literals are scanned as a whole for ignored documentation
-    /// attributes. Runtime literal decoding is not implemented yet.
+    /// Triple-quoted string (EEP 64), scanned as a whole; the parser decodes it
+    /// with `escape::triple_quoted`.
     #[token("\"\"\"", scan_triple_string)]
     TripleString,
 
@@ -451,8 +451,41 @@ pub fn is_variable_name(text: &str) -> bool {
     matches!(lexer.next(), Some(Ok(Token::Variable))) && lexer.next().is_none()
 }
 
+/// Scan a triple-quoted string as OTP's scanner does: the opening quotes end
+/// their line, and the string ends at the first line that holds only
+/// whitespace and as many quotes as opened it. Every line in between must be
+/// blank or begin with exactly the whitespace of that closing line.
 fn scan_triple_string(lex: &mut logos::Lexer<'_, Token>) -> Result<(), LexError> {
-    let end = lex.remainder().find("\"\"\"").ok_or(LexError::Unrecognized)?;
-    lex.bump(end + 3);
-    Ok(())
+    let rest = lex.remainder();
+    let extra = rest.len() - rest.trim_start_matches('"').len();
+    let delimiter = "\"".repeat(extra + 3);
+    let after_quotes = &rest[extra..];
+    let first_break = after_quotes.find('\n').ok_or(LexError::Unrecognized)?;
+    if !after_quotes[..first_break].trim_end_matches('\r').chars().all(|c| c == ' ' || c == '\t') {
+        return Err(LexError::Unrecognized);
+    }
+    let mut line_start = first_break + 1;
+    let mut lines = Vec::new();
+    loop {
+        let line = &after_quotes[line_start..];
+        let line_end = line.find('\n').unwrap_or(line.len());
+        let text = &line[..line_end];
+        let indent = &text[..text.len() - text.trim_start_matches([' ', '\t']).len()];
+        if text[indent.len()..].starts_with(&delimiter) {
+            let well_indented = lines.iter().all(|l: &&str| {
+                let l = l.trim_end_matches('\r');
+                l.chars().all(|c| c == ' ' || c == '\t') || l.starts_with(indent)
+            });
+            if !well_indented {
+                return Err(LexError::Unrecognized);
+            }
+            lex.bump(extra + line_start + indent.len() + delimiter.len());
+            return Ok(());
+        }
+        if line_end == line.len() {
+            return Err(LexError::Unrecognized);
+        }
+        lines.push(text);
+        line_start += line_end + 1;
+    }
 }

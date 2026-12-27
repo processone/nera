@@ -122,7 +122,7 @@ Status flags based on direct source-code reads of [crates/nera-syntax](../crates
 | 58  | 26 | Map comprehensions `#{K => V \|\| K := V <- M}` | ✗ | |
 | 59  | 27 | `-doc`/`-moduledoc` attributes | ✗ | See C4 |
 | 61  | 26 | `dynamic()` built-in type | ✗ | Blocked on type system (see C1) |
-| 64  | 27 | Triple-quoted strings | ✗ | |
+| 64  | 27 | Triple-quoted strings | ✓ | Strings; verbatim, closing indentation removed |
 | 66  | 27 | Sigils `~"..."`, `~b"..."`, etc. | ✗ | |
 | 68  | 27 | `json` module | ✗ | **A3 — stdlib dealbreaker** |
 | 69  | 28 | Nominal types | ✗ | Blocked on type system |
