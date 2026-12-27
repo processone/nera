@@ -224,6 +224,16 @@ pub unsafe extern "C" fn nera_rt_expose_call_replies(ctx: *mut ProcessContext) -
     ErlTerm::atom(crate::atom_table::ATOM_OK).0
 }
 
+/// The kind header and id word of a reference of any kind, which together name
+/// it; `None` for a term that is not a reference.
+///
+/// # Safety
+/// Boxed storage reachable from `term` must be live and unmoved for this read.
+unsafe fn reference_identity(term: ErlTerm) -> Option<(u64, u64)> {
+    let ptr = term.as_boxed_ptr()?;
+    (BoxedHeader(*ptr).subtype() == BOXED_REFERENCE).then(|| (*ptr, *ptr.add(REFERENCE_ID_WORD_INDEX)))
+}
+
 /// # Safety
 /// Boxed storage reachable from `term` must be live and unmoved for this read.
 unsafe fn ordinary_reference_id(term: ErlTerm) -> Option<crate::process::MonitorRef> {
@@ -692,6 +702,86 @@ mod spawn_bif_tests {
     }
 }
 
+/// A cipher handle and a monitor can carry the same payload number; only the
+/// reference kind tells them apart, so demonitor must leave the monitor alone.
+#[cfg(test)]
+mod reference_kind_tests {
+    use super::*;
+    use crate::atom_table::{ATOM_FALSE, ATOM_TRUE};
+    use crate::process::{OutgoingMonitor, ProcessId};
+
+    fn reference(heap: &mut ProcessHeap, kind: ReferenceKind, id: u64) -> ErlTerm {
+        let ptr = heap.alloc_words(REFERENCE_TOTAL_WORDS);
+        // SAFETY: ptr is a fresh allocation of a whole reference descriptor.
+        unsafe {
+            *ptr = kind.header().0;
+            *ptr.add(REFERENCE_ID_WORD_INDEX) = id;
+            ErlTerm::boxed_unchecked(ptr as *const u64)
+        }
+    }
+
+    #[test]
+    fn a_handle_with_a_monitors_id_does_not_cancel_the_monitor() {
+        let atoms = global_atom_table();
+        let mut caller_heap = ProcessHeap::new();
+        let args = caller_heap.alloc_cons(ErlTerm::small_int(1), ErlTerm::nil());
+        let entry = unsafe {
+            spawn_mfa_entry(atoms.intern("erlang"), atoms.intern("list_to_binary"), args)
+        }.expect("erlang BIFs need a child entry");
+        let mut child = unsafe { entry.into_process(ProcessId::new(1)) };
+        child.context.heap_ptr = &mut child.heap;
+        child.context.otp_ptr = &mut child.otp;
+        // A private scheduler, so a regression that removes the monitor cannot
+        // reach the global one that other tests use.
+        let owner = Arc::new(crate::scheduler::SchedulerHandle {
+            injector: Arc::new(crossbeam_deque::Injector::new()),
+            process_table: Arc::new(crate::scheduler::ProcessRegistry::default()),
+            next_pid: Arc::new(crate::process::ProcessIdAllocator::starting_at(2)),
+            runnable_count: Arc::new(std::sync::atomic::AtomicI64::new(0)),
+            alive_count: Arc::new(std::sync::atomic::AtomicI64::new(1)),
+            registered_names: Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new())),
+            timer_wheel: Arc::new(crate::timer::TimerWheel::new()),
+            worker_notify: Arc::new((parking_lot::Mutex::new(()), parking_lot::Condvar::new())),
+            io_pool: Arc::new(crate::io_pool::IoPool::new(1)),
+            #[cfg(mio_supported)]
+            reactor: crate::reactor::detached_reactor(),
+            worker_inboxes: Arc::new(Vec::new()),
+            num_workers: 0,
+            worker_threads: Arc::new(Vec::new()),
+            dispatch_rr: std::sync::atomic::AtomicU32::new(0),
+        });
+        child.context.runtime = Arc::as_ptr(&owner);
+        let ctx: *mut ProcessContext = &mut child.context;
+        let monitor_id = 77;
+        // SAFETY: `child` and `owner` outlive this block; `child` is reached
+        // only through `ctx` and the pointers stored in it.
+        unsafe {
+            let heap = &mut *(*ctx).heap_ptr;
+            let info = heap.alloc_cons(ErlTerm::atom(atoms.intern("info")), ErlTerm::nil());
+            let handle = reference(heap, ReferenceKind::Crypto, monitor_id);
+            let ordinary = reference(heap, ReferenceKind::Ordinary, monitor_id);
+            (*(*ctx).otp_ptr)
+                .monitors_outgoing
+                .insert(monitor_id, OutgoingMonitor::by_pid(ProcessId::new(9)));
+
+            assert_eq!(ordinary_reference_id(ordinary), Some(monitor_id));
+            assert_eq!(ordinary_reference_id(handle), None, "same payload, other kind");
+            assert_ne!(reference_identity(handle), reference_identity(ordinary));
+
+            assert_eq!(nera_rt_demonitor(ctx, handle.0), ErlTerm::atom(ATOM_TRUE).0);
+            assert_eq!(
+                nera_rt_demonitor_2(ctx, handle.0, info.0),
+                ErlTerm::atom(ATOM_FALSE).0,
+                "a handle is not a monitor, so demonitor/2 with info reports false"
+            );
+            assert!(
+                (*(*ctx).otp_ptr).monitors_outgoing.contains_key(&monitor_id),
+                "the handle left the monitor alone"
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod spawn_mfa_tests {
     use super::*;
@@ -1097,9 +1187,14 @@ pub unsafe extern "C" fn nera_rt_demonitor_2(
 ) -> u64 {
     use crate::atom_table::{ATOM_FALSE, ATOM_TRUE};
 
-    let Some(ref_id) = monitor_ref_id(ErlTerm(ref_term)) else {
+    let reference = ErlTerm(ref_term);
+    if !reference.is_reference() {
         return raise_badarg(ctx);
-    };
+    }
+    // A resource reference is never a monitor: its payload is another domain,
+    // so only an ordinary reference reaches the monitor table.
+    let ref_id = ordinary_reference_id(reference);
+    let identity = reference_identity(reference);
     let (mut flush, mut info) = (false, false);
     let mut tail = ErlTerm(options);
     if !tail.is_nil() {
@@ -1124,7 +1219,7 @@ pub unsafe extern "C" fn nera_rt_demonitor_2(
         }
     }
 
-    let removed = remove_monitor(ctx, ref_id);
+    let removed = ref_id.is_some_and(|id| remove_monitor(ctx, id));
     if flush && !removed {
         // Exit propagation removes the monitor and pushes the DOWN under the
         // owner's lock. Compiled code runs under that same lock after draining
@@ -1139,7 +1234,7 @@ pub unsafe extern "C" fn nera_rt_demonitor_2(
             let header = BoxedHeader(*ptr);
             header.subtype() == BOXED_TUPLE
                 && header.arity() == 5
-                && monitor_ref_id(ErlTerm(*ptr.add(2))) == Some(ref_id)
+                && reference_identity(ErlTerm(*ptr.add(2))) == identity
         });
     }
     ErlTerm::atom(if info && !removed { ATOM_FALSE } else { ATOM_TRUE }).0
@@ -1148,18 +1243,14 @@ pub unsafe extern "C" fn nera_rt_demonitor_2(
 /// `demonitor(Ref)` — remove a monitor.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_demonitor(ctx: *mut ProcessContext, ref_term: u64) -> u64 {
-    let Some(ref_id) = monitor_ref_id(ErlTerm(ref_term)) else {
+    let reference = ErlTerm(ref_term);
+    if !reference.is_reference() {
         return raise_badarg(ctx);
-    };
-    remove_monitor(ctx, ref_id);
+    }
+    if let Some(ref_id) = ordinary_reference_id(reference) {
+        remove_monitor(ctx, ref_id);
+    }
     ErlTerm::atom(crate::atom_table::ATOM_TRUE).0
-}
-
-/// # Safety
-/// Boxed storage reachable from `term` must be live and unmoved for this read.
-unsafe fn monitor_ref_id(term: ErlTerm) -> Option<crate::process::MonitorRef> {
-    let ptr = term.as_boxed_ptr()?;
-    (BoxedHeader(*ptr).subtype() == BOXED_REFERENCE).then(|| *ptr.add(REFERENCE_ID_WORD_INDEX))
 }
 
 /// # Safety
