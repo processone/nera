@@ -40,6 +40,10 @@ const DEFAULT_BORROWED_HEAP_THRESHOLD: usize = 1024 * 1024;
 /// GC triggers when the virtual binary overhead exceeds this threshold.
 const DEFAULT_BINARY_VHEAP_THRESHOLD: usize = 256 * 1024;
 
+/// Bytes of backings a long-lived heap may keep only because a minor GC
+/// promoted their descriptors before a major GC is forced.
+const DEFAULT_OLD_BINARY_THRESHOLD: usize = 256 * 1024;
+
 /// Fixed per-reference overhead charged to binary_vheap_size for each refc
 /// binary descriptor on the process heap.  This replaces charging the full
 /// backing-store length (which penalises large shared binaries unfairly —
@@ -255,6 +259,12 @@ pub struct ProcessHeap {
     /// container contents, so these owners must survive until major GC traces
     /// the whole heap again. Young garbage can still be swept immediately.
     old_refc_ptrs: HashSet<u64>,
+    /// Bytes of backings kept only because a minor GC promoted their
+    /// descriptors. A small long-lived heap reaches its first major GC only
+    /// after tens of thousands of minor GCs, so this forces one sooner.
+    old_binary_bytes: usize,
+    /// Major GC is due when `old_binary_bytes` reaches this.
+    old_binary_threshold: usize,
     /// One charge per retained backing after GC, plus a charge per descriptor
     /// allocated or adopted since GC.
     binary_vheap_size: usize,
@@ -402,6 +412,8 @@ impl ProcessHeap {
             max_heap_size: 0,
             refc_binaries: BTreeMap::new(),
             old_refc_ptrs: HashSet::new(),
+            old_binary_bytes: 0,
+            old_binary_threshold: DEFAULT_OLD_BINARY_THRESHOLD,
             binary_vheap_size: 0,
             binary_vheap_threshold: DEFAULT_BINARY_VHEAP_THRESHOLD,
             borrowed_heaps: BTreeMap::new(),
@@ -430,6 +442,8 @@ impl ProcessHeap {
             max_heap_size: 0,
             refc_binaries: BTreeMap::new(),
             old_refc_ptrs: HashSet::new(),
+            old_binary_bytes: 0,
+            old_binary_threshold: DEFAULT_OLD_BINARY_THRESHOLD,
             binary_vheap_size: 0,
             binary_vheap_threshold: DEFAULT_BINARY_VHEAP_THRESHOLD,
             borrowed_heaps: BTreeMap::new(),
@@ -791,6 +805,7 @@ impl ProcessHeap {
         self.old_bytes_allocated >= self.old_gc_threshold
             || self.has_borrowed_heap_pressure()
             || self.minor_gc_count >= self.max_minor_gcs
+            || self.old_binary_bytes >= self.old_binary_threshold
     }
 
     /// Returns `true` if the heap is oversized and should be compacted.
@@ -933,7 +948,13 @@ impl ProcessHeap {
 
         // Descriptors copied by a minor GC are now old. Previously promoted
         // descriptors may be hidden inside untraversed old containers.
-        self.old_refc_ptrs.extend(live_refc_ptrs);
+        for address in live_refc_ptrs {
+            if self.old_refc_ptrs.insert(address) {
+                if let Some(owner) = self.refc_binaries.get(&address) {
+                    self.old_binary_bytes += owner.backing.len();
+                }
+            }
+        }
         self.refc_binaries
             .retain(|address, _| self.old_refc_ptrs.contains(address));
         self.update_binary_vheap();
@@ -988,6 +1009,11 @@ impl ProcessHeap {
             }
         }
         self.old_refc_ptrs = live_refc_ptrs;
+        self.old_binary_bytes = self.refc_binaries.values().map(|owner| owner.backing.len()).sum();
+        self.old_binary_threshold = std::cmp::max(
+            self.old_binary_bytes.saturating_mul(2),
+            DEFAULT_OLD_BINARY_THRESHOLD,
+        );
         self.update_binary_vheap();
         let sole_snapshot_bytes = if self.borrowed_heaps.len() == 1 {
             self.borrowed_heap_bytes
@@ -2374,6 +2400,22 @@ mod tests {
     // -----------------------------------------------------------------------
     // Binary virtual heap tests (Phase 2.5)
     // -----------------------------------------------------------------------
+
+    // NERA-729: the 24-hour soak's steady workers kept every promoted dead
+    // payload until a major GC about 48,000 minor GCs later.
+    #[test]
+    fn long_lived_heap_frees_binaries_promoted_by_minor_gc() {
+        let mut heap = ProcessHeap::new();
+        // The soak's steady payloads: 1, 64, 1024 or 4096 bytes plus a 4-byte tag.
+        let sizes = [5usize, 68, 1028, 4100];
+        for round in 0..4_000 {
+            let payload = vec![b'x'; sizes[round % sizes.len()]];
+            let mut roots = [heap.alloc_binary_auto(&payload)];
+            unsafe { heap.collect(&mut roots) };
+        }
+        let retained: usize = heap.refc_binaries.values().map(|owner| owner.backing.len()).sum();
+        assert!(retained <= 1024 * 1024, "{} refc binaries, {retained} bytes retained", heap.refc_binaries.len());
+    }
 
     #[test]
     fn binary_vheap_triggers_gc() {
