@@ -54,6 +54,15 @@ test() ->
     ok = bad_at("pbkdf2_hmac.c", 85, "Not integer", fun() -> crypto:pbkdf2_hmac(sha, <<"p">>, ["s"], a, -1) end),
     ok = bad_at("pbkdf2_hmac.c", 87, "Must be > 0", fun() -> crypto:pbkdf2_hmac(sha, <<"p">>, <<"s">>, 0, 0) end),
     ok = bad_at("pbkdf2_hmac.c", 36, "Bad digest type", fun() -> crypto:pbkdf2_hmac(foo, "p", <<"s">>, 1, 20) end),
+    %% OTP 29.1.3 checks the INT_MAX limits after the digest, Pass and Salt, and
+    %% before it allocates, so these return without deriving anything.
+    Over = 16#80000000,
+    ok = bad_at("pbkdf2_hmac.c", 56, "Must be <= INT_MAX", fun() -> crypto:pbkdf2_hmac(sha, <<"p">>, <<"s">>, Over, 20) end),
+    ok = bad_at("pbkdf2_hmac.c", 61, "Must be <= INT_MAX", fun() -> crypto:pbkdf2_hmac(sha, <<"p">>, <<"s">>, 1, Over) end),
+    ok = bad_at("pbkdf2_hmac.c", 56, "Must be <= INT_MAX", fun() -> crypto:pbkdf2_hmac(sha, <<"p">>, <<"s">>, Over, Over) end),
+    ok = bad_at("pbkdf2_hmac.c", 36, "Bad digest type", fun() -> crypto:pbkdf2_hmac(foo, <<"p">>, <<"s">>, Over, Over) end),
+    ok = bad_at("pbkdf2_hmac.c", 43, "Not binary", fun() -> crypto:pbkdf2_hmac(sha, "p", <<"s">>, Over, 20) end),
+    ok = bad_at("pbkdf2_hmac.c", 48, "Not binary", fun() -> crypto:pbkdf2_hmac(sha, <<"p">>, "s", 1, Over) end),
 
     true = crypto:hash_equals(<<1, 2>>, <<1, 2>>),
     false = crypto:hash_equals(<<1, 2>>, <<1, 3>>),

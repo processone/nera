@@ -261,14 +261,27 @@ mod tests {
         }
     }
 
+    /// NIST SP 800-38A F.1.1, ECB-AES128: all four blocks, from the standard.
     #[test]
-    fn ecb_stream_buffers_a_partial_block() {
-        let whole = CryptoState::create(Mode::Ecb, &KEY, &[0; 16], true).update(&PLAIN).unwrap();
-        assert_eq!(&whole[..16], &[
-            0x3a, 0xd7, 0x7b, 0xb4, 0x0d, 0x7a, 0x36, 0x60, 0xa8, 0x9e, 0xca, 0xf3, 0x24, 0x66, 0xef, 0x97,
-        ]);
-        let state = CryptoState::create(Mode::Ecb, &KEY, &[0; 16], true);
-        assert_eq!(run_pieces(&state, &PLAIN, &[7]), whole);
+    fn ecb_stream_matches_sp800_38a_and_buffers_a_partial_block() {
+        let plain: Vec<u8> = [
+            "6bc1bee22e409f96e93d7e117393172a", "ae2d8a571e03ac9c9eb76fac45af8e51",
+            "30c81c46a35ce411e5fbc1191a0a52ef", "f69f2445df4f9b17ad2b417be66c3710",
+        ].iter().flat_map(|h| unhex(h)).collect();
+        let cipher: Vec<u8> = [
+            "3ad77bb40d7a3660a89ecaf32466ef97", "f5d3d58503b9699de785895a96fdbaaf",
+            "43b1cd7f598ece23881b00e3ed030688", "7b0c785e27e8ad3f8223207104725dd4",
+        ].iter().flat_map(|h| unhex(h)).collect();
+        for cuts in [&[][..], &[7], &[16], &[15, 17], &[1, 2, 3, 40]] {
+            let enc = CryptoState::create(Mode::Ecb, &KEY, &[0; 16], true);
+            assert_eq!(run_pieces(&enc, &plain, cuts), cipher, "{cuts:?}");
+            let dec = CryptoState::create(Mode::Ecb, &KEY, &[0; 16], false);
+            assert_eq!(run_pieces(&dec, &cipher, cuts), plain, "{cuts:?}");
+        }
+    }
+
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
     }
 
     #[test]
@@ -294,6 +307,8 @@ mod tests {
         unsafe {
             assert!(term.is_reference());
             assert!(owned_from_term::<CryptoState>(term).is_some());
+            // The id word is not an address: the node-retained reader refuses it.
+            assert!(ResourceRef::<CryptoState>::from_term(term).is_none());
             assert!(ResourceRef::<crate::atomics_module::AtomicArray>::from_term(term).is_none());
             assert!(ResourceRef::<crate::zlib_module::ZStream>::from_term(term).is_none());
             let atomic = crate::atomics_module::atomics_new(14, false).to_term(&mut heap);
@@ -383,6 +398,76 @@ mod tests {
         assert!(unsafe { owned_from_term::<CryptoState>(copy) }.is_some());
         drop(reader);
         assert!(weak.upgrade().is_none());
+    }
+
+    /// A snapshot read zero-copy from an ETS row is traced by a major GC that
+    /// must keep its handle and its binary backing apart: both need a
+    /// process-owned retention afterwards, and neither may be built from the
+    /// other's pointer.
+    #[test]
+    fn major_gc_over_a_borrowed_snapshot_retains_a_handle_and_a_binary_separately() {
+        let mut source = crate::heap::ProcessHeap::new();
+        let (handle, weak) = handle(&mut source);
+        let big = source.alloc_binary_auto(&[7u8; 200]);
+        let row = source.alloc_tuple(&[handle, big]);
+        let mut pool = crate::ets_pool::EtsRegionPool::new();
+        // SAFETY: row is a live root on `source`.
+        let words = unsafe { crate::ets::count_heap_words(row) };
+        let mut compact = crate::ets::CompactHeap::from_pool(Some(pool.alloc(words)));
+        // SAFETY: as above.
+        let stored = unsafe { crate::ets::deep_copy_into_compact(row, &mut compact) };
+        let range = compact.test_range();
+        let bytes = range.end - range.start;
+        let compact = Arc::new(compact);
+        drop(source);
+
+        let mut reader = crate::heap::ProcessHeap::new();
+        reader.retain_borrowed_heap(compact.clone(), range, bytes);
+        let mut roots = [stored.with_external_bit()];
+        // SAFETY: the borrowed snapshot stays retained across the collection.
+        unsafe { reader.collect_full(&mut roots) };
+        drop(compact);
+        assert!(weak.upgrade().is_some(), "the reader owns the handle once the table is gone");
+        assert_eq!(reader.resource_count(), 1);
+        assert_eq!(reader.refc_binary_count(), 1);
+        // SAFETY: roots[0] was rewritten by the collection.
+        unsafe { reader.collect_full(&mut []) };
+        assert!(weak.upgrade().is_none());
+        assert_eq!(reader.resource_count(), 0);
+        assert_eq!(reader.refc_binary_count(), 0);
+    }
+
+    /// A persistent_term key names a handle by its id, and ids are never
+    /// reused, so a handle created after the first one's release cannot read
+    /// its entry.
+    #[test]
+    fn a_persistent_term_key_never_matches_a_later_handle() {
+        let mut heap = crate::heap::ProcessHeap::new();
+        let (key, weak) = handle(&mut heap);
+        // SAFETY: key is a live root on `heap`.
+        unsafe {
+            crate::persistent_term::persistent_term_put(key, ErlTerm::small_int(1));
+            let got = crate::persistent_term::persistent_term_get(key, &mut heap);
+            assert_eq!(got.and_then(|t| t.as_small_int()), Some(1));
+        }
+        let id = unsafe { key.as_boxed_ptr().unwrap().add(crate::term::REFERENCE_ID_WORD_INDEX).read() };
+        drop(heap);
+        assert!(weak.upgrade().is_none());
+
+        let mut later = crate::heap::ProcessHeap::new();
+        let (fresh, _weak) = handle(&mut later);
+        let fresh_id = unsafe { fresh.as_boxed_ptr().unwrap().add(crate::term::REFERENCE_ID_WORD_INDEX).read() };
+        assert_ne!(fresh_id, id, "an id is never reused");
+        // SAFETY: both terms are live on `later`.
+        unsafe {
+            assert!(crate::persistent_term::persistent_term_get(fresh, &mut later).is_none());
+            // Clean up the global entry through a descriptor with the old id.
+            let words = later.alloc_words(crate::term::REFERENCE_TOTAL_WORDS);
+            words.write(fresh.as_boxed_ptr().unwrap().read());
+            words.add(crate::term::REFERENCE_ID_WORD_INDEX).write(id);
+            let old = ErlTerm::boxed_unchecked(words);
+            assert!(crate::persistent_term::persistent_term_erase(old));
+        }
     }
 
     #[test]

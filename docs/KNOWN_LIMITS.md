@@ -107,19 +107,20 @@ platform and scope.
   resource that holds the key and is released, with the key wiped, when the last process, message or table row holding it is gone; `{digest, D}` messages are not signed or
   verified; RSA signing needs the full eight-part key. RSA PSS needs an
   explicit `rsa_pss_saltlen` of `-1` (the digest length, which jose uses) or a
-  length of 0 or more; OTP's default and `-2` choose or detect the length,
+  length of 0 to 65535; OTP's default and `-2` choose or detect the length,
   which aws-lc-rs cannot do, so they raise `notsup` when signing and when
   verifying. An MGF1 digest other than the signing digest raises `notsup`.
-  ECDSA signs and verifies with SHA-224, SHA-256, SHA-384 and SHA-512 on every
-  curve the backend offers and also verifies SHA-1. Keys are integers or
-  binaries, never iodata. RSA keys are generated at 2048, 3072 or 4096 bits
-  with exponent 65537. `pbkdf2_hmac/5` and RSA key generation run on the
-  scheduler, so a very high iteration count (a SCRAM server can ask for one)
-  blocks other processes until it ends; a derived key longer than 2^32 hash
-  blocks is refused with `Can't allocate binary`, where OTP 29.1.3 raises
-  `Must be <= INT_MAX`. Error file and line numbers follow OTP 29.1.3
-  (checked with `tests/crypto_*.erl` on that release); other releases number
-  the C lines differently.
+  ECDSA signs and verifies with SHA-224, SHA-256, SHA-384 and SHA-512 on
+  P-256, P-384 and P-521; it also verifies SHA-1 on P-256 and P-521 only.
+  Keys are integers or binaries, never iodata. RSA keys are generated at 2048,
+  3072 or 4096 bits with exponent 65537. `pbkdf2_hmac/5` and RSA key generation
+  run on the scheduler, so a very high iteration count (a SCRAM server can ask
+  for one) blocks other processes until it ends. `pbkdf2_hmac/5` refuses an
+  iteration count or key length above 2^31-1 with OTP 29.1.3's `Must be <=
+  INT_MAX`, before it allocates or derives anything. Error terms, file names
+  and line numbers follow OTP 29.1.3, whose C line numbers differ from other
+  releases; `tests/crypto_nera_limits.erl` holds the cases where Nera
+  deliberately differs and is not run on a BEAM.
 - **`ssl` / TLS:** not implemented. `ssl`, `public_key` and `asn1` count as
   started applications, as `crypto` does, so `application:ensure_all_started/1`
   passes for libraries such as Ranch that list `ssl`; calling the `ssl` module

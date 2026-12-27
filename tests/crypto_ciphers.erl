@@ -106,6 +106,34 @@ test() ->
         crypto:crypto_one_time_aead(aes_128_gcm, GKey, GIV, {GCt, GTag}, GAad, false) end),
     ok = bad_at("aead.c", 180, "Bad enc flag",
                 fun() -> crypto:crypto_one_time_aead(aes_128_gcm, GKey, GIV, GPt, GAad, 16, notaflag) end),
+    %% /6 has only the true clause. The /7 errors are OTP 29.1.3's aead.c, in the
+    %% order of its checks; the tag errors differ for encrypt and decrypt.
+    function_clause = catch_error(fun() ->
+        crypto:crypto_one_time_aead(aes_128_gcm, GKey, GIV, GPt, GAad, notaflag) end),
+    function_clause = catch_error(fun() ->
+        crypto:crypto_one_time_aead(aes_128_gcm, GKey, GIV, GPt, GAad, 16) end),
+    {badarg, "Not an AEAD cipher"} = catch_error(fun() ->
+        crypto:crypto_one_time_aead(foo, GKey, GIV, GPt, GAad, true) end),
+    ok = bad_at("aead.c", 201, "Bad Tag length",
+                fun() -> crypto:crypto_one_time_aead(aes_128_gcm, GKey, GIV, GPt, GAad, tag, true) end),
+    ok = bad_at("aead.c", 201, "Bad Tag length",
+                fun() -> crypto:crypto_one_time_aead(aes_128_gcm, GKey, GIV, GPt, GAad, -1, true) end),
+    ok = bad_at("aead.c", 205, "non-binary Tag",
+                fun() -> crypto:crypto_one_time_aead(aes_128_gcm, GKey, GIV, GCt, GAad, tag, false) end),
+    ok = bad_at("aead.c", 189, "non-binary key",
+                fun() -> crypto:crypto_one_time_aead(aes_128_gcm, key, GIV, GPt, GAad, 16, true) end),
+    ok = bad_at("aead.c", 193, "non-binary text",
+                fun() -> crypto:crypto_one_time_aead(aes_128_gcm, GKey, GIV, text, GAad, 16, true) end),
+    ok = bad_at("aead.c", 187, "non-atom cipher type",
+                fun() -> crypto:crypto_one_time_aead("aes_128_gcm", GKey, GIV, GPt, GAad, 16, true) end),
+    ok = bad_at("aead.c", 218, "Unknown cipher or invalid key size",
+                fun() -> crypto:crypto_one_time_aead(foo, GKey, GIV, GPt, GAad, 16, true) end),
+    ok = bad_at("aead.c", 218, "Unknown cipher or invalid key size",
+                fun() -> crypto:crypto_one_time_aead(aes_256_gcm, GKey, GIV, GPt, GAad, 16, true) end),
+    ok = bad_at("aead.c", 222, "Not aead cipher",
+                fun() -> crypto:crypto_one_time_aead(aes_128_cbc, GKey, GIV, GPt, GAad, 16, true) end),
+    ok = bad_at("aead.c", 281, "Bad IV length",
+                fun() -> crypto:crypto_one_time_aead(chacha20_poly1305, <<0:256>>, <<0:96, 1>>, GPt, GAad, 16, true) end),
 
     %% RFC 8439 section 2.8.2.
     CKey = h("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"),
@@ -156,6 +184,9 @@ streaming() ->
     ok = bad_at("api_ng.c", 729, "Bad State", fun() -> crypto:crypto_update(atomics:new(14, []), <<>>) end),
     ok = bad_at("api_ng.c", 729, "Bad State", fun() -> crypto:crypto_update(make_ref(), <<>>) end),
     ok = bad_at("api_ng.c", 745, "expected binary", fun() -> crypto:crypto_update(St, foo) end),
+    %% A bare byte is not iodata, and the data is checked before the state.
+    ok = bad_at("api_ng.c", 745, "expected binary", fun() -> crypto:crypto_update(St, 5) end),
+    ok = bad_at("api_ng.c", 745, "expected binary", fun() -> crypto:crypto_update(make_ref(), 5) end),
     First = crypto:crypto_update(St, binary:part(Blocks, 0, 20)),
     ok = bad_at("api_ng.c", 745, "expected binary", fun() -> crypto:crypto_update(St, foo) end),
     Second = crypto:crypto_update(St, binary:part(Blocks, 20, 76)),

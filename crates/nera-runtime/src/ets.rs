@@ -151,6 +151,13 @@ impl CompactHeap {
         CompactHeap { allocation, words_len: 0, refc_binaries: Vec::new(), resources: Vec::new() }
     }
 
+    /// Address range of the words in use, as a borrowed-snapshot registration needs.
+    #[cfg(test)]
+    pub(crate) fn test_range(&self) -> std::ops::Range<usize> {
+        let start = self.allocation.as_ref().expect("boxed storage").as_ptr() as usize;
+        start..start + self.words_len * std::mem::size_of::<u64>()
+    }
+
     /// Allocate `n` words from the pre-reserved buffer and return a pointer.
     ///
     /// Panics before changing the cursor if the reservation would be exceeded,

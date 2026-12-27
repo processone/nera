@@ -211,20 +211,21 @@ fn mac_len(digest: &str) -> Option<usize> {
 }
 
 /// RFC 8018 section 5.2 over [`Keyed`], so every HMAC digest OTP accepts works.
-/// The requested length is the caller's, so it is checked against the u32 block
-/// counter and reserved fallibly before any work starts.
+/// Both counts are the caller's: like OTP 29.1.3 they are limited to INT_MAX, and
+/// the output is reserved fallibly, before any work starts.
 fn pbkdf2(digest: &str, pass: &[u8], salt: &[u8], iter: i64, len: i64) -> Result<Vec<u8>, Out> {
     let hlen = mac_len(digest).ok_or(Fail("Bad digest type"))?;
     if iter < 1 || len < 1 {
         return Err(Fail("Must be > 0"));
     }
-    let len = usize::try_from(len).map_err(|_| Fail("Derived key too long"))?;
-    if u32::try_from(len.div_ceil(hlen)).is_err() {
-        return Err(Fail("Derived key too long"));
+    if iter > i64::from(i32::MAX) || len > i64::from(i32::MAX) {
+        return Err(Fail("Must be <= INT_MAX"));
     }
+    // At most INT_MAX / hlen blocks, so the u32 block counter cannot overflow.
+    let len = len as usize;
     let mut out = Vec::new();
     // The last block is appended whole before truncation, so reserve it too.
-    out.try_reserve_exact(len + hlen).map_err(|_| Fail("Derived key too long"))?;
+    out.try_reserve_exact(len + hlen).map_err(|_| Fail("Can't allocate binary"))?;
     let prf = Keyed::new(digest, pass)?;
     let mut block: u32 = 1;
     while out.len() < len {
@@ -777,16 +778,16 @@ mod tests {
         }
     }
 
-    /// Nera's own guard: a derived key longer than the u32 block counter can
-    /// address is refused before anything is allocated. OTP 29.1.3 refuses it
-    /// with its own badarg, so this is not part of the shared Erlang suite.
+    /// OTP 29.1.3 refuses counts above INT_MAX before it allocates. The control
+    /// uses values whose allocation or derivation would not finish if the guard
+    /// failed; with the guard it returns at once.
     #[test]
-    fn pbkdf2_refuses_a_key_the_block_counter_cannot_address() {
-        let too_long = (u32::MAX as i64 + 1) * 20 + 1;
-        let got = call("pbkdf2", &[a("sha"), raw(b"p"), raw(b"s"), Item::Int(1), Item::Int(too_long)]);
-        assert_eq!(got, Out::Fail("Derived key too long"));
-        let one_tib = call("pbkdf2", &[a("sha"), raw(b"p"), raw(b"s"), Item::Int(1), Item::Int(1 << 40)]);
-        assert_eq!(one_tib, Out::Fail("Derived key too long"));
+    fn pbkdf2_refuses_counts_above_int_max_before_working() {
+        let over = i64::from(i32::MAX) + 1;
+        for (iter, len) in [(1, over), (1, 1 << 40), (over, 20), (1 << 40, 1 << 40)] {
+            let got = call("pbkdf2", &[a("sha"), raw(b"p"), raw(b"s"), Item::Int(iter), Item::Int(len)]);
+            assert_eq!(got, Out::Fail("Must be <= INT_MAX"), "{iter} {len}");
+        }
     }
 
     #[test]

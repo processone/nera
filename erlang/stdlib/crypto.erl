@@ -34,8 +34,10 @@ native(Op, Args) ->
 
 native_error(Op, Desc) when Op =:= mac ->
     bad("mac.c", 281, Desc);
+native_error(pbkdf2, "Must be <= INT_MAX" = Desc) ->
+    bad("pbkdf2_hmac.c", 61, Desc);
 native_error(pbkdf2, _Desc) ->
-    erlang:error({error, {"pbkdf2_hmac.c", 54}, "Can't allocate binary"});
+    erlang:error({error, {"pbkdf2_hmac.c", 64}, "Can't allocate binary"});
 native_error(Op, Desc) when Op =:= cipher ->
     case Desc of
         "Bad key size" -> bad("api_ng.c", 246, Desc);
@@ -48,7 +50,11 @@ native_error(Op, "Can't EVP_PKEY_new_raw_private_key" = Desc)
   when Op =:= from_private; Op =:= eddsa_sign ->
     erlang:error({error, {"evp.c", 151}, Desc});
 native_error(aead, "Can't get Tag" = Desc) ->
-    erlang:error({error, {"aead.c", 156}, Desc});
+    erlang:error({error, {"aead.c", 332}, Desc});
+native_error(aead, "Bad key size") ->
+    bad("aead.c", 218, "Unknown cipher or invalid key size");
+native_error(aead, "Bad iv size") ->
+    bad("aead.c", 281, "Bad IV length");
 native_error(aead, Desc) ->
     bad("aead.c", 100, Desc);
 native_error(Op, Desc) when Op =:= generate; Op =:= from_private ->
@@ -90,23 +96,23 @@ macN(Type, SubType, Key, Data, MacLength) when is_integer(MacLength), MacLength 
     Mac = mac(Type, SubType, Key, Data),
     binary:part(Mac, 0, min(MacLength, byte_size(Mac))).
 
-%% OTP checks the counts before the digest and the byte arguments, so a call
-%% with two faults reports the first of: Iter type, Iter > 0, KeyLen type,
-%% KeyLen > 0, digest, Pass, Salt. Both counts are limited to INT_MAX, as in
-%% OTP 29.1.3 (the position of that check among the others is unverified).
+%% OTP 29.1.3 order (pbkdf2_hmac.c): Iter type and > 0, KeyLen type and > 0
+%% (all in the outer NIF), then digest, Pass, Salt, then Iter and KeyLen against
+%% INT_MAX, all before the output is allocated. Pass and Salt sizes above
+%% INT_MAX cannot occur here: the runtime holds no binary that large.
 pbkdf2_hmac(Digest, Pass, Salt, Iter, KeyLen) ->
     is_integer(Iter) andalso Iter >= 0 andalso Iter < 1 bsl 64
         orelse bad("pbkdf2_hmac.c", 85, "Not integer"),
-    Iter =< 16#7fffffff orelse bad("pbkdf2_hmac.c", 61, "Must be <= INT_MAX"),
     Iter > 0 orelse bad("pbkdf2_hmac.c", 87, "Must be > 0"),
     is_integer(KeyLen) andalso KeyLen >= 0 andalso KeyLen < 1 bsl 64
         orelse bad("pbkdf2_hmac.c", 90, "Not integer"),
-    KeyLen =< 16#7fffffff orelse bad("pbkdf2_hmac.c", 61, "Must be <= INT_MAX"),
     KeyLen > 0 orelse bad("pbkdf2_hmac.c", 92, "Must be > 0"),
     lists:member(Digest, [sha, sha224, sha256, sha384, sha512])
         orelse pbkdf2_digest_error(Digest),
     is_binary(Pass) orelse bad("pbkdf2_hmac.c", 43, "Not binary"),
     is_binary(Salt) orelse bad("pbkdf2_hmac.c", 48, "Not binary"),
+    Iter =< 16#7fffffff orelse bad("pbkdf2_hmac.c", 56, "Must be <= INT_MAX"),
+    KeyLen =< 16#7fffffff orelse bad("pbkdf2_hmac.c", 61, "Must be <= INT_MAX"),
     native(pbkdf2, [Digest, Pass, Salt, Iter, KeyLen]).
 
 pbkdf2_digest_error(md5) -> bad("pbkdf2_hmac.c", 40, "Not eligible digest type");
@@ -276,36 +282,88 @@ padding_value(_) -> bad("api_ng.c", 170, "Bad 'padding' option value").
 %% ---------------------------------------------------------------------
 %% AEAD
 
+%% /6 has the single clause OTP 29.1.3 has, so any other flag is a
+%% function_clause. The cipher is resolved by aead_tag_len/1 before the NIF
+%% runs, so an unknown name fails there with OTP's two-element error.
 crypto_one_time_aead(Cipher, Key, IV, InText, AAD, true) ->
-    aead(Cipher, Key, IV, InText, AAD, 16, true, <<>>);
-crypto_one_time_aead(_Cipher, _Key, _IV, _InText, _AAD, Flag) when not is_boolean(Flag) ->
-    bad("aead.c", 180, "Bad enc flag").
+    aead_alias_key(Cipher, Key),
+    aead_tag_len(Cipher),
+    aead(Cipher, Key, IV, InText, AAD, 16, true).
 
-crypto_one_time_aead(Cipher, Key, IV, InText, AAD, TagLength, true)
-  when is_integer(TagLength) ->
-    aead(Cipher, Key, IV, InText, AAD, TagLength, true, <<>>);
-crypto_one_time_aead(Cipher, Key, IV, InText, AAD, Tag, false) ->
-    aead(Cipher, Key, IV, InText, AAD, 0, false, bin(Tag));
-crypto_one_time_aead(_Cipher, _Key, _IV, _InText, _AAD, _TagOrLength, Flag)
-  when not is_boolean(Flag) ->
-    bad("aead.c", 180, "Bad enc flag").
+%% /7 checks, in the NIF's order: the flag, the cipher atom, each iodata
+%% argument, then the tag or tag length; the cipher and key size follow.
+crypto_one_time_aead(Cipher, Key, IV, InText, AAD, TagOrLength, Flag) ->
+    aead_alias_key(Cipher, Key),
+    aead(Cipher, Key, IV, InText, AAD, TagOrLength, Flag).
 
-aead(Cipher, Key, IV, InText, AAD, TagLength, Encrypt, Tag) ->
-    {Native, KeyBytes} = aead_cipher(Cipher),
-    K = bin(Key),
-    check_key_size(KeyBytes, K),
-    case native(aead, [Native, K, bin(IV), bin(InText), bin(AAD), TagLength,
-                       Encrypt, Tag]) of
-        [Out, T] -> {Out, T};
+aead_alias_key(aes_gcm, Key) -> iolist_size(Key);
+aead_alias_key(_, _) -> ok.
+
+aead_tag_len(Cipher) when Cipher =:= aes_gcm; Cipher =:= aes_128_gcm;
+                          Cipher =:= aes_192_gcm; Cipher =:= aes_256_gcm;
+                          Cipher =:= chacha20_poly1305 -> 16;
+aead_tag_len(Cipher) when Cipher =:= aes_ccm; Cipher =:= aes_128_ccm;
+                          Cipher =:= aes_192_ccm; Cipher =:= aes_256_ccm -> erlang:error(notsup);
+aead_tag_len(_) -> erlang:error({badarg, "Not an AEAD cipher"}).
+
+aead(Cipher, Key, IV, InText, AAD, TagOrLength, Flag) ->
+    is_boolean(Flag) orelse bad("aead.c", 180, "Bad enc flag"),
+    is_atom(Cipher) orelse bad("aead.c", 187, "non-atom cipher type"),
+    K = aead_iodata(Key, 189, "non-binary key"),
+    V = aead_iodata(IV, 191, "non-binary iv"),
+    T = aead_iodata(InText, 193, "non-binary text"),
+    A = aead_iodata(AAD, 197, "non-binary AAD"),
+    {TagLength, Tag} =
+        case Flag of
+            true when is_integer(TagOrLength), TagOrLength >= 0, TagOrLength < 1 bsl 32 ->
+                {TagOrLength, <<>>};
+            true -> bad("aead.c", 201, "Bad Tag length");
+            false -> {0, aead_iodata(TagOrLength, 205, "non-binary Tag")}
+        end,
+    {Native, KeyBytes} = aead_cipher(Cipher, byte_size(K)),
+    KeyBytes =:= any orelse byte_size(K) =:= KeyBytes
+        orelse bad("aead.c", 218, "Unknown cipher or invalid key size"),
+    case native(aead, [Native, K, V, T, A, TagLength, Flag, Tag]) of
+        [Out, Mac] -> {Out, Mac};
         Other -> Other
     end.
 
-aead_cipher(aes_128_gcm) -> {aes_gcm, 16};
-aead_cipher(aes_192_gcm) -> {aes_gcm, 24};
-aead_cipher(aes_256_gcm) -> {aes_gcm, 32};
-aead_cipher(aes_gcm) -> {aes_gcm, any};
-aead_cipher(chacha20_poly1305) -> {chacha20_poly1305, 32};
-aead_cipher(_) -> bad("api_ng.c", 244, "Unknown cipher").
+aead_iodata(Data, Line, Desc) ->
+    try erlang:iolist_to_binary(Data)
+    catch error:badarg -> bad("aead.c", Line, Desc)
+    end.
+
+aead_cipher(aes_128_gcm, _) -> {aes_gcm, 16};
+aead_cipher(aes_192_gcm, _) -> {aes_gcm, 24};
+aead_cipher(aes_256_gcm, _) -> {aes_gcm, 32};
+aead_cipher(aes_gcm, 16) -> {aes_gcm, 16};
+aead_cipher(aes_gcm, 24) -> {aes_gcm, 24};
+aead_cipher(aes_gcm, 32) -> {aes_gcm, 32};
+aead_cipher(chacha20_poly1305, _) -> {chacha20_poly1305, 32};
+aead_cipher(Cipher, Size) ->
+    case aead_ccm(Cipher, Size) of
+        true -> erlang:error(notsup);
+        false ->
+            case non_aead(Cipher, Size) of
+                true -> bad("aead.c", 222, "Not aead cipher");
+                false -> bad("aead.c", 218, "Unknown cipher or invalid key size")
+            end
+    end.
+
+aead_ccm(aes_128_ccm, _) -> true;
+aead_ccm(aes_192_ccm, _) -> true;
+aead_ccm(aes_256_ccm, _) -> true;
+aead_ccm(aes_ccm, Size) -> lists:member(Size, [16, 24, 32]);
+aead_ccm(_, _) -> false.
+
+%% Block ciphers the NIF knows by name: it finds them and then refuses them
+%% as not AEAD, a different error from an unknown name or a wrong key size.
+non_aead(Cipher, Size) when Cipher =:= aes_cbc; Cipher =:= aes_ctr; Cipher =:= aes_ecb;
+                            Cipher =:= aes_cfb128 -> lists:member(Size, [16, 24, 32]);
+non_aead(Cipher, _) ->
+    lists:member(Cipher, [aes_128_cbc, aes_192_cbc, aes_256_cbc, aes_128_ctr, aes_192_ctr,
+                          aes_256_ctr, aes_128_ecb, aes_192_ecb, aes_256_ecb,
+                          aes_128_cfb128, aes_192_cfb128, aes_256_cfb128]).
 
 %% ---------------------------------------------------------------------
 %% Streaming ciphers. The state is an opaque native resource that owns the key,
