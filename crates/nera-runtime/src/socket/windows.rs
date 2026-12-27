@@ -187,13 +187,16 @@ pub(crate) fn set_options(
     kernel: &[(super::KernelOption, i64)],
     deliver: impl Fn(ProcessId, Arrival) + Send + 'static,
 ) -> io::Result<()> {
+    // A closed or unknown socket answers as before: the kernel-option step
+    // refuses it.
     let Some(entry) = get_entry(handle) else {
-        return Ok(());
+        return super::set_kernel_options(handle, kernel);
     };
     {
         let mut opts = entry.opts.lock();
         if opts.windows_closed {
-            return Ok(());
+            drop(opts);
+            return super::set_kernel_options(handle, kernel);
         }
         // Check the count against the live socket and apply the kernel options
         // before committing, so a refused request changes nothing.

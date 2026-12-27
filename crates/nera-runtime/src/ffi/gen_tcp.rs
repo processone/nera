@@ -789,7 +789,11 @@ unsafe fn apply_socket_options(
 ) -> u64 {
     let self_pid = context_pid(ctx);
     let Some(entry) = crate::socket::get_entry(handle) else {
-        return ErlTerm::atom(ATOM_OK).0;
+        // A closed socket answers as before: the kernel-option step refuses it.
+        return match crate::socket::set_kernel_options(handle, kernel) {
+            Ok(()) => ErlTerm::atom(ATOM_OK).0,
+            Err(error) => socket_error(ctx, io_error_to_atom_id(&error)),
+        };
     };
     // One transition: the count is checked against the live socket, the kernel
     // options are applied, then the mode, count and packet are committed, with
