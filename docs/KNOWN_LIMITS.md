@@ -88,6 +88,23 @@ platform and scope.
   as written and `modules` is not filled in. Besides `get_env/1`, `get_all_env/1`, `get_key/2`,
   `set_env/3`, `load/1`, `loaded_applications/0` and `which_applications/0,1` are
   missing.
+- **`crypto`:** `hash/2` and `strong_rand_bytes/1` plus `mac/3,4`, `macN/5`,
+  `pbkdf2_hmac/5`, `hash_equals/2`, `exor/2`, `bytes_to_integer/1`, `mod_pow/3`,
+  `rand_uniform/2`, `supports/0`, `crypto_one_time/4,5`, `crypto_one_time_aead/6,7`,
+  `crypto_init/4`, `crypto_update/2`, `generate_key/2,3`, `compute_key/4`,
+  `sign/4,5` and `verify/5,6` work for HMAC over MD5, SHA-1 and SHA-2, AES
+  CBC, CTR, ECB and GCM, ChaCha20-Poly1305, ECDH and ECDSA on P-256, P-384 and
+  P-521, Ed25519, X25519, and RSA PKCS#1 v1.5 and PSS. Other algorithms (SHA-3,
+  RIPEMD, CMAC, Poly1305, DES, RC4, Ed448, X448, DH, SRP, brainpool and
+  binary curves) raise `notsup` or OTP's `badarg`, and `crypto_final/1`,
+  `hash_init/1` and the other streaming hash calls are missing. Limits: GCM
+  needs a 12-byte IV; streaming ciphers take no padding; `{digest, D}` messages
+  are not signed or verified; RSA signing needs the full eight-part key and
+  PSS uses a salt as long as the digest; ECDSA signs with SHA-256 on P-256,
+  SHA-384 on P-384 and SHA-224, 256, 384 or 512 on P-521, and RSA keys are
+  generated at 2048, 3072 or 4096 bits with exponent 65537. Tests use the
+  published vectors and compare with OTP 27, not OTP 29. The calls run on the
+  scheduler thread: a very large PBKDF2 count blocks it.
 - **`ssl` / TLS:** not implemented. `ssl`, `public_key` and `asn1` count as
   started applications, as `crypto` does, so `application:ensure_all_started/1`
   passes for libraries such as Ranch that list `ssl`; calling the `ssl` module

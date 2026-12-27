@@ -73,7 +73,7 @@ test() ->
     error = crypto:crypto_one_time_aead(chacha20_poly1305, CKey, CIV, CCt, CAad, <<0:128>>, false),
 
     ok = streaming(),
-    ok.
+        io:format("ok~n").
 
 %% The state updates in place, so any split of the input gives one-shot output.
 streaming() ->

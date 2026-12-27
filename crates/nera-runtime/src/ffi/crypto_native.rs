@@ -45,13 +45,13 @@ pub(crate) enum Out {
 
 use Out::{Bin, Bins, Bool, ErrorAtom, Fail};
 
-fn bin<'a>(args: &'a [Arg], i: usize) -> Result<&'a [u8], Out> {
+fn bin(args: &[Arg], i: usize) -> Result<&[u8], Out> {
     match args.get(i) {
         Some(Arg::Bin(b)) => Ok(b),
         _ => Err(Fail("Bad argument")),
     }
 }
-fn atom<'a>(args: &'a [Arg], i: usize) -> Result<&'a str, Out> {
+fn atom(args: &[Arg], i: usize) -> Result<&str, Out> {
     match args.get(i) {
         Some(Arg::Atom(a)) => Ok(a),
         _ => Err(Fail("Bad argument")),
@@ -253,7 +253,7 @@ fn block_cipher(
     let ukey = aes_key(key)?;
     let padded = padding == "pkcs7" && mode != "ctr";
     let mut buf = data.to_vec();
-    if encrypt && padding == "zero" && mode != "ctr" && buf.len() % BLOCK != 0 {
+    if encrypt && padding == "zero" && mode != "ctr" && !buf.len().is_multiple_of(BLOCK) {
         buf.resize(buf.len().div_ceil(BLOCK) * BLOCK, 0);
     }
     if !padded && mode != "ctr" {
@@ -722,6 +722,7 @@ mod tests {
         assert_eq!(short_iv, Out::Fail("Bad iv size"));
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn aead_args(cipher: &str, key: &str, iv: &str, data: &str, aad: &str, tag_len: i64, enc: &str, tag: &str) -> Vec<Arg> {
         vec![a(cipher), b(key), b(iv), b(data), b(aad), Arg::Int(tag_len), a(enc), b(tag)]
     }
@@ -796,13 +797,11 @@ mod tests {
     #[test]
     fn ecdh_p256_matches_the_cavs_vector() {
         let d = "7d7dc5f71eb29ddaf80d6214632eeae03d9058af1fb6d22ed80badb62bc1a534";
-        let peer = format!(
-            "04700c48f77f56584c5cc632ca65640db91b6bacce3a4df6b42ce7cc838833d287db71e509e3fd9b060ddb20ba5c51dcc5948d46fbf640dfe0441782cab85fa4ac"
-        );
-        let z = unwrap_bin(run("dh", &[a("secp256r1"), b(&peer), b(d)]));
+        let peer = "04700c48f77f56584c5cc632ca65640db91b6bacce3a4df6b42ce7cc838833d287db71e509e3fd9b060ddb20ba5c51dcc5948d46fbf640dfe0441782cab85fa4ac";
+        let z = unwrap_bin(run("dh", &[a("secp256r1"), b(peer), b(d)]));
         assert_eq!(z, h("46fc62106420ff012e54a434fbdd2d25ccc5852060561e68040dd7778997bd7b"));
-        let public = format!("04ead218590119e8876b29146ff89ca61770c4edbbf97d38ce385ed281d8a6b23028af61281fd35e2fa7002523acc85a429cb06ee6648325389f59edfce1405141");
-        assert_eq!(run("from_private", &[a("secp256r1"), b(d)]), Out::Bins(vec![h(&public), h(d)]));
+        let public = "04ead218590119e8876b29146ff89ca61770c4edbbf97d38ce385ed281d8a6b23028af61281fd35e2fa7002523acc85a429cb06ee6648325389f59edfce1405141";
+        assert_eq!(run("from_private", &[a("secp256r1"), b(d)]), Out::Bins(vec![h(public), h(d)]));
         let off_curve = run("dh", &[a("secp256r1"), b("0400"), b(d)]);
         assert!(matches!(off_curve, Out::Fail(_)));
     }
