@@ -19,10 +19,16 @@ Rules, first match wins:
     blocking TCP fallback selected; no shipping build compiles that fallback.
   * A file that no rule names starts every job, so a new kind of file is
     never silently skipped.
+  * The OTP coverage tool (scripts/otp_coverage.py, scripts/otp-coverage/,
+    scripts/otp-coverage-*.txt, scripts/test-otp-coverage*.py) starts only the
+    `coverage` job: OTP and Python, no Rust build, so it finishes in about a minute.
+  * `.gitattributes` sets line endings that tests read, so it starts every job.
   * Pushes to main and manual starts run every job (see `--event`).
 """
 import argparse
+import fnmatch
 import os
+import posixpath
 import sys
 
 JOBS = (
@@ -38,6 +44,7 @@ JOBS = (
     "vscode",
     "jetbrains",
     "packaging",
+    "coverage",
 )
 
 ALL = frozenset(JOBS)
@@ -52,8 +59,18 @@ COMPILER = RUST | COMPILER_JOBS | WINDOWS | {"build"}
 RUNTIME = COMPILER | {"fallback"}
 TEST_SOURCES = frozenset({"rust", "build", "e2e"})
 PACKAGING = frozenset({"vscode", "jetbrains", "packaging"})
+COVERAGE = frozenset({"coverage"})
 
 DOC_PREFIXES = ("docs/", "benchmarks/", "examples/", "demo/", "editors/emacs-nera/")
+
+# The OTP coverage tool: (directory, file name pattern). Its files stay out of
+# the compiler jobs, which a change to the report never needs.
+COVERAGE_TOOL_FILES = (
+    ("scripts", "otp_coverage.py"),
+    ("scripts", "otp-coverage-*.txt"),
+    ("scripts", "test-otp-coverage*.py"),
+    ("scripts/otp-coverage", "*"),
+)
 
 # (path prefix, jobs). Checked in order after the special cases in `jobs_for`.
 PREFIX_RULES = (
@@ -87,7 +104,16 @@ EXACT_RULES = {
     "scripts/dist.sh": PACKAGING,
     "scripts/test-dist.py": PACKAGING,
     "scripts/install-local.sh": PACKAGING,
+    # Line endings that tests read; every job checks out with it applied.
+    ".gitattributes": ALL,
 }
+
+
+def is_coverage_tool(path: str) -> bool:
+    """True for a file of the OTP coverage tool, matched by directory and name."""
+    directory, name = posixpath.split(path)
+    return any(directory == d and fnmatch.fnmatchcase(name, pattern)
+               for d, pattern in COVERAGE_TOOL_FILES)
 
 
 def jobs_for(path: str) -> frozenset:
@@ -97,6 +123,8 @@ def jobs_for(path: str) -> frozenset:
     # The change map itself and the workflow that runs it change every job.
     if path == ".github/workflows/ci.yml" or path.startswith("scripts/ci/"):
         return ALL
+    if is_coverage_tool(path):
+        return COVERAGE
     for prefix, jobs in PREFIX_RULES:
         if path.startswith(prefix):
             return jobs

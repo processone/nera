@@ -42,6 +42,7 @@ jobs:
       vscode: ${{ steps.map.outputs.vscode }}
       jetbrains: ${{ steps.map.outputs.jetbrains }}
       packaging: ${{ steps.map.outputs.packaging }}
+      coverage: ${{ steps.map.outputs.coverage }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -123,6 +124,20 @@ jobs:
         env:
           NERA_RUNTIME_TCP_FALLBACK: "1"
         run: cargo clippy --locked -p nera-runtime --all-targets -- -D warnings
+
+  coverage:
+    # Quick: OTP and Python only, no Rust build. Runs when the OTP coverage tool changes.
+    name: OTP coverage tool
+    needs: changes
+    if: needs.changes.outputs.coverage == 'true'
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup-otp
+
+      - name: Coverage tool tests
+        run: python3 scripts/test-otp-coverage.py
 
   fmt-otp:
     name: Formatter checks against OTP's parser
@@ -733,7 +748,7 @@ jobs:
 
   result:
     name: CI result
-    needs: [changes, rust, fmt-otp, build, e2e, cowlib, thoas, poolboy, integration-macos, cross, windows, vscode, jetbrains, packaging]
+    needs: [changes, coverage, rust, fmt-otp, build, e2e, cowlib, thoas, poolboy, integration-macos, cross, windows, vscode, jetbrains, packaging]
     if: always()
     runs-on: ubuntu-26.04
     steps:
