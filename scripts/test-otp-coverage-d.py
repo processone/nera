@@ -19,7 +19,8 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIST = os.path.join(ROOT, "scripts", "otp-coverage-files-sockets.txt")
-NERA = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "target", "release", "nera")
+# The check runs in a temporary folder, so a relative path must be made absolute first.
+NERA = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(ROOT, "target", "release", "nera")
 
 
 # Calls that resolve but are not implemented to OTP's behavior, with what is missing.

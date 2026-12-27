@@ -79,7 +79,7 @@ jobs:
         if: steps.map.outputs.rust != 'true'
         run: echo "The change map selects no Rust checks for this branch."
 
-  # Quick: OTP and Python only, no Rust build. Runs when the OTP coverage tool changes.
+  # Quick: OTP and Python plus one debug build of the nera CLI. Runs when the OTP coverage tool changes.
   coverage:
     name: OTP coverage tool (quick)
     runs-on: ubuntu-26.04
@@ -101,6 +101,20 @@ jobs:
       - name: Coverage tool tests
         if: steps.map.outputs.coverage == 'true'
         run: python3 scripts/test-otp-coverage.py
+
+      - name: Install Rust
+        if: steps.map.outputs.coverage == 'true'
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+
+      - name: Build nera CLI (debug)
+        if: steps.map.outputs.coverage == 'true'
+        run: cargo build --locked -p nera
+
+      - name: Coverage name check
+        if: steps.map.outputs.coverage == 'true'
+        run: python3 scripts/test-otp-coverage-d.py target/debug/nera
 
       - name: No coverage tool checks selected
         if: steps.map.outputs.coverage != 'true'

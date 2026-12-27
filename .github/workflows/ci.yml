@@ -126,7 +126,7 @@ jobs:
         run: cargo clippy --locked -p nera-runtime --all-targets -- -D warnings
 
   coverage:
-    # Quick: OTP and Python only, no Rust build. Runs when the OTP coverage tool changes.
+    # Quick: OTP and Python plus one debug build of the nera CLI. Runs when the OTP coverage tool changes.
     name: OTP coverage tool
     needs: changes
     if: needs.changes.outputs.coverage == 'true'
@@ -138,6 +138,19 @@ jobs:
 
       - name: Coverage tool tests
         run: python3 scripts/test-otp-coverage.py
+
+      # The name check runs the debug build of the nera CLI, the cheapest build
+      # that has a `check` command; no other job here compiles Rust.
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+
+      - name: Build nera CLI (debug)
+        run: cargo build --locked -p nera
+
+      - name: Coverage name check
+        run: python3 scripts/test-otp-coverage-d.py target/debug/nera
 
   fmt-otp:
     name: Formatter checks against OTP's parser
