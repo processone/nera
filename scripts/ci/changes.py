@@ -21,7 +21,7 @@ Rules, first match wins:
     never silently skipped.
   * The OTP coverage tool (scripts/otp_coverage.py, scripts/otp-coverage/,
     scripts/otp-coverage-*.txt, scripts/test-otp-coverage*.py) starts only the
-    `coverage` job: OTP and Python, no Rust build, so it finishes in about a minute.
+    `coverage` job: OTP, Python and one debug build of the nera CLI, with no release build.
   * `.gitattributes` sets line endings that tests read, so it starts every job.
   * Pushes to main and manual starts run every job (see `--event`).
 """
