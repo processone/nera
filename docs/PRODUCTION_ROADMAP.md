@@ -69,6 +69,9 @@ predictions; each part reruns the measurement and quotes the delta.
   completed run left three: two descriptor-exhaustion seeds now marked not
   comparable, and one that a harness gap explains. A rerun on the current main
   was in progress when this was updated. No 24-hour soak has started.
+- **Gate 3 has not run, and no budgets are agreed.** The [performance harness](../examples/echo_gate.md#performance-the-gate-3-harness)
+  was rehearsed on a macOS arm64 host and on a GitHub-hosted Linux x86-64
+  runner with fresh builds. The qualifying run must use the exact Gate 2 artifact.
 - **Gate 4 has not run.** The [deploy and rollback kit](../examples/echo_gate.md#deploy-and-roll-back-the-gate-4-kit)
   passed a rehearsal on a GitHub-hosted Linux x86-64 runner: a clean container
   without BEAM, a fresh build of the echo service, rollback to an OTP 27.3.4.6
