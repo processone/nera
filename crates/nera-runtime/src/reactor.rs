@@ -1422,7 +1422,7 @@ mod tests {
         let token = reactor.active_handle_to_token[&socket];
         let in_flight = Arc::clone(&reactor.active_regs[&token].in_flight);
         let (mut sizes, mut notices) = (Vec::new(), 0);
-        let mut publish = |_: crate::socket::active_read::Route, message: ActiveMessage<'_>| match message {
+        let mut publish = |_: &Arc<crate::socket::SocketEntry>, _: crate::socket::active_read::Route, message: ActiveMessage<'_>| match message {
             ActiveMessage::Data(bytes) => sizes.push(bytes.len()),
             ActiveMessage::Passive => notices += 1,
             _ => {}

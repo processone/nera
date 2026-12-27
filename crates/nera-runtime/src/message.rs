@@ -196,12 +196,13 @@ pub enum MessageFragment {
         /// Shared flag — reactor sets true before dispatch, worker clears after draining reads.
         in_flight: Arc<AtomicBool>,
     },
-    /// An active-mode message queued for the socket's owner. Receiving it
-    /// takes it off the socket's queued count, so a read can tell whether an
-    /// earlier message of the same socket still waits in the inbox.
+    /// An active-mode message queued for one recipient. The guard keeps it on
+    /// its socket's count for that recipient until the fragment is received or
+    /// dropped, so a read can tell whether an earlier message of the same
+    /// socket still waits in the recipient's inbox.
     SocketMessage {
-        stream_handle: crate::socket::SocketHandle,
         message: Box<MessageFragment>,
+        queued: crate::socket::QueuedMessage,
     },
 }
 

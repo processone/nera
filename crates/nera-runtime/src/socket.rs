@@ -171,11 +171,11 @@ pub struct SocketEntry {
     /// `setopts` transition and its inline read, and across a worker's read.
     #[cfg(mio_supported)]
     pub active_gate: Mutex<()>,
-    /// Messages of this socket queued in an inbox and not yet in a mailbox.
-    /// A read that finds some must queue its own message behind them, whoever
-    /// the recipient's other mail is, to keep the socket's wire order.
-    #[cfg(mio_supported)]
-    queued_messages: std::sync::atomic::AtomicUsize,
+    /// Messages of this socket queued in an inbox and not yet in a mailbox,
+    /// per recipient. A read that finds some for its recipient queues its own
+    /// message behind them, whatever other mail the recipient has, to keep the
+    /// socket's wire order. A leaf lock: take it with nothing else acquired.
+    queued: Mutex<Vec<(crate::process::ProcessId, usize)>>,
 }
 
 /// Bytes and packets moved through one socket, as `inet:getstat` reports them.
@@ -225,40 +225,57 @@ impl SocketEntry {
             fallback_read: Mutex::new(()),
             #[cfg(mio_supported)]
             active_gate: Mutex::new(()),
-            #[cfg(mio_supported)]
-            queued_messages: std::sync::atomic::AtomicUsize::new(0),
+            queued: Mutex::new(Vec::new()),
         })
     }
 }
 
-/// Wrap `message` for the owner's inbox and count it against `handle`.
-#[cfg(mio_supported)]
-pub(crate) fn queue_socket_message(
-    handle: SocketHandle,
-    message: crate::message::MessageFragment,
-) -> crate::message::MessageFragment {
-    if let Some(entry) = get_entry(handle) {
-        entry.queued_messages.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-    }
-    crate::message::MessageFragment::SocketMessage { stream_handle: handle, message: Box::new(message) }
+/// One active-mode message in a recipient's inbox, counted against its socket
+/// until dropped. Received, or discarded with the inbox, it stops counting.
+pub struct QueuedMessage {
+    entry: Arc<SocketEntry>,
+    recipient: crate::process::ProcessId,
 }
 
-/// Take a message queued by `queue_socket_message` off the socket's count.
-#[cfg(mio_supported)]
-pub(crate) fn socket_message_received(handle: SocketHandle) {
-    if let Some(entry) = get_entry(handle) {
-        let _ = entry.queued_messages.try_update(
-            std::sync::atomic::Ordering::AcqRel,
-            std::sync::atomic::Ordering::Acquire,
-            |count| count.checked_sub(1),
-        );
+impl Drop for QueuedMessage {
+    fn drop(&mut self) {
+        let mut queued = self.entry.queued.lock();
+        if let Some(at) = queued.iter().position(|(pid, _)| *pid == self.recipient) {
+            queued[at].1 -= 1;
+            if queued[at].1 == 0 {
+                queued.swap_remove(at);
+            }
+        }
     }
 }
 
-/// Whether a message of `handle` is still queued in some inbox.
-#[cfg(mio_supported)]
-pub(crate) fn has_queued_socket_messages(handle: SocketHandle) -> bool {
-    get_entry(handle).is_some_and(|entry| entry.queued_messages.load(std::sync::atomic::Ordering::Acquire) > 0)
+impl SocketEntry {
+    /// Wrap `message` for `recipient`'s inbox and count it. Takes only the
+    /// entry's own leaf lock, so a publisher holding `opts` never reaches for
+    /// the registry.
+    #[cfg(any(mio_supported, test))]
+    pub(crate) fn queue_for(
+        self: &Arc<Self>,
+        recipient: crate::process::ProcessId,
+        message: crate::message::MessageFragment,
+    ) -> crate::message::MessageFragment {
+        let mut queued = self.queued.lock();
+        match queued.iter_mut().find(|(pid, _)| *pid == recipient) {
+            Some((_, count)) => *count += 1,
+            None => queued.push((recipient, 1)),
+        }
+        drop(queued);
+        crate::message::MessageFragment::SocketMessage {
+            message: Box::new(message),
+            queued: QueuedMessage { entry: Arc::clone(self), recipient },
+        }
+    }
+
+    /// Whether a message of this socket is still queued for `recipient`.
+    #[cfg(any(mio_supported, test))]
+    pub(crate) fn has_queued_for(&self, recipient: crate::process::ProcessId) -> bool {
+        self.queued.lock().iter().any(|(pid, _)| *pid == recipient)
+    }
 }
 
 // ── Slab-backed registry ─────────────────────────────────────────────
@@ -1539,6 +1556,28 @@ pub(crate) fn isolate_socket_test(test: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// A queued message counts for its recipient alone and only while the
+    /// fragment lives: a former owner's backlog does not hold back the new
+    /// owner's reads, and an inbox dropped with its process releases the count.
+    #[test]
+    fn a_queued_message_counts_for_its_recipient_until_the_fragment_is_dropped() {
+        use crate::process::ProcessId;
+        let entry = SocketEntry::new(Socket::Stream(std::sync::Arc::new(
+            mio::net::TcpStream::from_std({
+                let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+                let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+                stream.set_nonblocking(true).unwrap();
+                stream
+            }),
+        )));
+        let (former, current) = (ProcessId::new(1), ProcessId::new(2));
+        let fragment = entry.queue_for(former, crate::message::MessageFragment::Immediate(crate::message::ImmediateTerm::new(crate::term::ErlTerm::small_int(1))));
+        assert!(entry.has_queued_for(former));
+        assert!(!entry.has_queued_for(current), "the new owner is not behind the former owner's backlog");
+        drop(fragment);
+        assert!(!entry.has_queued_for(former), "a dropped inbox releases its count");
+    }
+
     use super::*;
 
     #[test]

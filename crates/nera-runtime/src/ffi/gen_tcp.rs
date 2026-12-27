@@ -57,26 +57,32 @@ fn spawn_active_reader(handle: crate::socket::SocketHandle, dest_pid: crate::pro
 /// Queue an active-mode message in a process's inbox, from any thread. The
 /// process may be the caller: the message then waits behind everything already
 /// queued for it, which is what keeps counted data, its `tcp_passive` and later
-/// reads in wire order.
-pub(crate) fn deliver_fragment(
+/// reads in wire order. A Unix reactor target counts the message on `entry`
+/// until its recipient receives it.
+fn push_active_fragment(
+    entry: Option<&std::sync::Arc<crate::socket::SocketEntry>>,
     handle: crate::socket::SocketHandle,
     dest_pid: crate::process::ProcessId,
     message: crate::socket::tcp::ActiveMessage<'_>,
 ) {
     let Some(sched) = crate::scheduler::global_scheduler() else { return };
-    let Some(entry) = sched.process_table.get(&dest_pid).map(|r| r.clone()) else { return };
+    let Some(dest) = sched.process_table.get(&dest_pid).map(|r| r.clone()) else { return };
     let mut heap = crate::heap::FragmentHeap::new();
     let term = message.into_term(handle, &mut heap);
     // The tuple and its bytes are owned entirely by this fragment.
     let fragment = unsafe { crate::message::MessageFragment::from_owned_heap(heap, term) };
-
     #[cfg(mio_supported)]
-    let fragment = crate::socket::queue_socket_message(handle, fragment);
-    entry.inbox.push(fragment);
+    let fragment = match entry {
+        Some(entry) => entry.queue_for(dest_pid, fragment),
+        None => fragment,
+    };
+    #[cfg(not(mio_supported))]
+    let _ = entry;
+    dest.inbox.push(fragment);
     // The worker cancels the receive timer; see nera_rt_send_message.
-    if entry.try_wake() {
+    if dest.try_wake() {
         sched.runnable_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        sched.injector.push(entry);
+        sched.injector.push(dest);
         for t in sched.worker_threads.iter() {
             if let Some(t) = t.get() {
                 t.unpark();
@@ -84,6 +90,29 @@ pub(crate) fn deliver_fragment(
             }
         }
     }
+}
+
+/// For callers without a socket entry in hand: the blocking backends, which
+/// keep no queued count.
+#[cfg(not(mio_supported))]
+pub(crate) fn deliver_fragment(
+    handle: crate::socket::SocketHandle,
+    dest_pid: crate::process::ProcessId,
+    message: crate::socket::tcp::ActiveMessage<'_>,
+) {
+    push_active_fragment(None, handle, dest_pid, message);
+}
+
+/// `entry` is the socket's own entry, which the caller already holds: looking
+/// it up here would take the registry while the caller may hold the option lock.
+#[cfg(mio_supported)]
+pub(crate) fn deliver_fragment_for(
+    entry: &std::sync::Arc<crate::socket::SocketEntry>,
+    handle: crate::socket::SocketHandle,
+    dest_pid: crate::process::ProcessId,
+    message: crate::socket::tcp::ActiveMessage<'_>,
+) {
+    push_active_fragment(Some(entry), handle, dest_pid, message);
 }
 
 
@@ -733,6 +762,11 @@ pub unsafe extern "C" fn nera_rt_inet_setopts(
     apply_socket_options(ctx, handle, &active, packet, &kernel)
 }
 
+/// Exposures of the caller's inbox after the first, each draining what the
+/// previous one's readiness turns queued behind earlier messages.
+#[cfg(mio_supported)]
+const EXPOSURE_PASSES: usize = 4;
+
 #[cfg(not(windows))]
 enum OptionsFailure {
     Invalid,
@@ -794,7 +828,7 @@ unsafe fn apply_socket_options(
         // ownership transfer and with the reads that follow.
         if let Some(owner) = owner {
             for _ in 0..notices {
-                deliver_fragment(handle, owner, crate::socket::tcp::ActiveMessage::Passive);
+                deliver_fragment_for(&entry, handle, owner, crate::socket::tcp::ActiveMessage::Passive);
             }
         }
         let deregister = activating && mode == ActiveMode::Passive && std::mem::take(&mut opts.reactor_registered);
@@ -821,39 +855,54 @@ unsafe fn apply_socket_options(
             use crate::socket::mio_read::{read_active, ReadTurn};
             // A one-shot message the inline read writes straight to the mailbox
             // must follow everything already queued for the caller: counted
-            // data and `tcp_passive` from earlier calls, from readiness turns
-            // since, and from this call's own notices. The new mode is already
-            // committed, so the readiness turns that run here read under it
-            // (a demotion reads nothing). The turn takes the gate, so it is
-            // released around the exposure.
-            if mode != ActiveMode::Counted && !ctx.is_null() && controlling_pid == self_pid {
+            // data and `tcp_passive` from earlier calls and from this call's
+            // own notices, and the lines a queued readiness notification reads
+            // when it runs. The new mode is already committed, so those turns
+            // read under it (a demotion reads nothing). They take the gate, so
+            // it is released around the exposure and the live state read again
+            // once it is held. A notification that runs queues its message
+            // behind what is still queued, so the exposure repeats until
+            // nothing of this socket waits for the caller.
+            if matches!(mode, ActiveMode::Once | ActiveMode::Active) && !ctx.is_null() && controlling_pid == self_pid {
                 drop(gate.take());
                 if let Some(me) = crate::scheduler::global_scheduler().and_then(|sched| sched.process_table.get(&self_pid).map(|e| e.clone())) {
                     super::process::expose_current_inbox(ctx, &me);
+                    for _ in 0..EXPOSURE_PASSES {
+                        if !entry.has_queued_for(self_pid) {
+                            break;
+                        }
+                        super::process::expose_current_inbox(ctx, &me);
+                    }
                 }
                 gate = Some(entry.active_gate.lock());
             }
-            // Only a count routes to the owner; `once` and `true` keep
-            // answering the process that called `setopts`.
-            let to_owner = mode == ActiveMode::Counted;
-            let settled = read_active(handle, ReadTurn::Inline, |route, message| {
-                if matches!(message, crate::socket::tcp::ActiveMessage::Data(_)) {
-                    crate::reactor::COUNTER_SETOPTS_FASTPATH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
-                if to_owner || matches!(message, crate::socket::tcp::ActiveMessage::Passive) {
-                    deliver_fragment(handle, route.owner, message);
-                } else if controlling_pid == self_pid && crate::socket::has_queued_socket_messages(handle) {
-                    // The exposure above drained what was queued; a message
-                    // that still waits arrived since, and this one follows it.
-                    deliver_fragment(handle, self_pid, message);
-                } else {
-                    deliver_active_inline(ctx, handle, message);
-                }
-            });
-            if settled.active {
-                crate::socket::mark_reactor_registered(handle, true);
-                if let Some(reactor) = crate::reactor::global_reactor() {
-                    reactor.send_command(crate::reactor::ReactorCommand::RegisterActive { stream_handle: handle, controlling_pid });
+            // Another process may have changed the mode or the owner while the
+            // gate was open: read and register under what is live now.
+            let Some((live_mode, live_owner)) = crate::socket::with_entry_opts(handle, |opts| (opts.active, opts.controlling_pid)) else {
+                return ErlTerm::atom(ATOM_OK).0;
+            };
+            if live_mode != ActiveMode::Passive {
+                let settled = read_active(handle, ReadTurn::Inline, |route, message| {
+                    if matches!(message, crate::socket::tcp::ActiveMessage::Data(_)) {
+                        crate::reactor::COUNTER_SETOPTS_FASTPATH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    // A count routes to the owner; `once` and `true` keep
+                    // answering the process that called `setopts`.
+                    if route.counted || matches!(message, crate::socket::tcp::ActiveMessage::Passive) {
+                        deliver_fragment_for(&entry, handle, route.owner, message);
+                    } else if entry.has_queued_for(self_pid) {
+                        // An earlier message of this socket still waits for the
+                        // caller, so this one follows it.
+                        deliver_fragment_for(&entry, handle, self_pid, message);
+                    } else {
+                        deliver_active_inline(ctx, handle, message);
+                    }
+                });
+                if settled.active {
+                    crate::socket::mark_reactor_registered(handle, true);
+                    if let Some(reactor) = crate::reactor::global_reactor() {
+                        reactor.send_command(crate::reactor::ReactorCommand::RegisterActive { stream_handle: handle, controlling_pid: live_owner });
+                    }
                 }
             }
         }
