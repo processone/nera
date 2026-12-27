@@ -645,7 +645,7 @@ impl IoReactor {
         let active_to_remove: Vec<(Token, crate::socket::SocketHandle)> = self
             .active_regs
             .iter()
-            .filter(|(_, reg)| reg.controlling_pid == pid)
+            .filter(|(_, reg)| crate::socket::live_owner(reg.stream_handle).unwrap_or(reg.controlling_pid) == pid)
             .map(|(&tok, reg)| (tok, reg.stream_handle))
             .collect();
         for (tok, handle) in active_to_remove {
@@ -685,12 +685,13 @@ impl IoReactor {
                 return;
             }
 
-            // ── {active, once} or {active, true}: dispatch to worker ──
+            // ── {active, once}, {active, true} or {active, N}: dispatch to worker ──
             // The worker thread performs the actual socket read and delivers
-            // the {tcp, Socket, Data} message.  For {active, once} the
-            // worker sets active=0 after reading and does NOT re-arm
-            // (RearmActive is skipped when active drops to 0).  For
-            // {active, true} the worker re-arms after each read batch.
+            // the {tcp, Socket, Data} message.  For {active, once}, or a count
+            // that ran out, the worker leaves the socket passive and does NOT
+            // re-arm (RearmActive is skipped when it is passive).  For
+            // {active, true} or a count still above zero it re-arms after each
+            // read batch.
             //
             // Skip dispatch if the worker is still reading from a
             // previous notification.  Re-arm the edge so the event
@@ -709,7 +710,13 @@ impl IoReactor {
                 stream_handle: reg.stream_handle,
                 in_flight: Arc::clone(&reg.in_flight),
             };
-            self.deliver_fragment(reg.controlling_pid, fragment);
+            // A count follows the live owner across controlling_process/2; the
+            // legacy modes keep the process that registered the socket.
+            let target = match (active_mode, crate::socket::live_owner(reg.stream_handle)) {
+                (ActiveMode::Counted, Some(owner)) if owner.get() != 0 => owner,
+                _ => reg.controlling_pid,
+            };
+            self.deliver_fragment(target, fragment);
             COUNTER_ACTIVE_READS_DONE.fetch_add(1, Ordering::Relaxed);
             return;
         }
@@ -788,6 +795,15 @@ impl IoReactor {
     ) {
         PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
         self.deregister_fd(handle);
+        // Parking this operation replaced the socket's read registration. A
+        // socket still counting would otherwise never see its credits' data.
+        let resume = crate::socket::with_entry_opts(handle, |opts| {
+            (opts.active != ActiveMode::Passive).then_some(opts.controlling_pid)
+        })
+        .flatten();
+        if let Some(owner) = resume {
+            self.handle_register_active(handle, owner);
+        }
         wake_process_with_result(pid, crate::socket::report_local_close(handle, result));
     }
 

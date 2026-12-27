@@ -574,10 +574,8 @@ pub fn get_opts(handle: SocketHandle) -> Option<SocketOpts> {
     Some(opts)
 }
 
-/// Set the active mode flag locally without sending any reactor command.
-///
-/// Used on the fast path when `{active, once}` completed inline — the
-/// reactor was never involved, so there is nothing to deregister.
+/// Set the active mode flag locally without sending any reactor command, for
+/// a socket the reactor never registered, so there is nothing to deregister.
 pub fn set_active_local(handle: SocketHandle, active: ActiveMode) {
     with_entry_opts(handle, |opts| {
         opts.active = active;
@@ -597,7 +595,8 @@ pub fn mark_reactor_registered(handle: SocketHandle, registered: bool) {
 pub(crate) struct ActiveState {
     pub mode: ActiveMode,
     pub count: u16,
-    pub notice: bool,
+    /// Passive notices owed on the way, one per entry that ran the count out.
+    pub notices: u32,
 }
 
 /// Work out what a list of `{active, X}` options does to a socket in `mode`
@@ -615,16 +614,16 @@ pub(crate) struct ActiveState {
 /// stays `true`. A list of only `true`, `once` and `false` keeps this runtime's
 /// earlier rule that the last one wins.
 pub(crate) fn resolve_active(mode: ActiveMode, count: u16, requests: &[ActiveRequest]) -> Result<ActiveState, ()> {
-    let mut state = ActiveState { mode, count, notice: false };
+    let mut state = ActiveState { mode, count, notices: 0 };
     if !requests.iter().any(|request| matches!(request, ActiveRequest::Count(_))) {
         if let Some(ActiveRequest::Mode(mode)) = requests.last() {
-            state = ActiveState { mode: *mode, count: 0, notice: false };
+            state = ActiveState { mode: *mode, count: 0, notices: 0 };
         }
         return Ok(state);
     }
     for request in requests.iter().rev() {
         let next = match *request {
-            ActiveRequest::Mode(mode) => ActiveState { mode, count: 0, notice: false },
+            ActiveRequest::Mode(mode) => ActiveState { mode, count: 0, notices: 0 },
             ActiveRequest::Count(n) => {
                 // Bound the addend before adding: a boxed integer arrives as i64::MAX.
                 if !ACTIVE_COUNT_RANGE.contains(&n) {
@@ -636,28 +635,22 @@ pub(crate) fn resolve_active(mode: ActiveMode, count: u16, requests: &[ActiveReq
                     return Err(());
                 }
                 match u16::try_from(sum) {
-                    Ok(count) if count > 0 => ActiveState { mode: ActiveMode::Counted, count, notice: false },
-                    _ => ActiveState { mode: ActiveMode::Passive, count: 0, notice: true },
+                    Ok(count) if count > 0 => ActiveState { mode: ActiveMode::Counted, count, notices: 0 },
+                    _ => ActiveState { mode: ActiveMode::Passive, count: 0, notices: 1 },
                 }
             }
         };
-        state = ActiveState { notice: state.notice || next.notice, ..next };
+        state = ActiveState { notices: state.notices + next.notices, ..next };
     }
     Ok(state)
 }
 
-/// The mode and count of a socket, without copying its buffers.
-#[cfg(not(windows))]
-pub(crate) fn current_active(handle: SocketHandle) -> Option<(ActiveMode, u16)> {
-    with_entry_opts(handle, |opts| (opts.active, opts.active_count))
-}
-
 /// Apply requests to a socket's live count under its option lock, so a
 /// concurrent top-up or a read charging credits never works from a stale copy.
-pub(crate) fn apply_active(opts: &mut SocketOpts, requests: &[ActiveRequest]) -> Result<bool, ()> {
+pub(crate) fn apply_active(opts: &mut SocketOpts, requests: &[ActiveRequest]) -> Result<u32, ()> {
     let state = resolve_active(opts.active, opts.active_count, requests)?;
     publish_active(opts, state);
-    Ok(state.notice)
+    Ok(state.notices)
 }
 
 pub(crate) fn publish_active(opts: &mut SocketOpts, state: ActiveState) {
@@ -704,8 +697,8 @@ pub(crate) fn update_options(
     packet: Option<PacketMode>,
     active: &[ActiveRequest],
     normalize_passive: bool,
-) -> Result<bool, ()> {
-    let notice = apply_active(opts, active)?;
+) -> Result<u32, ()> {
+    let notices = apply_active(opts, active)?;
     if let Some(packet) = packet {
         opts.packet = packet;
     }
@@ -714,7 +707,7 @@ pub(crate) fn update_options(
     {
         requeue_line_buffer(opts);
     }
-    Ok(notice)
+    Ok(notices)
 }
 
 pub(crate) fn ensure_owner(opts: &mut SocketOpts, caller: crate::process::ProcessId) -> crate::process::ProcessId {
@@ -736,6 +729,12 @@ pub fn set_line_buffer(handle: SocketHandle, data: Vec<u8>) {
     with_entry_opts(handle, |opts| {
         opts.line_buffer = data;
     });
+}
+
+/// The process that owns a socket now, whatever it was when a read was queued.
+#[cfg(mio_supported)]
+pub(crate) fn live_owner(handle: SocketHandle) -> Option<crate::process::ProcessId> {
+    with_entry_opts(handle, |opts| opts.controlling_pid)
 }
 
 /// Set the controlling process PID for a socket.
@@ -1096,6 +1095,19 @@ pub(crate) fn read_active_raw_once(handle: SocketHandle) -> io::Result<Vec<u8>> 
     }
 }
 
+/// Block until a fallback stream has bytes to read, without consuming any.
+/// Bytes a receive gave back count as readable. A peek error or a nonblocking
+/// stream returns at once and the read that follows reports it.
+#[cfg(not(any(mio_supported, windows)))]
+pub(crate) fn wait_readable_std(handle: SocketHandle) {
+    if with_entry_opts(handle, |opts| !opts.recv_buffer.lock().is_empty()).unwrap_or(false) {
+        return;
+    }
+    if let Ok(stream) = get_stream(handle) {
+        let _ = stream.peek(&mut [0u8; 1]);
+    }
+}
+
 /// Read from a stream socket up to and including the next newline (`\n`).
 /// Keep the line terminator and discard an unterminated tail at EOF, as
 /// BEAM does. Safety limit: stops after 300,000 bytes to prevent unbounded
@@ -1386,6 +1398,13 @@ fn apply_option(sock: &socket2::SockRef<'_>, option: KernelOption, value: i64) -
 /// socket, stopping at the first the system refuses.
 pub fn set_kernel_options(handle: SocketHandle, options: &[(KernelOption, i64)]) -> io::Result<()> {
     let entry = get_entry(handle).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    set_entry_kernel_options(&entry, options)
+}
+
+/// Apply kernel options to an entry the caller already holds. A caller that
+/// holds `entry.opts` must use this, not the handle form: that form takes the
+/// registry lock, which `remove_all_for_pid` holds while it waits for `opts`.
+pub(crate) fn set_entry_kernel_options(entry: &SocketEntry, options: &[(KernelOption, i64)]) -> io::Result<()> {
     let sock: socket2::SockRef<'_> = match &entry.socket {
         Socket::Stream(s) => socket2::SockRef::from(&**s),
         Socket::Listener(l) => socket2::SockRef::from(&**l),
@@ -1538,7 +1557,7 @@ mod tests {
             (counting(3), ActiveRequest::Mode(Active), Ok((Active, 0, false))),
         ];
         for ((mode, count), request, expected) in cases {
-            let got = resolve_active(mode, count, &[request]).map(|state| (state.mode, state.count, state.notice));
+            let got = resolve_active(mode, count, &[request]).map(|state| (state.mode, state.count, state.notices > 0));
             assert_eq!(got, expected, "{mode:?} {count} then {request:?}");
         }
     }
@@ -1567,9 +1586,19 @@ mod tests {
             (vec![mode(Once), mode(Active)], Ok((Active, 0, false))),
         ];
         for (requests, expected) in cases {
-            let got = resolve_active(Passive, 0, &requests).map(|state| (state.mode, state.count, state.notice));
+            let got = resolve_active(Passive, 0, &requests).map(|state| (state.mode, state.count, state.notices > 0));
             assert_eq!(got, expected, "{requests:?}");
         }
+    }
+
+    /// OTP 29 sends one `{tcp_passive, S}` for each entry that runs a count out.
+    #[test]
+    fn every_list_entry_that_runs_out_owes_its_own_notice() {
+        let zero = ActiveRequest::Count(0);
+        let state = resolve_active(ActiveMode::Passive, 0, &[zero, zero]).unwrap();
+        assert_eq!((state.mode, state.count, state.notices), (ActiveMode::Passive, 0, 2));
+        let state = resolve_active(ActiveMode::Passive, 0, &[ActiveRequest::Count(2), ActiveRequest::Count(-2)]).unwrap();
+        assert_eq!((state.mode, state.count, state.notices), (ActiveMode::Counted, 2, 1));
     }
 
     /// A boxed integer reaches the resolver as `i64::MAX`; with credits already

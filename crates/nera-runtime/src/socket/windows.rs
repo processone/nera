@@ -198,15 +198,16 @@ pub(crate) fn set_options(
             drop(opts);
             return super::set_kernel_options(handle, kernel);
         }
-        // Check the count against the live socket and apply the kernel options
-        // before committing, so a refused request changes nothing.
+        // The count is checked against the live socket before any kernel option
+        // changes, so a refused count changes nothing. A kernel failure after an
+        // earlier option succeeded leaves that option applied.
         super::resolve_active(opts.active, opts.active_count, active)
             .map_err(|()| io::Error::from(io::ErrorKind::InvalidInput))?;
-        super::set_kernel_options(handle, kernel)?;
+        super::set_entry_kernel_options(&entry, kernel)?;
         super::ensure_owner(&mut opts, pid);
-        let notice = super::update_options(&mut opts, packet, active, true)
+        let notices = super::update_options(&mut opts, packet, active, true)
             .map_err(|()| io::Error::from(io::ErrorKind::InvalidInput))?;
-        if notice {
+        for _ in 0..notices {
             deliver(opts.controlling_pid, Arrival::Passive);
         }
         if opts.active == ActiveMode::Passive {

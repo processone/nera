@@ -717,10 +717,27 @@ fn handle_active_read_on_worker(
         return;
     };
     // A setopts transition and its inline read, or another read, finish first.
-    let gate = entry.active_gate.lock();
+    let mut gate = Some(entry.active_gate.lock());
+    // Counted data and its tcp_passive go through the live owner's inbox, which
+    // keeps them behind anything already queued for it, wherever this readiness
+    // was queued. The legacy modes answer the process that registered them.
+    let counted_owner = crate::socket::with_entry_opts(stream_handle, |opts| {
+        (opts.active == crate::socket::ActiveMode::Counted).then_some(opts.controlling_pid)
+    })
+    .flatten();
+    // Only a count needs its reads ordered with top-ups. The legacy modes read
+    // until the peer pauses, and holding the gate that long would keep a
+    // setopts waiting on the peer.
+    if counted_owner.is_none() {
+        gate = None;
+    }
     let settled = read_active(stream_handle, ReadTurn::Worker { bounded: proc.bounded }, |message| {
-        let term = message.into_term(stream_handle, proc.heap);
-        proc.mailbox.send(term);
+        if let Some(owner) = counted_owner {
+            crate::ffi::deliver_fragment(stream_handle, owner, message);
+        } else {
+            let term = message.into_term(stream_handle, proc.heap);
+            proc.mailbox.send(term);
+        }
     });
     drop(gate);
     if settled.delivery == Delivery::Unavailable {

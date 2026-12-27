@@ -18,8 +18,9 @@ test() ->
     ok = gen_tcp:close(L2),
 
     %% With no {port, _} option the argument still decides.
-    {ok, L3} = gen_tcp:listen(Q, [{ip, {127,0,0,1}}]),
-    {ok, Q} = inet:port(L3),
+    R = free_port(),
+    {ok, L3} = gen_tcp:listen(R, [{ip, {127,0,0,1}}]),
+    {ok, R} = inet:port(L3),
     ok = gen_tcp:close(L3),
 
     %% Only the winning port has to be in range; the argument must be an integer.
@@ -27,13 +28,15 @@ test() ->
     {ok, L5} = gen_tcp:listen(99999, [{ip, {127,0,0,1}}, {port, Free}]),
     {ok, Free} = inet:port(L5),
     ok = gen_tcp:close(L5),
-    {ok, L6} = gen_tcp:listen(Free, [{ip, {127,0,0,1}}, {port, 99999}, {port, Free}]),
+    Free6 = free_port(),
+    {ok, L6} = gen_tcp:listen(Free6, [{ip, {127,0,0,1}}, {port, 99999}, {port, Free6}]),
     ok = gen_tcp:close(L6),
     ok = bad(Free, [{ip, {127,0,0,1}}, {port, Free}, {port, 99999}]),
     ok = bad(99999, [{ip, {127,0,0,1}}]),
     %% A boxed integer argument is an integer: the valid option wins, and
     %% without one the argument is out of range.
-    {ok, L7} = gen_tcp:listen(1 bsl 80, [{ip, {127,0,0,1}}, {port, Free}]),
+    Free7 = free_port(),
+    {ok, L7} = gen_tcp:listen(1 bsl 80, [{ip, {127,0,0,1}}, {port, Free7}]),
     ok = gen_tcp:close(L7),
     ok = bad(1 bsl 80, [{ip, {127,0,0,1}}]),
     ok = bad(not_a_port, [{ip, {127,0,0,1}}, {port, Free}]),
@@ -45,10 +48,13 @@ test() ->
     ok = gen_tcp:close(L4),
     io:format("tcp_listen_port_option_ok~n").
 
+%% A UDP socket held open names a number no TCP listener of this program
+%% uses. Closing a TCP listener releases its port later than the call
+%% returns, so a closed listener's port is not free to bind at once.
 free_port() ->
-    {ok, L} = gen_tcp:listen(0, [{ip, {127,0,0,1}}]),
-    {ok, P} = inet:port(L),
-    ok = gen_tcp:close(L),
+    {ok, U} = gen_udp:open(0, []),
+    {ok, {_, P}} = inet:sockname(U),
+    put({held, P}, U),
     P.
 
 connects(P) ->
