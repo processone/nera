@@ -32,6 +32,20 @@ PR3 = [
     "editors/jetbrains-nera/build.gradle.kts",
     "editors/vscode-nera/package.json",
 ]
+# "fix(build): pin the program compile date with SOURCE_DATE_EPOCH": compiler only.
+COMPILE_DATE_FIX = [
+    "CHANGELOG.md",
+    "crates/nera/src/main.rs",
+    "crates/nera/tests/parallel_build.rs",
+    "docs/USAGE.md",
+]
+# The change that restored the non-Mio TCP fallback build, after it had stopped
+# compiling while every CI job passed.
+FALLBACK_FIX = [
+    "CHANGELOG.md",
+    "crates/nera-runtime/src/socket.rs",
+]
+COMPILER_SET = {"rust", "build", "e2e", "cowlib", "thoas", "poolboy", "cross", "windows"}
 
 
 def selected(files, event="pull_request"):
@@ -64,9 +78,15 @@ class ChangeMapTest(unittest.TestCase):
         self.assertEqual(selected(["crates/nera-fmt/src/lib.rs"]), {"rust", "windows"})
 
     def test_other_crates_run_compiler_jobs(self):
-        self.assertEqual(selected(["crates/nera-runtime/src/lib.rs"]),
-                         {"rust", "build", "e2e", "cowlib", "thoas", "poolboy", "cross", "windows"})
-        self.assertEqual(selected(["Cargo.lock"]), selected(["erlang/stdlib/lists.erl"]))
+        self.assertEqual(selected(COMPILE_DATE_FIX), COMPILER_SET)
+        self.assertEqual(selected(["erlang/stdlib/lists.erl"]), COMPILER_SET)
+
+    def test_runtime_and_build_inputs_add_the_fallback_check(self):
+        # Intent: a runtime change that breaks the fallback build fails CI. No
+        # shipping build compiles the fallback, so its lint step must be selected.
+        self.assertEqual(selected(FALLBACK_FIX), COMPILER_SET | {"fallback"})
+        for path in ("crates/nera-runtime/build.rs", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml"):
+            self.assertEqual(selected([path]), COMPILER_SET | {"fallback"}, path)
 
     def test_erlang_fixture_used_by_rust_runs_windows_as_well(self):
         self.assertEqual(selected(["tests/type_spec_attrs.erl"]),
