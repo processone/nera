@@ -758,21 +758,8 @@ unsafe fn apply_socket_options(
     // count and packet are committed, with no read or top-up in between. A
     // refused count changes nothing; a kernel failure after an earlier option
     // succeeded leaves that option applied.
-    // Counted data and notices an earlier call queued for this process become
-    // visible first, so a one-shot message the inline read writes straight to
-    // the mailbox follows them and is still there for an immediate receive.
-    // This runs before the gate: exposing the inbox can run a read turn that
-    // takes it.
     #[cfg(mio_supported)]
-    if !requests.is_empty() && !ctx.is_null() {
-        if let Some(sched) = crate::scheduler::global_scheduler() {
-            if let Some(me) = sched.process_table.get(&self_pid).map(|entry| entry.clone()) {
-                super::process::expose_current_inbox(ctx, &me);
-            }
-        }
-    }
-    #[cfg(mio_supported)]
-    let _gate = entry.active_gate.lock();
+    let mut gate = Some(entry.active_gate.lock());
     // Neither Unix nor Windows has a reader that can spend a count, so an
     // integer `active` stays the no-op it was; advertising credits nobody can
     // spend would leave the socket silent and apparently active.
@@ -830,6 +817,20 @@ unsafe fn apply_socket_options(
         #[cfg(mio_supported)]
         {
             use crate::socket::mio_read::{read_active, ReadTurn};
+            // A one-shot message the inline read writes straight to the mailbox
+            // must follow everything already queued for the caller: counted
+            // data and `tcp_passive` from earlier calls, from readiness turns
+            // since, and from this call's own notices. The new mode is already
+            // committed, so the readiness turns that run here read under it
+            // (a demotion reads nothing). The turn takes the gate, so it is
+            // released around the exposure.
+            if mode != ActiveMode::Counted && !ctx.is_null() && controlling_pid == self_pid {
+                drop(gate.take());
+                if let Some(me) = crate::scheduler::global_scheduler().and_then(|sched| sched.process_table.get(&self_pid).map(|e| e.clone())) {
+                    super::process::expose_current_inbox(ctx, &me);
+                }
+                gate = Some(entry.active_gate.lock());
+            }
             // Only a count routes to the owner; `once` and `true` keep
             // answering the process that called `setopts`.
             let to_owner = mode == ActiveMode::Counted;
@@ -854,6 +855,8 @@ unsafe fn apply_socket_options(
         spawn_active_reader(handle, controlling_pid, mode, packet_mode);
     }
     let _ = packet_mode;
+    #[cfg(mio_supported)]
+    drop(gate);
 
     ErlTerm::atom(ATOM_OK).0
 }

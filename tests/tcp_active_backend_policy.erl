@@ -15,6 +15,7 @@ mio() ->
     %% answers the same process, must not overtake them (OTP 29 order).
     ok = with_pair(fun inline_once_follows_a_count_in_order/2),
     ok = with_pair(fun inline_once_is_visible_to_an_immediate_receive/2),
+    ok = with_pair(fun inline_once_follows_notices_of_its_own_option_list/2),
     check(caller, previous_owner, whole_line, mio).
 winsock() -> check(previous_owner, caller, retained_error, winsock).
 fallback() -> check(previous_owner, previous_owner, prefix, fallback).
@@ -42,6 +43,15 @@ inline_once_is_visible_to_an_immediate_receive(Socket, Peer) ->
     timer:sleep(100),
     ok = inet:setopts(Socket, [{active, once}]),
     receive {tcp, Socket, <<"r\n">>} -> ok after 0 -> erlang:error(inline_line_not_visible) end.
+
+%% One option list queues a notice and a one-shot read; the line stays
+%% unread by the earlier mode, so the notice must not be overtaken.
+inline_once_follows_notices_of_its_own_option_list(Socket, Peer) ->
+    ok = gen_tcp:send(Peer, <<"m\n">>),
+    {error, timeout} = gen_tcp:recv(Socket, 3, 200),
+    ok = inet:setopts(Socket, [{active, once}, {active, 0}]),
+    [{tcp_passive, Socket}, {tcp, Socket, <<"m\n">>}] = collect(),
+    ok.
 
 collect() ->
     receive M -> [M | collect()] after 200 -> [] end.
