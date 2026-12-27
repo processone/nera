@@ -91,22 +91,24 @@ sys.stdin.read()
 """
 
     def test_a_process_that_writes_64_mib_and_spins_reads_that_memory_and_cpu(self):
+        # The harness holds every echo of the runs so far while it starts the next service. On a GitHub-hosted
+        # Linux runner, os.wait4 reported that memory as the service's peak: up to 701 MiB for a sampled 180 MiB.
+        ballast = bytes(range(256)) * (256 * 4096)  # 256 MiB, held while the child starts
         child = subprocess.Popen([sys.executable, "-c", self.CHILD], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  text=True)
         try:
             used = float(child.stdout.readline())
             reading = perf.process_reading(child.pid)
         finally:
+            status, _, peak_kb = perf.reap(child)
             child.stdin.close()
-            _, status, usage = os.wait4(child.pid, 0)
-            child.returncode = os.waitstatus_to_exitcode(status)
             child.stdout.close()
-        self.assertEqual(child.returncode, 0)
+        self.assertEqual(status, -signal.SIGKILL)
         self.assertGreaterEqual(reading["rss_kb"], 64 * 1024)
-        self.assertLess(reading["rss_kb"], 1024 * 1024)
+        self.assertLess(reading["rss_kb"], 192 * 1024)
         self.assertAlmostEqual(reading["cpu_s"], used, delta=0.05)
-        self.assertGreaterEqual(perf.peak_rss_kb(usage), 64 * 1024)
-        self.assertLess(perf.peak_rss_kb(usage), 1024 * 1024)
+        self.assertGreaterEqual(peak_kb, 64 * 1024)
+        self.assertLess(peak_kb, 192 * 1024)
 
 
 @unittest.skipUnless(shutil.which("erl") and shutil.which("erlc"), "needs Erlang/OTP")

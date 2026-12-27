@@ -231,7 +231,7 @@ def erl_command(variant, schedulers):
 
 
 def check_otp(work, env, schedulers, expected=EXPECTED_OTP):
-    """The OTP version, ERTS version and TCP backend of `erl`; any other than `expected` fails unless it is None."""
+    """The OTP version, ERTS version and TCP backend of `erl`; one other than `expected` fails, and None takes any."""
     otp = subprocess.check_output(erl_command(work, schedulers) + ["-eval", """
         Root = code:root_dir(),
         Release = erlang:system_info(otp_release),

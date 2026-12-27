@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Gate 3 measurements of the echo example on BEAM and Nera under ordinary load and bursts; see echo_gate.md.
 
-    check_echo_perf.py run --native ARTIFACT --source SOURCE --out DIR [--expect-native-sha256 SHA]
+    check_echo_perf.py run --native ARTIFACT --source SOURCE --expect-native-sha256 SHA --out DIR
     check_echo_perf.py run --nera COMPILER --out DIR --rehearsal
 
 Each run starts one engine's service fresh and drives it through a warm-up, an idle window, ordinary load
@@ -107,9 +107,25 @@ def process_reading(pid):
     return parse_ps(subprocess.check_output(["ps", "-o", "rss=,time=", "-p", str(pid)], text=True))
 
 
-def peak_rss_kb(usage):
-    """The lifetime peak resident memory in `os.wait4` usage; macOS reports bytes and Linux KiB."""
-    return usage.ru_maxrss // 1024 if sys.platform == "darwin" else usage.ru_maxrss
+def reap(proc):
+    """Kill a child process and reap it; return its exit status, resource usage and peak resident KiB.
+
+    On Linux the peak is the kernel's high-water mark, read before the kill, or None if the child had already
+    exited. The peak `os.wait4` reports there also counts the harness's own memory: the child starts as a
+    copy of the harness, and exec keeps that copy's peak. On macOS `os.wait4` reports the child's own peak,
+    in bytes.
+    """
+    peak_kb = None
+    if sys.platform == "linux":
+        with contextlib.suppress(OSError, KeyError):
+            peak_kb = proc_status(proc.pid)["peak_rss_kb"]
+    with contextlib.suppress(ProcessLookupError):
+        proc.kill()
+    _, status, usage = os.wait4(proc.pid, 0)
+    proc.returncode = os.waitstatus_to_exitcode(status)
+    if sys.platform != "linux":
+        peak_kb = usage.ru_maxrss // 1024
+    return proc.returncode, usage, peak_kb
 
 
 class Sampler(threading.Thread):
@@ -535,14 +551,11 @@ class PipedService:
         self.ready.set()
 
     def stop(self):
-        """Kill the service and reap it; return its exit status and resource usage."""
-        with contextlib.suppress(ProcessLookupError):
-            self.proc.kill()
-        _, status, usage = os.wait4(self.proc.pid, 0)
-        self.proc.returncode = os.waitstatus_to_exitcode(status)
+        """Kill the service and reap it; return its exit status, resource usage and peak resident KiB."""
+        stopped = reap(self.proc)
         self.drain.join(timeout=5)
         self.proc.stdout.close()
-        return self.proc.returncode, usage
+        return stopped
 
 
 def idle_window(address, seconds):
@@ -600,11 +613,11 @@ def measure_run(engine, run, variant, address, args, work, env):
         record["void"].append(f"harness error: {error}"[:300])
     finally:
         sampler.stop()
-        status, usage = service.stop()
+        status, usage, peak_kb = service.stop()
     record["process"] = {"start_rss_mib": round(sampler.samples[0]["rss_kb"] / 1024, 1) if sampler.samples else None,
-                     "peak_rss_mib": round(peak_rss_kb(usage) / 1024, 1),
-                     "cpu_s": round(usage.ru_utime + usage.ru_stime, 2),
-                     "seconds": round(time.monotonic() - started, 1)}
+                         "peak_rss_mib": round(peak_kb / 1024, 1) if peak_kb is not None else None,
+                         "cpu_s": round(usage.ru_utime + usage.ru_stime, 2),
+                         "seconds": round(time.monotonic() - started, 1)}
     record["counters"] = counters
     record["service_output"] = {"lines": service.lines, "unusual": service.unusual}
     record["void"] += void_reasons(counters, status, burst_connections)
@@ -720,11 +733,14 @@ def report(summary, records):
 
 def run_command(args):
     if args.native and sys.platform != "linux":
-        raise SystemExit("--native takes the Linux artifact; a rehearsal elsewhere builds a loopback-only copy with --nera")
+        raise SystemExit("--native takes the Linux artifact; elsewhere a rehearsal builds a loopback-only copy "
+                         "with --nera")
     if not args.rehearsal:
         require((platform.system(), platform.machine()) == ("Linux", "x86_64"),
                 "a qualifying run needs Linux x86-64; pass --rehearsal to rehearse elsewhere")
-        require(args.native is not None, "a qualifying run measures the exact Gate 2 artifact: pass --native and --source")
+        require(args.native is not None and args.expect_native_sha256 is not None,
+                "a qualifying run measures the exact Gate 2 artifact: pass --native, --source and "
+                "--expect-native-sha256")
     if sys.platform != "linux":
         require(sys.platform == "darwin", "runs on Linux, or on macOS as a rehearsal")
         measure(args)
