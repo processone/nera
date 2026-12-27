@@ -501,6 +501,33 @@ mod tests {
         assert_eq!(reader.refc_binary_count(), 0);
     }
 
+    /// A handle stored as a persistent_term value outlives its first heap, stays
+    /// usable through every read, and is released by the erase and the last read.
+    #[test]
+    fn a_persistent_term_value_keeps_the_state_until_it_is_erased() {
+        let key = ErlTerm::atom(crate::atom_table::global_atom_table().intern("crypto_state_pt_value"));
+        let mut heap = crate::heap::ProcessHeap::new();
+        let (value, weak) = handle(&mut heap);
+        // SAFETY: key and value are live terms on `heap`.
+        unsafe { crate::persistent_term::persistent_term_put(key, value) };
+        drop(heap);
+        assert!(weak.upgrade().is_some(), "the stored value holds the handle");
+
+        let mut reader = crate::heap::ProcessHeap::new();
+        // SAFETY: the key is an atom and `reader` is live.
+        let got = unsafe { crate::persistent_term::persistent_term_get(key, &mut reader) }.unwrap();
+        // SAFETY: the reader heap owns the copied descriptor.
+        let state = unsafe { owned_from_term::<CryptoState>(got) }.unwrap();
+        assert_eq!(state.update(&PLAIN).unwrap(), CTR_CIPHER, "the stored state is usable");
+        drop(state);
+
+        // SAFETY: the key is an atom.
+        assert!(unsafe { crate::persistent_term::persistent_term_erase(key) });
+        assert!(weak.upgrade().is_some(), "the reader's copy still holds the handle");
+        drop(reader);
+        assert!(weak.upgrade().is_none(), "the erase and the last read released the state");
+    }
+
     /// A persistent_term key names a handle by its id, and ids are never
     /// reused, so a handle created after the first one's release cannot read
     /// its entry.

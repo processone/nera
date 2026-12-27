@@ -62,7 +62,7 @@ native_error(aead, Desc) ->
     bad("aead.c", 100, Desc);
 native_error(Op, Desc) when Op =:= generate; Op =:= from_private ->
     bad("ec.c", 391, Desc);
-native_error(dh, "Can't do peer fromdata") ->
+native_error(Op, "Can't do peer fromdata") when Op =:= dh; Op =:= dh_peer ->
     erlang:error({error, {"ecdh.c", 80}, "Can't do fromdata"});
 native_error(dh, Desc) ->
     erlang:error({error, {"ecdh.c", 100}, Desc});
@@ -434,8 +434,12 @@ generate_key(Type, _, _) when Type =/= rsa, Type =/= ecdh, Type =/= eddsa, Type 
 ec_key(Curve, undefined) ->
     [Pub, Priv] = native(generate, [curve_name(Curve)]),
     {Pub, Priv};
-%% Raw Ed25519 and X25519 seeds must be binaries (evp.c 271); only the NIST
-%% curves take integers and pad short scalars.
+%% Raw Ed25519 and X25519 seeds are binaries or integers, which OTP converts
+%% first; any other term fails at evp.c 271 and a wrong length at 273. Only the
+%% NIST curves pad short scalars.
+ec_key(Curve, Private) when (Curve =:= ed25519 orelse Curve =:= x25519),
+                            is_integer(Private), Private >= 0 ->
+    ec_key(Curve, binary:encode_unsigned(Private));
 ec_key(Curve, Private) when (Curve =:= ed25519 orelse Curve =:= x25519), not is_binary(Private) ->
     erlang:error({error, {"evp.c", 271}, "Can't get max size"});
 ec_key(Curve, Private) ->
@@ -501,7 +505,7 @@ nist_agreement(Name, Peer, MyPrivate) ->
     try ec_private(Name, MyPrivate, ?DH_PRIVATE) of
         Private -> native(dh, [Name, Peer, Private])
     catch error:Refused ->
-        _ = native(dh, [Name, Peer, ec_private(Name, 1, ?DH_PRIVATE)]),
+        true = native(dh_peer, [Name, Peer]),
         erlang:error(Refused)
     end.
 

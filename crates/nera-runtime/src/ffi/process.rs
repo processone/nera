@@ -702,6 +702,63 @@ mod spawn_bif_tests {
     }
 }
 
+/// A cipher handle and a monitor can carry the same payload number; only the
+/// reference kind tells them apart, so demonitor must leave the monitor alone.
+#[cfg(test)]
+mod reference_kind_tests {
+    use super::*;
+    use crate::atom_table::{ATOM_FALSE, ATOM_TRUE};
+    use crate::process::{OutgoingMonitor, ProcessId};
+
+    fn reference(heap: &mut ProcessHeap, kind: ReferenceKind, id: u64) -> ErlTerm {
+        let ptr = heap.alloc_words(REFERENCE_TOTAL_WORDS);
+        // SAFETY: ptr is a fresh allocation of a whole reference descriptor.
+        unsafe {
+            *ptr = kind.header().0;
+            *ptr.add(REFERENCE_ID_WORD_INDEX) = id;
+            ErlTerm::boxed_unchecked(ptr as *const u64)
+        }
+    }
+
+    #[test]
+    fn a_handle_with_a_monitors_id_does_not_cancel_the_monitor() {
+        let atoms = global_atom_table();
+        let mut caller_heap = ProcessHeap::new();
+        let args = caller_heap.alloc_cons(ErlTerm::small_int(1), ErlTerm::nil());
+        let entry = unsafe {
+            spawn_mfa_entry(atoms.intern("erlang"), atoms.intern("list_to_binary"), args)
+        }.expect("erlang BIFs need a child entry");
+        let mut child = unsafe { entry.into_process(ProcessId::new(1)) };
+        child.context.heap_ptr = &mut child.heap;
+        child.context.otp_ptr = &mut child.otp;
+        let monitor_id = 77;
+        let install = |child: &mut crate::process::Process| {
+            child.otp.monitors_outgoing.insert(monitor_id, OutgoingMonitor::by_pid(ProcessId::new(9)));
+        };
+        let info = child.heap.alloc_cons(ErlTerm::atom(atoms.intern("info")), ErlTerm::nil());
+        let handle = reference(&mut child.heap, ReferenceKind::Crypto, monitor_id);
+        let ordinary = reference(&mut child.heap, ReferenceKind::Ordinary, monitor_id);
+
+        install(&mut child);
+        // SAFETY: the context, heap and OTP state belong to `child`, which outlives the calls.
+        unsafe {
+            assert_eq!(nera_rt_demonitor(&mut child.context, handle.0), ErlTerm::atom(ATOM_TRUE).0);
+            assert_eq!(
+                nera_rt_demonitor_2(&mut child.context, handle.0, info.0),
+                ErlTerm::atom(ATOM_FALSE).0,
+                "a handle is not a monitor, so demonitor/2 with info reports false"
+            );
+        }
+        assert!(child.otp.monitors_outgoing.contains_key(&monitor_id), "the handle left the monitor alone");
+
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(nera_rt_demonitor_2(&mut child.context, ordinary.0, info.0), ErlTerm::atom(ATOM_TRUE).0);
+        }
+        assert!(!child.otp.monitors_outgoing.contains_key(&monitor_id), "the ordinary reference removed it");
+    }
+}
+
 #[cfg(test)]
 mod spawn_mfa_tests {
     use super::*;

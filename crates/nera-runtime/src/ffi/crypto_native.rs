@@ -110,6 +110,7 @@ fn dispatch(op: &str, a: &[Arg]) -> Result<Out, Out> {
         )?,
         "generate" => generate(atom(a, 0)?)?,
         "from_private" => from_private(atom(a, 0)?, bin(a, 1)?)?,
+        "dh_peer" => Bool(dh_peer(atom(a, 0)?, bin(a, 1)?)?),
         "dh" => Bin(dh(atom(a, 0)?, bin(a, 1)?, bin(a, 2)?)?),
         "ecdsa_sign" => Bin(ecdsa_sign(atom(a, 0)?, atom(a, 1)?, bin(a, 2)?, bin(a, 3)?)?),
         "ecdsa_verify" => Bool(ecdsa_verify(atom(a, 0)?, atom(a, 1)?, bin(a, 2)?, bin(a, 3)?, bin(a, 4)?)?),
@@ -497,6 +498,15 @@ fn from_private(curve: &str, private: &[u8]) -> Result<Out, Out> {
         }
     })?;
     pair_of(&key)
+}
+
+/// Parse a peer public key without agreeing anything, the import OTP does
+/// before it looks at the private term.
+fn dh_peer(curve: &str, other_public: &[u8]) -> Result<bool, Out> {
+    let alg = agreement_alg(curve).ok_or(Fail("Couldn't get Curve definition"))?;
+    agreement::ParsedPublicKey::try_from(agreement::UnparsedPublicKey::new(alg, other_public))
+        .map_err(|_| Fail("Can't do peer fromdata"))?;
+    Ok(true)
 }
 
 fn dh(curve: &str, other_public: &[u8], private: &[u8]) -> Result<Vec<u8>, Out> {

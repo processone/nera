@@ -258,7 +258,13 @@ key_form_matrix() ->
                  fun() -> crypto:verify(eddsa, none, <<"m">>, Sig, [[Ed], ed25519]) end),
     ok = bad_at("ec.c", 293, "Bad private key", fun() -> crypto:generate_key(ecdh, secp256r1, [<<5>>]) end),
     %% Raw seeds are binaries only; the NIST curves take integers and padded scalars.
-    ok = raw_seed_errors([[<<1>>], 5, foo]),
+    ok = raw_seed_errors([[<<1>>], foo, -1]),
+    %% Integers convert first: 5 is one byte (wrong length), a 32-byte value works.
+    {error, {"evp.c", 273}, "Can't EVP_PKEY_new_raw_private_key"} =
+        catch_error(fun() -> crypto:generate_key(eddsa, ed25519, 5) end),
+    %% RFC 8032 section 7.1, test 1.
+    RfcSeed = 16#9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60,
+    {<<16#d7, 16#5a, 16#98, 16#01, _/binary>>, <<RfcSeed:256>>} = crypto:generate_key(eddsa, ed25519, RfcSeed),
     %% OTP imports the peer before it looks at the private term.
     {error, {"ecdh.c", 80}, "Can't do fromdata"} =
         catch_error(fun() -> crypto:compute_key(ecdh, <<1, 2>>, [EPriv], secp256r1) end),
