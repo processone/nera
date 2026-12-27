@@ -1,6 +1,6 @@
 //! crypto:hash/2 and crypto:strong_rand_bytes/1, with OTP 29's results.
 use super::helpers::{flatten_iolist, raise_badarg, with_ctx_heap};
-use super::helpers::binary_data;
+use super::helpers::{binary_data, binary_data_bits};
 use crate::atom_table::{global_atom_table, ATOM_ERROR, ATOM_FALSE, ATOM_TRUE};
 use crate::process::ProcessContext;
 use crate::term::ErlTerm;
@@ -91,8 +91,12 @@ pub unsafe extern "C" fn nera_rt_crypto_native(
             args.push(Arg::Int(n));
         } else if let Some(name) = head.as_atom_id().and_then(|id| atoms.resolve(id)) {
             args.push(Arg::Atom(name));
-        } else if let Some((ptr, len)) = binary_data(head) {
-            args.push(Arg::Bin(std::slice::from_raw_parts(ptr, len).to_vec()));
+        } else if let Some((ptr, bits)) = binary_data_bits(head) {
+            // A bitstring that is not whole bytes is not a binary here.
+            if bits % 8 != 0 {
+                return raise_badarg(ctx);
+            }
+            args.push(Arg::Bin(std::slice::from_raw_parts(ptr, bits / 8)));
         } else {
             return raise_badarg(ctx);
         }

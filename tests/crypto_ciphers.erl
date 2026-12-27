@@ -32,12 +32,45 @@ test() ->
     16 = byte_size(crypto:crypto_one_time(aes_128_cbc, Key, IV, <<"abc">>,
                                           [{encrypt, true}, {padding, zero}])),
 
-    ok = bad_desc("Unknown cipher", fun() -> crypto:crypto_one_time(foo, Key, IV, Pt, true) end),
-    ok = bad_desc("Bad key size", fun() -> crypto:crypto_one_time(aes_128_cbc, <<1>>, IV, Pt, true) end),
-    ok = bad_desc("Bad key size", fun() -> crypto:crypto_one_time(aes_256_cbc, Key, IV, Pt, true) end),
-    ok = bad_desc("Bad iv size", fun() -> crypto:crypto_one_time(aes_128_cbc, Key, <<1>>, Pt, true) end),
-    ok = bad_desc("Options are not a boolean or a proper list",
-                  fun() -> crypto:crypto_one_time(aes_128_cbc, Key, IV, Pt, yes) end),
+    ok = bad_at("api_ng.c", 242, "Unknown cipher", fun() -> crypto:crypto_one_time(foo, Key, IV, Pt, true) end),
+    ok = bad_at("api_ng.c", 244, "Bad key size", fun() -> crypto:crypto_one_time(aes_128_cbc, <<1>>, IV, Pt, true) end),
+    ok = bad_at("api_ng.c", 244, "Bad key size", fun() -> crypto:crypto_one_time(aes_256_cbc, Key, IV, Pt, true) end),
+    ok = bad_at("api_ng.c", 307, "Bad iv size", fun() -> crypto:crypto_one_time(aes_128_cbc, Key, <<1>>, Pt, true) end),
+    ok = bad_at("api_ng.c", 120, "Options are not a boolean or a proper list",
+                fun() -> crypto:crypto_one_time(aes_128_cbc, Key, IV, Pt, yes) end),
+
+    %% A cipher that takes an IV does not default one; ECB takes none.
+    ok = bad_at("api_ng.c", 307, "Bad iv size", fun() -> crypto:crypto_one_time(aes_128_cbc, Key, Pt, true) end),
+    ok = bad_at("api_ng.c", 307, "Bad iv size", fun() -> crypto:crypto_one_time(aes_128_ctr, Key, Pt, false) end),
+    ok = bad_at("api_ng.c", 307, "Bad iv size", fun() -> crypto:crypto_one_time(aes_128_cbc, Key, <<>>, Pt, true) end),
+
+    %% Only the boolean form and an omitted padding option drop a partial block;
+    %% an explicit padding option does not.
+    Part = <<Pt/binary, "tail">>,
+    Pt16 = byte_size(Pt),
+    Pt16 = byte_size(crypto:crypto_one_time(aes_128_cbc, Key, IV, Part, true)),
+    Pt16 = byte_size(crypto:crypto_one_time(aes_128_cbc, Key, IV, Part, [{encrypt, true}])),
+    Pt16 = byte_size(crypto:crypto_one_time(aes_128_ecb, Key, Part, true)),
+    {error, {"api_ng.c", 606}, "Padding 'none' but unfilled last block"} =
+        catch_error(fun() -> crypto:crypto_one_time(aes_128_cbc, Key, IV, Part, [{encrypt, true}, {padding, none}]) end),
+    {error, {"api_ng.c", 606}, "Padding 'none' but unfilled last block"} =
+        catch_error(fun() -> crypto:crypto_one_time(aes_128_ecb, Key, Part, [{padding, none}]) end),
+    {error, {"api_ng.c", 634}, "Can't finalize"} =
+        catch_error(fun() -> crypto:crypto_one_time(aes_128_cbc, Key, IV, Part, [{encrypt, false}, {padding, zero}]) end),
+    32 = byte_size(crypto:crypto_one_time(aes_128_cbc, Key, IV, Part, [{encrypt, true}, {padding, zero}])),
+    24 = byte_size(crypto:crypto_one_time(aes_128_ctr, Key, IV, <<Pt/binary, "12345678">>, [{padding, none}])),
+
+    %% Malformed option lists are refused with OTP's descriptions.
+    ok = bad_at("api_ng.c", 174, "Bad tag in option: bogus",
+                fun() -> crypto:crypto_one_time(aes_128_cbc, Key, IV, Pt, [{encrypt, true}, {bogus, 1}]) end),
+    ok = bad_at("api_ng.c", 144, "'encrypt' option is present more than once!",
+                fun() -> crypto:crypto_one_time(aes_128_cbc, Key, IV, Pt, [{encrypt, true}, {encrypt, false}]) end),
+    ok = bad_at("api_ng.c", 139, "Options must be a property list!",
+                fun() -> crypto:crypto_one_time(aes_128_cbc, Key, IV, Pt, [encrypt]) end),
+    ok = bad_at("api_ng.c", 152, "The 'encrypt' option must be a boolean!",
+                fun() -> crypto:crypto_one_time(aes_128_cbc, Key, IV, Pt, [{encrypt, foo}]) end),
+    ok = bad_at("api_ng.c", 168, "Bad 'padding' option value",
+                fun() -> crypto:crypto_one_time(aes_128_cbc, Key, IV, Pt, [{padding, foo}]) end),
 
     %% AES-GCM, test cases 2 and 4.
     Zero = <<0:128>>,
@@ -60,6 +93,8 @@ test() ->
     error = crypto:crypto_one_time_aead(aes_128_gcm, GKey, GIV, GCt, <<"other">>, GTag, false),
     function_clause = catch_error(fun() ->
         crypto:crypto_one_time_aead(aes_128_gcm, GKey, GIV, {GCt, GTag}, GAad, false) end),
+    ok = bad_at("aead.c", 54, "Bad enc flag",
+                fun() -> crypto:crypto_one_time_aead(aes_128_gcm, GKey, GIV, GPt, GAad, 16, notaflag) end),
 
     %% RFC 8439 section 2.8.2.
     CKey = h("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"),
@@ -73,7 +108,7 @@ test() ->
     error = crypto:crypto_one_time_aead(chacha20_poly1305, CKey, CIV, CCt, CAad, <<0:128>>, false),
 
     ok = streaming(),
-        io:format("ok~n").
+    io:format("ok~n").
 
 %% The state updates in place, so any split of the input gives one-shot output.
 streaming() ->
@@ -94,6 +129,21 @@ streaming() ->
     Blocks = split_update(crypto:crypto_init(aes_128_cbc, Key, IV, false), CbcWhole, [16, 1, 31, 48]),
     EcbWhole = crypto:crypto_one_time(aes_128_ecb, Key, Blocks, true),
     EcbWhole = split_update(crypto:crypto_init(aes_128_ecb, Key, <<>>, true), Blocks, [7, 89]),
+
+    %% The state is opaque: the key is not in the printed term, and anything that
+    %% is not a state is refused. A refused update leaves the state usable.
+    St = crypto:crypto_init(aes_128_cbc, Key, IV, true),
+    false = is_tuple(St),
+    false = is_list(St),
+    nomatch = binary:match(term_to_binary(St), Key),
+    ok = bad_at("api_ng.c", 727, "Bad State", fun() -> crypto:crypto_update({crypto_state, ctr, Key, true, St}, <<>>) end),
+    ok = bad_at("api_ng.c", 727, "Bad State", fun() -> crypto:crypto_update(atomics:new(14, []), <<>>) end),
+    ok = bad_at("api_ng.c", 727, "Bad State", fun() -> crypto:crypto_update(make_ref(), <<>>) end),
+    ok = bad_at("api_ng.c", 743, "expected binary", fun() -> crypto:crypto_update(St, foo) end),
+    First = crypto:crypto_update(St, binary:part(Blocks, 0, 20)),
+    ok = bad_at("api_ng.c", 743, "expected binary", fun() -> crypto:crypto_update(St, foo) end),
+    Second = crypto:crypto_update(St, binary:part(Blocks, 20, 76)),
+    CbcWhole = <<First/binary, Second/binary>>,
     ok.
 
 split_update(S, Data, Sizes) -> split_update(S, Data, Sizes, <<>>).
@@ -105,13 +155,13 @@ split_update(S, Data, [N | Rest], Acc) when byte_size(Data) >= N ->
 split_update(S, Data, _, Acc) ->
     <<Acc/binary, (crypto:crypto_update(S, Data))/binary>>.
 
+bad_at(File, Line, Desc, F) ->
+    case catch_error(F) of
+        {badarg, {File, Line}, Desc} -> ok;
+        Other -> {wrong, Other}
+    end.
+
 catch_error(F) ->
     try F() of V -> {unexpected, V}
     catch error:R -> R
-    end.
-
-bad_desc(Desc, F) ->
-    case catch_error(F) of
-        {badarg, {File, Line}, Desc} when is_list(File), is_integer(Line) -> ok;
-        Other -> {wrong, Other}
     end.

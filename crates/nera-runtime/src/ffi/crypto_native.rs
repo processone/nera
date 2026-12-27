@@ -19,14 +19,15 @@ use aws_lc_rs::iv::FixedLength;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{KeyPair as RsaKeyPair, KeyPairComponents, KeySize, PublicKeyComponents};
 use aws_lc_rs::signature::{
-    self, EcdsaKeyPair, EcdsaSigningAlgorithm, Ed25519KeyPair, KeyPair, UnparsedPublicKey,
-    VerificationAlgorithm,
+    self, EcdsaCurve, EcdsaKeyPair, EcdsaSignatureFormat, EcdsaSigningAlgorithm,
+    EcdsaVerificationAlgorithm, Ed25519KeyPair, KeyPair, UnparsedPublicKey, VerificationAlgorithm,
 };
 use md5::{Digest as _, Md5};
 
 /// A decoded argument of [`run`].
-pub(crate) enum Arg {
-    Bin(Vec<u8>),
+pub(crate) enum Arg<'a> {
+    /// Borrowed from the caller's term for the length of one synchronous call.
+    Bin(&'a [u8]),
     Atom(String),
     Int(i64),
 }
@@ -45,13 +46,13 @@ pub(crate) enum Out {
 
 use Out::{Bin, Bins, Bool, ErrorAtom, Fail};
 
-fn bin(args: &[Arg], i: usize) -> Result<&[u8], Out> {
+fn bin<'a>(args: &[Arg<'a>], i: usize) -> Result<&'a [u8], Out> {
     match args.get(i) {
-        Some(Arg::Bin(b)) => Ok(b),
+        Some(Arg::Bin(b)) => Ok(*b),
         _ => Err(Fail("Bad argument")),
     }
 }
-fn atom(args: &[Arg], i: usize) -> Result<&str, Out> {
+fn atom<'a>(args: &'a [Arg<'_>], i: usize) -> Result<&'a str, Out> {
     match args.get(i) {
         Some(Arg::Atom(a)) => Ok(a),
         _ => Err(Fail("Bad argument")),
@@ -111,7 +112,7 @@ fn dispatch(op: &str, a: &[Arg]) -> Result<Out, Out> {
         "ecdsa_verify" => Bool(ecdsa_verify(atom(a, 0)?, atom(a, 1)?, bin(a, 2)?, bin(a, 3)?, bin(a, 4)?)?),
         "eddsa_sign" => {
             let key = Ed25519KeyPair::from_seed_unchecked(bin(a, 1)?)
-                .map_err(|_| Fail("Bad private key"))?;
+                .map_err(|_| Fail("Can't EVP_PKEY_new_raw_private_key"))?;
             Bin(key.sign(bin(a, 0)?).as_ref().to_vec())
         }
         "eddsa_verify" => {
@@ -193,18 +194,37 @@ fn hmac_once(digest: &str, key: &[u8], data: &[u8]) -> Result<Vec<u8>, Out> {
     Ok(Keyed::new(digest, key)?.sign(data))
 }
 
+/// Output length of each HMAC digest, to size PBKDF2 before it allocates.
+fn mac_len(digest: &str) -> Option<usize> {
+    Some(match digest {
+        "md5" => 16,
+        "sha" => 20,
+        "sha224" => 28,
+        "sha256" => 32,
+        "sha384" => 48,
+        "sha512" => 64,
+        _ => return None,
+    })
+}
+
 /// RFC 8018 section 5.2 over [`Keyed`], so every HMAC digest OTP accepts works.
+/// The requested length is the caller's, so it is checked against the u32 block
+/// counter and reserved fallibly before any work starts.
 fn pbkdf2(digest: &str, pass: &[u8], salt: &[u8], iter: i64, len: i64) -> Result<Vec<u8>, Out> {
-    if digest != "md5" && hmac_alg(digest).is_none() {
-        return Err(Fail("Bad digest type"));
-    }
+    let hlen = mac_len(digest).ok_or(Fail("Bad digest type"))?;
     if iter < 1 || len < 1 {
         return Err(Fail("Must be > 0"));
     }
+    let len = usize::try_from(len).map_err(|_| Fail("Derived key too long"))?;
+    if u32::try_from(len.div_ceil(hlen)).is_err() {
+        return Err(Fail("Derived key too long"));
+    }
+    let mut out = Vec::new();
+    // The last block is appended whole before truncation, so reserve it too.
+    out.try_reserve_exact(len + hlen).map_err(|_| Fail("Derived key too long"))?;
     let prf = Keyed::new(digest, pass)?;
-    let mut out = Vec::with_capacity(len as usize);
     let mut block: u32 = 1;
-    while out.len() < len as usize {
+    while out.len() < len {
         let mut seed = salt.to_vec();
         seed.extend_from_slice(&block.to_be_bytes());
         let mut u = prf.sign(&seed);
@@ -214,9 +234,9 @@ fn pbkdf2(digest: &str, pass: &[u8], salt: &[u8], iter: i64, len: i64) -> Result
             t.iter_mut().zip(&u).for_each(|(x, y)| *x ^= y);
         }
         out.extend_from_slice(&t);
-        block += 1;
+        block = block.wrapping_add(1);
     }
-    out.truncate(len as usize);
+    out.truncate(len);
     Ok(out)
 }
 
@@ -238,10 +258,10 @@ fn iv128(iv: &[u8]) -> Result<FixedLength<16>, Out> {
     FixedLength::<16>::try_from(iv).map_err(|_| Fail("Bad iv size"))
 }
 
-/// AES in CBC, CTR or ECB. `padding` is `none`, `pkcs7` or `zero`, as
-/// `crypto.erl` maps OTP's `{padding, _}` option. Without padding the CBC and
-/// ECB modes process whole blocks and drop a trailing partial one, which is
-/// what OTP's one-shot call returns for it.
+/// AES in CBC, CTR or ECB. `padding` is `default`, `none`, `zero` or `pkcs7`.
+/// `default` is OTP's boolean-flag form: whole blocks only, and a trailing
+/// partial block is dropped. An explicit `none` raises for a partial block, and
+/// `zero` pads on encryption but cannot finish a partial block on decryption.
 fn block_cipher(
     mode: &str,
     key: &[u8],
@@ -252,15 +272,23 @@ fn block_cipher(
 ) -> Result<Vec<u8>, Out> {
     let ukey = aes_key(key)?;
     let padded = padding == "pkcs7" && mode != "ctr";
+    if mode != "ecb" {
+        iv128(iv)?;
+    }
+    let partial = !data.len().is_multiple_of(BLOCK);
+    if mode != "ctr" && partial && !padded {
+        match (padding, encrypt) {
+            ("none", _) => return Err(Fail("Padding 'none' but unfilled last block")),
+            ("zero", false) => return Err(Fail("Can't finalize")),
+            _ => {}
+        }
+    }
     let mut buf = data.to_vec();
     if encrypt && padding == "zero" && mode != "ctr" && !buf.len().is_multiple_of(BLOCK) {
         buf.resize(buf.len().div_ceil(BLOCK) * BLOCK, 0);
     }
     if !padded && mode != "ctr" {
         buf.truncate(buf.len() / BLOCK * BLOCK);
-    }
-    if mode != "ecb" {
-        iv128(iv)?;
     }
     let ctx_iv = || -> Result<FixedLength<16>, Out> { iv128(iv) };
     let fail = |_| Fail("Cipher operation failed");
@@ -427,11 +455,18 @@ fn pair_of(private: &agreement::PrivateKey) -> Result<Out, Out> {
 /// The public key for a private key, as `generate_key/3` returns it.
 fn from_private(curve: &str, private: &[u8]) -> Result<Out, Out> {
     if curve == "ed25519" {
-        let pair = Ed25519KeyPair::from_seed_unchecked(private).map_err(|_| Fail("Bad private key"))?;
+        let pair = Ed25519KeyPair::from_seed_unchecked(private)
+            .map_err(|_| Fail("Can't EVP_PKEY_new_raw_private_key"))?;
         return Ok(Bins(vec![pair.public_key().as_ref().to_vec(), private.to_vec()]));
     }
     let alg = agreement_alg(curve).ok_or(Fail("Couldn't get Curve definition"))?;
-    let key = agreement::PrivateKey::from_private_key(alg, private).map_err(|_| Fail("Bad private key"))?;
+    let key = agreement::PrivateKey::from_private_key(alg, private).map_err(|_| {
+        if curve == "x25519" {
+            Fail("Can't EVP_PKEY_new_raw_private_key")
+        } else {
+            Fail("Bad private key")
+        }
+    })?;
     pair_of(&key)
 }
 
@@ -451,37 +486,44 @@ fn digest_of(name: &str, data: &[u8]) -> Result<Digest, Out> {
     Ok(digest::digest(alg, data))
 }
 
-/// aws-lc-rs signs a digest only with the digest the key pair was built for,
-/// so each curve has the pairings it can sign with: P-256 with SHA-256, P-384
-/// with SHA-384, and P-521 with SHA-224, 256, 384 or 512.
-fn ecdsa_signing_alg(curve: &str, dig: &str) -> Option<&'static EcdsaSigningAlgorithm> {
-    Some(match (curve, dig) {
-        ("secp256r1" | "prime256v1", "sha256") => &signature::ECDSA_P256_SHA256_ASN1_SIGNING,
-        ("secp384r1", "sha384") => &signature::ECDSA_P384_SHA384_ASN1_SIGNING,
-        ("secp521r1", "sha224") => &signature::ECDSA_P521_SHA224_ASN1_SIGNING,
-        ("secp521r1", "sha256") => &signature::ECDSA_P521_SHA256_ASN1_SIGNING,
-        ("secp521r1", "sha384") => &signature::ECDSA_P521_SHA384_ASN1_SIGNING,
-        ("secp521r1", "sha512") => &signature::ECDSA_P521_SHA512_ASN1_SIGNING,
+fn ecdsa_curve(curve: &str) -> Option<EcdsaCurve> {
+    Some(match curve {
+        "secp256r1" | "prime256v1" => EcdsaCurve::P256,
+        "secp384r1" => EcdsaCurve::P384,
+        "secp521r1" => EcdsaCurve::P521,
         _ => return None,
     })
 }
 
+/// The SHA-2 digests OTP's ECDSA calls accept; the backend decides which curve
+/// pairings it can sign or verify.
+fn ecdsa_digest(dig: &str) -> Option<&'static digest::Algorithm> {
+    match dig {
+        "sha224" | "sha256" | "sha384" | "sha512" => digest_alg(dig),
+        _ => None,
+    }
+}
+
+fn ecdsa_signing_alg(curve: &str, dig: &str) -> Option<&'static EcdsaSigningAlgorithm> {
+    EcdsaSigningAlgorithm::get(ecdsa_curve(curve)?, ecdsa_digest(dig)?, EcdsaSignatureFormat::ASN1)
+}
+
+/// SHA-1 verification has no entry in the backend's lookup; it is kept for
+/// signatures that already exist, never for signing.
 fn ecdsa_verify_alg(curve: &str, dig: &str) -> Option<&'static dyn VerificationAlgorithm> {
-    Some(match (curve, dig) {
-        ("secp256r1" | "prime256v1", "sha") => &signature::ECDSA_P256_SHA1_ASN1,
-        ("secp256r1" | "prime256v1", "sha256") => &signature::ECDSA_P256_SHA256_ASN1,
-        ("secp256r1" | "prime256v1", "sha384") => &signature::ECDSA_P256_SHA384_ASN1,
-        ("secp256r1" | "prime256v1", "sha512") => &signature::ECDSA_P256_SHA512_ASN1,
-        ("secp384r1", "sha256") => &signature::ECDSA_P384_SHA256_ASN1,
-        ("secp384r1", "sha384") => &signature::ECDSA_P384_SHA384_ASN1,
-        ("secp384r1", "sha512") => &signature::ECDSA_P384_SHA512_ASN1,
-        ("secp521r1", "sha") => &signature::ECDSA_P521_SHA1_ASN1,
-        ("secp521r1", "sha224") => &signature::ECDSA_P521_SHA224_ASN1,
-        ("secp521r1", "sha256") => &signature::ECDSA_P521_SHA256_ASN1,
-        ("secp521r1", "sha384") => &signature::ECDSA_P521_SHA384_ASN1,
-        ("secp521r1", "sha512") => &signature::ECDSA_P521_SHA512_ASN1,
-        _ => return None,
-    })
+    if dig == "sha" {
+        return match curve {
+            "secp256r1" | "prime256v1" => Some(&signature::ECDSA_P256_SHA1_ASN1),
+            "secp521r1" => Some(&signature::ECDSA_P521_SHA1_ASN1),
+            _ => None,
+        };
+    }
+    let alg = EcdsaVerificationAlgorithm::get(
+        ecdsa_curve(curve)?,
+        ecdsa_digest(dig)?,
+        EcdsaSignatureFormat::ASN1,
+    )?;
+    Some(alg)
 }
 
 fn ecdsa_sign(dig: &str, curve: &str, msg: &[u8], private: &[u8]) -> Result<Vec<u8>, Out> {
@@ -627,13 +669,13 @@ mod tests {
     fn h(s: &str) -> Vec<u8> {
         (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
     }
-    fn b(s: &str) -> Arg {
-        Arg::Bin(h(s))
+    fn b(s: &str) -> Arg<'static> {
+        Arg::Bin(Box::leak(h(s).into_boxed_slice()))
     }
-    fn raw(s: &[u8]) -> Arg {
-        Arg::Bin(s.to_vec())
+    fn raw(s: &[u8]) -> Arg<'static> {
+        Arg::Bin(Box::leak(s.to_vec().into_boxed_slice()))
     }
-    fn a(s: &str) -> Arg {
+    fn a(s: &str) -> Arg<'static> {
         Arg::Atom(s.to_string())
     }
     fn unwrap_bin(o: Out) -> Vec<u8> {
@@ -723,7 +765,7 @@ mod tests {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn aead_args(cipher: &str, key: &str, iv: &str, data: &str, aad: &str, tag_len: i64, enc: &str, tag: &str) -> Vec<Arg> {
+    fn aead_args(cipher: &str, key: &str, iv: &str, data: &str, aad: &str, tag_len: i64, enc: &str, tag: &str) -> Vec<Arg<'static>> {
         vec![a(cipher), b(key), b(iv), b(data), b(aad), Arg::Int(tag_len), a(enc), b(tag)]
     }
 
@@ -838,8 +880,8 @@ mod tests {
     }
 
     #[test]
-    fn ecdsa_signs_on_every_curve_with_its_pairing() {
-        for (curve, dig) in [("secp256r1", "sha256"), ("secp384r1", "sha384"), ("secp521r1", "sha512"), ("secp521r1", "sha256")] {
+    fn ecdsa_signs_with_every_sha2_digest_on_every_curve() {
+        for (curve, dig) in [("secp256r1", "sha256"), ("secp384r1", "sha384"), ("secp521r1", "sha512"), ("secp521r1", "sha256"), ("secp256r1", "sha512"), ("secp384r1", "sha256")] {
             let Out::Bins(pair) = run("generate", &[a(curve)]) else { panic!("generate {curve}") };
             let sig = unwrap_bin(run("ecdsa_sign", &[a(dig), a(curve), raw(b"m"), raw(&pair[1])]));
             let ok = run("ecdsa_verify", &[a(dig), a(curve), raw(b"m"), raw(&sig), raw(&pair[0])]);
@@ -847,8 +889,8 @@ mod tests {
             let no = run("ecdsa_verify", &[a(dig), a(curve), raw(b"n"), raw(&sig), raw(&pair[0])]);
             assert_eq!(no, Out::Bool(false), "{curve} {dig}");
         }
-        let unpaired = run("ecdsa_sign", &[a("sha512"), a("secp256r1"), raw(b"m"), raw(&[1u8; 32])]);
-        assert_eq!(unpaired, Out::Fail("Bad digest type"));
+        let unknown = run("ecdsa_sign", &[a("md5"), a("secp256r1"), raw(b"m"), raw(&[1u8; 32])]);
+        assert_eq!(unknown, Out::Fail("Bad digest type"));
     }
 
     #[test]
@@ -857,7 +899,7 @@ mod tests {
         assert_eq!(key.len(), 8);
         assert_eq!(key[0], vec![1, 0, 1]);
         assert_eq!(key[1].len(), 256);
-        let key_args = |head: Vec<Arg>| -> Vec<Arg> { head.into_iter().chain(key.iter().map(|k| raw(k))).collect() };
+        let key_args = |head: Vec<Arg<'static>>| -> Vec<Arg<'static>> { head.into_iter().chain(key.iter().map(|k| raw(k))).collect() };
         for padding in ["pkcs1", "pss"] {
             for dig in ["sha256", "sha384", "sha512"] {
                 let sig = unwrap_bin(run("rsa_sign", &key_args(vec![a(padding), a(dig), raw(b"m")])));
