@@ -1,0 +1,127 @@
+%% EXPECT: tcp_active_n_ok
+-module(tcp_active_n).
+-export([test/0]).
+
+%% {active, N}: the socket delivers up to N messages, then {tcp_passive, S},
+%% and is passive. N is added to a running count, and the count is bounded to
+%% -32768..32767. The expected values were read from BEAM (OTP 27).
+
+test() ->
+    ok = with_pair(fun delivers_n_then_passive/2),
+    ok = with_pair(fun pending_data_exhausts_count_at_once/2),
+    ok = with_pair(fun counts_add_and_bound/2),
+    ok = with_pair(fun zero_and_negative_sums_go_passive/2),
+    ok = with_pair(fun replaces_other_modes/2),
+    ok = with_pair(fun peer_close_still_reported/2),
+    io:format("tcp_active_n_ok~n").
+
+with_pair(Fun) ->
+    {ok, L} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}, binary, {packet, line}]),
+    {ok, Port} = inet:port(L),
+    {ok, C} = gen_tcp:connect({127,0,0,1}, Port, [{active, false}, binary, {packet, line}]),
+    {ok, S} = gen_tcp:accept(L),
+    ok = gen_tcp:close(L),
+    Fun(S, C),
+    gen_tcp:close(S),
+    gen_tcp:close(C),
+    ok.
+
+active(S) ->
+    {ok, [{active, A}]} = inet:getopts(S, [active]),
+    A.
+
+%% The kinds of the messages that arrive within a short wait, in order.
+kinds() ->
+    receive M -> [element(1, M) | kinds()] after 150 -> [] end.
+
+%% Count set before the data comes: the reactor delivers it.
+delivers_n_then_passive(S, C) ->
+    ok = inet:setopts(S, [{active, 3}]),
+    3 = active(S),
+    ok = gen_tcp:send(C, <<"1\n2\n3\n4\n5\n">>),
+    [{tcp, S, <<"1\n">>}, {tcp, S, <<"2\n">>}, {tcp, S, <<"3\n">>}, {tcp_passive, S}] = msgs(),
+    false = active(S),
+    %% The lines past the count stay in the socket for a passive read.
+    {ok, <<"4\n">>} = gen_tcp:recv(S, 0, 2000),
+    ok.
+
+msgs() ->
+    receive M -> [M | msgs()] after 300 -> [] end.
+
+%% Data already waiting when the count is set.
+pending_data_exhausts_count_at_once(S, C) ->
+    ok = gen_tcp:send(C, <<"a\nb\nc\n">>),
+    timer:sleep(100),
+    ok = inet:setopts(S, [{active, 2}]),
+    [{tcp, S, <<"a\n">>}, {tcp, S, <<"b\n">>}, {tcp_passive, S}] = msgs(),
+    false = active(S),
+    {ok, <<"c\n">>} = gen_tcp:recv(S, 0, 2000),
+    ok.
+
+counts_add_and_bound(S, C) ->
+    ok = inet:setopts(S, [{active, 3}]),
+    ok = inet:setopts(S, [{active, 2}]),
+    5 = active(S),
+    ok = inet:setopts(S, [{active, -1}]),
+    4 = active(S),
+    ok = inet:setopts(S, [{active, 0}]),
+    4 = active(S),
+    [] = kinds(),
+    %% One message is charged against the running count.
+    ok = gen_tcp:send(C, <<"x\n">>),
+    [tcp] = kinds(),
+    3 = active(S),
+    ok = inet:setopts(S, [{active, 32764}]),
+    32767 = active(S),
+    {error, einval} = inet:setopts(S, [{active, 1}]),
+    32767 = active(S),
+    {error, einval} = inet:setopts(S, [{active, 32768}]),
+    {error, einval} = inet:setopts(S, [{active, -32769}]),
+    32767 = active(S),
+    ok = inet:setopts(S, [{active, -32768}]),
+    false = active(S),
+    [tcp_passive] = kinds(),
+    ok.
+
+zero_and_negative_sums_go_passive(S, _C) ->
+    ok = inet:setopts(S, [{active, 0}]),
+    false = active(S),
+    [tcp_passive] = kinds(),
+    ok = inet:setopts(S, [{active, -1}]),
+    false = active(S),
+    [tcp_passive] = kinds(),
+    ok = inet:setopts(S, [{active, 4}]),
+    ok = inet:setopts(S, [{active, -5}]),
+    false = active(S),
+    [tcp_passive] = kinds(),
+    ok = inet:setopts(S, [{active, 3}]),
+    ok = inet:setopts(S, [{active, -3}]),
+    false = active(S),
+    [tcp_passive] = kinds(),
+    ok.
+
+%% true and once start the count from zero; a count is replaced by them.
+replaces_other_modes(S, C) ->
+    ok = inet:setopts(S, [{active, true}]),
+    ok = inet:setopts(S, [{active, 5}]),
+    5 = active(S),
+    ok = inet:setopts(S, [{active, once}]),
+    once = active(S),
+    ok = inet:setopts(S, [{active, 2}]),
+    2 = active(S),
+    ok = inet:setopts(S, [{active, true}]),
+    true = active(S),
+    ok = gen_tcp:send(C, <<"p\nq\n">>),
+    [tcp, tcp] = kinds(),
+    true = active(S),
+    ok = inet:setopts(S, [{active, 2}]),
+    ok = inet:setopts(S, [{active, false}]),
+    false = active(S),
+    ok.
+
+peer_close_still_reported(S, C) ->
+    ok = inet:setopts(S, [{active, 2}]),
+    ok = gen_tcp:send(C, <<"only\n">>),
+    ok = gen_tcp:close(C),
+    [{tcp, S, <<"only\n">>}, {tcp_closed, S}] = msgs(),
+    ok.

@@ -27,6 +27,10 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   and supervisors with `one_for_all`, `rest_for_one`, map child specs,
   `restart_child/2`, `delete_child/2` and `count_children/1`. Their lifecycle
   traces are compared against BEAM in the tests.
+- `gen_tcp:listen/2` takes `{port, P}` from its options over the port argument, as
+  Ranch 2.5.0 expects, and `inet:setopts(S, [{active, N}])` delivers up to `N`
+  messages, then `{tcp_passive, S}`, with OTP's counter rules, on the Unix
+  reactor, Windows and the fallback.
 - Added the file, socket and resolver calls that 22 of 41 surveyed libraries
   use: raw `file` handles and path operations, `consult`, `filelib` queries and
   `fold_files`, `inet` addresses, options, counters and lookups, `gen_tcp`

@@ -129,15 +129,16 @@ platform and scope.
   enforced. `ets:new/2` without `named_table` returns an integer where BEAM
   returns a reference.
 - **Sockets:** `gen_tcp:listen/2` accepts an IPv4 tuple, `loopback`, or `any`
-  in `{ip, Address}`. Without `ip` it still binds all IPv4 interfaces. The
-  listener ignores the `{port, P}` option when given in the options list.
+  in `{ip, Address}`. Without `ip` it still binds all IPv4 interfaces. A
+  `{port, P}` option in the list takes precedence over the port argument.
   `{backlog, N}` sets the listen queue on every backend, up to the kernel's
   own limit (`net.core.somaxconn` on Linux, `kern.ipc.somaxconn` on macOS).
   Without it the queue is 128, where BEAM's default is 5. A negative `N`
   asks for 0 and a value above the C `int` range for its maximum; BEAM
   instead keeps the value's low 16 bits.
-  `{active, 1}` returns `ok` but delivers no data and no
-  `tcp_passive` message. `{active, once}` and `{packet, line}` work: an active
+  `{active, N}` follows OTP's counter on every backend: it adds to a running
+  count, delivers that many messages, then sends `{tcp_passive, Socket}` and
+  leaves the socket passive. `{active, once}` and `{packet, line}` work: an active
   socket keeps each complete line's `"\r\n"` or `"\n"`. The Unix reactor
   and Windows MSVC backend both deliver continuously with `{active, true}`,
   discard an incomplete line at peer close, and retain an active partial
@@ -147,7 +148,8 @@ platform and scope.
   with `{error, closed}` even if the peer stays open. Windows still uses a
   bounded blocking I/O pool and active reader threads.
   On other builds without the reactor, the fallback handles only one packet
-  per activation and can still deliver a partial line completed after
+  per activation, except that an `{active, N}` count keeps reading until it
+  runs out, and can still deliver a partial line completed after
   `{active, false}`. In `{packet, line}`
   mode a passive `gen_tcp:recv/2,3` with length zero returns one complete line.
   A positive length still requests that many bytes; BEAM rejects it with

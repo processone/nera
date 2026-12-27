@@ -1,9 +1,9 @@
 //! Waits for Windows sockets without mutating shared receive timeout options.
 
-use super::tcp::{self, ReadPath, ReceiveKind};
+use super::tcp::{self, Arrival, ReadPath, ReceiveKind};
 use super::{
     drain_recv_buffer, get_entry, publish_accepted, push_front_recv_buffer, requeue_line_buffer,
-    ActiveMode, PacketMode, Socket, SocketEntry, SocketHandle, SocketOpts, REGISTRY,
+    ActiveMode, ActiveRequest, PacketMode, Socket, SocketEntry, SocketHandle, SocketOpts, REGISTRY,
 };
 use crate::process::{IoResult, ProcessId};
 use std::io;
@@ -182,26 +182,29 @@ fn read_passive(
 pub(crate) fn set_options(
     handle: SocketHandle,
     pid: ProcessId,
-    active: Option<ActiveMode>,
+    active: Option<ActiveRequest>,
     packet: Option<PacketMode>,
-    deliver: impl Fn(ProcessId, io::Result<Vec<u8>>) + Send + 'static,
-) {
+    deliver: impl Fn(ProcessId, Arrival) + Send + 'static,
+) -> Result<(), ()> {
     let Some(entry) = get_entry(handle) else {
-        return;
+        return Ok(());
     };
     {
         let mut opts = entry.opts.lock();
         if opts.windows_closed {
-            return;
+            return Ok(());
         }
         super::ensure_owner(&mut opts, pid);
-        super::update_options(&mut opts, packet, active, true);
+        let notice = super::update_options(&mut opts, packet, active, true)?;
+        if notice {
+            deliver(opts.controlling_pid, Arrival::Passive);
+        }
         if opts.active == ActiveMode::Passive {
             entry.windows_active_ready.notify_one();
-            return;
+            return Ok(());
         }
         if opts.windows_active_reader || !matches!(entry.socket, Socket::Stream(_)) {
-            return;
+            return Ok(());
         }
         opts.windows_active_reader = true;
     }
@@ -234,28 +237,33 @@ pub(crate) fn set_options(
                 }
                 Ok(ActiveRead::More) => {}
                 Ok(ActiveRead::Packet(bytes)) => {
-                    opts.active = super::tcp::active_after_packet(opts.active);
-                    let once = opts.active == ActiveMode::Passive;
-                    if once {
+                    let notice = super::account_delivered(&mut opts, 1);
+                    let demoted = opts.active == ActiveMode::Passive;
+                    if demoted {
                         opts.windows_active_reader = false;
                     }
                     // Publish before releasing options so no active message
                     // from this read can follow a completed demotion.
-                    deliver(opts.controlling_pid, Ok(bytes));
-                    if once {
+                    deliver(opts.controlling_pid, Arrival::Bytes(bytes));
+                    if notice {
+                        deliver(opts.controlling_pid, Arrival::Passive);
+                    }
+                    if demoted {
                         return;
                     }
                 }
                 Err(error) => {
                     opts.line_buffer.clear();
                     opts.active = ActiveMode::Passive;
+                    opts.active_count = 0;
                     opts.windows_active_reader = false;
-                    deliver(opts.controlling_pid, Err(error));
+                    deliver(opts.controlling_pid, Arrival::Failed(error));
                     return;
                 }
             }
         }
     });
+    Ok(())
 }
 
 enum ActiveRead {

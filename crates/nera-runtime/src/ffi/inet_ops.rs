@@ -72,6 +72,7 @@ pub unsafe extern "C" fn nera_rt_inet_getopt(ctx: *mut ProcessContext, sock: u64
             ActiveMode::Passive => IoValue::atom("false"),
             ActiveMode::Once => IoValue::atom("once"),
             ActiveMode::Active => IoValue::atom("true"),
+            ActiveMode::Counted => IoValue::Int(i64::from(opts.active_count)),
         }),
         "packet" => crate::socket::get_opts(handle).map(|opts| match opts.packet {
             PacketMode::Raw => IoValue::Int(0),

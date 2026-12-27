@@ -1,7 +1,7 @@
 //! Mio stream reads that can run inline or on the worker owning the mailbox.
 
 use super::tcp::{line_boundary, ActiveMessage, ReasonTerm};
-use super::{ActiveMode, PacketMode, SocketHandle};
+use super::{ActiveState, PacketMode, SocketHandle};
 use std::io::ErrorKind;
 use std::os::unix::io::AsRawFd;
 
@@ -24,8 +24,10 @@ impl ReadTurn {
         matches!(self, Self::Inline)
     }
 
-    fn one_packet(self, active: ActiveMode) -> bool {
-        active == ActiveMode::Once || !matches!(self, Self::Worker { bounded: false })
+    /// Whether to stop after `sent` messages: the mode's budget is spent, or
+    /// this turn must hand the thread back after one packet.
+    fn enough(self, sent: u32, limit: u32) -> bool {
+        sent >= limit || !matches!(self, Self::Worker { bounded: false })
     }
 
     fn error(self, packet: PacketMode, error: &std::io::Error) -> ActiveMessage<'_> {
@@ -39,10 +41,57 @@ impl ReadTurn {
     }
 }
 
+pub(crate) struct Settled {
+    pub delivery: Delivery,
+    /// The socket is still in an active mode and its readiness stays armed.
+    pub active: bool,
+}
+
+/// Read under the socket's mode, charge what was sent to it and send
+/// `{tcp_passive, Socket}` after the data when an `{active, N}` count ran out.
+///
+/// `limit` is the most data messages this read may send. `publish` is a mode
+/// the inline `setopts` path sets only after its read, so a worker woken by
+/// readiness cannot read the same bytes before it.
 pub(crate) fn read_active(
     handle: SocketHandle,
     packet: PacketMode,
-    active: ActiveMode,
+    limit: u32,
+    turn: ReadTurn,
+    publish: Option<ActiveState>,
+    mut send: impl FnMut(ActiveMessage<'_>),
+) -> Settled {
+    let mut sent = 0;
+    let delivery = read_packets(handle, packet, limit, turn, |message| {
+        if matches!(message, ActiveMessage::Data(_)) {
+            sent += 1;
+        }
+        send(message);
+    });
+    if delivery == Delivery::Unavailable {
+        return Settled { delivery, active: false };
+    }
+    let (notice, active) = super::with_entry_opts(handle, |opts| {
+        if let Some(state) = publish {
+            super::publish_active(opts, state);
+        }
+        let notice = super::account_delivered(opts, sent);
+        if delivery == Delivery::Ended {
+            super::publish_active(opts, ActiveState { mode: super::ActiveMode::Passive, count: 0, notice: false });
+        }
+        (notice, opts.active != super::ActiveMode::Passive)
+    })
+    .unwrap_or((false, false));
+    if notice {
+        send(ActiveMessage::Passive);
+    }
+    Settled { delivery, active }
+}
+
+fn read_packets(
+    handle: SocketHandle,
+    packet: PacketMode,
+    limit: u32,
     turn: ReadTurn,
     mut send: impl FnMut(ActiveMessage<'_>),
 ) -> Delivery {
@@ -52,13 +101,14 @@ pub(crate) fn read_active(
     if packet == PacketMode::Line {
         let fd = stream.as_raw_fd();
         if turn.inline() {
-            read_lines(handle, fd, active, turn, &mut [0; 4096], send)
+            read_lines(handle, fd, limit, turn, &mut [0; 4096], send)
         } else {
-            read_lines(handle, fd, active, turn, &mut [0; 8192], send)
+            read_lines(handle, fd, limit, turn, &mut [0; 8192], send)
         }
     } else {
         let mut chunk = [0; 4096];
         let mut last = Delivery::Pending;
+        let mut sent = 0;
         loop {
             match super::recv_into(handle, &mut chunk) {
                 Ok(0) => {
@@ -68,7 +118,8 @@ pub(crate) fn read_active(
                 Ok(n) => {
                     send(ActiveMessage::Data(&chunk[..n]));
                     last = Delivery::Packet;
-                    if turn.one_packet(active) {
+                    sent += 1;
+                    if turn.enough(sent, limit) {
                         return last;
                     }
                 }
@@ -85,13 +136,14 @@ pub(crate) fn read_active(
 fn read_lines(
     handle: SocketHandle,
     fd: std::os::unix::io::RawFd,
-    active: ActiveMode,
+    limit: u32,
     turn: ReadTurn,
     peek: &mut [u8],
     mut send: impl FnMut(ActiveMessage<'_>),
 ) -> Delivery {
     let mut prefix = super::take_line_buffer(handle);
     let mut last = Delivery::Pending;
+    let mut sent = 0;
     loop {
         match super::peek_recv_fd(handle, fd, peek) {
             Ok(0) => {
@@ -123,7 +175,8 @@ fn read_lines(
                     prefix.clear();
                 }
                 last = Delivery::Packet;
-                if turn.one_packet(active) {
+                sent += 1;
+                if turn.enough(sent, limit) {
                     break;
                 }
             }

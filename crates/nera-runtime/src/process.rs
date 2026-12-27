@@ -714,7 +714,7 @@ fn handle_active_read_on_worker(
 ) {
     use crate::socket::mio_read::{read_active, Delivery, ReadTurn};
 
-    let Some((active, packet)) = crate::socket::with_entry_opts(stream_handle, |opts| (opts.active, opts.packet)) else {
+    let Some((active, limit, packet)) = crate::socket::with_entry_opts(stream_handle, |opts| (opts.active, crate::socket::packet_limit(opts.active, opts.active_count), opts.packet)) else {
         in_flight.store(false, Ordering::Release);
         return;
     };
@@ -722,28 +722,22 @@ fn handle_active_read_on_worker(
         in_flight.store(false, Ordering::Release);
         return;
     }
-    let delivery = read_active(stream_handle, packet, active, ReadTurn::Worker { bounded: proc.bounded }, |message| {
+    let settled = read_active(stream_handle, packet, limit, ReadTurn::Worker { bounded: proc.bounded }, None, |message| {
         let term = message.into_term(stream_handle, proc.heap);
         proc.mailbox.send(term);
     });
-    if delivery == Delivery::Unavailable {
+    if settled.delivery == Delivery::Unavailable {
         in_flight.store(false, Ordering::Release);
         return;
     }
-    let next = if delivery == Delivery::Packet { crate::socket::tcp::active_after_packet(active) } else { active };
-    if delivery == Delivery::Ended || next == ActiveMode::Passive {
-        // Mio lazily deregisters on the next event; avoid a syscall per once cycle.
-        crate::socket::set_active_local(stream_handle, ActiveMode::Passive);
-    }
 
     // Clear in_flight, then ask the reactor to re-arm the edge trigger —
-    // but only if the socket is still active.  For {active, once} the read
-    // above set active=0, so this skips RearmActive (avoids unnecessary
+    // but only if the socket is still active.  Once, or a count that ran out,
+    // left it passive, so this skips RearmActive (avoids unnecessary
     // reregister → ghost event → lazy deregister cycle).  For {active, true}
-    // that reads until WouldBlock, active stays >0 and re-arm is needed.
+    // that reads until WouldBlock, active stays set and re-arm is needed.
     in_flight.store(false, Ordering::Release);
-    let still_active = crate::socket::get_opts(stream_handle).is_some_and(|o| o.active != ActiveMode::Passive);
-    if still_active {
+    if settled.active {
         if let Some(reactor) = crate::reactor::global_reactor() {
             reactor.send_command(crate::reactor::ReactorCommand::RearmActive { stream_handle });
         }

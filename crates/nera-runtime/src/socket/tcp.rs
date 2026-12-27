@@ -268,14 +268,6 @@ pub(crate) fn read_raw(
     Some(timed_out(handle, bytes))
 }
 
-pub(crate) fn active_after_packet(mode: super::ActiveMode) -> super::ActiveMode {
-    if mode == super::ActiveMode::Once {
-        super::ActiveMode::Passive
-    } else {
-        mode
-    }
-}
-
 pub(crate) fn timed_out(handle: SocketHandle, bytes: &[u8]) -> IoResult {
     restore_recv_buffer(handle, bytes);
     IoResult::Timeout
@@ -331,9 +323,20 @@ pub(crate) enum ReasonTerm {
     Binary,
 }
 
+/// What a reader thread hands the controlling process when it has no
+/// process heap to build a message on.
+#[cfg(not(mio_supported))]
+pub(crate) enum Arrival {
+    Bytes(Vec<u8>),
+    Passive,
+    Failed(io::Error),
+}
+
 pub(crate) enum ActiveMessage<'a> {
     Data(&'a [u8]),
     Closed,
+    /// `{tcp_passive, Socket}`: an `{active, N}` count ran out.
+    Passive,
     Error(&'a io::Error, ReasonTerm),
 }
 
@@ -365,6 +368,7 @@ impl<'a> ActiveMessage<'a> {
                 heap.tcp_tuple(&[atom("tcp"), socket, bytes])
             }
             Self::Closed => heap.tcp_tuple(&[atom("tcp_closed"), socket]),
+            Self::Passive => heap.tcp_tuple(&[atom("tcp_passive"), socket]),
             Self::Error(error, format) => {
                 let reason = match format {
                     #[cfg(mio_supported)]

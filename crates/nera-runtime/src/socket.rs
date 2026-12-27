@@ -73,7 +73,26 @@ pub enum ActiveMode {
     Passive = 0,
     Once = 1,
     Active = 2,
+    /// `{active, N}`: `SocketOpts::active_count` messages remain.
+    Counted = 3,
 }
+
+/// What `inet:setopts(S, [{active, X}])` asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActiveRequest {
+    Mode(ActiveMode),
+    /// An integer `N`, added to the running count.
+    Count(i64),
+}
+
+impl From<ActiveMode> for ActiveRequest {
+    fn from(mode: ActiveMode) -> Self {
+        Self::Mode(mode)
+    }
+}
+
+/// OTP's bounds for an `{active, N}` count and for any sum of them.
+pub const ACTIVE_COUNT_RANGE: std::ops::RangeInclusive<i64> = -32768..=32767;
 
 /// The framing modes supported by this runtime.
 #[repr(u8)]
@@ -89,6 +108,8 @@ pub enum PacketMode {
 #[derive(Default)]
 pub struct SocketOpts {
     pub active: ActiveMode,
+    /// Messages left while `active` is `Counted`; zero otherwise.
+    pub active_count: u16,
     pub packet: PacketMode,
     /// PID of the controlling process (receives active-mode messages).
     pub controlling_pid: crate::process::ProcessId,
@@ -557,16 +578,99 @@ pub fn mark_reactor_registered(handle: SocketHandle, registered: bool) {
     });
 }
 
-pub(crate) fn update_options(opts: &mut SocketOpts, packet: Option<PacketMode>, active: Option<ActiveMode>, normalize_passive: bool) {
+/// The mode and count a request leaves a socket in, and whether its owner is
+/// owed `{tcp_passive, Socket}` for getting there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ActiveState {
+    pub mode: ActiveMode,
+    pub count: u16,
+    pub notice: bool,
+}
+
+/// Work out what an `{active, X}` request does; `Err(())` is OTP's `einval`
+/// and leaves the socket unchanged.
+///
+/// OTP adds an integer to the running count, or to zero when the socket is not
+/// counting (`true`, `once` and `false` all start from zero). A sum above zero
+/// keeps counting, and any other sum makes the socket passive with a
+/// notification, including `0` on a socket that was already passive.
+pub(crate) fn resolve_active(opts: &SocketOpts, request: ActiveRequest) -> Result<ActiveState, ()> {
+    match request {
+        ActiveRequest::Mode(mode) => Ok(ActiveState { mode, count: 0, notice: false }),
+        ActiveRequest::Count(n) => {
+            let running = if opts.active == ActiveMode::Counted { i64::from(opts.active_count) } else { 0 };
+            let sum = running + n;
+            if !ACTIVE_COUNT_RANGE.contains(&n) || !ACTIVE_COUNT_RANGE.contains(&sum) {
+                return Err(());
+            }
+            Ok(match u16::try_from(sum) {
+                Ok(count) if count > 0 => ActiveState { mode: ActiveMode::Counted, count, notice: false },
+                _ => ActiveState { mode: ActiveMode::Passive, count: 0, notice: true },
+            })
+        }
+    }
+}
+
+pub(crate) fn publish_active(opts: &mut SocketOpts, state: ActiveState) {
+    opts.active = state.mode;
+    opts.active_count = state.count;
+}
+
+/// How many data messages one read may send in this mode.
+#[cfg(mio_supported)]
+pub(crate) fn packet_limit(mode: ActiveMode, count: u16) -> u32 {
+    match mode {
+        ActiveMode::Once => 1,
+        ActiveMode::Counted => u32::from(count),
+        _ => u32::MAX,
+    }
+}
+
+/// Charge `delivered` data messages to the mode. Returns true when a count
+/// ran out, so the owner is owed `{tcp_passive, Socket}` after those messages.
+/// A mode changed meanwhile by the owner is left as it set it.
+pub(crate) fn account_delivered(opts: &mut SocketOpts, delivered: u32) -> bool {
+    if delivered == 0 {
+        return false;
+    }
+    match opts.active {
+        ActiveMode::Once => {
+            opts.active = ActiveMode::Passive;
+            false
+        }
+        ActiveMode::Counted => {
+            let left = u32::from(opts.active_count).saturating_sub(delivered);
+            opts.active_count = left as u16;
+            if left == 0 {
+                opts.active = ActiveMode::Passive;
+            }
+            left == 0
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn update_options(
+    opts: &mut SocketOpts,
+    packet: Option<PacketMode>,
+    active: Option<ActiveRequest>,
+    normalize_passive: bool,
+) -> Result<bool, ()> {
+    let mut notice = false;
+    if let Some(request) = active {
+        let state = resolve_active(opts, request)?;
+        notice = state.notice;
+        publish_active(opts, state);
+    }
     if let Some(packet) = packet {
         opts.packet = packet;
     }
-    if let Some(active) = active {
-        opts.active = active;
-    }
-    if active == Some(ActiveMode::Passive) || (normalize_passive && opts.active == ActiveMode::Passive) || opts.packet == PacketMode::Raw {
+    if opts.active == ActiveMode::Passive && (active.is_some() || normalize_passive)
+        || opts.packet == PacketMode::Raw
+    {
         requeue_line_buffer(opts);
     }
+    Ok(notice)
 }
 
 pub(crate) fn ensure_owner(opts: &mut SocketOpts, caller: crate::process::ProcessId) -> crate::process::ProcessId {
@@ -1363,6 +1467,59 @@ mod tests {
         assert_eq!(opts.packet, PacketMode::Raw);
     }
 
+    /// Outcomes read from BEAM (OTP 27) running `inet:setopts(S, [{active, N}])`
+    /// and `inet:getopts(S, [active])` on a loopback socket.
+    #[test]
+    fn active_counts_follow_otp_counter_rules() {
+        use ActiveMode::{Active, Counted, Once, Passive};
+        let counting = |count| (Counted, count);
+        // (state before, request, state after and whether {tcp_passive, S} is owed)
+        type Outcome = Result<(ActiveMode, u16, bool), ()>;
+        let cases: [((ActiveMode, u16), ActiveRequest, Outcome); 16] = [
+            ((Passive, 0), ActiveRequest::Count(3), Ok((Counted, 3, false))),
+            (counting(3), ActiveRequest::Count(2), Ok((Counted, 5, false))),
+            (counting(5), ActiveRequest::Count(-1), Ok((Counted, 4, false))),
+            (counting(4), ActiveRequest::Count(0), Ok((Counted, 4, false))),
+            (counting(4), ActiveRequest::Count(-5), Ok((Passive, 0, true))),
+            (counting(3), ActiveRequest::Count(-3), Ok((Passive, 0, true))),
+            ((Passive, 0), ActiveRequest::Count(0), Ok((Passive, 0, true))),
+            ((Passive, 0), ActiveRequest::Count(-1), Ok((Passive, 0, true))),
+            ((Active, 0), ActiveRequest::Count(0), Ok((Passive, 0, true))),
+            ((Active, 0), ActiveRequest::Count(5), Ok((Counted, 5, false))),
+            ((Once, 0), ActiveRequest::Count(5), Ok((Counted, 5, false))),
+            (counting(32767), ActiveRequest::Count(1), Err(())),
+            (counting(32767), ActiveRequest::Count(-32768), Ok((Passive, 0, true))),
+            ((Passive, 0), ActiveRequest::Count(32768), Err(())),
+            ((Passive, 0), ActiveRequest::Count(-32769), Err(())),
+            (counting(3), ActiveRequest::Mode(Active), Ok((Active, 0, false))),
+        ];
+        for ((mode, count), request, expected) in cases {
+            let opts = SocketOpts { active: mode, active_count: count, ..SocketOpts::default() };
+            let got = resolve_active(&opts, request).map(|state| (state.mode, state.count, state.notice));
+            assert_eq!(got, expected, "{mode:?} {count} then {request:?}");
+        }
+    }
+
+    #[test]
+    fn delivered_messages_use_up_a_count_and_then_notify_once() {
+        let mut opts = SocketOpts { active: ActiveMode::Counted, active_count: 2, ..SocketOpts::default() };
+        assert!(!account_delivered(&mut opts, 1));
+        assert_eq!((opts.active, opts.active_count), (ActiveMode::Counted, 1));
+        #[cfg(mio_supported)]
+        assert_eq!(packet_limit(opts.active, opts.active_count), 1);
+        assert!(account_delivered(&mut opts, 1));
+        assert_eq!((opts.active, opts.active_count), (ActiveMode::Passive, 0));
+        assert!(!account_delivered(&mut opts, 1), "a passive socket owes no second notice");
+
+        let mut once = SocketOpts { active: ActiveMode::Once, ..SocketOpts::default() };
+        assert!(!account_delivered(&mut once, 1), "once never sends tcp_passive");
+        assert_eq!(once.active, ActiveMode::Passive);
+
+        let mut always = SocketOpts { active: ActiveMode::Active, ..SocketOpts::default() };
+        assert!(!account_delivered(&mut always, 100));
+        assert_eq!(always.active, ActiveMode::Active);
+    }
+
     fn local_test_entry() -> Arc<SocketEntry> {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -1737,20 +1894,22 @@ mod tests {
         windows::set_options(
             handle,
             pid,
-            Some(ActiveMode::Active),
+            Some(ActiveMode::Active.into()),
             Some(PacketMode::Line),
             move |_, message| {
                 let _ = tx.send(message);
             },
-        );
+        )
+        .unwrap();
         wait_until(0);
         windows::set_options(
             handle,
             pid,
-            Some(ActiveMode::Passive),
+            Some(ActiveMode::Passive.into()),
             Some(PacketMode::Raw),
             |_, _| {},
-        );
+        )
+        .unwrap();
         let result = windows::recv_passive(
             handle,
             tcp::ReceiveKind::Exact(prefix.len()),
