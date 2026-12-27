@@ -525,8 +525,12 @@ When the heap threshold is exceeded, a **Cheney's copying collector** runs:
 - After GC, the heap is compacted with no fragmentation.
 
 **Binary virtual heap**: The GC also tracks large binary allocations separately
-via `binary_vheap_size` / `binary_vheap_threshold`. The threshold adapts: grows
-to 2× live binary size after GC, shrinks to the default (256 KiB) when swept.
+via `binary_vheap_size` / `binary_vheap_threshold`. The threshold adapts: it is
+the greater of 256 KiB and twice the 80-byte-per-descriptor charge of retained
+backings. Separately, `old_binary_bytes` totals the length of old-generation
+backings the process owns (major-GC survivors plus minor-GC promotions): a major
+GC is due at 256 KiB, then after every major GC at the greater of 256 KiB and
+twice the surviving backing bytes. The descriptor charge is unchanged.
 This prevents large binary allocations from deferring GC indefinitely.
 
 ### 9.6 When Each Layer Applies
