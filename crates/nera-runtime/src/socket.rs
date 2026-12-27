@@ -159,6 +159,12 @@ pub struct SocketEntry {
     windows_active_ready: parking_lot::Condvar,
     #[cfg(not(any(mio_supported, windows)))]
     accept_lock: Mutex<()>,
+    /// Orders every change of the active mode with every active read on one
+    /// socket: a count moves only between whole reads, so a read never works
+    /// from credits another process has since taken or added. Held across a
+    /// `setopts` transition and its inline read, and across a worker's read.
+    #[cfg(mio_supported)]
+    pub active_gate: Mutex<()>,
 }
 
 /// Bytes and packets moved through one socket, as `inet:getstat` reports them.
@@ -214,6 +220,8 @@ impl SocketEntry {
             windows_active_ready: parking_lot::Condvar::new(),
             #[cfg(not(any(mio_supported, windows)))]
             accept_lock: Mutex::new(()),
+            #[cfg(mio_supported)]
+            active_gate: Mutex::new(()),
         })
     }
 }
@@ -600,23 +608,31 @@ pub(crate) struct ActiveState {
 /// counting (`true`, `once` and `false` all start from zero). A sum above zero
 /// keeps counting, and any other sum makes the socket passive with a
 /// notification, including `0` on a socket that was already passive.
-/// Within one list the first option sets the kind: later integers add to a
-/// first integer, and every other later option is ignored (read from BEAM:
-/// `[{active, 4}, {active, true}]` counts 4, `[{active, true}, {active, 3}]`
-/// stays `true`, `[{active, 2}, {active, -1}, {active, 5}]` counts 6).
+///
+/// A list holding an integer applies its options last to first, as OTP does,
+/// and any notice on the way is kept: from passive, `[{active, 2}, {active, -2}]`
+/// leaves 2 credits after a `tcp_passive`, and `[{active, true}, {active, 3}]`
+/// stays `true`. A list of only `true`, `once` and `false` keeps this runtime's
+/// earlier rule that the last one wins.
 pub(crate) fn resolve_active(mode: ActiveMode, count: u16, requests: &[ActiveRequest]) -> Result<ActiveState, ()> {
     let mut state = ActiveState { mode, count, notice: false };
-    let counting = matches!(requests.first(), Some(ActiveRequest::Count(_)));
-    for (index, request) in requests.iter().enumerate() {
-        if index > 0 && !(counting && matches!(request, ActiveRequest::Count(_))) {
-            continue;
+    if !requests.iter().any(|request| matches!(request, ActiveRequest::Count(_))) {
+        if let Some(ActiveRequest::Mode(mode)) = requests.last() {
+            state = ActiveState { mode: *mode, count: 0, notice: false };
         }
+        return Ok(state);
+    }
+    for request in requests.iter().rev() {
         let next = match *request {
             ActiveRequest::Mode(mode) => ActiveState { mode, count: 0, notice: false },
             ActiveRequest::Count(n) => {
+                // Bound the addend before adding: a boxed integer arrives as i64::MAX.
+                if !ACTIVE_COUNT_RANGE.contains(&n) {
+                    return Err(());
+                }
                 let running = if state.mode == ActiveMode::Counted { i64::from(state.count) } else { 0 };
                 let sum = running + n;
-                if !ACTIVE_COUNT_RANGE.contains(&n) || !ACTIVE_COUNT_RANGE.contains(&sum) {
+                if !ACTIVE_COUNT_RANGE.contains(&sum) {
                     return Err(());
                 }
                 match u16::try_from(sum) {
@@ -631,6 +647,7 @@ pub(crate) fn resolve_active(mode: ActiveMode, count: u16, requests: &[ActiveReq
 }
 
 /// The mode and count of a socket, without copying its buffers.
+#[cfg(not(windows))]
 pub(crate) fn current_active(handle: SocketHandle) -> Option<(ActiveMode, u16)> {
     with_entry_opts(handle, |opts| (opts.active, opts.active_count))
 }
@@ -1526,24 +1543,40 @@ mod tests {
         }
     }
 
-    /// Outcomes read from BEAM (OTP 27) for lists of `{active, X}` options.
+    /// Outcomes read from BEAM (OTP 27 and 29) for lists of `{active, X}`
+    /// options set on a passive socket.
     #[test]
-    fn a_list_of_active_options_follows_the_first_kind() {
+    fn a_list_of_active_options_applies_last_to_first() {
         use ActiveMode::{Active, Counted, Once, Passive};
-        let count = |n| ActiveRequest::Count(n);
+        let count = ActiveRequest::Count;
+        let mode = ActiveRequest::Mode;
+        // (options, mode, credits, tcp_passive owed)
         let cases = [
-            (vec![count(2), count(3)], Ok((Counted, 5))),
-            (vec![count(2), count(-1), count(5)], Ok((Counted, 6))),
-            (vec![count(4), ActiveRequest::Mode(Active)], Ok((Counted, 4))),
-            (vec![count(3), ActiveRequest::Mode(Passive)], Ok((Counted, 3))),
-            (vec![ActiveRequest::Mode(Active), count(3)], Ok((Active, 0))),
-            (vec![ActiveRequest::Mode(Once), count(3)], Ok((Once, 0))),
+            (vec![count(2), count(3)], Ok((Counted, 5, false))),
+            (vec![count(2), count(-1), count(5)], Ok((Counted, 6, false))),
+            (vec![count(2), count(-2)], Ok((Counted, 2, true))),
+            (vec![count(-2), count(2)], Ok((Passive, 0, true))),
+            (vec![count(0), count(3)], Ok((Counted, 3, false))),
+            (vec![count(4), mode(Active)], Ok((Counted, 4, false))),
+            (vec![count(3), mode(Passive)], Ok((Counted, 3, false))),
+            (vec![mode(Active), count(3)], Ok((Active, 0, false))),
+            (vec![mode(Once), count(3)], Ok((Once, 0, false))),
+            (vec![mode(Active), count(100_000)], Err(())),
             (vec![count(32767), count(1)], Err(())),
+            (vec![count(i64::MAX)], Err(())),
+            (vec![mode(Once), mode(Active)], Ok((Active, 0, false))),
         ];
         for (requests, expected) in cases {
-            let got = resolve_active(Passive, 0, &requests).map(|state| (state.mode, state.count));
+            let got = resolve_active(Passive, 0, &requests).map(|state| (state.mode, state.count, state.notice));
             assert_eq!(got, expected, "{requests:?}");
         }
+    }
+
+    /// A boxed integer reaches the resolver as `i64::MAX`; with credits already
+    /// held it must be refused, not overflow the running sum.
+    #[test]
+    fn a_boxed_count_is_refused_on_a_socket_holding_credits() {
+        assert!(resolve_active(ActiveMode::Counted, 5, &[ActiveRequest::Count(i64::MAX)]).is_err());
     }
 
     #[test]
@@ -1942,6 +1975,7 @@ mod tests {
             pid,
             &[ActiveMode::Active.into()],
             Some(PacketMode::Line),
+            &[],
             move |_, message| {
                 let _ = tx.send(message);
             },
@@ -1953,6 +1987,7 @@ mod tests {
             pid,
             &[ActiveMode::Passive.into()],
             Some(PacketMode::Raw),
+            &[],
             |_, _| {},
         )
         .unwrap();

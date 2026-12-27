@@ -31,6 +31,11 @@ test() ->
     ok = gen_tcp:close(L6),
     ok = bad(Free, [{ip, {127,0,0,1}}, {port, Free}, {port, 99999}]),
     ok = bad(99999, [{ip, {127,0,0,1}}]),
+    %% A boxed integer argument is an integer: the valid option wins, and
+    %% without one the argument is out of range.
+    {ok, L7} = gen_tcp:listen(1 bsl 80, [{ip, {127,0,0,1}}, {port, Free}]),
+    ok = gen_tcp:close(L7),
+    ok = bad(1 bsl 80, [{ip, {127,0,0,1}}]),
     ok = bad(not_a_port, [{ip, {127,0,0,1}}, {port, Free}]),
 
     %% The option's port is not an ephemeral fallback when port 0 is the argument.

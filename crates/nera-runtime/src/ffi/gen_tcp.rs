@@ -13,11 +13,14 @@ use std::net::Ipv4Addr;
 /// Start the one reader thread a fallback socket may have, if none runs.
 ///
 /// `true` and `once` take one packet per activation. Only a count keeps
-/// reading, and it checks the live mode before each further read so a change
-/// to passive or a spent count stops it before it consumes bytes.
+/// reading. Its further reads block with no way to be cancelled, so a read
+/// that finishes after the count ran out or the owner turned the socket
+/// passive gives its bytes back to the socket's buffer for a passive receive
+/// instead of delivering them. The read an activation starts with is
+/// delivered even after a demotion, as for `once`.
 #[cfg(not(any(mio_supported, windows)))]
 fn spawn_active_reader(handle: crate::socket::SocketHandle, dest_pid: crate::process::ProcessId, packet: PacketMode) {
-    use crate::socket::tcp::Arrival;
+    use crate::socket::tcp::{ActiveMessage, ReasonTerm};
     if crate::scheduler::global_scheduler().is_none() {
         return;
     }
@@ -25,39 +28,53 @@ fn spawn_active_reader(handle: crate::socket::SocketHandle, dest_pid: crate::pro
     if first != Some(true) {
         return;
     }
-    std::thread::spawn(move || loop {
-        let result = if packet == PacketMode::Line {
-            crate::socket::recv_line(handle)
-        } else {
-            crate::socket::read_active_raw_once(handle)
-        };
-        // Charging, the decision to read on and releasing the reader share one
-        // lock, so a top-up either sees this reader or starts the next one.
-        // Only data is charged to a count; a close or error ends it.
-        let (notice, again) = crate::socket::with_entry_opts(handle, |opts| {
-            let notice = if result.is_ok() {
-                crate::socket::account_delivered(opts, 1)
+    std::thread::spawn(move || {
+        let mut continuation = false;
+        loop {
+            let result = if packet == PacketMode::Line {
+                crate::socket::recv_line(handle)
             } else {
-                if opts.active != ActiveMode::Active {
-                    opts.active = ActiveMode::Passive;
-                    opts.active_count = 0;
-                }
-                false
+                crate::socket::read_active_raw_once(handle)
             };
-            let again = result.is_ok() && opts.active == ActiveMode::Counted;
-            opts.fallback_reader = again;
-            (notice, again)
-        })
-        .unwrap_or((false, false));
-        deliver_fragment(handle, dest_pid, match &result {
-            Ok(bytes) => crate::socket::tcp::ActiveMessage::Data(bytes),
-            Err(error) => crate::socket::tcp::ActiveMessage::read_error(error, crate::socket::tcp::ReasonTerm::Binary, true),
-        });
-        if notice {
-            deliver_fragment(handle, dest_pid, crate::socket::tcp::ActiveMessage::Passive);
-        }
-        if !again {
-            break;
+            // Charging, the decision to read on and releasing the reader share
+            // one lock, so a top-up either sees this reader or starts the next.
+            // Only data is charged to a count; a close or error ends it.
+            let (notice, again, give_back) = crate::socket::with_entry_opts(handle, |opts| {
+                if continuation && opts.active != ActiveMode::Counted && result.is_ok() {
+                    opts.fallback_reader = false;
+                    return (false, false, true);
+                }
+                let notice = if result.is_ok() {
+                    crate::socket::account_delivered(opts, 1)
+                } else {
+                    if opts.active != ActiveMode::Active {
+                        opts.active = ActiveMode::Passive;
+                        opts.active_count = 0;
+                    }
+                    false
+                };
+                let again = result.is_ok() && opts.active == ActiveMode::Counted;
+                opts.fallback_reader = again;
+                (notice, again, false)
+            })
+            .unwrap_or((false, false, false));
+            if give_back {
+                if let Ok(bytes) = &result {
+                    crate::socket::restore_recv_buffer(handle, bytes);
+                }
+                break;
+            }
+            deliver_fragment(handle, dest_pid, match &result {
+                Ok(bytes) => ActiveMessage::Data(bytes),
+                Err(error) => ActiveMessage::read_error(error, ReasonTerm::Binary, true),
+            });
+            if notice {
+                deliver_fragment(handle, dest_pid, ActiveMessage::Passive);
+            }
+            if !again {
+                break;
+            }
+            continuation = true;
         }
     });
 }
@@ -134,12 +151,13 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_listen(
     // As in OTP, the last `{port, P}` option replaces the port argument. The
     // argument must still be an integer, but only the port that wins has to be
     // in the port range.
-    let Some(argument) = ErlTerm(port_term).as_small_int() else {
+    let argument = ErlTerm(port_term);
+    if argument.as_small_int().is_none() && !argument.is_bigint() {
         return raise_badarg(ctx);
-    };
+    }
     let port = match opts.port {
         Some(option) => option,
-        None => u16::try_from(argument).ok(),
+        None => tcp_port(argument),
     };
     let (Some(port), Ok(ip), Ok(backlog)) = (port, opts.bind_ip, opts.backlog) else {
         return raise_badarg(ctx);
@@ -489,7 +507,7 @@ unsafe fn parse_socket_opts(opts_term: ErlTerm) -> SocketOptions {
             (Some("active"), Some("false"), _) => opts.active.push(ActiveMode::Passive.into()),
             (Some("active"), None, Some(n)) => opts.active.push(ActiveRequest::Count(n)),
             // A boxed integer is beyond OTP's -32768..32767 either way.
-            (Some("active"), None, None) if crate::bigint::term_to_bigint(value).is_some() => {
+            (Some("active"), None, None) if value.is_bigint() => {
                 opts.active.push(ActiveRequest::Count(i64::MAX));
             }
             _ => {}
@@ -727,30 +745,21 @@ pub unsafe extern "C" fn nera_rt_inet_setopts(
     };
 
     let SocketOptions { active, packet, kernel, .. } = parse_socket_opts(ErlTerm(opts_term));
-    // Reject a bad count before any option changes, as OTP does.
-    if let Some((mode, count)) = crate::socket::current_active(handle) {
-        if crate::socket::resolve_active(mode, count, &active).is_err() {
-            return socket_error(ctx, ATOM_EINVAL);
-        }
-    }
-    if let Err(error) = crate::socket::set_kernel_options(handle, &kernel) {
-        return socket_error(ctx, io_error_to_atom_id(&error));
-    }
 
     #[cfg(windows)]
     {
         let pid = context_pid(ctx);
-        let applied = crate::socket::windows::set_options(handle, pid, &active, packet, move |dest, arrival| {
+        let applied = crate::socket::windows::set_options(handle, pid, &active, packet, &kernel, move |dest, arrival| {
             deliver_blocking_tcp(handle, dest, arrival);
         });
-        if applied.is_err() {
-            return socket_error(ctx, ATOM_EINVAL);
+        match applied {
+            Ok(()) => ErlTerm::atom(ATOM_OK).0,
+            Err(error) => socket_error(ctx, io_error_to_atom_id(&error)),
         }
-        ErlTerm::atom(ATOM_OK).0
     }
 
     #[cfg(not(windows))]
-    apply_socket_options(ctx, handle, &active, packet)
+    apply_socket_options(ctx, handle, &active, packet, &kernel)
 }
 
 /// Send an active-mode message to the socket's owner. The caller's own mailbox
@@ -776,64 +785,74 @@ unsafe fn apply_socket_options(
     handle: crate::socket::SocketHandle,
     requests: &[ActiveRequest],
     new_packet: Option<PacketMode>,
+    kernel: &[(KernelOption, i64)],
 ) -> u64 {
     let self_pid = context_pid(ctx);
-    // Where the requests lead, from the count now. The mode they leave is held
-    // back from the socket until after the inline read below; the count itself
-    // is applied again under the socket's lock, so this copy only picks a path.
-    let state = crate::socket::current_active(handle)
-        .and_then(|(mode, count)| crate::socket::resolve_active(mode, count, requests).ok());
-    let activate = state.filter(|state| matches!(state.mode, ActiveMode::Once | ActiveMode::Active | ActiveMode::Counted));
-
-    // Apply packet and passive modes in one per-socket lock. A request to turn
-    // active on waits for the inline read.
-    let passive = activate.is_none();
-    let (_need_deregister, notice, owner) = if new_packet.is_some() || (passive && !requests.is_empty()) {
-        crate::socket::with_entry_opts(handle, |opts| {
-            let applied = if passive { requests } else { &[] };
-            let notice = crate::socket::update_options(opts, new_packet, applied, false).unwrap_or(false);
-            let owner = crate::socket::ensure_owner(opts, self_pid);
-            if passive && !requests.is_empty() && opts.reactor_registered {
-                opts.reactor_registered = false;
-                return (true, notice, owner);
-            }
-            (false, notice, owner)
-        }).unwrap_or((false, false, self_pid))
-    } else {
-        (false, false, self_pid)
+    let Some(entry) = crate::socket::get_entry(handle) else {
+        return ErlTerm::atom(ATOM_OK).0;
     };
-    // For active modes, defer set_active until AFTER the fastpath inline
-    // read. Otherwise the reactor sees active>0 and may read from the same
-    // fd concurrently with the worker fastpath, causing a data race on the
-    // kernel socket buffer.
+    // One transition: the count is checked against the live socket, the kernel
+    // options are applied, then the mode, count and packet are committed, with
+    // no read or other transition in between. Nothing changes if any step fails.
     #[cfg(mio_supported)]
-    if _need_deregister {
+    let _gate = entry.active_gate.lock();
+    if !requests.is_empty() {
+        if let Some((mode, count)) = crate::socket::current_active(handle) {
+            if crate::socket::resolve_active(mode, count, requests).is_err() {
+                return socket_error(ctx, ATOM_EINVAL);
+            }
+        }
+    }
+    if let Err(error) = crate::socket::set_kernel_options(handle, kernel) {
+        return socket_error(ctx, io_error_to_atom_id(&error));
+    }
+    let activating = !requests.is_empty();
+    let committed = crate::socket::with_entry_opts(handle, |opts| {
+        if new_packet.is_none() && !activating {
+            return Ok(None);
+        }
+        let notice = crate::socket::update_options(opts, new_packet, requests, false)?;
+        let mode = opts.active;
+        let owner = (notice || (activating && mode != ActiveMode::Passive))
+            .then(|| crate::socket::ensure_owner(opts, self_pid));
+        let deregister = activating && mode == ActiveMode::Passive && std::mem::take(&mut opts.reactor_registered);
+        Ok(Some((mode, notice, owner, deregister, opts.packet)))
+    });
+    let (mode, notice, owner, deregister, packet_mode) = match committed {
+        Some(Ok(Some(committed))) => committed,
+        Some(Ok(None)) | None => return ErlTerm::atom(ATOM_OK).0,
+        Some(Err(())) => return socket_error(ctx, ATOM_EINVAL),
+    };
+    #[cfg(mio_supported)]
+    if deregister {
         if let Some(reactor) = crate::reactor::global_reactor() {
             reactor.send_command(crate::reactor::ReactorCommand::DeregisterActive { handle });
         }
     }
+    #[cfg(not(mio_supported))]
+    let _ = deregister;
 
     // A count that ran out, as `{active, 0}` does, notifies the owner.
-    if notice {
+    if let (true, Some(owner)) = (notice, owner) {
         deliver_to_owner(ctx, handle, owner, crate::socket::tcp::ActiveMessage::Passive);
     }
 
-    // If active mode was turned on, set controlling_pid to current process
-    // (if not already set) and spawn reader thread.
-    if let Some(state) = activate {
-        let (controlling_pid, packet_mode) = crate::socket::with_entry_opts(handle, |opts| {
-            (crate::socket::ensure_owner(opts, self_pid), new_packet.unwrap_or(opts.packet))
-        }).unwrap_or((self_pid, new_packet.unwrap_or(PacketMode::Raw)));
-
+    if let (true, Some(controlling_pid)) = (matches!(mode, ActiveMode::Once | ActiveMode::Active | ActiveMode::Counted), owner) {
         #[cfg(mio_supported)]
         {
             use crate::socket::mio_read::{read_active, ReadTurn};
-            let limit = crate::socket::packet_limit(state.mode, state.count);
-            let settled = read_active(handle, packet_mode, limit, ReadTurn::Inline, requests, |message| {
+            // Only a count routes to the owner; `once` and `true` keep
+            // answering the process that called `setopts`.
+            let to_owner = mode == ActiveMode::Counted;
+            let settled = read_active(handle, ReadTurn::Inline, |message| {
                 if matches!(message, crate::socket::tcp::ActiveMessage::Data(_)) {
                     crate::reactor::COUNTER_SETOPTS_FASTPATH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
-                deliver_to_owner(ctx, handle, controlling_pid, message);
+                if to_owner || matches!(message, crate::socket::tcp::ActiveMessage::Passive) {
+                    deliver_to_owner(ctx, handle, controlling_pid, message);
+                } else {
+                    deliver_active_inline(ctx, handle, message);
+                }
             });
             if settled.active {
                 crate::socket::mark_reactor_registered(handle, true);
@@ -843,12 +862,9 @@ unsafe fn apply_socket_options(
             }
         }
         #[cfg(not(mio_supported))]
-        {
-            let _ = state;
-            let _ = crate::socket::with_entry_opts(handle, |opts| crate::socket::apply_active(opts, requests));
-            spawn_active_reader(handle, controlling_pid, packet_mode);
-        }
+        spawn_active_reader(handle, controlling_pid, packet_mode);
     }
+    let _ = packet_mode;
 
     ErlTerm::atom(ATOM_OK).0
 }

@@ -432,13 +432,34 @@ platforms or spawn-option support.
 ## TCP port option and active count regression — 2026-12-27
 
 `gen_tcp:listen(0, [{port, P} | Opts])` bound an ephemeral port, and
-`inet:setopts(S, [{active, N}])` answered `ok` but delivered nothing. Both
-block a Ranch and Cowboy listener. `tests/tcp_listen_port_option.erl` and
-`tests/tcp_active_n.erl` reject the build before the change and pass after it,
-natively, on the Unix reactor and on a disposable blocking-fallback build, and
-on BEAM with OTP 27.3 and OTP 29.2.1. Their expected
-values were read from BEAM. This is a scoped regression of two socket calls,
-not a successful Ranch or Cowboy startup: neither was run for this change.
+`inet:setopts(S, [{active, N}])` answered `ok` but delivered nothing. Ranch
+calls the first form, so it could not listen on its configured port.
+
+Result: **supported** on Linux x86_64 (WSL2) with the Unix reactor build, and
+on a disposable blocking-fallback build of the same sources. The Windows
+backend was compile-checked and linted for `x86_64-pc-windows-msvc` only; it
+was not run. Cowboy and Ranch were not run for this change, so this is a
+scoped regression of two socket calls, not a successful listener startup.
+
+`tests/tcp_listen_port_option.erl` and `tests/tcp_active_n.erl` fail on a
+build without the change and print `tcp_listen_port_option_ok` and
+`tcp_active_n_ok` with it. Both also print their marker on BEAM with OTP 27
+and OTP 29.2.1 (archive sha256 `7f2e7c33a3435b7c23f2c79f0b7d4901ae9fe06a63d0b3d7732d7267727bbe17`),
+which supplied the expected values, including the list rule: integer `active`
+entries apply last to first.
+
+Reproduce natively:
+
+```sh
+cargo build --release
+target/release/nera build tests/tcp_active_n.erl -o /tmp/tcp_active_n -e tcp_active_n:test && /tmp/tcp_active_n
+target/release/nera build tests/tcp_listen_port_option.erl -o /tmp/tcp_listen_port_option -e tcp_listen_port_option:test && /tmp/tcp_listen_port_option
+```
+
+On BEAM: `erlc tests/tcp_active_n.erl && erl -noshell -eval 'tcp_active_n:test(),halt().'`.
+The fallback build and `tcp_active_backend_policy:fallback` follow the
+disposable-copy procedure in `tests/README.md`. The reactor entry is
+`tcp_active_backend_policy:mio`.
 
 ## Cowboy analysis — 2026-10-20
 

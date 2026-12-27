@@ -1,7 +1,7 @@
 //! Mio stream reads that can run inline or on the worker owning the mailbox.
 
 use super::tcp::{line_boundary, ActiveMessage, ReasonTerm};
-use super::{ActiveMode, ActiveRequest, PacketMode, SocketHandle};
+use super::{ActiveMode, PacketMode, SocketHandle};
 use std::io::ErrorKind;
 use std::os::unix::io::AsRawFd;
 
@@ -47,24 +47,24 @@ pub(crate) struct Settled {
     pub active: bool,
 }
 
-/// Read under the socket's mode, charge what was sent to it and send
+/// Read under the socket's live mode, charge what was sent to it and send
 /// `{tcp_passive, Socket}` after the data when an `{active, N}` count ran out.
 ///
-/// `limit` is the most data messages this read may send. `publish` holds the
-/// `{active, X}` options the inline `setopts` path applies only after its read,
-/// so a worker woken by readiness cannot read the same bytes before it. They
-/// are applied to the live count, under the same lock that charges the read,
-/// so a concurrent top-up and this read's credits never overwrite each other.
+/// The caller holds the socket's `active_gate`, so the mode, the count and the
+/// bytes consumed here belong to one transition.
 pub(crate) fn read_active(
     handle: SocketHandle,
-    packet: PacketMode,
-    limit: u32,
     turn: ReadTurn,
-    publish: &[ActiveRequest],
     mut send: impl FnMut(ActiveMessage<'_>),
 ) -> Settled {
+    let Some((mode, count, packet)) = super::with_entry_opts(handle, |opts| (opts.active, opts.active_count, opts.packet)) else {
+        return Settled { delivery: Delivery::Unavailable, active: false };
+    };
+    if mode == ActiveMode::Passive {
+        return Settled { delivery: Delivery::Pending, active: false };
+    }
     let mut sent = 0;
-    let delivery = read_packets(handle, packet, limit, turn, |message| {
+    let delivery = read_packets(handle, packet, super::packet_limit(mode, count), turn, |message| {
         if matches!(message, ActiveMessage::Data(_)) {
             sent += 1;
         }
@@ -74,8 +74,7 @@ pub(crate) fn read_active(
         return Settled { delivery, active: false };
     }
     let (notice, active) = super::with_entry_opts(handle, |opts| {
-        let applied = super::apply_active(opts, publish).unwrap_or(false);
-        let notice = super::account_delivered(opts, sent) || applied;
+        let notice = super::account_delivered(opts, sent);
         if delivery == Delivery::Ended {
             opts.active = ActiveMode::Passive;
             opts.active_count = 0;

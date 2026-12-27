@@ -18,6 +18,8 @@ test() ->
     ok = with_raw_pair(fun raw_counts_with_acknowledgements/2),
     ok = with_pair(fun setopts_from_another_process_reaches_the_owner/2),
     ok = with_pair(fun concurrent_top_ups_all_count/2),
+    ok = with_pair(fun demotion_keeps_next_line_for_passive_reads/2),
+    ok = with_pair(fun lists_apply_last_to_first/2),
     io:format("tcp_active_n_ok~n").
 
 with_pair(Fun) ->
@@ -215,13 +217,18 @@ msgs_within() -> msgs().
 %% tcp_passive notice go to the owner, nothing to the caller.
 setopts_from_another_process_reaches_the_owner(S, C) ->
     Owner = self(),
+    %% The helper must leave a normal exit only after finding its own mailbox
+    %% empty, so a duplicate delivery to it fails the case.
     Call = fun(Opts) ->
-        Helper = spawn(fun() ->
-            R = inet:setopts(S, Opts),
-            Owner ! {helper_result, self(), R},
+        {Helper, Ref} = spawn_monitor(fun() ->
+            Owner ! {helper_result, self(), inet:setopts(S, Opts)},
             [] = kinds()
         end),
-        receive {helper_result, Helper, R} -> R after 2000 -> erlang:error(helper_timeout) end
+        R = receive {helper_result, Helper, Result} -> Result after 2000 -> erlang:error(helper_timeout) end,
+        receive {'DOWN', Ref, process, Helper, normal} -> ok
+        after 2000 -> erlang:error(helper_did_not_exit_normally)
+        end,
+        R
     end,
     ok = Call([{active, 2}]),
     ok = gen_tcp:send(C, <<"one\n">>),
@@ -240,4 +247,34 @@ concurrent_top_ups_all_count(S, _C) ->
             || _ <- lists:seq(1, 100)],
     [receive {done, P} -> ok after 5000 -> erlang:error(top_up_timeout) end || P <- Pids],
     100 = active(S),
+    ok.
+
+%% A count demoted while a further read is pending: the next line belongs to
+%% passive reads, and tcp_passive is the only message.
+demotion_keeps_next_line_for_passive_reads(S, C) ->
+    ok = inet:setopts(S, [{active, 3}]),
+    ok = gen_tcp:send(C, <<"a\n">>),
+    [{tcp, S, <<"a\n">>}] = msgs(),
+    ok = inet:setopts(S, [{active, -2}]),
+    [{tcp_passive, S}] = msgs(),
+    false = active(S),
+    ok = gen_tcp:send(C, <<"b\n">>),
+    {ok, <<"b\n">>} = gen_tcp:recv(S, 0, 2000),
+    [] = msgs(),
+    ok.
+
+%% Lists with a count apply last to first (BEAM, OTP 27 and 29), and keep the
+%% notice of a step that went passive on the way.
+lists_apply_last_to_first(S, _C) ->
+    ok = inet:setopts(S, [{active, 2}, {active, -2}]),
+    2 = active(S),
+    [{tcp_passive, S}] = msgs(),
+    ok = inet:setopts(S, [{active, false}]),
+    [] = msgs(),
+    {error, einval} = inet:setopts(S, [{active, true}, {active, 100000}]),
+    false = active(S),
+    {error, einval} = inet:setopts(S, [{active, 1 bsl 80}]),
+    ok = inet:setopts(S, [{active, 5}]),
+    {error, einval} = inet:setopts(S, [{active, 1 bsl 80}]),
+    5 = active(S),
     ok.

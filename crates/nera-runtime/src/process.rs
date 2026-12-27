@@ -13,8 +13,6 @@ use parking_lot::Mutex;
 
 use crate::heap::ProcessHeap;
 use crate::message::MessageFragment;
-#[cfg(mio_supported)]
-use crate::socket::ActiveMode;
 use crate::term::ErlTerm;
 
 thread_local! {
@@ -714,18 +712,17 @@ fn handle_active_read_on_worker(
 ) {
     use crate::socket::mio_read::{read_active, Delivery, ReadTurn};
 
-    let Some((active, limit, packet)) = crate::socket::with_entry_opts(stream_handle, |opts| (opts.active, crate::socket::packet_limit(opts.active, opts.active_count), opts.packet)) else {
+    let Some(entry) = crate::socket::get_entry(stream_handle) else {
         in_flight.store(false, Ordering::Release);
         return;
     };
-    if active == ActiveMode::Passive {
-        in_flight.store(false, Ordering::Release);
-        return;
-    }
-    let settled = read_active(stream_handle, packet, limit, ReadTurn::Worker { bounded: proc.bounded }, &[], |message| {
+    // A setopts transition and its inline read, or another read, finish first.
+    let gate = entry.active_gate.lock();
+    let settled = read_active(stream_handle, ReadTurn::Worker { bounded: proc.bounded }, |message| {
         let term = message.into_term(stream_handle, proc.heap);
         proc.mailbox.send(term);
     });
+    drop(gate);
     if settled.delivery == Delivery::Unavailable {
         in_flight.store(false, Ordering::Release);
         return;
@@ -4098,7 +4095,7 @@ mod tests {
             fn drop(&mut self) { crate::socket::remove(self.0); }
         }
         let _socket = RegisteredSocket(handle);
-        crate::socket::set_active_local(handle, ActiveMode::Active);
+        crate::socket::set_active_local(handle, crate::socket::ActiveMode::Active);
         crate::socket::with_entry_opts(handle, |opts| opts.packet = crate::socket::PacketMode::Line);
         let entry = ProcessEntry::new(Process::new(ProcessId::new(1)));
         let queue_read = || entry.inbox.push(MessageFragment::ActiveReadReady {

@@ -184,8 +184,9 @@ pub(crate) fn set_options(
     pid: ProcessId,
     active: &[ActiveRequest],
     packet: Option<PacketMode>,
+    kernel: &[(super::KernelOption, i64)],
     deliver: impl Fn(ProcessId, Arrival) + Send + 'static,
-) -> Result<(), ()> {
+) -> io::Result<()> {
     let Some(entry) = get_entry(handle) else {
         return Ok(());
     };
@@ -194,8 +195,14 @@ pub(crate) fn set_options(
         if opts.windows_closed {
             return Ok(());
         }
+        // Check the count against the live socket and apply the kernel options
+        // before committing, so a refused request changes nothing.
+        super::resolve_active(opts.active, opts.active_count, active)
+            .map_err(|()| io::Error::from(io::ErrorKind::InvalidInput))?;
+        super::set_kernel_options(handle, kernel)?;
         super::ensure_owner(&mut opts, pid);
-        let notice = super::update_options(&mut opts, packet, active, true)?;
+        let notice = super::update_options(&mut opts, packet, active, true)
+            .map_err(|()| io::Error::from(io::ErrorKind::InvalidInput))?;
         if notice {
             deliver(opts.controlling_pid, Arrival::Passive);
         }
