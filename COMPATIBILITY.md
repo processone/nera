@@ -436,8 +436,9 @@ platforms or spawn-option support.
 calls the first form, so it could not listen on its configured port.
 
 Result at this head: all three fixtures pass natively on macOS arm64 with the
-Unix reactor (kqueue), on a disposable blocking-fallback build of the same
-sources there, and on BEAM OTP 29 there. Earlier heads of this change also
+Unix reactor (kqueue) and on a disposable blocking-fallback build of the same
+sources there. On BEAM OTP 29 there, the listen and handoff fixtures were run
+at this head; the counter fixture was run on BEAM at earlier heads. Earlier heads of this change also
 passed on Linux x86_64 (WSL2). A GitHub-hosted Ubuntu runner passed the echo
 gate and its FIN and receive-timeout checks on the sources of an earlier head,
 not this one. The Windows backend was compile-checked and linted for

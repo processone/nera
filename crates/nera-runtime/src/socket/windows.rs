@@ -274,6 +274,13 @@ pub(crate) fn set_options(
             // passive poll can take the retained prefix.
             drop(reader);
             drop(opts);
+            if outcome.more {
+                // The read bound ended the turn with data still queued: let a
+                // passive receive or setopts take the locks, then read again.
+                std::thread::yield_now();
+                readiness = Ok(true);
+                continue;
+            }
             readiness = wait_readable(stream.as_ref());
         }
     });

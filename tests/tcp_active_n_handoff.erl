@@ -4,7 +4,7 @@
 
 %% {active, N} across owners and receivers: one notice per list entry, counted
 %% data following controlling_process/2 in wire order, and a passive receive
-%% that is already waiting when a count is demoted. The expected values were
+%% that starts right after a count is demoted. The expected values were
 %% read from BEAM (OTP 29). The counter rules are in tcp_active_n.
 
 test() ->
@@ -16,6 +16,7 @@ test() ->
     ok = with_pair(fun waiting_receive_takes_the_first_line_after_demotion/2),
     ok = with_pair(fun waiting_receive_takes_a_later_line_after_demotion/2),
     ok = with_pair(fun waiting_receive_takes_a_line_started_before_demotion/2),
+    ok = with_pair(fun a_running_count_reads_bytes_returned_by_a_packet_change/2),
     io:format("tcp_active_n_handoff_ok~n").
 
 with_pair(Fun) ->
@@ -125,8 +126,8 @@ read_all(C, Left) ->
     {ok, Bytes} = gen_tcp:recv(C, 0, 5000),
     read_all(C, Left - byte_size(Bytes)).
 
-%% A passive receive already waiting when the count is demoted gets the first
-%% line the peer sends afterwards; no message goes to the owner.
+%% A passive receive started after the count is demoted, before the peer sends
+%% more, gets the first line the peer sends afterwards; no message goes to the owner.
 waiting_receive_takes_the_first_line_after_demotion(S, C) ->
     ok = inet:setopts(S, [{active, 1}]),
     ok = inet:setopts(S, [{active, -1}]),
@@ -169,6 +170,19 @@ waiting_receive_takes_a_line_started_before_demotion(S, C) ->
     ok = gen_tcp:send(C, <<"c\n">>),
     {ok, <<"bc\n">>} = receive_result(Waiter),
     [] = msgs(),
+    ok.
+
+%% A partial line is held for the line framing. Switching to raw packets with
+%% the count still running hands it over with no further bytes from the peer
+%% (OTP 29 sends it at once; the second message then runs the count out).
+a_running_count_reads_bytes_returned_by_a_packet_change(S, C) ->
+    ok = inet:setopts(S, [{active, 2}]),
+    ok = gen_tcp:send(C, <<"b">>),
+    timer:sleep(100),
+    ok = inet:setopts(S, [{packet, raw}]),
+    [{tcp, S, <<"b">>}] = msgs(),
+    ok = gen_tcp:send(C, <<"x">>),
+    [{tcp, S, <<"x">>}, {tcp_passive, S}] = msgs(),
     ok.
 
 %% The receiving process is not the owner, which keeps the owner's mailbox

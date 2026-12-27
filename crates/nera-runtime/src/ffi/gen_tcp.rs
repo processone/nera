@@ -771,7 +771,11 @@ unsafe fn apply_socket_options(
         }
         let notices = crate::socket::update_options(opts, new_packet, resolved, false);
         let mode = opts.active;
-        let owner = (notices > 0 || (activating && mode != ActiveMode::Passive))
+        // A packet change under a running count may hand a held partial line
+        // back to the socket's reads, so the count reads once more; the legacy
+        // modes keep reading only when they are activated.
+        let repacked = new_packet.is_some() && mode == ActiveMode::Counted;
+        let owner = (notices > 0 || ((activating || repacked) && mode != ActiveMode::Passive))
             .then(|| crate::socket::ensure_owner(opts, self_pid));
         // Published under the option lock, so the notices are ordered with an
         // ownership transfer and with the reads that follow.

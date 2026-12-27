@@ -29,7 +29,15 @@ pub(crate) struct Outcome {
     pub ended: bool,
     /// The socket is still in an active mode and its reader stays armed.
     pub active: bool,
+    /// The step stopped at its read bound with the source still readable, so
+    /// the backend must release its locks and run another turn.
+    pub more: bool,
 }
+
+/// Source reads one step makes before it hands the locks back. A peer that
+/// keeps an unterminated line readable sends no message, so a message count
+/// alone would never end the turn.
+pub(crate) const MAX_READS: u32 = 64;
 
 /// `Ok(None)` means nothing is readable now and `Ok(Some(0))` is end of stream.
 pub(crate) type Read = io::Result<Option<usize>>;
@@ -70,8 +78,13 @@ pub(crate) fn read_step(
         counted: opts.active == ActiveMode::Counted,
     };
     let budget = super::packet_limit(opts.active, opts.active_count).min(cap);
-    let (mut sent, mut ended) = (0, false);
+    let (mut sent, mut ended, mut more, mut reads) = (0, false, false, 0u32);
     while sent < budget && opts.active != ActiveMode::Passive {
+        if reads == MAX_READS {
+            more = true;
+            break;
+        }
+        reads += 1;
         let mut chunk = [0u8; 4096];
         let line = opts.packet == PacketMode::Line;
         let reset_is_close = !policy.inline || !line;
@@ -124,7 +137,9 @@ pub(crate) fn read_step(
     Outcome {
         #[cfg(mio_supported)]
         sent,
-        ended, active: settled.active,
+        ended,
+        active: settled.active,
+        more: more && settled.active && !ended,
     }
 }
 
@@ -228,9 +243,40 @@ mod tests {
     }
 
     #[test]
-    fn a_passive_socket_reads_nothing() {
+    fn a_passive_socket_never_calls_its_source() {
         let mut opts = SocketOpts::default();
-        let (seen, outcome) = run(&mut opts, &[b"x"]);
-        assert!(seen.is_empty() && !outcome.active);
+        let mut calls = 0;
+        let outcome = read_step(&mut opts, u32::MAX, style(), |_| { calls += 1; Ok(Some(1)) }, |_, _| panic!("passive publishes nothing"));
+        assert_eq!(calls, 0);
+        assert!(!outcome.active && !outcome.more);
+    }
+
+    #[test]
+    fn an_endless_unterminated_line_stops_at_the_read_bound_and_charges_nothing() {
+        let mut opts = counted(2, PacketMode::Line);
+        let policy = ReadPolicy { lines: LineLimit::Unbounded, ..style() };
+        let mut calls = 0;
+        let outcome = read_step(
+            &mut opts,
+            u32::MAX,
+            policy,
+            |buf| { calls += 1; buf[..4].copy_from_slice(b"abcd"); Ok(Some(4)) },
+            |_, _| panic!("an unterminated line is not a message"),
+        );
+        assert_eq!(calls, MAX_READS);
+        assert!(outcome.more && outcome.active);
+        assert_eq!((opts.active, opts.active_count), (ActiveMode::Counted, 2));
+        assert_eq!(opts.line_buffer.len(), 4 * MAX_READS as usize);
+        // The next turn keeps the prefix and finishes the line.
+        let mut seen = Vec::new();
+        let mut pending = Some(b"\n".as_slice());
+        read_step(
+            &mut opts,
+            u32::MAX,
+            policy,
+            |buf| match pending.take() { Some(c) => { buf[..c.len()].copy_from_slice(c); Ok(Some(c.len())) } None => Ok(None) },
+            |_, m| if let ActiveMessage::Data(b) = m { seen.push(b.len()) },
+        );
+        assert_eq!(seen, [4 * MAX_READS as usize + 1]);
     }
 }

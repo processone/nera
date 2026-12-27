@@ -84,7 +84,9 @@ pub(crate) fn read_active(
             } else {
                 Delivery::Pending
             };
-            Settled { delivery, active: outcome.active }
+            // A read-bound stop keeps the socket armed, so the worker re-arms and the
+            // reactor sends the next readiness.
+            Settled { delivery, active: outcome.active || outcome.more }
         }
     }
 }

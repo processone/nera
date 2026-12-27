@@ -693,7 +693,7 @@ pub(crate) struct Settlement {
 /// The one place a read step is charged to the socket, whichever backend read:
 /// credit the delivered messages, and turn the socket passive when the stream
 /// ended or failed. Callers hold the option lock and publish the data, then the
-/// notice, to the owner before releasing it.
+/// notice, along the route they read under before releasing it.
 pub(crate) fn settle_delivery(opts: &mut SocketOpts, delivered: u32, ended: bool) -> Settlement {
     let notice = account_delivered(opts, delivered);
     if ended {
@@ -732,20 +732,6 @@ pub(crate) fn ensure_owner(opts: &mut SocketOpts, caller: crate::process::Proces
         opts.controlling_pid = caller;
     }
     opts.controlling_pid
-}
-
-/// Take the line buffer contents (drain + return). Used by the active-mode
-/// worker to prepend buffered partial-line data to newly read data.
-pub fn take_line_buffer(handle: SocketHandle) -> Vec<u8> {
-    with_entry_opts(handle, |opts| std::mem::take(&mut opts.line_buffer))
-        .unwrap_or_default()
-}
-
-/// Store partial line data in the socket's line buffer.
-pub fn set_line_buffer(handle: SocketHandle, data: Vec<u8>) {
-    with_entry_opts(handle, |opts| {
-        opts.line_buffer = data;
-    });
 }
 
 /// The process that owns a socket now, whatever it was when a read was queued.
@@ -1051,66 +1037,128 @@ pub(crate) fn read_active_raw_once(handle: SocketHandle) -> io::Result<Vec<u8>> 
     }
 }
 
-/// Block until a fallback stream has bytes to read, without consuming any.
-/// Bytes a receive gave back count as readable. A peek error or a nonblocking
-/// stream returns at once and the read that follows reports it.
+/// How long a fallback reader waits in the kernel before it looks at the
+/// socket's options again.
+#[cfg(not(any(mio_supported, windows)))]
+const FALLBACK_WAKE_MS: i32 = 20;
+
+/// Wait until the counted reader has something to do: bytes a passive receive
+/// gave back, bytes in the kernel, or a mode that is no longer counted. The
+/// first and last come from option changes that send no wire data, so the wait
+/// is a poll that looks at the options between kernel waits rather than one
+/// blocking call that only the peer can end.
 #[cfg(not(any(mio_supported, windows)))]
 fn wait_readable_std(handle: SocketHandle) {
-    if with_entry_opts(handle, |opts| !opts.recv_buffer.lock().is_empty()).unwrap_or(false) {
-        return;
+    let Ok(stream) = get_stream(handle) else { return };
+    loop {
+        let stop = with_entry_opts(handle, |opts| {
+            opts.active != ActiveMode::Counted || !opts.recv_buffer.lock().is_empty()
+        });
+        if stop != Some(false) {
+            return;
+        }
+        if poll_readable(&stream, FALLBACK_WAKE_MS) {
+            return;
+        }
     }
-    if let Ok(stream) = get_stream(handle) {
-        let _ = stream.peek(&mut [0u8; 1]);
+}
+
+#[cfg(all(unix, not(mio_supported)))]
+fn poll_readable(stream: &TcpStream, wait_ms: i32) -> bool {
+    use std::os::unix::io::AsRawFd;
+    let mut fds = libc::pollfd { fd: stream.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // An error or hangup also returns: the read that follows reports it.
+    unsafe { libc::poll(&mut fds, 1, wait_ms) != 0 }
+}
+
+/// One `recv` that never waits and leaves the descriptor's flags alone, so a
+/// send parked on the same socket and a legacy reader keep their own modes.
+#[cfg(all(unix, not(mio_supported)))]
+fn recv_nowait(stream: &TcpStream, dest: &mut [u8]) -> io::Result<Option<usize>> {
+    use std::os::unix::io::AsRawFd;
+    let n = unsafe {
+        libc::recv(stream.as_raw_fd(), dest.as_mut_ptr() as *mut libc::c_void, dest.len(), libc::MSG_DONTWAIT)
+    };
+    if n >= 0 {
+        return Ok(Some(n as usize));
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::WouldBlock {
+        Ok(None)
+    } else {
+        Err(error)
+    }
+}
+
+#[cfg(all(not(unix), not(windows)))]
+fn poll_readable(stream: &TcpStream, wait_ms: i32) -> bool {
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(wait_ms as u64)));
+    let ready = stream.peek(&mut [0u8; 1]).is_ok();
+    let _ = stream.set_read_timeout(None);
+    ready
+}
+
+#[cfg(all(not(unix), not(windows)))]
+fn recv_nowait(stream: &TcpStream, dest: &mut [u8]) -> io::Result<Option<usize>> {
+    use io::Read;
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(1)));
+    let read = (&*stream).read(dest);
+    let _ = stream.set_read_timeout(None);
+    match read {
+        Ok(n) => Ok(Some(n)),
+        Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
 /// The fallback's reader for `{active, N}`: it delivers up to the count and
 /// retires when the socket stops counting.
 ///
-/// Each round waits for bytes without consuming or holding anything, then
-/// takes the socket's read turn, which passive receives share, and runs the
-/// shared read step under the option lock on a read that waits at most a millisecond. Another reader
-/// that took the bytes first leaves this round idle: the read waits at most a
-/// millisecond for bytes, never indefinitely, while holding the turn. The reader checks the mode and clears its flag under the same lock a
-/// top-up sets it under, so a top-up finds either a live reader or none.
+/// Each round waits without consuming or holding anything, then takes the
+/// socket's read turn, which passive receives share, and runs the shared read
+/// step under the option lock on a nonblocking `recv`. Another reader that took
+/// the bytes first leaves the round idle. The reader checks the mode and clears
+/// its flag under the same lock a top-up sets it under, so a top-up finds
+/// either a live reader or none.
 #[cfg(not(any(mio_supported, windows)))]
 pub(crate) fn run_counted_reader(handle: SocketHandle) {
-    use io::Read;
     let Some(entry) = get_entry(handle) else { return };
     let Socket::Stream(stream) = &entry.socket else { return };
+    let mut more = false;
     loop {
-        wait_readable_std(handle);
+        if !more {
+            wait_readable_std(handle);
+        }
         let _turn = entry.fallback_read.lock();
         let again = with_entry_opts(handle, |opts| {
             if opts.active != ActiveMode::Counted {
                 opts.fallback_reader = false;
                 return false;
             }
-            // A receive timeout, not nonblocking mode: the flag is shared with a
-            // send that may be parked on this socket. Passive receives set and clear
-            // their own timeouts under the same turn, so none is disturbed.
-            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(1)));
             let outcome = active_read::read_step(
                 opts,
                 u32::MAX,
                 active_read::ReadPolicy { lines: tcp::LineLimit::Prefix, reason: tcp::ReasonTerm::Binary, inline: false },
-                |chunk| match (&**stream).read(chunk) {
-                    Ok(n) => {
+                |chunk| {
+                    let read = recv_nowait(stream, chunk);
+                    if let Ok(Some(n)) = read {
                         entry.stats.received(n);
-                        Ok(Some(n))
                     }
-                    Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => Ok(None),
-                    Err(error) => Err(error),
+                    read
                 },
                 |route, message| crate::ffi::deliver_fragment(handle, route.owner, message),
             );
-            let _ = stream.set_read_timeout(None);
+            more = outcome.more;
             let again = !outcome.ended && outcome.active && opts.active == ActiveMode::Counted;
             opts.fallback_reader = again;
             again
         });
         if again != Some(true) {
             return;
+        }
+        drop(_turn);
+        if more {
+            std::thread::yield_now();
         }
     }
 }

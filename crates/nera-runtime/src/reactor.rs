@@ -826,9 +826,14 @@ impl IoReactor {
     fn handle_register_active(&mut self, stream_handle: crate::socket::SocketHandle, controlling_pid: ProcessId) {
         // A parked operation owns the descriptor's registration. Arming a count
         // now would replace its writable token and strand the operation, so the
-        // count waits: `resume_active` arms it when the operation leaves.
-        let counted = crate::socket::with_entry_opts(stream_handle, |opts| opts.active == ActiveMode::Counted).unwrap_or(false);
-        if counted && self.handle_to_token.contains_key(&stream_handle) {
+        // count waits: `resume_active` arms it when the operation leaves. The
+        // mode is read now, not when the command was queued: a demotion that
+        // landed since makes the command obsolete and it is dropped the same way.
+        let legacy = crate::socket::with_entry_opts(stream_handle, |opts| {
+            matches!(opts.active, ActiveMode::Once | ActiveMode::Active)
+        })
+        .unwrap_or(false);
+        if !legacy && self.handle_to_token.contains_key(&stream_handle) {
             return;
         }
         // If already registered under the same handle, reuse the existing
@@ -889,9 +894,12 @@ impl IoReactor {
             if self.active_regs.remove(&token).is_some() {
                 PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
             }
-            // Deregister from epoll/kqueue.
-            if let Some(fd) = crate::socket::get_raw_fd(handle) {
-                let _ = self.poll.registry().deregister(&mut SourceFd(&fd));
+            // A parked operation's writable registration is the descriptor's
+            // only one; removing it would strand the operation.
+            if !self.handle_to_token.contains_key(&handle) {
+                if let Some(fd) = crate::socket::get_raw_fd(handle) {
+                    let _ = self.poll.registry().deregister(&mut SourceFd(&fd));
+                }
             }
         }
     }
@@ -924,6 +932,11 @@ impl IoReactor {
                     return;
                 }
                 entry.inbox.push(fragment);
+                // The process may have exited between the check and the push.
+                if entry.published_status() == ASTATUS_EXITED {
+                    entry.abandon_queued_reads();
+                    return;
+                }
                 if entry.try_wake() {
                     sched.runnable_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     sched.timer_wheel.cancel_for_pid(dest_pid);
@@ -1185,6 +1198,45 @@ mod tests {
         handle.send_command(ReactorCommand::RegisterActive {
             stream_handle: socket, controlling_pid: ProcessId::new(1),
         });
+    }
+
+    /// A top-up queues `RegisterActive`, a demotion lands before the reactor
+    /// runs it, and a `DeregisterActive` follows: neither may touch the
+    /// registration of the receive parked on the same descriptor.
+    #[test]
+    fn stale_read_arming_commands_leave_a_parked_registration_alone() {
+        if crate::socket::isolate_socket_test(
+            "reactor::tests::stale_read_arming_commands_leave_a_parked_registration_alone",
+        ) {
+            return;
+        }
+        let (_handle, mut reactor) = active_registration_fixture();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let socket = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        let token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
+        reactor.register_pending(token, PendingOp::Recv {
+            pid: ProcessId::new(1), stream_handle: socket, kind: ReceiveKind::Exact(4), buf: Vec::new(), deadline: None,
+        });
+        crate::socket::with_entry_opts(socket, |opts| {
+            opts.active = ActiveMode::Passive;
+            opts.active_count = 0;
+        });
+        reactor.handle_register_active(socket, ProcessId::new(1));
+        assert!(reactor.active_handle_to_token.is_empty(), "the stale arming must be dropped");
+        assert_eq!(reactor.handle_to_token.get(&socket), Some(&token));
+
+        // A read token that predates the parked receive: removing it must not
+        // remove the descriptor's registration the receive depends on.
+        reactor.active_handle_to_token.insert(socket, Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed)));
+        reactor.handle_deregister_active(socket);
+        // The receive still hears the peer: its registration was not removed.
+        use std::io::Write;
+        peer.write_all(b"data").unwrap();
+        let mut events = Events::with_capacity(8);
+        reactor.poll.poll(&mut events, Some(Duration::from_secs(3))).unwrap();
+        assert!(events.iter().any(|event| event.token() == token));
+        crate::socket::remove(socket);
     }
 
     #[test]
