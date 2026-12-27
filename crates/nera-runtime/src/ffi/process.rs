@@ -201,10 +201,21 @@ pub(crate) unsafe fn send_alias(
 
 /// The caller owns entry's execution, and the context points to its live heap
 /// and mailbox. No GC may run while the caller retains compiled term roots.
-unsafe fn expose_current_inbox(ctx: *mut ProcessContext, entry: &ProcessEntry) {
+pub(super) unsafe fn expose_current_inbox(ctx: *mut ProcessContext, entry: &ProcessEntry) {
     let (heap, mailbox) = ((*ctx).heap_ptr, (*ctx).mailbox_ptr);
     if !heap.is_null() && !mailbox.is_null() {
-        crate::process::expose_inbox_prefix(entry, &mut *heap, &mut *mailbox);
+        crate::process::expose_inbox_prefix(entry, (*ctx).pid, &mut *heap, &mut *mailbox);
+    }
+}
+
+/// `expose_current_inbox` for `setopts`: readiness notifications in the
+/// prefix do not read and go back to the end of the inbox, behind the
+/// exposed mail.
+#[cfg(mio_supported)]
+pub(super) unsafe fn expose_current_inbox_without_reads(ctx: *mut ProcessContext, entry: &ProcessEntry) {
+    let (heap, mailbox) = ((*ctx).heap_ptr, (*ctx).mailbox_ptr);
+    if !heap.is_null() && !mailbox.is_null() {
+        crate::process::expose_inbox_prefix_deferring_reads(entry, (*ctx).pid, &mut *heap, &mut *mailbox);
     }
 }
 

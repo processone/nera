@@ -1,9 +1,10 @@
 //! Waits for Windows sockets without mutating shared receive timeout options.
 
-use super::tcp::{self, ReadPath, ReceiveKind};
+use super::active_read::{read_step, ReadPolicy};
+use super::tcp::{self, ActiveMessage, LineLimit, ReadPath, ReasonTerm, ReceiveKind};
 use super::{
-    drain_recv_buffer, get_entry, publish_accepted, push_front_recv_buffer, requeue_line_buffer,
-    ActiveMode, PacketMode, Socket, SocketEntry, SocketHandle, SocketOpts, REGISTRY,
+    drain_recv_buffer, get_entry, publish_accepted,
+    ActiveMode, ActiveRequest, PacketMode, Socket, SocketEntry, SocketHandle, REGISTRY,
 };
 use crate::process::{IoResult, ProcessId};
 use std::io;
@@ -182,26 +183,39 @@ fn read_passive(
 pub(crate) fn set_options(
     handle: SocketHandle,
     pid: ProcessId,
-    active: Option<ActiveMode>,
+    active: &[ActiveRequest],
     packet: Option<PacketMode>,
-    deliver: impl Fn(ProcessId, io::Result<Vec<u8>>) + Send + 'static,
-) {
+    kernel: &[(super::KernelOption, i64)],
+    deliver: impl Fn(ProcessId, ActiveMessage<'_>) + Send + 'static,
+) -> io::Result<()> {
+    // A closed or unknown socket answers as before: the kernel-option step
+    // refuses it.
     let Some(entry) = get_entry(handle) else {
-        return;
+        return super::set_kernel_options(handle, kernel);
     };
     {
         let mut opts = entry.opts.lock();
         if opts.windows_closed {
-            return;
+            drop(opts);
+            return super::set_kernel_options(handle, kernel);
         }
+        // The count is checked against the live socket before any kernel option
+        // changes, so a refused count changes nothing. A kernel failure after an
+        // earlier option succeeded leaves that option applied.
+        let resolved = super::resolve_active(opts.active, opts.active_count, active)
+            .map_err(|()| io::Error::from(io::ErrorKind::InvalidInput))?;
+        super::set_entry_kernel_options(&entry, kernel)?;
         super::ensure_owner(&mut opts, pid);
-        super::update_options(&mut opts, packet, active, true);
+        let notices = super::update_options(&mut opts, packet, Some(resolved), true);
+        for _ in 0..notices {
+            deliver(opts.controlling_pid, ActiveMessage::Passive);
+        }
         if opts.active == ActiveMode::Passive {
             entry.windows_active_ready.notify_one();
-            return;
+            return Ok(());
         }
         if opts.windows_active_reader || !matches!(entry.socket, Socket::Stream(_)) {
-            return;
+            return Ok(());
         }
         opts.windows_active_reader = true;
     }
@@ -222,95 +236,55 @@ pub(crate) fn set_options(
                 entry.windows_active_ready.wait(&mut opts);
                 continue;
             };
-            let result = std::mem::replace(&mut readiness, Ok(false))
-                .and_then(|ready| read_active_chunk(stream, &mut opts, ready, &entry.stats));
-            match result {
-                Ok(ActiveRead::Wait) => {
-                    // Readiness does not own bytes. Release both locks while
-                    // idle so a passive poll can take the retained prefix.
-                    drop(reader);
-                    drop(opts);
-                    readiness = wait_readable(stream.as_ref());
-                }
-                Ok(ActiveRead::More) => {}
-                Ok(ActiveRead::Packet(bytes)) => {
-                    opts.active = super::tcp::active_after_packet(opts.active);
-                    let once = opts.active == ActiveMode::Passive;
-                    if once {
-                        opts.windows_active_reader = false;
-                    }
-                    // Publish before releasing options so no active message
-                    // from this read can follow a completed demotion.
-                    deliver(opts.controlling_pid, Ok(bytes));
-                    if once {
-                        return;
-                    }
-                }
+            let mut failed = None;
+            let ready = match std::mem::replace(&mut readiness, Ok(false)) {
+                Ok(ready) => ready,
                 Err(error) => {
-                    opts.line_buffer.clear();
-                    opts.active = ActiveMode::Passive;
-                    opts.windows_active_reader = false;
-                    deliver(opts.controlling_pid, Err(error));
-                    return;
+                    failed = Some(error);
+                    true
                 }
+            };
+            let outcome = read_step(
+                &mut opts,
+                u32::MAX,
+                ReadPolicy { lines: LineLimit::Reject, reason: ReasonTerm::Binary, inline: false, stop_on_partial: false },
+                |chunk| {
+                    if let Some(error) = failed.take() {
+                        return Err(error);
+                    }
+                    if !ready {
+                        return Ok(None);
+                    }
+                    match read_chunk(stream, Some(Instant::now()), chunk, || false) {
+                        Err(error) if error.kind() == io::ErrorKind::TimedOut => Ok(None),
+                        Err(error) => Err(error),
+                        Ok(n) => {
+                            entry.stats.received(n);
+                            Ok(Some(n))
+                        }
+                    }
+                },
+                |route, message| deliver(route.owner, message),
+            );
+            if outcome.ended || !outcome.active {
+                opts.windows_active_reader = false;
+                return;
             }
+            // Readiness does not own bytes. Release both locks while idle so a
+            // passive poll can take the retained prefix.
+            drop(reader);
+            drop(opts);
+            if outcome.more {
+                // The read bound ended the turn with data still queued: let a
+                // passive receive or setopts take the locks, then read again.
+                std::thread::yield_now();
+                readiness = Ok(true);
+                continue;
+            }
+            readiness = wait_readable(stream.as_ref());
         }
     });
-}
-
-enum ActiveRead {
-    Wait,
-    More,
-    Packet(Vec<u8>),
-}
-
-fn read_active_chunk(
-    stream: &TcpStream,
-    opts: &mut SocketOpts,
-    ready: bool,
-    stats: &super::SocketStats,
-) -> io::Result<ActiveRead> {
-    let mut chunk = [0; 4096];
-    let amount = if opts.packet == PacketMode::Line {
-        super::tcp::line_capacity(opts.line_buffer.len(), chunk.len())
-    } else {
-        chunk.len()
-    };
-    let chunk = &mut chunk[..amount];
-    let n = drain_recv_buffer(opts, chunk, opts.packet);
-    let n = if n > 0 {
-        n
-    } else if ready {
-        match read_chunk(stream, Some(Instant::now()), chunk, || false) {
-            Err(e) if e.kind() == io::ErrorKind::TimedOut => return Ok(ActiveRead::Wait),
-            result => {
-                let n = result?;
-                stats.received(n);
-                n
-            }
-        }
-    } else {
-        return Ok(ActiveRead::Wait);
-    };
-    if n == 0 {
-        return Err(io::ErrorKind::UnexpectedEof.into());
-    }
-    if opts.packet == PacketMode::Raw {
-        return Ok(ActiveRead::Packet(chunk[..n].to_vec()));
-    }
-    use super::tcp::{append_line, LineLimit, LineState};
-    let (state, tail) = append_line(&mut opts.line_buffer, &chunk[..n], LineLimit::Reject);
-    if state == LineState::Oversized {
-        use windows_sys::Win32::Networking::WinSock::WSAEMSGSIZE;
-        requeue_line_buffer(opts);
-        return Err(io::Error::from_raw_os_error(WSAEMSGSIZE));
-    }
-    if state == LineState::Ready {
-        push_front_recv_buffer(opts, tail);
-        Ok(ActiveRead::Packet(std::mem::take(&mut opts.line_buffer)))
-    } else {
-        Ok(ActiveRead::More)
-    }
+    Ok(())
 }
 
 #[cfg(test)]

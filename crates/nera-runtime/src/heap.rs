@@ -318,7 +318,6 @@ pub(crate) struct FragmentHeap {
 }
 
 impl FragmentHeap {
-    #[cfg(any(not(mio_supported), test))]
     #[inline(always)]
     pub(crate) fn new() -> Self {
         Self { heap: ProcessHeap::new() }
@@ -339,7 +338,6 @@ impl FragmentHeap {
         self.heap.alloc_tuple(elements)
     }
 
-    #[cfg(any(not(mio_supported), test))]
     #[inline(always)]
     pub(crate) fn alloc_binary_auto(&mut self, bytes: &[u8]) -> ErlTerm {
         self.heap.alloc_binary_auto(bytes)

@@ -429,6 +429,52 @@ natively and as a renamed library on BEAM. Native execution reports
 This fixture does not establish Ranch/Cowboy integration, other native
 platforms or spawn-option support.
 
+## TCP port option and active count regression — 2026-12-27
+
+`gen_tcp:listen(0, [{port, P} | Opts])` bound an ephemeral port, and
+`inet:setopts(S, [{active, N}])` answered `ok` but delivered nothing. Ranch
+calls the first form, so it could not listen on its configured port.
+
+Results on macOS arm64 only, for the sources committed with this entry: the
+three fixtures pass natively ten times each with the Unix reactor (kqueue) and
+once each on BEAM OTP 29. `tcp_active_backend_policy:mio` passes natively. The
+fallback entry and `tcp_fallback_contract`, `tcp_active_n`,
+`tcp_active_n_handoff` and `tcp_listen_port_option` pass on a disposable
+blocking-fallback build of the same sources, built successfully and run from
+that build's own binary. The Rust tests in `ffi::gen_tcp::setopts_boundary_tests`
+drive `setopts` with queued mail and ready bytes. Earlier heads of this change
+also passed on Linux x86_64 (WSL2), on OTP 27 and OTP 29.2.1. The echo gate and
+its FIN and receive-timeout checks passed on a GitHub-hosted Ubuntu runner for
+the sources of an earlier head only; they have not been run at this head. The
+Windows backend was compile-checked and linted for `x86_64-pc-windows-msvc`
+only; it was not run, and epoll was not run. Cowboy and Ranch were not run for
+this change, so this is a scoped regression of two socket calls, not a
+successful listener startup.
+
+`tests/tcp_listen_port_option.erl`, `tests/tcp_active_n.erl` and
+`tests/tcp_active_n_handoff.erl` fail on a build without the change and print
+`tcp_listen_port_option_ok`, `tcp_active_n_ok` and `tcp_active_n_handoff_ok`
+with it. All three print their markers on BEAM with OTP 29 on macOS arm64; the
+first two also printed them, at an earlier head, on OTP 27 and OTP 29.2.1 on
+Linux (archive sha256
+`7f2e7c33a3435b7c23f2c79f0b7d4901ae9fe06a63d0b3d7732d7267727bbe17`), which
+supplied the expected values, including the list rule: integer `active`
+entries apply last to first, with one notice for each that runs a count out.
+
+Reproduce natively:
+
+```sh
+cargo build --release
+target/release/nera build tests/tcp_active_n.erl -o /tmp/tcp_active_n -e tcp_active_n:test && /tmp/tcp_active_n
+target/release/nera build tests/tcp_listen_port_option.erl -o /tmp/tcp_listen_port_option -e tcp_listen_port_option:test && /tmp/tcp_listen_port_option
+target/release/nera build tests/tcp_active_n_handoff.erl -o /tmp/tcp_active_n_handoff -e tcp_active_n_handoff:test && /tmp/tcp_active_n_handoff
+```
+
+On BEAM: `erlc tests/tcp_active_n.erl && erl -noshell -eval 'tcp_active_n:test(),halt().'`.
+The fallback build and `tcp_active_backend_policy:fallback` follow the
+disposable-copy procedure in `tests/README.md`. The reactor entry is
+`tcp_active_backend_policy:mio`.
+
 ## Cowboy analysis — 2026-10-20
 
 Cowboy **2.20.0** (`0a51d96698e1496720f9e13b4c1b91106dcc8a49`)
