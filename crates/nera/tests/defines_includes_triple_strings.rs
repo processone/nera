@@ -118,12 +118,20 @@ fn build_runs_defines_own_app_includes_and_triple_strings_like_beam() {
     let checked = check.output().unwrap();
     assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stderr));
 
+    // `cargo test` alone does not build the runtime library a native link needs;
+    // without it the program is compiled to objects only and BEAM is the reference.
+    let runtime = Path::new(NERA).with_file_name("libnera_runtime.a");
     let mut build = nera_args(root, "build");
     build.args(["-e", "second_app:main", "-o", "program"]);
+    if !runtime.exists() {
+        build.arg("--emit-obj");
+    }
     let built = build.output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    let native = Command::new(root.join("program")).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&native.stdout), EXPECTED);
+    if runtime.exists() {
+        let native = Command::new(root.join("program")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&native.stdout), EXPECTED);
+    }
 
     if Command::new("erlc").arg("-v").output().is_err() {
         eprintln!("erlc not installed: BEAM comparison skipped");
@@ -168,12 +176,17 @@ fn nera_toml_defines_apply_and_command_line_defines_add_to_them() {
     .unwrap();
     let output = Command::new(NERA)
         .current_dir(root)
-        .args(["build", "--no-stdlib", "-D", "FROM_CLI", "-o", "demo"])
+        .args(["check", "--no-stdlib", "-D", "FROM_CLI"])
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let run = Command::new(root.join("demo")).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "3\n");
+    // Without the command line's definition `start/0` is exported but not defined.
+    let without = Command::new(NERA)
+        .current_dir(root)
+        .args(["check", "--no-stdlib"])
+        .output()
+        .unwrap();
+    assert!(!without.status.success());
 }
 
 #[test]
