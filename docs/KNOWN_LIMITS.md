@@ -70,13 +70,14 @@ platform and scope.
 
 ## Missing or partial OTP
 
-- **Standard OTP coverage:** of 1,433 probed OTP functions called by 41 widely used
-  libraries, 1,013 are missing from `nera check`, and only 3 libraries resolve
-  fully. The largest gaps are the standard library data modules (`string`,
-  `dict`, `gb_trees` and others), `file`, `inet`, `logger`, `gen_event`,
-  `gen_statem` and `sys`. Nine libraries also stop on language forms. See the
-  [coverage report](../COMPATIBILITY.md#otp-coverage--2026-12-25) and the
-  [OTP coverage track](PRODUCTION_ROADMAP.md#otp-coverage-track).
+- **Standard OTP coverage:** of 1,368 probed OTP functions called by 41 widely used
+  libraries, 404 are missing from `nera check`, and 8 libraries resolve fully.
+  The largest remaining gaps are tooling modules such as `erl_syntax` and `cover`
+  (147 functions), `mnesia` (67 functions in two libraries, outside the planned
+  parts), TLS and crypto (81 functions across `crypto`, `public_key` and `ssl`) and
+  distribution (28). One library, ejabberd, still stops before its call check on
+  a parse transform. See the [coverage report](../COMPATIBILITY.md#otp-coverage--2026-12-27)
+  and the [OTP coverage track](PRODUCTION_ROADMAP.md#otp-coverage-track).
 - **`gen_tcp`:** a finite `accept/2` timeout polls every 1 to 10 ms, and a
   `connect/4` caps each attempt by its deadline, but a name lookup under way at the deadline finishes in the background.
 - **`proc_lib`:** `spawn/2`, `hibernate/3`, `init_fail/2` and `set_label/1` are
