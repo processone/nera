@@ -248,10 +248,13 @@ pull request changes need them:
    changes to the runtime crate, the workspace `Cargo.toml`, the lock or the toolchain.
    Linux and macOS build the Mio reactor and Windows builds Winsock, so no other
    job compiles the blocking TCP fallback.
-   **OTP coverage tool** is a quick job with OTP and Python and no Rust build. It
-   runs `scripts/test-otp-coverage.py` when the change map selects `coverage`: the
+   **OTP coverage tool** is a quick job with OTP and Python. It runs
+   `scripts/test-otp-coverage.py` when the change map selects `coverage`: the
    files `scripts/otp_coverage.py`, `scripts/otp-coverage/`, `scripts/otp-coverage-*.txt`
    and `scripts/test-otp-coverage*.py`. A change to those files runs only this job.
+   The job also builds the debug `nera` CLI (`cargo build --locked -p nera`, no
+   release build) and runs `scripts/test-otp-coverage-d.py` against it, the check
+   that every listed OTP function resolves.
 4. **CI result** always runs last and fails if any started job failed. Jobs the
    change map skips count as passed.
 
