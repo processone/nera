@@ -1,6 +1,6 @@
 //! crypto:hash/2 and crypto:strong_rand_bytes/1, with OTP 29's results.
 use super::helpers::{flatten_iolist, raise_badarg, with_ctx_heap};
-use super::helpers::{binary_data, binary_data_bits};
+use super::helpers::binary_data_bits;
 use crate::atom_table::{global_atom_table, ATOM_ERROR, ATOM_FALSE, ATOM_TRUE};
 use crate::process::ProcessContext;
 use crate::term::ErlTerm;
