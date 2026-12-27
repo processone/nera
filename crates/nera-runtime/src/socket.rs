@@ -809,7 +809,6 @@ pub(crate) fn accept_blocking(
     accepted_outcome(accepted, owner)
 }
 
-#[cfg(any(mio_supported, windows))]
 pub(crate) fn accept_error(error: io::Error) -> crate::process::IoResult {
     use crate::process::IoResult;
 
