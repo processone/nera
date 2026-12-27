@@ -40,8 +40,9 @@ const DEFAULT_BORROWED_HEAP_THRESHOLD: usize = 1024 * 1024;
 /// GC triggers when the virtual binary overhead exceeds this threshold.
 const DEFAULT_BINARY_VHEAP_THRESHOLD: usize = 256 * 1024;
 
-/// Bytes of backings a long-lived heap may keep only because a minor GC
-/// promoted their descriptors before a major GC is forced.
+/// Initial limit on the total length of old-generation backings a process
+/// owns before a major GC is forced; after every major GC the limit is never
+/// below this floor. Distinct from the 80-byte per-descriptor vheap charge.
 const DEFAULT_OLD_BINARY_THRESHOLD: usize = 256 * 1024;
 
 /// Fixed per-reference overhead charged to binary_vheap_size for each refc
@@ -259,9 +260,10 @@ pub struct ProcessHeap {
     /// container contents, so these owners must survive until major GC traces
     /// the whole heap again. Young garbage can still be swept immediately.
     old_refc_ptrs: HashSet<u64>,
-    /// Bytes of backings kept only because a minor GC promoted their
-    /// descriptors. A small long-lived heap reaches its first major GC only
-    /// after tens of thousands of minor GCs, so this forces one sooner.
+    /// Total length of the old-generation backings this process owns: those
+    /// that survived the last major GC plus those a minor GC has promoted
+    /// since. A small long-lived heap reaches its first major GC only after
+    /// tens of thousands of minor GCs, so this forces one sooner.
     old_binary_bytes: usize,
     /// Major GC is due when `old_binary_bytes` reaches this.
     old_binary_threshold: usize,
@@ -795,9 +797,9 @@ impl ProcessHeap {
             && (self.borrowed_heaps.len() != 1 || self.borrowed_heap_bytes > self.single_snapshot_headroom)
     }
 
-    /// Backings kept only because minor GCs promoted them reached the
-    /// threshold: the initial 256 KiB, then twice the bytes that survived the
-    /// last major GC. Separate from the 80-byte per-descriptor vheap charge.
+    /// Owned old-generation backing bytes reached the threshold: initially
+    /// 256 KiB, after a major GC the greater of 256 KiB and twice the bytes
+    /// that survived it. Separate from the 80-byte per-descriptor vheap charge.
     fn has_old_binary_pressure(&self) -> bool {
         self.old_binary_bytes >= self.old_binary_threshold
     }
