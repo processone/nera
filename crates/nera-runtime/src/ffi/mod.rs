@@ -66,6 +66,7 @@ mod tuple_ops;
 mod map_ops;
 mod binary_ops;
 mod crypto_ops;
+mod crypto_native;
 mod string_ops;
 mod io_format;
 pub(crate) mod process;

@@ -1,6 +1,7 @@
 //! crypto:hash/2 and crypto:strong_rand_bytes/1, with OTP 29's results.
 use super::helpers::{flatten_iolist, raise_badarg, with_ctx_heap};
-use crate::atom_table::global_atom_table;
+use super::helpers::binary_data;
+use crate::atom_table::{global_atom_table, ATOM_ERROR, ATOM_FALSE, ATOM_TRUE};
 use crate::process::ProcessContext;
 use crate::term::ErlTerm;
 use md5::Md5;
@@ -66,6 +67,60 @@ pub unsafe extern "C" fn nera_rt_crypto_strong_rand_bytes(
     with_ctx_heap(ctx, |heap| heap.alloc_binary_auto(&buf).0)
 }
 
+/// crypto:nera_native/2 — the primitives behind `crypto.erl`. The first
+/// argument is an operation atom, the second a flat list of binaries, atoms
+/// and small integers. A failure answers `{nera_fail, Description}` and
+/// `crypto.erl` turns it into OTP's error term.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_crypto_native(
+    ctx: *mut ProcessContext,
+    op_term: u64,
+    args_term: u64,
+) -> u64 {
+    use super::crypto_native::{run, Arg, Out};
+    let atoms = global_atom_table();
+    let Some(op) = ErlTerm(op_term).as_atom_id().and_then(|id| atoms.resolve(id)) else {
+        return raise_badarg(ctx);
+    };
+    let mut args = Vec::new();
+    let mut cursor = ErlTerm(args_term);
+    while let Some(cell) = cursor.as_cons_ptr() {
+        let head = (*cell).head;
+        cursor = (*cell).tail;
+        if let Some(n) = head.as_small_int() {
+            args.push(Arg::Int(n));
+        } else if let Some(name) = head.as_atom_id().and_then(|id| atoms.resolve(id)) {
+            args.push(Arg::Atom(name));
+        } else if let Some((ptr, len)) = binary_data(head) {
+            args.push(Arg::Bin(std::slice::from_raw_parts(ptr, len).to_vec()));
+        } else {
+            return raise_badarg(ctx);
+        }
+    }
+    if !cursor.is_nil() {
+        return raise_badarg(ctx);
+    }
+    let out = run(&op, &args);
+    with_ctx_heap(ctx, |heap| match out {
+        Out::Bin(b) => heap.alloc_binary_auto(&b).0,
+        Out::Bins(list) => {
+            let mut result = ErlTerm::nil();
+            for b in list.iter().rev() {
+                let bin = heap.alloc_binary_auto(b);
+                result = heap.alloc_cons(bin, result);
+            }
+            result.0
+        }
+        Out::Bool(v) => ErlTerm::atom(if v { ATOM_TRUE } else { ATOM_FALSE }).0,
+        Out::ErrorAtom => ErlTerm::atom(ATOM_ERROR).0,
+        Out::Fail(desc) => {
+            let tag = ErlTerm::atom(atoms.intern("nera_fail"));
+            let text = heap.alloc_binary_auto(desc.as_bytes());
+            heap.alloc_tuple(&[tag, text]).0
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::digest;
@@ -80,18 +135,5 @@ mod tests {
         assert_eq!(hex("sha"), "a9993e364706816aba3e25717850c26c9cd0d89d");
         assert!(hex("sha256").starts_with("ba7816bf8f01cfea"));
         assert!(digest("sha3_256", b"").is_none());
-    }
-}
-
-#[cfg(test)]
-mod backend_probe {
-    // RFC 4231 test case 1.
-    #[test]
-    fn hmac_sha256_rfc4231_case1() {
-        use aws_lc_rs::hmac;
-        let key = hmac::Key::new(hmac::HMAC_SHA256, &[0x0b; 20]);
-        let tag = hmac::sign(&key, b"Hi There");
-        let hex: String = tag.as_ref().iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(hex, "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
     }
 }

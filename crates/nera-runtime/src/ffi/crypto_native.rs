@@ -1,0 +1,884 @@
+//! Native primitives behind `erlang/stdlib/crypto.erl`, on aws-lc-rs.
+//!
+//! One entry point, `crypto:nera_native/2`, takes an operation atom and a flat
+//! list of binaries, atoms and small integers. `crypto.erl` owns OTP's argument
+//! forms and error terms; this file only does the arithmetic. Keeping the term
+//! decoding in one place means [`run`] is plain Rust that unit tests drive with
+//! published vectors.
+use aws_lc_rs::aead::{self, Aad, LessSafeKey, Nonce};
+use aws_lc_rs::agreement;
+use aws_lc_rs::cipher::{
+    DecryptingKey, DecryptionContext, EncryptingKey, EncryptionContext, PaddedBlockDecryptingKey,
+    PaddedBlockEncryptingKey, UnboundCipherKey, AES_128, AES_192, AES_256,
+};
+use aws_lc_rs::constant_time::verify_slices_are_equal;
+use aws_lc_rs::digest::{self, Digest};
+use aws_lc_rs::encoding::{AsBigEndian, AsDer, Curve25519SeedBin, EcPrivateKeyBin};
+use aws_lc_rs::hmac;
+use aws_lc_rs::iv::FixedLength;
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::rsa::{KeyPair as RsaKeyPair, KeyPairComponents, KeySize, PublicKeyComponents};
+use aws_lc_rs::signature::{
+    self, EcdsaKeyPair, EcdsaSigningAlgorithm, Ed25519KeyPair, KeyPair, UnparsedPublicKey,
+    VerificationAlgorithm,
+};
+use md5::{Digest as _, Md5};
+
+/// A decoded argument of [`run`].
+pub(crate) enum Arg {
+    Bin(Vec<u8>),
+    Atom(String),
+    Int(i64),
+}
+
+/// What [`run`] hands back to the term encoder.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Out {
+    Bin(Vec<u8>),
+    Bins(Vec<Vec<u8>>),
+    Bool(bool),
+    /// OTP's `error` atom, returned by AEAD decryption when the tag is wrong.
+    ErrorAtom,
+    /// A description; `crypto.erl` raises it as OTP's `{badarg, Where, Desc}`.
+    Fail(&'static str),
+}
+
+use Out::{Bin, Bins, Bool, ErrorAtom, Fail};
+
+fn bin<'a>(args: &'a [Arg], i: usize) -> Result<&'a [u8], Out> {
+    match args.get(i) {
+        Some(Arg::Bin(b)) => Ok(b),
+        _ => Err(Fail("Bad argument")),
+    }
+}
+fn atom<'a>(args: &'a [Arg], i: usize) -> Result<&'a str, Out> {
+    match args.get(i) {
+        Some(Arg::Atom(a)) => Ok(a),
+        _ => Err(Fail("Bad argument")),
+    }
+}
+fn int(args: &[Arg], i: usize) -> Result<i64, Out> {
+    match args.get(i) {
+        Some(Arg::Int(n)) => Ok(*n),
+        _ => Err(Fail("Bad argument")),
+    }
+}
+
+/// Run one operation. Unknown operations and malformed arguments are `Fail`.
+pub(crate) fn run(op: &str, args: &[Arg]) -> Out {
+    match dispatch(op, args) {
+        Ok(out) | Err(out) => out,
+    }
+}
+
+fn dispatch(op: &str, a: &[Arg]) -> Result<Out, Out> {
+    Ok(match op {
+        "mac" => Bin(hmac_once(atom(a, 0)?, bin(a, 1)?, bin(a, 2)?)?),
+        "pbkdf2" => Bin(pbkdf2(atom(a, 0)?, bin(a, 1)?, bin(a, 2)?, int(a, 3)?, int(a, 4)?)?),
+        "equals" => {
+            let (x, y) = (bin(a, 0)?, bin(a, 1)?);
+            Bool(x.len() == y.len() && verify_slices_are_equal(x, y).is_ok())
+        }
+        "exor" => {
+            let (x, y) = (bin(a, 0)?, bin(a, 1)?);
+            if x.len() != y.len() {
+                return Err(Fail("Bad argument"));
+            }
+            Bin(x.iter().zip(y).map(|(p, q)| p ^ q).collect())
+        }
+        "cipher" => Bin(block_cipher(
+            atom(a, 0)?,
+            bin(a, 1)?,
+            bin(a, 2)?,
+            bin(a, 3)?,
+            atom(a, 4)? == "true",
+            atom(a, 5)?,
+        )?),
+        "aead" => aead_op(
+            atom(a, 0)?,
+            bin(a, 1)?,
+            bin(a, 2)?,
+            bin(a, 3)?,
+            bin(a, 4)?,
+            int(a, 5)?,
+            atom(a, 6)? == "true",
+            bin(a, 7)?,
+        )?,
+        "generate" => generate(atom(a, 0)?)?,
+        "from_private" => from_private(atom(a, 0)?, bin(a, 1)?)?,
+        "dh" => Bin(dh(atom(a, 0)?, bin(a, 1)?, bin(a, 2)?)?),
+        "ecdsa_sign" => Bin(ecdsa_sign(atom(a, 0)?, atom(a, 1)?, bin(a, 2)?, bin(a, 3)?)?),
+        "ecdsa_verify" => Bool(ecdsa_verify(atom(a, 0)?, atom(a, 1)?, bin(a, 2)?, bin(a, 3)?, bin(a, 4)?)?),
+        "eddsa_sign" => {
+            let key = Ed25519KeyPair::from_seed_unchecked(bin(a, 1)?)
+                .map_err(|_| Fail("Bad private key"))?;
+            Bin(key.sign(bin(a, 0)?).as_ref().to_vec())
+        }
+        "eddsa_verify" => {
+            let key = UnparsedPublicKey::new(&signature::ED25519, bin(a, 2)?);
+            Bool(key.verify(bin(a, 0)?, bin(a, 1)?).is_ok())
+        }
+        "rsa_sign" => Bin(rsa_sign(a)?),
+        "rsa_verify" => Bool(rsa_verify(a)?),
+        "rsa_generate" => rsa_generate(int(a, 0)?, bin(a, 1)?)?,
+        _ => return Err(Fail("Unknown operation")),
+    })
+}
+
+// ---- digests and HMAC --------------------------------------------------
+
+fn digest_alg(name: &str) -> Option<&'static digest::Algorithm> {
+    Some(match name {
+        "sha" => &digest::SHA1_FOR_LEGACY_USE_ONLY,
+        "sha224" => &digest::SHA224,
+        "sha256" => &digest::SHA256,
+        "sha384" => &digest::SHA384,
+        "sha512" => &digest::SHA512,
+        _ => return None,
+    })
+}
+
+fn hmac_alg(name: &str) -> Option<hmac::Algorithm> {
+    Some(match name {
+        "sha" => hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
+        "sha224" => hmac::HMAC_SHA224,
+        "sha256" => hmac::HMAC_SHA256,
+        "sha384" => hmac::HMAC_SHA384,
+        "sha512" => hmac::HMAC_SHA512,
+        _ => return None,
+    })
+}
+
+/// aws-lc-rs has no MD5 HMAC; build it from the md-5 crate the runtime already
+/// carries, per RFC 2104.
+fn hmac_md5(key: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut k = [0u8; 64];
+    if key.len() > 64 {
+        k[..16].copy_from_slice(&Md5::digest(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = Md5::new();
+    inner.update(k.map(|b| b ^ 0x36));
+    inner.update(data);
+    let mut outer = Md5::new();
+    outer.update(k.map(|b| b ^ 0x5c));
+    outer.update(inner.finalize());
+    outer.finalize().to_vec()
+}
+
+/// A keyed HMAC that can be applied repeatedly, as PBKDF2 does.
+enum Keyed {
+    Aws(hmac::Key),
+    Md5(Vec<u8>),
+}
+
+impl Keyed {
+    fn new(digest: &str, key: &[u8]) -> Result<Keyed, Out> {
+        if digest == "md5" {
+            return Ok(Keyed::Md5(key.to_vec()));
+        }
+        let alg = hmac_alg(digest).ok_or(Fail("Bad digest algorithm for HMAC"))?;
+        Ok(Keyed::Aws(hmac::Key::new(alg, key)))
+    }
+    fn sign(&self, data: &[u8]) -> Vec<u8> {
+        match self {
+            Keyed::Aws(k) => hmac::sign(k, data).as_ref().to_vec(),
+            Keyed::Md5(k) => hmac_md5(k, data),
+        }
+    }
+}
+
+fn hmac_once(digest: &str, key: &[u8], data: &[u8]) -> Result<Vec<u8>, Out> {
+    Ok(Keyed::new(digest, key)?.sign(data))
+}
+
+/// RFC 8018 section 5.2 over [`Keyed`], so every HMAC digest OTP accepts works.
+fn pbkdf2(digest: &str, pass: &[u8], salt: &[u8], iter: i64, len: i64) -> Result<Vec<u8>, Out> {
+    if digest != "md5" && hmac_alg(digest).is_none() {
+        return Err(Fail("Bad digest type"));
+    }
+    if iter < 1 || len < 1 {
+        return Err(Fail("Must be > 0"));
+    }
+    let prf = Keyed::new(digest, pass)?;
+    let mut out = Vec::with_capacity(len as usize);
+    let mut block: u32 = 1;
+    while out.len() < len as usize {
+        let mut seed = salt.to_vec();
+        seed.extend_from_slice(&block.to_be_bytes());
+        let mut u = prf.sign(&seed);
+        let mut t = u.clone();
+        for _ in 1..iter {
+            u = prf.sign(&u);
+            t.iter_mut().zip(&u).for_each(|(x, y)| *x ^= y);
+        }
+        out.extend_from_slice(&t);
+        block += 1;
+    }
+    out.truncate(len as usize);
+    Ok(out)
+}
+
+// ---- block ciphers -----------------------------------------------------
+
+const BLOCK: usize = 16;
+
+fn aes_key(key: &[u8]) -> Result<UnboundCipherKey, Out> {
+    let alg = match key.len() {
+        16 => &AES_128,
+        24 => &AES_192,
+        32 => &AES_256,
+        _ => return Err(Fail("Bad key size")),
+    };
+    UnboundCipherKey::new(alg, key).map_err(|_| Fail("Bad key size"))
+}
+
+fn iv128(iv: &[u8]) -> Result<FixedLength<16>, Out> {
+    FixedLength::<16>::try_from(iv).map_err(|_| Fail("Bad iv size"))
+}
+
+/// AES in CBC, CTR or ECB. `padding` is `none`, `pkcs7` or `zero`, as
+/// `crypto.erl` maps OTP's `{padding, _}` option. Without padding the CBC and
+/// ECB modes process whole blocks and drop a trailing partial one, which is
+/// what OTP's one-shot call returns for it.
+fn block_cipher(
+    mode: &str,
+    key: &[u8],
+    iv: &[u8],
+    data: &[u8],
+    encrypt: bool,
+    padding: &str,
+) -> Result<Vec<u8>, Out> {
+    let ukey = aes_key(key)?;
+    let padded = padding == "pkcs7" && mode != "ctr";
+    let mut buf = data.to_vec();
+    if encrypt && padding == "zero" && mode != "ctr" && buf.len() % BLOCK != 0 {
+        buf.resize(buf.len().div_ceil(BLOCK) * BLOCK, 0);
+    }
+    if !padded && mode != "ctr" {
+        buf.truncate(buf.len() / BLOCK * BLOCK);
+    }
+    if mode != "ecb" {
+        iv128(iv)?;
+    }
+    let ctx_iv = || -> Result<FixedLength<16>, Out> { iv128(iv) };
+    let fail = |_| Fail("Cipher operation failed");
+    match (mode, encrypt, padded) {
+        ("cbc", true, true) => {
+            let k = PaddedBlockEncryptingKey::cbc_pkcs7(ukey).map_err(fail)?;
+            k.less_safe_encrypt(&mut buf, EncryptionContext::Iv128(ctx_iv()?)).map_err(fail)?;
+        }
+        ("cbc", false, true) => {
+            let k = PaddedBlockDecryptingKey::cbc_pkcs7(ukey).map_err(fail)?;
+            let n = k
+                .decrypt(&mut buf, DecryptionContext::Iv128(ctx_iv()?))
+                .map_err(|_| Fail("Padding check failed"))?
+                .len();
+            buf.truncate(n);
+        }
+        ("ecb", true, true) => {
+            let k = PaddedBlockEncryptingKey::ecb_pkcs7(ukey).map_err(fail)?;
+            k.less_safe_encrypt(&mut buf, EncryptionContext::None).map_err(fail)?;
+        }
+        ("ecb", false, true) => {
+            let k = PaddedBlockDecryptingKey::ecb_pkcs7(ukey).map_err(fail)?;
+            let n = k
+                .decrypt(&mut buf, DecryptionContext::None)
+                .map_err(|_| Fail("Padding check failed"))?
+                .len();
+            buf.truncate(n);
+        }
+        (_, _, true) => return Err(Fail("Unknown cipher")),
+        (m, true, false) => {
+            let (k, ctx) = match m {
+                "cbc" => (EncryptingKey::cbc(ukey), EncryptionContext::Iv128(ctx_iv()?)),
+                "ctr" => (EncryptingKey::ctr(ukey), EncryptionContext::Iv128(ctx_iv()?)),
+                "ecb" => (EncryptingKey::ecb(ukey), EncryptionContext::None),
+                _ => return Err(Fail("Unknown cipher")),
+            };
+            k.map_err(fail)?.less_safe_encrypt(&mut buf, ctx).map_err(fail)?;
+        }
+        (m, false, false) => {
+            let (k, ctx) = match m {
+                "cbc" => (DecryptingKey::cbc(ukey), DecryptionContext::Iv128(ctx_iv()?)),
+                "ctr" => (DecryptingKey::ctr(ukey), DecryptionContext::Iv128(ctx_iv()?)),
+                "ecb" => (DecryptingKey::ecb(ukey), DecryptionContext::None),
+                _ => return Err(Fail("Unknown cipher")),
+            };
+            k.map_err(fail)?.decrypt(&mut buf, ctx).map_err(fail)?;
+        }
+    }
+    Ok(buf)
+}
+
+// ---- AEAD --------------------------------------------------------------
+
+/// Seal or open with AES-GCM or ChaCha20-Poly1305. Encrypting answers
+/// `[Cipher, Tag]` with the tag cut to `tag_len`; decrypting answers the
+/// plaintext, or the `error` atom when the tag does not verify, as OTP does.
+///
+/// aws-lc-rs fixes the nonce at 12 bytes and the tag at 16. A shorter GCM tag
+/// is checked by decrypting with CTR (GCM's counter starts at 2 after a 12-byte
+/// nonce), sealing the plaintext again and comparing the tag's prefix.
+#[allow(clippy::too_many_arguments)]
+fn aead_op(
+    cipher: &str,
+    key: &[u8],
+    iv: &[u8],
+    data: &[u8],
+    aad: &[u8],
+    tag_len: i64,
+    encrypt: bool,
+    tag: &[u8],
+) -> Result<Out, Out> {
+    let alg = match (cipher, key.len()) {
+        ("aes_gcm", 16) => &aead::AES_128_GCM,
+        ("aes_gcm", 24) => &aead::AES_192_GCM,
+        ("aes_gcm", 32) => &aead::AES_256_GCM,
+        ("chacha20_poly1305", 32) => &aead::CHACHA20_POLY1305,
+        ("aes_gcm" | "chacha20_poly1305", _) => return Err(Fail("Bad key size")),
+        _ => return Err(Fail("Unknown cipher")),
+    };
+    let nonce = || Nonce::try_assume_unique_for_key(iv).map_err(|_| Fail("Bad iv size"));
+    let ukey = || LessSafeKey::new(aead::UnboundKey::new(alg, key).expect("key length checked"));
+    if encrypt {
+        if !(1..=16).contains(&tag_len) {
+            return Err(Fail("Can't get Tag"));
+        }
+        let mut buf = data.to_vec();
+        let full = ukey()
+            .seal_in_place_separate_tag(nonce()?, Aad::from(aad), &mut buf)
+            .map_err(|_| Fail("Cipher operation failed"))?;
+        return Ok(Bins(vec![buf, full.as_ref()[..tag_len as usize].to_vec()]));
+    }
+    if tag.is_empty() || tag.len() > 16 {
+        return Err(Fail("Bad tag"));
+    }
+    if tag.len() == 16 {
+        let mut buf = data.to_vec();
+        let ok = ukey().open_in_place_separate_tag(nonce()?, Aad::from(aad), tag, &mut buf).is_ok();
+        return Ok(if ok { Bin(buf) } else { ErrorAtom });
+    }
+    if cipher != "aes_gcm" || iv.len() != 12 {
+        return Err(Fail("Bad tag"));
+    }
+    let mut counter = [0u8; 16];
+    counter[..12].copy_from_slice(iv);
+    counter[15] = 2;
+    let mut plain = data.to_vec();
+    DecryptingKey::ctr(UnboundCipherKey::new(
+        match key.len() {
+            16 => &AES_128,
+            24 => &AES_192,
+            _ => &AES_256,
+        },
+        key,
+    )
+    .map_err(|_| Fail("Bad key size"))?)
+    .and_then(|k| k.decrypt(&mut plain, DecryptionContext::Iv128(FixedLength::from(counter))).map(|_| ()))
+    .map_err(|_| Fail("Cipher operation failed"))?;
+    let mut again = plain.clone();
+    let full = ukey()
+        .seal_in_place_separate_tag(nonce()?, Aad::from(aad), &mut again)
+        .map_err(|_| Fail("Cipher operation failed"))?;
+    let good = verify_slices_are_equal(&full.as_ref()[..tag.len()], tag).is_ok();
+    Ok(if good { Bin(plain) } else { ErrorAtom })
+}
+
+// ---- key agreement and signatures ---------------------------------------
+
+fn agreement_alg(curve: &str) -> Option<&'static agreement::Algorithm> {
+    Some(match curve {
+        "secp256r1" | "prime256v1" => &agreement::ECDH_P256,
+        "secp384r1" => &agreement::ECDH_P384,
+        "secp521r1" => &agreement::ECDH_P521,
+        "x25519" => &agreement::X25519,
+        _ => return None,
+    })
+}
+
+/// Generate a key pair: `[Public, Private]` for ECDH curves and X25519, and
+/// `[Public, Seed]` for Ed25519.
+fn generate(curve: &str) -> Result<Out, Out> {
+    if curve == "ed25519" {
+        let pair = Ed25519KeyPair::generate().map_err(|_| Fail("Couldn't generate key"))?;
+        let seed = pair.seed().map_err(|_| Fail("Couldn't generate key"))?;
+        let seed: Curve25519SeedBin = seed.as_be_bytes().map_err(|_| Fail("Couldn't generate key"))?;
+        return Ok(Bins(vec![pair.public_key().as_ref().to_vec(), seed.as_ref().to_vec()]));
+    }
+    let alg = agreement_alg(curve).ok_or(Fail("Couldn't get Curve definition"))?;
+    let private = agreement::PrivateKey::generate(alg).map_err(|_| Fail("Couldn't generate key"))?;
+    pair_of(&private)
+}
+
+fn pair_of(private: &agreement::PrivateKey) -> Result<Out, Out> {
+    let public = private.compute_public_key().map_err(|_| Fail("Couldn't get public key"))?;
+    let raw = if private.algorithm() == &agreement::X25519 {
+        let r: Curve25519SeedBin = private.as_be_bytes().map_err(|_| Fail("Couldn't get private key"))?;
+        r.as_ref().to_vec()
+    } else {
+        let r: EcPrivateKeyBin = private.as_be_bytes().map_err(|_| Fail("Couldn't get private key"))?;
+        r.as_ref().to_vec()
+    };
+    Ok(Bins(vec![public.as_ref().to_vec(), raw]))
+}
+
+/// The public key for a private key, as `generate_key/3` returns it.
+fn from_private(curve: &str, private: &[u8]) -> Result<Out, Out> {
+    if curve == "ed25519" {
+        let pair = Ed25519KeyPair::from_seed_unchecked(private).map_err(|_| Fail("Bad private key"))?;
+        return Ok(Bins(vec![pair.public_key().as_ref().to_vec(), private.to_vec()]));
+    }
+    let alg = agreement_alg(curve).ok_or(Fail("Couldn't get Curve definition"))?;
+    let key = agreement::PrivateKey::from_private_key(alg, private).map_err(|_| Fail("Bad private key"))?;
+    pair_of(&key)
+}
+
+fn dh(curve: &str, other_public: &[u8], private: &[u8]) -> Result<Vec<u8>, Out> {
+    let alg = agreement_alg(curve).ok_or(Fail("Couldn't get Curve definition"))?;
+    let key = agreement::PrivateKey::from_private_key(alg, private).map_err(|_| Fail("Can't do fromdata"))?;
+    agreement::agree(
+        &key,
+        agreement::UnparsedPublicKey::new(alg, other_public),
+        Fail("Can't do fromdata"),
+        |s| Ok(s.to_vec()),
+    )
+}
+
+fn digest_of(name: &str, data: &[u8]) -> Result<Digest, Out> {
+    let alg = digest_alg(name).ok_or(Fail("Bad digest type"))?;
+    Ok(digest::digest(alg, data))
+}
+
+/// aws-lc-rs signs a digest only with the digest the key pair was built for,
+/// so each curve has the pairings it can sign with: P-256 with SHA-256, P-384
+/// with SHA-384, and P-521 with SHA-224, 256, 384 or 512.
+fn ecdsa_signing_alg(curve: &str, dig: &str) -> Option<&'static EcdsaSigningAlgorithm> {
+    Some(match (curve, dig) {
+        ("secp256r1" | "prime256v1", "sha256") => &signature::ECDSA_P256_SHA256_ASN1_SIGNING,
+        ("secp384r1", "sha384") => &signature::ECDSA_P384_SHA384_ASN1_SIGNING,
+        ("secp521r1", "sha224") => &signature::ECDSA_P521_SHA224_ASN1_SIGNING,
+        ("secp521r1", "sha256") => &signature::ECDSA_P521_SHA256_ASN1_SIGNING,
+        ("secp521r1", "sha384") => &signature::ECDSA_P521_SHA384_ASN1_SIGNING,
+        ("secp521r1", "sha512") => &signature::ECDSA_P521_SHA512_ASN1_SIGNING,
+        _ => return None,
+    })
+}
+
+fn ecdsa_verify_alg(curve: &str, dig: &str) -> Option<&'static dyn VerificationAlgorithm> {
+    Some(match (curve, dig) {
+        ("secp256r1" | "prime256v1", "sha") => &signature::ECDSA_P256_SHA1_ASN1,
+        ("secp256r1" | "prime256v1", "sha256") => &signature::ECDSA_P256_SHA256_ASN1,
+        ("secp256r1" | "prime256v1", "sha384") => &signature::ECDSA_P256_SHA384_ASN1,
+        ("secp256r1" | "prime256v1", "sha512") => &signature::ECDSA_P256_SHA512_ASN1,
+        ("secp384r1", "sha256") => &signature::ECDSA_P384_SHA256_ASN1,
+        ("secp384r1", "sha384") => &signature::ECDSA_P384_SHA384_ASN1,
+        ("secp384r1", "sha512") => &signature::ECDSA_P384_SHA512_ASN1,
+        ("secp521r1", "sha") => &signature::ECDSA_P521_SHA1_ASN1,
+        ("secp521r1", "sha224") => &signature::ECDSA_P521_SHA224_ASN1,
+        ("secp521r1", "sha256") => &signature::ECDSA_P521_SHA256_ASN1,
+        ("secp521r1", "sha384") => &signature::ECDSA_P521_SHA384_ASN1,
+        ("secp521r1", "sha512") => &signature::ECDSA_P521_SHA512_ASN1,
+        _ => return None,
+    })
+}
+
+fn ecdsa_sign(dig: &str, curve: &str, msg: &[u8], private: &[u8]) -> Result<Vec<u8>, Out> {
+    let alg = ecdsa_signing_alg(curve, dig).ok_or(Fail("Bad digest type"))?;
+    let ec = agreement_alg(curve).ok_or(Fail("Couldn't get Curve definition"))?;
+    let public = agreement::PrivateKey::from_private_key(ec, private)
+        .map_err(|_| Fail("Couldn't get ECDSA private key"))?
+        .compute_public_key()
+        .map_err(|_| Fail("Couldn't get ECDSA private key"))?;
+    let pair = EcdsaKeyPair::from_private_key_and_public_key(alg, private, public.as_ref())
+        .map_err(|_| Fail("Couldn't get ECDSA private key"))?;
+    let d = digest_of(dig, msg)?;
+    let sig = pair.sign_digest(&d);
+    sig.map(|s| s.as_ref().to_vec()).map_err(|_| Fail("Cipher operation failed"))
+}
+
+fn ecdsa_verify(dig: &str, curve: &str, msg: &[u8], sig: &[u8], public: &[u8]) -> Result<bool, Out> {
+    let alg = ecdsa_verify_alg(curve, dig).ok_or(Fail("Bad digest type"))?;
+    let ec = agreement_alg(curve).ok_or(Fail("Couldn't get Curve definition"))?;
+    // A point that is not on the curve is an error in OTP, not `false`.
+    agreement::ParsedPublicKey::try_from(agreement::UnparsedPublicKey::new(ec, public))
+        .map_err(|_| Fail("Couldn't get ECDSA public key"))?;
+    Ok(UnparsedPublicKey::new(alg, public).verify(msg, sig).is_ok())
+}
+
+// ---- RSA -----------------------------------------------------------------
+
+fn rsa_sign(a: &[Arg]) -> Result<Vec<u8>, Out> {
+    let (padding, dig, msg) = (atom(a, 0)?, atom(a, 1)?, bin(a, 2)?);
+    let comp = |i: usize| bin(a, 3 + i);
+    // OTP lists the key as [E, N, D, P, Q, DP, DQ, QInv].
+    let pair = RsaKeyPair::from_components(&KeyPairComponents {
+        public_key: PublicKeyComponents { n: comp(1)?, e: comp(0)? },
+        d: comp(2)?,
+        p: comp(3)?,
+        q: comp(4)?,
+        dP: comp(5)?,
+        dQ: comp(6)?,
+        qInv: comp(7)?,
+    })
+    .map_err(|_| Fail("Couldn't get RSA private key"))?;
+    let enc: &'static dyn signature::RsaEncoding = match (padding, dig) {
+        ("pkcs1", "sha256") => &signature::RSA_PKCS1_SHA256,
+        ("pkcs1", "sha384") => &signature::RSA_PKCS1_SHA384,
+        ("pkcs1", "sha512") => &signature::RSA_PKCS1_SHA512,
+        ("pss", "sha256") => &signature::RSA_PSS_SHA256,
+        ("pss", "sha384") => &signature::RSA_PSS_SHA384,
+        ("pss", "sha512") => &signature::RSA_PSS_SHA512,
+        _ => return Err(Fail("Bad digest type")),
+    };
+    let mut sig = vec![0u8; pair.public_modulus_len()];
+    pair.sign(enc, &SystemRandom::new(), msg, &mut sig).map_err(|_| Fail("Cipher operation failed"))?;
+    Ok(sig)
+}
+
+fn rsa_verify(a: &[Arg]) -> Result<bool, Out> {
+    let (padding, dig, msg, sig) = (atom(a, 0)?, atom(a, 1)?, bin(a, 2)?, bin(a, 3)?);
+    let params: &signature::RsaParameters = match (padding, dig) {
+        ("pkcs1", "sha") => &signature::RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY,
+        ("pkcs1", "sha256") => &signature::RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY,
+        ("pkcs1", "sha384") => &signature::RSA_PKCS1_2048_8192_SHA384,
+        ("pkcs1", "sha512") => &signature::RSA_PKCS1_1024_8192_SHA512_FOR_LEGACY_USE_ONLY,
+        ("pss", "sha256") => &signature::RSA_PSS_2048_8192_SHA256,
+        ("pss", "sha384") => &signature::RSA_PSS_2048_8192_SHA384,
+        ("pss", "sha512") => &signature::RSA_PSS_2048_8192_SHA512,
+        _ => return Err(Fail("Bad digest type")),
+    };
+    let strip = |b: &[u8]| b.iter().skip_while(|x| **x == 0).copied().collect::<Vec<u8>>();
+    let key = PublicKeyComponents { e: strip(bin(a, 4)?), n: strip(bin(a, 5)?) };
+    Ok(key.verify(params, msg, sig).is_ok())
+}
+
+/// RSA key generation: aws-lc-rs makes 2048, 3072 and 4096-bit keys with the
+/// public exponent 65537, which covers what OTP's callers ask for. The result
+/// is OTP's `[E, N, D, P, Q, DP, DQ, QInv]`.
+fn rsa_generate(bits: i64, exponent: &[u8]) -> Result<Out, Out> {
+    let size = match bits {
+        2048 => KeySize::Rsa2048,
+        3072 => KeySize::Rsa3072,
+        4096 => KeySize::Rsa4096,
+        _ => return Err(Fail("Bad modulus size")),
+    };
+    if exponent.iter().skip_while(|b| **b == 0).copied().collect::<Vec<u8>>() != [1, 0, 1] {
+        return Err(Fail("Bad public exponent"));
+    }
+    let pair = RsaKeyPair::generate(size).map_err(|_| Fail("Couldn't generate key"))?;
+    let der = AsDer::<aws_lc_rs::encoding::Pkcs8V1Der>::as_der(&pair).map_err(|_| Fail("Couldn't get RSA private key"))?;
+    let ints = rsa_private_integers(der.as_ref()).ok_or(Fail("Couldn't get RSA private key"))?;
+    // PKCS#1 order is n, e, d, p, q, dP, dQ, qInv; OTP lists e first.
+    let mut it = ints.into_iter();
+    let (n, e) = (it.next().unwrap(), it.next().unwrap());
+    let mut out = vec![e, n];
+    out.extend(it);
+    Ok(Bins(out))
+}
+
+/// One DER element: its tag, content and the bytes after it.
+fn der_next(buf: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (&tag, rest) = buf.split_first()?;
+    let (&first, rest) = rest.split_first()?;
+    let (len, rest) = if first < 0x80 {
+        (first as usize, rest)
+    } else {
+        let n = (first & 0x7f) as usize;
+        if n == 0 || n > 4 || rest.len() < n {
+            return None;
+        }
+        (rest[..n].iter().fold(0usize, |a, b| a << 8 | *b as usize), &rest[n..])
+    };
+    (rest.len() >= len).then(|| (tag, &rest[..len], &rest[len..]))
+}
+
+/// The eight key integers of an RSAPrivateKey inside a PKCS#8 wrapper, without
+/// leading zeros, in the order n, e, d, p, q, dP, dQ, qInv.
+fn rsa_private_integers(pkcs8: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let (_, info, _) = der_next(pkcs8)?;
+    let (_, _version, rest) = der_next(info)?;
+    let (_, _algorithm, rest) = der_next(rest)?;
+    let (_, key, _) = der_next(rest)?;
+    let (_, mut body, _) = der_next(key)?;
+    let (_, _version, rest) = der_next(body)?;
+    body = rest;
+    let mut ints = Vec::new();
+    while ints.len() < 8 {
+        let (tag, value, rest) = der_next(body)?;
+        if tag != 2 {
+            return None;
+        }
+        ints.push(value.iter().skip_while(|b| **b == 0).copied().collect());
+        body = rest;
+    }
+    Some(ints)
+}
+
+#[cfg(test)]
+mod tests {
+    //! Published vectors: RFC 4231 (HMAC), RFC 6070 (PBKDF2), NIST SP 800-38A
+    //! (AES modes), the GCM specification's test cases 2 and 4, RFC 8439
+    //! section 2.8.2, RFC 8032 section 7.1, RFC 7748 section 6.1, a NIST CAVS
+    //! ECC CDH pair and RFC 6979 appendix A.2.5.
+    use super::*;
+
+    fn h(s: &str) -> Vec<u8> {
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+    fn b(s: &str) -> Arg {
+        Arg::Bin(h(s))
+    }
+    fn raw(s: &[u8]) -> Arg {
+        Arg::Bin(s.to_vec())
+    }
+    fn a(s: &str) -> Arg {
+        Arg::Atom(s.to_string())
+    }
+    fn unwrap_bin(o: Out) -> Vec<u8> {
+        match o {
+            Out::Bin(v) => v,
+            other => panic!("expected a binary, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn hmac_matches_rfc4231() {
+        let key = vec![0x0b; 20];
+        for (digest, want) in [
+            ("sha224", "896fb1128abbdf196832107cd49df33f47b4b1169912ba4f53684b22"),
+            ("sha256", "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"),
+            ("sha384", "afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59cfaea9ea9076ede7f4af152e8b2fa9cb6"),
+            ("sha512", "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854"),
+        ] {
+            let got = run("mac", &[a(digest), raw(&key), raw(b"Hi There")]);
+            assert_eq!(unwrap_bin(got), h(want), "{digest}");
+        }
+        let got = run("mac", &[a("sha256"), raw(b"Jefe"), raw(b"what do ya want for nothing?")]);
+        assert_eq!(unwrap_bin(got), h("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"));
+    }
+
+    #[test]
+    fn hmac_md5_and_sha1_match_rfc2202() {
+        let got = run("mac", &[a("md5"), raw(&[0x0b; 16]), raw(b"Hi There")]);
+        assert_eq!(unwrap_bin(got), h("9294727a3638bb1c13f48ef8158bfc9d"));
+        let got = run("mac", &[a("sha"), raw(&[0x0b; 20]), raw(b"Hi There")]);
+        assert_eq!(unwrap_bin(got), h("b617318655057264e28bc0b6fb378c8ef146be00"));
+    }
+
+    #[test]
+    fn pbkdf2_matches_rfc6070() {
+        let cases = [
+            (1, 20, "0c60c80f961f0e71f3a9b524af6012062fe037a6", "password", "salt"),
+            (2, 20, "ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957", "password", "salt"),
+            (4096, 20, "4b007901b765489abead49d926f721d065a429c1", "password", "salt"),
+            (
+                4096,
+                25,
+                "3d2eec4fe41c849b80c8d83662c0e44a8b291a964cf2f07038",
+                "passwordPASSWORDpassword",
+                "saltSALTsaltSALTsaltSALTsaltSALTsalt",
+            ),
+        ];
+        for (iter, len, want, pass, salt) in cases {
+            let got = run("pbkdf2", &[a("sha"), raw(pass.as_bytes()), raw(salt.as_bytes()), Arg::Int(iter), Arg::Int(len)]);
+            assert_eq!(unwrap_bin(got), h(want), "{iter} iterations");
+        }
+    }
+
+    #[test]
+    fn aes_modes_match_sp800_38a() {
+        let key = "2b7e151628aed2a6abf7158809cf4f3c";
+        let pt = "6bc1bee22e409f96e93d7e117393172a";
+        let cipher = |mode: &str, iv: &str, data: &str, enc: &str, pad: &str| {
+            unwrap_bin(run("cipher", &[a(mode), b(key), b(iv), b(data), a(enc), a(pad)]))
+        };
+        let zero_iv = "00000000000000000000000000000000";
+        let cbc_iv = "000102030405060708090a0b0c0d0e0f";
+        assert_eq!(cipher("cbc", cbc_iv, pt, "true", "none"), h("7649abac8119b246cee98e9b12e9197d"));
+        assert_eq!(cipher("cbc", cbc_iv, "7649abac8119b246cee98e9b12e9197d", "false", "none"), h(pt));
+        assert_eq!(cipher("ecb", zero_iv, pt, "true", "none"), h("3ad77bb40d7a3660a89ecaf32466ef97"));
+        assert_eq!(cipher("ctr", "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff", pt, "true", "none"), h("874d6191b620e3261bef6864990db6ce"));
+        // A short CTR input is not padded to a block.
+        assert_eq!(cipher("ctr", "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff", "6bc1bee2", "true", "none"), h("874d6191"));
+    }
+
+    #[test]
+    fn aes_padding_round_trips_and_rejects_bad_padding() {
+        let key = [7u8; 16];
+        let iv = [9u8; 16];
+        let sealed = unwrap_bin(run("cipher", &[a("cbc"), raw(&key), raw(&iv), raw(b"abc"), a("true"), a("pkcs7")]));
+        assert_eq!(sealed.len(), 16);
+        let opened = unwrap_bin(run("cipher", &[a("cbc"), raw(&key), raw(&iv), raw(&sealed), a("false"), a("pkcs7")]));
+        assert_eq!(opened, b"abc");
+        let zero = unwrap_bin(run("cipher", &[a("cbc"), raw(&key), raw(&iv), raw(b"abc"), a("true"), a("zero")]));
+        assert_eq!(zero.len(), 16);
+        let bad = run("cipher", &[a("cbc"), raw(&key), raw(&iv), raw(&[1u8; 16]), a("false"), a("pkcs7")]);
+        assert!(matches!(bad, Out::Fail(_)), "{bad:?}");
+        let short_key = run("cipher", &[a("cbc"), raw(&key[..5]), raw(&iv), raw(b"abc"), a("true"), a("none")]);
+        assert_eq!(short_key, Out::Fail("Bad key size"));
+        let short_iv = run("cipher", &[a("cbc"), raw(&key), raw(&iv[..5]), raw(b"abc"), a("true"), a("none")]);
+        assert_eq!(short_iv, Out::Fail("Bad iv size"));
+    }
+
+    fn aead_args(cipher: &str, key: &str, iv: &str, data: &str, aad: &str, tag_len: i64, enc: &str, tag: &str) -> Vec<Arg> {
+        vec![a(cipher), b(key), b(iv), b(data), b(aad), Arg::Int(tag_len), a(enc), b(tag)]
+    }
+
+    #[test]
+    fn gcm_matches_the_specification_test_cases() {
+        let out = run("aead", &aead_args("aes_gcm", "00000000000000000000000000000000", "000000000000000000000000", "00000000000000000000000000000000", "", 16, "true", ""));
+        assert_eq!(out, Out::Bins(vec![h("0388dace60b6a392f328c2b971b2fe78"), h("ab6e47d42cec13bdf53a67b21257bddf")]));
+
+        let (key, iv) = ("feffe9928665731c6d6a8f9467308308", "cafebabefacedbaddecaf888");
+        let pt = "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39";
+        let aad = "feedfacedeadbeeffeedfacedeadbeefabaddad2";
+        let ct = "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091";
+        let tag = "5bc94fbc3221a5db94fae95ae7121a47";
+        let sealed = run("aead", &aead_args("aes_gcm", key, iv, pt, aad, 16, "true", ""));
+        assert_eq!(sealed, Out::Bins(vec![h(ct), h(tag)]));
+        let opened = run("aead", &aead_args("aes_gcm", key, iv, ct, aad, 0, "false", tag));
+        assert_eq!(opened, Out::Bin(h(pt)));
+        // A shorter tag is checked against the prefix of the full one; the next call flips its last byte.
+        let short = run("aead", &aead_args("aes_gcm", key, iv, ct, aad, 0, "false", &tag[..16]));
+        assert_eq!(short, Out::Bin(h(pt)));
+        let wrong = run("aead", &aead_args("aes_gcm", key, iv, ct, aad, 0, "false", "5bc94fbc3221a5db94fae95ae7121a48"));
+        assert_eq!(wrong, Out::ErrorAtom);
+        let wrong_short = run("aead", &aead_args("aes_gcm", key, iv, ct, aad, 0, "false", "5bc94fbc3221a5dc"));
+        assert_eq!(wrong_short, Out::ErrorAtom);
+    }
+
+    #[test]
+    fn chacha20_poly1305_matches_rfc8439() {
+        let key = "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f";
+        let iv = "070000004041424344454647";
+        let aad = "50515253c0c1c2c3c4c5c6c7";
+        let pt = hex_of(b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.");
+        let ct = "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b6116";
+        let tag = "1ae10b594f09e26a7e902ecbd0600691";
+        let sealed = run("aead", &aead_args("chacha20_poly1305", key, iv, &pt, aad, 16, "true", ""));
+        assert_eq!(sealed, Out::Bins(vec![h(ct), h(tag)]));
+        let opened = run("aead", &aead_args("chacha20_poly1305", key, iv, ct, aad, 0, "false", tag));
+        assert_eq!(opened, Out::Bin(h(&pt)));
+    }
+
+    fn hex_of(bytes: &[u8]) -> String {
+        bytes.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    #[test]
+    fn eddsa_matches_rfc8032() {
+        let cases = [
+            ("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", "", "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"),
+            ("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb", "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c", "72", "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"),
+        ];
+        for (seed, public, msg, sig) in cases {
+            assert_eq!(unwrap_bin(run("eddsa_sign", &[b(msg), b(seed)])), h(sig));
+            assert_eq!(run("from_private", &[a("ed25519"), b(seed)]), Out::Bins(vec![h(public), h(seed)]));
+            assert_eq!(run("eddsa_verify", &[b(msg), b(sig), b(public)]), Out::Bool(true));
+            assert_eq!(run("eddsa_verify", &[b("ff"), b(sig), b(public)]), Out::Bool(false));
+        }
+    }
+
+    #[test]
+    fn x25519_matches_rfc7748() {
+        let alice = "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a";
+        let bob_pub = "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f";
+        assert_eq!(
+            run("from_private", &[a("x25519"), b(alice)]),
+            Out::Bins(vec![h("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"), h(alice)])
+        );
+        let shared = unwrap_bin(run("dh", &[a("x25519"), b(bob_pub), b(alice)]));
+        assert_eq!(shared, h("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"));
+    }
+
+    #[test]
+    fn ecdh_p256_matches_the_cavs_vector() {
+        let d = "7d7dc5f71eb29ddaf80d6214632eeae03d9058af1fb6d22ed80badb62bc1a534";
+        let peer = format!(
+            "04700c48f77f56584c5cc632ca65640db91b6bacce3a4df6b42ce7cc838833d287db71e509e3fd9b060ddb20ba5c51dcc5948d46fbf640dfe0441782cab85fa4ac"
+        );
+        let z = unwrap_bin(run("dh", &[a("secp256r1"), b(&peer), b(d)]));
+        assert_eq!(z, h("46fc62106420ff012e54a434fbdd2d25ccc5852060561e68040dd7778997bd7b"));
+        let public = format!("04ead218590119e8876b29146ff89ca61770c4edbbf97d38ce385ed281d8a6b23028af61281fd35e2fa7002523acc85a429cb06ee6648325389f59edfce1405141");
+        assert_eq!(run("from_private", &[a("secp256r1"), b(d)]), Out::Bins(vec![h(&public), h(d)]));
+        let off_curve = run("dh", &[a("secp256r1"), b("0400"), b(d)]);
+        assert!(matches!(off_curve, Out::Fail(_)));
+    }
+
+    /// DER for an ECDSA signature from the r and s of RFC 6979.
+    fn der_sig(r: &str, s: &str) -> Vec<u8> {
+        let int = |x: &str| {
+            let mut v = h(x);
+            if v[0] & 0x80 != 0 {
+                v.insert(0, 0);
+            }
+            let mut out = vec![2, v.len() as u8];
+            out.extend(v);
+            out
+        };
+        let body: Vec<u8> = [int(r), int(s)].concat();
+        let mut out = vec![0x30, body.len() as u8];
+        out.extend(body);
+        out
+    }
+
+    #[test]
+    fn ecdsa_p256_verifies_rfc6979_and_round_trips() {
+        let private = "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721";
+        let public = "0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299";
+        let sig = der_sig("efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716", "f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8");
+        let verify = |msg: &[u8], sig: &[u8]| run("ecdsa_verify", &[a("sha256"), a("secp256r1"), raw(msg), raw(sig), b(public)]);
+        assert_eq!(verify(b"sample", &sig), Out::Bool(true));
+        assert_eq!(verify(b"Sample", &sig), Out::Bool(false));
+        let mine = unwrap_bin(run("ecdsa_sign", &[a("sha256"), a("secp256r1"), raw(b"sample"), b(private)]));
+        assert_eq!(verify(b"sample", &mine), Out::Bool(true));
+        let bad_key = run("ecdsa_verify", &[a("sha256"), a("secp256r1"), raw(b"sample"), raw(&sig), b("0401")]);
+        assert_eq!(bad_key, Out::Fail("Couldn't get ECDSA public key"));
+    }
+
+    #[test]
+    fn ecdsa_signs_on_every_curve_with_its_pairing() {
+        for (curve, dig) in [("secp256r1", "sha256"), ("secp384r1", "sha384"), ("secp521r1", "sha512"), ("secp521r1", "sha256")] {
+            let Out::Bins(pair) = run("generate", &[a(curve)]) else { panic!("generate {curve}") };
+            let sig = unwrap_bin(run("ecdsa_sign", &[a(dig), a(curve), raw(b"m"), raw(&pair[1])]));
+            let ok = run("ecdsa_verify", &[a(dig), a(curve), raw(b"m"), raw(&sig), raw(&pair[0])]);
+            assert_eq!(ok, Out::Bool(true), "{curve} {dig}");
+            let no = run("ecdsa_verify", &[a(dig), a(curve), raw(b"n"), raw(&sig), raw(&pair[0])]);
+            assert_eq!(no, Out::Bool(false), "{curve} {dig}");
+        }
+        let unpaired = run("ecdsa_sign", &[a("sha512"), a("secp256r1"), raw(b"m"), raw(&[1u8; 32])]);
+        assert_eq!(unpaired, Out::Fail("Bad digest type"));
+    }
+
+    #[test]
+    fn rsa_signs_and_verifies_pkcs1_and_pss() {
+        let Out::Bins(key) = run("rsa_generate", &[Arg::Int(2048), b("010001")]) else { panic!("generate") };
+        assert_eq!(key.len(), 8);
+        assert_eq!(key[0], vec![1, 0, 1]);
+        assert_eq!(key[1].len(), 256);
+        let key_args = |head: Vec<Arg>| -> Vec<Arg> { head.into_iter().chain(key.iter().map(|k| raw(k))).collect() };
+        for padding in ["pkcs1", "pss"] {
+            for dig in ["sha256", "sha384", "sha512"] {
+                let sig = unwrap_bin(run("rsa_sign", &key_args(vec![a(padding), a(dig), raw(b"m")])));
+                assert_eq!(sig.len(), 256);
+                let verify = |msg: &[u8], sig: &[u8]| {
+                    run("rsa_verify", &[a(padding), a(dig), raw(msg), raw(sig), raw(&key[0]), raw(&key[1])])
+                };
+                assert_eq!(verify(b"m", &sig), Out::Bool(true), "{padding} {dig}");
+                assert_eq!(verify(b"n", &sig), Out::Bool(false), "{padding} {dig}");
+            }
+        }
+        assert_eq!(run("rsa_generate", &[Arg::Int(1000), b("010001")]), Out::Fail("Bad modulus size"));
+    }
+
+    #[test]
+    fn hash_equals_and_exor() {
+        assert_eq!(run("equals", &[b("0102"), b("0102")]), Out::Bool(true));
+        assert_eq!(run("equals", &[b("0102"), b("0103")]), Out::Bool(false));
+        assert_eq!(run("equals", &[b("01"), b("0102")]), Out::Bool(false));
+        assert_eq!(run("exor", &[b("0102"), b("0303")]), Out::Bin(vec![2, 1]));
+        assert!(matches!(run("exor", &[b("01"), b("0303")]), Out::Fail(_)));
+    }
+}

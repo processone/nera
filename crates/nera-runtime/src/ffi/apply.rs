@@ -360,6 +360,7 @@ pub(super) unsafe fn apply_impl(
         (Some("erlang"), Some("bitstring_to_list"), 1) => Some(nera_rt_bitstring_to_list(ctx, arg_terms[0])),
         (Some("erlang"), Some("list_to_bitstring"), 1) => Some(nera_rt_list_to_bitstring(ctx, arg_terms[0])),
         (Some("crypto"), Some("hash"), 2) => Some(nera_rt_crypto_hash(ctx, arg_terms[0], arg_terms[1])),
+        (Some("crypto"), Some("nera_native"), 2) => Some(nera_rt_crypto_native(ctx, arg_terms[0], arg_terms[1])),
         (Some("crypto"), Some("strong_rand_bytes"), 1) => Some(nera_rt_crypto_strong_rand_bytes(ctx, arg_terms[0])),
         (Some("erlang"), Some("binary_to_list"), 1) => Some(nera_rt_binary_to_list(ctx, arg_terms[0])),
         (Some("erlang"), Some("iolist_size"), 1) => Some(nera_rt_iolist_size(ctx, arg_terms[0])),
