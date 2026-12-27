@@ -3,11 +3,12 @@
 -export([new/0, from_list/1, to_list/1, size/1, is_element/2,
          add_element/2, del_element/2, union/2, intersection/2, fold/3]).
 -export([filter/2, intersection/1, is_disjoint/2, is_set/1, is_subset/2,
-         new/1, subtract/2, union/1]).
+         new/1, subtract/2, union/1, is_empty/1]).
 new() -> #{}.
 from_list(Elements) -> maps:from_keys(Elements, []).
 to_list(Set) -> maps:keys(Set).
 size(Set) -> maps:size(Set).
+is_empty(Set) -> maps:size(Set) =:= 0.
 is_element(Element, Set) -> maps:is_key(Element, Set).
 add_element(Element, Set) -> maps:put(Element, [], Set).
 del_element(Element, Set) -> maps:remove(Element, Set).

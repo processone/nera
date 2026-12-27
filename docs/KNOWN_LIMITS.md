@@ -121,6 +121,15 @@ platform and scope.
   and line numbers follow OTP 29.1.3, whose C line numbers differ from other
   releases; `tests/crypto_nera_limits.erl` holds the cases where Nera
   deliberately differs and is not run on a BEAM.
+- **`public_key`:** OTP 29.1.3's own modules run on Nera. `crypto:private_encrypt/4`
+  and signing a `{digest, D}` message raise notsup, so `public_key:sign/3,4` of a
+  digest and the RSA private-key encrypt of `public_key:encrypt_private/2` fail.
+  OAEP needs the label digest to equal the MGF1 digest. ML-DSA, ML-KEM and
+  SLH-DSA records and ASN.1 codecs are bundled but no crypto exists behind them.
+  `cacerts_get/0` on Windows is untested because no Windows machine ran it. On
+  macOS the `public_key` application value `security_program` replaces
+  `/usr/bin/security`, which tests use as a stand-in. The CMS, CMP and CRMF ASN.1
+  modules are not bundled.
 - **`ssl` / TLS:** not implemented. `ssl`, `public_key` and `asn1` count as
   started applications, as `crypto` does, so `application:ensure_all_started/1`
   passes for libraries such as Ranch that list `ssl`; calling the `ssl` module

@@ -1214,9 +1214,22 @@ fn prune_unreachable_stdlib(user_sources: &[SourceInput], stdlib: Vec<SourceInpu
     }
     let texts: Vec<Option<String>> = stdlib.iter().map(|m| m.read_source().ok()).collect();
     let index: HashMap<String, usize> = stdlib.iter().enumerate().map(|(i, m)| (m.module_name(), i)).collect();
+    // A module such as 'PKIX1Explicit-2009' only appears in source as a quoted
+    // atom, which `words` splits at the hyphen.
+    let quoted: Vec<(String, usize)> = index
+        .iter()
+        .filter(|(name, _)| name.chars().any(|c| !(c.is_ascii_alphanumeric() || c == '_')))
+        .map(|(name, &i)| (format!("'{name}'"), i))
+        .collect();
     let mut keep = vec![false; stdlib.len()];
     let mut pending: Vec<usize> = Vec::new();
     let visit = |text: &str, keep: &mut Vec<bool>, pending: &mut Vec<usize>| {
+        for (atom, i) in &quoted {
+            if !keep[*i] && text.contains(atom.as_str()) {
+                keep[*i] = true;
+                pending.push(*i);
+            }
+        }
         for w in words(text) {
             if let Some(&i) = index.get(w) {
                 if !keep[i] {
@@ -2064,6 +2077,21 @@ mod tests {
         ];
         let kept: Vec<String> = prune_unreachable_stdlib(&user, stdlib).iter().map(|m| m.module_name()).collect();
         assert_eq!(kept, vec!["a".to_string(), "b".to_string()]);
+    }
+
+    // The ASN.1 modules OTP generates have hyphens in their names.
+    #[test]
+    fn prune_follows_hyphenated_module_names_written_as_quoted_atoms() {
+        use super::{prune_unreachable_stdlib, SourceInput};
+        let emb = |name: &str, source: &'static str| SourceInput::Embedded { name: name.to_string(), source };
+        let user = [emb("app", "-module(app).\nrun() -> 'PKCS-1':decode(a, b).")];
+        let stdlib = vec![
+            emb("PKCS-1", "-module('PKCS-1').\nf() -> 'PKCS-3':g()."),
+            emb("PKCS-3", "-module('PKCS-3').\ng() -> ok."),
+            emb("PKCS-10", "-module('PKCS-10').\nh() -> ok."),
+        ];
+        let kept: Vec<String> = prune_unreachable_stdlib(&user, stdlib).iter().map(|m| m.module_name()).collect();
+        assert_eq!(kept, vec!["PKCS-1".to_string(), "PKCS-3".to_string()]);
     }
 
     use super::*;
