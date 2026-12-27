@@ -316,6 +316,126 @@ observations to expect, not results of the gate:
 - Under load on the same host, about 3% of same-port rebinds took longer than 150 ms on
   both engines, so the `restarts` rule needs a quiet host to pass.
 
+## Performance: the Gate 3 harness
+
+Gate 3 measures what the same pinned service costs on Nera and on BEAM.
+[`check_echo_perf.py`](check_echo_perf.py) records throughput, p50 and p99 latency, peak and
+steady resident memory (RSS) and CPU under ordinary load and bursts. It judges no budget; the
+budgets are agreed from its results. It needs Linux x86-64, Python 3.11 or later, `unshare`, `ip`
+and Erlang/OTP **27.3.4.6** with **ERTS 15.2.7.4** on the `inet` backend. It imports helpers from
+`check_echo_gate.py`, `check_echo_fuzz.py` and `check_echo_soak.py` and changes none of Gate 1's,
+so Gate 1's pinned input hashes stay valid.
+
+A qualifying run measures the exact native `echo_server` that Gate 2 measured, with the
+`echo_server.erl` it was built from (Gate 2's scratch copy with the 1,024 backlog):
+
+```sh
+python3 examples/check_echo_perf.py run --native gate2/echo_server --source gate2/echo_server.erl \
+    --expect-native-sha256 SHA256_OF_THE_GATE_2_ARTIFACT --out perf-out
+```
+
+The harness compiles the given source with `erlc` for BEAM and runs the given artifact for Nera.
+It refuses to start unless the artifact's sha256 is the one given, the OTP release is the pinned
+one and the host is Linux x86-64. Its results then say `"qualifying": true`, which means only that
+these checks passed: the run qualifies when the sha256 given is the Gate 2 artifact's. Runs alternate engines, BEAM first in odd runs and Nera first in even
+ones, inside one user and network namespace with only loopback. Both engines get `--schedulers`
+schedulers (default 4). The default 5 runs of 60 s per engine take about 36 minutes.
+
+Each run starts the engine's service fresh and drives it through these phases:
+
+| Phase | Load |
+| --- | --- |
+| Warm-up | 64 connections echo 1 KiB in a closed loop for 3 s. Not reported. |
+| Idle | 64 connections, each after one echo, held 5 s with no traffic. |
+| Ordinary load | 64 persistent connections echo 2,000 payloads per second in all on a fixed schedule, cycling through 64, 512, 1,024 and 4,096 bytes. 100 short-lived connections per second each echo 1 KiB, then half-close. It lasts `2 × --seconds + 50` s. |
+| Burst | `--seconds` into ordinary load, the Gate 2 soak's burst: 1,000 connections opened over 10 s, each echoing 64 KiB in 4 KiB writes, held 30 s, then half-closed. |
+| Throughput | 64 connections echo 1 KiB in a closed loop for half of `--seconds`, at least 5 s. The first second is ramp-up and is not counted. |
+| Bulk | One connection streams 10,000 chunks of 10 KiB, as `benchmarks/bench_tcp_throughput.erl` does, and reads the echo back. |
+
+Four client processes (`--client-workers`) share the connections. An echo's latency runs from its
+send to the last byte of its reply, which is checked byte for byte. Ordinary echoes run on a
+schedule: an echo held back because the previous one on its connection was late counts from when
+it was due, so a stall shows in every echo it delayed, not only the first. A short-lived
+connection's latency runs from its connect to the EOF after its half-close.
+
+A sampler reads the service's RSS and CPU every 0.25 s, from `/proc` on Linux and `ps` on macOS.
+Each run reports these windows:
+
+| Window | Span | Numbers |
+| --- | --- | --- |
+| `idle` | The idle hold, after its first 0.5 s | CPU, steady RSS |
+| `ordinary` | Ordinary load before the burst | Echoes per second, p50, p99 and maximum latency, the same for short-lived connections (`connection_*`), CPU, steady and peak RSS |
+| `burst` | From the burst's start to its last close | Burst echo latency and MiB/s, ordinary latency during the burst (`ordinary_*`), CPU, peak RSS |
+| `settle` | `--seconds` from 50 s after the burst started | Ordinary echo latency, CPU, steady RSS |
+| `throughput` | The closed loop after ramp-up | Echoes per second, latency, CPU, CPU milliseconds per 1,000 echoes, client CPU |
+| `bulk` | The stream | MiB/s |
+| `process` | The whole run | The kernel's peak RSS for the service, total CPU seconds |
+
+CPU is in cores: the CPU seconds the service used in a window over the window's length. Steady
+RSS is the median sample of the window's second half and peak RSS its largest sample.
+Percentiles are nearest-rank, as in `benchmarks/native_latency/run.py`.
+
+A run is void when an echo came back wrong or 10 s late, when a connection failed, when the
+service exited on its own, or when fewer than 1,000 burst connections completed. Void runs are
+listed and left out of the medians. When a closed-loop client process used 90% of a core or more,
+the harness prints a `NOTE`: that run's throughput may be the client's limit, not the service's.
+
+The harness writes to `--out`:
+
+- `meta.json`: platform, kernel, CPU count, Python, OTP and ERTS versions, the `erl` command, the
+  sha256 of the artifact, source and BEAM file, the load settings and `qualifying`.
+- `results.jsonl`: one record per engine and run, with every window, the client failure
+  counters and first errors, `phase_starts` in seconds from the service's start, and the count and
+  unusual lines of the service's output.
+- `samples.jsonl`: every service sample of each run, in seconds from the service's start.
+- `latencies/ENGINE-RUN.json.gz`: every echo of each phase as `[start, latency, bytes]`, the start
+  in seconds from the phase's start and the latency in microseconds.
+- `summary.json`: for each engine the median of each headline number over its valid runs, and
+  Nera's median over BEAM's.
+
+It prints one `METRIC` line per headline number, with both medians and their ratio, then
+`perf_complete`. The exit status is 1 when any run was void.
+
+`--rehearsal` allows another platform, another OTP release and a fresh build with
+`--nera COMPILER`; the results then say `"qualifying": false`. On Linux a rehearsal still runs
+in a namespace on port 4000. macOS has no network namespaces, so there the harness builds a copy
+of the service that listens on 127.0.0.1 only, on the first free port from 4001. Other programs
+on the host then share its CPUs and its ephemeral ports.
+
+```sh
+python3 examples/check_echo_perf.py run --nera target/release/nera --out perf-rehearsal \
+    --runs 2 --seconds 20 --rehearsal
+```
+
+The service writes a line per connection, and the harness drains it from a pipe. On a macOS host,
+writing those lines to a regular file cost about 14 ms each, which held both engines near 100 new
+connections per second.
+
+### What the Gate 3 rehearsals showed
+
+The harness was rehearsed with fresh builds of the service, not the Gate 2 artifact, before any gate
+run. These are observations to expect, not results of the gate:
+
+- On a macOS arm64 host with 36 CPUs and OTP 29.1.3, all 10 runs of the default settings were
+  valid, and each engine's run took about 216 s. Other work on the host put its load average
+  between 17 and 98, and the ordinary p99 ranged from 0.3 ms to 122 ms between runs. Latencies
+  from a shared host do not compare; a qualifying run needs a quiet one.
+- On a GitHub-hosted Linux x86-64 runner with 4 vCPUs, inside the namespace, every run was valid
+  and each engine's run took about 116 s at `--seconds 20`. Every BEAM echo of 4,096 bytes took
+  about 41 ms, while echoes of 512 and 1,024 bytes took about 0.08 ms on both engines. BEAM's
+  ordinary p99 was therefore about 41.8 ms and Nera's about 0.22 ms. The 64-byte echo that comes
+  next on each connection waited for it and counted about 9 ms from when it was due. The delay
+  matches the 40 ms that Linux can hold back an acknowledgement; its cause is not diagnosed. BEAM
+  showed no such delay on the macOS host.
+- The burst set the service's peak memory on both hosts: about 194 MiB on Nera and 95 MiB on BEAM
+  on macOS, and about 177 MiB and 66 MiB on Linux. After the burst, Nera's steady memory fell to
+  about 33 MiB on macOS while BEAM's stayed near 82 MiB.
+- On Linux the peak that `os.wait4` reports for a child also counts the harness's own memory at the
+  fork, which grows with each run's echoes: it showed up to 701 MiB for a Nera service whose
+  samples peaked at 180 MiB. The harness therefore reads the service's peak from `/proc` before it
+  stops the service.
+- Ubuntu 26.04's `erlang-nox` package is OTP 27.3.4.6 with ERTS 15.2.7.4, the pinned release.
+
 ## Deploy and roll back: the Gate 4 kit
 
 Gate 4 installs the exact artifact on a clean target with its checksums and runtime
