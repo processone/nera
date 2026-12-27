@@ -101,7 +101,9 @@ kills them, then exchanges data over a new connection without reopening the
 listener. `tcp_reactor` and `tcp_reactor_stress` assert public socket behavior
 on Windows; the Unix reactor's internal paths are not exercised there.
 `inet_accept_native` checks that a zero-timeout accept returns `{error, timeout}`
-on an empty listener, before and after a loopback connection is accepted.
+on an empty listener before and after a loopback connection is accepted, and
+`{error, closed}` after the listener closes. The latter distinguishes a poll
+from returning a timeout without trying to accept.
 `gen_udp_passive`, `udp_wait_native`, `tcp_connect_late_native` and `timed_wait_native`
 cover the nonblocking UDP wait with its cancellation, late connect completions,
 and the timed helpers' deadline and caller-exit rules on Nera only.

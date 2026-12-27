@@ -14,4 +14,7 @@ test() ->
     {ok, <<"1">>} = gen_tcp:recv(S, 1, 2000),
     {error, timeout} = gen_tcp:accept(L, 0),
     [ok = gen_tcp:close(X) || X <- [C, S, L]],
+    %% A closed listener distinguishes a real poll from returning timeout
+    %% without even trying to accept.
+    {error, closed} = gen_tcp:accept(L, 0),
     io:format("inet_accept_native_ok~n").
