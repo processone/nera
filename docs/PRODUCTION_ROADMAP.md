@@ -20,28 +20,35 @@ serving until all four gates pass for the chosen service.
 ## OTP coverage track
 
 Standard OTP coverage is a separate track. It is not a pilot gate, and the
-pilot estimate above excludes it. Measured on Nera main `bfc65401`, the 41
-widely used Erlang libraries in the [coverage report](../COMPATIBILITY.md#otp-coverage--2026-12-25)
-call 1,434 distinct OTP functions. `nera check` reports 1,013 of the 1,433
-probed functions missing. Only 3 libraries resolve fully. The track is planned
-as these parts:
+pilot estimate above excludes it. Parts 1 to 7 of the track are merged. The
+measured gap on Nera main `dc186ac2` is 404 of 1,368
+probed OTP functions called by the 41 widely used Erlang libraries in the
+[coverage report](../COMPATIBILITY.md#otp-coverage--2026-12-27), down from 1,013
+of 1,433 on 2026-12-25. Eight libraries resolve fully, as they did on NERA-730,
+and one, ejabberd, stops before the call check on a parse transform. The
+[comparison](../COMPATIBILITY.md#comparison) has the three measurements side by
+side.
 
-| Part | Effort | Measured gap it closes |
-| --- | ---: | --- |
-| 1. Coverage report and this track | 0.5 wk | The measurement above; rerun after each part |
-| 2. Language forms, compiler only | 1–1.5 wk | `record_info/2`, `is_record/2`, map comprehensions, `-elif`, macros in `-define` bodies, a no-break space and a local fun named `import`; 9 libraries stop on these |
-| 3. Core BIFs and runtime calls | 2–3 wk | 136 functions in 35 libraries, such as `function_exported/3` and calls in `code`, `application`, `ets`, `os` and `re` |
-| 4. Standard library data modules | 2–4 wk | 274 functions in 34 libraries (`string`, `filename`, `dict`, `gb_trees`, `calendar`, `array`, `digraph` and others); Nera writes its own minimal versions, and the part stops for review if build time grows over 20 percent |
-| 5. Logger and behaviours | 1–2 wk | 78 functions in 23 libraries, mostly `logger` |
-| 6. Behaviour runtime modules | 3–5 wk | `gen_statem`, `gen_event`, `sys`, `proc_lib` and `supervisor` calls |
-| 7. File and socket I/O | 3–5 wk | 92 functions in 22 libraries (`file`, `filelib`, `inet`, `gen_tcp`); changes shared backend code and gets a careful review |
-| 8. NIF loading (optional) | research | Sized after parts 2 to 7 |
+The next work is the plan from NERA-730, in these parts:
 
-Parts 1 to 7 are estimated at 12.5 to 21 engineer-weeks, about six weeks of
-wall time with parallel work. Counting only the missing calls in each tier,
-11 libraries would resolve fully once tiers A to D (parts 3 to 7) are done, 18
-after TLS (tier E) and 20 after NIF loading (tier F). These are static
-predictions; each part reruns the measurement and quotes the delta.
+| Plan part | Work | Measured gap it closes |
+| --- | --- | --- |
+| 1. Defines and includes | `-D` defines, own-app include order, triple-quoted strings | ejabberd's `ALL_DEFS` and triple-quoted strings; emqtt's optional QUIC header; approved, not yet merged |
+| 2. Coverage script and docs | App links from each app's files, umbrella apps checked one at a time, corpus fields for defines, ASN.1 and excluded modules, tier E split | Cowboy, Ranch, gun and Cowlib include stops; xmpp's generated header; fast_xml's build generator |
+| 3. Cowboy startup | Application specs and nested ETS patterns | Cowboy's runtime start |
+| 4. TCP port and active N | Port option and active N in the shared socket code; careful review | Cowboy's listener and socket option gaps |
+| 5. Cowboy hello test | Plain-HTTP hello after parts 3 and 4 | Cowboy end to end |
+| 6. Crypto | 21 crypto functions on one backend, aws-lc-rs; careful review | 21 tier E1 functions in 6 libraries |
+| 7. public_key | 30 public_key functions after part 6 | 30 tier E2 functions in 9 libraries |
+| 8. TLS client | 24 ssl functions after parts 4, 6 and 7; careful review | 30 tier E3 functions in 11 libraries, client side |
+| 9. TLS server | 6 ssl functions after parts 5 and 8 | The rest of tier E3 |
+
+Two backlog parts are filed and not started: the 33 tier B and C leftovers in 14
+libraries (careful review), and rebuilding ejabberd's SQL parse transform and
+fast_xml's generator parse transform in Rust. Parts 1 to 9 are estimated at
+12.5 to 21.5 engineer-weeks; the backlog adds 4 to 7. Tier T, and tiers X and Y
+beyond these parts, stay unplanned. Each part reruns the measurement and quotes
+the delta.
 
 ## Where things stand
 
