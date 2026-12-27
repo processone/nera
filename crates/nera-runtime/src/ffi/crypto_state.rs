@@ -3,8 +3,9 @@
 //! reference is not an atomics array or any other readable term, so Erlang code
 //! cannot reach the key through a public API.
 //!
-//! Lifetime follows the other typed resources (atomics, zlib): the allocation
-//! is retained until the node stops.
+//! The allocation is released with its last handle: every heap, message
+//! fragment and ETS table that holds a descriptor retains the `Arc`
+//! (`resource::owner_of`), and dropping the last one zeroes the key.
 
 use super::crypto_native::{block_cipher, Out};
 use super::helpers::{binary_data_bits, flatten_iolist, raise_badarg, with_ctx_heap};
@@ -43,6 +44,31 @@ pub(crate) struct CryptoState {
 // SAFETY: this is the sole native type associated with this resource kind.
 unsafe impl ReferenceResource for CryptoState {
     const KIND: crate::term::ReferenceKind = crate::term::ReferenceKind::Crypto;
+    const OWNED: bool = true;
+}
+
+impl CryptoState {
+    fn wipe_secrets(&mut self) {
+        wipe(&mut self.key);
+        let inner = self.inner.get_mut().unwrap_or_else(|e| e.into_inner());
+        wipe(&mut inner.block);
+        wipe(&mut inner.pending);
+    }
+}
+
+impl Drop for CryptoState {
+    fn drop(&mut self) {
+        self.wipe_secrets();
+    }
+}
+
+/// Overwrite secret bytes in a way the optimizer may not remove.
+fn wipe(bytes: &mut [u8]) {
+    for byte in bytes {
+        // SAFETY: `byte` is a valid, exclusive reference.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
 impl CryptoState {
@@ -136,8 +162,7 @@ pub unsafe extern "C" fn nera_rt_crypto_state_new(
     let mut iv = [0u8; BLOCK];
     iv.copy_from_slice(std::slice::from_raw_parts(ip, BLOCK));
     let state = Arc::new(CryptoState::new(mode, key, &iv, encrypt));
-    let resource = ResourceRef::from_immortal_arc(state);
-    with_ctx_heap(ctx, |heap| resource.to_term(heap).0)
+    with_ctx_heap(ctx, |heap| heap.alloc_resource(state).0)
 }
 
 /// crypto:nera_state_update(State, Data) -> binary, or the atom `bad_state`
@@ -243,11 +268,16 @@ mod tests {
         assert_eq!((inner.block, inner.offset, inner.pending.len()), (CTR_IV, 0, 0));
     }
 
+    fn handle(heap: &mut crate::heap::ProcessHeap) -> (ErlTerm, std::sync::Weak<CryptoState>) {
+        let state = Arc::new(CryptoState::new(Mode::Ctr, &KEY, &CTR_IV, true));
+        let weak = Arc::downgrade(&state);
+        (heap.alloc_resource(state), weak)
+    }
+
     #[test]
     fn resource_header_is_not_an_atomics_array() {
         let mut heap = crate::heap::ProcessHeap::new();
-        let state = Arc::new(CryptoState::new(Mode::Ctr, &KEY, &CTR_IV, true));
-        let term = ResourceRef::from_immortal_arc(state).to_term(&mut heap);
+        let (term, _) = handle(&mut heap);
         // SAFETY: the term was just built on a live heap.
         unsafe {
             assert!(term.is_reference());
@@ -260,16 +290,102 @@ mod tests {
     }
 
     #[test]
-    fn identity_survives_message_copy() {
+    fn release_waits_for_the_last_handle_in_a_heap() {
         let mut heap = crate::heap::ProcessHeap::new();
-        let state = Arc::new(CryptoState::new(Mode::Ctr, &KEY, &CTR_IV, true));
-        let term = ResourceRef::from_immortal_arc(state).to_term(&mut heap);
+        let (mut term, weak) = handle(&mut heap);
+        assert!(weak.upgrade().is_some());
+        // SAFETY: term is the only root.
+        unsafe { heap.collect_full(std::slice::from_mut(&mut term)) };
+        assert!(weak.upgrade().is_some(), "a rooted handle survives a full GC");
+        assert_eq!(heap.resource_count(), 1);
+        // SAFETY: no roots remain.
+        unsafe { heap.collect_full(&mut []) };
+        assert!(weak.upgrade().is_none(), "the last handle was dropped by GC");
+        assert_eq!(heap.resource_count(), 0);
+    }
+
+    #[test]
+    fn minor_gc_keeps_a_handle_in_a_promoted_container() {
+        let mut heap = crate::heap::ProcessHeap::new();
+        let (handle, weak) = handle(&mut heap);
+        let mut tuple = heap.alloc_tuple(&[handle, ErlTerm::small_int(1)]);
+        // SAFETY: tuple is the only root; a second minor GC walks promoted data.
+        unsafe {
+            heap.collect_minor_for_test(std::slice::from_mut(&mut tuple));
+            heap.collect_minor_for_test(std::slice::from_mut(&mut tuple));
+        }
+        assert!(weak.upgrade().is_some());
+        drop(heap);
+        assert!(weak.upgrade().is_none(), "dropping the heap releases the handle");
+    }
+
+    #[test]
+    fn identity_and_lifetime_follow_every_copy() {
+        let mut heap = crate::heap::ProcessHeap::new();
+        let (term, weak) = handle(&mut heap);
+        let before = weak.strong_count();
         // SAFETY: term is a live root on `heap`.
         let fragment = unsafe { crate::message::MessageFragment::from_term(term) };
         let mut receiver = crate::heap::ProcessHeap::new();
         let copy = fragment.copy_to_heap(&mut receiver);
+        assert_eq!(weak.strong_count(), before + 1, "the receiver owns the copy");
+        drop(heap);
+        assert!(weak.upgrade().is_some(), "the copy outlives the sender");
         // SAFETY: the receiver heap owns the copied descriptor.
         let resource = unsafe { ResourceRef::<CryptoState>::from_term(copy) }.unwrap();
         assert_eq!(resource.get().update(&PLAIN).unwrap(), CTR_CIPHER);
+        drop(receiver);
+        assert!(weak.upgrade().is_none(), "the last heap released the state");
+    }
+
+    #[test]
+    fn an_unreceived_message_keeps_the_state_until_it_is_dropped() {
+        let mut heap = crate::heap::ProcessHeap::new();
+        let (term, weak) = handle(&mut heap);
+        // SAFETY: term is a live root on `heap`.
+        let fragment = unsafe { crate::message::MessageFragment::from_term(term) };
+        drop(heap);
+        assert!(weak.upgrade().is_some(), "the queued message holds the handle");
+        drop(fragment);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn ets_rows_hold_the_state_and_release_it_with_the_row() {
+        let mut heap = crate::heap::ProcessHeap::new();
+        let (term, weak) = handle(&mut heap);
+        let mut pool = crate::ets_pool::EtsRegionPool::new();
+        // SAFETY: term is a live root on `heap`.
+        let words = unsafe { crate::ets::count_heap_words(term) };
+        let mut compact = crate::ets::CompactHeap::from_pool(Some(pool.alloc(words)));
+        // SAFETY: term is a live root on `heap`.
+        let stored = unsafe { crate::ets::deep_copy_into_compact(term, &mut compact) };
+        drop(heap);
+        assert!(weak.upgrade().is_some(), "the table row holds the handle");
+        let mut reader = crate::heap::ProcessHeap::new();
+        // SAFETY: stored lives in `compact`.
+        let copy = unsafe { crate::ets::deep_copy_into_heap(stored, &mut reader) };
+        drop(compact);
+        assert!(weak.upgrade().is_some(), "a copy read from the row holds it too");
+        // SAFETY: the reader heap owns the copied descriptor.
+        assert!(unsafe { ResourceRef::<CryptoState>::from_term(copy) }.is_some());
+        drop(reader);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn drop_zeroes_the_key_and_buffered_bytes() {
+        let state = CryptoState::new(Mode::Cbc, &KEY, &CTR_IV, true);
+        state.update(&PLAIN[..5]).unwrap();
+        let mut state = std::mem::ManuallyDrop::new(state);
+        assert!(state.key.iter().any(|b| *b != 0));
+        // Wipe without freeing so the buffers can still be read.
+        state.wipe_secrets();
+        assert!(state.key.iter().all(|b| *b == 0));
+        let inner = state.inner.get_mut().unwrap();
+        assert!(inner.block.iter().all(|b| *b == 0));
+        assert!(inner.pending.iter().all(|b| *b == 0));
+        // SAFETY: dropped exactly once here.
+        unsafe { std::mem::ManuallyDrop::drop(&mut state) };
     }
 }

@@ -40,8 +40,8 @@ native_error(Op, Desc) when Op =:= cipher ->
     case Desc of
         "Bad key size" -> bad("api_ng.c", 246, Desc);
         "Bad iv size" -> bad("api_ng.c", 309, Desc);
-        "Padding 'none' but unfilled last block" -> erlang:error({error, {"api_ng.c", 606}, Desc});
-        "Can't finalize" -> erlang:error({error, {"api_ng.c", 634}, Desc});
+        "Padding 'none' but unfilled last block" -> erlang:error({error, {"api_ng.c", 608}, Desc});
+        "Can't finalize" -> erlang:error({error, {"api_ng.c", 636}, Desc});
         _ -> erlang:error({error, {"api_ng.c", 400}, Desc})
     end;
 native_error(Op, "Can't EVP_PKEY_new_raw_private_key" = Desc)
@@ -92,13 +92,16 @@ macN(Type, SubType, Key, Data, MacLength) when is_integer(MacLength), MacLength 
 
 %% OTP checks the counts before the digest and the byte arguments, so a call
 %% with two faults reports the first of: Iter type, Iter > 0, KeyLen type,
-%% KeyLen > 0, digest, Pass, Salt.
+%% KeyLen > 0, digest, Pass, Salt. Both counts are limited to INT_MAX, as in
+%% OTP 29.1.3 (the position of that check among the others is unverified).
 pbkdf2_hmac(Digest, Pass, Salt, Iter, KeyLen) ->
     is_integer(Iter) andalso Iter >= 0 andalso Iter < 1 bsl 64
         orelse bad("pbkdf2_hmac.c", 85, "Not integer"),
+    Iter =< 16#7fffffff orelse bad("pbkdf2_hmac.c", 61, "Must be <= INT_MAX"),
     Iter > 0 orelse bad("pbkdf2_hmac.c", 87, "Must be > 0"),
     is_integer(KeyLen) andalso KeyLen >= 0 andalso KeyLen < 1 bsl 64
         orelse bad("pbkdf2_hmac.c", 90, "Not integer"),
+    KeyLen =< 16#7fffffff orelse bad("pbkdf2_hmac.c", 61, "Must be <= INT_MAX"),
     KeyLen > 0 orelse bad("pbkdf2_hmac.c", 92, "Must be > 0"),
     lists:member(Digest, [sha, sha224, sha256, sha384, sha512])
         orelse pbkdf2_digest_error(Digest),
@@ -362,7 +365,7 @@ ec_key(Curve, undefined) ->
     {Pub, Priv};
 ec_key(Curve, Private) ->
     Name = curve_name(Curve),
-    [Pub, Priv] = native(from_private, [Name, ec_private(Name, Private, {"ec.c", 291, "Bad private key"})]),
+    [Pub, Priv] = native(from_private, [Name, ec_private(Name, Private, {"ec.c", 293, "Bad private key"})]),
     {Pub, Priv}.
 
 %% A private key arrives as a binary or an integer. Integers and short binaries
@@ -383,13 +386,13 @@ curve_name(prime256v1) -> secp256r1;
 curve_name(Curve) when is_atom(Curve) -> Curve;
 curve_name(_) -> bad("ec.c", 391, "Couldn't get Curve definition").
 
--define(DH_PEER, {"ecdh.c", 55, "Bad peer public key; binary expected"}).
--define(DH_PRIVATE, {"ecdh.c", 90, "Bad peer public key; binary expected"}).
+-define(DH_PEER, {"ecdh.c", 57, "Bad peer public key; binary expected"}).
+-define(DH_PRIVATE, {"ecdh.c", 92, "Bad peer public key; binary expected"}).
 
 compute_key(ecdh, OthersPublic, MyPrivate, Curve) ->
     Name = curve_name(Curve),
     lists:member(Name, [ed25519, ed448]) andalso
-        erlang:error({error, {"ec.c", 82}, "Bad curve def. Expect 5-tuple."}),
+        erlang:error({error, {"ec.c", 84}, "Bad curve def. Expect 5-tuple."}),
     native(dh, [Name, dh_public(OthersPublic), ec_private(Name, MyPrivate, ?DH_PRIVATE)]);
 compute_key(eddh, OthersPublic, MyPrivate, x25519) ->
     native(dh, [x25519, dh_public(OthersPublic), ec_private(x25519, MyPrivate, ?DH_PRIVATE)]);
@@ -412,10 +415,10 @@ sign(_Algorithm, _DigestType, {digest, _}, _Key, _Options) ->
 sign(ecdsa, DigestType, Msg, [Private, Curve], Options) ->
     no_options(Options),
     Name = curve_name(Curve),
-    native(ecdsa_sign, [DigestType, Name, bin(Msg), ec_private(Name, Private, {"pkey.c", 362, "Couldn't get ECDSA private key"})]);
+    native(ecdsa_sign, [DigestType, Name, bin(Msg), ec_private(Name, Private, {"pkey.c", 511, "Couldn't get ECDSA private key"})]);
 sign(eddsa, none, Msg, [Private, ed25519], Options) ->
     no_options(Options),
-    native(eddsa_sign, [bin(Msg), private_bin(Private, {"pkey.c", 371, "Couldn't get EDDSA private key"})]);
+    native(eddsa_sign, [bin(Msg), private_bin(Private, {"pkey.c", 520, "Couldn't get EDDSA private key"})]);
 sign(eddsa, _, _Msg, [_, Curve], _Options) when Curve =/= ed25519 ->
     erlang:error(notsup);
 sign(rsa, DigestType, Msg, Key, Options) when length(Key) =:= 8 ->
@@ -435,11 +438,11 @@ verify(_Algorithm, _DigestType, {digest, _}, _Sig, _Key, _Options) ->
 verify(ecdsa, DigestType, Msg, Signature, [Public, Curve], Options) ->
     no_options(Options),
     native(ecdsa_verify, [DigestType, curve_name(Curve), bin(Msg), bin(Signature),
-                             public_bin(Public, {"pkey.c", 440, "Couldn't get ECDSA public key"})]);
+                             public_bin(Public, {"pkey.c", 703, "Couldn't get ECDSA public key"})]);
 verify(eddsa, none, Msg, Signature, [Public, ed25519], Options) ->
     no_options(Options),
     native(eddsa_verify, [bin(Msg), bin(Signature),
-                              public_bin(Public, {"pkey.c", 449, "Couldn't get EDDSA public key"})]);
+                              public_bin(Public, {"pkey.c", 712, "Couldn't get EDDSA public key"})]);
 verify(eddsa, _, _Msg, _Sig, [_, Curve], _Options) when Curve =/= ed25519 ->
     erlang:error(notsup);
 verify(rsa, DigestType, Msg, Signature, [E, N], Options) ->

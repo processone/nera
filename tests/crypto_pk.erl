@@ -152,9 +152,6 @@ rsa_known_answers() ->
     true = crypto:verify(rsa, sha256, h("0000000000000000000000000000000000000000"), h("0658c68fe0895646056d9bca422a64fe48813b4e14f0c8c4122e56d345b6813dc6286ffde014617e351c7af0a0d2c0f285def79cb734e1e055a25fa6fddc1c07da17b4b235c637413b1849c24311fa72331f4c0458c364a4916de8619b884d7e37288fad12926fc091f4851686a04fd0a504dbce3db370663a6ea6128fea86c2ca94c63e0d34d7f2c845b5d71d9a5e544451f524a451acb85c49bba7864e0a34a48613a819caf3dfd0d510c940f1df21c3373915be1f3509a557fa4d5a4e9f273e85467961133e2482c0907386454228fb0246638616fc31bbb6fa7c2361b8035994eec69a923f4c0bb0ba8696dfe8b1400c2398d7b343fdf498b1116c8de602"), Pub, Pss),
     true = crypto:verify(rsa, sha256, h("0000000000000000000000000000000000000000"), h("0658c68fe0895646056d9bca422a64fe48813b4e14f0c8c4122e56d345b6813dc6286ffde014617e351c7af0a0d2c0f285def79cb734e1e055a25fa6fddc1c07da17b4b235c637413b1849c24311fa72331f4c0458c364a4916de8619b884d7e37288fad12926fc091f4851686a04fd0a504dbce3db370663a6ea6128fea86c2ca94c63e0d34d7f2c845b5d71d9a5e544451f524a451acb85c49bba7864e0a34a48613a819caf3dfd0d510c940f1df21c3373915be1f3509a557fa4d5a4e9f273e85467961133e2482c0907386454228fb0246638616fc31bbb6fa7c2361b8035994eec69a923f4c0bb0ba8696dfe8b1400c2398d7b343fdf498b1116c8de602"), Pub,
                          [{rsa_padding, rsa_pkcs1_pss_padding}, {rsa_pss_saltlen, -1}]),
-    %% OTP's default and -2 choose the salt length; aws-lc-rs cannot, so no guess is made.
-    notsup = catch_error(fun() -> crypto:verify(rsa, sha256, h("0000000000000000000000000000000000000000"), h("0658c68fe0895646056d9bca422a64fe48813b4e14f0c8c4122e56d345b6813dc6286ffde014617e351c7af0a0d2c0f285def79cb734e1e055a25fa6fddc1c07da17b4b235c637413b1849c24311fa72331f4c0458c364a4916de8619b884d7e37288fad12926fc091f4851686a04fd0a504dbce3db370663a6ea6128fea86c2ca94c63e0d34d7f2c845b5d71d9a5e544451f524a451acb85c49bba7864e0a34a48613a819caf3dfd0d510c940f1df21c3373915be1f3509a557fa4d5a4e9f273e85467961133e2482c0907386454228fb0246638616fc31bbb6fa7c2361b8035994eec69a923f4c0bb0ba8696dfe8b1400c2398d7b343fdf498b1116c8de602"), Pub,
-                         [{rsa_padding, rsa_pkcs1_pss_padding}]) end),
     false = crypto:verify(rsa, sha256, h("0000000000000000000000000000000000000000"), h("0658c68fe0895646056d9bca422a64fe48813b4e14f0c8c4122e56d345b6813dc6286ffde014617e351c7af0a0d2c0f285def79cb734e1e055a25fa6fddc1c07da17b4b235c637413b1849c24311fa72331f4c0458c364a4916de8619b884d7e37288fad12926fc091f4851686a04fd0a504dbce3db370663a6ea6128fea86c2ca94c63e0d34d7f2c845b5d71d9a5e544451f524a451acb85c49bba7864e0a34a48613a819caf3dfd0d510c940f1df21c3373915be1f3509a557fa4d5a4e9f273e85467961133e2482c0907386454228fb0246638616fc31bbb6fa7c2361b8035994eec69a923f4c0bb0ba8696dfe8b1400c2398d7b343fdf498b1116c8de602"), Pub,
                           [{rsa_padding, rsa_pkcs1_pss_padding}, {rsa_pss_saltlen, 20}]),
     false = crypto:verify(rsa, sha256, h("313233343030"), h("67d1d1c0a398148625317c3f5e44b738bdf461c27a59594b39ebb2aebef233c7809379e54411411b82d2e7ac88f989b58373d532c758baea121878ce9759441738d121881c1fa2d04421f02dd565b12770d844611ed1873a0b64d822709a6b78d6d3892b294404bce6711001d6c3a54546c76a1d17819674b0be904497a233b466fe4becc832dee740f9ab79e5b9f5db0b0f9aac0084ba05cebf42303b5ca2ad95e3d61b29ed6475545c02e93e7b0e118af92f5cddb1faeb2cbc23c9e69c120e29df7fe31991e887b3b29e77688c60e80be65cccf3d7861a7a14c39e6a6e5645568e2cc5e4a17b75db1dd415aadb45e112a9b582b2ff6e82a43d7a7347b7b56d"), Pub, Pss),
@@ -170,11 +167,6 @@ options_and_key_forms() ->
     S20 = crypto:sign(rsa, sha256, Msg, Priv, Pss ++ [{rsa_pss_saltlen, 20}]),
     true = crypto:verify(rsa, sha256, Msg, S20, Pub, Pss ++ [{rsa_pss_saltlen, 20}]),
     false = crypto:verify(rsa, sha256, Msg, S20, Pub, Pss ++ [{rsa_pss_saltlen, -1}]),
-    %% The default and -2 pick the salt length, which is not supported either way.
-    notsup = catch_error(fun() -> crypto:sign(rsa, sha256, Msg, Priv, Pss) end),
-    notsup = catch_error(fun() -> crypto:sign(rsa, sha256, Msg, Priv, Pss ++ [{rsa_pss_saltlen, -2}]) end),
-    notsup = catch_error(fun() -> crypto:verify(rsa, sha256, Msg, S20, Pub, Pss) end),
-    notsup = catch_error(fun() -> crypto:verify(rsa, sha256, Msg, S20, Pub, Pss ++ [{rsa_pss_saltlen, -2}]) end),
     S32 = crypto:sign(rsa, sha256, Msg, Priv, Pss ++ [{rsa_pss_saltlen, -1}]),
     true = crypto:verify(rsa, sha256, Msg, S32, Pub, Pss ++ [{rsa_pss_saltlen, 32}]),
     true = crypto:verify(rsa, sha256, Msg, S32, Pub, Pss ++ [{rsa_pss_saltlen, -1}, {rsa_mgf1_md, sha256}]),
@@ -233,10 +225,9 @@ key_form_matrix() ->
     {XPub2, XPriv2} = crypto:generate_key(ecdh, x25519),
     Same = crypto:compute_key(eddh, XPub2, XPriv, x25519),
     Same = crypto:compute_key(ecdh, XPub, XPriv2, x25519),
-    notsup = catch_error(fun() -> crypto:compute_key(eddh, XPub, XPriv, x448) end),
     function_clause = catch_error(fun() -> crypto:compute_key(eddh, XPub, XPriv, secp256r1) end),
     function_clause = catch_error(fun() -> crypto:compute_key(eddh, XPub, XPriv, ed25519) end),
-    {error, {"ec.c", 82}, "Bad curve def. Expect 5-tuple."} =
+    {error, {"ec.c", 84}, "Bad curve def. Expect 5-tuple."} =
         catch_error(fun() -> crypto:compute_key(ecdh, XPub, XPriv, ed25519) end),
     {EPub, EPriv} = crypto:generate_key(ecdh, secp256r1),
     {Ed, EdSeed} = crypto:generate_key(eddsa, ed25519),

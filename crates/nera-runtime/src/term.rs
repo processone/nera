@@ -165,6 +165,12 @@ pub const REFC_BINARY_TOTAL_WORDS: usize = 3;
 
 /// Distinct reference payload domains; all remain Erlang reference terms.
 /// Resource kinds reuse header metadata without changing the two-word layout.
+///
+/// Header layout of a reference: bits 0-3 are the boxed subtype, bits 4-6 the
+/// kind below ([`REFERENCE_KIND_MASK`]) and bits 7 and up are immutable
+/// per-kind flags (`ReferenceResource::FLAGS_MASK`). A kind never uses a bit
+/// above the mask, and a flag never uses a bit at or below it, so a header
+/// names its kind without reading any flag.
 #[repr(u64)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReferenceKind {
@@ -175,9 +181,31 @@ pub(crate) enum ReferenceKind {
     Crypto = 4,
 }
 
+pub(crate) const REFERENCE_KIND_SHIFT: u32 = BOXED_TAG_BITS;
+/// The kind field: three bits, so at most eight kinds.
+pub(crate) const REFERENCE_KIND_MASK: u64 = 0b111 << REFERENCE_KIND_SHIFT;
+/// Lowest header bit a resource flag may use.
+pub(crate) const REFERENCE_FLAGS_SHIFT: u32 = REFERENCE_KIND_SHIFT + 3;
+
 impl ReferenceKind {
     pub(crate) const fn header(self) -> BoxedHeader {
-        BoxedHeader(((self as u64) << BOXED_TAG_BITS) | BOXED_REFERENCE)
+        BoxedHeader(((self as u64) << REFERENCE_KIND_SHIFT) | BOXED_REFERENCE)
+    }
+
+    /// The kind a reference header names, ignoring flags; None for a header
+    /// that is not a reference or names no known kind.
+    pub(crate) const fn of_header(header: u64) -> Option<ReferenceKind> {
+        if header & ((1 << BOXED_TAG_BITS) - 1) != BOXED_REFERENCE {
+            return None;
+        }
+        Some(match (header & REFERENCE_KIND_MASK) >> REFERENCE_KIND_SHIFT {
+            0 => ReferenceKind::Ordinary,
+            1 => ReferenceKind::Atomics,
+            2 => ReferenceKind::Counters,
+            3 => ReferenceKind::Zlib,
+            4 => ReferenceKind::Crypto,
+            _ => return None,
+        })
     }
 }
 

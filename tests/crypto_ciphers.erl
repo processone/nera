@@ -58,15 +58,15 @@ test() ->
     Pt16 = byte_size(crypto:crypto_one_time(aes_128_cbc, Key, IV, Part, true)),
     Pt16 = byte_size(crypto:crypto_one_time(aes_128_cbc, Key, IV, Part, [{encrypt, true}])),
     Pt16 = byte_size(crypto:crypto_one_time(aes_128_ecb, Key, Part, true)),
-    {error, {"api_ng.c", 606}, "Padding 'none' but unfilled last block"} =
+    {error, {"api_ng.c", 608}, "Padding 'none' but unfilled last block"} =
         catch_error(fun() -> crypto:crypto_one_time(aes_128_cbc, Key, IV, Part, [{encrypt, true}, {padding, none}]) end),
-    {error, {"api_ng.c", 606}, "Padding 'none' but unfilled last block"} =
+    {error, {"api_ng.c", 608}, "Padding 'none' but unfilled last block"} =
         catch_error(fun() -> crypto:crypto_one_time(aes_128_ecb, Key, Part, [{padding, none}]) end),
-    {error, {"api_ng.c", 634}, "Can't finalize"} =
+    {error, {"api_ng.c", 636}, "Can't finalize"} =
         catch_error(fun() -> crypto:crypto_one_time(aes_128_cbc, Key, IV, Part, [{encrypt, false}, {padding, zero}]) end),
-    {error, {"api_ng.c", 634}, "Can't finalize"} =
+    {error, {"api_ng.c", 636}, "Can't finalize"} =
         catch_error(fun() -> crypto:crypto_one_time(aes_128_cbc, Key, IV, Part, [{encrypt, false}, {padding, none}]) end),
-    {error, {"api_ng.c", 634}, "Can't finalize"} =
+    {error, {"api_ng.c", 636}, "Can't finalize"} =
         catch_error(fun() -> crypto:crypto_one_time(aes_128_ecb, Key, Part, [{encrypt, false}, {padding, none}]) end),
     32 = byte_size(crypto:crypto_one_time(aes_128_cbc, Key, IV, Part, [{encrypt, true}, {padding, zero}])),
     24 = byte_size(crypto:crypto_one_time(aes_128_ctr, Key, IV, <<Pt/binary, "12345678">>, [{padding, none}])),

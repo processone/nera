@@ -618,6 +618,12 @@ impl<'a> TermCopier<'a> {
                 self.record_forwarding(src_addr, new_term);
                 unsafe {
                     std::ptr::copy_nonoverlapping(src_header_ptr, new_ptr, REFERENCE_TOTAL_WORDS);
+                    // An owned resource stays alive as long as any heap holds a handle.
+                    if let Some((header, address)) = crate::resource::owned_address(src_header_ptr) {
+                        if let Some(owner) = crate::resource::owner_of(header, address) {
+                            self.target.retain_resource(address, owner);
+                        }
+                    }
                 }
                 new_term
             }
