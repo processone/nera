@@ -830,6 +830,7 @@ fn cmd_lsp(transport: &str) -> Result<(), Box<dyn std::error::Error>> {
 
 // ── nera check ──────────────────────────────────────────────────────
 
+#[expect(clippy::too_many_arguments, reason = "Mirrors the independently configurable CLI options")]
 fn cmd_check(
     files: Vec<PathBuf>,
     src_dirs: Vec<PathBuf>,
