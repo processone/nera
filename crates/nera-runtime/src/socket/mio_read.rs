@@ -82,18 +82,14 @@ pub(crate) fn read_active(
     if delivery == Delivery::Unavailable {
         return Settled { delivery, active: false };
     }
-    let (notice, active) = super::with_entry_opts(handle, |opts| {
-        let notice = super::account_delivered(opts, sent);
-        if delivery == Delivery::Ended {
-            opts.active = ActiveMode::Passive;
-            opts.active_count = 0;
-        }
-        (notice, opts.active != ActiveMode::Passive)
+    let settled = super::with_entry_opts(handle, |opts| {
+        super::settle_delivery(opts, sent, delivery == Delivery::Ended)
     })
-    .unwrap_or((false, false));
-    if notice {
+    .unwrap_or(super::Settlement { notice: false, active: false });
+    if settled.notice {
         send(ActiveMessage::Passive);
     }
+    let active = settled.active;
     Settled { delivery, active }
 }
 

@@ -699,6 +699,28 @@ pub(crate) fn account_delivered(opts: &mut SocketOpts, delivered: u32) -> bool {
     }
 }
 
+/// What a read step leaves a socket after it sent `delivered` data messages.
+#[derive(Clone, Copy)]
+pub(crate) struct Settlement {
+    /// A count ran out: `{tcp_passive, Socket}` follows the data just sent.
+    pub notice: bool,
+    /// The socket is still in an active mode, so its reader stays armed.
+    pub active: bool,
+}
+
+/// The one place a read step is charged to the socket, whichever backend read:
+/// credit the delivered messages, and turn the socket passive when the stream
+/// ended or failed. Callers hold the option lock and publish the data, then the
+/// notice, to the owner before releasing it.
+pub(crate) fn settle_delivery(opts: &mut SocketOpts, delivered: u32, ended: bool) -> Settlement {
+    let notice = account_delivered(opts, delivered);
+    if ended {
+        opts.active = ActiveMode::Passive;
+        opts.active_count = 0;
+    }
+    Settlement { notice, active: opts.active != ActiveMode::Passive }
+}
+
 pub(crate) fn update_options(
     opts: &mut SocketOpts,
     packet: Option<PacketMode>,
@@ -1149,10 +1171,7 @@ pub(crate) fn run_counted_reader(handle: SocketHandle) {
             let counting = opts.active == ActiveMode::Counted;
             let fail = |opts: &mut SocketOpts, error: &io::Error| {
                 opts.line_buffer.clear();
-                if counting {
-                    opts.active = ActiveMode::Passive;
-                    opts.active_count = 0;
-                }
+                settle_delivery(opts, 0, counting);
                 opts.fallback_reader = false;
                 send(ActiveMessage::read_error(error, ReasonTerm::Binary, true));
                 false
@@ -1179,11 +1198,11 @@ pub(crate) fn run_counted_reader(handle: SocketHandle) {
             } else {
                 bytes.to_vec()
             };
-            let notice = account_delivered(opts, 1);
+            let settled = settle_delivery(opts, 1, false);
             let again = opts.active == ActiveMode::Counted;
             opts.fallback_reader = again;
             send(ActiveMessage::Data(&packet_bytes));
-            if notice {
+            if settled.notice {
                 send(ActiveMessage::Passive);
             }
             again

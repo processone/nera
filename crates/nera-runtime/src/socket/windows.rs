@@ -248,15 +248,15 @@ pub(crate) fn set_options(
                 }
                 Ok(ActiveRead::More) => {}
                 Ok(ActiveRead::Packet(bytes)) => {
-                    let notice = super::account_delivered(&mut opts, 1);
-                    let demoted = opts.active == ActiveMode::Passive;
+                    let settled = super::settle_delivery(&mut opts, 1, false);
+                    let demoted = !settled.active;
                     if demoted {
                         opts.windows_active_reader = false;
                     }
                     // Publish before releasing options so no active message
                     // from this read can follow a completed demotion.
                     deliver(opts.controlling_pid, Arrival::Bytes(bytes));
-                    if notice {
+                    if settled.notice {
                         deliver(opts.controlling_pid, Arrival::Passive);
                     }
                     if demoted {
@@ -265,8 +265,7 @@ pub(crate) fn set_options(
                 }
                 Err(error) => {
                     opts.line_buffer.clear();
-                    opts.active = ActiveMode::Passive;
-                    opts.active_count = 0;
+                    super::settle_delivery(&mut opts, 0, true);
                     opts.windows_active_reader = false;
                     deliver(opts.controlling_pid, Arrival::Failed(error));
                     return;
