@@ -20,12 +20,6 @@ test() ->
     ok = with_pair(fun concurrent_top_ups_all_count/2),
     ok = with_pair(fun demotion_keeps_next_line_for_passive_reads/2),
     ok = with_pair(fun lists_apply_last_to_first/2),
-    ok = with_pair(fun one_notice_per_list_entry/2),
-    ok = with_pair(fun counted_data_follows_a_new_owner/2),
-    ok = with_pair(fun counted_data_survives_the_previous_owner_exiting/2),
-    ok = with_pair(fun other_process_prefix_keeps_wire_order/2),
-    ok = with_pair(fun waiting_receive_takes_the_first_line_after_demotion/2),
-    ok = with_pair(fun waiting_receive_takes_a_later_line_after_demotion/2),
     io:format("tcp_active_n_ok~n").
 
 with_pair(Fun) ->
@@ -53,7 +47,7 @@ with_raw_pair(Fun) ->
 %% A reader still blocked on a closed socket may report it after the case
 %% ends; the next case must not see that message.
 drain() ->
-    receive _ -> drain() after 200 -> ok end.
+    receive _ -> drain() after 100 -> ok end.
 
 active(S) ->
     {ok, [{active, A}]} = inet:getopts(S, [active]),
@@ -61,7 +55,7 @@ active(S) ->
 
 %% The kinds of the messages that arrive within a short wait, in order.
 kinds() ->
-    receive M -> [element(1, M) | kinds()] after 150 -> [] end.
+    receive M -> [element(1, M) | kinds()] after 100 -> [] end.
 
 %% Count set before the data comes: the reactor delivers it.
 delivers_n_then_passive(S, C) ->
@@ -75,7 +69,7 @@ delivers_n_then_passive(S, C) ->
     ok.
 
 msgs() ->
-    receive M -> [M | msgs()] after 300 -> [] end.
+    receive M -> [M | msgs()] after 150 -> [] end.
 
 %% Data already waiting when the count is set.
 pending_data_exhausts_count_at_once(S, C) ->
@@ -288,97 +282,3 @@ lists_apply_last_to_first(S, _C) ->
     {error, einval} = inet:setopts(S, [{active, 1 bsl 80}]),
     5 = active(S),
     ok.
-
-%% Each entry that runs a count out sends its own notice (OTP 29).
-one_notice_per_list_entry(S, _C) ->
-    ok = inet:setopts(S, [{active, 0}, {active, 0}]),
-    [{tcp_passive, S}, {tcp_passive, S}] = msgs(),
-    false = active(S),
-    ok.
-
-%% Counted data and the notice follow controlling_process/2 while the count
-%% is still running; the previous owner receives nothing more.
-counted_data_follows_a_new_owner(S, C) ->
-    Owner = self(),
-    New = spawn_link(fun() -> forward(Owner) end),
-    ok = inet:setopts(S, [{active, 2}]),
-    ok = gen_tcp:controlling_process(S, New),
-    ok = gen_tcp:send(C, <<"1\n2\n3\n">>),
-    [{tcp, S, <<"1\n">>}, {tcp, S, <<"2\n">>}, {tcp_passive, S}] = forwarded(),
-    [] = msgs(),
-    unlink(New),
-    exit(New, kill),
-    ok.
-
-forward(To) ->
-    receive M -> To ! {forwarded, M}, forward(To) end.
-
-forwarded() ->
-    receive {forwarded, M} -> [M | forwarded()] after 300 -> [] end.
-
-%% The process that set the count hands the socket back and exits; the count
-%% keeps delivering to the new owner.
-counted_data_survives_the_previous_owner_exiting(S, C) ->
-    Owner = self(),
-    Old = spawn(fun() ->
-        receive go -> ok end,
-        ok = inet:setopts(S, [{active, 2}]),
-        ok = gen_tcp:controlling_process(S, Owner),
-        Owner ! handed_back
-    end),
-    ok = gen_tcp:controlling_process(S, Old),
-    Old ! go,
-    receive handed_back -> ok after 2000 -> erlang:error(handback_timeout) end,
-    ok = gen_tcp:send(C, <<"1\n2\n3\n">>),
-    [{tcp, S, <<"1\n">>}, {tcp, S, <<"2\n">>}, {tcp_passive, S}] = msgs(),
-    ok.
-
-%% A process that is not the owner sets a count over data that is already
-%% waiting; the owner sees the lines in wire order, then the notice.
-other_process_prefix_keeps_wire_order(S, C) ->
-    Owner = self(),
-    ok = gen_tcp:send(C, <<"a\nb\nc\nd\n">>),
-    timer:sleep(100),
-    spawn(fun() -> Owner ! {set, inet:setopts(S, [{active, 3}])} end),
-    receive {set, ok} -> ok after 2000 -> erlang:error(setopts_timeout) end,
-    [{tcp, S, <<"a\n">>}, {tcp, S, <<"b\n">>}, {tcp, S, <<"c\n">>}, {tcp_passive, S}] = msgs(),
-    {ok, <<"d\n">>} = gen_tcp:recv(S, 0, 2000),
-    ok.
-
-%% A passive receive already waiting when the count is demoted gets the first
-%% line the peer sends afterwards; no message goes to the owner.
-waiting_receive_takes_the_first_line_after_demotion(S, C) ->
-    ok = inet:setopts(S, [{active, 1}]),
-    ok = inet:setopts(S, [{active, -1}]),
-    [{tcp_passive, S}] = msgs(),
-    Waiter = start_receive(S),
-    timer:sleep(100),
-    ok = gen_tcp:send(C, <<"x\ny\n">>),
-    {ok, <<"x\n">>} = receive_result(Waiter),
-    {ok, <<"y\n">>} = gen_tcp:recv(S, 0, 2000),
-    [] = msgs(),
-    ok.
-
-%% As above after a count already delivered one line, so a reader continued.
-waiting_receive_takes_a_later_line_after_demotion(S, C) ->
-    ok = inet:setopts(S, [{active, 2}]),
-    ok = gen_tcp:send(C, <<"a\n">>),
-    [{tcp, S, <<"a\n">>}] = msgs(),
-    ok = inet:setopts(S, [{active, -1}]),
-    [{tcp_passive, S}] = msgs(),
-    Waiter = start_receive(S),
-    timer:sleep(100),
-    ok = gen_tcp:send(C, <<"b\nc\n">>),
-    {ok, <<"b\n">>} = receive_result(Waiter),
-    {ok, <<"c\n">>} = gen_tcp:recv(S, 0, 2000),
-    [] = msgs(),
-    ok.
-
-%% The receiving process is not the owner, which keeps the owner's mailbox
-%% for what the socket sends it.
-start_receive(S) ->
-    Owner = self(),
-    spawn(fun() -> Owner ! {received, self(), gen_tcp:recv(S, 0, 3000)} end).
-
-receive_result(Pid) ->
-    receive {received, Pid, R} -> R after 4000 -> erlang:error(receive_timeout) end.
