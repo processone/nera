@@ -181,7 +181,7 @@ pub struct SocketEntry {
     /// option lock, and nothing else is acquired while it is held.
     /// Shared with the fragments counted in it, which keep only this tally
     /// alive, never the entry and its descriptor.
-    #[cfg_attr(not(any(mio_supported, test)), allow(dead_code))]
+    #[cfg_attr(not(mio_supported), allow(dead_code))]
     queued: Arc<Mutex<Vec<(crate::process::ProcessId, usize)>>>,
 }
 
@@ -262,7 +262,7 @@ impl SocketEntry {
     /// Wrap `message` for `recipient`'s inbox and count it. Takes only the
     /// entry's own leaf lock, so a publisher holding `opts` never reaches for
     /// the registry.
-    #[cfg(any(mio_supported, test))]
+    #[cfg(mio_supported)]
     pub(crate) fn queue_for(
         &self,
         recipient: crate::process::ProcessId,
@@ -281,7 +281,7 @@ impl SocketEntry {
     }
 
     /// Whether a message of this socket is still queued for `recipient`.
-    #[cfg(any(mio_supported, test))]
+    #[cfg(mio_supported)]
     pub(crate) fn has_queued_for(&self, recipient: crate::process::ProcessId) -> bool {
         self.queued.lock().iter().any(|(pid, _)| *pid == recipient)
     }
@@ -1567,6 +1567,7 @@ pub(crate) fn isolate_socket_test(test: &str) -> bool {
 mod tests {
     /// A message still queued in an inbox never keeps a closed socket's
     /// descriptor open: close releases the entry whatever the inbox holds.
+    #[cfg(mio_supported)]
     #[test]
     fn a_queued_message_does_not_keep_a_closed_socket_alive() {
         if isolate_socket_test("socket::tests::a_queued_message_does_not_keep_a_closed_socket_alive") {
@@ -1589,6 +1590,7 @@ mod tests {
     /// A queued message counts for its recipient alone and only while the
     /// fragment lives: a former owner's backlog does not hold back the new
     /// owner's reads, and an inbox dropped with its process releases the count.
+    #[cfg(mio_supported)]
     #[test]
     fn a_queued_message_counts_for_its_recipient_until_the_fragment_is_dropped() {
         use crate::process::ProcessId;

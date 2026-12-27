@@ -19,7 +19,7 @@ pub(crate) struct Route {
     /// The owner now. Counted messages follow it; the legacy modes keep the
     /// process their backend has always answered.
     pub owner: ProcessId,
-    #[cfg(not(windows))]
+    #[cfg(mio_supported)]
     pub counted: bool,
 }
 
@@ -79,7 +79,7 @@ pub(crate) fn read_step(
 ) -> Outcome {
     let route = Route {
         owner: opts.controlling_pid,
-        #[cfg(not(windows))]
+        #[cfg(mio_supported)]
         counted: opts.active == ActiveMode::Counted,
     };
     let budget = super::packet_limit(opts.active, opts.active_count).min(cap);
@@ -257,6 +257,7 @@ mod tests {
         assert!(!outcome.active && !outcome.more);
     }
 
+    #[cfg(mio_supported)]
     #[test]
     fn an_endless_unterminated_line_stops_at_the_read_bound_and_charges_nothing() {
         let mut opts = counted(2, PacketMode::Line);
