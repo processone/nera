@@ -273,6 +273,9 @@ key_form_matrix() ->
     {error, {"ecdh.c", 80}, "Can't do fromdata"} =
         catch_error(fun() -> crypto:compute_key(ecdh, <<1, 2>>, [EPriv], secp256r1) end),
     ok = bad_at("ecdh.c", 92, PeerText, fun() -> crypto:compute_key(ecdh, EPub, [EPriv], secp256r1) end),
+    %% A malformed binary peer is reported before an overlength private scalar.
+    {error, {"ecdh.c", 80}, "Can't do fromdata"} =
+        catch_error(fun() -> crypto:compute_key(ecdh, <<1, 2>>, binary:copy(<<1>>, 33), secp256r1) end),
     %% The peer's type is checked first, then the curve name, then the keys.
     ok = bad_at("ecdh.c", 57, PeerText, fun() -> crypto:compute_key(ecdh, [EPub], [EPriv], nocurve) end),
     {error, {"ec.c", 84}, "Bad curve def. Expect 5-tuple."} =

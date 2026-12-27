@@ -511,13 +511,13 @@ fn dh_peer(curve: &str, other_public: &[u8]) -> Result<bool, Out> {
 
 fn dh(curve: &str, other_public: &[u8], private: &[u8]) -> Result<Vec<u8>, Out> {
     let alg = agreement_alg(curve).ok_or(Fail("Couldn't get Curve definition"))?;
+    // OTP imports the peer (ecdh.c 80) before it builds the private key (ecdh.c
+    // 100), so a bad peer wins over a bad private width; the parsed peer is
+    // reused for the agreement.
+    let peer = agreement::ParsedPublicKey::try_from(agreement::UnparsedPublicKey::new(alg, other_public))
+        .map_err(|_| Fail("Can't do peer fromdata"))?;
     let key = agreement::PrivateKey::from_private_key(alg, private).map_err(|_| Fail("Can't do fromdata"))?;
-    agreement::agree(
-        &key,
-        agreement::UnparsedPublicKey::new(alg, other_public),
-        Fail("Can't do peer fromdata"),
-        |s| Ok(s.to_vec()),
-    )
+    agreement::agree(&key, peer, Fail("Can't do peer fromdata"), |s| Ok(s.to_vec()))
 }
 
 fn digest_of(name: &str, data: &[u8]) -> Result<Digest, Out> {
@@ -939,6 +939,14 @@ mod tests {
         assert_eq!(call("from_private", &[a("secp256r1"), b(d)]), Out::Bins(vec![h(public), h(d)]));
         let off_curve = call("dh", &[a("secp256r1"), b("0400"), b(d)]);
         assert!(matches!(off_curve, Out::Fail(_)));
+    }
+
+    /// OTP 29.1.3 ecdh.c imports the peer (line 80) before it builds the private
+    /// key (line 100), so a bad peer wins over an overlength private scalar.
+    #[test]
+    fn ecdh_reports_a_bad_peer_before_an_overlength_private_scalar() {
+        let overlength = "01".repeat(33);
+        assert_eq!(call("dh", &[a("secp256r1"), b("0400"), b(&overlength)]), Out::Fail("Can't do peer fromdata"));
     }
 
     /// DER for an ECDSA signature from the r and s of RFC 6979.

@@ -919,6 +919,22 @@ pub fn global_reactor() -> Option<&'static ReactorHandle> {
     GLOBAL_REACTOR.get()
 }
 
+/// A handle with no reactor thread behind it, never published as the global
+/// one, for tests that need a scheduler value and must not leave a stopped
+/// reactor for later tests or a thread to join when they fail.
+#[cfg(test)]
+pub(crate) fn detached_reactor() -> ReactorHandle {
+    let poll = Poll::new().expect("failed to create mio::Poll");
+    let waker = Arc::new(Waker::new(poll.registry(), WAKER_TOKEN).expect("failed to create Waker"));
+    let (cmd_tx, _cmd_rx) = crossbeam_channel::unbounded();
+    ReactorHandle {
+        cmd_tx,
+        pending_registrations: Arc::new(AtomicUsize::new(0)),
+        waker,
+        wake_pending: Arc::new(AtomicBool::new(false)),
+    }
+}
+
 /// Spawn the reactor thread. Returns (ReactorHandle, JoinHandle).
 pub fn spawn_reactor() -> (ReactorHandle, JoinHandle<()>) {
     let poll = Poll::new().expect("failed to create mio::Poll");

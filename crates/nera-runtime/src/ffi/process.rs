@@ -733,8 +733,6 @@ mod reference_kind_tests {
         child.context.otp_ptr = &mut child.otp;
         // A private scheduler, so a regression that removes the monitor cannot
         // reach the global one that other tests use.
-        #[cfg(mio_supported)]
-        let (reactor, reactor_thread) = crate::reactor::spawn_reactor();
         let owner = Arc::new(crate::scheduler::SchedulerHandle {
             injector: Arc::new(crossbeam_deque::Injector::new()),
             process_table: Arc::new(crate::scheduler::ProcessRegistry::default()),
@@ -746,7 +744,7 @@ mod reference_kind_tests {
             worker_notify: Arc::new((parking_lot::Mutex::new(()), parking_lot::Condvar::new())),
             io_pool: Arc::new(crate::io_pool::IoPool::new(1)),
             #[cfg(mio_supported)]
-            reactor: reactor.clone(),
+            reactor: crate::reactor::detached_reactor(),
             worker_inboxes: Arc::new(Vec::new()),
             num_workers: 0,
             worker_threads: Arc::new(Vec::new()),
@@ -780,11 +778,6 @@ mod reference_kind_tests {
                 (*(*ctx).otp_ptr).monitors_outgoing.contains_key(&monitor_id),
                 "the handle left the monitor alone"
             );
-        }
-        #[cfg(mio_supported)]
-        {
-            reactor.shutdown();
-            reactor_thread.join().unwrap();
         }
     }
 }
