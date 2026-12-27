@@ -28,6 +28,12 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   and `zlib:compress/1` and `gzip/1`. `inet_res:nnslookup/5` and `inet:getfd/1`
   answer `{error, enotsup}` and `file:script/1` does not evaluate: of the 92 listed
   calls 3 are deferred and the rest work, many with a documented limit. See `FEATURES.md` for each call's limits.
+- `nera build` registers the specification of every application it compiles, so
+  `application:ensure_all_started(cowboy)` needs no hand-written `load/1`; an
+  application without a `mod` key starts as a library application, and `ssl`,
+  `public_key` and `asn1` count as present until TLS lands. `ets:match/2`,
+  `select/2`, `select_delete/2` and `match_delete/2` accept nested patterns and
+  guards on every table type, which Ranch's `ranch_server:init/1` needs.
 - TCP backends share receive framing, retained bytes, write progress and socket
   lifecycle logic while keeping their platform-specific I/O. This is not feature parity
   ([#218](https://github.com/processone/nera/pull/218)).

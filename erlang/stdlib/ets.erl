@@ -3,7 +3,8 @@
 -module(ets).
 -export([all/0, whereis/1,
          lookup_element/3, lookup_element/4,
-         match_object/2, delete_object/2, match_delete/2, take/2,
+         match/2, match_object/2, delete_object/2, match_delete/2, take/2,
+         select/2, select_delete/2,
          foldl/3, foldr/3, safe_fixtable/2,
          update_counter/4,
          select/3, select/1, select_count/2,
@@ -43,14 +44,46 @@ elements(Table, Objects, Pos) ->
 %% heads without guards. A bound key narrows the snapshot to one lookup.
 candidates(Table, Pattern) ->
     Pos = ets:info(Table, keypos),
-    case is_tuple(Pattern) andalso tuple_size(Pattern) >= Pos of
+    case is_integer(Pos) andalso is_tuple(Pattern) andalso tuple_size(Pattern) >= Pos of
         true ->
             Key = element(Pos, Pattern),
             case nera_ms:is_bound(Key) of
                 true -> ets:lookup(Table, Key);
-                false -> ets:tab2list(Table)
+                false -> snapshot(Table)
             end;
-        false -> ets:tab2list(Table)
+        false -> snapshot(Table)
+    end.
+
+%% tab2list/1 of a deleted table is empty; select and match raise badarg.
+snapshot(Table) ->
+    case ets:info(Table, type) of
+        undefined -> erlang:error(badarg);
+        _ -> ets:tab2list(Table)
+    end.
+
+%% The native engine takes flat heads without guards and raises badarg for
+%% anything else, an invalid table or a bad specification included. Those
+%% calls run again over a snapshot through nera_ms, the matcher match_object
+%% uses, which also raises badarg for what it cannot take.
+match(Table, Pattern) ->
+    try nera_internal:ets_match_flat(Table, Pattern)
+    catch error:badarg -> nera_ms:run([{Pattern, [], ['$$']}], candidates(Table, Pattern))
+    end.
+
+select(Table, Spec) ->
+    try nera_internal:ets_select_flat(Table, Spec)
+    catch error:badarg ->
+        ok = nera_ms:validate(Spec),
+        nera_ms:run(Spec, snapshot(Table))
+    end.
+
+select_delete(Table, Spec) ->
+    try nera_internal:ets_select_delete_flat(Table, Spec)
+    catch error:badarg ->
+        ok = nera_ms:validate(Spec),
+        Deleted = [O || O <- snapshot(Table), nera_ms:run_one(Spec, O) =:= {ok, true}],
+        lists:foreach(fun(O) -> ets:delete_object(Table, O) end, Deleted),
+        length(Deleted)
     end.
 
 match_object(Table, Pattern) ->
