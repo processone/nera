@@ -1620,6 +1620,21 @@ mod tests {
     }
 
     #[test]
+    fn fragment_adoption_charges_first_owner_of_marked_backing() {
+        let mut fragment = FragmentHeap::new();
+        let root = fragment.alloc_binary_auto(&[7; 5000]);
+        let address = *fragment.heap.refc_binaries.keys().next().unwrap();
+        assert_eq!(fragment.heap.refc_binaries.len(), 1, "5000 bytes must be a refc binary");
+        let _ = root;
+        let mut target = ProcessHeap::new();
+        // A minor GC marked this backing old while only an ETS snapshot owned it.
+        target.old_refc_ptrs.insert(address);
+        assert!(target.refc_binaries.is_empty());
+        target.adopt_fragment(fragment);
+        assert_eq!(target.old_binary_bytes, 5000);
+    }
+
+    #[test]
     fn binary_size_rejection_preserves_heap() {
         let mut heap = ProcessHeap::new();
         let root = heap.alloc_binary(b"retained");
