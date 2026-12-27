@@ -14,6 +14,7 @@ test() ->
     ok = with_pair(fun other_process_prefix_keeps_wire_order/2),
     ok = with_pair(fun waiting_receive_takes_the_first_line_after_demotion/2),
     ok = with_pair(fun waiting_receive_takes_a_later_line_after_demotion/2),
+    ok = with_pair(fun waiting_receive_takes_a_line_started_before_demotion/2),
     io:format("tcp_active_n_handoff_ok~n").
 
 with_pair(Fun) ->
@@ -81,17 +82,41 @@ counted_data_survives_the_previous_owner_exiting(S, C) ->
     [{tcp, S, <<"1\n">>}, {tcp, S, <<"2\n">>}, {tcp_passive, S}] = msgs(),
     ok.
 
-%% A process that is not the owner sets a count over data that is already
-%% waiting; the owner sees the lines in wire order, then the notice.
+%% Readiness is queued for the owner while it is busy; a process that is not
+%% the owner then tops up the count, which reads "a" for the owner, and the
+%% peer sends "b". The owner takes its inbox in order: "a" before "b", though
+%% the read for "b" is the one queued first.
+%% Whether the scheduler lets the owner take its inbox during the busy wait
+%% decides if the queued read is still queued when the top-up publishes; the
+%% case did not fail on the earlier build that wrote counted data straight to
+%% the mailbox, so it guards the order without proving that interleaving.
 other_process_prefix_keeps_wire_order(S, C) ->
     Owner = self(),
-    ok = gen_tcp:send(C, <<"a\nb\nc\nd\n">>),
-    timer:sleep(100),
-    spawn(fun() -> Owner ! {set, inet:setopts(S, [{active, 3}])} end),
+    ok = inet:setopts(S, [{active, 5}]),
+    spawn(fun() ->
+        timer:sleep(100),
+        Owner ! {set, inet:setopts(S, [{active, 2}])},
+        timer:sleep(50),
+        ok = gen_tcp:send(C, <<"b\n">>)
+    end),
+    ok = gen_tcp:send(C, <<"a\n">>),
+    busy(500),
     receive {set, ok} -> ok after 2000 -> erlang:error(setopts_timeout) end,
-    [{tcp, S, <<"a\n">>}, {tcp, S, <<"b\n">>}, {tcp, S, <<"c\n">>}, {tcp_passive, S}] = msgs(),
-    {ok, <<"d\n">>} = gen_tcp:recv(S, 0, 2000),
+    [{tcp, S, <<"a\n">>}, {tcp, S, <<"b\n">>}] = msgs(),
+    5 = active(S),
     ok.
+
+%% Runs without receiving, so nothing the socket queues for this process is
+%% taken from its inbox meanwhile.
+busy(Ms) ->
+    End = erlang:monotonic_time(millisecond) + Ms,
+    busy_until(End).
+
+busy_until(End) ->
+    case erlang:monotonic_time(millisecond) < End of
+        true -> busy_until(End);
+        false -> ok
+    end.
 
 %% A passive receive already waiting when the count is demoted gets the first
 %% line the peer sends afterwards; no message goes to the owner.
@@ -119,6 +144,23 @@ waiting_receive_takes_a_later_line_after_demotion(S, C) ->
     ok = gen_tcp:send(C, <<"b\nc\n">>),
     {ok, <<"b\n">>} = receive_result(Waiter),
     {ok, <<"c\n">>} = gen_tcp:recv(S, 0, 2000),
+    [] = msgs(),
+    ok.
+
+%% A line already begun when the count is demoted stays whole for the passive
+%% receive that is waiting for it.
+waiting_receive_takes_a_line_started_before_demotion(S, C) ->
+    ok = inet:setopts(S, [{active, 2}]),
+    ok = gen_tcp:send(C, <<"a\n">>),
+    [{tcp, S, <<"a\n">>}] = msgs(),
+    ok = gen_tcp:send(C, <<"b">>),
+    timer:sleep(100),
+    ok = inet:setopts(S, [{active, -1}]),
+    [{tcp_passive, S}] = msgs(),
+    Waiter = start_receive(S),
+    timer:sleep(100),
+    ok = gen_tcp:send(C, <<"c\n">>),
+    {ok, <<"bc\n">>} = receive_result(Waiter),
     [] = msgs(),
     ok.
 

@@ -412,6 +412,7 @@ impl IoReactor {
             let PendingOp::Recv { buf, .. } = op else { unreachable!("only receives expire") };
             let result = crate::socket::tcp::timed_out(handle, &buf);
             self.deregister_fd(handle);
+            self.resume_active(handle);
             wake_process_with_result(pid, result);
         }
     }
@@ -613,6 +614,19 @@ impl IoReactor {
         self.handle_to_token.remove(&handle);
     }
 
+    /// Parking an operation replaced the socket's read registration. When the
+    /// operation completes, times out or is cancelled, a socket still active,
+    /// whether counting or not, gets it back, or it would never be read again.
+    fn resume_active(&mut self, handle: crate::socket::SocketHandle) {
+        let owner = crate::socket::with_entry_opts(handle, |opts| {
+            (opts.active != ActiveMode::Passive).then_some(opts.controlling_pid)
+        })
+        .flatten();
+        if let Some(owner) = owner {
+            self.handle_register_active(handle, owner);
+        }
+    }
+
     fn cancel_for_pid(&mut self, pid: ProcessId) {
         // A dead acceptor may be queued rather than the registered head.
         self.accept_waiters.cancel(pid);
@@ -637,6 +651,7 @@ impl IoReactor {
                         crate::socket::restore_recv_buffer(handle, &buf);
                     }
                     self.deregister_fd(handle);
+                    self.resume_active(handle);
                 }
             }
         }
@@ -795,15 +810,7 @@ impl IoReactor {
     ) {
         PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
         self.deregister_fd(handle);
-        // Parking this operation replaced the socket's read registration. A
-        // socket still counting would otherwise never see its credits' data.
-        let resume = crate::socket::with_entry_opts(handle, |opts| {
-            (opts.active != ActiveMode::Passive).then_some(opts.controlling_pid)
-        })
-        .flatten();
-        if let Some(owner) = resume {
-            self.handle_register_active(handle, owner);
-        }
+        self.resume_active(handle);
         wake_process_with_result(pid, crate::socket::report_local_close(handle, result));
     }
 

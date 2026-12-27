@@ -5,6 +5,10 @@ use super::{ActiveMode, PacketMode, SocketHandle};
 use std::io::ErrorKind;
 use std::os::unix::io::AsRawFd;
 
+/// Messages one worker turn sends before it releases the socket's gate, so a
+/// `setopts` waits for at most this many messages of a busy peer.
+const WORKER_TURN_MESSAGES: u32 = 64;
+
 #[derive(Clone, Copy)]
 pub(crate) enum ReadTurn {
     Inline,
@@ -25,9 +29,14 @@ impl ReadTurn {
     }
 
     /// Whether to stop after `sent` messages: the mode's budget is spent, or
-    /// this turn must hand the thread back after one packet.
+    /// this turn has had its share. A turn holds the socket's gate, so a
+    /// worker reads a bounded batch and the socket re-arms for the rest.
     fn enough(self, sent: u32, limit: u32) -> bool {
-        sent >= limit || !matches!(self, Self::Worker { bounded: false })
+        sent >= limit
+            || match self {
+                Self::Worker { bounded: false } => sent >= WORKER_TURN_MESSAGES,
+                _ => true,
+            }
     }
 
     fn error(self, packet: PacketMode, error: &std::io::Error) -> ActiveMessage<'_> {

@@ -81,7 +81,7 @@ mod atomics;
 mod zlib;
 mod timer;
 mod gen_tcp;
-#[cfg(mio_supported)]
+#[cfg(not(windows))]
 pub(crate) use gen_tcp::deliver_fragment;
 mod file_io;
 mod file_ops;

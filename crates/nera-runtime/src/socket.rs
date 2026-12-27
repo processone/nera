@@ -159,6 +159,11 @@ pub struct SocketEntry {
     windows_active_ready: parking_lot::Condvar,
     #[cfg(not(any(mio_supported, windows)))]
     accept_lock: Mutex<()>,
+    /// Orders a counted reader's read steps with passive receives on the
+    /// fallback, so a receive that started after a demotion never shares a
+    /// line with a reader that began it before.
+    #[cfg(not(any(mio_supported, windows)))]
+    fallback_read: Mutex<()>,
     /// Orders every change of the active mode with every active read on one
     /// socket: a count moves only between whole reads, so a read never works
     /// from credits another process has since taken or added. Held across a
@@ -220,6 +225,8 @@ impl SocketEntry {
             windows_active_ready: parking_lot::Condvar::new(),
             #[cfg(not(any(mio_supported, windows)))]
             accept_lock: Mutex::new(()),
+            #[cfg(not(any(mio_supported, windows)))]
+            fallback_read: Mutex::new(()),
             #[cfg(mio_supported)]
             active_gate: Mutex::new(()),
         })
@@ -1099,12 +1106,91 @@ pub(crate) fn read_active_raw_once(handle: SocketHandle) -> io::Result<Vec<u8>> 
 /// Bytes a receive gave back count as readable. A peek error or a nonblocking
 /// stream returns at once and the read that follows reports it.
 #[cfg(not(any(mio_supported, windows)))]
-pub(crate) fn wait_readable_std(handle: SocketHandle) {
+fn wait_readable_std(handle: SocketHandle) {
     if with_entry_opts(handle, |opts| !opts.recv_buffer.lock().is_empty()).unwrap_or(false) {
         return;
     }
     if let Ok(stream) = get_stream(handle) {
         let _ = stream.peek(&mut [0u8; 1]);
+    }
+}
+
+/// The fallback's reader for `{active, N}`: it delivers up to the count and
+/// stops when the socket stops counting.
+///
+/// Each step waits for bytes without consuming or holding anything, then takes
+/// the socket's read turn and reads one byte of a line or one chunk of raw
+/// data. Under the option lock it then either delivers, or, if the socket is no
+/// longer counting, puts the bytes back for the passive receive that follows.
+/// A partial line stays in the line buffer between steps, where a demotion
+/// moves it to the receive buffer. Data and `tcp_passive` go to the owner at the
+/// time they are sent, from inside the option lock, so an ownership transfer is
+/// ordered with them.
+#[cfg(not(any(mio_supported, windows)))]
+pub(crate) fn run_counted_reader(handle: SocketHandle) {
+    use tcp::{ActiveMessage, ReasonTerm};
+    let Some(entry) = get_entry(handle) else { return };
+    loop {
+        wait_readable_std(handle);
+        let _turn = entry.fallback_read.lock();
+        let Some((counting, packet)) = with_entry_opts(handle, |opts| (opts.active == ActiveMode::Counted, opts.packet)) else {
+            return;
+        };
+        if !counting {
+            with_entry_opts(handle, |opts| opts.fallback_reader = false);
+            return;
+        }
+        let mut chunk = [0u8; 4096];
+        let want = if packet == PacketMode::Line { 1 } else { chunk.len() };
+        let read = recv_into(handle, &mut chunk[..want]);
+        let again = with_entry_opts(handle, |opts| {
+            let owner = opts.controlling_pid;
+            let send = |message: ActiveMessage<'_>| crate::ffi::deliver_fragment(handle, owner, message);
+            let counting = opts.active == ActiveMode::Counted;
+            let fail = |opts: &mut SocketOpts, error: &io::Error| {
+                opts.line_buffer.clear();
+                if counting {
+                    opts.active = ActiveMode::Passive;
+                    opts.active_count = 0;
+                }
+                opts.fallback_reader = false;
+                send(ActiveMessage::read_error(error, ReasonTerm::Binary, true));
+                false
+            };
+            let n = match read {
+                Ok(0) => return fail(opts, &io::Error::new(io::ErrorKind::ConnectionAborted, "closed")),
+                Ok(n) => n,
+                Err(ref error) => return fail(opts, error),
+            };
+            let bytes = &chunk[..n];
+            if !counting {
+                // The bytes follow what the demotion moved to the receive buffer.
+                let mut buffer = opts.recv_buffer.lock();
+                buffer.extend(bytes.iter().copied());
+                opts.fallback_reader = false;
+                return false;
+            }
+            let packet_bytes = if packet == PacketMode::Line {
+                let (state, _) = tcp::append_line(&mut opts.line_buffer, bytes, tcp::LineLimit::Prefix);
+                if state != tcp::LineState::Ready {
+                    return true;
+                }
+                std::mem::take(&mut opts.line_buffer)
+            } else {
+                bytes.to_vec()
+            };
+            let notice = account_delivered(opts, 1);
+            let again = opts.active == ActiveMode::Counted;
+            opts.fallback_reader = again;
+            send(ActiveMessage::Data(&packet_bytes));
+            if notice {
+                send(ActiveMessage::Passive);
+            }
+            again
+        });
+        if again != Some(true) {
+            return;
+        }
     }
 }
 
@@ -1190,6 +1276,17 @@ fn recv_std(
 ) -> crate::process::IoResult {
     use crate::process::IoResult;
 
+    // A counted reader's step is short, so waiting for its turn is brief; a
+    // receive whose deadline passes meanwhile has timed out.
+    let entry = get_entry(handle);
+    let _turn = match (&entry, deadline) {
+        (Some(entry), None) => Some(entry.fallback_read.lock()),
+        (Some(entry), Some(at)) => match entry.fallback_read.try_lock_until(at) {
+            Some(turn) => Some(turn),
+            None => return tcp::timed_out(handle, &[]),
+        },
+        (None, _) => None,
+    };
     let stream = if deadline.is_some() || kind == tcp::ReceiveKind::Line {
         match get_stream(handle) {
             Ok(stream) => Some(stream),

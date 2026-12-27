@@ -12,17 +12,12 @@ use std::net::Ipv4Addr;
 
 /// Start a reader thread for an activation on a fallback socket.
 ///
-/// `true` and `once` start one reader per activation and read one packet, as
-/// before. A count shares one reader that keeps reading until the count runs
-/// out. It waits for readable bytes without consuming them, then decides under
-/// the option lock whether the socket is still counting, so a passive receive
-/// that started after a demotion takes the next bytes. A read that finishes
-/// after a demotion in mid-line gives its bytes back to the socket's buffer
-/// for that receive instead of delivering them. Data and `tcp_passive` go to
-/// the owner at the time they are sent; `once` and `true` go to the owner
-/// the activation started with.
+/// `true` and `once` start one reader per activation and read one packet with
+/// the framing and for the process the activation saw, as before. A count
+/// shares one reader, [`crate::socket::run_counted_reader`], that reads on
+/// under the new count and follows the socket's owner and framing.
 #[cfg(not(any(mio_supported, windows)))]
-fn spawn_active_reader(handle: crate::socket::SocketHandle, activated_by: crate::process::ProcessId) {
+fn spawn_active_reader(handle: crate::socket::SocketHandle, activated_by: crate::process::ProcessId, packet: PacketMode) {
     use crate::socket::tcp::{ActiveMessage, ReasonTerm};
     if crate::scheduler::global_scheduler().is_none() {
         return;
@@ -35,36 +30,18 @@ fn spawn_active_reader(handle: crate::socket::SocketHandle, activated_by: crate:
         (!std::mem::replace(&mut opts.fallback_reader, true)).then_some(true)
     });
     let Some(counted) = counted.flatten() else { return };
-    std::thread::spawn(move || loop {
-        if counted {
-            crate::socket::wait_readable_std(handle);
-            let still_counting = crate::socket::with_entry_opts(handle, |opts| {
-                let counting = opts.active == ActiveMode::Counted;
-                opts.fallback_reader = counting;
-                counting
-            });
-            if still_counting != Some(true) {
-                return;
-            }
-        }
-        let packet = crate::socket::with_entry_opts(handle, |opts| opts.packet).unwrap_or_default();
+    if counted {
+        std::thread::spawn(move || crate::socket::run_counted_reader(handle));
+        return;
+    }
+    std::thread::spawn(move || {
         let result = if packet == PacketMode::Line {
             crate::socket::recv_line(handle)
         } else {
             crate::socket::read_active_raw_once(handle)
         };
-        // Charging, the decision to read on and releasing the reader share one
-        // lock, so a top-up either sees this reader or starts the next. Only
-        // data is charged to a count; a close or error ends it.
-        let (notice, again, give_back, owner) = crate::socket::with_entry_opts(handle, |opts| {
-            // Only a count follows the owner; `once` and `true` answer the
-            // process they were started for.
-            let owner = if counted { opts.controlling_pid } else { activated_by };
-            if counted && opts.active != ActiveMode::Counted && result.is_ok() {
-                opts.fallback_reader = false;
-                return (false, false, true, owner);
-            }
-            let notice = if result.is_ok() {
+        let notice = crate::socket::with_entry_opts(handle, |opts| {
+            if result.is_ok() {
                 crate::socket::account_delivered(opts, 1)
             } else {
                 if opts.active != ActiveMode::Active {
@@ -72,29 +49,15 @@ fn spawn_active_reader(handle: crate::socket::SocketHandle, activated_by: crate:
                     opts.active_count = 0;
                 }
                 false
-            };
-            let again = counted && result.is_ok() && opts.active == ActiveMode::Counted;
-            if counted {
-                opts.fallback_reader = again;
             }
-            (notice, again, false, owner)
         })
-        .unwrap_or((false, false, false, crate::process::ProcessId::new(0)));
-        if give_back {
-            if let Ok(bytes) = &result {
-                crate::socket::restore_recv_buffer(handle, bytes);
-            }
-            return;
-        }
-        deliver_fragment(handle, owner, match &result {
+        .unwrap_or(false);
+        deliver_fragment(handle, activated_by, match &result {
             Ok(bytes) => ActiveMessage::Data(bytes),
             Err(error) => ActiveMessage::read_error(error, ReasonTerm::Binary, true),
         });
         if notice {
-            deliver_fragment(handle, owner, ActiveMessage::Passive);
-        }
-        if !again {
-            return;
+            deliver_fragment(handle, activated_by, ActiveMessage::Passive);
         }
     });
 }
@@ -728,6 +691,12 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_controlling_process(
         return ErlTerm::atom(ATOM_OK).0;
     };
     let pid = ErlTerm(pid_term).as_pid_id().unwrap_or(crate::process::ProcessId::new(0));
+    // Counted data already published went to the old owner; what follows goes
+    // to the new one. A read turn holds the gate while it publishes.
+    #[cfg(mio_supported)]
+    let entry = crate::socket::get_entry(handle);
+    #[cfg(mio_supported)]
+    let _gate = entry.as_ref().map(|entry| entry.active_gate.lock());
     crate::socket::set_controlling_pid(handle, pid);
     ErlTerm::atom(ATOM_OK).0
 }
@@ -875,7 +844,7 @@ unsafe fn apply_socket_options(
             }
         }
         #[cfg(not(mio_supported))]
-        spawn_active_reader(handle, controlling_pid);
+        spawn_active_reader(handle, controlling_pid, packet_mode);
     }
     let _ = packet_mode;
 
