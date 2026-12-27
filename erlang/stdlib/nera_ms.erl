@@ -2,7 +2,7 @@
 %% calls the table implementation does not run natively (heads with nested
 %% patterns, guards and constructed results).
 -module(nera_ms).
--export([run/2, run_one/2, pattern/2, matches/2, is_bound/1]).
+-export([run/2, run_one/2, pattern/2, matches/2, is_bound/1, validate/1]).
 
 %% Results of the specification for each term that one of its clauses matches.
 run(Spec, Terms) when is_list(Spec) ->
@@ -14,6 +14,51 @@ run(Spec, Terms) when is_list(Spec) ->
                     end
                 end, [], Terms);
 run(_, _) -> erlang:error(badarg).
+
+%% Raises badarg for what OTP rejects when it compiles a specification: a
+%% malformed clause, an operator outside operators/0 or a variable the head
+%% does not bind. Evaluation alone would treat these as a guard that fails.
+validate([]) -> ok;
+validate([{Head, Guards, Body} | Rest]) when is_list(Guards), is_list(Body), Body =/= [] ->
+    Vars = head_vars(Head, #{}),
+    lists:foreach(fun(E) -> check_expr(E, Vars) end, Guards ++ Body),
+    validate(Rest);
+validate(_) -> erlang:error(badarg).
+
+head_vars(Var, Vars) when is_atom(Var) ->
+    case variable(Var) of
+        true -> Vars#{Var => true};
+        false -> Vars
+    end;
+head_vars(T, Vars) when is_tuple(T) -> head_vars(tuple_to_list(T), Vars);
+head_vars([H | T], Vars) -> head_vars(T, head_vars(H, Vars));
+head_vars(M, Vars) when is_map(M) -> head_vars(maps:values(M), Vars);
+head_vars(_, Vars) -> Vars.
+
+check_expr('$_', _) -> ok;
+check_expr('$$', _) -> ok;
+check_expr(Atom, Vars) when is_atom(Atom) ->
+    case variable(Atom) andalso not maps:is_key(Atom, Vars) of
+        true -> erlang:error(badarg);
+        false -> ok
+    end;
+check_expr({const, _}, _) -> ok;
+check_expr({{}}, _) -> ok;
+check_expr({Tuple}, Vars) when is_tuple(Tuple) -> check_list(tuple_to_list(Tuple), Vars);
+check_expr({'andalso', A, B}, Vars) -> check_list([A, B], Vars);
+check_expr({'orelse', A, B}, Vars) -> check_list([A, B], Vars);
+check_expr({self}, _) -> ok;
+check_expr({node}, _) -> ok;
+check_expr(Call, Vars) when is_tuple(Call), tuple_size(Call) >= 2 ->
+    [Op | Args] = tuple_to_list(Call),
+    case lists:member({Op, length(Args)}, operators()) of
+        true -> check_list(Args, Vars);
+        false -> erlang:error(badarg)
+    end;
+check_expr([H | T], Vars) -> check_expr(H, Vars), check_expr(T, Vars);
+check_expr(_, _) -> ok.
+
+check_list(Exprs, Vars) -> lists:foreach(fun(E) -> check_expr(E, Vars) end, Exprs).
 
 run_one(Spec, Term) -> run_clauses(clauses(Spec), Term).
 

@@ -21,6 +21,7 @@ use nera_codegen::linker::Linker;
 use target_lexicon::Triple;
 
 mod app_registry;
+mod app_specs;
 mod cross_module_warnings;
 mod deps;
 mod lsp;
@@ -1463,6 +1464,22 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
             let mut to_prepend = prune_unreachable_stdlib(&sources, to_prepend);
             to_prepend.extend(sources);
             sources = to_prepend;
+        }
+    }
+
+    // Applications the build compiles register their specifications, so
+    // application:ensure_all_started/1 needs no hand-written load/1 calls.
+    if !opts.no_stdlib && !sources.iter().any(|s| s.module_name() == app_specs::MODULE) {
+        let files = app_specs::find_spec_files(&opts.src_dirs, &opts.deps_dirs);
+        if let Some(source) = app_specs::generate(&files) {
+            if opts.verbose {
+                eprintln!("Application specs: {} files", files.len());
+            }
+            // The build ends with the process, so the source is never freed.
+            sources.push(SourceInput::Embedded {
+                name: app_specs::MODULE.to_string(),
+                source: Box::leak(source.into_boxed_str()),
+            });
         }
     }
 

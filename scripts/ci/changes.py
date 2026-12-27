@@ -72,6 +72,7 @@ EXACT_RULES = {
     "scripts/windows-tcp-fixtures.txt": WINDOWS,
     ".github/workflows/windows-smoke.yml": WINDOWS,
     "scripts/test-test-storage.py": frozenset({"build", "e2e"}),
+    "scripts/test-app-specs.py": frozenset({"build", "e2e"}),
     ".github/workflows/release.yml": PACKAGING,
     # Release milestone: runs from main on its own; the target file is its input.
     ".github/workflows/release-milestone.yml": NONE,
