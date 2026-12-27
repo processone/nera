@@ -243,12 +243,17 @@ pull request changes need them:
    Rust checks: it installs Erlang/OTP and reruns the `nera-fmt` tests with
    `NERA_FMT_REQUIRE_OTP=1`, so the OTP parser comparison cannot silently skip. **VS Code plugin**, **JetBrains plugin** and the
    **Packaging trial** (Linux x86_64, publishes nothing) build on their own.
+   On Linux, **Rust checks** also lint `nera-runtime` with
+   `NERA_RUNTIME_TCP_FALLBACK=1` when the change map selects `fallback`: for
+   changes to the runtime crate, the workspace `Cargo.toml`, the lock or the toolchain.
+   Linux and macOS build the Mio reactor and Windows builds Winsock, so no other
+   job compiles the blocking TCP fallback.
 4. **CI result** always runs last and fails if any started job failed. Jobs the
    change map skips count as passed.
 
 A task branch (`inf/**`) runs a separate light check, `.github/workflows/branch-check.yml`,
 on each push to it. It uses the same change map against `main` and runs the
-Linux x86_64 Rust checks (clippy and `cargo test --locked`) and the same Windows
+Linux x86_64 Rust checks (clippy, `cargo test --locked` and the fallback lint) and the same Windows
 Rust suite and native smoke when the branch's files need them. The end-to-end,
 cross-compile, Cowlib, Thoas, Poolboy, macOS and packaging jobs still run on the
 batch pull request.
@@ -292,6 +297,8 @@ toolchain and dependency lock:
 cargo build --release --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked --no-fail-fast
+# Not on Windows: lint the blocking TCP fallback instead of Mio
+NERA_RUNTIME_TCP_FALLBACK=1 cargo clippy --locked -p nera-runtime --all-targets -- -D warnings
 python3 scripts/test-allocator-config.py
 ./target/release/nera test -j 1 --timeout 30
 python3 scripts/test-stacktrace-order.py

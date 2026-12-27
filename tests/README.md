@@ -128,9 +128,9 @@ on macOS, where the finite passive reset returns `einval`. A loopback peer waits
 sending a TCP reset. The fixture checks the Erlang result of a pending passive
 receive and the active mailbox notification. Require `tcp_peer_reset_ok`.
 
-In a disposable copy of the source on a non-Windows host, suppress the
-`cargo:rustc-cfg=mio_supported` output in `crates/nera-runtime/build.rs` and
-build the locked release runtime before the compiler. This selects the real
+On a non-Windows host, set `NERA_RUNTIME_TCP_FALLBACK=1` for both locked
+release builds, the runtime before the compiler, and give them a disposable
+`--target-dir` so the normal build stays as it is. This selects the real
 blocking fallback without changing shipping target selection. Build
 `tcp_fallback_contract.erl` with `-e tcp_fallback_contract:test` and require
 `tcp_fallback_contract_ok`. It checks one packet per activation, including

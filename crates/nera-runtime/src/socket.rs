@@ -54,8 +54,8 @@ pub enum Socket {
 }
 
 impl Socket {
-    /// Extract the raw file descriptor from the socket (mio platforms only).
-    #[cfg(mio_supported)]
+    /// Extract the raw file descriptor; Linux tests also read the listen queue with it.
+    #[cfg(any(mio_supported, all(test, target_os = "linux")))]
     pub(crate) fn raw_fd(&self) -> std::os::unix::io::RawFd {
         use std::os::unix::io::AsRawFd;
         match self {
