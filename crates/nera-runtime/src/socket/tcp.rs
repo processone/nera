@@ -2,7 +2,6 @@
 
 use super::{restore_recv_buffer, SocketHandle};
 use crate::atom_table::global_atom_table;
-#[cfg(not(mio_supported))]
 use crate::heap::FragmentHeap;
 use crate::heap::ProcessHeap;
 use crate::process::IoResult;
@@ -26,8 +25,11 @@ pub(super) fn line_boundary(bytes: &[u8]) -> (usize, bool) {
 const MAX_LINE_BYTES: usize = 300_000;
 
 #[derive(Clone, Copy)]
-pub(super) enum LineLimit {
+pub(crate) enum LineLimit {
     Reject,
+    /// The Unix reactor's active reads have always delivered a line whole.
+    #[cfg(mio_supported)]
+    Unbounded,
     #[cfg(any(test, not(any(mio_supported, windows))))]
     Prefix,
 }
@@ -37,6 +39,15 @@ pub(super) enum LineState {
     Partial,
     Ready,
     Oversized,
+}
+
+impl LineLimit {
+    pub(crate) fn is_unbounded(self) -> bool {
+        #[cfg(mio_supported)]
+        return matches!(self, Self::Unbounded);
+        #[cfg(not(mio_supported))]
+        false
+    }
 }
 
 pub(super) fn line_capacity(prefix: usize, capacity: usize) -> usize {
@@ -54,6 +65,8 @@ pub(super) fn append_line<'a>(
     line.extend_from_slice(&bytes[..end]);
     let state = match limit {
         LineLimit::Reject if line.len() > MAX_LINE_BYTES => LineState::Oversized,
+        #[cfg(mio_supported)]
+        LineLimit::Unbounded => if complete { LineState::Ready } else { LineState::Partial },
         #[cfg(any(test, not(any(mio_supported, windows))))]
         LineLimit::Prefix if line.len() >= MAX_LINE_BYTES => LineState::Ready,
         _ if complete => LineState::Ready,
@@ -268,14 +281,6 @@ pub(crate) fn read_raw(
     Some(timed_out(handle, bytes))
 }
 
-pub(crate) fn active_after_packet(mode: super::ActiveMode) -> super::ActiveMode {
-    if mode == super::ActiveMode::Once {
-        super::ActiveMode::Passive
-    } else {
-        mode
-    }
-}
-
 pub(crate) fn timed_out(handle: SocketHandle, bytes: &[u8]) -> IoResult {
     restore_recv_buffer(handle, bytes);
     IoResult::Timeout
@@ -334,6 +339,8 @@ pub(crate) enum ReasonTerm {
 pub(crate) enum ActiveMessage<'a> {
     Data(&'a [u8]),
     Closed,
+    /// `{tcp_passive, Socket}`: an `{active, N}` count ran out.
+    Passive,
     Error(&'a io::Error, ReasonTerm),
 }
 
@@ -365,6 +372,7 @@ impl<'a> ActiveMessage<'a> {
                 heap.tcp_tuple(&[atom("tcp"), socket, bytes])
             }
             Self::Closed => heap.tcp_tuple(&[atom("tcp_closed"), socket]),
+            Self::Passive => heap.tcp_tuple(&[atom("tcp_passive"), socket]),
             Self::Error(error, format) => {
                 let reason = match format {
                     #[cfg(mio_supported)]
@@ -393,7 +401,6 @@ impl MessageHeap for ProcessHeap {
     }
 }
 
-#[cfg(not(mio_supported))]
 impl MessageHeap for FragmentHeap {
     fn tcp_binary(&mut self, bytes: &[u8]) -> ErlTerm {
         self.alloc_binary_auto(bytes)

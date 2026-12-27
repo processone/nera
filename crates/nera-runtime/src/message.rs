@@ -196,6 +196,14 @@ pub enum MessageFragment {
         /// Shared flag — reactor sets true before dispatch, worker clears after draining reads.
         in_flight: Arc<AtomicBool>,
     },
+    /// An active-mode message queued for one recipient. The guard keeps it on
+    /// its socket's count for that recipient until the fragment is received or
+    /// dropped, so a read can tell whether an earlier message of the same
+    /// socket still waits in the recipient's inbox.
+    SocketMessage {
+        message: Box<MessageFragment>,
+        queued: crate::socket::QueuedMessage,
+    },
 }
 
 impl MessageFragment {
@@ -343,6 +351,7 @@ impl MessageFragment {
             }
             MessageFragment::ActiveReadReady { .. }
             | MessageFragment::ExitSignal { .. }
+            | MessageFragment::SocketMessage { .. }
             | MessageFragment::InboxBoundary => {
                 panic!("runtime notifications must be intercepted by drain_inbox, not copy_to_heap");
             }
