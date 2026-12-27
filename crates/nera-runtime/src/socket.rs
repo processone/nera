@@ -168,9 +168,9 @@ pub struct SocketEntry {
     /// Orders every change of the active mode with every active read on one
     /// socket: a count moves only between whole reads, so a read never works
     /// from credits another process has since taken or added. Held across a
-    /// worker's read and across a `setopts` transition and its inline read,
-    /// except while `setopts` exposes its caller's queued mail: it releases the
-    /// gate then and rereads the live mode and owner when it retakes it.
+    /// worker's read and across a whole `setopts` transition: the commit, the
+    /// exposure of its caller's queued mail and the inline read. No other
+    /// reader or option change runs between them.
     #[cfg(mio_supported)]
     pub active_gate: Mutex<()>,
     /// Messages of this socket queued in an inbox and not yet in a mailbox,

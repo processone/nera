@@ -209,7 +209,8 @@ pub(super) unsafe fn expose_current_inbox(ctx: *mut ProcessContext, entry: &Proc
 }
 
 /// `expose_current_inbox` for `setopts`: readiness notifications in the
-/// prefix keep their place in the inbox and do not read.
+/// prefix do not read and go back to the end of the inbox, behind the
+/// exposed mail.
 #[cfg(mio_supported)]
 pub(super) unsafe fn expose_current_inbox_without_reads(ctx: *mut ProcessContext, entry: &ProcessEntry) {
     let (heap, mailbox) = ((*ctx).heap_ptr, (*ctx).mailbox_ptr);

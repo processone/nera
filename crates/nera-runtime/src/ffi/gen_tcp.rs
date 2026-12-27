@@ -852,17 +852,19 @@ unsafe fn apply_socket_options(
         {
             use crate::socket::mio_read::{read_active, ReadTurn};
             // A one-shot message the inline read writes straight to the mailbox
-            // must follow everything already queued for the caller: counted
-            // data and `tcp_passive` from earlier calls and from this call's
-            // own notices. That holds for the owner and, after a transfer, for
-            // a former owner whose inbox still holds this socket's messages.
-            // Readiness notifications in the exposed prefix do not read: the
+            // must follow every earlier message of this socket still queued
+            // for the caller: counted data and `tcp_passive` from earlier
+            // calls and from this call's own notices. Only then is the inbox
+            // exposed; with none queued the inline read answers alone, and
+            // unrelated mail stays where it is, as on main. The caller may be
+            // the owner or a former owner. Readiness notifications in the
+            // exposed prefix do not read and go back to the inbox's tail: the
             // new mode is committed, and the line they would take belongs to
-            // this call's own read, as on main. The gate stays held through
-            // the exposure, so no worker turn can take that line either.
+            // this call's own read. The gate stays held through the exposure
+            // and the read, so no worker turn can take that line either.
             if matches!(mode, ActiveMode::Once | ActiveMode::Active)
                 && !ctx.is_null()
-                && (controlling_pid == self_pid || entry.has_queued_for(self_pid))
+                && entry.has_queued_for(self_pid)
             {
                 #[cfg(test)]
                 DURING_EXPOSURE.with(|hook| if let Some(hook) = hook.take() { hook(handle) });
@@ -870,8 +872,8 @@ unsafe fn apply_socket_options(
                     super::process::expose_current_inbox_without_reads(ctx, &me);
                 }
             }
-            let (live_mode, live_owner) = (mode, controlling_pid);
-            if live_mode != ActiveMode::Passive {
+            let live_owner = controlling_pid;
+            {
                 let settled = read_active(handle, ReadTurn::Inline, |route, message| {
                     if matches!(message, crate::socket::tcp::ActiveMessage::Data(_)) {
                         crate::reactor::COUNTER_SETOPTS_FASTPATH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1055,7 +1057,6 @@ mod setopts_boundary_tests {
     use crate::process::{Process, ProcessEntry, ProcessId};
     use crate::socket::tcp::ActiveMessage;
     use crate::socket::{ActiveMode, ActiveRequest, PacketMode};
-    use std::io::Write;
     use std::sync::{atomic::AtomicBool, Arc};
 
     const CALLER: ProcessId = ProcessId::new(1);
@@ -1064,7 +1065,7 @@ mod setopts_boundary_tests {
     struct Harness {
         handle: crate::socket::SocketHandle,
         entry: Arc<crate::socket::SocketEntry>,
-        peer: std::net::TcpStream,
+        _peer: std::net::TcpStream,
         caller: Arc<ProcessEntry>,
         other: Arc<ProcessEntry>,
     }
@@ -1101,15 +1102,19 @@ mod setopts_boundary_tests {
             worker_threads: Arc::new(Vec::new()),
             dispatch_rr: std::sync::atomic::AtomicU32::new(0),
         }));
-        Harness { handle, entry, peer, caller, other }
+        Harness { handle, entry, _peer: peer, caller, other }
     }
 
     impl Harness {
-        /// A line written by the peer. The loopback delivers it within
-        /// milliseconds; waiting a fixed time keeps the test off socket internals.
-        fn send(&mut self, line: &[u8]) {
-            self.peer.write_all(line).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(150));
+        /// A line already received and retained on the socket, as after an
+        /// earlier read that stopped at the count: no timing involved.
+        fn retain(&self, line: &[u8]) {
+            crate::socket::with_entry_opts(self.handle, |opts| opts.recv_buffer.lock().extend(line.iter().copied()));
+        }
+
+        /// Whether `line` is still retained on the socket.
+        fn retains(&self, line: &[u8]) -> bool {
+            crate::socket::with_entry_opts(self.handle, |opts| opts.recv_buffer.lock().iter().copied().eq(line.iter().copied())).unwrap_or(false)
         }
 
         /// What a counted read or earlier `setopts` left in `pid`'s inbox.
@@ -1137,10 +1142,6 @@ mod setopts_boundary_tests {
             proc.mailbox.messages().map(|message| Message::of(message, heap, handle_term)).collect()
         }
 
-        /// The next line a passive receive takes from the socket.
-        fn recv(&self) -> Option<Vec<u8>> {
-            crate::socket::recv_line(self.handle).ok()
-        }
     }
 
     #[derive(Debug, PartialEq)]
@@ -1155,16 +1156,20 @@ mod setopts_boundary_tests {
         /// Reads `{tcp, Socket, Data}` or `{tcp_passive, Socket}` for `handle`,
         /// looking only at elements the tuple's arity says exist.
         fn of(term: ErlTerm, heap: &crate::heap::ProcessHeap, handle: crate::socket::SocketHandle) -> Message {
-            let Some(ptr) = term.as_boxed_ptr() else {
-                return Message::Unexpected(format!("not a tuple: {:#x}", term.0));
-            };
             let atoms = crate::atom_table::global_atom_table();
-            // SAFETY: a live boxed term on the guarded heap; word 0 is its header
-            // and the elements the header counts follow it.
+            // SAFETY: `is_tuple` is checked first; a tuple's header is word 0 and
+            // the elements it counts follow, so no word past the arity is read.
             unsafe {
+                if !term.is_tuple() {
+                    return Message::Unexpected(format!("not a tuple: {:#x}", term.0));
+                }
+                let ptr = term.as_boxed_ptr().expect("a tuple is boxed");
                 let arity = crate::term::BoxedHeader(*ptr).arity();
+                if !(2..=3).contains(&arity) {
+                    return Message::Unexpected(format!("a tuple of arity {arity}"));
+                }
                 let element = |n: usize| ErlTerm(*ptr.add(n));
-                if !(2..=3).contains(&arity) || element(2) != handle.to_term() {
+                if element(2) != handle.to_term() {
                     return Message::Unexpected(format!("arity {arity}, socket word {:#x}", element(2).0));
                 }
                 match (arity, element(1)) {
@@ -1192,12 +1197,12 @@ mod setopts_boundary_tests {
         if crate::socket::isolate_socket_test("ffi::gen_tcp::setopts_boundary_tests::once_returns_queued_counted_messages_and_the_ready_line_in_order") {
             return;
         }
-        let mut socket = harness(CALLER);
+        let socket = harness(CALLER);
         // The readiness notification precedes the counted messages in the inbox.
         socket.ready(CALLER);
         socket.queue(CALLER, ActiveMessage::Data(b"a\n"));
         socket.queue(CALLER, ActiveMessage::Passive);
-        socket.send(b"b\n");
+        socket.retain(b"b\n");
         assert_eq!(socket.setopts(ActiveMode::Once.into()), [data(b"a\n"), Message::Passive, data(b"b\n")]);
         assert_eq!(socket.caller.inbox.len(), 1, "the notification waits for its normal turn");
     }
@@ -1209,11 +1214,11 @@ mod setopts_boundary_tests {
         if crate::socket::isolate_socket_test("ffi::gen_tcp::setopts_boundary_tests::a_former_owner_gets_its_queued_messages_and_the_ready_line_in_order") {
             return;
         }
-        let mut socket = harness(OTHER);
+        let socket = harness(OTHER);
         socket.ready(CALLER);
         socket.queue(CALLER, ActiveMessage::Data(b"a\n"));
         socket.queue(CALLER, ActiveMessage::Passive);
-        socket.send(b"b\n");
+        socket.retain(b"b\n");
         assert_eq!(socket.setopts(ActiveMode::Once.into()), [data(b"a\n"), Message::Passive, data(b"b\n")]);
         assert_eq!(socket.caller.inbox.len(), 1, "the notification waits for its normal turn");
     }
@@ -1225,47 +1230,54 @@ mod setopts_boundary_tests {
         if crate::socket::isolate_socket_test("ffi::gen_tcp::setopts_boundary_tests::a_demotion_leaves_the_ready_line_to_the_next_passive_receive") {
             return;
         }
-        let mut socket = harness(CALLER);
+        let socket = harness(CALLER);
         crate::socket::set_active_local(socket.handle, ActiveMode::Active);
         socket.ready(CALLER);
-        socket.send(b"b\n");
+        socket.retain(b"b\n");
         assert_eq!(socket.setopts(ActiveMode::Passive.into()), []);
-        assert_eq!(socket.recv(), Some(b"b\n".to_vec()));
+        assert!(socket.retains(b"b\n"), "the line stays on the socket for the next passive receive");
     }
 
-    /// Another process's worker turn for this socket starts while `setopts`
-    /// exposes the caller's inbox, after the caller committed `once`. The turn
-    /// waits for the gate, so the line goes to the caller's own read and the
-    /// worker then finds the socket passive.
+    /// While `setopts` exposes the caller's inbox, after committing `once`, the
+    /// socket's gate stays held, so no worker turn can take the line. The
+    /// caller's own read gets it and a later worker turn finds the socket passive.
     #[test]
     fn a_worker_turn_started_during_the_exposure_cannot_take_the_callers_line() {
         if crate::socket::isolate_socket_test("ffi::gen_tcp::setopts_boundary_tests::a_worker_turn_started_during_the_exposure_cannot_take_the_callers_line") {
             return;
         }
-        thread_local! {
-            static WORKER: std::cell::RefCell<Option<std::thread::JoinHandle<Vec<Vec<u8>>>>> = const { std::cell::RefCell::new(None) };
-        }
-        let mut socket = harness(CALLER);
+        let socket = harness(CALLER);
         socket.queue(CALLER, ActiveMessage::Passive);
-        socket.send(b"b\n");
+        socket.retain(b"b\n");
+        // A worker turn would have to take this gate before it reads, so while
+        // the exposure runs the gate must be held.
         DURING_EXPOSURE.with(|hook| hook.set(Some(|handle| {
-            let worker = std::thread::spawn(move || {
-                let mut published = Vec::new();
-                crate::process::run_worker_read_turn(
-                    handle,
-                    &AtomicBool::new(true),
-                    false,
-                    |_, _, message| if let ActiveMessage::Data(bytes) = message { published.push(bytes.to_vec()) },
-                    || (),
-                );
-                published
-            });
-            // Long enough for a turn that is not held back to read the line.
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            WORKER.with(|slot| *slot.borrow_mut() = Some(worker));
+            let entry = crate::socket::get_entry(handle).unwrap();
+            assert!(entry.active_gate.try_lock().is_none(), "the gate must stay held through the exposure");
         })));
         assert_eq!(socket.setopts(ActiveMode::Once.into()), [Message::Passive, data(b"b\n")]);
-        let published = WORKER.with(|slot| slot.borrow_mut().take()).unwrap().join().unwrap();
+        let mut published = Vec::new();
+        crate::process::run_worker_read_turn(
+            socket.handle,
+            &AtomicBool::new(true),
+            false,
+            |_, _, message| if let ActiveMessage::Data(bytes) = message { published.push(bytes.to_vec()) },
+            || (),
+        );
         assert_eq!(published, Vec::<Vec<u8>>::new(), "the worker must find nothing left to read");
+    }
+
+    /// An owner with no message of this socket queued gets only the ready line:
+    /// ordinary mail ahead of it in the inbox is not exposed, as on main.
+    #[test]
+    fn an_owner_with_nothing_queued_exposes_no_unrelated_mail() {
+        if crate::socket::isolate_socket_test("ffi::gen_tcp::setopts_boundary_tests::an_owner_with_nothing_queued_exposes_no_unrelated_mail") {
+            return;
+        }
+        let socket = harness(CALLER);
+        socket.caller.inbox.push(MessageFragment::Immediate(crate::message::ImmediateTerm::new(ErlTerm::small_int(7))));
+        socket.retain(b"b\n");
+        assert_eq!(socket.setopts(ActiveMode::Once.into()), [data(b"b\n")]);
+        assert_eq!(socket.caller.inbox.len(), 1, "the unrelated mail stays in the inbox");
     }
 }

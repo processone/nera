@@ -887,8 +887,8 @@ pub(crate) fn run_worker_read_turn(
         in_flight.store(false, Ordering::Release);
         return;
     };
-    // A setopts transition (its inline read may run after the gate was open
-    // for an inbox exposure), or another read, finish first.
+    // A setopts transition, which holds the gate through its inbox exposure
+    // and inline read, or another read, finishes first.
     let gate = entry.active_gate.lock();
     // The read step runs under the option lock and says where each message
     // goes: a count follows the live owner through its inbox, which keeps the
