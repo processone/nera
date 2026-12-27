@@ -11,7 +11,8 @@ test() ->
     ok = with_pair(fun one_notice_per_list_entry/2),
     ok = with_pair(fun counted_data_follows_a_new_owner/2),
     ok = with_pair(fun counted_data_survives_the_previous_owner_exiting/2),
-    ok = with_pair(fun other_process_prefix_keeps_wire_order/2),
+    ok = with_pair(fun counted_data_from_a_non_owner_top_up_keeps_wire_order/2),
+    ok = with_pair(fun top_up_while_a_send_is_parked/2),
     ok = with_pair(fun waiting_receive_takes_the_first_line_after_demotion/2),
     ok = with_pair(fun waiting_receive_takes_a_later_line_after_demotion/2),
     ok = with_pair(fun waiting_receive_takes_a_line_started_before_demotion/2),
@@ -82,15 +83,11 @@ counted_data_survives_the_previous_owner_exiting(S, C) ->
     [{tcp, S, <<"1\n">>}, {tcp, S, <<"2\n">>}, {tcp_passive, S}] = msgs(),
     ok.
 
-%% Readiness is queued for the owner while it is busy; a process that is not
-%% the owner then tops up the count, which reads "a" for the owner, and the
-%% peer sends "b". The owner takes its inbox in order: "a" before "b", though
-%% the read for "b" is the one queued first.
-%% Whether the scheduler lets the owner take its inbox during the busy wait
-%% decides if the queued read is still queued when the top-up publishes; the
-%% case did not fail on the earlier build that wrote counted data straight to
-%% the mailbox, so it guards the order without proving that interleaving.
-other_process_prefix_keeps_wire_order(S, C) ->
+%% A process that is not the owner tops up the count; the peer's lines still
+%% reach the owner in the order the peer sent them, and the count keeps its
+%% total. This checks ordinary delivery order over loopback. The shared read
+%% step in socket/active_read.rs pins the routing itself in a unit test.
+counted_data_from_a_non_owner_top_up_keeps_wire_order(S, C) ->
     Owner = self(),
     ok = inet:setopts(S, [{active, 5}]),
     spawn(fun() ->
@@ -100,23 +97,33 @@ other_process_prefix_keeps_wire_order(S, C) ->
         ok = gen_tcp:send(C, <<"b\n">>)
     end),
     ok = gen_tcp:send(C, <<"a\n">>),
-    busy(500),
     receive {set, ok} -> ok after 2000 -> erlang:error(setopts_timeout) end,
     [{tcp, S, <<"a\n">>}, {tcp, S, <<"b\n">>}] = msgs(),
     5 = active(S),
     ok.
 
-%% Runs without receiving, so nothing the socket queues for this process is
-%% taken from its inbox meanwhile.
-busy(Ms) ->
-    End = erlang:monotonic_time(millisecond) + Ms,
-    busy_until(End).
+%% A send is parked by backpressure while the count is topped up. The send
+%% still completes once the peer reads, and the count goes on reading.
+top_up_while_a_send_is_parked(S, C) ->
+    Owner = self(),
+    Big = binary:copy(<<"0123456789abcdef\n">>, 1024 * 1024),
+    ok = inet:setopts(C, [{packet, raw}]),
+    ok = inet:setopts(S, [{active, 1}]),
+    spawn(fun() -> Owner ! {sent, gen_tcp:send(S, Big)} end),
+    timer:sleep(300),
+    ok = inet:setopts(S, [{active, 2}]),
+    ok = gen_tcp:send(C, <<"x\n">>),
+    {ok, Got} = gen_tcp:recv(C, 0, 2000),
+    ok = read_all(C, byte_size(Big) - byte_size(Got)),
+    receive {sent, ok} -> ok after 5000 -> erlang:error(send_never_finished) end,
+    ok = gen_tcp:send(C, <<"y\nz\n">>),
+    [{tcp, S, <<"x\n">>}, {tcp, S, <<"y\n">>}, {tcp, S, <<"z\n">>}, {tcp_passive, S}] = msgs(),
+    ok.
 
-busy_until(End) ->
-    case erlang:monotonic_time(millisecond) < End of
-        true -> busy_until(End);
-        false -> ok
-    end.
+read_all(_C, 0) -> ok;
+read_all(C, Left) ->
+    {ok, Bytes} = gen_tcp:recv(C, 0, 5000),
+    read_all(C, Left - byte_size(Bytes)).
 
 %% A passive receive already waiting when the count is demoted gets the first
 %% line the peer sends afterwards; no message goes to the owner.

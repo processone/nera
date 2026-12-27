@@ -615,11 +615,12 @@ impl IoReactor {
     }
 
     /// Parking an operation replaced the socket's read registration. When the
-    /// operation completes, times out or is cancelled, a socket still active,
-    /// whether counting or not, gets it back, or it would never be read again.
+    /// operation completes, times out or is cancelled, a counting socket gets it
+    /// back, or it would never be read again. The legacy modes keep main's
+    /// registration behavior.
     fn resume_active(&mut self, handle: crate::socket::SocketHandle) {
         let owner = crate::socket::with_entry_opts(handle, |opts| {
-            (opts.active != ActiveMode::Passive).then_some(opts.controlling_pid)
+            (opts.active == ActiveMode::Counted).then_some(opts.controlling_pid)
         })
         .flatten();
         if let Some(owner) = owner {
@@ -660,7 +661,13 @@ impl IoReactor {
         let active_to_remove: Vec<(Token, crate::socket::SocketHandle)> = self
             .active_regs
             .iter()
-            .filter(|(_, reg)| crate::socket::live_owner(reg.stream_handle).unwrap_or(reg.controlling_pid) == pid)
+            .filter(|(_, reg)| {
+                // A count follows its live owner; the legacy modes keep the
+                // process that registered them.
+                let counted = crate::socket::with_entry_opts(reg.stream_handle, |opts| opts.active == ActiveMode::Counted).unwrap_or(false);
+                let owner = if counted { crate::socket::live_owner(reg.stream_handle) } else { None };
+                owner.unwrap_or(reg.controlling_pid) == pid
+            })
             .map(|(&tok, reg)| (tok, reg.stream_handle))
             .collect();
         for (tok, handle) in active_to_remove {
@@ -817,6 +824,13 @@ impl IoReactor {
     // -- Persistent active-mode registration/deregistration -----------------
 
     fn handle_register_active(&mut self, stream_handle: crate::socket::SocketHandle, controlling_pid: ProcessId) {
+        // A parked operation owns the descriptor's registration. Arming a count
+        // now would replace its writable token and strand the operation, so the
+        // count waits: `resume_active` arms it when the operation leaves.
+        let counted = crate::socket::with_entry_opts(stream_handle, |opts| opts.active == ActiveMode::Counted).unwrap_or(false);
+        if counted && self.handle_to_token.contains_key(&stream_handle) {
+            return;
+        }
         // If already registered under the same handle, reuse the existing
         // token — just reregister to re-arm the kqueue/epoll edge trigger.
         if let Some(&existing_token) = self.active_handle_to_token.get(&stream_handle) {
@@ -897,17 +911,16 @@ impl IoReactor {
     fn deliver_fragment(&self, dest_pid: ProcessId, fragment: crate::message::MessageFragment) {
         if let Some(sched) = crate::scheduler::global_scheduler() {
             let entry = sched.process_table.get(&dest_pid).map(|r| r.clone());
-            if let Some(entry) = entry {
+            let Some(entry) = entry else {
+                abandon_read(&fragment);
+                return;
+            };
+            {
                 // Best-effort skip for dead processes (TOCTOU: process may
                 // die between this check and the inbox push — the
                 // authoritative guard in drain_inbox catches that case).
                 if entry.published_status() == ASTATUS_EXITED {
-                    if let crate::message::MessageFragment::ActiveReadReady {
-                        ref in_flight, ..
-                    } = fragment
-                    {
-                        in_flight.store(false, std::sync::atomic::Ordering::Release);
-                    }
+                    abandon_read(&fragment);
                     return;
                 }
                 entry.inbox.push(fragment);
@@ -925,6 +938,28 @@ impl IoReactor {
                 // race checks in the scheduler will catch the stranded
                 // fragment.
             }
+        }
+    }
+}
+
+/// A readiness notification nobody will run: free the socket's read slot and,
+/// when a count has since moved to a live owner, ask for the edge again, since
+/// the bytes that raised it are still unread.
+pub(crate) fn abandon_read(fragment: &crate::message::MessageFragment) {
+    let crate::message::MessageFragment::ActiveReadReady { stream_handle, in_flight } = fragment else { return };
+    in_flight.store(false, Ordering::Release);
+    let owner = crate::socket::with_entry_opts(*stream_handle, |opts| {
+        (opts.active == ActiveMode::Counted).then_some(opts.controlling_pid)
+    })
+    .flatten();
+    let alive = owner.is_some_and(|pid| {
+        crate::scheduler::global_scheduler()
+            .and_then(|sched| sched.process_table.get(&pid).map(|entry| entry.published_status() != ASTATUS_EXITED))
+            .unwrap_or(false)
+    });
+    if alive {
+        if let Some(reactor) = global_reactor() {
+            reactor.send_command(ReactorCommand::RearmActive { stream_handle: *stream_handle });
         }
     }
 }

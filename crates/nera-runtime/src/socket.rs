@@ -38,6 +38,7 @@ use mio::net::{TcpListener, TcpStream};
 #[cfg(not(mio_supported))]
 use std::net::{TcpListener, TcpStream};
 
+pub(crate) mod active_read;
 #[cfg(mio_supported)]
 pub(crate) mod mio_read;
 pub(crate) mod tcp;
@@ -196,16 +197,6 @@ impl SocketStats {
 
     pub fn sent(&self, n: usize) {
         Self::add(&self.send_oct, &self.send_cnt, n);
-    }
-}
-
-/// Counts bytes taken from the OS by a reader that has no entry in hand; the
-/// socket may already be gone. Bytes served from the retained buffer were
-/// counted when they were first read.
-#[cfg(mio_supported)]
-pub(crate) fn count_received(handle: SocketHandle, n: usize) {
-    if let Some(entry) = get_entry(handle) {
-        entry.stats.received(n);
     }
 }
 
@@ -652,21 +643,12 @@ pub(crate) fn resolve_active(mode: ActiveMode, count: u16, requests: &[ActiveReq
     Ok(state)
 }
 
-/// Apply requests to a socket's live count under its option lock, so a
-/// concurrent top-up or a read charging credits never works from a stale copy.
-pub(crate) fn apply_active(opts: &mut SocketOpts, requests: &[ActiveRequest]) -> Result<u32, ()> {
-    let state = resolve_active(opts.active, opts.active_count, requests)?;
-    publish_active(opts, state);
-    Ok(state.notices)
-}
-
 pub(crate) fn publish_active(opts: &mut SocketOpts, state: ActiveState) {
     opts.active = state.mode;
     opts.active_count = state.count;
 }
 
 /// How many data messages one read may send in this mode.
-#[cfg(mio_supported)]
 pub(crate) fn packet_limit(mode: ActiveMode, count: u16) -> u32 {
     match mode {
         ActiveMode::Once => 1,
@@ -721,22 +703,28 @@ pub(crate) fn settle_delivery(opts: &mut SocketOpts, delivered: u32, ended: bool
     Settlement { notice, active: opts.active != ActiveMode::Passive }
 }
 
+/// Commit a transition the caller already resolved against the live socket
+/// under this option lock, so nothing here can fail after kernel options
+/// changed. Returns the `tcp_passive` notices it owes the owner.
 pub(crate) fn update_options(
     opts: &mut SocketOpts,
     packet: Option<PacketMode>,
-    active: &[ActiveRequest],
+    active: Option<ActiveState>,
     normalize_passive: bool,
-) -> Result<u32, ()> {
-    let notices = apply_active(opts, active)?;
+) -> u32 {
+    let notices = active.map_or(0, |state| {
+        publish_active(opts, state);
+        state.notices
+    });
     if let Some(packet) = packet {
         opts.packet = packet;
     }
-    if opts.active == ActiveMode::Passive && (!active.is_empty() || normalize_passive)
+    if opts.active == ActiveMode::Passive && (active.is_some() || normalize_passive)
         || opts.packet == PacketMode::Raw
     {
         requeue_line_buffer(opts);
     }
-    Ok(notices)
+    notices
 }
 
 pub(crate) fn ensure_owner(opts: &mut SocketOpts, caller: crate::process::ProcessId) -> crate::process::ProcessId {
@@ -824,7 +812,7 @@ fn drain_recv_buffer(opts: &SocketOpts, dest: &mut [u8], packet: PacketMode) -> 
     n
 }
 
-#[cfg(any(not(windows), test))]
+#[cfg(any(not(any(mio_supported, windows)), test))]
 pub(crate) fn recv_into(handle: SocketHandle, dest: &mut [u8]) -> io::Result<usize> {
     recv_into_with_packet(handle, dest, PacketMode::Raw)
 }
@@ -1010,7 +998,7 @@ pub(crate) fn get_stream_entry(stream_handle: SocketHandle) -> io::Result<(Arc<S
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(mio_supported, windows)))]
 pub(crate) fn get_stream(stream_handle: SocketHandle) -> io::Result<Arc<TcpStream>> {
     let entry = get_entry(stream_handle)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not a stream"))?;
@@ -1028,33 +1016,6 @@ pub(crate) fn get_raw_fd(handle: SocketHandle) -> Option<std::os::unix::io::RawF
     match &entry.socket {
         Socket::Stream(s) => Some(s.as_raw_fd()),
         Socket::Listener(l) => Some(l.as_raw_fd()),
-    }
-}
-
-/// Retained bytes precede kernel bytes even after switching packet or active mode.
-#[cfg(mio_supported)]
-pub(crate) fn peek_recv_fd(handle: SocketHandle, fd: std::os::unix::io::RawFd, buf: &mut [u8]) -> io::Result<usize> {
-    let buffered = with_entry_opts(handle, |opts| {
-        let buffer = opts.recv_buffer.lock();
-        let n = buffer.len().min(buf.len());
-        for (dest, byte) in buf.iter_mut().zip(buffer.iter()).take(n) {
-            *dest = *byte;
-        }
-        n
-    }).unwrap_or(0);
-    if buffered > 0 { return Ok(buffered); }
-    let n = unsafe {
-        libc::recv(
-            fd,
-            buf.as_mut_ptr() as *mut libc::c_void,
-            buf.len(),
-            libc::MSG_PEEK,
-        )
-    };
-    if n < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(n as usize)
     }
 }
 
@@ -1081,40 +1042,6 @@ pub(crate) fn consume_fd(
     }
 }
 
-/// The caller must peek through `peek_recv_fd` first: both operations consume
-/// the retained prefix before kernel bytes, keeping line boundaries aligned.
-#[cfg(mio_supported)]
-pub(crate) fn consume_exact_fd(
-    handle: SocketHandle,
-    fd: std::os::unix::io::RawFd,
-    dest: &mut [u8],
-) -> io::Result<()> {
-    let mut offset = consume_recv_buffer(handle, dest, PacketMode::Raw);
-    let retained = offset;
-    while offset < dest.len() {
-        let n = unsafe {
-            libc::recv(
-                fd,
-                dest[offset..].as_mut_ptr() as *mut libc::c_void,
-                dest.len() - offset,
-                0,
-            )
-        };
-        if n < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if n == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "connection closed during consume",
-            ));
-        }
-        offset += n as usize;
-    }
-    count_received(handle, offset - retained);
-    Ok(())
-}
-
 #[cfg(not(any(mio_supported, windows)))]
 pub(crate) fn read_active_raw_once(handle: SocketHandle) -> io::Result<Vec<u8>> {
     match tcp::read_raw(handle, 0, &mut Vec::new(), None, false, tcp::ReadPath::Std, |bytes| recv_into(handle, bytes)) {
@@ -1138,73 +1065,48 @@ fn wait_readable_std(handle: SocketHandle) {
 }
 
 /// The fallback's reader for `{active, N}`: it delivers up to the count and
-/// stops when the socket stops counting.
+/// retires when the socket stops counting.
 ///
-/// Each step waits for bytes without consuming or holding anything, then takes
-/// the socket's read turn and reads one byte of a line or one chunk of raw
-/// data. Under the option lock it then either delivers, or, if the socket is no
-/// longer counting, puts the bytes back for the passive receive that follows.
-/// A partial line stays in the line buffer between steps, where a demotion
-/// moves it to the receive buffer. Data and `tcp_passive` go to the owner at the
-/// time they are sent, from inside the option lock, so an ownership transfer is
-/// ordered with them.
+/// Each round waits for bytes without consuming or holding anything, then
+/// takes the socket's read turn, which passive receives share, and runs the
+/// shared read step under the option lock on a read that waits at most a millisecond. Another reader
+/// that took the bytes first leaves this round idle: the read waits at most a
+/// millisecond for bytes, never indefinitely, while holding the turn. The reader checks the mode and clears its flag under the same lock a
+/// top-up sets it under, so a top-up finds either a live reader or none.
 #[cfg(not(any(mio_supported, windows)))]
 pub(crate) fn run_counted_reader(handle: SocketHandle) {
-    use tcp::{ActiveMessage, ReasonTerm};
+    use io::Read;
     let Some(entry) = get_entry(handle) else { return };
+    let Socket::Stream(stream) = &entry.socket else { return };
     loop {
         wait_readable_std(handle);
         let _turn = entry.fallback_read.lock();
-        let Some((counting, packet)) = with_entry_opts(handle, |opts| (opts.active == ActiveMode::Counted, opts.packet)) else {
-            return;
-        };
-        if !counting {
-            with_entry_opts(handle, |opts| opts.fallback_reader = false);
-            return;
-        }
-        let mut chunk = [0u8; 4096];
-        let want = if packet == PacketMode::Line { 1 } else { chunk.len() };
-        let read = recv_into(handle, &mut chunk[..want]);
         let again = with_entry_opts(handle, |opts| {
-            let owner = opts.controlling_pid;
-            let send = |message: ActiveMessage<'_>| crate::ffi::deliver_fragment(handle, owner, message);
-            let counting = opts.active == ActiveMode::Counted;
-            let fail = |opts: &mut SocketOpts, error: &io::Error| {
-                opts.line_buffer.clear();
-                settle_delivery(opts, 0, counting);
-                opts.fallback_reader = false;
-                send(ActiveMessage::read_error(error, ReasonTerm::Binary, true));
-                false
-            };
-            let n = match read {
-                Ok(0) => return fail(opts, &io::Error::new(io::ErrorKind::ConnectionAborted, "closed")),
-                Ok(n) => n,
-                Err(ref error) => return fail(opts, error),
-            };
-            let bytes = &chunk[..n];
-            if !counting {
-                // The bytes follow what the demotion moved to the receive buffer.
-                let mut buffer = opts.recv_buffer.lock();
-                buffer.extend(bytes.iter().copied());
+            if opts.active != ActiveMode::Counted {
                 opts.fallback_reader = false;
                 return false;
             }
-            let packet_bytes = if packet == PacketMode::Line {
-                let (state, _) = tcp::append_line(&mut opts.line_buffer, bytes, tcp::LineLimit::Prefix);
-                if state != tcp::LineState::Ready {
-                    return true;
-                }
-                std::mem::take(&mut opts.line_buffer)
-            } else {
-                bytes.to_vec()
-            };
-            let settled = settle_delivery(opts, 1, false);
-            let again = opts.active == ActiveMode::Counted;
+            // A receive timeout, not nonblocking mode: the flag is shared with a
+            // send that may be parked on this socket. Passive receives set and clear
+            // their own timeouts under the same turn, so none is disturbed.
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(1)));
+            let outcome = active_read::read_step(
+                opts,
+                u32::MAX,
+                active_read::ReadPolicy { lines: tcp::LineLimit::Prefix, reason: tcp::ReasonTerm::Binary, inline: false },
+                |chunk| match (&**stream).read(chunk) {
+                    Ok(n) => {
+                        entry.stats.received(n);
+                        Ok(Some(n))
+                    }
+                    Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => Ok(None),
+                    Err(error) => Err(error),
+                },
+                |route, message| crate::ffi::deliver_fragment(handle, route.owner, message),
+            );
+            let _ = stream.set_read_timeout(None);
+            let again = !outcome.ended && outcome.active && opts.active == ActiveMode::Counted;
             opts.fallback_reader = again;
-            send(ActiveMessage::Data(&packet_bytes));
-            if settled.notice {
-                send(ActiveMessage::Passive);
-            }
             again
         });
         if again != Some(true) {

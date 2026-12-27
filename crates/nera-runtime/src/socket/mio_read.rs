@@ -1,12 +1,15 @@
-//! Mio stream reads that can run inline or on the worker owning the mailbox.
+//! The Unix reactor's adapter for the shared active read step: a nonblocking
+//! `recv` on the socket's descriptor, run inline by `setopts` or on the worker
+//! that owns the owner's mailbox.
 
-use super::tcp::{line_boundary, ActiveMessage, ReasonTerm};
-use super::{ActiveMode, PacketMode, SocketHandle};
+use super::active_read::{read_step, ReadPolicy, Route};
+use super::tcp::{ActiveMessage, LineLimit, ReasonTerm};
+use super::SocketHandle;
 use std::io::ErrorKind;
 use std::os::unix::io::AsRawFd;
 
-/// Messages one worker turn sends before it releases the socket's gate, so a
-/// `setopts` waits for at most this many messages of a busy peer.
+/// Messages one unbounded worker turn sends, so a busy peer cannot keep the
+/// socket's option lock and gate from a `setopts` for long.
 const WORKER_TURN_MESSAGES: u32 = 64;
 
 #[derive(Clone, Copy)]
@@ -23,181 +26,65 @@ pub(crate) enum Delivery {
     Ended,
 }
 
-impl ReadTurn {
-    fn inline(self) -> bool {
-        matches!(self, Self::Inline)
-    }
-
-    /// Whether to stop after `sent` messages: the mode's budget is spent, or
-    /// this turn has had its share. A turn holds the socket's gate, so a
-    /// worker reads a bounded batch and the socket re-arms for the rest.
-    fn enough(self, sent: u32, limit: u32) -> bool {
-        sent >= limit
-            || match self {
-                Self::Worker { bounded: false } => sent >= WORKER_TURN_MESSAGES,
-                _ => true,
-            }
-    }
-
-    fn error(self, packet: PacketMode, error: &std::io::Error) -> ActiveMessage<'_> {
-        let reason = if self.inline() {
-            ReasonTerm::Binary
-        } else {
-            ReasonTerm::Atom
-        };
-        // The inline line-peek path historically reports reset as a binary error.
-        ActiveMessage::read_error(error, reason, !self.inline() || packet == PacketMode::Raw)
-    }
-}
-
 pub(crate) struct Settled {
     pub delivery: Delivery,
     /// The socket is still in an active mode and its readiness stays armed.
     pub active: bool,
 }
 
-/// Read under the socket's live mode, charge what was sent to it and send
-/// `{tcp_passive, Socket}` after the data when an `{active, N}` count ran out.
+/// Read under the socket's live mode and send what it yields through `send`,
+/// which is told where a counted message goes. A count that ran out is followed
+/// by `{tcp_passive, Socket}`.
 ///
-/// The caller holds the socket's `active_gate`, so the mode, the count and the
-/// bytes consumed here belong to one transition.
+/// The caller holds the socket's `active_gate`, so setopts transitions and
+/// other turns wait; the option lock held inside the shared step orders the
+/// mode, the bytes consumed and the publication.
 pub(crate) fn read_active(
     handle: SocketHandle,
     turn: ReadTurn,
-    mut send: impl FnMut(ActiveMessage<'_>),
+    send: impl FnMut(Route, ActiveMessage<'_>),
 ) -> Settled {
-    let Some((mode, count, packet)) = super::with_entry_opts(handle, |opts| (opts.active, opts.active_count, opts.packet)) else {
+    let Ok((entry, stream)) = super::get_stream_entry(handle) else {
         return Settled { delivery: Delivery::Unavailable, active: false };
     };
-    if mode == ActiveMode::Passive {
-        return Settled { delivery: Delivery::Pending, active: false };
-    }
-    let mut sent = 0;
-    let delivery = read_packets(handle, packet, super::packet_limit(mode, count), turn, |message| {
-        if matches!(message, ActiveMessage::Data(_)) {
-            sent += 1;
-        }
-        send(message);
-    });
-    if delivery == Delivery::Unavailable {
-        return Settled { delivery, active: false };
-    }
-    let settled = super::with_entry_opts(handle, |opts| {
-        super::settle_delivery(opts, sent, delivery == Delivery::Ended)
-    })
-    .unwrap_or(super::Settlement { notice: false, active: false });
-    if settled.notice {
-        send(ActiveMessage::Passive);
-    }
-    let active = settled.active;
-    Settled { delivery, active }
-}
-
-fn read_packets(
-    handle: SocketHandle,
-    packet: PacketMode,
-    limit: u32,
-    turn: ReadTurn,
-    mut send: impl FnMut(ActiveMessage<'_>),
-) -> Delivery {
-    let Ok(stream) = super::get_stream(handle) else {
-        return Delivery::Unavailable;
+    let fd = stream.as_raw_fd();
+    let inline = matches!(turn, ReadTurn::Inline);
+    let cap = match turn {
+        ReadTurn::Worker { bounded: false } => WORKER_TURN_MESSAGES,
+        _ => 1,
     };
-    if packet == PacketMode::Line {
-        let fd = stream.as_raw_fd();
-        if turn.inline() {
-            read_lines(handle, fd, limit, turn, &mut [0; 4096], send)
-        } else {
-            read_lines(handle, fd, limit, turn, &mut [0; 8192], send)
+    let style = ReadPolicy { lines: LineLimit::Unbounded, reason: if inline { ReasonTerm::Binary } else { ReasonTerm::Atom }, inline };
+    let outcome = super::with_entry_opts(handle, |opts| {
+        if opts.active == super::ActiveMode::Passive {
+            return None;
         }
-    } else {
-        let mut chunk = [0; 4096];
-        let mut last = Delivery::Pending;
-        let mut sent = 0;
-        loop {
-            match super::recv_into(handle, &mut chunk) {
-                Ok(0) => {
-                    send(ActiveMessage::Closed);
-                    return Delivery::Ended;
-                }
+        Some(read_step(
+            opts,
+            cap,
+            style,
+            |buf| match super::consume_fd(fd, buf) {
                 Ok(n) => {
-                    send(ActiveMessage::Data(&chunk[..n]));
-                    last = Delivery::Packet;
-                    sent += 1;
-                    if turn.enough(sent, limit) {
-                        return last;
-                    }
+                    entry.stats.received(n);
+                    Ok(Some(n))
                 }
-                Err(error) if error.kind() == ErrorKind::WouldBlock => return last,
-                Err(error) => {
-                    send(turn.error(packet, &error));
-                    return Delivery::Ended;
-                }
-            }
+                Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(None),
+                Err(error) => Err(error),
+            },
+            send,
+        ))
+    });
+    match outcome {
+        None => Settled { delivery: Delivery::Unavailable, active: false },
+        Some(None) => Settled { delivery: Delivery::Pending, active: false },
+        Some(Some(outcome)) => {
+            let delivery = if outcome.ended {
+                Delivery::Ended
+            } else if outcome.sent > 0 {
+                Delivery::Packet
+            } else {
+                Delivery::Pending
+            };
+            Settled { delivery, active: outcome.active }
         }
     }
-}
-
-fn read_lines(
-    handle: SocketHandle,
-    fd: std::os::unix::io::RawFd,
-    limit: u32,
-    turn: ReadTurn,
-    peek: &mut [u8],
-    mut send: impl FnMut(ActiveMessage<'_>),
-) -> Delivery {
-    let mut prefix = super::take_line_buffer(handle);
-    let mut last = Delivery::Pending;
-    let mut sent = 0;
-    loop {
-        match super::peek_recv_fd(handle, fd, peek) {
-            Ok(0) => {
-                send(ActiveMessage::Closed);
-                return Delivery::Ended;
-            }
-            Ok(n) => {
-                let (end, complete) = line_boundary(&peek[..n]);
-                // The worker delivers the bytes it peeked. The inline path
-                // uses the bytes it consumed and defers on a consume error.
-                if turn.inline() {
-                    if super::consume_exact_fd(handle, fd, &mut peek[..end]).is_err() {
-                        break;
-                    }
-                } else {
-                    let _ = super::consume_exact_fd(handle, fd, &mut vec![0; end]);
-                }
-                if !complete {
-                    // Drain readable bytes even when no packet can be sent.
-                    // Leaving them in the kernel can spin an edge-triggered poll.
-                    prefix.extend_from_slice(&peek[..end]);
-                    break;
-                }
-                if prefix.is_empty() {
-                    send(ActiveMessage::Data(&peek[..end]));
-                } else {
-                    prefix.extend_from_slice(&peek[..end]);
-                    send(ActiveMessage::Data(&prefix));
-                    prefix.clear();
-                }
-                last = Delivery::Packet;
-                sent += 1;
-                if turn.enough(sent, limit) {
-                    break;
-                }
-            }
-            Err(error) if error.kind() == ErrorKind::WouldBlock => break,
-            Err(error) => {
-                let message = turn.error(PacketMode::Line, &error);
-                if matches!(message, ActiveMessage::Closed) {
-                    send(message);
-                    return Delivery::Ended;
-                }
-                send(message);
-                last = Delivery::Ended;
-                break;
-            }
-        }
-    }
-    super::set_line_buffer(handle, prefix);
-    last
 }

@@ -682,6 +682,9 @@ impl InboxReceiver<'_> {
         match fragment {
             MessageFragment::ActiveReadReady { stream_handle, in_flight } => {
                 if self.exited {
+                    #[cfg(mio_supported)]
+                    crate::reactor::abandon_read(&MessageFragment::ActiveReadReady { stream_handle, in_flight });
+                    #[cfg(not(mio_supported))]
                     in_flight.store(false, Ordering::Release);
                 } else {
                     handle_active_read_on_worker(self, stream_handle, &in_flight);
@@ -702,8 +705,9 @@ impl InboxReceiver<'_> {
 // ---------------------------------------------------------------------------
 
 /// Handle an active-mode readiness notification on a worker thread.
-/// Performs the actual `recvfrom` syscall(s), builds `{tcp, Socket, Data}`
-/// directly on the process heap, and re-arms the mio edge trigger.
+/// Runs the shared read step: legacy modes build `{tcp, Socket, Data}` on this
+/// process's heap, a count sends through its live owner's inbox. Then it
+/// re-arms the mio edge trigger.
 #[cfg(mio_supported)]
 fn handle_active_read_on_worker(
     proc: &mut InboxReceiver<'_>,
@@ -718,18 +722,13 @@ fn handle_active_read_on_worker(
     };
     // A setopts transition and its inline read, or another read, finish first.
     let gate = entry.active_gate.lock();
-    // Counted data and its tcp_passive go through the live owner's inbox, which
-    // keeps them behind anything already queued for it, wherever this readiness
-    // was queued. The legacy modes answer the process that registered them.
-    // Ownership changes take the gate, so the owner read here holds until the
-    // turn ends.
-    let counted_owner = crate::socket::with_entry_opts(stream_handle, |opts| {
-        (opts.active == crate::socket::ActiveMode::Counted).then_some(opts.controlling_pid)
-    })
-    .flatten();
-    let settled = read_active(stream_handle, ReadTurn::Worker { bounded: proc.bounded }, |message| {
-        if let Some(owner) = counted_owner {
-            crate::ffi::deliver_fragment(stream_handle, owner, message);
+    // The read step runs under the option lock and says where each message
+    // goes: a count follows the live owner through its inbox, which keeps the
+    // data behind anything already queued for it. The legacy modes answer the
+    // process that registered them.
+    let settled = read_active(stream_handle, ReadTurn::Worker { bounded: proc.bounded }, |route, message| {
+        if route.counted {
+            crate::ffi::deliver_fragment(stream_handle, route.owner, message);
         } else {
             let term = message.into_term(stream_handle, proc.heap);
             proc.mailbox.send(term);

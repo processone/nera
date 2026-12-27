@@ -25,8 +25,11 @@ pub(super) fn line_boundary(bytes: &[u8]) -> (usize, bool) {
 const MAX_LINE_BYTES: usize = 300_000;
 
 #[derive(Clone, Copy)]
-pub(super) enum LineLimit {
+pub(crate) enum LineLimit {
     Reject,
+    /// The Unix reactor's active reads have always delivered a line whole.
+    #[cfg(mio_supported)]
+    Unbounded,
     #[cfg(any(test, not(any(mio_supported, windows))))]
     Prefix,
 }
@@ -36,6 +39,15 @@ pub(super) enum LineState {
     Partial,
     Ready,
     Oversized,
+}
+
+impl LineLimit {
+    pub(crate) fn is_unbounded(self) -> bool {
+        #[cfg(mio_supported)]
+        return matches!(self, Self::Unbounded);
+        #[cfg(not(mio_supported))]
+        false
+    }
 }
 
 pub(super) fn line_capacity(prefix: usize, capacity: usize) -> usize {
@@ -53,6 +65,8 @@ pub(super) fn append_line<'a>(
     line.extend_from_slice(&bytes[..end]);
     let state = match limit {
         LineLimit::Reject if line.len() > MAX_LINE_BYTES => LineState::Oversized,
+        #[cfg(mio_supported)]
+        LineLimit::Unbounded => if complete { LineState::Ready } else { LineState::Partial },
         #[cfg(any(test, not(any(mio_supported, windows))))]
         LineLimit::Prefix if line.len() >= MAX_LINE_BYTES => LineState::Ready,
         _ if complete => LineState::Ready,
@@ -320,15 +334,6 @@ pub(crate) enum ReasonTerm {
     #[cfg(mio_supported)]
     Atom,
     Binary,
-}
-
-/// What a reader thread hands the controlling process when it has no
-/// process heap to build a message on.
-#[cfg(not(mio_supported))]
-pub(crate) enum Arrival {
-    Bytes(Vec<u8>),
-    Passive,
-    Failed(io::Error),
 }
 
 pub(crate) enum ActiveMessage<'a> {
