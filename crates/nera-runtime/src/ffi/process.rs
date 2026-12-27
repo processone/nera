@@ -731,11 +731,32 @@ mod reference_kind_tests {
         let mut child = unsafe { entry.into_process(ProcessId::new(1)) };
         child.context.heap_ptr = &mut child.heap;
         child.context.otp_ptr = &mut child.otp;
+        // A private scheduler, so a regression that removes the monitor cannot
+        // reach the global one that other tests use.
+        #[cfg(mio_supported)]
+        let (reactor, reactor_thread) = crate::reactor::spawn_reactor();
+        let owner = Arc::new(crate::scheduler::SchedulerHandle {
+            injector: Arc::new(crossbeam_deque::Injector::new()),
+            process_table: Arc::new(crate::scheduler::ProcessRegistry::default()),
+            next_pid: Arc::new(crate::process::ProcessIdAllocator::starting_at(2)),
+            runnable_count: Arc::new(std::sync::atomic::AtomicI64::new(0)),
+            alive_count: Arc::new(std::sync::atomic::AtomicI64::new(1)),
+            registered_names: Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new())),
+            timer_wheel: Arc::new(crate::timer::TimerWheel::new()),
+            worker_notify: Arc::new((parking_lot::Mutex::new(()), parking_lot::Condvar::new())),
+            io_pool: Arc::new(crate::io_pool::IoPool::new(1)),
+            #[cfg(mio_supported)]
+            reactor: reactor.clone(),
+            worker_inboxes: Arc::new(Vec::new()),
+            num_workers: 0,
+            worker_threads: Arc::new(Vec::new()),
+            dispatch_rr: std::sync::atomic::AtomicU32::new(0),
+        });
+        child.context.runtime = Arc::as_ptr(&owner);
         let ctx: *mut ProcessContext = &mut child.context;
         let monitor_id = 77;
-        // SAFETY: `child` outlives this block and is reached only through `ctx`
-        // and the pointers stored in it. No scheduler is involved: a cipher
-        // handle never reaches the monitor table, which is what is under test.
+        // SAFETY: `child` and `owner` outlive this block; `child` is reached
+        // only through `ctx` and the pointers stored in it.
         unsafe {
             let heap = &mut *(*ctx).heap_ptr;
             let info = heap.alloc_cons(ErlTerm::atom(atoms.intern("info")), ErlTerm::nil());
@@ -759,6 +780,11 @@ mod reference_kind_tests {
                 (*(*ctx).otp_ptr).monitors_outgoing.contains_key(&monitor_id),
                 "the handle left the monitor alone"
             );
+        }
+        #[cfg(mio_supported)]
+        {
+            reactor.shutdown();
+            reactor_thread.join().unwrap();
         }
     }
 }

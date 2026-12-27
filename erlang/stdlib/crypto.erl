@@ -481,14 +481,18 @@ curve_name(_) -> bad("ec.c", 391, "Couldn't get Curve definition").
 -define(EDDH_PEER, {"evp.c", 170, "Binary expected"}).
 -define(EDDH_PRIVATE, {"evp.c", 157, "Binary expected"}).
 
+compute_key(ecdh, OthersPublic, MyPrivate, x25519) ->
+    compute_key(eddh, OthersPublic, MyPrivate, x25519);
+compute_key(ecdh, OthersPublic, MyPrivate, x448) ->
+    compute_key(eddh, OthersPublic, MyPrivate, x448);
+%% OTP checks the peer's type (ecdh.c 57), then resolves the curve, then imports
+%% the peer and only then looks at the private term.
 compute_key(ecdh, OthersPublic, MyPrivate, Curve) ->
+    Peer = dh_public(OthersPublic),
     Name = curve_name(Curve),
     case Name of
-        x25519 -> compute_key(eddh, OthersPublic, MyPrivate, x25519);
-        x448 -> compute_key(eddh, OthersPublic, MyPrivate, x448);
         _ when Name =:= secp256r1; Name =:= secp384r1; Name =:= secp521r1 ->
-            nist_agreement(Name, dh_public(OthersPublic), MyPrivate);
-        %% Any other name is no curve definition, before any key is looked at.
+            nist_agreement(Name, Peer, MyPrivate);
         _ -> erlang:error({error, {"ec.c", 84}, "Bad curve def. Expect 5-tuple."})
     end;
 %% OTP's x25519 agreement (evp.c) checks the private key before the peer.
