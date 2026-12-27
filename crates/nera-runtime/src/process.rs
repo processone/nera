@@ -647,15 +647,11 @@ fn drain_inbox_into(entry: &ProcessEntry, proc: &mut Process) {
     let mut receiver = InboxReceiver {
         #[cfg(mio_supported)]
         pid: proc.id,
-        #[cfg(mio_supported)]
-        later: 0,
         heap: &mut proc.heap,
         mailbox: &mut proc.mailbox,
         exited: proc.status == ProcessStatus::Exited,
         #[cfg(mio_supported)]
         bounded: false,
-        #[cfg(mio_supported)]
-        behind: false,
         #[cfg(mio_supported)]
         to_inbox: crate::ffi::deliver_fragment,
     };
@@ -669,16 +665,7 @@ fn drain_inbox_into(entry: &ProcessEntry, proc: &mut Process) {
     while let Some(fragment) = entry.inbox.pop() {
         fragments.push(fragment);
     }
-    let total = fragments.len();
-    #[cfg(not(mio_supported))]
-    let _ = total;
-    for (index, fragment) in fragments.into_iter().enumerate() {
-        #[cfg(not(mio_supported))]
-        let _ = index;
-        #[cfg(mio_supported)]
-        {
-            receiver.later = total - 1 - index;
-        }
+    for fragment in fragments {
         receiver.deliver(entry, fragment);
     }
 }
@@ -702,11 +689,7 @@ pub(crate) fn expose_inbox_prefix(
         #[cfg(mio_supported)]
         pid,
         #[cfg(mio_supported)]
-        later: 0,
-        #[cfg(mio_supported)]
         bounded: true,
-        #[cfg(mio_supported)]
-        behind: false,
         #[cfg(mio_supported)]
         to_inbox: crate::ffi::deliver_fragment,
     };
@@ -725,16 +708,10 @@ struct InboxReceiver<'a> {
     exited: bool,
     #[cfg(mio_supported)]
     pid: ProcessId,
-    /// Fragments of the batch being delivered that follow the current one.
-    #[cfg(mio_supported)]
-    later: usize,
     #[cfg(mio_supported)]
     bounded: bool,
-    /// Something is queued behind the notification being run, so a legacy
-    /// message its read produces must queue behind it too.
-    #[cfg(mio_supported)]
-    behind: bool,
-    /// Where a message goes when it must queue behind mail: the owner's inbox.
+    /// Where a message goes when it must queue behind its socket's earlier
+    /// messages: the owner's inbox.
     #[cfg(mio_supported)]
     to_inbox: InboxRoute,
 }
@@ -753,15 +730,15 @@ impl InboxReceiver<'_> {
                     #[cfg(not(mio_supported))]
                     in_flight.store(false, Ordering::Release);
                 } else {
-                    #[cfg(mio_supported)]
-                    {
-                        // A bounded exposure keeps the order its callers rely on,
-                        // where a tcp message follows its notification and precedes
-                        // the mail queued after it; only whole drains requeue.
-                        self.behind = !self.bounded && (self.later > 0 || !entry.inbox.is_empty());
-                    }
                     handle_active_read_on_worker(self, stream_handle, &in_flight);
                 }
+            }
+            MessageFragment::SocketMessage { stream_handle, message } => {
+                self.mailbox.send(message.copy_to_heap(self.heap));
+                #[cfg(mio_supported)]
+                crate::socket::socket_message_received(stream_handle);
+                #[cfg(not(mio_supported))]
+                let _ = stream_handle;
             }
             MessageFragment::ExitSignal { message, normal_self_exit } => {
                 let msg = message.copy_to_heap(self.heap);
@@ -792,9 +769,10 @@ fn publish_on_worker(
 ) {
     if route.counted {
         to_owner(stream_handle, route.owner, message);
-    } else if proc.behind {
-        // Mail for this process is already queued after the notification, and
-        // it was read earlier; a direct mailbox write would pass it.
+    } else if crate::socket::has_queued_socket_messages(stream_handle) {
+        // An earlier message of this socket still waits in an inbox, so a
+        // direct mailbox write would pass it. The turn holds the socket's gate,
+        // which every publisher of its messages also holds.
         to_owner(stream_handle, proc.pid, message);
     } else {
         let term = message.into_term(stream_handle, proc.heap);
@@ -4265,7 +4243,7 @@ mod tests {
         let handle = crate::socket::SocketHandle::try_from_raw((1 << 32) | 9).unwrap();
         let mut guard = entry.lock_for_runtime();
         let proc = &mut *guard;
-        let mut receiver = InboxReceiver { heap: &mut proc.heap, mailbox: &mut proc.mailbox, exited: false, pid: proc.id, later: 0, bounded: false, behind: false, to_inbox: crate::ffi::deliver_fragment };
+        let mut receiver = InboxReceiver { heap: &mut proc.heap, mailbox: &mut proc.mailbox, exited: false, pid: proc.id, bounded: false, to_inbox: crate::ffi::deliver_fragment };
         publish_on_worker(
             &mut receiver,
             handle,
@@ -4299,20 +4277,17 @@ mod tests {
         let term = message.into_term(handle, &mut heap);
         // SAFETY: the fragment heap owns the tuple and its bytes.
         let fragment = unsafe { MessageFragment::from_owned_heap(heap, term) };
+        let fragment = crate::socket::queue_socket_message(handle, fragment);
         QUEUED_FOR_OWNER.with(|queue| queue.borrow_mut().push(fragment));
     }
 
-    /// A readiness notification is already in the owner's inbox ahead of an
-    /// earlier-read message. In `true` mode the worker reads the next line under
-    /// the live mode; that line must reach the mailbox after the queued one.
-    #[test]
-    #[cfg(mio_supported)]
-    fn a_legacy_worker_read_queues_behind_mail_queued_after_its_notification() {
-        if crate::socket::isolate_socket_test(
-            "process::tests::a_legacy_worker_read_queues_behind_mail_queued_after_its_notification",
-        ) {
-            return;
-        }
+    /// A readiness notification precedes an earlier message of its socket in
+    /// the owner's inbox, such as a counted line another process read and its
+    /// `tcp_passive`. In `true` mode the worker reads the next line under the
+    /// live mode; that line must reach the mailbox after the queued one, in a
+    /// whole drain and in a bounded exposure alike. Mail of other sockets and
+    /// processes queued after the notification does not hold it back.
+    fn legacy_read_behind_a_queued_socket_message(bounded: bool) {
         use crate::message::ImmediateTerm;
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let socket = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
@@ -4326,17 +4301,21 @@ mod tests {
         let entry = ProcessEntry::new(Process::new(ProcessId::new(1)));
         let earlier = ErlTerm::atom(crate::atom_table::ATOM_OK);
         let ready = MessageFragment::ActiveReadReady { stream_handle: socket, in_flight: Arc::new(AtomicBool::new(true)) };
-        let queued_after = MessageFragment::Immediate(ImmediateTerm::new(earlier));
+        let queued = crate::socket::queue_socket_message(socket, MessageFragment::Immediate(ImmediateTerm::new(earlier)));
         let mut guard = entry.lock_for_runtime();
         let proc = &mut *guard;
         let mut receiver = InboxReceiver {
-            heap: &mut proc.heap, mailbox: &mut proc.mailbox, exited: false, pid: proc.id, later: 1,
-            bounded: false, behind: false, to_inbox: queue_for_owner,
+            heap: &mut proc.heap, mailbox: &mut proc.mailbox, exited: false, pid: proc.id,
+            bounded, to_inbox: queue_for_owner,
         };
         receiver.deliver(&entry, ready);
-        receiver.later = 0;
-        receiver.deliver(&entry, queued_after);
-        assert_eq!(guard.mailbox.messages().count(), 1, "the later line must not pass the queued message");
+        assert_eq!(guard.mailbox.messages().count(), 0, "the line must not be written ahead of the queued message");
+        let proc = &mut *guard;
+        let mut receiver = InboxReceiver {
+            heap: &mut proc.heap, mailbox: &mut proc.mailbox, exited: false, pid: proc.id,
+            bounded, to_inbox: queue_for_owner,
+        };
+        receiver.deliver(&entry, queued);
         for fragment in QUEUED_FOR_OWNER.with(|queue| std::mem::take(&mut *queue.borrow_mut())) {
             entry.inbox.push(fragment);
         }
@@ -4348,8 +4327,25 @@ mod tests {
         // SAFETY: a live tuple on the guarded heap.
         let data = unsafe { ErlTerm(*ptr.add(3)).borrow(&guard.heap) };
         assert_eq!(data.binary_bytes(), Some(b"b\n".as_slice()));
-        drop(guard);
-        crate::socket::remove(socket);
+        assert!(!crate::socket::has_queued_socket_messages(socket), "receiving takes each message off the count");
+    }
+
+    #[test]
+    #[cfg(mio_supported)]
+    fn a_legacy_worker_read_queues_behind_a_socket_message_in_a_whole_drain() {
+        if crate::socket::isolate_socket_test("process::tests::a_legacy_worker_read_queues_behind_a_socket_message_in_a_whole_drain") {
+            return;
+        }
+        legacy_read_behind_a_queued_socket_message(false);
+    }
+
+    #[test]
+    #[cfg(mio_supported)]
+    fn a_legacy_worker_read_queues_behind_a_socket_message_in_a_bounded_exposure() {
+        if crate::socket::isolate_socket_test("process::tests::a_legacy_worker_read_queues_behind_a_socket_message_in_a_bounded_exposure") {
+            return;
+        }
+        legacy_read_behind_a_queued_socket_message(true);
     }
 
     /// Cleanup ends while readiness notifications keep arriving: each release

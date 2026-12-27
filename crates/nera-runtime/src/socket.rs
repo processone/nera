@@ -171,6 +171,11 @@ pub struct SocketEntry {
     /// `setopts` transition and its inline read, and across a worker's read.
     #[cfg(mio_supported)]
     pub active_gate: Mutex<()>,
+    /// Messages of this socket queued in an inbox and not yet in a mailbox.
+    /// A read that finds some must queue its own message behind them, whoever
+    /// the recipient's other mail is, to keep the socket's wire order.
+    #[cfg(mio_supported)]
+    queued_messages: std::sync::atomic::AtomicUsize,
 }
 
 /// Bytes and packets moved through one socket, as `inet:getstat` reports them.
@@ -220,8 +225,40 @@ impl SocketEntry {
             fallback_read: Mutex::new(()),
             #[cfg(mio_supported)]
             active_gate: Mutex::new(()),
+            #[cfg(mio_supported)]
+            queued_messages: std::sync::atomic::AtomicUsize::new(0),
         })
     }
+}
+
+/// Wrap `message` for the owner's inbox and count it against `handle`.
+#[cfg(mio_supported)]
+pub(crate) fn queue_socket_message(
+    handle: SocketHandle,
+    message: crate::message::MessageFragment,
+) -> crate::message::MessageFragment {
+    if let Some(entry) = get_entry(handle) {
+        entry.queued_messages.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+    crate::message::MessageFragment::SocketMessage { stream_handle: handle, message: Box::new(message) }
+}
+
+/// Take a message queued by `queue_socket_message` off the socket's count.
+#[cfg(mio_supported)]
+pub(crate) fn socket_message_received(handle: SocketHandle) {
+    if let Some(entry) = get_entry(handle) {
+        let _ = entry.queued_messages.try_update(
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+            |count| count.checked_sub(1),
+        );
+    }
+}
+
+/// Whether a message of `handle` is still queued in some inbox.
+#[cfg(mio_supported)]
+pub(crate) fn has_queued_socket_messages(handle: SocketHandle) -> bool {
+    get_entry(handle).is_some_and(|entry| entry.queued_messages.load(std::sync::atomic::Ordering::Acquire) > 0)
 }
 
 // ── Slab-backed registry ─────────────────────────────────────────────

@@ -70,6 +70,8 @@ pub(crate) fn deliver_fragment(
     // The tuple and its bytes are owned entirely by this fragment.
     let fragment = unsafe { crate::message::MessageFragment::from_owned_heap(heap, term) };
 
+    #[cfg(mio_supported)]
+    let fragment = crate::socket::queue_socket_message(handle, fragment);
     entry.inbox.push(fragment);
     // The worker cancels the receive timer; see nera_rt_send_message.
     if entry.try_wake() {
@@ -840,6 +842,10 @@ unsafe fn apply_socket_options(
                 }
                 if to_owner || matches!(message, crate::socket::tcp::ActiveMessage::Passive) {
                     deliver_fragment(handle, route.owner, message);
+                } else if controlling_pid == self_pid && crate::socket::has_queued_socket_messages(handle) {
+                    // The exposure above drained what was queued; a message
+                    // that still waits arrived since, and this one follows it.
+                    deliver_fragment(handle, self_pid, message);
                 } else {
                     deliver_active_inline(ctx, handle, message);
                 }
