@@ -93,9 +93,11 @@ def main():
                     if l.strip() and not l.startswith(noise) and not l.startswith(" ") and not l.startswith("native: ")]
 
         failed = False
-        if "native: send after shutdown(read): ok" not in native.stdout:
-            print("the native client did not keep its write side after shutdown(read)")
-            failed = True
+        for expected in ("native: send after shutdown(read): ok",
+                         'native: the answer that arrives after the shutdown is read: {ok,<<"late\\n">>}'):
+            if expected not in native.stdout:
+                print(f"the native client did not print: {expected}")
+                failed = True
         if args.keep:
             keep = Path(args.keep)
             keep.mkdir(parents=True, exist_ok=True)

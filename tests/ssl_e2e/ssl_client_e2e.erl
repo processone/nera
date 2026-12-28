@@ -22,14 +22,16 @@ main() ->
     closing(),
     upgrade(),
     tampered_record(),
+    data_after_write_shutdown(),
     suites_and_errors(),
     io:format("ssl_client_e2e ok~n").
 
 port(Name) -> proplists:get_value(Name, get(ports)).
 file(Name) -> filename:join(get(dir), Name).
-%% A line only the native client prints: OTP closes the whole connection on
-%% shutdown(read) and Nera keeps the write side, so the line is checked by
-%% scripts/test-ssl-client.py and left out of the comparison.
+%% A line only the native client prints, for behavior where Nera keeps a half
+%% of the connection open and OTP closes it all (shutdown(read), and records
+%% that arrive after shutdown(write)). scripts/test-ssl-client.py checks these
+%% lines and leaves them out of the comparison.
 native_only(Name, Value) ->
     case os:getenv("SSL_E2E_NATIVE") of
         false -> ok;
@@ -306,15 +308,6 @@ closing() ->
     out("shutdown write", ssl:shutdown(H, write)),
     out("send after shutdown", element(1, ssl:send(H, <<"x">>))),
     ssl:close(H),
-    {ok, W} = connect("good", []),
-    ok = ssl:send(W, <<"echo tail\n">>),
-    %% One byte read proves the server has answered, and the shutdown that follows
-    %% cannot overtake the answer.
-    out("first byte of the answer", ssl:recv(W, 1, 3000)),
-    ok = ssl:shutdown(W, write),
-    out("the rest of the answer is read after the shutdown", ssl:recv(W, 0, 3000)),
-    out("then the end", ssl:recv(W, 0, 3000)),
-    ssl:close(W),
     {ok, Half} = connect("good", []),
     out("shutdown read", ssl:shutdown(Half, read)),
     out("a read after it ends", ssl:recv(Half, 0, 3000)),
@@ -340,10 +333,10 @@ upgrade() ->
     out("upgraded socket", connected),
     ssl:close(S).
 
-%% A relay between the client and the server flips a byte of the next record
-%% the server sends once told to, so the client sees a record that fails to
-%% decrypt: a real TLS alert on an established connection.
-tampered_record() ->
+%% A relay between the client and the BEAM server. It can flip a byte of the
+%% next record the server sends, or hold the server's records back until told,
+%% so a test decides exactly when the client sees them.
+relay() ->
     {ok, L} = gen_tcp:listen(0, [binary, {active, false}, {ip, {127, 0, 0, 1}}]),
     {ok, Port} = inet:port(L),
     GoodPort = port("good"),
@@ -351,12 +344,20 @@ tampered_record() ->
         {ok, Client} = gen_tcp:accept(L),
         {ok, Server} = gen_tcp:connect({127, 0, 0, 1}, GoodPort, [binary, {active, false}]),
         spawn(fun() -> pipe(Client, Server) end),
-        pipe(Server, Client, false)
+        pipe(Server, Client, pass)
     end),
+    {Port, Relay, L}.
+
+tell(Relay, Command) ->
+    Relay ! {Command, self()},
+    receive {relay, Command} -> ok after 3000 -> exit({relay_silent, Command}) end.
+
+%% A record that fails to decrypt is a real TLS alert on an established connection.
+tampered_record() ->
+    {Port, Relay, L} = relay(),
     {ok, S} = ssl:connect("localhost", Port, with_base([{active, false}]), 5000),
     line(S),
-    Relay ! {corrupt, self()},
-    receive corrupting -> ok after 3000 -> exit(relay_silent) end,
+    tell(Relay, corrupt),
     ok = ssl:setopts(S, [{active, true}]),
     ssl:send(S, <<"echo x\n">>),
     Result = receive
@@ -365,7 +366,23 @@ tampered_record() ->
              after 3000 -> timeout
              end,
     out("a record that fails to decrypt is an ssl_error", Result),
-    out("then the connection is closed", receive {ssl_closed, S} -> ssl_closed after 3000 -> timeout end),
+    out("nothing follows the ssl_error", receive {ssl_closed, S} -> ssl_closed after 500 -> nothing end),
+    ssl:close(S),
+    gen_tcp:close(L).
+
+%% The server answers, the relay holds the answer, the client shuts its write
+%% side down, and only then does the answer reach the client.
+data_after_write_shutdown() ->
+    {Port, Relay, L} = relay(),
+    {ok, S} = ssl:connect("localhost", Port, with_base([]), 5000),
+    line(S),
+    tell(Relay, hold),
+    ok = ssl:send(S, <<"echo late\n">>),
+    receive {relay, held} -> ok after 3000 -> exit(nothing_held) end,
+    out("shutdown write", ssl:shutdown(S, write)),
+    Relay ! release,
+    native_only("the answer that arrives after the shutdown is read", ssl:recv(S, 0, 3000)),
+    native_only("then the end", ssl:recv(S, 0, 3000)),
     ssl:close(S),
     gen_tcp:close(L).
 
@@ -375,19 +392,36 @@ pipe(From, To) ->
         {error, _} -> gen_tcp:close(To)
     end.
 
-pipe(From, To, Corrupt) ->
-    receive {corrupt, Pid} -> Pid ! corrupting, pipe(From, To, true) after 0 ->
-        case gen_tcp:recv(From, 0, 50) of
-            {ok, Data} when Corrupt ->
-                Size = byte_size(Data) - 1,
-                <<Head:Size/binary, Last>> = Data,
-                gen_tcp:send(To, <<Head/binary, (Last bxor 255)>>),
-                pipe(From, To, false);
-            {ok, Data} -> gen_tcp:send(To, Data), pipe(From, To, Corrupt);
-            {error, timeout} -> pipe(From, To, Corrupt);
-            {error, _} -> gen_tcp:close(To)
+pipe(From, To, Mode) ->
+    receive
+        {corrupt, Pid} -> Pid ! {relay, corrupt}, pipe(From, To, corrupt);
+        {hold, Pid} -> Pid ! {relay, hold}, pipe(From, To, {hold, Pid, []});
+        release ->
+            case Mode of
+                {hold, _, Held} -> [gen_tcp:send(To, D) || D <- lists:reverse(Held)];
+                _ -> ok
+            end,
+            pipe(From, To, pass)
+    after 0 ->
+        case gen_tcp:recv(From, 0, 20) of
+            {ok, Data} -> pipe(From, To, forward(To, Mode, Data));
+            {error, timeout} -> pipe(From, To, Mode);
+            {error, _} ->
+                case Mode of
+                    {hold, _, Held} -> [gen_tcp:send(To, D) || D <- lists:reverse(Held)];
+                    _ -> ok
+                end,
+                gen_tcp:close(To)
         end
     end.
+
+forward(To, pass, Data) -> gen_tcp:send(To, Data), pass;
+forward(To, corrupt, Data) ->
+    Size = byte_size(Data) - 1,
+    <<Head:Size/binary, Last>> = Data,
+    gen_tcp:send(To, <<Head/binary, (Last bxor 255)>>),
+    pass;
+forward(_, {hold, Pid, Held}, Data) -> Pid ! {relay, held}, {hold, Pid, [Data | Held]}.
 
 suites_and_errors() ->
     out("start", ssl:start()),
