@@ -1,4 +1,4 @@
-"""Compare the approved Cowboy plain-HTTP lifecycle on native Nera and BEAM."""
+"""Compare the Cowboy plain-HTTP lifecycle on native Nera and BEAM."""
 
 import concurrent.futures
 import http.client
@@ -31,6 +31,7 @@ def run(command):
             response = client.getresponse()
             body = response.read()
             assert (response.status, body) == (200, b"Hello from Nera\n"), (i, response.status, body)
+            assert client.sock is not None, ("connection closed", i)
             if i == 0:
                 first = client.sock
             assert client.sock is first, ("connection changed", i)
@@ -40,6 +41,7 @@ def run(command):
         response = client.getresponse()
         response.read()
         assert response.status == 404
+        assert client.sock is not None and client.sock is first, "connection closed after 404"
         print("unknown path: 404", flush=True)
 
         barrier = threading.Barrier(20)
@@ -53,6 +55,7 @@ def run(command):
                 response = connection.getresponse()
                 body = response.read()
                 assert (response.status, body) == (200, b"Hello from Nera\n"), (i, response.status, body)
+                assert connection.sock is not None, ("concurrent connection closed", i)
                 return connection
             except BaseException:
                 connection.close()

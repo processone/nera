@@ -27,8 +27,9 @@ Both engines must return the exact 200 body for 100 sequential requests on one
 connection, return 404 for an unknown path, serve 20 simultaneous connected
 clients, and return `ok` from `cowboy:stop_listener/1`. All 21 established
 keep-alive connections must reach EOF and new connections must be refused after
-stop. The script compares the two sets of result lines. The fixture explicitly
-halts each VM after those checks; it does not measure application shutdown.
+stop. The same assertions run independently on each engine. The fixture
+explicitly halts each VM after those checks; it does not measure application
+shutdown.
 
 This is not a full Cowboy or Ranch suite, a TLS, HTTP/2 or WebSocket test, a
 load or resilience test, or a qualification of other platforms. See the

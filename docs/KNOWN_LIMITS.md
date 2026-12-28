@@ -37,17 +37,14 @@ See [RELEASE.md](RELEASE.md).
 See [COMPATIBILITY.md](../COMPATIBILITY.md) for each result with its version,
 platform and scope.
 
-- **Cowboy (HTTP server): does not run.** Cowboy 2.20.0 with Ranch 1.8.1 and
-  Cowlib 2.21.0 lowers all 68 modules, but `nera check` still reports about 70
-  OTP functions that Nera does not implement:
-  - about 30 needed for plain HTTP: OTP behaviours, sockets and a few small
-    functions;
-  - about 20 optional: static files and tracing;
-  - about 18 for TLS: the whole `ssl` module.
-
-  A native "hello world" server links but never opens a socket. A working
-  plain-HTTP Cowboy service gates the public announcement, not experimental
-  releases. Cowboy with TLS is further out.
+- **Cowboy (HTTP server): scoped plain-HTTP hello tested.** Cowboy 2.23.0,
+  Ranch 2.5.0 and Cowlib 2.24.0 start, serve the tested requests and stop the
+  listener on macOS arm64, matching BEAM. This uses deferred undefined calls;
+  broader HTTP/1.1 behavior, TLS, HTTP/2, full upstream coverage and other
+  platforms remain unverified. See the
+  [scoped result](../COMPATIBILITY.md#cowboy-plain-http-hello--2026-12-28).
+  A working plain-HTTP Cowboy service gates the public announcement, not
+  experimental releases. Cowboy with TLS is further out.
 - **Cowlib:** 2.22.0 builds and runs natively. `nera check` reports no errors
   and the [`examples/cowlib_demo`](../examples/cowlib_demo) project makes 85
   calls across all 25 modules without an exception. Small map literals now

@@ -19,7 +19,7 @@ cp -R "$fixture/src" "$fixture/nera.toml" "$work/"
 cd "$work"
 "$nera" build --src src --deps-dir deps -o cowboy_hello
 printf 'Native executable: %s bytes\n' "$(wc -c < cowboy_hello | tr -d ' ')"
-python3 "$fixture/compare.py" ./cowboy_hello | tee native.log
+python3 "$fixture/compare.py" ./cowboy_hello
 
 export ERL_LIBS="$work/deps"
 for name in cowlib ranch cowboy; do
@@ -27,9 +27,4 @@ for name in cowlib ranch cowboy; do
     cp "$work/deps/$name/ebin/$name.app" "$work/beam/"
 done
 erlc -o "$work/beam" src/*.erl
-python3 "$fixture/compare.py" erl +S 4 -noshell -pa "$work/beam" -eval 'hello:start().' | tee beam.log
-grep -E '^(100 sequential|unknown path|20 concurrent|stop returned)' native.log > native-results.log
-grep -E '^(100 sequential|unknown path|20 concurrent|stop returned)' beam.log > beam-results.log
-test "$(wc -l < native-results.log | tr -d ' ')" = 4
-test "$(wc -l < beam-results.log | tr -d ' ')" = 4
-diff -u beam-results.log native-results.log
+python3 "$fixture/compare.py" erl +S 4 -noshell -pa "$work/beam" -eval 'hello:start().'
