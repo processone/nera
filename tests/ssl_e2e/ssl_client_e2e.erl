@@ -1,0 +1,256 @@
+%% The ssl client against a BEAM ssl server (tests/ssl_e2e/server.escript) and
+%% the local test CA in tests/ssl_fixtures. scripts/test-ssl-client.py starts
+%% the server, runs this module natively and on BEAM, and requires the same
+%% lines from both. Every line is "Name: Result" with the parts that depend on
+%% the run (ports, cipher choice, texts) taken out.
+-module(ssl_client_e2e).
+-export([main/0]).
+
+main() ->
+    {ok, Ports} = file:read_file(os:getenv("SSL_E2E_PORTS")),
+    Dir = os:getenv("SSL_E2E_DIR"),
+    put(ports, [{binary_to_list(N), binary_to_integer(P)}
+                || L <- binary:split(Ports, <<"\n">>, [global]),
+                   [N, P] <- [binary:split(L, <<" ">>)]]),
+    put(dir, Dir),
+    handshake_and_alpn(),
+    certificate_checks(),
+    versions_and_client_certificates(),
+    receiving(),
+    active_modes(),
+    closing(),
+    upgrade(),
+    suites_and_errors(),
+    io:format("ssl_client_e2e ok~n").
+
+port(Name) -> proplists:get_value(Name, get(ports)).
+file(Name) -> filename:join(get(dir), Name).
+%% One line per result, with maps as sorted lists: OTP orders atom-key maps
+%% differently from Nera when it prints them.
+out(Name, Value) -> io:format("~s: ~1000p~n", [Name, plain(Value)]).
+
+plain(Map) when is_map(Map) -> {map, lists:sort([{plain(K), plain(V)} || {K, V} <- maps:to_list(Map)])};
+plain(List) when is_list(List) -> [plain(E) || E <- List];
+plain(Tuple) when is_tuple(Tuple) -> list_to_tuple([plain(E) || E <- tuple_to_list(Tuple)]);
+plain(Other) -> Other.
+
+base() -> [binary, {active, false}, {verify, verify_peer}, {cacertfile, file("ca.pem")}].
+
+%% An option the caller names replaces the base one: OTP and Nera agree on that,
+%% and not on which of two copies of an option wins.
+with_base(Extra) ->
+    Keys = [key(E) || E <- Extra],
+    Extra ++ [O || O <- base(), not lists:member(key(O), Keys)].
+
+key({Name, _}) -> Name;
+key(binary) -> mode;
+key(list) -> mode.
+
+connect(Name, Extra) -> ssl:connect("localhost", port(Name), with_base(Extra), 5000).
+
+%% A tls_alert keeps its alert name and loses the text, which names a source line.
+shape({error, {tls_alert, {Alert, _}}}) -> {error, {tls_alert, Alert}};
+shape({ok, {sslsocket, _, _}}) -> connected;
+shape({ok, S}) when is_tuple(S) -> connected;
+shape(Other) -> Other.
+
+line(S) ->
+    ok = ssl:send(S, <<"echo ", "x", "\n">>),
+    {ok, <<"x\n">>} = ssl:recv(S, 0, 3000).
+
+server_cert() ->
+    {ok, Pem} = file:read_file(file("server.pem")),
+    [{'Certificate', Der, not_encrypted}] = public_key:pem_decode(Pem),
+    Der.
+
+handshake_and_alpn() ->
+    {ok, S} = connect("good", [{alpn_advertised_protocols, [<<"h2">>, <<"http/1.1">>]}]),
+    out("alpn negotiated", ssl:negotiated_protocol(S)),
+    line(S),
+    out("peercert is the server certificate", ssl:peercert(S) =:= {ok, server_cert()}),
+    {ok, Info} = ssl:connection_information(S),
+    out("protocol", proplists:get_value(protocol, Info)),
+    out("cipher suite is a map", is_map(proplists:get_value(selected_cipher_suite, Info))),
+    out("information for two keys", [K || {K, _} <- element(2, ssl:connection_information(S, [protocol, selected_cipher_suite]))]),
+    ok = ssl:send(S, <<"sni\n">>),
+    out("server saw sni", ssl:recv(S, 10, 3000)),
+    ok = ssl:send(S, <<"alpn\n">>),
+    out("server saw alpn", ssl:recv(S, 3, 3000)),
+    out("peername port is the server's", element(2, element(2, ssl:peername(S))) =:= port("good")),
+    out("sockname is local", element(1, element(2, ssl:sockname(S)))),
+    ok = ssl:close(S),
+    {ok, N} = connect("noalpn", [{alpn_advertised_protocols, [<<"h2">>]}]),
+    out("no alpn offered by the server", ssl:negotiated_protocol(N)),
+    ssl:close(N),
+    {ok, I} = ssl:connect("127.0.0.1", port("good"), base(), 5000),
+    out("an ip address is checked against the certificate's ip names", connected),
+    ssl:close(I),
+    {ok, C} = ssl:connect("127.0.0.1", port("good"), with_base([{server_name_indication, "localhost"}]), 5000),
+    ok = ssl:send(C, <<"sni\n">>),
+    out("sni chosen by the caller", ssl:recv(C, 10, 3000)),
+    ssl:close(C),
+    {ok, D} = ssl:connect("localhost", port("good"), with_base([{server_name_indication, disable}]), 5000),
+    ok = ssl:send(D, <<"sni\n">>),
+    out("sni disabled", ssl:recv(D, 5, 3000)),
+    ssl:close(D),
+    {ok, Z} = connect("good", [{customize_hostname_check, [{match_fun, public_key:pkix_verify_hostname_match_fun(https)}]}]),
+    out("customize_hostname_check accepted", true),
+    ssl:close(Z).
+
+certificate_checks() ->
+    out("unknown ca", shape(connect("untrusted", []))),
+    out("wrong hostname", shape(connect("wrongname", []))),
+    out("verify_none unknown ca", shape(connect("untrusted", [{verify, verify_none}]))),
+    out("verify_none wrong hostname", shape(connect("wrongname", [{verify, verify_none}]))),
+    out("verify_peer without anchors",
+        ssl:connect("localhost", port("good"), [binary, {active, false}, {verify, verify_peer}], 5000)),
+    {ok, Pem} = file:read_file(file("ca.pem")),
+    Cacerts = [Der || {'Certificate', Der, not_encrypted} <- public_key:pem_decode(Pem)],
+    {ok, S} = ssl:connect("localhost", port("good"), [binary, {active, false}, {verify, verify_peer}, {cacerts, Cacerts}], 5000),
+    out("cacerts as a list of DER", connected),
+    ssl:close(S),
+    out("bad verify value", ssl:connect("localhost", port("good"), [{verify, foo}, binary], 5000)),
+    out("missing cacertfile", element(1, element(2, ssl:connect("localhost", port("good"),
+        [binary, {verify, verify_peer}, {cacertfile, file("nothing.pem")}], 5000)))),
+    out("nothing listening", element(1, ssl:connect("localhost", 1, base(), 2000))).
+
+versions_and_client_certificates() ->
+    {ok, S} = connect("tls12", []),
+    {ok, Info} = ssl:connection_information(S),
+    out("tls 1.2 server", proplists:get_value(protocol, Info)),
+    line(S),
+    ssl:close(S),
+    out("tls 1.3 only against a tls 1.2 server", shape(connect("tls12", [{versions, ['tlsv1.3']}]))),
+    {ok, T} = connect("good", [{versions, ['tlsv1.2']}]),
+    out("client limited to tls 1.2", proplists:get_value(protocol, element(2, ssl:connection_information(T)))),
+    ssl:close(T),
+    out("client certificate required and missing", shape(connect("mtls", []))),
+    {ok, M} = connect("mtls", [{certfile, file("client.pem")}, {keyfile, file("client_key.pem")}]),
+    ok = ssl:send(M, <<"peer\n">>),
+    out("client certificate sent", ssl:recv(M, 0, 3000)),
+    ssl:close(M).
+
+receiving() ->
+    {ok, S} = connect("good", []),
+    ok = ssl:send(S, <<"echo abcdefghij\n">>),
+    out("recv exactly 4", ssl:recv(S, 4, 3000)),
+    out("recv exactly 4 again", ssl:recv(S, 4, 3000)),
+    out("recv the rest", ssl:recv(S, 0, 3000)),
+    out("recv times out", ssl:recv(S, 1, 200)),
+    ok = ssl:send(S, <<"big 100000\n">>),
+    {ok, Big} = ssl:recv(S, 100000, 5000),
+    out("big recv size", byte_size(Big)),
+    ok = ssl:send(S, [<<"ec">>, "ho ", [<<"io">>, $l], <<"ist\n">>]),
+    out("iolist send", ssl:recv(S, 0, 3000)),
+    ok = ssl:setopts(S, [{active, true}]),
+    out("recv while active", ssl:recv(S, 0, 100)),
+    ssl:close(S),
+    {ok, L} = connect("good", [list]),
+    ok = ssl:send(L, <<"echo list\n">>),
+    out("list mode", ssl:recv(L, 0, 3000)),
+    ok = ssl:setopts(L, [{packet, line}, binary]),
+    ok = ssl:send(L, <<"echo one\n">>),
+    out("line packet", ssl:recv(L, 0, 3000)),
+    out("getopts", lists:sort(element(2, ssl:getopts(L, [active, packet, mode])))),
+    ssl:close(L).
+
+collect(S, Acc) ->
+    receive
+        {ssl, S, Data} -> collect(S, [Data | Acc]);
+        {ssl_closed, S} -> lists:reverse([ssl_closed | Acc]);
+        {ssl_passive, S} -> lists:reverse([ssl_passive | Acc]);
+        {ssl_error, S, _} -> lists:reverse([ssl_error | Acc])
+    after 700 -> lists:reverse(Acc)
+    end.
+
+active_modes() ->
+    {ok, S} = connect("good", [{active, once}]),
+    ok = ssl:send(S, <<"burst 3\n">>),
+    D1 = receive {ssl, S, D} -> D after 3000 -> timeout end,
+    out("once delivers a message", is_binary(D1)),
+    out("once delivers only one", collect(S, [])),
+    ok = ssl:setopts(S, [{active, once}]),
+    D2 = receive {ssl, S, E} -> E after 3000 -> timeout end,
+    out("once again delivers a message", is_binary(D2)),
+    ok = ssl:setopts(S, [{active, true}]),
+    Rest = collect(S, []),
+    out("true delivers the rest, in order", iolist_to_binary([D1, D2 | Rest])),
+    ok = ssl:send(S, <<"burst 3\n">>),
+    out("true delivers all", iolist_to_binary(collect(S, []))),
+    ok = ssl:setopts(S, [{active, false}]),
+    out("getopts active", ssl:getopts(S, [active])),
+    ssl:close(S),
+    {ok, N} = connect("good", [{active, false}]),
+    ok = ssl:send(N, <<"burst 3\n">>),
+    ok = ssl:setopts(N, [{active, 2}]),
+    out("active 2 delivers two then passive", collect(N, [])),
+    out("passive after the count", ssl:getopts(N, [active])),
+    out("the third stays for recv", ssl:recv(N, 0, 3000)),
+    ssl:close(N),
+    {ok, O} = connect("good", [{active, false}]),
+    Self = self(),
+    Other = spawn(fun() -> receive {go, Sock} -> Self ! {other, collect(Sock, [])} end end),
+    ok = ssl:controlling_process(O, Other),
+    ok = ssl:setopts(O, [{active, true}]),
+    ok = ssl:send(O, <<"burst 2\n">>),
+    Other ! {go, O},
+    out("the new owner gets the messages", receive {other, Got} -> Got after 3000 -> timeout end),
+    out("the old owner gets none", collect(O, [])),
+    ssl:close(O).
+
+closing() ->
+    {ok, S} = connect("good", [{active, true}]),
+    ok = ssl:send(S, <<"close\n">>),
+    out("server closes while active", collect(S, [])),
+    out("send after close", ssl:send(S, <<"x">>)),
+    ssl:close(S),
+    {ok, P} = connect("good", []),
+    ok = ssl:send(P, <<"close\n">>),
+    out("passive reads the last data", ssl:recv(P, 0, 3000)),
+    out("then closed", ssl:recv(P, 0, 3000)),
+    out("close again", ssl:close(P)),
+    {ok, H} = connect("good", []),
+    ok = ssl:send(H, <<"waiteof\n">>),
+    out("shutdown write", ssl:shutdown(H, write)),
+    out("send after shutdown", element(1, ssl:send(H, <<"x">>))),
+    ssl:close(H),
+    {ok, A} = connect("good", []),
+    ok = ssl:send(A, <<"closeabort\n">>),
+    out("peer drops the connection", ssl:recv(A, 0, 3000)),
+    ssl:close(A),
+    {ok, B} = connect("good", [{active, true}]),
+    ok = ssl:send(B, <<"closeabort\n">>),
+    out("peer drops while active", collect(B, [])),
+    ssl:close(B),
+    {ok, G} = connect("good", []),
+    out("getstat counts bytes", [K || {K, _} <- element(2, ssl:getstat(G, [recv_oct, send_oct]))]),
+    out("getstat/1 has recv_oct", lists:keymember(recv_oct, 1, element(2, ssl:getstat(G)))),
+    ssl:close(G).
+
+upgrade() ->
+    {ok, Tcp} = gen_tcp:connect("localhost", port("good"), [binary, {active, false}], 5000),
+    {ok, S} = ssl:connect(Tcp, [{server_name_indication, "localhost"} | base()], 5000),
+    line(S),
+    out("upgraded socket", connected),
+    ssl:close(S).
+
+suites_and_errors() ->
+    out("start", ssl:start()),
+    out("supported versions", proplists:get_value(supported, ssl:versions())),
+    Suites13 = ssl:cipher_suites(exclusive, 'tlsv1.3'),
+    out("tls 1.3 exclusive suites have AES-256-GCM",
+        lists:member(#{key_exchange => any, cipher => aes_256_gcm, mac => aead, prf => sha384}, Suites13)),
+    out("every suite is a map", lists:all(fun is_map/1, ssl:cipher_suites(default, 'tlsv1.2'))),
+    Ecdhe = ssl:str_to_suite("ECDHE-RSA-AES128-GCM-SHA256"),
+    out("str_to_suite", Ecdhe),
+    out("str_to_suite unknown", ssl:str_to_suite("NOPE")),
+    out("filter keeps matching", ssl:filter_cipher_suites([Ecdhe | Suites13],
+        [{key_exchange, fun(any) -> true; (_) -> false end}]) =:= Suites13),
+    out("format_error closed", ssl:format_error(closed)),
+    out("format_error options", ssl:format_error({options, {verify, foo}})),
+    out("format_error timeout", ssl:format_error(timeout)),
+    Ecdsa = ssl:str_to_suite("ECDHE-ECDSA-AES128-GCM-SHA256"),
+    {ok, S} = connect("good", [{ciphers, [Ecdsa]}, {versions, ['tlsv1.2']}]),
+    {ok, Info} = ssl:connection_information(S),
+    out("ciphers option restricts the suite", proplists:get_value(selected_cipher_suite, Info)),
+    ssl:close(S).

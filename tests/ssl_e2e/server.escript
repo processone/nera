@@ -1,0 +1,113 @@
+#!/usr/bin/env escript
+%% The BEAM ssl server the Nera ssl client tests talk to. It listens on several
+%% ports, each with its own certificate or policy, writes "name port" lines to
+%% the file given as the first argument, logs what it sees to standard output
+%% and runs until its standard input closes.
+%%
+%% Each connection reads command lines:
+%%   echo TEXT     answers TEXT and a newline
+%%   burst N       sends N separate records "m1\n" .. "mN\n"
+%%   sni           answers the server name the client sent
+%%   big N         sends N bytes
+%%   close         answers "bye\n" and closes
+%%   closeabort    closes the TCP socket with no close_notify
+%%   waiteof       answers "eof\n" once the client's close_notify arrives
+main([PortsFile, Dir]) ->
+    {ok, _} = application:ensure_all_started(ssl),
+    F = fun(Name) -> filename:join(Dir, Name) end,
+    Common = [{reuseaddr, true}, binary, {active, false}, {ip, {127, 0, 0, 1}}],
+    Leaf = fun(Cert) -> [{certfile, F(Cert ++ ".pem")}, {keyfile, F(Cert ++ "_key.pem")}] end,
+    Alpn = [{alpn_preferred_protocols, [<<"h2">>, <<"http/1.1">>]}],
+    Listeners = [
+        {"good", Leaf("server") ++ Alpn},
+        {"noalpn", Leaf("server")},
+        {"wrongname", Leaf("wrongname")},
+        {"untrusted", Leaf("untrusted")},
+        {"tls12", Leaf("server") ++ [{versions, ['tlsv1.2']}]},
+        {"mtls", Leaf("server") ++ [{verify, verify_peer}, {fail_if_no_peer_cert, true},
+                                    {cacertfile, F("ca.pem")}]}],
+    Lines = [begin
+                 {ok, L} = ssl:listen(0, Common ++ Opts),
+                 {ok, {_, Port}} = ssl:sockname(L),
+                 spawn(fun() -> accept_loop(Name, L) end),
+                 io_lib:format("~s ~p~n", [Name, Port])
+             end || {Name, Opts} <- Listeners],
+    ok = file:write_file(PortsFile, Lines),
+    io:format("ready~n"),
+    wait_stdin().
+
+wait_stdin() ->
+    case io:get_line("") of
+        eof -> ok;
+        _ -> wait_stdin()
+    end.
+
+%% The process that serves a connection owns the socket: when it dies the
+%% connection goes with it.
+accept_loop(Name, L) ->
+    case ssl:transport_accept(L) of
+        {ok, T} ->
+            spawn(fun() -> serve(Name, T) end),
+            accept_loop(Name, L);
+        _ -> ok
+    end.
+
+serve(Name, T) ->
+    case ssl:handshake(T, 10000) of
+        {ok, S} ->
+            ok = ssl:controlling_process(S, self()),
+            log("~s handshake ok", [Name]),
+            lines(Name, S, <<>>);
+        {error, Reason} ->
+            log("~s handshake failed ~p", [Name, element(1, Reason)])
+    end.
+
+lines(Name, S, Acc) ->
+    case ssl:recv(S, 0) of
+        {ok, Data} -> handle(Name, S, <<Acc/binary, Data/binary>>);
+        {error, closed} ->
+            log("~s eof", [Name]),
+            ssl:close(S);
+        {error, Reason} ->
+            log("~s recv error ~p", [Name, Reason])
+    end.
+
+handle(Name, S, Acc) ->
+    case binary:split(Acc, <<"\n">>) of
+        [Line, Rest] ->
+            case command(Name, S, binary:split(Line, <<" ">>)) of
+                continue -> handle(Name, S, Rest);
+                stop -> ok
+            end;
+        [_] -> lines(Name, S, Acc)
+    end.
+
+command(_, S, [<<"echo">>, Text]) -> ssl:send(S, [Text, "\n"]), continue;
+command(_, S, [<<"burst">>, N]) ->
+    lists:foreach(fun(I) -> ssl:send(S, ["m", integer_to_list(I), "\n"]), timer:sleep(100) end,
+                  lists:seq(1, binary_to_integer(N))),
+    continue;
+command(_, S, [<<"sni">>]) ->
+    {ok, Info} = ssl:connection_information(S, [sni_hostname]),
+    Name = case Info of [{sni_hostname, H}] -> H; _ -> "none" end,
+    ssl:send(S, [Name, "\n"]), continue;
+command(_, S, [<<"alpn">>]) ->
+    Proto = case ssl:negotiated_protocol(S) of {ok, P} -> P; _ -> <<"none">> end,
+    ssl:send(S, [Proto, "\n"]), continue;
+command(_, S, [<<"peer">>]) ->
+    Reply = case ssl:peercert(S) of {ok, _} -> <<"cert\n">>; _ -> <<"nocert\n">> end,
+    ssl:send(S, Reply), continue;
+command(_, S, [<<"big">>, N]) -> ssl:send(S, binary:copy(<<"x">>, binary_to_integer(N))), continue;
+command(Name, S, [<<"close">>]) -> ssl:send(S, <<"bye\n">>), timer:sleep(50), ssl:close(S), log("~s closed", [Name]), stop;
+command(Name, _S, [<<"closeabort">>]) ->
+    %% The owner dies: the connection's TCP socket closes with no close_notify.
+    log("~s abort", [Name]),
+    exit(kill);
+command(Name, S, [<<"waiteof">>]) ->
+    case ssl:recv(S, 0, 5000) of
+        {error, closed} -> log("~s waiteof-eof", [Name]), stop;
+        Other -> log("~s waiteof got ~p", [Name, Other]), stop
+    end;
+command(_, S, _) -> ssl:send(S, <<"?\n">>), continue.
+
+log(Fmt, Args) -> io:format("~s~n", [lists:flatten(io_lib:format(Fmt, Args))]).

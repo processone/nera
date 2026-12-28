@@ -43,7 +43,7 @@ platform and scope.
   - about 30 needed for plain HTTP: OTP behaviours, sockets and a few small
     functions;
   - about 20 optional: static files and tracing;
-  - about 18 for TLS: the whole `ssl` module.
+  - about 18 for TLS: the `ssl` server calls (the client is in).
 
   A native "hello world" server links but never opens a socket. A working
   plain-HTTP Cowboy service gates the public announcement, not experimental
@@ -130,10 +130,43 @@ platform and scope.
   macOS the `public_key` application value `security_program` replaces
   `/usr/bin/security`, which tests use as a stand-in. The CMS, CMP and CRMF ASN.1
   modules are not bundled.
-- **`ssl` / TLS:** not implemented. `ssl`, `public_key` and `asn1` count as
-  started applications, as `crypto` does, so `application:ensure_all_started/1`
-  passes for libraries such as Ranch that list `ssl`; calling the `ssl` module
-  fails until tier E lands.
+- **`ssl` (client only):** `connect/2,3,4`, `send/2`, `recv/2,3`, `setopts/2`,
+  `getopts/2`, `close/1,2`, `shutdown/2`, `controlling_process/2`, `peername/1`,
+  `sockname/1`, `peercert/1`, `negotiated_protocol/1`,
+  `connection_information/1,2`, `getstat/1,2`, `versions/0`, `cipher_suites/2,3`,
+  `filter_cipher_suites/2`, `str_to_suite/1`, `suite_to_str/1`,
+  `suite_to_openssl_str/1`, `format_error/1` and `start/0,1` and `stop/0` run on
+  rustls with aws-lc-rs. `listen/2`, `transport_accept/1,2`, `handshake/1,2,3`,
+  `handshake_continue/2,3` and `handshake_cancel/1` (the server) are not
+  provided. Differences from OTP:
+  - Only TLS 1.2 and TLS 1.3 are offered, with the nine ECDHE and TLS 1.3 AEAD
+    suites `cipher_suites(all, 'tlsv1.3')` lists. No RSA key exchange, DHE,
+    CCM, SRP, PSK or CBC suites; no renegotiation, no session tickets stored
+    between connections, no OCSP or CRL checks, no `{password, _}` for an
+    encrypted key file, no `{keep_secret, _}`.
+  - Certificates are checked by rustls' webpki: a certificate needs a subject
+    alternative name and the server-auth key usage, a CA certificate cannot be
+    the server's own certificate, and the common name is never used for the
+    host check. The `customize_hostname_check` option is accepted, and its
+    `match_fun` is not called: the standard HTTPS host name rules apply. A
+    `verify_fun`, `partial_chain`, `depth` and the other options listed in
+    `ssl.erl` are accepted and have no effect.
+  - A TLS error reaches the caller as `{tls_alert, {Alert, Text}}` with OTP's
+    alert names; the text names no OTP source line. A host given as an IP
+    address sends no SNI, where OTP sends the address; the certificate is
+    still checked against the address. With `{server_name_indication, disable}`
+    or a connected socket and no host the name is not checked, as in OTP.
+  - Active messages carry what rustls hands over at once: records that arrive
+    together can come as one `{ssl, Socket, Data}`, where OTP sends one message
+    per record. The bytes and their order are the same.
+  - `connection_information/1` reports `protocol`, `session_resumption`,
+    `selected_cipher_suite` and `server_name_indication`.
+  - `{packet, _}` for `ssl` sockets takes `raw`, `0`, `1`, `2`, `4`, `line` and
+    the HTTP types.
+  - A connection is one process that owns the TCP socket. A `send/2` to a peer
+    that has stopped reading blocks that process, so the connection stops
+    reading until the send completes.
+  - `ssl`, `public_key` and `asn1` still count as started applications.
 - **Distributed Erlang** (`net_kernel`, `node/0`, remote spawn, `rpc`): not
   implemented. Nera runs single-node programs.
 - **Hot code upgrade and code loading:** not supported. Every module is linked
