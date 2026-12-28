@@ -401,7 +401,7 @@ fn overlapped(
             match unsafe { WaitForSingleObject(event, wait_ms) } {
                 WAIT_OBJECT_0 => break None,
                 WAIT_TIMEOUT if deadline.is_some_and(|at| Instant::now() >= at) => {
-                    break Some(io::ErrorKind::TimedOut.into());
+                    break Some(tcp::deadline_passed());
                 }
                 WAIT_TIMEOUT => continue,
                 _ => break Some(io::Error::last_os_error()),

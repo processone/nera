@@ -275,10 +275,11 @@ pub(crate) enum WritePath {
     Blocking { deadline: Option<Instant> },
 }
 
-/// The error a writer returns when the send's own deadline passes. It has no
-/// OS code, which keeps it apart from a kernel `ETIMEDOUT` on a dead peer.
+/// The error a blocking reader or writer returns when its own deadline
+/// passes. It has no OS code, which keeps a send's apart from a kernel
+/// `ETIMEDOUT` on a dead peer.
 #[cfg(windows)]
-pub(crate) fn send_deadline_passed() -> io::Error {
+pub(crate) fn deadline_passed() -> io::Error {
     ErrorKind::TimedOut.into()
 }
 
