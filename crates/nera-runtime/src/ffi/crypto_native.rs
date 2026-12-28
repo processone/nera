@@ -18,6 +18,9 @@ use aws_lc_rs::hmac;
 use aws_lc_rs::iv::FixedLength;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{
+    OaepAlgorithm, OaepPrivateDecryptingKey, OaepPublicEncryptingKey, Pkcs1PrivateDecryptingKey,
+    Pkcs1PublicEncryptingKey, PrivateDecryptingKey, PublicEncryptingKey, OAEP_SHA1_MGF1SHA1,
+    OAEP_SHA256_MGF1SHA256, OAEP_SHA384_MGF1SHA384, OAEP_SHA512_MGF1SHA512,
     KeyPair as RsaKeyPair, KeyPairComponents, KeySize, PublicKeyComponents, RsaParameters,
     RsaPssSaltLength, RsaSignaturePadding,
 };
@@ -131,6 +134,8 @@ fn dispatch(op: &str, a: &[Arg]) -> Result<Out, Out> {
         "rsa_sign" => Bin(rsa_sign(a)?),
         "rsa_verify" => Bool(rsa_verify(a)?),
         "rsa_generate" => rsa_generate(int(a, 0)?, bin(a, 1)?)?,
+        "rsa_encrypt" => Bin(rsa_encrypt(a)?),
+        "rsa_decrypt" => Bin(rsa_decrypt(a)?),
         _ => return Err(Fail("Unknown operation")),
     })
 }
@@ -655,6 +660,117 @@ fn rsa_verify(a: &[Arg]) -> Result<bool, Out> {
     };
     let length = if padding == RsaSignaturePadding::PSS { salt_length(salt)? } else { RsaPssSaltLength::Digest };
     Ok(check(&base.copy_with_pss_salt_length(length)))
+}
+
+fn oaep_algorithm(md: &str) -> Result<&'static OaepAlgorithm, Out> {
+    match md {
+        "sha" => Ok(&OAEP_SHA1_MGF1SHA1),
+        "sha256" => Ok(&OAEP_SHA256_MGF1SHA256),
+        "sha384" => Ok(&OAEP_SHA384_MGF1SHA384),
+        "sha512" => Ok(&OAEP_SHA512_MGF1SHA512),
+        _ => Err(Fail("Bad digest type")),
+    }
+}
+
+/// One DER element with a definite length.
+fn der_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    let len = content.len();
+    if len < 0x80 {
+        out.push(len as u8);
+    } else {
+        let bytes: Vec<u8> = len.to_be_bytes().iter().copied().skip_while(|b| *b == 0).collect();
+        out.push(0x80 | bytes.len() as u8);
+        out.extend(bytes);
+    }
+    out.extend_from_slice(content);
+    out
+}
+
+/// A DER INTEGER holding a non-negative big-endian number.
+fn der_uint(bytes: &[u8]) -> Vec<u8> {
+    let bytes = trim_zeros(bytes);
+    let mut content = Vec::with_capacity(bytes.len() + 1);
+    if bytes.first().is_none_or(|b| b & 0x80 != 0) {
+        content.push(0);
+    }
+    content.extend_from_slice(bytes);
+    der_tlv(2, &content)
+}
+
+/// The X.509 SubjectPublicKeyInfo of an RSA key, the form `PublicEncryptingKey` reads.
+fn rsa_spki(e: &[u8], n: &[u8]) -> Vec<u8> {
+    let mut key = der_uint(n);
+    key.extend(der_uint(e));
+    let key = der_tlv(0x30, &key);
+    let mut bits = vec![0];
+    bits.extend(key);
+    let mut info = der_tlv(0x30, &[0x06, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0]);
+    info.extend(der_tlv(3, &bits));
+    der_tlv(0x30, &info)
+}
+
+/// RSAES-PKCS1-v1_5 or RSAES-OAEP encryption with the public key (e, n).
+/// Arguments: padding (`pkcs1` or `oaep`), digest, label, e, n, plaintext.
+fn rsa_encrypt(a: &[Arg]) -> Result<Vec<u8>, Out> {
+    let (padding, md, label) = (atom(a, 0)?, atom(a, 1)?, bin(a, 2)?);
+    let key = PublicEncryptingKey::from_der(&rsa_spki(bin(a, 3)?, bin(a, 4)?))
+        .map_err(|_| Fail("Couldn't get RSA public key"))?;
+    let data = bin(a, 5)?;
+    let mut out = vec![0u8; key.key_size_bytes()];
+    let len = match padding {
+        "pkcs1" => Pkcs1PublicEncryptingKey::new(key)
+            .and_then(|k| k.encrypt(data, &mut out).map(|c| c.len())),
+        "oaep" => {
+            let algorithm = oaep_algorithm(md)?;
+            OaepPublicEncryptingKey::new(key).and_then(|k| {
+                k.encrypt(algorithm, data, &mut out, (!label.is_empty()).then_some(label))
+                    .map(|c| c.len())
+            })
+        }
+        _ => return Err(Fail("Bad padding")),
+    }
+    .map_err(|_| Fail("Cipher operation failed"))?;
+    out.truncate(len);
+    Ok(out)
+}
+
+/// The inverse of [`rsa_encrypt`]; the key is OTP's `[E, N, D, P, Q, DP, DQ, QInv]`
+/// after the label.
+fn rsa_decrypt(a: &[Arg]) -> Result<Vec<u8>, Out> {
+    let (padding, md, label) = (atom(a, 0)?, atom(a, 1)?, bin(a, 2)?);
+    let comp = |i: usize| bin(a, 3 + i);
+    let pair = RsaKeyPair::from_components(&KeyPairComponents {
+        public_key: PublicKeyComponents { n: trim_zeros(comp(1)?), e: trim_zeros(comp(0)?) },
+        d: comp(2)?,
+        p: comp(3)?,
+        q: comp(4)?,
+        dP: comp(5)?,
+        dQ: comp(6)?,
+        qInv: comp(7)?,
+    })
+    .map_err(|_| Fail("Couldn't get RSA private key"))?;
+    let der = AsDer::<aws_lc_rs::encoding::Pkcs8V1Der>::as_der(&pair)
+        .map_err(|_| Fail("Couldn't get RSA private key"))?;
+    let key = PrivateDecryptingKey::from_pkcs8(der.as_ref())
+        .map_err(|_| Fail("Couldn't get RSA private key"))?;
+    let cipher = bin(a, 11)?;
+    let mut out = vec![0u8; key.key_size_bytes()];
+    let len = match padding {
+        "pkcs1" => Pkcs1PrivateDecryptingKey::new(key)
+            .and_then(|k| k.decrypt(cipher, &mut out).map(|p| p.len())),
+        "oaep" => {
+            let algorithm = oaep_algorithm(md)?;
+            OaepPrivateDecryptingKey::new(key).and_then(|k| {
+                k.decrypt(algorithm, cipher, &mut out, (!label.is_empty()).then_some(label))
+                    .map(|p| p.len())
+            })
+        }
+        _ => return Err(Fail("Bad padding")),
+    }
+    .map_err(|_| Fail("Cipher operation failed"))?;
+    out.truncate(len);
+    Ok(out)
 }
 
 /// RSA key generation: aws-lc-rs makes 2048, 3072 and 4096-bit keys with the

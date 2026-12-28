@@ -822,26 +822,20 @@ impl<'src> Formatter<'src> {
                 });
                 self.hanging_container_with_comments("#{", items, "}", span.end)
             }
-            Pattern::Record { record_name, fields, .. } => {
-                let field_docs: Vec<Doc> = fields
+            Pattern::Record { record_name, fields, span, .. } => {
+                let items = fields
                     .iter()
                     .map(|f| {
-                        concat(
-                            self.format_record_field_name(f.field_name),
-                            concat(text(" = "), self.format_pattern(&f.pattern)),
-                        )
+                        self.container_item(f.span, |s| {
+                            concat(
+                                s.format_record_field_name(f.field_name),
+                                concat(text(" = "), s.format_pattern(&f.pattern)),
+                            )
+                        })
                     })
                     .collect();
-                group(concat_all(vec![
-                    text("#"),
-                    self.format_atom(*record_name),
-                    text("{"),
-                    nest(
-                        self.config.indent_size as i32,
-                        intersperse(field_docs, concat(text(","), line())),
-                    ),
-                    text("}"),
-                ]))
+                let name_doc = concat(text("#"), self.format_atom(*record_name));
+                concat(name_doc, self.hanging_container_with_comments("{", items, "}", span.end))
             }
             Pattern::Concat(lhs, rhs, _) => {
                 concat(
@@ -851,7 +845,11 @@ impl<'src> Formatter<'src> {
             }
             Pattern::MacroCall { name, args, .. } => {
                 let name_str = self.atom_str(*name);
-                let prefix = format!("?{}", name_str);
+                let prefix = if macro_name_needs_quotes(name_str) {
+                    format!("?'{}'", escape_atom(name_str))
+                } else {
+                    format!("?{}", name_str)
+                };
                 match args {
                     Some(args) if !args.is_empty() => {
                         let open = format!("{}(", prefix);
@@ -1246,7 +1244,11 @@ impl<'src> Formatter<'src> {
             }
             Expr::MacroCall { name, args, .. } => {
                 let name_str = self.atom_str(*name);
-                let prefix = format!("?{}", name_str);
+                let prefix = if macro_name_needs_quotes(name_str) {
+                    format!("?'{}'", escape_atom(name_str))
+                } else {
+                    format!("?{}", name_str)
+                };
                 match args {
                     Some(args) if !args.is_empty() => {
                         let open = format!("{}(", prefix);
@@ -2422,6 +2424,12 @@ fn qualifier_span(q: &LcQualifier) -> Span {
 /// Check if an atom needs quoting.
 fn needs_quoting(s: &str) -> bool {
     nera_syntax::token::atom_needs_quoting(s)
+}
+
+/// `?'id-ce-keyUsage'`: a macro name that is not a plain atom or variable
+/// keeps its quotes, since `?id-ce-keyUsage` reads as a macro minus a name.
+fn macro_name_needs_quotes(s: &str) -> bool {
+    s.is_empty() || !s.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '@')
 }
 
 /// Escape a string for output.
@@ -4361,6 +4369,17 @@ mod tests {
     }
 
     // ── Macro call formatting tests ────────────────────────────────
+
+    #[test]
+    fn macro_names_that_are_quoted_atoms_keep_their_quotes() {
+        // From OTP's pubkey_policy_tree.erl, whose macros come from ASN.1 object identifier names.
+        let src = "-module(t).\n-export([f/1]).\n\
+                   f(#'Q'{id = ?'id-qt-unotice'}) -> ?'id-qt-unotice'; f(X) -> ?'a b'(X).\n";
+        let result = format_source(src);
+        assert!(result.contains("?'id-qt-unotice'}"), "pattern lost its quotes, got:\n{}", result);
+        assert!(result.contains("-> ?'id-qt-unotice';"), "expression lost its quotes, got:\n{}", result);
+        assert!(result.contains("?'a b'(X)"), "call lost its quotes, got:\n{}", result);
+    }
 
     #[test]
     fn macro_call_with_args_formats_correctly() {
