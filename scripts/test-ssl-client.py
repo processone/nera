@@ -109,6 +109,7 @@ def main():
                          "native: and the transport is released when send returns: error",
                          "native: and the connection ends: down",
                          "native: and later calls see it closed: {error,closed}",
+                         "native: an empty send after the transport is gone is closed: {error,closed}",
                          'native: one message of an active count of one: [<<"m1\\n">>,ssl_passive]',
                          'native: then the rest and the error: [<<"m2\\n">>,<<"bye\\n">>,ssl_error]',
                          "native: an invalid header after the end is reported: invalid_packet",

@@ -1016,10 +1016,12 @@ handle_call({send, Data, Asked}, _, #st{core = Core, tcp = Tcp} = St) ->
     %% TLS record on the wire, so the connection ends with the timeout.
     Limit = case inet:getopts(Tcp, [send_timeout]) of
                 {ok, [{send_timeout, L}]} -> L;
-                {error, _} -> infinity
+                {error, _} -> gone
             end,
     Late = is_integer(Limit) andalso erlang:monotonic_time(millisecond) - Asked > Limit,
-    case Late orelse frame(St, Data) of
+    case Limit =:= gone orelse Late orelse frame(St, Data) of
+        %% The transport is gone, which an empty write would not notice.
+        true when Limit =:= gone -> {reply, {error, closed}, send_failed(St)};
         true -> {reply, {error, timeout}, St};
         {error, _} = Error -> {reply, Error, St};
         {ok, Payload} ->

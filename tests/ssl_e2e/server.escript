@@ -11,7 +11,7 @@
 %%   big N         sends N bytes
 %%   close         answers "bye\n" and closes
 %%   closeabort    closes the TCP socket with no close_notify
-%%   waiteof       logs "NAME waiteof-eof" once the client's close_notify arrives
+%%   waiteof       logs "NAME waiteof-eof" once the client's end arrives (a closed read; the record is not inspected)
 %%   sum N         reads N bytes and answers their SHA-256 in hex
 %%   rapid N       sends N records "m1\n" .. "mN\n" with no pause
 %%   frame N       answers "ready\n", reads one {packet, N} packet (N is 1, 2 or 4) and answers "frame:" and its payload

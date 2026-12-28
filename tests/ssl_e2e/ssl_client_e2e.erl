@@ -722,10 +722,15 @@ incomplete_packet_then_close() ->
 %% send then returns the timeout and the connection ends, since part of a TLS
 %% record may be on the wire.
 send_to_a_stalled_peer() ->
+    case os:getenv("SSL_E2E_NATIVE") of
+        false -> ok;
+        _ -> stalled_peer_native()
+    end.
+
+stalled_peer_native() ->
     {Port, Relay, L} = relay(),
     {ok, S} = ssl:connect("localhost", Port, with_base([{active, false}, {send_timeout, 300}]), 5000),
-    %% The socket's parts are Nera's; BEAM's sslsocket has another shape.
-    {Tcp, Conn} = case S of {sslsocket, T, C} -> {T, C}; _ -> {undefined, self()} end,
+    {sslsocket, Tcp, Conn} = S,
     line(S),
     tell(Relay, stall),
     Mon = erlang:monitor(process, Conn),
@@ -737,14 +742,20 @@ send_to_a_stalled_peer() ->
     %% The write is cut at the configured 300 ms; 2000 ms is fixture slack for a
     %% loaded machine.
     native_only("and returns near the send_timeout", Took >= 250 andalso Took < 300 + 2000),
-    native_only("and the transport is released when send returns", released(Tcp)),
+    native_only("and the transport is released when send returns", element(1, inet:peername(Tcp))),
     native_only("and the connection ends", receive {'DOWN', Mon, process, Conn, _} -> down after 3000 -> alive end),
+    erlang:demonitor(Mon, [flush]),
     native_only("and later calls see it closed", ssl:recv(S, 0, 1000)),
     ssl:close(S),
     Relay ! unstall,
-    gen_tcp:close(L).
+    gen_tcp:close(L),
+    %% A transport that is gone is reported even for an empty send.
+    {ok, S2} = connect("good", []),
+    {sslsocket, Tcp2, _} = S2,
+    gen_tcp:close(Tcp2),
+    native_only("an empty send after the transport is gone is closed", ssl:send(S2, <<>>)),
+    ssl:close(S2).
 
-released(undefined) -> not_applicable;
 released(Tcp) -> element(1, inet:peername(Tcp)).
 
 %% The server answers, the relay holds the answer, the client shuts its write
