@@ -218,24 +218,39 @@ fn io_worker_loop(
 /// Convert an `IoResult` to an `ErlTerm` on the process heap and store it
 /// in `ctx.result` so the call-site resume can pick it up. Then re-enqueue
 /// the process. Follows the same pattern as `send_message` in `ffi.rs`.
+///
+/// For callers off the reactor thread: the process is queued and one parked
+/// worker is woken at once. The reactor uses `complete_io` and wakes once per
+/// loop pass instead.
 pub(crate) fn wake_process_with_result(pid: ProcessId, result: IoResult) {
+    if complete_io(pid, result) {
+        if let Some(sched) = crate::scheduler::global_scheduler() {
+            sched.wake_workers(1);
+        }
+    }
+}
+
+/// Store `result` for `pid` and queue it on the shared injector without waking
+/// a worker. Returns whether this call queued the process; the caller owes the
+/// wake.
+pub(crate) fn complete_io(pid: ProcessId, result: IoResult) -> bool {
     use std::sync::atomic::Ordering;
 
     let sched = match crate::scheduler::global_scheduler() {
         Some(s) => s,
-        None => return,
+        None => return false,
     };
 
     let entry = match sched.process_table.get(&pid) {
         Some(r) => Arc::clone(&r),
-        None => return, // Process already removed
+        None => return false, // Process already removed
     };
 
     // I/O results must be stored in ctx.result, which requires the Mutex.
     {
         let mut proc = entry.lock_for_runtime();
         if proc.status() == ProcessStatus::Exited {
-            return;
+            return false;
         }
         // Convert IoResult → ErlTerm on the process heap
         let term = io_result_to_term(&mut proc.heap, result);
@@ -251,8 +266,9 @@ pub(crate) fn wake_process_with_result(pid: ProcessId, result: IoResult) {
     if entry.try_wake_io() {
         sched.runnable_count.fetch_add(1, Ordering::AcqRel);
         sched.injector.push(entry);
-        crate::scheduler::note_runnable(&sched);
+        return true;
     }
+    false
 }
 
 /// Convert an `IoResult` into an `ErlTerm` allocated on the given heap.
