@@ -426,6 +426,7 @@ closing() ->
     out("close with a timeout", ssl:close(G, 3000)),
     close_timeout(),
     send_timeout_option(),
+    send_to_a_stalled_peer(),
     {ok, G2} = connect("good", []),
     out("getstat counts bytes", [K || {K, _} <- element(2, ssl:getstat(G2, [recv_oct, send_oct]))]),
     out("getstat/1 has recv_oct", lists:keymember(recv_oct, 1, element(2, ssl:getstat(G2)))),
@@ -614,7 +615,7 @@ relay(Report) ->
         Me = self(),
         {ok, Client} = gen_tcp:accept(L),
         {ok, Server} = gen_tcp:connect({127, 0, 0, 1}, GoodPort, [binary, {active, false}]),
-        spawn(fun() -> pipe(Client, Server, {Report, Test, Me}, <<>>) end),
+        put(client_pipe, spawn(fun() -> pipe(Client, Server, {Report, Test, Me}, <<>>) end)),
         pipe(Server, Client, pass)
     end),
     {Port, Relay, L}.
@@ -705,6 +706,25 @@ incomplete_packet_then_close() ->
         {C, M} -> native_only("the connection process finishes", receive {'DOWN', M, process, C, _} -> down after 3000 -> alive end)
     end.
 
+%% A peer that stopped reading holds a write until the socket's send_timeout; the
+%% send then returns the timeout and the connection ends, since part of a TLS
+%% record may be on the wire.
+send_to_a_stalled_peer() ->
+    {Port, Relay, L} = relay(),
+    {ok, S} = ssl:connect("localhost", Port, with_base([{active, false}, {send_timeout, 300}]), 5000),
+    line(S),
+    tell(Relay, stall),
+    Big = binary:copy(<<"x">>, 33554432),
+    Started = erlang:monotonic_time(millisecond),
+    Result = ssl:send(S, Big),
+    Took = erlang:monotonic_time(millisecond) - Started,
+    native_only("a send to a peer that stopped reading times out", Result),
+    native_only("and returns within the send_timeout and the grace", Took < 5000),
+    native_only("and the connection has ended", ssl:recv(S, 0, 1000)),
+    ssl:close(S),
+    Relay ! unstall,
+    gen_tcp:close(L).
+
 %% The server answers, the relay holds the answer, the client shuts its write
 %% side down, and only then does the answer reach the client.
 data_after_write_shutdown() ->
@@ -725,7 +745,11 @@ data_after_write_shutdown() ->
 %% the client's end closes, the relay it belongs to and every byte the client
 %% sent, so a test reads whole TLS records whatever the TCP reads were.
 pipe(From, To, {Report, Test, Me} = Who, All) ->
-    case gen_tcp:recv(From, 0) of
+    %% Once told to stall, the relay stops reading the client, so the client's
+    %% writes back up like a peer that stopped reading.
+    receive stall -> receive unstall -> ok end after 0 -> ok end,
+    case gen_tcp:recv(From, 0, 20) of
+        {error, timeout} -> pipe(From, To, Who, All);
         {ok, Data} -> gen_tcp:send(To, Data), pipe(From, To, Who, <<All/binary, Data/binary>>);
         {error, _} ->
             Report andalso (Test ! {relay_client_end, Me, All}),
@@ -736,6 +760,8 @@ pipe(From, To, Mode) ->
     receive
         {hold_corrupt, Pid} -> Pid ! {relay, hold_corrupt}, pipe(From, To, {hold_corrupt, []});
         {corrupt, Pid} -> Pid ! {relay, corrupt}, pipe(From, To, corrupt);
+        unstall -> get(client_pipe) ! unstall, pipe(From, To, Mode);
+        {stall, Pid} -> get(client_pipe) ! stall, Pid ! {relay, stall}, pipe(From, To, Mode);
         {hold, Pid} -> Pid ! {relay, hold}, pipe(From, To, {hold, Pid, []});
         release ->
             case Mode of

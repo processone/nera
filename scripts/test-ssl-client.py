@@ -102,6 +102,8 @@ def main():
                          "native: send_timeout given at connect is reported: {ok,[{send_timeout,250}]}",
                          "native: and setopts changes it: {ok,[{send_timeout,infinity}]}",
                          "native: a bad send_timeout is refused: error",
+                         "native: a send to a peer that stopped reading times out: {error,timeout}",
+                         "native: and returns within the send_timeout and the grace: true",
                          'native: one message of an active count of one: [<<"m1\\n">>,ssl_passive]',
                          'native: then the rest and the error: [<<"m2\\n">>,<<"bye\\n">>,ssl_error]',
                          "native: an invalid header after the end is reported: invalid_packet",

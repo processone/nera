@@ -962,8 +962,8 @@ cancel(_) -> ok.
 %% A call carries its deadline. The connection process refuses a request whose
 %% deadline passed before it got to it, so a caller that was told timeout never
 %% has the request take effect later. A request already running is not
-%% interrupted: a send/2 that has started writing waits for the native TCP send,
-%% which has no deadline, and send/2 itself waits without one.
+%% interrupted: a send/2 that has started writing is bounded by the TCP socket's
+%% send_timeout, and send/2 itself waits without a deadline.
 call(Conn, Request) -> call(Conn, Request, deadline(5000)).
 
 call(Conn, Request, Deadline) -> call(Conn, Request, Deadline, 0).
@@ -1006,8 +1006,9 @@ handle_call(Request, From, St, Deadline) ->
 handle_call({send, _, _}, _, #st{closed = true} = St) -> {reply, {error, closed}, St};
 handle_call({send, Data, Asked}, _, #st{core = Core, tcp = Tcp, send_timeout = Limit} = St) ->
     %% A send that waited in the queue longer than the socket's send_timeout is
-    %% refused untouched. Once it starts writing, nothing bounds it: the native
-    %% TCP send has no deadline.
+    %% refused untouched. Once it starts writing, the TCP socket's own
+    %% send_timeout bounds the write; a write cut short may have put part of a
+    %% TLS record on the wire, so the connection ends with the timeout.
     Late = is_integer(Limit) andalso erlang:monotonic_time(millisecond) - Asked > Limit,
     case Late orelse frame(St, Data) of
         true -> {reply, {error, timeout}, St};
@@ -1017,6 +1018,7 @@ handle_call({send, Data, Asked}, _, #st{core = Core, tcp = Tcp, send_timeout = L
                 {ok, Out} ->
                     case send_out(Tcp, Out) of
                         ok -> {reply, ok, St};
+                        {error, timeout} -> {reply, {error, timeout}, terminal(St)};
                         {error, _} -> {reply, {error, closed}, terminal(St)}
                     end;
                 {error, Out, Alert, Text, FromPeer, _} ->

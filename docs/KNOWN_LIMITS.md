@@ -169,8 +169,7 @@ platform and scope.
     `{error, {not_supported, tls_downgrade}}` and leaves the socket as it was.
   - A call that does not finish by its deadline (five seconds for control calls,
     the timeout of a `recv`) returns `{error, timeout}` and, if it had not
-    started, never takes effect later. A `send/2` already blocked on the socket
-    is not interrupted: the native TCP send has no deadline, so a stalled peer holds the connection until it reads. The `send_timeout` set through `ssl` is kept and reported by `getopts`, and a send queued longer than that is refused with `{error, timeout}` before it writes. A receive whose time ran out while the connection was busy leaves the data for the next read. `close(Socket, Timeout)` that cannot finish in time
+    started, never takes effect later. The `send_timeout` set through `ssl` is kept, reported by `getopts` and applied to the TCP socket: a write a stalled peer holds longer than that returns `{error, timeout}` and, because part of a TLS record may already be on the wire, ends the connection. A send queued longer than that is refused with `{error, timeout}` before it writes. A receive whose time ran out while the connection was busy leaves the data for the next read. `close(Socket, Timeout)` that cannot finish in time
     stops the connection process, closes the transport and returns
     `{error, timeout}`.
   - Options, the order of the reading options and the native TLS configuration
