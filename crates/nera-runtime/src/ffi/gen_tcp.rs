@@ -9,51 +9,6 @@ use crate::term::*;
 use super::helpers::*;
 use std::net::Ipv4Addr;
 
-
-/// Start a reader thread for an activation on a fallback socket.
-///
-/// `true` and `once` start one reader per activation, as on main: it reads one
-/// packet with the mode and framing the activation committed, for the process
-/// that activated, and leaves any count to the counted reader. A count shares
-/// one reader, [`crate::socket::run_counted_reader`], that runs the shared read
-/// step under the socket's live mode, owner and framing.
-#[cfg(not(any(mio_supported, windows)))]
-fn spawn_active_reader(handle: crate::socket::SocketHandle, dest_pid: crate::process::ProcessId, active: ActiveMode, packet: PacketMode) {
-    if crate::scheduler::global_scheduler().is_none() {
-        return;
-    }
-    if active == ActiveMode::Counted {
-        let start = crate::socket::with_entry_opts(handle, |opts| {
-            opts.active == ActiveMode::Counted && !std::mem::replace(&mut opts.fallback_reader, true)
-        });
-        if start == Some(true) {
-            std::thread::spawn(move || crate::socket::run_counted_reader(handle));
-        }
-        return;
-    }
-    std::thread::spawn(move || {
-        use crate::socket::tcp::{ActiveMessage, ReasonTerm};
-        let result = if packet == PacketMode::Line {
-            crate::socket::recv_line(handle)
-        } else {
-            crate::socket::read_active_raw_once(handle)
-        };
-        let next = if active == ActiveMode::Once { ActiveMode::Passive } else { active };
-        if next != active {
-            // A newer mode, such as a count armed since, is not this read's to settle.
-            crate::socket::with_entry_opts(handle, |opts| {
-                if opts.active == active {
-                    opts.active = next;
-                }
-            });
-        }
-        deliver_fragment(handle, dest_pid, match &result {
-            Ok(bytes) => ActiveMessage::Data(bytes),
-            Err(error) => ActiveMessage::read_error(error, ReasonTerm::Binary, true),
-        });
-    });
-}
-
 /// Queue an active-mode message in a process's inbox, from any thread. The
 /// process may be the caller: the message then waits behind everything already
 /// queued for it, which is what keeps counted data, its `tcp_passive` and later
@@ -76,7 +31,7 @@ fn push_active_fragment(
         Some(entry) => entry.queue_for(dest_pid, fragment),
         None => fragment,
     };
-    #[cfg(not(mio_supported))]
+    #[cfg(windows)]
     let _ = entry;
     dest.inbox.push(fragment);
     // The worker cancels the receive timer; see nera_rt_send_message.
@@ -94,7 +49,7 @@ fn push_active_fragment(
 
 /// For callers without a socket entry in hand: the blocking backends, which
 /// keep no queued count.
-#[cfg(not(mio_supported))]
+#[cfg(windows)]
 pub(crate) fn deliver_fragment(
     handle: crate::socket::SocketHandle,
     dest_pid: crate::process::ProcessId,
@@ -114,7 +69,6 @@ pub(crate) fn deliver_fragment_for(
 ) {
     push_active_fragment(Some(entry), handle, dest_pid, message);
 }
-
 
 // Validate numeric arguments once at the FFI boundary, before network I/O.
 #[inline]
@@ -233,7 +187,7 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_accept(
         }
     }
 
-    #[cfg(not(mio_supported))]
+    #[cfg(windows)]
     {
         #[cfg(windows)]
         let owner = with_sched_from_ctx(ctx, |sched| {
@@ -241,11 +195,8 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_accept(
                 .map(|entry| std::sync::Arc::downgrade(&entry))
         });
         submit_io_and_wait(ctx, Box::new(move || {
-            #[cfg(windows)]
             let cancelled = || owner.as_ref().and_then(std::sync::Weak::upgrade)
                 .is_none_or(|entry| entry.published_status() == crate::process::ASTATUS_EXITED);
-            #[cfg(not(windows))]
-            let cancelled = || false;
             crate::socket::accept_blocking(handle, self_pid, cancelled)
         }))
     }
@@ -317,7 +268,7 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_send(
             pid: context_pid(ctx), stream_handle: handle, buf: bytes, offset,
         })
     }
-    #[cfg(not(mio_supported))]
+    #[cfg(windows)]
     submit_io_and_wait(ctx, Box::new(move || {
         crate::socket::drive_send(handle, &bytes, &mut 0, crate::socket::tcp::WritePath::Blocking)
             .expect("blocking send must complete")
@@ -659,7 +610,7 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
         Some(std::time::Instant::now() + std::time::Duration::from_millis(u64::from(ms)))
     };
     let poll_only = timeout.as_small_int() == Some(0);
-    #[cfg(not(mio_supported))]
+    #[cfg(windows)]
     {
         let Some(kind) = crate::socket::blocking_receive_kind(handle, length) else {
             return socket_error(ctx, ATOM_ENOENT);
@@ -732,8 +683,7 @@ unsafe fn deliver_active_inline(
 /// `{active, N}` delivers N messages and then `{tcp_passive, Socket}`; see
 /// [`crate::socket::resolve_active`] for the counter rules.
 /// The Unix reactor and the Windows reader both keep receiving in `true`
-/// mode. The remaining fallback reads only one packet per activation, except
-/// that a count keeps one reader until it runs out.
+/// mode.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_inet_setopts(
     ctx: *mut ProcessContext,
@@ -791,15 +741,6 @@ unsafe fn apply_socket_options(
     // succeeded leaves that option applied.
     #[cfg(mio_supported)]
     let gate = entry.active_gate.lock();
-    // Neither Unix nor Windows has a reader that can spend a count, so an
-    // integer `active` stays the no-op it was; advertising credits nobody can
-    // spend would leave the socket silent and apparently active.
-    #[cfg(all(not(unix), not(windows)))]
-    let requests: &[crate::socket::ActiveRequest] = &requests
-        .iter()
-        .copied()
-        .filter(|request| !matches!(request, crate::socket::ActiveRequest::Count(_)))
-        .collect::<Vec<_>>();
     let activating = !requests.is_empty();
     let committed = crate::socket::with_entry_opts(handle, |opts| {
         let resolved = if activating {
@@ -825,7 +766,7 @@ unsafe fn apply_socket_options(
             for _ in 0..notices {
                 #[cfg(mio_supported)]
                 deliver_fragment_for(&entry, handle, owner, crate::socket::tcp::ActiveMessage::Passive);
-                #[cfg(not(mio_supported))]
+                #[cfg(windows)]
                 deliver_fragment(handle, owner, crate::socket::tcp::ActiveMessage::Passive);
             }
         }
@@ -844,7 +785,7 @@ unsafe fn apply_socket_options(
             reactor.send_command(crate::reactor::ReactorCommand::DeregisterActive { handle });
         }
     }
-    #[cfg(not(mio_supported))]
+    #[cfg(windows)]
     let _ = deregister;
 
     if let (true, Some(controlling_pid)) = (matches!(mode, ActiveMode::Once | ActiveMode::Active | ActiveMode::Counted), owner) {
@@ -898,8 +839,6 @@ unsafe fn apply_socket_options(
                 }
             }
         }
-        #[cfg(not(mio_supported))]
-        spawn_active_reader(handle, controlling_pid, mode, packet_mode);
     }
     let _ = packet_mode;
     #[cfg(mio_supported)]

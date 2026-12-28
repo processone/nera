@@ -68,13 +68,6 @@ jobs:
         if: steps.map.outputs.rust == 'true'
         run: cargo test --locked
 
-      # Keep in step with the fallback check in ci.yml's Linux Rust job.
-      - name: Blocking TCP fallback check (nera-runtime)
-        if: steps.map.outputs.fallback == 'true'
-        env:
-          NERA_RUNTIME_TCP_FALLBACK: "1"
-        run: cargo clippy --locked -p nera-runtime --all-targets -- -D warnings
-
       - name: No Rust checks selected
         if: steps.map.outputs.rust != 'true'
         run: echo "The change map selects no Rust checks for this branch."
