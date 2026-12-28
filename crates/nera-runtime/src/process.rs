@@ -1780,13 +1780,13 @@ impl Process {
         true
     }
 
-    /// Collect at the receive boundary, choosing at most one collection.
+    /// Collect at a wait boundary, choosing at most one collection.
     /// # Safety
     /// Same exclusive-access and complete-root requirements as collect_garbage.
-    pub(crate) unsafe fn collect_garbage_idle(&mut self) {
-        if self.heap.should_shrink() {
+    pub(crate) unsafe fn collect_garbage_idle(&mut self, allow_shrink: bool) {
+        if allow_shrink && self.heap.should_shrink() {
             unsafe { self.collect_garbage_full_or_idle(true); }
-        } else if self.heap.needs_gc() {
+        } else if self.heap.needs_gc() || self.heap.young_binary_wait_pressure() {
             unsafe { self.collect_garbage(); }
         }
     }
@@ -4533,15 +4533,15 @@ mod tests {
         proc.dictionary.push((ErlTerm::small_int(1), list));
         // The first idle boundary promotes; subsequent waits do not move the
         // same live list again. No clock-dependent timing assertion is needed.
-        unsafe { proc.collect_garbage_idle(); }
+        unsafe { proc.collect_garbage_idle(true); }
         let pointer = proc.dictionary[0].1;
         for i in 0..10 {
             proc.context.result = ErlTerm::small_int(i).0;
-            unsafe { proc.collect_garbage_idle(); }
+            unsafe { proc.collect_garbage_idle(true); }
             assert_eq!(proc.dictionary[0].1, pointer);
         }
         proc.dictionary.clear();
-        unsafe { proc.collect_garbage_idle(); }
+        unsafe { proc.collect_garbage_idle(true); }
         assert_eq!(proc.heap.bytes_allocated(), 0);
     }
 
@@ -4577,4 +4577,21 @@ mod tests {
             .iter()
             .all(|f| f.func_index == 0 && f.line == 0));
     }
+
+    #[test]
+    fn wait_boundary_reclaims_dead_receive_binaries() {
+        let mut proc = Process::new(ProcessId::new(1));
+        let mut weak = Vec::new();
+        for _ in 0..16 {
+            let data = std::sync::Arc::new(crate::binary::BinaryData::new(vec![0; 4096]));
+            weak.push(std::sync::Arc::downgrade(&data));
+            proc.heap.alloc_refc_binary_from_arc(data, 0, 4096);
+        }
+        assert_eq!(proc.heap.refc_binary_count(), 16);
+        assert!(!proc.heap.needs_gc());
+        unsafe { proc.collect_garbage_idle(true); }
+        assert_eq!(proc.heap.refc_binary_count(), 0);
+        assert!(weak.iter().all(|backing| backing.upgrade().is_none()));
+    }
+
 }

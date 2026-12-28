@@ -260,6 +260,8 @@ pub struct ProcessHeap {
     /// container contents, so these owners must survive until major GC traces
     /// the whole heap again. Young garbage can still be swept immediately.
     old_refc_ptrs: HashSet<u64>,
+    young_refc_ptrs: HashSet<u64>,
+    young_binary_bytes: usize,
     /// Total length of the old-generation backings this process owns: those
     /// that survived the last major GC plus those a minor GC has promoted
     /// since. A small long-lived heap reaches its first major GC only after
@@ -419,6 +421,8 @@ impl ProcessHeap {
             max_heap_size: 0,
             refc_binaries: BTreeMap::new(),
             old_refc_ptrs: HashSet::new(),
+            young_refc_ptrs: HashSet::new(),
+            young_binary_bytes: 0,
             old_binary_bytes: 0,
             old_binary_threshold: DEFAULT_OLD_BINARY_THRESHOLD,
             resources: BTreeMap::new(),
@@ -451,6 +455,8 @@ impl ProcessHeap {
             max_heap_size: 0,
             refc_binaries: BTreeMap::new(),
             old_refc_ptrs: HashSet::new(),
+            young_refc_ptrs: HashSet::new(),
+            young_binary_bytes: 0,
             old_binary_bytes: 0,
             old_binary_threshold: DEFAULT_OLD_BINARY_THRESHOLD,
             resources: BTreeMap::new(),
@@ -642,6 +648,10 @@ impl ProcessHeap {
     #[inline]
     pub(crate) fn retain_refc_binary(&mut self, data: Arc<BinaryData>) {
         self.binary_vheap_size += REFC_BINARY_VHEAP_OVERHEAD;
+        let address = Arc::as_ptr(&data) as u64;
+        if self.young_refc_ptrs.insert(address) {
+            self.young_binary_bytes = self.young_binary_bytes.saturating_add(data.len());
+        }
         self.merge_refc_owner(BinaryOwner {
             backing: data,
             legacy_entries: 1,
@@ -738,6 +748,10 @@ impl ProcessHeap {
         }
     }
 
+    pub(crate) fn young_binary_wait_pressure(&self) -> bool {
+        self.young_binary_bytes >= 16 * 1024
+    }
+
     /// Move allocation-only fragment storage without copying its objects.
     /// FragmentHeap cannot collect, promote objects or register borrowed owners;
     /// its complete set of storage/owners is therefore transferable by design.
@@ -758,6 +772,13 @@ impl ProcessHeap {
         self.young.adopt_chunks(fragment.young);
         self.young_bytes_allocated += fragment.young_bytes_allocated;
         self.binary_vheap_size += fragment.binary_vheap_size;
+        for address in &fragment.young_refc_ptrs {
+            if self.young_refc_ptrs.insert(*address) {
+                self.young_binary_bytes = self.young_binary_bytes.saturating_add(
+                    fragment.refc_binaries[address].backing.len(),
+                );
+            }
+        }
         for (id, owner) in fragment.resources {
             self.retain_resource(id, owner);
         }
@@ -989,6 +1010,8 @@ impl ProcessHeap {
         let young_capacity = std::cmp::max(promoted_bytes / 8 * 2, DEFAULT_YOUNG_CAPACITY_WORDS);
         self.young = YoungGen::new(young_capacity);
         self.young_bytes_allocated = 0;
+        self.young_refc_ptrs.clear();
+        self.young_binary_bytes = 0;
 
         // Adaptive young threshold.
         self.gc_threshold = std::cmp::max(promoted_bytes.saturating_mul(2), DEFAULT_GC_THRESHOLD);
@@ -1047,6 +1070,8 @@ impl ProcessHeap {
         let young_capacity = DEFAULT_YOUNG_CAPACITY_WORDS;
         self.young = YoungGen::new(young_capacity);
         self.young_bytes_allocated = 0;
+        self.young_refc_ptrs.clear();
+        self.young_binary_bytes = 0;
 
         // Reset minor GC counter.
         self.minor_gc_count = 0;
@@ -3222,6 +3247,27 @@ mod tests {
         // Unlike the empty-old case, old garbage has not been traced, so idle
         // shrinking must still be allowed to perform a complete collection.
         assert!(heap.should_collect_idle(&roots));
+    }
+
+    #[test]
+    fn wait_pressure_counts_distinct_young_backings() {
+        let mut heap = ProcessHeap::new();
+        let shared = Arc::new(BinaryData::new(vec![1; 4096]));
+        let live = heap.alloc_refc_binary_from_arc(shared.clone(), 0, 4096);
+        for _ in 0..5 {
+            heap.alloc_refc_binary_from_arc(shared.clone(), 0, 4096);
+        }
+        for _ in 0..2 {
+            heap.alloc_refc_binary_from_arc(Arc::new(BinaryData::new(vec![2; 4096])), 0, 4096);
+        }
+        assert!(!heap.young_binary_wait_pressure());
+        heap.alloc_refc_binary_from_arc(Arc::new(BinaryData::new(vec![3; 4096])), 0, 4096);
+        assert!(heap.young_binary_wait_pressure());
+        let mut roots = [live];
+        unsafe { heap.collect(&mut roots); }
+        assert!(!heap.young_binary_wait_pressure());
+        assert_eq!(heap.refc_binary_count(), 1);
+        assert_eq!(unsafe { roots[0].borrow(&heap) }.binary_bytes().unwrap().len(), 4096);
     }
 
 }
