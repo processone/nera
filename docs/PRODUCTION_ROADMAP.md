@@ -86,7 +86,7 @@ the delta.
   the fix (NERA-695: 8.765 MiB/h and 1.655). The soak's native `echo_server` has
   SHA-256 `2c2bf286d9d138106b51efe2a391aa39489ff7e4b8802a4dc5e4b4581d4e2a68`
   (NERA-760).
-- **Gate 3 ran on the same artifact and qualifies. No budgets are agreed yet.**
+- **Gate 3 passed the agreed service-fit budgets on the same artifact.**
   The [performance harness](../examples/echo_gate.md#performance-the-gate-3-harness)
   ran the Gate 2 artifact against BEAM with its defaults: 5 runs of 60 s per
   engine, all 10 runs valid. The host was WSL2 Ubuntu 26.04.1 on a Windows
@@ -109,11 +109,12 @@ the delta.
   Nera wins on CPU, steady memory, ordinary-load latency and bulk streams. It
   trails on peak memory, closed-loop throughput and closed-loop p99. BEAM's
   48 ms ordinary p99 comes from 4 KiB echoes. At 512 and 1,024 bytes the two
-  engines' p99 values are close, so a p99 budget should use those sizes or an
-  absolute limit. BEAM's client used nearly a full core, so its real closed-loop
-  ceiling may be higher. The NERA-733
-  budgets are still open, so these numbers are a measurement, not a pass
-  against a budget.
+  engines' p99 values are close; the service-fit p99 budget uses an absolute
+  limit. BEAM's client used nearly a full core, so its closed-loop numbers
+  are a floor.
+  The [service-fit budgets](../examples/echo_gate.md#gate-3-service-fit-budgets)
+  pass on these five valid runs per engine. Nera used about 164 KiB per open
+  connection against about 7.5 KiB on BEAM after a 64 KiB echo.
 - **Gate 4 passed for the same artifact.** The [deploy and rollback kit](../examples/echo_gate.md#deploy-and-roll-back-the-gate-4-kit)
   packaged the Gate 2 `echo_server` from `9aeeddf2`. The binary was not
   rebuilt; its digests matched the metadata retained from Gate 2. The checker
@@ -129,8 +130,8 @@ the delta.
   these results are functional, not performance measurements.
 
 All four gates now have results, but for the echo example, not the chosen
-service. Gates 1 to 4 still need to run on the pinned service, and Gate 3's
-budgets must be agreed before Nera qualifies. Keep BEAM serving until then.
+service. Gates 1 to 4 still need to run on the chosen pinned service before
+Nera qualifies. Keep BEAM serving until then.
 - **Libraries:** The merged native type resolution fix brings Cowlib 2.22.0
   from 31/32 to **32/32 PropEr properties** on Linux x86-64, matching the BEAM
   verdicts with PropEr 1.5.0. That includes the formerly blocked `iolist()`
