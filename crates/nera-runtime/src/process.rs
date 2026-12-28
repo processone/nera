@@ -1784,9 +1784,12 @@ impl Process {
     /// # Safety
     /// Same exclusive-access and complete-root requirements as collect_garbage.
     pub(crate) unsafe fn collect_garbage_idle(&mut self, allow_shrink: bool) {
-        if allow_shrink && self.heap.should_shrink() {
-            unsafe { self.collect_garbage_full_or_idle(true); }
-        } else if self.heap.needs_gc() || self.heap.young_binary_wait_pressure() {
+        if allow_shrink && self.heap.should_shrink()
+            && unsafe { self.collect_garbage_full_or_idle(true) }
+        {
+            return;
+        }
+        if self.heap.needs_gc() || self.heap.young_binary_wait_pressure() {
             unsafe { self.collect_garbage(); }
         }
     }
@@ -1794,7 +1797,7 @@ impl Process {
     /// # Safety
     /// Same requirements as collect_garbage_full; idle only permits skipping
     /// an unchanged large live graph when no allocation/limit pressure exists.
-    unsafe fn collect_garbage_full_or_idle(&mut self, idle: bool) {
+    unsafe fn collect_garbage_full_or_idle(&mut self, idle: bool) -> bool {
         let mut roots = Vec::new();
         self.push_result_gc_roots(&mut roots);
 
@@ -1840,7 +1843,7 @@ impl Process {
         let dict_pairs = self.dictionary.len();
 
         if roots.is_empty() || (idle && !self.heap.should_collect_idle(&roots)) {
-            return;
+            return false;
         }
 
         // SAFETY: roots were gathered from the exclusively accessed process;
@@ -1861,6 +1864,7 @@ impl Process {
                 true,
             );
         }
+        true
     }
 
     /// Preserve hibernate arguments independently of the heap being discarded.
@@ -4591,6 +4595,27 @@ mod tests {
         assert!(!proc.heap.needs_gc());
         unsafe { proc.collect_garbage_idle(true); }
         assert_eq!(proc.heap.refc_binary_count(), 0);
+        assert!(weak.iter().all(|backing| backing.upgrade().is_none()));
+    }
+
+    #[test]
+    fn wait_pressure_collects_even_when_idle_shrink_is_skipped() {
+        let mut proc = Process::new(ProcessId::new(1));
+        let mut list = ErlTerm::nil();
+        for _ in 0..300_000 {
+            list = proc.heap.alloc_cons(ErlTerm::small_int(65), list);
+        }
+        proc.dictionary.push((ErlTerm::small_int(1), list));
+        unsafe { proc.collect_garbage_idle(true); }
+        assert!(proc.heap.should_shrink());
+        let mut weak = Vec::new();
+        for _ in 0..4 {
+            let data = std::sync::Arc::new(crate::binary::BinaryData::new(vec![0; 4096]));
+            weak.push(std::sync::Arc::downgrade(&data));
+            proc.heap.alloc_refc_binary_from_arc(data, 0, 4096);
+        }
+        assert!(!proc.heap.needs_gc());
+        unsafe { proc.collect_garbage_idle(true); }
         assert!(weak.iter().all(|backing| backing.upgrade().is_none()));
     }
 
