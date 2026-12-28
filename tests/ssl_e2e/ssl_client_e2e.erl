@@ -21,11 +21,21 @@ main() ->
     active_modes(),
     closing(),
     upgrade(),
+    tampered_record(),
     suites_and_errors(),
     io:format("ssl_client_e2e ok~n").
 
 port(Name) -> proplists:get_value(Name, get(ports)).
 file(Name) -> filename:join(get(dir), Name).
+%% A line only the native client prints: OTP closes the whole connection on
+%% shutdown(read) and Nera keeps the write side, so the line is checked by
+%% scripts/test-ssl-client.py and left out of the comparison.
+native_only(Name, Value) ->
+    case os:getenv("SSL_E2E_NATIVE") of
+        false -> ok;
+        _ -> io:format("native: ~s: ~1000p~n", [Name, plain(Value)])
+    end.
+
 %% One line per result, with maps as sorted lists: OTP orders atom-key maps
 %% differently from Nera when it prints them.
 out(Name, Value) -> io:format("~s: ~1000p~n", [Name, plain(Value)]).
@@ -298,12 +308,18 @@ closing() ->
     ssl:close(H),
     {ok, W} = connect("good", []),
     ok = ssl:send(W, <<"echo tail\n">>),
-    timer:sleep(300),
+    %% One byte read proves the server has answered, and the shutdown that follows
+    %% cannot overtake the answer.
+    out("first byte of the answer", ssl:recv(W, 1, 3000)),
     ok = ssl:shutdown(W, write),
-    out("data sent before the shutdown is still read", ssl:recv(W, 0, 3000)),
+    out("the rest of the answer is read after the shutdown", ssl:recv(W, 0, 3000)),
     out("then the end", ssl:recv(W, 0, 3000)),
-    out("shutdown read", ssl:shutdown(W, read)),
     ssl:close(W),
+    {ok, Half} = connect("good", []),
+    out("shutdown read", ssl:shutdown(Half, read)),
+    out("a read after it ends", ssl:recv(Half, 0, 3000)),
+    native_only("send after shutdown(read)", ssl:send(Half, <<"echo still\n">>)),
+    ssl:close(Half),
     {ok, A} = connect("good", []),
     ok = ssl:send(A, <<"closeabort\n">>),
     out("peer drops the connection", ssl:recv(A, 0, 3000)),
@@ -323,6 +339,55 @@ upgrade() ->
     line(S),
     out("upgraded socket", connected),
     ssl:close(S).
+
+%% A relay between the client and the server flips a byte of the next record
+%% the server sends once told to, so the client sees a record that fails to
+%% decrypt: a real TLS alert on an established connection.
+tampered_record() ->
+    {ok, L} = gen_tcp:listen(0, [binary, {active, false}, {ip, {127, 0, 0, 1}}]),
+    {ok, Port} = inet:port(L),
+    GoodPort = port("good"),
+    Relay = spawn(fun() ->
+        {ok, Client} = gen_tcp:accept(L),
+        {ok, Server} = gen_tcp:connect({127, 0, 0, 1}, GoodPort, [binary, {active, false}]),
+        spawn(fun() -> pipe(Client, Server) end),
+        pipe(Server, Client, false)
+    end),
+    {ok, S} = ssl:connect("localhost", Port, with_base([{active, false}]), 5000),
+    line(S),
+    Relay ! {corrupt, self()},
+    receive corrupting -> ok after 3000 -> exit(relay_silent) end,
+    ok = ssl:setopts(S, [{active, true}]),
+    ssl:send(S, <<"echo x\n">>),
+    Result = receive
+                 {ssl_error, S, {tls_alert, {Alert, _}}} -> {ssl_error, Alert};
+                 Other -> {unexpected, Other}
+             after 3000 -> timeout
+             end,
+    out("a record that fails to decrypt is an ssl_error", Result),
+    out("then the connection is closed", receive {ssl_closed, S} -> ssl_closed after 3000 -> timeout end),
+    ssl:close(S),
+    gen_tcp:close(L).
+
+pipe(From, To) ->
+    case gen_tcp:recv(From, 0) of
+        {ok, Data} -> gen_tcp:send(To, Data), pipe(From, To);
+        {error, _} -> gen_tcp:close(To)
+    end.
+
+pipe(From, To, Corrupt) ->
+    receive {corrupt, Pid} -> Pid ! corrupting, pipe(From, To, true) after 0 ->
+        case gen_tcp:recv(From, 0, 50) of
+            {ok, Data} when Corrupt ->
+                Size = byte_size(Data) - 1,
+                <<Head:Size/binary, Last>> = Data,
+                gen_tcp:send(To, <<Head/binary, (Last bxor 255)>>),
+                pipe(From, To, false);
+            {ok, Data} -> gen_tcp:send(To, Data), pipe(From, To, Corrupt);
+            {error, timeout} -> pipe(From, To, Corrupt);
+            {error, _} -> gen_tcp:close(To)
+        end
+    end.
 
 suites_and_errors() ->
     out("start", ssl:start()),

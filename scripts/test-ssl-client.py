@@ -71,7 +71,7 @@ def main():
             subprocess.run([str(nera), "build", str(E2E / "ssl_client_e2e.erl"),
                             "-e", "ssl_client_e2e:main", "-o", str(tmp / "client")],
                            check=True, capture_output=True)
-            native = subprocess.run([str(tmp / "client")], env=env, capture_output=True, text=True, timeout=120)
+            native = subprocess.run([str(tmp / "client")], env=dict(env, SSL_E2E_NATIVE="1"), capture_output=True, text=True, timeout=120)
 
             subprocess.run(["erlc", "-o", str(tmp), str(E2E / "ssl_client_e2e.erl")], check=True)
             beam = subprocess.run(
@@ -89,9 +89,13 @@ def main():
             # BEAM's logger reports each fatal alert on standard output; Nera's
             # runtime prints its reactor statistics on exit.
             noise = ("reactor stats", "=NOTICE", "TLS client:", "TLS server:", "Description:")
-            return [l for l in run.stdout.splitlines() if l.strip() and not l.startswith(noise) and not l.startswith(" ")]
+            return [l for l in run.stdout.splitlines()
+                    if l.strip() and not l.startswith(noise) and not l.startswith(" ") and not l.startswith("native: ")]
 
         failed = False
+        if "native: send after shutdown(read): ok" not in native.stdout:
+            print("the native client did not keep its write side after shutdown(read)")
+            failed = True
         if args.keep:
             keep = Path(args.keep)
             keep.mkdir(parents=True, exist_ok=True)
@@ -120,6 +124,14 @@ def main():
             print(f"the server saw {eofs} end-of-data events from the two shutdown calls, expected at least 2")
             print(server_log)
             failed = True
+        # Each run asks for two orderly closes and two aborts; the server's own
+        # log is the independent record that the two endings were different.
+        for event, word in (("good closed", "orderly closes"), ("good abort", "aborts")):
+            seen = server_log.count(event)
+            if seen < 4:
+                print(f"the server logged {seen} {word} from the two runs, expected at least 4")
+                print(server_log)
+                failed = True
         if failed:
             return 1
         print(f"ok: {len(lines(native))} lines match between Nera and BEAM; server saw {eofs} half-closes")

@@ -160,6 +160,8 @@ platform and scope.
   - Active messages carry what rustls hands over at once: records that arrive
     together can come as one `{ssl, Socket, Data}`, where OTP sends one message
     per record. The bytes and their order are the same.
+  - `shutdown(Socket, read)` ends reading and leaves the write side open; OTP
+    closes the whole connection.
   - `connection_information/1` reports `protocol`, `session_resumption`,
     `selected_cipher_suite` and `server_name_indication`.
   - `{packet, _}` for `ssl` sockets takes `raw`, `0`, `1`, `2`, `4`, `line` and

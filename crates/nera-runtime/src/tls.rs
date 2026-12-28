@@ -660,6 +660,23 @@ mod tests {
     }
 
     #[test]
+    fn a_record_that_fails_to_decrypt_is_a_local_bad_record_mac() {
+        let mut core = TlsCore::client(&params("localhost", CA)).unwrap();
+        let mut srv = server(SERVER, SERVER_KEY, &[], false);
+        handshake(&mut core, &mut srv, 1 << 16).unwrap();
+        srv.writer().write_all(b"payload").unwrap();
+        let mut wire = Vec::new();
+        while srv.wants_write() {
+            srv.write_tls(&mut wire).unwrap();
+        }
+        *wire.last_mut().unwrap() ^= 0xff;
+        let failure = core.feed(&wire).unwrap_err();
+        assert_eq!(failure.alert, "bad_record_mac");
+        assert!(!failure.from_peer);
+        assert!(!failure.out.is_empty(), "the fatal alert is still to be sent");
+    }
+
+    #[test]
     fn a_chain_from_another_ca_is_unknown_ca_and_the_alert_is_queued() {
         let mut core = TlsCore::client(&params("localhost", OTHER_CA)).unwrap();
         let mut srv = server(SERVER, SERVER_KEY, &[], false);

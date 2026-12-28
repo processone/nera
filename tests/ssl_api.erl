@@ -24,6 +24,11 @@ options() ->
     {error, {options, {cacertfile, "/nonexistent/ca.pem", {error, enoent}}}} =
         ssl:connect("127.0.0.1", Port, [{cacertfile, "/nonexistent/ca.pem"}], 1000),
     {error, econnrefused} = ssl:connect("127.0.0.1", closed_port(), [{verify, verify_none}], 2000),
+    %% A rejected upgrade leaves the TCP socket as it was.
+    {ok, Tcp} = gen_tcp:connect("127.0.0.1", Port, [binary, {active, false}, {nodelay, false}]),
+    rejected = try ssl:connect(Tcp, [{verify, verify_none}, {nodelay, true}], -1) catch error:_ -> rejected end,
+    {ok, [{nodelay, false}]} = inet:getopts(Tcp, [nodelay]),
+    ok = gen_tcp:close(Tcp),
     %% A bad reading option fails the call before any socket is opened, so with
     %% nothing listening the answer is the option and not econnrefused.
     {error, {options, {active, bogus}}} =
@@ -67,8 +72,12 @@ suites() ->
     "TLS connection is closed" = ssl:format_error(closed),
     "Invalid TLS option: {verify,foo}" = ssl:format_error({options, {verify, foo}}),
     "Unexpected error: timeout" = ssl:format_error(timeout),
-    rejected = try ssl:recv({sslsocket, undefined, self()}, 0, -1) catch error:_ -> rejected end,
-    rejected = try ssl:recv({sslsocket, undefined, self()}, 0, foo) catch error:_ -> rejected end,
+    %% A connection that has exited answers any call that gets through with
+    %% {error, closed}, so only a rejected argument raises.
+    Gone = spawn(fun() -> ok end),
+    erlang:yield(),
+    Bad = [-1, foo, 4294967296, 1.5],
+    [rejected = try ssl:recv({sslsocket, undefined, Gone}, 0, T) catch error:_ -> rejected end || T <- Bad],
     ok.
 
 %% A listener that accepts, runs Behaviour on the connection and goes away.
