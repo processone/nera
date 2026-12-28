@@ -279,11 +279,11 @@ See the [proposed v0.2.0 preparation milestones](PRODUCTION_ROADMAP.md#proposed-
 for release planning. They do not define the v0.2.0 scope or replace the
 preview-readiness work below.
 
-1. Rerun Gate 1 on the current runtime. The passing run was on `af539c3`, the
-   v0.1.2 commit; `3c92cd04` and `a5a3edf2` changed the reactor and socket code
-   after it.
-2. Finish Gate 2: a fuzz run that passes on the current main, then the 24-hour
-   soak of both engines. Gate 1 is not a substitute for it.
+1. Rerun Gate 1 on runtime changes made after `2ed8c73`. Gate 1 passed on
+   `2ed8c73` at 4 and 1 schedulers, as part of Gate 2; `3c92cd04` and
+   `a5a3edf2` were included in that rerun.
+2. Gate 2 passed on `2ed8c73`, including the 24-hour soak of both engines. Its
+   results do not cover runtime changes made after that commit.
 3. Review the three separate P0 repairs and their recorded evidence.
 4. Verify CI for the published deprecation and cross-compilation isolation fixes.
    Investigate TCP failures with retained diagnostics and completion assertions.
@@ -296,5 +296,5 @@ preview-readiness work below.
 Rustfmt/Clippy cleanup is recorded separately from runtime correctness. Fuzz
 targets and proptests exist. Differential echo fuzz campaigns have run since
 December 23, 2026 (see the [production roadmap](PRODUCTION_ROADMAP.md#where-things-stand));
-none has passed Gate 2 yet. Neither is evidence of comprehensive memory-safety
-verification.
+the run on `2ed8c73` passed Gate 2, and earlier runs did not. Neither is evidence
+of comprehensive memory-safety verification.
