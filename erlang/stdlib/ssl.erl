@@ -24,10 +24,11 @@
 
 %% front and back are a queue of the decrypted records not yet delivered (back
 %% is newest first), size their byte total. A raw read or an active message hands
-%% over one record, as OTP does. An exact length or a packet takes only the
+%% over one record; OTP may join records that arrive together, the bytes and their order are the same. An exact length or a packet takes only the
 %% records it needs and puts the unused tail back as the first record, so unread
 %% record boundaries survive. need is the byte count an undecoded packet is known
-%% to need; phase is the packet type decoded next (http and httph alternate).
+%% to need; nl is false while an undecoded line or http packet has no line end yet, so
+%% a fragmented line is scanned once its end arrives and not on every record; phase is the packet type decoded next (http and httph alternate).
 %% notified: the owner or a recv has been told the connection ended.
 %% How long a caller will wait past its deadline for the connection's own answer.
 -define(GRACE, 1000).
@@ -36,8 +37,8 @@
 
 -record(st, {tcp, core, owner, owner_mon, sock, active = false, mode = list,
              packet = raw, phase = raw, packet_size = 0, front = [], back = [], size = 0,
-             need = 0, armed = false, recv, closed = false, notified = false,
-             error, sni}).
+             need = 0, nl = true, armed = false, recv, closed = false, notified = false,
+             error, sni, send_timeout = infinity}).
 
 %% {IanaName, OtpSuite, OpenSslName, TlsVersions}
 -define(SUITES, [
@@ -144,7 +145,8 @@ prepare(Options, Host) ->
         {ok, Ssl, Tcp} ->
             case check_options(Ssl, Host) of
                 {ok, #{spec := Args} = Spec} ->
-                    {Init, Plain} = initial_options(Tcp),
+                    {Init0, Plain} = initial_options(Tcp),
+                    Init = Init0 ++ [O || {send_timeout, _} = O <- Plain],
                     case check_init(Init, fun(Bad) -> Bad end, true) of
                         ok ->
                             case ssl:nera_native(client, Args) of
@@ -193,9 +195,9 @@ valid_packet(P) -> lists:member(P, [raw, 0, 1, 2, 4, line, http, httph, http_bin
 
 is_host(Host) -> is_list(Host) orelse is_atom(Host) orelse is_tuple(Host).
 
-send({sslsocket, Tcp, Conn}, Data) ->
+send({sslsocket, _, Conn}, Data) ->
     case catch iolist_size(Data) of
-        N when is_integer(N) -> call(Conn, {send, Data}, send_deadline(Tcp));
+        N when is_integer(N) -> call(Conn, {send, Data, erlang:monotonic_time(millisecond)}, infinity);
         _ -> erlang:error(badarg)
     end.
 
@@ -222,21 +224,14 @@ close({sslsocket, Tcp, Conn}, Timeout)
 close({sslsocket, _, _}, {NewOwner, _}) when is_pid(NewOwner) ->
     {error, {not_supported, tls_downgrade}}.
 
-%% The connection did not answer in time: end it and release its transport
-%% before returning, so the caller never sees a socket that is still open.
+%% The connection did not answer in time: release its transport first, then
+%% end it, so the caller never waits on a process that may be blocked.
 kill(Conn, Tcp) ->
+    _ = gen_tcp:close(Tcp),
     Mon = erlang:monitor(process, Conn),
     exit(Conn, kill),
     receive {'DOWN', Mon, process, Conn, _} -> ok after ?GRACE -> erlang:demonitor(Mon, [flush]) end,
-    _ = gen_tcp:close(Tcp),
     ok.
-
-%% A send waits for dispatch no longer than the socket's send_timeout.
-send_deadline(Tcp) ->
-    case inet:getopts(Tcp, [send_timeout]) of
-        {ok, [{send_timeout, T}]} when is_integer(T), T >= 0, T =< ?MAX_TIMEOUT -> deadline(T);
-        _ -> infinity
-    end.
 
 shutdown({sslsocket, _, Conn}, How) when How =:= read; How =:= write; How =:= read_write ->
     call(Conn, {shutdown, How}).
@@ -692,7 +687,7 @@ loop(#st{tcp = Tcp, owner_mon = Mon, owner = Owner} = St) ->
             end;
         {timeout, TRef, {recv_timeout, RecvRef}} ->
             case St#st.recv of
-                {From, RecvRef, _, TRef} ->
+                {From, RecvRef, _, TRef, _} ->
                     reply(From, {error, timeout}),
                     next(St#st{recv = undefined});
                 _ -> loop(St)
@@ -772,23 +767,17 @@ on_data(#st{core = Core} = St, Data) ->
     end.
 
 %% A TLS failure ends the connection. What arrived before it is handed over
-%% first; then an active owner gets ssl_error and nothing after it, as in OTP,
-%% and a waiting recv gets the error.
-fail(St, Reason) ->
-    #st{active = Active, owner = Owner, sock = Sock} = St1 = deliver(St),
-    case Active =/= false of
-        true ->
-            Owner ! {ssl_error, Sock, Reason},
-            terminal(St1#st{error = Reason, active = false, notified = true});
-        false -> terminal(St1#st{error = Reason})
-    end.
+%% first; the stored error then reaches an active owner as ssl_error, or a
+%% waiting or later recv, through the same terminal path as a close.
+fail(St, Reason) -> deliver(terminal(St#st{error = Reason})).
 
 %%% Received bytes
 
 append(St, Records) ->
     lists:foldl(fun(<<>>, Acc) -> Acc;
                    (Plain, #st{back = Back, size = Size} = Acc) ->
-                       Acc#st{back = [Plain | Back], size = Size + byte_size(Plain)}
+                       Line = Acc#st.nl orelse binary:match(Plain, <<"\n">>) =/= nomatch,
+                       Acc#st{back = [Plain | Back], size = Size + byte_size(Plain), nl = Line}
                 end, St, Records).
 
 %% The oldest record, or empty.
@@ -809,9 +798,7 @@ discard(St) -> St#st{front = [], back = [], size = 0, need = 0}.
 
 %%% Delivery
 
-%% Satisfies a pending recv first, then an active owner, from the decrypted
-%% bytes. After the bytes are gone a closed connection is reported.
-deliver(#st{recv = {From, _, Length, TRef}} = St) ->
+deliver_recv(#st{recv = {From, _, Length, TRef, _}} = St) ->
     case take(St, Length) of
         {ok, Data, St1} ->
             cancel(TRef),
@@ -826,7 +813,18 @@ deliver(#st{recv = {From, _, Length, TRef}} = St) ->
             cancel(TRef),
             reply(From, {error, Reason}),
             St1#st{recv = undefined}
+    end.
+
+%% Satisfies a pending recv first, then an active owner, from the decrypted
+%% bytes. After the bytes are gone a closed connection is reported.
+deliver(#st{recv = {From, _, _, TRef, Deadline}} = St) when Deadline =/= infinity ->
+    %% A receive whose time ran out while the connection was busy answers
+    %% timeout and leaves the data for the next read.
+    case left(Deadline) of
+        0 -> cancel(TRef), reply(From, {error, timeout}), deliver(St#st{recv = undefined});
+        _ -> deliver_recv(St)
     end;
+deliver(#st{recv = {_, _, _, _, _}} = St) -> deliver_recv(St);
 deliver(#st{active = false} = St) -> St;
 deliver(#st{owner = Owner, sock = Sock} = St) ->
     case take(St, 0) of
@@ -834,7 +832,10 @@ deliver(#st{owner = Owner, sock = Sock} = St) ->
             Owner ! {ssl, Sock, convert(St1, Data)},
             deliver(count(St1));
         {more, St1} when St1#st.closed ->
-            Owner ! {ssl_closed, Sock},
+            Owner ! case St1#st.error of
+                        undefined -> {ssl_closed, Sock};
+                        Reason -> {ssl_error, Sock, Reason}
+                    end,
             (discard(St1))#st{active = false, notified = true};
         {more, St1} -> St1;
         {error, Reason, St1} ->
@@ -862,36 +863,64 @@ take(#st{packet = raw} = St, 0) ->
     {ok, Rec, St1};
 take(#st{packet = raw, size = Size} = St, Length) when Size < Length -> {more, St};
 take(#st{packet = raw} = St, Length) ->
-    {Bin, St1} = gather(St, <<>>, Length),
-    <<Data:Length/binary, Rest/binary>> = Bin,
+    {Recs, St1} = gather(St, [], 0, Length),
+    <<Data:Length/binary, Rest/binary>> = iolist_to_binary(lists:reverse(Recs)),
     {ok, Data, unpop(St1, Rest)};
 take(#st{size = Size, need = Need} = St, _) when Size < Need -> {more, St};
+take(#st{nl = false, packet = Packet} = St, _) when Packet =:= line; Packet =:= http; Packet =:= http_bin;
+                                                     Packet =:= httph; Packet =:= httph_bin -> {more, St};
 take(#st{phase = Phase, packet_size = Max} = St, _) ->
     {First, St1} = pop(St),
     packet(St1, [First], First, Phase, Max).
 
-%% Takes records until Length bytes are in hand.
-gather(St, Bin, Length) when byte_size(Bin) >= Length -> {Bin, St};
-gather(St, Bin, Length) ->
+%% Takes records, newest first, until Length bytes are in hand; the caller
+%% joins them once.
+gather(St, Recs, Total, Length) when Total >= Length -> {Recs, St};
+gather(St, Recs, Total, Length) ->
     {Rec, St1} = pop(St),
-    gather(St1, <<Bin/binary, Rec/binary>>, Length).
+    gather(St1, [Rec | Recs], Total + byte_size(Rec), Length).
 
 %% Decodes from as few records as will do; what the packet leaves of the last
-%% one goes back as its own record. If the packet is not complete or not valid
-%% every record goes back untouched.
+%% one goes back as its own record. When more is needed the next records are
+%% gathered as a list and joined once: up to the byte count a header names, or
+%% to the next line end. If the packet is not complete or not valid every record
+%% goes back untouched.
 packet(St, Taken, Bin, Phase, Max) ->
     case nera_packet:decode(Phase, Bin, [{packet_size, Max}]) of
         {ok, Data, Rest} ->
             {ok, Data, next_phase((unpop(St, Rest))#st{need = 0}, Data)};
         {more, Need} ->
-            case pop(St) of
-                {Rec, St1} -> packet(St1, [Rec | Taken], <<Bin/binary, Rec/binary>>, Phase, Max);
-                empty ->
+            Goal = case is_integer(Need) of
+                       true -> {bytes, Need};
+                       false -> {line, binary:last(Bin) =:= $\n}
+                   end,
+            case collect(St, Goal, byte_size(Bin), []) of
+                {ok, St1, More} ->
+                    packet(St1, More ++ Taken, iolist_to_binary([Bin | lists:reverse(More)]), Phase, Max);
+                {none, St1, More} ->
+                    All = More ++ Taken,
                     Wait = case is_integer(Need) of true -> Need; false -> byte_size(Bin) + 1 end,
-                    {more, (restore(St, Taken))#st{need = Wait}}
+                    Line = binary:last(hd(All)) =:= $\n,
+                    {more, (restore(St1, All))#st{need = Wait, nl = Line}}
             end;
         {error, _} -> {error, {invalid_packet, Bin}, restore(St, Taken)}
     end.
+
+collect(St, Goal, Total, Acc) ->
+    case pop(St) of
+        empty -> {none, St, Acc};
+        {Rec, St1} ->
+            Acc1 = [Rec | Acc],
+            Total1 = Total + byte_size(Rec),
+            case collected(Goal, Rec, Total1) of
+                true -> {ok, St1, Acc1};
+                false -> collect(St1, Goal, Total1, Acc1)
+            end
+    end.
+
+collected({bytes, N}, _, Total) -> Total >= N;
+collected({line, true}, _, _) -> true;
+collected({line, false}, Rec, _) -> binary:match(Rec, <<"\n">>) =/= nomatch.
 
 %% http packets are a request or status line and then headers up to the empty
 %% line, which starts the next message.
@@ -935,18 +964,29 @@ call(Conn, Request, Deadline, Grace) when is_pid(Conn) ->
 handle_call(Request, From, St, Deadline) ->
     case Request of
         {recv, Length} when St#st.active =:= false, St#st.recv =:= undefined ->
+            %% Data already waiting is taken even with no time left; only a
+            %% receive that is still pending carries its deadline.
             RecvRef = erlang:make_ref(),
-            TRef = case Deadline of
-                       infinity -> undefined;
-                       _ -> erlang:start_timer(left(Deadline), self(), {recv_timeout, RecvRef})
-                   end,
-            {noreply, deliver(St#st{recv = {From, RecvRef, Length, TRef}})};
+            St1 = deliver(St#st{recv = {From, RecvRef, Length, undefined, infinity}}),
+            case St1#st.recv of
+                {From, RecvRef, _, _, _} ->
+                    TRef = case Deadline of
+                               infinity -> undefined;
+                               _ -> erlang:start_timer(left(Deadline), self(), {recv_timeout, RecvRef})
+                           end,
+                    {noreply, St1#st{recv = {From, RecvRef, Length, TRef, Deadline}}};
+                _ -> {noreply, St1}
+            end;
         _ -> handle_call(Request, From, St)
     end.
 
-handle_call({send, _}, _, #st{closed = true} = St) -> {reply, {error, closed}, St};
-handle_call({send, Data}, _, #st{core = Core, tcp = Tcp} = St) ->
-    case frame(St, Data) of
+handle_call({send, _, _}, _, #st{closed = true} = St) -> {reply, {error, closed}, St};
+handle_call({send, Data, Asked}, _, #st{core = Core, tcp = Tcp, send_timeout = Limit} = St) ->
+    %% A send that waited in the queue longer than the socket's send_timeout is
+    %% refused untouched; one already writing is bounded by the socket itself.
+    Late = is_integer(Limit) andalso erlang:monotonic_time(millisecond) - Asked > Limit,
+    case Late orelse frame(St, Data) of
+        true -> {reply, {error, timeout}, St};
         {error, _} = Error -> {reply, Error, St};
         {ok, Payload} ->
             case ssl:nera_native(write, [Core, Payload]) of
@@ -1015,9 +1055,11 @@ setopts_call([{active, A} | T], St, Rest) ->
     end;
 setopts_call([{packet, P} | T], St, Rest) ->
     Packet = case P of 0 -> raw; _ -> P end,
-    setopts_call(T, St#st{packet = Packet, phase = Packet, need = 0}, Rest);
+    setopts_call(T, St#st{packet = Packet, phase = Packet, need = 0, nl = true}, Rest);
 %% A new limit applies to bytes already waiting, so the old threshold goes.
-setopts_call([{packet_size, N} | T], St, Rest) -> setopts_call(T, St#st{packet_size = N, need = 0}, Rest);
+setopts_call([{packet_size, N} | T], St, Rest) -> setopts_call(T, St#st{packet_size = N, need = 0, nl = true}, Rest);
+setopts_call([{send_timeout, Limit} = Option | T], St, Rest) ->
+    setopts_call(T, St#st{send_timeout = Limit}, [Option | Rest]);
 setopts_call([{mode, M} | T], St, Rest) -> setopts_call(T, St#st{mode = M}, Rest);
 setopts_call([binary | T], St, Rest) -> setopts_call(T, St#st{mode = binary}, Rest);
 setopts_call([list | T], St, Rest) -> setopts_call(T, St#st{mode = list}, Rest);

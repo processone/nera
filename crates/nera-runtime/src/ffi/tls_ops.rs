@@ -73,8 +73,10 @@ fn bin(heap: &mut ProcessHeap, bytes: &[u8]) -> ErlTerm {
     heap.alloc_binary_auto(bytes)
 }
 
-/// `{error, Out, Alert, Text, FromPeer}`: what to still send, the alert's name,
-/// its text and whether the peer raised it.
+/// `{error, Out, Alert, Text, FromPeer, Plain}`: what to still send, the alert's
+/// name, its text, whether the peer raised it, and a list of the plaintext
+/// records that were complete before the failure, oldest first, one binary per
+/// TLS record. A caller delivers them before it reports the error.
 fn failure_term(heap: &mut ProcessHeap, f: &Failure) -> u64 {
     let mut plain = ErlTerm::nil();
     for record in f.plain.iter().rev() {

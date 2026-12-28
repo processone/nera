@@ -170,12 +170,14 @@ platform and scope.
   - A call that does not finish by its deadline (five seconds for control calls,
     the timeout of a `recv`) returns `{error, timeout}` and, if it had not
     started, never takes effect later. A `send/2` already blocked on the socket
-    is not interrupted. `close(Socket, Timeout)` that cannot finish in time
+    is not interrupted; the `send_timeout` set through `ssl` bounds it, and a send queued longer than that is refused with `{error, timeout}` before it writes. A receive whose time ran out while the connection was busy leaves the data for the next read. `close(Socket, Timeout)` that cannot finish in time
     stops the connection process, closes the transport and returns
     `{error, timeout}`.
-  - Options are checked, and the native TLS configuration is built, before a
-    socket is opened or a caller's socket is touched, so a refused `connect`
-    on a connected socket leaves it open and unchanged.
+  - Options, the order of the reading options and the native TLS configuration
+    (a key that does not match its certificate, for one) are checked before a
+    socket is opened or a caller's socket is touched, so a `connect` refused for
+    them leaves a connected socket open and unchanged. A transport failure or a
+    failed handshake still closes it.
   - Records that arrive together with a damaged one are delivered first; the
     error follows.
   - `connection_information/1` reports `protocol`, `session_resumption`,

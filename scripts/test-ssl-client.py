@@ -96,6 +96,11 @@ def main():
         for expected in ("native: an expired request is refused: {error,timeout}",
                          "native: and changes nothing: {ok,[{active,false}]}",
                          "native: close without time: {error,timeout}",
+                         "native: and returns at once: true",
+                         "native: a receive whose time is long past is refused: {error,timeout}",
+                         'native: the data is still there for the next read: {ok,<<"kept\\n">>}',
+                         "native: a send that waited past send_timeout is refused: {error,timeout}",
+                         'native: and was never written: {ok,<<"next\\n">>}',
                          "native: the connection process is gone: false",
                          "native: the transport is released: error",
                          "native: a mismatched key is refused: error",
@@ -104,6 +109,8 @@ def main():
                          'native: the valid records before the damaged one, then the error: [<<"m1\\n">>,<<"m2\\n">>,<<"bye\\n">>,ssl_error]',
                          'native: the rest of the last record, then the next record: [<<"\\n">>,<<"m3\\n">>]',
                          "native: the connection process finishes: down",
+                         "native: an incomplete packet then a bad record reports the error: [ssl_error]",
+                         "native: and the connection process finishes: down",
                          'native: active once hands over one record per message: [<<"m1\\n">>,<<"m2\\n">>,<<"m3\\n">>,<<"m4\\n">>,<<"m5\\n">>,<<"m6\\n">>]'):
             if expected not in native.stdout:
                 print(f"the native client did not print: {expected}")
@@ -111,7 +118,7 @@ def main():
         if args.keep:
             keep = Path(args.keep)
             keep.mkdir(parents=True, exist_ok=True)
-            (keep / "nera.txt").write_text("\n".join(lines(native)) + "\n" + native.stderr)
+            (keep / "nera.txt").write_text(native.stdout + native.stderr)
             (keep / "beam.txt").write_text("\n".join(lines(beam)) + "\n" + beam.stderr)
             (keep / "server.log").write_text(server_log)
         if native.returncode != 0:
