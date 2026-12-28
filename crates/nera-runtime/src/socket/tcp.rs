@@ -30,8 +30,6 @@ pub(crate) enum LineLimit {
     /// The Unix reactor's active reads have always delivered a line whole.
     #[cfg(mio_supported)]
     Unbounded,
-    #[cfg(any(test, not(any(mio_supported, windows))))]
-    Prefix,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,7 +43,7 @@ impl LineLimit {
     pub(crate) fn is_unbounded(self) -> bool {
         #[cfg(mio_supported)]
         return matches!(self, Self::Unbounded);
-        #[cfg(not(mio_supported))]
+        #[cfg(windows)]
         false
     }
 }
@@ -67,8 +65,6 @@ pub(super) fn append_line<'a>(
         LineLimit::Reject if line.len() > MAX_LINE_BYTES => LineState::Oversized,
         #[cfg(mio_supported)]
         LineLimit::Unbounded => if complete { LineState::Ready } else { LineState::Partial },
-        #[cfg(any(test, not(any(mio_supported, windows))))]
-        LineLimit::Prefix if line.len() >= MAX_LINE_BYTES => LineState::Ready,
         _ if complete => LineState::Ready,
         _ => LineState::Partial,
     };
@@ -155,8 +151,6 @@ pub(crate) enum ReadPath {
     Reactor,
     #[cfg(windows)]
     Winsock,
-    #[cfg(not(any(mio_supported, windows)))]
-    Std,
 }
 
 pub(super) fn receive(
@@ -222,12 +216,6 @@ pub(crate) fn read_raw(
                         ErrorKind::UnexpectedEof,
                         "connection closed",
                     )),
-                    #[cfg(not(any(mio_supported, windows)))]
-                    ReadPath::Std if deadline.is_none() => IoResult::Err(if length == 0 {
-                        io::Error::new(ErrorKind::ConnectionAborted, "closed")
-                    } else {
-                        io::Error::new(ErrorKind::UnexpectedEof, "connection closed")
-                    }),
                     _ => IoResult::Closed,
                 });
             }
@@ -242,8 +230,6 @@ pub(crate) fn read_raw(
                 ReadPath::Reactor => return None,
                 #[cfg(mio_supported)]
                 ReadPath::Inline if !deadline_reached(deadline) => return None,
-                #[cfg(not(any(mio_supported, windows)))]
-                ReadPath::Std if deadline.is_none() => return Some(IoResult::Err(e)),
                 _ => break,
             },
             #[cfg(mio_supported)]
@@ -256,18 +242,9 @@ pub(crate) fn read_raw(
             }
             #[cfg(windows)]
             Err(e) if e.kind() == ErrorKind::TimedOut => break,
-            #[cfg(not(any(mio_supported, windows)))]
-            Err(e) if e.kind() == ErrorKind::TimedOut && deadline.is_some() => break,
-            #[cfg(not(mio_supported))]
-            Err(e) if e.kind() == ErrorKind::Interrupted => {
-                #[cfg(not(windows))]
-                {
-                    if length == 0 && deadline.is_none() {
-                        return Some(IoResult::Err(e));
-                    }
-                    continue;
-                }
-            }
+            // Winsock's interrupted call is a retry: fall through to the deadline check.
+            #[cfg(windows)]
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
             Err(e) => return Some(IoResult::Err(e)),
         }
         if !poll_only && deadline_reached(deadline) {
@@ -292,7 +269,7 @@ pub(crate) enum WritePath {
     Inline,
     #[cfg(mio_supported)]
     Reactor,
-    #[cfg(not(mio_supported))]
+    #[cfg(windows)]
     Blocking,
 }
 
@@ -304,7 +281,7 @@ pub(crate) fn write_progress(
     path: WritePath,
     mut write: impl FnMut(&[u8]) -> io::Result<usize>,
 ) -> Option<IoResult> {
-    #[cfg(not(mio_supported))]
+    #[cfg(windows)]
     if data.is_empty() {
         return Some(IoResult::Ok);
     }
@@ -320,7 +297,7 @@ pub(crate) fn write_progress(
             Ok(n) => *offset += n,
             #[cfg(mio_supported)]
             Err(e) if e.kind() == ErrorKind::WouldBlock => return None,
-            #[cfg(not(mio_supported))]
+            #[cfg(windows)]
             Err(e) if matches!(path, WritePath::Blocking) && e.kind() == ErrorKind::Interrupted => {
                 continue
             }
@@ -355,7 +332,7 @@ impl<'a> ActiveMessage<'a> {
                 error.kind(),
                 ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
             )
-            || cfg!(not(mio_supported)) && error.kind() == ErrorKind::UnexpectedEof
+            || cfg!(windows) && error.kind() == ErrorKind::UnexpectedEof
         {
             Self::Closed
         } else {

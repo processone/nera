@@ -687,7 +687,7 @@ fn drain_inbox_with(entry: &ProcessEntry, proc: &mut Process, #[cfg(mio_supporte
 /// must be its only inbox consumer while the boundary is queued and drained.
 pub(crate) fn expose_inbox_prefix(
     entry: &ProcessEntry,
-    #[cfg_attr(not(mio_supported), allow(unused_variables))] pid: ProcessId,
+    #[cfg_attr(windows, allow(unused_variables))] pid: ProcessId,
     heap: &mut ProcessHeap,
     mailbox: &mut Mailbox,
 ) {
@@ -723,7 +723,7 @@ pub(crate) fn expose_inbox_prefix_deferring_reads(
 /// is exposed.
 fn expose_inbox_prefix_with(
     entry: &ProcessEntry,
-    #[cfg_attr(not(mio_supported), allow(unused_variables))] pid: ProcessId,
+    #[cfg_attr(windows, allow(unused_variables))] pid: ProcessId,
     heap: &mut ProcessHeap,
     mailbox: &mut Mailbox,
     #[cfg(mio_supported)] to_inbox: InboxRoute,
@@ -787,7 +787,7 @@ impl InboxReceiver<'_> {
                 if self.exited {
                     #[cfg(mio_supported)]
                     crate::reactor::abandon_read(&MessageFragment::ActiveReadReady { stream_handle, in_flight });
-                    #[cfg(not(mio_supported))]
+                    #[cfg(windows)]
                     in_flight.store(false, Ordering::Release);
                 } else {
                     #[cfg(mio_supported)]
@@ -915,7 +915,7 @@ pub(crate) fn run_worker_read_turn(
 // Non-mio platforms use reader threads that deliver owned message fragments,
 // never reactor readiness notifications. Release a synthetic/stale notification
 // without referencing Unix descriptors or the unavailable reactor module.
-#[cfg(not(mio_supported))]
+#[cfg(windows)]
 fn handle_active_read_on_worker(
     _proc: &mut InboxReceiver<'_>,
     _stream_handle: crate::socket::SocketHandle,

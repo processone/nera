@@ -35,7 +35,7 @@ use parking_lot::{Mutex, RwLock};
 
 #[cfg(mio_supported)]
 use mio::net::{TcpListener, TcpStream};
-#[cfg(not(mio_supported))]
+#[cfg(windows)]
 use std::net::{TcpListener, TcpStream};
 
 pub(crate) mod active_read;
@@ -111,11 +111,6 @@ pub struct SocketOpts {
     pub active: ActiveMode,
     /// Messages left while `active` is `Counted`; zero otherwise.
     pub active_count: u16,
-    /// A fallback reader thread is blocked on this socket. Only one may be,
-    /// so a top-up of the count never starts a second reader that could
-    /// split a line or consume bytes after the count ran out.
-    #[cfg(not(any(mio_supported, windows)))]
-    pub fallback_reader: bool,
     pub packet: PacketMode,
     /// PID of the controlling process (receives active-mode messages).
     pub controlling_pid: crate::process::ProcessId,
@@ -142,7 +137,6 @@ pub struct SocketOpts {
     windows_closed: bool,
 }
 
-
 /// A socket entry combining the socket resource and its per-socket options.
 /// Options are behind a per-socket `Mutex` so that mutations on different
 /// sockets never contend with each other.
@@ -158,13 +152,6 @@ pub struct SocketEntry {
     windows_read: Mutex<()>,
     #[cfg(windows)]
     windows_active_ready: parking_lot::Condvar,
-    #[cfg(not(any(mio_supported, windows)))]
-    accept_lock: Mutex<()>,
-    /// Orders a counted reader's read steps with passive receives on the
-    /// fallback, so a receive that started after a demotion never shares a
-    /// line with a reader that began it before.
-    #[cfg(not(any(mio_supported, windows)))]
-    fallback_read: Mutex<()>,
     /// Orders every change of the active mode with every active read on one
     /// socket: a count moves only between whole reads, so a read never works
     /// from credits another process has since taken or added. Held across a
@@ -181,7 +168,7 @@ pub struct SocketEntry {
     /// option lock, and nothing else is acquired while it is held.
     /// Shared with the fragments counted in it, which keep only this tally
     /// alive, never the entry and its descriptor.
-    #[cfg_attr(not(mio_supported), allow(dead_code))]
+    #[cfg_attr(windows, allow(dead_code))]
     queued: Arc<Mutex<Vec<(crate::process::ProcessId, usize)>>>,
 }
 
@@ -226,10 +213,6 @@ impl SocketEntry {
             windows_read: Mutex::new(()),
             #[cfg(windows)]
             windows_active_ready: parking_lot::Condvar::new(),
-            #[cfg(not(any(mio_supported, windows)))]
-            accept_lock: Mutex::new(()),
-            #[cfg(not(any(mio_supported, windows)))]
-            fallback_read: Mutex::new(()),
             #[cfg(mio_supported)]
             active_gate: Mutex::new(()),
             queued: Arc::new(Mutex::new(Vec::new())),
@@ -548,15 +531,11 @@ pub fn remove(handle: SocketHandle) -> bool {
     #[cfg(mio_supported)]
     return remove_mio(handle, crate::reactor::global_reactor());
 
-    #[cfg(not(mio_supported))]
+    #[cfg(windows)]
     close_entry(handle, |entry| {
         #[cfg(windows)]
         windows::on_close(&entry);
         shutdown_stream(&entry);
-        #[cfg(not(windows))]
-        if let Socket::Listener(listener) = &entry.socket {
-            wake_std_accept(&entry, listener);
-        }
     })
 }
 
@@ -594,28 +573,6 @@ pub fn remove_all_for_pid(pid: crate::process::ProcessId) {
         .collect();
     for h in handles {
         remove(h);
-    }
-}
-
-#[cfg(not(any(mio_supported, windows)))]
-fn wake_std_accept(entry: &SocketEntry, listener: &TcpListener) {
-    if entry.accept_lock.try_lock().is_some() {
-        return;
-    }
-    // Nonblocking mode covers a worker about to enter accept. A
-    // loopback connection wakes a worker already blocked in accept.
-    let _ = listener.set_nonblocking(true);
-    if let Ok(addr) = listener.local_addr() {
-        let addr = match addr {
-            std::net::SocketAddr::V4(a) if a.ip().is_unspecified() => {
-                (std::net::Ipv4Addr::LOCALHOST, a.port()).into()
-            }
-            std::net::SocketAddr::V6(a) if a.ip().is_unspecified() => {
-                (std::net::Ipv6Addr::LOCALHOST, a.port()).into()
-            }
-            _ => addr,
-        };
-        let _ = TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(100));
     }
 }
 
@@ -861,7 +818,7 @@ fn drain_recv_buffer(opts: &SocketOpts, dest: &mut [u8], packet: PacketMode) -> 
     n
 }
 
-#[cfg(any(not(any(mio_supported, windows)), test))]
+#[cfg(test)]
 pub(crate) fn recv_into(handle: SocketHandle, dest: &mut [u8]) -> io::Result<usize> {
     recv_into_with_packet(handle, dest, PacketMode::Raw)
 }
@@ -882,7 +839,7 @@ fn recv_into_with_packet(
         use std::os::unix::io::AsRawFd;
         consume_fd(stream.as_raw_fd(), dest)
     };
-    #[cfg(not(mio_supported))]
+    #[cfg(windows)]
     let read = {
         use std::io::Read;
         (&*stream).read(dest)
@@ -930,11 +887,6 @@ pub(crate) fn try_accept(listener_handle: SocketHandle) -> io::Result<SocketHand
     windows::try_accept(listener_handle)
 }
 
-#[cfg(not(any(mio_supported, windows)))]
-pub(crate) fn try_accept(_listener_handle: SocketHandle) -> io::Result<SocketHandle> {
-    Err(io::ErrorKind::Unsupported.into())
-}
-
 /// Accept a connection on a listener socket. Returns the new stream
 /// handle, or an IO error.
 #[cfg(windows)]
@@ -959,21 +911,7 @@ pub(crate) fn accept_if_open(listener_handle: SocketHandle) -> io::Result<Option
         return Err(io::Error::new(io::ErrorKind::NotFound, "not a listener"));
     };
 
-    #[cfg(not(any(mio_supported, windows)))]
-    let _accept = {
-        // Only one worker may block in accept; one loopback wake-up is enough.
-        let guard = entry.accept_lock.lock();
-        if get_entry(listener_handle).is_none() {
-            return Ok(None);
-        }
-        guard
-    };
-
     let accepted = listener.accept();
-    #[cfg(not(any(mio_supported, windows)))]
-    if accepted.is_err() && get_entry(listener_handle).is_none() {
-        return Ok(None);
-    }
     let (stream, _) = accepted?;
     publish_accepted(&entry, stream, listener_handle)
 }
@@ -982,12 +920,6 @@ fn publish_accepted(listener: &SocketEntry, stream: TcpStream, _listener_handle:
     let packet = listener.opts.lock().packet;
     let stream = SocketEntry::with_packet(Socket::Stream(Arc::new(stream)), packet);
     let mut registry = REGISTRY.write();
-    // The fallback's blocking system call can return the loopback wake-up
-    // peer. Serialize publication with close to keep that peer private.
-    #[cfg(not(any(mio_supported, windows)))]
-    if registry.get(_listener_handle).is_none() {
-        return Ok(None);
-    }
     registry.insert(stream).map(Some)
 }
 
@@ -1004,21 +936,16 @@ pub(crate) fn accepted_outcome(
         Ok(None) => IoResult::Closed,
         #[cfg(any(mio_supported, windows))]
         Err(error) => accept_error(error),
-        #[cfg(not(any(mio_supported, windows)))]
-        Err(error) => IoResult::Err(error),
     }
 }
 
-#[cfg(not(mio_supported))]
+#[cfg(windows)]
 pub(crate) fn accept_blocking(
     handle: SocketHandle,
     owner: crate::process::ProcessId,
     _cancelled: impl Fn() -> bool,
 ) -> crate::process::IoResult {
-    #[cfg(windows)]
     let accepted = windows::accept(handle, _cancelled).map(Some);
-    #[cfg(not(windows))]
-    let accepted = accept_if_open(handle);
     accepted_outcome(accepted, owner)
 }
 
@@ -1043,16 +970,6 @@ pub(crate) fn get_stream_entry(stream_handle: SocketHandle) -> io::Result<(Arc<S
             let stream = Arc::clone(s);
             Ok((entry, stream))
         }
-        _ => Err(io::Error::new(io::ErrorKind::NotFound, "not a stream")),
-    }
-}
-
-#[cfg(not(any(mio_supported, windows)))]
-pub(crate) fn get_stream(stream_handle: SocketHandle) -> io::Result<Arc<TcpStream>> {
-    let entry = get_entry(stream_handle)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not a stream"))?;
-    match &entry.socket {
-        Socket::Stream(s) => Ok(Arc::clone(s)),
         _ => Err(io::Error::new(io::ErrorKind::NotFound, "not a stream")),
     }
 }
@@ -1091,149 +1008,6 @@ pub(crate) fn consume_fd(
     }
 }
 
-#[cfg(not(any(mio_supported, windows)))]
-pub(crate) fn read_active_raw_once(handle: SocketHandle) -> io::Result<Vec<u8>> {
-    match tcp::read_raw(handle, 0, &mut Vec::new(), None, false, tcp::ReadPath::Std, |bytes| recv_into(handle, bytes)) {
-        Some(crate::process::IoResult::OkBytes(bytes)) => Ok(bytes),
-        Some(crate::process::IoResult::Err(error)) => Err(error),
-        _ => unreachable!("fallback active receive returns one packet or an I/O error"),
-    }
-}
-
-/// How long a fallback reader waits in the kernel before it looks at the
-/// socket's options again.
-#[cfg(all(unix, not(mio_supported)))]
-const FALLBACK_WAKE_MS: i32 = 20;
-
-/// Wait until the counted reader has something to do: bytes a passive receive
-/// gave back, bytes in the kernel, or a mode that is no longer counted. The
-/// first and last come from option changes that send no wire data, so the wait
-/// is a poll that looks at the options between kernel waits rather than one
-/// blocking call that only the peer can end.
-#[cfg(all(unix, not(mio_supported)))]
-fn wait_readable_std(handle: SocketHandle) {
-    let Ok(stream) = get_stream(handle) else { return };
-    loop {
-        let stop = with_entry_opts(handle, |opts| {
-            opts.active != ActiveMode::Counted || !opts.recv_buffer.lock().is_empty()
-        });
-        if stop != Some(false) {
-            return;
-        }
-        if poll_readable(&stream, FALLBACK_WAKE_MS) {
-            return;
-        }
-    }
-}
-
-#[cfg(all(unix, not(mio_supported)))]
-fn poll_readable(stream: &TcpStream, wait_ms: i32) -> bool {
-    use std::os::unix::io::AsRawFd;
-    let mut fds = libc::pollfd { fd: stream.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-    // An error or hangup also returns: the read that follows reports it.
-    unsafe { libc::poll(&mut fds, 1, wait_ms) != 0 }
-}
-
-/// One `recv` that never waits and leaves the descriptor's flags alone, so a
-/// send parked on the same socket and a legacy reader keep their own modes.
-#[cfg(all(unix, not(mio_supported)))]
-fn recv_nowait(stream: &TcpStream, dest: &mut [u8]) -> io::Result<Option<usize>> {
-    use std::os::unix::io::AsRawFd;
-    let n = unsafe {
-        libc::recv(stream.as_raw_fd(), dest.as_mut_ptr() as *mut libc::c_void, dest.len(), libc::MSG_DONTWAIT)
-    };
-    if n >= 0 {
-        return Ok(Some(n as usize));
-    }
-    let error = io::Error::last_os_error();
-    if error.kind() == io::ErrorKind::WouldBlock {
-        Ok(None)
-    } else {
-        Err(error)
-    }
-}
-
-/// A target that is neither Unix nor Windows has no way to wait or read without
-/// touching deadlines other readers share. `setopts` leaves an integer `active`
-/// uncommitted there, so no count ever starts this reader; it only clears its flag.
-#[cfg(all(not(unix), not(windows)))]
-pub(crate) fn run_counted_reader(handle: SocketHandle) {
-    with_entry_opts(handle, |opts| opts.fallback_reader = false);
-}
-
-/// The fallback's reader for `{active, N}`: it delivers up to the count and
-/// retires when the socket stops counting.
-///
-/// Each round waits without consuming or holding anything, then takes the
-/// socket's read turn, which passive receives share, and runs the shared read
-/// step under the option lock on a nonblocking `recv`. Another reader that took
-/// the bytes first leaves the round idle. The reader checks the mode and clears
-/// its flag under the same lock a top-up sets it under, so a top-up finds
-/// either a live reader or none.
-#[cfg(all(unix, not(mio_supported)))]
-pub(crate) fn run_counted_reader(handle: SocketHandle) {
-    let Some(entry) = get_entry(handle) else { return };
-    let Socket::Stream(stream) = &entry.socket else { return };
-    let mut more = false;
-    loop {
-        if !more {
-            wait_readable_std(handle);
-        }
-        let _turn = entry.fallback_read.lock();
-        let again = with_entry_opts(handle, |opts| {
-            if opts.active != ActiveMode::Counted {
-                opts.fallback_reader = false;
-                return false;
-            }
-            let outcome = active_read::read_step(
-                opts,
-                u32::MAX,
-                active_read::ReadPolicy { lines: tcp::LineLimit::Prefix, reason: tcp::ReasonTerm::Binary, inline: false, stop_on_partial: false },
-                |chunk| {
-                    let read = recv_nowait(stream, chunk);
-                    if let Ok(Some(n)) = read {
-                        entry.stats.received(n);
-                    }
-                    read
-                },
-                |route, message| crate::ffi::deliver_fragment(handle, route.owner, message),
-            );
-            more = outcome.more;
-            let again = !outcome.ended && outcome.active && opts.active == ActiveMode::Counted;
-            opts.fallback_reader = again;
-            again
-        });
-        if again != Some(true) {
-            return;
-        }
-        drop(_turn);
-        if more {
-            std::thread::yield_now();
-        }
-    }
-}
-
-/// Read from a stream socket up to and including the next newline (`\n`).
-/// Keep the line terminator and discard an unterminated tail at EOF, as
-/// BEAM does. Safety limit: stops after 300,000 bytes to prevent unbounded
-/// reads.
-#[cfg(any(test, not(any(mio_supported, windows))))]
-pub(crate) fn recv_line(stream_handle: SocketHandle) -> io::Result<Vec<u8>> {
-    let mut line = Vec::new();
-    let mut byte = [0u8; 1];
-
-    loop {
-        let n = recv_into(stream_handle, &mut byte)?;
-        if n == 0 {
-            return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "closed"));
-        }
-        let (state, _) = tcp::append_line(&mut line, &byte, tcp::LineLimit::Prefix);
-        if state == tcp::LineState::Ready {
-            return Ok(line);
-        }
-    }
-}
-
 #[cfg(mio_supported)]
 pub(crate) fn try_receive(
     handle: SocketHandle,
@@ -1248,90 +1022,15 @@ pub(crate) fn try_receive(
     })
 }
 
-#[cfg(not(mio_supported))]
+#[cfg(windows)]
 pub(crate) fn blocking_receive_kind(handle: SocketHandle, length: usize) -> Option<tcp::ReceiveKind> {
-    #[cfg(windows)]
     let packet = with_entry_opts(handle, |opts| opts.packet)?;
-    #[cfg(not(windows))]
-    let packet = with_entry_opts(handle, |opts| opts.packet).unwrap_or_default();
-    let kind = tcp::ReceiveKind::new(length, packet);
-    #[cfg(not(windows))]
-    if kind != tcp::ReceiveKind::Line && get_stream(handle).is_err() {
-        return None;
-    }
-    Some(kind)
+    Some(tcp::ReceiveKind::new(length, packet))
 }
 
-#[cfg(not(mio_supported))]
+#[cfg(windows)]
 pub(crate) fn recv_blocking(handle: SocketHandle, kind: tcp::ReceiveKind, deadline: Option<std::time::Instant>, poll_only: bool) -> crate::process::IoResult {
-    #[cfg(windows)]
-    return windows::recv_passive(handle, kind, deadline, poll_only);
-    #[cfg(not(windows))]
-    recv_std(handle, kind, deadline, poll_only)
-}
-
-#[cfg(not(any(mio_supported, windows)))]
-fn set_recv_deadline(stream: &TcpStream, deadline: std::time::Instant) -> io::Result<()> {
-    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-    // std rejects a zero SO_RCVTIMEO; nonblocking mode implements the poll instead.
-    if remaining.is_zero() {
-        stream.set_nonblocking(true)
-    } else {
-        stream.set_read_timeout(Some(remaining))
-    }
-}
-
-#[cfg(not(any(mio_supported, windows)))]
-fn clear_recv_deadline(stream: &TcpStream) -> io::Result<()> {
-    stream.set_nonblocking(false).and_then(|_| stream.set_read_timeout(None))
-}
-
-#[cfg(not(any(mio_supported, windows)))]
-fn recv_std(
-    handle: SocketHandle,
-    kind: tcp::ReceiveKind,
-    deadline: Option<std::time::Instant>,
-    poll_only: bool,
-) -> crate::process::IoResult {
-    use crate::process::IoResult;
-
-    // A counted reader's step is short, so waiting for its turn is brief; a
-    // receive whose deadline passes meanwhile has timed out.
-    let entry = get_entry(handle);
-    let _turn = match (&entry, deadline) {
-        (Some(entry), None) => Some(entry.fallback_read.lock()),
-        (Some(entry), Some(at)) => match entry.fallback_read.try_lock_until(at) {
-            Some(turn) => Some(turn),
-            None => return tcp::timed_out(handle, &[]),
-        },
-        (None, _) => None,
-    };
-    let stream = if deadline.is_some() || kind == tcp::ReceiveKind::Line {
-        match get_stream(handle) {
-            Ok(stream) => Some(stream),
-            Err(error) => return if get_entry(handle).is_none() { IoResult::Closed } else { IoResult::Err(error) },
-        }
-    } else {
-        None
-    };
-    let mut bytes = Vec::new();
-    let mut result = tcp::receive(handle, kind, &mut bytes, deadline, poll_only, tcp::ReadPath::Std, |chunk, packet| {
-        if let (Some(stream), Some(at)) = (&stream, deadline) {
-            set_recv_deadline(stream, at)?;
-        }
-        recv_into_with_packet(handle, chunk, packet)
-    }).unwrap_or_else(|| tcp::timed_out(handle, &bytes));
-    if let (Some(stream), Some(_)) = (stream, deadline) {
-        if let Err(error) = clear_recv_deadline(&stream) {
-            result = IoResult::Err(error);
-        }
-    }
-    // Only failed reads need close normalization; a completed read owns its bytes.
-    if kind != tcp::ReceiveKind::Line {
-        report_local_close(handle, result)
-    } else {
-        result
-    }
+    windows::recv_passive(handle, kind, deadline, poll_only)
 }
 
 /// The listen queue `gen_tcp:listen/2` asks for without `{backlog, N}`.
@@ -1654,7 +1353,7 @@ mod tests {
     fn read_test_stream(handle: SocketHandle, length: usize) -> crate::process::IoResult {
         #[cfg(mio_supported)]
         return tcp::read_raw(handle, length, &mut Vec::new(), None, false, tcp::ReadPath::Reactor, |bytes| recv_into(handle, bytes)).unwrap();
-        #[cfg(not(mio_supported))]
+        #[cfg(windows)]
         recv_blocking(handle, tcp::ReceiveKind::new(length, PacketMode::Raw), None, false)
     }
 
@@ -1970,32 +1669,6 @@ mod tests {
         assert!(remove(h_new));
     }
 
-    /// The non-reactor active line reader must keep terminators and discard
-    /// an unterminated tail at peer EOF, as BEAM does.
-    #[test]
-    fn recv_line_delivers_only_complete_lines_at_eof() {
-        if isolate_socket_test("socket::tests::recv_line_delivers_only_complete_lines_at_eof") {
-            return;
-        }
-        use std::io::Write;
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (server, _) = listener.accept().unwrap();
-        // Left blocking, as the reader thread that calls recv_line expects.
-        #[cfg(mio_supported)]
-        let server = mio::net::TcpStream::from_std(server);
-        let handle = register(Socket::Stream(Arc::new(server))).unwrap();
-        client.write_all(b"P\r\nQ\n\n\r\nQUIT\r").unwrap();
-        client.shutdown(std::net::Shutdown::Write).unwrap();
-        assert_eq!(recv_line(handle).unwrap(), b"P\r\n");
-        assert_eq!(recv_line(handle).unwrap(), b"Q\n");
-        assert_eq!(recv_line(handle).unwrap(), b"\n");
-        assert_eq!(recv_line(handle).unwrap(), b"\r\n");
-        let eof = recv_line(handle);
-        assert!(remove(handle));
-        assert_eq!(eof.unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
-    }
-
     #[test]
     fn passive_line_preserves_binary_body_for_raw_recv() {
         if isolate_socket_test("socket::tests::passive_line_preserves_binary_body_for_raw_recv") {
@@ -2016,7 +1689,7 @@ mod tests {
         // Line framing must leave the following binary body for a raw exact read.
         #[cfg(mio_supported)]
         let header = try_receive(handle, tcp::ReceiveKind::Line, &mut Vec::new(), None, false, tcp::ReadPath::Inline).unwrap();
-        #[cfg(not(mio_supported))]
+        #[cfg(windows)]
         let header = recv_blocking(handle, tcp::ReceiveKind::Line, None, false);
         let body = read_test_stream(handle, 8);
         assert!(remove(handle));
@@ -2230,7 +1903,7 @@ mod tests {
 
         #[cfg(mio_supported)]
         let listener = TcpListener::from_std(std_listener);
-        #[cfg(not(mio_supported))]
+        #[cfg(windows)]
         let listener = std_listener;
 
         let handle = register(Socket::Listener(Arc::new(listener))).unwrap();
@@ -2259,7 +1932,7 @@ mod tests {
 
         #[cfg(mio_supported)]
         let listener = TcpListener::from_std(std_listener);
-        #[cfg(not(mio_supported))]
+        #[cfg(windows)]
         let listener = std_listener;
 
         let handle = register(Socket::Listener(Arc::new(listener))).unwrap();
@@ -2281,7 +1954,7 @@ mod tests {
     fn send_invalid_handle() {
         #[cfg(mio_supported)]
         let path = tcp::WritePath::Inline;
-        #[cfg(not(mio_supported))]
+        #[cfg(windows)]
         let path = tcp::WritePath::Blocking;
         let result = drive_send(encode_handle(SocketHandle::MAX_INDEX, 1), b"hello", &mut 0, path);
         assert!(matches!(result, Some(crate::process::IoResult::Err(error)) if error.kind() == io::ErrorKind::NotFound));
@@ -2363,7 +2036,7 @@ mod tests {
         // Verify registry functions work by registering then removing.
         #[cfg(mio_supported)]
         let listener = TcpListener::from_std(std_listener);
-        #[cfg(not(mio_supported))]
+        #[cfg(windows)]
         let listener = std_listener;
         let listener_handle = register(Socket::Listener(Arc::new(listener))).unwrap();
         assert!(listener_handle.as_raw() > 0);
@@ -2395,7 +2068,7 @@ mod tests {
         // Do all registrations quickly to minimize the race window.
         #[cfg(mio_supported)]
         let listener = TcpListener::from_std(std_listener);
-        #[cfg(not(mio_supported))]
+        #[cfg(windows)]
         let listener = std_listener;
         let listener_handle = register(Socket::Listener(Arc::new(listener))).unwrap();
         set_controlling_pid(listener_handle, crate::process::ProcessId::new(pid));
@@ -2468,7 +2141,7 @@ mod tests {
         // Register the server-side stream
         #[cfg(mio_supported)]
         let mio_stream = mio::net::TcpStream::from_std(server);
-        #[cfg(not(mio_supported))]
+        #[cfg(windows)]
         let mio_stream = server;
 
         let handle = register(Socket::Stream(Arc::new(mio_stream))).unwrap();

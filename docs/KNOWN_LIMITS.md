@@ -178,9 +178,8 @@ platform and scope.
   Without it the queue is 128, where BEAM's default is 5. A negative `N`
   asks for 0 and a value above the C `int` range for its maximum; BEAM
   instead keeps the value's low 16 bits.
-  `{active, N}` follows OTP's counter on the Unix reactor, Windows and the
-  Unix fallback; on a target that is neither Unix nor Windows an integer
-  `active` is accepted and has no effect. It adds to a running
+  `{active, N}` follows OTP's counter on the Unix reactor and on Windows;
+  a target that is neither Unix nor Windows does not build. It adds to a running
   count, delivers that many messages, then sends `{tcp_passive, Socket}` and
   leaves the socket passive. `{active, once}` and `{packet, line}` work: an active
   socket keeps each complete line's `"\r\n"` or `"\n"`. The Unix reactor
@@ -190,11 +189,7 @@ platform and scope.
   poll can recover the retained prefix after switching to passive mode.
   On Mio, a local close completes parked exact receives and backpressured sends
   with `{error, closed}` even if the peer stays open. Windows still uses a
-  bounded blocking I/O pool and active reader threads.
-  On other builds without the reactor, the fallback handles only one packet
-  per activation, except that an `{active, N}` count keeps reading until it
-  runs out, and can still deliver a partial line completed after
-  `{active, false}`. In `{packet, line}`
+  bounded blocking I/O pool and active reader threads. In `{packet, line}`
   mode a passive `gen_tcp:recv/2,3` with length zero returns one complete line.
   A positive length still requests that many bytes; BEAM rejects it with
   `{error, einval}`.

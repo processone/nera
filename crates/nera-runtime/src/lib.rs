@@ -67,6 +67,9 @@ pub mod bigint;
 pub mod timer;
 pub mod entry;
 pub mod socket;
+#[cfg(test)]
+#[path = "../build_policy.rs"]
+mod build_policy;
 pub mod io_pool;
 pub mod io_value;
 pub(crate) mod file_handle;

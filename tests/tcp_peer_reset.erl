@@ -5,15 +5,11 @@
 
 test() ->
     Port = list_to_integer(os:getenv("NERA_TEST_TCP_RESET_PORT")),
-    Expected = case os:getenv("NERA_TEST_TCP_RESET_MACOS_FALLBACK") of
-        "1" -> einval;
-        false -> econnreset
-    end,
-    ok = passive_reset(Port, Expected),
+    ok = passive_reset(Port),
     ok = active_reset(Port),
     io:format("tcp_peer_reset_ok~n").
 
-passive_reset(Port, Expected) ->
+passive_reset(Port) ->
     Socket = connect(Port),
     Parent = self(),
     Reader = spawn_link(fun() -> Parent ! {received, self(), gen_tcp:recv(Socket, 0, 5000)} end),
@@ -23,7 +19,7 @@ passive_reset(Port, Expected) ->
         ok = gen_tcp:send(Socket, <<"P">>),
         receive
             {received, Reader, Result} ->
-                {error, Expected} = Result,
+                {error, econnreset} = Result,
                 io:format("passive_reset ~w~n", [Result])
         after 5000 -> erlang:error(passive_reset_missing)
         end,

@@ -387,7 +387,7 @@ impl Scheduler {
             // On mio platforms TCP I/O uses the reactor; pool is only for file I/O.
             #[cfg(mio_supported)]
             io_pool: Arc::new(IoPool::new(2)),
-            #[cfg(not(mio_supported))]
+            #[cfg(windows)]
             io_pool: Arc::new(IoPool::new(n.min(4))),
             #[cfg(mio_supported)]
             reactor: None,
@@ -2109,7 +2109,7 @@ mod tests {
         );
         #[cfg(mio_supported)]
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test(&handle, &owner, &peer)));
-        #[cfg(not(mio_supported))]
+        #[cfg(windows)]
         test(&handle, &owner, &peer);
         #[cfg(mio_supported)]
         {

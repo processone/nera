@@ -31,7 +31,6 @@ jobs:
     runs-on: ubuntu-26.04
     outputs:
       rust: ${{ steps.map.outputs.rust }}
-      fallback: ${{ steps.map.outputs.fallback }}
       build: ${{ steps.map.outputs.build }}
       e2e: ${{ steps.map.outputs.e2e }}
       cowlib: ${{ steps.map.outputs.cowlib }}
@@ -115,15 +114,6 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-rust-${{ env.RUST_VERSION }}-check-${{ hashFiles('**/Cargo.lock') }}-${{ github.sha }}
-
-      # Linux and macOS build Mio and Windows builds Winsock, so no other check
-      # compiles the blocking fallback. After the cache save, so the saved
-      # target keeps the Mio build of nera-runtime that later runs reuse.
-      - name: Blocking TCP fallback check (nera-runtime)
-        if: matrix.slug == 'linux' && needs.changes.outputs.fallback == 'true'
-        env:
-          NERA_RUNTIME_TCP_FALLBACK: "1"
-        run: cargo clippy --locked -p nera-runtime --all-targets -- -D warnings
 
   coverage:
     # Quick: OTP and Python plus one debug build of the nera CLI. Runs when the OTP coverage tool changes.

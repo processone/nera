@@ -30,7 +30,7 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
 - `gen_tcp:listen/2` takes `{port, P}` from its options over the port argument, as
   Ranch 2.5.0 expects, and `inet:setopts(S, [{active, N}])` delivers up to `N`
   messages, then `{tcp_passive, S}`, with OTP's counter rules, on the Unix
-  reactor, Windows and the Unix fallback.
+  reactor and Windows.
 - Added the file, socket and resolver calls that 22 of 41 surveyed libraries
   use: raw `file` handles and path operations, `consult`, `filelib` queries and
   `fold_files`, `inet` addresses, options, counters and lookups, `gen_tcp`
@@ -44,7 +44,8 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   `public_key` and `asn1` count as present until TLS lands. `ets:match/2`,
   `select/2`, `select_delete/2` and `match_delete/2` accept nested patterns and
   guards on every table type, which Ranch's `ranch_server:init/1` needs.
-- Restored compilation of the non-Windows blocking TCP fallback.
+- Retired the blocking TCP fallback: Mio drives every Unix target, Windows uses
+  Winsock, and a target that is neither stops the build with a message.
 - New `crypto` calls on aws-lc-rs, which the libraries epgsql, mochiweb, jose,
   ejabberd, xmpp and p1_utils use: HMAC (`mac/4`, `macN/5`), `pbkdf2_hmac/5`,
   AES CBC, CTR, CFB128, ECB and GCM and ChaCha20-Poly1305 (`crypto_one_time/4,5`,

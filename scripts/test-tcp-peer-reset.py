@@ -16,8 +16,6 @@ ROOT = Path(__file__).resolve().parent.parent
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
-    parser.add_argument("--macos-fallback", action="store_true",
-                        help="expect the finite-read reset result measured on the macOS std fallback")
     args = parser.parse_args()
     compiler = args.compiler.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="nera tcp peer reset ") as work:
@@ -32,9 +30,6 @@ def main():
             listener.listen(2)
             listener.settimeout(8)
             env = dict(os.environ, NERA_TEST_TCP_RESET_PORT=str(listener.getsockname()[1]))
-            env.pop("NERA_TEST_TCP_RESET_MACOS_FALLBACK", None)
-            if args.macos_fallback:
-                env["NERA_TEST_TCP_RESET_MACOS_FALLBACK"] = "1"
             with subprocess.Popen([str(exe)], stdout=subprocess.PIPE, text=True, env=env) as run:
                 try:
                     for marker in (b"P", b"A"):
