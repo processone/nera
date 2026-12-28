@@ -14,8 +14,8 @@
 %%   waiteof       logs "NAME waiteof-eof" once the client's close_notify arrives
 %%   sum N         reads N bytes and answers their SHA-256 in hex
 %%   rapid N       sends N records "m1\n" .. "mN\n" with no pause
-%%   frame2        answers "ready\n", reads one {packet, 2} packet and answers "frame:" and its payload
-%%   sendframe2    sends the packet "abc" and the packet "defgh" as {packet, 2}
+%%   frame N       answers "ready\n", reads one {packet, N} packet (N is 1, 2 or 4) and answers "frame:" and its payload
+%%   sendframe N   sends the packet "abc" and the packet "defgh" as {packet, N}
 main([PortsFile, Dir]) ->
     {ok, _} = application:ensure_all_started(ssl),
     F = fun(Name) -> filename:join(Dir, Name) end,
@@ -114,16 +114,17 @@ command(_, S, [<<"rapid">>, N]) ->
     lists:foreach(fun(I) -> ssl:send(S, ["m", integer_to_list(I), "\n"]) end,
                   lists:seq(1, binary_to_integer(N))),
     continue;
-command(_, S, [<<"frame2">>]) ->
+command(_, S, [<<"frame">>, N]) ->
+    Packet0 = binary_to_integer(N),
     %% "ready" tells the client that nothing it sends from now on is in this
     %% process's line buffer, so the packet is read by the recv below.
     ok = ssl:send(S, <<"ready\n">>),
-    ok = ssl:setopts(S, [{packet, 2}]),
+    ok = ssl:setopts(S, [{packet, Packet0}]),
     {ok, Packet} = ssl:recv(S, 0, 5000),
     ok = ssl:setopts(S, [{packet, 0}]),
     ssl:send(S, [<<"frame:">>, Packet, "\n"]), continue;
-command(_, S, [<<"sendframe2">>]) ->
-    ok = ssl:setopts(S, [{packet, 2}]),
+command(_, S, [<<"sendframe">>, N]) ->
+    ok = ssl:setopts(S, [{packet, binary_to_integer(N)}]),
     ssl:send(S, <<"abc">>),
     ssl:send(S, <<"defgh">>),
     ok = ssl:setopts(S, [{packet, 0}]),

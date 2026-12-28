@@ -24,6 +24,8 @@ unsupported_rules() ->
     {error, {options, {crl_check, true}}} = ssl:connect("127.0.0.1", P, [{crl_check, true} | Base], 2000),
     {error, {options, {partial_chain, _}}} =
         ssl:connect("127.0.0.1", P, [{partial_chain, fun(_) -> unknown_ca end} | Base], 2000),
+    {error, {options, {signature_algs, _}}} =
+        ssl:connect("127.0.0.1", P, [{signature_algs, [{sha256, rsa}]} | Base], 2000),
     {error, {options, {customize_hostname_check, [{match_fun, _}]}}} =
         ssl:connect("127.0.0.1", P, [{customize_hostname_check, [{match_fun, fun(_, _) -> true end}]} | Base], 2000),
     ok.

@@ -151,8 +151,8 @@ platform and scope.
     host check. A rule rustls cannot apply is refused, so a connection never
     succeeds while skipping it: `connect` returns `{error, {options, Option}}`
     for `verify_fun`, `depth`, `crl_check` (other than `false`), `crl_cache`,
-    `partial_chain`, `cert_policy_opts`, `signature_algs_cert` and a
-    non-empty `customize_hostname_check`. The standard HTTPS host name rules
+    `partial_chain`, `cert_policy_opts`, `signature_algs`,
+    `signature_algs_cert` and a non-empty `customize_hostname_check`. The standard HTTPS host name rules
     always apply.
   - A TLS error reaches the caller as `{tls_alert, {Alert, Text}}` with OTP's
     alert names; the text names no OTP source line. A host given as an IP
@@ -170,7 +170,14 @@ platform and scope.
   - A call that does not finish by its deadline (five seconds for control calls,
     the timeout of a `recv`) returns `{error, timeout}` and, if it had not
     started, never takes effect later. A `send/2` already blocked on the socket
-    is not interrupted.
+    is not interrupted. `close(Socket, Timeout)` that cannot finish in time
+    stops the connection process, closes the transport and returns
+    `{error, timeout}`.
+  - Options are checked, and the native TLS configuration is built, before a
+    socket is opened or a caller's socket is touched, so a refused `connect`
+    on a connected socket leaves it open and unchanged.
+  - Records that arrive together with a damaged one are delivered first; the
+    error follows.
   - `connection_information/1` reports `protocol`, `session_resumption`,
     `selected_cipher_suite` and `server_name_indication`.
   - `{packet, _}` for `ssl` sockets takes `raw`, `0`, `1`, `2`, `4`, `line` and

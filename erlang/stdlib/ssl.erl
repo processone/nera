@@ -22,18 +22,20 @@
          str_to_suite/1, suite_to_str/1, suite_to_openssl_str/1, format_error/1]).
 -export([conn_main/5]).
 
-%% buf and chunks hold the decrypted bytes not yet delivered, size their total.
-%% Each chunk is one TLS record, so a raw read or an active message hands over
-%% one record, as OTP does. Chunks are joined only when an exact length or a
-%% packet needs it, so a large read in small records is copied once. need is the
-%% byte count an undecoded packet is known to need; phase is the packet type
-%% decoded next (http and httph alternate). notified: the owner or a recv has
-%% been told the connection ended.
+%% front and back are a queue of the decrypted records not yet delivered (back
+%% is newest first), size their byte total. A raw read or an active message hands
+%% over one record, as OTP does. An exact length or a packet takes only the
+%% records it needs and puts the unused tail back as the first record, so unread
+%% record boundaries survive. need is the byte count an undecoded packet is known
+%% to need; phase is the packet type decoded next (http and httph alternate).
+%% notified: the owner or a recv has been told the connection ended.
+%% How long a caller will wait past its deadline for the connection's own answer.
+-define(GRACE, 1000).
 %% The longest timeout OTP takes, and the largest timer Nera starts.
 -define(MAX_TIMEOUT, 4294967295).
 
 -record(st, {tcp, core, owner, owner_mon, sock, active = false, mode = list,
-             packet = raw, phase = raw, packet_size = 0, buf = <<>>, chunks = [], size = 0,
+             packet = raw, phase = raw, packet_size = 0, front = [], back = [], size = 0,
              need = 0, armed = false, recv, closed = false, notified = false,
              error, sni}).
 
@@ -59,7 +61,8 @@
      "ECDHE-RSA-AES128-GCM-SHA256", ['tlsv1.2']}]).
 
 %% Options that belong to TLS and are not handed to the TCP socket. The ones
-%% after the first group are accepted and have no effect here.
+%% after the first group are accepted and have no effect, except those
+%% unsupported/1 refuses because they restrict what the peer may present.
 -define(SSL_OPTIONS, [verify, cacerts, cacertfile, server_name_indication, customize_hostname_check,
     versions, alpn_advertised_protocols, certfile, keyfile, cert, key, password, ciphers,
     depth, verify_fun, partial_chain, session_tickets, reuse_session, reuse_sessions,
@@ -78,7 +81,7 @@ unsupported({crl_check, false}) -> false;
 unsupported({customize_hostname_check, []}) -> false;
 unsupported({Key, _}) ->
     lists:member(Key, [verify_fun, depth, crl_check, crl_cache, partial_chain, cert_policy_opts,
-                       signature_algs_cert, customize_hostname_check]).
+                       signature_algs, signature_algs_cert, customize_hostname_check]).
 
 %%% Public API
 
@@ -109,19 +112,11 @@ connect(_, _, _) -> erlang:error(badarg).
 
 connect(Host, Port, Options, Timeout) when is_list(Options), is_integer(Port) ->
     Deadline = deadline(Timeout),
-    case split_options(Options) of
-        {ok, Ssl, Tcp} ->
-            case check_options(Ssl, Host) of
-                {ok, Spec} ->
-                    {Init, Plain} = initial_options(Tcp),
-                    case check_init(Init, fun(Bad) -> Bad end, true) of
-                        ok ->
-                            case gen_tcp:connect(Host, Port, Plain ++ [binary, {active, false}, {packet, raw}], Timeout) of
-                                {ok, TcpSock} -> start_tls(TcpSock, Spec#{init => Init}, Deadline);
-                                {error, _} = Error -> Error
-                            end;
-                        {error, _} = Error -> Error
-                    end;
+    case prepare(Options, Host) of
+        {ok, Spec} ->
+            #{plain := Plain} = Spec,
+            case gen_tcp:connect(Host, Port, Plain ++ [binary, {active, false}, {packet, raw}], Timeout) of
+                {ok, TcpSock} -> start_tls(TcpSock, Spec, Deadline);
                 {error, _} = Error -> Error
             end;
         {error, _} = Error -> Error
@@ -130,16 +125,31 @@ connect(_, _, _, _) -> erlang:error(badarg).
 
 upgrade(TcpSock, Options, Timeout) ->
     Deadline = deadline(Timeout),
+    case prepare(Options, undefined) of
+        {ok, Spec} ->
+            #{plain := Plain} = Spec,
+            case inet:setopts(TcpSock, Plain ++ [binary, {active, false}, {packet, raw}]) of
+                ok -> start_tls(TcpSock, Spec, Deadline);
+                {error, _} = Error -> Error
+            end;
+        {error, _} = Error -> Error
+    end.
+
+%% Everything that can be refused is refused here, before a socket is opened or
+%% a caller's socket is touched: the options, the order of the reading options
+%% and the native configuration (a key that does not match its certificate, for
+%% one).
+prepare(Options, Host) ->
     case split_options(Options) of
         {ok, Ssl, Tcp} ->
-            case check_options(Ssl, undefined) of
-                {ok, Spec} ->
+            case check_options(Ssl, Host) of
+                {ok, #{spec := Args} = Spec} ->
                     {Init, Plain} = initial_options(Tcp),
                     case check_init(Init, fun(Bad) -> Bad end, true) of
                         ok ->
-                            case inet:setopts(TcpSock, Plain ++ [binary, {active, false}, {packet, raw}]) of
-                                ok -> start_tls(TcpSock, Spec#{init => Init}, Deadline);
-                                {error, _} = Error -> Error
+                            case ssl:nera_native(client, Args) of
+                                {ok, Core} -> {ok, Spec#{init => Init, plain => Plain, core => Core}};
+                                {error, Reason} -> {error, {options, Reason}}
                             end;
                         {error, _} = Error -> Error
                     end;
@@ -148,8 +158,6 @@ upgrade(TcpSock, Options, Timeout) ->
         {error, _} = Error -> Error
     end.
 
-%% The options that describe how the owner reads: they belong to the ssl socket,
-%% not to the TCP socket under it.
 initial_options(Options) ->
     lists:partition(fun({active, _}) -> true; ({packet, _}) -> true; ({packet_size, _}) -> true;
                        ({mode, _}) -> true; (binary) -> true; (list) -> true; (_) -> false end,
@@ -185,9 +193,9 @@ valid_packet(P) -> lists:member(P, [raw, 0, 1, 2, 4, line, http, httph, http_bin
 
 is_host(Host) -> is_list(Host) orelse is_atom(Host) orelse is_tuple(Host).
 
-send({sslsocket, _, Conn}, Data) ->
+send({sslsocket, Tcp, Conn}, Data) ->
     case catch iolist_size(Data) of
-        N when is_integer(N) -> call(Conn, {send, Data}, infinity);
+        N when is_integer(N) -> call(Conn, {send, Data}, send_deadline(Tcp));
         _ -> erlang:error(badarg)
     end.
 
@@ -198,21 +206,37 @@ recv({sslsocket, _, Conn}, Length, Timeout)
        (Timeout =:= infinity orelse (is_integer(Timeout) andalso Timeout >= 0 andalso Timeout =< ?MAX_TIMEOUT)) ->
     %% The caller waits a moment past the deadline so the connection's own
     %% answer, timeout or data, is the one it reports.
-    call(Conn, {recv, Length}, deadline(Timeout), 1000).
+    call(Conn, {recv, Length}, deadline(Timeout), ?GRACE).
 
 close(Socket) -> close(Socket, 5000).
 
 %% Returns once the transport is released. A connection that does not answer in
 %% time is killed, which releases it too. Handing the TCP socket back
 %% ({NewOwner, Timeout}) would need a TLS downgrade, which is not offered.
-close({sslsocket, _, Conn}, Timeout)
+close({sslsocket, Tcp, Conn}, Timeout)
   when Timeout =:= infinity; is_integer(Timeout), Timeout >= 0, Timeout =< ?MAX_TIMEOUT ->
     case call(Conn, close, deadline(Timeout)) of
-        {error, timeout} -> exit(Conn, kill), {error, timeout};
+        {error, timeout} -> kill(Conn, Tcp), {error, timeout};
         _ -> ok
     end;
 close({sslsocket, _, _}, {NewOwner, _}) when is_pid(NewOwner) ->
     {error, {not_supported, tls_downgrade}}.
+
+%% The connection did not answer in time: end it and release its transport
+%% before returning, so the caller never sees a socket that is still open.
+kill(Conn, Tcp) ->
+    Mon = erlang:monitor(process, Conn),
+    exit(Conn, kill),
+    receive {'DOWN', Mon, process, Conn, _} -> ok after ?GRACE -> erlang:demonitor(Mon, [flush]) end,
+    _ = gen_tcp:close(Tcp),
+    ok.
+
+%% A send waits for dispatch no longer than the socket's send_timeout.
+send_deadline(Tcp) ->
+    case inet:getopts(Tcp, [send_timeout]) of
+        {ok, [{send_timeout, T}]} when is_integer(T), T >= 0, T =< ?MAX_TIMEOUT -> deadline(T);
+        _ -> infinity
+    end.
 
 shutdown({sslsocket, _, Conn}, How) when How =:= read; How =:= write; How =:= read_write ->
     call(Conn, {shutdown, How}).
@@ -556,27 +580,21 @@ suite_rfc_name(Name) -> Name.
 start_tls(TcpSock, Spec, Deadline) ->
     Ref = erlang:make_ref(),
     Caller = self(),
-    #{spec := Args, sni := Sni, init := Init} = Spec,
-    case ssl:nera_native(client, Args) of
-        {error, Reason} ->
-            _ = gen_tcp:close(TcpSock),
-            {error, {options, Reason}};
-        {ok, Core} ->
-            Pid = spawn(fun() -> conn_main(Caller, Ref, TcpSock, Core, {Sni, Init, Deadline}) end),
-            case gen_tcp:controlling_process(TcpSock, Pid) of
-                ok ->
-                    Pid ! {Ref, go},
-                    Mon = erlang:monitor(process, Pid),
-                    receive
-                        {Ref, Result} ->
-                            erlang:demonitor(Mon, [flush]),
-                            Result;
-                        {'DOWN', Mon, process, Pid, _} -> {error, closed}
-                    end;
-                {error, _} = Error ->
-                    exit(Pid, kill),
-                    Error
-            end
+    #{core := Core, sni := Sni, init := Init} = Spec,
+    Pid = spawn(fun() -> conn_main(Caller, Ref, TcpSock, Core, {Sni, Init, Deadline}) end),
+    case gen_tcp:controlling_process(TcpSock, Pid) of
+        ok ->
+            Pid ! {Ref, go},
+            Mon = erlang:monitor(process, Pid),
+            receive
+                {Ref, Result} ->
+                    erlang:demonitor(Mon, [flush]),
+                    Result;
+                {'DOWN', Mon, process, Pid, _} -> {error, closed}
+            end;
+        {error, _} = Error ->
+            exit(Pid, kill),
+            Error
     end.
 
 conn_main(Caller, Ref, Tcp, Core, {Sni, Init, Deadline}) ->
@@ -627,7 +645,7 @@ handshake_read(#st{tcp = Tcp, core = Core} = St, Deadline) ->
                             {ok, case Flags band 2 of 2 -> terminal(St1); 0 -> St1 end};
                         ok -> handshake_read(St1, Deadline)
                     end;
-                {error, Out, Alert, Text, FromPeer} ->
+                {error, Out, Alert, Text, FromPeer, _} ->
                     _ = send_out(Tcp, Out),
                     {error, alert_error(Alert, Text, FromPeer)}
             end;
@@ -685,8 +703,10 @@ loop(#st{tcp = Tcp, owner_mon = Mon, owner = Owner} = St) ->
 
 %% A receive is judged by its own timer, so a zero timeout still takes the data
 %% that is already there.
-expired(_, {recv, _}) -> false;
+%% A caller gives up on a receive ?GRACE past its deadline, so a receive that
+%% reaches the front later is refused rather than consuming bytes nobody takes.
 expired(infinity, _) -> false;
+expired(Deadline, {recv, _}) -> left(Deadline + ?GRACE) =:= 0;
 expired(Deadline, _) -> left(Deadline) =:= 0.
 
 %% Delivers what can be delivered and asks for more. Once the end has been
@@ -705,7 +725,7 @@ next(St) ->
             end
     end.
 
-reply({Pid, Ref}, Reply) -> Pid ! {Ref, Reply}, ok.
+reply({_, Ref}, Reply) -> Ref ! {Ref, Reply}, ok.
 
 shutdown_conn(#st{tcp = Tcp, core = Core, closed = Closed}) ->
     case Closed of
@@ -746,9 +766,9 @@ on_data(#st{core = Core} = St, Data) ->
                 ok when Flags band 2 =:= 0 -> St1;
                 _ -> terminal(St1)
             end;
-        {error, Out, Alert, Text, FromPeer} ->
+        {error, Out, Alert, Text, FromPeer, Plain} ->
             _ = send_out(St#st.tcp, Out),
-            fail(St, alert_error(Alert, Text, FromPeer))
+            fail(append(St, Plain), alert_error(Alert, Text, FromPeer))
     end.
 
 %% A TLS failure ends the connection. What arrived before it is handed over
@@ -767,13 +787,25 @@ fail(St, Reason) ->
 
 append(St, Records) ->
     lists:foldl(fun(<<>>, Acc) -> Acc;
-                   (Plain, #st{chunks = Chunks, size = Size} = Acc) ->
-                       Acc#st{chunks = [Plain | Chunks], size = Size + byte_size(Plain)}
+                   (Plain, #st{back = Back, size = Size} = Acc) ->
+                       Acc#st{back = [Plain | Back], size = Size + byte_size(Plain)}
                 end, St, Records).
 
-flat(#st{chunks = []} = St) -> St;
-flat(#st{buf = Buf, chunks = Chunks} = St) ->
-    St#st{buf = iolist_to_binary([Buf | lists:reverse(Chunks)]), chunks = []}.
+%% The oldest record, or empty.
+pop(#st{front = [Rec | Rest], size = Size} = St) -> {Rec, St#st{front = Rest, size = Size - byte_size(Rec)}};
+pop(#st{back = []}) -> empty;
+pop(#st{back = Back} = St) -> pop(St#st{front = lists:reverse(Back), back = []}).
+
+%% Puts a record back as the oldest.
+unpop(St, <<>>) -> St;
+unpop(#st{front = Front, size = Size} = St, Rec) -> St#st{front = [Rec | Front], size = Size + byte_size(Rec)}.
+
+%% Puts back records taken newest first.
+restore(St, Taken) -> lists:foldl(fun(Rec, Acc) -> unpop(Acc, Rec) end, St, Taken).
+
+%% The connection ended and the end was reported: bytes that no recv or packet
+%% can complete are dropped so the process can finish.
+discard(St) -> St#st{front = [], back = [], size = 0, need = 0}.
 
 %%% Delivery
 
@@ -788,12 +820,12 @@ deliver(#st{recv = {From, _, Length, TRef}} = St) ->
         {more, St1} when St1#st.closed ->
             cancel(TRef),
             reply(From, closed_reply(St1)),
-            St1#st{recv = undefined, notified = true};
+            (discard(St1))#st{recv = undefined, notified = true};
         {more, St1} -> St1;
-        {error, Reason} ->
+        {error, Reason, St1} ->
             cancel(TRef),
             reply(From, {error, Reason}),
-            St#st{recv = undefined}
+            St1#st{recv = undefined}
     end;
 deliver(#st{active = false} = St) -> St;
 deliver(#st{owner = Owner, sock = Sock} = St) ->
@@ -803,11 +835,11 @@ deliver(#st{owner = Owner, sock = Sock} = St) ->
             deliver(count(St1));
         {more, St1} when St1#st.closed ->
             Owner ! {ssl_closed, Sock},
-            St1#st{active = false, notified = true};
+            (discard(St1))#st{active = false, notified = true};
         {more, St1} -> St1;
-        {error, Reason} ->
+        {error, Reason, St1} ->
             Owner ! {ssl_error, Sock, Reason},
-            St#st{active = false}
+            St1#st{active = false}
     end.
 
 closed_reply(#st{error = undefined}) -> {error, closed};
@@ -822,28 +854,43 @@ count(#st{active = {n, 1}, owner = Owner, sock = Sock} = St) ->
 count(#st{active = {n, N}} = St) -> St#st{active = {n, N - 1}};
 count(St) -> St.
 
-%% The next unit of data: Length bytes of a raw stream (0 for whatever there
-%% is), or one packet of the socket's packet type.
+%% The next unit of data: Length bytes of a raw stream (0 for one record), or
+%% one packet of the socket's packet type.
 take(#st{size = 0} = St, _) -> {more, St};
-take(#st{packet = raw, buf = Buf, size = Size} = St, 0) when Buf =/= <<>> ->
-    {ok, Buf, St#st{buf = <<>>, size = Size - byte_size(Buf)}};
-take(#st{packet = raw, chunks = Chunks, size = Size} = St, 0) ->
-    [First | Rest] = lists:reverse(Chunks),
-    {ok, First, St#st{chunks = lists:reverse(Rest), size = Size - byte_size(First)}};
+take(#st{packet = raw} = St, 0) ->
+    {Rec, St1} = pop(St),
+    {ok, Rec, St1};
 take(#st{packet = raw, size = Size} = St, Length) when Size < Length -> {more, St};
-take(#st{packet = raw, size = Size} = St, Length) ->
-    #st{buf = Buf} = St1 = flat(St),
-    <<Data:Length/binary, Rest/binary>> = Buf,
-    {ok, Data, St1#st{buf = Rest, size = Size - Length}};
+take(#st{packet = raw} = St, Length) ->
+    {Bin, St1} = gather(St, <<>>, Length),
+    <<Data:Length/binary, Rest/binary>> = Bin,
+    {ok, Data, unpop(St1, Rest)};
 take(#st{size = Size, need = Need} = St, _) when Size < Need -> {more, St};
 take(#st{phase = Phase, packet_size = Max} = St, _) ->
-    #st{buf = Buf, size = Size} = St1 = flat(St),
-    case nera_packet:decode(Phase, Buf, [{packet_size, Max}]) of
+    {First, St1} = pop(St),
+    packet(St1, [First], First, Phase, Max).
+
+%% Takes records until Length bytes are in hand.
+gather(St, Bin, Length) when byte_size(Bin) >= Length -> {Bin, St};
+gather(St, Bin, Length) ->
+    {Rec, St1} = pop(St),
+    gather(St1, <<Bin/binary, Rec/binary>>, Length).
+
+%% Decodes from as few records as will do; what the packet leaves of the last
+%% one goes back as its own record. If the packet is not complete or not valid
+%% every record goes back untouched.
+packet(St, Taken, Bin, Phase, Max) ->
+    case nera_packet:decode(Phase, Bin, [{packet_size, Max}]) of
         {ok, Data, Rest} ->
-            {ok, Data, next_phase(St1#st{buf = Rest, size = byte_size(Rest), need = 0}, Data)};
-        {more, Need} when is_integer(Need) -> {more, St1#st{need = Need}};
-        {more, _} -> {more, St1#st{need = Size + 1}};
-        {error, _} -> {error, {invalid_packet, Buf}}
+            {ok, Data, next_phase((unpop(St, Rest))#st{need = 0}, Data)};
+        {more, Need} ->
+            case pop(St) of
+                {Rec, St1} -> packet(St1, [Rec | Taken], <<Bin/binary, Rec/binary>>, Phase, Max);
+                empty ->
+                    Wait = case is_integer(Need) of true -> Need; false -> byte_size(Bin) + 1 end,
+                    {more, (restore(St, Taken))#st{need = Wait}}
+            end;
+        {error, _} -> {error, {invalid_packet, Bin}, restore(St, Taken)}
     end.
 
 %% http packets are a request or status line and then headers up to the empty
@@ -872,7 +919,9 @@ call(Conn, Request) -> call(Conn, Request, deadline(5000)).
 call(Conn, Request, Deadline) -> call(Conn, Request, Deadline, 0).
 
 call(Conn, Request, Deadline, Grace) when is_pid(Conn) ->
-    Ref = erlang:monitor(process, Conn),
+    %% The reply goes to an alias that demonitor revokes, so an answer that
+    %% arrives after the caller gave up is dropped, not left in its mailbox.
+    Ref = erlang:monitor(process, Conn, [{alias, demonitor}]),
     Conn ! {ssl_call, {self(), Ref}, Deadline, Request},
     Wait = case Deadline of infinity -> infinity; _ -> left(Deadline) + Grace end,
     receive
@@ -906,7 +955,7 @@ handle_call({send, Data}, _, #st{core = Core, tcp = Tcp} = St) ->
                         ok -> {reply, ok, St};
                         {error, _} -> {reply, {error, closed}, terminal(St)}
                     end;
-                {error, Out, Alert, Text, FromPeer} ->
+                {error, Out, Alert, Text, FromPeer, _} ->
                     _ = send_out(Tcp, Out),
                     {reply, {error, alert_error(Alert, Text, FromPeer)}, terminal(St)}
             end
@@ -922,7 +971,7 @@ handle_call({shutdown, _}, _, #st{closed = true} = St) -> {reply, {error, closed
 handle_call({shutdown, read}, _, St) -> {stop, ok, St};
 handle_call({shutdown, _}, _, #st{core = Core, tcp = Tcp} = St) ->
     _ = send_out(Tcp, ssl:nera_native(close_notify, [Core])),
-    St1 = terminal(St#st{buf = <<>>, chunks = [], size = 0, notified = true}),
+    St1 = terminal((discard(St))#st{notified = true}),
     {reply, ok, St1};
 handle_call({setopts, Options}, _, St) ->
     case check_init(Options, fun(Bad) -> {socket_options, Bad} end, St#st.active) of

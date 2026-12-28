@@ -61,6 +61,9 @@ pub struct Failure {
     pub text: String,
     /// Whether the peer sent the alert, rather than this side raising it.
     pub from_peer: bool,
+    /// Records that were complete and valid before the failure, in order, so a
+    /// caller can hand them over before it reports the error.
+    pub plain: Vec<Vec<u8>>,
 }
 
 #[derive(Debug, Default)]
@@ -287,8 +290,19 @@ impl TlsCore {
 
     /// Take bytes from the peer. Any amount, at any boundary, may be passed.
     pub fn feed(&mut self, data: &[u8]) -> Result<Step, Failure> {
-        let mut input = Cursor::new(data);
         let mut plain = Vec::new();
+        if let Err(mut failure) = self.feed_into(data, &mut plain) {
+            failure.plain = plain;
+            return Err(failure);
+        }
+        let done = !self.conn.is_handshaking();
+        let newly_done = done && !self.handshake_done;
+        self.handshake_done = done;
+        Ok(Step { plain, out: self.flush(), handshake_done: newly_done, peer_closed: self.peer_closed })
+    }
+
+    fn feed_into(&mut self, data: &[u8], plain: &mut Vec<Vec<u8>>) -> Result<(), Failure> {
+        let mut input = Cursor::new(data);
         while (input.position() as usize) < data.len() {
             match self.conn.read_tls(&mut input) {
                 Ok(0) => break,
@@ -296,14 +310,13 @@ impl TlsCore {
                 Err(e) => return Err(self.fail_io(e)),
             }
             if let Err(e) = self.conn.process_new_packets() {
+                // Records that decrypted before the bad one are still valid.
+                let _ = self.drain(plain);
                 return Err(self.fail(e));
             }
-            self.drain(&mut plain)?;
+            self.drain(plain)?;
         }
-        let done = !self.conn.is_handshaking();
-        let newly_done = done && !self.handshake_done;
-        self.handshake_done = done;
-        Ok(Step { plain, out: self.flush(), handshake_done: newly_done, peer_closed: self.peer_closed })
+        Ok(())
     }
 
     /// Takes the plaintext one record at a time: rustls keeps each record's
@@ -328,6 +341,7 @@ impl TlsCore {
                         alert: "closed".into(),
                         text: "connection closed without close_notify".into(),
                         from_peer: true,
+                        plain: Vec::new(),
                     })
                 }
                 Err(e) => return Err(self.fail_io(e)),
@@ -404,13 +418,14 @@ impl TlsCore {
             alert: "internal_error".into(),
             text: e.to_string(),
             from_peer: false,
+            plain: Vec::new(),
         }
     }
 
     fn fail(&mut self, error: Error) -> Failure {
         let (alert, text, from_peer) = describe(&error);
         // rustls queues the alert it raises; sending it is the caller's part.
-        Failure { out: self.flush(), alert, text, from_peer }
+        Failure { out: self.flush(), alert, text, from_peer, plain: Vec::new() }
     }
 }
 
@@ -698,6 +713,24 @@ mod tests {
         assert_eq!(failure.alert, "bad_record_mac");
         assert!(!failure.from_peer);
         assert!(!failure.out.is_empty(), "the fatal alert is still to be sent");
+    }
+
+    #[test]
+    fn records_before_a_bad_record_in_the_same_input_are_kept() {
+        let mut core = TlsCore::client(&params("localhost", CA)).unwrap();
+        let mut srv = server(SERVER, SERVER_KEY, &[], false);
+        handshake(&mut core, &mut srv, 1 << 16).unwrap();
+        let mut wire = Vec::new();
+        for text in [&b"first"[..], b"second"] {
+            srv.writer().write_all(text).unwrap();
+            while srv.wants_write() {
+                srv.write_tls(&mut wire).unwrap();
+            }
+        }
+        *wire.last_mut().unwrap() ^= 0xff;
+        let failure = core.feed(&wire).unwrap_err();
+        assert_eq!(failure.alert, "bad_record_mac");
+        assert_eq!(failure.plain, vec![b"first".to_vec()]);
     }
 
     #[test]

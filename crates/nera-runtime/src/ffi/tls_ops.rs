@@ -76,12 +76,18 @@ fn bin(heap: &mut ProcessHeap, bytes: &[u8]) -> ErlTerm {
 /// `{error, Out, Alert, Text, FromPeer}`: what to still send, the alert's name,
 /// its text and whether the peer raised it.
 fn failure_term(heap: &mut ProcessHeap, f: &Failure) -> u64 {
+    let mut plain = ErlTerm::nil();
+    for record in f.plain.iter().rev() {
+        let item = bin(heap, record);
+        plain = heap.alloc_cons(item, plain);
+    }
     let items = [
         atom("error"),
         bin(heap, &f.out),
         atom(&f.alert),
         bin(heap, f.text.as_bytes()),
         boolean(f.from_peer),
+        plain,
     ];
     heap.alloc_tuple(&items).0
 }

@@ -24,6 +24,10 @@ main() ->
     upgrade(),
     tampered_record(),
     data_after_write_shutdown(),
+    prefix_before_a_bad_record(),
+    unread_boundaries(),
+    incomplete_packet_then_close(),
+    upgrade_refused(),
     suites_and_errors(),
     io:format("ssl_client_e2e ok~n").
 
@@ -173,6 +177,8 @@ versions_and_client_certificates() ->
     {ok, M} = connect("mtls", [{certfile, file("client.pem")}, {keyfile, file("client_key.pem")}]),
     ok = ssl:send(M, <<"peer\n">>),
     out("client certificate sent", ssl:recv(M, 0, 3000)),
+    out("client certificate from another CA", first_io("mtls", [{certfile, file("untrusted.pem")},
+                                                              {keyfile, file("untrusted_key.pem")}])),
     ssl:close(M).
 
 receiving() ->
@@ -217,18 +223,26 @@ large_sends_and_framing() ->
     Expected = hex(crypto:hash(sha256, Data)),
     {ok, Digest} = ssl:recv(S, 65, 20000),
     out("300000 bytes sent in one call arrive whole", Digest =:= list_to_binary([Expected, "\n"])),
-    ok = ssl:send(S, <<"frame2\n">>),
+    ssl:close(S),
+    [framing(N) || N <- [1, 2, 4]],
+    ok.
+
+%% A packet type frames what is sent and decodes what is read, in both directions.
+framing(N) ->
+    {ok, S} = connect("good", []),
+    Name = fun(Text) -> lists:flatten(io_lib:format("packet ~p: ~s", [N, Text])) end,
+    ok = ssl:send(S, ["frame ", integer_to_list(N), "\n"]),
     {ok, <<"ready\n">>} = ssl:recv(S, 6, 5000),
-    ok = ssl:setopts(S, [{packet, 2}]),
-    out("send adds the packet header", ssl:send(S, <<"hello">>)),
+    ok = ssl:setopts(S, [{packet, N}]),
+    out(Name("send adds the header"), ssl:send(S, <<"hello">>)),
     ok = ssl:setopts(S, [{packet, raw}]),
-    out("the server read one packet", ssl:recv(S, 0, 3000)),
-    ok = ssl:send(S, <<"sendframe2\n">>),
-    ok = ssl:setopts(S, [{packet, 2}]),
-    out("first packet", ssl:recv(S, 0, 3000)),
-    out("second packet", ssl:recv(S, 0, 3000)),
+    out(Name("the server read one packet"), ssl:recv(S, 0, 3000)),
+    ok = ssl:send(S, ["sendframe ", integer_to_list(N), "\n"]),
+    ok = ssl:setopts(S, [{packet, N}]),
+    out(Name("first packet"), ssl:recv(S, 0, 3000)),
+    out(Name("second packet"), ssl:recv(S, 0, 3000)),
     ok = ssl:setopts(S, [{packet, 0}]),
-    out("packet 0 is raw", ssl:getopts(S, [packet])),
+    out(Name("packet 0 is raw"), ssl:getopts(S, [packet])),
     ssl:close(S).
 
 %% The server's echo command answers the bytes it was sent, so a client that
@@ -316,7 +330,7 @@ active_modes() ->
     native_only("active once hands over one record per message", Messages),
     ssl:close(Q),
     {ok, X} = connect("good", [{active, false}, {packet, 2}, {packet_size, 3}]),
-    ok = ssl:send(X, <<"sendframe2\n">>),
+    ok = ssl:send(X, <<"sendframe 2\n">>),
     ok = ssl:setopts(X, [{active, true}]),
     out("a packet over packet_size is an ssl_error", lists:last(collect(X, [])) =:= ssl_error),
     ssl:close(X),
@@ -382,6 +396,7 @@ closing() ->
     out("a recv with a short timeout", ssl:recv(G, 0, 50)),
     expired_request(G),
     out("close with a timeout", ssl:close(G, 3000)),
+    close_timeout(),
     {ok, G2} = connect("good", []),
     out("getstat counts bytes", [K || {K, _} <- element(2, ssl:getstat(G2, [recv_oct, send_oct]))]),
     out("getstat/1 has recv_oct", lists:keymember(recv_oct, 1, element(2, ssl:getstat(G2)))),
@@ -394,11 +409,38 @@ expired_request(S) ->
         false -> ok;
         _ ->
             {sslsocket, _, Conn} = S,
-            Ref = make_ref(),
+            Ref = erlang:monitor(process, Conn, [{alias, demonitor}]),
             Conn ! {ssl_call, {self(), Ref}, erlang:monotonic_time(millisecond) - 1, {setopts, [{active, true}]}},
-            native_only("an expired request is refused", receive {Ref, R} -> R after 3000 -> no_answer end),
+            Answer = receive {Ref, R} -> R after 3000 -> no_answer end,
+            erlang:demonitor(Ref, [flush]),
+            native_only("an expired request is refused", Answer),
             native_only("and changes nothing", ssl:getopts(S, [active]))
     end.
+
+%% A close that has no time left ends the connection and releases its
+%% transport before it returns.
+close_timeout() ->
+    case os:getenv("SSL_E2E_NATIVE") of
+        false -> ok;
+        _ ->
+            {ok, S} = connect("good", []),
+            {sslsocket, Tcp, Conn} = S,
+            Result = ssl:close(S, 0),
+            native_only("close without time", Result),
+            native_only("the connection process is gone", is_process_alive(Conn)),
+            native_only("the transport is released", element(1, inet:peername(Tcp)))
+    end.
+
+%% The caller's TCP socket is left as it was when the native configuration is
+%% refused: a key that does not match its certificate.
+upgrade_refused() ->
+    {ok, Tcp} = gen_tcp:connect("localhost", port("good"), [binary, {active, false}, {nodelay, false}], 5000),
+    Result = ssl:connect(Tcp, with_base([{certfile, file("client.pem")}, {keyfile, file("server_key.pem")},
+                                         {nodelay, true}]), 5000),
+    native_only("a mismatched key is refused", element(1, Result)),
+    native_only("the tcp options are unchanged", inet:getopts(Tcp, [nodelay])),
+    native_only("the tcp socket is still open", element(1, inet:peername(Tcp))),
+    gen_tcp:close(Tcp).
 
 upgrade() ->
     {ok, Tcp} = gen_tcp:connect("localhost", port("good"), [binary, {active, false}], 5000),
@@ -444,6 +486,51 @@ tampered_record() ->
     ssl:close(S),
     gen_tcp:close(L).
 
+%% The server's last records arrive in one piece and the final one is damaged:
+%% the valid ones before it are delivered, then the error.
+prefix_before_a_bad_record() ->
+    {Port, Relay, L} = relay(),
+    {ok, S} = ssl:connect("localhost", Port, with_base([{active, false}]), 5000),
+    tell(Relay, hold_corrupt),
+    ok = ssl:setopts(S, [{active, true}]),
+    ok = ssl:send(S, <<"rapid 2\nclose\n">>),
+    native_only("the valid records before the damaged one, then the error", collect(S, [])),
+    ssl:close(S),
+    gen_tcp:close(L).
+
+%% An exact read takes part of a record; what is left stays one record.
+unread_boundaries() ->
+    {ok, S} = connect("good", []),
+    ok = ssl:send(S, <<"rapid 3\n">>),
+    out("an exact read across records", ssl:recv(S, 5, 3000)),
+    Pieces = once_until(S, 4, []),
+    native_only("the rest of the last record, then the next record", Pieces),
+    out("all of it arrives in order", iolist_to_binary(Pieces)),
+    ssl:close(S).
+
+once_until(_, N, Acc) when N =< 0 -> lists:reverse(Acc);
+once_until(S, N, Acc) ->
+    ok = ssl:setopts(S, [{active, once}]),
+    receive {ssl, S, D} -> once_until(S, N - byte_size(D), [D | Acc])
+    after 3000 -> lists:reverse(Acc)
+    end.
+
+%% The peer closes in the middle of a packet: the read reports the end and the
+%% connection process finishes.
+incomplete_packet_then_close() ->
+    {ok, S} = connect("good", []),
+    Mon = case os:getenv("SSL_E2E_NATIVE") of
+              false -> undefined;
+              _ -> {sslsocket, _, Conn} = S, {Conn, erlang:monitor(process, Conn)}
+          end,
+    ok = ssl:send(S, <<"echo ", 0, 9, "ab", 10, "closeabort", 10>>),
+    ok = ssl:setopts(S, [{packet, 2}]),
+    out("an incomplete packet at the end", ssl:recv(S, 0, 3000)),
+    case Mon of
+        undefined -> ok;
+        {C, M} -> native_only("the connection process finishes", receive {'DOWN', M, process, C, _} -> down after 3000 -> alive end)
+    end.
+
 %% The server answers, the relay holds the answer, the client shuts its write
 %% side down, and only then does the answer reach the client.
 data_after_write_shutdown() ->
@@ -468,6 +555,7 @@ pipe(From, To) ->
 
 pipe(From, To, Mode) ->
     receive
+        {hold_corrupt, Pid} -> Pid ! {relay, hold_corrupt}, pipe(From, To, {hold_corrupt, []});
         {corrupt, Pid} -> Pid ! {relay, corrupt}, pipe(From, To, corrupt);
         {hold, Pid} -> Pid ! {relay, hold}, pipe(From, To, {hold, Pid, []});
         release ->
@@ -483,6 +571,9 @@ pipe(From, To, Mode) ->
             {error, _} ->
                 case Mode of
                     {hold, _, Held} -> [gen_tcp:send(To, D) || D <- lists:reverse(Held)];
+                    %% What the server sent, up to its close, as one piece with
+                    %% the last record damaged.
+                    {hold_corrupt, Held} -> forward(To, corrupt, iolist_to_binary(lists:reverse(Held)));
                     _ -> ok
                 end,
                 gen_tcp:close(To)
@@ -495,7 +586,8 @@ forward(To, corrupt, Data) ->
     <<Head:Size/binary, Last>> = Data,
     gen_tcp:send(To, <<Head/binary, (Last bxor 255)>>),
     pass;
-forward(_, {hold, Pid, Held}, Data) -> Pid ! {relay, held}, {hold, Pid, [Data | Held]}.
+forward(_, {hold, Pid, Held}, Data) -> Pid ! {relay, held}, {hold, Pid, [Data | Held]};
+forward(_, {hold_corrupt, Held}, Data) -> {hold_corrupt, [Data | Held]}.
 
 suites_and_errors() ->
     out("start", ssl:start()),
