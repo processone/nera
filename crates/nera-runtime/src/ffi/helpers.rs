@@ -647,6 +647,7 @@ mod scheduler_scope_tests {
             num_workers: 0,
             worker_threads: Arc::new(Vec::new()),
             dispatch_rr: AtomicU32::new(0),
+            parked: std::sync::Arc::new(crate::scheduler::ParkedWorkers::new(1)),
         });
         let mut context = ProcessContext::new(crate::process::ProcessId::new(1));
         context.runtime = Arc::as_ptr(&owner);
