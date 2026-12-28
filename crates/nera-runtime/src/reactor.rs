@@ -1187,6 +1187,60 @@ pub fn spawn_reactor() -> (ReactorHandle, JoinHandle<()>) {
 // Tests
 // ---------------------------------------------------------------------------
 
+/// Test support for the scheduler's wake tests: one real reactor pass in which
+/// a parked receive on a loopback socket finishes, then the pass's flush.
+#[cfg(test)]
+pub(crate) fn run_pass_finishing_receive(pid: ProcessId) {
+    use std::io::Write;
+    let (_tx, cmd_rx) = crossbeam_channel::unbounded();
+    let mut reactor = IoReactor {
+        poll: Poll::new().unwrap(),
+        cmd_rx,
+        shutdown: Arc::new(AtomicBool::new(false)),
+        wake_pending: Arc::new(AtomicBool::new(false)),
+        pending: HashMap::new(),
+        handle_to_token: HashMap::new(),
+        accept_waiters: AcceptWaiters::default(),
+        active_regs: HashMap::new(),
+        active_handle_to_token: HashMap::new(),
+        pending_wakes: 0,
+    };
+    let listener = crate::socket::listen(std::net::Ipv4Addr::LOCALHOST, 0, crate::socket::DEFAULT_LISTEN_BACKLOG).unwrap();
+    let port = crate::socket::local_port(listener).unwrap();
+    let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let give_up = Instant::now() + Duration::from_secs(3);
+    let stream = loop {
+        match crate::socket::accept(listener) {
+            Ok(stream) => break stream,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < give_up => thread::yield_now(),
+            Err(e) => panic!("accept: {e}"),
+        }
+    };
+    let token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
+    reactor.register_pending(token, PendingOp::Recv {
+        pid, stream_handle: stream, kind: crate::socket::tcp::ReceiveKind::Available,
+        buf: Vec::new(), deadline: None,
+    });
+    assert!(reactor.pending.contains_key(&token), "the receive must park first");
+    client.write_all(b"ping").unwrap();
+    // The first poll hears the peer; the pass that handles it flushes before
+    // the second poll, which ends the loop.
+    let stop = Arc::clone(&reactor.shutdown);
+    let mut polls = 0;
+    reactor.run_with_poll(|poll, events, timeout| {
+        polls += 1;
+        if polls == 1 {
+            poll.poll(events, Some(timeout))
+        } else {
+            stop.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    });
+    assert!(!reactor.pending.contains_key(&token), "the pass must finish the receive");
+    crate::socket::remove(stream);
+    crate::socket::remove(listener);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2067,58 +2121,3 @@ mod tests {
         assert!(b > a);
     }
 }
-
-/// Test support for the scheduler's wake tests: one real reactor pass in which
-/// a parked receive on a loopback socket finishes, then the pass's flush.
-#[cfg(test)]
-pub(crate) fn run_pass_finishing_receive(pid: ProcessId) {
-    use std::io::Write;
-    let (_tx, cmd_rx) = crossbeam_channel::unbounded();
-    let mut reactor = IoReactor {
-        poll: Poll::new().unwrap(),
-        cmd_rx,
-        shutdown: Arc::new(AtomicBool::new(false)),
-        wake_pending: Arc::new(AtomicBool::new(false)),
-        pending: HashMap::new(),
-        handle_to_token: HashMap::new(),
-        accept_waiters: AcceptWaiters::default(),
-        active_regs: HashMap::new(),
-        active_handle_to_token: HashMap::new(),
-        pending_wakes: 0,
-    };
-    let listener = crate::socket::listen(std::net::Ipv4Addr::LOCALHOST, 0, crate::socket::DEFAULT_LISTEN_BACKLOG).unwrap();
-    let port = crate::socket::local_port(listener).unwrap();
-    let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    let give_up = Instant::now() + Duration::from_secs(3);
-    let stream = loop {
-        match crate::socket::accept(listener) {
-            Ok(stream) => break stream,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < give_up => thread::yield_now(),
-            Err(e) => panic!("accept: {e}"),
-        }
-    };
-    let token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
-    reactor.register_pending(token, PendingOp::Recv {
-        pid, stream_handle: stream, kind: crate::socket::tcp::ReceiveKind::Available,
-        buf: Vec::new(), deadline: None,
-    });
-    assert!(reactor.pending.contains_key(&token), "the receive must park first");
-    client.write_all(b"ping").unwrap();
-    // The first poll hears the peer; the pass that handles it flushes before
-    // the second poll, which ends the loop.
-    let stop = Arc::clone(&reactor.shutdown);
-    let mut polls = 0;
-    reactor.run_with_poll(|poll, events, timeout| {
-        polls += 1;
-        if polls == 1 {
-            poll.poll(events, Some(timeout))
-        } else {
-            stop.store(true, Ordering::SeqCst);
-            Ok(())
-        }
-    });
-    assert!(!reactor.pending.contains_key(&token), "the pass must finish the receive");
-    crate::socket::remove(stream);
-    crate::socket::remove(listener);
-}
-
