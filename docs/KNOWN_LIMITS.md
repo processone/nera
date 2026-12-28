@@ -60,10 +60,12 @@ platform and scope.
   passes natively, with the same 6,000 trials as on BEAM. The other upstream
   suites were last run on the 2.20.0 pin.
 - **Passive TCP echo:** the example is included. Its Gate 1 matrix passed on
-  Linux x86-64 at the v0.1.2 commit, but the runtime changed afterwards and
-  Gate 2 (fuzzing and a 24-hour soak) has not passed. The release therefore does
-  not qualify the Linux pilot, and it guarantees no restart latency, soak result
-  or throughput.
+  Linux x86-64 at the v0.1.2 commit. Gates 1 to 4 have since passed for this
+  example at `2ed8c73`, with Gate 3 qualifying but its budgets not yet agreed
+  ([production roadmap](PRODUCTION_ROADMAP.md#where-things-stand)). Those results
+  are for the example service, not a release, so the release still does not
+  qualify the Linux pilot, and it guarantees no restart latency, soak result or
+  throughput.
 - **Poolboy:** the [pinned 1.5.2 lifecycle](../COMPATIBILITY.md#poolboy-152-worker-lifecycle) passes on macOS arm64; full upstream and OTP compatibility are not established.
 - **Thoas** (JSON) passes its recorded checks. **PropEr** passes a scoped probe.
 - **OneCached:** worked in early runs, which have not been revalidated.
@@ -239,8 +241,9 @@ These are real differences from the BEAM that we have reproduced.
 
 - TCP tests failed twice in one early full run for reasons that were never
   explained. They have passed since, but the cause is not proven.
-- Differential echo fuzzing has run on two Linux guests since December 23,
-  2026. No run has passed Gate 2 yet, and no 24-hour soak has started. Fuzz
+- Differential echo fuzzing has run on Linux guests since December 23, 2026.
+  The Gate 2 run on `2ed8c73` passed, including a 24-hour soak of both engines;
+  earlier runs did not. Fuzz
   targets and property tests exist, but only the recorded runs count as fuzzing
   evidence.
 - Benchmark figures are historical, from one Apple M4 Pro, and
