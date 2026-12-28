@@ -31,6 +31,11 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   Ranch 2.5.0 expects, and `inet:setopts(S, [{active, N}])` delivers up to `N`
   messages, then `{tcp_passive, S}`, with OTP's counter rules, on the Unix
   reactor and Windows.
+- `gen_tcp:send/2` honours `{send_timeout, Ms}`: a send that a peer which stopped
+  reading holds for `Ms` milliseconds returns `{error, timeout}` on the Unix
+  reactor and on Windows. Accepted sockets inherit the
+  listener's value, `inet:getopts/2` reads it and `inet:setopts/2` changes it
+  for the next send. The part of a timed-out send not yet written is dropped.
 - Added the file, socket and resolver calls that 22 of 41 surveyed libraries
   use: raw `file` handles and path operations, `consult`, `filelib` queries and
   `fold_files`, `inet` addresses, options, counters and lookups, `gen_tcp`

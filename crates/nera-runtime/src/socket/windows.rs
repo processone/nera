@@ -304,25 +304,72 @@ fn read_chunk(
     chunk: &mut [u8],
     closed: impl Fn() -> bool,
 ) -> io::Result<usize> {
-    use std::os::windows::io::{FromRawHandle, OwnedHandle};
-    use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
-    use windows_sys::Win32::Networking::WinSock::{
-        WSAGetOverlappedResult, WSARecv, WSABUF, WSAESHUTDOWN, WSA_IO_PENDING,
-        WSA_OPERATION_ABORTED,
-    };
-    use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
-    use windows_sys::Win32::System::IO::{CancelIoEx, OVERLAPPED};
+    use windows_sys::Win32::Networking::WinSock::{WSARecv, WSABUF, WSAESHUTDOWN};
 
     if closed() {
         return Ok(0);
     }
+    let buf = WSABUF {
+        len: chunk.len() as u32,
+        buf: chunk.as_mut_ptr(),
+    };
+    let mut flags = 0;
+    let read = overlapped(stream, deadline, &closed, |socket, op| unsafe {
+        WSARecv(socket, &buf, 1, std::ptr::null_mut(), &mut flags, op, None)
+    });
+    // A local close and a shut-down socket both end the stream for a reader.
+    if closed() || read.as_ref().is_err_and(|error| error.raw_os_error() == Some(WSAESHUTDOWN)) {
+        return Ok(0);
+    }
+    read
+}
+
+/// Writes what the socket takes before the deadline. An overlapped send waits
+/// without changing the socket's shared timeout options. A send cut off by the
+/// deadline returns its `TimedOut`, and one cut off by close `NotFound`; part
+/// of its bytes may already be on their way, as with OTP's `send_timeout`.
+pub(crate) fn send_until(
+    handle: SocketHandle,
+    stream: &TcpStream,
+    data: &[u8],
+    deadline: Instant,
+) -> io::Result<usize> {
+    use windows_sys::Win32::Networking::WinSock::{WSASend, WSABUF};
+
+    let closed = || get_entry(handle).is_none();
+    let buf = WSABUF {
+        len: data.len().min(u32::MAX as usize) as u32,
+        buf: data.as_ptr().cast_mut(),
+    };
+    overlapped(stream, Some(deadline), &closed, |socket, op| unsafe {
+        WSASend(socket, &buf, 1, std::ptr::null_mut(), 0, op, None)
+    })
+}
+
+/// Runs one overlapped Winsock operation that `submit` starts, waiting for it
+/// until the deadline or until `closed` turns true, and then cancelling it.
+/// The bytes it moved, or the Winsock error it ended with; a cancelled one
+/// that did not complete ends with the reason it was cancelled.
+fn overlapped(
+    stream: &TcpStream,
+    deadline: Option<Instant>,
+    closed: &impl Fn() -> bool,
+    submit: impl FnOnce(usize, *mut windows_sys::Win32::System::IO::OVERLAPPED) -> i32,
+) -> io::Result<usize> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::Networking::WinSock::{
+        WSAGetOverlappedResult, WSA_IO_PENDING, WSA_OPERATION_ABORTED,
+    };
+    use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+    use windows_sys::Win32::System::IO::{CancelIoEx, OVERLAPPED};
 
     let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
     if event.is_null() {
         return Err(io::Error::last_os_error());
     }
     // The operation must keep the socket, event, OVERLAPPED and buffer alive
-    // until completion, including when a deadline or close cancels the read.
+    // until completion, including when a deadline or close cancels it.
     let _event_owner = unsafe { OwnedHandle::from_raw_handle(event) };
     let socket = stream.as_raw_socket() as usize;
     let mut op = OVERLAPPED {
@@ -330,36 +377,17 @@ fn read_chunk(
         ..OVERLAPPED::default()
     };
     let op_ptr = std::ptr::addr_of_mut!(op);
-    let buf = WSABUF {
-        len: chunk.len() as u32,
-        buf: chunk.as_mut_ptr(),
-    };
-    let mut flags = 0;
-    let submitted = unsafe {
-        WSARecv(
-            socket,
-            &buf,
-            1,
-            std::ptr::null_mut(),
-            &mut flags,
-            op_ptr,
-            None,
-        )
-    };
+    let submitted = submit(socket, op_ptr);
     let mut cancelled = None;
     if submitted != 0 {
         let error = unsafe { WSAGetLastError() };
         if error != WSA_IO_PENDING {
-            return if error == WSAESHUTDOWN || closed() {
-                Ok(0)
-            } else {
-                Err(io::Error::from_raw_os_error(error))
-            };
+            return Err(io::Error::from_raw_os_error(error));
         }
 
-        // A pending operation owns its bytes without a readiness-to-read gap
-        // and does not change shared socket options. Recheck even for infinity:
-        // shutdown alone need not complete an already pending receive.
+        // A pending receive owns its bytes without a readiness-to-read gap,
+        // and neither direction changes shared socket options. Recheck even
+        // for infinity: shutdown alone need not complete a pending operation.
         cancelled = loop {
             if closed() {
                 break Some(io::ErrorKind::NotFound.into());
@@ -373,7 +401,7 @@ fn read_chunk(
             match unsafe { WaitForSingleObject(event, wait_ms) } {
                 WAIT_OBJECT_0 => break None,
                 WAIT_TIMEOUT if deadline.is_some_and(|at| Instant::now() >= at) => {
-                    break Some(io::ErrorKind::TimedOut.into());
+                    break Some(tcp::deadline_passed());
                 }
                 WAIT_TIMEOUT => continue,
                 _ => break Some(io::Error::last_os_error()),
@@ -391,11 +419,9 @@ fn read_chunk(
     }
 
     let mut bytes = 0;
+    let mut flags = 0;
     let completed = unsafe { WSAGetOverlappedResult(socket, op_ptr, &mut bytes, 1, &mut flags) };
     let error = (completed == 0).then(|| unsafe { WSAGetLastError() });
-    if closed() || error == Some(WSAESHUTDOWN) {
-        return Ok(0);
-    }
     match (error, cancelled) {
         (None, _) => Ok(bytes as usize),
         (Some(WSA_OPERATION_ABORTED), Some(reason)) => Err(reason),

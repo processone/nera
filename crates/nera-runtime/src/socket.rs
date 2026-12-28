@@ -112,6 +112,9 @@ pub struct SocketOpts {
     /// Messages left while `active` is `Counted`; zero otherwise.
     pub active_count: u16,
     pub packet: PacketMode,
+    /// `{send_timeout, Ms}`: how long one `gen_tcp:send` may wait for the peer
+    /// to take its bytes. `None` is `infinity`. Accepted sockets inherit it.
+    pub send_timeout: Option<u64>,
     /// PID of the controlling process (receives active-mode messages).
     pub controlling_pid: crate::process::ProcessId,
     /// Whether a `RegisterActive` command has been sent to the reactor
@@ -850,24 +853,42 @@ fn recv_into_with_packet(
     read
 }
 
+/// When a send that starts now must give up: its socket's `send_timeout`
+/// from now, or `None` for `infinity` and for a timeout past the clock's range.
+pub(crate) fn send_deadline(handle: SocketHandle) -> Option<std::time::Instant> {
+    let ms = with_entry_opts(handle, |opts| opts.send_timeout).flatten()?;
+    std::time::Instant::now().checked_add(std::time::Duration::from_millis(ms))
+}
+
 pub(crate) fn drive_send(
     handle: SocketHandle,
     data: &[u8],
     offset: &mut usize,
     path: tcp::WritePath,
 ) -> Option<crate::process::IoResult> {
-    use std::io::Write;
     let (entry, stream) = match get_stream_entry(handle) {
         Ok(found) => found,
         Err(error) => return Some(crate::process::IoResult::Err(error)),
     };
     tcp::write_progress(data, offset, path, |data| {
-        let written = (&*stream).write(data);
+        let written = write_chunk(handle, &stream, data, path);
         if let Ok(n) = &written {
             entry.stats.sent(*n);
         }
         written
     })
+}
+
+/// One write. A Windows writer with a deadline waits on an overlapped send,
+/// which stops at the deadline without changing options that other readers
+/// and writers of the socket share.
+fn write_chunk(_handle: SocketHandle, stream: &TcpStream, data: &[u8], _path: tcp::WritePath) -> io::Result<usize> {
+    use std::io::Write;
+    #[cfg(windows)]
+    if let tcp::WritePath::Blocking { deadline: Some(deadline) } = _path {
+        return windows::send_until(_handle, stream, data, deadline);
+    }
+    (&*stream).write(data)
 }
 
 // ---------------------------------------------------------------------------
@@ -917,8 +938,12 @@ pub(crate) fn accept_if_open(listener_handle: SocketHandle) -> io::Result<Option
 }
 
 fn publish_accepted(listener: &SocketEntry, stream: TcpStream, _listener_handle: SocketHandle) -> io::Result<Option<SocketHandle>> {
-    let packet = listener.opts.lock().packet;
+    let (packet, send_timeout) = {
+        let opts = listener.opts.lock();
+        (opts.packet, opts.send_timeout)
+    };
     let stream = SocketEntry::with_packet(Socket::Stream(Arc::new(stream)), packet);
+    stream.opts.lock().send_timeout = send_timeout;
     let mut registry = REGISTRY.write();
     registry.insert(stream).map(Some)
 }
@@ -1955,7 +1980,7 @@ mod tests {
         #[cfg(mio_supported)]
         let path = tcp::WritePath::Inline;
         #[cfg(windows)]
-        let path = tcp::WritePath::Blocking;
+        let path = tcp::WritePath::Blocking { deadline: None };
         let result = drive_send(encode_handle(SocketHandle::MAX_INDEX, 1), b"hello", &mut 0, path);
         assert!(matches!(result, Some(crate::process::IoResult::Err(error)) if error.kind() == io::ErrorKind::NotFound));
     }
