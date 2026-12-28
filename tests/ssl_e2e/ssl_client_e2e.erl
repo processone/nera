@@ -19,6 +19,7 @@ main() ->
     receiving(),
     large_sends_and_framing(),
     packet_types(),
+    split_packets(),
     active_modes(),
     closing(),
     upgrade(),
@@ -28,6 +29,8 @@ main() ->
     prefix_before_a_bad_record(),
     unread_boundaries(),
     incomplete_packet_then_error(),
+    error_behind_an_exhausted_count(),
+    invalid_header_after_the_end(),
     incomplete_packet_then_close(),
     upgrade_refused(),
     suites_and_errors(),
@@ -247,6 +250,24 @@ framing(N) ->
     out(Name("packet 0 is raw"), ssl:getopts(S, [packet])),
     ssl:close(S).
 
+%% A packet whose header and payload arrive cut into separate TLS records is
+%% still one packet, and an unterminated line stops at packet_size.
+split_packets() ->
+    [begin
+         {ok, S} = connect("good", []),
+         ok = ssl:send(S, ["splitframe ", integer_to_list(N), "\n"]),
+         ok = ssl:setopts(S, [{packet, N}]),
+         out(io_lib:format("packet ~p cut into records", [N]), ssl:recv(S, 0, 3000)),
+         ssl:close(S)
+     end || N <- [1, 2, 4]],
+    {ok, L} = connect("good", []),
+    ok = ssl:send(L, <<"big 3000\n">>),
+    ok = ssl:setopts(L, [{packet, line}, {packet_size, 100}]),
+    %% As with gen_tcp, an unterminated line is cut at packet_size; OTP's ssl
+    %% refuses it, so only the native client is checked.
+    native_only("an unterminated line is cut at packet_size", case ssl:recv(L, 0, 3000) of {ok, B} -> byte_size(B); Other -> Other end),
+    ssl:close(L).
+
 %% The server's echo command answers the bytes it was sent, so a client that
 %% sends length-prefixed or HTTP bytes reads them back as packets.
 packet_types() ->
@@ -399,6 +420,7 @@ closing() ->
     expired_request(G),
     out("close with a timeout", ssl:close(G, 3000)),
     close_timeout(),
+    send_timeout_option(),
     {ok, G2} = connect("good", []),
     out("getstat counts bytes", [K || {K, _} <- element(2, ssl:getstat(G2, [recv_oct, send_oct]))]),
     out("getstat/1 has recv_oct", lists:keymember(recv_oct, 1, element(2, ssl:getstat(G2)))),
@@ -412,7 +434,7 @@ closing() ->
 %% differs by exactly that record (24 bytes in TLS 1.3, a little more in 1.2).
 close_notify_on_the_wire() ->
     Ended = fun(How) ->
-        {Port, _Relay, L} = relay(),
+        {Port, Relay, L} = relay(true),
         {ok, Tcp} = gen_tcp:connect("localhost", Port, [binary, {active, false}], 5000),
         {ok, S} = ssl:connect(Tcp, with_base([{active, false}]), 5000),
         line(S),
@@ -420,14 +442,20 @@ close_notify_on_the_wire() ->
             orderly -> ssl:close(S);
             transport -> gen_tcp:close(Tcp)
         end,
-        Total = receive {relay_client_total, T} -> T after 3000 -> exit(relay_silent) end,
+        End = receive {relay_client_end, Relay, T, Last} -> {T, Last} after 3000 -> exit({relay_silent, How}) end,
         gen_tcp:close(L),
-        Total
+        End
     end,
-    Orderly = Ended(orderly),
-    Bare = Ended(transport),
+    {Orderly, Closing} = Ended(orderly),
+    {Bare, Before} = Ended(transport),
     Extra = Orderly - Bare,
-    out("an orderly close sends one close_notify record before the end", Extra >= 20 andalso Extra =< 40).
+    %% An alert is a record of 24 bytes under TLS 1.3 (5 header, 2 alert, 1 type,
+    %% 16 tag); the transport-only ending leaves the request record last.
+    Sent = Extra >= 20 andalso Extra =< 40 andalso byte_size(Closing) =:= Extra
+        andalso element(1, split_binary(Closing, 3)) =:= <<23, 3, 3>>
+        andalso byte_size(Before) =/= Extra,
+    true = Sent orelse exit({no_close_notify_record, Extra, Closing}),
+    out("an orderly close sends one close_notify record before the end", Sent).
 
 expired_request(S) ->
     case os:getenv("SSL_E2E_NATIVE") of
@@ -456,6 +484,18 @@ expired_receive_and_send() ->
     erlang:demonitor(Ref, [flush]),
     native_only("a receive whose time is long past is refused", Refused),
     native_only("the data is still there for the next read", ssl:recv(S, 0, 3000)),
+    %% Bytes are buffered and the caller's time ran out a moment ago, inside the
+    %% grace the caller still waits: the receive is judged by its deadline and
+    %% leaves the bytes alone, while an explicit zero-timeout poll takes them.
+    ok = ssl:send(S, <<"rapid 3\n">>),
+    {ok, <<"m1\nm">>} = ssl:recv(S, 4, 3000),
+    Ref3 = erlang:monitor(process, Conn, [{alias, demonitor}]),
+    Conn ! {ssl_call, {self(), Ref3}, erlang:monotonic_time(millisecond) - 100, {recv, 0, false}},
+    Judged = receive {Ref3, R3} -> R3 after 3000 -> no_answer end,
+    erlang:demonitor(Ref3, [flush]),
+    native_only("a receive that ran out of time with bytes buffered is refused", Judged),
+    native_only("the buffered bytes stay unread for a zero-timeout poll", ssl:recv(S, 0, 0)),
+    {ok, <<"m3\n">>} = ssl:recv(S, 0, 3000),
     ok = ssl:setopts(S, [{send_timeout, 100}]),
     Ref2 = erlang:monitor(process, Conn, [{alias, demonitor}]),
     Conn ! {ssl_call, {self(), Ref2}, infinity, {send, <<"echo late\n">>, erlang:monotonic_time(millisecond) - 1000}},
@@ -466,6 +506,53 @@ expired_receive_and_send() ->
     native_only("and was never written", ssl:recv(S, 0, 3000)),
     ssl:close(S).
 
+%% send_timeout set through ssl is kept and reported, and a bad one is refused.
+send_timeout_option() ->
+    {ok, S} = connect("good", [{send_timeout, 250}]),
+    native_only("send_timeout given at connect is reported", ssl:getopts(S, [send_timeout])),
+    ok = ssl:setopts(S, [{send_timeout, infinity}]),
+    native_only("and setopts changes it", ssl:getopts(S, [send_timeout])),
+    native_only("a bad send_timeout is refused", element(1, ssl:setopts(S, [{send_timeout, -1}]))),
+    ssl:close(S).
+
+%% An error that arrives with the records of an exhausted active count waits
+%% behind them: the count ends with ssl_passive, and the later active mode gets
+%% the rest of the data and then ssl_error, never ssl_closed.
+error_behind_an_exhausted_count() ->
+    case os:getenv("SSL_E2E_NATIVE") of
+        false -> ok;
+        _ ->
+            {Port, Relay, L} = relay(),
+            {ok, S} = ssl:connect("localhost", Port, with_base([{active, false}]), 5000),
+            tell(Relay, hold_corrupt),
+            ok = ssl:send(S, <<"rapid 2\nclose\n">>),
+            ok = ssl:setopts(S, [{active, 1}]),
+            native_only("one message of an active count of one", collect(S, [])),
+            ok = ssl:setopts(S, [{active, true}]),
+            native_only("then the rest and the error", collect(S, [])),
+            ssl:close(S),
+            gen_tcp:close(L)
+    end.
+
+%% A buffered packet header that is invalid when the connection has already
+%% ended is reported once and nothing is kept: the process finishes. The end of
+%% the connection is injected, which only the native client can take.
+invalid_header_after_the_end() ->
+    case os:getenv("SSL_E2E_NATIVE") of
+        false -> ok;
+        _ ->
+            {ok, S} = connect("good", []),
+            {sslsocket, Tcp, Conn} = S,
+            Mon = erlang:monitor(process, Conn),
+            ok = ssl:send(S, <<"rapid 3\n">>),
+            {ok, <<"m1\nm">>} = ssl:recv(S, 4, 3000),
+            ok = ssl:setopts(S, [{packet, 2}, {packet_size, 1}]),
+            Conn ! {tcp_closed, Tcp},
+            Result = ssl:recv(S, 0, 3000),
+            native_only("an invalid header after the end is reported", element(1, element(2, Result))),
+            native_only("and the process finishes after the invalid header", receive {'DOWN', Mon, process, Conn, _} -> down after 3000 -> alive end)
+    end.
+
 %% A close that has no time left ends the connection and releases its
 %% transport before it returns.
 close_timeout() ->
@@ -474,11 +561,12 @@ close_timeout() ->
         _ ->
             {ok, S} = connect("good", []),
             {sslsocket, Tcp, Conn} = S,
+            Mon = erlang:monitor(process, Conn),
             Started = erlang:monotonic_time(millisecond),
             Result = ssl:close(S, 0),
             native_only("close without time", Result),
             native_only("and returns at once", erlang:monotonic_time(millisecond) - Started < 500),
-            native_only("the connection process is gone", is_process_alive(Conn)),
+            native_only("the connection process is gone", receive {'DOWN', Mon, process, Conn, _} -> false after 3000 -> true end),
             native_only("the transport is released", element(1, inet:peername(Tcp)))
     end.
 
@@ -503,15 +591,18 @@ upgrade() ->
 %% A relay between the client and the BEAM server. It can flip a byte of the
 %% next record the server sends, or hold the server's records back until told,
 %% so a test decides exactly when the client sees them.
-relay() ->
+relay() -> relay(false).
+
+relay(Report) ->
     {ok, L} = gen_tcp:listen(0, [binary, {active, false}, {ip, {127, 0, 0, 1}}]),
     {ok, Port} = inet:port(L),
     GoodPort = port("good"),
     Test = self(),
     Relay = spawn(fun() ->
+        Me = self(),
         {ok, Client} = gen_tcp:accept(L),
         {ok, Server} = gen_tcp:connect({127, 0, 0, 1}, GoodPort, [binary, {active, false}]),
-        spawn(fun() -> pipe(Client, Server, Test, 0) end),
+        spawn(fun() -> pipe(Client, Server, {Report, Test, Me}, 0, <<>>) end),
         pipe(Server, Client, pass)
     end),
     {Port, Relay, L}.
@@ -618,12 +709,15 @@ data_after_write_shutdown() ->
     ssl:close(S),
     gen_tcp:close(L).
 
-%% The client's side of the relay: it tells the test how many bytes the client
-%% sent in all when the client's end of the connection closes.
-pipe(From, To, Test, Total) ->
+%% The client's side of the relay. When asked to report it tells the test, once
+%% the client's end closes, the relay it belongs to, how many bytes the client
+%% sent in all and the last piece it sent.
+pipe(From, To, {Report, Test, Me} = Who, Total, Last) ->
     case gen_tcp:recv(From, 0) of
-        {ok, Data} -> gen_tcp:send(To, Data), pipe(From, To, Test, Total + byte_size(Data));
-        {error, _} -> Test ! {relay_client_total, Total}, gen_tcp:close(To)
+        {ok, Data} -> gen_tcp:send(To, Data), pipe(From, To, Who, Total + byte_size(Data), Data);
+        {error, _} ->
+            Report andalso (Test ! {relay_client_end, Me, Total, Last}),
+            gen_tcp:close(To)
     end.
 
 pipe(From, To, Mode) ->

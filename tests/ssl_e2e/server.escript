@@ -15,6 +15,7 @@
 %%   sum N         reads N bytes and answers their SHA-256 in hex
 %%   rapid N       sends N records "m1\n" .. "mN\n" with no pause
 %%   frame N       answers "ready\n", reads one {packet, N} packet (N is 1, 2 or 4) and answers "frame:" and its payload
+%%   splitframe N sends the packet "hello" as {packet, N} with its header and payload cut into separate records
 %%   sendframe N   sends the packet "abc" and the packet "defgh" as {packet, N}
 main([PortsFile, Dir]) ->
     {ok, _} = application:ensure_all_started(ssl),
@@ -128,6 +129,13 @@ command(_, S, [<<"sendframe">>, N]) ->
     ssl:send(S, <<"abc">>),
     ssl:send(S, <<"defgh">>),
     ok = ssl:setopts(S, [{packet, 0}]),
+    continue;
+command(_, S, [<<"splitframe">>, N]) ->
+    Header = case binary_to_integer(N) of 1 -> <<5>>; 2 -> <<0, 5>>; 4 -> <<0, 0, 0, 5>> end,
+    <<First:1/binary, Rest/binary>> = <<Header/binary, "hel">>,
+    ssl:send(S, First),
+    ssl:send(S, Rest),
+    ssl:send(S, <<"lo">>),
     continue;
 command(_, S, [<<"sni">>]) ->
     {ok, Info} = ssl:connection_information(S, [sni_hostname]),

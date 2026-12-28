@@ -186,6 +186,7 @@ check_init([O | Rest], Wrap, Active, All) ->
 valid_init({packet, P}) -> valid_packet(P);
 valid_init({packet_size, N}) -> is_integer(N) andalso N >= 0;
 valid_init({mode, M}) -> M =:= binary orelse M =:= list;
+valid_init({send_timeout, T}) -> T =:= infinity orelse (is_integer(T) andalso T >= 0 andalso T =< ?MAX_TIMEOUT);
 valid_init(_) -> true.
 
 valid_active(A) -> A =:= true orelse A =:= false orelse A =:= once orelse
@@ -208,12 +209,13 @@ recv({sslsocket, _, Conn}, Length, Timeout)
        (Timeout =:= infinity orelse (is_integer(Timeout) andalso Timeout >= 0 andalso Timeout =< ?MAX_TIMEOUT)) ->
     %% The caller waits a moment past the deadline so the connection's own
     %% answer, timeout or data, is the one it reports.
-    call(Conn, {recv, Length}, deadline(Timeout), ?GRACE).
+    call(Conn, {recv, Length, Timeout =:= 0}, deadline(Timeout), ?GRACE).
 
 close(Socket) -> close(Socket, 5000).
 
 %% Returns once the transport is released. A connection that does not answer in
-%% time is killed, which releases it too. Handing the TCP socket back
+%% time has its transport closed and is killed; the caller does not wait for it
+%% to finish dying. Handing the TCP socket back
 %% ({NewOwner, Timeout}) would need a TLS downgrade, which is not offered.
 close({sslsocket, Tcp, Conn}, Timeout)
   when Timeout =:= infinity; is_integer(Timeout), Timeout >= 0, Timeout =< ?MAX_TIMEOUT ->
@@ -225,12 +227,10 @@ close({sslsocket, _, _}, {NewOwner, _}) when is_pid(NewOwner) ->
     {error, {not_supported, tls_downgrade}}.
 
 %% The connection did not answer in time: release its transport first, then
-%% end it, so the caller never waits on a process that may be blocked.
+%% ask it to end, so the caller never waits on a process that may be blocked.
 kill(Conn, Tcp) ->
     _ = gen_tcp:close(Tcp),
-    Mon = erlang:monitor(process, Conn),
     exit(Conn, kill),
-    receive {'DOWN', Mon, process, Conn, _} -> ok after ?GRACE -> erlang:demonitor(Mon, [flush]) end,
     ok.
 
 shutdown({sslsocket, _, Conn}, How) when How =:= read; How =:= write; How =:= read_write ->
@@ -701,7 +701,7 @@ loop(#st{tcp = Tcp, owner_mon = Mon, owner = Owner} = St) ->
 %% A caller gives up on a receive ?GRACE past its deadline, so a receive that
 %% reaches the front later is refused rather than consuming bytes nobody takes.
 expired(infinity, _) -> false;
-expired(Deadline, {recv, _}) -> left(Deadline + ?GRACE) =:= 0;
+expired(Deadline, {recv, _, _}) -> left(Deadline + ?GRACE) =:= 0;
 expired(Deadline, _) -> left(Deadline) =:= 0.
 
 %% Delivers what can be delivered and asks for more. Once the end has been
@@ -794,6 +794,11 @@ restore(St, Taken) -> lists:foldl(fun(Rec, Acc) -> unpop(Acc, Rec) end, St, Take
 
 %% The connection ended and the end was reported: bytes that no recv or packet
 %% can complete are dropped so the process can finish.
+%% After an error was reported on a connection that is already closed, nothing
+%% more can be read from what is left, so it goes and the process can finish.
+ended(#st{closed = true} = St) -> (discard(St))#st{notified = true};
+ended(St) -> St.
+
 discard(St) -> St#st{front = [], back = [], size = 0, need = 0}.
 
 %%% Delivery
@@ -812,7 +817,7 @@ deliver_recv(#st{recv = {From, _, Length, TRef, _}} = St) ->
         {error, Reason, St1} ->
             cancel(TRef),
             reply(From, {error, Reason}),
-            St1#st{recv = undefined}
+            ended(St1#st{recv = undefined})
     end.
 
 %% Satisfies a pending recv first, then an active owner, from the decrypted
@@ -840,7 +845,7 @@ deliver(#st{owner = Owner, sock = Sock} = St) ->
         {more, St1} -> St1;
         {error, Reason, St1} ->
             Owner ! {ssl_error, Sock, Reason},
-            St1#st{active = false}
+            ended(St1#st{active = false})
     end.
 
 closed_reply(#st{error = undefined}) -> {error, closed};
@@ -867,8 +872,10 @@ take(#st{packet = raw} = St, Length) ->
     <<Data:Length/binary, Rest/binary>> = iolist_to_binary(lists:reverse(Recs)),
     {ok, Data, unpop(St1, Rest)};
 take(#st{size = Size, need = Need} = St, _) when Size < Need -> {more, St};
-take(#st{nl = false, packet = Packet} = St, _) when Packet =:= line; Packet =:= http; Packet =:= http_bin;
-                                                     Packet =:= httph; Packet =:= httph_bin -> {more, St};
+take(#st{nl = false, packet = Packet, size = Size, packet_size = Max} = St, _)
+  when (Packet =:= line orelse Packet =:= http orelse Packet =:= http_bin orelse
+        Packet =:= httph orelse Packet =:= httph_bin),
+       (Max =:= 0 orelse Size =< Max) -> {more, St};
 take(#st{phase = Phase, packet_size = Max} = St, _) ->
     {First, St1} = pop(St),
     packet(St1, [First], First, Phase, Max).
@@ -890,9 +897,13 @@ packet(St, Taken, Bin, Phase, Max) ->
         {ok, Data, Rest} ->
             {ok, Data, next_phase((unpop(St, Rest))#st{need = 0}, Data)};
         {more, Need} ->
-            Goal = case is_integer(Need) of
-                       true -> {bytes, Need};
-                       false -> {line, binary:last(Bin) =:= $\n}
+            %% A partial 2 or 4 byte header has no length yet: the header itself
+            %% is what is missing. A line is complete at its line end, or when
+            %% it outgrows packet_size.
+            Goal = case {is_integer(Need), St#st.packet} of
+                       {true, _} -> {bytes, Need};
+                       {false, N} when N =:= 1; N =:= 2; N =:= 4 -> {bytes, N};
+                       {false, _} -> {line, binary:last(Bin) =:= $\n, Max}
                    end,
             case collect(St, Goal, byte_size(Bin), []) of
                 {ok, St1, More} ->
@@ -919,8 +930,9 @@ collect(St, Goal, Total, Acc) ->
     end.
 
 collected({bytes, N}, _, Total) -> Total >= N;
-collected({line, true}, _, _) -> true;
-collected({line, false}, Rec, _) -> binary:match(Rec, <<"\n">>) =/= nomatch.
+collected({line, true, _}, _, _) -> true;
+collected({line, false, Max}, Rec, Total) ->
+    binary:match(Rec, <<"\n">>) =/= nomatch orelse (Max > 0 andalso Total > Max).
 
 %% http packets are a request or status line and then headers up to the empty
 %% line, which starts the next message.
@@ -963,11 +975,13 @@ call(Conn, Request, Deadline, Grace) when is_pid(Conn) ->
 
 handle_call(Request, From, St, Deadline) ->
     case Request of
-        {recv, Length} when St#st.active =:= false, St#st.recv =:= undefined ->
-            %% Data already waiting is taken even with no time left; only a
-            %% receive that is still pending carries its deadline.
+        {recv, Length, Poll} when St#st.active =:= false, St#st.recv =:= undefined ->
+            %% Only an explicit zero-timeout poll takes data with no time
+            %% left; any other receive is judged by its deadline before it
+            %% consumes anything.
             RecvRef = erlang:make_ref(),
-            St1 = deliver(St#st{recv = {From, RecvRef, Length, undefined, infinity}}),
+            Judged = case Poll of true -> infinity; false -> Deadline end,
+            St1 = deliver(St#st{recv = {From, RecvRef, Length, undefined, Judged}}),
             case St1#st.recv of
                 {From, RecvRef, _, _, _} ->
                     TRef = case Deadline of
@@ -1000,9 +1014,9 @@ handle_call({send, Data, Asked}, _, #st{core = Core, tcp = Tcp, send_timeout = L
                     {reply, {error, alert_error(Alert, Text, FromPeer)}, terminal(St)}
             end
     end;
-handle_call({recv, _}, _, #st{active = Active} = St) when Active =/= false ->
+handle_call({recv, _, _}, _, #st{active = Active} = St) when Active =/= false ->
     {reply, {error, einval}, St};
-handle_call({recv, _}, _, #st{recv = Recv} = St) when Recv =/= undefined ->
+handle_call({recv, _, _}, _, #st{recv = Recv} = St) when Recv =/= undefined ->
     {reply, {error, ealready}, St};
 handle_call({shutdown, _}, _, #st{closed = true} = St) -> {reply, {error, closed}, St};
 %% As in OTP, a TLS connection has no independent halves: shutting down reading
@@ -1091,6 +1105,7 @@ getopts_call([Name | T], St, Acc) ->
         packet -> getopts_call(T, St, [{packet, packet_value(St#st.packet)} | Acc]);
         packet_size -> getopts_call(T, St, [{packet_size, St#st.packet_size} | Acc]);
         mode -> getopts_call(T, St, [{mode, St#st.mode} | Acc]);
+        send_timeout -> getopts_call(T, St, [{send_timeout, St#st.send_timeout} | Acc]);
         _ ->
             case inet:getopts(St#st.tcp, [Name]) of
                 {ok, [Pair]} -> getopts_call(T, St, [Pair | Acc]);
