@@ -107,6 +107,9 @@ from returning a timeout without trying to accept.
 `gen_udp_passive`, `udp_wait_native`, `tcp_connect_late_native` and `timed_wait_native`
 cover the nonblocking UDP wait with its cancellation, late connect completions,
 and the timed helpers' deadline and caller-exit rules on Nera only.
+`timed_wait_native` checks that neither a value nor an exception can escape
+at the deadline. It also checks that cleanup discards both admitted alias
+replies while preserving unrelated mail with the same tuple shape.
 
 The end-to-end `inet_sockets` fixture checks accept order with two loopback
 connections and bounded timeouts.
