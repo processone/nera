@@ -442,7 +442,7 @@ close_notify_on_the_wire() ->
     Ended = fun(How) ->
         {Port, Relay, L} = relay(true),
         {ok, Tcp} = gen_tcp:connect("localhost", Port, [binary, {active, false}], 5000),
-        {ok, S} = ssl:connect(Tcp, with_base([{active, false}]), 5000),
+        {ok, S} = ssl:connect(Tcp, with_base([{active, false}, {versions, ['tlsv1.3']}]), 5000),
         line(S),
         case How of
             orderly -> ssl:close(S);
@@ -454,21 +454,25 @@ close_notify_on_the_wire() ->
     end,
     Orderly = Ended(orderly),
     Bare = Ended(transport),
-    %% What the relay sees is the record's type and length: under TLS 1.3 a
-    %% close_notify is an encrypted record of 19 bytes (2 alert, 1 inner type,
-    %% 16 tag), where the request before it was a record of 24. Its content is
-    %% encrypted; the core unit tests own that it is a close_notify alert.
-    Sent = last_record(Orderly) =:= {23, 19} andalso last_record(Bare) =/= {23, 19},
-    true = Sent orelse exit({no_close_notify_record, last_record(Orderly), last_record(Bare)}),
+    %% What the relay sees is each record's type and length, whatever the TCP
+    %% reads were. Under TLS 1.3 a close_notify is an encrypted record of 19
+    %% bytes (2 alert, 1 inner type, 16 tag); its content is encrypted, and the
+    %% core unit tests own that it is a close_notify alert. An orderly close
+    %% sends exactly one record more than the same session ended at the
+    %% transport, and nothing partial follows any record.
+    {OrderlyRecords, <<>>} = records(Orderly),
+    {BareRecords, <<>>} = records(Bare),
+    Sent = OrderlyRecords =:= BareRecords ++ [{23, 19}],
+    true = Sent orelse exit({no_close_notify_record, OrderlyRecords, BareRecords}),
     out("an orderly close sends one close_notify record before the end", Sent).
 
-%% {Type, Length} of the last complete TLS record in the bytes.
-last_record(Bin) -> last_record(Bin, none).
+%% The complete TLS records in the bytes as {Type, Length}, and what is left.
+records(Bin) -> records(Bin, []).
 
-last_record(<<Type, _, _, Len:16, Body/binary>>, _) when byte_size(Body) >= Len ->
+records(<<Type, _, _, Len:16, Body/binary>>, Acc) when byte_size(Body) >= Len ->
     <<_:Len/binary, Rest/binary>> = Body,
-    last_record(Rest, {Type, Len});
-last_record(_, Last) -> Last.
+    records(Rest, [{Type, Len} | Acc]);
+records(Rest, Acc) -> {lists:reverse(Acc), Rest}.
 
 expired_request(S) ->
     case os:getenv("SSL_E2E_NATIVE") of
@@ -526,7 +530,15 @@ send_timeout_option() ->
     ok = ssl:setopts(S, [{send_timeout, infinity}]),
     native_only("and setopts changes it", ssl:getopts(S, [send_timeout])),
     native_only("a bad send_timeout is refused", element(1, ssl:setopts(S, [{send_timeout, -1}]))),
-    ssl:close(S).
+    ssl:close(S),
+    %% The TCP socket owns the setting, so an upgraded socket reports the value
+    %% it already had and an update is seen by both.
+    {ok, Tcp} = gen_tcp:connect("localhost", port("good"), [binary, {active, false}, {send_timeout, 700}], 5000),
+    {ok, U} = ssl:connect(Tcp, with_base([{active, false}]), 5000),
+    native_only("an upgraded socket reports its inherited send_timeout", ssl:getopts(U, [send_timeout])),
+    ok = ssl:setopts(U, [{send_timeout, 900}]),
+    native_only("and a later update reaches the TCP socket", inet:getopts(Tcp, [send_timeout])),
+    ssl:close(U).
 
 %% An error that arrives with the records of an exhausted active count waits
 %% behind them: the count ends with ssl_passive, and the later active mode gets
@@ -579,7 +591,7 @@ close_timeout() ->
             Result = ssl:close(S, 0),
             native_only("close without time", Result),
             native_only("and returns at once", erlang:monotonic_time(millisecond) - Started < 500),
-            native_only("the transport is released when it returns", element(1, inet:peername(Tcp))),
+            native_only("the transport is released when it returns", released(Tcp)),
             native_only("and the connection process then finishes", receive {'DOWN', Mon, process, Conn, _} -> down after 3000 -> alive end)
     end.
 
@@ -591,7 +603,7 @@ upgrade_refused() ->
                                          {nodelay, true}]), 5000),
     native_only("a mismatched key is refused", element(1, Result)),
     native_only("the tcp options are unchanged", inet:getopts(Tcp, [nodelay])),
-    native_only("the tcp socket is still open", element(1, inet:peername(Tcp))),
+    native_only("the tcp socket is still open", released(Tcp)),
     gen_tcp:close(Tcp).
 
 upgrade() ->
@@ -712,18 +724,28 @@ incomplete_packet_then_close() ->
 send_to_a_stalled_peer() ->
     {Port, Relay, L} = relay(),
     {ok, S} = ssl:connect("localhost", Port, with_base([{active, false}, {send_timeout, 300}]), 5000),
+    %% The socket's parts are Nera's; BEAM's sslsocket has another shape.
+    {Tcp, Conn} = case S of {sslsocket, T, C} -> {T, C}; _ -> {undefined, self()} end,
     line(S),
     tell(Relay, stall),
+    Mon = erlang:monitor(process, Conn),
     Big = binary:copy(<<"x">>, 33554432),
     Started = erlang:monotonic_time(millisecond),
     Result = ssl:send(S, Big),
     Took = erlang:monotonic_time(millisecond) - Started,
     native_only("a send to a peer that stopped reading times out", Result),
-    native_only("and returns within the send_timeout and the grace", Took < 5000),
-    native_only("and the connection has ended", ssl:recv(S, 0, 1000)),
+    %% The write is cut at the configured 300 ms; 2000 ms is fixture slack for a
+    %% loaded machine.
+    native_only("and returns near the send_timeout", Took >= 250 andalso Took < 300 + 2000),
+    native_only("and the transport is released when send returns", released(Tcp)),
+    native_only("and the connection ends", receive {'DOWN', Mon, process, Conn, _} -> down after 3000 -> alive end),
+    native_only("and later calls see it closed", ssl:recv(S, 0, 1000)),
     ssl:close(S),
     Relay ! unstall,
     gen_tcp:close(L).
+
+released(undefined) -> not_applicable;
+released(Tcp) -> element(1, inet:peername(Tcp)).
 
 %% The server answers, the relay holds the answer, the client shuts its write
 %% side down, and only then does the answer reach the client.

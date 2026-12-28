@@ -1,8 +1,8 @@
 %% OTP's ssl client API over the rustls connection core behind ssl:nera_native/2.
 %%
 %% The core only turns bytes into bytes. Everything that touches a socket is
-%% here, written once over gen_tcp and inet, so the Unix reactor, Windows and
-%% the blocking fallback all run the same code. A connection is one process
+%% here, written once over gen_tcp and inet, so the Unix reactor and Windows
+%% run the same code. A connection is one process
 %% that owns the TCP socket and the core: it reads the socket one message at a
 %% time, only while the caller wants data (an active mode, or a pending recv),
 %% and answers calls from any process. Messages for the owner are
@@ -38,7 +38,7 @@
 -record(st, {tcp, core, owner, owner_mon, sock, active = false, mode = list,
              packet = raw, phase = raw, packet_size = 0, front = [], back = [], size = 0,
              need = 0, nl = true, armed = false, recv, closed = false, notified = false,
-             error, sni, send_timeout = infinity}).
+             error, sni}).
 
 %% {IanaName, OtpSuite, OpenSslName, TlsVersions}
 -define(SUITES, [
@@ -796,6 +796,11 @@ restore(St, Taken) -> lists:foldl(fun(Rec, Acc) -> unpop(Acc, Rec) end, St, Take
 %% can complete are dropped so the process can finish.
 %% After an error was reported on a connection that is already closed, nothing
 %% more can be read from what is left, so it goes and the process can finish.
+%% A failed send has told its caller. With nothing left to read and no owner
+%% waiting for messages, nobody else needs the news, so the process can end.
+send_failed(#st{active = false, size = 0} = St) -> ended(terminal(St));
+send_failed(St) -> terminal(St).
+
 ended(#st{closed = true} = St) -> (discard(St))#st{notified = true};
 ended(St) -> St.
 
@@ -1004,11 +1009,15 @@ handle_call(Request, From, St, Deadline) ->
     end.
 
 handle_call({send, _, _}, _, #st{closed = true} = St) -> {reply, {error, closed}, St};
-handle_call({send, Data, Asked}, _, #st{core = Core, tcp = Tcp, send_timeout = Limit} = St) ->
+handle_call({send, Data, Asked}, _, #st{core = Core, tcp = Tcp} = St) ->
     %% A send that waited in the queue longer than the socket's send_timeout is
     %% refused untouched. Once it starts writing, the TCP socket's own
     %% send_timeout bounds the write; a write cut short may have put part of a
     %% TLS record on the wire, so the connection ends with the timeout.
+    Limit = case inet:getopts(Tcp, [send_timeout]) of
+                {ok, [{send_timeout, L}]} -> L;
+                {error, _} -> infinity
+            end,
     Late = is_integer(Limit) andalso erlang:monotonic_time(millisecond) - Asked > Limit,
     case Late orelse frame(St, Data) of
         true -> {reply, {error, timeout}, St};
@@ -1018,8 +1027,8 @@ handle_call({send, Data, Asked}, _, #st{core = Core, tcp = Tcp, send_timeout = L
                 {ok, Out} ->
                     case send_out(Tcp, Out) of
                         ok -> {reply, ok, St};
-                        {error, timeout} -> {reply, {error, timeout}, terminal(St)};
-                        {error, _} -> {reply, {error, closed}, terminal(St)}
+                        {error, timeout} -> {reply, {error, timeout}, send_failed(St)};
+                        {error, _} -> {reply, {error, closed}, send_failed(St)}
                     end;
                 {error, Out, Alert, Text, FromPeer, _} ->
                     _ = send_out(Tcp, Out),
@@ -1084,8 +1093,6 @@ setopts_call([{packet, P} | T], St, Rest) ->
     setopts_call(T, St#st{packet = Packet, phase = Packet, need = 0, nl = true}, Rest);
 %% A new limit applies to bytes already waiting, so the old threshold goes.
 setopts_call([{packet_size, N} | T], St, Rest) -> setopts_call(T, St#st{packet_size = N, need = 0, nl = true}, Rest);
-setopts_call([{send_timeout, Limit} = Option | T], St, Rest) ->
-    setopts_call(T, St#st{send_timeout = Limit}, [Option | Rest]);
 setopts_call([{mode, M} | T], St, Rest) -> setopts_call(T, St#st{mode = M}, Rest);
 setopts_call([binary | T], St, Rest) -> setopts_call(T, St#st{mode = binary}, Rest);
 setopts_call([list | T], St, Rest) -> setopts_call(T, St#st{mode = list}, Rest);
@@ -1117,7 +1124,6 @@ getopts_call([Name | T], St, Acc) ->
         packet -> getopts_call(T, St, [{packet, packet_value(St#st.packet)} | Acc]);
         packet_size -> getopts_call(T, St, [{packet_size, St#st.packet_size} | Acc]);
         mode -> getopts_call(T, St, [{mode, St#st.mode} | Acc]);
-        send_timeout -> getopts_call(T, St, [{send_timeout, St#st.send_timeout} | Acc]);
         _ ->
             case inet:getopts(St#st.tcp, [Name]) of
                 {ok, [Pair]} -> getopts_call(T, St, [Pair | Acc]);
