@@ -341,6 +341,7 @@ impl IoReactor {
     // Keep the real command loop observable without a wall-clock assertion.
     fn run_with_poll(&mut self, mut poll: impl FnMut(&mut Poll, &mut Events, Duration) -> std::io::Result<()>) {
         let mut events = Events::with_capacity(256);
+        crate::scheduler::enter_reactor_thread();
         loop {
             if self.shutdown.load(Ordering::SeqCst) {
                 return;
@@ -368,6 +369,9 @@ impl IoReactor {
             }
 
             self.expire_waits();
+            // One wake per pass, sized to the processes this pass made
+            // runnable, instead of one unpark per finished receive.
+            crate::scheduler::flush_reactor_wakes();
             let timeout = self.pending.values().filter_map(PendingOp::deadline)
                 .map(|deadline| deadline.saturating_duration_since(Instant::now()))
                 .fold(Duration::from_millis(100), Duration::min);

@@ -251,12 +251,7 @@ pub(crate) fn wake_process_with_result(pid: ProcessId, result: IoResult) {
     if entry.try_wake_io() {
         sched.runnable_count.fetch_add(1, Ordering::AcqRel);
         sched.injector.push(entry);
-        for t in sched.worker_threads.iter() {
-            if let Some(t) = t.get() {
-                t.unpark();
-                break;
-            }
-        }
+        crate::scheduler::note_runnable(&sched);
     }
 }
 
