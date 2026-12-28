@@ -25,10 +25,15 @@ options() ->
         ssl:connect("127.0.0.1", Port, [{cacertfile, "/nonexistent/ca.pem"}], 1000),
     {error, econnrefused} = ssl:connect("127.0.0.1", closed_port(), [{verify, verify_none}], 2000),
     %% A rejected upgrade leaves the TCP socket as it was.
-    {ok, Tcp} = gen_tcp:connect("127.0.0.1", Port, [binary, {active, false}, {nodelay, false}]),
+    %% The listener keeps the connection open, so the socket is still usable
+    %% when the upgrade is refused, and a mutated option would show.
+    {ok, Hold} = gen_tcp:listen(0, [{ip, {127, 0, 0, 1}}, binary, {active, false}]),
+    {ok, HoldPort} = inet:port(Hold),
+    {ok, Tcp} = gen_tcp:connect("127.0.0.1", HoldPort, [binary, {active, false}, {nodelay, false}]),
     rejected = try ssl:connect(Tcp, [{verify, verify_none}, {nodelay, true}], -1) catch error:_ -> rejected end,
     {ok, [{nodelay, false}]} = inet:getopts(Tcp, [nodelay]),
     ok = gen_tcp:close(Tcp),
+    ok = gen_tcp:close(Hold),
     %% A bad reading option fails the call before any socket is opened, so with
     %% nothing listening the answer is the option and not econnrefused.
     {error, {options, {active, bogus}}} =

@@ -9,10 +9,10 @@
 %% {ssl, Socket, Data}, {ssl_closed, Socket}, {ssl_error, Socket, Reason} and
 %% {ssl_passive, Socket}.
 %%
-%% Differences from OTP are listed in docs/KNOWN_LIMITS.md: a customize_hostname_check
-%% match_fun and a verify_fun are accepted and not called, only TLS 1.2 and 1.3
-%% with ECDHE suites are offered, and connection_information/1 reports a short
-%% list of keys.
+%% Differences from OTP are listed in docs/KNOWN_LIMITS.md: certificate rules the
+%% core cannot apply (verify_fun, depth, crl_check, ...) are refused rather than
+%% skipped, only TLS 1.2 and 1.3 with ECDHE suites are offered, and
+%% connection_information/1 reports a short list of keys.
 -module(ssl).
 -export([start/0, start/1, stop/0, versions/0, connect/2, connect/3, connect/4,
          send/2, recv/2, recv/3, close/1, close/2, shutdown/2, setopts/2, getopts/2,
@@ -23,20 +23,18 @@
 -export([conn_main/5]).
 
 %% buf and chunks hold the decrypted bytes not yet delivered, size their total.
-%% New bytes are kept as chunks and joined only when something is taken, so a
-%% large read in small records is copied once. need is the byte count an
-%% undecoded packet is known to need; phase is the packet type decoded next
-%% (http and httph alternate). wshut: our write side is shut down, so nothing
-%% more is sent and a failed send is not a failed connection. rshut: our read
-%% side is shut down, so reads report the end while the write side stays up.
-%% notified: the
-%% owner or a recv has been told the connection ended.
+%% Each chunk is one TLS record, so a raw read or an active message hands over
+%% one record, as OTP does. Chunks are joined only when an exact length or a
+%% packet needs it, so a large read in small records is copied once. need is the
+%% byte count an undecoded packet is known to need; phase is the packet type
+%% decoded next (http and httph alternate). notified: the owner or a recv has
+%% been told the connection ended.
 %% The longest timeout OTP takes, and the largest timer Nera starts.
 -define(MAX_TIMEOUT, 4294967295).
 
 -record(st, {tcp, core, owner, owner_mon, sock, active = false, mode = list,
              packet = raw, phase = raw, packet_size = 0, buf = <<>>, chunks = [], size = 0,
-             need = 0, armed = false, recv, closed = false, rshut = false, wshut = false, notified = false,
+             need = 0, armed = false, recv, closed = false, notified = false,
              error, sni}).
 
 %% {IanaName, OtpSuite, OpenSslName, TlsVersions}
@@ -73,6 +71,15 @@
     psk_identity, srp_identity, sni_hosts, sni_fun, dh, dhfile, fail_if_no_peer_cert,
     verify_client_once, next_protocols_advertised, alpn_preferred_protocols, beast_mitigation]).
 
+%% Certificate rules rustls cannot apply. They are refused, never skipped: a
+%% connection must not succeed where the caller's rule would have rejected it.
+%% The neutral values (crl_check false, no hostname-check customization) are fine.
+unsupported({crl_check, false}) -> false;
+unsupported({customize_hostname_check, []}) -> false;
+unsupported({Key, _}) ->
+    lists:member(Key, [verify_fun, depth, crl_check, crl_cache, partial_chain, cert_policy_opts,
+                       signature_algs_cert, customize_hostname_check]).
+
 %%% Public API
 
 start() -> ok.
@@ -107,7 +114,7 @@ connect(Host, Port, Options, Timeout) when is_list(Options), is_integer(Port) ->
             case check_options(Ssl, Host) of
                 {ok, Spec} ->
                     {Init, Plain} = initial_options(Tcp),
-                    case check_init(Init, fun(Bad) -> Bad end) of
+                    case check_init(Init, fun(Bad) -> Bad end, true) of
                         ok ->
                             case gen_tcp:connect(Host, Port, Plain ++ [binary, {active, false}, {packet, raw}], Timeout) of
                                 {ok, TcpSock} -> start_tls(TcpSock, Spec#{init => Init}, Deadline);
@@ -128,7 +135,7 @@ upgrade(TcpSock, Options, Timeout) ->
             case check_options(Ssl, undefined) of
                 {ok, Spec} ->
                     {Init, Plain} = initial_options(Tcp),
-                    case check_init(Init, fun(Bad) -> Bad end) of
+                    case check_init(Init, fun(Bad) -> Bad end, true) of
                         ok ->
                             case inet:setopts(TcpSock, Plain ++ [binary, {active, false}, {packet, raw}]) of
                                 ok -> start_tls(TcpSock, Spec#{init => Init}, Deadline);
@@ -149,14 +156,23 @@ initial_options(Options) ->
                     Options).
 
 %% The reading options are checked before a socket is touched, so a bad value
-%% fails the call and not a connection that was already reported as up.
-check_init(Options, Wrap) ->
-    case [O || O <- Options, not valid_init(O)] of
-        [] -> ok;
-        [Bad | _] -> {error, {options, Wrap(Bad)}}
+%% fails the call and not a connection that was already reported as up. Active
+%% counts are applied in order from the current mode, as setopts_call will.
+check_init(Options, Wrap, Active) ->
+    check_init(Options, Wrap, Active, Options).
+
+check_init([], _, _, _) -> ok;
+check_init([{active, A} = O | Rest], Wrap, Active, All) ->
+    case valid_active(A) andalso next_active(A, Active) of
+        {ok, Next, _} -> check_init(Rest, Wrap, Next, All);
+        _ -> {error, {options, Wrap(O)}}
+    end;
+check_init([O | Rest], Wrap, Active, All) ->
+    case valid_init(O) of
+        true -> check_init(Rest, Wrap, Active, All);
+        false -> {error, {options, Wrap(O)}}
     end.
 
-valid_init({active, A}) -> valid_active(A);
 valid_init({packet, P}) -> valid_packet(P);
 valid_init({packet_size, N}) -> is_integer(N) andalso N >= 0;
 valid_init({mode, M}) -> M =:= binary orelse M =:= list;
@@ -171,7 +187,7 @@ is_host(Host) -> is_list(Host) orelse is_atom(Host) orelse is_tuple(Host).
 
 send({sslsocket, _, Conn}, Data) ->
     case catch iolist_size(Data) of
-        N when is_integer(N) -> call(Conn, {send, Data});
+        N when is_integer(N) -> call(Conn, {send, Data}, infinity);
         _ -> erlang:error(badarg)
     end.
 
@@ -180,16 +196,27 @@ recv(Socket, Length) -> recv(Socket, Length, infinity).
 recv({sslsocket, _, Conn}, Length, Timeout)
   when is_integer(Length), Length >= 0,
        (Timeout =:= infinity orelse (is_integer(Timeout) andalso Timeout >= 0 andalso Timeout =< ?MAX_TIMEOUT)) ->
-    call(Conn, {recv, Length, Timeout}, infinity).
+    %% The caller waits a moment past the deadline so the connection's own
+    %% answer, timeout or data, is the one it reports.
+    call(Conn, {recv, Length}, deadline(Timeout), 1000).
 
-close({sslsocket, _, Conn}) ->
-    _ = call(Conn, close),
-    ok.
+close(Socket) -> close(Socket, 5000).
 
-close(Socket, _TimeoutOrNewOwner) -> close(Socket).
+%% Returns once the transport is released. A connection that does not answer in
+%% time is killed, which releases it too. Handing the TCP socket back
+%% ({NewOwner, Timeout}) would need a TLS downgrade, which is not offered.
+close({sslsocket, _, Conn}, Timeout)
+  when Timeout =:= infinity; is_integer(Timeout), Timeout >= 0, Timeout =< ?MAX_TIMEOUT ->
+    case call(Conn, close, deadline(Timeout)) of
+        {error, timeout} -> exit(Conn, kill), {error, timeout};
+        _ -> ok
+    end;
+close({sslsocket, _, _}, {NewOwner, _}) when is_pid(NewOwner) ->
+    {error, {not_supported, tls_downgrade}}.
 
 shutdown({sslsocket, _, Conn}, How) when How =:= read; How =:= write; How =:= read_write ->
     call(Conn, {shutdown, How}).
+
 
 setopts({sslsocket, _, Conn}, Options) when is_list(Options) ->
     call(Conn, {setopts, Options}).
@@ -321,7 +348,7 @@ check_options(Ssl, Host) ->
     Alpn = proplists:get_value(alpn_advertised_protocols, Ssl, []),
     Sni = proplists:get_value(server_name_indication, Ssl, default),
     Bad = [Option || {Key, Value} = Option <- Ssl,
-                     not valid_option(Key, Value)],
+                     not valid_option(Key, Value) orelse unsupported(Option)],
     case Bad of
         [First | _] -> {error, {options, First}};
         [] ->
@@ -633,13 +660,17 @@ capitalize(Word) -> Word.
 loop(#st{tcp = Tcp, owner_mon = Mon, owner = Owner} = St) ->
     receive
         {tcp, Tcp, Data} -> next(on_data(St#st{armed = false}, Data));
-        {tcp_closed, Tcp} -> next(end_of_stream(St#st{armed = false}));
+        {tcp_closed, Tcp} -> next(terminal(St#st{armed = false}));
         {tcp_error, Tcp, _Reason} -> next(terminal(St#st{armed = false}));
-        {ssl_call, From, Request} ->
-            case handle_call(Request, From, St) of
-                {reply, Reply, St1} -> reply(From, Reply), next(St1);
-                {noreply, St1} -> next(St1);
-                {stop, Reply, St1} -> reply(From, Reply), shutdown_conn(St1)
+        {ssl_call, From, Deadline, Request} ->
+            case expired(Deadline, Request) of
+                true -> reply(From, {error, timeout}), loop(St);
+                false ->
+                    case handle_call(Request, From, St, Deadline) of
+                        {reply, Reply, St1} -> reply(From, Reply), next(St1);
+                        {noreply, St1} -> next(St1);
+                        {stop, Reply, St1} -> shutdown_conn(St1), reply(From, Reply)
+                    end
             end;
         {timeout, TRef, {recv_timeout, RecvRef}} ->
             case St#st.recv of
@@ -651,6 +682,12 @@ loop(#st{tcp = Tcp, owner_mon = Mon, owner = Owner} = St) ->
         {'DOWN', Mon, process, Owner, _} -> shutdown_conn(St);
         _Other -> loop(St)
     end.
+
+%% A receive is judged by its own timer, so a zero timeout still takes the data
+%% that is already there.
+expired(_, {recv, _}) -> false;
+expired(infinity, _) -> false;
+expired(Deadline, _) -> left(Deadline) =:= 0.
 
 %% Delivers what can be delivered and asks for more. Once the end has been
 %% reported and nothing is left to hand over, the process has no more work: its
@@ -668,16 +705,10 @@ next(St) ->
             end
     end.
 
-%% After our own read shutdown the end of the stream is expected and the write
-%% side stays up; otherwise it is the peer closing.
-end_of_stream(#st{rshut = true} = St) -> St;
-end_of_stream(St) -> terminal(St).
-
-
 reply({Pid, Ref}, Reply) -> Pid ! {Ref, Reply}, ok.
 
-shutdown_conn(#st{tcp = Tcp, core = Core, closed = Closed, wshut = Wshut}) ->
-    case Closed orelse Wshut of
+shutdown_conn(#st{tcp = Tcp, core = Core, closed = Closed}) ->
+    case Closed of
         false -> _ = send_out(Tcp, ssl:nera_native(close_notify, [Core]));
         true -> ok
     end,
@@ -688,7 +719,6 @@ shutdown_conn(#st{tcp = Tcp, core = Core, closed = Closed, wshut = Wshut}) ->
 %% data: an active owner or a pending recv. A passive socket with no recv leaves
 %% its bytes in the kernel.
 want_data(#st{closed = true} = St) -> St;
-want_data(#st{rshut = true} = St) -> St;
 want_data(#st{armed = true} = St) -> St;
 want_data(#st{active = Active, recv = Recv, tcp = Tcp} = St) ->
     case Active =/= false orelse Recv =/= undefined of
@@ -707,22 +737,17 @@ terminal(#st{tcp = Tcp} = St) ->
     _ = gen_tcp:close(Tcp),
     St#st{closed = true, armed = false}.
 
-%% After our own shutdown nothing more is sent, and a send that cannot happen is
-%% not a failure of the reads that remain.
-out(#st{wshut = true}, _) -> ok;
-out(#st{tcp = Tcp}, Out) -> send_out(Tcp, Out).
-
 on_data(#st{closed = true} = St, _) -> St;
 on_data(#st{core = Core} = St, Data) ->
     case ssl:nera_native(feed, [Core, Data]) of
         {ok, Plain, Out, Flags} ->
             St1 = append(St, Plain),
-            case out(St1, Out) of
+            case send_out(St1#st.tcp, Out) of
                 ok when Flags band 2 =:= 0 -> St1;
                 _ -> terminal(St1)
             end;
         {error, Out, Alert, Text, FromPeer} ->
-            _ = out(St, Out),
+            _ = send_out(St#st.tcp, Out),
             fail(St, alert_error(Alert, Text, FromPeer))
     end.
 
@@ -740,9 +765,11 @@ fail(St, Reason) ->
 
 %%% Received bytes
 
-append(St, <<>>) -> St;
-append(#st{chunks = Chunks, size = Size} = St, Plain) ->
-    St#st{chunks = [Plain | Chunks], size = Size + byte_size(Plain)}.
+append(St, Records) ->
+    lists:foldl(fun(<<>>, Acc) -> Acc;
+                   (Plain, #st{chunks = Chunks, size = Size} = Acc) ->
+                       Acc#st{chunks = [Plain | Chunks], size = Size + byte_size(Plain)}
+                end, St, Records).
 
 flat(#st{chunks = []} = St) -> St;
 flat(#st{buf = Buf, chunks = Chunks} = St) ->
@@ -758,7 +785,7 @@ deliver(#st{recv = {From, _, Length, TRef}} = St) ->
             cancel(TRef),
             reply(From, {ok, convert(St1, Data)}),
             deliver(St1#st{recv = undefined});
-        {more, St1} when St1#st.closed; St1#st.rshut ->
+        {more, St1} when St1#st.closed ->
             cancel(TRef),
             reply(From, closed_reply(St1)),
             St1#st{recv = undefined, notified = true};
@@ -774,7 +801,7 @@ deliver(#st{owner = Owner, sock = Sock} = St) ->
         {ok, Data, St1} ->
             Owner ! {ssl, Sock, convert(St1, Data)},
             deliver(count(St1));
-        {more, St1} when St1#st.closed; St1#st.rshut ->
+        {more, St1} when St1#st.closed ->
             Owner ! {ssl_closed, Sock},
             St1#st{active = false, notified = true};
         {more, St1} -> St1;
@@ -798,9 +825,11 @@ count(St) -> St.
 %% The next unit of data: Length bytes of a raw stream (0 for whatever there
 %% is), or one packet of the socket's packet type.
 take(#st{size = 0} = St, _) -> {more, St};
-take(#st{packet = raw} = St, 0) ->
-    #st{buf = Buf} = St1 = flat(St),
-    {ok, Buf, St1#st{buf = <<>>, size = 0}};
+take(#st{packet = raw, buf = Buf, size = Size} = St, 0) when Buf =/= <<>> ->
+    {ok, Buf, St#st{buf = <<>>, size = Size - byte_size(Buf)}};
+take(#st{packet = raw, chunks = Chunks, size = Size} = St, 0) ->
+    [First | Rest] = lists:reverse(Chunks),
+    {ok, First, St#st{chunks = lists:reverse(Rest), size = Size - byte_size(First)}};
 take(#st{packet = raw, size = Size} = St, Length) when Size < Length -> {more, St};
 take(#st{packet = raw, size = Size} = St, Length) ->
     #st{buf = Buf} = St1 = flat(St),
@@ -814,7 +843,7 @@ take(#st{phase = Phase, packet_size = Max} = St, _) ->
             {ok, Data, next_phase(St1#st{buf = Rest, size = byte_size(Rest), need = 0}, Data)};
         {more, Need} when is_integer(Need) -> {more, St1#st{need = Need}};
         {more, _} -> {more, St1#st{need = Size + 1}};
-        {error, _} -> {error, emsgsize}
+        {error, _} -> {error, {invalid_packet, Buf}}
     end.
 
 %% http packets are a request or status line and then headers up to the empty
@@ -834,21 +863,39 @@ cancel(_) -> ok.
 
 %%% Calls
 
-call(Conn, Request) -> call(Conn, Request, 5000).
+%% A call carries its deadline. The connection process refuses a request whose
+%% deadline passed before it got to it, so a caller that was told timeout never
+%% has the request take effect later. A request already running (a send blocked
+%% on the socket) is not interrupted; the caller stops waiting for it.
+call(Conn, Request) -> call(Conn, Request, deadline(5000)).
 
-call(Conn, Request, Timeout) when is_pid(Conn) ->
+call(Conn, Request, Deadline) -> call(Conn, Request, Deadline, 0).
+
+call(Conn, Request, Deadline, Grace) when is_pid(Conn) ->
     Ref = erlang:monitor(process, Conn),
-    Conn ! {ssl_call, {self(), Ref}, Request},
+    Conn ! {ssl_call, {self(), Ref}, Deadline, Request},
+    Wait = case Deadline of infinity -> infinity; _ -> left(Deadline) + Grace end,
     receive
         {Ref, Reply} -> erlang:demonitor(Ref, [flush]), Reply;
         {'DOWN', Ref, process, Conn, _} -> {error, closed}
-    after Timeout ->
+    after Wait ->
         erlang:demonitor(Ref, [flush]),
-        {error, timeout}
+        receive {Ref, Reply} -> Reply after 0 -> {error, timeout} end
+    end.
+
+handle_call(Request, From, St, Deadline) ->
+    case Request of
+        {recv, Length} when St#st.active =:= false, St#st.recv =:= undefined ->
+            RecvRef = erlang:make_ref(),
+            TRef = case Deadline of
+                       infinity -> undefined;
+                       _ -> erlang:start_timer(left(Deadline), self(), {recv_timeout, RecvRef})
+                   end,
+            {noreply, deliver(St#st{recv = {From, RecvRef, Length, TRef}})};
+        _ -> handle_call(Request, From, St)
     end.
 
 handle_call({send, _}, _, #st{closed = true} = St) -> {reply, {error, closed}, St};
-handle_call({send, _}, _, #st{wshut = true} = St) -> {reply, {error, closed}, St};
 handle_call({send, Data}, _, #st{core = Core, tcp = Tcp} = St) ->
     case frame(St, Data) of
         {error, _} = Error -> {reply, Error, St};
@@ -864,28 +911,21 @@ handle_call({send, Data}, _, #st{core = Core, tcp = Tcp} = St) ->
                     {reply, {error, alert_error(Alert, Text, FromPeer)}, terminal(St)}
             end
     end;
-handle_call({recv, _, _}, _, #st{active = Active} = St) when Active =/= false ->
+handle_call({recv, _}, _, #st{active = Active} = St) when Active =/= false ->
     {reply, {error, einval}, St};
-handle_call({recv, _, _}, _, #st{recv = Recv} = St) when Recv =/= undefined ->
+handle_call({recv, _}, _, #st{recv = Recv} = St) when Recv =/= undefined ->
     {reply, {error, ealready}, St};
-handle_call({recv, Length, Timeout}, From, St) ->
-    RecvRef = erlang:make_ref(),
-    TRef = case Timeout of
-               infinity -> undefined;
-               _ -> erlang:start_timer(Timeout, self(), {recv_timeout, RecvRef})
-           end,
-    {noreply, deliver(St#st{recv = {From, RecvRef, Length, TRef}})};
 handle_call({shutdown, _}, _, #st{closed = true} = St) -> {reply, {error, closed}, St};
-handle_call({shutdown, read}, _, #st{tcp = Tcp} = St) ->
-    {reply, gen_tcp:shutdown(Tcp, read), St#st{rshut = true}};
-handle_call({shutdown, How}, _, #st{core = Core, tcp = Tcp, wshut = Wshut} = St) ->
-    case Wshut of
-        true -> ok;
-        false -> _ = send_out(Tcp, ssl:nera_native(close_notify, [Core]))
-    end,
-    {reply, gen_tcp:shutdown(Tcp, How), St#st{wshut = true, rshut = How =:= read_write orelse St#st.rshut}};
+%% As in OTP, a TLS connection has no independent halves: shutting down reading
+%% ends it, and shutting down writing sends close_notify and ends it, so the
+%% transport is released and later reads and sends report closed.
+handle_call({shutdown, read}, _, St) -> {stop, ok, St};
+handle_call({shutdown, _}, _, #st{core = Core, tcp = Tcp} = St) ->
+    _ = send_out(Tcp, ssl:nera_native(close_notify, [Core])),
+    St1 = terminal(St#st{buf = <<>>, chunks = [], size = 0, notified = true}),
+    {reply, ok, St1};
 handle_call({setopts, Options}, _, St) ->
-    case check_init(Options, fun(Bad) -> {socket_options, Bad} end) of
+    case check_init(Options, fun(Bad) -> {socket_options, Bad} end, St#st.active) of
         ok -> setopts_call(Options, St, []);
         {error, _} = Error -> {reply, Error, St}
     end;
@@ -936,13 +976,21 @@ setopts_call([Option | T], St, Rest) -> setopts_call(T, St, [Option | Rest]).
 
 %% {active, N} adds N to the count of messages still to deliver; a count that
 %% reaches zero or below ends the active mode and sends ssl_passive.
-set_active(A, St) when A =:= true; A =:= false; A =:= once -> {ok, St#st{active = A}};
-set_active(N, #st{active = Active, owner = Owner, sock = Sock} = St) ->
+set_active(A, #st{active = Active, owner = Owner, sock = Sock} = St) ->
+    case next_active(A, Active) of
+        {ok, Next, Passive} ->
+            Passive andalso (Owner ! {ssl_passive, Sock}),
+            {ok, St#st{active = Next}};
+        error -> {error, {options, {socket_options, {active, A}}}}
+    end.
+
+next_active(A, _) when A =:= true; A =:= false; A =:= once -> {ok, A, false};
+next_active(N, Active) ->
     Count = case Active of {n, C} -> C; _ -> 0 end + N,
     if
-        Count > 32767 -> {error, {options, {socket_options, {active, N}}}};
-        Count =< 0 -> Owner ! {ssl_passive, Sock}, {ok, St#st{active = false}};
-        true -> {ok, St#st{active = {n, Count}}}
+        Count > 32767 -> error;
+        Count =< 0 -> {ok, false, true};
+        true -> {ok, {n, Count}, false}
     end.
 
 getopts_call([], St, Acc) -> {reply, {ok, lists:reverse(Acc)}, St};

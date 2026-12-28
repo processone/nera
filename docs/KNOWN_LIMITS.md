@@ -148,21 +148,29 @@ platform and scope.
   - Certificates are checked by rustls' webpki: a certificate needs a subject
     alternative name and the server-auth key usage, a CA certificate cannot be
     the server's own certificate, and the common name is never used for the
-    host check. The `customize_hostname_check` option is accepted, and its
-    `match_fun` is not called: the standard HTTPS host name rules apply. A
-    `verify_fun`, `partial_chain`, `depth` and the other options listed in
-    `ssl.erl` are accepted and have no effect.
+    host check. A rule rustls cannot apply is refused, so a connection never
+    succeeds while skipping it: `connect` returns `{error, {options, Option}}`
+    for `verify_fun`, `depth`, `crl_check` (other than `false`), `crl_cache`,
+    `partial_chain`, `cert_policy_opts`, `signature_algs_cert` and a
+    non-empty `customize_hostname_check`. The standard HTTPS host name rules
+    always apply.
   - A TLS error reaches the caller as `{tls_alert, {Alert, Text}}` with OTP's
     alert names; the text names no OTP source line. A host given as an IP
     address sends no SNI, where OTP sends the address; the certificate is
     still checked against the address. With `{server_name_indication, disable}`
     or a connected socket and no host the name is not checked, as in OTP.
-  - Active messages carry what rustls hands over at once: records that arrive
-    together can come as one `{ssl, Socket, Data}`, where OTP sends one message
-    per record. The bytes and their order are the same.
-  - `shutdown(Socket, read)` ends reading and leaves the write side open, and
-    records that arrive after `shutdown(Socket, write)` can still be read; OTP
-    closes the whole connection in both cases.
+  - A raw read and an active message carry one TLS record, so `{active, once}`
+    and `{active, N}` count records. OTP may join records that arrive
+    together into one message; the bytes and their order are the same.
+  - `shutdown(Socket, read)` and `shutdown(Socket, write)` end the connection,
+    as in OTP: the second sends `close_notify`, and later reads and sends return
+    `{error, closed}`. `close(Socket, {NewOwner, Timeout})`, which would hand the
+    TCP socket back after a TLS downgrade, returns
+    `{error, {not_supported, tls_downgrade}}` and leaves the socket as it was.
+  - A call that does not finish by its deadline (five seconds for control calls,
+    the timeout of a `recv`) returns `{error, timeout}` and, if it had not
+    started, never takes effect later. A `send/2` already blocked on the socket
+    is not interrupted.
   - `connection_information/1` reports `protocol`, `session_resumption`,
     `selected_cipher_suite` and `server_name_indication`.
   - `{packet, _}` for `ssl` sockets takes `raw`, `0`, `1`, `2`, `4`, `line` and

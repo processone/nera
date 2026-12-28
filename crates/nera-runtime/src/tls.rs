@@ -14,7 +14,7 @@ use rustls::{
     Error, PeerIncompatible, ProtocolVersion, RootCertStore,
     SignatureScheme, SupportedCipherSuite,
 };
-use std::io::{Cursor, Read, Write};
+use std::io::{BufRead, Cursor, Write};
 use std::sync::Arc;
 
 /// What the peer's private key is encoded as, as `public_key:pem_decode/1`
@@ -65,7 +65,8 @@ pub struct Failure {
 
 #[derive(Debug, Default)]
 pub struct Step {
-    pub plain: Vec<u8>,
+    /// The application data received, one entry per TLS record, in order.
+    pub plain: Vec<Vec<u8>>,
     pub out: Vec<u8>,
     pub handshake_done: bool,
     /// The peer's close_notify arrived: no more data will follow.
@@ -305,15 +306,21 @@ impl TlsCore {
         Ok(Step { plain, out: self.flush(), handshake_done: newly_done, peer_closed: self.peer_closed })
     }
 
-    fn drain(&mut self, plain: &mut Vec<u8>) -> Result<(), Failure> {
-        let mut buf = [0u8; 16 * 1024];
+    /// Takes the plaintext one record at a time: rustls keeps each record's
+    /// payload as its own chunk, and `read` would join them.
+    fn drain(&mut self, plain: &mut Vec<Vec<u8>>) -> Result<(), Failure> {
         loop {
-            match self.conn.reader().read(&mut buf) {
-                Ok(0) => {
+            let mut reader = self.conn.reader();
+            match reader.fill_buf() {
+                Ok([]) => {
                     self.peer_closed = true;
                     return Ok(());
                 }
-                Ok(n) => plain.extend_from_slice(&buf[..n]),
+                Ok(chunk) => {
+                    let n = chunk.len();
+                    plain.push(chunk.to_vec());
+                    reader.consume(n);
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
                 Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
                     return Err(Failure {
@@ -468,6 +475,7 @@ fn describe(error: &Error) -> (String, String, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
     use rustls::pki_types::pem::PemObject;
     use rustls::{ServerConfig, ServerConnection};
 
@@ -554,7 +562,7 @@ mod tests {
             }
             for piece in from_server.chunks(chunk) {
                 let step = core.feed(piece)?;
-                plain.extend(step.plain);
+                plain.extend(step.plain.concat());
                 to_server.extend(step.out);
             }
             if to_server.is_empty() && !server.is_handshaking() {
@@ -590,7 +598,7 @@ mod tests {
         }
         let mut plain = Vec::new();
         for byte in wire.chunks(1) {
-            plain.extend(core.feed(byte).unwrap().plain);
+            plain.extend(core.feed(byte).unwrap().plain.concat());
         }
         assert_eq!(plain, b"hello from the server");
     }
@@ -644,6 +652,22 @@ mod tests {
     }
 
     #[test]
+    fn records_that_arrive_together_stay_separate_entries() {
+        let mut core = TlsCore::client(&params("localhost", CA)).unwrap();
+        let mut srv = server(SERVER, SERVER_KEY, &[], false);
+        handshake(&mut core, &mut srv, 1 << 16).unwrap();
+        let mut wire = Vec::new();
+        for text in [&b"one"[..], b"two", b"three"] {
+            srv.writer().write_all(text).unwrap();
+            while srv.wants_write() {
+                srv.write_tls(&mut wire).unwrap();
+            }
+        }
+        let step = core.feed(&wire).unwrap();
+        assert_eq!(step.plain, vec![b"one".to_vec(), b"two".to_vec(), b"three".to_vec()]);
+    }
+
+    #[test]
     fn the_servers_close_notify_ends_the_stream_without_an_error() {
         let mut core = TlsCore::client(&params("localhost", CA)).unwrap();
         let mut srv = server(SERVER, SERVER_KEY, &[], false);
@@ -655,7 +679,7 @@ mod tests {
             srv.write_tls(&mut wire).unwrap();
         }
         let step = core.feed(&wire).unwrap();
-        assert_eq!(step.plain, b"last");
+        assert_eq!(step.plain.concat(), b"last");
         assert!(step.peer_closed);
     }
 

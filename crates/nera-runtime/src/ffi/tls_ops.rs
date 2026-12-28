@@ -192,9 +192,14 @@ pub unsafe extern "C" fn nera_rt_tls_native(ctx: *mut ProcessContext, op_term: u
             with_ctx_heap(ctx, |heap| match result {
                 Ok(step) => {
                     let flags = i64::from(step.handshake_done) | i64::from(step.peer_closed) << 1;
+                    let mut plain = ErlTerm::nil();
+                    for record in step.plain.iter().rev() {
+                        let item = bin(heap, record);
+                        plain = heap.alloc_cons(item, plain);
+                    }
                     let items = [
                         atom("ok"),
-                        bin(heap, &step.plain),
+                        plain,
                         bin(heap, &step.out),
                         ErlTerm::small_int(flags),
                     ];

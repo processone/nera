@@ -93,8 +93,9 @@ def main():
                     if l.strip() and not l.startswith(noise) and not l.startswith(" ") and not l.startswith("native: ")]
 
         failed = False
-        for expected in ("native: send after shutdown(read): ok",
-                         'native: the answer that arrives after the shutdown is read: {ok,<<"late\\n">>}'):
+        for expected in ("native: an expired request is refused: {error,timeout}",
+                         "native: and changes nothing: {ok,[{active,false}]}",
+                         'native: active once hands over one record per message: [<<"m1\\n">>,<<"m2\\n">>,<<"m3\\n">>,<<"m4\\n">>,<<"m5\\n">>,<<"m6\\n">>]'):
             if expected not in native.stdout:
                 print(f"the native client did not print: {expected}")
                 failed = True

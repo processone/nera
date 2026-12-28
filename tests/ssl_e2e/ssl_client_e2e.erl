@@ -18,6 +18,7 @@ main() ->
     versions_and_client_certificates(),
     receiving(),
     large_sends_and_framing(),
+    packet_types(),
     active_modes(),
     closing(),
     upgrade(),
@@ -28,10 +29,9 @@ main() ->
 
 port(Name) -> proplists:get_value(Name, get(ports)).
 file(Name) -> filename:join(get(dir), Name).
-%% A line only the native client prints, for behavior where Nera keeps a half
-%% of the connection open and OTP closes it all (shutdown(read), and records
-%% that arrive after shutdown(write)). scripts/test-ssl-client.py checks these
-%% lines and leaves them out of the comparison.
+%% A line only the native client prints, for a check that reaches into the
+%% connection process, which BEAM's ssl does not have. scripts/test-ssl-client.py
+%% checks these lines and leaves them out of the comparison.
 native_only(Name, Value) ->
     case os:getenv("SSL_E2E_NATIVE") of
         false -> ok;
@@ -130,9 +130,14 @@ handshake_and_alpn() ->
     ok = ssl:send(D, <<"sni\n">>),
     out("sni disabled", ssl:recv(D, 5, 3000)),
     ssl:close(D),
-    {ok, Z} = connect("good", [{customize_hostname_check, [{match_fun, public_key:pkix_verify_hostname_match_fun(https)}]}]),
-    out("customize_hostname_check accepted", true),
-    ssl:close(Z).
+    %% OTP applies the match function; Nera cannot, so it refuses the option
+    %% (tests/ssl_policy.erl) and never connects while skipping the rule.
+    Rule = connect("good", [{customize_hostname_check, [{match_fun, public_key:pkix_verify_hostname_match_fun(https)}]}]),
+    out("customize_hostname_check is applied or refused",
+        case Rule of
+            {ok, Z} -> ssl:close(Z), applied_or_refused;
+            {error, {options, {customize_hostname_check, _}}} -> applied_or_refused
+        end).
 
 certificate_checks() ->
     out("unknown ca", shape(connect("untrusted", []))),
@@ -226,6 +231,40 @@ large_sends_and_framing() ->
     out("packet 0 is raw", ssl:getopts(S, [packet])),
     ssl:close(S).
 
+%% The server's echo command answers the bytes it was sent, so a client that
+%% sends length-prefixed or HTTP bytes reads them back as packets.
+packet_types() ->
+    %% A packet type also frames what is sent, so each command goes out raw and
+    %% the type is set before the answer is read.
+    {ok, S} = connect("good", []),
+    ok = ssl:send(S, <<"echo ", 3, "abc", 10>>),
+    ok = ssl:setopts(S, [{packet, 1}]),
+    out("packet 1", ssl:recv(S, 0, 3000)),
+    out("a header without its packet", ssl:recv(S, 0, 100)),
+    ssl:close(S),
+    {ok, F} = connect("good", []),
+    ok = ssl:send(F, <<"echo ", 0, 0, 0, 2, "hi", 10>>),
+    ok = ssl:setopts(F, [{packet, 4}]),
+    out("packet 4", ssl:recv(F, 0, 3000)),
+    ssl:close(F),
+    {ok, H} = connect("good", []),
+    ok = ssl:send(H, <<"echo GET /x HTTP/1.1\r", 10, "echo Host: a\r", 10, "echo \r", 10, "echo GET /y HTTP/1.1\r", 10>>),
+    ok = ssl:setopts(H, [{packet, http_bin}]),
+    out("http request line", ssl:recv(H, 0, 3000)),
+    out("then a header", ssl:recv(H, 0, 3000)),
+    out("then the end of the headers", ssl:recv(H, 0, 3000)),
+    out("then a request line again", ssl:recv(H, 0, 3000)),
+    ssl:close(H),
+    %% A packet that is not complete leaves a wait for its remaining bytes; a
+    %% lower packet_size then applies to the bytes already received.
+    {ok, L} = connect("good", []),
+    ok = ssl:send(L, <<"echo ", 9, "ab", 10>>),
+    ok = ssl:setopts(L, [{packet, 1}, {packet_size, 20}]),
+    out("an incomplete packet", ssl:recv(L, 0, 300)),
+    ok = ssl:setopts(L, [{packet_size, 5}]),
+    out("a lower packet_size applies to it", ssl:recv(L, 0, 300)),
+    ssl:close(L).
+
 collect(S, Acc) ->
     receive
         {ssl, S, Data} -> collect(S, [Data | Acc]);
@@ -233,6 +272,17 @@ collect(S, Acc) ->
         {ssl_passive, S} -> lists:reverse([ssl_passive | Acc]);
         {ssl_error, S, _} -> lists:reverse([ssl_error | Acc])
     after 700 -> lists:reverse(Acc)
+    end.
+
+%% With the server sending each line as its own record, every message is one
+%% line, however the records arrived on the wire.
+once_each(_, 0, Acc) -> lists:reverse(Acc);
+once_each(S, N, Acc) ->
+    receive
+        {ssl, S, D} ->
+            ok = ssl:setopts(S, [{active, once}]),
+            once_each(S, N - 1, [D | Acc])
+    after 3000 -> lists:reverse(Acc)
     end.
 
 active_modes() ->
@@ -258,6 +308,13 @@ active_modes() ->
     out("records sent back to back arrive whole and in order",
         All =:= iolist_to_binary([["m", integer_to_list(I), "\n"] || I <- lists:seq(1, 50)])),
     ssl:close(R),
+    {ok, Q} = connect("good", [{active, once}]),
+    ok = ssl:send(Q, <<"rapid 6\n">>),
+    Messages = once_each(Q, 6, []),
+    out("active once delivers every line in order", iolist_to_binary(Messages)),
+    %% OTP may join records that arrive together; Nera never does.
+    native_only("active once hands over one record per message", Messages),
+    ssl:close(Q),
     {ok, X} = connect("good", [{active, false}, {packet, 2}, {packet_size, 3}]),
     ok = ssl:send(X, <<"sendframe2\n">>),
     ok = ssl:setopts(X, [{active, true}]),
@@ -311,7 +368,7 @@ closing() ->
     {ok, Half} = connect("good", []),
     out("shutdown read", ssl:shutdown(Half, read)),
     out("a read after it ends", ssl:recv(Half, 0, 3000)),
-    native_only("send after shutdown(read)", ssl:send(Half, <<"echo still\n">>)),
+    out("a send after it", ssl:send(Half, <<"echo still\n">>)),
     ssl:close(Half),
     {ok, A} = connect("good", []),
     ok = ssl:send(A, <<"closeabort\n">>),
@@ -322,9 +379,26 @@ closing() ->
     out("peer drops while active", collect(B, [])),
     ssl:close(B),
     {ok, G} = connect("good", []),
-    out("getstat counts bytes", [K || {K, _} <- element(2, ssl:getstat(G, [recv_oct, send_oct]))]),
-    out("getstat/1 has recv_oct", lists:keymember(recv_oct, 1, element(2, ssl:getstat(G)))),
-    ssl:close(G).
+    out("a recv with a short timeout", ssl:recv(G, 0, 50)),
+    expired_request(G),
+    out("close with a timeout", ssl:close(G, 3000)),
+    {ok, G2} = connect("good", []),
+    out("getstat counts bytes", [K || {K, _} <- element(2, ssl:getstat(G2, [recv_oct, send_oct]))]),
+    out("getstat/1 has recv_oct", lists:keymember(recv_oct, 1, element(2, ssl:getstat(G2)))),
+    ssl:close(G2).
+
+%% A request whose deadline has passed is refused and has no effect. This
+%% speaks to Nera's connection process, so BEAM skips it.
+expired_request(S) ->
+    case os:getenv("SSL_E2E_NATIVE") of
+        false -> ok;
+        _ ->
+            {sslsocket, _, Conn} = S,
+            Ref = make_ref(),
+            Conn ! {ssl_call, {self(), Ref}, erlang:monotonic_time(millisecond) - 1, {setopts, [{active, true}]}},
+            native_only("an expired request is refused", receive {Ref, R} -> R after 3000 -> no_answer end),
+            native_only("and changes nothing", ssl:getopts(S, [active]))
+    end.
 
 upgrade() ->
     {ok, Tcp} = gen_tcp:connect("localhost", port("good"), [binary, {active, false}], 5000),
@@ -381,8 +455,8 @@ data_after_write_shutdown() ->
     receive {relay, held} -> ok after 3000 -> exit(nothing_held) end,
     out("shutdown write", ssl:shutdown(S, write)),
     Relay ! release,
-    native_only("the answer that arrives after the shutdown is read", ssl:recv(S, 0, 3000)),
-    native_only("then the end", ssl:recv(S, 0, 3000)),
+    out("the answer that arrives after the shutdown is not read", ssl:recv(S, 0, 3000)),
+    out("then the end", ssl:recv(S, 0, 3000)),
     ssl:close(S),
     gen_tcp:close(L).
 
