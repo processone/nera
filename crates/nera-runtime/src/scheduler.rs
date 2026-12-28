@@ -3902,13 +3902,6 @@ mod tests {
         (pid, entry)
     }
 
-    // Queues a runnable process on the injector, as a finished receive does.
-    fn queue_stamping_process(scheduler: &Scheduler) {
-        let (_, entry) = new_stamping_entry(scheduler);
-        scheduler.runnable_count.fetch_add(1, Ordering::AcqRel);
-        scheduler.injector.push(entry);
-    }
-
     // Workers `run` execute the real worker_loop. Workers `busy` are
     // registered threads that never advertise themselves as parked.
     // Dropping stops every thread, also when a test fails.
