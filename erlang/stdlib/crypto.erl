@@ -17,7 +17,9 @@
          crypto_one_time_aead/6, crypto_one_time_aead/7,
          crypto_init/4, crypto_update/2,
          generate_key/2, generate_key/3, compute_key/4,
-         sign/4, sign/5, verify/5, verify/6]).
+         sign/4, sign/5, verify/5, verify/6,
+         public_encrypt/4, private_decrypt/4, private_encrypt/4, public_decrypt/4,
+         ec_curves/0]).
 
 %% ---------------------------------------------------------------------
 %% Errors. OTP raises {badarg, {SourceFile, Line}, Description}; the file and
@@ -426,10 +428,27 @@ generate_key(eddh, x25519, Private) -> ec_key(x25519, Private);
 generate_key(Type, Curve, _Private)
   when Type =:= eddsa, Curve =:= ed448; Type =:= eddh, Curve =:= x448 ->
     erlang:error(notsup);
+%% Finite-field Diffie-Hellman over mod_pow: the secret exponent is random
+%% below P - 1 unless given, and the public value is G^X mod P.
+generate_key(dh, [P, G | Rest], Private) when Rest =:= []; length(Rest) =:= 1 ->
+    Prime = as_integer(P),
+    Secret = case Private of
+                 undefined -> dh_secret(Prime);
+                 _ -> as_integer(Private)
+             end,
+    {mod_pow(G, Secret, Prime), unsigned_bin(Secret)};
 generate_key(Type, _Params, _Private) when Type =:= dh; Type =:= srp ->
     erlang:error(notsup);
 generate_key(Type, _, _) when Type =/= rsa, Type =/= ecdh, Type =/= eddsa, Type =/= eddh ->
     erlang:error(badarg).
+
+dh_secret(Prime) ->
+    Bytes = (bit_size_of(Prime) + 7) div 8,
+    Secret = bytes_to_integer(crypto:strong_rand_bytes(Bytes)) rem (Prime - 2) + 1,
+    Secret.
+
+unsigned_bin(0) -> <<>>;
+unsigned_bin(N) -> binary:encode_unsigned(N).
 
 ec_key(Curve, undefined) ->
     [Pub, Priv] = native(generate, [curve_name(Curve)]),
@@ -509,6 +528,8 @@ compute_key(eddh, _, _, x448) ->
     erlang:error(notsup);
 compute_key(eddh, _, _, _) ->
     erlang:error(function_clause);
+compute_key(dh, OthersPublic, MyPrivate, [P, _G | _]) ->
+    mod_pow(OthersPublic, MyPrivate, P);
 compute_key(Type, _, _, _) when Type =:= dh; Type =:= srp ->
     erlang:error(notsup);
 compute_key(_, _, _, _) ->
@@ -570,6 +591,75 @@ verify(rsa, DigestType, Msg, Signature, [E, N], Options) ->
                         key_bin(E), key_bin(N)]);
 verify(_, _, _, _, _, _) ->
     erlang:error(badarg).
+
+%% ---------------------------------------------------------------------
+%% RSA encryption. Padding is an atom or OTP's option list. PKCS#1 v1.5 and
+%% OAEP with one digest for the label hash and the mask function go through
+%% the backend; no padding, SSLv23 padding and a separate MGF1 digest are
+%% notsup. private_encrypt/4 would need a raw private-key operation the
+%% backend does not offer, so it is notsup too; public_decrypt/4 (a public
+%% operation) strips the type 1 padding itself.
+
+public_encrypt(rsa, Plain, [E, N], Padding) ->
+    {Pad, Md, Label} = rsa_encrypt_options(Padding),
+    native(rsa_encrypt, [Pad, Md, Label, key_bin(E), key_bin(N), bin(Plain)]);
+public_encrypt(_, _, _, _) ->
+    erlang:error(badarg).
+
+private_decrypt(rsa, Cipher, Key, Padding) when length(Key) =:= 8 ->
+    {Pad, Md, Label} = rsa_encrypt_options(Padding),
+    [E, N, D, P, Q, DP, DQ, QI] = [key_bin(X) || X <- Key],
+    native(rsa_decrypt, [Pad, Md, Label, E, N, D, P, Q, DP, DQ, QI, bin(Cipher)]);
+private_decrypt(rsa, _, _, _) ->
+    erlang:error(notsup);
+private_decrypt(_, _, _, _) ->
+    erlang:error(badarg).
+
+private_encrypt(rsa, _Plain, _Key, _Padding) ->
+    erlang:error(notsup);
+private_encrypt(_, _, _, _) ->
+    erlang:error(badarg).
+
+public_decrypt(rsa, Cipher, [E, N], Padding) ->
+    case rsa_encrypt_options(Padding) of
+        {pkcs1, _, _} -> ok;
+        _ -> erlang:error(notsup)
+    end,
+    Size = byte_size(key_bin(N)),
+    C = bin(Cipher),
+    Size =:= byte_size(C) orelse bad("pkey.c", 1021, "Cipher operation failed"),
+    Padded = mod_pow(C, key_bin(E), key_bin(N)),
+    Block = <<0:((Size - byte_size(Padded)) * 8), Padded/binary>>,
+    case Block of
+        <<0, 1, Rest/binary>> -> strip_type1(Rest);
+        _ -> bad("pkey.c", 1021, "Cipher operation failed")
+    end;
+public_decrypt(_, _, _, _) ->
+    erlang:error(badarg).
+
+strip_type1(<<16#ff, Rest/binary>>) -> strip_type1(Rest);
+strip_type1(<<0, Data/binary>>) -> Data;
+strip_type1(_) -> bad("pkey.c", 1021, "Cipher operation failed").
+
+rsa_encrypt_options(Padding) when is_atom(Padding) ->
+    rsa_encrypt_options([{rsa_padding, Padding}]);
+rsa_encrypt_options(Options) when is_list(Options) ->
+    Padding = proplists:get_value(rsa_padding, Options, rsa_pkcs1_padding),
+    Md = proplists:get_value(rsa_oaep_md, Options, sha),
+    Mgf = proplists:get_value(rsa_mgf1_md, Options, Md),
+    Label = proplists:get_value(rsa_oaep_label, Options, <<>>),
+    Mgf =:= Md orelse erlang:error(notsup),
+    case Padding of
+        rsa_pkcs1_padding -> {pkcs1, Md, <<>>};
+        rsa_pkcs1_oaep_padding -> {oaep, Md, bin(Label)};
+        P when P =:= rsa_no_padding; P =:= rsa_sslv23_padding; P =:= rsa_x931_padding ->
+            erlang:error(notsup);
+        _ -> bad("pkey.c", 1015, "Bad value in option rsa_padding")
+    end;
+rsa_encrypt_options(_) ->
+    erlang:error(badarg).
+
+ec_curves() -> [secp256r1, secp384r1, secp521r1].
 
 %% RSA components are integers or binaries; iodata is not a key form. The EC
 %% helpers raise the description OTP gives for the failing key, with the C line
