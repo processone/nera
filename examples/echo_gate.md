@@ -416,7 +416,8 @@ connections per second.
 Judge the `summary.json` medians over five valid runs per engine, with no void runs, on a quiet
 Linux x86-64 host using the exact Gate 2 artifact. These are service-fit limits for this workload,
 not general performance guarantees. The checker reads `summary.json` and the offered rate in
-`meta.json`; it reports each check as PASS or FAIL and exits 1 if any fails or evidence is missing:
+`meta.json`, including its `qualifying` flag; it reports each check as PASS or FAIL and exits 1
+if any fails or evidence is missing:
 
 ```sh
 python3 examples/check_echo_perf.py check --out perf-out

@@ -61,7 +61,7 @@ platform and scope.
   suites were last run on the 2.20.0 pin.
 - **Passive TCP echo:** the example is included. Its Gate 1 matrix passed on
   Linux x86-64 at the v0.1.2 commit. Gates 1 to 4 have since passed for this
-  example at `2ed8c73`, with Gate 3 qualifying but its budgets not yet agreed
+  example at `2ed8c73`, with Gate 3 passing the agreed service-fit budgets
   ([production roadmap](PRODUCTION_ROADMAP.md#where-things-stand)). Those results
   are for the example service, not a release, so the release still does not
   qualify the Linux pilot, and it guarantees no restart latency, soak result or

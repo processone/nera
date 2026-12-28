@@ -760,6 +760,7 @@ def check_command(args):
         verdict(name, passed, f"Nera={nera}, {relation} {limit}"
                 + (f" x BEAM={beam} (limit={ceiling})" if reference else ""))
 
+    verdict("qualifying run", meta.get("qualifying") is True, str(meta.get("qualifying")))
     valid_runs = summary.get("valid_runs", {})
     verdict("valid runs", all(valid_runs.get(engine) == 5 for engine in ENGINES), str(valid_runs))
     void = summary.get("void")
