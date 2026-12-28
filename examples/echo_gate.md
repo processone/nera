@@ -320,8 +320,8 @@ observations to expect, not results of the gate:
 
 Gate 3 measures what the same pinned service costs on Nera and on BEAM.
 [`check_echo_perf.py`](check_echo_perf.py) records throughput, p50 and p99 latency, peak and
-steady resident memory (RSS) and CPU under ordinary load and bursts. It judges no budget; the
-budgets are agreed from its results. It needs Linux x86-64, Python 3.11 or later, `unshare`, `ip`
+steady resident memory (RSS) and CPU under ordinary load and bursts. Its `check` command judges
+the service-fit budgets below. A run needs Linux x86-64, Python 3.11 or later, `unshare`, `ip`
 and Erlang/OTP **27.3.4.6** with **ERTS 15.2.7.4** on the `inet` backend. It imports helpers from
 `check_echo_gate.py`, `check_echo_fuzz.py` and `check_echo_soak.py` and changes none of Gate 1's,
 so Gate 1's pinned input hashes stay valid.
@@ -410,6 +410,35 @@ python3 examples/check_echo_perf.py run --nera target/release/nera --out perf-re
 The service writes a line per connection, and the harness drains it from a pipe. On a macOS host,
 writing those lines to a regular file cost about 14 ms each, which held both engines near 100 new
 connections per second.
+
+### Gate 3 service-fit budgets
+
+Judge the `summary.json` medians over five valid runs per engine, with no void runs, on a quiet
+Linux x86-64 host using the exact Gate 2 artifact. These are service-fit limits for this workload,
+not general performance guarantees. The checker reads `summary.json` and the offered rate in
+`meta.json`; it reports each check as PASS or FAIL and exits 1 if any fails or evidence is missing:
+
+```sh
+python3 examples/check_echo_perf.py check --out perf-out
+```
+
+| Budget | Service-fit limit | Nera median on the qualifying run | BEAM median |
+| --- | --- | --- | --- |
+| Ordinary and throughput | `ordinary.echoes_per_s` equals the offered 2,000/s; `throughput.echoes_per_s` ≥ 50,000/s | 2,000/s; 121,022/s | 2,000/s; 131,655/s |
+| Ordinary latency | `ordinary.p99_ms`, `burst.ordinary_p99_ms`, `settle.p99_ms` each ≤ 1 ms | 0.326 / 0.445 / 0.328 ms | 47.943 / 47.961 / 47.950 ms |
+| Throughput latency | `throughput.p99_ms` ≤ 5 ms | 2.307 ms | 0.732 ms |
+| Connection and burst latency | `ordinary.connection_p99_ms` and `burst.p99_ms` each ≤ 1.25× BEAM | 0.939 / 48.646 ms | 1.083 / 49.562 ms |
+| Steady memory | `idle`, `ordinary`, `settle` `rss_steady_mib` each ≤ 1.0× BEAM | 36.9 / 21.2 / 31.9 MiB | 69.6 / 70.6 / 74.8 MiB |
+| Peak memory | `burst.rss_peak_mib` and `process.peak_rss_mib` each ≤ 256 MiB | 181.1 / 180.4 MiB | 83.5 / 82.3 MiB |
+| CPU | `ordinary`, `burst`, `settle` `cpu_cores` and `throughput.cpu_ms_per_1k` each ≤ 1.0× BEAM | 0.351 / 0.425 / 0.358 cores; 16.978 ms | 0.830 / 0.871 / 0.831 cores; 29.190 ms |
+| Idle CPU | `idle.cpu_cores` ≤ 0.05 core | 0.033 core | 0.000 core |
+
+The qualifying Gate 3 run (NERA-786) passes all these limits, with five valid runs per engine
+and no voids. BEAM's closed-loop client reached nearly a full core, so its closed-loop numbers
+are a floor rather than its service ceiling. Nera used about 164 KiB per open connection after a
+64 KiB echo, against about 7.5 KiB on BEAM; the peak limit is specific to this burst workload.
+The checker judges the recorded budgets, not artifact provenance or host quietness; those still
+need separate verification as described above.
 
 ### What the Gate 3 rehearsals showed
 

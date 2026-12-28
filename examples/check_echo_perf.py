@@ -3,11 +3,12 @@
 
     check_echo_perf.py run --native ARTIFACT --source SOURCE --expect-native-sha256 SHA --out DIR
     check_echo_perf.py run --nera COMPILER --out DIR --rehearsal
+    check_echo_perf.py check --out DIR
 
 Each run starts one engine's service fresh and drives it through a warm-up, an idle window, ordinary load
 with a connection burst and a settle window, closed-loop throughput and a bulk stream. Runs alternate
-engines inside one private network namespace with only loopback. The harness records numbers; it judges
-no budget.
+engines inside one private network namespace with only loopback. The check command judges the
+service-fit budgets against the recorded medians.
 """
 
 import argparse
@@ -731,6 +732,57 @@ def report(summary, records):
             print(f"VOID run {record['run']} {record['engine']} {'; '.join(record['void'])}", flush=True)
 
 
+def check_command(args):
+    try:
+        summary = json.loads((args.out / "summary.json").read_text())
+        meta = json.loads((args.out / "meta.json").read_text())
+    except (OSError, ValueError) as error:
+        print(f"FAIL input: {error}")
+        return 1
+
+    failures = 0
+
+    def verdict(name, passed, detail):
+        nonlocal failures
+        print(f"{'PASS' if passed else 'FAIL'} {name}: {detail}")
+        failures += not passed
+
+    def number(value):
+        return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+    def metric(name, limit, relation="<=", reference=None):
+        nera = summary.get("medians", {}).get("nera", {}).get(name)
+        beam = summary.get("medians", {}).get("beam", {}).get(name) if reference else None
+        ceiling = beam * limit if reference and number(beam) else limit if not reference else None
+        valid = number(nera) and number(ceiling)
+        passed = valid and (nera >= ceiling if relation == ">=" else nera == ceiling if relation == "="
+                            else nera <= ceiling)
+        verdict(name, passed, f"Nera={nera}, {relation} {limit}"
+                + (f" x BEAM={beam} (limit={ceiling})" if reference else ""))
+
+    valid_runs = summary.get("valid_runs", {})
+    verdict("valid runs", all(valid_runs.get(engine) == 5 for engine in ENGINES), str(valid_runs))
+    void = summary.get("void")
+    verdict("no void runs", void == [], str(void))
+    offered = meta.get("load", {}).get("ordinary_rate")
+    verdict("offered rate", offered == ORDINARY_RATE, f"{offered}, expected {ORDINARY_RATE} echoes/s")
+    metric("ordinary.echoes_per_s", offered if number(offered) else None, "=")
+    metric("throughput.echoes_per_s", 50000, ">=")
+    for name in ("ordinary.p99_ms", "burst.ordinary_p99_ms", "settle.p99_ms"):
+        metric(name, 1)
+    metric("throughput.p99_ms", 5)
+    for name in ("ordinary.connection_p99_ms", "burst.p99_ms"):
+        metric(name, 1.25, reference=True)
+    for name in ("idle.rss_steady_mib", "ordinary.rss_steady_mib", "settle.rss_steady_mib"):
+        metric(name, 1.0, reference=True)
+    for name in ("burst.rss_peak_mib", "process.peak_rss_mib"):
+        metric(name, 256)
+    for name in ("ordinary.cpu_cores", "burst.cpu_cores", "settle.cpu_cores", "throughput.cpu_ms_per_1k"):
+        metric(name, 1.0, reference=True)
+    metric("idle.cpu_cores", 0.05)
+    return int(bool(failures))
+
+
 def run_command(args):
     if args.native and sys.platform != "linux":
         raise SystemExit("--native takes the Linux artifact; elsewhere a rehearsal builds a loopback-only copy "
@@ -781,9 +833,13 @@ def main():
                          help=f"client processes per phase (default: {CLIENT_WORKERS})")
         sub.add_argument("--rehearsal", action="store_true",
                          help="allow another platform, OTP release or a fresh build; the results are not qualifying")
+    check = commands.add_parser("check", help="judge the service-fit budgets")
+    check.add_argument("--out", type=Path, required=True)
     client = commands.add_parser("client")
     client.add_argument("spec")
     args = parser.parse_args()
+    if args.command == "check":
+        raise SystemExit(check_command(args))
     if args.command == "client":
         client_main(args)
         return

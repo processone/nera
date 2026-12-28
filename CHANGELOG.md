@@ -13,6 +13,9 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
 - Local-node `erpc:call/2,3` supports zero-arity funs, including separate
   monitored execution for finite timeouts. Distributed calls and the
   module/function/arguments arities are not implemented.
+- The echo performance harness checks recorded results against the Gate 3
+  service-fit budgets and reports each passing or failing limit.
+
 - `nera check` and `nera build` take `-D NAME` and `-D NAME=VALUE` as `erlc` does
   (VALUE is an Erlang term), and `nera.toml` takes `defines` under `[project]`.
   `-include("x.hrl")` now looks in the including file's folder, then its own
