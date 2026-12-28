@@ -872,9 +872,12 @@ take(#st{packet = raw} = St, Length) ->
     <<Data:Length/binary, Rest/binary>> = iolist_to_binary(lists:reverse(Recs)),
     {ok, Data, unpop(St1, Rest)};
 take(#st{size = Size, need = Need} = St, _) when Size < Need -> {more, St};
+%% A line is cut at packet_size, so one that has reached it is decoded; http
+%% refuses what goes past it, so it is decoded only then.
+take(#st{nl = false, packet = line, size = Size, packet_size = Max} = St, _)
+  when Max =:= 0; Size < Max -> {more, St};
 take(#st{nl = false, packet = Packet, size = Size, packet_size = Max} = St, _)
-  when (Packet =:= line orelse Packet =:= http orelse Packet =:= http_bin orelse
-        Packet =:= httph orelse Packet =:= httph_bin),
+  when (Packet =:= http orelse Packet =:= http_bin orelse Packet =:= httph orelse Packet =:= httph_bin),
        (Max =:= 0 orelse Size =< Max) -> {more, St};
 take(#st{phase = Phase, packet_size = Max} = St, _) ->
     {First, St1} = pop(St),
@@ -903,7 +906,7 @@ packet(St, Taken, Bin, Phase, Max) ->
             Goal = case {is_integer(Need), St#st.packet} of
                        {true, _} -> {bytes, Need};
                        {false, N} when N =:= 1; N =:= 2; N =:= 4 -> {bytes, N};
-                       {false, _} -> {line, binary:last(Bin) =:= $\n, Max}
+                       {false, _} -> {line, binary:last(Bin) =:= $\n, cap(St#st.packet, Max)}
                    end,
             case collect(St, Goal, byte_size(Bin), []) of
                 {ok, St1, More} ->
@@ -931,8 +934,13 @@ collect(St, Goal, Total, Acc) ->
 
 collected({bytes, N}, _, Total) -> Total >= N;
 collected({line, true, _}, _, _) -> true;
-collected({line, false, Max}, Rec, Total) ->
-    binary:match(Rec, <<"\n">>) =/= nomatch orelse (Max > 0 andalso Total > Max).
+collected({line, false, Cap}, Rec, Total) ->
+    binary:match(Rec, <<"\n">>) =/= nomatch orelse (Cap > 0 andalso Total >= Cap).
+
+%% The size at which an unterminated line is decoded anyway; 0 for no limit.
+cap(_, 0) -> 0;
+cap(line, Max) -> Max;
+cap(_, Max) -> Max + 1.
 
 %% http packets are a request or status line and then headers up to the empty
 %% line, which starts the next message.
@@ -953,8 +961,9 @@ cancel(_) -> ok.
 
 %% A call carries its deadline. The connection process refuses a request whose
 %% deadline passed before it got to it, so a caller that was told timeout never
-%% has the request take effect later. A request already running (a send blocked
-%% on the socket) is not interrupted; the caller stops waiting for it.
+%% has the request take effect later. A request already running is not
+%% interrupted: a send/2 that has started writing waits for the native TCP send,
+%% which has no deadline, and send/2 itself waits without one.
 call(Conn, Request) -> call(Conn, Request, deadline(5000)).
 
 call(Conn, Request, Deadline) -> call(Conn, Request, Deadline, 0).
@@ -997,7 +1006,8 @@ handle_call(Request, From, St, Deadline) ->
 handle_call({send, _, _}, _, #st{closed = true} = St) -> {reply, {error, closed}, St};
 handle_call({send, Data, Asked}, _, #st{core = Core, tcp = Tcp, send_timeout = Limit} = St) ->
     %% A send that waited in the queue longer than the socket's send_timeout is
-    %% refused untouched; one already writing is bounded by the socket itself.
+    %% refused untouched. Once it starts writing, nothing bounds it: the native
+    %% TCP send has no deadline.
     Late = is_integer(Limit) andalso erlang:monotonic_time(millisecond) - Asked > Limit,
     case Late orelse frame(St, Data) of
         true -> {reply, {error, timeout}, St};

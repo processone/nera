@@ -260,6 +260,11 @@ split_packets() ->
          out(io_lib:format("packet ~p cut into records", [N]), ssl:recv(S, 0, 3000)),
          ssl:close(S)
      end || N <- [1, 2, 4]],
+    {ok, E} = connect("good", []),
+    ok = ssl:send(E, <<"xs 40,60\n">>),
+    ok = ssl:setopts(E, [{packet, line}, {packet_size, 100}]),
+    native_only("a line that reaches packet_size in two records is delivered", case ssl:recv(E, 0, 3000) of {ok, X} -> byte_size(X); Other0 -> Other0 end),
+    ssl:close(E),
     {ok, L} = connect("good", []),
     ok = ssl:send(L, <<"big 3000\n">>),
     ok = ssl:setopts(L, [{packet, line}, {packet_size, 100}]),
@@ -431,7 +436,7 @@ closing() ->
 %% A closing connection tells its peer with one close_notify record before the
 %% transport ends. The relay counts what the client sent in all: the same
 %% traffic ended through ssl:close and ended by closing the transport under it
-%% differs by exactly that record (24 bytes in TLS 1.3, a little more in 1.2).
+%% differs by that record.
 close_notify_on_the_wire() ->
     Ended = fun(How) ->
         {Port, Relay, L} = relay(true),
@@ -442,20 +447,27 @@ close_notify_on_the_wire() ->
             orderly -> ssl:close(S);
             transport -> gen_tcp:close(Tcp)
         end,
-        End = receive {relay_client_end, Relay, T, Last} -> {T, Last} after 3000 -> exit({relay_silent, How}) end,
+        End = receive {relay_client_end, Relay, Bytes} -> Bytes after 3000 -> exit({relay_silent, How}) end,
         gen_tcp:close(L),
         End
     end,
-    {Orderly, Closing} = Ended(orderly),
-    {Bare, Before} = Ended(transport),
-    Extra = Orderly - Bare,
-    %% An alert is a record of 24 bytes under TLS 1.3 (5 header, 2 alert, 1 type,
-    %% 16 tag); the transport-only ending leaves the request record last.
-    Sent = Extra >= 20 andalso Extra =< 40 andalso byte_size(Closing) =:= Extra
-        andalso element(1, split_binary(Closing, 3)) =:= <<23, 3, 3>>
-        andalso byte_size(Before) =/= Extra,
-    true = Sent orelse exit({no_close_notify_record, Extra, Closing}),
+    Orderly = Ended(orderly),
+    Bare = Ended(transport),
+    %% What the relay sees is the record's type and length: under TLS 1.3 a
+    %% close_notify is an encrypted record of 19 bytes (2 alert, 1 inner type,
+    %% 16 tag), where the request before it was a record of 24. Its content is
+    %% encrypted; the core unit tests own that it is a close_notify alert.
+    Sent = last_record(Orderly) =:= {23, 19} andalso last_record(Bare) =/= {23, 19},
+    true = Sent orelse exit({no_close_notify_record, last_record(Orderly), last_record(Bare)}),
     out("an orderly close sends one close_notify record before the end", Sent).
+
+%% {Type, Length} of the last complete TLS record in the bytes.
+last_record(Bin) -> last_record(Bin, none).
+
+last_record(<<Type, _, _, Len:16, Body/binary>>, _) when byte_size(Body) >= Len ->
+    <<_:Len/binary, Rest/binary>> = Body,
+    last_record(Rest, {Type, Len});
+last_record(_, Last) -> Last.
 
 expired_request(S) ->
     case os:getenv("SSL_E2E_NATIVE") of
@@ -479,7 +491,7 @@ expired_receive_and_send() ->
     ok = ssl:send(S, <<"echo kept\n">>),
     Past = erlang:monotonic_time(millisecond) - 5000,
     Ref = erlang:monitor(process, Conn, [{alias, demonitor}]),
-    Conn ! {ssl_call, {self(), Ref}, Past, {recv, 0}},
+    Conn ! {ssl_call, {self(), Ref}, Past, {recv, 0, false}},
     Refused = receive {Ref, R} -> R after 3000 -> no_answer end,
     erlang:demonitor(Ref, [flush]),
     native_only("a receive whose time is long past is refused", Refused),
@@ -566,8 +578,8 @@ close_timeout() ->
             Result = ssl:close(S, 0),
             native_only("close without time", Result),
             native_only("and returns at once", erlang:monotonic_time(millisecond) - Started < 500),
-            native_only("the connection process is gone", receive {'DOWN', Mon, process, Conn, _} -> false after 3000 -> true end),
-            native_only("the transport is released", element(1, inet:peername(Tcp)))
+            native_only("the transport is released when it returns", element(1, inet:peername(Tcp))),
+            native_only("and the connection process then finishes", receive {'DOWN', Mon, process, Conn, _} -> down after 3000 -> alive end)
     end.
 
 %% The caller's TCP socket is left as it was when the native configuration is
@@ -602,7 +614,7 @@ relay(Report) ->
         Me = self(),
         {ok, Client} = gen_tcp:accept(L),
         {ok, Server} = gen_tcp:connect({127, 0, 0, 1}, GoodPort, [binary, {active, false}]),
-        spawn(fun() -> pipe(Client, Server, {Report, Test, Me}, 0, <<>>) end),
+        spawn(fun() -> pipe(Client, Server, {Report, Test, Me}, <<>>) end),
         pipe(Server, Client, pass)
     end),
     {Port, Relay, L}.
@@ -710,13 +722,13 @@ data_after_write_shutdown() ->
     gen_tcp:close(L).
 
 %% The client's side of the relay. When asked to report it tells the test, once
-%% the client's end closes, the relay it belongs to, how many bytes the client
-%% sent in all and the last piece it sent.
-pipe(From, To, {Report, Test, Me} = Who, Total, Last) ->
+%% the client's end closes, the relay it belongs to and every byte the client
+%% sent, so a test reads whole TLS records whatever the TCP reads were.
+pipe(From, To, {Report, Test, Me} = Who, All) ->
     case gen_tcp:recv(From, 0) of
-        {ok, Data} -> gen_tcp:send(To, Data), pipe(From, To, Who, Total + byte_size(Data), Data);
+        {ok, Data} -> gen_tcp:send(To, Data), pipe(From, To, Who, <<All/binary, Data/binary>>);
         {error, _} ->
-            Report andalso (Test ! {relay_client_end, Me, Total, Last}),
+            Report andalso (Test ! {relay_client_end, Me, All}),
             gen_tcp:close(To)
     end.
 
