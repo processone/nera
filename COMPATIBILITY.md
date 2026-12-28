@@ -438,10 +438,7 @@ calls the first form, so it could not listen on its configured port.
 Results on macOS arm64 only, for the sources committed with this entry: the
 three fixtures pass natively ten times each with the Unix reactor (kqueue) and
 once each on BEAM OTP 29. `tcp_active_backend_policy:mio` passes natively. The
-fallback entry and `tcp_fallback_contract`, `tcp_active_n`,
-`tcp_active_n_handoff` and `tcp_listen_port_option` pass on a disposable
-blocking-fallback build of the same sources, built successfully and run from
-that build's own binary. The Rust tests in `ffi::gen_tcp::setopts_boundary_tests`
+Rust tests in `ffi::gen_tcp::setopts_boundary_tests`
 drive `setopts` with queued mail and ready bytes. Earlier heads of this change
 also passed on Linux x86_64 (WSL2), on OTP 27 and OTP 29.2.1. The echo gate and
 its FIN and receive-timeout checks passed on a GitHub-hosted Ubuntu runner for
@@ -471,9 +468,7 @@ target/release/nera build tests/tcp_active_n_handoff.erl -o /tmp/tcp_active_n_ha
 ```
 
 On BEAM: `erlc tests/tcp_active_n.erl && erl -noshell -eval 'tcp_active_n:test(),halt().'`.
-The fallback build and `tcp_active_backend_policy:fallback` follow the
-disposable-copy procedure in `tests/README.md`. The reactor entry is
-`tcp_active_backend_policy:mio`.
+The reactor entry is `tcp_active_backend_policy:mio`.
 
 ## Cowboy analysis — 2026-10-20
 

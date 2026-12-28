@@ -2,7 +2,7 @@
 %% NERA-622: characterize active delivery differences rather than silently
 %% normalizing owner routing or oversized lines during the refactor.
 -module(tcp_active_backend_policy).
--export([test/0, mio/0, winsock/0, fallback/0]).
+-export([test/0, mio/0, winsock/0]).
 
 test() -> erlang:error(select_backend_entry_point).
 
@@ -19,7 +19,6 @@ mio() ->
     ok = with_pair(fun a_former_owner_reads_once_behind_its_own_counted_messages/2),
     check(caller, previous_owner, whole_line, mio).
 winsock() -> check(previous_owner, caller, retained_error, winsock).
-fallback() -> check(previous_owner, previous_owner, prefix, fallback).
 
 check(ReadyRecipient, WaitingRecipient, LongLine, Backend) ->
     ok = with_pair(fun(S, C) -> ready_recipient(S, C, ReadyRecipient) end),

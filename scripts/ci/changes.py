@@ -14,9 +14,8 @@ Rules, first match wins:
   * Documentation and sample trees start no job, nor do the release target
     file and its workflow. Every tracked .erl change also starts Windows,
     because its Rust formatter tests read every tracked .erl file.
-  * Runtime crate, workspace Cargo.toml, lock and toolchain changes also start
-    `fallback`, a step of the Linux Rust job that lints nera-runtime with the
-    blocking TCP fallback selected; no shipping build compiles that fallback.
+  * Runtime crate, workspace Cargo.toml, lock and toolchain changes start the
+    compiler jobs, as every crate change does.
   * A file that no rule names starts every job, so a new kind of file is
     never silently skipped.
   * The OTP coverage tool (scripts/otp_coverage.py, scripts/otp-coverage/,
@@ -33,7 +32,6 @@ import sys
 
 JOBS = (
     "rust",
-    "fallback",
     "build",
     "e2e",
     "cowlib",
@@ -55,8 +53,7 @@ COMPILER_JOBS = frozenset({"e2e", "cowlib", "thoas", "poolboy", "cross"})
 RUST = frozenset({"rust"})
 WINDOWS = frozenset({"windows"})
 COMPILER = RUST | COMPILER_JOBS | WINDOWS | {"build"}
-# `fallback` is a step of the Linux Rust job, so it never goes without RUST.
-RUNTIME = COMPILER | {"fallback"}
+RUNTIME = COMPILER
 TEST_SOURCES = frozenset({"rust", "build", "e2e"})
 PACKAGING = frozenset({"vscode", "jetbrains", "packaging"})
 COVERAGE = frozenset({"coverage"})

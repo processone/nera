@@ -120,27 +120,15 @@ an owner exits. `tcp_send_backpressure` holds the peer until the writer parks,
 then reads the entire export in order and checks that the socket remains usable.
 
 Build `tcp_active_backend_policy.erl` separately with the entry point
-`-e tcp_active_backend_policy:ENTRY`. Use `mio`, `winsock`, or `fallback` for
+`-e tcp_active_backend_policy:ENTRY`. Use `mio` or `winsock` for
 `ENTRY` to match the runtime under test. Require `tcp_active_backend_policy_ok`
 and the selected backend name. It checks who receives active data on ready and
 waiting paths and what happens to an oversized active line.
 
 Run `python3 scripts/test-tcp-peer-reset.py path/to/nera` to build and run the
-standalone reset fixture. Add `--macos-fallback` for the disposable std build
-on macOS, where the finite passive reset returns `einval`. A loopback peer waits for each ready byte before
+standalone reset fixture. A loopback peer waits for each ready byte before
 sending a TCP reset. The fixture checks the Erlang result of a pending passive
 receive and the active mailbox notification. Require `tcp_peer_reset_ok`.
-
-On a non-Windows host, set `NERA_RUNTIME_TCP_FALLBACK=1` for both locked
-release builds, the runtime before the compiler, and give them a disposable
-`--target-dir` so the normal build stays as it is. This selects the real
-blocking fallback without changing shipping target selection. Build
-`tcp_fallback_contract.erl` with `-e tcp_fallback_contract:test` and require
-`tcp_fallback_contract_ok`. It checks one packet per activation, including
-`active,true`, completion of an already-submitted read after demotion, and
-close notification after re-arming a reader that completed one line. The
-fallback does not continuously read to EOF, as `tcp_line_close` requires.
-This exercise does not qualify every fallback operating system.
 
 ## Negative integers in messages
 
