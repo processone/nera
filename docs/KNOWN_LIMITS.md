@@ -187,6 +187,11 @@ platform and scope.
   discard an incomplete line at peer close, and retain an active partial
   line for the next read when switching modes. On Windows, an immediate raw
   poll can recover the retained prefix after switching to passive mode.
+  `{send_timeout, Ms}` bounds each `gen_tcp:send/2` on the Unix reactor
+  and on Windows. A send that times out may have written part
+  of its data, and the rest is dropped; BEAM keeps it queued for the peer.
+  `send_timeout_close` reads `false` and has no effect. A timeout above the
+  32-bit range is kept as given, where BEAM keeps only its low 32 bits.
   On Mio, a local close completes parked exact receives and backpressured sends
   with `{error, closed}` even if the peer stays open. Windows still uses a
   bounded blocking I/O pool and active reader threads. In `{packet, line}`
