@@ -767,9 +767,9 @@ on_data(#st{core = Core} = St, Data) ->
     end.
 
 %% A TLS failure ends the connection. What arrived before it is handed over
-%% first; the stored error then reaches an active owner as ssl_error, or a
+%% first (next/1 delivers after every input); the stored error then reaches an active owner as ssl_error, or a
 %% waiting or later recv, through the same terminal path as a close.
-fail(St, Reason) -> deliver(terminal(St#st{error = Reason})).
+fail(St, Reason) -> terminal(St#st{error = Reason}).
 
 %%% Received bytes
 
