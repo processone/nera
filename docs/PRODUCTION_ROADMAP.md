@@ -66,23 +66,71 @@ the delta.
   150 ms limit, and every one-second socket check showed zero extra sockets.
   A CI job also ran on the host during the run; no restart came near the limit.
   Runtime changes made after that commit (`3c92cd04` and
-  `a5a3edf2`, which report a peer reset that a local close follows) have not
-  yet had a Gate 1 rerun. The echo workload does not use timed `gen_server`
-  calls. Neither it nor the earlier Redis and OneCached benchmarks qualify a
-  production service.
-- **Gate 2 has not passed.** Differential fuzz campaigns have run on two Linux
-  guests since December 23, 2026. The first run failed its rules and recorded
-  642 confirmed differences. After harness and runtime fixes, the latest
-  completed run left three: two descriptor-exhaustion seeds now marked not
-  comparable, and one that a harness gap explains. A rerun on the current main
-  was in progress when this was updated. No 24-hour soak has started.
-- **Gate 3 has not run, and no budgets are agreed.** The [performance harness](../examples/echo_gate.md#performance-the-gate-3-harness)
-  was rehearsed on a macOS arm64 host and on a GitHub-hosted Linux x86-64
-  runner with fresh builds. The qualifying run must use the exact Gate 2 artifact.
-- **Gate 4 has not run.** The [deploy and rollback kit](../examples/echo_gate.md#deploy-and-roll-back-the-gate-4-kit)
-  passed a rehearsal on a GitHub-hosted Linux x86-64 runner: a clean container
-  without BEAM, a fresh build of the echo service, rollback to an OTP 27.3.4.6
-  release and back. The qualifying run must use the exact Gate 2 artifact.
+  `a5a3edf2`, which report a peer reset that a local close follows) were covered
+  by a Gate 1 rerun on `2ed8c73`, at 4 and 1 schedulers, which passed as part of
+  Gate 2 (NERA-760).
+  Runtime changes after `2ed8c73` have no Gate 1 rerun. The echo workload does
+  not use timed `gen_server` calls. Neither it nor the earlier Redis and
+  OneCached benchmarks qualify a production service.
+- **Gate 2 passed on `2ed8c73`.** That commit includes the binary GC fix
+  (NERA-759). Two fresh Ubuntu 26.04 guests on a Windows host (4 vCPUs, OTP
+  27.3.4.6 / ERTS 15.2.7.4) ran a locked build with Rust 1.100.0. Each guest ran
+  10,000 wire and 2,000 lifecycle fuzz seeds. The harness caught all 6 planted
+  bugs in each guest and recorded 0 confirmed differences. Seeds 7375 and 7544
+  were not comparable, as in earlier runs. Each engine then ran a 24-hour soak
+  with connection churn and bursts: 0 wrong bytes in 8.66 million connections,
+  0 late replies, 0 unexplained exits, and 1,440 of 1,440 restarts. Nera's
+  memory rule passed: the slope over hours 2 to 24 was -0.009 MiB/h (limit 0.5),
+  and the last-4-hour peak was 0.979 of the hours 2 to 6 peak (limit 1.1). Its
+  resident memory stayed near 36 MiB. The same rule failed on the run before
+  the fix (NERA-695: 8.765 MiB/h and 1.655). The soak's native `echo_server` has
+  SHA-256 `2c2bf286d9d138106b51efe2a391aa39489ff7e4b8802a4dc5e4b4581d4e2a68`
+  (NERA-760).
+- **Gate 3 ran on the same artifact and qualifies. No budgets are agreed yet.**
+  The [performance harness](../examples/echo_gate.md#performance-the-gate-3-harness)
+  ran the Gate 2 artifact against BEAM with its defaults: 5 runs of 60 s per
+  engine, all 10 runs valid. The host was WSL2 Ubuntu 26.04.1 on a Windows
+  host, with 16 vCPUs and OTP 27.3.4.6 / ERTS 15.2.7.4. An orphaned BEAM process
+  from an earlier task used about 0.3 core during the run, and the first attempt
+  was aborted and rerun. Medians:
+
+  | Measure | BEAM | Nera | Nera / BEAM |
+  | --- | ---: | ---: | ---: |
+  | Closed-loop throughput, echoes/s (higher is better) | 131,655 | 121,022 | 0.92 |
+  | Closed-loop p50, ms | 0.484 | 0.375 | 0.78 |
+  | Closed-loop p99, ms | 0.732 | 2.307 | 3.15 |
+  | Ordinary-load p50, ms | 0.492 | 0.197 | 0.40 |
+  | Ordinary-load p99, ms | 47.943 | 0.326 | 0.007 |
+  | Peak RSS, MiB | 82.3 | 180.4 | 2.19 |
+  | Steady RSS under ordinary load, MiB | 70.6 | 21.2 | 0.30 |
+  | CPU under ordinary load, cores | 0.830 | 0.351 | 0.42 |
+  | Bulk stream, MiB/s (higher is better) | 201.3 | 440.4 | 2.19 |
+
+  Nera wins on CPU, steady memory, ordinary-load latency and bulk streams. It
+  trails on peak memory, closed-loop throughput and closed-loop p99. BEAM's
+  48 ms ordinary p99 comes from 4 KiB echoes. At 512 and 1,024 bytes the two
+  engines' p99 values are close, so a p99 budget should use those sizes or an
+  absolute limit. BEAM's client used nearly a full core, so its real closed-loop
+  ceiling may be higher. The NERA-733
+  budgets are still open, so these numbers are a measurement, not a pass
+  against a budget.
+- **Gate 4 passed for the same artifact.** The [deploy and rollback kit](../examples/echo_gate.md#deploy-and-roll-back-the-gate-4-kit)
+  packaged the Gate 2 `echo_server` from `9aeeddf2`. The binary was not
+  rebuilt; its digests matched the metadata retained from Gate 2. The checker
+  ran unprivileged on a clean Ubuntu 24.04.5 LTS x86-64 guest with no BEAM, no
+  Nera compiler and loopback-only networking. All 14 steps passed, with exit 0
+  and `deploy_complete`: the clean-target, manifest and tamper checks; install;
+  native health; restart and crash recovery on both engines; rollback to BEAM
+  and back; and stop. The checker read the expected SHA-256 from the running
+  executable after each restart and crash. The tested bundle's SHA-256 is
+  `39fecadc233b43e7e5dda38a71f579803f61a7ff565e4c424c53050a0470a6c9`.
+  Two limits apply. The restart checks test the kit's documented supervisor
+  restart, not a drain on SIGTERM. The guests ran under software emulation, so
+  these results are functional, not performance measurements.
+
+All four gates now have results, but for the echo example, not the chosen
+service. Gates 1 to 4 still need to run on the pinned service, and Gate 3's
+budgets must be agreed before Nera qualifies. Keep BEAM serving until then.
 - **Libraries:** The merged native type resolution fix brings Cowlib 2.22.0
   from 31/32 to **32/32 PropEr properties** on Linux x86-64, matching the BEAM
   verdicts with PropEr 1.5.0. That includes the formerly blocked `iolist()`
