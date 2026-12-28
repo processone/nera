@@ -322,7 +322,7 @@ class ExitedService(unittest.TestCase):
         raise PermissionError(13, "Permission denied", f"/proc/{pid}/fd")
 
     def test_an_exited_service_holds_no_connections(self):
-        self.assertEqual(fuzz.service_connections(139506), {"held": 0, "held_unlisted": 0, "connections": []})
+        self.assertEqual(fuzz.service_connections(139506), {"held": 0, "held_unlisted": 0, "connections": [], "unserved_clients": []})
 
     def test_the_wait_for_resent_fins_ends_when_the_service_has_exited(self):
         started = time.monotonic()

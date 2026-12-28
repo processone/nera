@@ -485,7 +485,13 @@ def service_connections(pid):
         connections.append({"remote": row["remote"], **{key: row[key] for key in fields}, "held": row["inode"] in held,
                             "client": None if client is None else {key: client[key] for key in fields}})
     listed = {row["inode"] for row in rows}
-    return {"held": len(held), "held_unlisted": len(held - listed), "connections": connections}
+    # A client end with no service end is a handshake the service's kernel has not accepted yet, such as a SYN
+    # still being resent.
+    served = {row["remote"] for row in rows if row["local"] == port}
+    unserved = [{key: row[key] for key in ("local", *fields)} for row in rows
+                if row["remote"] == port and row["local"] not in served]
+    return {"held": len(held), "held_unlisted": len(held - listed), "connections": connections,
+            "unserved_clients": unserved}
 
 
 def connection_from(connections, port):
