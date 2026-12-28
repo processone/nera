@@ -1,4 +1,5 @@
 %% Ranch shutdown requires a local erpc call in a separate process.
+%% EXPECT: erpc_local_call_ok
 -module(erpc_local_call).
 -export([test/0, fail/0]).
 
@@ -29,8 +30,12 @@ test() ->
         Caller ! {worker, self()},
         receive continue -> Caller ! completed end
     end, 50) catch error:Timeout -> Timeout end,
-    receive {worker, Waiting} -> Waiting ! continue end,
-    receive completed -> ok after 1000 -> erlang:error(worker_stopped) end,
+    receive {worker, Waiting} ->
+        WaitingMonitor = erlang:monitor(process, Waiting),
+        Waiting ! continue,
+        receive completed -> ok after 1000 -> erlang:error(worker_stopped) end,
+        receive {'DOWN', WaitingMonitor, process, Waiting, _} -> ok end
+    end,
     receive {'DOWN', _, process, _, _} -> erlang:error(late_down) after 0 -> ok end,
     {Client, ClientMonitor} = spawn_monitor(fun() ->
         erpc:call(node(), fun() ->
@@ -44,6 +49,7 @@ test() ->
         Protected ! continue
     end,
     receive survived -> ok after 1000 -> erlang:error(worker_died_with_caller) end,
+    io:format("erpc_local_call_ok~n"),
     ok.
 
 fail() -> erlang:error(broken).
