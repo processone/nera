@@ -104,14 +104,15 @@ pub enum PendingOp {
         stream_handle: crate::socket::SocketHandle,
         buf: Vec<u8>,
         offset: usize,
+        deadline: Option<Instant>,
     },
 }
 
 impl PendingOp {
     fn deadline(&self) -> Option<Instant> {
         match self {
-            Self::Recv { deadline, .. } => *deadline,
-            _ => None,
+            Self::Recv { deadline, .. } | Self::Send { deadline, .. } => *deadline,
+            Self::Accept { .. } => None,
         }
     }
 
@@ -366,7 +367,7 @@ impl IoReactor {
                 return;
             }
 
-            self.expire_receives();
+            self.expire_waits();
             let timeout = self.pending.values().filter_map(PendingOp::deadline)
                 .map(|deadline| deadline.saturating_duration_since(Instant::now()))
                 .fold(Duration::from_millis(100), Duration::min);
@@ -400,18 +401,23 @@ impl IoReactor {
         }
     }
 
-    fn expire_receives(&mut self) {
+    /// A receive that expires keeps its prefix for the next read. A send that
+    /// expires stops writing; the peer may already have part of it.
+    fn expire_waits(&mut self) {
         let now = Instant::now();
         let expired: Vec<Token> = self.pending.iter()
             .filter(|(_, op)| op.deadline().is_some_and(|deadline| deadline <= now))
             .map(|(token, _)| *token).collect();
         for token in expired {
-            let op = self.pending.remove(&token).expect("expired receive");
+            let op = self.pending.remove(&token).expect("expired wait");
             PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
             let pid = op.pid();
             let handle = op.socket_handle();
-            let PendingOp::Recv { buf, .. } = op else { unreachable!("only receives expire") };
-            let result = crate::socket::tcp::timed_out(handle, &buf);
+            let result = match op {
+                PendingOp::Recv { buf, .. } => crate::socket::tcp::timed_out(handle, &buf),
+                PendingOp::Send { .. } => IoResult::Timeout,
+                PendingOp::Accept { .. } => unreachable!("accepts have no deadline"),
+            };
             self.deregister_fd(handle);
             self.resume_active(handle);
             wake_process_with_result(pid, result);
@@ -850,11 +856,11 @@ impl IoReactor {
     }
 
     fn handle_send(&mut self, token: Token) {
-        let Some(PendingOp::Send { pid, stream_handle, buf, mut offset }) = self.pending.remove(&token) else { return };
+        let Some(PendingOp::Send { pid, stream_handle, buf, mut offset, deadline }) = self.pending.remove(&token) else { return };
         if let Some(result) = crate::socket::drive_send(stream_handle, &buf, &mut offset, crate::socket::tcp::WritePath::Reactor) {
             self.finish_stream_op(pid, stream_handle, result);
         } else {
-            self.pending.insert(token, PendingOp::Send { pid, stream_handle, buf, offset });
+            self.pending.insert(token, PendingOp::Send { pid, stream_handle, buf, offset, deadline });
         }
     }
 
@@ -1472,7 +1478,7 @@ mod tests {
         });
         let token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
         reactor.register_pending(token, PendingOp::Send {
-            pid: ProcessId::new(3), stream_handle: socket, buf: vec![7u8; 32 << 20], offset: 0,
+            pid: ProcessId::new(3), stream_handle: socket, buf: vec![7u8; 32 << 20], offset: 0, deadline: None,
         });
         assert!(reactor.pending.contains_key(&token), "the send must park");
         reactor.handle_register_active(socket, ProcessId::new(1));
@@ -1655,7 +1661,7 @@ mod tests {
             pid: ProcessId::new(1), stream_handle: socket, kind: ReceiveKind::Available, buf: Vec::new(), deadline: Some(Instant::now()),
         });
         assert!(reactor.pending.contains_key(&token));
-        reactor.expire_receives();
+        reactor.expire_waits();
         assert!(reactor.pending.is_empty());
         assert!(!reactor.handle_to_token.contains_key(&socket));
         reactor.register_pending(token, PendingOp::Recv {
@@ -1672,7 +1678,7 @@ mod tests {
         };
         assert_eq!(buf, b"ab");
         *deadline = Some(Instant::now());
-        reactor.expire_receives();
+        reactor.expire_waits();
         assert!(reactor.pending.is_empty());
         assert!(!reactor.handle_to_token.contains_key(&socket));
         assert_eq!(PENDING_COUNT.load(Ordering::Relaxed), 0);

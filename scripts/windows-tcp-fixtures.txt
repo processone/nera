@@ -17,3 +17,4 @@ tcp_connect_late_native
 platform_contracts
 timed_wait_native
 tcp_active_n_handoff
+tcp_send_timeout

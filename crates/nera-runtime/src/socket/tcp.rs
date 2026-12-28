@@ -267,13 +267,25 @@ pub(crate) fn timed_out(handle: SocketHandle, bytes: &[u8]) -> IoResult {
 pub(crate) enum WritePath {
     #[cfg(mio_supported)]
     Inline,
+    /// The reactor owns a parked send's deadline and expires it there.
     #[cfg(mio_supported)]
     Reactor,
+    /// The writer waits in the kernel, so it carries the send's deadline.
     #[cfg(windows)]
-    Blocking,
+    Blocking { deadline: Option<Instant> },
+}
+
+/// The error a blocking reader or writer returns when its own deadline
+/// passes. It has no OS code, which keeps a send's apart from a kernel
+/// `ETIMEDOUT` on a dead peer.
+#[cfg(windows)]
+pub(crate) fn deadline_passed() -> io::Error {
+    ErrorKind::TimedOut.into()
 }
 
 /// Return `None` when a nonblocking writer must keep the offset and resume.
+/// A send whose deadline passes returns `Timeout`; how much of it the peer
+/// will receive is unknown, as with OTP's `send_timeout`.
 #[inline]
 pub(crate) fn write_progress(
     data: &[u8],
@@ -298,8 +310,12 @@ pub(crate) fn write_progress(
             #[cfg(mio_supported)]
             Err(e) if e.kind() == ErrorKind::WouldBlock => return None,
             #[cfg(windows)]
-            Err(e) if matches!(path, WritePath::Blocking) && e.kind() == ErrorKind::Interrupted => {
+            Err(e) if matches!(path, WritePath::Blocking { .. }) && e.kind() == ErrorKind::Interrupted => {
                 continue
+            }
+            #[cfg(windows)]
+            Err(e) if e.kind() == ErrorKind::TimedOut && e.raw_os_error().is_none() => {
+                return Some(IoResult::Timeout)
             }
             Err(e) => return Some(IoResult::Err(e)),
         }

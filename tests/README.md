@@ -93,6 +93,15 @@ Each waiter must return `{error, closed}` within two seconds of the close.
 The generic runner skips this Mio-only fixture; Linux and macOS end-to-end jobs
 build it with `-e tcp_local_close:test` and require `tcp_local_close_ok`.
 
+`tcp_send_timeout` checks the `send_timeout` option. Its default is
+`infinity`, accepted sockets inherit it from their listener, `inet:setopts/2`
+refuses a bad value with `{error, einval}`, and `connect` and `listen` refuse
+one with `badarg`. It then fills a socket whose peer never reads. The send that
+no longer fits must return `{error, timeout}` after the 200 ms timeout. A send
+after `send_timeout` changes to 600 ms must wait that long. It requires
+`tcp_send_timeout_ok`, runs on the Unix reactor and in the Windows smoke,
+and also runs unchanged on BEAM.
+
 The [Windows smoke script](../scripts/test-windows-smoke.py) runs the
 [listed fixtures](../scripts/windows-tcp-fixtures.txt) with a native
 MSVC compiler: the TCP fixtures below and `platform_contracts`, which asserts

@@ -78,6 +78,10 @@ pub unsafe extern "C" fn nera_rt_inet_getopt(ctx: *mut ProcessContext, sock: u64
             PacketMode::Raw => IoValue::Int(0),
             PacketMode::Line => IoValue::atom("line"),
         }),
+        "send_timeout" => crate::socket::get_opts(handle).map(|opts| match opts.send_timeout {
+            None => IoValue::atom("infinity"),
+            Some(ms) => IoValue::Int(i64::try_from(ms).expect("parsed from a small integer")),
+        }),
         "linger" => crate::socket::kernel_option(handle, crate::socket::KernelOption::Linger)
             .ok()
             .map(|(on, seconds)| IoValue::Tuple(vec![boolean(on), IoValue::Int(seconds)])),
