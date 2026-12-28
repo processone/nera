@@ -796,6 +796,7 @@ optimization as counters — on par with BEAM performance.
 
 | Module      | Notes                                        |
 |-------------|----------------------------------------------|
+| erpc        | Local-node fun calls `call/2,3` only; finite timeouts run in a separate monitored process. Distributed RPC and module/function/arguments arities are not implemented. |
 | string      | Nera-owned `string` module on codepoints (not grapheme clusters): the OTP 29 API plus the legacy list functions |
 | math        | pi, sin, cos, etc. (sqrt, exp, log, log10 and pow are available) |
 | os          | cmd, getenv, type, timestamp                 |
