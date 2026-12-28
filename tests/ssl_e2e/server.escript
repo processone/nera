@@ -16,7 +16,7 @@
 %%   rapid N       sends N records "m1\n" .. "mN\n" with no pause
 %%   frame N       answers "ready\n", reads one {packet, N} packet (N is 1, 2 or 4) and answers "frame:" and its payload
 %%   splitframe N sends the packet "hello" as {packet, N} with its header and payload cut into separate records
-%%   xs A,B       sends A bytes "x" and then B bytes "x" as two records
+%%   xs A,B       sends A bytes "x", pauses, and then sends B bytes "x" as a second record
 %%   sendframe N   sends the packet "abc" and the packet "defgh" as {packet, N}
 main([PortsFile, Dir]) ->
     {ok, _} = application:ensure_all_started(ssl),
@@ -141,6 +141,7 @@ command(_, S, [<<"splitframe">>, N]) ->
 command(_, S, [<<"xs">>, Sizes]) ->
     [A, B] = binary:split(Sizes, <<",">>),
     ssl:send(S, binary:copy(<<"x">>, binary_to_integer(A))),
+    timer:sleep(200),
     ssl:send(S, binary:copy(<<"x">>, binary_to_integer(B))),
     continue;
 command(_, S, [<<"sni">>]) ->
