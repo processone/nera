@@ -39,6 +39,10 @@ LATE_SECONDS = 10
 # Under netem loss, the longest the harness waits for TCP to resend a dropped SYN, SYN-ACK, ACK, segment or
 # FIN: three resends at Linux's 1 s initial timeout take 1 + 2 + 4 s, and two after the 3 s fallback 3 + 6 s.
 RECOVERY_SECONDS = 10
+# After a no_stall miss, how long the harness keeps reading the stalled connection to see whether the missing bytes arrive.
+STALL_WATCH_SECONDS = 30
+# Test-only: multiplies every netem scenario's loss, to check the harness at a harsher loss than its seeds draw.
+LOSS_SCALE_ENV = "NERA_TEST_LOSS_SCALE"
 LISTEN_BACKLOG = 1024
 READY_MARKER = "lifecycle_ready"
 # One-sided Fisher exact limit for calling a rare outcome a difference between engines.
@@ -336,7 +340,8 @@ def netem(config):
     if config["delay_ms"]:
         command += ["delay", f"{config['delay_ms']}ms", f"{config['jitter_ms']}ms"]
     if config["loss"]:
-        command += ["loss", f"{config['loss']}%"]
+        scale = float(os.environ.get(LOSS_SCALE_ENV, "1"))
+        command += ["loss", f"{round(config['loss'] * scale, 3)}%"]
     if config["reorder"]:
         command += ["reorder", "25%", "50%"]
     subprocess.run(command, check=True)
@@ -344,6 +349,66 @@ def netem(config):
         yield
     finally:
         subprocess.run(["tc", "qdisc", "del", "dev", "lo", "root"], check=False)
+
+
+def namespace_command(argv):
+    """`argv` run in a fresh user and network namespace with loopback up and the TCP metrics cache off.
+
+    Linux keeps one round trip per destination in each network namespace and starts later connections to
+    it on a timer of 3 times that value. The engine's namespace lives for a whole campaign, so one
+    lossy handshake would otherwise stretch the first resend timer of every later connection to
+    127.0.0.1 from about 0.2 s to several seconds, and a resend past the stall limit reads as a stall.
+    """
+    setup = "echo 1 > /proc/sys/net/ipv4/tcp_no_metrics_save; ip link set lo up; exec \"$@\""
+    return ["unshare", "-Urn", "sh", "-ec", setup, "sh", *argv]
+
+
+def stall_limit(scenario):
+    """Seconds a wire client may wait for the next echo bytes before the no_stall rule calls a stall.
+
+    Under netem loss TCP can wait out a resend timer: 3 s for a connection whose own handshake was resent,
+    doubling at each further resend. The same wait lifecycle reads already get applies; without loss it is 5 s.
+    """
+    lossy = bool(scenario["netem"]) and scenario["netem"]["loss"] > 0
+    return RECOVERY_SECONDS if lossy else STALL_SECONDS
+
+
+def ss_ends(text):
+    """The connections in `ss -tinoemH` output, one dict per end, with the fields that explain a resend wait.
+
+    `rto` is the retransmission timeout in ms, `backoff` how many times it has doubled, `rtt` the smoothed
+    round trip in ms. `timer` is ss's own timer text, such as `on,1.572sec,1`.
+    """
+    ends = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        if not line[0].isspace():
+            fields = line.split()
+            end = {"state": fields[0], "recv_q": int(fields[1]), "send_q": int(fields[2]),
+                   "local": fields[3], "peer": fields[4]}
+            timer = re.search(r"timer:\(([^)]*)\)", line)
+            end["timer"] = timer[1] if timer else None
+            ends.append(end)
+        elif ends:
+            for key, pattern in (("rto", r"\brto:(\d+)"), ("backoff", r"\bbackoff:(\d+)"),
+                                 ("rtt", r"\brtt:([\d.]+)")):
+                found = re.search(pattern, line)
+                ends[-1][key] = float(found[1]) if found and key == "rtt" else (int(found[1]) if found else None)
+    return ends
+
+
+def stall_reading(port):
+    """Both TCP ends of the connection from client port `port`: /proc/net/tcp rows and parsed `ss -tinoem`."""
+    reading = {}
+    try:
+        reading["rows"] = [row for row in tcp_rows() if port in (row["local"], row["remote"])]
+        output = subprocess.run(["ss", "-tinoemH", f"( sport = :{port} or dport = :{port} )"],
+                                capture_output=True, text=True, timeout=5, check=True).stdout
+        reading["ss"] = ss_ends(output)
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        reading["error"] = str(error)
+    return reading
 
 
 TCP_STATES = {"01": "ESTABLISHED", "02": "SYN_SENT", "03": "SYN_RECV", "04": "FIN_WAIT1", "05": "FIN_WAIT2",
@@ -623,8 +688,10 @@ def stream_length(client):
 class Client:
     """One scripted client: a writer running the steps and a reader recording every reply byte."""
 
-    def __init__(self, spec, nodelay_default=True):
+    def __init__(self, spec, stall_seconds=STALL_SECONDS):
         self.spec = spec
+        self.stall_seconds = stall_seconds
+        self.stall = None
         self.expected = stream_bytes(spec["id"], sum(s["n"] for s in spec["steps"] if s["op"] == "send"))
         self.sent = 0
         self.received = bytearray()
@@ -646,6 +713,9 @@ class Client:
     def finish(self, ending):
         with self.lock:
             if self.ending is None:
+                if ending == "stall" and self.sock is not None:
+                    self.stall = {"quiet_s": round(time.monotonic() - self.progress, 3), "received": len(self.received),
+                                  "tcp": stall_reading(self.sock.getsockname()[1])}
                 self.ending = ending
                 self.note(("end", ending))
 
@@ -664,7 +734,7 @@ class Client:
             try:
                 chunk = sock.recv(65536)
             except TimeoutError:
-                if self.outstanding() and time.monotonic() - self.progress > STALL_SECONDS:
+                if self.outstanding() and time.monotonic() - self.progress > self.stall_seconds:
                     self.finish("stall")
                 continue
             except ConnectionResetError:
@@ -682,6 +752,35 @@ class Client:
             self.progress = time.monotonic()
             if self.spec["slow"]:
                 time.sleep(0.01)
+        if self.ending == "stall":
+            self.watch_stall(sock)
+
+    def watch_stall(self, sock):
+        """After a stall, keep reading for STALL_WATCH_SECONDS and record when the missing bytes and the EOF arrive.
+
+        The bytes are counted apart from `received`, so the stall stays the client's outcome.
+        """
+        target = len(self.expected) if self.half_closed else self.sent
+        have = len(self.received)
+        started = time.monotonic()
+        watch = {"complete_ms": None, "eof_ms": None, "late_bytes": 0}
+        while time.monotonic() - started < STALL_WATCH_SECONDS:
+            try:
+                chunk = sock.recv(65536)
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            elapsed = round((time.monotonic() - started) * 1000)
+            if not chunk:
+                watch["eof_ms"] = elapsed
+                break
+            watch["late_bytes"] += len(chunk)
+            if watch["complete_ms"] is None and have + watch["late_bytes"] >= target:
+                watch["complete_ms"] = elapsed
+                if not self.half_closed:
+                    break
+        self.stall["late"] = watch
 
     def send_bytes(self, data, frag, gap, rng):
         view = memoryview(data)
@@ -705,7 +804,7 @@ class Client:
                     self.note(("sent", chunk[:count].hex()))
                     self.sent += count
                     self.progress = time.monotonic()
-                elif time.monotonic() - self.progress > STALL_SECONDS:
+                elif time.monotonic() - self.progress > self.stall_seconds:
                     self.finish("stall")
             offset = end
             if gap and offset < len(view):
@@ -770,7 +869,7 @@ class Client:
             self.finish("closed")
         while self.ending is None:
             time.sleep(0.01)
-        reader.join(timeout=1)
+        reader.join(timeout=STALL_WATCH_SECONDS + 5 if self.ending == "stall" else 1)
         with contextlib.suppress(OSError):
             sock.close()
 
@@ -783,7 +882,8 @@ class Client:
                 "received": len(received), "stream_received": stream_received,
                 "urgent_sent": self.urgent_sent, "prefix_ok": prefix_ok, "first_bad": first_bad,
                 "half_closed": self.half_closed, "slow": self.spec["slow"], "trace": self.trace,
-                "head": received[:16].hex(), "expected_head": self.expected[:16].hex()}
+                "head": received[:16].hex(), "expected_head": self.expected[:16].hex(),
+                **({"stall": self.stall} if self.stall else {})}
 
 
 def storm(spec):
@@ -828,7 +928,8 @@ def run_wire(engine, variant, schedulers, scenario, work, env):
             if scenario["nofile"]:
                 limit_descriptors(service.proc.pid, scenario["nofile"])
             before = socket_fds(service.proc.pid)
-            clients = [Client(spec) for spec in scenario["clients"]]
+            lossy = bool(scenario["netem"]) and scenario["netem"]["loss"] > 0
+            clients = [Client(spec, stall_limit(scenario)) for spec in scenario["clients"]]
             threads = [threading.Thread(target=client.run) for client in clients]
             storms = []
             storm_threads = [threading.Thread(target=lambda s=spec: storms.append(storm(s)))
@@ -837,7 +938,6 @@ def run_wire(engine, variant, schedulers, scenario, work, env):
                 thread.start()
             for thread in threads + storm_threads:
                 thread.join()
-            lossy = bool(scenario["netem"]) and scenario["netem"]["loss"] > 0
             if lossy:
                 await_closes(service.proc.pid)
             time.sleep(SETTLE_SECONDS)
@@ -1214,9 +1314,9 @@ class Worker:
         self.lock = threading.Lock()
 
     def start(self):
-        command = ["unshare", "-Urn", "sh", "-ec", 'ip link set lo up; exec "$@"', "sh", sys.executable,
+        command = namespace_command([sys.executable,
                    str(Path(__file__).resolve()), "--engine-worker", self.engine, "--work", str(self.work),
-                   "--variants", str(self.args.variants), "--schedulers", str(self.args.schedulers)]
+                   "--variants", str(self.args.variants), "--schedulers", str(self.args.schedulers)])
         self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                                      start_new_session=True)
 
