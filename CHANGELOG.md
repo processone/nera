@@ -65,6 +65,16 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   round trips; the limits are in `docs/KNOWN_LIMITS.md`, among them RSA PSS
   needing an explicit salt length. `mac(poly1305, ...)` and raw ChaCha20,
   which jose's XChaCha20-Poly1305 path needs, are not available.
+- The `ssl` client on rustls and aws-lc-rs, which eredis, epgsql, mysql-otp,
+  emqtt, hackney and gun call: `connect/2,3,4` (also on a connected `gen_tcp`
+  socket), `send/2`, `recv/2,3`, `setopts/2` and `getopts/2` with `{active, false |
+  once | true | N}` and the `ssl`, `ssl_closed`, `ssl_error` and `ssl_passive`
+  messages, `close/1`, `shutdown/2`, `controlling_process/2`, `peercert/1`,
+  `negotiated_protocol/1` (ALPN), `connection_information/2`, `getstat/1,2`,
+  `versions/0`, the cipher suite helpers and `format_error/1`. The TLS
+  connection core is shared by every backend and by the server part that
+  follows. The server calls (`listen`, `transport_accept`, `handshake`) are not
+  provided; the differences from OTP are in `docs/KNOWN_LIMITS.md`.
 - TCP backends share receive framing, retained bytes, write progress and socket
   lifecycle logic while keeping their platform-specific I/O. This is not feature parity
   ([#218](https://github.com/processone/nera/pull/218)).

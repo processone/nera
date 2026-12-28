@@ -362,6 +362,7 @@ pub(super) unsafe fn apply_impl(
         (Some("asn1rt_nif"), Some("decode_ber_tlv"), 1) => Some(super::asn1_ops::nera_rt_asn1_decode_ber_tlv(ctx, arg_terms[0])),
         (Some("asn1rt_nif"), Some("encode_ber_tlv"), 1) => Some(super::asn1_ops::nera_rt_asn1_encode_ber_tlv(ctx, arg_terms[0])),
         (Some("pubkey_os_cacerts"), Some("nera_native"), 2) => Some(super::os_cacerts_ops::nera_rt_pubkey_os_cacerts_native(ctx, arg_terms[0], arg_terms[1])),
+        (Some("ssl"), Some("nera_native"), 2) => Some(super::tls_ops::nera_rt_tls_native(ctx, arg_terms[0], arg_terms[1])),
         (Some("crypto"), Some("hash"), 2) => Some(nera_rt_crypto_hash(ctx, arg_terms[0], arg_terms[1])),
         (Some("crypto"), Some("nera_native"), 2) => Some(nera_rt_crypto_native(ctx, arg_terms[0], arg_terms[1])),
         (Some("crypto"), Some("nera_state_new"), 4) => Some(super::crypto_state::nera_rt_crypto_state_new(ctx, arg_terms[0], arg_terms[1], arg_terms[2], arg_terms[3])),

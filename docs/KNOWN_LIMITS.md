@@ -39,11 +39,12 @@ platform and scope.
 
 - **Cowboy (HTTP server): does not run.** Cowboy 2.20.0 with Ranch 1.8.1 and
   Cowlib 2.21.0 lowers all 68 modules, but `nera check` still reports about 70
-  OTP functions that Nera does not implement:
+  OTP functions that Nera does not implement (a count from before the `ssl`
+  client was added, not remeasured):
   - about 30 needed for plain HTTP: OTP behaviours, sockets and a few small
     functions;
   - about 20 optional: static files and tracing;
-  - about 18 for TLS: the whole `ssl` module.
+  - TLS: the `ssl` server calls, which are still missing; the client is in.
 
   A native "hello world" server links but never opens a socket. A working
   plain-HTTP Cowboy service gates the public announcement, not experimental
@@ -132,10 +133,63 @@ platform and scope.
   macOS the `public_key` application value `security_program` replaces
   `/usr/bin/security`, which tests use as a stand-in. The CMS, CMP and CRMF ASN.1
   modules are not bundled.
-- **`ssl` / TLS:** not implemented. `ssl`, `public_key` and `asn1` count as
-  started applications, as `crypto` does, so `application:ensure_all_started/1`
-  passes for libraries such as Ranch that list `ssl`; calling the `ssl` module
-  fails until tier E lands.
+- **`ssl` (client only):** `connect/2,3,4`, `send/2`, `recv/2,3`, `setopts/2`,
+  `getopts/2`, `close/1,2`, `shutdown/2`, `controlling_process/2`, `peername/1`,
+  `sockname/1`, `peercert/1`, `negotiated_protocol/1`,
+  `connection_information/1,2`, `getstat/1,2`, `versions/0`, `cipher_suites/2,3`,
+  `filter_cipher_suites/2`, `str_to_suite/1`, `suite_to_str/1`,
+  `suite_to_openssl_str/1`, `format_error/1` and `start/0,1` and `stop/0` run on
+  rustls with aws-lc-rs. `listen/2`, `transport_accept/1,2`, `handshake/1,2,3`,
+  `handshake_continue/2,3` and `handshake_cancel/1` (the server) are not
+  provided. Differences from OTP:
+  - Only TLS 1.2 and TLS 1.3 are offered, with the nine ECDHE and TLS 1.3 AEAD
+    suites `cipher_suites(all, 'tlsv1.3')` lists. No RSA key exchange, DHE,
+    CCM, SRP, PSK or CBC suites; no renegotiation, no session tickets stored
+    between connections, no OCSP or CRL checks, no `{password, _}` for an
+    encrypted key file, no `{keep_secret, _}`.
+  - Certificates are checked by rustls' webpki: a certificate needs a subject
+    alternative name and the server-auth key usage, a CA certificate cannot be
+    the server's own certificate, and the common name is never used for the
+    host check. A rule rustls cannot apply is refused, so a connection never
+    succeeds while skipping it: `connect` returns `{error, {options, Option}}`
+    for `verify_fun`, `depth`, `crl_check` (other than `false`), `crl_cache`,
+    `partial_chain`, `cert_policy_opts`, `signature_algs`,
+    `signature_algs_cert` and a non-empty `customize_hostname_check`. The standard HTTPS host name rules
+    always apply.
+  - A TLS error reaches the caller as `{tls_alert, {Alert, Text}}` with OTP's
+    alert names; the text names no OTP source line. A host given as an IP
+    address sends no SNI, where OTP sends the address; the certificate is
+    still checked against the address. With `{server_name_indication, disable}`
+    or a connected socket and no host the name is not checked, as in OTP.
+  - A raw read and an active message carry one TLS record, so `{active, once}`
+    and `{active, N}` count records. OTP may join records that arrive
+    together into one message; the bytes and their order are the same.
+  - `shutdown(Socket, read)` and `shutdown(Socket, write)` end the connection,
+    as in OTP: the second sends `close_notify`, and later reads and sends return
+    `{error, closed}`. `close(Socket, {NewOwner, Timeout})`, which would hand the
+    TCP socket back after a TLS downgrade, returns
+    `{error, {not_supported, tls_downgrade}}` and leaves the socket as it was.
+  - A call that does not finish by its deadline (five seconds for control calls,
+    the timeout of a `recv`) returns `{error, timeout}` and, if it had not
+    started, never takes effect later. The `send_timeout` set through `ssl` is kept, reported by `getopts` and applied to the TCP socket: a write a stalled peer holds longer than that returns `{error, timeout}` and, because part of a TLS record may already be on the wire, ends the connection. A send queued longer than that is refused with `{error, timeout}` before it writes. A receive whose time ran out while the connection was busy leaves the data for the next read. `close(Socket, Timeout)` that cannot finish in time
+    stops the connection process, closes the transport and returns
+    `{error, timeout}`.
+  - Options, the order of the reading options and the native TLS configuration
+    (a key that does not match its certificate, for one) are checked before a
+    socket is opened or a caller's socket is touched, so a `connect` refused for
+    them leaves a connected socket open and unchanged. A transport failure or a
+    failed handshake still closes it.
+  - Records that arrive together with a damaged one are delivered first; the
+    error follows.
+  - `connection_information/1` reports `protocol`, `session_resumption`,
+    `selected_cipher_suite` and `server_name_indication`.
+  - `{packet, _}` for `ssl` sockets takes `raw`, `0`, `1`, `2`, `4`, `line` and
+    the HTTP types. A line longer than
+    `packet_size` is cut there, as with `gen_tcp`; OTP's `ssl` refuses it.
+  - A connection is one process that owns the TCP socket. A `send/2` to a peer
+    that has stopped reading blocks that process, so the connection stops
+    reading until the send completes.
+  - `ssl`, `public_key` and `asn1` still count as started applications.
 - **Distributed Erlang** (`net_kernel`, `node/0`, remote spawn, `rpc`): not
   implemented. Nera runs single-node programs.
 - **Hot code upgrade and code loading:** not supported. Every module is linked
