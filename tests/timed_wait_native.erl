@@ -17,39 +17,27 @@ test() ->
     ok = refused_port_with_no_time_left_is_a_timeout(),
     io:format("timed_wait_native_ok~n").
 
-%% The fun answers at the deadline, so its reply and the caller's timer race.
-%% The fun reports the time it answered; an answer made before the deadline may
-%% be returned, one made at or after it must come back as timeout, for a value
-%% and for a raise alike (a helper stopped before answering gives timeout),
-%% and nothing may be left in the mailbox.
+%% The callback cannot finish before the deadline. Whether the timer wins or
+%% the caller sees the late reply, the result must be timeout. A test report
+%% to the caller PID would bypass the alias and race the mailbox assertion.
 late_results_are_timeouts(0) -> ok;
 late_results_are_timeouts(N) ->
-    Self = self(),
-    Answer = fun(D, Finish) ->
-        receive after max(0, D - erlang:monotonic_time(millisecond)) -> ok end,
-        Self ! {answered, D, erlang:monotonic_time(millisecond)},
-        Finish()
-    end,
-    Value = nera_wait:within(40, fun(D) -> Answer(D, fun() -> value end) end),
-    ok = check(Value, value),
-    Raised = try nera_wait:within(40, fun(D) -> Answer(D, fun() -> erlang:error(boom) end) end)
-             catch error:boom -> raised end,
-    ok = check(Raised, raised),
+    {error, timeout} = finish_at_deadline(fun() -> value end),
+    {error, timeout} = finish_at_deadline(fun() -> erlang:error(boom) end),
     receive Stale -> exit({stale_message, Stale}) after 20 -> ok end,
     late_results_are_timeouts(N - 1).
 
-check(Result, Answer) ->
-    receive
-        {answered, D, At} when At >= D ->
-            {error, timeout} = Result,
-            ok;
-        {answered, _, _} ->
-            true = lists:member(Result, [Answer, {error, timeout}]),
-            ok
-    after 1 ->
-        %% The helper was stopped before it answered.
-        {error, timeout} = Result,
-        ok
+finish_at_deadline(Finish) ->
+    nera_wait:within(40, fun(Deadline) ->
+        await_deadline(Deadline),
+        Finish()
+    end).
+
+await_deadline(Deadline) ->
+    case Deadline - erlang:monotonic_time(millisecond) of
+        Left when Left > 0 ->
+            receive after Left -> await_deadline(Deadline) end;
+        _ -> ok
     end.
 
 infinity_waits_for_the_result() ->
@@ -88,20 +76,24 @@ refused_port_with_no_time_left_is_a_timeout() ->
     {error, timeout} = gen_tcp:connect({127, 0, 0, 1}, Port, [], 0),
     ok.
 
-%% A reply admitted before the alias was revoked is dropped, and mail of any
-%% other shape stays.
+%% The same sender's acknowledgement orders both replies before revocation.
+%% The unrelated tuple between them must survive despite having the same shape.
 discard_drops_only_tagged_replies() ->
     Self = self(),
     Target = spawn(fun() -> receive stop -> ok end end),
     Alias = erlang:monitor(process, Target, [{alias, demonitor}]),
-    self() ! unrelated,
-    Sender = spawn(fun() -> Alias ! {Alias, late}, Self ! sent end),
-    receive sent -> ok after 2000 -> exit(no_send) end,
-    erlang:demonitor(Alias, [flush]),
-    nera_wait:discard(Alias),
-    receive {Alias, _} -> exit(tagged_reply_kept) after 20 -> ok end,
-    receive unrelated -> ok after 0 -> exit(unrelated_mail_consumed) end,
-    _ = Sender,
+    Other = make_ref(),
+    spawn(fun() ->
+        Alias ! {Alias, first},
+        Self ! {Other, keep},
+        Alias ! {Alias, second},
+        Self ! {Other, sent}
+    end),
+    receive {Other, sent} -> ok after 2000 -> exit(no_send) end,
+    true = erlang:demonitor(Alias, [flush]),
+    ok = nera_wait:discard(Alias),
+    receive {Alias, Reply} -> exit({tagged_reply_kept, Reply}) after 0 -> ok end,
+    receive {Other, keep} -> ok after 0 -> exit(unrelated_mail_consumed) end,
     exit(Target, kill),
     ok.
 
