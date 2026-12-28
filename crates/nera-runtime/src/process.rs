@@ -1139,6 +1139,26 @@ pub struct CompactFrame {
     pub line: u32,
 }
 
+/// Allocates the compact trace stack at full capacity with every frame zeroed.
+///
+/// `vec![CompactFrame{0,0}; n]` and `Vec::resize` write every element, which
+/// makes the whole 80 KB resident per process. `alloc_zeroed` lets the system
+/// hand out zero pages that only become resident once a frame is written.
+fn zeroed_compact_stack() -> Vec<CompactFrame> {
+    let layout = std::alloc::Layout::array::<CompactFrame>(STACK_DEPTH_LIMIT)
+        .expect("compact stack layout");
+    // SAFETY: the layout has non-zero size; an all-zero CompactFrame is valid
+    // (two u32 fields); the pointer comes from the global allocator with the
+    // same layout Vec<CompactFrame> uses to free it, and len == capacity.
+    unsafe {
+        let ptr = std::alloc::alloc_zeroed(layout) as *mut CompactFrame;
+        if ptr.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        Vec::from_raw_parts(ptr, STACK_DEPTH_LIMIT, STACK_DEPTH_LIMIT)
+    }
+}
+
 /// The context passed to compiled code via pointer.
 /// ```compile_fail
 /// use nera_runtime::process::ProcessContext;
@@ -1446,6 +1466,13 @@ impl ProcessInner {
 }
 
 impl Process {
+    /// Gives the process a zeroed full-size compact stack unless it has one.
+    fn ensure_compact_stack(&mut self) {
+        if self.compact_stack.len() != STACK_DEPTH_LIMIT {
+            self.compact_stack = zeroed_compact_stack();
+        }
+    }
+
     /// Read the locked lifecycle status. Published wake ownership is tracked
     /// separately by ProcessEntry until the worker reconciles a claimed wake.
     #[inline]
@@ -1867,7 +1894,9 @@ impl Process {
         self.continuation = None;
         self.retire_initial_entry();
         self.resume_continuations.clear();
-        self.compact_stack.clear();
+        // Drop the array instead of clearing it so a parked process holds no
+        // trace-stack pages; the next slice entry allocates a fresh zeroed one.
+        self.compact_stack = Vec::new();
         self.exception_trace.clear();
         self.context = ProcessContext::new(self.id);
 
@@ -2036,13 +2065,7 @@ impl Process {
             self.context.runtime = crate::scheduler::global_scheduler()
                 .map(|s| std::sync::Arc::as_ptr(s) as *const _)
                 .unwrap_or(std::ptr::null());
-            self.compact_stack.resize(
-                STACK_DEPTH_LIMIT,
-                CompactFrame {
-                    func_index: 0,
-                    line: 0,
-                },
-            );
+            self.ensure_compact_stack();
             self.context.stack_base = self.compact_stack.as_mut_ptr();
             self.context.stack_cursor = self.compact_stack.as_mut_ptr();
             self.context.stack_limit =
@@ -2121,13 +2144,7 @@ impl Process {
             self.context.runtime = crate::scheduler::global_scheduler()
                 .map(|s| std::sync::Arc::as_ptr(s) as *const _)
                 .unwrap_or(std::ptr::null());
-            self.compact_stack.resize(
-                STACK_DEPTH_LIMIT,
-                CompactFrame {
-                    func_index: 0,
-                    line: 0,
-                },
-            );
+            self.ensure_compact_stack();
             self.context.stack_base = self.compact_stack.as_mut_ptr();
             self.context.stack_cursor = self.compact_stack.as_mut_ptr();
             self.context.stack_limit =
@@ -2165,13 +2182,7 @@ impl Process {
             self.context.runtime = crate::scheduler::global_scheduler()
                 .map(|s| std::sync::Arc::as_ptr(s) as *const _)
                 .unwrap_or(std::ptr::null());
-            self.compact_stack.resize(
-                STACK_DEPTH_LIMIT,
-                CompactFrame {
-                    func_index: 0,
-                    line: 0,
-                },
-            );
+            self.ensure_compact_stack();
             self.context.stack_base = self.compact_stack.as_mut_ptr();
             self.context.stack_cursor = self.compact_stack.as_mut_ptr();
             self.context.stack_limit =
@@ -4534,4 +4545,33 @@ mod tests {
         assert_eq!(proc.heap.bytes_allocated(), 0);
     }
 
+    /// NERA-795: an idle process must not make its 80 KB trace stack resident.
+    #[cfg(all(target_os = "linux", not(target_env = "msvc")))]
+    #[test]
+    fn idle_processes_do_not_touch_their_trace_stack() {
+        fn resident_bytes() -> usize {
+            let statm = std::fs::read_to_string("/proc/self/statm").unwrap();
+            let pages: usize = statm.split_whitespace().nth(1).unwrap().parse().unwrap();
+            pages * 4096
+        }
+        const PROCESSES: usize = 2_000;
+        let before = resident_bytes();
+        let mut procs: Vec<Process> = (0..PROCESSES)
+            .map(|i| Process::new(ProcessId::new(i as u64 + 1)))
+            .collect();
+        for p in &mut procs {
+            p.ensure_compact_stack();
+            assert_eq!(p.compact_stack.len(), STACK_DEPTH_LIMIT);
+        }
+        let added = resident_bytes().saturating_sub(before);
+        // Touching every stack would add PROCESSES * 80,000 bytes (about 153 MiB).
+        assert!(added < 16 << 20, "2,000 idle processes added {added} resident bytes");
+        // A frame written at the deepest slot reads back, and the rest are zero.
+        let last = &mut procs[0].compact_stack[STACK_DEPTH_LIMIT - 1];
+        last.line = 7;
+        assert_eq!(procs[0].compact_stack[STACK_DEPTH_LIMIT - 1].line, 7);
+        assert!(procs[0].compact_stack[..STACK_DEPTH_LIMIT - 1]
+            .iter()
+            .all(|f| f.func_index == 0 && f.line == 0));
+    }
 }
