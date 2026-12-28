@@ -171,16 +171,6 @@ pub unsafe extern "C" fn nera_rt_tls_native(ctx: *mut ProcessContext, op_term: u
     if op == "client" {
         return client(ctx, &args);
     }
-    if op == "suites" {
-        return with_ctx_heap(ctx, |heap| {
-            let mut list = ErlTerm::nil();
-            for name in crate::tls::supported_suites().iter().rev() {
-                let item = bin(heap, name.as_bytes());
-                list = heap.alloc_cons(item, list);
-            }
-            list.0
-        });
-    }
     let Some(conn) = args.first().and_then(|t| owned_from_term::<TlsConn>(*t)) else {
         return raise_badarg(ctx);
     };
@@ -228,7 +218,6 @@ pub unsafe extern "C" fn nera_rt_tls_native(ctx: *mut ProcessContext, op_term: u
         }
         ("info", []) => {
             let info = core.info();
-            let sni = core.sni().map(str::to_owned);
             with_ctx_heap(ctx, |heap| {
                 let Some(info) = info else {
                     return atom("undefined").0;
@@ -237,16 +226,12 @@ pub unsafe extern "C" fn nera_rt_tls_native(ctx: *mut ProcessContext, op_term: u
                     Some(p) => bin(heap, p),
                     None => atom("undefined"),
                 };
-                let sni = match &sni {
-                    Some(s) => bin(heap, s.as_bytes()),
-                    None => atom("undefined"),
-                };
                 let mut certs = ErlTerm::nil();
                 for der in info.peer_certs.iter().rev() {
                     let item = bin(heap, der);
                     certs = heap.alloc_cons(item, certs);
                 }
-                let items = [atom(info.version), bin(heap, info.suite.as_bytes()), alpn, certs, sni];
+                let items = [atom(info.version), bin(heap, info.suite.as_bytes()), alpn, certs];
                 heap.alloc_tuple(&items).0
             })
         }

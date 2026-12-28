@@ -84,7 +84,6 @@ pub struct TlsCore {
     conn: ClientConnection,
     peer_closed: bool,
     handshake_done: bool,
-    sni: Option<String>,
 }
 
 /// Accepts every chain, as `verify_none` asks, but still checks that the
@@ -189,11 +188,6 @@ pub fn suite_name(suite: &SupportedCipherSuite) -> String {
     format!("{:?}", suite.suite())
 }
 
-/// The IANA names of every suite this build can negotiate.
-pub fn supported_suites() -> Vec<String> {
-    aws_lc_rs::ALL_CIPHER_SUITES.iter().map(suite_name).collect()
-}
-
 fn provider(suites: &Option<Vec<String>>) -> Result<CryptoProvider, String> {
     let mut provider = aws_lc_rs::default_provider();
     if let Some(names) = suites {
@@ -276,7 +270,6 @@ impl TlsCore {
             conn,
             peer_closed: false,
             handshake_done: false,
-            sni: params.sni.then(|| params.server_name.clone()),
         })
     }
 
@@ -336,12 +329,41 @@ impl TlsCore {
     }
 
     /// Encrypt application data; the result is what to send.
+    ///
+    /// rustls queues at most 64 KiB of plaintext before the records are
+    /// taken out, so a larger write goes in pieces with a flush between them
+    /// and the records leave in order.
     pub fn write(&mut self, data: &[u8]) -> Result<Vec<u8>, Failure> {
-        self.conn
-            .writer()
-            .write_all(data)
-            .map_err(|e| self.fail_io(e))?;
-        Ok(self.flush())
+        let mut out = Vec::new();
+        let mut rest = data;
+        while !rest.is_empty() {
+            let taken = match self.conn.writer().write(rest) {
+                Ok(0) => {
+                    out.extend(self.flush());
+                    match self.conn.writer().write(rest) {
+                        Ok(0) => 0,
+                        Ok(n) => n,
+                        Err(e) => return Err(self.fail_write(e, out)),
+                    }
+                }
+                Ok(n) => n,
+                Err(e) => return Err(self.fail_write(e, out)),
+            };
+            if taken == 0 {
+                let e = std::io::Error::new(std::io::ErrorKind::WriteZero, "TLS write queue is full");
+                return Err(self.fail_write(e, out));
+            }
+            rest = &rest[taken..];
+            out.extend(self.flush());
+        }
+        Ok(out)
+    }
+
+    fn fail_write(&mut self, e: std::io::Error, mut sent: Vec<u8>) -> Failure {
+        let mut failure = self.fail_io(e);
+        sent.append(&mut failure.out);
+        failure.out = sent;
+        failure
     }
 
     /// Queue close_notify and return it: the write side of the connection ends.
@@ -367,10 +389,6 @@ impl TlsCore {
                 .map(|c| c.iter().map(|d| d.as_ref().to_vec()).collect())
                 .unwrap_or_default(),
         })
-    }
-
-    pub fn sni(&self) -> Option<&str> {
-        self.sni.as_deref()
     }
 
     fn fail_io(&mut self, e: std::io::Error) -> Failure {
@@ -530,6 +548,8 @@ mod tests {
                 server.write_tls(&mut from_server).unwrap();
             }
             if from_server.is_empty() {
+                assert!(!server.is_handshaking(), "the server is still handshaking");
+                assert!(core.info().is_some(), "the client is still handshaking");
                 return Ok(plain);
             }
             for piece in from_server.chunks(chunk) {
@@ -537,7 +557,8 @@ mod tests {
                 plain.extend(step.plain);
                 to_server.extend(step.out);
             }
-            if to_server.is_empty() {
+            if to_server.is_empty() && !server.is_handshaking() {
+                assert!(core.info().is_some(), "the client is still handshaking");
                 return Ok(plain);
             }
         }
@@ -555,8 +576,6 @@ mod tests {
         assert_eq!(info.version, "tlsv1.3");
         assert_eq!(info.alpn.as_deref(), Some(&b"h2"[..]));
         assert_eq!(info.peer_certs, certs(SERVER));
-        assert!(core.info().is_some());
-        assert_eq!(core.sni(), Some("localhost"));
     }
 
     #[test]
@@ -598,6 +617,46 @@ mod tests {
             }
         }
         assert_eq!(got, b"ping");
+    }
+
+    #[test]
+    fn a_write_larger_than_the_rustls_queue_arrives_whole_and_in_order() {
+        let mut core = TlsCore::client(&params("localhost", CA)).unwrap();
+        let mut srv = server(SERVER, SERVER_KEY, &[], false);
+        handshake(&mut core, &mut srv, 1 << 16).unwrap();
+        let data: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        let wire = core.write(&data).unwrap();
+        let mut input = Cursor::new(wire);
+        let mut got = Vec::new();
+        let mut buf = [0u8; 4096];
+        while (input.position() as usize) < input.get_ref().len() {
+            srv.read_tls(&mut input).unwrap();
+            srv.process_new_packets().unwrap();
+            loop {
+                match srv.reader().read(&mut buf) {
+                    Ok(n) if n > 0 => got.extend_from_slice(&buf[..n]),
+                    _ => break,
+                }
+            }
+        }
+        assert_eq!(got.len(), data.len());
+        assert!(got == data, "the bytes differ or are out of order");
+    }
+
+    #[test]
+    fn the_servers_close_notify_ends_the_stream_without_an_error() {
+        let mut core = TlsCore::client(&params("localhost", CA)).unwrap();
+        let mut srv = server(SERVER, SERVER_KEY, &[], false);
+        handshake(&mut core, &mut srv, 1 << 16).unwrap();
+        srv.writer().write_all(b"last").unwrap();
+        srv.send_close_notify();
+        let mut wire = Vec::new();
+        while srv.wants_write() {
+            srv.write_tls(&mut wire).unwrap();
+        }
+        let step = core.feed(&wire).unwrap();
+        assert_eq!(step.plain, b"last");
+        assert!(step.peer_closed);
     }
 
     #[test]

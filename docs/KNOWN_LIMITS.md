@@ -39,11 +39,12 @@ platform and scope.
 
 - **Cowboy (HTTP server): does not run.** Cowboy 2.20.0 with Ranch 1.8.1 and
   Cowlib 2.21.0 lowers all 68 modules, but `nera check` still reports about 70
-  OTP functions that Nera does not implement:
+  OTP functions that Nera does not implement (a count from before the `ssl`
+  client was added, not remeasured):
   - about 30 needed for plain HTTP: OTP behaviours, sockets and a few small
     functions;
   - about 20 optional: static files and tracing;
-  - about 18 for TLS: the `ssl` server calls (the client is in).
+  - TLS: the `ssl` server calls, which are still missing; the client is in.
 
   A native "hello world" server links but never opens a socket. A working
   plain-HTTP Cowboy service gates the public announcement, not experimental

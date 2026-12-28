@@ -17,6 +17,7 @@ main() ->
     certificate_checks(),
     versions_and_client_certificates(),
     receiving(),
+    large_sends_and_framing(),
     active_modes(),
     closing(),
     upgrade(),
@@ -47,6 +48,26 @@ key(binary) -> mode;
 key(list) -> mode.
 
 connect(Name, Extra) -> ssl:connect("localhost", port(Name), with_base(Extra), 5000).
+
+%% With TLS 1.3 a server that wants a client certificate rejects the client
+%% after its handshake is done, so the failure shows on the first read or write.
+first_io(Name, Extra) ->
+    case connect(Name, Extra) of
+        {ok, S} ->
+            Result = case ssl:send(S, <<"echo x\n">>) of
+                         ok -> shape(ssl:recv(S, 0, 3000));
+                         {error, _} = Error -> shape(Error)
+                     end,
+            ssl:close(S),
+            {connected_then, Result};
+        Other -> shape(Other)
+    end.
+
+alpn_mismatch({ok, S}) ->
+    Result = ssl:negotiated_protocol(S),
+    ssl:close(S),
+    {connected, Result};
+alpn_mismatch(Other) -> shape(Other).
 
 %% A tls_alert keeps its alert name and loses the text, which names a source line.
 shape({error, {tls_alert, {Alert, _}}}) -> {error, {tls_alert, Alert}};
@@ -82,6 +103,10 @@ handshake_and_alpn() ->
     {ok, N} = connect("noalpn", [{alpn_advertised_protocols, [<<"h2">>]}]),
     out("no alpn offered by the server", ssl:negotiated_protocol(N)),
     ssl:close(N),
+    {ok, Q} = connect("good", []),
+    out("no alpn offered by the client", ssl:negotiated_protocol(Q)),
+    ssl:close(Q),
+    out("alpn offered and not shared", alpn_mismatch(connect("good", [{alpn_advertised_protocols, [<<"spdy/3">>]}]))),
     {ok, I} = ssl:connect("127.0.0.1", port("good"), base(), 5000),
     out("an ip address is checked against the certificate's ip names", connected),
     ssl:close(I),
@@ -99,6 +124,9 @@ handshake_and_alpn() ->
 
 certificate_checks() ->
     out("unknown ca", shape(connect("untrusted", []))),
+    {ok, OtherPem} = file:read_file(file("other_ca.pem")),
+    OtherCa = [Der || {'Certificate', Der, not_encrypted} <- public_key:pem_decode(OtherPem)],
+    out("cacerts replaces cacertfile", shape(connect("good", [{cacerts, OtherCa}]))),
     out("wrong hostname", shape(connect("wrongname", []))),
     out("verify_none unknown ca", shape(connect("untrusted", [{verify, verify_none}]))),
     out("verify_none wrong hostname", shape(connect("wrongname", [{verify, verify_none}]))),
@@ -124,7 +152,7 @@ versions_and_client_certificates() ->
     {ok, T} = connect("good", [{versions, ['tlsv1.2']}]),
     out("client limited to tls 1.2", proplists:get_value(protocol, element(2, ssl:connection_information(T)))),
     ssl:close(T),
-    out("client certificate required and missing", shape(connect("mtls", []))),
+    out("client certificate required and missing", first_io("mtls", [])),
     {ok, M} = connect("mtls", [{certfile, file("client.pem")}, {keyfile, file("client_key.pem")}]),
     ok = ssl:send(M, <<"peer\n">>),
     out("client certificate sent", ssl:recv(M, 0, 3000)),
@@ -145,6 +173,11 @@ receiving() ->
     ok = ssl:setopts(S, [{active, true}]),
     out("recv while active", ssl:recv(S, 0, 100)),
     ssl:close(S),
+    {ok, Default} = ssl:connect("localhost", port("good"),
+                                [{active, false}, {verify, verify_peer}, {cacertfile, file("ca.pem")}], 5000),
+    ok = ssl:send(Default, <<"echo dflt\n">>),
+    out("a socket with no mode option returns lists", ssl:recv(Default, 0, 3000)),
+    ssl:close(Default),
     {ok, L} = connect("good", [list]),
     ok = ssl:send(L, <<"echo list\n">>),
     out("list mode", ssl:recv(L, 0, 3000)),
@@ -153,6 +186,32 @@ receiving() ->
     out("line packet", ssl:recv(L, 0, 3000)),
     out("getopts", lists:sort(element(2, ssl:getopts(L, [active, packet, mode])))),
     ssl:close(L).
+
+hex(Bin) -> [hex_digit(N) || <<B>> <= Bin, N <- [B bsr 4, B band 15]].
+
+hex_digit(N) when N < 10 -> $0 + N;
+hex_digit(N) -> $a + N - 10.
+
+large_sends_and_framing() ->
+    {ok, S} = connect("good", []),
+    Data = << <<(I rem 251)>> || I <- lists:seq(1, 300000) >>,
+    ok = ssl:send(S, [<<"sum 300000\n">>]),
+    ok = ssl:send(S, Data),
+    Expected = hex(crypto:hash(sha256, Data)),
+    {ok, Digest} = ssl:recv(S, 65, 20000),
+    out("300000 bytes sent in one call arrive whole", Digest =:= list_to_binary([Expected, "\n"])),
+    ok = ssl:send(S, <<"frame2\n">>),
+    ok = ssl:setopts(S, [{packet, 2}]),
+    out("send adds the packet header", ssl:send(S, <<"hello">>)),
+    ok = ssl:setopts(S, [{packet, raw}]),
+    out("the server read one packet", ssl:recv(S, 0, 3000)),
+    ok = ssl:send(S, <<"sendframe2\n">>),
+    ok = ssl:setopts(S, [{packet, 2}]),
+    out("first packet", ssl:recv(S, 0, 3000)),
+    out("second packet", ssl:recv(S, 0, 3000)),
+    ok = ssl:setopts(S, [{packet, 0}]),
+    out("packet 0 is raw", ssl:getopts(S, [packet])),
+    ssl:close(S).
 
 collect(S, Acc) ->
     receive
@@ -180,6 +239,28 @@ active_modes() ->
     ok = ssl:setopts(S, [{active, false}]),
     out("getopts active", ssl:getopts(S, [active])),
     ssl:close(S),
+    {ok, R} = connect("good", [{active, true}]),
+    ok = ssl:send(R, <<"rapid 50\n">>),
+    All = iolist_to_binary(collect(R, [])),
+    out("records sent back to back arrive whole and in order",
+        All =:= iolist_to_binary([["m", integer_to_list(I), "\n"] || I <- lists:seq(1, 50)])),
+    ssl:close(R),
+    {ok, X} = connect("good", [{active, false}, {packet, 2}, {packet_size, 3}]),
+    ok = ssl:send(X, <<"sendframe2\n">>),
+    ok = ssl:setopts(X, [{active, true}]),
+    out("a packet over packet_size is an ssl_error", lists:last(collect(X, [])) =:= ssl_error),
+    ssl:close(X),
+    {ok, Y} = connect("good", [{active, false}]),
+    ok = ssl:send(Y, <<"burst 3\n">>),
+    ok = ssl:setopts(Y, [{active, 1}]),
+    out("active 1 delivers one then passive", collect(Y, [])),
+    ok = ssl:setopts(Y, [{active, 3}]),
+    ok = ssl:setopts(Y, [{active, 2}]),
+    out("a count adds to the count", ssl:getopts(Y, [active])),
+    out("a count past the limit", ssl:setopts(Y, [{active, 32767}])),
+    ok = ssl:setopts(Y, [{active, -5}]),
+    out("a negative count ends the active mode", {ssl:getopts(Y, [active]), collect(Y, [])}),
+    ssl:close(Y),
     {ok, N} = connect("good", [{active, false}]),
     ok = ssl:send(N, <<"burst 3\n">>),
     ok = ssl:setopts(N, [{active, 2}]),
@@ -214,6 +295,14 @@ closing() ->
     out("shutdown write", ssl:shutdown(H, write)),
     out("send after shutdown", element(1, ssl:send(H, <<"x">>))),
     ssl:close(H),
+    {ok, W} = connect("good", []),
+    ok = ssl:send(W, <<"echo tail\n">>),
+    timer:sleep(300),
+    ok = ssl:shutdown(W, write),
+    out("data sent before the shutdown is still read", ssl:recv(W, 0, 3000)),
+    out("then the end", ssl:recv(W, 0, 3000)),
+    out("shutdown read", ssl:shutdown(W, read)),
+    ssl:close(W),
     {ok, A} = connect("good", []),
     ok = ssl:send(A, <<"closeabort\n">>),
     out("peer drops the connection", ssl:recv(A, 0, 3000)),

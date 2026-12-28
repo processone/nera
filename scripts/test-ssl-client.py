@@ -88,7 +88,7 @@ def main():
         def lines(run):
             # BEAM's logger reports each fatal alert on standard output; Nera's
             # runtime prints its reactor statistics on exit.
-            noise = ("reactor stats", "=NOTICE", "TLS client:", "TLS server:")
+            noise = ("reactor stats", "=NOTICE", "TLS client:", "TLS server:", "Description:")
             return [l for l in run.stdout.splitlines() if l.strip() and not l.startswith(noise) and not l.startswith(" ")]
 
         failed = False

@@ -11,7 +11,11 @@
 %%   big N         sends N bytes
 %%   close         answers "bye\n" and closes
 %%   closeabort    closes the TCP socket with no close_notify
-%%   waiteof       answers "eof\n" once the client's close_notify arrives
+%%   waiteof       logs "NAME waiteof-eof" once the client's close_notify arrives
+%%   sum N         reads N bytes and answers their SHA-256 in hex
+%%   rapid N       sends N records "m1\n" .. "mN\n" with no pause
+%%   frame2        reads one {packet, 2} packet and answers "frame:" and its payload
+%%   sendframe2    sends the packet "abc" and the packet "defgh" as {packet, 2}
 main([PortsFile, Dir]) ->
     {ok, _} = application:ensure_all_started(ssl),
     F = fun(Name) -> filename:join(Dir, Name) end,
@@ -86,6 +90,25 @@ command(_, S, [<<"echo">>, Text]) -> ssl:send(S, [Text, "\n"]), continue;
 command(_, S, [<<"burst">>, N]) ->
     lists:foreach(fun(I) -> ssl:send(S, ["m", integer_to_list(I), "\n"]), timer:sleep(100) end,
                   lists:seq(1, binary_to_integer(N))),
+    continue;
+command(_, S, [<<"sum">>, N]) ->
+    {ok, Data} = ssl:recv(S, binary_to_integer(N), 20000),
+    Hex = string:lowercase(binary:encode_hex(crypto:hash(sha256, Data))),
+    ssl:send(S, [Hex, "\n"]), continue;
+command(_, S, [<<"rapid">>, N]) ->
+    lists:foreach(fun(I) -> ssl:send(S, ["m", integer_to_list(I), "\n"]) end,
+                  lists:seq(1, binary_to_integer(N))),
+    continue;
+command(_, S, [<<"frame2">>]) ->
+    ok = ssl:setopts(S, [{packet, 2}]),
+    {ok, Packet} = ssl:recv(S, 0, 5000),
+    ok = ssl:setopts(S, [{packet, 0}]),
+    ssl:send(S, [<<"frame:">>, Packet, "\n"]), continue;
+command(_, S, [<<"sendframe2">>]) ->
+    ok = ssl:setopts(S, [{packet, 2}]),
+    ssl:send(S, <<"abc">>),
+    ssl:send(S, <<"defgh">>),
+    ok = ssl:setopts(S, [{packet, 0}]),
     continue;
 command(_, S, [<<"sni">>]) ->
     {ok, Info} = ssl:connection_information(S, [sni_hostname]),

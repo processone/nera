@@ -24,6 +24,12 @@ options() ->
     {error, {options, {cacertfile, "/nonexistent/ca.pem", {error, enoent}}}} =
         ssl:connect("127.0.0.1", Port, [{cacertfile, "/nonexistent/ca.pem"}], 1000),
     {error, econnrefused} = ssl:connect("127.0.0.1", closed_port(), [{verify, verify_none}], 2000),
+    %% A bad reading option fails the call before any socket is opened, so with
+    %% nothing listening the answer is the option and not econnrefused.
+    {error, {options, {active, bogus}}} =
+        ssl:connect("127.0.0.1", closed_port(), [{verify, verify_none}, {active, bogus}], 2000),
+    {error, {options, {mode, foo}}} =
+        ssl:connect("127.0.0.1", closed_port(), [{verify, verify_none}, {mode, foo}], 2000),
     ok.
 
 %% A listener that accepts connections and closes each at once.
@@ -61,6 +67,8 @@ suites() ->
     "TLS connection is closed" = ssl:format_error(closed),
     "Invalid TLS option: {verify,foo}" = ssl:format_error({options, {verify, foo}}),
     "Unexpected error: timeout" = ssl:format_error(timeout),
+    rejected = try ssl:recv({sslsocket, undefined, self()}, 0, -1) catch error:_ -> rejected end,
+    rejected = try ssl:recv({sslsocket, undefined, self()}, 0, foo) catch error:_ -> rejected end,
     ok.
 
 %% A listener that accepts, runs Behaviour on the connection and goes away.
