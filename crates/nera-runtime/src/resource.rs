@@ -86,7 +86,7 @@ pub(crate) fn owner_by_id(id: u64) -> Option<ResourceOwner> {
 /// `descriptor` points at a reference descriptor.
 pub(crate) unsafe fn owned_id(descriptor: *const u64) -> Option<u64> {
     let kind = ReferenceKind::of_header(descriptor.read())?;
-    matches!(kind, ReferenceKind::Crypto).then(|| descriptor.add(REFERENCE_ID_WORD_INDEX).read())
+    matches!(kind, ReferenceKind::Crypto | ReferenceKind::Tls).then(|| descriptor.add(REFERENCE_ID_WORD_INDEX).read())
 }
 
 /// A live owned resource read from a handle term, kept alive by the returned
@@ -176,7 +176,7 @@ impl<T: ReferenceResource> ResourceRef<T> {
 mod kind_tests {
     use crate::term::{ReferenceKind as K, REFERENCE_FLAGS_SHIFT, REFERENCE_KIND_MASK};
 
-    const KINDS: [K; 5] = [K::Ordinary, K::Atomics, K::Counters, K::Zlib, K::Crypto];
+    const KINDS: [K; 6] = [K::Ordinary, K::Atomics, K::Counters, K::Zlib, K::Crypto, K::Tls];
 
     /// Every kind round-trips through its header and fits the kind field, so
     /// no kind can read as another, with or without flag bits set above it.

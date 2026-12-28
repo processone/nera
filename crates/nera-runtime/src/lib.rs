@@ -84,6 +84,7 @@ pub mod persistent_term;
 pub mod counters;
 pub mod atomics_module;
 pub mod zlib_module;
+mod tls;
 
 pub(crate) mod resource;
 

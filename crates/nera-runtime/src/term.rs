@@ -179,6 +179,7 @@ pub(crate) enum ReferenceKind {
     Counters = 2,
     Zlib = 3,
     Crypto = 4,
+    Tls = 5,
 }
 
 pub(crate) const REFERENCE_KIND_SHIFT: u32 = BOXED_TAG_BITS;
@@ -204,6 +205,7 @@ impl ReferenceKind {
             2 => ReferenceKind::Counters,
             3 => ReferenceKind::Zlib,
             4 => ReferenceKind::Crypto,
+            5 => ReferenceKind::Tls,
             _ => return None,
         })
     }

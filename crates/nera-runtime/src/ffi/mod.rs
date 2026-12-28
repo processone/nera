@@ -68,6 +68,7 @@ mod binary_ops;
 mod asn1_ber;
 mod asn1_ops;
 mod os_cacerts_ops;
+mod tls_ops;
 mod crypto_ops;
 mod crypto_native;
 pub(crate) mod crypto_state;
