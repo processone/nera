@@ -201,6 +201,7 @@ large_sends_and_framing() ->
     {ok, Digest} = ssl:recv(S, 65, 20000),
     out("300000 bytes sent in one call arrive whole", Digest =:= list_to_binary([Expected, "\n"])),
     ok = ssl:send(S, <<"frame2\n">>),
+    {ok, <<"ready\n">>} = ssl:recv(S, 6, 5000),
     ok = ssl:setopts(S, [{packet, 2}]),
     out("send adds the packet header", ssl:send(S, <<"hello">>)),
     ok = ssl:setopts(S, [{packet, raw}]),

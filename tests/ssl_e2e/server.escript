@@ -14,7 +14,7 @@
 %%   waiteof       logs "NAME waiteof-eof" once the client's close_notify arrives
 %%   sum N         reads N bytes and answers their SHA-256 in hex
 %%   rapid N       sends N records "m1\n" .. "mN\n" with no pause
-%%   frame2        reads one {packet, 2} packet and answers "frame:" and its payload
+%%   frame2        answers "ready\n", reads one {packet, 2} packet and answers "frame:" and its payload
 %%   sendframe2    sends the packet "abc" and the packet "defgh" as {packet, 2}
 main([PortsFile, Dir]) ->
     {ok, _} = application:ensure_all_started(ssl),
@@ -79,27 +79,45 @@ lines(Name, S, Acc) ->
 handle(Name, S, Acc) ->
     case binary:split(Acc, <<"\n">>) of
         [Line, Rest] ->
-            case command(Name, S, binary:split(Line, <<" ">>)) of
-                continue -> handle(Name, S, Rest);
-                stop -> ok
+            case binary:split(Line, <<" ">>) of
+                [<<"sum">>, N] -> handle(Name, S, sum(S, binary_to_integer(N), Rest));
+                Parts ->
+                    case command(Name, S, Parts) of
+                        continue -> handle(Name, S, Rest);
+                        stop -> ok
+                    end
             end;
         [_] -> lines(Name, S, Acc)
     end.
+
+%% The client sends the bytes right behind the command line, so some of them
+%% may already be in Rest.
+sum(S, Total, Rest) when byte_size(Rest) >= Total ->
+    <<Data:Total/binary, After/binary>> = Rest,
+    reply_sum(S, Data),
+    After;
+sum(S, Total, Rest) ->
+    {ok, More} = ssl:recv(S, Total - byte_size(Rest), 20000),
+    reply_sum(S, <<Rest/binary, More/binary>>),
+    <<>>.
+
+reply_sum(S, Data) ->
+    Hex = string:lowercase(binary:encode_hex(crypto:hash(sha256, Data))),
+    ssl:send(S, [Hex, "\n"]).
 
 command(_, S, [<<"echo">>, Text]) -> ssl:send(S, [Text, "\n"]), continue;
 command(_, S, [<<"burst">>, N]) ->
     lists:foreach(fun(I) -> ssl:send(S, ["m", integer_to_list(I), "\n"]), timer:sleep(100) end,
                   lists:seq(1, binary_to_integer(N))),
     continue;
-command(_, S, [<<"sum">>, N]) ->
-    {ok, Data} = ssl:recv(S, binary_to_integer(N), 20000),
-    Hex = string:lowercase(binary:encode_hex(crypto:hash(sha256, Data))),
-    ssl:send(S, [Hex, "\n"]), continue;
 command(_, S, [<<"rapid">>, N]) ->
     lists:foreach(fun(I) -> ssl:send(S, ["m", integer_to_list(I), "\n"]) end,
                   lists:seq(1, binary_to_integer(N))),
     continue;
 command(_, S, [<<"frame2">>]) ->
+    %% "ready" tells the client that nothing it sends from now on is in this
+    %% process's line buffer, so the packet is read by the recv below.
+    ok = ssl:send(S, <<"ready\n">>),
     ok = ssl:setopts(S, [{packet, 2}]),
     {ok, Packet} = ssl:recv(S, 0, 5000),
     ok = ssl:setopts(S, [{packet, 0}]),
