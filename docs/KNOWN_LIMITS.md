@@ -37,18 +37,14 @@ See [RELEASE.md](RELEASE.md).
 See [COMPATIBILITY.md](../COMPATIBILITY.md) for each result with its version,
 platform and scope.
 
-- **Cowboy (HTTP server): does not run.** Cowboy 2.20.0 with Ranch 1.8.1 and
-  Cowlib 2.21.0 lowers all 68 modules, but `nera check` still reports about 70
-  OTP functions that Nera does not implement (a count from before the `ssl`
-  client was added, not remeasured):
-  - about 30 needed for plain HTTP: OTP behaviours, sockets and a few small
-    functions;
-  - about 20 optional: static files and tracing;
-  - TLS: the `ssl` server calls, which are still missing; the client is in.
-
-  A native "hello world" server links but never opens a socket. A working
-  plain-HTTP Cowboy service gates the public announcement, not experimental
-  releases. Cowboy with TLS is further out.
+- **Cowboy (HTTP server): scoped plain-HTTP hello tested.** Cowboy 2.23.0,
+  Ranch 2.5.0 and Cowlib 2.24.0 start, serve the tested requests and stop the
+  listener on macOS arm64, matching BEAM. This uses deferred undefined calls;
+  broader HTTP/1.1 behavior, TLS, HTTP/2, full upstream coverage and other
+  platforms remain unverified. See the
+  [scoped result](../COMPATIBILITY.md#cowboy-plain-http-hello--2026-12-28).
+  A working plain-HTTP Cowboy service gates the public announcement, not
+  experimental releases. Cowboy with TLS is further out.
 - **Cowlib:** 2.22.0 builds and runs natively. `nera check` reports no errors
   and the [`examples/cowlib_demo`](../examples/cowlib_demo) project makes 85
   calls across all 25 modules without an exception. Small map literals now
@@ -133,15 +129,24 @@ platform and scope.
   macOS the `public_key` application value `security_program` replaces
   `/usr/bin/security`, which tests use as a stand-in. The CMS, CMP and CRMF ASN.1
   modules are not bundled.
-- **`ssl` (client only):** `connect/2,3,4`, `send/2`, `recv/2,3`, `setopts/2`,
+- **`ssl`:** `connect/2,3,4`, `send/2`, `recv/2,3`, `setopts/2`,
   `getopts/2`, `close/1,2`, `shutdown/2`, `controlling_process/2`, `peername/1`,
   `sockname/1`, `peercert/1`, `negotiated_protocol/1`,
   `connection_information/1,2`, `getstat/1,2`, `versions/0`, `cipher_suites/2,3`,
   `filter_cipher_suites/2`, `str_to_suite/1`, `suite_to_str/1`,
   `suite_to_openssl_str/1`, `format_error/1` and `start/0,1` and `stop/0` run on
-  rustls with aws-lc-rs. `listen/2`, `transport_accept/1,2`, `handshake/1,2,3`,
-  `handshake_continue/2,3` and `handshake_cancel/1` (the server) are not
-  provided. Differences from OTP:
+  rustls with aws-lc-rs. The server adds `listen/2`, `transport_accept/1,2`,
+  `handshake/1,2,3`, `handshake_continue/3` and `handshake_cancel/1`.
+  `handshake_continue/2` is not provided. Differences from OTP:
+  - Server `handshake/2,3` accepts only a socket from `transport_accept`; it
+    cannot upgrade a `gen_tcp` socket. Server `certs_keys`, `sni_fun`,
+    `sni_hosts` and `honor_cipher_order` options are accepted but ignored.
+  - The `{handshake, hello}` extension map reports `sni` and `alpn` only;
+    other OTP ClientHello fields are not exposed. The pause buffers at most
+    256 KiB and rejects a TLS record larger than 18 KiB. `setopts/2` and
+    `getopts/2` are not provided while paused. A listener refuses changes to
+    reading options; an accepted transport rejects `setopts/2` and `getopts/2`
+    with `notsup_on_transport_accept_socket`, as OTP does.
   - Only TLS 1.2 and TLS 1.3 are offered, with the nine ECDHE and TLS 1.3 AEAD
     suites `cipher_suites(all, 'tlsv1.3')` lists. No RSA key exchange, DHE,
     CCM, SRP, PSK or CBC suites; no renegotiation, no session tickets stored
@@ -151,8 +156,9 @@ platform and scope.
     alternative name and the server-auth key usage, a CA certificate cannot be
     the server's own certificate, and the common name is never used for the
     host check. A rule rustls cannot apply is refused, so a connection never
-    succeeds while skipping it: `connect` returns `{error, {options, Option}}`
-    for `verify_fun`, `depth`, `crl_check` (other than `false`), `crl_cache`,
+    succeeds while skipping it: `connect`, `listen` and `handshake` return
+    `{error, {options, Option}}` for `verify_fun`, `depth`, `crl_check` (other
+    than `false`), `crl_cache`,
     `partial_chain`, `cert_policy_opts`, `signature_algs`,
     `signature_algs_cert` and a non-empty `customize_hostname_check`. The standard HTTPS host name rules
     always apply.
