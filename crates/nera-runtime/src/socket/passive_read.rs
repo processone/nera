@@ -527,8 +527,9 @@ fn end_or_error(handle: SocketHandle) -> std::io::Result<usize> {
 }
 
 /// A close that removed the handle before or during the read: a reset that
-/// reached the socket first still wins, as on the reactor's close path.
-fn closed_or_reset(handle: SocketHandle, entry: &SocketEntry, result: IoResult) -> IoResult {
+/// reached the socket first still wins, as on the reactor's close path. Only
+/// the receive that holds the slot may ask: reading the reset clears it.
+pub(crate) fn closed_or_reset(handle: SocketHandle, entry: &SocketEntry, result: IoResult) -> IoResult {
     match result {
         IoResult::Closed if super::get_entry(handle).is_none() => {
             super::pending_peer_reset(entry).map_or(IoResult::Closed, IoResult::Err)
