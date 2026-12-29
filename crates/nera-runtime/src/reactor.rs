@@ -393,8 +393,8 @@ impl IoReactor {
             }
 
             self.expire_waits();
-            // One wake per pass, sized to the processes this pass made
-            // runnable, instead of one unpark per finished receive.
+            // One flush per pass, sized to the processes this pass queued; see
+            // `flush_wakes` for how many workers it unparks.
             self.flush_wakes();
             let timeout = self.pending.values().filter_map(PendingOp::deadline)
                 .map(|deadline| deadline.saturating_duration_since(Instant::now()))
