@@ -182,8 +182,9 @@ from the four Linux pilot gates and does not set a release date.
 
 - **Cowboy over plain HTTP — 4–8 additional engineer-weeks (original estimate).**
   The pinned plain-HTTP hello now starts, handles requests and stops its
-  listener on macOS arm64, compared with BEAM; see the
-  [scoped result](../COMPATIBILITY.md#cowboy-plain-http-hello--2026-12-28).
+  listener on macOS arm64, compared with BEAM; the same program also serves
+  it over HTTPS. See the
+  [scoped result](../COMPATIBILITY.md#cowboy-plain-http-and-https-hello--2026-12-29).
   The remaining qualification includes broader HTTP/1.1 behavior, error and
   shutdown paths, sustained load, and the advertised platforms. The original
   range has not been re-estimated after this first step. Full Cowboy
@@ -195,7 +196,8 @@ from the four Linux pilot gates and does not set a release date.
   historical result; this is not full upstream or cross-platform coverage.
 - **Native TLS — qualification remains.** The client and server implement a
   scoped TLS 1.2/1.3 API. A local Nera/BEAM comparison exercises server socket
-  handoff, client certificates, ALPN and the ClientHello pause; this is not a
+  handoff, client certificates, ALPN and the ClientHello pause, and the pinned
+  Cowboy hello serves HTTPS through Ranch's `ssl` transport; this is not a
   production qualification. The gate still needs handshakes, certificate
   verification, socket ownership, errors and shutdown validated end to end,
   including real applications and supported platforms.

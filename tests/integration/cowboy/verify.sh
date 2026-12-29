@@ -16,10 +16,13 @@ for name in cowboy ranch cowlib; do
     test "$(git -C "$work/deps/$name" rev-parse HEAD)" = "$rev"
 done
 cp -R "$fixture/src" "$fixture/nera.toml" "$work/"
+for name in ca server server_key; do
+    cp "$fixture/../../ssl_fixtures/$name.pem" "$work/"
+done
 cd "$work"
 "$nera" build --src src --deps-dir deps -o cowboy_hello
 printf 'Native executable: %s bytes\n' "$(wc -c < cowboy_hello | tr -d ' ')"
-python3 "$fixture/compare.py" ./cowboy_hello
+python3 "$fixture/compare.py" ca.pem ./cowboy_hello
 
 export ERL_LIBS="$work/deps"
 for name in cowlib ranch cowboy; do
@@ -27,4 +30,4 @@ for name in cowlib ranch cowboy; do
     cp "$work/deps/$name/ebin/$name.app" "$work/beam/"
 done
 erlc -o "$work/beam" src/*.erl
-python3 "$fixture/compare.py" erl +S 4 -noshell -pa "$work/beam" -eval 'hello:start().'
+python3 "$fixture/compare.py" ca.pem erl +S 4 -noshell -pa "$work/beam" -eval 'hello:start().'
