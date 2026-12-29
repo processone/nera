@@ -89,6 +89,8 @@ mod timer;
 mod gen_tcp;
 #[cfg(mio_supported)]
 pub(crate) use gen_tcp::deliver_fragment_for;
+#[cfg(all(test, mio_supported))]
+pub(crate) use gen_tcp::nera_rt_gen_tcp_recv_3;
 mod file_io;
 mod file_ops;
 mod inet_ops;
