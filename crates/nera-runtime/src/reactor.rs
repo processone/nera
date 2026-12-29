@@ -226,9 +226,10 @@ pub struct ReactorHandle {
     /// and the reactor has not yet drained the command channel. Subsequent
     /// `send_command` calls observe the flag and skip the `waker.wake()`
     /// syscall — the pending wake will cause the reactor to drain all
-    /// queued commands in one pass. Cleared by the reactor at the start
-    /// of `drain_commands` (before draining) so any command pushed after
-    /// that point reliably triggers a new wake.
+    /// queued commands in one pass. The reactor keeps it set through its
+    /// active phase and clears it only before blocking in `poll`, then
+    /// rechecks the channel, so a command pushed after that point triggers a
+    /// new wake.
     ///
     /// This is the dispatch-side half of Phase 5 workstream #1 — the
     /// 2026-04-14 park/unpark audit showed ~84% of worker wall time was
@@ -324,9 +325,11 @@ struct IoReactor {
     pending_wakes: usize,
 }
 
-/// Commands one drain takes before the pass moves on to its wake flush. A pass
-/// drains twice, so it handles at most twice this many.
-const MAX_COMMANDS_PER_DRAIN: usize = 256;
+/// Work a pass does before it wakes workers for what it has finished: the
+/// commands handled, and the processes completed, between two flushes. The
+/// pass order stays as it was, so a close queued ahead of a readiness event
+/// or a deadline still decides the result.
+const WAKE_FLUSH_INTERVAL: usize = 256;
 
 impl IoReactor {
     /// Finish a process's I/O. The wake for it waits for `flush_wakes` at the
@@ -336,7 +339,17 @@ impl IoReactor {
     /// measurement.
     fn complete(&mut self, pid: ProcessId, result: IoResult) {
         if complete_io(pid, result) {
-            self.pending_wakes += 1;
+            self.note_queued();
+        }
+    }
+
+    /// Count a queued process. A long run of completions, such as an accept
+    /// backlog served in one call, wakes workers every `WAKE_FLUSH_INTERVAL`
+    /// instead of at the end of the run.
+    fn note_queued(&mut self) {
+        self.pending_wakes += 1;
+        if self.pending_wakes >= WAKE_FLUSH_INTERVAL {
+            self.flush_wakes();
         }
     }
 
@@ -391,6 +404,9 @@ impl IoReactor {
                 let broken = event.is_error() || event.is_write_closed() || event.is_read_closed();
                 self.handle_event_dir(event.token(), event.is_readable() || broken, event.is_writable() || broken);
             }
+            // Edge-triggered readiness is consumed once: a pass that restarts
+            // without polling must not handle this batch again.
+            events.clear();
             self.drain_commands();
             if self.shutdown.load(Ordering::SeqCst) {
                 return;
@@ -400,24 +416,15 @@ impl IoReactor {
             // One flush per pass, sized to the processes this pass queued; see
             // `flush_wakes` for how many workers it unparks.
             self.flush_wakes();
-            // Commands left by the bounded drains: the wakes are out, so poll
-            // without blocking and take the next slice of them.
-            let backlog = !self.cmd_rx.is_empty();
-            let timeout = if backlog {
-                Duration::ZERO
-            } else {
-                self.pending.values().filter_map(PendingOp::deadline)
-                    .map(|deadline| deadline.saturating_duration_since(Instant::now()))
-                    .fold(Duration::from_millis(100), Duration::min)
-            };
+            let timeout = self.pending.values().filter_map(PendingOp::deadline)
+                .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+                .fold(Duration::from_millis(100), Duration::min);
 
             // About to block: publish wake_pending=false so the next worker
             // push triggers a fresh wake. Re-check the channel for racers
             // that pushed between our try_recv and the store.
-            if !backlog {
-                self.wake_pending.store(false, Ordering::SeqCst);
-            }
-            if !backlog && !self.cmd_rx.is_empty() {
+            self.wake_pending.store(false, Ordering::SeqCst);
+            if !self.cmd_rx.is_empty() {
                 // A worker pushed after our last try_recv but before our
                 // clear, and saw wake_pending=true so skipped its wake.
                 // Reclaim the flag and drain another round.
@@ -471,18 +478,23 @@ impl IoReactor {
     /// `poll.poll` blocks. This maximises the coalescing window so
     /// concurrent worker `send_command` calls all ride on a single wake.
     ///
-    /// Takes at most `MAX_COMMANDS_PER_DRAIN` commands, so a sustained command
-    /// stream cannot hold the pass's wake flush back; the loop polls again
-    /// without blocking when commands remain.
+    /// Drains until the channel is empty, waking workers for the processes
+    /// finished so far before every `WAKE_FLUSH_INTERVAL`th command.
     fn drain_commands(&mut self) {
         self.drain_commands_with(|_| {});
     }
 
     // The observation point lets tests freeze the actual processing handoff.
     // Production supplies a zero-capture no-op observer.
-    fn drain_commands_with(&mut self, mut before_handle: impl FnMut(&Self)) {
-        for _ in 0..MAX_COMMANDS_PER_DRAIN {
-            let Ok(QueuedCommand { command: cmd, _registration }) = self.cmd_rx.try_recv() else { return };
+    fn drain_commands_with(&mut self, mut before_handle: impl FnMut(&mut Self)) {
+        let mut handled = 0usize;
+        while let Ok(QueuedCommand { command: cmd, _registration }) = self.cmd_rx.try_recv() {
+            if handled % WAKE_FLUSH_INTERVAL == 0 {
+                // Processes finished by the commands before this slice do not
+                // wait for the rest of a backlog.
+                self.flush_wakes();
+            }
+            handled += 1;
             // The guard survives dequeue and every handler, including an
             // early return or unwind. Drop only after the live state is set.
             before_handle(self);
@@ -1252,6 +1264,7 @@ pub(crate) fn run_pass_finishing_receive(pid: ProcessId) {
         if polls == 1 {
             poll.poll(events, Some(timeout))
         } else {
+            assert!(events.is_empty(), "the handled readiness batch must not stay for the next pass");
             stop.store(true, Ordering::SeqCst);
             Ok(())
         }
@@ -1300,27 +1313,38 @@ mod tests {
         (handle, reactor)
     }
 
-    /// A command backlog is taken in slices: each pass handles a bounded number
-    /// and polls without blocking while commands remain, so the pass's wake
-    /// flush is never held behind the whole backlog.
+    /// Processes finished while a command backlog is taken are woken every
+    /// slice, not once after the whole backlog.
     #[test]
-    fn command_backlog_is_taken_in_bounded_passes_with_nonblocking_polls() {
+    fn wakes_go_out_every_slice_of_a_command_backlog() {
+        if isolate_active_registration("wakes_go_out_every_slice_of_a_command_backlog") {
+            return;
+        }
         let (handle, mut reactor) = active_registration_fixture();
-        let queued = 2 * MAX_COMMANDS_PER_DRAIN + 88;
+        let queued = 2 * WAKE_FLUSH_INTERVAL + 88;
         for n in 0..queued {
             handle.send_command(ReactorCommand::CancelForPid { pid: ProcessId::new(n as u64 + 1) });
         }
-        let remaining = reactor.cmd_rx.clone();
-        let stop = Arc::clone(&reactor.shutdown);
-        let mut polls: Vec<(Duration, usize)> = Vec::new();
-        reactor.run_with_poll(|_, _, timeout| {
-            polls.push((timeout, remaining.len()));
-            if polls.len() == 3 { stop.store(true, Ordering::SeqCst); }
-            Ok(())
+        // Each command finishes one process, as a completed receive would.
+        let mut waiting_before: Vec<usize> = Vec::new();
+        reactor.drain_commands_with(|r| {
+            waiting_before.push(r.pending_wakes);
+            r.pending_wakes += 1;
         });
-        assert_eq!(polls[0], (Duration::ZERO, 88), "first pass takes two slices, then polls without blocking");
-        assert_eq!(polls[1].1, 0, "second pass takes the rest");
-        assert!(polls[1].0 > Duration::ZERO, "the poll blocks once no commands remain");
+        let expected: Vec<usize> = (0..queued).map(|n| n % WAKE_FLUSH_INTERVAL).collect();
+        assert_eq!(waiting_before, expected);
+    }
+
+    #[test]
+    fn a_run_of_completions_wakes_workers_every_interval() {
+        if isolate_active_registration("a_run_of_completions_wakes_workers_every_interval") {
+            return;
+        }
+        let (_handle, mut reactor) = active_registration_fixture();
+        for _ in 0..WAKE_FLUSH_INTERVAL - 1 { reactor.note_queued(); }
+        assert_eq!(reactor.pending_wakes, WAKE_FLUSH_INTERVAL - 1);
+        reactor.note_queued();
+        assert_eq!(reactor.pending_wakes, 0, "the interval's last completion flushes");
     }
 
     #[test]
