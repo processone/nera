@@ -1,4 +1,4 @@
-%% OTP's ssl client API over the rustls connection core behind ssl:nera_native/2.
+%% OTP's ssl API over the rustls connection core behind ssl:nera_native/2.
 %%
 %% The core only turns bytes into bytes. Everything that touches a socket is
 %% here, written once over gen_tcp and inet, so the Unix reactor and Windows
@@ -580,7 +580,7 @@ pem_certs(File) ->
         {error, Reason} -> {error, {options, {cacertfile, File, {error, Reason}}}}
     end.
 
-%% The client identity: certfile and keyfile, or cert and key.
+%% The certificate chain and key: certfile and keyfile, or cert and key.
 identity(Ssl) ->
     case {proplists:get_value(certfile, Ssl), proplists:get_value(cert, Ssl)} of
         {undefined, undefined} -> {ok, [], 0, <<>>};
