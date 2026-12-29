@@ -2584,9 +2584,9 @@ mod tests {
         let (peer, _) = listener.accept().unwrap();
         let mut proc = entry.lock_for_runtime();
         let pid = proc.id;
-        crate::socket::passive_read::hold(&mut proc.otp, socket, crate::socket::passive_read::Receive {
-            pid, kind: crate::socket::tcp::ReceiveKind::Available, bytes: Vec::new(), deadline: None,
-        });
+        crate::socket::passive_read::hold(&mut proc.otp, socket, crate::socket::passive_read::Receive::new(
+            pid, crate::socket::tcp::ReceiveKind::Available, Vec::new(), None,
+        ));
         peer
     }
 

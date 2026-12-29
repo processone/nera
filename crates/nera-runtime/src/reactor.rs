@@ -1449,9 +1449,9 @@ pub(crate) fn drain_backlog_finishing_receive(pid: ProcessId, observe: impl FnOn
 /// nothing.
 #[cfg(test)]
 fn park_signalled_receive(fixture: &mut LoopbackReceive, pid: ProcessId, process: &Arc<crate::process::ProcessEntry>) -> Token {
-    crate::socket::passive_read::hold(&mut process.lock_for_runtime().otp, fixture.stream, crate::socket::passive_read::Receive {
-        pid, kind: ReceiveKind::Available, bytes: Vec::new(), deadline: None,
-    });
+    crate::socket::passive_read::hold(&mut process.lock_for_runtime().otp, fixture.stream, crate::socket::passive_read::Receive::new(
+        pid, ReceiveKind::Available, Vec::new(), None,
+    ));
     let token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
     fixture.reactor.register_pending(token, PendingOp::RecvNotify {
         pid, stream_handle: fixture.stream, deadline: None, process: Arc::clone(process),
@@ -1501,9 +1501,9 @@ pub(crate) fn run_pass_signalling_receive(
 pub(crate) fn run_pass_expiring_receive(pid: ProcessId, process: &Arc<crate::process::ProcessEntry>, ran: impl FnOnce()) {
     let mut fixture = LoopbackReceive::new();
     let deadline = Some(Instant::now());
-    crate::socket::passive_read::hold(&mut process.lock_for_runtime().otp, fixture.stream, crate::socket::passive_read::Receive {
-        pid, kind: ReceiveKind::Exact(4), bytes: b"ab".to_vec(), deadline,
-    });
+    crate::socket::passive_read::hold(&mut process.lock_for_runtime().otp, fixture.stream, crate::socket::passive_read::Receive::new(
+        pid, ReceiveKind::Exact(4), b"ab".to_vec(), deadline,
+    ));
     let token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
     fixture.reactor.register_pending(token, PendingOp::RecvNotify {
         pid, stream_handle: fixture.stream, deadline, process: Arc::clone(process),
@@ -1773,9 +1773,9 @@ mod tests {
     /// readiness only, as `gen_tcp:recv` does.
     fn park_receive(reactor: &mut IoReactor, socket: crate::socket::SocketHandle, process: &Arc<crate::process::ProcessEntry>,
         kind: ReceiveKind, prefix: &[u8], deadline: Option<Instant>) -> Token {
-        crate::socket::passive_read::hold(&mut process.lock_for_runtime().otp, socket, crate::socket::passive_read::Receive {
-            pid: ProcessId::new(9), kind, bytes: prefix.to_vec(), deadline,
-        });
+        crate::socket::passive_read::hold(&mut process.lock_for_runtime().otp, socket, crate::socket::passive_read::Receive::new(
+            ProcessId::new(9), kind, prefix.to_vec(), deadline,
+        ));
         let token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
         reactor.register_pending(token, PendingOp::RecvNotify {
             pid: ProcessId::new(9), stream_handle: socket, deadline, process: Arc::clone(process),
@@ -1994,7 +1994,7 @@ mod tests {
         let Some((mut reactor, socket, _peer, process)) = notify_pair("a_receive_parked_on_buffered_bytes_keeps_the_count_waiting") else { return };
         crate::socket::restore_recv_buffer(socket, b"kept");
         let mut otp = crate::process::OtpProcessState::default();
-        let receive = crate::socket::passive_read::Receive { pid: ProcessId::new(9), kind: ReceiveKind::Available, bytes: Vec::new(), deadline: None };
+        let receive = crate::socket::passive_read::Receive::new(ProcessId::new(9), ReceiveKind::Available, Vec::new(), None);
         crate::socket::passive_read::start(&process, &mut otp, socket, crate::socket::get_entry(socket).unwrap(), receive).unwrap();
         assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY);
         count_three(socket);
