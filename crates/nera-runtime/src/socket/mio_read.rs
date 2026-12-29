@@ -26,6 +26,12 @@ pub(crate) enum Delivery {
     Ended,
 }
 
+enum Turn {
+    Passive,
+    Held,
+    Read(super::active_read::Outcome),
+}
+
 pub(crate) struct Settled {
     pub delivery: Delivery,
     /// The socket is still in an active mode and its readiness stays armed.
@@ -55,7 +61,12 @@ pub(crate) fn read_active(
     };
     let outcome = super::with_entry_opts(handle, |opts| {
         if opts.active == super::ActiveMode::Passive {
-            return None;
+            return Turn::Passive;
+        }
+        // A parked passive receive gets the bytes first. The count reads once
+        // the receive gives its registration back.
+        if opts.active == super::ActiveMode::Counted && opts.receive.is_some() {
+            return Turn::Held;
         }
         let style = ReadPolicy {
             lines: LineLimit::Unbounded,
@@ -63,7 +74,7 @@ pub(crate) fn read_active(
             inline,
             stop_on_partial: inline && opts.active != super::ActiveMode::Counted,
         };
-        Some(read_step(
+        Turn::Read(read_step(
             opts,
             cap,
             style,
@@ -80,8 +91,11 @@ pub(crate) fn read_active(
     });
     match outcome {
         None => Settled { delivery: Delivery::Unavailable, active: false },
-        Some(None) => Settled { delivery: Delivery::Pending, active: false },
-        Some(Some(outcome)) => {
+        Some(Turn::Passive) => Settled { delivery: Delivery::Pending, active: false },
+        // `setopts` still sends the count's registration, which waits for the
+        // receive; a worker turn leaves it to the receive's end.
+        Some(Turn::Held) => Settled { delivery: Delivery::Pending, active: inline },
+        Some(Turn::Read(outcome)) => {
             let delivery = if outcome.ended {
                 Delivery::Ended
             } else if outcome.sent > 0 {

@@ -252,12 +252,11 @@ pub(crate) fn complete_io(pid: ProcessId, result: IoResult) -> bool {
         if proc.status() == ProcessStatus::Exited {
             return false;
         }
-        // A close the reactor answers ends a parked passive receive here; the
-        // worker must not read for it again.
+        // A close or a timeout the reactor answers ends a parked passive
+        // receive here, in the socket's slot too; the worker must not read for
+        // it again.
         #[cfg(mio_supported)]
-        if let Some(parked) = proc.otp.parked_recv.take() {
-            crate::socket::passive_read::finish(&parked);
-        }
+        crate::socket::passive_read::release(proc.otp.parked_recv.take(), pid);
         // Convert IoResult → ErlTerm on the process heap
         let term = io_result_to_term(&mut proc.heap, result);
         proc.context.result = term.0;

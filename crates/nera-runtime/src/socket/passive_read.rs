@@ -1,47 +1,85 @@
 //! The worker-side passive TCP read.
 //!
 //! A passive `gen_tcp:recv` whose first nonblocking read finds nothing parks
-//! here: the receive's state stays on the process, and the reactor is asked
-//! only to report readiness or the deadline. It signals through
-//! `ProcessEntry::io_ready` and queues the process; the worker that resumes it
-//! does the read on its own thread, into the process heap, with no process
-//! lock or copy on the reactor thread.
+//! its receive in the socket's receive slot (`SocketOpts::receive`), and the
+//! reactor is asked only to report readiness or the deadline. The slot is the
+//! receive's one owner until its answer, and each step changes it under the
+//! socket's option lock: the worker the reactor wakes takes the receive out
+//! and reads on its own thread, into the process heap, with no process lock
+//! or copy on the reactor thread; the reactor decides an expiry from it; the
+//! exit path empties it. The process keeps only which socket holds it.
 //!
 //! Wake order. Reactor: store the flag (SeqCst), then CAS IO_WAIT -> READY
 //! (SeqCst). Worker: publish IO_WAIT, fence SeqCst, load the flag and wake
 //! itself if it is set. Only one CAS out of IO_WAIT succeeds, so the process
 //! is queued and counted once.
 //!
-//! Read registration. From its first park until it ends, the receive holds
-//! the socket's read registration (`SocketOpts::passive_reader`), so a count
-//! armed by `{active, N}` meanwhile waits and never takes the bytes first, as
-//! it waits for a receive the reactor reads. Whoever ends the receive, the
-//! worker, a close the reactor answers or the exit path, releases it and
-//! gives a waiting count its registration.
+//! Read registration. While the slot holds a receive, also while its worker
+//! reads, a count armed by `{active, N}` neither registers nor reads: the
+//! receive gets the bytes first, as it does when the reactor reads. Whoever
+//! empties the slot gives a waiting count its registration back.
+//!
+//! Expiry. Bytes already waiting at the deadline, in the descriptor or the
+//! socket's own buffer, make the receive ready, and its worker reads them as
+//! data at the deadline. Otherwise the receive leaves the slot with its prefix
+//! back in the socket's buffer, and the answer is the timeout: data or a close
+//! that comes later does not change it.
 
 use super::active_read::MAX_READS;
 use super::tcp::{ReadPath, ReceiveKind};
-use super::{SocketEntry, SocketHandle};
+use super::{SocketEntry, SocketHandle, SocketOpts};
 use crate::process::{IoResult, OtpProcessState, ProcessEntry, ProcessId};
 use crate::socket::ActiveMode;
+use std::io::ErrorKind;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
 /// The socket is readable, or broke.
 pub(crate) const READY: u8 = 1;
-/// The reactor expired the receive's deadline. The answer is the timeout: the
-/// worker does not read again, as the reactor's own expiry does not.
-pub(crate) const EXPIRED: u8 = 2;
 
-/// A receive waiting for readiness. `entry` keeps the socket's descriptor and
-/// pending error readable after a close removes the handle.
+/// A parked receive: the process waiting and what it has read so far.
 #[derive(Clone)]
-pub(crate) struct ParkedReceive {
-    pub handle: SocketHandle,
+pub(crate) struct Receive {
+    pub pid: ProcessId,
     pub kind: ReceiveKind,
     pub bytes: Vec<u8>,
     pub deadline: Option<Instant>,
+}
+
+impl std::fmt::Debug for Receive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Receive")
+            .field("pid", &self.pid)
+            .field("prefix", &self.bytes.len())
+            .field("deadline", &self.deadline)
+            .finish()
+    }
+}
+
+/// What a socket's receive slot holds.
+#[derive(Clone, Debug)]
+pub(crate) enum Slot {
+    /// Waiting for readiness or the deadline.
+    Parked(Receive),
+    /// Taken by its process's worker, which reads without the option lock.
+    Reading(ProcessId),
+}
+
+impl Slot {
+    fn owner(&self) -> ProcessId {
+        match self {
+            Slot::Parked(receive) => receive.pid,
+            Slot::Reading(pid) => *pid,
+        }
+    }
+}
+
+/// The process's side of a parked receive. `entry` keeps the socket's slot,
+/// descriptor and pending error reachable after a close removes the handle.
+#[derive(Clone)]
+pub(crate) struct ParkedReceive {
+    pub handle: SocketHandle,
     pub entry: Arc<SocketEntry>,
 }
 
@@ -49,8 +87,6 @@ impl std::fmt::Debug for ParkedReceive {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ParkedReceive")
             .field("handle", &self.handle)
-            .field("prefix", &self.bytes.len())
-            .field("deadline", &self.deadline)
             .finish()
     }
 }
@@ -66,39 +102,51 @@ pub(crate) enum Progress {
     Yield,
 }
 
-/// The first park of a receive whose first read found nothing: take the
-/// socket's read registration, then park.
+/// The first park of a receive whose first read found nothing. Another
+/// receive in the slot keeps it: the new one is handed back, to wait on the
+/// reactor's own read as before.
 pub(crate) fn start(
     process: &Arc<ProcessEntry>,
     otp: &mut OtpProcessState,
-    pid: ProcessId,
-    parked: ParkedReceive,
-) {
-    parked.entry.opts.lock().passive_reader = true;
-    park(process, otp, pid, parked, false);
+    handle: SocketHandle,
+    entry: Arc<SocketEntry>,
+    receive: Receive,
+) -> Result<(), Receive> {
+    let (pid, deadline) = (receive.pid, receive.deadline);
+    let ready = {
+        let mut opts = entry.opts.lock();
+        if opts.receive.is_some() {
+            return Err(receive);
+        }
+        park(&mut opts, receive, false)
+    };
+    otp.parked_recv = Some(ParkedReceive { handle, entry });
+    wait(process, pid, handle, deadline, ready);
+    Ok(())
 }
 
-/// Park a receive: reset the flag, keep the state on the process and register
-/// for a readiness signal, or, when `ready`, make the process ready at once.
-fn park(
+/// Put the receive in the slot. Returns whether the process is ready at once.
+fn park(opts: &mut SocketOpts, receive: Receive, more: bool) -> bool {
+    opts.receive = Some(Slot::Parked(receive));
+    // Bytes a receive handed back (the rest of a rejected line, say) wait in
+    // the socket's own buffer, where no readiness edge will report them.
+    more || !opts.recv_buffer.lock().is_empty()
+}
+
+/// Reset the flag and register for a readiness signal or, when `ready`, make
+/// the process ready at once: the worker sees the flag after it publishes
+/// IO_WAIT and resumes the read.
+fn wait(
     process: &Arc<ProcessEntry>,
-    otp: &mut OtpProcessState,
     pid: ProcessId,
-    parked: ParkedReceive,
+    handle: SocketHandle,
+    deadline: Option<Instant>,
     ready: bool,
 ) {
-    let handle = parked.handle;
-    let deadline = parked.deadline;
-    // Bytes a receive handed back (the rest of a rejected line, say) wait in
-    // the socket's own buffer, where no readiness edge will report them. The
-    // process is ready at once instead: the worker sees the flag after it
-    // publishes IO_WAIT and resumes the read.
-    let ready = ready || !parked.entry.opts.lock().recv_buffer.lock().is_empty();
     // The command channel orders this store before the reactor's signal.
     process
         .io_ready
         .store(if ready { READY } else { 0 }, Ordering::Relaxed);
-    otp.parked_recv = Some(parked);
     if ready {
         return;
     }
@@ -112,11 +160,10 @@ fn park(
     }
 }
 
-/// The worker's read after a signal. Data, end of stream and errors map as
-/// the reactor's own read maps them; a handle removed by a close reads as
-/// closed there too.
-pub(crate) fn read_parked(parked: &mut ParkedReceive) -> Progress {
-    let handle = parked.handle;
+/// The worker's read of a receive it took from the slot. Data, end of stream
+/// and errors map as the reactor's own read maps them; a handle removed by a
+/// close reads as closed there too.
+pub(crate) fn read(handle: SocketHandle, entry: &SocketEntry, receive: &mut Receive) -> Progress {
     let mut reads = 0;
     // A large exact receive fed as fast as it is read would otherwise hold
     // this worker, as the active read's bound prevents. At the bound the
@@ -124,14 +171,14 @@ pub(crate) fn read_parked(parked: &mut ParkedReceive) -> Progress {
     // and end-of-stream answers to the shared receive.
     let result = super::tcp::receive(
         handle,
-        parked.kind,
-        &mut parked.bytes,
-        parked.deadline,
+        receive.kind,
+        &mut receive.bytes,
+        receive.deadline,
         false,
         ReadPath::Resumed,
         |chunk, packet| {
             if reads == MAX_READS {
-                return Err(std::io::ErrorKind::WouldBlock.into());
+                return Err(ErrorKind::WouldBlock.into());
             }
             reads += 1;
             super::recv_into_with_packet(handle, chunk, packet)
@@ -139,11 +186,12 @@ pub(crate) fn read_parked(parked: &mut ParkedReceive) -> Progress {
     );
     match result {
         Some(result) => Progress::Done(closed_or_reset(
-            parked,
+            handle,
+            entry,
             super::report_local_close(handle, result),
         )),
-        None if super::tcp::deadline_reached(parked.deadline) => {
-            Progress::Done(super::tcp::timed_out(handle, &parked.bytes))
+        None if super::tcp::deadline_reached(receive.deadline) => {
+            Progress::Done(super::tcp::timed_out(handle, &receive.bytes))
         }
         None if reads == MAX_READS => Progress::Yield,
         None => Progress::Wait,
@@ -152,31 +200,12 @@ pub(crate) fn read_parked(parked: &mut ParkedReceive) -> Progress {
 
 /// A close that removed the handle before or during the read: a reset that
 /// reached the socket first still wins, as on the reactor's close path.
-fn closed_or_reset(parked: &ParkedReceive, result: IoResult) -> IoResult {
+fn closed_or_reset(handle: SocketHandle, entry: &SocketEntry, result: IoResult) -> IoResult {
     match result {
-        IoResult::Closed if super::get_entry(parked.handle).is_none() => {
-            super::pending_peer_reset(&parked.entry).map_or(IoResult::Closed, IoResult::Err)
+        IoResult::Closed if super::get_entry(handle).is_none() => {
+            super::pending_peer_reset(entry).map_or(IoResult::Closed, IoResult::Err)
         }
         result => result,
-    }
-}
-
-/// End the receive's hold on the socket's read registration. Returns whether
-/// a count waits for it.
-pub(crate) fn release(parked: &ParkedReceive) -> bool {
-    let mut opts = parked.entry.opts.lock();
-    opts.passive_reader = false;
-    opts.active == ActiveMode::Counted
-}
-
-/// Release the registration and give it to a waiting count.
-pub(crate) fn finish(parked: &ParkedReceive) {
-    if release(parked) {
-        if let Some(reactor) = crate::reactor::global_reactor() {
-            reactor.send_command(crate::reactor::ReactorCommand::ResumeActive {
-                handle: parked.handle,
-            });
-        }
     }
 }
 
@@ -186,38 +215,159 @@ pub(crate) fn resume(
     process: &Arc<ProcessEntry>,
     otp: &mut OtpProcessState,
     pid: ProcessId,
-    flag: u8,
 ) -> Option<IoResult> {
-    let mut parked = otp.parked_recv.take()?;
-    let progress = if flag == EXPIRED {
-        Progress::Done(super::tcp::timed_out(parked.handle, &parked.bytes))
-    } else {
-        read_parked(&mut parked)
+    let parked = otp.parked_recv.as_ref()?;
+    let (handle, entry) = (parked.handle, Arc::clone(&parked.entry));
+    let mut receive = {
+        let mut opts = entry.opts.lock();
+        match opts.receive.take() {
+            Some(Slot::Parked(receive)) if receive.pid == pid => {
+                opts.receive = Some(Slot::Reading(pid));
+                receive
+            }
+            // The reactor answered the receive; its result is on the way.
+            other => {
+                opts.receive = other;
+                return None;
+            }
+        }
     };
-    match progress {
+    #[cfg(test)]
+    DURING_READ.with(|hook| {
+        if let Some(hook) = hook.take() {
+            hook(handle)
+        }
+    });
+    let progress = read(handle, &entry, &mut receive);
+    let deadline = receive.deadline;
+    let mut opts = entry.opts.lock();
+    let ready = match progress {
         Progress::Done(result) => {
-            finish(&parked);
-            Some(result)
+            opts.receive = None;
+            let counted = opts.active == ActiveMode::Counted;
+            drop(opts);
+            otp.parked_recv = None;
+            if counted {
+                give_back(handle);
+            }
+            return Some(result);
         }
-        Progress::Wait => {
-            park(process, otp, pid, parked, false);
-            None
+        Progress::Wait => park(&mut opts, receive, false),
+        Progress::Yield => park(&mut opts, receive, true),
+    };
+    drop(opts);
+    wait(process, pid, handle, deadline, ready);
+    None
+}
+
+// Runs once in `resume` after the worker took the receive and before it
+// reads, so a test can act while the slot says `Reading`.
+#[cfg(test)]
+thread_local! {
+    static DURING_READ: std::cell::Cell<Option<fn(SocketHandle)>> = const { std::cell::Cell::new(None) };
+}
+
+/// What the reactor's expiry of a parked receive decided.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Expiry {
+    /// Bytes, end of stream or an error wait: signal, and the worker reads
+    /// them as at the deadline.
+    Ready,
+    /// The answer is the timeout. The prefix is back in the socket's buffer.
+    TimedOut,
+    /// The slot holds no receive of this process: nothing to answer.
+    Gone,
+}
+
+/// Decide a parked receive whose deadline passed. Runs on the reactor thread.
+pub(crate) fn expire(handle: SocketHandle, pid: ProcessId) -> Expiry {
+    // A close removed the handle and its deregistration has not reached the
+    // reactor yet: the expiry answers first, as for a receive it reads.
+    let Some(entry) = super::get_entry(handle) else {
+        return Expiry::TimedOut;
+    };
+    let mut opts = entry.opts.lock();
+    let receive = match opts.receive.take() {
+        Some(Slot::Parked(receive)) if receive.pid == pid => receive,
+        other => {
+            opts.receive = other;
+            return Expiry::Gone;
         }
-        Progress::Yield => {
-            park(process, otp, pid, parked, true);
-            None
+    };
+    if !opts.recv_buffer.lock().is_empty() || readable(&entry) {
+        opts.receive = Some(Slot::Parked(receive));
+        return Expiry::Ready;
+    }
+    super::push_front_recv_buffer(&opts, &receive.bytes);
+    Expiry::TimedOut
+}
+
+/// Whether the descriptor has bytes, end of stream or an error to read. A
+/// registration made in this reactor pass has not been polled yet.
+fn readable(entry: &SocketEntry) -> bool {
+    let super::Socket::Stream(stream) = &entry.socket else {
+        return false;
+    };
+    loop {
+        match stream.peek(&mut [0; 1]) {
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => return error.kind() != ErrorKind::WouldBlock,
+            Ok(_) => return true,
         }
     }
 }
 
-/// Exit path: a killed line reader leaves its prefix for the next reader, and
-/// the registration goes to a waiting count.
-pub(crate) fn abandon(parked: Option<ParkedReceive>) {
+/// The reactor answered the receive, a close say: empty the slot if the
+/// receive still holds it.
+pub(crate) fn release(parked: Option<ParkedReceive>, pid: ProcessId) {
+    end(parked, pid, |_, _| {});
+}
+
+/// Exit path: a killed line reader leaves its prefix for the next reader, as
+/// the reactor's cancel does; an exact reader's prefix goes with it.
+pub(crate) fn abandon(parked: Option<ParkedReceive>, pid: ProcessId) {
+    end(parked, pid, |opts, receive| {
+        if receive.kind == ReceiveKind::Line {
+            super::push_front_recv_buffer(opts, &receive.bytes);
+        }
+    });
+}
+
+fn end(parked: Option<ParkedReceive>, pid: ProcessId, leave: impl FnOnce(&SocketOpts, Receive)) {
     let Some(parked) = parked else { return };
-    if parked.kind == ReceiveKind::Line {
-        super::restore_recv_buffer(parked.handle, &parked.bytes);
+    let mut opts = parked.entry.opts.lock();
+    let counted = match opts.receive.take() {
+        Some(slot) if slot.owner() == pid => {
+            if let Slot::Parked(receive) = slot {
+                leave(&opts, receive);
+            }
+            opts.active == ActiveMode::Counted
+        }
+        other => {
+            opts.receive = other;
+            false
+        }
+    };
+    drop(opts);
+    if counted {
+        give_back(parked.handle);
     }
-    finish(&parked);
+}
+
+/// Give a count that waited for the receive its registration.
+fn give_back(handle: SocketHandle) {
+    if let Some(reactor) = crate::reactor::global_reactor() {
+        reactor.send_command(crate::reactor::ReactorCommand::ResumeActive { handle });
+    }
+}
+
+/// Test support: put a receive in the slot as `start` does, without the
+/// readiness registration, which the caller makes.
+#[cfg(test)]
+pub(crate) fn hold(otp: &mut OtpProcessState, handle: SocketHandle, receive: Receive) {
+    let entry = super::get_entry(handle).expect("a live socket");
+    entry.opts.lock().receive = Some(Slot::Parked(receive));
+    otp.parked_recv = Some(ParkedReceive { handle, entry });
 }
 
 #[cfg(test)]
@@ -225,6 +375,8 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::time::Duration;
+
+    const PID: ProcessId = ProcessId::new(7);
 
     fn pair(test: &str) -> Option<(SocketHandle, std::net::TcpStream)> {
         if super::super::isolate_socket_test(test) {
@@ -248,19 +400,21 @@ mod tests {
         (ReceiveKind::Line, b"par"),
     ];
 
-    fn parked(
-        handle: SocketHandle,
-        kind: ReceiveKind,
-        bytes: &[u8],
-        deadline: Option<Instant>,
-    ) -> ParkedReceive {
-        ParkedReceive {
-            handle,
+    fn receive(kind: ReceiveKind, bytes: &[u8], deadline: Option<Instant>) -> Receive {
+        Receive {
+            pid: PID,
             kind,
             bytes: bytes.to_vec(),
             deadline,
-            entry: super::super::get_entry(handle).unwrap(),
         }
+    }
+
+    fn entry(handle: SocketHandle) -> Arc<SocketEntry> {
+        super::super::get_entry(handle).unwrap()
+    }
+
+    fn read_now(handle: SocketHandle, receive: &mut Receive) -> Progress {
+        read(handle, &entry(handle), receive)
     }
 
     fn settle() {
@@ -270,6 +424,10 @@ mod tests {
     fn drain_buffer(handle: SocketHandle) -> Vec<u8> {
         super::super::with_entry_opts(handle, |opts| opts.recv_buffer.lock().drain(..).collect())
             .unwrap()
+    }
+
+    fn slot(handle: SocketHandle) -> Option<Slot> {
+        super::super::with_entry_opts(handle, |opts| opts.receive.clone()).unwrap()
     }
 
     fn is_wait(progress: Progress) -> bool {
@@ -304,10 +462,17 @@ mod tests {
     }
 
     fn process() -> (Arc<ProcessEntry>, OtpProcessState) {
-        let process = Arc::new(ProcessEntry::new(crate::process::Process::new(
-            ProcessId::new(7),
-        )));
+        let process = Arc::new(ProcessEntry::new(crate::process::Process::new(PID)));
         (process, OtpProcessState::default())
+    }
+
+    fn start_on(
+        process: &Arc<ProcessEntry>,
+        otp: &mut OtpProcessState,
+        handle: SocketHandle,
+        receive: Receive,
+    ) {
+        start(process, otp, handle, entry(handle), receive).unwrap();
     }
 
     #[test]
@@ -317,21 +482,21 @@ mod tests {
         else {
             return;
         };
-        let mut receive = parked(socket, ReceiveKind::Exact(6), b"", None);
+        let mut parked = receive(ReceiveKind::Exact(6), b"", None);
         assert!(
-            is_wait(read_parked(&mut receive)),
+            is_wait(read_now(socket, &mut parked)),
             "nothing to read parks again"
         );
         peer.write_all(b"abc").unwrap();
         settle();
-        assert!(is_wait(read_parked(&mut receive)));
-        assert_eq!(receive.bytes, b"abc");
+        assert!(is_wait(read_now(socket, &mut parked)));
+        assert_eq!(parked.bytes, b"abc");
         peer.write_all(b"defg").unwrap();
         settle();
-        assert_eq!(bytes(read_parked(&mut receive)).unwrap(), b"abcdef");
+        assert_eq!(bytes(read_now(socket, &mut parked)).unwrap(), b"abcdef");
         // The byte past the exact length stays for the next read.
-        let mut next = parked(socket, ReceiveKind::Available, b"", None);
-        assert_eq!(bytes(read_parked(&mut next)).unwrap(), b"g");
+        let mut next = receive(ReceiveKind::Available, b"", None);
+        assert_eq!(bytes(read_now(socket, &mut next)).unwrap(), b"g");
         super::super::remove(socket);
     }
 
@@ -342,9 +507,9 @@ mod tests {
         ) else {
             return;
         };
-        let mut receive = parked(socket, ReceiveKind::Exact(4), b"ab", Some(Instant::now()));
+        let mut parked = receive(ReceiveKind::Exact(4), b"ab", Some(Instant::now()));
         assert!(matches!(
-            read_parked(&mut receive),
+            read_now(socket, &mut parked),
             Progress::Done(IoResult::Timeout)
         ));
         assert_eq!(drain_buffer(socket), b"ab");
@@ -360,35 +525,160 @@ mod tests {
         };
         peer.write_all(b"late").unwrap();
         settle();
-        let mut receive = parked(socket, ReceiveKind::Available, b"", Some(Instant::now()));
-        assert_eq!(bytes(read_parked(&mut receive)).unwrap(), b"late");
+        let mut parked = receive(ReceiveKind::Available, b"", Some(Instant::now()));
+        assert_eq!(bytes(read_now(socket, &mut parked)).unwrap(), b"late");
         super::super::remove(socket);
     }
 
-    // Goal: once the reactor expired the receive, its answer is the timeout
-    // with the prefix handed back, though data or a close came after.
+    // Goal: an expiry with nothing waiting ends the receive in the slot: the
+    // prefix is back in the socket's buffer, and data that comes later is not
+    // read for it.
     #[test]
-    fn an_expired_receive_answers_the_timeout_without_reading_again() {
-        let Some((socket, mut peer)) = pair(
-            "socket::passive_read::tests::an_expired_receive_answers_the_timeout_without_reading_again",
-        ) else {
+    fn an_expiry_with_nothing_waiting_is_the_timeout() {
+        let Some((socket, mut peer)) =
+            pair("socket::passive_read::tests::an_expiry_with_nothing_waiting_is_the_timeout")
+        else {
             return;
         };
         let (process, mut otp) = process();
+        start_on(
+            &process,
+            &mut otp,
+            socket,
+            receive(ReceiveKind::Exact(4), b"ab", Some(Instant::now())),
+        );
+        assert_eq!(expire(socket, PID), Expiry::TimedOut);
+        assert!(slot(socket).is_none());
         peer.write_all(b"cd").unwrap();
         settle();
-        otp.parked_recv = Some(parked(socket, ReceiveKind::Exact(4), b"ab", None));
-        let result = resume(&process, &mut otp, ProcessId::new(7), EXPIRED);
-        assert!(matches!(result, Some(IoResult::Timeout)));
-        assert!(otp.parked_recv.is_none());
+        assert!(
+            resume(&process, &mut otp, PID).is_none(),
+            "the worker does not read for it"
+        );
         // The prefix leads, and the later bytes stay unread behind it.
-        let mut next = parked(socket, ReceiveKind::Exact(4), b"", None);
-        assert_eq!(bytes(read_parked(&mut next)).unwrap(), b"abcd");
-        // A close after the expiry does not change the answer either.
-        otp.parked_recv = Some(parked(socket, ReceiveKind::Available, b"", None));
+        let mut next = receive(ReceiveKind::Exact(4), b"", None);
+        assert_eq!(bytes(read_now(socket, &mut next)).unwrap(), b"abcd");
         super::super::remove(socket);
-        let result = resume(&process, &mut otp, ProcessId::new(7), EXPIRED);
-        assert!(matches!(result, Some(IoResult::Timeout)));
+    }
+
+    // Goal: bytes already waiting at the deadline, in the descriptor or the
+    // socket's own buffer, make the receive ready, and its worker reads them.
+    #[test]
+    fn bytes_waiting_at_the_expiry_are_the_receives_data() {
+        let Some((socket, mut peer)) =
+            pair("socket::passive_read::tests::bytes_waiting_at_the_expiry_are_the_receives_data")
+        else {
+            return;
+        };
+        let (process, mut otp) = process();
+        let due = Some(Instant::now());
+        start_on(
+            &process,
+            &mut otp,
+            socket,
+            receive(ReceiveKind::Available, b"", due),
+        );
+        peer.write_all(b"late").unwrap();
+        settle();
+        assert_eq!(expire(socket, PID), Expiry::Ready);
+        assert!(
+            matches!(slot(socket), Some(Slot::Parked(_))),
+            "the receive stays for its worker"
+        );
+        let result = resume(&process, &mut otp, PID);
+        assert!(matches!(result, Some(IoResult::OkBytes(b)) if b == b"late"));
+        start_on(
+            &process,
+            &mut otp,
+            socket,
+            receive(ReceiveKind::Available, b"", due),
+        );
+        super::super::restore_recv_buffer(socket, b"kept");
+        assert_eq!(expire(socket, PID), Expiry::Ready);
+        let result = resume(&process, &mut otp, PID);
+        assert!(matches!(result, Some(IoResult::OkBytes(b)) if b == b"kept"));
+        super::super::remove(socket);
+    }
+
+    // Goal: an expiry decides only its own process's receive, and a close
+    // that removed the handle before the reactor heard of it times out.
+    #[test]
+    fn an_expiry_for_another_process_or_a_removed_handle() {
+        let Some((socket, _peer)) =
+            pair("socket::passive_read::tests::an_expiry_for_another_process_or_a_removed_handle")
+        else {
+            return;
+        };
+        let (process, mut otp) = process();
+        start_on(
+            &process,
+            &mut otp,
+            socket,
+            receive(ReceiveKind::Available, b"", Some(Instant::now())),
+        );
+        assert_eq!(expire(socket, ProcessId::new(8)), Expiry::Gone);
+        assert!(slot(socket).is_some(), "the owner's receive stays");
+        super::super::remove(socket);
+        assert_eq!(expire(socket, PID), Expiry::TimedOut);
+    }
+
+    // Goal: a reader killed after its expiry leaves the prefix the expiry
+    // gave back, once; the exit path finds the slot empty.
+    #[test]
+    fn an_expired_exact_prefix_survives_the_readers_exit() {
+        let Some((socket, _peer)) =
+            pair("socket::passive_read::tests::an_expired_exact_prefix_survives_the_readers_exit")
+        else {
+            return;
+        };
+        let (process, mut otp) = process();
+        start_on(
+            &process,
+            &mut otp,
+            socket,
+            receive(ReceiveKind::Exact(4), b"ab", Some(Instant::now())),
+        );
+        assert_eq!(expire(socket, PID), Expiry::TimedOut);
+        abandon(otp.parked_recv.take(), PID);
+        assert_eq!(drain_buffer(socket), b"ab");
+        super::super::remove(socket);
+    }
+
+    // Goal: the slot stays held while the worker reads without the option
+    // lock, so a count set meanwhile reads nothing and the receive gets the
+    // bytes.
+    #[test]
+    fn a_count_set_during_the_workers_read_reads_nothing() {
+        let Some((socket, _peer)) =
+            pair("socket::passive_read::tests::a_count_set_during_the_workers_read_reads_nothing")
+        else {
+            return;
+        };
+        let (process, mut otp) = process();
+        super::super::restore_recv_buffer(socket, b"mine");
+        start_on(
+            &process,
+            &mut otp,
+            socket,
+            receive(ReceiveKind::Available, b"", None),
+        );
+        DURING_READ.with(|hook| {
+            hook.set(Some(|handle| {
+                super::super::with_entry_opts(handle, |opts| {
+                    assert!(matches!(opts.receive, Some(Slot::Reading(pid)) if pid == PID));
+                    opts.active = ActiveMode::Counted;
+                    opts.active_count = 3;
+                });
+                use super::super::mio_read::{read_active, Delivery, ReadTurn};
+                let settled = read_active(handle, ReadTurn::Inline, |_, _| {
+                    panic!("the count read the receive's bytes")
+                });
+                assert!(settled.delivery == Delivery::Pending);
+            }))
+        });
+        let result = resume(&process, &mut otp, PID);
+        assert!(matches!(result, Some(IoResult::OkBytes(b)) if b == b"mine"));
+        super::super::remove(socket);
     }
 
     // Goal: a large exact receive gives up its worker after `MAX_READS`
@@ -404,9 +694,14 @@ mod tests {
         let bound = MAX_READS as usize * 4096;
         // Bytes in the socket's own buffer make every read a full chunk.
         super::super::restore_recv_buffer(socket, &vec![1; bound]);
-        otp.parked_recv = Some(parked(socket, ReceiveKind::Exact(bound + 3), b"", None));
-        assert!(resume(&process, &mut otp, ProcessId::new(7), READY).is_none());
-        assert_eq!(otp.parked_recv.as_ref().unwrap().bytes.len(), bound);
+        start_on(
+            &process,
+            &mut otp,
+            socket,
+            receive(ReceiveKind::Exact(bound + 3), b"", None),
+        );
+        assert!(resume(&process, &mut otp, PID).is_none());
+        assert!(matches!(slot(socket), Some(Slot::Parked(r)) if r.bytes.len() == bound));
         assert!(drain_buffer(socket).is_empty());
         assert_eq!(
             process.io_ready.load(Ordering::SeqCst),
@@ -415,7 +710,7 @@ mod tests {
         );
         peer.write_all(b"end").unwrap();
         settle();
-        let result = resume(&process, &mut otp, ProcessId::new(7), READY);
+        let result = resume(&process, &mut otp, PID);
         assert!(
             matches!(result, Some(IoResult::OkBytes(b)) if b.len() == bound + 3 && b.ends_with(b"\x01end"))
         );
@@ -429,13 +724,13 @@ mod tests {
         else {
             return;
         };
-        let mut receive = parked(socket, ReceiveKind::Line, b"", None);
+        let mut parked = receive(ReceiveKind::Line, b"", None);
         peer.write_all(b"par").unwrap();
         settle();
-        assert!(is_wait(read_parked(&mut receive)));
+        assert!(is_wait(read_now(socket, &mut parked)));
         peer.write_all(b"tial\nnext").unwrap();
         settle();
-        assert_eq!(bytes(read_parked(&mut receive)).unwrap(), b"partial\n");
+        assert_eq!(bytes(read_now(socket, &mut parked)).unwrap(), b"partial\n");
         assert_eq!(drain_buffer(socket), b"next");
         super::super::remove(socket);
     }
@@ -449,10 +744,14 @@ mod tests {
         }
         for (kind, prefix) in KINDS {
             let (socket, _peer) = connected();
-            let mut receive = parked(socket, kind, prefix, None);
+            let entry = entry(socket);
+            let mut parked = receive(kind, prefix, None);
             super::super::remove(socket);
             assert!(
-                matches!(read_parked(&mut receive), Progress::Done(IoResult::Closed)),
+                matches!(
+                    read(socket, &entry, &mut parked),
+                    Progress::Done(IoResult::Closed)
+                ),
                 "a removed handle reads as closed for every kind"
             );
         }
@@ -467,10 +766,11 @@ mod tests {
         }
         for (kind, prefix) in KINDS {
             let (socket, peer) = connected();
-            let mut receive = parked(socket, kind, prefix, None);
+            let entry = entry(socket);
+            let mut parked = receive(kind, prefix, None);
             reset_by_peer(peer);
             super::super::remove(socket);
-            assert!(matches!(read_parked(&mut receive),
+            assert!(matches!(read(socket, &entry, &mut parked),
                 Progress::Done(IoResult::Err(e)) if e.kind() == std::io::ErrorKind::ConnectionReset));
         }
     }
@@ -484,10 +784,10 @@ mod tests {
         else {
             return;
         };
-        let receive = parked(socket, ReceiveKind::Available, b"", None);
+        let entry = entry(socket);
         reset_by_peer(peer);
         super::super::remove(socket);
-        assert!(matches!(closed_or_reset(&receive, IoResult::Closed),
+        assert!(matches!(closed_or_reset(socket, &entry, IoResult::Closed),
             IoResult::Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset));
     }
 
@@ -499,48 +799,91 @@ mod tests {
             return;
         };
         let (process, mut otp) = process();
-        start(
+        start_on(
             &process,
             &mut otp,
-            ProcessId::new(7),
-            parked(socket, ReceiveKind::Exact(8), b"", None),
+            socket,
+            receive(ReceiveKind::Exact(8), b"", None),
         );
         assert_eq!(
             process.io_ready.load(Ordering::SeqCst),
             0,
             "an empty buffer waits for readiness"
         );
+        release(otp.parked_recv.take(), PID);
         super::super::restore_recv_buffer(socket, b"handed back");
-        let mut receive = otp.parked_recv.take().unwrap();
-        park(
+        start_on(
             &process,
             &mut otp,
-            ProcessId::new(7),
-            receive.clone(),
-            false,
+            socket,
+            receive(ReceiveKind::Exact(8), b"", None),
         );
         assert_eq!(process.io_ready.load(Ordering::SeqCst), READY);
-        assert_eq!(bytes(read_parked(&mut receive)).unwrap(), b"handed b");
+        let result = resume(&process, &mut otp, PID);
+        assert!(matches!(result, Some(IoResult::OkBytes(b)) if b == b"handed b"));
         super::super::remove(socket);
+    }
+
+    // Goal: the slot has one receive. A second one is handed back with its
+    // bytes, to wait on the reactor's own read.
+    #[test]
+    fn a_second_receive_is_handed_back_while_the_slot_is_held() {
+        let Some((socket, _peer)) = pair(
+            "socket::passive_read::tests::a_second_receive_is_handed_back_while_the_slot_is_held",
+        ) else {
+            return;
+        };
+        let (process, mut otp) = process();
+        start_on(
+            &process,
+            &mut otp,
+            socket,
+            receive(ReceiveKind::Available, b"", None),
+        );
+        let (other, mut other_otp) = process_with(ProcessId::new(8));
+        let second = Receive {
+            pid: ProcessId::new(8),
+            ..receive(ReceiveKind::Line, b"half", None)
+        };
+        let back = start(&other, &mut other_otp, socket, entry(socket), second).unwrap_err();
+        assert_eq!(back.bytes, b"half");
+        assert!(other_otp.parked_recv.is_none());
+        assert!(matches!(slot(socket), Some(Slot::Parked(r)) if r.pid == PID));
+        super::super::remove(socket);
+    }
+
+    fn process_with(pid: ProcessId) -> (Arc<ProcessEntry>, OtpProcessState) {
+        let process = Arc::new(ProcessEntry::new(crate::process::Process::new(pid)));
+        (process, OtpProcessState::default())
     }
 
     #[test]
     fn a_killed_line_reader_leaves_its_prefix_and_releases_the_registration() {
         let Some((socket, _peer)) = pair("socket::passive_read::tests::a_killed_line_reader_leaves_its_prefix_and_releases_the_registration") else { return };
         let (process, mut otp) = process();
-        start(
+        start_on(
             &process,
             &mut otp,
-            ProcessId::new(7),
-            parked(socket, ReceiveKind::Line, b"half", None),
+            socket,
+            receive(ReceiveKind::Line, b"half", None),
         );
-        assert!(super::super::with_entry_opts(socket, |opts| opts.passive_reader).unwrap());
-        abandon(otp.parked_recv.take());
+        assert!(slot(socket).is_some());
+        // Another process's exit leaves the receive where it is.
+        abandon(otp.parked_recv.clone(), ProcessId::new(8));
+        assert!(slot(socket).is_some());
+        abandon(otp.parked_recv.take(), PID);
         assert_eq!(drain_buffer(socket), b"half");
-        assert!(!super::super::with_entry_opts(socket, |opts| opts.passive_reader).unwrap());
+        assert!(slot(socket).is_none());
         // An exact reader's prefix is dropped, as the reactor's cancel does today.
-        abandon(Some(parked(socket, ReceiveKind::Exact(9), b"gone", None)));
+        start_on(
+            &process,
+            &mut otp,
+            socket,
+            receive(ReceiveKind::Exact(9), b"gone", None),
+        );
+        abandon(otp.parked_recv.take(), PID);
         assert!(drain_buffer(socket).is_empty());
+        assert!(slot(socket).is_none());
         super::super::remove(socket);
     }
 }

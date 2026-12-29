@@ -669,7 +669,8 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
         }
         match park_passive_receive(ctx, handle, kind, buf, deadline) {
             Ok(parked) => parked,
-            // No live socket or process entry: the reactor's own read answers.
+            // No live socket or process entry, or another receive holds the
+            // socket's slot: the reactor's own read answers.
             Err(buf) => submit_to_reactor_and_wait(ctx, crate::reactor::PendingOp::Recv {
                 pid: context_pid(ctx), stream_handle: handle, kind, buf, deadline,
             }),
@@ -679,7 +680,7 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
 
 /// Park a passive receive for a readiness signal; the worker that resumes the
 /// process reads. Gives the bytes back if the socket or the process entry is
-/// gone.
+/// gone, or if another receive holds the socket's slot.
 #[cfg(mio_supported)]
 unsafe fn park_passive_receive(
     ctx: *mut ProcessContext,
@@ -697,9 +698,8 @@ unsafe fn park_passive_receive(
         .and_then(|scheduler| scheduler.process_table.get(&pid).map(|r| std::sync::Arc::clone(&r)));
     let Some(process) = process else { return Err(bytes) };
     let otp = &mut *(*ctx).otp_ptr;
-    crate::socket::passive_read::start(&process, otp, pid, crate::socket::passive_read::ParkedReceive {
-        handle, kind, bytes, deadline, entry,
-    });
+    let receive = crate::socket::passive_read::Receive { pid, kind, bytes, deadline };
+    crate::socket::passive_read::start(&process, otp, handle, entry, receive).map_err(|receive| receive.bytes)?;
     (*ctx).status = crate::process::STATUS_IO_WAIT;
     Ok(ErlTerm::nil().0)
 }
@@ -1284,6 +1284,38 @@ mod setopts_boundary_tests {
             || (),
         );
         assert_eq!(published, Vec::<Vec<u8>>::new(), "the worker must find nothing left to read");
+    }
+
+    /// A passive receive waits in the socket's slot when the owner sets
+    /// `{active, N}`: neither the inline read nor a worker turn already queued
+    /// takes the line, and the receive gets it.
+    #[test]
+    fn a_count_set_while_a_receive_waits_leaves_it_the_bytes() {
+        if crate::socket::isolate_socket_test("ffi::gen_tcp::setopts_boundary_tests::a_count_set_while_a_receive_waits_leaves_it_the_bytes") {
+            return;
+        }
+        let socket = harness(CALLER);
+        let mut otp = crate::process::OtpProcessState::default();
+        let receive = crate::socket::passive_read::Receive {
+            pid: OTHER, kind: crate::socket::tcp::ReceiveKind::Line, bytes: Vec::new(), deadline: None,
+        };
+        crate::socket::passive_read::start(&socket.other, &mut otp, socket.handle, Arc::clone(&socket.entry), receive).unwrap();
+        socket.retain(b"b\n");
+        let retained = || crate::socket::with_entry_opts(socket.handle, |opts| opts.recv_buffer.lock().len()).unwrap();
+        assert_eq!(socket.setopts(ActiveRequest::Count(3)), []);
+        assert_eq!((socket.caller.inbox.len(), retained()), (0, 2), "the inline read leaves the line");
+        let mut published = Vec::new();
+        let mut rearmed = false;
+        crate::process::run_worker_read_turn(
+            socket.handle,
+            &AtomicBool::new(true),
+            false,
+            |_, _, message| if let ActiveMessage::Data(bytes) = message { published.push(bytes.to_vec()) },
+            || rearmed = true,
+        );
+        assert_eq!((published, rearmed, retained()), (Vec::<Vec<u8>>::new(), false, 2), "the queued turn leaves it too");
+        let result = crate::socket::passive_read::resume(&socket.other, &mut otp, OTHER);
+        assert!(matches!(result, Some(crate::process::IoResult::OkBytes(bytes)) if bytes == b"b\n"));
     }
 
     /// An owner with no message of this socket queued gets only the ready line:

@@ -1670,7 +1670,7 @@ fn worker_loop(
             let flag = proc_entry.io_ready.swap(0, Ordering::SeqCst);
             let pid = proc.id;
             let result = if flag != 0 {
-                crate::socket::passive_read::resume(&proc_entry, &mut proc.otp, pid, flag)
+                crate::socket::passive_read::resume(&proc_entry, &mut proc.otp, pid)
             } else {
                 None
             };
@@ -2582,9 +2582,10 @@ mod tests {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let socket = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
         let (peer, _) = listener.accept().unwrap();
-        entry.lock_for_runtime().otp.parked_recv = Some(crate::socket::passive_read::ParkedReceive {
-            handle: socket, kind: crate::socket::tcp::ReceiveKind::Available, bytes: Vec::new(), deadline: None,
-            entry: crate::socket::get_entry(socket).unwrap(),
+        let mut proc = entry.lock_for_runtime();
+        let pid = proc.id;
+        crate::socket::passive_read::hold(&mut proc.otp, socket, crate::socket::passive_read::Receive {
+            pid, kind: crate::socket::tcp::ReceiveKind::Available, bytes: Vec::new(), deadline: None,
         });
         peer
     }
@@ -4415,6 +4416,26 @@ mod tests {
         set_global_scheduler(Arc::new(monitor_test_handle(&scheduler, crate::reactor::detached_reactor())));
         let (pid, entry) = new_entry(&scheduler, stamp_run);
         crate::reactor::signal_counts_toward_the_wake_flush(pid, &entry);
+    }
+
+    // Goal: an answer the reactor gives a parked receive, a close say, also
+    // empties the socket's receive slot, so no later receive or count waits
+    // for it.
+    #[test]
+    #[cfg(mio_supported)]
+    fn a_reactor_answer_empties_the_receive_slot() {
+        if crate::socket::isolate_socket_test(
+            "scheduler::tests::a_reactor_answer_empties_the_receive_slot") { return; }
+        let scheduler = Scheduler::new(1);
+        set_global_scheduler(Arc::new(monitor_test_handle(&scheduler, crate::reactor::detached_reactor())));
+        let (pid, entry) = new_entry(&scheduler, stamp_run);
+        entry.lock_for_runtime().transition(ProcessState::Waiting(WaitReason::IoWait));
+        let _peer = park_receive_on(&entry);
+        let socket = entry.lock_for_runtime().otp.parked_recv.clone().expect("parked receive").entry;
+        assert!(socket.opts.lock().receive.is_some());
+        assert!(crate::io_pool::complete_io(pid, crate::process::IoResult::Closed));
+        assert!(socket.opts.lock().receive.is_none(), "the answer ended the receive in the slot");
+        assert!(entry.lock_for_runtime().otp.parked_recv.is_none());
     }
 
     // Goal: a completion from the I/O pool or UDP path wakes a sleeper at once,
