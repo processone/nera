@@ -37,14 +37,18 @@ See [RELEASE.md](RELEASE.md).
 See [COMPATIBILITY.md](../COMPATIBILITY.md) for each result with its version,
 platform and scope.
 
-- **Cowboy (HTTP server): scoped plain-HTTP hello tested.** Cowboy 2.23.0,
-  Ranch 2.5.0 and Cowlib 2.24.0 start, serve the tested requests and stop the
-  listener on macOS arm64, matching BEAM. This uses deferred undefined calls;
-  broader HTTP/1.1 behavior, TLS, HTTP/2, full upstream coverage and other
-  platforms remain unverified. See the
-  [scoped result](../COMPATIBILITY.md#cowboy-plain-http-hello--2026-12-28).
+- **Cowboy (HTTP server): scoped plain-HTTP and HTTPS hello tested.** Cowboy
+  2.23.0, Ranch 2.5.0 and Cowlib 2.24.0 start a plain-HTTP and an HTTPS
+  listener, serve the tested requests over TLS 1.2 and TLS 1.3 and stop both
+  listeners on macOS arm64, matching BEAM. This uses deferred undefined calls,
+  none of them in `ssl`. After `ssl:shutdown(Socket, write)`, Nera's
+  `ssl:setopts/2` returns `{error, closed}` where OTP keeps the socket
+  readable, so Cowboy closes a TLS connection without waiting for its client.
+  Broader HTTP/1.1 behavior, HTTP/2, client certificates, production TLS, full
+  upstream coverage and other platforms remain unverified. See the
+  [scoped result](../COMPATIBILITY.md#cowboy-plain-http-and-https-hello--2026-12-29).
   A working plain-HTTP Cowboy service gates the public announcement, not
-  experimental releases. Cowboy with TLS is further out.
+  experimental releases.
 - **Cowlib:** 2.22.0 builds and runs natively. `nera check` reports no errors
   and the [`examples/cowlib_demo`](../examples/cowlib_demo) project makes 85
   calls across all 25 modules without an exception. Small map literals now
