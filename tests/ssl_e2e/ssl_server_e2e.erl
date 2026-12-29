@@ -46,6 +46,7 @@ main() ->
     receive server_ok -> ok after 5000 -> erlang:error(server_timeout) end,
     ok = ssl:close(Client),
     ok = ssl:close(Listener),
+    io:format("proof: ownership transfer, h2 and bidirectional data~n"),
     certificate_case(Dir, "ca.pem", true, true, accepted),
     certificate_case(Dir, "ca.pem", true, false, rejected),
     certificate_case(Dir, "ca.pem", false, false, accepted_without_cert),
@@ -71,7 +72,8 @@ oversized_hello(Dir) ->
     _ = gen_tcp:send(Client, <<22, 3, 3, 18433:16, Body/binary>>),
     receive oversized_rejected -> ok after 6000 -> erlang:error(oversized_hello) end,
     gen_tcp:close(Client),
-    ssl:close(Listener).
+    ssl:close(Listener),
+    io:format("proof: oversized record rejected~n").
 
 hello_case(Dir, Action) ->
     Path = fun(Name) -> filename:join(Dir, Name) end,
@@ -104,7 +106,8 @@ hello_case(Dir, Action) ->
         {cancel, {error, {tls_alert, {user_canceled, _}}}} -> ok
     end,
     receive {hello_done, Action} -> ok after 5000 -> erlang:error({hello_case, Action}) end,
-    ok = ssl:close(Listener).
+    ok = ssl:close(Listener),
+    io:format("proof: hello ~p~n", [Action]).
 
 certificate_case(Dir, TrustFile, Required, SendCert, Expected) ->
     Path = fun(Name) -> filename:join(Dir, Name) end,
@@ -140,4 +143,5 @@ certificate_case(Dir, TrustFile, Required, SendCert, Expected) ->
          {versions, ['tlsv1.2']} | Identity], 5000),
     case Client of {ok, Socket} -> ssl:close(Socket); {error, _} -> ok end,
     receive {certificate_result, Expected} -> ok after 5000 -> erlang:error({certificate_case, Expected}) end,
-    ok = ssl:close(Listener).
+    ok = ssl:close(Listener),
+    io:format("proof: trust ~s required ~p client cert ~p result ~p~n", [TrustFile, Required, SendCert, Expected]).
