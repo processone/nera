@@ -1606,10 +1606,11 @@ fn worker_loop(
         // Explicit collection suspends first so all compiled callers have rooted
         // their live values. Do not also perform pressure/idle GC on this slice.
         let collected = unsafe { proc.collect_requested_garbage() };
-        if !collected && proc.context.status == STATUS_RECEIVE_WAIT {
+        if !collected && matches!(proc.context.status, STATUS_RECEIVE_WAIT | STATUS_IO_WAIT) {
             // Choose the idle/full or pressure collection here, never both
             // before and after the state transition. Check heap limits below.
-            unsafe { proc.collect_garbage_idle(); }
+            let receive_wait = proc.context.status == STATUS_RECEIVE_WAIT;
+            unsafe { proc.collect_garbage_idle(receive_wait); }
         } else if !collected && proc.heap.needs_gc() && proc.context.status != STATUS_HIBERNATE {
             // SAFETY: compiled execution has returned under the process lock;
             // the process roots are live and no heap object borrow is retained.
