@@ -142,6 +142,9 @@ platform and scope.
   rustls with aws-lc-rs. The server adds `listen/2`, `transport_accept/1,2`,
   `handshake/1,2,3`, `handshake_continue/3` and `handshake_cancel/1`.
   `handshake_continue/2` is not provided. Differences from OTP:
+  - Server `handshake/2,3` accepts only a socket from `transport_accept`; it
+    cannot upgrade a `gen_tcp` socket. Server `certs_keys`, `sni_fun`,
+    `sni_hosts` and `honor_cipher_order` options are accepted but ignored.
   - The `{handshake, hello}` extension map reports `sni` and `alpn` only;
     other OTP ClientHello fields are not exposed. The pause buffers at most
     256 KiB and rejects a TLS record larger than 18 KiB. `setopts/2` and
@@ -157,8 +160,9 @@ platform and scope.
     alternative name and the server-auth key usage, a CA certificate cannot be
     the server's own certificate, and the common name is never used for the
     host check. A rule rustls cannot apply is refused, so a connection never
-    succeeds while skipping it: `connect` returns `{error, {options, Option}}`
-    for `verify_fun`, `depth`, `crl_check` (other than `false`), `crl_cache`,
+    succeeds while skipping it: `connect`, `listen` and `handshake` return
+    `{error, {options, Option}}` for `verify_fun`, `depth`, `crl_check` (other
+    than `false`), `crl_cache`,
     `partial_chain`, `cert_policy_opts`, `signature_algs`,
     `signature_algs_cert` and a non-empty `customize_hostname_check`. The standard HTTPS host name rules
     always apply.

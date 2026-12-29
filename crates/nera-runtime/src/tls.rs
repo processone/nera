@@ -52,7 +52,7 @@ pub struct ClientParams {
     pub suites: Option<Vec<String>>,
 }
 
-/// Configuration shared by a server listener's accepted connections.
+/// Configuration used to create a server connection.
 pub struct ServerParams {
     pub roots: Vec<Vec<u8>>,
     pub verify: bool,
@@ -249,6 +249,22 @@ fn provider(suites: &Option<Vec<String>>) -> Result<CryptoProvider, String> {
     Ok(provider)
 }
 
+fn protocol_versions(versions: &[Version]) -> Vec<&'static rustls::SupportedProtocolVersion> {
+    versions.iter().map(|v| match v {
+        Version::Tls12 => &rustls::version::TLS12,
+        Version::Tls13 => &rustls::version::TLS13,
+    }).collect()
+}
+
+fn root_store(roots: &[Vec<u8>]) -> RootCertStore {
+    let mut store = RootCertStore::empty();
+    for der in roots {
+        // A malformed anchor is skipped; chains it would have anchored fail verification.
+        let _ = store.add(CertificateDer::from(der.clone()));
+    }
+    store
+}
+
 fn private_key(kind: KeyKind, der: &[u8]) -> PrivateKeyDer<'static> {
     let der = der.to_vec();
     match kind {
@@ -262,25 +278,13 @@ impl TlsCore {
     /// A client connection with its ClientHello queued: call [`TlsCore::flush`].
     pub fn client(params: &ClientParams) -> Result<TlsCore, String> {
         let provider = Arc::new(provider(&params.suites)?);
-        let versions: Vec<&'static rustls::SupportedProtocolVersion> = params
-            .versions
-            .iter()
-            .map(|v| match v {
-                Version::Tls12 => &rustls::version::TLS12,
-                Version::Tls13 => &rustls::version::TLS13,
-            })
-            .collect();
+        let versions = protocol_versions(&params.versions);
         let builder = ClientConfig::builder_with_provider(provider.clone())
             .with_protocol_versions(&versions)
             .map_err(|_| "no_version".to_string())?;
         let builder = if params.verify {
-            let mut roots = RootCertStore::empty();
-            for der in &params.roots {
-                // A malformed anchor is skipped: chains it would have anchored fail as unknown_ca.
-                let _ = roots.add(CertificateDer::from(der.clone()));
-            }
             let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(
-                Arc::new(roots),
+                Arc::new(root_store(&params.roots)),
                 provider,
             )
             .build()
@@ -321,19 +325,13 @@ impl TlsCore {
     /// Create a server connection without performing socket I/O.
     pub fn server(params: &ServerParams) -> Result<TlsCore, String> {
         let provider = Arc::new(provider(&params.suites)?);
-        let versions: Vec<&'static rustls::SupportedProtocolVersion> = params.versions.iter().map(|v| match v {
-            Version::Tls12 => &rustls::version::TLS12,
-            Version::Tls13 => &rustls::version::TLS13,
-        }).collect();
+        let versions = protocol_versions(&params.versions);
         let builder = ServerConfig::builder_with_provider(provider.clone())
             .with_protocol_versions(&versions)
             .map_err(|_| "no_version".to_string())?;
         let builder = if params.verify {
-            let mut roots = RootCertStore::empty();
-            for der in &params.roots {
-                let _ = roots.add(CertificateDer::from(der.clone()));
-            }
-            let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider);
+            let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+                Arc::new(root_store(&params.roots)), provider);
             let verifier = if params.require_client_cert { verifier } else { verifier.allow_unauthenticated() };
             builder.with_client_cert_verifier(verifier.build().map_err(|_| "no_trust_anchor".to_string())?)
         } else {

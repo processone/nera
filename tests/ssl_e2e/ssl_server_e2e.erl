@@ -1,10 +1,13 @@
-%% Intent: the TLS server accepts a connection, transfers ownership before
-%% handshake/3, and exchanges data with a verified client as OTP does.
+%% Intent (NERA-742 and review NERA-813): server handshakes preserve ownership,
+%% reject missing client identities by default, hide keys and allow a deferred
+%% server identity during the hello pause.
 -module(ssl_server_e2e).
 -export([main/0]).
 
 main() ->
     ok = ssl:start(),
+    {error, {options, incompatible, [{verify, verify_none}, {fail_if_no_peer_cert, true}]}} =
+        ssl:listen(0, [{verify, verify_none}, {fail_if_no_peer_cert, true}]),
     Dir = os:getenv("SSL_E2E_DIR"),
     Cert = filename:join(Dir, "server.pem"),
     Key = filename:join(Dir, "server_key.pem"),
@@ -16,12 +19,14 @@ main() ->
     {ok, Listener} = ssl:listen(0, [binary, {active, false}, {ip, {127,0,0,1}},
                                     {cert, CertDer}, {key, {KeyType, KeyDer}},
                                     {alpn_preferred_protocols, [<<"h2">>]}]),
+    ok = no_key_in_handle(Listener, KeyDer),
     {ok, {_, Port}} = ssl:sockname(Listener),
     ok = ssl:setopts(Listener, [{nodelay, true}]),
     {ok, [{nodelay, true}]} = ssl:getopts(Listener, [nodelay]),
     Parent = self(),
     spawn(fun() ->
         {ok, Transport} = ssl:transport_accept(Listener, 5000),
+        ok = no_key_in_handle(Transport, KeyDer),
         {error, notsup_on_transport_accept_socket} = ssl:setopts(Transport, [{nodelay, true}]),
         {error, notsup_on_transport_accept_socket} = ssl:getopts(Transport, [nodelay]),
         Worker = spawn(fun() ->
@@ -49,12 +54,43 @@ main() ->
     io:format("proof: ownership transfer, h2 and bidirectional data~n"),
     certificate_case(Dir, "ca.pem", true, true, accepted),
     certificate_case(Dir, "ca.pem", true, false, rejected),
+    certificate_case(Dir, "ca.pem", default, false, rejected),
     certificate_case(Dir, "ca.pem", false, false, accepted_without_cert),
     certificate_case(Dir, "other_ca.pem", true, true, rejected),
     hello_case(Dir, continue),
+    hello_case(Dir, deferred),
     hello_case(Dir, cancel),
+    missing_identity(),
     oversized_hello(Dir),
     io:format("ssl_server_e2e ok~n").
+
+no_key_in_handle(Handle, Key) ->
+    case os:getenv("SSL_E2E_NATIVE") of
+        false -> ok;
+        _ ->
+            Text = lists:flatten(io_lib:format("~p", [Handle])),
+            Prefix = lists:flatten(io_lib:format("~p", [binary:part(Key, 0, 8)])),
+            Needle = lists:sublist(Prefix, length(Prefix) - 2),
+            nomatch = string:find(Text, Needle),
+            ok
+    end.
+
+missing_identity() ->
+    {ok, Listener} = ssl:listen(0, [binary, {active, false}, {ip, {127,0,0,1}}]),
+    {ok, {_, Port}} = ssl:sockname(Listener),
+    Parent = self(),
+    spawn(fun() -> Parent ! {no_identity_client,
+        ssl:connect("localhost", Port, [{verify, verify_none}, {active, false}], 5000)} end),
+    {ok, Transport} = ssl:transport_accept(Listener, 5000),
+    Result = ssl:handshake(Transport, 5000),
+    case os:getenv("SSL_E2E_NATIVE") of
+        false -> {error, _} = Result;
+        _ -> {error, {options, {certs_keys, cert_and_key_required}}} = Result
+    end,
+    ssl:close(Transport),
+    receive {no_identity_client, _} -> ok after 6000 -> erlang:error(no_identity_client) end,
+    ssl:close(Listener),
+    io:format("proof: missing identity reported~n").
 
 oversized_hello(Dir) ->
     {ok, Listener} = ssl:listen(0, [binary, {active, false}, {ip, {127,0,0,1}},
@@ -77,19 +113,29 @@ oversized_hello(Dir) ->
 
 hello_case(Dir, Action) ->
     Path = fun(Name) -> filename:join(Dir, Name) end,
+    {ok, CertPem} = file:read_file(Path("server.pem")),
+    [{'Certificate', CertDer, not_encrypted}] = public_key:pem_decode(CertPem),
+    {ok, KeyPem} = file:read_file(Path("server_key.pem")),
+    [{KeyType, KeyDer, not_encrypted}] = public_key:pem_decode(KeyPem),
+    Identity = [{cert, CertDer}, {key, {KeyType, KeyDer}}],
+    InitialIdentity = case Action of deferred -> []; _ -> Identity end,
     {ok, Listener} = ssl:listen(0, [binary, {active, false}, {ip, {127,0,0,1}},
-        {certfile, Path("server.pem")}, {keyfile, Path("server_key.pem")},
-        {handshake, hello}, {alpn_preferred_protocols, [<<"h2">>]}]),
+        {handshake, hello}, {alpn_preferred_protocols, [<<"h2">>]} | InitialIdentity]),
     {ok, {_, Port}} = ssl:sockname(Listener),
     Parent = self(),
     spawn(fun() ->
         {ok, Transport} = ssl:transport_accept(Listener, 5000),
         {ok, Paused, #{sni := "localhost", alpn := <<2, "h2">>}} = ssl:handshake(Transport, 5000),
+        ok = no_key_in_handle(Paused, KeyDer),
         {ok, {_, _}} = ssl:sockname(Paused),
         {ok, {_, _}} = ssl:peername(Paused),
         case Action of
             continue ->
                 {ok, Server} = ssl:handshake_continue(Paused, [], 5000),
+                ok = ssl:send(Server, <<"continued">>),
+                ssl:close(Server);
+            deferred ->
+                {ok, Server} = ssl:handshake_continue(Paused, Identity, 5000),
                 ok = ssl:send(Server, <<"continued">>),
                 ssl:close(Server);
             cancel -> ok = ssl:handshake_cancel(Paused)
@@ -103,6 +149,9 @@ hello_case(Dir, Action) ->
         {continue, {ok, Client}} ->
             {ok, <<"continued">>} = ssl:recv(Client, 0, 5000),
             ssl:close(Client);
+        {deferred, {ok, Client}} ->
+            {ok, <<"continued">>} = ssl:recv(Client, 0, 5000),
+            ssl:close(Client);
         {cancel, {error, {tls_alert, {user_canceled, _}}}} -> ok
     end,
     receive {hello_done, Action} -> ok after 5000 -> erlang:error({hello_case, Action}) end,
@@ -113,10 +162,11 @@ certificate_case(Dir, TrustFile, Required, SendCert, Expected) ->
     Path = fun(Name) -> filename:join(Dir, Name) end,
     {ok, CaPem} = file:read_file(Path(TrustFile)),
     [{'Certificate', CaDer, not_encrypted}] = public_key:pem_decode(CaPem),
+    RequiredOption = case Required of default -> []; _ -> [{fail_if_no_peer_cert, Required}] end,
     Options = [binary, {active, false}, {ip, {127,0,0,1}},
                {certfile, Path("server.pem")}, {keyfile, Path("server_key.pem")},
                {verify, verify_peer}, {cacerts, [CaDer]},
-               {fail_if_no_peer_cert, Required}, {versions, ['tlsv1.2']}],
+               {versions, ['tlsv1.2']} | RequiredOption],
     {ok, Listener} = ssl:listen(0, Options),
     {ok, {_, Port}} = ssl:sockname(Listener),
     Parent = self(),

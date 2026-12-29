@@ -31,14 +31,18 @@ def main():
             "proof: ownership transfer, h2 and bidirectional data",
             "proof: trust ca.pem required true client cert true result accepted",
             "proof: trust ca.pem required true client cert false result rejected",
+            "proof: trust ca.pem required default client cert false result rejected",
             "proof: trust ca.pem required false client cert false result accepted_without_cert",
             "proof: trust other_ca.pem required true client cert true result rejected",
             "proof: hello continue",
+            "proof: hello deferred",
             "proof: hello cancel",
+            "proof: missing identity reported",
             "proof: oversized record rejected",
         ]
         for name, command in zip(("Nera", "BEAM"), commands):
-            result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
+            run_env = dict(env, SSL_E2E_NATIVE="1") if name == "Nera" else env
+            result = subprocess.run(command, env=run_env, capture_output=True, text=True, timeout=30)
             lines = result.stdout.splitlines()
             proof = [line for line in lines if line.startswith("proof:")]
             if result.returncode or "ssl_server_e2e ok" not in lines or proof != expected:

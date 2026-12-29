@@ -61,7 +61,7 @@ def main():
                    ERL_CRASH_DUMP=str(Path(temp) / "erl_crash.dump"))
         for server_name, server_cmd, client_name, client_cmd in (
                 ("Nera", native, "BEAM", beam), ("BEAM", beam, "Nera", native)):
-            for mode in ("basic", "auth", "reject", "pause"):
+            for mode in ("basic", "auth", "reject", "auth13", "reject13", "pause"):
                 proof = run_pair(server_cmd, client_cmd, mode, env)
                 print(f"{server_name} server, {client_name} client: {proof}", flush=True)
     return 0

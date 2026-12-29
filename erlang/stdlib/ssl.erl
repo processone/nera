@@ -67,15 +67,16 @@
 %% after the first group are accepted and have no effect, except those
 %% unsupported/1 refuses because they restrict what the peer may present.
 -define(SSL_OPTIONS, [verify, cacerts, cacertfile, server_name_indication, customize_hostname_check,
-    versions, alpn_advertised_protocols, certfile, keyfile, cert, key, password, ciphers,
+    versions, alpn_advertised_protocols, alpn_preferred_protocols, handshake, fail_if_no_peer_cert,
+    certfile, keyfile, cert, key, password, ciphers,
     depth, verify_fun, partial_chain, session_tickets, reuse_session, reuse_sessions,
     secure_renegotiation, log_level, signature_algs, signature_algs_cert, eccs, supported_groups,
-    middlebox_comp_mode, handshake, honor_cipher_order, client_renegotiation, crl_check,
+    middlebox_comp_mode, honor_cipher_order, client_renegotiation, crl_check,
     crl_cache, padding_check, fallback, hibernate_after, keep_secret, cb_info, protocol,
     max_handshake_size, receiver_spawn_opts, sender_spawn_opts, cert_policy_opts,
     use_ticket, early_data, key_update_at, anti_replay, certs_keys, user_lookup_fun,
-    psk_identity, srp_identity, sni_hosts, sni_fun, dh, dhfile, fail_if_no_peer_cert,
-    verify_client_once, next_protocols_advertised, alpn_preferred_protocols, beast_mitigation]).
+    psk_identity, srp_identity, sni_hosts, sni_fun, dh, dhfile,
+    verify_client_once, next_protocols_advertised, beast_mitigation]).
 
 %% Certificate rules rustls cannot apply. They are refused, never skipped: a
 %% connection must not succeed where the caller's rule would have rejected it.
@@ -102,30 +103,31 @@ versions() ->
      {implemented_dtls, []}].
 
 listen(Port, Options) when is_integer(Port), is_list(Options) ->
-    case prepare_server(Options) of
+    case prepare_server(Options, false) of
         {ok, Spec} ->
             #{plain := Plain} = Spec,
             case gen_tcp:listen(Port, Plain ++ [binary, {active, false}, {packet, raw}]) of
-                {ok, Tcp} -> {ok, {ssl_listener, Tcp, Options}};
+                {ok, Tcp} -> {ok, {ssl_listener, Tcp, fun() -> Options end}};
                 {error, _} = Error -> Error
             end;
         {error, _} = Error -> Error
     end.
 
 transport_accept(Listener) -> transport_accept(Listener, infinity).
-transport_accept({ssl_listener, Tcp, Options}, Timeout) ->
+transport_accept({ssl_listener, Tcp, GetOptions}, Timeout) ->
     case gen_tcp:accept(Tcp, Timeout) of
-        {ok, Socket} -> {ok, {ssl_transport, Socket, Options}};
+        {ok, Socket} -> {ok, {ssl_transport, Socket, GetOptions}};
         {error, _} = Error -> Error
     end.
 
 handshake(Socket) -> handshake(Socket, infinity).
 handshake(Socket, Options) when is_list(Options) -> handshake(Socket, Options, infinity);
 handshake(Socket, Timeout) -> handshake(Socket, [], Timeout).
-handshake({ssl_transport, Tcp, Original}, Options, Timeout) when is_list(Options) ->
+handshake({ssl_transport, Tcp, GetOriginal}, Options, Timeout) when is_list(Options) ->
     Deadline = deadline(Timeout),
-    All = Options ++ Original,
-    case prepare_server(All) of
+    All = Options ++ GetOriginal(),
+    NeedIdentity = proplists:get_value(handshake, All, full) =/= hello,
+    case prepare_server(All, NeedIdentity) of
         {ok, Spec} ->
             case proplists:get_value(handshake, All, full) of
                 hello -> receive_hello(Tcp, All, <<>>, Deadline);
@@ -138,7 +140,7 @@ receive_hello(Tcp, Options, Buffered, Deadline) when byte_size(Buffered) =< 2621
     case ssl:nera_native(client_hello, [Buffered]) of
         {ok, Name, Alpn} ->
             Sni = case Name of undefined -> undefined; _ -> binary_to_list(Name) end,
-            {ok, {ssl_paused, Tcp, Options, Buffered}, #{sni => Sni, alpn => Alpn}};
+            {ok, {ssl_paused, Tcp, fun() -> Options end, Buffered}, #{sni => Sni, alpn => Alpn}};
         more ->
             case gen_tcp:recv(Tcp, 5, left(Deadline)) of
                 {ok, <<_:24, Size:16>> = Header}
@@ -156,9 +158,9 @@ receive_hello(Tcp, _, _, _) ->
     gen_tcp:close(Tcp),
     {error, {tls_alert, {record_overflow, "ClientHello is too large"}}}.
 
-handshake_continue({ssl_paused, Tcp, Original, Buffered}, Options, Timeout) when is_list(Options) ->
+handshake_continue({ssl_paused, Tcp, GetOriginal, Buffered}, Options, Timeout) when is_list(Options) ->
     Deadline = deadline(Timeout),
-    case prepare_server(Options ++ Original) of
+    case prepare_server(Options ++ GetOriginal(), true) of
         {ok, Spec} -> start_tls(Tcp, Spec, Deadline, Buffered);
         {error, _} = Error -> Error
     end.
@@ -167,41 +169,32 @@ handshake_cancel({ssl_paused, Tcp, _, _}) ->
     _ = gen_tcp:send(Tcp, <<21, 3, 3, 0, 2, 2, 90>>),
     gen_tcp:close(Tcp).
 
-prepare_server(Options) ->
-    case split_options(Options) of
-        {ok, Ssl, Tcp} ->
-            Verify = proplists:get_value(verify, Ssl, verify_none),
-            Versions0 = proplists:get_value(versions, Ssl, ['tlsv1.3', 'tlsv1.2']),
-            Alpn = proplists:get_value(alpn_preferred_protocols, Ssl, []),
-            Require = proplists:get_value(fail_if_no_peer_cert, Ssl, false),
-            Bad = [O || {K, V} = O <- Ssl, not valid_option(K, V) orelse unsupported(O)],
-            case Bad of
-                [First | _] -> {error, {options, First}};
-                [] -> prepare_server_checked(Ssl, Tcp, Verify, Versions0, Alpn, Require)
-            end;
-        {error, _} = Error -> Error
+prepare_server(Options, NeedIdentity) ->
+    prepare_options(Options, fun(Ssl) -> check_server_options(Ssl, NeedIdentity) end, server).
+
+check_server_options(Ssl, NeedIdentity) ->
+    Verify = proplists:get_value(verify, Ssl, verify_none),
+    Versions0 = proplists:get_value(versions, Ssl, ['tlsv1.3', 'tlsv1.2']),
+    Alpn = proplists:get_value(alpn_preferred_protocols, Ssl, []),
+    Require = proplists:get_value(fail_if_no_peer_cert, Ssl, Verify =:= verify_peer),
+    case bad_options(Ssl) of
+        [First | _] -> {error, {options, First}};
+        [] when Verify =:= verify_none, Require =:= true ->
+            {error, {options, incompatible, [{verify, verify_none}, {fail_if_no_peer_cert, true}]}};
+        [] -> prepare_server_checked(Ssl, Verify, Versions0, Alpn, Require, NeedIdentity)
     end.
 
-prepare_server_checked(Ssl, Tcp, Verify, Versions0, Alpn, Require) ->
-    case {versions(Versions0), anchors(Verify, Ssl), identity(Ssl), ciphers(Ssl)} of
-        {{error, _} = Error, _, _, _} -> Error;
-        {_, {error, _} = Error, _, _} -> Error;
-        {_, _, {error, _} = Error, _} -> Error;
-        {_, _, _, {error, _} = Error} -> Error;
-        {{ok, Versions}, {ok, Roots}, {ok, Chain, Kind, Key}, {ok, Suites}} ->
-            {Init0, Plain} = initial_options(Tcp),
-            Init = Init0 ++ [O || {send_timeout, _} = O <- Plain],
+prepare_server_checked(Ssl, Verify, Versions0, Alpn, Require, NeedIdentity) ->
+    case security_options(Ssl, Verify, Versions0) of
+        {error, _} = Error -> Error;
+        {ok, Versions, Roots, Chain, Kind, Key, Suites} ->
             Flags = (case Verify of verify_peer -> 1; verify_none -> 0 end) bor
                     (case Require of true -> 2; false -> 0 end),
-            case check_init(Init, fun(Bad) -> Bad end, true) of
-                ok ->
-                    Args = [Flags, Roots, version_bits(Versions), Alpn, Chain, Kind, Key, Suites],
-                    case ssl:nera_native(server, Args) of
-                        {ok, Core} -> {ok, #{core => Core, init => Init, plain => Plain, sni => undefined}};
-                        {error, Reason} -> {error, {options, Reason}}
-                    end;
-                {error, _} = Error -> Error
-            end
+            Args = case Kind of
+                       0 -> no_identity;
+                       _ -> [Flags, Roots, version_bits(Versions), Alpn, Chain, Kind, Key, Suites]
+                   end,
+            {ok, #{spec => Args, sni => undefined, need_identity => NeedIdentity}}
     end.
 
 connect(Socket, Options) -> connect(Socket, Options, infinity).
@@ -246,15 +239,23 @@ upgrade(TcpSock, Options, Timeout) ->
 %% and the native configuration (a key that does not match its certificate, for
 %% one).
 prepare(Options, Host) ->
+    prepare_options(Options, fun(Ssl) -> check_options(Ssl, Host) end, client).
+
+prepare_options(Options, Check, Role) ->
     case split_options(Options) of
         {ok, Ssl, Tcp} ->
-            case check_options(Ssl, Host) of
+            case Check(Ssl) of
                 {ok, #{spec := Args} = Spec} ->
                     {Init0, Plain} = initial_options(Tcp),
                     Init = Init0 ++ [O || {send_timeout, _} = O <- Plain],
                     case check_init(Init, fun(Bad) -> Bad end, true) of
+                        ok when Args =:= no_identity ->
+                            case maps:get(need_identity, Spec, true) of
+                                true -> {error, {options, {certs_keys, cert_and_key_required}}};
+                                false -> {ok, Spec#{init => Init, plain => Plain}}
+                            end;
                         ok ->
-                            case ssl:nera_native(client, Args) of
+                            case ssl:nera_native(Role, Args) of
                                 {ok, Core} -> {ok, Spec#{init => Init, plain => Plain, core => Core}};
                                 {error, Reason} -> {error, {options, Reason}}
                             end;
@@ -501,16 +502,14 @@ check_options(Ssl, Host) ->
     Versions0 = proplists:get_value(versions, Ssl, ['tlsv1.3', 'tlsv1.2']),
     Alpn = proplists:get_value(alpn_advertised_protocols, Ssl, []),
     Sni = proplists:get_value(server_name_indication, Ssl, default),
-    Bad = [Option || {Key, Value} = Option <- Ssl,
-                     not valid_option(Key, Value) orelse unsupported(Option)],
-    case Bad of
+    case bad_options(Ssl) of
         [First | _] -> {error, {options, First}};
-        [] ->
-            case versions(Versions0) of
-                {error, _} = Error -> Error;
-                {ok, Versions} -> check_options(Ssl, Host, Verify, Versions, Alpn, Sni)
-            end
+        [] -> check_options(Ssl, Host, Verify, Versions0, Alpn, Sni)
     end.
+
+bad_options(Ssl) ->
+    [Option || {Key, Value} = Option <- Ssl,
+               not valid_option(Key, Value) orelse unsupported(Option)].
 
 %% TLS 1.0 and 1.1 are accepted in the list and not offered.
 versions(Versions) ->
@@ -524,16 +523,27 @@ versions(Versions) ->
             end
     end.
 
-check_options(Ssl, Host, Verify, Versions, Alpn, Sni) ->
-    case {anchors(Verify, Ssl), identity(Ssl), ciphers(Ssl)} of
-        {{error, _} = Error, _, _} -> Error;
-        {_, {error, _} = Error, _} -> Error;
-        {_, _, {error, _} = Error} -> Error;
-        {{ok, Roots}, {ok, Chain, KeyKind, Key}, {ok, Suites}} ->
+check_options(Ssl, Host, Verify, Versions0, Alpn, Sni) ->
+    case security_options(Ssl, Verify, Versions0) of
+        {error, _} = Error -> Error;
+        {ok, Versions, Roots, Chain, KeyKind, Key, Suites} ->
             {ok, Name, SniFlags, SniText} = name_and_sni(Sni, Host),
             Flags = SniFlags bor case Verify of verify_peer -> 2; verify_none -> 0 end,
             Spec = [Name, Flags, Roots, version_bits(Versions), Alpn, Chain, KeyKind, Key, Suites],
             {ok, #{spec => Spec, sni => SniText}}
+    end.
+
+security_options(Ssl, Verify, Versions0) ->
+    case versions(Versions0) of
+        {error, _} = Error -> Error;
+        {ok, Versions} ->
+            case {anchors(Verify, Ssl), identity(Ssl), ciphers(Ssl)} of
+                {{error, _} = Error, _, _} -> Error;
+                {_, {error, _} = Error, _} -> Error;
+                {_, _, {error, _} = Error} -> Error;
+                {{ok, Roots}, {ok, Chain, Kind, Key}, {ok, Suites}} ->
+                    {ok, Versions, Roots, Chain, Kind, Key, Suites}
+            end
     end.
 
 valid_option(verify, V) -> V =:= verify_peer orelse V =:= verify_none;
