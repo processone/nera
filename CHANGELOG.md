@@ -14,6 +14,11 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   allocator background workers where available or the scheduler timer otherwise.
   This can reduce retained memory after connections close; Windows MSVC uses
   the system allocator and is unchanged.
+- `ssl:shutdown(Socket, write)` is a half-close, as in OTP: the socket keeps
+  reading, so `setopts/2`, `recv/2,3` and active messages work until the peer
+  closes, which arrives as `{ssl_closed, Socket}`. Cowboy's linger after a
+  connection's last response now waits for TLS clients as it does for plain
+  TCP ones. Nera still sends `close_notify` first; OTP does not.
 - Each Nera process's 80 KB trace stack is allocated zeroed and, with jemalloc's
   `calloc_madvise_threshold` set to 64 KiB, stays unwritten until frames reach it:
   about 80 KiB less resident memory per idle connection on Linux. Windows MSVC's

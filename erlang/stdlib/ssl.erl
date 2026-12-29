@@ -32,6 +32,8 @@
 %% to need; nl is false while an undecoded line or http packet has no line end yet, so
 %% a fragmented line is scanned once its end arrives and not on every record; phase is the packet type decoded next (http and httph alternate).
 %% notified: the owner or a recv has been told the connection ended.
+%% wclosed: shutdown(Socket, write) ended the sending side; the connection still
+%% reads until the peer closes.
 %% How long a caller will wait past its deadline for the connection's own answer.
 -define(GRACE, 1000).
 %% The longest timeout OTP takes, and the largest timer Nera starts.
@@ -40,7 +42,7 @@
 -record(st, {tcp, core, owner, owner_mon, sock, active = false, mode = list,
              packet = raw, phase = raw, packet_size = 0, front = [], back = [], size = 0,
              need = 0, nl = true, armed = false, recv, closed = false, notified = false,
-             error, sni}).
+             wclosed = false, error, sni}).
 
 %% {IanaName, OtpSuite, OpenSslName, TlsVersions}
 -define(SUITES, [
@@ -878,13 +880,17 @@ next(St) ->
 
 reply({_, Ref}, Reply) -> Ref ! {Ref, Reply}, ok.
 
-shutdown_conn(#st{tcp = Tcp, core = Core, closed = Closed}) ->
+shutdown_conn(#st{tcp = Tcp, closed = Closed} = St) ->
     case Closed of
-        false -> _ = send_out(Tcp, ssl:nera_native(close_notify, [Core]));
+        false -> _ = close_notify(St);
         true -> ok
     end,
     _ = gen_tcp:close(Tcp),
     ok.
+
+%% One close_notify per connection: a write shutdown has already sent it.
+close_notify(#st{wclosed = true}) -> ok;
+close_notify(#st{tcp = Tcp, core = Core}) -> send_out(Tcp, ssl:nera_native(close_notify, [Core])).
 
 %% The socket is read one message at a time, and only while someone waits for
 %% data: an active owner or a pending recv. A passive socket with no recv leaves
@@ -913,14 +919,20 @@ on_data(#st{core = Core} = St, Data) ->
     case ssl:nera_native(feed, [Core, Data]) of
         {ok, Plain, Out, Flags} ->
             St1 = append(St, Plain),
-            case send_out(St1#st.tcp, Out) of
+            case reply_out(St1, Out) of
                 ok when Flags band 2 =:= 0 -> St1;
                 _ -> terminal(St1)
             end;
         {error, Out, Alert, Text, FromPeer, Plain} ->
-            _ = send_out(St#st.tcp, Out),
+            _ = reply_out(St, Out),
             fail(append(St, Plain), alert_error(Alert, Text, FromPeer))
     end.
+
+%% What the core answers to the peer's records, such as a TLS 1.3 key update.
+%% Once the write side is shut down the transport cannot carry it, and after
+%% close_notify the peer expects nothing more, so it is dropped.
+reply_out(#st{wclosed = true}, _) -> ok;
+reply_out(#st{tcp = Tcp}, Out) -> send_out(Tcp, Out).
 
 %% A TLS failure ends the connection. What arrived before it is handed over
 %% first (next/1 delivers after every input); the stored error then reaches an active owner as ssl_error, or a
@@ -1165,6 +1177,8 @@ handle_call(Request, From, St, Deadline) ->
     end.
 
 handle_call({send, _, _}, _, #st{closed = true} = St) -> {reply, {error, closed}, St};
+%% As in OTP, a send after shutdown(Socket, write) fails and ends the connection.
+handle_call({send, _, _}, _, #st{wclosed = true} = St) -> {reply, {error, closed}, send_failed(St)};
 handle_call({send, Data, Asked}, _, #st{core = Core, tcp = Tcp} = St) ->
     %% A send that waited in the queue longer than the socket's send_timeout is
     %% refused untouched. Once it starts writing, the TCP socket's own
@@ -1198,12 +1212,22 @@ handle_call({recv, _, _}, _, #st{active = Active} = St) when Active =/= false ->
 handle_call({recv, _, _}, _, #st{recv = Recv} = St) when Recv =/= undefined ->
     {reply, {error, ealready}, St};
 handle_call({shutdown, _}, _, #st{closed = true} = St) -> {reply, {error, closed}, St};
-%% As in OTP, a TLS connection has no independent halves: shutting down reading
-%% ends it, and shutting down writing sends close_notify and ends it, so the
-%% transport is released and later reads and sends report closed.
+%% Shutting down reading ends the connection, as OTP's does: the transport is
+%% released and later reads and sends report closed.
 handle_call({shutdown, read}, _, St) -> {stop, ok, St};
-handle_call({shutdown, _}, _, #st{core = Core, tcp = Tcp} = St) ->
-    _ = send_out(Tcp, ssl:nera_native(close_notify, [Core])),
+%% Shutting down writing is a half-close, as in OTP: the TCP write side ends and
+%% the connection keeps reading, so data the peer still sends is delivered and
+%% the peer's close is reported as ssl_closed or {error, closed}. Unlike OTP,
+%% close_notify goes first, which RFC 8446 asks for before the write side
+%% closes; a TLS 1.2 peer answers it with its own close_notify and closes.
+handle_call({shutdown, write}, _, #st{tcp = Tcp} = St) ->
+    _ = close_notify(St),
+    case gen_tcp:shutdown(Tcp, write) of
+        ok -> {reply, ok, St#st{wclosed = true}};
+        {error, _} = Error -> {stop, Error, St#st{wclosed = true}}
+    end;
+handle_call({shutdown, read_write}, _, St) ->
+    _ = close_notify(St),
     St1 = terminal((discard(St))#st{notified = true}),
     {reply, ok, St1};
 handle_call({setopts, Options}, _, St) ->

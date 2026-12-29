@@ -41,11 +41,9 @@ platform and scope.
   2.23.0, Ranch 2.5.0 and Cowlib 2.24.0 start a plain-HTTP and an HTTPS
   listener, serve the tested requests over TLS 1.2 and TLS 1.3 and stop both
   listeners on macOS arm64, matching BEAM. This uses deferred undefined calls,
-  none of them in `ssl`. After `ssl:shutdown(Socket, write)`, Nera's
-  `ssl:setopts/2` returns `{error, closed}` where OTP keeps the socket
-  readable, so Cowboy closes a TLS connection without waiting for its client.
-  Broader HTTP/1.1 behavior, HTTP/2, client certificates, production TLS, full
-  upstream coverage and other platforms remain unverified. See the
+  none of them in `ssl`. Broader HTTP/1.1 behavior, HTTP/2, client
+  certificates, production TLS, full upstream coverage and other platforms
+  remain unverified. See the
   [scoped result](../COMPATIBILITY.md#cowboy-plain-http-and-https-hello--2026-12-29).
   A working plain-HTTP Cowboy service gates the public announcement, not
   experimental releases.
@@ -174,10 +172,16 @@ platform and scope.
   - A raw read and an active message carry one TLS record, so `{active, once}`
     and `{active, N}` count records. OTP may join records that arrive
     together into one message; the bytes and their order are the same.
-  - `shutdown(Socket, read)` and `shutdown(Socket, write)` end the connection,
-    as in OTP: the second sends `close_notify`, and later reads and sends return
-    `{error, closed}`. `close(Socket, {NewOwner, Timeout})`, which would hand the
-    TCP socket back after a TLS downgrade, returns
+  - `shutdown(Socket, write)` is a half-close, as in OTP: the socket stays
+    readable, so `recv/2,3`, `setopts/2` and active messages keep working, and
+    the peer's close arrives as `{ssl_closed, Socket}` or `{error, closed}`. A
+    send after it returns `{error, closed}` and ends the connection. Nera sends
+    `close_notify` before it closes the TCP write side; OTP closes it without
+    one. A TLS 1.2 peer may answer `close_notify` by closing at once.
+    `shutdown(Socket, read)` ends the connection, as in OTP, and
+    `shutdown(Socket, read_write)` sends `close_notify` and ends it; later reads
+    and sends return `{error, closed}`. `close(Socket, {NewOwner, Timeout})`,
+    which would hand the TCP socket back after a TLS downgrade, returns
     `{error, {not_supported, tls_downgrade}}` and leaves the socket as it was.
   - A call that does not finish by its deadline (five seconds for control calls,
     the timeout of a `recv`) returns `{error, timeout}` and, if it had not
