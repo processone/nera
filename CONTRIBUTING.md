@@ -254,12 +254,12 @@ pull request changes need them:
    change map skips count as passed.
 
 A task branch (`inf/**`) runs a separate light check, `.github/workflows/branch-check.yml`,
-on each push to it. It uses the same change map against `main` and runs the
-Linux x86_64 Rust checks (clippy and `cargo test --locked`) and the same Windows
-Rust suite and native smoke when the branch's files need them, and the OTP coverage
-tool's quick job when its files change. The end-to-end,
-cross-compile, Cowlib, Thoas, Poolboy, macOS and packaging jobs still run on the
-batch pull request.
+on each push to it. It computes the change map against `main` once. The Linux
+x86_64 Rust checks (clippy and `cargo test --locked`), Windows Rust suite and
+native smoke, and quick OTP coverage checks can run independently after the map
+when selected. The Linux branch check still reports a result when no Rust checks
+are selected or the map fails. The end-to-end, cross-compile, Cowlib, Thoas,
+Poolboy, macOS and packaging jobs still run on the batch pull request.
 
 Documentation, examples and benchmarks start no job beyond the change map and
 CI result, except that every tracked `.erl` file selects Windows because the
