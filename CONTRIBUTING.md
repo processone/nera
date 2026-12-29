@@ -47,7 +47,7 @@ This slow integration check is not part of the Rust unit suite.
 
 #### Allocator startup profile
 
-Non-Windows builds use jemalloc 5.4 with `tcache_max:4096,narenas:2`.
+Non-Windows builds use jemalloc 5.4 with `tcache_max:4096,narenas:2,calloc_madvise_threshold:65536`.
 macOS additionally sets `retain:false` for its measured memory profile.
 Elsewhere Nera leaves `retain` at jemalloc's platform default. On 64-bit Linux,
 that default is enabled: the [jemalloc 5.4 manual](https://github.com/jemalloc/jemalloc/blob/7a34f18502e7b222724097cdcd499b437d189acc/doc/jemalloc.xml.in#L1032-L1058)

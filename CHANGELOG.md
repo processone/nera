@@ -10,6 +10,10 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
 
 ### Changes since `v0.1.2-experimental`
 
+- Each Nera process's 80 KB trace stack is allocated zeroed and, with jemalloc's
+  `calloc_madvise_threshold` set to 64 KiB, stays unwritten until frames reach it:
+  about 80 KiB less resident memory per idle connection on Linux. Windows MSVC's
+  system allocator is unchanged.
 - Local-node `erpc:call/2,3` supports zero-arity funs, including separate
   monitored execution for finite timeouts. Distributed calls and the
   module/function/arguments arities are not implemented.
