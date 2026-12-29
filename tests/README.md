@@ -98,10 +98,13 @@ then lets a second receive or a backpressured send on the same socket take its
 wait. The first receive must return `{error, eintr}` within two seconds, and
 the prefix must stay on the socket for the next read. An interrupted caller
 that retries takes the wait back and reads the second receive's prefix at once.
-After each case a local close must reach the peer as `closed`, so no answered
-caller still holds the descriptor. OTP instead refuses a second receive with
-`{error, ealready}` and lets a send leave a waiting receive alone, so this
-fixture runs on Nera only. Like `tcp_local_close`, it is skipped by the generic
+After each case, with every caller still alive, the fixture checks two
+things apart. A local close must reach the peer as `closed`, which a close
+sends even while a caller still holds the descriptor. Then the process's
+open descriptors must fall by the case's two sockets within two seconds,
+which shows that no answered caller still holds the socket. OTP instead
+refuses a second receive with `{error, ealready}`, so this fixture runs on
+Nera only. Like `tcp_local_close`, it is skipped by the generic
 runner; the Linux and macOS end-to-end jobs build it with
 `-e tcp_overlapping_receive:test` and require `tcp_overlapping_receive_ok`.
 
