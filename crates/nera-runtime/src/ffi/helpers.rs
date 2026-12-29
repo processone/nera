@@ -473,8 +473,9 @@ pub(super) unsafe fn submit_io_and_wait(ctx: *mut ProcessContext, work: IoWork) 
 /// Same suspend/resume contract as `submit_io_and_wait`: the codegen
 /// call-site sees STATUS_IO_WAIT, saves a resume continuation, and bails
 /// out. When the reactor completes the operation, it calls
-/// `wake_process_with_result` which stores the result in `ctx.result`
-/// and re-enqueues the process.
+/// `io_pool::complete_io`, which stores the result in `ctx.result` and queues
+/// the process; the reactor then unparks sleeping workers in batches from its
+/// loop, up to one per process queued; see `IoReactor::flush_wakes`.
 #[cfg(mio_supported)]
 /// # Safety
 /// The context and the pointees accessed by this operation must be live and
@@ -647,6 +648,7 @@ mod scheduler_scope_tests {
             num_workers: 0,
             worker_threads: Arc::new(Vec::new()),
             dispatch_rr: AtomicU32::new(0),
+            parked: std::sync::Arc::new(crate::scheduler::ParkedWorkers::new(1)),
         });
         let mut context = ProcessContext::new(crate::process::ProcessId::new(1));
         context.runtime = Arc::as_ptr(&owner);

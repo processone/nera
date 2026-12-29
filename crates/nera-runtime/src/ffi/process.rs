@@ -760,6 +760,7 @@ mod reference_kind_tests {
             num_workers: 0,
             worker_threads: Arc::new(Vec::new()),
             dispatch_rr: std::sync::atomic::AtomicU32::new(0),
+            parked: std::sync::Arc::new(crate::scheduler::ParkedWorkers::new(1)),
         });
         child.context.runtime = Arc::as_ptr(&owner);
         let ctx: *mut ProcessContext = &mut child.context;
@@ -2764,6 +2765,7 @@ mod delivery_timer_tests {
             num_workers: 0,
             worker_threads: Arc::new(Vec::new()),
             dispatch_rr: AtomicU32::new(0),
+            parked: std::sync::Arc::new(crate::scheduler::ParkedWorkers::new(1)),
         });
         // A receiver waiting in `receive ... after`, with its timer registered.
         let receiver = ProcessId::new(4_242);
@@ -2826,6 +2828,7 @@ mod delivery_order_tests {
             num_workers: 0,
             worker_threads: Arc::new(Vec::new()),
             dispatch_rr: AtomicU32::new(0),
+            parked: std::sync::Arc::new(crate::scheduler::ParkedWorkers::new(1)),
         });
         let receiver = ProcessId::new(4_243);
         let entry = Arc::new(ProcessEntry::new(Process::new(receiver)));

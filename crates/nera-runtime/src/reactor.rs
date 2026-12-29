@@ -29,7 +29,7 @@ use crossbeam_channel::{Receiver, Sender};
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token, Waker};
 
-use crate::io_pool::wake_process_with_result;
+use crate::io_pool::complete_io;
 use crate::process::{IoResult, ProcessId, ASTATUS_EXITED};
 
 // ---------------------------------------------------------------------------
@@ -226,9 +226,10 @@ pub struct ReactorHandle {
     /// and the reactor has not yet drained the command channel. Subsequent
     /// `send_command` calls observe the flag and skip the `waker.wake()`
     /// syscall — the pending wake will cause the reactor to drain all
-    /// queued commands in one pass. Cleared by the reactor at the start
-    /// of `drain_commands` (before draining) so any command pushed after
-    /// that point reliably triggers a new wake.
+    /// queued commands in one pass. The reactor keeps it set through its
+    /// active phase and clears it only before blocking in `poll`, then
+    /// rechecks the channel, so a command pushed after that point triggers a
+    /// new wake.
     ///
     /// This is the dispatch-side half of Phase 5 workstream #1 — the
     /// 2026-04-14 park/unpark audit showed ~84% of worker wall time was
@@ -318,9 +319,53 @@ struct IoReactor {
 
     /// Socket handle → Token for active registrations (lookup + dedup).
     active_handle_to_token: HashMap<crate::socket::SocketHandle, Token>,
+
+    /// Processes this loop pass queued on the injector and has not yet woken
+    /// workers for; see `flush_wakes`.
+    pending_wakes: usize,
 }
 
+/// Commands handled, and processes completed, between two wake flushes inside
+/// a pass. It is a flush interval, not a limit on a pass's work; the pass keeps
+/// its order, so a close queued ahead of a readiness event or a deadline still
+/// decides the result.
+const WAKE_FLUSH_INTERVAL: usize = 256;
+
 impl IoReactor {
+    /// Finish a process's I/O. The wake for it waits for the next
+    /// `flush_wakes`, which unparks at most one worker per queued process and
+    /// never more than are parked. Waking inside each completion, one
+    /// `dispatch_to_worker` per receive, saturated the reactor core in
+    /// measurement.
+    fn complete(&mut self, pid: ProcessId, result: IoResult) {
+        if complete_io(pid, result) {
+            self.note_queued();
+        }
+    }
+
+    /// Count a queued process, and flush when `WAKE_FLUSH_INTERVAL` are
+    /// waiting. A long run of completions, such as an accept backlog served in
+    /// one call, so wakes workers every interval instead of only after the run.
+    fn note_queued(&mut self) {
+        self.pending_wakes += 1;
+        if self.pending_wakes >= WAKE_FLUSH_INTERVAL {
+            self.flush_wakes();
+        }
+    }
+
+    /// Unpark up to as many parked workers as processes queued since the last
+    /// flush. Flushes happen before the first command of a drain and before
+    /// every `WAKE_FLUSH_INTERVAL` commands after it, every
+    /// `WAKE_FLUSH_INTERVAL` completions, and once at the end of each pass.
+    fn flush_wakes(&mut self) {
+        let pending = std::mem::take(&mut self.pending_wakes);
+        if pending > 0 {
+            if let Some(sched) = crate::scheduler::global_scheduler() {
+                sched.wake_workers(pending);
+            }
+        }
+    }
+
     /// The main reactor loop. Runs on a dedicated OS thread.
     ///
     /// **Wake-coalescing contract.** `wake_pending` is held `true` for the
@@ -362,12 +407,18 @@ impl IoReactor {
                 let broken = event.is_error() || event.is_write_closed() || event.is_read_closed();
                 self.handle_event_dir(event.token(), event.is_readable() || broken, event.is_writable() || broken);
             }
+            // Edge-triggered readiness is consumed once: a pass that restarts
+            // without polling must not handle this batch again.
+            events.clear();
             self.drain_commands();
             if self.shutdown.load(Ordering::SeqCst) {
                 return;
             }
 
             self.expire_waits();
+            // Final flush of the pass, for what the last drain, events and
+            // expiry queued; earlier flushes are listed on `flush_wakes`.
+            self.flush_wakes();
             let timeout = self.pending.values().filter_map(PendingOp::deadline)
                 .map(|deadline| deadline.saturating_duration_since(Instant::now()))
                 .fold(Duration::from_millis(100), Duration::min);
@@ -420,7 +471,7 @@ impl IoReactor {
             };
             self.deregister_fd(handle);
             self.resume_active(handle);
-            wake_process_with_result(pid, result);
+            self.complete(pid, result);
         }
     }
 
@@ -429,14 +480,26 @@ impl IoReactor {
     /// phase of each iteration and only clearing it right before
     /// `poll.poll` blocks. This maximises the coalescing window so
     /// concurrent worker `send_command` calls all ride on a single wake.
+    ///
+    /// Drains until the channel is empty. It flushes wakes before the first
+    /// command and again before the 257th, 513th and so on, so a process a
+    /// command finished does not wait for the whole backlog; the amount of
+    /// work a drain does is not limited.
     fn drain_commands(&mut self) {
         self.drain_commands_with(|_| {});
     }
 
     // The observation point lets tests freeze the actual processing handoff.
     // Production supplies a zero-capture no-op observer.
-    fn drain_commands_with(&mut self, mut before_handle: impl FnMut(&Self)) {
+    fn drain_commands_with(&mut self, mut before_handle: impl FnMut(&mut Self)) {
+        let mut handled = 0usize;
         while let Ok(QueuedCommand { command: cmd, _registration }) = self.cmd_rx.try_recv() {
+            if handled.is_multiple_of(WAKE_FLUSH_INTERVAL) {
+                // Processes finished by the commands before this slice do not
+                // wait for the rest of a backlog.
+                self.flush_wakes();
+            }
+            handled += 1;
             // The guard survives dequeue and every handler, including an
             // early return or unwind. Drop only after the live state is set.
             before_handle(self);
@@ -506,7 +569,7 @@ impl IoReactor {
         }
 
         let Some(fd) = crate::socket::get_raw_fd(handle) else {
-            wake_process_with_result(op.pid(), IoResult::Closed);
+            self.complete(op.pid(), IoResult::Closed);
             return;
         };
         let was_registered = self.handle_to_token.contains_key(&handle)
@@ -523,14 +586,14 @@ impl IoReactor {
                 handle,
                 IoResult::Err(io::Error::new(e.kind(), format!("reactor register: {}", e))),
             );
-            wake_process_with_result(op.pid(), result);
+            self.complete(op.pid(), result);
             return;
         }
 
         // Close removes the handle before the reactor deregisters the still-live descriptor.
         // If close won this race, keep the old waiter for that deregistration command.
         if was_registered && crate::socket::get_entry(handle).is_none() {
-            wake_process_with_result(op.pid(), IoResult::Closed);
+            self.complete(op.pid(), IoResult::Closed);
             return;
         }
         if let Some(old_token) = self.handle_to_token.insert(handle, token) {
@@ -589,13 +652,13 @@ impl IoReactor {
         for tok in to_remove {
             let op = self.pending.remove(&tok).expect("pending socket operation");
             PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
-            wake_process_with_result(op.pid(), Self::close_result(&op, peer_reset));
+            self.complete(op.pid(), Self::close_result(&op, peer_reset));
         }
 
         // Every queued acceptor must complete as well as the registered head.
         // Removing bookkeeping alone strands its process in IO_WAIT forever.
         while let Some(pid) = self.accept_waiters.pop(handle) {
-            wake_process_with_result(pid, IoResult::Closed);
+            self.complete(pid, IoResult::Closed);
         }
 
         // Also clean up any active-mode registration for this handle.
@@ -831,14 +894,14 @@ impl IoReactor {
             match result {
                 Ok(stream_handle) => {
                     let result = crate::socket::accepted_outcome(Ok(Some(stream_handle)), pid);
-                    wake_process_with_result(pid, result);
+                    self.complete(pid, result);
                 }
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
                     self.pending.insert(token, PendingOp::Accept { pid, listener_handle });
                     PENDING_COUNT.fetch_add(1, Ordering::Relaxed);
                     return;
                 }
-                Err(e) => wake_process_with_result(pid, crate::socket::accept_error(e)),
+                Err(e) => self.complete(pid, crate::socket::accept_error(e)),
             }
             if !self.advance_accept(token, listener_handle) {
                 return;
@@ -873,7 +936,7 @@ impl IoReactor {
         PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
         self.deregister_fd(handle);
         self.resume_active(handle);
-        wake_process_with_result(pid, crate::socket::report_local_close(handle, result));
+        self.complete(pid, crate::socket::report_local_close(handle, result));
     }
 
     // -- Persistent active-mode registration/deregistration -----------------
@@ -1148,6 +1211,7 @@ pub fn spawn_reactor() -> (ReactorHandle, JoinHandle<()>) {
                 accept_waiters: AcceptWaiters::default(),
                 active_regs: HashMap::new(),
                 active_handle_to_token: HashMap::new(),
+                pending_wakes: 0,
             };
             reactor.run();
         })
@@ -1159,6 +1223,125 @@ pub fn spawn_reactor() -> (ReactorHandle, JoinHandle<()>) {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+/// Loopback receive fixture for the scheduler's wake tests: a reactor with no
+/// thread of its own, and an accepted socket with its client still open.
+#[cfg(test)]
+struct LoopbackReceive {
+    reactor: IoReactor,
+    commands: Sender<QueuedCommand>,
+    listener: crate::socket::SocketHandle,
+    stream: crate::socket::SocketHandle,
+    client: std::net::TcpStream,
+}
+
+#[cfg(test)]
+impl LoopbackReceive {
+    fn new() -> Self {
+        let (commands, cmd_rx) = crossbeam_channel::unbounded();
+        let reactor = IoReactor {
+            poll: Poll::new().unwrap(),
+            cmd_rx,
+            shutdown: Arc::new(AtomicBool::new(false)),
+            wake_pending: Arc::new(AtomicBool::new(false)),
+            pending: HashMap::new(),
+            handle_to_token: HashMap::new(),
+            accept_waiters: AcceptWaiters::default(),
+            active_regs: HashMap::new(),
+            active_handle_to_token: HashMap::new(),
+            pending_wakes: 0,
+        };
+        let listener = crate::socket::listen(std::net::Ipv4Addr::LOCALHOST, 0, crate::socket::DEFAULT_LISTEN_BACKLOG).unwrap();
+        let port = crate::socket::local_port(listener).unwrap();
+        let client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let give_up = Instant::now() + Duration::from_secs(3);
+        let stream = loop {
+            match crate::socket::accept(listener) {
+                Ok(stream) => break stream,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < give_up => thread::yield_now(),
+                Err(e) => panic!("accept: {e}"),
+            }
+        };
+        LoopbackReceive { reactor, commands, listener, stream, client }
+    }
+
+    fn receive(&self, pid: ProcessId) -> PendingOp {
+        PendingOp::Recv {
+            pid, stream_handle: self.stream, kind: crate::socket::tcp::ReceiveKind::Available,
+            buf: Vec::new(), deadline: None,
+        }
+    }
+
+    fn finish(self) {
+        crate::socket::remove(self.stream);
+        crate::socket::remove(self.listener);
+    }
+}
+
+/// Test support for the scheduler's wake tests: one real reactor pass in which
+/// a parked receive on a loopback socket finishes, then the pass's flush.
+#[cfg(test)]
+pub(crate) fn run_pass_finishing_receive(pid: ProcessId) {
+    use std::io::Write;
+    let mut fixture = LoopbackReceive::new();
+    let token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
+    let op = fixture.receive(pid);
+    fixture.reactor.register_pending(token, op);
+    assert!(fixture.reactor.pending.contains_key(&token), "the receive must park first");
+    fixture.client.write_all(b"ping").unwrap();
+    // The first poll hears the peer; the pass that handles it flushes before
+    // the second poll, which ends the loop.
+    let stop = Arc::clone(&fixture.reactor.shutdown);
+    let mut polls = 0;
+    fixture.reactor.run_with_poll(|poll, events, timeout| {
+        polls += 1;
+        if polls == 1 {
+            poll.poll(events, Some(timeout))
+        } else {
+            assert!(events.is_empty(), "the handled readiness batch must not stay for the next pass");
+            stop.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    });
+    assert!(!fixture.reactor.pending.contains_key(&token), "the pass must finish the receive");
+    fixture.finish();
+}
+
+/// Test support for the scheduler's wake tests: a receive that finishes as the
+/// first of a command backlog. `observe` runs before the command after the
+/// first flush boundary, with the number of commands still queued.
+#[cfg(test)]
+pub(crate) fn drain_backlog_finishing_receive(pid: ProcessId, observe: impl FnOnce(usize)) {
+    use std::io::Write;
+    let mut fixture = LoopbackReceive::new();
+    // Registering a receive finishes it at once only when its bytes have
+    // arrived, so wait for them with a poll of the test's own.
+    fixture.client.write_all(b"ping").unwrap();
+    {
+        let mut ready = Poll::new().unwrap();
+        let fd = crate::socket::get_raw_fd(fixture.stream).expect("accepted socket");
+        ready.registry().register(&mut SourceFd(&fd), Token(0), Interest::READABLE).unwrap();
+        let mut events = Events::with_capacity(4);
+        ready.poll(&mut events, Some(Duration::from_secs(3))).unwrap();
+        assert!(!events.is_empty(), "the loopback bytes never arrived");
+        ready.registry().deregister(&mut SourceFd(&fd)).unwrap();
+    }
+    let token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
+    let send = |command| fixture.commands.send(QueuedCommand { command, _registration: None }).unwrap();
+    send(ReactorCommand::Register { token, op: fixture.receive(pid) });
+    for n in 0..WAKE_FLUSH_INTERVAL + 40 {
+        send(ReactorCommand::CancelForPid { pid: ProcessId::new(0x7000 + n as u64) });
+    }
+    let (mut handled, mut observe) = (0usize, Some(observe));
+    fixture.reactor.drain_commands_with(|r| {
+        handled += 1;
+        if handled == WAKE_FLUSH_INTERVAL + 1 {
+            observe.take().expect("observed once")(r.cmd_rx.len());
+        }
+    });
+    assert!(!fixture.reactor.pending.contains_key(&token), "the backlog must finish the receive");
+    fixture.finish();
+}
 
 #[cfg(test)]
 mod tests {
@@ -1193,9 +1376,44 @@ mod tests {
             pending: HashMap::new(), handle_to_token: HashMap::new(),
             accept_waiters: AcceptWaiters::default(), active_regs: HashMap::new(),
             active_handle_to_token: HashMap::new(),
+            pending_wakes: 0,
         };
         assert!(!handle.has_pending());
         (handle, reactor)
+    }
+
+    /// Processes finished while a command backlog is taken are woken every
+    /// slice, not once after the whole backlog.
+    #[test]
+    fn wakes_go_out_every_slice_of_a_command_backlog() {
+        if isolate_active_registration("wakes_go_out_every_slice_of_a_command_backlog") {
+            return;
+        }
+        let (handle, mut reactor) = active_registration_fixture();
+        let queued = 2 * WAKE_FLUSH_INTERVAL + 88;
+        for n in 0..queued {
+            handle.send_command(ReactorCommand::CancelForPid { pid: ProcessId::new(n as u64 + 1) });
+        }
+        // Each command finishes one process, as a completed receive would.
+        let mut waiting_before: Vec<usize> = Vec::new();
+        reactor.drain_commands_with(|r| {
+            waiting_before.push(r.pending_wakes);
+            r.pending_wakes += 1;
+        });
+        let expected: Vec<usize> = (0..queued).map(|n| n % WAKE_FLUSH_INTERVAL).collect();
+        assert_eq!(waiting_before, expected);
+    }
+
+    #[test]
+    fn a_run_of_completions_wakes_workers_every_interval() {
+        if isolate_active_registration("a_run_of_completions_wakes_workers_every_interval") {
+            return;
+        }
+        let (_handle, mut reactor) = active_registration_fixture();
+        for _ in 0..WAKE_FLUSH_INTERVAL - 1 { reactor.note_queued(); }
+        assert_eq!(reactor.pending_wakes, WAKE_FLUSH_INTERVAL - 1);
+        reactor.note_queued();
+        assert_eq!(reactor.pending_wakes, 0, "the interval's last completion flushes");
     }
 
     #[test]
@@ -1865,6 +2083,7 @@ mod tests {
             accept_waiters: AcceptWaiters::default(),
             active_regs: HashMap::new(),
             active_handle_to_token: HashMap::new(),
+            pending_wakes: 0,
         };
         let listener = crate::socket::listen(std::net::Ipv4Addr::LOCALHOST, 0, crate::socket::DEFAULT_LISTEN_BACKLOG).unwrap();
         let port = crate::socket::local_port(listener).unwrap();
@@ -1945,6 +2164,7 @@ mod tests {
                 accept_waiters: AcceptWaiters::default(),
                 active_regs: HashMap::new(),
                 active_handle_to_token: HashMap::new(),
+                pending_wakes: 0,
             };
             for listener in 0..listeners {
                 let handle = crate::socket::SocketHandle::try_from_raw((1 << 32) | listener as u64).unwrap();
