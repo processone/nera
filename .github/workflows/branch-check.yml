@@ -1,7 +1,7 @@
 name: Branch check
 
-# Check the Linux Rust gate and Windows native smoke on task branches when
-# selected by the change map. The full suite runs on the batch pull request.
+# Run selected Linux Rust, Windows native smoke and OTP coverage checks on task
+# branches. The full suite runs on the batch pull request.
 
 on:
   push:
@@ -21,12 +21,13 @@ env:
   RUST_VERSION: "1.100.0"
 
 jobs:
-  branch-check:
-    # Always report a result, including when there are no selected checks.
-    name: Branch check (Linux x86_64)
+  changes:
+    name: Change map
     runs-on: ubuntu-26.04
     outputs:
+      rust: ${{ steps.map.outputs.rust }}
       windows: ${{ steps.map.outputs.windows }}
+      coverage: ${{ steps.map.outputs.coverage }}
 
     steps:
       - uses: actions/checkout@v7
@@ -41,15 +42,31 @@ jobs:
           git diff --name-only "origin/main...HEAD" | tee /dev/stderr \
             | python3 scripts/ci/changes.py --event pull_request
 
+  branch-check:
+    # Keep the named gate red if the map fails, and green if no Rust checks apply.
+    name: Branch check (Linux x86_64)
+    needs: changes
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Require a successful change map
+        if: needs.changes.result != 'success'
+        run: |
+          echo '::error::The branch change map did not succeed.'
+          exit 1
+
+      - uses: actions/checkout@v7
+        if: needs.changes.outputs.rust == 'true'
+
       - name: Install Rust
-        if: steps.map.outputs.rust == 'true'
+        if: needs.changes.outputs.rust == 'true'
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_VERSION }}
           components: clippy
 
       - name: Restore cargo cache
-        if: steps.map.outputs.rust == 'true'
+        if: needs.changes.outputs.rust == 'true'
         uses: actions/cache/restore@v6
         with:
           path: |
@@ -61,59 +78,44 @@ jobs:
             ${{ runner.os }}-rust-${{ env.RUST_VERSION }}-check-${{ hashFiles('**/Cargo.lock') }}-
 
       - name: Clippy (workspace and tests)
-        if: steps.map.outputs.rust == 'true'
+        if: needs.changes.outputs.rust == 'true'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Unit tests
-        if: steps.map.outputs.rust == 'true'
+        if: needs.changes.outputs.rust == 'true'
         run: cargo test --locked
 
       - name: No Rust checks selected
-        if: steps.map.outputs.rust != 'true'
+        if: needs.changes.outputs.rust != 'true'
         run: echo "The change map selects no Rust checks for this branch."
 
   # Quick: OTP and Python plus one debug build of the nera CLI. Runs when the OTP coverage tool changes.
   coverage:
     name: OTP coverage tool (quick)
+    needs: changes
+    if: needs.changes.outputs.coverage == 'true'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Map changed files to jobs
-        id: map
-        run: |
-          set -euo pipefail
-          git diff --name-only "origin/main...HEAD" | python3 scripts/ci/changes.py --event pull_request
 
       - name: Install BEAM reference
-        if: steps.map.outputs.coverage == 'true'
         uses: ./.github/actions/setup-otp
 
       - name: Coverage tool tests
-        if: steps.map.outputs.coverage == 'true'
         run: python3 scripts/test-otp-coverage.py
 
       - name: Install Rust
-        if: steps.map.outputs.coverage == 'true'
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_VERSION }}
 
       - name: Build nera CLI (debug)
-        if: steps.map.outputs.coverage == 'true'
         run: cargo build --locked -p nera
 
       - name: Coverage name check
-        if: steps.map.outputs.coverage == 'true'
         run: python3 scripts/test-otp-coverage-d.py target/debug/nera
 
-      - name: No coverage tool checks selected
-        if: steps.map.outputs.coverage != 'true'
-        run: echo "The change map selects no OTP coverage checks for this branch."
-
   windows:
-    needs: branch-check
-    if: ${{ !cancelled() && needs.branch-check.outputs.windows == 'true' }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.windows == 'true' }}
     uses: ./.github/workflows/windows-smoke.yml
