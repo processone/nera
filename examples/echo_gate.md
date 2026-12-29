@@ -191,10 +191,23 @@ Five allowances keep a rule from failing on what the network stack does, not the
   after a reset that arrived fails `sockets_baseline`.
 - **TCP recovery.** With netem loss, TCP resends a dropped SYN, SYN-ACK, handshake ACK, segment or
   FIN only after its retransmission timeout: 1 s at first, 3 s once a handshake packet was resent,
-  doubling at each resend. The harness then waits up to 10 s for that recovery. Before the wire socket
-  check, it waits until the service's kernel has acknowledged every client's FIN. In the lifecycle
-  corpus, connect and every client read get 10 s, and Gate 1's 3 s wait for the worker marker
-  starts once the service's end has left `SYN_RECV`. Without loss every wait keeps its usual limit.
+  doubling at each resend. The harness then waits up to 10 s for that recovery: a wire client that
+  gets no echo bytes for 10 s, not 5 s, is a `no_stall` miss. A connection whose own handshake was
+  resent starts on the 3 s timer, so its first dropped segment waits 3 s, then 6 s. Before the wire
+  socket check, the harness waits until the service's kernel has acknowledged every client's FIN. In
+  the lifecycle corpus, connect and every client read get 10 s, and Gate 1's 3 s wait for the worker
+  marker starts once the service's end has left `SYN_RECV`. Without loss every wait keeps its usual
+  limit.
+
+  Each engine runs in its own network namespace for a whole campaign, and Linux caches the round trip
+  of every destination in a namespace. A resent handshake measures a round trip of about 1 s, and the
+  cache would give every later connection to 127.0.0.1 a first timer of 3 times that value, several
+  seconds instead of about 0.2 s, so one lossy handshake would make later seeds look stalled. The
+  harness sets `net.ipv4.tcp_no_metrics_save=1` in each engine namespace before the engine starts,
+  in the fuzz and soak harnesses. When a wire client does stall, the miss records both TCP ends (state,
+  send and receive queues, timer, rto, backoff and rtt, from `ss -tinoem` and `/proc/net/tcp`) and
+  whether the missing bytes arrive within 30 s. Missing bytes still unread in the service's socket with
+  nothing in flight are an engine fault.
 - **Harness errors.** When an engine's worker fails on a seed (for example its fixture misses the boot
   deadline of 30 s, which is separate from Gate 1's 3 s marker wait), the seed counts as that engine's
   `harness_error` miss. The run continues and still writes its summary. The seed is not compared.
