@@ -102,7 +102,8 @@ survivors plus backings promoted by minor GCs since) reaches the limit: 256 KiB
 at first, and after every major GC the greater of 256 KiB and twice the surviving
 backing bytes. This is not the 80-byte descriptor accounting, which is unchanged.
 At a receive or I/O wait, 16 KiB of distinct young backing bytes triggers
-a collection independently of both thresholds.
+a collection independently of both thresholds. When the old generation is under
+16 KiB, this is a full collection; otherwise normal GC selection applies.
 After a collection:
 
 - Live pressure is 80 bytes per retained backing address.

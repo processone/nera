@@ -748,6 +748,10 @@ impl ProcessHeap {
         self.young_binary_bytes >= 16 * 1024
     }
 
+    pub(crate) fn small_old_generation(&self) -> bool {
+        self.old_bytes_allocated < 16 * 1024
+    }
+
     /// Move allocation-only fragment storage without copying its objects.
     /// FragmentHeap cannot collect, promote objects or register borrowed owners;
     /// its complete set of storage/owners is therefore transferable by design.

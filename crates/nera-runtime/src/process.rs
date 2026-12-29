@@ -1789,7 +1789,9 @@ impl Process {
         {
             return;
         }
-        if self.heap.needs_gc() || self.heap.young_binary_wait_pressure() {
+        if self.heap.young_binary_wait_pressure() && self.heap.small_old_generation() {
+            unsafe { self.collect_garbage_full(); }
+        } else if self.heap.needs_gc() || self.heap.young_binary_wait_pressure() {
             unsafe { self.collect_garbage(); }
         }
     }
@@ -4617,6 +4619,52 @@ mod tests {
         assert!(!proc.heap.needs_gc());
         unsafe { proc.collect_garbage_idle(true); }
         assert!(weak.iter().all(|backing| backing.upgrade().is_none()));
+    }
+
+    #[test]
+    fn small_wait_pressure_reclaims_previously_live_binary() {
+        let mut proc = Process::new(ProcessId::new(1));
+        let mut prior = None;
+        for _ in 0..2 {
+            let mut last = None;
+            for _ in 0..4 {
+                let data = std::sync::Arc::new(crate::binary::BinaryData::new(vec![7; 4096]));
+                let weak = std::sync::Arc::downgrade(&data);
+                let term = proc.heap.alloc_refc_binary_from_arc(data, 0, 4096);
+                last = Some((term, weak));
+            }
+            let (live, weak) = last.unwrap();
+            proc.context.result = live.0;
+            unsafe { proc.collect_garbage_idle(false); }
+            if let Some(old) = prior {
+                let old: std::sync::Weak<crate::binary::BinaryData> = old;
+                assert!(old.upgrade().is_none());
+            }
+            assert!(weak.upgrade().is_some());
+            prior = Some(weak);
+        }
+    }
+
+    #[test]
+    fn large_wait_pressure_keeps_minor_collection_policy() {
+        let mut proc = Process::new(ProcessId::new(1));
+        let mut list = ErlTerm::nil();
+        for _ in 0..1100 {
+            list = proc.heap.alloc_cons(ErlTerm::small_int(65), list);
+        }
+        proc.dictionary.push((ErlTerm::small_int(1), list));
+        let data = std::sync::Arc::new(crate::binary::BinaryData::new(vec![7; 4096]));
+        let old = std::sync::Arc::downgrade(&data);
+        proc.context.result = proc.heap.alloc_refc_binary_from_arc(data, 0, 4096).0;
+        unsafe { proc.collect_garbage_full(); }
+        assert!(!proc.heap.small_old_generation());
+        proc.context.result = ErlTerm::nil().0;
+        for _ in 0..4 {
+            let data = std::sync::Arc::new(crate::binary::BinaryData::new(vec![8; 4096]));
+            proc.heap.alloc_refc_binary_from_arc(data, 0, 4096);
+        }
+        unsafe { proc.collect_garbage_idle(false); }
+        assert!(old.upgrade().is_some());
     }
 
 }
