@@ -10,6 +10,10 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
 
 ### Changes since `v0.1.2-experimental`
 
+- Idle jemalloc arenas advance their normal decay without new allocations, using
+  allocator background workers where available or the scheduler timer otherwise.
+  This can reduce retained memory after connections close; Windows MSVC uses
+  the system allocator and is unchanged.
 - Each Nera process's 80 KB trace stack is allocated zeroed and, with jemalloc's
   `calloc_madvise_threshold` set to 64 KiB, stays unwritten until frames reach it:
   about 80 KiB less resident memory per idle connection on Linux. Windows MSVC's
