@@ -3921,6 +3921,8 @@ mod tests {
         handles: Vec<thread::JoinHandle<()>>,
     }
 
+    type OnPark = dyn Fn(usize, u64, &TestWorkers) -> bool + Send + Sync;
+
     impl TestWorkers {
         fn start(n: usize, run: &[usize], busy: &[usize]) -> Self {
             Self::start_with_park(n, run, busy, Arc::new(|_, _, _| true))
@@ -3931,7 +3933,7 @@ mod tests {
         // and returning false returns from the park call at once.
         fn start_with_park(
             n: usize, run: &[usize], busy: &[usize],
-            on_park: Arc<dyn Fn(usize, u64, &TestWorkers) -> bool + Send + Sync>,
+            on_park: Arc<OnPark>,
         ) -> Self {
             let scheduler = Arc::new(Scheduler::new(n));
             // A far-off timer keeps workers from concluding that every process
