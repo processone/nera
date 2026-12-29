@@ -752,7 +752,7 @@ unsafe fn park_passive_receive(
         .and_then(|scheduler| scheduler.process_table.get(&pid).map(|r| std::sync::Arc::clone(&r)));
     let Some(process) = process else { return Err(bytes) };
     let otp = &mut *(*ctx).otp_ptr;
-    crate::socket::passive_read::park(&process, otp, pid, crate::socket::passive_read::ParkedReceive {
+    crate::socket::passive_read::start(&process, otp, pid, crate::socket::passive_read::ParkedReceive {
         handle, kind, bytes, deadline, entry,
     });
     (*ctx).status = crate::process::STATUS_IO_WAIT;

@@ -210,7 +210,7 @@ impl ParkedReceive {
     /// One step on the readiness thread. A result owns or has given back every
     /// byte the receive read.
     pub(crate) fn attempt(&mut self, deadline: Option<Instant>) -> Option<IoResult> {
-        let result = step(&self.entry, self.handle, self.kind, &mut self.bytes, deadline, false, ReadPath::Reactor);
+        let result = step(&self.entry, self.handle, self.kind, &mut self.bytes, deadline, false, ReadPath::Resumed);
         if result.is_some() {
             self.bytes.clear();
         }
@@ -1177,7 +1177,7 @@ mod tests {
         let ends = |kind, failure: fn() -> io::Error| {
             let mut reads = 0;
             let mut bytes = Vec::new();
-            let result = tcp::receive(handle, kind, &mut bytes, None, false, ReadPath::Reactor, |chunk, _| {
+            let result = tcp::receive(handle, kind, &mut bytes, None, false, ReadPath::Resumed, |chunk, _| {
                 reads += 1;
                 zero_wait_read(if reads == 1 {
                     chunk[..4].copy_from_slice(b"STAT");
