@@ -3,6 +3,8 @@
 
 Intent (NERA-742): server handshakes, client authentication and ClientHello
 pause work across runtimes, not only between two instances of one runtime.
+Intent (NERA-824): a server that shuts down its write side keeps reading until
+the client closes, at TLS 1.2 and TLS 1.3.
 """
 import os
 from pathlib import Path
@@ -61,7 +63,8 @@ def main():
                    ERL_CRASH_DUMP=str(Path(temp) / "erl_crash.dump"))
         for server_name, server_cmd, client_name, client_cmd in (
                 ("Nera", native, "BEAM", beam), ("BEAM", beam, "Nera", native)):
-            for mode in ("basic", "auth", "reject", "auth13", "reject13", "pause"):
+            for mode in ("basic", "auth", "reject", "auth13", "reject13", "pause",
+                         "halfclose12", "halfclose13"):
                 proof = run_pair(server_cmd, client_cmd, mode, env)
                 print(f"{server_name} server, {client_name} client: {proof}", flush=True)
     return 0

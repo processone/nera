@@ -1,5 +1,8 @@
 %% Intent: Nera and BEAM interoperate across runtimes for TLS server handshakes,
-%% required client certificates and the ClientHello pause.
+%% required client certificates and the ClientHello pause. Intent (NERA-824):
+%% after ssl:shutdown(Socket, write) the socket stays readable, as Cowboy's
+%% linger expects: setopts/2 returns ok and {ssl_closed, Socket} arrives once the
+%% peer closes, at TLS 1.2 and TLS 1.3.
 -module(ssl_cross_peer).
 -export([main/0]).
 
@@ -26,6 +29,8 @@ server(Dir, Mode) ->
         "reject13" -> [{verify, verify_peer}, {cacertfile, path(Dir, "ca.pem")},
                        {versions, ['tlsv1.3']}];
         "pause" -> [{handshake, hello}];
+        "halfclose12" -> [{versions, ['tlsv1.2']}];
+        "halfclose13" -> [{versions, ['tlsv1.3']}];
         "basic" -> []
     end,
     {ok, Listener} = ssl:listen(0, [binary, {active, false}, {ip, {127,0,0,1}},
@@ -55,8 +60,28 @@ exchange_server(Socket, Mode) ->
     {ok, <<"h2">>} = ssl:negotiated_protocol(Socket),
     {ok, <<"ping">>} = ssl:recv(Socket, 0, 10000),
     ok = ssl:send(Socket, <<"pong">>),
+    case half_close(Mode) of
+        false -> ok;
+        Version -> linger(Socket, Version)
+    end,
     io:format("SERVER ~s~n", [Mode]),
     ok = ssl:close(Socket).
+
+half_close("halfclose12") -> 'tlsv1.2';
+half_close("halfclose13") -> 'tlsv1.3';
+half_close(_) -> false.
+
+%% What Cowboy does after its last response: shut the write side down, then
+%% read until the client closes.
+linger(Socket, Version) ->
+    {ok, [{protocol, Version}]} = ssl:connection_information(Socket, [protocol]),
+    ok = ssl:shutdown(Socket, write),
+    ok = ssl:setopts(Socket, [{active, once}]),
+    receive
+        {ssl_closed, Socket} -> ok;
+        Other -> erlang:error({linger, Other})
+    after 10000 -> erlang:error(no_ssl_closed)
+    end.
 
 client(Dir, Mode, Port) ->
     Extra = case Mode of
@@ -66,6 +91,8 @@ client(Dir, Mode, Port) ->
         "auth13" -> [{certfile, path(Dir, "client.pem")}, {keyfile, path(Dir, "client_key.pem")},
                      {versions, ['tlsv1.3']}];
         "reject13" -> [{versions, ['tlsv1.3']}];
+        "halfclose12" -> [{versions, ['tlsv1.2']}];
+        "halfclose13" -> [{versions, ['tlsv1.3']}];
         _ -> []
     end,
     Result = ssl:connect("localhost", Port,
@@ -82,6 +109,10 @@ client(Dir, Mode, Port) ->
             {ok, <<"h2">>} = ssl:negotiated_protocol(Socket),
             ok = ssl:send(Socket, <<"ping">>),
             {ok, <<"pong">>} = ssl:recv(Socket, 0, 10000),
+            case half_close(Mode) of
+                false -> ok;
+                _ -> {error, closed} = ssl:recv(Socket, 0, 10000)
+            end,
             io:format("CLIENT ~s~n", [Mode]),
             ok = ssl:close(Socket)
     end.

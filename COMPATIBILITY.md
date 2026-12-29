@@ -494,14 +494,15 @@ The fixture raises Cowboy's `request_timeout` to 60 seconds. With the 5-second
 default, idle keep-alive connections can close on their own before or during
 the stop, so the earlier plain-HTTP closure check did not show that the stop
 closed them. With the longer timeout, removing either `stop_listener/1` call
-made the closure check time out on BEAM. Nera's two stops took 10.0 seconds
-and BEAM's 20.0 seconds in each of ten runs. Cowboy waits up to its 1-second
+made the closure check time out on BEAM. Cowboy waits up to its 1-second
 `linger_timeout` for idle clients after `shutdown(write)`, one connection
-supervisor after another. On Nera, `ssl:setopts/2` after
-`ssl:shutdown(Socket, write)` returns `{error, closed}`, where OTP returns `ok`
-and later delivers `{ssl_closed, Socket}`, so Cowboy skips that wait for TLS
-connections. A two-process probe showed the same results at TLS 1.2 and
-TLS 1.3. The connections still close and the checks pass on both engines.
+supervisor after another. At `9c806f0d`, Nera's two stops took 10.0 seconds
+and BEAM's 20.0 seconds in each of ten runs: Nera's `ssl:setopts/2` after
+`ssl:shutdown(Socket, write)` returned `{error, closed}`, where OTP returns
+`ok` and later delivers `{ssl_closed, Socket}`, so Cowboy skipped that wait for
+TLS connections. On main `2f635f3a` plus the fix that makes a write shutdown a
+half-close, as in OTP, Nera's two stops took 20.0 seconds and BEAM's 20.0
+seconds, and every check passed on both engines.
 
 At this base, a strict build reports 12 missing calls, none in `ssl`: five
 `eprof` calls in `ranch_app`, four `trace` calls in `ranch` and three
