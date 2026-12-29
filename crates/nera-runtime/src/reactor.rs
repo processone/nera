@@ -489,7 +489,7 @@ impl IoReactor {
     fn drain_commands_with(&mut self, mut before_handle: impl FnMut(&mut Self)) {
         let mut handled = 0usize;
         while let Ok(QueuedCommand { command: cmd, _registration }) = self.cmd_rx.try_recv() {
-            if handled % WAKE_FLUSH_INTERVAL == 0 {
+            if handled.is_multiple_of(WAKE_FLUSH_INTERVAL) {
                 // Processes finished by the commands before this slice do not
                 // wait for the rest of a backlog.
                 self.flush_wakes();
