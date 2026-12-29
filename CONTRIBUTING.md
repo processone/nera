@@ -59,8 +59,13 @@ Nera exports `_rjem_malloc_conf` with the C pointer ABI expected by the prefixed
 allocator; native linking retains it on macOS and Linux. The former unprefixed
 `malloc_conf` was not read. The strong Nera override is non-Windows only:
 Windows jemalloc owns a non-weak configuration symbol. Dirty/muzzy decay stays
-at jemalloc's defaults (10000/0 ms). Nera does not enable background threads,
-which this Mach-O build cannot use.
+at jemalloc's defaults (10000/0 ms). Once the scheduler starts, Nera enables
+jemalloc's background workers dynamically where supported. If unavailable,
+including on this Mach-O build, the timer thread advances decay for all arenas
+about once a second while dirty or muzzy pages exist. Failed statistics reads
+also trigger decay. Windows MSVC uses the system allocator and does neither.
+Background workers and decay can add CPU use and page faults on later reuse;
+reduced idle RSS and the performance cost depend on the workload.
 
 The profile was measured on macOS arm64: it reduces allocator memory at the
 end of the nine project benchmark workloads, but peak RSS and throughput

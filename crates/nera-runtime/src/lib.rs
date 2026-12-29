@@ -31,8 +31,8 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 // calloc_madvise_threshold:65536 lets the 80 KB zeroed trace stack skip
 // jemalloc's memset on reused memory (its default threshold is 8 MiB), so
 // idle processes keep untouched stack pages.
-// Leave dirty/muzzy decay at jemalloc's defaults (10000/0 ms). Do not enable
-// background threads: this jemalloc build excludes them on Mach-O.
+// Leave dirty/muzzy decay at jemalloc's defaults (10000/0 ms). The scheduler
+// enables background decay where supported and triggers it on Mach-O.
 // Windows jemalloc owns a non-weak malloc_conf; do not define a second one.
 // Users can override these defaults at process startup with _RJEM_MALLOC_CONF;
 // the unprefixed MALLOC_CONF variable does not configure this allocator.
