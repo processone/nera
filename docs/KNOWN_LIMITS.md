@@ -41,11 +41,9 @@ platform and scope.
   2.23.0, Ranch 2.5.0 and Cowlib 2.24.0 start a plain-HTTP and an HTTPS
   listener, serve the tested requests over TLS 1.2 and TLS 1.3 and stop both
   listeners on macOS arm64, matching BEAM. This uses deferred undefined calls,
-  none of them in `ssl`. After `ssl:shutdown(Socket, write)`, Nera's
-  `ssl:setopts/2` returns `{error, closed}` where OTP keeps the socket
-  readable, so Cowboy closes a TLS connection without waiting for its client.
-  Broader HTTP/1.1 behavior, HTTP/2, client certificates, production TLS, full
-  upstream coverage and other platforms remain unverified. See the
+  none of them in `ssl`. Broader HTTP/1.1 behavior, HTTP/2, client
+  certificates, production TLS, full upstream coverage and other platforms
+  remain unverified. See the
   [scoped result](../COMPATIBILITY.md#cowboy-plain-http-and-https-hello--2026-12-29).
   A working plain-HTTP Cowboy service gates the public announcement, not
   experimental releases.
