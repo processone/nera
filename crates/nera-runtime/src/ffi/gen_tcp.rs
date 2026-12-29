@@ -667,10 +667,41 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
                 direct_result(ctx, result)
             };
         }
-        submit_to_reactor_and_wait(ctx, crate::reactor::PendingOp::Recv {
-            pid: context_pid(ctx), stream_handle: handle, kind, buf, deadline,
-        })
+        match park_passive_receive(ctx, handle, kind, buf, deadline) {
+            Ok(parked) => parked,
+            // No live socket or process entry: the reactor's own read answers.
+            Err(buf) => submit_to_reactor_and_wait(ctx, crate::reactor::PendingOp::Recv {
+                pid: context_pid(ctx), stream_handle: handle, kind, buf, deadline,
+            }),
+        }
     }
+}
+
+/// Park a passive receive for a readiness signal; the worker that resumes the
+/// process reads. Gives the bytes back if the socket or the process entry is
+/// gone.
+#[cfg(mio_supported)]
+unsafe fn park_passive_receive(
+    ctx: *mut ProcessContext,
+    handle: crate::socket::SocketHandle,
+    kind: crate::socket::tcp::ReceiveKind,
+    bytes: Vec<u8>,
+    deadline: Option<std::time::Instant>,
+) -> Result<u64, Vec<u8>> {
+    if ctx.is_null() || (*ctx).otp_ptr.is_null() {
+        return Err(bytes);
+    }
+    let Some(entry) = crate::socket::get_entry(handle) else { return Err(bytes) };
+    let pid = context_pid(ctx);
+    let process = crate::scheduler::global_scheduler()
+        .and_then(|scheduler| scheduler.process_table.get(&pid).map(|r| std::sync::Arc::clone(&r)));
+    let Some(process) = process else { return Err(bytes) };
+    let otp = &mut *(*ctx).otp_ptr;
+    crate::socket::passive_read::park(&process, otp, pid, crate::socket::passive_read::ParkedReceive {
+        handle, kind, bytes, deadline, entry,
+    });
+    (*ctx).status = crate::process::STATUS_IO_WAIT;
+    Ok(ErlTerm::nil().0)
 }
 
 /// gen_tcp:controlling_process/2 — change the controlling process of a socket.

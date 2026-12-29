@@ -340,6 +340,11 @@ pub struct ProcessEntry {
     pub last_worker: AtomicU8,
     /// Group leader PID, independently accessible without locking the process.
     group_leader: AtomicProcessId,
+    /// The reactor's readiness signal for a parked passive receive. 0 none,
+    /// 1 ready, 2 ready and a count's read registration is owed when the
+    /// receive ends. See `socket::passive_read` for the wake order.
+    #[cfg(mio_supported)]
+    pub(crate) io_ready: AtomicU8,
 }
 
 impl ProcessEntry {
@@ -356,6 +361,8 @@ impl ProcessEntry {
             proc: Mutex::new(process),
             incoming_monitors: Mutex::new(Some(HashMap::new())),
             last_worker: AtomicU8::new(u8::MAX),
+            #[cfg(mio_supported)]
+            io_ready: AtomicU8::new(0),
         }
     }
 
@@ -469,6 +476,16 @@ impl ProcessEntry {
                 Ordering::AcqRel,
                 Ordering::Relaxed,
             )
+            .is_ok()
+    }
+
+    /// The reactor's half of the readiness handshake. Its flag store and this
+    /// CAS are both SeqCst; the worker publishes IO_WAIT, fences SeqCst and
+    /// then loads the flag, so one of the two always sees the other.
+    #[cfg(mio_supported)]
+    pub(crate) fn try_wake_io_seqcst(&self) -> bool {
+        self.atomic_status
+            .compare_exchange(ASTATUS_IO_WAIT, ASTATUS_READY, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
     }
 }
@@ -613,6 +630,11 @@ impl RuntimeProcessGuard<'_> {
         let was_runnable = self.transition_exited();
         #[cfg(mio_supported)]
         entry.abandon_queued_reads();
+        #[cfg(mio_supported)]
+        {
+            let parked = self.0.process.otp.parked_recv.take();
+            crate::socket::passive_read::abandon(entry, parked);
+        }
         // A monitor started after Exited must wait for timer cancellation and
         // then report noproc. Timer delivery uses the inbox and atomic wake,
         // so it does not need either of the locks held here.
@@ -1031,6 +1053,10 @@ pub struct OtpProcessState {
     pub trap_exit: bool,
     /// Low priority receives one eighth of the normal reduction quantum.
     pub low_priority: bool,
+    /// A passive receive waiting for the reactor's readiness signal; the
+    /// resuming worker does the read.
+    #[cfg(mio_supported)]
+    pub(crate) parked_recv: Option<crate::socket::passive_read::ParkedReceive>,
 }
 
 

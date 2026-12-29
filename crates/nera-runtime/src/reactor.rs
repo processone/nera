@@ -98,6 +98,15 @@ pub enum PendingOp {
         buf: Vec<u8>,
         deadline: Option<Instant>,
     },
+    /// A passive receive waiting for readiness only. The reactor signals and
+    /// queues the process; the resuming worker reads. The receive's bytes stay
+    /// with the process; see `socket::passive_read`.
+    RecvNotify {
+        pid: ProcessId,
+        stream_handle: crate::socket::SocketHandle,
+        deadline: Option<Instant>,
+        process: Arc<crate::process::ProcessEntry>,
+    },
     /// Waiting to write remaining bytes.
     Send {
         pid: ProcessId,
@@ -111,7 +120,7 @@ pub enum PendingOp {
 impl PendingOp {
     fn deadline(&self) -> Option<Instant> {
         match self {
-            Self::Recv { deadline, .. } | Self::Send { deadline, .. } => *deadline,
+            Self::Recv { deadline, .. } | Self::Send { deadline, .. } | Self::RecvNotify { deadline, .. } => *deadline,
             Self::Accept { .. } => None,
         }
     }
@@ -121,6 +130,7 @@ impl PendingOp {
         match self {
             PendingOp::Accept { pid, .. } => *pid,
             PendingOp::Recv { pid, .. } => *pid,
+            PendingOp::RecvNotify { pid, .. } => *pid,
             PendingOp::Send { pid, .. } => *pid,
         }
     }
@@ -130,6 +140,7 @@ impl PendingOp {
         match self {
             PendingOp::Accept { listener_handle, .. } => *listener_handle,
             PendingOp::Recv { stream_handle, .. } => *stream_handle,
+            PendingOp::RecvNotify { stream_handle, .. } => *stream_handle,
             PendingOp::Send { stream_handle, .. } => *stream_handle,
         }
     }
@@ -138,7 +149,7 @@ impl PendingOp {
     fn interest(&self) -> Interest {
         match self {
             PendingOp::Accept { .. } => Interest::READABLE,
-            PendingOp::Recv { .. } => Interest::READABLE,
+            PendingOp::Recv { .. } | PendingOp::RecvNotify { .. } => Interest::READABLE,
             PendingOp::Send { .. } => Interest::WRITABLE,
         }
     }
@@ -182,6 +193,11 @@ pub enum ReactorCommand {
     /// to ensure reliable re-arm on the reactor's own poll.
     RearmActive {
         stream_handle: crate::socket::SocketHandle,
+    },
+    /// A worker-side passive receive on a counted socket ended; give the
+    /// count back the read registration the receive took over.
+    ResumeActive {
+        handle: crate::socket::SocketHandle,
     },
 }
 
@@ -464,10 +480,16 @@ impl IoReactor {
             PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
             let pid = op.pid();
             let handle = op.socket_handle();
+            if let PendingOp::RecvNotify { process, .. } = op {
+                // The worker sees the deadline and answers with the prefix.
+                self.signal_parked(handle, process);
+                continue;
+            }
             let result = match op {
                 PendingOp::Recv { buf, .. } => crate::socket::tcp::timed_out(handle, &buf),
                 PendingOp::Send { .. } => IoResult::Timeout,
                 PendingOp::Accept { .. } => unreachable!("accepts have no deadline"),
+                PendingOp::RecvNotify { .. } => unreachable!("signalled above"),
             };
             self.deregister_fd(handle);
             self.resume_active(handle);
@@ -526,6 +548,11 @@ impl IoReactor {
                             self.handle_event(token);
                         }
                     }
+                }
+                ReactorCommand::ResumeActive { handle } => {
+                    // A newer parked operation keeps the registration; the
+                    // count then waits for it, as `handle_register_active` says.
+                    self.resume_active(handle);
                 }
                 ReactorCommand::Shutdown => {
                     let c = reactor_counters();
@@ -609,9 +636,15 @@ impl IoReactor {
                 }
             }
         }
+        let notify = matches!(op, PendingOp::RecvNotify { .. });
         self.pending.insert(token, op);
         PENDING_COUNT.fetch_add(1, Ordering::Relaxed);
 
+        // A readiness-only receive skips the eager read: an epoll or kqueue
+        // add reports a socket that is already readable.
+        if notify {
+            return;
+        }
         // Eagerly attempt the I/O operation right after registration.
         // Data may have arrived between the worker's WouldBlock and this
         // registration, avoiding a full poll() round-trip.
@@ -628,6 +661,7 @@ impl IoReactor {
         match self.pending.get(&token) {
             Some(PendingOp::Accept { .. }) => self.handle_accept(token),
             Some(PendingOp::Recv { .. }) => self.handle_recv(token),
+            Some(PendingOp::RecvNotify { .. }) => self.handle_recv_notify(token),
             Some(PendingOp::Send { .. }) => self.handle_send(token),
             None => return false,
         }
@@ -672,7 +706,7 @@ impl IoReactor {
     /// Only a parked receive can still observe a peer reset; any other waiter was closed locally.
     fn close_result(op: &PendingOp, peer_reset: Option<io::ErrorKind>) -> IoResult {
         match (op, peer_reset) {
-            (PendingOp::Recv { .. }, Some(kind)) => IoResult::Err(io::Error::from(kind)),
+            (PendingOp::Recv { .. } | PendingOp::RecvNotify { .. }, Some(kind)) => IoResult::Err(io::Error::from(kind)),
             _ => IoResult::Closed,
         }
     }
@@ -915,6 +949,48 @@ impl IoReactor {
             self.finish_stream_op(pid, stream_handle, result);
         } else {
             self.pending.insert(token, PendingOp::Recv { pid, stream_handle, kind, buf, deadline });
+        }
+    }
+
+    /// Readable or broken. Release the registration, then signal; the worker
+    /// reads. No process lock, no read, no heap write here.
+    fn handle_recv_notify(&mut self, token: Token) {
+        let Some(PendingOp::RecvNotify { stream_handle, process, .. }) = self.pending.remove(&token) else { return };
+        PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
+        self.signal_parked(stream_handle, process);
+    }
+
+    /// The op is already out of `pending` and PENDING_COUNT. A counted
+    /// socket's read registration is not re-armed here, or the count would
+    /// race the waiting receive for the same bytes: the flag says it is owed,
+    /// and whoever ends the receive sends `ResumeActive`.
+    ///
+    /// A signalled process counts as a finished receive for `note_queued`, so
+    /// the in-pass wake flushes cover it as they cover a reactor read.
+    fn signal_parked(&mut self, handle: crate::socket::SocketHandle, process: Arc<crate::process::ProcessEntry>) {
+        self.deregister_fd(handle);
+        let owed = crate::socket::with_entry_opts(handle, |opts| opts.active == ActiveMode::Counted).unwrap_or(false);
+        if !owed {
+            // Only the passive cleanup: a stale count token goes.
+            self.resume_active(handle);
+        }
+        let flag = if owed { crate::socket::passive_read::READY_OWED } else { crate::socket::passive_read::READY };
+        process.io_ready.store(flag, Ordering::SeqCst);
+        if process.try_wake_io_seqcst() {
+            if let Some(sched) = crate::scheduler::global_scheduler() {
+                sched.runnable_count.fetch_add(1, Ordering::AcqRel);
+                sched.injector.push(process);
+                self.note_queued();
+            }
+        } else if owed {
+            // An exited process never ends the receive; pairs with the fence
+            // in `passive_read::abandon`.
+            std::sync::atomic::fence(Ordering::SeqCst);
+            if process.published_status() == ASTATUS_EXITED
+                && process.io_ready.swap(0, Ordering::SeqCst) == crate::socket::passive_read::READY_OWED
+            {
+                self.resume_active(handle);
+            }
         }
     }
 
@@ -1343,6 +1419,82 @@ pub(crate) fn drain_backlog_finishing_receive(pid: ProcessId, observe: impl FnOn
     fixture.finish();
 }
 
+/// Park `process` as a passive receive on a fresh loopback socket and register
+/// it for readiness only, as `gen_tcp:recv` does when its first read finds
+/// nothing.
+#[cfg(test)]
+fn park_signalled_receive(fixture: &mut LoopbackReceive, pid: ProcessId, process: &Arc<crate::process::ProcessEntry>) -> Token {
+    let entry = crate::socket::get_entry(fixture.stream).expect("accepted socket");
+    process.lock_for_runtime().otp.parked_recv = Some(crate::socket::passive_read::ParkedReceive {
+        handle: fixture.stream, kind: ReceiveKind::Available, bytes: Vec::new(), deadline: None, entry,
+    });
+    let token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
+    fixture.reactor.register_pending(token, PendingOp::RecvNotify {
+        pid, stream_handle: fixture.stream, deadline: None, process: Arc::clone(process),
+    });
+    assert!(fixture.reactor.pending.contains_key(&token), "the receive must wait for readiness first");
+    token
+}
+
+/// Test support for the scheduler's wake tests: one real reactor pass in which
+/// a worker-side passive receive is signalled, then the pass's flush. `ran`
+/// waits for the woken worker to read and run the process; the socket stays
+/// open until it returns.
+#[cfg(test)]
+pub(crate) fn run_pass_signalling_receive(pid: ProcessId, process: &Arc<crate::process::ProcessEntry>, ran: impl FnOnce()) {
+    use std::io::Write;
+    let mut fixture = LoopbackReceive::new();
+    let token = park_signalled_receive(&mut fixture, pid, process);
+    fixture.client.write_all(b"ping").unwrap();
+    let stop = Arc::clone(&fixture.reactor.shutdown);
+    let mut polls = 0;
+    fixture.reactor.run_with_poll(|poll, events, timeout| {
+        polls += 1;
+        if polls == 1 {
+            poll.poll(events, Some(timeout))
+        } else {
+            stop.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    });
+    assert!(!fixture.reactor.pending.contains_key(&token), "the pass must signal the receive");
+    ran();
+    fixture.finish();
+}
+
+/// Test support for the scheduler's wake tests: a signal counts as a finished
+/// receive toward the in-pass wake flush. Needs a global scheduler.
+#[cfg(test)]
+pub(crate) fn signal_counts_toward_the_wake_flush(pid: ProcessId, process: &Arc<crate::process::ProcessEntry>) {
+    use std::io::Write;
+    let mut fixture = LoopbackReceive::new();
+    let signal_one = |fixture: &mut LoopbackReceive, queued: usize| {
+        process.lock_for_runtime().transition(crate::process::ProcessState::Waiting(crate::process::WaitReason::IoWait));
+        let token = park_signalled_receive(fixture, pid, process);
+        fixture.client.write_all(b"x").unwrap();
+        fixture.reactor.pending_wakes = queued;
+        let mut events = Events::with_capacity(16);
+        let give_up = Instant::now() + Duration::from_secs(3);
+        while fixture.reactor.pending.contains_key(&token) {
+            assert!(Instant::now() < give_up, "the readiness event never came");
+            fixture.reactor.poll.poll(&mut events, Some(Duration::from_millis(100))).unwrap();
+            for event in events.iter() {
+                fixture.reactor.handle_event_dir(event.token(), event.is_readable(), event.is_writable());
+            }
+        }
+        assert_eq!(process.published_status(), crate::process::ASTATUS_READY, "the signal must queue the process");
+        let after = fixture.reactor.pending_wakes;
+        // Consume the byte and the flag before the next park.
+        process.io_ready.store(0, Ordering::SeqCst);
+        let mut parked = process.lock_for_runtime().otp.parked_recv.take().expect("parked receive");
+        assert!(crate::socket::passive_read::read_parked(&mut parked).is_some());
+        after
+    };
+    assert_eq!(signal_one(&mut fixture, 0), 1, "a signal is a queued process the next flush wakes for");
+    assert_eq!(signal_one(&mut fixture, WAKE_FLUSH_INTERVAL - 1), 0, "the interval's last signal flushes");
+    fixture.finish();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1537,6 +1689,137 @@ mod tests {
         });
         assert!(observed_close);
         assert!(!handle.has_pending());
+    }
+
+    // ---- Readiness-only receives ----
+
+    fn notify_pair(name: &str) -> Option<(IoReactor, crate::socket::SocketHandle, std::net::TcpStream, Arc<crate::process::ProcessEntry>)> {
+        if crate::socket::isolate_socket_test(&format!("reactor::tests::{name}")) {
+            return None;
+        }
+        let (_handle, reactor) = active_registration_fixture();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let socket = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        let process = Arc::new(crate::process::ProcessEntry::new(crate::process::Process::new(ProcessId::new(9))));
+        process.lock_for_runtime().transition(crate::process::ProcessState::Waiting(crate::process::WaitReason::IoWait));
+        Some((reactor, socket, peer, process))
+    }
+
+    fn park_notify(reactor: &mut IoReactor, socket: crate::socket::SocketHandle, process: &Arc<crate::process::ProcessEntry>, deadline: Option<Instant>) -> Token {
+        let token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
+        reactor.register_pending(token, PendingOp::RecvNotify {
+            pid: ProcessId::new(9), stream_handle: socket, deadline, process: Arc::clone(process),
+        });
+        token
+    }
+
+    /// One poll and dispatch, as one pass of the loop does.
+    fn one_pass(reactor: &mut IoReactor) -> usize {
+        let mut events = Events::with_capacity(16);
+        reactor.poll.poll(&mut events, Some(Duration::from_millis(200))).unwrap();
+        let mut seen = 0;
+        for event in events.iter() {
+            if event.token() != WAKER_TOKEN {
+                seen += 1;
+                reactor.handle_event_dir(event.token(), event.is_readable(), event.is_writable());
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn notify_signals_data_that_arrives_after_the_park() {
+        let Some((mut reactor, socket, mut peer, process)) = notify_pair("notify_signals_data_that_arrives_after_the_park") else { return };
+        let token = park_notify(&mut reactor, socket, &process, None);
+        assert!(reactor.pending.contains_key(&token), "no eager read: the receive stays parked");
+        assert_eq!(one_pass(&mut reactor), 0, "nothing to read signals nothing");
+        assert_eq!(process.published_status(), crate::process::ASTATUS_IO_WAIT);
+        use std::io::Write;
+        peer.write_all(b"ping").unwrap();
+        assert_eq!(one_pass(&mut reactor), 1);
+        assert!(!reactor.pending.contains_key(&token));
+        assert!(!reactor.handle_to_token.contains_key(&socket), "the registration is released");
+        assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY);
+        assert_eq!(process.published_status(), crate::process::ASTATUS_READY);
+        // The reactor did not read: the bytes wait for the worker.
+        let mut buf = Vec::new();
+        assert!(matches!(crate::socket::try_receive(socket, ReceiveKind::Available, &mut buf, None, false, ReadPath::Reactor),
+            Some(IoResult::OkBytes(b)) if b == b"ping"));
+        crate::socket::remove(socket);
+    }
+
+    #[test]
+    fn notify_signals_data_already_waiting_without_a_second_edge() {
+        let Some((mut reactor, socket, mut peer, process)) = notify_pair("notify_signals_data_already_waiting_without_a_second_edge") else { return };
+        use std::io::Write;
+        peer.write_all(b"early").unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        let token = park_notify(&mut reactor, socket, &process, None);
+        assert_eq!(one_pass(&mut reactor), 1, "the add reports a socket that is already readable");
+        assert!(!reactor.pending.contains_key(&token));
+        assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY);
+        crate::socket::remove(socket);
+    }
+
+    #[test]
+    fn notify_deadline_signals_and_the_worker_times_out() {
+        let Some((mut reactor, socket, _peer, process)) = notify_pair("notify_deadline_signals_and_the_worker_times_out") else { return };
+        let token = park_notify(&mut reactor, socket, &process, Some(Instant::now()));
+        reactor.expire_waits();
+        assert!(!reactor.pending.contains_key(&token));
+        assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY);
+        assert_eq!(PENDING_COUNT.load(Ordering::SeqCst), 0);
+        crate::socket::remove(socket);
+    }
+
+    #[test]
+    fn notify_close_answers_like_a_parked_receive() {
+        let receive = |reset| IoReactor::close_result(&PendingOp::RecvNotify {
+            pid: ProcessId::new(1), stream_handle: crate::socket::SocketHandle::try_from_raw((1u64 << 32) | 1).unwrap(), deadline: None,
+            process: Arc::new(crate::process::ProcessEntry::new(crate::process::Process::new(ProcessId::new(1)))),
+        }, reset);
+        assert!(matches!(receive(None), IoResult::Closed));
+        assert!(matches!(receive(Some(io::ErrorKind::ConnectionReset)),
+            IoResult::Err(e) if e.kind() == io::ErrorKind::ConnectionReset));
+    }
+
+    #[test]
+    fn notify_on_a_counted_socket_owes_the_registration_until_the_receive_ends() {
+        let Some((mut reactor, socket, mut peer, process)) = notify_pair("notify_on_a_counted_socket_owes_the_registration_until_the_receive_ends") else { return };
+        crate::socket::with_entry_opts(socket, |opts| {
+            opts.active = ActiveMode::Counted;
+            opts.active_count = 3;
+            opts.controlling_pid = ProcessId::new(9);
+        });
+        let token = park_notify(&mut reactor, socket, &process, None);
+        use std::io::Write;
+        peer.write_all(b"x").unwrap();
+        assert_eq!(one_pass(&mut reactor), 1);
+        assert!(!reactor.pending.contains_key(&token));
+        assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY_OWED);
+        assert!(!reactor.active_handle_to_token.contains_key(&socket), "the count is not re-armed at the signal");
+        reactor.resume_active(socket);
+        assert!(reactor.active_handle_to_token.contains_key(&socket), "ResumeActive gives it back");
+        crate::socket::remove(socket);
+    }
+
+    #[test]
+    fn notify_for_an_exited_process_gives_the_count_back_at_once() {
+        let Some((mut reactor, socket, mut peer, process)) = notify_pair("notify_for_an_exited_process_gives_the_count_back_at_once") else { return };
+        crate::socket::with_entry_opts(socket, |opts| {
+            opts.active = ActiveMode::Counted;
+            opts.active_count = 3;
+            opts.controlling_pid = ProcessId::new(9);
+        });
+        park_notify(&mut reactor, socket, &process, None);
+        process.lock_for_runtime().transition_exited();
+        use std::io::Write;
+        peer.write_all(b"x").unwrap();
+        assert_eq!(one_pass(&mut reactor), 1);
+        assert_eq!(process.io_ready.load(Ordering::SeqCst), 0);
+        assert!(reactor.active_handle_to_token.contains_key(&socket));
+        crate::socket::remove(socket);
     }
 
     fn queue_active(handle: &ReactorHandle, socket: crate::socket::SocketHandle) {
