@@ -4586,6 +4586,8 @@ mod tests {
         wait_for("the waiting receive was not suspended", || {
             waiting_entry.published_status() == ASTATUS_IO_WAIT
         });
+        // The run stamp counts from this first reading, so it is never zero.
+        let _ = wake_now_ns();
         queue_process(&workers.scheduler, stamp_run);
         wake_parked(&workers.parked, &workers.threads, 1);
         wait_for("an unrelated process did not run while the receive waited",
