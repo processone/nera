@@ -4224,7 +4224,7 @@ mod tests {
                 }
                 // Call 1 is the idle park and call 2 the first probe park.
                 if call == 2 {
-                    let (_, dead) = new_entry(&scheduler, stamp_run);
+                    let dead = Arc::new(ProcessEntry::new(Process::new(ProcessId::new(0x7fff))));
                     dead.lock_for_runtime().transition(ProcessState::Exited);
                     scheduler.injector.push(dead);
                 }
