@@ -47,7 +47,7 @@ a dependency, or using the editor tools does not establish runtime compatibility
 | **PropEr 1.5.0** (`5640d0715d4b346676267504d8e84398e2a29f75`) | **Tested — scoped pass** (native generation/shrinking probe) | 2026-10-15; main `4e14b65` plus `lists:sublist/2`; macOS arm64; build/reference OTP 29; pinned OTP 27.3 `rand` and `ordsets` | Real native generators/shrinkers: three seeds repeated twice, **600 composite trials**, **18 failing/shrinking quickchecks**, **36 counterexample/boundary replays** per engine. Complete generated/shrink traces match BEAM; integer/list/binary minima are 10, `[0,0,0]`, `<<0,0,0>>`. `lists:sublist/2` regression passes on both engines. Explicit BEAM build-time preparation and external dependencies were required; since 2026-12-08 the original sources build natively without preparation ([generated-function probe evidence](tests/integration/proper/native-transforms-evidence.json)), and this generation probe was not rerun that way. No full PropEr, native Cowlib property-suite or other-platform claim; OTP 28/29 `rand` still needs zipped generators. [Reproduction and limits](tests/integration/proper/README.md), [generation evidence](tests/integration/proper/generation-evidence.json), [initial bootstrap](tests/integration/proper/bootstrap-evidence.json). |
 | **PropEr 1.5.0 — Erlang types in native properties** (`5640d0715d4b346676267504d8e84398e2a29f75`) | **Tested — scoped pass** | Linux x86-64; Rust 1.100.0; OTP 27.3.4.6 | From pristine sources, both engines agree on the message, macro and opaque-constructor properties and the deliberately false control. The native run reports `missing_constructor_specs` for an exported opaque with missing or incomplete constructor metadata instead of testing with a different generator. [Recorded verdicts](tests/integration/proper/native-type-results.md#proper-typed-message-run), [type syntax coverage and reproduction](tests/integration/proper/README.md#erlang-types-in-native-properties). |
 | **Erlang library corpus — OTP coverage** (41 libraries at pinned commits) | **Not working yet** (static coverage only; 404 of 1,368 probed OTP calls missing) | 2026-12-27; main `dc186ac2` with this coverage script; macOS arm64; OTP 29 | Eight libraries resolve fully (3 on 2026-12-25). One stops before the call check, ejabberd on a parse transform (12 on 2026-12-25). [Measured tiers and libraries](#otp-coverage--2026-12-27). |
-| **Cowboy 2.23.0** (`58363252df392d3b24fd680c01fd2994828a599f`) | **Tested — scoped pass** (plain-HTTP hello) | 2026-12-28; main `e931b176`; macOS 27 arm64; Rust 1.100.0; OTP 29.1.3 | Pinned Cowboy, Ranch and Cowlib build with deferred undefined calls. Native Nera and BEAM both pass the hello, keep-alive, 404, concurrent-client and listener-stop checks. TLS, HTTP/2, full upstream suites and other platforms remain unverified. [Pins, commands and scope](#cowboy-plain-http-hello--2026-12-28). |
+| **Cowboy 2.23.0** (`58363252df392d3b24fd680c01fd2994828a599f`) | **Tested — scoped pass** (plain-HTTP and HTTPS hello) | 2026-12-29; main `9c806f0d`; macOS 27 arm64; Rust 1.100.0; OTP 29.1.3 | Pinned Cowboy, Ranch and Cowlib build with deferred undefined calls; none of them is in `ssl`. Native Nera and BEAM both pass the hello, keep-alive, 404, concurrent-client and listener-stop checks on a plain-HTTP and an HTTPS listener at once, with TLS 1.2 and TLS 1.3 requests. HTTP/2, client certificates, production TLS, full upstream suites and other platforms remain unverified. [Pins, commands and scope](#cowboy-plain-http-and-https-hello--2026-12-29). |
 | **Poolboy 1.5.2** (`29be47db8c2be38b18c908e43a80ebb7b9b6116b`) | **Tested — scoped pass** | 2026-12-14; macOS arm64; Rust 1.100.0; OTP 29.1.3 | The same pinned dependency and lifecycle fixture pass natively and on OTP. Covers checkout/checkin, capacity, overflow retirement, borrower exit, worker replacement and monitored shutdown. [Original errors, commands and limits](#poolboy-152-worker-lifecycle). |
 | **OneCached** (upstream revision not pinned in the restart baseline) | **Historical — needs revalidation** | Historical performance runs; not revalidated in the 2026-10-10 restart baseline | Native execution and benchmarking are described in the [performance record](docs/ONECACHED_PERFORMANCE_PLAN.md). The [restart assessment](docs/PROJECT_STATUS.md) requires pinned sources, dependencies and reproducible build/start/stop commands; external-module tests remain skipped there. These results are not a current release gate. |
 
@@ -469,6 +469,53 @@ target/release/nera build tests/tcp_active_n_handoff.erl -o /tmp/tcp_active_n_ha
 
 On BEAM: `erlc tests/tcp_active_n.erl && erl -noshell -eval 'tcp_active_n:test(),halt().'`.
 The reactor entry is `tcp_active_backend_policy:mio`.
+
+## Cowboy plain-HTTP and HTTPS hello — 2026-12-29
+
+On macOS 27 arm64 at main `9c806f0d`, a release build compared the same
+Cowboy 2.23.0, Ranch 2.5.0 and Cowlib 2.24.0 pins with OTP 29.1.3. The
+`hello` program now serves its handler from `cowboy:start_clear/3` and
+`cowboy:start_tls/3` at once; the TLS listener uses the test certificate in
+`tests/ssl_fixtures`. Both engines passed the same checks on each listener:
+100 sequential 200 responses with the expected body on one keep-alive
+connection, 404 on an unknown path and 20 concurrent clients. Both
+`cowboy:stop_listener/1` calls returned `ok`, all 42 live connections reached
+EOF and both ports refused new connections while the server stayed alive.
+
+Every HTTPS client checked the certificate chain and its `127.0.0.1` address
+entry. The keep-alive connection offered ALPN `http/1.1` and had it selected;
+the concurrent clients offered none and had none selected. macOS's system
+Python 3.9.6 (LibreSSL 2.8.3) negotiated TLS 1.2, so the script also sent one
+request from Erlang/OTP's `ssl` client at exactly TLS 1.2 and one at exactly
+TLS 1.3; both returned 200 with the expected body and the client reported the
+version it asked for.
+
+The fixture raises Cowboy's `request_timeout` to 60 seconds. With the 5-second
+default, idle keep-alive connections can close on their own before or during
+the stop, so the earlier plain-HTTP closure check did not show that the stop
+closed them. With the longer timeout, removing either `stop_listener/1` call
+made the closure check time out on BEAM. Nera's two stops took 10.0 seconds
+and BEAM's 20.0 seconds in each of ten runs. Cowboy waits up to its 1-second
+`linger_timeout` for idle clients after `shutdown(write)`, one connection
+supervisor after another. On Nera, `ssl:setopts/2` after
+`ssl:shutdown(Socket, write)` returns `{error, closed}`, where OTP returns `ok`
+and later delivers `{ssl_closed, Socket}`, so Cowboy skips that wait for TLS
+connections. A two-process probe showed the same results at TLS 1.2 and
+TLS 1.3. The connections still close and the checks pass on both engines.
+
+At this base, a strict build reports 12 missing calls, none in `ssl`: five
+`eprof` calls in `ranch_app`, four `trace` calls in `ranch` and three
+`erlang:trace*` calls in `cowboy_tracer_h`. Each new check failed when the
+behavior it guards was broken: a native build whose `ssl` ignored
+`alpn_preferred_protocols` failed the ALPN check, and one whose server
+offered only TLS 1.2 failed the TLS 1.3 request. On BEAM, a listener serving
+the `wrongname` certificate failed Python's certificate check, and
+Erlang/OTP's client refused the server when given the other test CA. The
+comparison passed ten consecutive runs on each engine. Reproduce it with
+[`tests/integration/cowboy/verify.sh`](tests/integration/cowboy/README.md).
+This does not qualify HTTP/2, WebSockets, client certificates, production TLS,
+sustained load, full upstream suites, application shutdown or other
+platforms. The plain-HTTP record below remains historical.
 
 ## Cowboy plain-HTTP hello — 2026-12-28
 
