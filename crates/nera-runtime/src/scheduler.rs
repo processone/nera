@@ -1114,6 +1114,33 @@ fn cleanup_dead_process(
 // Timer thread
 // ---------------------------------------------------------------------------
 
+#[cfg(not(target_env = "msvc"))]
+fn decay_idle_arenas() {
+    // Refresh the merged-arena statistics; muzzy pages can outlive dirty
+    // pages when a program overrides jemalloc's default muzzy decay.
+    let cached = tikv_jemalloc_ctl::epoch::advance().and_then(|_| {
+        // SAFETY: both controls return size_t; 4096 is MALLCTL_ARENAS_ALL.
+        unsafe {
+            let dirty = tikv_jemalloc_ctl::raw::read::<usize>(b"stats.arenas.4096.pdirty\0")?;
+            let muzzy = tikv_jemalloc_ctl::raw::read::<usize>(b"stats.arenas.4096.pmuzzy\0")?;
+            Ok((dirty, muzzy))
+        }
+    });
+    if cached != Ok((0, 0)) {
+        // SAFETY: decay is a void mallctl; null pointers and zero lengths
+        // invoke it for MALLCTL_ARENAS_ALL without reading or writing a value.
+        unsafe {
+            tikv_jemalloc_sys::mallctl(
+                c"arena.4096.decay".as_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+            );
+        }
+    }
+}
+
 fn timer_thread_loop(
     timer_wheel: Arc<TimerWheel>,
     process_table: ProcessTable,
@@ -1125,6 +1152,14 @@ fn timer_thread_loop(
 
     // Inserts and shutdown wake the timer thread; this bound is a fallback.
     const IDLE_WAIT: Duration = Duration::from_millis(100);
+    #[cfg(not(target_env = "msvc"))]
+    let use_timer_decay = {
+        // SAFETY: background_thread is a boolean mallctl. Some jemalloc
+        // builds do not support it, in which case this thread advances decay.
+        unsafe { tikv_jemalloc_ctl::raw::write(b"background_thread\0", true).is_err() }
+    };
+    #[cfg(not(target_env = "msvc"))]
+    let mut next_decay = std::time::Instant::now() + Duration::from_secs(1);
 
     loop {
         if shutdown.load(Ordering::SeqCst) {
@@ -1161,6 +1196,12 @@ fn timer_thread_loop(
                     }
                 }
             }
+        }
+
+        #[cfg(not(target_env = "msvc"))]
+        if use_timer_decay && std::time::Instant::now() >= next_decay {
+            decay_idle_arenas();
+            next_decay = std::time::Instant::now() + Duration::from_secs(1);
         }
     }
 }
@@ -2109,6 +2150,73 @@ mod tests {
     use crate::term::ErlTerm;
     use std::sync::atomic::AtomicU64;
     use std::time::{Duration, Instant};
+
+    #[cfg(not(target_env = "msvc"))]
+    #[test]
+    fn idle_allocator_decay_releases_dirty_arena_pages() {
+        use tikv_jemalloc_ctl::{epoch, raw};
+        use tikv_jemalloc_sys::{dallocx, mallocx, MALLOCX_ARENA, MALLOCX_TCACHE_NONE};
+
+        // A private arena keeps other tests from reusing these freed pages.
+        let arena = unsafe { raw::read::<u32>(b"arenas.create\0") }.unwrap();
+        let decay_name = format!("arena.{arena}.dirty_decay_ms\0");
+        let dirty_name = format!("stats.arenas.{arena}.pdirty\0");
+        let destroy_name = format!("arena.{arena}.destroy\0");
+        unsafe { raw::write(decay_name.as_bytes(), 1000isize) }.unwrap();
+        let flags = MALLOCX_ARENA(arena as usize) | MALLOCX_TCACHE_NONE;
+        let mut allocations = Vec::with_capacity(4096);
+        for _ in 0..4096 {
+            let ptr = unsafe { mallocx(4096, flags) };
+            assert!(!ptr.is_null());
+            unsafe { std::ptr::write_bytes(ptr.cast::<u8>(), 1, 4096) };
+            allocations.push(ptr);
+        }
+        for ptr in allocations {
+            unsafe { dallocx(ptr, flags) };
+        }
+        let read_dirty = || {
+            epoch::advance().unwrap();
+            unsafe { raw::read::<usize>(dirty_name.as_bytes()) }.unwrap()
+        };
+        let before = read_dirty();
+        let page_size = unsafe { raw::read::<usize>(b"arenas.page\0") }.unwrap();
+        let scheduler = Scheduler::new(1);
+        let wheel = scheduler.timer_wheel.clone();
+        let table = scheduler.process_table.clone();
+        let injector = scheduler.injector.clone();
+        let runnable = scheduler.runnable_count.clone();
+        let shutdown = scheduler.shutdown.clone();
+        let timer = thread::spawn(move || {
+            timer_thread_loop(wheel, table, injector, runnable, shutdown)
+        });
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut after = before;
+        while Instant::now() < deadline && after > before / 4 {
+            thread::sleep(Duration::from_millis(100));
+            after = read_dirty();
+        }
+        scheduler.shutdown.store(true, Ordering::SeqCst);
+        scheduler.timer_wheel.notify();
+        timer.join().unwrap();
+        let destroyed = unsafe {
+            tikv_jemalloc_sys::mallctl(
+                destroy_name.as_ptr().cast(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(destroyed, 0);
+        assert!(
+            before >= (16 * 1024 * 1024 / page_size) / 2,
+            "expected dirty pages after freeing 16 MiB, got {before}"
+        );
+        assert!(
+            after <= before / 4,
+            "dirty pages remained idle: {before} -> {after}"
+        );
+    }
 
     // NERA-42: execute the actual worker idle path with controlled park returns.
     #[test]

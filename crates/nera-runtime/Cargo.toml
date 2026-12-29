@@ -13,11 +13,12 @@ crate-type = ["lib", "staticlib"]
 name = "nera_runtime"
 
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
-# jemalloc 5.4.0 includes upstream's build-path whitespace fix. Keep both
-# wrappers at the same revision so they share a single jemalloc-sys instance.
+# jemalloc 5.4.0 includes upstream's build-path whitespace fix. Keep these
+# crates at the same revision so they share a single jemalloc-sys instance.
 # Return to registry releases once they include jemalloc 5.4.0.
 tikv-jemallocator = { git = "https://github.com/tikv/jemallocator", rev = "9d6e381a16267eb2ec63e96dc4f33d843f92eb62" }
 tikv-jemalloc-ctl = { git = "https://github.com/tikv/jemallocator", rev = "9d6e381a16267eb2ec63e96dc4f33d843f92eb62", features = ["stats"] }
+tikv-jemalloc-sys = { git = "https://github.com/tikv/jemallocator", rev = "9d6e381a16267eb2ec63e96dc4f33d843f92eb62" }
 
 [dependencies]
 bumpalo = "3.20"

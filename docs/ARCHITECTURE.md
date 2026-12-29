@@ -543,7 +543,9 @@ This matches BEAM semantics exactly. Each process can GC independently without c
   holes in the virtual memory map and harm performance
 - `_RJEM_MALLOC_CONF` can override startup options; Windows owns its jemalloc
   configuration symbol, so Nera does not export a competing strong definition
-- Dirty/muzzy decay stays at 10000/0 ms; background threads are not enabled
+- Dirty/muzzy decay stays at 10000/0 ms. The scheduler enables jemalloc's
+  background workers when available; otherwise its timer thread advances decay
+  while cached dirty or muzzy pages remain, including on macOS
 - Two automatic arenas reduce memory overhead but may increase contention
 
 ### Why static linking?

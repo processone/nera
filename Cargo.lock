@@ -1277,6 +1277,7 @@ dependencies = [
  "socket2",
  "tempfile",
  "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
  "tikv-jemallocator",
  "unicode-segmentation",
  "windows-sys 0.61.2",
