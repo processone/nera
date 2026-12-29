@@ -704,16 +704,30 @@ impl IoReactor {
             return;
         }
         let mut displaced_receive = false;
+        let mut interrupted = None;
+        let mut prefix_back = false;
         if let Some(old_token) = self.handle_to_token.insert(handle, token) {
             if old_token != token {
                 if let Some(old) = self.pending.remove(&old_token) {
                     PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
                     self.accept_waiters.remove(handle);
-                    // The replaced readiness wait must not leave its receive in
-                    // the socket's slot, where nothing would end it.
-                    if let PendingOp::RecvNotify { pid, .. } = old {
-                        crate::socket::passive_read::displace(handle, pid);
-                        displaced_receive = true;
+                    // The newer operation runs. A receive it replaced is
+                    // answered as interrupted, with its prefix back on the
+                    // socket as at its deadline; a replaced send's process
+                    // still waits.
+                    match old {
+                        // Nothing else would end it in the socket's slot.
+                        PendingOp::RecvNotify { pid, .. } => {
+                            crate::socket::passive_read::displace(handle, pid);
+                            displaced_receive = true;
+                            interrupted = Some(pid);
+                        }
+                        PendingOp::Recv { pid, buf, .. } => {
+                            crate::socket::restore_recv_buffer(handle, &buf);
+                            prefix_back = !buf.is_empty();
+                            interrupted = Some(pid);
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -734,10 +748,19 @@ impl IoReactor {
         if displaced_receive {
             self.resume_active(handle);
         }
+        // The answer also drops the process's hold on the socket, which a
+        // close then frees.
+        if let Some(pid) = interrupted {
+            self.complete(pid, IoResult::Interrupted);
+        }
 
         // A readiness-only receive skips the eager read: an epoll or kqueue
-        // add reports a socket that is already readable.
+        // add reports a socket that is already readable. A prefix put back
+        // above waits in the socket's own buffer, which no add reports.
         if notify {
+            if prefix_back {
+                self.handle_recv_notify(token);
+            }
             return;
         }
         // Eagerly attempt the I/O operation right after registration.

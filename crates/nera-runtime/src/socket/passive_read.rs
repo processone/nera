@@ -434,9 +434,9 @@ pub(crate) fn abandon(parked: Option<ParkedReceive>, pid: ProcessId) {
 /// A newer operation on the socket took the readiness registration of
 /// `pid`'s parked receive, as one does from any operation it replaces. The
 /// receive leaves the slot with its prefix back in the socket's buffer, so
-/// no byte is lost and later receives and a count are not held behind it;
-/// the process keeps waiting, as a replaced operation's process does. Runs
-/// on the reactor thread, which gives a waiting count its registration.
+/// no byte is lost and later receives and a count are not held behind it.
+/// Runs on the reactor thread, which then gives a waiting count its
+/// registration and answers the process as interrupted.
 pub(crate) fn displace(handle: SocketHandle, pid: ProcessId) {
     if let Some(entry) = super::get_entry(handle) {
         end(&entry, pid, |opts, receive| {

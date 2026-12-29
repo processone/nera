@@ -327,6 +327,7 @@ pub(crate) fn complete_io(pid: ProcessId, result: IoResult) -> bool {
 /// - `Closed`       → `{error, closed}`
 /// - `Timeout`      → `{error, timeout}`
 /// - `MessageTooLarge` → `{error, emsgsize}`
+/// - `Interrupted`  → `{error, eintr}`
 /// - `Err(e)`       → `{error, Reason}` where Reason is a POSIX atom
 pub(crate) fn io_result_to_term(heap: &mut crate::heap::ProcessHeap, result: IoResult) -> ErlTerm {
     match result {
@@ -365,6 +366,10 @@ pub(crate) fn io_result_to_term(heap: &mut crate::heap::ProcessHeap, result: IoR
         IoResult::MessageTooLarge => heap.alloc_tuple(&[
             ErlTerm::atom(ATOM_ERROR),
             ErlTerm::atom(crate::atom_table::global_atom_table().intern("emsgsize")),
+        ]),
+        IoResult::Interrupted => heap.alloc_tuple(&[
+            ErlTerm::atom(ATOM_ERROR),
+            ErlTerm::atom(crate::atom_table::global_atom_table().intern("eintr")),
         ]),
         IoResult::Err(e) => {
             let error_atom = ErlTerm::atom(ATOM_ERROR);
