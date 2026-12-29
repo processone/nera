@@ -324,6 +324,10 @@ struct IoReactor {
     pending_wakes: usize,
 }
 
+/// Commands one drain takes before the pass moves on to its wake flush. A pass
+/// drains twice, so it handles at most twice this many.
+const MAX_COMMANDS_PER_DRAIN: usize = 256;
+
 impl IoReactor {
     /// Finish a process's I/O. The wake for it waits for `flush_wakes` at the
     /// end of the pass, which unparks at most one worker per queued process
@@ -396,15 +400,24 @@ impl IoReactor {
             // One flush per pass, sized to the processes this pass queued; see
             // `flush_wakes` for how many workers it unparks.
             self.flush_wakes();
-            let timeout = self.pending.values().filter_map(PendingOp::deadline)
-                .map(|deadline| deadline.saturating_duration_since(Instant::now()))
-                .fold(Duration::from_millis(100), Duration::min);
+            // Commands left by the bounded drains: the wakes are out, so poll
+            // without blocking and take the next slice of them.
+            let backlog = !self.cmd_rx.is_empty();
+            let timeout = if backlog {
+                Duration::ZERO
+            } else {
+                self.pending.values().filter_map(PendingOp::deadline)
+                    .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+                    .fold(Duration::from_millis(100), Duration::min)
+            };
 
             // About to block: publish wake_pending=false so the next worker
             // push triggers a fresh wake. Re-check the channel for racers
             // that pushed between our try_recv and the store.
-            self.wake_pending.store(false, Ordering::SeqCst);
-            if !self.cmd_rx.is_empty() {
+            if !backlog {
+                self.wake_pending.store(false, Ordering::SeqCst);
+            }
+            if !backlog && !self.cmd_rx.is_empty() {
                 // A worker pushed after our last try_recv but before our
                 // clear, and saw wake_pending=true so skipped its wake.
                 // Reclaim the flag and drain another round.
@@ -457,6 +470,10 @@ impl IoReactor {
     /// phase of each iteration and only clearing it right before
     /// `poll.poll` blocks. This maximises the coalescing window so
     /// concurrent worker `send_command` calls all ride on a single wake.
+    ///
+    /// Takes at most `MAX_COMMANDS_PER_DRAIN` commands, so a sustained command
+    /// stream cannot hold the pass's wake flush back; the loop polls again
+    /// without blocking when commands remain.
     fn drain_commands(&mut self) {
         self.drain_commands_with(|_| {});
     }
@@ -464,7 +481,8 @@ impl IoReactor {
     // The observation point lets tests freeze the actual processing handoff.
     // Production supplies a zero-capture no-op observer.
     fn drain_commands_with(&mut self, mut before_handle: impl FnMut(&Self)) {
-        while let Ok(QueuedCommand { command: cmd, _registration }) = self.cmd_rx.try_recv() {
+        for _ in 0..MAX_COMMANDS_PER_DRAIN {
+            let Ok(QueuedCommand { command: cmd, _registration }) = self.cmd_rx.try_recv() else { return };
             // The guard survives dequeue and every handler, including an
             // early return or unwind. Drop only after the live state is set.
             before_handle(self);
@@ -1280,6 +1298,29 @@ mod tests {
         };
         assert!(!handle.has_pending());
         (handle, reactor)
+    }
+
+    /// A command backlog is taken in slices: each pass handles a bounded number
+    /// and polls without blocking while commands remain, so the pass's wake
+    /// flush is never held behind the whole backlog.
+    #[test]
+    fn command_backlog_is_taken_in_bounded_passes_with_nonblocking_polls() {
+        let (handle, mut reactor) = active_registration_fixture();
+        let queued = 2 * MAX_COMMANDS_PER_DRAIN + 88;
+        for n in 0..queued {
+            handle.send_command(ReactorCommand::CancelForPid { pid: ProcessId::new(n as u64 + 1) });
+        }
+        let remaining = reactor.cmd_rx.clone();
+        let stop = Arc::clone(&reactor.shutdown);
+        let mut polls: Vec<(Duration, usize)> = Vec::new();
+        reactor.run_with_poll(|_, _, timeout| {
+            polls.push((timeout, remaining.len()));
+            if polls.len() == 3 { stop.store(true, Ordering::SeqCst); }
+            Ok(())
+        });
+        assert_eq!(polls[0], (Duration::ZERO, 88), "first pass takes two slices, then polls without blocking");
+        assert_eq!(polls[1].1, 0, "second pass takes the rest");
+        assert!(polls[1].0 > Duration::ZERO, "the poll blocks once no commands remain");
     }
 
     #[test]
