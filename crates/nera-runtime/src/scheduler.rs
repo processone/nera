@@ -4233,7 +4233,8 @@ mod tests {
             },
             #[cfg(mio_supported)]
             crate::reactor::detached_reactor());
-        assert!(FINAL_PROBE_CALLS.load(Ordering::SeqCst) >= 3, "the probe sequence never reached its last park");
+        // A correct worker skips the final park, so the callback runs exactly twice.
+        assert_eq!(FINAL_PROBE_CALLS.load(Ordering::SeqCst), 2, "the probe sequence did not reach the final probe");
         assert!(!PARKED_ON_QUEUED_WORK.load(Ordering::SeqCst), "a probe park started with work queued");
     }
 
