@@ -180,13 +180,14 @@ from the four Linux pilot gates and does not set a release date.
 
 ## Later compatibility steps
 
-- **Cowboy over plain HTTP — 4–8 additional engineer-weeks.** Qualify a
-  working HTTP/1.1 listener through startup, request handling and shutdown.
-  Dynamic supervision, socket and application APIs still block that scope.
-  The pinned Cowboy/Ranch/Cowlib check failed with 70 missing calls, including
-  18 TLS calls; it did not test server startup. See the
-  [Cowboy analysis](../COMPATIBILITY.md#cowboy-analysis--2026-10-20). This
-  estimate does not cover full Cowboy compatibility or HTTP/2.
+- **Cowboy over plain HTTP — 4–8 additional engineer-weeks (original estimate).**
+  The pinned plain-HTTP hello now starts, handles requests and stops its
+  listener on macOS arm64, compared with BEAM; see the
+  [scoped result](../COMPATIBILITY.md#cowboy-plain-http-hello--2026-12-28).
+  The remaining qualification includes broader HTTP/1.1 behavior, error and
+  shutdown paths, sustained load, and the advertised platforms. The original
+  range has not been re-estimated after this first step. Full Cowboy
+  compatibility and HTTP/2 remain outside it.
 - **Poolboy — scoped lifecycle checked.** The
   [Poolboy 1.5.2 integration](../tests/integration/poolboy/README.md) passes
   checkout, overflow, worker failure and shutdown on native Nera and BEAM on
