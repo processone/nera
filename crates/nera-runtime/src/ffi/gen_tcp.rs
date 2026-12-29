@@ -714,24 +714,32 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
     #[cfg(mio_supported)]
     {
         use crate::socket::tcp::{ReadPath, ReceiveKind};
-        // A receive reads only while it holds the socket's slot, so its bytes
-        // follow those of any receive before it.
-        let claim = if ctx.is_null() { None } else { crate::socket::passive_read::claim(handle, context_pid(ctx)) };
-        let mut buf = Vec::with_capacity(length.min(4096));
-        if let Some(result) = crate::socket::try_receive(handle, kind, &mut buf, deadline, poll_only, ReadPath::Inline) {
-            drop(claim);
-            return if kind == ReceiveKind::Line {
+        let answer = |result| {
+            if kind == ReceiveKind::Line {
                 with_ctx_heap(ctx, |heap| crate::io_pool::io_result_to_term(heap, result).0)
             } else {
                 direct_result(ctx, result)
-            };
+            }
+        };
+        // A receive reads only while it holds the socket's slot, so its bytes
+        // follow those of any receive before it.
+        let claim = match take_receive_turn(ctx, handle, kind, deadline, poll_only) {
+            ReceiveTurn::Read(claim) => claim,
+            ReceiveTurn::Answer(result) => return answer(result),
+            ReceiveTurn::Suspended => return ErlTerm::nil().0,
+        };
+        let mut buf = Vec::with_capacity(length.min(4096));
+        if let Some(result) = crate::socket::try_receive(handle, kind, &mut buf, deadline, poll_only, ReadPath::Inline) {
+            drop(claim);
+            return answer(result);
         }
         let parked = match claim {
             Some(claim) => park_passive_receive(ctx, claim, kind, buf, deadline),
             None => Err(buf),
         };
         match parked {
-            Ok(parked) => parked,
+            Ok(None) => ErlTerm::nil().0,
+            Ok(Some(result)) => answer(result),
             // No process entry to park: the reactor's own read answers.
             Err(buf) => submit_to_reactor_and_wait(ctx, crate::reactor::PendingOp::Recv {
                 pid: context_pid(ctx), stream_handle: handle, kind, buf, deadline,
@@ -740,9 +748,70 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
     }
 }
 
+/// What a passive receive does once it has met the socket's slot.
+#[cfg(mio_supported)]
+enum ReceiveTurn {
+    /// Read now: holding the slot, or, with no process to suspend, without it.
+    Read(Option<crate::socket::passive_read::Claim>),
+    Answer(crate::process::IoResult),
+    /// The process waits, in IO_WAIT, for the receive reading before it.
+    Suspended,
+}
+
+/// Claim the slot. While another receive reads, a zero timeout answers the
+/// timeout, as when nothing waits, and any other call suspends its process
+/// until that read ends; the worker thread goes on to other processes.
+#[cfg(mio_supported)]
+unsafe fn take_receive_turn(
+    ctx: *mut ProcessContext,
+    handle: crate::socket::SocketHandle,
+    kind: crate::socket::tcp::ReceiveKind,
+    deadline: Option<std::time::Instant>,
+    poll_only: bool,
+) -> ReceiveTurn {
+    use crate::socket::passive_read::{claim, Turn, Waiter};
+    if ctx.is_null() {
+        return ReceiveTurn::Read(None);
+    }
+    let pid = context_pid(ctx);
+    let turn = match claim(handle, pid, None) {
+        Some(Turn::Busy) if poll_only => return ReceiveTurn::Answer(crate::process::IoResult::Timeout),
+        Some(Turn::Busy) => match caller_process(ctx) {
+            Some((process, otp)) => claim(handle, pid, Some(Waiter { process: &process, otp, kind, deadline })),
+            None => return ReceiveTurn::Read(None),
+        },
+        turn => turn,
+    };
+    match turn {
+        Some(Turn::Read(claim)) => ReceiveTurn::Read(Some(claim)),
+        Some(Turn::Queued) => {
+            (*ctx).status = crate::process::STATUS_IO_WAIT;
+            ReceiveTurn::Suspended
+        }
+        Some(Turn::Busy) => unreachable!("a call that can wait is queued"),
+        // A close removed the handle: the read reports it.
+        None => ReceiveTurn::Read(None),
+    }
+}
+
+/// The calling process's entry, to suspend it, and its runtime state.
+#[cfg(mio_supported)]
+unsafe fn caller_process<'a>(
+    ctx: *mut ProcessContext,
+) -> Option<(std::sync::Arc<crate::process::ProcessEntry>, &'a mut crate::process::OtpProcessState)> {
+    if (*ctx).otp_ptr.is_null() {
+        return None;
+    }
+    let pid = context_pid(ctx);
+    let process = crate::scheduler::global_scheduler()
+        .and_then(|scheduler| scheduler.process_table.get(&pid).map(|r| std::sync::Arc::clone(&r)))?;
+    Some((process, &mut *(*ctx).otp_ptr))
+}
+
 /// Park a passive receive for a readiness signal; the worker that resumes the
-/// process reads. Gives the bytes back, and the slot up, if the process entry
-/// is gone.
+/// process reads. `Some` answers at once: a newer call came during this
+/// call's read and took the slot. Gives the bytes back, and the slot up, if
+/// the process entry is gone.
 #[cfg(mio_supported)]
 unsafe fn park_passive_receive(
     ctx: *mut ProcessContext,
@@ -750,18 +819,14 @@ unsafe fn park_passive_receive(
     kind: crate::socket::tcp::ReceiveKind,
     bytes: Vec<u8>,
     deadline: Option<std::time::Instant>,
-) -> Result<u64, Vec<u8>> {
-    if (*ctx).otp_ptr.is_null() {
-        return Err(bytes);
-    }
+) -> Result<Option<crate::process::IoResult>, Vec<u8>> {
+    let Some((process, otp)) = caller_process(ctx) else { return Err(bytes) };
     let pid = context_pid(ctx);
-    let process = crate::scheduler::global_scheduler()
-        .and_then(|scheduler| scheduler.process_table.get(&pid).map(|r| std::sync::Arc::clone(&r)));
-    let Some(process) = process else { return Err(bytes) };
-    let otp = &mut *(*ctx).otp_ptr;
-    claim.park(&process, otp, crate::socket::passive_read::Receive::new(pid, kind, bytes, deadline));
-    (*ctx).status = crate::process::STATUS_IO_WAIT;
-    Ok(ErlTerm::nil().0)
+    let answer = claim.park(&process, otp, crate::socket::passive_read::Receive::new(pid, kind, bytes, deadline));
+    if answer.is_none() {
+        (*ctx).status = crate::process::STATUS_IO_WAIT;
+    }
+    Ok(answer)
 }
 
 /// gen_tcp:controlling_process/2 — change the controlling process of a socket.

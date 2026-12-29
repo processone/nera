@@ -143,9 +143,10 @@ pub struct SocketOpts {
     pub line_buffer: Vec<u8>,
     /// Retained read prefixes are shared across option snapshots, not copied with them.
     pub recv_buffer: Arc<Mutex<VecDeque<u8>>>,
-    /// The passive receive reading or parked, the socket's one reader from
-    /// its call to its answer. A count armed meanwhile neither registers nor
-    /// reads. See `passive_read`.
+    /// The passive receive reading or parked, the socket's one passive
+    /// receiver from its call to its answer, and a newer call waiting for it
+    /// to read. A count armed meanwhile neither registers nor reads; reads of
+    /// the `once` and `true` modes are not deferred. See `passive_read`.
     #[cfg(mio_supported)]
     pub(crate) receive: Option<passive_read::Slot>,
     /// The readiness thread reads this active socket for its owner. Set when
@@ -223,10 +224,6 @@ pub struct SocketEntry {
     /// take it.
     #[cfg(mio_supported)]
     pub active_gate: Mutex<()>,
-    /// Paired with `opts`: a receive claiming the slot waits here while
-    /// another holds it to read. See `passive_read`.
-    #[cfg(mio_supported)]
-    pub(crate) receive_turn: parking_lot::Condvar,
     /// Messages of this socket queued in an inbox and not yet in a mailbox,
     /// per recipient. A read that finds some for its recipient queues its own
     /// message behind them, whatever other mail the recipient has, to keep the
@@ -281,8 +278,6 @@ impl SocketEntry {
             parked_sends: Arc::default(),
             #[cfg(mio_supported)]
             active_gate: Mutex::new(()),
-            #[cfg(mio_supported)]
-            receive_turn: parking_lot::Condvar::new(),
             queued: Arc::new(Mutex::new(Vec::new())),
         })
     }

@@ -4495,6 +4495,122 @@ mod tests {
         assert!(delay < LONG_PARK / 2, "pool completion ran {delay:?} after it finished");
     }
 
+    // The socket the competing receives below use, the processes that have
+    // made their call, and each one's answer.
+    #[cfg(mio_supported)]
+    static CONTENDED_SOCKET: AtomicU64 = AtomicU64::new(0);
+    #[cfg(mio_supported)]
+    static CONTENDED_CALLED: std::sync::Mutex<Vec<ProcessId>> = std::sync::Mutex::new(Vec::new());
+    #[cfg(mio_supported)]
+    static CONTENDED_ANSWERS: std::sync::Mutex<Vec<(ProcessId, String)>> = std::sync::Mutex::new(Vec::new());
+
+    /// `gen_tcp:recv(Socket, 0, Timeout)`, `Timeout` its one argument. A
+    /// process suspended by its call runs this again when it is answered, as
+    /// an entry with no continuation does, and finds its answer in the result.
+    #[cfg(mio_supported)]
+    unsafe extern "C" fn contended_receive(ctx: *mut crate::process::ProcessContext, args: *const u64, _: u32) {
+        let pid = (*ctx).pid;
+        let called = {
+            let mut called = CONTENDED_CALLED.lock().unwrap();
+            let before = called.contains(&pid);
+            called.push(pid);
+            before
+        };
+        let result = if called {
+            ErlTerm((*ctx).result)
+        } else {
+            let result = ErlTerm(crate::ffi::nera_rt_gen_tcp_recv_3(
+                ctx, CONTENDED_SOCKET.load(Ordering::SeqCst), ErlTerm::small_int(0).0, *args));
+            if (*ctx).status == STATUS_IO_WAIT {
+                return;
+            }
+            result
+        };
+        let heap = &*(*ctx).heap_ptr;
+        let ptr = result.as_boxed_ptr().expect("a tuple answer");
+        let (tag, value) = (ErlTerm(*ptr.add(1)), ErlTerm(*ptr.add(2)));
+        let answer = if tag == ErlTerm::atom(crate::atom_table::ATOM_OK) {
+            String::from_utf8_lossy(value.borrow(heap).binary_bytes().expect("a binary")).into_owned()
+        } else {
+            crate::atom_table::global_atom_table().resolve(value.as_atom_id().expect("a reason")).unwrap()
+        };
+        CONTENDED_ANSWERS.lock().unwrap().push((pid, answer));
+    }
+
+    #[cfg(mio_supported)]
+    fn contended_answer(pid: ProcessId) -> Option<String> {
+        CONTENDED_ANSWERS.lock().unwrap().iter().find(|(of, _)| *of == pid).map(|(_, answer)| answer.clone())
+    }
+
+    /// Start a process that calls `gen_tcp:recv` with `timeout`, and wake the
+    /// worker for it.
+    #[cfg(mio_supported)]
+    fn start_receive(workers: &TestWorkers, timeout: ErlTerm) -> (ProcessId, Arc<ProcessEntry>) {
+        let scheduler = &workers.scheduler;
+        let pid = scheduler.next_pid();
+        let entry = Arc::new(ProcessEntry::new(Process::with_entry(pid, contended_receive, vec![timeout])));
+        scheduler.process_table.insert(pid, entry.clone());
+        scheduler.alive_count.fetch_add(1, Ordering::AcqRel);
+        scheduler.runnable_count.fetch_add(1, Ordering::AcqRel);
+        scheduler.injector.push(entry.clone());
+        wake_parked(&workers.parked, &workers.threads, 1);
+        (pid, entry)
+    }
+
+    // Goal: a receive that finds another one reading does not hold its
+    // worker. With one worker and the socket's slot deliberately held, a
+    // receive waiting for it is suspended and an unrelated process runs; a
+    // zero timeout answers `{error, timeout}` at once; a newer finite receive
+    // takes the waiting one's place, which answers `{error, eintr}`, and when
+    // it gets the slot past its deadline it reads none of the bytes that came
+    // after that deadline. The next receive gets them.
+    #[test]
+    #[cfg(mio_supported)]
+    fn a_receive_waiting_for_the_slot_leaves_its_worker_to_other_processes() {
+        if crate::socket::isolate_socket_test(
+            "scheduler::tests::a_receive_waiting_for_the_slot_leaves_its_worker_to_other_processes") { return; }
+        use std::io::Write;
+        let _turn = WAKE_TESTS.lock().unwrap();
+        let workers = TestWorkers::start(1, &[0], &[]);
+        set_global_scheduler(Arc::new(workers.handle()));
+        workers.wait_in_park(&[0]);
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let socket = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        CONTENDED_SOCKET.store(socket.to_term().0, Ordering::SeqCst);
+        let Some(crate::socket::passive_read::Turn::Read(held)) =
+            crate::socket::passive_read::claim(socket, ProcessId::new(0x7777), None) else { panic!("a free slot") };
+        let infinity = ErlTerm::atom(crate::atom_table::global_atom_table().intern("infinity"));
+
+        let (waiting, waiting_entry) = start_receive(&workers, infinity);
+        wait_for("the waiting receive was not suspended", || {
+            waiting_entry.published_status() == ASTATUS_IO_WAIT
+        });
+        queue_process(&workers.scheduler, stamp_run);
+        wake_parked(&workers.parked, &workers.threads, 1);
+        wait_for("an unrelated process did not run while the receive waited",
+            || WAKE_RUN_NS.load(Ordering::SeqCst) != 0);
+        let (poll, _) = start_receive(&workers, ErlTerm::small_int(0));
+        wait_for("the zero timeout was not answered", || contended_answer(poll).is_some());
+        assert_eq!(contended_answer(poll).as_deref(), Some("timeout"));
+        assert_eq!(contended_answer(waiting), None, "the first receive still waits");
+
+        let (finite, finite_entry) = start_receive(&workers, ErlTerm::small_int(20));
+        wait_for("the replaced receive was not answered", || contended_answer(waiting).is_some());
+        assert_eq!(contended_answer(waiting).as_deref(), Some("eintr"));
+        wait_for("the finite receive was not suspended", || finite_entry.published_status() == ASTATUS_IO_WAIT);
+        thread::sleep(Duration::from_millis(40));
+        peer.write_all(b"late").unwrap();
+        thread::sleep(Duration::from_millis(20));
+        drop(held);
+        wait_for("the finite receive was not answered", || contended_answer(finite).is_some());
+        assert_eq!(contended_answer(finite).as_deref(), Some("timeout"));
+
+        let (next, _) = start_receive(&workers, infinity);
+        wait_for("the next receive was not answered", || contended_answer(next).is_some());
+        assert_eq!(contended_answer(next).as_deref(), Some("late"));
+    }
+
     // Goal: one wake for two queued processes must reach both. The first
     // process holds its worker until the second has started, so only a second
     // worker, woken by the first's take from the injector, can finish the test
