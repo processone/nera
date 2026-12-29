@@ -113,33 +113,30 @@ fn park(
 }
 
 /// The worker's read after a signal. Data, end of stream and errors map as
-/// the reactor's own read maps them.
+/// the reactor's own read maps them; a handle removed by a close reads as
+/// closed there too.
 pub(crate) fn read_parked(parked: &mut ParkedReceive) -> Progress {
     let handle = parked.handle;
     let mut reads = 0;
-    let result = if super::get_entry(handle).is_none() {
-        Some(IoResult::Closed)
-    } else {
-        // A large exact receive fed as fast as it is read would otherwise hold
-        // this worker, as the active read's bound prevents. At the bound the
-        // source reports nothing more to read, which leaves the prefix,
-        // deadline and end-of-stream answers to the shared receive.
-        super::tcp::receive(
-            handle,
-            parked.kind,
-            &mut parked.bytes,
-            parked.deadline,
-            false,
-            ReadPath::Resumed,
-            |chunk, packet| {
-                if reads == MAX_READS {
-                    return Err(std::io::ErrorKind::WouldBlock.into());
-                }
-                reads += 1;
-                super::recv_into_with_packet(handle, chunk, packet)
-            },
-        )
-    };
+    // A large exact receive fed as fast as it is read would otherwise hold
+    // this worker, as the active read's bound prevents. At the bound the
+    // source reports nothing more to read, which leaves the prefix, deadline
+    // and end-of-stream answers to the shared receive.
+    let result = super::tcp::receive(
+        handle,
+        parked.kind,
+        &mut parked.bytes,
+        parked.deadline,
+        false,
+        ReadPath::Resumed,
+        |chunk, packet| {
+            if reads == MAX_READS {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            reads += 1;
+            super::recv_into_with_packet(handle, chunk, packet)
+        },
+    );
     match result {
         Some(result) => Progress::Done(closed_or_reset(
             parked,
@@ -233,12 +230,23 @@ mod tests {
         if super::super::isolate_socket_test(test) {
             return None;
         }
+        Some(connected())
+    }
+
+    fn connected() -> (SocketHandle, std::net::TcpStream) {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let socket =
             super::super::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
         let (peer, _) = listener.accept().unwrap();
-        Some((socket, peer))
+        (socket, peer)
     }
+
+    /// Each receive kind, with a prefix where the kind keeps one.
+    const KINDS: [(ReceiveKind, &[u8]); 3] = [
+        (ReceiveKind::Available, b""),
+        (ReceiveKind::Exact(4), b"ab"),
+        (ReceiveKind::Line, b"par"),
+    ];
 
     fn parked(
         handle: SocketHandle,
@@ -434,31 +442,37 @@ mod tests {
 
     #[test]
     fn close_between_signal_and_read_answers_closed() {
-        let Some((socket, _peer)) =
-            pair("socket::passive_read::tests::close_between_signal_and_read_answers_closed")
-        else {
+        if super::super::isolate_socket_test(
+            "socket::passive_read::tests::close_between_signal_and_read_answers_closed",
+        ) {
             return;
-        };
-        let mut receive = parked(socket, ReceiveKind::Available, b"", None);
-        super::super::remove(socket);
-        assert!(matches!(
-            read_parked(&mut receive),
-            Progress::Done(IoResult::Closed)
-        ));
+        }
+        for (kind, prefix) in KINDS {
+            let (socket, _peer) = connected();
+            let mut receive = parked(socket, kind, prefix, None);
+            super::super::remove(socket);
+            assert!(
+                matches!(read_parked(&mut receive), Progress::Done(IoResult::Closed)),
+                "a removed handle reads as closed for every kind"
+            );
+        }
     }
 
     #[test]
     fn close_after_a_peer_reset_answers_econnreset() {
-        let Some((socket, peer)) =
-            pair("socket::passive_read::tests::close_after_a_peer_reset_answers_econnreset")
-        else {
+        if super::super::isolate_socket_test(
+            "socket::passive_read::tests::close_after_a_peer_reset_answers_econnreset",
+        ) {
             return;
-        };
-        let mut receive = parked(socket, ReceiveKind::Available, b"", None);
-        reset_by_peer(peer);
-        super::super::remove(socket);
-        assert!(matches!(read_parked(&mut receive),
-            Progress::Done(IoResult::Err(e)) if e.kind() == std::io::ErrorKind::ConnectionReset));
+        }
+        for (kind, prefix) in KINDS {
+            let (socket, peer) = connected();
+            let mut receive = parked(socket, kind, prefix, None);
+            reset_by_peer(peer);
+            super::super::remove(socket);
+            assert!(matches!(read_parked(&mut receive),
+                Progress::Done(IoResult::Err(e)) if e.kind() == std::io::ErrorKind::ConnectionReset));
+        }
     }
 
     // Goal: a close that lands inside the read, after its handle check, still
