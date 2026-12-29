@@ -714,18 +714,25 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
     #[cfg(mio_supported)]
     {
         use crate::socket::tcp::{ReadPath, ReceiveKind};
+        // A receive reads only while it holds the socket's slot, so its bytes
+        // follow those of any receive before it.
+        let claim = if ctx.is_null() { None } else { crate::socket::passive_read::claim(handle, context_pid(ctx)) };
         let mut buf = Vec::with_capacity(length.min(4096));
         if let Some(result) = crate::socket::try_receive(handle, kind, &mut buf, deadline, poll_only, ReadPath::Inline) {
+            drop(claim);
             return if kind == ReceiveKind::Line {
                 with_ctx_heap(ctx, |heap| crate::io_pool::io_result_to_term(heap, result).0)
             } else {
                 direct_result(ctx, result)
             };
         }
-        match park_passive_receive(ctx, handle, kind, buf, deadline) {
+        let parked = match claim {
+            Some(claim) => park_passive_receive(ctx, claim, kind, buf, deadline),
+            None => Err(buf),
+        };
+        match parked {
             Ok(parked) => parked,
-            // No live socket or process entry, or another receive holds the
-            // socket's slot: the reactor's own read answers.
+            // No process entry to park: the reactor's own read answers.
             Err(buf) => submit_to_reactor_and_wait(ctx, crate::reactor::PendingOp::Recv {
                 pid: context_pid(ctx), stream_handle: handle, kind, buf, deadline,
             }),
@@ -734,27 +741,25 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
 }
 
 /// Park a passive receive for a readiness signal; the worker that resumes the
-/// process reads. Gives the bytes back if the socket or the process entry is
-/// gone, or if another receive holds the socket's slot.
+/// process reads. Gives the bytes back, and the slot up, if the process entry
+/// is gone.
 #[cfg(mio_supported)]
 unsafe fn park_passive_receive(
     ctx: *mut ProcessContext,
-    handle: crate::socket::SocketHandle,
+    claim: crate::socket::passive_read::Claim,
     kind: crate::socket::tcp::ReceiveKind,
     bytes: Vec<u8>,
     deadline: Option<std::time::Instant>,
 ) -> Result<u64, Vec<u8>> {
-    if ctx.is_null() || (*ctx).otp_ptr.is_null() {
+    if (*ctx).otp_ptr.is_null() {
         return Err(bytes);
     }
-    let Some(entry) = crate::socket::get_entry(handle) else { return Err(bytes) };
     let pid = context_pid(ctx);
     let process = crate::scheduler::global_scheduler()
         .and_then(|scheduler| scheduler.process_table.get(&pid).map(|r| std::sync::Arc::clone(&r)));
     let Some(process) = process else { return Err(bytes) };
     let otp = &mut *(*ctx).otp_ptr;
-    let receive = crate::socket::passive_read::Receive::new(pid, kind, bytes, deadline);
-    crate::socket::passive_read::start(&process, otp, handle, entry, receive).map_err(|receive| receive.bytes)?;
+    claim.park(&process, otp, crate::socket::passive_read::Receive::new(pid, kind, bytes, deadline));
     (*ctx).status = crate::process::STATUS_IO_WAIT;
     Ok(ErlTerm::nil().0)
 }
@@ -1377,7 +1382,7 @@ mod setopts_boundary_tests {
         let receive = crate::socket::passive_read::Receive::new(
             OTHER, crate::socket::tcp::ReceiveKind::Line, Vec::new(), None,
         );
-        crate::socket::passive_read::start(&socket.other, &mut otp, socket.handle, Arc::clone(&socket.entry), receive).unwrap();
+        crate::socket::passive_read::start(&socket.other, &mut otp, socket.handle, receive);
         socket.retain(b"b\n");
         let retained = || crate::socket::with_entry_opts(socket.handle, |opts| opts.recv_buffer.lock().len()).unwrap();
         assert_eq!(socket.setopts(ActiveRequest::Count(3)), []);
@@ -1394,6 +1399,50 @@ mod setopts_boundary_tests {
         assert_eq!((published, rearmed, retained()), (Vec::<Vec<u8>>::new(), false, 2), "the queued turn leaves it too");
         let result = crate::socket::passive_read::resume(&socket.other, &mut otp, OTHER);
         assert!(matches!(result, Some(crate::process::IoResult::OkBytes(bytes)) if bytes == b"b\n"));
+    }
+
+    /// A newer `gen_tcp:recv` takes the socket from the receive waiting in its
+    /// slot before its first read: the waiting prefix leads its answer, and
+    /// the reactor ends the waiting receive's wait, though no byte comes, for
+    /// its worker to answer `{error, eintr}`.
+    #[test]
+    fn a_newer_recv_reads_the_waiting_prefix_first_and_ends_the_wait() {
+        if crate::socket::isolate_socket_test("ffi::gen_tcp::setopts_boundary_tests::a_newer_recv_reads_the_waiting_prefix_first_and_ends_the_wait") {
+            return;
+        }
+        let socket = harness(CALLER);
+        crate::socket::with_entry_opts(socket.handle, |opts| opts.packet = PacketMode::Raw);
+        let mut otp = crate::process::OtpProcessState::default();
+        let waiting = crate::socket::passive_read::Receive::new(
+            OTHER, crate::socket::tcp::ReceiveKind::Exact(4), b"ab".to_vec(), None,
+        );
+        crate::socket::passive_read::start(&socket.other, &mut otp, socket.handle, waiting);
+        let answer = {
+            let mut guard = socket.caller.lock_for_runtime();
+            let proc = &mut *guard;
+            let mut ctx = crate::process::ProcessContext::new(CALLER);
+            ctx.heap_ptr = &mut proc.heap;
+            ctx.otp_ptr = &mut proc.otp;
+            let infinity = ErlTerm::atom(global_atom_table().intern("infinity")).0;
+            // SAFETY: the context points at the guarded heap and process state, which outlive the call.
+            let term = ErlTerm(unsafe { nera_rt_gen_tcp_recv_3(&mut ctx, socket.handle.to_term().0, ErlTerm::small_int(2).0, infinity) });
+            // SAFETY: `is_tuple` is checked first, and the arity bounds the elements read.
+            unsafe {
+                let ptr = term.as_boxed_ptr().filter(|_| term.is_tuple()).expect("{ok, Data}");
+                assert_eq!(crate::term::BoxedHeader(*ptr).arity(), 2);
+                assert_eq!(ErlTerm(*ptr.add(1)), ErlTerm::atom(ATOM_OK));
+                ErlTerm(*ptr.add(2)).borrow(&proc.heap).binary_bytes().map(<[u8]>::to_vec)
+            }
+        };
+        assert_eq!(answer.as_deref(), Some(&b"ab"[..]));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while socket.other.io_ready.load(std::sync::atomic::Ordering::SeqCst) == 0 && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(socket.other.io_ready.load(std::sync::atomic::Ordering::SeqCst), crate::socket::passive_read::READY,
+            "the reactor ended the waiting receive's wait");
+        let result = crate::socket::passive_read::resume(&socket.other, &mut otp, OTHER);
+        assert!(matches!(result, Some(crate::process::IoResult::Interrupted)));
     }
 
     /// An owner with no message of this socket queued gets only the ready line:
