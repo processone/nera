@@ -28,6 +28,9 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 // increase contention). Only macOS disables retain for its measured memory
 // profile. Elsewhere keep jemalloc's platform default: 64-bit Linux retains
 // mappings to avoid semi-permanent holes in its virtual memory map.
+// calloc_madvise_threshold:65536 lets the 80 KB zeroed trace stack skip
+// jemalloc's memset on reused memory (its default threshold is 8 MiB), so
+// idle processes keep untouched stack pages.
 // Leave dirty/muzzy decay at jemalloc's defaults (10000/0 ms). Do not enable
 // background threads: this jemalloc build excludes them on Mach-O.
 // Windows jemalloc owns a non-weak malloc_conf; do not define a second one.
@@ -38,9 +41,9 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 #[export_name = "_rjem_malloc_conf"]
 pub static MALLOC_CONF: Option<&'static libc::c_char> = {
     let profile = if cfg!(target_os = "macos") {
-        c"retain:false,tcache_max:4096,narenas:2"
+        c"retain:false,tcache_max:4096,narenas:2,calloc_madvise_threshold:65536"
     } else {
-        c"tcache_max:4096,narenas:2"
+        c"tcache_max:4096,narenas:2,calloc_madvise_threshold:65536"
     };
     // SAFETY: the C string is NUL-terminated and lives for the entire program.
     Some(unsafe { &*profile.as_ptr() })
