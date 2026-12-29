@@ -10,8 +10,8 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::crypto::{aws_lc_rs, CryptoProvider};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::{
-    CertificateError, ClientConfig, ClientConnection, DigitallySignedStruct,
-    Error, PeerIncompatible, ProtocolVersion, RootCertStore,
+    CertificateError, ClientConfig, ClientConnection, Connection, DigitallySignedStruct,
+    Error, PeerIncompatible, ProtocolVersion, RootCertStore, ServerConfig, ServerConnection,
     SignatureScheme, SupportedCipherSuite,
 };
 use std::io::{BufRead, Cursor, Write};
@@ -52,6 +52,17 @@ pub struct ClientParams {
     pub suites: Option<Vec<String>>,
 }
 
+/// Configuration shared by a server listener's accepted connections.
+pub struct ServerParams {
+    pub roots: Vec<Vec<u8>>,
+    pub verify: bool,
+    pub require_client_cert: bool,
+    pub versions: Vec<Version>,
+    pub alpn: Vec<Vec<u8>>,
+    pub identity: (Vec<Vec<u8>>, KeyKind, Vec<u8>),
+    pub suites: Option<Vec<String>>,
+}
+
 /// A failed step. `out` holds what must still be sent: the alert rustls queued.
 #[derive(Debug)]
 pub struct Failure {
@@ -85,7 +96,7 @@ pub struct Info {
 }
 
 pub struct TlsCore {
-    conn: ClientConnection,
+    conn: Connection,
     peer_closed: bool,
     handshake_done: bool,
 }
@@ -271,10 +282,41 @@ impl TlsCore {
         let conn = ClientConnection::new(Arc::new(config), name)
             .map_err(|_| "bad_config".to_string())?;
         Ok(TlsCore {
-            conn,
+            conn: Connection::Client(conn),
             peer_closed: false,
             handshake_done: false,
         })
+    }
+
+    /// Create a server connection without performing socket I/O.
+    pub fn server(params: &ServerParams) -> Result<TlsCore, String> {
+        let provider = Arc::new(provider(&params.suites)?);
+        let versions: Vec<&'static rustls::SupportedProtocolVersion> = params.versions.iter().map(|v| match v {
+            Version::Tls12 => &rustls::version::TLS12,
+            Version::Tls13 => &rustls::version::TLS13,
+        }).collect();
+        let builder = ServerConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(&versions)
+            .map_err(|_| "no_version".to_string())?;
+        let builder = if params.verify {
+            let mut roots = RootCertStore::empty();
+            for der in &params.roots {
+                let _ = roots.add(CertificateDer::from(der.clone()));
+            }
+            let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider);
+            let verifier = if params.require_client_cert { verifier } else { verifier.allow_unauthenticated() };
+            builder.with_client_cert_verifier(verifier.build().map_err(|_| "no_trust_anchor".to_string())?)
+        } else {
+            builder.with_no_client_auth()
+        };
+        let (chain, kind, key) = &params.identity;
+        let mut config = builder.with_single_cert(
+            chain.iter().map(|c| CertificateDer::from(c.clone())).collect(),
+            private_key(*kind, key),
+        ).map_err(|_| "bad_server_key".to_string())?;
+        config.alpn_protocols = params.alpn.clone();
+        let conn = ServerConnection::new(Arc::new(config)).map_err(|_| "bad_config".to_string())?;
+        Ok(TlsCore { conn: Connection::Server(conn), peer_closed: false, handshake_done: false })
     }
 
     /// The bytes waiting to be sent, such as the ClientHello.
@@ -586,6 +628,37 @@ mod tests {
             }
         }
         panic!("handshake did not settle");
+    }
+
+    #[test]
+    fn server_core_exchanges_data_with_a_verified_client() {
+        let key = PrivateKeyDer::from_pem_slice(SERVER_KEY).unwrap();
+        let (kind, key) = match key {
+            PrivateKeyDer::Pkcs1(key) => (KeyKind::Pkcs1, key.secret_pkcs1_der().to_vec()),
+            PrivateKeyDer::Sec1(key) => (KeyKind::Sec1, key.secret_sec1_der().to_vec()),
+            PrivateKeyDer::Pkcs8(key) => (KeyKind::Pkcs8, key.secret_pkcs8_der().to_vec()),
+            _ => panic!("unsupported fixture key"),
+        };
+        let mut srv = TlsCore::server(&ServerParams {
+            roots: vec![], verify: false, require_client_cert: false,
+            versions: vec![Version::Tls12, Version::Tls13], alpn: vec![b"h2".to_vec()],
+            identity: (certs(SERVER), kind, key), suites: None,
+        }).unwrap();
+        let mut client_params = params("localhost", CA);
+        client_params.alpn = vec![b"h2".to_vec()];
+        let mut client = TlsCore::client(&client_params).unwrap();
+        let mut outbound = client.flush();
+        for _ in 0..10 {
+            let response = srv.feed(&outbound).unwrap().out;
+            let step = client.feed(&response).unwrap();
+            outbound = step.out;
+            if outbound.is_empty() { break; }
+        }
+        assert_eq!(srv.info().unwrap().alpn.as_deref(), Some(&b"h2"[..]));
+        let encrypted = client.write(b"hello server").unwrap();
+        assert_eq!(srv.feed(&encrypted).unwrap().plain, vec![b"hello server".to_vec()]);
+        let encrypted = srv.write(b"hello client").unwrap();
+        assert_eq!(client.feed(&encrypted).unwrap().plain, vec![b"hello client".to_vec()]);
     }
 
     #[test]
