@@ -3938,6 +3938,15 @@ mod tests {
             n: usize, run: &[usize], busy: &[usize],
             on_park: Arc<OnPark>,
         ) -> Self {
+            Self::start_sleeping(n, run, busy, on_park, Some(LONG_PARK))
+        }
+
+        // `sleep` bounds each park; `None` parks until an unpark, so a test
+        // that must see a real unpark cannot pass on a park timing out.
+        fn start_sleeping(
+            n: usize, run: &[usize], busy: &[usize],
+            on_park: Arc<OnPark>, sleep: Option<Duration>,
+        ) -> Self {
             let scheduler = Arc::new(Scheduler::new(n));
             // A far-off timer keeps workers from concluding that every process
             // is deadlocked and shutting the runtime down mid-test.
@@ -3989,7 +3998,10 @@ mod tests {
                         |_| {
                             let entered = view.in_park[id].fetch_add(1, Ordering::SeqCst) + 1;
                             if on_park(id, entered, &view) {
-                                thread::park_timeout(LONG_PARK);
+                                match sleep {
+                                    Some(limit) => thread::park_timeout(limit),
+                                    None => thread::park(),
+                                }
                             }
                         },
                         #[cfg(mio_supported)]
@@ -4066,13 +4078,14 @@ mod tests {
     // Goal: a process a reactor command finished is woken while the rest of a
     // long command backlog is still queued. The observer waits, inside the
     // drain and past its first flush boundary, for worker 1 to run the process.
+    // Worker 1 parks without a timeout, so only a reactor unpark can run it.
     #[test]
     #[cfg(mio_supported)]
     fn receive_finished_in_a_command_backlog_wakes_a_worker_before_the_backlog_ends() {
         if crate::socket::isolate_socket_test(
             "scheduler::tests::receive_finished_in_a_command_backlog_wakes_a_worker_before_the_backlog_ends") { return; }
         let _turn = WAKE_TESTS.lock().unwrap();
-        let workers = TestWorkers::start(2, &[1], &[0]);
+        let workers = TestWorkers::start_sleeping(2, &[1], &[0], Arc::new(|_, _, _| true), None);
         set_global_scheduler(Arc::new(workers.handle()));
         workers.wait_in_park(&[1]);
         let (pid, entry) = new_entry(&workers.scheduler, stamp_run);
