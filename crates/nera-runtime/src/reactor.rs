@@ -325,9 +325,11 @@ struct IoReactor {
 }
 
 impl IoReactor {
-    /// Finish a process's I/O. The wake for it waits for `flush_wakes`, so a
-    /// pass that finishes many receives costs one batch of unparks, not one
-    /// syscall per receive (which saturated the reactor core in measurement).
+    /// Finish a process's I/O. The wake for it waits for `flush_wakes` at the
+    /// end of the pass, which unparks at most one worker per queued process
+    /// and never more than are parked. Waking inside the completion, one
+    /// `dispatch_to_worker` per receive, saturated the reactor core in
+    /// measurement.
     fn complete(&mut self, pid: ProcessId, result: IoResult) {
         if complete_io(pid, result) {
             self.pending_wakes += 1;
