@@ -4192,12 +4192,16 @@ mod tests {
     // The final 1 ms confirmation park, reached once the process table shows
     // every process blocked. Work queued during the earlier probe park is still
     // queued when this one is considered: the worker must not sleep on it. The
-    // queued entry is already dead, so the worker only discards it.
+    // dead entry stays queued until teardown; the worker confirms termination
+    // and shuts the process-wide socket registry down, so the test runs in a
+    // process of its own.
     static FINAL_PROBE_CALLS: AtomicU64 = AtomicU64::new(0);
     static PARKED_ON_QUEUED_WORK: AtomicBool = AtomicBool::new(false);
 
     #[test]
     fn worker_does_not_park_at_the_final_probe_with_work_queued() {
+        if crate::socket::isolate_socket_test(
+            "scheduler::tests::worker_does_not_park_at_the_final_probe_with_work_queued") { return; }
         FINAL_PROBE_CALLS.store(0, Ordering::SeqCst);
         PARKED_ON_QUEUED_WORK.store(false, Ordering::SeqCst);
         let scheduler = Scheduler::new(1);
