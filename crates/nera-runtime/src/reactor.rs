@@ -1183,14 +1183,17 @@ impl IoReactor {
 
     /// Answer an operation the reactor ends without its I/O, a close or a
     /// failed registration. A passive receive is answered only while it holds
-    /// the socket's slot; one a newer receive displaced is woken, and its
-    /// worker answers `{error, eintr}`.
+    /// the socket's slot, and then a reset that reached the socket before a
+    /// close is its answer, as at deregistration; one a newer receive
+    /// displaced is woken, and its worker answers `{error, eintr}`.
     fn answer(&mut self, op: PendingOp, result: IoResult) {
         match op {
-            PendingOp::RecvNotify { pid, stream_handle, entry, process, .. }
-                if !crate::socket::passive_read::settle(stream_handle, &entry, pid) =>
-            {
-                self.wake_parked(process)
+            PendingOp::RecvNotify { pid, stream_handle, entry, process, .. } => {
+                if crate::socket::passive_read::settle(stream_handle, &entry, pid) {
+                    self.complete(pid, crate::socket::passive_read::closed_or_reset(stream_handle, &entry, result));
+                } else {
+                    self.wake_parked(process);
+                }
             }
             op => self.complete(op.pid(), result),
         }
@@ -2327,6 +2330,35 @@ mod tests {
         let (entry, _) = register(&mut reactor, held);
         assert_eq!(error_answer(&process).as_deref(), Some("closed"));
         assert_eq!(process.io_ready.load(Ordering::SeqCst), 0);
+        assert!(!slot_of(&entry));
+    }
+
+    // Goal: a peer reset that reached the socket before a close is the answer
+    // of a receive whose registration reaches the reactor after the close,
+    // while it holds the slot. A displaced receive whose registration comes
+    // first is woken to answer `{error, eintr}` and leaves the reset there.
+    #[test]
+    fn a_registration_after_a_close_answers_the_waiting_reset_of_the_receive_that_holds_the_slot() {
+        let Some((mut reactor, socket, peer, process)) = notify_pair(
+            "a_registration_after_a_close_answers_the_waiting_reset_of_the_receive_that_holds_the_slot") else { return };
+        answers_reach(&process);
+        let entry = crate::socket::get_entry(socket).unwrap();
+        crate::socket::passive_read::hold(&mut process.lock_for_runtime().otp, socket,
+            crate::socket::passive_read::Receive::new(ProcessId::new(9), ReceiveKind::Exact(4), b"ab".to_vec(), None));
+        crate::socket::passive_read::reset_by_peer(peer);
+        assert!(crate::socket::remove_mio(socket, None));
+        let displaced = Arc::new(crate::process::ProcessEntry::new(crate::process::Process::new(ProcessId::new(10))));
+        displaced.lock_for_runtime().transition(crate::process::ProcessState::Waiting(crate::process::WaitReason::IoWait));
+        for (pid, waiting) in [(ProcessId::new(10), &displaced), (ProcessId::new(9), &process)] {
+            reactor.register_pending(Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed)), PendingOp::RecvNotify {
+                pid, stream_handle: socket, deadline: None, process: Arc::clone(waiting), entry: Arc::clone(&entry),
+            });
+            if pid == ProcessId::new(10) {
+                assert_eq!(displaced.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY);
+                assert!(slot_of(&entry), "the receive that holds the slot keeps it");
+            }
+        }
+        assert_eq!(error_answer(&process).as_deref(), Some("econnreset"));
         assert!(!slot_of(&entry));
     }
 
