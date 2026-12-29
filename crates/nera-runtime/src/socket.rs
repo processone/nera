@@ -136,6 +136,10 @@ pub struct SocketOpts {
     pub line_buffer: Vec<u8>,
     /// Retained read prefixes are shared across option snapshots, not copied with them.
     pub recv_buffer: Arc<Mutex<VecDeque<u8>>>,
+    /// A worker-side passive receive holds the read registration; a count
+    /// armed meanwhile waits for it. See `passive_read`.
+    #[cfg(mio_supported)]
+    pub(crate) passive_reader: bool,
     #[cfg(windows)]
     windows_active_reader: bool,
     #[cfg(windows)]
@@ -1379,7 +1383,7 @@ mod tests {
 
     fn read_test_stream(handle: SocketHandle, length: usize) -> crate::process::IoResult {
         #[cfg(mio_supported)]
-        return tcp::read_raw(handle, length, &mut Vec::new(), None, false, tcp::ReadPath::Reactor, |bytes| recv_into(handle, bytes)).unwrap();
+        return tcp::read_raw(handle, length, &mut Vec::new(), None, false, tcp::ReadPath::Resumed, |bytes| recv_into(handle, bytes)).unwrap();
         #[cfg(windows)]
         recv_blocking(handle, tcp::ReceiveKind::new(length, PacketMode::Raw), None, false)
     }

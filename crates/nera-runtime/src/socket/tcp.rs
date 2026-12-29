@@ -147,8 +147,10 @@ impl ReceiveKind {
 pub(crate) enum ReadPath {
     #[cfg(mio_supported)]
     Inline,
+    /// A parked receive resumed on readiness, read by the reactor or by the
+    /// worker it wakes.
     #[cfg(mio_supported)]
-    Reactor,
+    Resumed,
     #[cfg(windows)]
     Winsock,
 }
@@ -212,7 +214,7 @@ pub(crate) fn read_raw(
                 return Some(match path {
                     // The resumed exact reader historically reports an I/O error at EOF.
                     #[cfg(mio_supported)]
-                    ReadPath::Reactor if length != 0 => IoResult::Err(io::Error::new(
+                    ReadPath::Resumed if length != 0 => IoResult::Err(io::Error::new(
                         ErrorKind::UnexpectedEof,
                         "connection closed",
                     )),
@@ -227,14 +229,14 @@ pub(crate) fn read_raw(
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => match path {
                 #[cfg(mio_supported)]
-                ReadPath::Reactor => return None,
+                ReadPath::Resumed => return None,
                 #[cfg(mio_supported)]
                 ReadPath::Inline if !deadline_reached(deadline) => return None,
                 _ => break,
             },
             #[cfg(mio_supported)]
             Err(e)
-                if matches!(path, ReadPath::Reactor)
+                if matches!(path, ReadPath::Resumed)
                     && length == 0
                     && e.kind() == ErrorKind::NotFound =>
             {
