@@ -68,17 +68,17 @@ pub unsafe extern "C" fn nera_rt_inet_getopt(ctx: *mut ProcessContext, sock: u64
     };
     let boolean = |on: i64| IoValue::atom(if on != 0 { "true" } else { "false" });
     let value = match name.as_str() {
-        "active" => crate::socket::get_opts(handle).map(|opts| match opts.active {
+        "active" => crate::socket::with_entry_opts(handle, |opts| match opts.active {
             ActiveMode::Passive => IoValue::atom("false"),
             ActiveMode::Once => IoValue::atom("once"),
             ActiveMode::Active => IoValue::atom("true"),
             ActiveMode::Counted => IoValue::Int(i64::from(opts.active_count)),
         }),
-        "packet" => crate::socket::get_opts(handle).map(|opts| match opts.packet {
+        "packet" => crate::socket::with_entry_opts(handle, |opts| match opts.packet {
             PacketMode::Raw => IoValue::Int(0),
             PacketMode::Line => IoValue::atom("line"),
         }),
-        "send_timeout" => crate::socket::get_opts(handle).map(|opts| match opts.send_timeout {
+        "send_timeout" => crate::socket::with_entry_opts(handle, |opts| match opts.send_timeout {
             None => IoValue::atom("infinity"),
             Some(ms) => IoValue::Int(i64::try_from(ms).expect("parsed from a small integer")),
         }),

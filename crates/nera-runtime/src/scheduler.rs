@@ -4367,6 +4367,43 @@ mod tests {
         assert_eq!(SIGNALLED_RECEIVE.lock().unwrap().take(), Some((b"ping".to_vec(), 1)));
     }
 
+    // Whether the process found `{error, timeout}` as its I/O result when it ran.
+    static EXPIRED_RECEIVE: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+
+    unsafe extern "C" fn record_timeout(ctx: *mut crate::process::ProcessContext, _: *const u64, _: u32) {
+        let result = ErlTerm((*ctx).result);
+        let timeout = result.is_tuple() && {
+            let ptr = result.as_boxed_ptr().expect("a tuple is boxed");
+            crate::term::BoxedHeader(*ptr).arity() == 2
+                && ErlTerm(*ptr.add(1)) == ErlTerm::atom(crate::atom_table::ATOM_ERROR)
+                && ErlTerm(*ptr.add(2)) == ErlTerm::atom(crate::atom_table::global_atom_table().intern("timeout"))
+        };
+        *EXPIRED_RECEIVE.lock().unwrap() = Some(timeout);
+        WAKE_RUN_NS.fetch_max(wake_now_ns(), Ordering::SeqCst);
+    }
+
+    // Goal: a due passive receive with nothing waiting is answered by the
+    // reactor's expiry: its process wakes and runs with `{error, timeout}`,
+    // and the prefix is back on the socket. The worker parks until a wake
+    // claims it, so only the expiry's answer can run the process.
+    #[test]
+    #[cfg(mio_supported)]
+    fn a_due_receive_with_nothing_waiting_times_out_with_its_prefix_back() {
+        if crate::socket::isolate_socket_test(
+            "scheduler::tests::a_due_receive_with_nothing_waiting_times_out_with_its_prefix_back") { return; }
+        let _turn = WAKE_TESTS.lock().unwrap();
+        let workers = TestWorkers::start(1, &[0], &[]);
+        set_global_scheduler(Arc::new(workers.handle()));
+        workers.wait_in_park(&[0]);
+        let (pid, entry) = new_entry(&workers.scheduler, record_timeout);
+        entry.lock_for_runtime().transition(ProcessState::Waiting(WaitReason::IoWait));
+        let _ = wake_now_ns();
+        crate::reactor::run_pass_expiring_receive(pid, &entry, || {
+            wait_for("the expired receive never ran", || WAKE_RUN_NS.load(Ordering::SeqCst) != 0);
+        });
+        assert_eq!(EXPIRED_RECEIVE.lock().unwrap().take(), Some(true));
+    }
+
     // Goal: a trapped exit signal that wakes a parked passive receive leaves
     // it waiting with no result, and the reactor's later readiness signal
     // still completes it with the bytes.
