@@ -174,10 +174,16 @@ platform and scope.
   - A raw read and an active message carry one TLS record, so `{active, once}`
     and `{active, N}` count records. OTP may join records that arrive
     together into one message; the bytes and their order are the same.
-  - `shutdown(Socket, read)` and `shutdown(Socket, write)` end the connection,
-    as in OTP: the second sends `close_notify`, and later reads and sends return
-    `{error, closed}`. `close(Socket, {NewOwner, Timeout})`, which would hand the
-    TCP socket back after a TLS downgrade, returns
+  - `shutdown(Socket, write)` is a half-close, as in OTP: the socket stays
+    readable, so `recv/2,3`, `setopts/2` and active messages keep working, and
+    the peer's close arrives as `{ssl_closed, Socket}` or `{error, closed}`. A
+    send after it returns `{error, closed}` and ends the connection. Nera sends
+    `close_notify` before it closes the TCP write side; OTP closes it without
+    one. A TLS 1.2 peer may answer `close_notify` by closing at once.
+    `shutdown(Socket, read)` ends the connection, as in OTP, and
+    `shutdown(Socket, read_write)` sends `close_notify` and ends it; later reads
+    and sends return `{error, closed}`. `close(Socket, {NewOwner, Timeout})`,
+    which would hand the TCP socket back after a TLS downgrade, returns
     `{error, {not_supported, tls_downgrade}}` and leaves the socket as it was.
   - A call that does not finish by its deadline (five seconds for control calls,
     the timeout of a `recv`) returns `{error, timeout}` and, if it had not

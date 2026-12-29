@@ -618,7 +618,10 @@ upgrade() ->
 %% so a test decides exactly when the client sees them.
 relay() -> relay(false).
 
-relay(Report) ->
+relay(Report) -> relay(Report, []).
+
+%% ClientOptions are set on the relay's end of the client connection.
+relay(Report, ClientOptions) ->
     {ok, L} = gen_tcp:listen(0, [binary, {active, false}, {ip, {127, 0, 0, 1}}]),
     {ok, Port} = inet:port(L),
     GoodPort = port("good"),
@@ -626,6 +629,7 @@ relay(Report) ->
     Relay = spawn(fun() ->
         Me = self(),
         {ok, Client} = gen_tcp:accept(L),
+        ok = inet:setopts(Client, ClientOptions),
         {ok, Server} = gen_tcp:connect({127, 0, 0, 1}, GoodPort, [binary, {active, false}]),
         put(client_pipe, spawn(fun() -> pipe(Client, Server, {Report, Test, Me}, <<>>) end)),
         pipe(Server, Client, pass)
@@ -759,9 +763,12 @@ stalled_peer_native() ->
 released(Tcp) -> element(1, inet:peername(Tcp)).
 
 %% The server answers, the relay holds the answer, the client shuts its write
-%% side down, and only then does the answer reach the client.
+%% side down, and only then does the answer reach the client. A write shutdown
+%% is a half-close (NERA-824): the client still reads it. The relay keeps its
+%% client connection open after the client's end arrives; with BEAM's default
+%% exit_on_close it would close it and drop the held answer.
 data_after_write_shutdown() ->
-    {Port, Relay, L} = relay(),
+    {Port, Relay, L} = relay(false, [{exit_on_close, false}]),
     {ok, S} = ssl:connect("localhost", Port, with_base([]), 5000),
     line(S),
     tell(Relay, hold),
@@ -769,7 +776,7 @@ data_after_write_shutdown() ->
     receive {relay, held} -> ok after 3000 -> exit(nothing_held) end,
     out("shutdown write", ssl:shutdown(S, write)),
     Relay ! release,
-    out("the answer that arrives after the shutdown is not read", ssl:recv(S, 0, 3000)),
+    out("the answer that arrives after the shutdown is read", ssl:recv(S, 0, 3000)),
     out("then the end", ssl:recv(S, 0, 3000)),
     ssl:close(S),
     gen_tcp:close(L).
