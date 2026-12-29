@@ -753,7 +753,7 @@ unsafe fn park_passive_receive(
         .and_then(|scheduler| scheduler.process_table.get(&pid).map(|r| std::sync::Arc::clone(&r)));
     let Some(process) = process else { return Err(bytes) };
     let otp = &mut *(*ctx).otp_ptr;
-    let receive = crate::socket::passive_read::Receive { pid, kind, bytes, deadline };
+    let receive = crate::socket::passive_read::Receive::new(pid, kind, bytes, deadline);
     crate::socket::passive_read::start(&process, otp, handle, entry, receive).map_err(|receive| receive.bytes)?;
     (*ctx).status = crate::process::STATUS_IO_WAIT;
     Ok(ErlTerm::nil().0)
@@ -1374,9 +1374,9 @@ mod setopts_boundary_tests {
         }
         let socket = harness(CALLER);
         let mut otp = crate::process::OtpProcessState::default();
-        let receive = crate::socket::passive_read::Receive {
-            pid: OTHER, kind: crate::socket::tcp::ReceiveKind::Line, bytes: Vec::new(), deadline: None,
-        };
+        let receive = crate::socket::passive_read::Receive::new(
+            OTHER, crate::socket::tcp::ReceiveKind::Line, Vec::new(), None,
+        );
         crate::socket::passive_read::start(&socket.other, &mut otp, socket.handle, Arc::clone(&socket.entry), receive).unwrap();
         socket.retain(b"b\n");
         let retained = || crate::socket::with_entry_opts(socket.handle, |opts| opts.recv_buffer.lock().len()).unwrap();
