@@ -284,6 +284,7 @@ Each process owns a **bumpalo arena** — a contiguous memory region where alloc
 - **GC trigger**: When arena exceeds threshold OR binary virtual heap exceeds threshold
 - **GC algorithm**: Copying collector — allocate fresh arena, trace roots (stack + mailbox), copy live data with forwarding pointers, drop old arena
 - **Binary vheap**: Tracks large binary allocations separately; threshold adapts (grows to twice the 80-byte-per-descriptor charge of retained backings after GC, floor 256 KiB). Separately from that descriptor accounting, a major GC is forced when the total length of old-generation backings the process owns (major-GC survivors plus minor-GC promotions) reaches 256 KiB, then, after every major GC, the greater of 256 KiB and twice the surviving backing bytes
+- **Wait-boundary binary pressure**: At a receive or I/O wait, 16 KiB of distinct young binary backings triggers collection, independently of the descriptor and old-backing thresholds; this is a full collection if the old generation is under 16 KiB.
 - **No global pause**: Only the process being GC'd is affected
 - **Process exit**: `drop(process)` frees the entire arena instantly
 - **Large binaries**: Binaries > 64 bytes auto-promote to reference-counted (`BOXED_REFC_BINARY`), matching BEAM semantics

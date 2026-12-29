@@ -530,7 +530,10 @@ the greater of 256 KiB and twice the 80-byte-per-descriptor charge of retained
 backings. Separately, `old_binary_bytes` totals the length of old-generation
 backings the process owns (major-GC survivors plus minor-GC promotions): a major
 GC is due at 256 KiB, then after every major GC at the greater of 256 KiB and
-twice the surviving backing bytes. The descriptor charge is unchanged.
+twice the surviving backing bytes. The descriptor charge is unchanged. At a
+receive or I/O wait, 16 KiB of distinct young binary backings triggers a
+collection independently of both thresholds. If the old generation is under
+16 KiB, it runs a full collection; otherwise normal GC selection applies.
 This prevents large binary allocations from deferring GC indefinitely.
 
 ### 9.6 When Each Layer Applies
