@@ -325,16 +325,16 @@ struct IoReactor {
     pending_wakes: usize,
 }
 
-/// Work a pass does before it wakes workers for what it has finished: the
-/// commands handled, and the processes completed, between two flushes. The
-/// pass order stays as it was, so a close queued ahead of a readiness event
-/// or a deadline still decides the result.
+/// Commands handled, and processes completed, between two wake flushes inside
+/// a pass. It is a flush interval, not a limit on a pass's work; the pass keeps
+/// its order, so a close queued ahead of a readiness event or a deadline still
+/// decides the result.
 const WAKE_FLUSH_INTERVAL: usize = 256;
 
 impl IoReactor {
-    /// Finish a process's I/O. The wake for it waits for `flush_wakes` at the
-    /// end of the pass, which unparks at most one worker per queued process
-    /// and never more than are parked. Waking inside the completion, one
+    /// Finish a process's I/O. The wake for it waits for the next
+    /// `flush_wakes`, which unparks at most one worker per queued process and
+    /// never more than are parked. Waking inside each completion, one
     /// `dispatch_to_worker` per receive, saturated the reactor core in
     /// measurement.
     fn complete(&mut self, pid: ProcessId, result: IoResult) {
@@ -343,9 +343,9 @@ impl IoReactor {
         }
     }
 
-    /// Count a queued process. A long run of completions, such as an accept
-    /// backlog served in one call, wakes workers every `WAKE_FLUSH_INTERVAL`
-    /// instead of at the end of the run.
+    /// Count a queued process, and flush when `WAKE_FLUSH_INTERVAL` are
+    /// waiting. A long run of completions, such as an accept backlog served in
+    /// one call, so wakes workers every interval instead of only after the run.
     fn note_queued(&mut self) {
         self.pending_wakes += 1;
         if self.pending_wakes >= WAKE_FLUSH_INTERVAL {
@@ -353,7 +353,10 @@ impl IoReactor {
         }
     }
 
-    /// Unpark up to as many parked workers as processes this pass queued.
+    /// Unpark up to as many parked workers as processes queued since the last
+    /// flush. Flushes happen before the first command of a drain and before
+    /// every `WAKE_FLUSH_INTERVAL` commands after it, every
+    /// `WAKE_FLUSH_INTERVAL` completions, and once at the end of each pass.
     fn flush_wakes(&mut self) {
         let pending = std::mem::take(&mut self.pending_wakes);
         if pending > 0 {
@@ -413,8 +416,8 @@ impl IoReactor {
             }
 
             self.expire_waits();
-            // One flush per pass, sized to the processes this pass queued; see
-            // `flush_wakes` for how many workers it unparks.
+            // Final flush of the pass, for what the last drain, events and
+            // expiry queued; earlier flushes are listed on `flush_wakes`.
             self.flush_wakes();
             let timeout = self.pending.values().filter_map(PendingOp::deadline)
                 .map(|deadline| deadline.saturating_duration_since(Instant::now()))
@@ -478,8 +481,10 @@ impl IoReactor {
     /// `poll.poll` blocks. This maximises the coalescing window so
     /// concurrent worker `send_command` calls all ride on a single wake.
     ///
-    /// Drains until the channel is empty, waking workers for the processes
-    /// finished so far before every `WAKE_FLUSH_INTERVAL`th command.
+    /// Drains until the channel is empty. It flushes wakes before the first
+    /// command and again before the 257th, 513th and so on, so a process a
+    /// command finished does not wait for the whole backlog; the amount of
+    /// work a drain does is not limited.
     fn drain_commands(&mut self) {
         self.drain_commands_with(|_| {});
     }
@@ -1270,6 +1275,72 @@ pub(crate) fn run_pass_finishing_receive(pid: ProcessId) {
         }
     });
     assert!(!reactor.pending.contains_key(&token), "the pass must finish the receive");
+    crate::socket::remove(stream);
+    crate::socket::remove(listener);
+}
+
+/// Test support for the scheduler's wake tests: a receive that finishes as the
+/// first of a command backlog. `observe` runs before the command after the
+/// first flush boundary, with the number of commands still queued.
+#[cfg(test)]
+pub(crate) fn drain_backlog_finishing_receive(pid: ProcessId, observe: impl FnOnce(usize)) {
+    use std::io::Write;
+    let (tx, cmd_rx) = crossbeam_channel::unbounded();
+    let mut reactor = IoReactor {
+        poll: Poll::new().unwrap(),
+        cmd_rx,
+        shutdown: Arc::new(AtomicBool::new(false)),
+        wake_pending: Arc::new(AtomicBool::new(false)),
+        pending: HashMap::new(),
+        handle_to_token: HashMap::new(),
+        accept_waiters: AcceptWaiters::default(),
+        active_regs: HashMap::new(),
+        active_handle_to_token: HashMap::new(),
+        pending_wakes: 0,
+    };
+    let listener = crate::socket::listen(std::net::Ipv4Addr::LOCALHOST, 0, crate::socket::DEFAULT_LISTEN_BACKLOG).unwrap();
+    let port = crate::socket::local_port(listener).unwrap();
+    let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let give_up = Instant::now() + Duration::from_secs(3);
+    let stream = loop {
+        match crate::socket::accept(listener) {
+            Ok(stream) => break stream,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < give_up => thread::yield_now(),
+            Err(e) => panic!("accept: {e}"),
+        }
+    };
+    // Registering a receive finishes it at once only when its bytes have
+    // arrived, so wait for them with a poll of the test's own.
+    client.write_all(b"ping").unwrap();
+    {
+        let mut ready = Poll::new().unwrap();
+        let fd = crate::socket::get_raw_fd(stream).expect("accepted socket");
+        ready.registry().register(&mut SourceFd(&fd), Token(0), Interest::READABLE).unwrap();
+        let mut events = Events::with_capacity(4);
+        ready.poll(&mut events, Some(Duration::from_secs(3))).unwrap();
+        assert!(!events.is_empty(), "the loopback bytes never arrived");
+        ready.registry().deregister(&mut SourceFd(&fd)).unwrap();
+    }
+    let token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
+    let send = |command| tx.send(QueuedCommand { command, _registration: None }).unwrap();
+    send(ReactorCommand::Register {
+        token,
+        op: PendingOp::Recv {
+            pid, stream_handle: stream, kind: crate::socket::tcp::ReceiveKind::Available,
+            buf: Vec::new(), deadline: None,
+        },
+    });
+    for n in 0..WAKE_FLUSH_INTERVAL + 40 {
+        send(ReactorCommand::CancelForPid { pid: ProcessId::new(0x7000 + n as u64) });
+    }
+    let (mut handled, mut observe) = (0usize, Some(observe));
+    reactor.drain_commands_with(|r| {
+        handled += 1;
+        if handled == WAKE_FLUSH_INTERVAL + 1 {
+            observe.take().expect("observed once")(r.cmd_rx.len());
+        }
+    });
+    assert!(!reactor.pending.contains_key(&token), "the backlog must finish the receive");
     crate::socket::remove(stream);
     crate::socket::remove(listener);
 }

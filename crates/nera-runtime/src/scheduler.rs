@@ -4062,6 +4062,29 @@ mod tests {
         assert!(delay < LONG_PARK / 2, "receive ran {delay:?} after its pass");
     }
 
+    // Goal: a process a reactor command finished is woken while the rest of a
+    // long command backlog is still queued. The observer waits, inside the
+    // drain and past its first flush boundary, for worker 1 to run the process.
+    #[test]
+    #[cfg(mio_supported)]
+    fn receive_finished_in_a_command_backlog_wakes_a_worker_before_the_backlog_ends() {
+        if crate::socket::isolate_socket_test(
+            "scheduler::tests::receive_finished_in_a_command_backlog_wakes_a_worker_before_the_backlog_ends") { return; }
+        let _turn = WAKE_TESTS.lock().unwrap();
+        let workers = TestWorkers::start(2, &[1], &[0]);
+        set_global_scheduler(Arc::new(workers.handle()));
+        workers.wait_in_park(&[1]);
+        let (pid, entry) = new_entry(&workers.scheduler, stamp_run);
+        entry.lock_for_runtime().transition(ProcessState::Waiting(WaitReason::IoWait));
+        // The run stamp counts from this first reading, so it is never zero.
+        let _ = wake_now_ns();
+        crate::reactor::drain_backlog_finishing_receive(pid, |still_queued| {
+            assert!(still_queued > 0, "the backlog had already been drained");
+            wait_for("the receive was not woken before the backlog ended",
+                || WAKE_RUN_NS.load(Ordering::SeqCst) != 0);
+        });
+    }
+
     // Goal: a completion from the I/O pool or UDP path wakes a sleeper at once,
     // with no reactor flush.
     #[test]
