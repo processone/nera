@@ -535,7 +535,7 @@ This matches BEAM semantics exactly. Each process can GC independently without c
 
 - Better multi-threaded allocation performance than system malloc
 - `tikv-jemalloc-ctl` provides memory statistics (`nera:memory_stats/0`)
-- Non-Windows defaults use `tcache_max:4096,narenas:2` through the prefixed
+- Non-Windows defaults use `tcache_max:4096,narenas:2,calloc_madvise_threshold:65536` through the prefixed
   `_rjem_malloc_conf` C symbol; macOS additionally uses `retain:false`
 - Linux keeps jemalloc's retain default: the [5.4 manual](https://github.com/jemalloc/jemalloc/blob/7a34f18502e7b222724097cdcd499b437d189acc/doc/jemalloc.xml.in#L1032-L1058)
   explains that discarding mappings on 64-bit Linux can leave semi-permanent

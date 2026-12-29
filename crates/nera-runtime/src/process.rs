@@ -4555,6 +4555,9 @@ mod tests {
             pages * 4096
         }
         const PROCESSES: usize = 2_000;
+        // Reused (dirty) memory is where jemalloc's calloc used to memset the
+        // whole array, so dirty the allocator before measuring.
+        drop((0..PROCESSES).map(|_| vec![1u8; 80_000]).collect::<Vec<_>>());
         let before = resident_bytes();
         let mut procs: Vec<Process> = (0..PROCESSES)
             .map(|i| Process::new(ProcessId::new(i as u64 + 1)))
