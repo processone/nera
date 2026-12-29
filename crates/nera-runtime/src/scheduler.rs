@@ -3940,8 +3940,9 @@ mod tests {
             Self::start_sleeping(n, run, busy, on_park, Some(LONG_PARK))
         }
 
-        // `sleep` bounds each park; `None` parks until an unpark, so a test
-        // that must see a real unpark cannot pass on a park timing out.
+        // `sleep` bounds each park; `None` parks until a wake claims the
+        // worker's bit or the fixture shuts down, so a test that must see a
+        // real wake cannot pass on a timeout or a spurious return.
         fn start_sleeping(
             n: usize, run: &[usize], busy: &[usize],
             on_park: Arc<OnPark>, sleep: Option<Duration>,
@@ -3999,7 +4000,13 @@ mod tests {
                             if on_park(id, entered, &view) {
                                 match sleep {
                                     Some(limit) => thread::park_timeout(limit),
-                                    None => thread::park(),
+                                    // park may return spuriously; a wake clears
+                                    // the bit when it claims this worker.
+                                    None => while view.parked.is_marked(id)
+                                        && !view.scheduler.shutdown.load(Ordering::SeqCst)
+                                    {
+                                        thread::park();
+                                    },
                                 }
                             }
                         },
@@ -4077,7 +4084,7 @@ mod tests {
     // Goal: a process a reactor command finished is woken while the rest of a
     // long command backlog is still queued. The observer waits, inside the
     // drain and past its first flush boundary, for worker 1 to run the process.
-    // Worker 1 parks without a timeout, so only a reactor unpark can run it.
+    // Worker 1 parks until a wake claims it, so only a reactor wake can run it.
     #[test]
     #[cfg(mio_supported)]
     fn receive_finished_in_a_command_backlog_wakes_a_worker_before_the_backlog_ends() {
