@@ -2947,6 +2947,25 @@ mod tests {
     }
 
     // NERA-42: neither a queued nor a wake-delivered Shutdown may poll again.
+    // Goal: the deadline of a call waiting for a socket's slot reaches the
+    // reactor as a command and bounds its poll, so the timer runs at that
+    // deadline and not at the loop's longest wait.
+    #[test]
+    fn a_turn_deadline_bounds_the_poll() {
+        let (handle, mut reactor) = active_registration_fixture();
+        let deadline = Instant::now() + Duration::from_millis(30);
+        handle.send_command(ReactorCommand::TurnDeadline { deadline, entry: std::sync::Weak::new() });
+        let mut waits = Vec::new();
+        reactor.run_with_poll(|_, _, timeout| {
+            waits.push(timeout);
+            handle.shutdown();
+            Ok(())
+        });
+        assert_eq!(waits.len(), 1);
+        assert!(waits[0] <= Duration::from_millis(30), "polled for {:?}", waits[0]);
+        assert_eq!(reactor.turn_deadlines.len(), 1, "not due yet");
+    }
+
     #[test]
     fn shutdown_never_repolls() {
         for queued in [true, false] {
