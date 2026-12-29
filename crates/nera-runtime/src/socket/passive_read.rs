@@ -189,13 +189,12 @@ fn wait(
 /// close reads as closed there too.
 ///
 /// The receive was signalled, so readiness already won over its deadline:
-/// however late the worker picks it up, the read takes the bytes queued at its
-/// first read after the deadline, across yields, and only then answers the
-/// deadline. A peer that keeps sending cannot hold it past its deadline.
+/// however late the worker picks it up, the read takes the bytes queued at the
+/// first of its reads that finds the deadline passed, in this turn or an
+/// earlier one, and only then answers the deadline. A peer that keeps sending
+/// cannot hold it past its deadline.
 pub(crate) fn read(handle: SocketHandle, entry: &SocketEntry, receive: &mut Receive) -> Progress {
-    if receive.late.is_none() && super::tcp::deadline_reached(receive.deadline) {
-        receive.late = Some(queued(entry));
-    }
+    let deadline = receive.deadline;
     let mut late = receive.late;
     let mut reads = 0;
     // A large exact receive fed as fast as it is read would otherwise hold
@@ -214,16 +213,26 @@ pub(crate) fn read(handle: SocketHandle, entry: &SocketEntry, receive: &mut Rece
                 return Err(ErrorKind::WouldBlock.into());
             }
             reads += 1;
-            match &mut late {
+            if late.is_none() && super::tcp::deadline_reached(deadline) {
+                late = Some(queued(entry));
+            }
+            let read = match &mut late {
                 None => super::recv_into_with_packet(handle, chunk, packet),
                 Some(0) => end_or_error(handle),
                 Some(left) => {
                     let limit = chunk.len().min(*left);
-                    let read = super::recv_into_with_packet(handle, &mut chunk[..limit], packet)?;
-                    *left -= read;
-                    Ok(read)
+                    super::recv_into_with_packet(handle, &mut chunk[..limit], packet)
+                        .inspect(|read| *left -= read)
                 }
-            }
+            };
+            #[cfg(test)]
+            AFTER_SOURCE_READ.with(|hooks| {
+                let hook = hooks.borrow_mut().pop_front();
+                if let Some(hook) = hook {
+                    hook()
+                }
+            });
+            read
         },
     );
     receive.late = late;
@@ -337,6 +346,10 @@ pub(crate) fn resume(
 #[cfg(test)]
 thread_local! {
     static DURING_READ: std::cell::Cell<Option<fn(SocketHandle)>> = const { std::cell::Cell::new(None) };
+    // Each of a worker read's source reads runs the next of these after it,
+    // so a test can act between two reads of one turn.
+    static AFTER_SOURCE_READ: std::cell::RefCell<std::collections::VecDeque<Box<dyn FnOnce()>>> =
+        Default::default();
 }
 
 /// What the reactor's expiry of a parked receive decided.
@@ -903,6 +916,49 @@ mod tests {
         let mut expected = vec![1; bound];
         expected.extend([b'q'; 10]);
         assert_eq!(drain_buffer(socket), expected);
+        let mut next = Vec::new();
+        assert!(matches!(
+            super::super::try_receive(socket, ReceiveKind::Available, &mut next, None, true, ReadPath::Inline),
+            Some(IoResult::OkBytes(b)) if b == b"end"
+        ));
+        super::super::remove(socket);
+    }
+
+    // Goal: a turn that starts before the deadline and crosses it starts the
+    // cap at its first read after the deadline: bytes sent after that read
+    // stay on the socket for the next receive, and the answer is the timeout.
+    #[test]
+    fn a_turn_crossing_the_deadline_leaves_bytes_sent_after_it() {
+        let Some((socket, mut peer)) = pair(
+            "socket::passive_read::tests::a_turn_crossing_the_deadline_leaves_bytes_sent_after_it",
+        ) else {
+            return;
+        };
+        let deadline = Instant::now() + Duration::from_millis(100);
+        peer.write_all(b"abcd").unwrap();
+        settle();
+        let mut later = peer.try_clone().unwrap();
+        AFTER_SOURCE_READ.with(|hooks| {
+            let mut hooks = hooks.borrow_mut();
+            // The first read took "abcd"; the deadline passes, then four bytes
+            // come before the read that starts the cap.
+            hooks.push_back(Box::new(move || {
+                std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                peer.write_all(b"efgh").unwrap();
+                settle();
+            }));
+            // These would complete the receive.
+            hooks.push_back(Box::new(move || {
+                later.write_all(b"end").unwrap();
+                settle();
+            }));
+        });
+        let mut parked = receive(ReceiveKind::Exact(11), b"", Some(deadline));
+        assert!(matches!(
+            read_now(socket, &mut parked),
+            Progress::Done(IoResult::Timeout)
+        ));
+        assert_eq!(drain_buffer(socket), b"abcdefgh");
         let mut next = Vec::new();
         assert!(matches!(
             super::super::try_receive(socket, ReceiveKind::Available, &mut next, None, true, ReadPath::Inline),
