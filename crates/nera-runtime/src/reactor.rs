@@ -1224,47 +1224,76 @@ pub fn spawn_reactor() -> (ReactorHandle, JoinHandle<()>) {
 // Tests
 // ---------------------------------------------------------------------------
 
+/// Loopback receive fixture for the scheduler's wake tests: a reactor with no
+/// thread of its own, and an accepted socket with its client still open.
+#[cfg(test)]
+struct LoopbackReceive {
+    reactor: IoReactor,
+    commands: Sender<QueuedCommand>,
+    listener: crate::socket::SocketHandle,
+    stream: crate::socket::SocketHandle,
+    client: std::net::TcpStream,
+}
+
+#[cfg(test)]
+impl LoopbackReceive {
+    fn new() -> Self {
+        let (commands, cmd_rx) = crossbeam_channel::unbounded();
+        let reactor = IoReactor {
+            poll: Poll::new().unwrap(),
+            cmd_rx,
+            shutdown: Arc::new(AtomicBool::new(false)),
+            wake_pending: Arc::new(AtomicBool::new(false)),
+            pending: HashMap::new(),
+            handle_to_token: HashMap::new(),
+            accept_waiters: AcceptWaiters::default(),
+            active_regs: HashMap::new(),
+            active_handle_to_token: HashMap::new(),
+            pending_wakes: 0,
+        };
+        let listener = crate::socket::listen(std::net::Ipv4Addr::LOCALHOST, 0, crate::socket::DEFAULT_LISTEN_BACKLOG).unwrap();
+        let port = crate::socket::local_port(listener).unwrap();
+        let client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let give_up = Instant::now() + Duration::from_secs(3);
+        let stream = loop {
+            match crate::socket::accept(listener) {
+                Ok(stream) => break stream,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < give_up => thread::yield_now(),
+                Err(e) => panic!("accept: {e}"),
+            }
+        };
+        LoopbackReceive { reactor, commands, listener, stream, client }
+    }
+
+    fn receive(&self, pid: ProcessId) -> PendingOp {
+        PendingOp::Recv {
+            pid, stream_handle: self.stream, kind: crate::socket::tcp::ReceiveKind::Available,
+            buf: Vec::new(), deadline: None,
+        }
+    }
+
+    fn finish(self) {
+        crate::socket::remove(self.stream);
+        crate::socket::remove(self.listener);
+    }
+}
+
 /// Test support for the scheduler's wake tests: one real reactor pass in which
 /// a parked receive on a loopback socket finishes, then the pass's flush.
 #[cfg(test)]
 pub(crate) fn run_pass_finishing_receive(pid: ProcessId) {
     use std::io::Write;
-    let (_tx, cmd_rx) = crossbeam_channel::unbounded();
-    let mut reactor = IoReactor {
-        poll: Poll::new().unwrap(),
-        cmd_rx,
-        shutdown: Arc::new(AtomicBool::new(false)),
-        wake_pending: Arc::new(AtomicBool::new(false)),
-        pending: HashMap::new(),
-        handle_to_token: HashMap::new(),
-        accept_waiters: AcceptWaiters::default(),
-        active_regs: HashMap::new(),
-        active_handle_to_token: HashMap::new(),
-        pending_wakes: 0,
-    };
-    let listener = crate::socket::listen(std::net::Ipv4Addr::LOCALHOST, 0, crate::socket::DEFAULT_LISTEN_BACKLOG).unwrap();
-    let port = crate::socket::local_port(listener).unwrap();
-    let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    let give_up = Instant::now() + Duration::from_secs(3);
-    let stream = loop {
-        match crate::socket::accept(listener) {
-            Ok(stream) => break stream,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < give_up => thread::yield_now(),
-            Err(e) => panic!("accept: {e}"),
-        }
-    };
+    let mut fixture = LoopbackReceive::new();
     let token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
-    reactor.register_pending(token, PendingOp::Recv {
-        pid, stream_handle: stream, kind: crate::socket::tcp::ReceiveKind::Available,
-        buf: Vec::new(), deadline: None,
-    });
-    assert!(reactor.pending.contains_key(&token), "the receive must park first");
-    client.write_all(b"ping").unwrap();
+    let op = fixture.receive(pid);
+    fixture.reactor.register_pending(token, op);
+    assert!(fixture.reactor.pending.contains_key(&token), "the receive must park first");
+    fixture.client.write_all(b"ping").unwrap();
     // The first poll hears the peer; the pass that handles it flushes before
     // the second poll, which ends the loop.
-    let stop = Arc::clone(&reactor.shutdown);
+    let stop = Arc::clone(&fixture.reactor.shutdown);
     let mut polls = 0;
-    reactor.run_with_poll(|poll, events, timeout| {
+    fixture.reactor.run_with_poll(|poll, events, timeout| {
         polls += 1;
         if polls == 1 {
             poll.poll(events, Some(timeout))
@@ -1274,9 +1303,8 @@ pub(crate) fn run_pass_finishing_receive(pid: ProcessId) {
             Ok(())
         }
     });
-    assert!(!reactor.pending.contains_key(&token), "the pass must finish the receive");
-    crate::socket::remove(stream);
-    crate::socket::remove(listener);
+    assert!(!fixture.reactor.pending.contains_key(&token), "the pass must finish the receive");
+    fixture.finish();
 }
 
 /// Test support for the scheduler's wake tests: a receive that finishes as the
@@ -1285,36 +1313,13 @@ pub(crate) fn run_pass_finishing_receive(pid: ProcessId) {
 #[cfg(test)]
 pub(crate) fn drain_backlog_finishing_receive(pid: ProcessId, observe: impl FnOnce(usize)) {
     use std::io::Write;
-    let (tx, cmd_rx) = crossbeam_channel::unbounded();
-    let mut reactor = IoReactor {
-        poll: Poll::new().unwrap(),
-        cmd_rx,
-        shutdown: Arc::new(AtomicBool::new(false)),
-        wake_pending: Arc::new(AtomicBool::new(false)),
-        pending: HashMap::new(),
-        handle_to_token: HashMap::new(),
-        accept_waiters: AcceptWaiters::default(),
-        active_regs: HashMap::new(),
-        active_handle_to_token: HashMap::new(),
-        pending_wakes: 0,
-    };
-    let listener = crate::socket::listen(std::net::Ipv4Addr::LOCALHOST, 0, crate::socket::DEFAULT_LISTEN_BACKLOG).unwrap();
-    let port = crate::socket::local_port(listener).unwrap();
-    let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    let give_up = Instant::now() + Duration::from_secs(3);
-    let stream = loop {
-        match crate::socket::accept(listener) {
-            Ok(stream) => break stream,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < give_up => thread::yield_now(),
-            Err(e) => panic!("accept: {e}"),
-        }
-    };
+    let mut fixture = LoopbackReceive::new();
     // Registering a receive finishes it at once only when its bytes have
     // arrived, so wait for them with a poll of the test's own.
-    client.write_all(b"ping").unwrap();
+    fixture.client.write_all(b"ping").unwrap();
     {
         let mut ready = Poll::new().unwrap();
-        let fd = crate::socket::get_raw_fd(stream).expect("accepted socket");
+        let fd = crate::socket::get_raw_fd(fixture.stream).expect("accepted socket");
         ready.registry().register(&mut SourceFd(&fd), Token(0), Interest::READABLE).unwrap();
         let mut events = Events::with_capacity(4);
         ready.poll(&mut events, Some(Duration::from_secs(3))).unwrap();
@@ -1322,27 +1327,20 @@ pub(crate) fn drain_backlog_finishing_receive(pid: ProcessId, observe: impl FnOn
         ready.registry().deregister(&mut SourceFd(&fd)).unwrap();
     }
     let token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
-    let send = |command| tx.send(QueuedCommand { command, _registration: None }).unwrap();
-    send(ReactorCommand::Register {
-        token,
-        op: PendingOp::Recv {
-            pid, stream_handle: stream, kind: crate::socket::tcp::ReceiveKind::Available,
-            buf: Vec::new(), deadline: None,
-        },
-    });
+    let send = |command| fixture.commands.send(QueuedCommand { command, _registration: None }).unwrap();
+    send(ReactorCommand::Register { token, op: fixture.receive(pid) });
     for n in 0..WAKE_FLUSH_INTERVAL + 40 {
         send(ReactorCommand::CancelForPid { pid: ProcessId::new(0x7000 + n as u64) });
     }
     let (mut handled, mut observe) = (0usize, Some(observe));
-    reactor.drain_commands_with(|r| {
+    fixture.reactor.drain_commands_with(|r| {
         handled += 1;
         if handled == WAKE_FLUSH_INTERVAL + 1 {
             observe.take().expect("observed once")(r.cmd_rx.len());
         }
     });
-    assert!(!reactor.pending.contains_key(&token), "the backlog must finish the receive");
-    crate::socket::remove(stream);
-    crate::socket::remove(listener);
+    assert!(!fixture.reactor.pending.contains_key(&token), "the backlog must finish the receive");
+    fixture.finish();
 }
 
 #[cfg(test)]
