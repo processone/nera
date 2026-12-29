@@ -120,13 +120,12 @@ pub(crate) fn wake_parked(
 fn park_if_idle(
     parked: &ParkedWorkers,
     worker_id: usize,
-    injector: &Injector<Arc<ProcessEntry>>,
-    inbox: &SegQueue<Arc<ProcessEntry>>,
+    queues_empty: impl Fn() -> bool,
     park: &impl Fn(Duration),
     timeout: Duration,
 ) -> bool {
     parked.mark(worker_id);
-    let idle = injector.is_empty() && inbox.is_empty();
+    let idle = queues_empty();
     if idle {
         park(timeout);
     }
@@ -1500,7 +1499,7 @@ fn worker_loop(
                 // any work pushed via the legacy injector path (timer,
                 // spawn, FFI send_message until commit 3 migrates those).
                 let park_start = std::time::Instant::now();
-                if !park_if_idle(&parked, worker_id, &injector, &inbox, &park, Duration::from_millis(2)) {
+                if !park_if_idle(&parked, worker_id, || injector.is_empty() && inbox.is_empty(), &park, Duration::from_millis(2)) {
                     continue;
                 }
                 stats.parks.fetch_add(1, Ordering::Relaxed);
@@ -1511,7 +1510,7 @@ fn worker_loop(
                 // Termination detection: use the atomic runnable_count as a
                 // fast check, combined with a process table scan for correctness.
                 if idle_spins > 3 && runnable_count.load(Ordering::Acquire) <= 0 {
-                    park_if_idle(&parked, worker_id, &injector, &inbox, &park, Duration::from_millis(2));
+                    park_if_idle(&parked, worker_id, || injector.is_empty() && inbox.is_empty(), &park, Duration::from_millis(2));
                     if shutdown.load(Ordering::SeqCst) { return; }
                     if runnable_count.load(Ordering::Acquire) <= 0
                         && should_terminate(
@@ -1523,7 +1522,7 @@ fn worker_loop(
                             #[cfg(mio_supported)]
                             &reactor,
                         ) {
-                            park_if_idle(&parked, worker_id, &injector, &inbox, &park, Duration::from_millis(1));
+                            park_if_idle(&parked, worker_id, || injector.is_empty() && inbox.is_empty(), &park, Duration::from_millis(1));
                             if shutdown.load(Ordering::SeqCst) { return; }
                             if runnable_count.load(Ordering::Acquire) <= 0
                                 && should_terminate(
@@ -4123,7 +4122,7 @@ mod tests {
         for queue in ["injector", "inbox"] {
             let (_, entry) = new_entry(&scheduler, stamp_run);
             if queue == "injector" { injector.push(entry) } else { inbox.push(entry) }
-            let slept = park_if_idle(&parked, 0, &injector, &inbox,
+            let slept = park_if_idle(&parked, 0, || injector.is_empty() && inbox.is_empty(),
                 &|_| panic!("parked with work in the {queue}"), LONG_PARK);
             assert!(!slept);
             assert!(!parked.is_marked(0), "the bit must clear when the park is skipped");
@@ -4131,7 +4130,8 @@ mod tests {
             while inbox.pop().is_some() {}
         }
         let saw_bit = std::cell::Cell::new(false);
-        let slept = park_if_idle(&parked, 0, &injector, &inbox, &|_| saw_bit.set(parked.is_marked(0)), LONG_PARK);
+        let slept = park_if_idle(&parked, 0, || injector.is_empty() && inbox.is_empty(),
+            &|_| saw_bit.set(parked.is_marked(0)), LONG_PARK);
         assert!(slept && saw_bit.get(), "an idle worker advertises itself while it sleeps");
         assert!(!parked.is_marked(0));
     }
@@ -4142,11 +4142,17 @@ mod tests {
         let threads: Arc<Vec<OnceLock<thread::Thread>>> = Arc::new(vec![OnceLock::new()]);
         threads[0].set(thread::current()).unwrap();
         let injector = Injector::new();
-        let inbox = SegQueue::new();
+        let inbox: SegQueue<Arc<ProcessEntry>> = SegQueue::new();
         let scheduler = Scheduler::new(1);
         let start = Instant::now();
+        // The bit must already be published when the queues are read: a flush
+        // that runs between the read and the bit would find no worker to wake.
+        let queues_empty = || {
+            assert!(parked.is_marked(0), "queues read before the bit was published");
+            injector.is_empty() && inbox.is_empty()
+        };
         // The producer's flush runs inside the park call, after the queue check.
-        let slept = park_if_idle(&parked, 0, &injector, &inbox, &|_| {
+        let slept = park_if_idle(&parked, 0, queues_empty, &|_| {
             let (_, entry) = new_entry(&scheduler, stamp_run);
             injector.push(entry);
             wake_parked(&parked, &threads, 1);
