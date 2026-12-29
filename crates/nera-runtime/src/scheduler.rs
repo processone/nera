@@ -46,6 +46,93 @@ thread_local! {
     pub(crate) static CURRENT_WORKER: std::cell::Cell<u8> = const { std::cell::Cell::new(u8::MAX) };
 }
 
+/// One bit per worker, set while the worker is about to sleep in `park`.
+///
+/// A producer that has queued work claims a bit with `claim` and unparks that
+/// worker, so a sleeping worker takes the work at once instead of at the end
+/// of its park timeout. `claim` clears the bit, so two producers never pick
+/// the same worker for one wake.
+pub(crate) struct ParkedWorkers {
+    words: Vec<AtomicU64>,
+}
+
+impl ParkedWorkers {
+    pub(crate) fn new(num_workers: usize) -> Self {
+        Self { words: (0..num_workers.div_ceil(64).max(1)).map(|_| AtomicU64::new(0)).collect() }
+    }
+
+    /// SeqCst pairs with the fence in `wake_parked`: a worker that sets its bit
+    /// and then rechecks the queues cannot miss a push whose producer saw the
+    /// bit clear.
+    pub(crate) fn mark(&self, worker: usize) {
+        self.words[worker / 64].fetch_or(1 << (worker % 64), Ordering::SeqCst);
+    }
+
+    pub(crate) fn unmark(&self, worker: usize) {
+        self.words[worker / 64].fetch_and(!(1 << (worker % 64)), Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_marked(&self, worker: usize) -> bool {
+        self.words[worker / 64].load(Ordering::SeqCst) & (1 << (worker % 64)) != 0
+    }
+
+    /// Clear and return one marked worker, if any.
+    pub(crate) fn claim(&self) -> Option<usize> {
+        for (index, word) in self.words.iter().enumerate() {
+            let mut bits = word.load(Ordering::SeqCst);
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                match word.compare_exchange(bits, bits & !(1 << bit), Ordering::SeqCst, Ordering::SeqCst) {
+                    Ok(_) => return Some(index * 64 + bit),
+                    Err(current) => bits = current,
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Unpark up to `count` parked workers, never more than the worker count.
+/// The caller has already queued the work these workers will look for.
+pub(crate) fn wake_parked(
+    parked: &ParkedWorkers,
+    threads: &[OnceLock<thread::Thread>],
+    count: usize,
+) {
+    // Orders the caller's queue push before reading the parked bits.
+    std::sync::atomic::fence(Ordering::SeqCst);
+    for _ in 0..count.min(threads.len()) {
+        let Some(worker) = parked.claim() else { return };
+        if let Some(thread) = threads.get(worker).and_then(|t| t.get()) {
+            thread.unpark();
+        }
+    }
+}
+
+/// Publish that `worker_id` is about to sleep, then recheck the queues, and
+/// park only if they are still empty. Returns whether it parked.
+///
+/// The bit comes first: a producer that queued work before the bit was set is
+/// seen by the recheck, and one that queues after sees the bit and unparks the
+/// worker (an unpark before `park` leaves a token, so it is not lost). Every
+/// sleep in the worker loop goes through here.
+fn park_if_idle(
+    parked: &ParkedWorkers,
+    worker_id: usize,
+    queues_empty: impl Fn() -> bool,
+    park: &impl Fn(Duration),
+    timeout: Duration,
+) -> bool {
+    parked.mark(worker_id);
+    let idle = queues_empty();
+    if idle {
+        park(timeout);
+    }
+    parked.unmark(worker_id);
+    idle
+}
+
 /// A handle to the scheduler internals that FFI functions can use.
 /// This is a separate struct that shares the same underlying data.
 pub struct SchedulerHandle {
@@ -87,9 +174,17 @@ pub struct SchedulerHandle {
     /// Wraps at `num_workers`. Relaxed ordering is fine — slight
     /// over-dispatch to one worker is harmless; work stealing rebalances.
     pub dispatch_rr: AtomicU32,
+    /// Workers about to sleep; see `ParkedWorkers`.
+    pub(crate) parked: Arc<ParkedWorkers>,
 }
 
 impl SchedulerHandle {
+    /// Unpark up to `count` sleeping workers to take work already queued on
+    /// the injector. The 2 ms park timeout stays as the backstop.
+    pub(crate) fn wake_workers(&self, count: usize) {
+        wake_parked(&self.parked, &self.worker_threads, count);
+    }
+
     /// Allocate a unique encodable PID, failing closed on domain exhaustion.
     #[inline]
     pub fn next_pid(&self) -> ProcessId { self.next_pid.next() }
@@ -469,6 +564,7 @@ impl Scheduler {
         let worker_threads = Arc::new(
             (0..self.num_threads).map(|_| OnceLock::new()).collect::<Vec<_>>(),
         );
+        let parked = Arc::new(ParkedWorkers::new(self.num_threads));
 
         // Register the global scheduler handle so FFI functions can access it.
         set_global_scheduler(Arc::new(SchedulerHandle {
@@ -487,6 +583,7 @@ impl Scheduler {
             num_workers: self.num_threads,
             worker_threads: Arc::clone(&worker_threads),
             dispatch_rr: AtomicU32::new(0),
+            parked: Arc::clone(&parked),
         }));
         let mut workers: Vec<Worker<Arc<ProcessEntry>>> = Vec::new();
         let mut stealers: Vec<Stealer<Arc<ProcessEntry>>> = Vec::new();
@@ -623,12 +720,16 @@ impl Scheduler {
             let stats = Arc::clone(&self.worker_stats[worker_id]);
             let inbox = Arc::clone(&self.worker_inboxes[worker_id]);
             let run_threads = Arc::clone(&worker_threads);
+            let run_parked = Arc::clone(&parked);
             #[cfg(mio_supported)]
             let reactor = reactor_handle.clone();
 
             let handle = thread::Builder::new()
                 .name(format!("nera-worker-{}", worker_id))
                 .spawn(move || {
+                    // Register before the loop can advertise itself as parked:
+                    // a waker that claims the bit needs a handle to unpark.
+                    let _ = run_threads[worker_id].set(thread::current());
                     worker_loop(
                         worker_id,
                         worker,
@@ -647,6 +748,7 @@ impl Scheduler {
                         stats,
                         inbox,
                         run_threads,
+                        run_parked,
                         thread::park_timeout,
                         #[cfg(mio_supported)]
                         reactor,
@@ -1276,6 +1378,7 @@ fn worker_loop(
     stats: Arc<WorkerStats>,
     inbox: Arc<SegQueue<Arc<ProcessEntry>>>,
     worker_threads: Arc<Vec<OnceLock<thread::Thread>>>,
+    parked: Arc<ParkedWorkers>,
     park: impl Fn(Duration),
     #[cfg(mio_supported)] reactor: ReactorHandle,
 ) {
@@ -1307,10 +1410,14 @@ fn worker_loop(
         // prefer one global item, rather than consulting the injector only when
         // local work runs out. Keep intervening local dispatches for locality
         // and to prevent a busy injector from starving local processes.
+        let from_injector = std::cell::Cell::new(false);
         let global = if dispatches_since_global_poll >= 16 {
             dispatches_since_global_poll = 0;
             match injector.steal() {
-                Steal::Success(p) => Some(p),
+                Steal::Success(p) => {
+                    from_injector.set(true);
+                    Some(p)
+                }
                 _ => None,
             }
         } else {
@@ -1321,7 +1428,10 @@ fn worker_loop(
             .or_else(|| {
                 // 2. Try injector (steal batch for better throughput).
                 match injector.steal_batch_and_pop(&local) {
-                    Steal::Success(p) => Some(p),
+                    Steal::Success(p) => {
+                        from_injector.set(true);
+                        Some(p)
+                    }
                     _ => None,
                 }
             })
@@ -1348,6 +1458,12 @@ fn worker_loop(
 
         let proc_entry = match maybe_proc {
             Some(p) => {
+                // Injector work left over after this take: wake one more
+                // sleeper so a backlog drains in parallel rather than one
+                // park timeout per worker.
+                if from_injector.get() && !injector.is_empty() {
+                    wake_parked(&parked, &worker_threads, 1);
+                }
                 dispatches_since_global_poll += 1;
                 stats.pops.fetch_add(1, Ordering::Relaxed);
                 if idle_spins > 0 {
@@ -1382,9 +1498,11 @@ fn worker_loop(
                 // — it bounds termination-detection latency and catches
                 // any work pushed via the legacy injector path (timer,
                 // spawn, FFI send_message until commit 3 migrates those).
-                stats.parks.fetch_add(1, Ordering::Relaxed);
                 let park_start = std::time::Instant::now();
-                park(Duration::from_millis(2));
+                if !park_if_idle(&parked, worker_id, || injector.is_empty() && inbox.is_empty(), &park, Duration::from_millis(2)) {
+                    continue;
+                }
+                stats.parks.fetch_add(1, Ordering::Relaxed);
                 if shutdown.load(Ordering::SeqCst) { return; }
                 stats
                     .park_ns_total
@@ -1392,7 +1510,7 @@ fn worker_loop(
                 // Termination detection: use the atomic runnable_count as a
                 // fast check, combined with a process table scan for correctness.
                 if idle_spins > 3 && runnable_count.load(Ordering::Acquire) <= 0 {
-                    park(Duration::from_millis(2));
+                    park_if_idle(&parked, worker_id, || injector.is_empty() && inbox.is_empty(), &park, Duration::from_millis(2));
                     if shutdown.load(Ordering::SeqCst) { return; }
                     if runnable_count.load(Ordering::Acquire) <= 0
                         && should_terminate(
@@ -1404,7 +1522,7 @@ fn worker_loop(
                             #[cfg(mio_supported)]
                             &reactor,
                         ) {
-                            park(Duration::from_millis(1));
+                            park_if_idle(&parked, worker_id, || injector.is_empty() && inbox.is_empty(), &park, Duration::from_millis(1));
                             if shutdown.load(Ordering::SeqCst) { return; }
                             if runnable_count.load(Ordering::Acquire) <= 0
                                 && should_terminate(
@@ -2022,7 +2140,7 @@ mod tests {
                 scheduler.registered_names.clone(), scheduler.timer_wheel.clone(),
                 scheduler.io_pool.clone(), scheduler.worker_stats[0].clone(),
                 scheduler.worker_inboxes[0].clone(),
-                Arc::new(vec![]),
+                Arc::new(vec![]), Arc::new(ParkedWorkers::new(1)),
                 |_| {
                     let count = parks.get() + 1;
                     parks.set(count);
@@ -2092,6 +2210,7 @@ mod tests {
             num_workers: scheduler.num_threads,
             worker_threads: Arc::new(Vec::new()),
             dispatch_rr: AtomicU32::new(0),
+            parked: Arc::new(ParkedWorkers::new(scheduler.num_threads)),
         }
     }
 
@@ -3198,6 +3317,7 @@ mod tests {
             scheduler.registered_names.clone(), scheduler.timer_wheel.clone(),
             scheduler.io_pool.clone(), scheduler.worker_stats[0].clone(),
             scheduler.worker_inboxes[0].clone(), Arc::new(vec![]),
+            Arc::new(ParkedWorkers::new(1)),
             |_| {
                 parks.set(parks.get() + 1);
                 if parks.get() > 16 {
@@ -3474,6 +3594,7 @@ mod tests {
                 scheduler.registered_names.clone(), scheduler.timer_wheel.clone(),
                 scheduler.io_pool.clone(), scheduler.worker_stats[0].clone(),
                 scheduler.worker_inboxes[0].clone(), Arc::new(vec![]),
+                Arc::new(ParkedWorkers::new(1)),
                 |_| {
                     parks.set(parks.get() + 1);
                     if parks.get() > 16 {
@@ -3746,6 +3867,431 @@ mod tests {
         scheduler.spawn_process(proc);
         assert!(unsafe { scheduler.run() });
         assert_eq!(turns.load(Ordering::SeqCst), 12);
+    }
+
+    // The wake tests below share one run stamp, so they take turns. Each
+    // worker parks for 5 s instead of the production 2 ms: the timeout is only
+    // a backstop, and a wake that never comes must show as a failure here, not
+    // as a late pass. Tests that require an unpark produce work only after a
+    // worker is inside its park call, past its final queue check, so that only
+    // an unpark can deliver it; the before-publication test preloads the queues
+    // on purpose and requires that the worker skip its park.
+    static WAKE_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static WAKE_RUN_NS: AtomicU64 = AtomicU64::new(0);
+    static WAKE_BASE: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    const LONG_PARK: Duration = Duration::from_secs(5);
+    const WAKE_DEADLINE: Duration = Duration::from_secs(3);
+
+    fn wake_now_ns() -> u64 { WAKE_BASE.get_or_init(Instant::now).elapsed().as_nanos() as u64 }
+
+    unsafe extern "C" fn stamp_run(_: *mut crate::process::ProcessContext, _: *const u64, _: u32) {
+        WAKE_RUN_NS.fetch_max(wake_now_ns(), Ordering::SeqCst);
+    }
+
+    fn wait_for(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + WAKE_DEADLINE;
+        while !done() {
+            assert!(Instant::now() < deadline, "{what}");
+            thread::yield_now();
+        }
+    }
+
+    fn new_entry(scheduler: &Scheduler, entry_fn: crate::process::ErlFn) -> (ProcessId, Arc<ProcessEntry>) {
+        let pid = scheduler.next_pid();
+        let entry = Arc::new(ProcessEntry::new(Process::with_entry(pid, entry_fn, vec![])));
+        scheduler.process_table.insert(pid, entry.clone());
+        scheduler.alive_count.fetch_add(1, Ordering::AcqRel);
+        (pid, entry)
+    }
+
+    // Queues a runnable process on the injector, as a finished receive does.
+    fn queue_process(scheduler: &Scheduler, entry_fn: crate::process::ErlFn) {
+        let (_, entry) = new_entry(scheduler, entry_fn);
+        scheduler.runnable_count.fetch_add(1, Ordering::AcqRel);
+        scheduler.injector.push(entry);
+    }
+
+    // Workers `run` execute the real worker_loop. Workers `busy` are
+    // registered threads that never advertise themselves as parked. Dropping
+    // stops every thread, also when a test fails.
+    struct TestWorkers {
+        scheduler: Arc<Scheduler>,
+        parked: Arc<ParkedWorkers>,
+        threads: Arc<Vec<OnceLock<thread::Thread>>>,
+        // Park calls each worker has entered; counted inside the callback,
+        // after the loop's final queue check.
+        in_park: Arc<Vec<AtomicU64>>,
+        handles: Vec<thread::JoinHandle<()>>,
+    }
+
+    type OnPark = dyn Fn(usize, u64, &TestWorkers) -> bool + Send + Sync;
+
+    impl TestWorkers {
+        fn start(n: usize, run: &[usize], busy: &[usize]) -> Self {
+            Self::start_with_park(n, run, busy, Arc::new(|_, _, _| true))
+        }
+
+        // `on_park(id, entered, workers)` runs inside each park call before it
+        // sleeps; `entered` counts that worker's park calls including this one,
+        // and returning false returns from the park call at once.
+        fn start_with_park(
+            n: usize, run: &[usize], busy: &[usize],
+            on_park: Arc<OnPark>,
+        ) -> Self {
+            Self::start_sleeping(n, run, busy, on_park, Some(LONG_PARK))
+        }
+
+        // `sleep` bounds each park; `None` parks until a wake claims the
+        // worker's bit or the fixture shuts down, so a test that must see a
+        // real wake cannot pass on a timeout or a spurious return.
+        fn start_sleeping(
+            n: usize, run: &[usize], busy: &[usize],
+            on_park: Arc<OnPark>, sleep: Option<Duration>,
+        ) -> Self {
+            let scheduler = Arc::new(Scheduler::new(n));
+            // A far-off timer keeps workers from concluding that every process
+            // is deadlocked and shutting the runtime down mid-test.
+            let keeper = scheduler.next_pid();
+            scheduler.timer_wheel.insert(crate::timer::current_time_ms() + 3_600_000, keeper);
+            scheduler.alive_count.fetch_add(1, Ordering::AcqRel);
+            let mut workers = TestWorkers {
+                scheduler,
+                parked: Arc::new(ParkedWorkers::new(n)),
+                threads: Arc::new((0..n).map(|_| OnceLock::new()).collect()),
+                in_park: Arc::new((0..n).map(|_| AtomicU64::new(0)).collect()),
+                handles: Vec::new(),
+            };
+            let mut locals: Vec<Option<Worker<Arc<ProcessEntry>>>> =
+                (0..n).map(|_| Some(Worker::new_fifo())).collect();
+            let stealers = Arc::new(locals.iter().map(|w| w.as_ref().unwrap().stealer()).collect::<Vec<_>>());
+            // The loop's own state is shared with the park callback through
+            // this view, which holds no thread handles of its own.
+            let view = Arc::new(TestWorkers {
+                scheduler: workers.scheduler.clone(), parked: workers.parked.clone(),
+                threads: workers.threads.clone(), in_park: workers.in_park.clone(), handles: Vec::new(),
+            });
+            for &id in busy {
+                let (threads, scheduler) = (workers.threads.clone(), workers.scheduler.clone());
+                let (ready, registered) = std::sync::mpsc::channel();
+                workers.handles.push(thread::spawn(move || {
+                    threads[id].set(thread::current()).unwrap();
+                    ready.send(()).unwrap();
+                    while !scheduler.shutdown.load(Ordering::SeqCst) { thread::park_timeout(LONG_PARK); }
+                }));
+                registered.recv().unwrap();
+            }
+            for &id in run {
+                let local = locals[id].take().unwrap();
+                let (scheduler, parked, threads, stealers) = (
+                    workers.scheduler.clone(), workers.parked.clone(), workers.threads.clone(), stealers.clone());
+                let (view, on_park) = (view.clone(), on_park.clone());
+                let (ready, registered) = std::sync::mpsc::channel();
+                workers.handles.push(thread::spawn(move || {
+                    threads[id].set(thread::current()).unwrap();
+                    ready.send(()).unwrap();
+                    worker_loop(id, local, scheduler.injector.clone(), stealers,
+                        scheduler.process_table.clone(), scheduler.shutdown.clone(),
+                        scheduler.runnable_count.clone(), scheduler.alive_count.clone(),
+                        scheduler.any_crash.clone(), scheduler.initial_pid.clone(), n,
+                        scheduler.registered_names.clone(), scheduler.timer_wheel.clone(),
+                        scheduler.io_pool.clone(), scheduler.worker_stats[id].clone(),
+                        scheduler.worker_inboxes[id].clone(), threads, parked,
+                        |_| {
+                            let entered = view.in_park[id].fetch_add(1, Ordering::SeqCst) + 1;
+                            if on_park(id, entered, &view) {
+                                match sleep {
+                                    Some(limit) => thread::park_timeout(limit),
+                                    // park may return spuriously; a wake clears
+                                    // the bit when it claims this worker.
+                                    None => while view.parked.is_marked(id)
+                                        && !view.scheduler.shutdown.load(Ordering::SeqCst)
+                                    {
+                                        thread::park();
+                                    },
+                                }
+                            }
+                        },
+                        #[cfg(mio_supported)]
+                        crate::reactor::detached_reactor());
+                }));
+                registered.recv().unwrap();
+            }
+            workers
+        }
+
+        fn wait_in_park(&self, ids: &[usize]) {
+            wait_for("workers never reached their park call", || {
+                ids.iter().all(|&id| self.in_park[id].load(Ordering::SeqCst) > 0 && self.parked.is_marked(id))
+            });
+        }
+
+        // A handle over this fixture's threads and parked mask, for code that
+        // reaches the scheduler through the process-wide handle.
+        fn handle(&self) -> SchedulerHandle {
+            let s = &self.scheduler;
+            SchedulerHandle {
+                injector: Arc::clone(&s.injector),
+                process_table: Arc::clone(&s.process_table),
+                next_pid: Arc::clone(&s.next_pid),
+                runnable_count: Arc::clone(&s.runnable_count),
+                alive_count: Arc::clone(&s.alive_count),
+                registered_names: Arc::clone(&s.registered_names),
+                timer_wheel: Arc::clone(&s.timer_wheel),
+                worker_notify: Arc::clone(&s.worker_notify),
+                io_pool: Arc::clone(&s.io_pool),
+                #[cfg(mio_supported)]
+                reactor: crate::reactor::detached_reactor(),
+                worker_inboxes: Arc::clone(&s.worker_inboxes),
+                num_workers: s.num_threads,
+                worker_threads: Arc::clone(&self.threads),
+                dispatch_rr: AtomicU32::new(0),
+                parked: Arc::clone(&self.parked),
+            }
+        }
+    }
+
+    impl Drop for TestWorkers {
+        fn drop(&mut self) {
+            self.scheduler.shutdown.store(true, Ordering::SeqCst);
+            for t in self.threads.iter().filter_map(|t| t.get()) { t.unpark(); }
+            for h in self.handles.drain(..) { let _ = h.join(); }
+        }
+    }
+
+    // Goal: a finished receive runs on a sleeping worker while worker 0 stays
+    // busy, well under the park timeout. The receive finishes inside a real
+    // reactor pass; worker 0 is registered first, as the old first-thread wake
+    // would pick it. The scheduler handle is process-wide, so the scenario
+    // runs in a process of its own. The delay is printed as measured evidence.
+    #[test]
+    #[cfg(mio_supported)]
+    fn finished_receive_runs_on_sleeping_worker_while_worker_zero_is_busy() {
+        if crate::socket::isolate_socket_test(
+            "scheduler::tests::finished_receive_runs_on_sleeping_worker_while_worker_zero_is_busy") { return; }
+        let _turn = WAKE_TESTS.lock().unwrap();
+        let workers = TestWorkers::start(2, &[1], &[0]);
+        set_global_scheduler(Arc::new(workers.handle()));
+        workers.wait_in_park(&[1]);
+        let (pid, entry) = new_entry(&workers.scheduler, stamp_run);
+        entry.lock_for_runtime().transition(ProcessState::Waiting(WaitReason::IoWait));
+        let start = wake_now_ns();
+        crate::reactor::run_pass_finishing_receive(pid);
+        wait_for("the finished receive never ran", || WAKE_RUN_NS.load(Ordering::SeqCst) != 0);
+        let delay = Duration::from_nanos(WAKE_RUN_NS.load(Ordering::SeqCst) - start);
+        eprintln!("receive wake-to-run: {delay:?}");
+        assert!(delay < LONG_PARK / 2, "receive ran {delay:?} after its pass");
+    }
+
+    // Goal: a process a reactor command finished is woken while the rest of a
+    // long command backlog is still queued. The observer waits, inside the
+    // drain and past its first flush boundary, for worker 1 to run the process.
+    // Worker 1 parks until a wake claims it, so only a reactor wake can run it.
+    #[test]
+    #[cfg(mio_supported)]
+    fn receive_finished_in_a_command_backlog_wakes_a_worker_before_the_backlog_ends() {
+        if crate::socket::isolate_socket_test(
+            "scheduler::tests::receive_finished_in_a_command_backlog_wakes_a_worker_before_the_backlog_ends") { return; }
+        let _turn = WAKE_TESTS.lock().unwrap();
+        let workers = TestWorkers::start_sleeping(2, &[1], &[0], Arc::new(|_, _, _| true), None);
+        set_global_scheduler(Arc::new(workers.handle()));
+        workers.wait_in_park(&[1]);
+        let (pid, entry) = new_entry(&workers.scheduler, stamp_run);
+        entry.lock_for_runtime().transition(ProcessState::Waiting(WaitReason::IoWait));
+        // The run stamp counts from this first reading, so it is never zero.
+        let _ = wake_now_ns();
+        crate::reactor::drain_backlog_finishing_receive(pid, |still_queued| {
+            assert!(still_queued > 0, "the backlog had already been drained");
+            wait_for("the receive was not woken before the backlog ended",
+                || WAKE_RUN_NS.load(Ordering::SeqCst) != 0);
+        });
+    }
+
+    // Goal: a completion from the I/O pool or UDP path wakes a sleeper at once,
+    // with no reactor flush.
+    #[test]
+    fn io_pool_completion_wakes_a_sleeping_worker_without_a_reactor_pass() {
+        if crate::socket::isolate_socket_test(
+            "scheduler::tests::io_pool_completion_wakes_a_sleeping_worker_without_a_reactor_pass") { return; }
+        let _turn = WAKE_TESTS.lock().unwrap();
+        let workers = TestWorkers::start(2, &[1], &[0]);
+        set_global_scheduler(Arc::new(workers.handle()));
+        workers.wait_in_park(&[1]);
+        let (pid, entry) = new_entry(&workers.scheduler, stamp_run);
+        entry.lock_for_runtime().transition(ProcessState::Waiting(WaitReason::IoWait));
+        let start = wake_now_ns();
+        crate::io_pool::wake_process_with_result(pid, crate::process::IoResult::Ok);
+        wait_for("the pool completion never ran", || WAKE_RUN_NS.load(Ordering::SeqCst) != 0);
+        let delay = Duration::from_nanos(WAKE_RUN_NS.load(Ordering::SeqCst) - start);
+        assert!(delay < LONG_PARK / 2, "pool completion ran {delay:?} after it finished");
+    }
+
+    // Goal: one wake for two queued processes must reach both. The first
+    // process holds its worker until the second has started, so only a second
+    // worker, woken by the first's take from the injector, can finish the test
+    // before the 5 s park ends.
+    static CHAIN_STARTED: AtomicU64 = AtomicU64::new(0);
+    static CHAIN_PEER_RAN: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "C" fn hold_until_peer(_: *mut crate::process::ProcessContext, _: *const u64, _: u32) {
+        if CHAIN_STARTED.fetch_add(1, Ordering::SeqCst) == 0 {
+            let deadline = Instant::now() + WAKE_DEADLINE;
+            while CHAIN_STARTED.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
+                thread::yield_now();
+            }
+            CHAIN_PEER_RAN.store(CHAIN_STARTED.load(Ordering::SeqCst) >= 2, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn worker_taking_from_injector_wakes_another_sleeper_for_the_rest() {
+        let _turn = WAKE_TESTS.lock().unwrap();
+        CHAIN_STARTED.store(0, Ordering::SeqCst);
+        CHAIN_PEER_RAN.store(false, Ordering::SeqCst);
+        let workers = TestWorkers::start(2, &[0, 1], &[]);
+        workers.wait_in_park(&[0, 1]);
+        queue_process(&workers.scheduler, hold_until_peer);
+        queue_process(&workers.scheduler, hold_until_peer);
+        wake_parked(&workers.parked, &workers.threads, 1);
+        wait_for("the chain never ran both processes", || CHAIN_STARTED.load(Ordering::SeqCst) >= 2);
+        wait_for("the first process never finished", || workers.scheduler.alive_count.load(Ordering::SeqCst) <= 1);
+        assert!(CHAIN_PEER_RAN.load(Ordering::SeqCst), "the second process waited for a park timeout");
+    }
+
+    // Goal: no wake is lost when a worker parks. Two windows: work queued before
+    // the worker published its bit (a flush that saw the bit clear), and work
+    // queued, with its wake, after the worker's last queue check.
+    #[test]
+    fn worker_does_not_park_on_work_queued_before_it_published_its_bit() {
+        let parked = ParkedWorkers::new(1);
+        let injector = Injector::new();
+        let inbox = SegQueue::new();
+        let scheduler = Scheduler::new(1);
+        for queue in ["injector", "inbox"] {
+            let (_, entry) = new_entry(&scheduler, stamp_run);
+            if queue == "injector" { injector.push(entry) } else { inbox.push(entry) }
+            let slept = park_if_idle(&parked, 0, || injector.is_empty() && inbox.is_empty(),
+                &|_| panic!("parked with work in the {queue}"), LONG_PARK);
+            assert!(!slept);
+            assert!(!parked.is_marked(0), "the bit must clear when the park is skipped");
+            while injector.steal().is_success() {}
+            while inbox.pop().is_some() {}
+        }
+        let saw_bit = std::cell::Cell::new(false);
+        let slept = park_if_idle(&parked, 0, || injector.is_empty() && inbox.is_empty(),
+            &|_| saw_bit.set(parked.is_marked(0)), LONG_PARK);
+        assert!(slept && saw_bit.get(), "an idle worker advertises itself while it sleeps");
+        assert!(!parked.is_marked(0));
+    }
+
+    #[test]
+    fn wake_between_the_final_queue_check_and_sleep_ends_the_park() {
+        let parked = Arc::new(ParkedWorkers::new(1));
+        let threads: Arc<Vec<OnceLock<thread::Thread>>> = Arc::new(vec![OnceLock::new()]);
+        threads[0].set(thread::current()).unwrap();
+        let injector = Injector::new();
+        let inbox: SegQueue<Arc<ProcessEntry>> = SegQueue::new();
+        let scheduler = Scheduler::new(1);
+        let start = Instant::now();
+        // The bit must already be published when the queues are read: a flush
+        // that runs between the read and the bit would find no worker to wake.
+        let queues_empty = || {
+            assert!(parked.is_marked(0), "queues read before the bit was published");
+            injector.is_empty() && inbox.is_empty()
+        };
+        // The producer's flush runs inside the park call, after the queue check.
+        let slept = park_if_idle(&parked, 0, queues_empty, &|_| {
+            let (_, entry) = new_entry(&scheduler, stamp_run);
+            injector.push(entry);
+            wake_parked(&parked, &threads, 1);
+            thread::park_timeout(LONG_PARK);
+        }, LONG_PARK);
+        assert!(slept);
+        assert!(start.elapsed() < LONG_PARK / 2, "the wake was lost: parked {:?}", start.elapsed());
+    }
+
+    // The same boundary through worker_loop's first termination-probe park,
+    // which is reached once the first park returns with nothing runnable.
+    #[test]
+    fn wake_at_the_termination_probe_park_is_not_lost() {
+        let _turn = WAKE_TESTS.lock().unwrap();
+        WAKE_RUN_NS.store(0, Ordering::SeqCst);
+        let start = Arc::new(AtomicU64::new(0));
+        let probe_start = start.clone();
+        let workers = TestWorkers::start_with_park(1, &[0], &[], Arc::new(move |_, entered, w| {
+            // The first park returns at once; the second is the probe park.
+            if entered == 2 {
+                probe_start.store(wake_now_ns(), Ordering::SeqCst);
+                queue_process(&w.scheduler, stamp_run);
+                wake_parked(&w.parked, &w.threads, 1);
+            }
+            entered != 1
+        }));
+        wait_for("the probe park never ran the process", || WAKE_RUN_NS.load(Ordering::SeqCst) != 0);
+        let delay = Duration::from_nanos(WAKE_RUN_NS.load(Ordering::SeqCst) - start.load(Ordering::SeqCst));
+        drop(workers);
+        assert!(delay < LONG_PARK / 2, "process ran {delay:?} after the probe-park wake");
+    }
+
+    // The final 1 ms confirmation park, reached once the process table shows
+    // every process blocked. Work queued during the earlier probe park is still
+    // queued when this one is considered: the worker must not sleep on it. The
+    // dead entry stays queued until teardown; the worker confirms termination
+    // and shuts the process-wide socket registry down, so the test runs in a
+    // process of its own.
+    static FINAL_PROBE_CALLS: AtomicU64 = AtomicU64::new(0);
+    static PARKED_ON_QUEUED_WORK: AtomicBool = AtomicBool::new(false);
+
+    #[test]
+    fn worker_does_not_park_at_the_final_probe_with_work_queued() {
+        if crate::socket::isolate_socket_test(
+            "scheduler::tests::worker_does_not_park_at_the_final_probe_with_work_queued") { return; }
+        FINAL_PROBE_CALLS.store(0, Ordering::SeqCst);
+        PARKED_ON_QUEUED_WORK.store(false, Ordering::SeqCst);
+        let scheduler = Scheduler::new(1);
+        let pid = scheduler.next_pid();
+        scheduler.spawn_process(Process::new(pid));
+        let Steal::Success(blocked) = scheduler.injector.steal() else { panic!("queued") };
+        blocked.lock_for_runtime().transition(ProcessState::Waiting(
+            WaitReason::Receive { timeout_deadline_ms: None },
+        ));
+        scheduler.runnable_count.fetch_sub(1, Ordering::AcqRel);
+        let worker = Worker::new_fifo();
+        let stealers = Arc::new(vec![worker.stealer()]);
+        worker_loop(0, worker, scheduler.injector.clone(), stealers,
+            scheduler.process_table.clone(), scheduler.shutdown.clone(),
+            scheduler.runnable_count.clone(), scheduler.alive_count.clone(),
+            scheduler.any_crash.clone(), scheduler.initial_pid.clone(), 1,
+            scheduler.registered_names.clone(), scheduler.timer_wheel.clone(),
+            scheduler.io_pool.clone(), scheduler.worker_stats[0].clone(),
+            scheduler.worker_inboxes[0].clone(),
+            Arc::new(vec![]), Arc::new(ParkedWorkers::new(1)),
+            |_| {
+                let call = FINAL_PROBE_CALLS.fetch_add(1, Ordering::SeqCst) + 1;
+                if !scheduler.injector.is_empty() {
+                    PARKED_ON_QUEUED_WORK.store(true, Ordering::SeqCst);
+                }
+                // Call 1 is the idle park and call 2 the first probe park.
+                if call == 2 {
+                    let dead = Arc::new(ProcessEntry::new(Process::new(ProcessId::new(0x7fff))));
+                    dead.lock_for_runtime().transition(ProcessState::Exited);
+                    scheduler.injector.push(dead);
+                }
+                if call > 16 { scheduler.shutdown.store(true, Ordering::SeqCst); }
+            },
+            #[cfg(mio_supported)]
+            crate::reactor::detached_reactor());
+        // A correct worker skips the final park, so the callback runs exactly twice.
+        assert_eq!(FINAL_PROBE_CALLS.load(Ordering::SeqCst), 2, "the probe sequence did not reach the final probe");
+        assert!(!PARKED_ON_QUEUED_WORK.load(Ordering::SeqCst), "a probe park started with work queued");
+    }
+
+    #[test]
+    fn parked_workers_claim_each_marked_worker_once() {
+        let parked = ParkedWorkers::new(70);
+        for id in [3, 64, 69] { parked.mark(id); }
+        // Bounded: a claim that stopped clearing bits would never return None.
+        let claimed: Vec<Option<usize>> = std::iter::repeat_with(|| parked.claim()).take(4).collect();
+        assert_eq!(claimed, [Some(3), Some(64), Some(69), None]);
     }
 
 }
