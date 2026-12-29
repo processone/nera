@@ -445,6 +445,26 @@ pub(crate) fn displace(handle: SocketHandle, pid: ProcessId) {
     }
 }
 
+/// Put the prefix of `pid`'s parked receive back at the front of the
+/// socket's buffer, for the receive to read again from there. Returns whether
+/// any byte went back. Runs on the reactor thread.
+///
+/// The reactor calls this for a receive registering its readiness wait, which
+/// it makes only before its deadline: the receive has no late budget the
+/// bytes would have to fit.
+pub(crate) fn requeue(handle: SocketHandle, pid: ProcessId) -> bool {
+    let Some(entry) = super::get_entry(handle) else {
+        return false;
+    };
+    let mut opts = entry.opts.lock();
+    let prefix = match &mut opts.receive {
+        Some(Slot::Parked(receive)) if receive.pid == pid => std::mem::take(&mut receive.bytes),
+        _ => return false,
+    };
+    super::push_front_recv_buffer(&opts, &prefix);
+    !prefix.is_empty()
+}
+
 /// Empty the slot if `pid`'s receive holds it. Returns whether a count waits
 /// for the registration.
 fn end(entry: &SocketEntry, pid: ProcessId, leave: impl FnOnce(&SocketOpts, Receive)) -> bool {

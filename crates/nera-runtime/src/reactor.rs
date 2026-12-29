@@ -654,7 +654,7 @@ impl IoReactor {
     }
 
     /// `op` takes its descriptor's one registration.
-    fn register_holder(&mut self, token: Token, op: PendingOp) {
+    fn register_holder(&mut self, token: Token, mut op: PendingOp) {
         let handle = op.socket_handle();
         // A send parked on a counting socket keeps its counted reads: the one
         // registration the descriptor has listens for both, and a read event
@@ -715,6 +715,15 @@ impl IoReactor {
                     // answered as interrupted, with its prefix back on the
                     // socket as at its deadline; a replaced send's process
                     // still waits.
+                    //
+                    // The replaced receive waited with the socket's buffer
+                    // drained, so a newer receive read its own prefix after
+                    // that one's: it goes back first, and the replaced prefix
+                    // ahead of it, for the newer receive to read both in
+                    // stream order.
+                    if matches!(old, PendingOp::RecvNotify { .. } | PendingOp::Recv { .. }) {
+                        prefix_back = Self::requeue_prefix(handle, &mut op);
+                    }
                     match old {
                         // Nothing else would end it in the socket's slot.
                         PendingOp::RecvNotify { pid, .. } => {
@@ -724,7 +733,7 @@ impl IoReactor {
                         }
                         PendingOp::Recv { pid, buf, .. } => {
                             crate::socket::restore_recv_buffer(handle, &buf);
-                            prefix_back = !buf.is_empty();
+                            prefix_back |= !buf.is_empty();
                             interrupted = Some(pid);
                         }
                         _ => {}
@@ -767,6 +776,20 @@ impl IoReactor {
         // Data may have arrived between the worker's WouldBlock and this
         // registration, avoiding a full poll() round-trip.
         self.try_eager_dispatch(token);
+    }
+
+    /// Put a receive's own prefix back on the socket, ahead of what waits in
+    /// the socket's buffer. Returns whether any byte went back.
+    fn requeue_prefix(handle: crate::socket::SocketHandle, op: &mut PendingOp) -> bool {
+        match op {
+            PendingOp::Recv { buf, .. } => {
+                let prefix = std::mem::take(buf);
+                crate::socket::restore_recv_buffer(handle, &prefix);
+                !prefix.is_empty()
+            }
+            PendingOp::RecvNotify { pid, .. } => crate::socket::passive_read::requeue(handle, *pid),
+            _ => false,
+        }
     }
 
     /// Try to complete a pending operation immediately (non-blocking).
@@ -2022,6 +2045,67 @@ mod tests {
         assert_eq!(one_pass(&mut reactor), 1);
         assert!(!reactor.pending.contains_key(&second));
         assert!(reactor.active_handle_to_token.contains_key(&socket), "the ended receive gives the count its registration");
+        crate::socket::remove(socket);
+    }
+
+    // Goal: a newer receive that read its own prefix inline before it found
+    // the waiting one, as `gen_tcp:recv` does, reads the replaced prefix
+    // first, then its own, and leaves the bytes past its length on the socket.
+    #[test]
+    fn a_receive_replacing_a_waiting_one_reads_both_prefixes_in_stream_order() {
+        let Some((mut reactor, socket, mut peer, process)) = notify_pair("a_receive_replacing_a_waiting_one_reads_both_prefixes_in_stream_order") else { return };
+        park_receive(&mut reactor, socket, &process, ReceiveKind::Exact(4), b"ab", None);
+        let second = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
+        reactor.register_pending(second, PendingOp::Recv {
+            pid: ProcessId::new(10), stream_handle: socket, kind: ReceiveKind::Exact(5), buf: b"cd".to_vec(), deadline: None,
+        });
+        assert!(matches!(reactor.pending.get(&second), Some(PendingOp::Recv { buf, .. }) if buf == b"abcd"),
+            "the replaced prefix comes first");
+        assert!(buffered(socket).is_empty());
+        use std::io::Write;
+        peer.write_all(b"efg").unwrap();
+        assert_eq!(one_pass(&mut reactor), 1);
+        assert!(!reactor.pending.contains_key(&second), "the fifth byte ends the receive");
+        let mut rest = Vec::new();
+        assert!(matches!(crate::socket::try_receive(socket, ReceiveKind::Available, &mut rest, None, true, ReadPath::Inline),
+            Some(IoResult::OkBytes(b)) if b == b"fg"), "the bytes past the receive stay on the socket");
+        crate::socket::remove(socket);
+    }
+
+    // Goal: the same order when the replaced receive is the reactor's own read
+    // and the newer one waits in the slot: its worker reads both prefixes and
+    // leaves the byte past its length in the socket's buffer.
+    #[test]
+    fn a_slot_receive_replacing_a_reactor_read_reads_both_prefixes_in_stream_order() {
+        let Some((mut reactor, socket, _peer, process)) = notify_pair("a_slot_receive_replacing_a_reactor_read_reads_both_prefixes_in_stream_order") else { return };
+        let first = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
+        reactor.register_pending(first, PendingOp::Recv {
+            pid: ProcessId::new(10), stream_handle: socket, kind: ReceiveKind::Exact(4), buf: b"ab".to_vec(), deadline: None,
+        });
+        assert!(reactor.pending.contains_key(&first), "the reactor's read waits for the rest");
+        park_receive(&mut reactor, socket, &process, ReceiveKind::Exact(3), b"cd", None);
+        assert!(!reactor.pending.contains_key(&first));
+        assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY);
+        assert!(matches!(resume_receive(&process), Some(IoResult::OkBytes(b)) if b == b"abc"));
+        assert_eq!(buffered(socket), b"d");
+        crate::socket::remove(socket);
+    }
+
+    // Goal: a newer receive in the slot whose own prefix alone went back is
+    // signalled at once, as no readiness edge reports the socket's own buffer.
+    #[test]
+    fn a_slot_receive_whose_prefix_went_back_is_signalled_at_once() {
+        let Some((mut reactor, socket, mut peer, process)) = notify_pair("a_slot_receive_whose_prefix_went_back_is_signalled_at_once") else { return };
+        let first = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
+        reactor.register_pending(first, PendingOp::Recv {
+            pid: ProcessId::new(10), stream_handle: socket, kind: ReceiveKind::Available, buf: Vec::new(), deadline: None,
+        });
+        park_receive(&mut reactor, socket, &process, ReceiveKind::Exact(4), b"cd", None);
+        assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY);
+        use std::io::Write;
+        peer.write_all(b"ef").unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(matches!(resume_receive(&process), Some(IoResult::OkBytes(b)) if b == b"cdef"));
         crate::socket::remove(socket);
     }
 
