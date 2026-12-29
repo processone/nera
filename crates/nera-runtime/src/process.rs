@@ -341,8 +341,7 @@ pub struct ProcessEntry {
     /// Group leader PID, independently accessible without locking the process.
     group_leader: AtomicProcessId,
     /// The reactor's signal for a parked passive receive: 0 none, or
-    /// `passive_read::READY` or `EXPIRED`. See `socket::passive_read` for the
-    /// wake order.
+    /// `passive_read::READY`. See `socket::passive_read` for the wake order.
     #[cfg(mio_supported)]
     pub(crate) io_ready: AtomicU8,
 }
@@ -632,7 +631,7 @@ impl RuntimeProcessGuard<'_> {
         entry.abandon_queued_reads();
         #[cfg(mio_supported)]
         {
-            crate::socket::passive_read::abandon(self.0.process.otp.parked_recv.take());
+            crate::socket::passive_read::abandon(self.0.process.otp.parked_recv.take(), self.id);
         }
         // A monitor started after Exited must wait for timer cancellation and
         // then report noproc. Timer delivery uses the inbox and atomic wake,

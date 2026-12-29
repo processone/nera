@@ -143,10 +143,10 @@ pub struct SocketOpts {
     pub line_buffer: Vec<u8>,
     /// Retained read prefixes are shared across option snapshots, not copied with them.
     pub recv_buffer: Arc<Mutex<VecDeque<u8>>>,
-    /// A worker-side passive receive holds the read registration; a count
-    /// armed meanwhile waits for it. See `passive_read`.
+    /// The parked passive receive, its one owner until the answer. A count
+    /// armed meanwhile neither registers nor reads. See `passive_read`.
     #[cfg(mio_supported)]
-    pub(crate) passive_reader: bool,
+    pub(crate) receive: Option<passive_read::Slot>,
     /// The readiness thread reads this active socket for its owner. Set when
     /// `setopts` hands the socket to the thread, and cleared, under this lock,
     /// when the thread lets it go.
@@ -178,7 +178,7 @@ impl Default for SocketOpts {
             line_buffer: Vec::new(),
             recv_buffer: Arc::default(),
             #[cfg(mio_supported)]
-            passive_reader: false,
+            receive: None,
             #[cfg(windows)]
             windows_watched: false,
             #[cfg(windows)]
