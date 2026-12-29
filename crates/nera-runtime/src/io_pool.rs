@@ -220,8 +220,8 @@ fn io_worker_loop(
 /// the process. Follows the same pattern as `send_message` in `ffi.rs`.
 ///
 /// For callers off the reactor thread: the process is queued and one parked
-/// worker is woken at once. The reactor uses `complete_io` and wakes once per
-/// loop pass instead.
+/// worker is woken at once. The reactor uses `complete_io` and wakes workers in
+/// batches from its own loop; see `IoReactor::flush_wakes`.
 pub(crate) fn wake_process_with_result(pid: ProcessId, result: IoResult) {
     if complete_io(pid, result) {
         if let Some(sched) = crate::scheduler::global_scheduler() {

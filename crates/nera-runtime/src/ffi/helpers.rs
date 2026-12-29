@@ -474,8 +474,8 @@ pub(super) unsafe fn submit_io_and_wait(ctx: *mut ProcessContext, work: IoWork) 
 /// call-site sees STATUS_IO_WAIT, saves a resume continuation, and bails
 /// out. When the reactor completes the operation, it calls
 /// `io_pool::complete_io`, which stores the result in `ctx.result` and queues
-/// the process; the reactor then unparks sleeping workers once at the end of
-/// its loop pass, up to one per process the pass queued.
+/// the process; the reactor then unparks sleeping workers in batches from its
+/// loop, up to one per process queued; see `IoReactor::flush_wakes`.
 #[cfg(mio_supported)]
 /// # Safety
 /// The context and the pointees accessed by this operation must be live and
