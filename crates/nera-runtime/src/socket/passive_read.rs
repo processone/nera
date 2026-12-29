@@ -18,9 +18,11 @@
 //! the front of the buffer, where its own first read finds it. While a
 //! receive reads, the newer call does not block its thread: its process is
 //! suspended in the slot, and the read's end hands it the slot, with the
-//! unfinished receive's bytes at the front of the buffer. A zero timeout
-//! answers the timeout instead. The receive a newer one displaces answers
-//! `{error, eintr}` on its worker, or at its call.
+//! unfinished receive's bytes at the front of the buffer. It parks there as
+//! at its call: ready if bytes wait in the socket's buffer, else registered
+//! for readiness and its deadline. A zero timeout answers the timeout
+//! instead. The receive a newer one displaces answers `{error, eintr}` on its
+//! worker, or at its call.
 //!
 //! Answers. Each receive is answered once, by whoever takes it out of the
 //! slot under the option lock: its worker, its call, the reactor at its
@@ -49,9 +51,9 @@
 //! readiness has won, the worker reads what is queued when it first reads
 //! after the deadline, however late it runs, and the end of stream or error
 //! behind it; bytes that come after that do not extend the receive. A call
-//! whose deadline passes while it waits for the slot reads nothing when it
-//! gets it, and answers the end of stream or error then waiting, or the
-//! timeout.
+//! still waiting for the slot at its deadline reads nothing, and its answer
+//! is the timeout: the reactor keeps that deadline, and the turn's end or a
+//! newer call that finds it passed answers the same.
 
 use super::active_read::MAX_READS;
 use super::tcp::{ReadPath, ReceiveKind};
@@ -65,6 +67,9 @@ use std::time::Instant;
 
 /// The socket is readable, or broke.
 pub(crate) const READY: u8 = 1;
+
+/// The call waited for the slot past its deadline: its answer is the timeout.
+pub(crate) const TIMED_OUT: u8 = 2;
 
 /// A parked receive: the process waiting and what it has read so far.
 #[derive(Clone)]
@@ -120,8 +125,8 @@ pub(crate) enum Slot {
 }
 
 /// A call waiting for the slot while another receive reads. Its process is
-/// suspended in IO_WAIT with no readiness registration: the turn ahead of it
-/// is one bounded read, and its end hands this receive the slot and wakes it.
+/// suspended in IO_WAIT with no readiness registration, and the reactor keeps
+/// a finite deadline. The end of the turn ahead hands this receive the slot.
 #[derive(Clone)]
 pub(crate) struct Waiting {
     receive: Receive,
@@ -212,10 +217,16 @@ pub(crate) fn claim(handle: SocketHandle, pid: ProcessId, waiter: Option<Waiter<
             process: Arc::clone(waiter.process),
         });
         drop(opts);
-        // It has no registration to end; its worker finds the slot taken and
-        // answers `{error, eintr}`.
+        // It has no registration to end; its worker answers `{error, eintr}`,
+        // or the timeout once its deadline has passed.
         if let Some(displaced) = displaced {
-            wake_off_reactor(&displaced.process);
+            off_reactor(end_wait(displaced));
+        }
+        if let (Some(deadline), Some(reactor)) = (waiter.deadline, crate::reactor::global_reactor()) {
+            reactor.send_command(crate::reactor::ReactorCommand::TurnDeadline {
+                deadline,
+                entry: Arc::downgrade(&entry),
+            });
         }
         waiter.otp.parked_recv = Some(ParkedReceive { handle, entry });
         return Some(Turn::Queued);
@@ -256,7 +267,7 @@ impl Claim {
         let mut opts = entry.opts.lock();
         if let Some(next) = take_next(&mut opts, self.pid) {
             super::push_front_recv_buffer(&opts, &receive.bytes);
-            pass_on(opts, self.handle, Some(next));
+            pass_on(&entry, opts, self.handle, Some(next));
             return Some(IoResult::Interrupted);
         }
         park(&entry, &mut opts, process, self.handle, receive, false);
@@ -277,7 +288,7 @@ impl Drop for Claim {
         let mut opts = entry.opts.lock();
         if matches!(&opts.receive, Some(Slot::Reading { pid, .. }) if *pid == self.pid) {
             let next = take_next(&mut opts, self.pid);
-            pass_on(opts, self.handle, next);
+            pass_on(&entry, opts, self.handle, next);
         }
     }
 }
@@ -290,36 +301,61 @@ fn take_next(opts: &mut SocketOpts, pid: ProcessId) -> Option<Waiting> {
     }
 }
 
-/// End a read turn whose receive leaves the slot: give the slot to the call
-/// that waited for it and wake that call's process, or empty the slot and give
-/// a waiting count its registration.
-///
-/// A waiting receive whose deadline passed reads nothing: what is queued now
-/// may have come after its deadline, while the turn ahead of it read. It
-/// answers the end of stream or error then waiting, or the timeout.
-fn pass_on(mut opts: parking_lot::MutexGuard<'_, SocketOpts>, handle: SocketHandle, next: Option<Waiting>) {
-    let Some(Waiting { mut receive, process }) = next else {
-        opts.receive = None;
-        let counted = opts.active == ActiveMode::Counted;
-        drop(opts);
-        if counted {
-            give_back(handle);
+/// End a read turn whose receive leaves the slot. The call that waited for it
+/// parks in the slot as at its call: the handoff is not readiness, and a
+/// socket with nothing in its buffer leaves the call to the reactor's signal
+/// or deadline. Otherwise the slot is emptied and a waiting count gets its
+/// registration, and a call that waited past its deadline answers the
+/// timeout.
+fn pass_on(
+    entry: &Arc<SocketEntry>,
+    mut opts: parking_lot::MutexGuard<'_, SocketOpts>,
+    handle: SocketHandle,
+    next: Option<Waiting>,
+) {
+    match next {
+        Some(Waiting { receive, process }) if !super::tcp::deadline_reached(receive.deadline) => {
+            let ready = park(entry, &mut opts, &process, handle, receive, false);
+            drop(opts);
+            if ready {
+                off_reactor(wake(&process));
+            }
         }
-        return;
-    };
-    if super::tcp::deadline_reached(receive.deadline) {
-        receive.late = Some(0);
+        late => {
+            opts.receive = None;
+            let counted = opts.active == ActiveMode::Counted;
+            drop(opts);
+            if counted {
+                give_back(handle);
+            }
+            if let Some(late) = late {
+                off_reactor(end_wait(late));
+            }
+        }
     }
-    opts.receive = Some(Slot::Parked(receive));
-    drop(opts);
-    wake_off_reactor(&process);
 }
 
 /// Wake a process whose receive waits in a socket's slot, or waited there: its
 /// worker reads, or answers a displaced receive. Returns whether this call
 /// queued it; the caller then wakes a worker for it.
 pub(crate) fn wake(process: &Arc<ProcessEntry>) -> bool {
-    process.io_ready.store(READY, Ordering::SeqCst);
+    signal(process, READY)
+}
+
+/// Wake a call taken out of its wait for the slot by whoever took it out under
+/// the option lock: past its deadline its answer is the timeout, else
+/// `{error, eintr}`. Returns whether this call queued it.
+pub(crate) fn end_wait(waiting: Waiting) -> bool {
+    let flag = if super::tcp::deadline_reached(waiting.receive.deadline) {
+        TIMED_OUT
+    } else {
+        READY
+    };
+    signal(&waiting.process, flag)
+}
+
+fn signal(process: &Arc<ProcessEntry>, flag: u8) -> bool {
+    process.io_ready.store(flag, Ordering::SeqCst);
     if !process.try_wake_io_seqcst() {
         return false;
     }
@@ -331,10 +367,10 @@ pub(crate) fn wake(process: &Arc<ProcessEntry>) -> bool {
     true
 }
 
-/// `wake` from a worker or a call. The reactor batches its worker wakes
-/// instead.
-fn wake_off_reactor(process: &Arc<ProcessEntry>) {
-    if wake(process) {
+/// From a worker or a call, wake a worker for a process this queued. The
+/// reactor batches its worker wakes instead.
+fn off_reactor(queued: bool) {
+    if queued {
         if let Some(scheduler) = crate::scheduler::global_scheduler() {
             scheduler.wake_workers(1);
         }
@@ -342,8 +378,9 @@ fn wake_off_reactor(process: &Arc<ProcessEntry>) {
 }
 
 /// Put the receive in the slot, and register for a readiness signal or, when
-/// bytes already wait, make the process ready at once: the worker sees the
-/// flag after it publishes IO_WAIT and resumes the read.
+/// bytes already wait, set the process's flag and return true: a worker that
+/// publishes IO_WAIT after this sees the flag and resumes the read, and a
+/// process already suspended must be woken.
 ///
 /// The registration is sent under the option lock, so it reaches the reactor
 /// before the command of any claim that displaces this receive.
@@ -354,7 +391,7 @@ fn park(
     handle: SocketHandle,
     receive: Receive,
     more: bool,
-) {
+) -> bool {
     let (pid, deadline) = (receive.pid, receive.deadline);
     opts.receive = Some(Slot::Parked(receive));
     // Bytes a receive handed back (the rest of a rejected line, say) wait in
@@ -365,7 +402,7 @@ fn park(
         .io_ready
         .store(if ready { READY } else { 0 }, Ordering::Relaxed);
     if ready {
-        return;
+        return true;
     }
     if let Some(reactor) = crate::reactor::global_reactor() {
         reactor.register_op(crate::reactor::PendingOp::RecvNotify {
@@ -376,6 +413,7 @@ fn park(
             entry: Arc::clone(entry),
         });
     }
+    false
 }
 
 /// Test support: claim and park a receive, as a call whose first read found
@@ -499,6 +537,25 @@ fn closed_or_reset(handle: SocketHandle, entry: &SocketEntry, result: IoResult) 
     }
 }
 
+/// A worker's pickup of a process woken in its passive receive, with the flag
+/// that woke it: 0 for another reason, a trapped exit say. Returns the result
+/// to store, or `None` after parking again.
+pub(crate) fn pick_up(
+    process: &Arc<ProcessEntry>,
+    otp: &mut OtpProcessState,
+    pid: ProcessId,
+    flag: u8,
+) -> Option<IoResult> {
+    match flag {
+        0 => None,
+        TIMED_OUT => {
+            otp.parked_recv = None;
+            Some(IoResult::Timeout)
+        }
+        _ => resume(process, otp, pid),
+    }
+}
+
 /// Resume a signalled process at worker pickup. Returns the result to store,
 /// or `None` after parking again.
 pub(crate) fn resume(
@@ -538,14 +595,14 @@ pub(crate) fn resume(
     let next = take_next(&mut opts, pid);
     let result = match (progress, next) {
         (Progress::Done(result), next) => {
-            pass_on(opts, handle, next);
+            pass_on(&entry, opts, handle, next);
             result
         }
         // A newer call came during the turn: it takes the slot and this
         // receive's bytes, as if it had displaced the receive parked.
         (_, Some(next)) => {
             super::push_front_recv_buffer(&opts, &receive.bytes);
-            pass_on(opts, handle, Some(next));
+            pass_on(&entry, opts, handle, Some(next));
             IoResult::Interrupted
         }
         (Progress::Wait, None) => {
@@ -646,6 +703,22 @@ pub(crate) fn settle(handle: SocketHandle, entry: &SocketEntry, pid: ProcessId) 
         give_back(handle);
     }
     true
+}
+
+/// The reactor's timer for a call waiting for the slot: a call still waiting
+/// at its deadline leaves the wait, for `end_wait` to answer with the timeout.
+pub(crate) fn expire_wait(entry: &SocketEntry) -> Option<Waiting> {
+    let mut opts = entry.opts.lock();
+    match &mut opts.receive {
+        Some(Slot::Reading { next, .. })
+            if next
+                .as_ref()
+                .is_some_and(|waiting| super::tcp::deadline_reached(waiting.receive.deadline)) =>
+        {
+            next.take()
+        }
+        _ => None,
+    }
 }
 
 /// The reactor answered the receive, a close say: empty the slot if the
@@ -1407,6 +1480,13 @@ mod tests {
         process.io_ready.load(Ordering::SeqCst) == READY
     }
 
+    /// A worker's pickup of the process, with the flag that woke it, as the
+    /// scheduler takes it.
+    fn pick(process: &Arc<ProcessEntry>, otp: &mut OtpProcessState) -> Option<IoResult> {
+        let pid = process.lock_for_runtime().id;
+        pick_up(process, otp, pid, process.io_ready.swap(0, Ordering::SeqCst))
+    }
+
     // Goal: a newer receive takes the slot from a parked one, as the newer
     // call runs: the parked prefix goes to the front of the socket's buffer,
     // for the newer receive's first read, and the parked receive's worker
@@ -1537,7 +1617,9 @@ mod tests {
     }
 
     // Goal: a turn that answers its receive hands the slot to the call that
-    // waited during it, which reads what follows.
+    // waited during it, which reads what follows. The handoff is not
+    // readiness: with nothing in the socket's buffer the call parks for the
+    // reactor's signal, and a pickup before it reads nothing.
     #[test]
     fn a_turn_that_answers_hands_the_slot_to_the_waiting_call() {
         let Some((socket, mut peer)) =
@@ -1570,8 +1652,9 @@ mod tests {
         });
         assert!(matches!(resume(&process, &mut otp, PID), Some(IoResult::OkBytes(b)) if b == b"abcd"));
         assert!(matches!(slot(socket), Some(Slot::Parked(receive)) if receive.pid == newer));
-        assert!(woken(&other));
+        assert!(!woken(&other), "waits for the reactor's signal");
         let mut other_otp = other_otp.borrow_mut();
+        assert!(pick(&other, &mut other_otp).is_none());
         assert!(matches!(resume(&other, &mut other_otp, newer), Some(IoResult::OkBytes(b)) if b == b"ef"));
         assert!(slot(socket).is_none());
         super::super::remove(socket);
@@ -1579,8 +1662,9 @@ mod tests {
 
     // Goal: a call that reads at its call keeps the slot through that read.
     // A call meanwhile waits; the first call's park then gives way to it and
-    // answers `{error, eintr}` at once, its bytes first in the buffer. A call
-    // that answers at once also gives the slot to the one waiting.
+    // answers `{error, eintr}` at once, its bytes first in the buffer, which
+    // make the waiting call ready. A call that answers at once also gives the
+    // slot to the one waiting, which parks for readiness on an empty socket.
     #[test]
     fn a_calls_own_read_hands_the_slot_to_the_call_that_waited() {
         let Some((socket, _peer)) =
@@ -1606,7 +1690,7 @@ mod tests {
         queue(socket, &other, &mut other_otp, ReceiveKind::Available, None);
         drop(answered);
         assert!(matches!(slot(socket), Some(Slot::Parked(receive)) if receive.pid == newer));
-        assert!(woken(&other));
+        assert!(!woken(&other));
         super::super::remove(socket);
     }
 
@@ -1640,10 +1724,11 @@ mod tests {
         super::super::remove(socket);
     }
 
-    // Goal: a finite call whose deadline passes while it waits for the slot
-    // reads nothing when it gets it: bytes that came after its deadline stay
-    // on the socket, and its answer is the timeout. An end of stream waiting
-    // then is its answer instead.
+    // Goal: a call whose deadline passes while it waits for the slot reads
+    // nothing, and its answer is the timeout, decided when its wait ends and
+    // not changed after: by the turn's end, before bytes or an end of stream
+    // that came after its deadline, which stay for the next receive, and by a
+    // newer call taking its place, which otherwise answers `{error, eintr}`.
     #[test]
     fn a_call_past_its_deadline_while_waiting_reads_nothing() {
         let Some((socket, peer)) =
@@ -1661,10 +1746,13 @@ mod tests {
         late.write_all(b"late").unwrap();
         settle();
         drop(reading);
-        assert!(woken(&other));
-        assert!(matches!(resume(&other, &mut other_otp, newer), Some(IoResult::Timeout)));
-        assert!(slot(socket).is_none());
+        assert!(slot(socket).is_none(), "the turn's end answered it and left the slot free");
+        let claimed = read_turn(socket, PID);
+        assert!(matches!(pick(&other, &mut other_otp), Some(IoResult::Timeout)));
+        assert!(other_otp.parked_recv.is_none());
+        drop(claimed);
         assert!(matches!(first_read(socket, ReceiveKind::Available).0, Some(IoResult::OkBytes(b)) if b == b"late"));
+
         let reading = read_turn(socket, PID);
         let (other, mut other_otp) = process_with(newer);
         queue(socket, &other, &mut other_otp, ReceiveKind::Available, Some(Instant::now()));
@@ -1672,7 +1760,49 @@ mod tests {
         drop(late);
         settle();
         drop(reading);
-        assert!(matches!(resume(&other, &mut other_otp, newer), Some(IoResult::Closed)));
+        assert!(matches!(pick(&other, &mut other_otp), Some(IoResult::Timeout)));
+        assert!(matches!(first_read(socket, ReceiveKind::Available).0, Some(IoResult::Closed)));
+
+        let reading = read_turn(socket, PID);
+        let (other, mut other_otp) = process_with(newer);
+        queue(socket, &other, &mut other_otp, ReceiveKind::Available, Some(Instant::now()));
+        let (on_time, mut on_time_otp) = process_with(ProcessId::new(9));
+        queue(socket, &on_time, &mut on_time_otp, ReceiveKind::Available, None);
+        let (third, mut third_otp) = process_with(ProcessId::new(10));
+        queue(socket, &third, &mut third_otp, ReceiveKind::Available, None);
+        assert!(matches!(pick(&other, &mut other_otp), Some(IoResult::Timeout)));
+        assert!(matches!(pick(&on_time, &mut on_time_otp), Some(IoResult::Interrupted)));
+        drop(reading);
+        super::super::remove(socket);
+    }
+
+    // Goal: the reactor's timer takes a call still waiting at its deadline
+    // out of the wait, for the timeout, while the turn ahead keeps reading;
+    // the turn then parks as if no call had come. Before the deadline, or for
+    // a call that already left, the timer does nothing.
+    #[test]
+    fn a_waiting_call_at_its_deadline_leaves_the_wait() {
+        let Some((socket, _peer)) =
+            pair("socket::passive_read::tests::a_waiting_call_at_its_deadline_leaves_the_wait")
+        else {
+            return;
+        };
+        let entry = entry(socket);
+        let reading = read_turn(socket, PID);
+        assert!(expire_wait(&entry).is_none(), "no call waits");
+        let (other, mut other_otp) = process_with(ProcessId::new(8));
+        let deadline = Instant::now() + Duration::from_millis(30);
+        queue(socket, &other, &mut other_otp, ReceiveKind::Available, Some(deadline));
+        assert!(expire_wait(&entry).is_none(), "before its deadline");
+        std::thread::sleep(Duration::from_millis(40));
+        let waiting = expire_wait(&entry).expect("the call waited past its deadline");
+        end_wait(waiting);
+        assert!(matches!(slot(socket), Some(Slot::Reading { pid, next: None }) if pid == PID));
+        assert!(matches!(pick(&other, &mut other_otp), Some(IoResult::Timeout)));
+        assert!(expire_wait(&entry).is_none(), "the call already left");
+        let (process, mut otp) = process();
+        assert!(reading.park(&process, &mut otp, receive(ReceiveKind::Available, b"", None)).is_none());
+        assert!(matches!(slot(socket), Some(Slot::Parked(receive)) if receive.pid == PID));
         super::super::remove(socket);
     }
 
