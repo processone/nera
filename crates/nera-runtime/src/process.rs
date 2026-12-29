@@ -1029,6 +1029,8 @@ pub enum IoResult {
     Timeout,
     /// A framed receive exceeded its packet limit.
     MessageTooLarge,
+    /// A newer operation on the socket took the wait of this pending receive.
+    Interrupted,
     /// I/O error.
     Err(std::io::Error),
 }
