@@ -1340,7 +1340,18 @@ fn publish_io_wait(
     // does not interrupt an I/O wait, but pending exits need classification.
     proc.drain_inbox();
     drop(proc);
-    if entry.has_exit_signals.load(Ordering::Acquire) && entry.try_wake_io() {
+    // A readiness signal for a parked passive receive that landed before
+    // IO_WAIT was published failed its CAS; the transition's Release store
+    // needs a SeqCst fence before the flag load (the reactor stores the flag,
+    // then CASes, both SeqCst).
+    #[cfg(mio_supported)]
+    let signalled = {
+        std::sync::atomic::fence(Ordering::SeqCst);
+        entry.io_ready.load(Ordering::SeqCst) != 0
+    };
+    #[cfg(not(mio_supported))]
+    let signalled = false;
+    if (signalled || entry.has_exit_signals.load(Ordering::Acquire)) && entry.try_wake_io() {
         runnable_count.fetch_add(1, Ordering::AcqRel);
         return true;
     }
@@ -1648,6 +1659,37 @@ fn worker_loop(
                 continue;
             }
         } // has_exit_signals
+
+        // A parked passive receive. With the flag set, this worker does the
+        // read; with it clear (a trapped exit signal woke it, say) or nothing
+        // to read, the process waits again.
+        #[cfg(mio_supported)]
+        if proc.otp.parked_recv.is_some() && proc.wait_reason() == Some(WaitReason::IoWait) {
+            let flag = proc_entry.io_ready.swap(0, Ordering::SeqCst);
+            let pid = proc.id;
+            let result = if flag != 0 {
+                crate::socket::passive_read::resume(&proc_entry, &mut proc.otp, pid, flag)
+            } else {
+                None
+            };
+            match result {
+                Some(result) => {
+                    let term = crate::io_pool::io_result_to_term(&mut proc.heap, result);
+                    proc.context.result = term.0;
+                    proc.transition_to(ProcessState::Ready);
+                    // Fall through to run.
+                }
+                None => {
+                    if publish_io_wait(proc, &proc_entry, &runnable_count) {
+                        local.push(proc_entry);
+                        continue;
+                    }
+                    drop(proc_entry);
+                    idle_spins += 1;
+                    continue;
+                }
+            }
+        }
 
         if proc.status() == ProcessStatus::Waiting {
             // Safety net: drain_inbox may have delivered messages that arrived
@@ -2530,6 +2572,38 @@ mod tests {
             assert_eq!(unsafe { crate::process::process_exit_signals(&mut guard) },
                 Some(ErlTerm::atom(ATOM_KILLED)));
         }
+    }
+
+    /// A readiness signal that lands before IO_WAIT is published fails its
+    /// CAS; the worker sees the flag after publishing and queues the process
+    /// itself, exactly once.
+    #[cfg(mio_supported)]
+    #[test]
+    fn readiness_before_the_wait_is_published_makes_the_worker_wake_itself() {
+        let scheduler = Scheduler::new(1);
+        let (_pid, entry) = running_process(&scheduler);
+        entry.io_ready.store(crate::socket::passive_read::READY, Ordering::SeqCst);
+        assert!(!entry.try_wake_io_seqcst(), "a running process cannot leave IO_WAIT");
+        let guard = entry.lock_for_runtime();
+        assert!(publish_io_wait(guard, &entry, &scheduler.runnable_count));
+        assert_eq!(entry.published_status(), ASTATUS_READY);
+        assert_eq!(scheduler.runnable_count.load(Ordering::Acquire), 1);
+        assert!(!entry.try_wake_io_seqcst(), "only one wake leaves IO_WAIT");
+    }
+
+    /// With the flag clear the wait is published, and a later signal still
+    /// wakes it.
+    #[cfg(mio_supported)]
+    #[test]
+    fn a_wait_published_without_the_flag_is_woken_by_a_later_signal() {
+        let scheduler = Scheduler::new(1);
+        let (_pid, entry) = running_process(&scheduler);
+        let guard = entry.lock_for_runtime();
+        assert!(!publish_io_wait(guard, &entry, &scheduler.runnable_count));
+        assert_eq!(entry.published_status(), ASTATUS_IO_WAIT);
+        entry.io_ready.store(crate::socket::passive_read::READY, Ordering::SeqCst);
+        assert!(entry.try_wake_io_seqcst());
+        assert_eq!(entry.published_status(), ASTATUS_READY);
     }
 
     #[test]
@@ -4213,6 +4287,62 @@ mod tests {
             wait_for("the receive was not woken before the backlog ended",
                 || WAKE_RUN_NS.load(Ordering::SeqCst) != 0);
         });
+    }
+
+    // What the process found as its I/O result when it ran: the bytes of an
+    // `{ok, Binary}`, and the worker it ran on.
+    static SIGNALLED_RECEIVE: std::sync::Mutex<Option<(Vec<u8>, u8)>> = std::sync::Mutex::new(None);
+
+    unsafe extern "C" fn record_received(ctx: *mut crate::process::ProcessContext, _: *const u64, _: u32) {
+        let result = ErlTerm((*ctx).result);
+        let heap = &*(*ctx).heap_ptr;
+        let bytes = if result.is_tuple() {
+            let ptr = result.as_boxed_ptr().expect("a tuple is boxed");
+            let ok = crate::term::BoxedHeader(*ptr).arity() == 2
+                && ErlTerm(*ptr.add(1)) == ErlTerm::atom(crate::atom_table::ATOM_OK);
+            ok.then(|| ErlTerm(*ptr.add(2)).borrow(heap).binary_bytes().map(<[u8]>::to_vec)).flatten()
+        } else {
+            None
+        };
+        let worker = CURRENT_WORKER.with(|c| c.get());
+        *SIGNALLED_RECEIVE.lock().unwrap() = Some((bytes.unwrap_or_default(), worker));
+        WAKE_RUN_NS.fetch_max(wake_now_ns(), Ordering::SeqCst);
+    }
+
+    // Goal: a passive receive the reactor only signals is read by the worker
+    // the signal wakes, which then runs the process with the bytes as its
+    // result. Worker 1 parks until a wake claims it and worker 0 never runs, so
+    // only the pass's wake can run the process, and only worker 1 can read.
+    #[test]
+    #[cfg(mio_supported)]
+    fn signalled_passive_receive_is_read_by_the_worker_it_wakes() {
+        if crate::socket::isolate_socket_test(
+            "scheduler::tests::signalled_passive_receive_is_read_by_the_worker_it_wakes") { return; }
+        let _turn = WAKE_TESTS.lock().unwrap();
+        let workers = TestWorkers::start_sleeping(2, &[1], &[0], Arc::new(|_, _, _| true), None);
+        set_global_scheduler(Arc::new(workers.handle()));
+        workers.wait_in_park(&[1]);
+        let (pid, entry) = new_entry(&workers.scheduler, record_received);
+        entry.lock_for_runtime().transition(ProcessState::Waiting(WaitReason::IoWait));
+        // The run stamp counts from this first reading, so it is never zero.
+        let _ = wake_now_ns();
+        crate::reactor::run_pass_signalling_receive(pid, &entry, || {
+            wait_for("the signalled receive never ran", || WAKE_RUN_NS.load(Ordering::SeqCst) != 0);
+        });
+        assert_eq!(SIGNALLED_RECEIVE.lock().unwrap().take(), Some((b"ping".to_vec(), 1)));
+    }
+
+    // Goal: each signal counts as a finished receive, so a long run of them
+    // reaches the in-pass wake flush as reactor reads do.
+    #[test]
+    #[cfg(mio_supported)]
+    fn a_readiness_signal_counts_toward_the_in_pass_wake_flush() {
+        if crate::socket::isolate_socket_test(
+            "scheduler::tests::a_readiness_signal_counts_toward_the_in_pass_wake_flush") { return; }
+        let scheduler = Scheduler::new(1);
+        set_global_scheduler(Arc::new(monitor_test_handle(&scheduler, crate::reactor::detached_reactor())));
+        let (pid, entry) = new_entry(&scheduler, stamp_run);
+        crate::reactor::signal_counts_toward_the_wake_flush(pid, &entry);
     }
 
     // Goal: a completion from the I/O pool or UDP path wakes a sleeper at once,
