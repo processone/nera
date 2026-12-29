@@ -63,6 +63,36 @@ pub struct ServerParams {
     pub suites: Option<Vec<String>>,
 }
 
+/// The ClientHello fields used before a server handshake is continued.
+pub struct Hello {
+    pub server_name: Option<String>,
+    pub alpn: Option<Vec<Vec<u8>>>,
+}
+
+/// Inspect a buffered ClientHello without advancing the connection that will
+/// later consume the same bytes. rustls validates the handshake framing.
+pub fn client_hello(data: &[u8]) -> Result<Option<Hello>, String> {
+    let mut acceptor = rustls::server::Acceptor::default();
+    let mut input = Cursor::new(data);
+    while (input.position() as usize) < data.len() {
+        if acceptor.read_tls(&mut input).map_err(|e| e.to_string())? == 0 {
+            break;
+        }
+        match acceptor.accept() {
+            Ok(Some(accepted)) => {
+                let hello = accepted.client_hello();
+                return Ok(Some(Hello {
+                    server_name: hello.server_name().map(str::to_owned),
+                    alpn: hello.alpn().map(|protocols| protocols.map(<[u8]>::to_vec).collect()),
+                }));
+            }
+            Ok(None) => {}
+            Err((err, _)) => return Err(err.to_string()),
+        }
+    }
+    Ok(None)
+}
+
 /// A failed step. `out` holds what must still be sent: the alert rustls queued.
 #[derive(Debug)]
 pub struct Failure {
@@ -628,6 +658,20 @@ mod tests {
             }
         }
         panic!("handshake did not settle");
+    }
+
+    #[test]
+    fn paused_client_hello_requires_the_complete_record_and_reports_sni_and_alpn() {
+        let mut client_params = params("localhost", CA);
+        client_params.alpn = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        let mut client = TlsCore::client(&client_params).unwrap();
+        let bytes = client.flush();
+        for end in 0..bytes.len() {
+            assert!(client_hello(&bytes[..end]).unwrap().is_none());
+        }
+        let hello = client_hello(&bytes).unwrap().unwrap();
+        assert_eq!(hello.server_name.as_deref(), Some("localhost"));
+        assert_eq!(hello.alpn, Some(vec![b"h2".to_vec(), b"http/1.1".to_vec()]));
     }
 
     #[test]

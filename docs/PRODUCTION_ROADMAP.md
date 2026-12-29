@@ -192,9 +192,12 @@ from the four Linux pilot gates and does not set a release date.
   checkout, overflow, worker failure and shutdown on native Nera and BEAM on
   macOS arm64. The original assessment's optional CI failure remains a
   historical result; this is not full upstream or cross-platform coverage.
-- **Native TLS — 6–12 engineer-weeks or more after plain HTTP.** Qualify
-  handshakes, certificate verification, socket ownership, errors and shutdown
-  end to end; adding `ssl` signatures alone would not meet this gate.
+- **Native TLS — qualification remains.** The client and server implement a
+  scoped TLS 1.2/1.3 API. A local Nera/BEAM comparison exercises server socket
+  handoff, client certificates, ALPN and the ClientHello pause; this is not a
+  production qualification. The gate still needs handshakes, certificate
+  verification, socket ownership, errors and shutdown validated end to end,
+  including real applications and supported platforms.
 
 General OTP replacement is a multi-quarter effort with no credible delivery
 date. Distribution and hot upgrades are separate work, not pilot gates.

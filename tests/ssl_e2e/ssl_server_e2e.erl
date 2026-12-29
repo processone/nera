@@ -9,13 +9,21 @@ main() ->
     Cert = filename:join(Dir, "server.pem"),
     Key = filename:join(Dir, "server_key.pem"),
     Ca = filename:join(Dir, "ca.pem"),
+    {ok, CertPem} = file:read_file(Cert),
+    [{'Certificate', CertDer, not_encrypted}] = public_key:pem_decode(CertPem),
+    {ok, KeyPem} = file:read_file(Key),
+    [{KeyType, KeyDer, not_encrypted}] = public_key:pem_decode(KeyPem),
     {ok, Listener} = ssl:listen(0, [binary, {active, false}, {ip, {127,0,0,1}},
-                                    {certfile, Cert}, {keyfile, Key},
+                                    {cert, CertDer}, {key, {KeyType, KeyDer}},
                                     {alpn_preferred_protocols, [<<"h2">>]}]),
     {ok, {_, Port}} = ssl:sockname(Listener),
+    ok = ssl:setopts(Listener, [{nodelay, true}]),
+    {ok, [{nodelay, true}]} = ssl:getopts(Listener, [nodelay]),
     Parent = self(),
     spawn(fun() ->
         {ok, Transport} = ssl:transport_accept(Listener, 5000),
+        {error, notsup_on_transport_accept_socket} = ssl:setopts(Transport, [{nodelay, true}]),
+        {error, notsup_on_transport_accept_socket} = ssl:getopts(Transport, [nodelay]),
         Worker = spawn(fun() ->
             receive {socket, Accepted} ->
                 {ok, Server} = ssl:handshake(Accepted, [], 5000),
@@ -38,4 +46,98 @@ main() ->
     receive server_ok -> ok after 5000 -> erlang:error(server_timeout) end,
     ok = ssl:close(Client),
     ok = ssl:close(Listener),
+    certificate_case(Dir, "ca.pem", true, true, accepted),
+    certificate_case(Dir, "ca.pem", true, false, rejected),
+    certificate_case(Dir, "ca.pem", false, false, accepted_without_cert),
+    certificate_case(Dir, "other_ca.pem", true, true, rejected),
+    hello_case(Dir, continue),
+    hello_case(Dir, cancel),
+    oversized_hello(Dir),
     io:format("ssl_server_e2e ok~n").
+
+oversized_hello(Dir) ->
+    {ok, Listener} = ssl:listen(0, [binary, {active, false}, {ip, {127,0,0,1}},
+        {certfile, filename:join(Dir, "server.pem")},
+        {keyfile, filename:join(Dir, "server_key.pem")}, {handshake, hello}]),
+    {ok, {_, Port}} = ssl:sockname(Listener),
+    Parent = self(),
+    spawn(fun() ->
+        {ok, Transport} = ssl:transport_accept(Listener, 5000),
+        {error, _} = ssl:handshake(Transport, 5000),
+        Parent ! oversized_rejected
+    end),
+    {ok, Client} = gen_tcp:connect("localhost", Port, [binary, {active, false}], 5000),
+    Body = binary:copy(<<0>>, 18433),
+    _ = gen_tcp:send(Client, <<22, 3, 3, 18433:16, Body/binary>>),
+    receive oversized_rejected -> ok after 6000 -> erlang:error(oversized_hello) end,
+    gen_tcp:close(Client),
+    ssl:close(Listener).
+
+hello_case(Dir, Action) ->
+    Path = fun(Name) -> filename:join(Dir, Name) end,
+    {ok, Listener} = ssl:listen(0, [binary, {active, false}, {ip, {127,0,0,1}},
+        {certfile, Path("server.pem")}, {keyfile, Path("server_key.pem")},
+        {handshake, hello}, {alpn_preferred_protocols, [<<"h2">>]}]),
+    {ok, {_, Port}} = ssl:sockname(Listener),
+    Parent = self(),
+    spawn(fun() ->
+        {ok, Transport} = ssl:transport_accept(Listener, 5000),
+        {ok, Paused, #{sni := "localhost", alpn := <<2, "h2">>}} = ssl:handshake(Transport, 5000),
+        {ok, {_, _}} = ssl:sockname(Paused),
+        {ok, {_, _}} = ssl:peername(Paused),
+        case Action of
+            continue ->
+                {ok, Server} = ssl:handshake_continue(Paused, [], 5000),
+                ok = ssl:send(Server, <<"continued">>),
+                ssl:close(Server);
+            cancel -> ok = ssl:handshake_cancel(Paused)
+        end,
+        Parent ! {hello_done, Action}
+    end),
+    Result = ssl:connect("localhost", Port,
+        [binary, {active, false}, {verify, verify_peer}, {cacertfile, Path("ca.pem")},
+         {alpn_advertised_protocols, [<<"h2">>]}], 5000),
+    case {Action, Result} of
+        {continue, {ok, Client}} ->
+            {ok, <<"continued">>} = ssl:recv(Client, 0, 5000),
+            ssl:close(Client);
+        {cancel, {error, {tls_alert, {user_canceled, _}}}} -> ok
+    end,
+    receive {hello_done, Action} -> ok after 5000 -> erlang:error({hello_case, Action}) end,
+    ok = ssl:close(Listener).
+
+certificate_case(Dir, TrustFile, Required, SendCert, Expected) ->
+    Path = fun(Name) -> filename:join(Dir, Name) end,
+    {ok, CaPem} = file:read_file(Path(TrustFile)),
+    [{'Certificate', CaDer, not_encrypted}] = public_key:pem_decode(CaPem),
+    Options = [binary, {active, false}, {ip, {127,0,0,1}},
+               {certfile, Path("server.pem")}, {keyfile, Path("server_key.pem")},
+               {verify, verify_peer}, {cacerts, [CaDer]},
+               {fail_if_no_peer_cert, Required}, {versions, ['tlsv1.2']}],
+    {ok, Listener} = ssl:listen(0, Options),
+    {ok, {_, Port}} = ssl:sockname(Listener),
+    Parent = self(),
+    spawn(fun() ->
+        {ok, Transport} = ssl:transport_accept(Listener, 5000),
+        Result = case ssl:handshake(Transport, 5000) of
+            {ok, Server} ->
+                Peer = case ssl:peercert(Server) of
+                    {ok, Der} when is_binary(Der) -> accepted;
+                    {error, no_peercert} -> accepted_without_cert
+                end,
+                ssl:close(Server),
+                Peer;
+            {error, _} -> rejected
+        end,
+        Parent ! {certificate_result, Result}
+    end),
+    Identity = case SendCert of
+        true -> [{certfile, Path("client.pem")}, {keyfile, Path("client_key.pem")}];
+        false -> []
+    end,
+    Client = ssl:connect("localhost", Port,
+        [binary, {active, false}, {verify, verify_peer}, {cacertfile, Path("ca.pem")},
+         {versions, ['tlsv1.2']} | Identity], 5000),
+    case Client of {ok, Socket} -> ssl:close(Socket); {error, _} -> ok end,
+    receive {certificate_result, Expected} -> ok after 5000 -> erlang:error({certificate_case, Expected}) end,
+    ok = ssl:close(Listener).

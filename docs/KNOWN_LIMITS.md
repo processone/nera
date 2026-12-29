@@ -133,15 +133,21 @@ platform and scope.
   macOS the `public_key` application value `security_program` replaces
   `/usr/bin/security`, which tests use as a stand-in. The CMS, CMP and CRMF ASN.1
   modules are not bundled.
-- **`ssl` (client only):** `connect/2,3,4`, `send/2`, `recv/2,3`, `setopts/2`,
+- **`ssl`:** `connect/2,3,4`, `send/2`, `recv/2,3`, `setopts/2`,
   `getopts/2`, `close/1,2`, `shutdown/2`, `controlling_process/2`, `peername/1`,
   `sockname/1`, `peercert/1`, `negotiated_protocol/1`,
   `connection_information/1,2`, `getstat/1,2`, `versions/0`, `cipher_suites/2,3`,
   `filter_cipher_suites/2`, `str_to_suite/1`, `suite_to_str/1`,
   `suite_to_openssl_str/1`, `format_error/1` and `start/0,1` and `stop/0` run on
-  rustls with aws-lc-rs. `listen/2`, `transport_accept/1,2`, `handshake/1,2,3`,
-  `handshake_continue/2,3` and `handshake_cancel/1` (the server) are not
-  provided. Differences from OTP:
+  rustls with aws-lc-rs. The server adds `listen/2`, `transport_accept/1,2`,
+  `handshake/1,2,3`, `handshake_continue/3` and `handshake_cancel/1`.
+  `handshake_continue/2` is not provided. Differences from OTP:
+  - The `{handshake, hello}` extension map reports `sni` and `alpn` only;
+    other OTP ClientHello fields are not exposed. The pause buffers at most
+    256 KiB and rejects a TLS record larger than 18 KiB. `setopts/2` and
+    `getopts/2` are not provided while paused. A listener refuses changes to
+    reading options; an accepted transport rejects `setopts/2` and `getopts/2`
+    with `notsup_on_transport_accept_socket`, as OTP does.
   - Only TLS 1.2 and TLS 1.3 are offered, with the nine ECDHE and TLS 1.3 AEAD
     suites `cipher_suites(all, 'tlsv1.3')` lists. No RSA key exchange, DHE,
     CCM, SRP, PSK or CBC suites; no renegotiation, no session tickets stored

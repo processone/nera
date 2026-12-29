@@ -225,6 +225,29 @@ pub unsafe extern "C" fn nera_rt_tls_native(ctx: *mut ProcessContext, op_term: u
     if op == "server" {
         return server(ctx, &args);
     }
+    if op == "client_hello" {
+        let [data] = args.as_slice() else { return raise_badarg(ctx); };
+        let Some(data) = bytes_of(*data) else { return raise_badarg(ctx); };
+        return with_ctx_heap(ctx, |heap| match crate::tls::client_hello(&data) {
+            Ok(None) => atom("more").0,
+            Ok(Some(hello)) => {
+                let name = hello.server_name.as_ref().map_or_else(|| atom("undefined"), |s| bin(heap, s.as_bytes()));
+                let alpn = match hello.alpn {
+                    Some(protocols) => {
+                        let mut bytes = Vec::new();
+                        for protocol in protocols {
+                            bytes.push(protocol.len() as u8);
+                            bytes.extend(protocol);
+                        }
+                        bin(heap, &bytes)
+                    }
+                    None => atom("undefined"),
+                };
+                heap.alloc_tuple(&[atom("ok"), name, alpn]).0
+            }
+            Err(_) => atom("error").0,
+        });
+    }
     let Some(conn) = args.first().and_then(|t| owned_from_term::<TlsConn>(*t)) else {
         return raise_badarg(ctx);
     };
