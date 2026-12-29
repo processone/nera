@@ -14,10 +14,12 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 import check_echo_fuzz as fuzz
 import check_echo_lifecycle as lifecycle
@@ -320,7 +322,7 @@ class ExitedService(unittest.TestCase):
         raise PermissionError(13, "Permission denied", f"/proc/{pid}/fd")
 
     def test_an_exited_service_holds_no_connections(self):
-        self.assertEqual(fuzz.service_connections(139506), {"held": 0, "held_unlisted": 0, "connections": []})
+        self.assertEqual(fuzz.service_connections(139506), {"held": 0, "held_unlisted": 0, "connections": [], "unserved_clients": []})
 
     def test_the_wait_for_resent_fins_ends_when_the_service_has_exited(self):
         started = time.monotonic()
@@ -596,6 +598,114 @@ class Boot(unittest.TestCase):
         self.assertIsNone(result)
         self.assertEqual(failure[0], "missing driver marker: lifecycle_ready")
         self.assertLess(failure[1], 0.55)
+
+
+class NetemStalls(unittest.TestCase):
+    # Intent: NERA-715, no_stall misses on netem-loss seeds were TCP waiting on a resend timer that an earlier slow
+    # handshake had stretched. The wire rule waits as long as lifecycle reads under loss, namespaces keep no
+    # round-trip cache, and each miss records what the kernel held.
+    def test_a_stall_waits_for_tcp_recovery_only_under_netem_loss(self):
+        lossy = {"netem": {"loss": 1, "delay_ms": 10, "jitter_ms": 0, "reorder": False}}
+        delay_only = {"netem": {"loss": 0, "delay_ms": 10, "jitter_ms": 0, "reorder": False}}
+        self.assertEqual(fuzz.stall_limit(lossy), fuzz.RECOVERY_SECONDS)
+        self.assertEqual(fuzz.stall_limit(delay_only), fuzz.STALL_SECONDS)
+        self.assertEqual(fuzz.stall_limit({"netem": None}), fuzz.STALL_SECONDS)
+        self.assertEqual((fuzz.STALL_SECONDS, fuzz.RECOVERY_SECONDS), (5, 10))
+
+    def test_the_engine_namespace_and_each_soak_lane_turn_the_metrics_cache_off_before_the_engine_starts(self):
+        args = type("Args", (), {"engine": "nera", "out": Path("out"), "hours": 1, "hour_seconds": 3600, "seed": 1,
+                                 "schedulers": 4})()
+        for command in (fuzz.namespace_command(["engine"]), soak.lane_command(args, "service", Path("w"), Path("v"))):
+            self.assertEqual(command[:3], ["unshare", "-Urn", "sh"])
+            setup = command[command.index("-ec") + 1]
+            self.assertLess(setup.index("echo 1 > /proc/sys/net/ipv4/tcp_no_metrics_save"), setup.index("exec"))
+            self.assertLess(setup.index("tcp_no_metrics_save"), setup.index("ip link set lo up"))
+
+    def test_the_loss_multiplier_scales_the_netem_loss_a_scenario_draws(self):
+        config = {"loss": 2.5, "delay_ms": 0, "jitter_ms": 0, "reorder": False}
+        commands = []
+        with mock.patch.object(fuzz.subprocess, "run", lambda command, **_: commands.append(command)):
+            with mock.patch.dict(fuzz.os.environ, {fuzz.LOSS_SCALE_ENV: "3"}):
+                with fuzz.netem(config):
+                    pass
+            with mock.patch.dict(fuzz.os.environ):
+                fuzz.os.environ.pop(fuzz.LOSS_SCALE_ENV, None)
+                with fuzz.netem(config):
+                    pass
+        self.assertEqual(commands[0][-2:], ["loss", "7.5%"])
+        self.assertEqual(commands[2][-2:], ["loss", "2.5%"])
+
+    def test_ss_readings_of_a_stalled_connection_give_both_ends_timer_rto_backoff_and_rtt(self):
+        # Real `ss -tinoemH` output of a BEAM wire seed 1368 stall at 3x loss on a WSL2 runner, with the cgroup removed.
+        service, client = fuzz.ss_ends((FIXTURES / "stalled-connection.ss").read_text())
+        self.assertEqual((service["state"], service["send_q"], service["recv_q"]), ("ESTAB", 29, 0))
+        self.assertEqual((service["timer"], service["rto"], service["backoff"], service["rtt"]),
+                         ("on,1.572sec,1", 4080, 1, 7.164))
+        self.assertEqual((service["local"], service["peer"]), ("127.0.0.1:4000", "127.0.0.1:39164"))
+        self.assertEqual((client["state"], client["send_q"], client["timer"], client["rto"], client["backoff"]),
+                         ("ESTAB", 0, None, 212, None))
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("ss"), "reads /proc/net/tcp and ss")
+    def test_a_reading_of_a_live_connection_has_both_ends_from_proc_and_ss(self):
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            with socket.create_connection(listener.getsockname()) as client:
+                served, _ = listener.accept()
+                with served:
+                    reading = fuzz.stall_reading(client.getsockname()[1])
+        self.assertEqual(len(reading["rows"]), 2)
+        self.assertEqual(len(reading["ss"]), 2)
+        self.assertEqual({end["state"] for end in reading["ss"]}, {"ESTAB"})
+
+    def run_client(self, echo_after, stall_seconds, watch_seconds=3):
+        """One client sends 5 bytes to a server that echoes them after `echo_after` s (or never, if None)."""
+        spec = {"id": 1, "start_ms": 0, "slow": False,
+                "steps": [{"op": "send", "n": 5, "nodelay": True, "frag": "whole", "gap_ms": 0},
+                          {"op": "echo"}]}
+        server = socket.socket()
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+
+        def serve():
+            connection, _ = server.accept()
+            with connection:
+                data = connection.recv(5)
+                if echo_after is not None:
+                    time.sleep(echo_after)
+                    connection.sendall(data)
+                time.sleep(watch_seconds + 3)
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        client = fuzz.Client(spec, stall_seconds)
+        with mock.patch.object(fuzz, "ADDRESS", server.getsockname()), \
+                mock.patch.object(fuzz, "STALL_WATCH_SECONDS", watch_seconds):
+            client.run()
+        server.close()
+        return client.result()
+
+    def test_an_echo_that_comes_within_the_wait_is_not_a_stall(self):
+        result = self.run_client(echo_after=1.2, stall_seconds=3)
+        self.assertEqual(result["ending"], "closed")
+        self.assertNotIn("stall", result)
+
+    def test_an_echo_that_comes_after_the_wait_is_a_stall_that_records_when_it_cleared(self):
+        result = self.run_client(echo_after=1.5, stall_seconds=1)
+        self.assertEqual(result["ending"], "stall")
+        self.assertEqual(result["received"], 0)
+        late = result["stall"]["late"]
+        self.assertEqual(late["late_bytes"], 5)
+        self.assertGreater(late["complete_ms"], 200)
+        self.assertLess(late["complete_ms"], 1500)
+        self.assertGreaterEqual(result["stall"]["quiet_s"], 1)
+        self.assertIn("rows", result["stall"]["tcp"])
+
+    def test_bytes_that_never_come_are_a_stall_with_no_completion(self):
+        result = self.run_client(echo_after=None, stall_seconds=1, watch_seconds=1)
+        self.assertEqual(result["ending"], "stall")
+        late = result["stall"]["late"]
+        self.assertEqual((late["late_bytes"], late["complete_ms"], late["eof_ms"]), (0, None, None))
 
 
 class Corpus(unittest.TestCase):

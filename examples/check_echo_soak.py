@@ -30,7 +30,7 @@ import time
 import traceback
 
 from check_echo_fuzz import (ADDRESS, ENGINES, FIXTURE, READY_MARKER, SOURCE, BootDriver, build_variant,
-                             check_otp, clean_env, engine_command, netem, tcp_states)
+                             check_otp, clean_env, engine_command, namespace_command, netem, tcp_states)
 from check_echo_gate import READY, TIMEOUT, digest, emit, exchange, require, socket_fds
 from check_echo_lifecycle import ListenerBusy, restart
 
@@ -632,6 +632,15 @@ def lane_main(args):
         restart_lane(args, work, env, out)
 
 
+def lane_command(args, lane, work, variants):
+    """The command that runs one soak lane in its own namespace, with the TCP metrics cache off."""
+    return namespace_command([sys.executable,
+                              str(Path(__file__).resolve()), "lane", "--lane", lane, "--engine", args.engine,
+                              "--out", str(args.out), "--work", str(work), "--variants", str(variants),
+                              "--hours", str(args.hours), "--hour-seconds", str(args.hour_seconds),
+                              "--seed", str(args.seed), "--schedulers", str(args.schedulers)])
+
+
 def run_command(args):
     require((platform.system(), platform.machine()) == ("Linux", "x86_64"), "requires Linux x86-64")
     nera = args.nera.resolve(strict=True)
@@ -654,11 +663,7 @@ def run_command(args):
             "native_sha256": digest(base / "echo_server"),
             "native_fixture_sha256": digest(base / "lifecycle" / "echo_lifecycle_fixture")}, indent=1))
         for lane in ("service", "restart"):
-            command = ["unshare", "-Urn", "sh", "-ec", 'ip link set lo up; exec "$@"', "sh", sys.executable,
-                       str(Path(__file__).resolve()), "lane", "--lane", lane, "--engine", args.engine,
-                       "--out", str(args.out), "--work", str(work), "--variants", str(variants),
-                       "--hours", str(args.hours), "--hour-seconds", str(args.hour_seconds),
-                       "--seed", str(args.seed), "--schedulers", str(args.schedulers)]
+            command = lane_command(args, lane, work, variants)
             lanes.append(subprocess.Popen(command, start_new_session=True))
         codes = [lane.wait() for lane in lanes]
         emit(engine=args.engine, lanes_exit=codes, result="soak_lanes_finished")
