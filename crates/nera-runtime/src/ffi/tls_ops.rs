@@ -12,7 +12,7 @@ use crate::heap::ProcessHeap;
 use crate::process::ProcessContext;
 use crate::resource::{self, owned_from_term, ReferenceResource};
 use crate::term::{ErlTerm, ReferenceKind};
-use crate::tls::{ClientParams, Failure, KeyKind, TlsCore, Version};
+use crate::tls::{ClientParams, Failure, KeyKind, ServerParams, TlsCore, Version};
 use std::sync::Mutex;
 
 pub(crate) struct TlsConn {
@@ -94,6 +94,34 @@ fn failure_term(heap: &mut ProcessHeap, f: &Failure) -> u64 {
     heap.alloc_tuple(&items).0
 }
 
+fn selected_versions(bits: i64) -> Vec<Version> {
+    let mut selected = Vec::new();
+    if bits & 1 != 0 { selected.push(Version::Tls12); }
+    if bits & 2 != 0 { selected.push(Version::Tls13); }
+    selected
+}
+
+fn selected_suites(suites: Vec<Vec<u8>>) -> Option<Option<Vec<String>>> {
+    if suites.is_empty() {
+        Some(None)
+    } else {
+        suites.into_iter().map(String::from_utf8).collect::<Result<Vec<_>, _>>().ok().map(Some)
+    }
+}
+
+unsafe fn core_result(ctx: *mut ProcessContext, result: Result<TlsCore, String>) -> u64 {
+    match result {
+        Ok(core) => {
+            let conn = resource::new_owned(|id| TlsConn { core: Mutex::new(core), id });
+            with_ctx_heap(ctx, |heap| {
+                let handle = heap.alloc_resource(conn);
+                heap.alloc_tuple(&[atom("ok"), handle]).0
+            })
+        }
+        Err(reason) => with_ctx_heap(ctx, |heap| heap.alloc_tuple(&[atom("error"), atom(&reason)]).0),
+    }
+}
+
 unsafe fn client(ctx: *mut ProcessContext, args: &[ErlTerm]) -> u64 {
     let [name, flags, roots, versions, alpn, chain, key_kind, key, suites] = args else {
         return raise_badarg(ctx);
@@ -122,44 +150,43 @@ unsafe fn client(ctx: *mut ProcessContext, args: &[ErlTerm]) -> u64 {
         3 => Some((chain, KeyKind::Pkcs8, key)),
         _ => return raise_badarg(ctx),
     };
-    let mut selected = Vec::new();
-    if versions & 1 != 0 {
-        selected.push(Version::Tls12);
-    }
-    if versions & 2 != 0 {
-        selected.push(Version::Tls13);
-    }
+    let Some(suites) = selected_suites(suites) else { return raise_badarg(ctx); };
     let params = ClientParams {
         server_name,
         sni: flags & 1 != 0,
         verify: flags & 2 != 0,
         check_name: flags & 4 != 0,
         roots,
-        versions: selected,
+        versions: selected_versions(versions),
         alpn,
         identity,
-        suites: if suites.is_empty() {
-            None
-        } else {
-            let Ok(names) = suites.into_iter().map(String::from_utf8).collect::<Result<Vec<_>, _>>() else {
-                return raise_badarg(ctx);
-            };
-            Some(names)
-        },
+        suites,
     };
-    match TlsCore::client(&params) {
-        Ok(core) => {
-            let conn = resource::new_owned(|id| TlsConn { core: Mutex::new(core), id });
-            with_ctx_heap(ctx, |heap| {
-                let handle = heap.alloc_resource(conn);
-                heap.alloc_tuple(&[atom("ok"), handle]).0
-            })
-        }
-        Err(reason) => with_ctx_heap(ctx, |heap| {
-            let tuple = [atom("error"), atom(&reason)];
-            heap.alloc_tuple(&tuple).0
-        }),
-    }
+    core_result(ctx, TlsCore::client(&params))
+}
+
+unsafe fn server(ctx: *mut ProcessContext, args: &[ErlTerm]) -> u64 {
+    let [flags, roots, versions, alpn, chain, key_kind, key, suites] = args else {
+        return raise_badarg(ctx);
+    };
+    let (Some(flags), Some(roots), Some(versions), Some(alpn), Some(chain), Some(kind), Some(key), Some(suites)) = (
+        flags.as_small_int(), binary_list(*roots), versions.as_small_int(), binary_list(*alpn),
+        binary_list(*chain), key_kind.as_small_int(), bytes_of(*key), binary_list(*suites),
+    ) else {
+        return raise_badarg(ctx);
+    };
+    let kind = match kind {
+        1 => KeyKind::Pkcs1,
+        2 => KeyKind::Sec1,
+        3 => KeyKind::Pkcs8,
+        _ => return raise_badarg(ctx),
+    };
+    let Some(suites) = selected_suites(suites) else { return raise_badarg(ctx); };
+    let params = ServerParams {
+        roots, verify: flags & 1 != 0, require_client_cert: flags & 2 != 0,
+        versions: selected_versions(versions), alpn, identity: (chain, kind, key), suites,
+    };
+    core_result(ctx, TlsCore::server(&params))
 }
 
 /// ssl:nera_native(Op, Args). A handle that is not a connection raises
@@ -178,6 +205,32 @@ pub unsafe extern "C" fn nera_rt_tls_native(ctx: *mut ProcessContext, op_term: u
     };
     if op == "client" {
         return client(ctx, &args);
+    }
+    if op == "server" {
+        return server(ctx, &args);
+    }
+    if op == "client_hello" {
+        let [data] = args.as_slice() else { return raise_badarg(ctx); };
+        let Some(data) = bytes_of(*data) else { return raise_badarg(ctx); };
+        return with_ctx_heap(ctx, |heap| match crate::tls::client_hello(&data) {
+            Ok(None) => atom("more").0,
+            Ok(Some(hello)) => {
+                let name = hello.server_name.as_ref().map_or_else(|| atom("undefined"), |s| bin(heap, s.as_bytes()));
+                let alpn = match hello.alpn {
+                    Some(protocols) => {
+                        let mut bytes = Vec::new();
+                        for protocol in protocols {
+                            bytes.push(protocol.len() as u8);
+                            bytes.extend(protocol);
+                        }
+                        bin(heap, &bytes)
+                    }
+                    None => atom("undefined"),
+                };
+                heap.alloc_tuple(&[atom("ok"), name, alpn]).0
+            }
+            Err(_) => atom("error").0,
+        });
     }
     let Some(conn) = args.first().and_then(|t| owned_from_term::<TlsConn>(*t)) else {
         return raise_badarg(ctx);

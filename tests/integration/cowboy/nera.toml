@@ -1,0 +1,4 @@
+[project]
+name = "cowboy_hello"
+entry = "hello:start"
+defer_undefined = true

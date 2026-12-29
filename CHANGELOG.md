@@ -14,6 +14,9 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   `calloc_madvise_threshold` set to 64 KiB, stays unwritten until frames reach it:
   about 80 KiB less resident memory per idle connection on Linux. Windows MSVC's
   system allocator is unchanged.
+- The `ssl` server supports listening, accepting and TLS handshakes, including
+  client certificates and a scoped ClientHello pause. TLS remains unqualified
+  for production; see the native TLS gate in `docs/PRODUCTION_ROADMAP.md`.
 - Local-node `erpc:call/2,3` supports zero-arity funs, including separate
   monitored execution for finite timeouts. Distributed calls and the
   module/function/arguments arities are not implemented.
