@@ -532,7 +532,9 @@ pub(crate) fn start(
 
 /// The worker's read of a receive it took from the slot. Data, end of stream
 /// and errors map as the reactor's own read maps them; a handle removed by a
-/// close reads as closed there too.
+/// close reads as closed there too. An end of stream the read meets is its
+/// answer even though `exit_on_close` removes the handle on it: a reset that
+/// comes after the end is not read, as OTP answers `closed` then.
 ///
 /// The receive was signalled, so readiness already won over its deadline:
 /// however late the worker picks it up, the read takes the bytes queued at the
@@ -543,6 +545,7 @@ pub(crate) fn read(handle: SocketHandle, entry: &SocketEntry, receive: &mut Rece
     let deadline = receive.deadline;
     let mut late = receive.late;
     let mut reads = 0;
+    let mut met_end = false;
     // A large exact receive fed as fast as it is read would otherwise hold
     // this worker, as the active read's bound prevents. At the bound the
     // source reports nothing more to read, which leaves the prefix and
@@ -571,6 +574,7 @@ pub(crate) fn read(handle: SocketHandle, entry: &SocketEntry, receive: &mut Rece
                         .inspect(|read| *left -= read)
                 }
             };
+            met_end |= matches!(read, Ok(0));
             #[cfg(test)]
             AFTER_SOURCE_READ.with(|hooks| {
                 let hook = hooks.borrow_mut().pop_front();
@@ -583,6 +587,7 @@ pub(crate) fn read(handle: SocketHandle, entry: &SocketEntry, receive: &mut Rece
     );
     receive.late = late;
     match result {
+        Some(result) if met_end => Progress::Done(super::report_local_close(handle, result)),
         Some(result) => Progress::Done(closed_or_reset(
             handle,
             entry,
@@ -1527,6 +1532,34 @@ mod tests {
         }
     }
 
+    // Goal: a read that meets the peer's end answers closed for every kind, as
+    // OTP does, though the end closes the socket under the default
+    // exit_on_close and a reset reaches the socket before the answer.
+    #[test]
+    fn the_end_a_read_meets_answers_closed_though_a_reset_follows() {
+        if super::super::isolate_socket_test(
+            "socket::passive_read::tests::the_end_a_read_meets_answers_closed_though_a_reset_follows",
+        ) {
+            return;
+        }
+        for (index, (kind, prefix)) in KINDS.into_iter().enumerate() {
+            let (socket, peer) = connected();
+            let entry = entry(socket);
+            peer.shutdown(std::net::Shutdown::Write).unwrap();
+            settle();
+            AFTER_SOURCE_READ.with(|hooks| {
+                hooks.borrow_mut().push_back(Box::new(move || reset_by_peer(peer)));
+            });
+            let mut parked = receive(kind, prefix, None);
+            let progress = read(socket, &entry, &mut parked);
+            assert!(
+                matches!(progress, Progress::Done(IoResult::Closed)),
+                "kind {index} answered {progress:?}"
+            );
+            assert!(super::super::get_entry(socket).is_none(), "the end closed the socket");
+        }
+    }
+
     // Goal: a close that lands inside the read, after its handle check, still
     // leaves a reset that reached the socket first as the answer.
     #[test]
@@ -1901,6 +1934,8 @@ mod tests {
         assert!(matches!(pick(&other, &mut other_otp), Some(IoResult::Timeout)));
         assert!(matches!(first_read(socket, ReceiveKind::Available).0, Some(IoResult::Closed)));
 
+        // The end closed the socket, under the default exit_on_close.
+        let (socket, _peer) = connected();
         let reading = read_turn(socket, PID);
         let (other, mut other_otp) = process_with(newer);
         set_clock(None);
