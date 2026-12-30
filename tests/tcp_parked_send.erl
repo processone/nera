@@ -6,10 +6,12 @@
 -module(tcp_parked_send).
 -export([test/0]).
 
+-define(SEND_TIMEOUT, 1500).
+
 test() ->
     Receive = with_pair(fun receive_beside_send/2, []),
     Send = with_pair(fun send_behind_send/2, []),
-    Deadline = with_pair(fun send_deadline_beside_receive/2, [{send_timeout, 500}]),
+    Deadline = with_pair(fun send_deadline_beside_receive/2, [{send_timeout, ?SEND_TIMEOUT}]),
     io:format("Receive beside send: ~w~nSend behind send: ~w~nSend deadline beside receive: ~w~n",
         [Receive, Send, Deadline]),
     {ok, ok, ok} = {Receive, Send, Deadline},
@@ -55,7 +57,9 @@ send_behind_send(Socket, Peer) ->
     ok.
 
 %% The writer's send_timeout answers its send with a timeout; the reader
-%% waiting beside it keeps waiting and gets the peer's next bytes.
+%% waiting beside it keeps waiting and gets the peer's next bytes. The
+%% writer reports when its blocked send began, so the overlap is read from
+%% the clocks, not from whether its answer has been delivered yet.
 send_deadline_beside_receive(Socket, Peer) ->
     Record = <<"field=receipt&state=pending\r\n">>,
     Payload = payload(Record),
@@ -63,9 +67,9 @@ send_deadline_beside_receive(Socket, Peer) ->
     ok = moved(Peer, Writer, Record),
     Reader = start(fun () -> gen_tcp:recv(Socket, 4, 10000) end),
     ok = await_parked(Reader),
-    %% Both calls are outstanding now, so the timeout is the send's alone.
-    {writer, waiting} = {writer, result(Writer, 0)},
-    {writer, {error, timeout}} = {writer, result(Writer)},
+    Parked = erlang:monotonic_time(millisecond),
+    {writer, {{error, timeout}, Began}} = {writer, result(Writer)},
+    {overlap, true} = {overlap, Parked < Began + ?SEND_TIMEOUT},
     {reader, waiting} = {reader, result(Reader, 200)},
     ok = gen_tcp:send(Peer, <<"late">>),
     {reader, {ok, <<"late">>}} = {reader, result(Reader)},
@@ -73,9 +77,10 @@ send_deadline_beside_receive(Socket, Peer) ->
     ok.
 
 send_until_error(Socket, Payload) ->
+    Began = erlang:monotonic_time(millisecond),
     case gen_tcp:send(Socket, Payload) of
         ok -> send_until_error(Socket, Payload);
-        Error -> Error
+        Error -> {Error, Began}
     end.
 
 %% More than the loopback socket buffers hold, so a send waits for the peer.

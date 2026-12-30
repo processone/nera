@@ -509,13 +509,17 @@ pub(crate) fn report_local_close(handle: SocketHandle, result: crate::process::I
     }
 }
 
-/// The peer reset a closing socket before its parked receive saw it, if any.
+/// The peer reset a closing socket before its parked receive saw it, if any,
+/// including one a send beside the receive consumed (`reset_taken`).
 ///
 /// A close can reach the reactor ahead of the readiness event for a reset that is already
 /// in the kernel, so waking the parked receive with `closed` would hide a reset BEAM reports.
 /// The pending socket error is read here, from the entry the reactor still holds.
 #[cfg(mio_supported)]
 pub(crate) fn pending_peer_reset(entry: &SocketEntry) -> Option<io::Error> {
+    if entry.reset_taken.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        return Some(io::ErrorKind::ConnectionReset.into());
+    }
     match &entry.socket {
         Socket::Stream(stream) => match stream.take_error() {
             Ok(Some(error)) if error.kind() == io::ErrorKind::ConnectionReset => Some(error),
@@ -523,6 +527,17 @@ pub(crate) fn pending_peer_reset(entry: &SocketEntry) -> Option<io::Error> {
         },
         Socket::Listener(_) => None,
     }
+}
+
+/// Whether `result` is the end of stream a send's consumed reset left behind
+/// (see `reset_taken`), taking the flag once. An exact receive reports its end
+/// of stream as `UnexpectedEof`; any other error is its own answer.
+#[cfg(mio_supported)]
+pub(crate) fn consumed_reset(entry: &SocketEntry, result: &crate::process::IoResult) -> bool {
+    use crate::process::IoResult;
+    let end = matches!(result, IoResult::Closed)
+        || matches!(result, IoResult::Err(e) if e.kind() == io::ErrorKind::UnexpectedEof);
+    end && entry.reset_taken.swap(false, std::sync::atomic::Ordering::AcqRel)
 }
 
 pub(crate) fn get_entry(handle: SocketHandle) -> Option<Arc<SocketEntry>> {

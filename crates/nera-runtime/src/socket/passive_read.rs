@@ -632,7 +632,7 @@ pub(crate) fn closed_or_reset(handle: SocketHandle, entry: &SocketEntry, result:
     match result {
         // The end of stream behind the queued bytes is the reset a send beside
         // the receive consumed, the answer the receive alone would have read.
-        IoResult::Closed if entry.reset_taken.swap(false, std::sync::atomic::Ordering::AcqRel) => {
+        IoResult::Closed | IoResult::Err(_) if super::consumed_reset(entry, &result) => {
             IoResult::Err(ErrorKind::ConnectionReset.into())
         }
         IoResult::Closed if super::get_entry(handle).is_none() => {
@@ -1562,6 +1562,7 @@ mod tests {
         let entry = entry(socket);
         peer.write_all(b"ab").unwrap();
         drop(peer);
+        settle();
         entry.reset_taken.store(true, Ordering::SeqCst);
         let mut parked = receive(ReceiveKind::Available, b"", None);
         assert!(matches!(read(socket, &entry, &mut parked),
@@ -1571,6 +1572,27 @@ mod tests {
             Progress::Done(IoResult::Err(e)) if e.kind() == std::io::ErrorKind::ConnectionReset));
         let mut parked = receive(ReceiveKind::Available, b"", None);
         assert!(matches!(read(socket, &entry, &mut parked), Progress::Done(IoResult::Closed)),
+            "the reset is answered once");
+    }
+
+    // Goal: the reset a send consumed is the answer of an exact receive too,
+    // whose end of stream is an I/O error, and of a signalled worker's read of
+    // the same socket; it is taken once.
+    #[test]
+    fn a_consumed_reset_is_an_exact_receives_answer() {
+        let Some((socket, peer)) = pair("socket::passive_read::tests::a_consumed_reset_is_an_exact_receives_answer") else {
+            return;
+        };
+        let entry = entry(socket);
+        drop(peer);
+        settle();
+        entry.reset_taken.store(true, Ordering::SeqCst);
+        let mut parked = receive(ReceiveKind::Exact(4), b"ab", None);
+        assert!(matches!(read(socket, &entry, &mut parked),
+            Progress::Done(IoResult::Err(e)) if e.kind() == std::io::ErrorKind::ConnectionReset));
+        let mut parked = receive(ReceiveKind::Exact(4), b"ab", None);
+        assert!(matches!(read(socket, &entry, &mut parked),
+            Progress::Done(IoResult::Err(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof),
             "the reset is answered once");
     }
 
