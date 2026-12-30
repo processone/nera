@@ -1915,8 +1915,8 @@ mod tests {
 
     // Goal: a call a newer one takes the place of before its deadline answers
     // `{error, eintr}`, decided when it was replaced, even when its wake comes
-    // only after its deadline. The test's clock puts the replacement before
-    // the deadline and the wake after it.
+    // only after its deadline. The test's clock holds the queue and the
+    // replacement before the deadline; the wake comes after it by any clock.
     #[test]
     fn a_call_replaced_on_time_answers_eintr_however_late_its_wake() {
         let Some((socket, _peer)) =
@@ -1926,17 +1926,20 @@ mod tests {
         };
         let reading = read_turn(socket, PID);
         let (other, mut other_otp) = process_with(ProcessId::new(8));
-        let deadline = Instant::now() + Duration::from_secs(3600);
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(5);
+        set_clock(Some(start));
         queue(socket, &other, &mut other_otp, ReceiveKind::Available, Some(deadline));
-        set_clock(Some(deadline - Duration::from_millis(1)));
         BEFORE_WAKE.with(|hook| {
-            hook.set(Some(|| CLOCK.with(|clock| clock.set(clock.get().map(|now| now + Duration::from_millis(2))))))
+            hook.set(Some(|| {
+                set_clock(None);
+                std::thread::sleep(Duration::from_millis(10));
+            }))
         });
         let (newer, mut newer_otp) = process_with(ProcessId::new(9));
         queue(socket, &newer, &mut newer_otp, ReceiveKind::Available, None);
         assert!(BEFORE_WAKE.with(|hook| hook.take()).is_none());
         assert!(reached(Some(deadline)), "the wake came after the deadline");
-        set_clock(None);
         assert!(matches!(pick(&other, &mut other_otp), Some(IoResult::Interrupted)));
         drop(reading);
         super::super::remove(socket);
