@@ -688,6 +688,8 @@ impl Scheduler {
             let injector = Arc::clone(&self.injector);
             let runnable_count = Arc::clone(&self.runnable_count);
             let shutdown = Arc::clone(&self.shutdown);
+            let parked = Arc::clone(&parked);
+            let worker_threads = Arc::clone(&worker_threads);
             thread::Builder::new()
                 .name("nera-timer".into())
                 .spawn(move || {
@@ -697,6 +699,8 @@ impl Scheduler {
                         injector,
                         runnable_count,
                         shutdown,
+                        parked,
+                        worker_threads,
                     );
                 })
                 .expect("failed to spawn timer thread")
@@ -1147,6 +1151,8 @@ fn timer_thread_loop(
     injector: Arc<Injector<Arc<ProcessEntry>>>,
     runnable_count: Arc<AtomicI64>,
     shutdown: Arc<AtomicBool>,
+    parked: Arc<ParkedWorkers>,
+    worker_threads: Arc<Vec<OnceLock<thread::Thread>>>,
 ) {
     use crate::timer::current_time_ms;
 
@@ -1174,28 +1180,20 @@ fn timer_thread_loop(
 
         // Fire all expired timers.
         let now = current_time_ms();
-        let expired = timer_wheel.pop_expired(now);
-        let mut woke_count = expired.len();
-
-        for entry in expired {
-            wake_process_for_timer(entry.owner_pid, &process_table, &injector, &runnable_count);
+        let mut queued = false;
+        for entry in timer_wheel.pop_expired(now) {
+            queued |= wake_process_for_timer(entry.owner_pid, &process_table, &injector, &runnable_count);
         }
-        woke_count += timer_wheel.fire_due_message_timers(|delivery| {
+        queued |= timer_wheel.fire_due_message_timers(|delivery| {
             deliver_timer_message(delivery, &process_table, &injector, &runnable_count)
-        });
+        }) > 0;
 
-        // Wake idle workers if we made processes runnable.
-        // Phase 8: unpark all worker threads directly instead of the
-        // condvar broadcast. Workers now park via thread::park_timeout
-        // and only respond to Thread::unpark, not condvar notify.
-        if woke_count > 0 {
-            if let Some(sched) = global_scheduler() {
-                for t in sched.worker_threads.iter() {
-                    if let Some(t) = t.get() {
-                        t.unpark();
-                    }
-                }
-            }
+        // One sleeper per batch, not every worker: the others would each pay
+        // a context switch to find nothing. A worker that takes from the
+        // injector and leaves work there wakes the next sleeper, so a larger
+        // batch still spreads across workers.
+        if queued {
+            wake_parked(&parked, &worker_threads, 1);
         }
 
         #[cfg(not(target_env = "msvc"))]
@@ -1207,7 +1205,7 @@ fn timer_thread_loop(
 }
 
 /// Publish a fired `send_after`/`start_timer` message. Returns true when it
-/// woke its receiver; the caller unparks workers after the batch.
+/// queued its receiver; the caller wakes a worker after the batch.
 fn deliver_timer_message(
     delivery: crate::timer::MessageDelivery,
     process_table: &ProcessTable,
@@ -1228,22 +1226,24 @@ fn deliver_timer_message(
     true
 }
 
+/// Queue the process whose receive timer fired. Returns true when it queued
+/// it; the caller wakes a worker after the batch.
 fn wake_process_for_timer(
     pid: ProcessId,
     process_table: &ProcessTable,
     injector: &Arc<Injector<Arc<ProcessEntry>>>,
     runnable_count: &Arc<AtomicI64>,
-) {
-    let entry = process_table.get(&pid).map(|r| r.clone());
-    if let Some(entry) = entry {
-        // Lock-free wake: CAS Waiting → Ready. No need to lock the Mutex.
-        if entry.try_wake() {
-            runnable_count.fetch_add(1, Ordering::AcqRel);
-            injector.push(entry);
-            // Caller (timer_thread_loop) broadcasts unpark to all worker
-            // threads after processing the expired batch.
-        }
+) -> bool {
+    let Some(entry) = process_table.get(&pid).map(|r| r.clone()) else {
+        return false;
+    };
+    // Lock-free wake: CAS Waiting → Ready. No need to lock the Mutex.
+    if !entry.try_wake() {
+        return false;
     }
+    runnable_count.fetch_add(1, Ordering::AcqRel);
+    injector.push(entry);
+    true
 }
 
 /// The two moments `publish_wait_with` lets a test act in: under the
@@ -2187,7 +2187,8 @@ mod tests {
         let runnable = scheduler.runnable_count.clone();
         let shutdown = scheduler.shutdown.clone();
         let timer = thread::spawn(move || {
-            timer_thread_loop(wheel, table, injector, runnable, shutdown)
+            timer_thread_loop(wheel, table, injector, runnable, shutdown,
+                Arc::new(ParkedWorkers::new(1)), Arc::new(vec![]))
         });
         let deadline = Instant::now() + Duration::from_secs(8);
         let mut after = before;
@@ -4263,6 +4264,56 @@ mod tests {
         wait_for("the chain never ran both processes", || CHAIN_STARTED.load(Ordering::SeqCst) >= 2);
         wait_for("the first process never finished", || workers.scheduler.alive_count.load(Ordering::SeqCst) <= 1);
         assert!(CHAIN_PEER_RAN.load(Ordering::SeqCst), "the second process waited for a park timeout");
+    }
+
+    // Goal: a timer firing that queues one process wakes one sleeping worker,
+    // not every worker; each needless wake is a context switch. The real timer
+    // thread fires a due receive timeout while four workers sleep. A worker
+    // leaves its park only when a wake claims it, so the count of workers that
+    // parked twice, once the process has run and all are asleep again, is the
+    // count the batch woke.
+    #[test]
+    fn timer_firing_wakes_one_sleeping_worker() {
+        let _turn = WAKE_TESTS.lock().unwrap();
+        WAKE_RUN_NS.store(0, Ordering::SeqCst);
+        const WORKERS: usize = 4;
+        let ids: Vec<usize> = (0..WORKERS).collect();
+        let workers = TestWorkers::start_sleeping(WORKERS, &ids, &[], Arc::new(|_, _, _| true), None);
+        workers.wait_in_park(&ids);
+        let (pid, entry) = new_entry(&workers.scheduler, stamp_run);
+        let deadline = crate::timer::current_time_ms();
+        {
+            let mut proc = entry.lock_for_runtime();
+            proc.context.receive_timeout_deadline = deadline;
+            proc.transition(timed_wait(deadline));
+        }
+        workers.scheduler.timer_wheel.insert(deadline, pid);
+        // The run stamp counts from this first reading, so it is never zero.
+        let _ = wake_now_ns();
+
+        struct StopTimer(Arc<Scheduler>, Option<thread::JoinHandle<()>>);
+        impl Drop for StopTimer {
+            fn drop(&mut self) {
+                self.0.shutdown.store(true, Ordering::SeqCst);
+                self.0.timer_wheel.notify();
+                if let Some(timer) = self.1.take() { let _ = timer.join(); }
+            }
+        }
+        let s = workers.scheduler.clone();
+        let (parked, threads) = (workers.parked.clone(), workers.threads.clone());
+        let _timer = StopTimer(s.clone(), Some(thread::spawn(move || {
+            timer_thread_loop(s.timer_wheel.clone(), s.process_table.clone(), s.injector.clone(),
+                s.runnable_count.clone(), s.shutdown.clone(), parked, threads)
+        })));
+
+        wait_for("the fired process never ran", || WAKE_RUN_NS.load(Ordering::SeqCst) != 0);
+        let parks = || ids.iter().map(|&id| workers.in_park[id].load(Ordering::SeqCst)).collect::<Vec<_>>();
+        wait_for("the worker that ran the process never slept again", || {
+            parks().iter().sum::<u64>() > WORKERS as u64
+                && ids.iter().all(|&id| workers.parked.is_marked(id))
+        });
+        let woken = parks().iter().filter(|&&entered| entered > 1).count();
+        assert_eq!(woken, 1, "one timer firing woke {woken} workers; park calls per worker: {:?}", parks());
     }
 
     // Goal: no wake is lost when a worker parks. Two windows: work queued before
