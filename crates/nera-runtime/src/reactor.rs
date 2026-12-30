@@ -679,8 +679,8 @@ impl IoReactor {
                 }
                 ReactorCommand::Interrupt { handle, pid } => self.interrupt(handle, pid),
                 // A socket a close removed keeps no timer: its deregistration
-                // answers the call waiting, and one that waits after it gets
-                // the slot when the read ahead finds the close.
+                // answers the call waiting, and the read ahead answers one that
+                // waits after it `{error, closed}` when its turn ends.
                 ReactorCommand::TurnDeadline { handle, deadline } => {
                     let open = crate::socket::get_entry(handle).is_some();
                     self.turn_deadlines.set(handle, deadline.filter(|_| open));

@@ -413,10 +413,13 @@ impl Drop for Claim {
 /// come. Decided under the option lock, before the reading receive gives
 /// anything up.
 ///
-/// Only a turn a call waits behind looks the handle up, with the option lock
-/// released, since the registry lock is taken before it, never under it. The
-/// turn is still this receive's when the lock is back: only its end changes
-/// the reading receive.
+/// Only a turn a call waits behind looks the handle up. The registry lock
+/// comes before the option lock, never under it, so the turn lets the option
+/// lock go, takes the registry's, then takes the option lock back, and holds
+/// both until the call is decided: a close removes the handle under the
+/// registry's write lock, so none falls between the lookup and the decision.
+/// The turn is still this receive's when the lock is back: only its end
+/// changes the reading receive.
 fn take_next(
     opts: &mut parking_lot::MutexGuard<'_, SocketOpts>,
     handle: SocketHandle,
@@ -425,7 +428,17 @@ fn take_next(
     if !matches!(&opts.receive, Some(Slot::Reading { pid: reading, next: Some(_) }) if *reading == pid) {
         return (None, None);
     }
-    let closed = parking_lot::MutexGuard::unlocked(opts, || super::get_entry(handle).is_none());
+    let registry = parking_lot::MutexGuard::unlocked(opts, || {
+        let registry = super::REGISTRY.read();
+        #[cfg(test)]
+        AT_CLOSE_CHECK.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().take() {
+                hook()
+            }
+        });
+        registry
+    });
+    let closed = registry.get(handle).is_none();
     let Some(Slot::Reading { pid: reading, next }) = &mut opts.receive else {
         return (None, None);
     };
@@ -761,6 +774,10 @@ thread_local! {
     // so a test can act between two reads of one turn.
     static AFTER_SOURCE_READ: std::cell::RefCell<std::collections::VecDeque<Box<dyn FnOnce()>>> =
         Default::default();
+    // Runs once in a turn's end after it takes the registry to look its
+    // handle up and before it takes the option lock back to decide the call
+    // waiting, so a test can close the socket there.
+    static AT_CLOSE_CHECK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = Default::default();
     // Runs once before a call taken out of its wait is woken, so a test can
     // delay the wake.
     static BEFORE_WAKE: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
@@ -1723,6 +1740,90 @@ mod tests {
         assert!(matches!(&entry.opts.lock().receive, Some(Slot::Parked(receive)) if receive.pid == PID && receive.bytes == b"ab"));
         let answer = reactor_answer(socket, &entry);
         assert!(is_reset(&answer), "after a worker's turn, the parked receive answered {answer:?}");
+    }
+
+    // Goal: a close that comes while a turn's end looks its handle up waits
+    // until the turn has decided the call waiting behind it, so the decision
+    // never rests on a handle the close already removed. Here the lookup finds
+    // the socket open: the call takes the turn, the unfinished read answers
+    // `{error, eintr}`, and the close, with no reactor to handle it, finds the
+    // call already in the slot. At a call's own read, then at a worker's.
+    #[test]
+    fn a_close_during_the_turns_lookup_waits_for_the_waiting_call_to_be_decided() {
+        if super::super::isolate_socket_test(
+            "socket::passive_read::tests::a_close_during_the_turns_lookup_waits_for_the_waiting_call_to_be_decided",
+        ) {
+            return;
+        }
+        type Closer = std::rc::Rc<std::cell::RefCell<Option<(std::thread::JoinHandle<Option<Slot>>, bool)>>>;
+        // At the turn's lookup, close the socket from another thread. The
+        // close cannot finish there, so the wait always runs out; one that
+        // could would finish at once. Keeps whether it finished there, and
+        // what the slot held once it had.
+        fn close_at_lookup(socket: SocketHandle, entry: Arc<SocketEntry>) -> Closer {
+            let closer = Closer::default();
+            let kept = std::rc::Rc::clone(&closer);
+            AT_CLOSE_CHECK.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    let (done, finished) = std::sync::mpsc::channel();
+                    let thread = std::thread::spawn(move || {
+                        super::super::remove(socket);
+                        let seen = entry.opts.lock().receive.clone();
+                        let _ = done.send(());
+                        seen
+                    });
+                    let in_lookup = finished.recv_timeout(Duration::from_millis(200)).is_ok();
+                    *kept.borrow_mut() = Some((thread, in_lookup));
+                }));
+            });
+            closer
+        }
+        let waiting_pid = ProcessId::new(8);
+        let check = |closer: Closer, turn: &str| {
+            let (thread, in_lookup) = closer.borrow_mut().take().expect("the turn looked its handle up");
+            let seen = thread.join().unwrap();
+            assert!(!in_lookup, "{turn}: the close finished during the lookup");
+            assert!(
+                matches!(&seen, Some(Slot::Parked(receive)) if receive.pid == waiting_pid),
+                "{turn}: the close found {seen:?}"
+            );
+        };
+
+        let (socket, _peer) = connected();
+        let entry = entry(socket);
+        super::super::restore_recv_buffer(socket, b"ab");
+        let (process, mut otp) = process();
+        let first = read_turn(socket, PID);
+        let (result, bytes) = first_read(socket, ReceiveKind::Exact(4));
+        assert!(result.is_none());
+        let (other, mut other_otp) = process_with(waiting_pid);
+        queue(socket, &other, &mut other_otp, ReceiveKind::Available, None);
+        let closer = close_at_lookup(socket, Arc::clone(&entry));
+        let answer = first.park(&process, &mut otp, Receive::new(PID, ReceiveKind::Exact(4), bytes, None));
+        assert!(matches!(answer, Some(IoResult::Interrupted)), "the call's turn answered {answer:?}");
+        check(closer, "after the call's turn");
+
+        let (socket, mut peer) = connected();
+        let entry = super::super::get_entry(socket).unwrap();
+        let (process, mut otp) = process_with(PID);
+        start_on(&process, &mut otp, socket, receive(ReceiveKind::Exact(4), b"", None));
+        peer.write_all(b"ab").unwrap();
+        settle();
+        let (other, other_otp) = process_with(waiting_pid);
+        let other_otp = std::rc::Rc::new(std::cell::RefCell::new(other_otp));
+        let (waiting, waiting_otp) = (Arc::clone(&other), std::rc::Rc::clone(&other_otp));
+        AFTER_SOURCE_READ.with(|hooks| {
+            let mut hooks = hooks.borrow_mut();
+            hooks.push_back(Box::new(|| {}));
+            // The worker's second read found nothing more; a call comes.
+            hooks.push_back(Box::new(move || {
+                queue(socket, &waiting, &mut waiting_otp.borrow_mut(), ReceiveKind::Available, None);
+            }));
+        });
+        let closer = close_at_lookup(socket, Arc::clone(&entry));
+        let answer = resume(&process, &mut otp, PID);
+        assert!(matches!(answer, Some(IoResult::Interrupted)), "the worker's turn answered {answer:?}");
+        check(closer, "after a worker's turn");
     }
 
     // Goal: a close that lands inside the read, after its handle check, still
