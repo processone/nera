@@ -5,7 +5,7 @@
 //! receive and accept steps the Unix reactor runs, with the socket's Winsock
 //! reads, when the socket's descriptor is ready.
 
-use super::{claim, publish, release, End, Op, Probe, Source, Waiter, Watched};
+use super::{claim, publish, End, Op, Probe, Source, Waiter, Watched};
 use crate::process::{IoResult, ProcessId};
 use crate::socket::windows::ParkedReceive;
 use crate::socket::{self, SocketHandle};
@@ -50,7 +50,8 @@ fn failed() -> IoResult {
     IoResult::Err(std::io::Error::other("the socket readiness thread is unavailable"))
 }
 
-/// A stream operation never ends as ready: the thread finishes it instead.
+/// What a stream operation the thread no longer holds answers as. It never
+/// ends as ready: the thread finishes it instead.
 pub(super) fn answer(end: End) -> IoResult {
     match end {
         End::Timeout => IoResult::Timeout,
@@ -59,63 +60,77 @@ pub(super) fn answer(end: End) -> IoResult {
     }
 }
 
-/// The probe for a TCP socket, or `None` when it is closed. A receive with
-/// bytes already queued in front of the kernel's runs without waiting.
+/// Ends `op` as `end`, before its process is answered: a receive that timed
+/// out gives its prefix back, so the process's next receive starts with it.
+pub(super) fn conclude(op: StreamOp, end: End) -> IoResult {
+    match (op, end) {
+        (StreamOp::Receive(parked), End::Timeout) => parked.time_out(),
+        (_, end) => answer(end),
+    }
+}
+
+/// Ends an operation whose process exited while it was parked.
+pub(super) fn abandon(op: StreamOp) {
+    if let StreamOp::Receive(parked) = op {
+        parked.abandon();
+    }
+}
+
+/// The probe for a TCP socket, or `None` when it is closed. A receive that
+/// can finish without readiness runs without waiting.
 pub(super) fn watch(handle: SocketHandle, waiters: &[Waiter]) -> Option<Probe> {
     let entry = socket::get_entry(handle)?;
     let now = matches!(
         waiters.first().map(|w| &w.op),
-        Some(Op::Stream(StreamOp::Receive(parked))) if parked.has_retained()
+        Some(Op::Stream(StreamOp::Receive(parked))) if parked.runs_without_readiness()
     );
     Some(Probe { socket: Watched::Tcp(entry), want_read: true, want_write: false, can_read: false, can_write: false, now })
 }
 
-enum Step {
-    Wait,
-    Done(IoResult),
-    Accepted(SocketHandle),
-}
+/// Operations one socket finishes per turn, so a socket with many parked
+/// operations and bytes or connections to serve them all cannot hold back
+/// the other sockets. The poll is level-triggered: a socket that still has
+/// work is ready again on the next turn.
+const OPERATIONS_PER_TURN: usize = 16;
 
 /// Runs the socket's operations in order until one cannot finish yet.
 pub(super) fn serve(handle: SocketHandle, waiters: &mut Vec<Waiter>) {
-    while let Some(head) = waiters.first_mut() {
-        let deadline = head.deadline;
-        let step = match &mut head.op {
-            Op::Stream(StreamOp::Receive(parked)) => parked.attempt(deadline).map_or(Step::Wait, Step::Done),
-            Op::Stream(StreamOp::Accept) => match socket::try_accept(handle) {
-                Ok(accepted) => Step::Accepted(accepted),
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Step::Wait,
-                Err(error) => Step::Done(socket::accept_error(error)),
-            },
-            Op::Ready { .. } => Step::Wait,
-        };
-        match step {
-            Step::Wait => return,
-            Step::Done(result) => finish(handle, waiters.remove(0), result),
-            Step::Accepted(accepted) => hand_over(accepted, waiters),
+    for _ in 0..OPERATIONS_PER_TURN {
+        let Some(head) = waiters.first_mut() else { return };
+        // Serving earlier sockets takes time: an operation whose deadline
+        // passed since the turn's deadline sweep ends as timed out rather
+        // than reading bytes a later receive should get.
+        if head.deadline.is_some_and(|at| at <= Instant::now()) {
+            super::end(Source::Tcp(handle), waiters.remove(0), End::Timeout);
+            continue;
         }
+        let pid = head.pid;
+        let deadline = head.deadline;
+        let result = match &mut head.op {
+            Op::Stream(StreamOp::Receive(parked)) => parked.attempt(deadline),
+            Op::Stream(StreamOp::Accept) => socket::accept_parked(handle, pid),
+            Op::Ready { .. } => None,
+        };
+        let Some(result) = result else { return };
+        finish(handle, waiters.remove(0), result);
     }
 }
 
-/// Answers `waiter` with `result`. When its process is gone, received bytes go
-/// back to the front of the socket's queue for the next receive.
+/// Answers `waiter` with `result`. When its process is gone, a connection the
+/// operation took is closed, and bytes it received are left as an exit leaves
+/// a parked receive's.
 fn finish(handle: SocketHandle, waiter: Waiter, result: IoResult) {
     if claim(waiter.pid, waiter.id) {
-        publish(release(waiter), result);
-    } else if let IoResult::OkBytes(bytes) = &result {
-        socket::restore_recv_buffer(handle, bytes);
+        publish(waiter.pid, result);
+        return;
     }
-}
-
-/// Gives a connection to the first acceptor still waiting, or closes it when
-/// none is.
-fn hand_over(accepted: SocketHandle, waiters: &mut Vec<Waiter>) {
-    while !waiters.is_empty() {
-        let waiter = waiters.remove(0);
-        if claim(waiter.pid, waiter.id) {
-            publish(waiter.pid, socket::accepted_outcome(Ok(Some(accepted)), waiter.pid));
-            return;
+    match (result, waiter.op) {
+        (IoResult::OkHandle(accepted), _) => {
+            socket::remove(accepted);
         }
+        (IoResult::OkBytes(bytes), Op::Stream(StreamOp::Receive(parked))) => {
+            crate::socket::tcp::abandon_receive(handle, parked.kind(), &bytes);
+        }
+        _ => {}
     }
-    socket::remove(accepted);
 }

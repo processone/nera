@@ -81,8 +81,9 @@ retained line prefix is followed by new socket data. It requires
 `recv_timeout_active_ok` and also runs unchanged on BEAM. These assertions prevent kernel-only readiness or
 line scanning from stranding retained bytes or delivering later bytes first.
 
-`tcp_recv_fin` exercises the socket reactor, not the blocking socket backend.
-The generic native runner skips it; the Linux and macOS end-to-end jobs build
+`tcp_recv_fin` exercises the Unix socket reactor. On Windows, passive receives
+that wait are finished by the readiness thread instead, and this fixture does
+not run there. The generic native runner skips it; the Linux and macOS end-to-end jobs build
 and run it separately and require `tcp_recv_fin_ok`. The same fixture runs on
 BEAM with `erlc` and `tcp_recv_fin:test/0`. See the
 [raw passive TCP FIN reproduction](../COMPATIBILITY.md#raw-passive-tcp-peer-fin-regression).
@@ -113,6 +114,10 @@ on Windows; the Unix reactor's internal paths are not exercised there.
 on an empty listener before and after a loopback connection is accepted, and
 `{error, closed}` after the listener closes. The latter distinguishes a poll
 from returning a timeout without trying to accept.
+`tcp_idle_passive` runs a passive echo server with one waiting acceptor and a
+waiting receiver for each of 1,000 idle loopback connections. A new client and
+then every idle one must still be echoed. Hosts other than Windows run it with
+100 connections.
 `gen_udp_passive`, `udp_wait_native`, `tcp_connect_late_native` and `timed_wait_native`
 cover the nonblocking UDP wait with its cancellation, late connect completions,
 and the timed helpers' deadline and caller-exit rules on Nera only.

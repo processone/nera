@@ -69,12 +69,25 @@ pub(super) fn read_now(stream: &TcpStream, chunk: &mut [u8]) -> io::Result<usize
     }
 }
 
+/// Reads a parked receive takes per attempt. WSAPoll is level-triggered, so a
+/// receive that stops with bytes still queued is polled ready again on the
+/// next turn, and one large receive cannot hold the readiness thread from the
+/// other sockets. The Unix reactor's edge-triggered poll gives no such second
+/// look, which is why the bound lives here and not in the shared read loop.
+const READS_PER_ATTEMPT: usize = 16;
+
 /// One step of a passive receive: what `tcp::receive` makes of the bytes
 /// queued now. A receive started by a process (`Inline`) waits behind any
-/// receive already parked on the socket, and either gives up (`poll_only`) or
-/// parks when another reader holds the socket. The parked receive at the head
-/// of the socket's queue reads on the readiness thread (`Reactor`).
-pub(crate) fn try_receive(
+/// receive already parked on the socket, and gives up at once when it only
+/// polls. The parked receive at the head of the socket's queue reads on the
+/// readiness thread (`Reactor`).
+///
+/// An `Inline` step that answers `None` has reserved its parked place and
+/// given its prefix back to the front of the socket's queue, both before it
+/// let go of the read turn, so no other reader can take bytes from behind the
+/// prefix or slip in ahead of the parked receive.
+fn step(
+    entry: &SocketEntry,
     handle: SocketHandle,
     kind: ReceiveKind,
     bytes: &mut Vec<u8>,
@@ -82,33 +95,45 @@ pub(crate) fn try_receive(
     poll_only: bool,
     path: ReadPath,
 ) -> Option<IoResult> {
-    let Some(entry) = get_entry(handle) else {
-        return Some(IoResult::Closed);
-    };
     let Socket::Stream(stream) = &entry.socket else {
         return Some(IoResult::Err(io::ErrorKind::NotFound.into()));
     };
+    let inline = matches!(path, ReadPath::Inline);
     let reader = {
-        let opts = entry.opts.lock();
-        let behind = matches!(path, ReadPath::Inline) && opts.windows_parked > 0;
-        if behind { None } else { entry.windows_read.try_lock() }
+        let mut opts = entry.opts.lock();
+        let reader = if inline && opts.windows_parked > 0 { None } else { entry.windows_read.try_lock() };
+        if reader.is_none() && inline && !poll_only {
+            opts.windows_parked += 1;
+        }
+        reader
     };
     let Some(reader) = reader else {
         return poll_only.then(|| tcp::timed_out(handle, bytes));
     };
+    let mut reads = 0;
     let result = tcp::receive(handle, kind, bytes, deadline, poll_only, path, |chunk, packet| {
-        super::recv_entry(&entry, stream, chunk, packet)
+        reads += 1;
+        if !inline && reads > READS_PER_ATTEMPT {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        super::recv_entry(entry, stream, chunk, packet)
     });
     // Pair release and notification under the option lock so the active
     // reader cannot miss the notification between try_lock and waiting.
-    let opts = entry.opts.lock();
+    let mut opts = entry.opts.lock();
+    if result.is_none() && inline {
+        super::push_front_recv_buffer(&opts, bytes);
+        bytes.clear();
+        opts.windows_parked += 1;
+    }
     drop(reader);
     entry.windows_active_ready.notify_one();
-    // Bytes this receive handed back while a receive was parked lead the
-    // socket now, and the parked one must see them without new readiness.
-    let handed_back = opts.windows_parked > 0 && !opts.recv_buffer.lock().is_empty();
+    // Bytes a finished inline receive handed back while a receive was parked
+    // lead the socket now, and the parked one must see them without new
+    // readiness.
+    let handed_back = inline && result.is_some() && opts.windows_parked > 0 && !opts.recv_buffer.lock().is_empty();
     drop(opts);
-    if handed_back && matches!(path, ReadPath::Inline) {
+    if handed_back {
         crate::readiness::nudge();
     }
     result
@@ -123,24 +148,23 @@ pub(crate) fn receive(
     deadline: Option<Instant>,
     poll_only: bool,
 ) -> Option<IoResult> {
-    let mut bytes = Vec::new();
-    if let Some(result) = try_receive(handle, kind, &mut bytes, deadline, poll_only, ReadPath::Inline) {
-        return Some(result);
-    }
-    // A receive that parks gives its partial read back to the front of the
-    // socket's queue, so bytes keep their order whichever parked receive
-    // reaches the head first.
-    super::restore_recv_buffer(handle, &bytes);
-    let Some(parked) = ParkedReceive::new(handle, kind) else {
+    let Some(entry) = get_entry(handle) else {
         return Some(IoResult::Closed);
     };
+    let mut bytes = Vec::new();
+    if let Some(result) = step(&entry, handle, kind, &mut bytes, deadline, poll_only, ReadPath::Inline) {
+        return Some(result);
+    }
+    let parked = ParkedReceive { entry, handle, kind, bytes };
     crate::readiness::receive(pid, parked, deadline).err()
 }
 
-/// A passive receive parked on the readiness thread. While it lives it keeps
-/// the socket's inline receives behind it and the active reader out, and the
-/// prefix it read goes back to the front of the socket's queue when it ends
-/// without a result: on its deadline, its process's exit or a failed wait.
+/// A passive receive parked on the readiness thread. While it lives it holds
+/// the place its first step reserved: the socket's inline receives wait
+/// behind it and the active reader stays out. A receive that ends without a
+/// result leaves its prefix as `tcp::timed_out` and `tcp::abandon_receive`
+/// say; one dropped any other way, as when its wait could not be parked,
+/// gives the prefix back to the front of the socket's queue.
 pub(crate) struct ParkedReceive {
     entry: Arc<SocketEntry>,
     handle: SocketHandle,
@@ -149,31 +173,41 @@ pub(crate) struct ParkedReceive {
 }
 
 impl ParkedReceive {
-    /// `None` when the socket is already closed.
-    fn new(handle: SocketHandle, kind: ReceiveKind) -> Option<Self> {
-        let entry = get_entry(handle)?;
-        entry.opts.lock().windows_parked += 1;
-        Some(ParkedReceive { entry, handle, kind, bytes: Vec::new() })
-    }
-
     pub(crate) fn handle(&self) -> SocketHandle {
         self.handle
     }
 
-    /// Whether bytes wait in front of the kernel's queue, which an attempt can
-    /// take without the socket becoming readable.
-    pub(crate) fn has_retained(&self) -> bool {
-        !self.entry.opts.lock().recv_buffer.lock().is_empty()
+    pub(crate) fn kind(&self) -> ReceiveKind {
+        self.kind
+    }
+
+    /// Whether an attempt can finish without the socket becoming readable:
+    /// bytes wait in front of the kernel's queue, or the read side was shut
+    /// down, which a poll need not report.
+    pub(crate) fn runs_without_readiness(&self) -> bool {
+        let opts = self.entry.opts.lock();
+        opts.windows_read_shut || !opts.recv_buffer.lock().is_empty()
     }
 
     /// One step on the readiness thread. A result owns or has given back every
     /// byte the receive read.
     pub(crate) fn attempt(&mut self, deadline: Option<Instant>) -> Option<IoResult> {
-        let result = try_receive(self.handle, self.kind, &mut self.bytes, deadline, false, ReadPath::Reactor);
+        let result = step(&self.entry, self.handle, self.kind, &mut self.bytes, deadline, false, ReadPath::Reactor);
         if result.is_some() {
             self.bytes.clear();
         }
         result
+    }
+
+    /// The receive's deadline passed.
+    pub(crate) fn time_out(mut self) -> IoResult {
+        tcp::timed_out(self.handle, &std::mem::take(&mut self.bytes))
+    }
+
+    /// Nobody takes the receive's result: its process exited, or its socket
+    /// closed.
+    pub(crate) fn abandon(mut self) {
+        tcp::abandon_receive(self.handle, self.kind, &std::mem::take(&mut self.bytes));
     }
 }
 
@@ -186,6 +220,13 @@ impl Drop for ParkedReceive {
             self.entry.windows_active_ready.notify_one();
         }
     }
+}
+
+/// A local `shutdown(read)`: receives parked on the socket end as closed, as
+/// a receive after it does.
+pub(super) fn on_read_shutdown(entry: &SocketEntry) {
+    entry.opts.lock().windows_read_shut = true;
+    crate::readiness::nudge();
 }
 
 pub(crate) fn set_options(

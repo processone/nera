@@ -755,8 +755,8 @@ impl IoReactor {
                     }
                 } else {
                     let handle = op.socket_handle();
-                    if let PendingOp::Recv { kind: ReceiveKind::Line, buf, .. } = op {
-                        crate::socket::restore_recv_buffer(handle, &buf);
+                    if let PendingOp::Recv { kind, buf, .. } = op {
+                        crate::socket::tcp::abandon_receive(handle, kind, &buf);
                     }
                     self.deregister_fd(handle);
                     self.resume_active(handle);
@@ -890,19 +890,12 @@ impl IoReactor {
                 return;
             };
             PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
-            let result = crate::socket::accept(listener_handle);
-            match result {
-                Ok(stream_handle) => {
-                    let result = crate::socket::accepted_outcome(Ok(Some(stream_handle)), pid);
-                    self.complete(pid, result);
-                }
-                Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    self.pending.insert(token, PendingOp::Accept { pid, listener_handle });
-                    PENDING_COUNT.fetch_add(1, Ordering::Relaxed);
-                    return;
-                }
-                Err(e) => self.complete(pid, crate::socket::accept_error(e)),
-            }
+            let Some(result) = crate::socket::accept_parked(listener_handle, pid) else {
+                self.pending.insert(token, PendingOp::Accept { pid, listener_handle });
+                PENDING_COUNT.fetch_add(1, Ordering::Relaxed);
+                return;
+            };
+            self.complete(pid, result);
             if !self.advance_accept(token, listener_handle) {
                 return;
             }

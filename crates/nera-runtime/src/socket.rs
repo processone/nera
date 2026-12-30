@@ -145,6 +145,11 @@ pub struct SocketOpts {
     windows_active_reader: bool,
     #[cfg(windows)]
     windows_closed: bool,
+    /// The read side was shut down here. Winsock then fails reads with
+    /// `WSAESHUTDOWN`, but a poll need not report the socket readable, so
+    /// passive receives look at this instead of waiting.
+    #[cfg(windows)]
+    windows_read_shut: bool,
     /// Passive receives parked on the readiness thread.
     #[cfg(windows)]
     windows_parked: usize,
@@ -167,6 +172,8 @@ impl Default for SocketOpts {
             windows_active_reader: false,
             #[cfg(windows)]
             windows_closed: false,
+            #[cfg(windows)]
+            windows_read_shut: false,
             #[cfg(windows)]
             windows_parked: 0,
         }
@@ -1017,7 +1024,15 @@ fn recv_entry(entry: &SocketEntry, stream: &TcpStream, dest: &mut [u8], packet: 
         if opts.windows_closed {
             return Ok(0);
         }
-        drain_recv_buffer(&opts, dest, packet)
+        let buffered = drain_recv_buffer(&opts, dest, packet);
+        // After a read shutdown the bytes already taken from the kernel are
+        // still read, and then the stream ends, as Winsock's `WSAESHUTDOWN`
+        // would end a read that a poll need not wake.
+        #[cfg(windows)]
+        if buffered == 0 && opts.windows_read_shut {
+            return Ok(0);
+        }
+        buffered
     };
     if buffered > 0 {
         return Ok(buffered);
@@ -1082,8 +1097,8 @@ fn write_chunk(_handle: SocketHandle, stream: &TcpStream, data: &[u8], _path: tc
 }
 
 // ---------------------------------------------------------------------------
-// Blocking operations (used by I/O pool on non-mio platforms, and kept
-// for backward compatibility on mio platforms)
+// Accepts and passive receives: what a process tries first, and the steps
+// the Unix reactor and the Windows readiness thread run for those that park
 // ---------------------------------------------------------------------------
 
 /// Takes a connection that is already waiting: `WouldBlock` when none is,
@@ -1144,12 +1159,40 @@ pub(crate) fn accepted_outcome(
     match accepted {
         Ok(Some(handle)) => {
             set_controlling_pid(handle, owner);
+            // An exit closes the sockets its process owns. Taking ownership
+            // before looking at the process means that either the exit's
+            // cleanup sees the new owner or this sees the exit, so a
+            // connection accepted for a process that is gone is not leaked.
+            if has_exited(owner) {
+                remove(handle);
+                return IoResult::Closed;
+            }
             IoResult::OkHandle(handle)
         }
         Ok(None) => IoResult::Closed,
         #[cfg(any(mio_supported, windows))]
         Err(error) => accept_error(error),
     }
+}
+
+/// One attempt at an accept that parked, for its process `pid`: `None` while
+/// no connection is queued. The Unix reactor and the Windows readiness thread
+/// both serve a listener's parked accepts in order with it.
+#[cfg(any(mio_supported, windows))]
+pub(crate) fn accept_parked(listener: SocketHandle, pid: crate::process::ProcessId) -> Option<crate::process::IoResult> {
+    match try_accept(listener) {
+        Ok(handle) => Some(accepted_outcome(Ok(Some(handle)), pid)),
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => None,
+        Err(error) => Some(accept_error(error)),
+    }
+}
+
+/// Whether `pid` has exited. Without a running scheduler, as in unit tests,
+/// no process has.
+fn has_exited(pid: crate::process::ProcessId) -> bool {
+    crate::scheduler::global_scheduler().is_some_and(|sched| {
+        sched.process_table.get(&pid).is_none_or(|entry| entry.published_status() == crate::process::ASTATUS_EXITED)
+    })
 }
 
 pub(crate) fn accept_error(error: io::Error) -> crate::process::IoResult {
@@ -1375,7 +1418,14 @@ pub fn local_addr(handle: SocketHandle) -> io::Result<std::net::SocketAddr> {
 pub fn shutdown(handle: SocketHandle, how: std::net::Shutdown) -> io::Result<()> {
     let entry = get_entry(handle).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     match &entry.socket {
-        Socket::Stream(s) => s.shutdown(how),
+        Socket::Stream(s) => {
+            s.shutdown(how)?;
+            #[cfg(windows)]
+            if how != std::net::Shutdown::Write {
+                windows::on_read_shutdown(&entry);
+            }
+            Ok(())
+        }
         Socket::Listener(_) => Err(io::ErrorKind::NotConnected.into()),
     }
 }
@@ -2157,6 +2207,132 @@ mod tests {
             rx.try_recv().is_err(),
             "the unfinished line was delivered as an active message"
         );
+    }
+
+    /// A passive receive's result once it has ended, waiting up to two
+    /// seconds for a parked one.
+    #[cfg(windows)]
+    fn ended(pid: crate::process::ProcessId) -> Option<crate::process::IoResult> {
+        use std::time::{Duration, Instant};
+        let end = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Some(result) = crate::readiness::result(pid) {
+                return Some(result);
+            }
+            if Instant::now() >= end {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Bytes the kernel holds for `stream`.
+    #[cfg(windows)]
+    fn kernel_queued(stream: &std::net::TcpStream) -> usize {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{ioctlsocket, FIONREAD};
+        let mut available = 0;
+        let rc = unsafe { ioctlsocket(stream.as_raw_socket() as usize, FIONREAD, &mut available) };
+        assert_eq!(rc, 0, "FIONREAD failed");
+        available as usize
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_timed_out_parked_exact_receive_keeps_its_prefix() {
+        const TEST: &str = "socket::tests::windows_timed_out_parked_exact_receive_keeps_its_prefix";
+        if isolate_socket_test(TEST) {
+            return;
+        }
+        use crate::process::{IoResult, ProcessId};
+        use std::io::Write;
+        use std::time::{Duration, Instant};
+
+        // An exact receive that times out leaves the bytes it read for the
+        // next receive, as the Unix reactor's does: here the parked receive
+        // has taken the prefix out of the kernel's queue when it times out.
+        let (listener, mut peer, _) = make_test_pair();
+        let (stream, _) = listener.accept().unwrap();
+        let stream = Arc::new(stream);
+        let handle = register(Socket::Stream(Arc::clone(&stream))).unwrap();
+        let expected = b"STATUS\r\n";
+        let (prefix, suffix) = expected.split_at(b"STAT".len());
+        let pid = ProcessId::new(69_997);
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let parked = receive(handle, pid, tcp::ReceiveKind::Exact(expected.len()), Some(deadline), false);
+        peer.write_all(prefix).unwrap();
+        let taken_by = Instant::now() + Duration::from_secs(2);
+        while kernel_queued(&stream) != 0 && Instant::now() < taken_by {
+            std::thread::yield_now();
+        }
+        let taken_while_parked = kernel_queued(&stream) == 0 && crate::readiness::result(pid).is_none();
+        let first = ended(pid);
+        peer.write_all(suffix).unwrap();
+        let next = receive_waiting(handle, tcp::ReceiveKind::Exact(expected.len()), Some(Instant::now() + Duration::from_secs(2)), false);
+        assert!(remove(handle));
+
+        assert!(parked.is_none(), "the receive did not park");
+        assert!(taken_while_parked, "the parked receive did not take the prefix before its deadline");
+        assert!(matches!(first, Some(IoResult::Timeout)), "{first:?}");
+        assert!(matches!(&next, IoResult::OkBytes(bytes) if bytes == expected), "{next:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_large_parked_exact_receive_keeps_every_byte_in_order() {
+        const TEST: &str = "socket::tests::windows_large_parked_exact_receive_keeps_every_byte_in_order";
+        if isolate_socket_test(TEST) {
+            return;
+        }
+        use crate::process::IoResult;
+        use std::io::Write;
+        use std::time::{Duration, Instant};
+
+        // The readiness thread reads a large exact receive over several of
+        // its turns; the receive must still end with every byte in order.
+        let (listener, mut peer, _) = make_test_pair();
+        let (stream, _) = listener.accept().unwrap();
+        let handle = register(Socket::Stream(Arc::new(stream))).unwrap();
+        let sent: Vec<u8> = (0..256 * 1024).map(|i| (i % 251) as u8).collect();
+        let writer = {
+            let sent = sent.clone();
+            std::thread::spawn(move || peer.write_all(&sent).map(|()| peer))
+        };
+        let received = receive_waiting(handle, tcp::ReceiveKind::Exact(sent.len()), Some(Instant::now() + Duration::from_secs(5)), false);
+        let _peer = writer.join().unwrap().unwrap();
+        assert!(remove(handle));
+
+        let IoResult::OkBytes(received) = received else {
+            panic!("the receive did not finish: {received:?}");
+        };
+        assert!(received == sent, "the bytes arrived changed or out of order");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_read_shutdown_closes_parked_and_later_receives() {
+        const TEST: &str = "socket::tests::windows_read_shutdown_closes_parked_and_later_receives";
+        if isolate_socket_test(TEST) {
+            return;
+        }
+        use crate::process::{IoResult, ProcessId};
+        use std::time::{Duration, Instant};
+
+        // A receive after `shutdown(Socket, read)` ends as closed, and so does
+        // one already waiting, as when it waited on a worker.
+        let (listener, _peer, _) = make_test_pair();
+        let (stream, _) = listener.accept().unwrap();
+        let handle = register(Socket::Stream(Arc::new(stream))).unwrap();
+        let pid = ProcessId::new(69_996);
+        let parked = receive(handle, pid, tcp::ReceiveKind::Available, None, false);
+        shutdown(handle, std::net::Shutdown::Read).unwrap();
+        let waiting = ended(pid);
+        let later = receive_waiting(handle, tcp::ReceiveKind::Exact(4), Some(Instant::now() + Duration::from_secs(1)), false);
+        assert!(remove(handle));
+
+        assert!(parked.is_none(), "the receive did not park");
+        assert!(matches!(waiting, Some(IoResult::Closed)), "{waiting:?}");
+        assert!(matches!(later, IoResult::Closed), "{later:?}");
     }
 
     // ---------------------------------------------------------------

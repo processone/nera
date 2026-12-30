@@ -46,6 +46,8 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   one of at most four blocking I/O workers, so a passive server no longer stops
   answering at its fourth idle client. The Windows smoke gate holds 1,000 idle
   connections. TCP sends and connects still use the bounded pool.
+- A connection accepted just as the process waiting in `gen_tcp:accept/1`
+  exits is closed instead of being left open with no owner.
 - Idle jemalloc arenas advance their normal decay without new allocations, using
   allocator background workers where available or the scheduler timer otherwise.
   This can reduce retained memory after connections close; Windows MSVC uses

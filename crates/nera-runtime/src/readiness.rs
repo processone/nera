@@ -267,16 +267,25 @@ fn answer(source: Source, end: End) -> IoResult {
 
 /// Ends `waiter` as `how` unless someone else took its outcome.
 fn end(source: Source, waiter: Waiter, how: End) {
-    if claim(waiter.pid, waiter.id) {
-        publish(release(waiter), answer(source, how));
+    if !claim(waiter.pid, waiter.id) {
+        return discard(waiter);
     }
+    let result = match waiter.op {
+        Op::Ready { .. } => answer(source, how),
+        #[cfg(windows)]
+        Op::Stream(op) => stream::conclude(op, how),
+    };
+    publish(waiter.pid, result);
 }
 
-/// The waiter's process, once the waiter is gone: a stream operation it held
-/// has given its prefix back to the front of its socket's queue before the
-/// process is answered and can read again.
-fn release(waiter: Waiter) -> ProcessId {
-    waiter.pid
+/// Drops a waiter whose outcome someone else took: its process exited, or
+/// its socket was closed and the closer answered it.
+fn discard(waiter: Waiter) {
+    match waiter.op {
+        Op::Ready { .. } => {}
+        #[cfg(windows)]
+        Op::Stream(op) => stream::abandon(op),
+    }
 }
 
 fn publish(pid: ProcessId, result: IoResult) {
@@ -426,12 +435,19 @@ fn run(wake_socket: sys::WakeRx, rx: Receiver<Command>, poll: PollFn, held: Arc<
                 }
             }
         }
+        let mut gone = Vec::new();
         {
             let parked = PARKED.lock();
             for waiters in watches.values_mut() {
-                waiters.retain(|w| parked.get(&w.pid).is_some_and(|(id, _)| *id == w.id));
+                let (live, taken): (Vec<_>, Vec<_>) = std::mem::take(waiters).into_iter()
+                    .partition(|w| parked.get(&w.pid).is_some_and(|(id, _)| *id == w.id));
+                *waiters = live;
+                gone.extend(taken);
             }
         }
+        // After the lock is released: giving a receive's prefix back takes
+        // its socket's lock, and every park and exit waits on this one.
+        gone.into_iter().for_each(discard);
 
         let mut probes: Vec<(Source, Probe)> = Vec::new();
         for (source, waiters) in &mut watches {
@@ -1560,15 +1576,18 @@ mod tests {
     // A process whose standard streams are closed would give the lowest free
     // descriptors to the wake pipe. The child closes them, as an embedding
     // might have, and reports whether either end landed in a standard slot.
+    // Its success code is not 0, which is what the test binary exits with
+    // when the filter names no test.
     #[cfg(unix)]
     #[test]
     fn the_wake_pipe_stays_out_of_the_standard_descriptor_slots() {
+        const OUT_OF_THE_SLOTS: i32 = 42;
         if std::env::var_os("NERA_WAKE_STD_PROBE").is_some() {
             for fd in 0..3 {
                 unsafe { libc::close(fd) };
             }
             let code = match sys::wake_pair() {
-                Ok((tx, rx)) if tx.raw_fd() > 2 && rx.raw_fd() > 2 => 0,
+                Ok((tx, rx)) if tx.raw_fd() > 2 && rx.raw_fd() > 2 => OUT_OF_THE_SLOTS,
                 Ok(_) => 17,
                 Err(_) => 18,
             };
@@ -1579,7 +1598,7 @@ mod tests {
             .env("NERA_WAKE_STD_PROBE", "1")
             .status()
             .unwrap();
-        assert_eq!(status.code(), Some(0), "a wake pipe end was placed in a standard slot (17) or setup failed (18)");
+        assert_eq!(status.code(), Some(OUT_OF_THE_SLOTS), "a wake pipe end was placed in a standard slot (17), setup failed (18) or the probe did not run");
     }
 
     // Startup-state contract of the one-use pipe, on a private instance so

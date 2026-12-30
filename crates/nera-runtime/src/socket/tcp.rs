@@ -266,6 +266,16 @@ pub(crate) fn timed_out(handle: SocketHandle, bytes: &[u8]) -> IoResult {
     IoResult::Timeout
 }
 
+/// What a parked receive leaves when its process exits before taking its
+/// result: a line's bytes lead the socket's next receive, and the bytes any
+/// other receive read are dropped. The Unix reactor and the Windows readiness
+/// thread end abandoned receives alike.
+pub(crate) fn abandon_receive(handle: SocketHandle, kind: ReceiveKind, bytes: &[u8]) {
+    if kind == ReceiveKind::Line {
+        restore_recv_buffer(handle, bytes);
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum WritePath {
     #[cfg(mio_supported)]
