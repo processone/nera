@@ -7,8 +7,9 @@ unit test next to it (test_changes.py) feeds them real changed-file lists.
     changes.py --event pull_request < changed-files.txt
     changes.py --event push          # no file list needed
 
-Output: one `name=true|false` line per job, written to $GITHUB_OUTPUT when set
-and to stdout otherwise.
+Output: one `name=true|false` line per job, then `build_matrix=` and
+`e2e_matrix=` lines whose JSON is the strategy matrix of the build and
+end-to-end jobs. Written to $GITHUB_OUTPUT when set, and always to stdout.
 
 Rules, first match wins:
   * Documentation and sample trees start no job, nor do the release target
@@ -18,6 +19,9 @@ Rules, first match wins:
     verify.sh and no CI job runs it, so a change there starts no job.
   * Runtime crate, workspace Cargo.toml, lock and toolchain changes start the
     compiler jobs, as every crate change does.
+  * A rule names the end-to-end job as `e2e`, which is every shard, or names
+    single shards (`shard("linux", 1)`) for a file that only those parts run.
+    The build job then builds only the systems whose compiler a started job fetches.
   * A file that no rule names starts every job, so a new kind of file is
     never silently skipped.
   * The OTP coverage tool (scripts/otp_coverage.py, scripts/otp-coverage/,
@@ -27,11 +31,12 @@ Rules, first match wins:
   * The branch check workflow (.github/workflows/branch-check.yml) starts the
     `rust`, `windows` and `coverage` jobs it runs itself, not every job.
   * The SSL drivers (scripts/test-ssl-client.py, scripts/test-ssl-interop.py,
-    scripts/test-ssl-server.py) start `build` and `e2e`, the job whose Linux part 1 runs them.
+    scripts/test-ssl-server.py) start the Linux build and Linux end-to-end part 1, which runs them.
   * Pushes to main and manual starts run every job (see `--event`).
 """
 import argparse
 import fnmatch
+import json
 import os
 import posixpath
 import sys
@@ -53,8 +58,34 @@ JOBS = (
 
 ALL = frozenset(JOBS)
 NONE = frozenset()
+
+# The systems the build and end-to-end jobs run on: slug, runner, display name.
+# ci.yml reads these two jobs' matrices from the change map, so a runner change
+# goes here as well.
+SYSTEMS = (
+    ("linux", "ubuntu-26.04", "Linux x86_64"),
+    ("macos", "macos-latest", "macOS arm64"),
+)
+# ci.yml runs end-to-end part K as `nera test --shard K/3`.
+E2E_PARTS = (1, 2, 3)
+
+
+def shard(slug: str, part: int) -> str:
+    """The name a rule uses to start one end-to-end shard."""
+    return f"e2e:{slug}:{part}"
+
+
+E2E_SHARDS = tuple(shard(slug, part) for slug, _, _ in SYSTEMS for part in E2E_PARTS)
+# Systems whose compiler each job other than end-to-end fetches. Cowlib, Thoas
+# and Poolboy also run in Integration (macOS arm64); Cross-compile runs on both.
+BUILD_FETCHES = {
+    "cowlib": ("linux", "macos"),
+    "thoas": ("linux", "macos"),
+    "poolboy": ("linux", "macos"),
+    "cross": ("linux", "macos"),
+}
 # Jobs that run the compiler built by the shared build job.
-COMPILER_JOBS = frozenset({"e2e", "cowlib", "thoas", "poolboy", "cross"})
+COMPILER_JOBS = frozenset({"e2e"}) | frozenset(BUILD_FETCHES)
 
 RUST = frozenset({"rust"})
 WINDOWS = frozenset({"windows"})
@@ -65,8 +96,9 @@ PACKAGING = frozenset({"vscode", "jetbrains", "packaging"})
 COVERAGE = frozenset({"coverage"})
 # The branch check workflow runs the Linux Rust checks, the Windows smoke job and the coverage job.
 BRANCH_CHECK = RUST | WINDOWS | COVERAGE
-# The SSL drivers run in the Linux e2e part 1 steps, which the e2e job runs.
-SSL_DRIVER = frozenset({"build", "e2e"})
+# Drivers that ci.yml runs only in end-to-end part 1: on each system, or on Linux alone.
+PART_1 = frozenset({"build", shard("linux", 1), shard("macos", 1)})
+LINUX_PART_1 = frozenset({"build", shard("linux", 1)})
 
 DOC_PREFIXES = ("docs/", "benchmarks/", "examples/", "demo/", "editors/emacs-nera/")
 
@@ -105,8 +137,11 @@ EXACT_RULES = {
     "scripts/test-windows-smoke.py": WINDOWS,
     "scripts/windows-tcp-fixtures.txt": WINDOWS,
     ".github/workflows/windows-smoke.yml": WINDOWS,
-    "scripts/test-test-storage.py": frozenset({"build", "e2e"}),
-    "scripts/test-app-specs.py": frozenset({"build", "e2e"}),
+    "scripts/test-test-storage.py": PART_1,
+    "scripts/test-app-specs.py": PART_1,
+    "scripts/test-ssl-client.py": LINUX_PART_1,
+    "scripts/test-ssl-server.py": LINUX_PART_1,
+    "scripts/test-ssl-interop.py": LINUX_PART_1,
     ".github/workflows/release.yml": PACKAGING,
     # Release milestone: runs from main on its own; the target file is its input.
     ".github/workflows/release-milestone.yml": NONE,
@@ -117,9 +152,6 @@ EXACT_RULES = {
     # Line endings that tests read; every job checks out with it applied.
     ".gitattributes": ALL,
     ".github/workflows/branch-check.yml": BRANCH_CHECK,
-    "scripts/test-ssl-client.py": SSL_DRIVER,
-    "scripts/test-ssl-interop.py": SSL_DRIVER,
-    "scripts/test-ssl-server.py": SSL_DRIVER,
 }
 
 
@@ -150,20 +182,51 @@ def jobs_for(path: str) -> frozenset:
     return ALL
 
 
+def selection(files, event: str = "pull_request") -> frozenset:
+    """Jobs and end-to-end shards a changed-file list starts for the event."""
+    if event != "pull_request":
+        return ALL | frozenset(E2E_SHARDS)
+    selected = set()
+    for path in files:
+        selected |= jobs_for(path)
+        if path.endswith(".erl"):
+            selected |= WINDOWS
+    if "e2e" in selected:
+        selected.update(E2E_SHARDS)
+    if selected.intersection(E2E_SHARDS):
+        selected.add("e2e")
+    # The build job runs for the systems whose compiler a started job fetches,
+    # so a rule's own `build` adds nothing without such a job.
+    selected.discard("build")
+    if build_systems(selected):
+        selected.add("build")
+    return frozenset(selected)
+
+
+def build_systems(selected) -> frozenset:
+    """Slugs of the systems whose compiler the selected jobs fetch."""
+    wanted = {slug for job in selected for slug in BUILD_FETCHES.get(job, ())}
+    wanted |= {slug for slug, _, _ in SYSTEMS for part in E2E_PARTS
+               if shard(slug, part) in selected}
+    return frozenset(wanted)
+
+
 def plan(files, event: str = "pull_request") -> dict:
     """Return {job: bool} for a changed-file list and the triggering event."""
-    if event != "pull_request":
-        selected = set(ALL)
-    else:
-        selected = set()
-        for path in files:
-            selected |= jobs_for(path)
-            if path.endswith(".erl"):
-                selected |= WINDOWS
-        # Everything that runs the compiler needs it built first.
-        if selected & COMPILER_JOBS:
-            selected.add("build")
+    selected = selection(files, event)
     return {job: job in selected for job in JOBS}
+
+
+def matrices(files, event: str = "pull_request") -> dict:
+    """Return the build and e2e strategy matrices ci.yml expands."""
+    selected = selection(files, event)
+    built = build_systems(selected)
+    build = [{"slug": slug, "os": runner, "name": name}
+             for slug, runner, name in SYSTEMS if slug in built]
+    e2e = [{"slug": slug, "os": runner, "name": name, "part": part}
+           for slug, runner, name in SYSTEMS for part in E2E_PARTS
+           if shard(slug, part) in selected]
+    return {"build_matrix": {"include": build}, "e2e_matrix": {"include": e2e}}
 
 
 def main(argv=None) -> int:
@@ -179,6 +242,8 @@ def main(argv=None) -> int:
             files = ["<unknown>"]
     result = plan(files, args.event)
     lines = [f"{job}={'true' if on else 'false'}" for job, on in result.items()]
+    lines += [f"{name}={json.dumps(matrix, separators=(',', ':'))}"
+              for name, matrix in matrices(files, args.event).items()]
     out = os.environ.get("GITHUB_OUTPUT")
     if out:
         with open(out, "a", encoding="utf-8") as handle:

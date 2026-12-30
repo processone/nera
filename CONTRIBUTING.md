@@ -236,9 +236,11 @@ pull request changes need them:
    holds the rules mapping files to jobs. `scripts/ci/test_changes.py` tests
    them against real changed-file lists.
 2. **Build compiler** builds `target/release/nera` and the runtime once per
-   system and shares them with the test jobs as one artifact.
+   system and shares them with the test jobs as one artifact. It runs only on
+   the systems whose compiler a started job fetches.
 3. **Rust checks** (clippy, `cargo test`), **End-to-end** (three parts per
-   system, `nera test --shard K/3`, each with `-j 1`), **Cowlib**, **Thoas**,
+   system, `nera test --shard K/3`, each with `-j 1`; the change map can start
+   single parts), **Cowlib**, **Thoas**,
    **Poolboy**, **Integration (macOS)** and **Cross-compile**
    use that compiler. Cross-compile also inspects Windows COFF objects on macOS.
    **Windows native smoke** runs Clippy and the full locked Rust workspace suite
@@ -268,7 +270,11 @@ Poolboy, macOS and packaging jobs still run on the batch pull request.
 
 Documentation, examples and benchmarks start no job beyond the change map and
 CI result, except that every tracked `.erl` file selects Windows because the
-Rust suite formats those files. A file that no rule names, and any change to
+Rust suite formats those files. A rule can name single end-to-end parts where
+only those run a file: the SSL drivers start Linux part 1 and the Linux build,
+and the native test storage and application spec drivers start part 1 on each
+system. The build and end-to-end jobs take their matrices, runners included,
+from the change map. A file that no rule names, and any change to
 `ci.yml`, the change map or its tests, starts every job; so does every push to
 `main` and every manual start. The release target file and the **Release milestone** workflow
 are the exception: they start nothing. When you add a new kind of file or job, add its rule to

@@ -42,6 +42,8 @@ jobs:
       jetbrains: ${{ steps.map.outputs.jetbrains }}
       packaging: ${{ steps.map.outputs.packaging }}
       coverage: ${{ steps.map.outputs.coverage }}
+      build_matrix: ${{ steps.map.outputs.build_matrix }}
+      e2e_matrix: ${{ steps.map.outputs.e2e_matrix }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -172,14 +174,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: Linux x86_64
-            os: ubuntu-26.04
-            slug: linux
-          - name: macOS arm64
-            os: macos-latest
-            slug: macos
+      # Only the systems whose compiler a started job fetches (both on main);
+      # scripts/ci/changes.py holds their runners and names.
+      matrix: ${{ fromJSON(needs.changes.outputs.build_matrix) }}
 
     steps:
       - uses: actions/checkout@v7
@@ -233,16 +230,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-26.04, macos-latest]
-        part: [1, 2, 3]
-        include:
-          - os: ubuntu-26.04
-            name: Linux x86_64
-            slug: linux
-          - os: macos-latest
-            name: macOS arm64
-            slug: macos
+      # Only the shards the change needs (all six on main), each with slug, os,
+      # name and part; scripts/ci/changes.py routes files to shards.
+      matrix: ${{ fromJSON(needs.changes.outputs.e2e_matrix) }}
     steps:
       - uses: actions/checkout@v7
 
