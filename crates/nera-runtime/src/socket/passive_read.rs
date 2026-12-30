@@ -1039,6 +1039,21 @@ mod tests {
         super::super::get_entry(handle).unwrap()
     }
 
+    /// The error the socket holds, taken: a read that took a reset's record
+    /// leaves none.
+    fn left_error(entry: &SocketEntry) -> Option<std::io::ErrorKind> {
+        match &entry.socket {
+            super::super::Socket::Stream(stream) => stream.take_error().unwrap().map(|error| error.kind()),
+            super::super::Socket::Listener(_) => None,
+        }
+    }
+
+    /// How the kernel records a peer's reset that reaches a socket which has
+    /// read the peer's end and not yet closed: Linux's `tcp_reset` records a
+    /// reset in CLOSE_WAIT as EPIPE, where BSD and macOS record ECONNRESET.
+    const RESET_AFTER_THE_END: std::io::ErrorKind =
+        if cfg!(target_os = "linux") { std::io::ErrorKind::BrokenPipe } else { std::io::ErrorKind::ConnectionReset };
+
     fn read_now(handle: SocketHandle, receive: &mut Receive) -> Progress {
         read(handle, &entry(handle), receive)
     }
@@ -1598,8 +1613,8 @@ mod tests {
             );
             assert!(super::super::get_entry(socket).is_none(), "the end closed the socket");
             assert_eq!(
-                super::super::pending_peer_reset(&entry).map(|error| error.kind()),
-                Some(std::io::ErrorKind::ConnectionReset),
+                left_error(&entry),
+                Some(RESET_AFTER_THE_END),
                 "kind {index}: the reset reached the socket and was left unread"
             );
         }
@@ -1618,11 +1633,6 @@ mod tests {
         ) {
             return;
         }
-        let reset_left = |entry: &SocketEntry| {
-            super::super::pending_peer_reset(entry).map(|error| error.kind())
-                == Some(std::io::ErrorKind::ConnectionReset)
-        };
-
         let deadline = Instant::now() + Duration::from_secs(3600);
 
         let (socket, peer) = connected();
@@ -1632,15 +1642,17 @@ mod tests {
         queue(socket, &other, &mut other_otp, ReceiveKind::Available, Some(deadline));
         peer.shutdown(std::net::Shutdown::Write).unwrap();
         settle();
-        assert!(matches!(first_read(socket, ReceiveKind::Available).0, Some(IoResult::Closed)));
-        reset_by_peer(peer);
+        // The call's read met the end; the peer's reset comes before the end
+        // closes the socket.
+        let answer = first_read_pausing_at_the_end(socket, ReceiveKind::Available, || reset_by_peer(peer));
+        assert!(matches!(answer, Some(IoResult::Closed)));
         set_clock(Some(deadline));
         drop(reading);
         set_clock(None);
         assert!(matches!(pick(&other, &mut other_otp), Some(IoResult::Closed)), "after the call's turn");
         assert!(other_otp.parked_recv.is_none());
         assert!(entry.opts.lock().receive.is_none());
-        assert!(reset_left(&entry), "after the call's turn, the reset was left unread");
+        assert_eq!(left_error(&entry), Some(RESET_AFTER_THE_END), "after the call's turn, the reset was left unread");
 
         let (socket, peer) = connected();
         let entry = super::super::get_entry(socket).unwrap();
@@ -1666,7 +1678,7 @@ mod tests {
         assert!(matches!(pick(&other, &mut other_otp), Some(IoResult::Closed)), "after a worker's turn");
         assert!(other_otp.parked_recv.is_none());
         assert!(entry.opts.lock().receive.is_none());
-        assert!(reset_left(&entry), "after a worker's turn, the reset was left unread");
+        assert_eq!(left_error(&entry), Some(RESET_AFTER_THE_END), "after a worker's turn, the reset was left unread");
     }
 
     // Goal: the owner's close during a turn that does not finish answers the
@@ -1885,6 +1897,23 @@ mod tests {
         let mut bytes = Vec::new();
         let result = super::super::try_receive(handle, kind, &mut bytes, None, false, ReadPath::Inline);
         (result, bytes)
+    }
+
+    /// A call's own read, the one `try_receive` makes, that runs `at_end`
+    /// once its source read meets the peer's end and before the end closes
+    /// the socket: `try_receive` has no point between the two.
+    fn first_read_pausing_at_the_end(handle: SocketHandle, kind: ReceiveKind, at_end: impl FnOnce()) -> Option<IoResult> {
+        let mut at_end = Some(at_end);
+        let mut bytes = Vec::new();
+        super::super::tcp::receive(handle, kind, &mut bytes, None, false, ReadPath::Inline, |chunk, packet| {
+            let read = super::super::recv_into_with_packet(handle, chunk, packet);
+            if matches!(read, Ok(0)) {
+                if let Some(at_end) = at_end.take() {
+                    at_end()
+                }
+            }
+            read
+        })
     }
 
     /// Claim the slot for a call that reads now.
