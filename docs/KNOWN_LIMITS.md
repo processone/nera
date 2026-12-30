@@ -274,9 +274,9 @@ platform and scope.
   On Mio, a local close completes parked exact receives and backpressured sends
   with `{error, closed}` even if the peer stays open. On Windows, waiting
   passive accepts and receives, sends and connects park on the readiness
-  thread `gen_udp` uses, which scans every waiting socket on each turn; a
-  connect to a name looks the name up on a bounded blocking I/O pool first,
-  and active sockets use a reader thread each. In
+  thread `gen_udp` uses, which scans every waiting socket on each turn and
+  reads active sockets the same way; a connect to a name looks the name up
+  on a bounded blocking I/O pool first. In
   `{packet, line}` mode a passive `gen_tcp:recv/2,3` with length zero returns
   one complete line.
   A positive length still requests that many bytes; BEAM rejects it with

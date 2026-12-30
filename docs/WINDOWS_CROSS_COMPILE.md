@@ -107,10 +107,10 @@ thread scans every waiting socket on each turn. A connect to a name first
 looks the name up on a worker of a blocking I/O pool of at most four. Before
 Windows 10 version 2004, `WSAPoll` does not report a connect that failed, so
 the thread looks at waiting connects at least every 250 ms and answers such a
-refusal up to that much late. Active sockets use a socket reader thread each
-instead of Nera's Unix `mio` reactor. The functional assertions in
-`tcp_reactor` and `tcp_reactor_stress` also run on Windows; their names do not
-imply Windows reactor coverage or scalability.
+refusal up to that much late. Active sockets are read on that thread too,
+with no thread of their own, instead of Nera's Unix `mio` reactor. The
+functional assertions in `tcp_reactor` and `tcp_reactor_stress` also run on
+Windows; their names do not imply Windows reactor coverage or scalability.
 
 Nera's timer thread fires `receive ... after`, `erlang:send_after/3` and
 `erlang:start_timer/3`. On Windows 10 1803 and later it waits for the next

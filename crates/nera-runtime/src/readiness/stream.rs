@@ -1,15 +1,17 @@
 //! Windows TCP operations on the readiness thread: passive receives, accepts,
-//! sends and connects that could not finish when their process started them.
-//! Each socket's operations run in the order they parked, the reading ones
-//! (receives and accepts) apart from the writing ones (sends), and only the
-//! first of each runs, so bytes and connections go out in order. The thread
-//! runs the steps the Unix reactor runs, with the socket's Winsock calls, when
-//! the socket's descriptor is ready.
+//! sends and connects that could not finish when their process started them,
+//! and the reads of active sockets. Each socket's operations run in the order
+//! they parked, the reading ones (receives and accepts) apart from the writing
+//! ones (sends), and only the first of each runs, so bytes and connections go
+//! out in order; an active socket is read only while no passive receive holds
+//! it. The thread runs the steps the Unix reactor and its workers run, with
+//! the socket's Winsock calls, when the socket's descriptor is ready.
 
 use super::{claim, publish, End, Op, Probe, Source, Waiter, Watched};
 use crate::process::{IoResult, ProcessId};
-use crate::socket::windows::{ParkedConnect, ParkedReceive, ParkedSend};
+use crate::socket::windows::{Deliver, Look, ParkedConnect, ParkedReceive, ParkedSend, Turn};
 use crate::socket::{self, SocketHandle};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
@@ -61,6 +63,14 @@ pub(crate) fn connect(pid: ProcessId, parked: ParkedConnect, deadline: Option<In
 fn park(source: Source, pid: ProcessId, op: StreamOp, deadline: Option<Instant>) -> Result<(), IoResult> {
     let channel = super::channel().map_err(|()| failed())?;
     super::park(channel, source, pid, Op::Stream(op), deadline).map_err(|()| failed())
+}
+
+/// Has the thread read active socket `handle` for its owner, through
+/// `deliver`, until the socket leaves active mode or closes. `Err` means the
+/// thread could not be told.
+pub(crate) fn watch_active(handle: SocketHandle, deliver: Deliver) -> Result<(), ()> {
+    let channel = super::channel()?;
+    super::notify(channel, super::Command::Active(Active { handle, deliver, again: false }))
 }
 
 /// Answers the operations parked on a TCP socket that was closed.
@@ -208,6 +218,73 @@ fn finish(waiter: Waiter, result: IoResult) {
             crate::socket::tcp::abandon_receive(parked.handle(), parked.kind(), &bytes);
         }
         _ => {}
+    }
+}
+
+/// An active socket the thread reads for its owner.
+pub(super) struct Active {
+    handle: SocketHandle,
+    deliver: Deliver,
+    /// The last turn stopped at the read step's bound.
+    again: bool,
+}
+
+impl Active {
+    /// Ends the socket's active reads with `error`.
+    pub(super) fn fail(self, error: &std::io::Error) {
+        socket::windows::active_fail(self.handle, &self.deliver, error);
+    }
+}
+
+/// The active sockets the thread reads, by socket. Their probes follow the
+/// waits' in a turn's poll.
+#[derive(Default)]
+pub(super) struct Actives(HashMap<SocketHandle, Active>);
+
+impl Actives {
+    pub(super) fn insert(&mut self, active: Active) {
+        self.0.insert(active.handle, active);
+    }
+
+    /// Adds the probe of every active socket to read this turn, and lets go
+    /// of those that closed or left active mode.
+    pub(super) fn probe(&mut self, probes: &mut Vec<(Source, Probe)>) {
+        self.0.retain(|handle, active| match socket::windows::active_look(*handle) {
+            Look::Ended => false,
+            Look::Held => true,
+            Look::Poll { entry, now } => {
+                let socket = Watched::Tcp(entry);
+                let now = now || active.again;
+                let probe = Probe { socket, want_read: true, want_write: false, can_read: false, can_write: false, now, recheck: false };
+                probes.push((Source::Tcp(*handle), probe));
+                true
+            }
+        });
+    }
+
+    /// Reads the active sockets whose probes, the ones `probe` added, found
+    /// something to read.
+    pub(super) fn serve(&mut self, probes: &[(Source, Probe)]) {
+        for (source, probe) in probes {
+            let Source::Tcp(handle) = source else { continue };
+            if !(probe.can_read || probe.now) {
+                continue;
+            }
+            let Some(active) = self.0.get_mut(handle) else { continue };
+            match socket::windows::active_turn(*handle, &active.deliver) {
+                Turn::Ended => {
+                    self.0.remove(handle);
+                }
+                turn => active.again = matches!(turn, Turn::Again),
+            }
+        }
+    }
+
+    /// Ends every active socket's reads with `error`.
+    pub(super) fn fail_all(&mut self, error: &std::io::Error) {
+        for (_, active) in self.0.drain() {
+            active.fail(error);
+        }
     }
 }
 
