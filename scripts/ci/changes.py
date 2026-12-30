@@ -14,6 +14,8 @@ Rules, first match wins:
   * Documentation and sample trees start no job, nor do the release target
     file and its workflow. Every tracked .erl change also starts Windows,
     because its Rust formatter tests read every tracked .erl file.
+  * The Cowboy comparison (tests/integration/cowboy/) is run by hand with
+    verify.sh and no CI job runs it, so a change there starts no job.
   * Runtime crate, workspace Cargo.toml, lock and toolchain changes start the
     compiler jobs, as every crate change does.
   * A file that no rule names starts every job, so a new kind of file is
@@ -80,6 +82,9 @@ PREFIX_RULES = (
     ("tests/integration/thoas/", frozenset({"build", "thoas"})),
     ("tests/integration/poolboy/", frozenset({"build", "poolboy"})),
     ("tests/integration/windows/", WINDOWS),
+    # Run by hand with verify.sh, not by any CI job; its .erl sources still
+    # start Windows through the rule in `plan`.
+    ("tests/integration/cowboy/", NONE),
     ("editors/vscode-nera/", frozenset({"vscode"})),
     ("editors/jetbrains-nera/", frozenset({"jetbrains"})),
 )
