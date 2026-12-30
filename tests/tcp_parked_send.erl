@@ -63,6 +63,8 @@ send_deadline_beside_receive(Socket, Peer) ->
     ok = moved(Peer, Writer, Record),
     Reader = start(fun () -> gen_tcp:recv(Socket, 4, 10000) end),
     ok = await_parked(Reader),
+    %% Both calls are outstanding now, so the timeout is the send's alone.
+    {writer, waiting} = {writer, result(Writer, 0)},
     {writer, {error, timeout}} = {writer, result(Writer)},
     {reader, waiting} = {reader, result(Reader, 200)},
     ok = gen_tcp:send(Peer, <<"late">>),

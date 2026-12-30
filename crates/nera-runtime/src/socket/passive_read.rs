@@ -630,6 +630,11 @@ fn end_or_error(handle: SocketHandle) -> std::io::Result<usize> {
 /// the receive that holds the slot may ask: reading the reset clears it.
 pub(crate) fn closed_or_reset(handle: SocketHandle, entry: &SocketEntry, result: IoResult) -> IoResult {
     match result {
+        // The end of stream behind the queued bytes is the reset a send beside
+        // the receive consumed, the answer the receive alone would have read.
+        IoResult::Closed if entry.reset_taken.swap(false, std::sync::atomic::Ordering::AcqRel) => {
+            IoResult::Err(ErrorKind::ConnectionReset.into())
+        }
         IoResult::Closed if super::get_entry(handle).is_none() => {
             super::pending_peer_reset(entry).map_or(IoResult::Closed, IoResult::Err)
         }
@@ -677,9 +682,10 @@ pub(crate) fn resume(
                 receive
             }
             // A newer receive took the slot, with this prefix, or took this
-            // call's place in the wait for it, or a parked send took the
-            // readiness wait. A signalled receive has no wait left at the
-            // reactor, so nothing else answers it.
+            // call's place in the wait for it. A parked send leaves the
+            // receive's wait beside its own, so it never ends one. A
+            // signalled receive has no wait left at the reactor, so nothing
+            // else answers it.
             other => {
                 opts.receive = other;
                 drop(opts);
@@ -1541,6 +1547,31 @@ mod tests {
         super::super::remove(socket);
         assert!(matches!(closed_or_reset(socket, &entry, IoResult::Closed),
             IoResult::Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset));
+    }
+
+    // Goal: a reset that a send beside the receive consumed is the receive's
+    // answer once the bytes queued before it are read, and only once.
+    #[test]
+    fn a_reset_a_send_consumed_is_answered_after_the_queued_bytes() {
+        use std::io::Write;
+        let Some((socket, mut peer)) = pair(
+            "socket::passive_read::tests::a_reset_a_send_consumed_is_answered_after_the_queued_bytes",
+        ) else {
+            return;
+        };
+        let entry = entry(socket);
+        peer.write_all(b"ab").unwrap();
+        drop(peer);
+        entry.reset_taken.store(true, Ordering::SeqCst);
+        let mut parked = receive(ReceiveKind::Available, b"", None);
+        assert!(matches!(read(socket, &entry, &mut parked),
+            Progress::Done(IoResult::OkBytes(bytes)) if bytes == b"ab"));
+        let mut parked = receive(ReceiveKind::Available, b"", None);
+        assert!(matches!(read(socket, &entry, &mut parked),
+            Progress::Done(IoResult::Err(e)) if e.kind() == std::io::ErrorKind::ConnectionReset));
+        let mut parked = receive(ReceiveKind::Available, b"", None);
+        assert!(matches!(read(socket, &entry, &mut parked), Progress::Done(IoResult::Closed)),
+            "the reset is answered once");
     }
 
     #[test]

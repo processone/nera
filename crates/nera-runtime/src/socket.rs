@@ -157,6 +157,12 @@ pub struct SocketEntry {
     /// Traffic counters behind `inet:getstat`. Relaxed: they are read for
     /// reporting only and order nothing.
     pub stats: SocketStats,
+    /// A peer reset the reactor's send consumed while a receive waited beside
+    /// it: a write clears the kernel's pending error, so the receive would
+    /// read an end of stream. The receive answers the reset once its queued
+    /// bytes are read. See `passive_read::closed_or_reset`.
+    #[cfg(mio_supported)]
+    pub(crate) reset_taken: std::sync::atomic::AtomicBool,
     // Serializes Winsock reads across the active and passive paths, including
     // handing any bytes won by a cancelled read back to the next reader.
     #[cfg(windows)]
@@ -220,6 +226,8 @@ impl SocketEntry {
             socket,
             opts: Mutex::new(SocketOpts { packet, ..SocketOpts::default() }),
             stats: SocketStats::default(),
+            #[cfg(mio_supported)]
+            reset_taken: std::sync::atomic::AtomicBool::new(false),
             #[cfg(windows)]
             windows_read: Mutex::new(()),
             #[cfg(windows)]

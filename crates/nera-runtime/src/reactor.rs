@@ -16,7 +16,7 @@
 //! files do not support readiness polling on any OS.
 
 use crate::socket::ActiveMode;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 mod accept_waiters;
 use accept_waiters::AcceptWaiters;
@@ -371,13 +371,43 @@ struct IoReactor {
 
 /// The operations waiting on a descriptor while a send is parked there. The
 /// descriptor keeps one registration, the first send's, which `handle_to_token`
-/// names; it listens for reads too while a receive waits beside the sends or a
-/// count is armed. A write edge goes to the first send and a read edge to the
-/// receive, so neither takes the other's wait. A newer send waits behind the
-/// first, unregistered, and the peer gets their bytes in the order they parked.
+/// names; it listens for reads too while a receive waits beside the sends or
+/// the socket's reads are armed. A write edge goes to the first send and a
+/// read edge to the receive, so neither takes the other's wait. A newer send
+/// waits behind the first, unregistered, and the sends still queued are
+/// served in the order they parked: this orders the remainders the reactor
+/// writes, not the inline write each call makes before it parks.
 struct Sends {
-    queue: std::collections::VecDeque<Token>,
+    /// Parked sends by arrival; `order` finds one directly, so a timeout or a
+    /// cancellation in a burst costs a lookup, not a scan of the queue.
+    queue: BTreeMap<u64, Token>,
+    order: HashMap<Token, u64>,
+    next: u64,
     receive: Option<Token>,
+}
+
+impl Sends {
+    fn new(first: Token, receive: Option<Token>) -> Self {
+        let mut sends = Sends { queue: BTreeMap::new(), order: HashMap::new(), next: 0, receive };
+        sends.push(first);
+        sends
+    }
+
+    fn push(&mut self, token: Token) {
+        self.queue.insert(self.next, token);
+        self.order.insert(token, self.next);
+        self.next += 1;
+    }
+
+    fn first(&self) -> Option<Token> {
+        self.queue.values().next().copied()
+    }
+
+    fn remove(&mut self, token: Token) {
+        if let Some(sequence) = self.order.remove(&token) {
+            self.queue.remove(&sequence);
+        }
+    }
 }
 
 /// What a receive leaves when a newer operation takes its wait on the
@@ -410,6 +440,12 @@ impl Replaced {
             PendingOp::Send { .. } | PendingOp::Accept { .. } => Replaced::default(),
         }
     }
+}
+
+/// Whether the socket's active reads, the count's or the `once` and `true`
+/// modes', must be heard on the registration a parked send holds.
+fn reads_wanted(handle: crate::socket::SocketHandle) -> bool {
+    crate::socket::with_entry_opts(handle, |opts| opts.active != ActiveMode::Passive).unwrap_or(false)
 }
 
 /// One timer per socket, for the call waiting for its slot, as
@@ -586,7 +622,9 @@ impl IoReactor {
             .filter(|(_, op)| op.deadline().is_some_and(|deadline| deadline <= now))
             .map(|(token, _)| *token).collect();
         for token in expired {
-            let op = self.pending.remove(&token).expect("expired wait");
+            // An earlier expiry in this pass may have answered it with a
+            // failed handoff.
+            let Some(op) = self.pending.remove(&token) else { continue };
             PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
             let pid = op.pid();
             let handle = op.socket_handle();
@@ -708,11 +746,11 @@ impl IoReactor {
             self.register_beside_sends(token, op);
             return;
         }
-        // A send parked on a counting socket keeps its counted reads: the one
-        // registration the descriptor has listens for both, and a read event
-        // is passed on to the count's own registration.
-        let counted_send = matches!(op, PendingOp::Send { .. })
-            && crate::socket::with_entry_opts(handle, |opts| opts.active == ActiveMode::Counted).unwrap_or(false);
+        // A send parked on a socket whose reads are armed keeps them, the
+        // count's or the `once` and `true` modes': the one registration the
+        // descriptor has listens for both, and a read event is passed on to
+        // the active registration.
+        let counted_send = matches!(op, PendingOp::Send { .. }) && reads_wanted(handle);
         // A send that parks while a receive waits leaves the receive its wait,
         // as on OTP: the receive waits beside it, on its registration.
         let receive_beside = matches!(op, PendingOp::Send { .. })
@@ -780,7 +818,7 @@ impl IoReactor {
         }
         let notify = matches!(op, PendingOp::RecvNotify { .. });
         if matches!(op, PendingOp::Send { .. }) {
-            self.sends.insert(handle, Sends { queue: std::collections::VecDeque::from([token]), receive });
+            self.sends.insert(handle, Sends::new(token, receive));
         }
         self.pending.insert(token, op);
         PENDING_COUNT.fetch_add(1, Ordering::Relaxed);
@@ -790,8 +828,8 @@ impl IoReactor {
     }
 
     /// Register `op` on a descriptor where a send is parked. A newer send
-    /// waits behind the sends there, so the peer gets each send's bytes
-    /// whole and in the order the sends parked. A receive waits beside them:
+    /// waits behind the sends there, and the remainders still waiting are
+    /// written in the order the sends parked. A receive waits beside them:
     /// the first send's registration listens for reads too, and the receive
     /// takes the place of a receive waiting there as it would without a send.
     fn register_beside_sends(&mut self, token: Token, op: PendingOp) {
@@ -804,12 +842,12 @@ impl IoReactor {
         };
         let sends = self.sends.get_mut(&handle).expect("a send parked on the descriptor");
         if matches!(op, PendingOp::Send { .. }) {
-            sends.queue.push_back(token);
+            sends.push(token);
             self.pending.insert(token, op);
             PENDING_COUNT.fetch_add(1, Ordering::Relaxed);
             return;
         }
-        let first = sends.queue[0];
+        let first = sends.first().expect("a send parked on the descriptor");
         let older = sends.receive.replace(token);
         let interest = Interest::READABLE | Interest::WRITABLE;
         if let Err(e) = self.poll.registry().reregister(&mut SourceFd(&fd), first, interest) {
@@ -848,8 +886,8 @@ impl IoReactor {
             // operation. It must see the operation parked, so this follows
             // the insert.
             self.resume_active(handle);
-            // Its worker answers it; the descriptor's registration is the
-            // newer operation's now.
+            // Its worker answers it. A newer receive took its wait on the
+            // registration; a parked send never ends a receive's wait.
             self.wake_parked(process);
         }
         // The answer also drops the process's hold on the socket, which a
@@ -879,7 +917,9 @@ impl IoReactor {
     /// `token`'s operation on `handle` left `pending`. The descriptor's
     /// registration goes with it, unless operations still wait there: then
     /// the first send left holds it, or the receive once no send is left. A
-    /// send behind the first never held it.
+    /// send behind the first never held it. The holder is published only once
+    /// its registration is in the kernel; if that fails, the waits that
+    /// survive are answered with the error, as at their own registration.
     fn leave(&mut self, handle: crate::socket::SocketHandle, token: Token) {
         let Some(sends) = self.sends.get_mut(&handle) else {
             self.deregister_fd(handle);
@@ -887,11 +927,11 @@ impl IoReactor {
         };
         let holder = if sends.receive == Some(token) {
             sends.receive = None;
-            sends.queue[0]
-        } else if sends.queue.front() == Some(&token) {
-            sends.queue.pop_front();
-            match sends.queue.front() {
-                Some(&next) => next,
+            sends.first().expect("a send parked on the descriptor")
+        } else if sends.first() == Some(token) {
+            sends.remove(token);
+            match sends.first() {
+                Some(next) => next,
                 None => {
                     let receive = sends.receive;
                     self.sends.remove(&handle);
@@ -903,21 +943,48 @@ impl IoReactor {
                 }
             }
         } else {
-            sends.queue.retain(|queued| *queued != token);
+            sends.remove(token);
             return;
         };
-        self.handle_to_token.insert(handle, holder);
-        let Some(fd) = crate::socket::get_raw_fd(handle) else { return };
+        let Some(fd) = crate::socket::get_raw_fd(handle) else {
+            self.handle_to_token.insert(handle, holder);
+            return;
+        };
         let interest = match self.sends.get(&handle) {
-            Some(sends) => {
-                let counted = crate::socket::with_entry_opts(handle, |opts| opts.active == ActiveMode::Counted).unwrap_or(false);
-                if sends.receive.is_some() || counted { Interest::READABLE | Interest::WRITABLE } else { Interest::WRITABLE }
-            }
+            Some(sends) if sends.receive.is_some() || reads_wanted(handle) => Interest::READABLE | Interest::WRITABLE,
+            Some(_) => Interest::WRITABLE,
             None => Interest::READABLE,
         };
         // A new token, or a new interest, is a fresh add for epoll and kqueue
         // alike, so readiness that is already there is reported to the holder.
-        let _ = self.poll.registry().reregister(&mut SourceFd(&fd), holder, interest);
+        let registry = self.poll.registry();
+        let result = registry
+            .reregister(&mut SourceFd(&fd), holder, interest)
+            .or_else(|_| registry.register(&mut SourceFd(&fd), holder, interest));
+        match result {
+            Ok(()) => {
+                self.handle_to_token.insert(handle, holder);
+            }
+            Err(e) => self.answer_surviving_waits(handle, holder, &e),
+        }
+    }
+
+    /// The descriptor could not be handed to `holder`: it and every other wait
+    /// still parked on it get the registration error, so none waits for a
+    /// wake that cannot come.
+    fn answer_surviving_waits(&mut self, handle: crate::socket::SocketHandle, holder: Token, e: &io::Error) {
+        let mut tokens = vec![holder];
+        if let Some(sends) = self.sends.remove(&handle) {
+            tokens.extend(sends.queue.into_values());
+            tokens.extend(sends.receive);
+        }
+        self.deregister_fd(handle);
+        for token in tokens {
+            if let Some(op) = self.pending.remove(&token) {
+                PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
+                self.answer_register_error(op, io::Error::new(e.kind(), e.to_string()));
+            }
+        }
     }
 
     /// Try to complete a pending operation immediately (non-blocking).
@@ -1024,8 +1091,8 @@ impl IoReactor {
 
     /// Parking an operation replaced the socket's read registration. When the
     /// operation completes, times out or is cancelled, a counting socket gets it
-    /// back, or it would never be read again. The legacy modes keep main's
-    /// registration behavior.
+    /// back, or it would never be read again. The `once` and `true` modes get
+    /// theirs back only where nothing else holds the descriptor.
     fn resume_active(&mut self, handle: crate::socket::SocketHandle) {
         let owner = crate::socket::with_entry_opts(handle, |opts| {
             (opts.active == ActiveMode::Counted).then_some(opts.controlling_pid)
@@ -1037,6 +1104,14 @@ impl IoReactor {
             // token would make the next parked operation reregister a
             // descriptor that is no longer registered.
             None => {
+                // The `once` and `true` reads that listened beside a parked
+                // send get their own registration back when nothing else
+                // holds the descriptor.
+                if reads_wanted(handle) && !self.handle_to_token.contains_key(&handle) {
+                    if let Some(token) = self.active_handle_to_token.get(&handle).copied() {
+                        self.rearm_read(handle, token);
+                    }
+                }
                 let passive = crate::socket::with_entry_opts(handle, |opts| opts.active == ActiveMode::Passive).unwrap_or(false);
                 let token = if passive { self.active_handle_to_token.remove(&handle) } else { None };
                 if let Some(token) = token {
@@ -1048,9 +1123,9 @@ impl IoReactor {
         }
     }
 
-    /// Re-arm a count's read edge. While a send is parked the descriptor has one
+    /// Re-arm an active read edge. While a send is parked the descriptor has one
     /// registration, the send's, so the edge is re-armed there with both
-    /// interests; otherwise under the count's own token.
+    /// interests; otherwise under the active registration's own token.
     fn rearm_read(&mut self, handle: crate::socket::SocketHandle, active_token: Token) {
         let Some(fd) = crate::socket::get_raw_fd(handle) else { return };
         let parked_send = self
@@ -1124,7 +1199,8 @@ impl IoReactor {
 
     /// Dispatch one readiness event. On a parked send's shared registration the
     /// direction decides the work: a writable edge retries the send, a readable
-    /// edge goes to the count, and neither does the other's work.
+    /// edge goes to the receive waiting beside it and to the active reads, and
+    /// neither does the other's work.
     fn handle_event_dir(&mut self, token: Token, readable: bool, writable: bool) {
         COUNTER_EVENTS.fetch_add(1, Ordering::Relaxed);
 
@@ -1277,7 +1353,8 @@ impl IoReactor {
         }
     }
 
-    /// Readable or broken. Release the registration, then signal; the worker
+    /// Readable or broken. Leave the wait, handing the registration to a send
+    /// still parked on the descriptor, or releasing it, then signal; the worker
     /// reads. No process lock, no read, no heap write here.
     fn handle_recv_notify(&mut self, token: Token) {
         let Some(PendingOp::RecvNotify { stream_handle, process, .. }) = self.pending.remove(&token) else { return };
@@ -1326,6 +1403,17 @@ impl IoReactor {
     fn handle_send(&mut self, token: Token) {
         let Some(PendingOp::Send { pid, stream_handle, buf, mut offset, deadline }) = self.pending.remove(&token) else { return };
         if let Some(result) = crate::socket::drive_send(stream_handle, &buf, &mut offset, crate::socket::tcp::WritePath::Reactor) {
+            // The write cleared the kernel's pending reset, which a receive
+            // waiting beside the send would have read; it answers it after
+            // its queued bytes. A readiness event and the eager retry of a
+            // newly parked send both run here.
+            if matches!(&result, IoResult::Err(e) if e.kind() == io::ErrorKind::ConnectionReset)
+                && self.sends.get(&stream_handle).is_some_and(|sends| sends.receive.is_some())
+            {
+                if let Some(entry) = crate::socket::get_entry(stream_handle) {
+                    entry.reset_taken.store(true, Ordering::Release);
+                }
+            }
             self.finish_stream_op(pid, stream_handle, token, result);
         } else {
             self.pending.insert(token, PendingOp::Send { pid, stream_handle, buf, offset, deadline });
@@ -1355,21 +1443,23 @@ impl IoReactor {
         // count wait; `resume_active` arms it when the operation leaves. The
         // mode is read now, not when the command was queued: a demotion that
         // landed since makes the command obsolete and it is dropped.
-        let (legacy, receive) = crate::socket::with_entry_opts(stream_handle, |opts| {
-            (matches!(opts.active, ActiveMode::Once | ActiveMode::Active), opts.receive.is_some())
-        })
-        .unwrap_or((false, false));
-        if !legacy {
-            // A worker-side passive receive holds the socket's slot from its
-            // park until it ends, also while no operation is parked here.
-            if receive {
+        let (mode, receive) = crate::socket::with_entry_opts(stream_handle, |opts| (opts.active, opts.receive.is_some()))
+            .unwrap_or((ActiveMode::Passive, false));
+        let legacy = matches!(mode, ActiveMode::Once | ActiveMode::Active);
+        // A worker-side passive receive holds the socket's slot from its
+        // park until it ends, also while no operation is parked here. The
+        // `once` and `true` reads are not deferred.
+        if !legacy && receive {
+            return;
+        }
+        if let Some(&parked) = self.handle_to_token.get(&stream_handle) {
+            if mode != ActiveMode::Passive && matches!(self.pending.get(&parked), Some(PendingOp::Send { .. })) {
+                self.attach_read_to_parked_send(stream_handle, controlling_pid, parked);
                 return;
             }
-            if let Some(&parked) = self.handle_to_token.get(&stream_handle) {
-                let counted = crate::socket::with_entry_opts(stream_handle, |opts| opts.active == ActiveMode::Counted).unwrap_or(false);
-                if counted && matches!(self.pending.get(&parked), Some(PendingOp::Send { .. })) {
-                    self.attach_read_to_parked_send(stream_handle, controlling_pid, parked);
-                }
+            // Any other parked operation owns the registration; a count waits
+            // for it, and the legacy modes keep their own as they always have.
+            if !legacy {
                 return;
             }
         }
@@ -1429,8 +1519,8 @@ impl IoReactor {
         }
     }
 
-    /// Keep a count's read registration beside a parked send: the maps get the
-    /// count's token, the descriptor stays under the send's token with both
+    /// Keep an active read registration beside a parked send: the maps get its
+    /// token, the descriptor stays under the send's token with both
     /// interests, and bytes already waiting are read now.
     fn attach_read_to_parked_send(&mut self, handle: crate::socket::SocketHandle, controlling_pid: ProcessId, parked: Token) {
         let token = match self.active_handle_to_token.get(&handle).copied() {
@@ -3287,6 +3377,103 @@ mod tests {
         assert!(reactor.pending.contains_key(&send));
         assert_eq!(reactor.handle_to_token.get(&socket), Some(&send));
         crate::socket::remove(socket);
+    }
+
+    // Goal: the `once` and `true` reads armed on a socket keep the parked
+    // send's wait: the descriptor's one registration still listens for
+    // writes, so the send finishes when the peer drains, and the reads get
+    // their registration back when it has.
+    fn legacy_reads_beside_a_parked_send(name: &str, mode: ActiveMode) {
+        use std::io::Write;
+        let Some((mut reactor, socket, mut peer, _)) = notify_pair(name) else { return };
+        let sender = waiting_call(10);
+        answers_reach_each(&[(10, &sender)]);
+        let send = park_send(&mut reactor, socket, 10, 7, 32 << 20, None);
+        crate::socket::with_entry_opts(socket, |opts| {
+            opts.active = mode;
+            opts.controlling_pid = ProcessId::new(1);
+        });
+        reactor.handle_register_active(socket, ProcessId::new(1));
+        let active = reactor.active_handle_to_token[&socket];
+        assert_eq!(reactor.handle_to_token.get(&socket), Some(&send), "the send keeps the registration");
+        let reader = read_all(peer.try_clone().unwrap(), 32 << 20);
+        run_until(&mut reactor, |r| !r.pending.contains_key(&send), "the parked send never heard the peer drain");
+        reader.join().unwrap();
+        assert!(answered_ok(&sender));
+        peer.write_all(b"x").unwrap();
+        let mut events = Events::with_capacity(8);
+        reactor.poll.poll(&mut events, Some(Duration::from_secs(3))).unwrap();
+        assert!(events.iter().any(|event| event.token() == active && event.is_readable()),
+            "the reads are armed again once the send left");
+        crate::socket::remove(socket);
+    }
+
+    #[test]
+    fn active_true_beside_a_parked_send_leaves_the_send_its_wait() {
+        legacy_reads_beside_a_parked_send("active_true_beside_a_parked_send_leaves_the_send_its_wait", ActiveMode::Active);
+    }
+
+    #[test]
+    fn active_once_beside_a_parked_send_leaves_the_send_its_wait() {
+        legacy_reads_beside_a_parked_send("active_once_beside_a_parked_send_leaves_the_send_its_wait", ActiveMode::Once);
+    }
+
+    // Goal: a registration the poller refuses at a handoff does not strand
+    // the waits that survive: each is answered with the error, none is left
+    // pending, and the descriptor keeps no holder.
+    #[test]
+    fn a_failed_handoff_answers_every_surviving_wait() {
+        let Some((mut reactor, socket, _peer, receiver)) = notify_pair("a_failed_handoff_answers_every_surviving_wait") else { return };
+        let (first, second) = (waiting_call(10), waiting_call(11));
+        answers_reach_each(&[(9, &receiver), (10, &first), (11, &second)]);
+        let older = park_send(&mut reactor, socket, 10, 1, 32 << 20, None);
+        park_send(&mut reactor, socket, 11, 2, 1 << 20, None);
+        park_notify(&mut reactor, socket, &receiver, None);
+        reactor.answer_surviving_waits(socket, older, &io::Error::from(io::ErrorKind::PermissionDenied));
+        assert!(reactor.pending.is_empty() && reactor.sends.is_empty());
+        assert!(!reactor.handle_to_token.contains_key(&socket));
+        for process in [&first, &second, &receiver] {
+            assert!(error_answer(process).is_some_and(|reason| reason != "closed"), "answered with the registration error");
+        }
+        crate::socket::remove(socket);
+    }
+
+    // Goal: a peer reset that reaches a socket while a send is parked and a
+    // receive waits beside it is the receive's answer, whichever of the two
+    // meets the kernel's pending error first.
+    #[test]
+    fn a_reset_beside_a_parked_send_is_the_receives_answer() {
+        let Some((mut reactor, socket, peer, receiver)) = notify_pair("a_reset_beside_a_parked_send_is_the_receives_answer") else { return };
+        let sender = waiting_call(10);
+        answers_reach_each(&[(9, &receiver), (10, &sender)]);
+        park_send(&mut reactor, socket, 10, 7, 32 << 20, None);
+        let receive = park_notify(&mut reactor, socket, &receiver, None);
+        crate::socket::passive_read::reset_by_peer(peer);
+        run_until(&mut reactor, |r| !r.pending.contains_key(&receive), "the receive never heard the reset");
+        assert!(matches!(resume_receive(&receiver),
+            Some(IoResult::Err(e)) if e.kind() == io::ErrorKind::ConnectionReset));
+        crate::socket::remove(socket);
+    }
+
+    // Goal: a send behind the first leaves by a direct lookup, and the sends
+    // that remain are still served in the order they parked.
+    #[test]
+    fn sends_removed_from_the_middle_keep_their_order() {
+        let tokens: Vec<Token> = (1..=5).map(Token).collect();
+        let mut sends = Sends::new(tokens[0], None);
+        for token in &tokens[1..] {
+            sends.push(*token);
+        }
+        for gone in [tokens[3], tokens[1], tokens[3]] {
+            sends.remove(gone);
+        }
+        let mut served = Vec::new();
+        while let Some(first) = sends.first() {
+            served.push(first);
+            sends.remove(first);
+        }
+        assert_eq!(served, vec![tokens[0], tokens[2], tokens[4]]);
+        assert!(sends.order.is_empty());
     }
 
     #[test]
