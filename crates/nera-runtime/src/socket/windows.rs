@@ -63,8 +63,18 @@ pub(super) fn read_now(stream: &TcpStream, chunk: &mut [u8]) -> io::Result<usize
     if !wait_readable(stream, 0)? {
         return Err(io::ErrorKind::WouldBlock.into());
     }
-    match read_chunk(stream, Some(Instant::now()), chunk, || false) {
-        Err(error) if error.kind() == io::ErrorKind::TimedOut => Err(io::ErrorKind::WouldBlock.into()),
+    zero_wait_read(read_chunk(stream, Some(Instant::now()), chunk, || false))
+}
+
+/// What a zero-wait read's result means for a passive receive. Only the
+/// wait's own cancellation, whose error has no OS code, means nothing is
+/// queued: a Winsock `WSAETIMEDOUT` is the connection failing, and the receive
+/// answers it as a timeout.
+fn zero_wait_read(read: io::Result<usize>) -> io::Result<usize> {
+    match read {
+        Err(error) if error.kind() == io::ErrorKind::TimedOut && error.raw_os_error().is_none() => {
+            Err(io::ErrorKind::WouldBlock.into())
+        }
         read => read,
     }
 }
@@ -503,6 +513,50 @@ mod tests {
     use std::time::Duration;
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+    #[test]
+    fn windows_connection_timeout_ends_a_passive_receive_as_timeout_with_its_prefix() {
+        const TEST: &str =
+            "socket::windows::tests::windows_connection_timeout_ends_a_passive_receive_as_timeout_with_its_prefix";
+        if super::super::isolate_socket_test(TEST) {
+            return;
+        }
+        use windows_sys::Win32::Networking::WinSock::WSAETIMEDOUT;
+        // A Winsock WSAETIMEDOUT on a parked receive's read is the connection
+        // failing, so the receive answers timeout and its prefix leads the next
+        // receive, as the blocking receive did; it is not "nothing queued",
+        // which parks the receive again. The zero wait's own cancellation is.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let _peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let handle = super::super::register(Socket::Stream(Arc::new(stream))).unwrap();
+        let ends = |kind, failure: fn() -> io::Error| {
+            let mut reads = 0;
+            let mut bytes = Vec::new();
+            let result = tcp::receive(handle, kind, &mut bytes, None, false, ReadPath::Reactor, |chunk, _| {
+                reads += 1;
+                zero_wait_read(if reads == 1 {
+                    chunk[..4].copy_from_slice(b"STAT");
+                    Ok(4)
+                } else {
+                    Err(failure())
+                })
+            });
+            let kept: Vec<u8> = get_entry(handle).unwrap().opts.lock().recv_buffer.lock().drain(..).collect();
+            (result, kept, bytes)
+        };
+        let exact = ends(ReceiveKind::Exact(8), || io::Error::from_raw_os_error(WSAETIMEDOUT));
+        let line = ends(ReceiveKind::Line, || io::Error::from_raw_os_error(WSAETIMEDOUT));
+        let cancelled = ends(ReceiveKind::Exact(8), tcp::deadline_passed);
+        assert!(super::super::remove(handle));
+
+        assert!(matches!(exact.0, Some(IoResult::Timeout)), "exact: {:?}", exact.0);
+        assert_eq!(exact.1, b"STAT", "exact receive's prefix");
+        assert!(matches!(line.0, Some(IoResult::Timeout)), "line: {:?}", line.0);
+        assert_eq!(line.1, b"STAT", "line receive's prefix");
+        assert!(cancelled.0.is_none(), "cancelled zero wait: {:?}", cancelled.0);
+        assert_eq!(cancelled.2, b"STAT", "the parked receive keeps its prefix");
+    }
 
     #[test]
     fn windows_passive_cancel_reaps_and_retains_completed_bytes() {

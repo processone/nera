@@ -246,6 +246,8 @@ pub(crate) fn read_raw(
             Err(e) if e.kind() == ErrorKind::NotFound && super::get_entry(handle).is_none() => {
                 return Some(IoResult::Closed);
             }
+            #[cfg(windows)]
+            Err(e) if e.kind() == ErrorKind::TimedOut => break,
             // Winsock's interrupted call is a retry: fall through to the deadline check.
             #[cfg(windows)]
             Err(e) if e.kind() == ErrorKind::Interrupted => {}
