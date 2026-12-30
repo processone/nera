@@ -14,6 +14,12 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   allocator background workers where available or the scheduler timer otherwise.
   This can reduce retained memory after connections close; Windows MSVC uses
   the system allocator and is unchanged.
+- On the Unix socket reactor, a `gen_tcp:send` waiting for a peer that is not
+  reading keeps its wait when another process receives or sends on the same
+  socket, as on OTP; before, the newer call took the wait and the send never
+  returned. A receive beside it, waiting before the send or after, gets the
+  peer's bytes at once, and a newer send waits behind it, so the peer reads
+  each send whole, in order.
 - `ssl:shutdown(Socket, write)` is a half-close, as in OTP: the socket keeps
   reading, so `setopts/2`, `recv/2,3` and active messages work until the peer
   closes, which arrives as `{ssl_closed, Socket}`. Cowboy's linger after a
