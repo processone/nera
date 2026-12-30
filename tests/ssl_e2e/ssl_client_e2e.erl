@@ -71,14 +71,14 @@ key(list) -> mode.
 connect(Name, Extra) -> ssl:connect("localhost", port(Name), with_base(Extra), 5000).
 
 %% With TLS 1.3 a server that wants a client certificate rejects the client
-%% after its handshake is done, so the failure shows on the first read or write.
+%% after its handshake is done, so the connection opens and the server's alert
+%% follows. Only a read shows it the same way whenever the alert arrives: OTP
+%% answers a send made after the alert with {error, closed}, and one made
+%% before it with ok, leaving the alert to the next read.
 first_io(Name, Extra) ->
     case connect(Name, Extra) of
         {ok, S} ->
-            Result = case ssl:send(S, <<"echo x\n">>) of
-                         ok -> shape(ssl:recv(S, 0, 3000));
-                         {error, _} = Error -> shape(Error)
-                     end,
+            Result = shape(ssl:recv(S, 0, 3000)),
             ssl:close(S),
             {connected_then, Result};
         Other -> shape(Other)
