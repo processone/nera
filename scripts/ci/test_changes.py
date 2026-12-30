@@ -138,6 +138,16 @@ class ChangeMapTest(unittest.TestCase):
         for path in ("scripts/dist.sh", "scripts/test-dist.py", "scripts/install-local.sh"):
             self.assertEqual(selected([path]), {"vscode", "jetbrains", "packaging"}, path)
 
+    def test_cowboy_comparison_starts_no_job(self):
+        for path in ("tests/integration/cowboy/compare.py",
+                     "tests/integration/cowboy/verify.sh",
+                     "tests/integration/cowboy/nera.toml",
+                     "tests/integration/cowboy/tls_get.escript"):
+            self.assertEqual(selected([path]), set(), path)
+
+    def test_cowboy_erlang_source_starts_only_the_formatter_windows_job(self):
+        self.assertEqual(selected(["tests/integration/cowboy/src/hello.erl"]), {"windows"})
+
     def test_unnamed_file_and_change_map_run_everything(self):
         for path in ("scripts/new-thing.py", ".gitignore", "scripts/ci/changes.py"):
             self.assertEqual(selected([path]), set(changes.JOBS), path)
