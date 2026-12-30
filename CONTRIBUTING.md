@@ -341,13 +341,19 @@ python3 scripts/test-native-timer.py --out /path/to/timer-results.json
 This opt-in performance regression runs four real native programs 30 times each
 with the default scheduler count and with `NERA_SCHEDULERS=1`: `receive after 37`
 in the main process, the same in a spawned process, five `receive after 10` in
-a row, and a 37 ms `erlang:start_timer/3` message. Each prints a line just before
-it starts waiting; the probe measures from that line to the timer's output and
-subtracts the requested wait. On macOS every
+a row, and a 37 ms `erlang:start_timer/3` message. Each reads
+`erlang:monotonic_time(microsecond)` just before it starts waiting and again once
+the timer has fired, and prints both readings. The lateness is their difference
+minus the requested wait, so it does not depend on when the probe reads the
+program's output. As a cross-check, the probe also records the delay between the
+two lines' arrival on the pipe (the `pipe_` figures). A sample whose two lines
+arrive in a single read has no pipe delay: it is counted in `same_read_samples`
+instead of being recorded as a zero-length wait. On macOS every
 case also runs at utility and background priority (through `taskpolicy`), where
 the kernel otherwise postpones ordinary timed waits by up to 75 ms and 100 ms.
-Each case's median lateness must be at most 5 ms, and no sample may resume more
-than 2 ms early; p95, maximum and individual samples are recorded. Like the
+Each case's median in-program lateness must be at most 5 ms, and no sample may
+resume more than 2 ms early; p95, maximum, the pipe figures and individual
+samples are recorded. Like the
 shutdown probe, it is not a maximum-latency guarantee: run it without concurrent
 builds. On a busy Mac, background-priority threads can wait tens of milliseconds
 for a processor, which shows in the tail. Linux/Windows run only the
