@@ -170,6 +170,24 @@ class ChangeMapTest(unittest.TestCase):
         self.assertEqual(selected(COVERAGE_ONLY + ["crates/nera/src/main.rs"]),
                          {"coverage"} | COMPILER_SET)
 
+    def test_branch_check_workflow_starts_only_the_jobs_it_runs(self):
+        # Intent: NERA-830 review (#270, run 52480362333): a workflow-only diff of
+        # branch-check.yml must not fall back to every job.
+        self.assertEqual(selected([".github/workflows/branch-check.yml"]),
+                         {"rust", "windows", "coverage"})
+
+    def test_branch_check_workflow_unions_with_a_runtime_change(self):
+        self.assertEqual(selected([".github/workflows/branch-check.yml",
+                                   "crates/nera-runtime/src/socket.rs"]),
+                         COMPILER_SET | {"coverage"})
+
+    def test_ssl_drivers_start_only_the_e2e_path(self):
+        # Intent: NERA-830 review (#277, run 52629970908): the SSL drivers run in the
+        # Linux e2e part 1 steps only, so they start the build and e2e jobs.
+        for path in ("scripts/test-ssl-interop.py", "scripts/test-ssl-server.py"):
+            with self.subTest(path=path):
+                self.assertEqual(selected([path]), {"build", "e2e"})
+
     def test_gitattributes_starts_every_job(self):
         # Intent: .gitattributes sets line endings that tests read, so a change to it
         # runs every job, and every job's checkout applies it.

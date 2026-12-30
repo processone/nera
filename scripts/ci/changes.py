@@ -22,6 +22,10 @@ Rules, first match wins:
     scripts/otp-coverage-*.txt, scripts/test-otp-coverage*.py) starts only the
     `coverage` job: OTP, Python and one debug build of the nera CLI, with no release build.
   * `.gitattributes` sets line endings that tests read, so it starts every job.
+  * The branch check workflow (.github/workflows/branch-check.yml) starts the
+    `rust`, `windows` and `coverage` jobs it runs itself, not every job.
+  * The SSL drivers (scripts/test-ssl-interop.py, scripts/test-ssl-server.py)
+    start `build` and `e2e`, the job whose Linux part 1 runs them.
   * Pushes to main and manual starts run every job (see `--event`).
 """
 import argparse
@@ -57,6 +61,10 @@ RUNTIME = COMPILER
 TEST_SOURCES = frozenset({"rust", "build", "e2e"})
 PACKAGING = frozenset({"vscode", "jetbrains", "packaging"})
 COVERAGE = frozenset({"coverage"})
+# The branch check workflow runs the Linux Rust checks, the Windows smoke job and the coverage job.
+BRANCH_CHECK = RUST | WINDOWS | COVERAGE
+# The SSL drivers run in the Linux e2e part 1 steps, which the e2e job runs.
+SSL_DRIVER = frozenset({"build", "e2e"})
 
 DOC_PREFIXES = ("docs/", "benchmarks/", "examples/", "demo/", "editors/emacs-nera/")
 
@@ -103,6 +111,9 @@ EXACT_RULES = {
     "scripts/install-local.sh": PACKAGING,
     # Line endings that tests read; every job checks out with it applied.
     ".gitattributes": ALL,
+    ".github/workflows/branch-check.yml": BRANCH_CHECK,
+    "scripts/test-ssl-interop.py": SSL_DRIVER,
+    "scripts/test-ssl-server.py": SSL_DRIVER,
 }
 
 
