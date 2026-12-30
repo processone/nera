@@ -5,14 +5,22 @@
 %% Intent: gen_tcp honours {exit_on_close, Bool} as OTP does. With the default,
 %% true, a read that sees the peer's end closes the socket: a later send fails
 %% and the peer reads the end of the stream. With false the socket stays open
-%% for writing. Every expected value is what BEAM (OTP 29.1) answers to the
-%% same steps.
+%% for writing. A passive close leaves the socket unconnected, as OTP's driver
+%% keeps the port without its descriptor: a later receive is enotconn, and
+%% setopts and getopts work on the options the driver keeps. Every expected
+%% value is what BEAM answers to the same steps: OTP 29.1, and 29.0.5 for the
+%% unconnected socket.
 
 test() ->
     ok = with_pair([], [], fun passive_default_closes/2),
     ok = with_pair([], [], fun active_default_closes/2),
     ok = with_pair([], [], fun counted_default_closes/2),
     ok = with_pair([], [], fun line_and_exact_reads_close/2),
+    ok = with_pair([], [], fun passive_close_leaves_unconnected/2),
+    ok = with_pair([], [], fun activation_ends_unconnected/2),
+    ok = with_pair([], [], fun activation_without_exit_on_close_keeps_unconnected/2),
+    ok = with_pair([], [], fun unconnected_follows_its_owner/2),
+    ok = with_pair([], [], fun close_ends_unconnected/2),
     ok = with_pair([], [], fun setopts_false_keeps_passive_open/2),
     ok = with_pair([], [], fun setopts_false_keeps_active_open/2),
     ok = with_pair([{exit_on_close, false}], [], fun accepted_socket_inherits/2),
@@ -87,6 +95,91 @@ line_and_exact_reads_close(S, P) ->
     {error, closed} = gen_tcp:send(A, <<"y">>),
     gen_tcp:close(A),
     gen_tcp:close(C),
+    ok.
+
+%% Kernel options are left out of getopts and not set by setopts; tos, which
+%% the driver sets on the descriptor, is refused.
+passive_close_leaves_unconnected(S, P) ->
+    ok = gen_tcp:send(P, <<"x">>),
+    ok = gen_tcp:shutdown(P, write),
+    {ok, <<"x">>} = gen_tcp:recv(S, 0, 2000),
+    {error, closed} = gen_tcp:recv(S, 0, 2000),
+    {error, enotconn} = gen_tcp:recv(S, 0, 100),
+    {error, enotconn} = gen_tcp:recv(S, 5, 0),
+    {ok, [{active, false}, {exit_on_close, true}]} =
+        inet:getopts(S, [active, nodelay, exit_on_close, linger]),
+    {ok, [{packet, 0}, {send_timeout, infinity}, {mode, binary}]} =
+        inet:getopts(S, [packet, sndbuf, send_timeout, mode, tos]),
+    {error, einval} = inet:getopts(S, [no_such_option]),
+    {error, ebadf} = inet:sockname(S),
+    ok = inet:setopts(S, [{nodelay, true}, {packet, line}, {send_timeout, 100}]),
+    {ok, [{packet, line}, {send_timeout, 100}]} = inet:getopts(S, [packet, send_timeout]),
+    {error, einval} = inet:setopts(S, [{send_timeout, -1}]),
+    {error, einval} = inet:setopts(S, [{tos, 16}]),
+    {error, einval} = inet:setopts(S, [{active, 32768}]),
+    ok = inet:setopts(S, [{active, 0}]),
+    receive {tcp_passive, S} -> ok after 2000 -> error(no_tcp_passive) end,
+    {ok, [{active, false}]} = inet:getopts(S, [active]),
+    {error, enotconn} = gen_tcp:recv(S, 0, 100),
+    {error, closed} = gen_tcp:send(S, <<"y">>),
+    {error, closed} = gen_tcp:recv(P, 0, 2000),
+    ok.
+
+%% An active mode tells the owner tcp_closed and, under exit_on_close, ends
+%% the socket, as OTP ends the port.
+activation_ends_unconnected(S, P) ->
+    ok = gen_tcp:shutdown(P, write),
+    {error, closed} = gen_tcp:recv(S, 0, 2000),
+    ok = inet:setopts(S, [{active, once}]),
+    receive {tcp_closed, S} -> ok after 2000 -> error(no_tcp_closed) end,
+    {error, einval} = inet:getopts(S, [active]),
+    {error, einval} = inet:setopts(S, [{active, false}]),
+    {error, closed} = gen_tcp:recv(S, 0, 100),
+    ok.
+
+%% Without exit_on_close by then the socket stays unconnected in its active
+%% mode, and its owner is told tcp_closed only once.
+activation_without_exit_on_close_keeps_unconnected(S, P) ->
+    ok = gen_tcp:shutdown(P, write),
+    {error, closed} = gen_tcp:recv(S, 0, 2000),
+    ok = inet:setopts(S, [{exit_on_close, false}]),
+    ok = inet:setopts(S, [{active, once}]),
+    receive {tcp_closed, S} -> ok after 2000 -> error(no_tcp_closed) end,
+    {ok, [{active, once}]} = inet:getopts(S, [active]),
+    {error, enotconn} = gen_tcp:recv(S, 0, 100),
+    ok = inet:setopts(S, [{active, false}]),
+    ok = inet:setopts(S, [{active, true}]),
+    ok = inet:setopts(S, [{exit_on_close, true}]),
+    {ok, [{active, true}]} = inet:getopts(S, [active]),
+    ok = inet:setopts(S, [{active, once}]),
+    receive {tcp_closed, S} -> error(told_twice) after 0 -> ok end,
+    {error, einval} = inet:getopts(S, [active]),
+    ok.
+
+unconnected_follows_its_owner(S, P) ->
+    ok = gen_tcp:shutdown(P, write),
+    {error, closed} = gen_tcp:recv(S, 0, 2000),
+    Self = self(),
+    Owner = spawn(fun() ->
+                      receive go -> ok end,
+                      ok = inet:setopts(S, [{active, true}]),
+                      receive {tcp_closed, S} = Closed -> Self ! {self(), Closed}
+                      after 2000 -> Self ! {self(), no_tcp_closed}
+                      end
+                  end),
+    ok = gen_tcp:controlling_process(S, Owner),
+    {error, enotconn} = gen_tcp:recv(S, 0, 100),
+    Owner ! go,
+    receive {Owner, {tcp_closed, S}} -> ok after 3000 -> error(no_answer) end,
+    ok.
+
+close_ends_unconnected(S, P) ->
+    ok = gen_tcp:shutdown(P, write),
+    {error, closed} = gen_tcp:recv(S, 0, 2000),
+    ok = gen_tcp:close(S),
+    {error, einval} = inet:getopts(S, [active]),
+    {error, einval} = inet:setopts(S, [{active, false}]),
+    {error, closed} = gen_tcp:recv(S, 0, 100),
     ok.
 
 setopts_false_keeps_passive_open(S, P) ->

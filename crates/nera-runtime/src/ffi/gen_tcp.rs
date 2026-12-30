@@ -377,6 +377,9 @@ struct SocketOptions {
     /// The last `{exit_on_close, Bool}`, kept as `Err` like `send_timeout`
     /// once one is not a boolean.
     exit_on_close: Option<Result<bool, ()>>,
+    /// A `{tos, _}` was given. It is not applied; only an unconnected socket
+    /// refuses it, as OTP does.
+    tos: bool,
 }
 
 /// `{send_timeout, T}` takes `infinity` or a non-negative integer of
@@ -427,6 +430,7 @@ unsafe fn parse_socket_opts(opts_term: ErlTerm) -> SocketOptions {
         kernel: Vec::new(),
         send_timeout: None,
         exit_on_close: None,
+        tos: false,
     };
     let atoms = global_atom_table();
     let mut cursor = opts_term;
@@ -475,6 +479,10 @@ unsafe fn parse_socket_opts(opts_term: ErlTerm) -> SocketOptions {
             if !matches!(opts.exit_on_close, Some(Err(()))) {
                 opts.exit_on_close = Some(parsed);
             }
+            continue;
+        }
+        if key.as_deref() == Some("tos") {
+            opts.tos = true;
             continue;
         }
         if key.as_deref() == Some("backlog") {
@@ -644,6 +652,7 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_close(
 /// Finite timeouts use a monotonic deadline shared by all partial reads.
 /// A zero-length read returns one complete line in line mode, or whatever
 /// data is available in raw mode. A positive length requests an exact read.
+/// A socket that `exit_on_close` left unconnected answers `{error, enotconn}`.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
     ctx: *mut ProcessContext,
@@ -667,22 +676,21 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
         Some(std::time::Instant::now() + std::time::Duration::from_millis(u64::from(ms)))
     };
     let poll_only = timeout.as_small_int() == Some(0);
+    let kind = match crate::socket::receive_kind(handle, length) {
+        Ok(kind) => kind,
+        Err(crate::socket::Unreadable::Unconnected) => return socket_error(ctx, ATOM_ENOTCONN),
+        #[cfg(windows)]
+        Err(crate::socket::Unreadable::Gone) => return socket_error(ctx, ATOM_ENOENT),
+        #[cfg(mio_supported)]
+        Err(crate::socket::Unreadable::Gone) => return socket_error(ctx, ATOM_CLOSED),
+    };
     #[cfg(windows)]
     {
-        let Some(kind) = crate::socket::blocking_receive_kind(handle, length) else {
-            return socket_error(ctx, ATOM_ENOENT);
-        };
         submit_io_and_wait(ctx, Box::new(move || crate::socket::recv_blocking(handle, kind, deadline, poll_only)))
     }
     #[cfg(mio_supported)]
     {
         use crate::socket::tcp::{ReadPath, ReceiveKind};
-        let packet = if length == 0 {
-            crate::socket::with_entry_opts(handle, |opts| opts.packet).unwrap_or_default()
-        } else {
-            PacketMode::Raw
-        };
-        let kind = ReceiveKind::new(length, packet);
         let mut buf = Vec::with_capacity(length.min(4096));
         if let Some(result) = crate::socket::try_receive(handle, kind, &mut buf, deadline, poll_only, ReadPath::Inline) {
             return if kind == ReceiveKind::Line {
@@ -741,7 +749,8 @@ unsafe fn deliver_active_inline(
 /// `{active, N}` delivers N messages and then `{tcp_passive, Socket}`; see
 /// [`crate::socket::resolve_active`] for the counter rules.
 /// The Unix reactor and the Windows reader both keep receiving in `true`
-/// mode.
+/// mode. A socket that `exit_on_close` left unconnected takes the options
+/// OTP's driver keeps; see [`crate::socket::set_unconnected_options`].
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_inet_setopts(
     ctx: *mut ProcessContext,
@@ -752,10 +761,24 @@ pub unsafe extern "C" fn nera_rt_inet_setopts(
         return ErlTerm::atom(ATOM_OK).0;
     };
 
-    let SocketOptions { active, packet, kernel, send_timeout, exit_on_close, .. } = parse_socket_opts(ErlTerm(opts_term));
+    let SocketOptions { active, packet, kernel, send_timeout, exit_on_close, tos, .. } = parse_socket_opts(ErlTerm(opts_term));
     let (Ok(send_timeout), Ok(exit_on_close)) = (send_timeout.transpose(), exit_on_close.transpose()) else {
         return socket_error(ctx, ATOM_EINVAL);
     };
+
+    let unconnected = crate::socket::set_unconnected_options(
+        handle, context_pid(ctx), &active, packet, send_timeout, exit_on_close, tos,
+    );
+    if let Some(changed) = unconnected {
+        let Ok(change) = changed else { return socket_error(ctx, ATOM_EINVAL) };
+        for _ in 0..change.notices {
+            push_active_fragment(None, handle, change.owner, crate::socket::tcp::ActiveMessage::Passive);
+        }
+        if change.tell_closed {
+            push_active_fragment(None, handle, change.owner, crate::socket::tcp::ActiveMessage::Closed);
+        }
+        return ErlTerm::atom(ATOM_OK).0;
+    }
 
     #[cfg(windows)]
     let answer = {

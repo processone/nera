@@ -28,7 +28,7 @@
 //! blocking I/O thread pool.
 
 use std::io;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use parking_lot::{Mutex, RwLock};
@@ -391,6 +391,18 @@ enum Slot {
 struct Registry {
     slots: Vec<Slot>,
     free_head: u32,
+    /// Sockets a passive read closed at the peer's end, by the handle they
+    /// had: see [`close_at_peer_end`]. Kept under the slots' lock, so a socket
+    /// leaves the slots and arrives here in one step.
+    unconnected: BTreeMap<SocketHandle, Unconnected>,
+}
+
+/// What OTP's driver keeps of a socket whose descriptor it closed.
+struct Unconnected {
+    /// Unread bytes went with the descriptor, as the driver drops its input.
+    opts: SocketOpts,
+    /// The owner was told `{tcp_closed, Socket}`, which the driver sends once.
+    told_closed: bool,
 }
 
 impl Registry {
@@ -398,6 +410,7 @@ impl Registry {
         Registry {
             slots: Vec::new(),
             free_head: FREE_SENTINEL,
+            unconnected: BTreeMap::new(),
         }
     }
 
@@ -557,13 +570,20 @@ pub fn register(sock: Socket) -> io::Result<SocketHandle> {
 }
 
 /// Remove the generation before waking I/O. Only the removal winner may
-/// shut down the stream or transfer its still-live descriptor to Mio.
+/// shut down the stream or transfer its still-live descriptor to Mio. An
+/// unconnected socket is forgotten and answers false: it has no descriptor.
 pub fn remove(handle: SocketHandle) -> bool {
+    close(handle, false)
+}
+
+/// `unconnected` keeps the socket's options under its handle; see
+/// [`close_at_peer_end`].
+fn close(handle: SocketHandle, unconnected: bool) -> bool {
     #[cfg(mio_supported)]
-    return remove_mio(handle, crate::reactor::global_reactor());
+    return close_mio(handle, crate::reactor::global_reactor(), unconnected);
 
     #[cfg(windows)]
-    close_entry(handle, |entry| {
+    close_entry(handle, unconnected, |entry| {
         #[cfg(windows)]
         windows::on_close(&entry);
         shutdown_stream(&entry);
@@ -572,19 +592,51 @@ pub fn remove(handle: SocketHandle) -> bool {
 
 /// A passive read saw the peer's end: under `exit_on_close` the socket closes
 /// as `gen_tcp:close` closes it, as OTP's inet driver does, so the peer reads
-/// the end of the stream and a later send answers `closed`. The caller must not
-/// hold the option lock: removal takes the registry lock, which
-/// `remove_all_for_pid` holds while it waits for that lock.
+/// the end of the stream and a later send answers `closed`. The driver closes
+/// the descriptor but keeps the port, so the socket stays unconnected until
+/// `gen_tcp:close`, its owner's exit or `inet:setopts/2` to an active mode:
+/// a receive answers `enotconn`, and `setopts` and `getopts` work on the
+/// options the driver keeps. The caller must not hold the option lock:
+/// removal takes the registry lock, which `remove_all_for_pid` holds while it
+/// waits for that lock.
 pub(crate) fn close_at_peer_end(handle: SocketHandle) {
     if with_entry_opts(handle, |opts| opts.exit_on_close) == Some(true) {
-        remove(handle);
+        close(handle, true);
     }
 }
 
-fn close_entry(handle: SocketHandle, notify: impl FnOnce(Arc<SocketEntry>)) -> bool {
-    let Some(entry) = REGISTRY.write().remove(handle) else { return false };
+fn close_entry(handle: SocketHandle, unconnected: bool, notify: impl FnOnce(Arc<SocketEntry>)) -> bool {
+    let entry = {
+        let mut registry = REGISTRY.write();
+        let Some(entry) = registry.remove(handle) else {
+            registry.unconnected.remove(&handle);
+            return false;
+        };
+        if unconnected {
+            let opts = kept_options(&entry.opts.lock());
+            registry.unconnected.insert(handle, Unconnected { opts, told_closed: false });
+        }
+        entry
+    };
     notify(entry);
     true
+}
+
+fn kept_options(opts: &SocketOpts) -> SocketOpts {
+    SocketOpts {
+        active: opts.active,
+        active_count: opts.active_count,
+        packet: opts.packet,
+        send_timeout: opts.send_timeout,
+        exit_on_close: opts.exit_on_close,
+        controlling_pid: opts.controlling_pid,
+        ..SocketOpts::default()
+    }
+}
+
+/// Whether exit_on_close left `handle` unconnected; see [`close_at_peer_end`].
+pub(crate) fn is_unconnected(handle: SocketHandle) -> bool {
+    REGISTRY.read().unconnected.contains_key(&handle)
 }
 
 fn shutdown_stream(entry: &SocketEntry) {
@@ -593,9 +645,14 @@ fn shutdown_stream(entry: &SocketEntry) {
     }
 }
 
-#[cfg(mio_supported)]
+#[cfg(all(mio_supported, test))]
 pub(crate) fn remove_mio(handle: SocketHandle, reactor: Option<&crate::reactor::ReactorHandle>) -> bool {
-    close_entry(handle, |entry| {
+    close_mio(handle, reactor, false)
+}
+
+#[cfg(mio_supported)]
+fn close_mio(handle: SocketHandle, reactor: Option<&crate::reactor::ReactorHandle>, unconnected: bool) -> bool {
+    close_entry(handle, unconnected, |entry| {
         shutdown_stream(&entry);
         // Keep the descriptor alive until poll no longer uses it.
         if let Some(reactor) = reactor {
@@ -605,16 +662,23 @@ pub(crate) fn remove_mio(handle: SocketHandle, reactor: Option<&crate::reactor::
 }
 
 /// Remove all sockets owned by the given process. Called on process exit
-/// to prevent file descriptor leaks.
+/// to prevent file descriptor leaks. Unconnected sockets go too, as OTP
+/// closes a port with its owner.
 pub fn remove_all_for_pid(pid: crate::process::ProcessId) {
-    let handles: Vec<SocketHandle> = REGISTRY
-        .read()
-        .iter()
-        .filter(|(_, entry)| entry.opts.lock().controlling_pid == pid)
-        .map(|(h, _)| h)
-        .collect();
+    let (handles, owns_unconnected) = {
+        let registry = REGISTRY.read();
+        let handles: Vec<SocketHandle> = registry
+            .iter()
+            .filter(|(_, entry)| entry.opts.lock().controlling_pid == pid)
+            .map(|(h, _)| h)
+            .collect();
+        (handles, registry.unconnected.values().any(|socket| socket.opts.controlling_pid == pid))
+    };
     for h in handles {
         remove(h);
+    }
+    if owns_unconnected {
+        REGISTRY.write().unconnected.retain(|_, socket| socket.opts.controlling_pid != pid);
     }
 }
 
@@ -625,13 +689,76 @@ pub fn shutdown_all() {
     for h in handles {
         remove(h);
     }
+    REGISTRY.write().unconnected.clear();
 }
 
-/// Get a copy of the socket options for a handle.
+/// Get a copy of the socket options for a handle, connected or not.
 pub fn get_opts(handle: SocketHandle) -> Option<SocketOpts> {
-    let entry = get_entry(handle)?;
-    let opts = entry.opts.lock().clone();
-    Some(opts)
+    match get_entry(handle) {
+        Some(entry) => Some(entry.opts.lock().clone()),
+        None => REGISTRY.read().unconnected.get(&handle).map(|socket| socket.opts.clone()),
+    }
+}
+
+/// What `inet:setopts/2` did to an unconnected socket.
+pub(crate) struct UnconnectedChange {
+    pub owner: crate::process::ProcessId,
+    /// `{tcp_passive, Socket}` notices owed, counted as for a connected socket.
+    pub notices: u32,
+    /// The owner is owed `{tcp_closed, Socket}`, after the notices.
+    pub tell_closed: bool,
+}
+
+/// `inet:setopts/2` on an unconnected socket, as OTP's driver applies it to a
+/// port whose descriptor it closed: the options it keeps change and kernel
+/// options are not set, but `tos`, which it must set on the descriptor, is
+/// refused. Asking for an active mode tells the owner `tcp_closed`, once, and
+/// under `exit_on_close` the socket is gone. `None` when `handle` is not
+/// unconnected; `Some(Err(()))` is `einval` and changes nothing.
+///
+/// OTP applies a list last to first, so only an `exit_on_close` after the
+/// active mode in the same list decides whether the socket ends; here the new
+/// value decides wherever it is.
+pub(crate) fn set_unconnected_options(
+    handle: SocketHandle,
+    caller: crate::process::ProcessId,
+    requests: &[ActiveRequest],
+    packet: Option<PacketMode>,
+    send_timeout: Option<Option<u64>>,
+    exit_on_close: Option<bool>,
+    tos: bool,
+) -> Option<Result<UnconnectedChange, ()>> {
+    // The read lock first: every setopts passes here.
+    if !is_unconnected(handle) {
+        return None;
+    }
+    let mut registry = REGISTRY.write();
+    let socket = registry.unconnected.get_mut(&handle)?;
+    let opts = &mut socket.opts;
+    if tos {
+        return Some(Err(()));
+    }
+    let Ok(state) = resolve_active(opts.active, opts.active_count, requests) else {
+        return Some(Err(()));
+    };
+    publish_active(opts, state);
+    if let Some(packet) = packet {
+        opts.packet = packet;
+    }
+    if let Some(send_timeout) = send_timeout {
+        opts.send_timeout = send_timeout;
+    }
+    if let Some(exit_on_close) = exit_on_close {
+        opts.exit_on_close = exit_on_close;
+    }
+    let owner = ensure_owner(opts, caller);
+    let activated = !requests.is_empty() && opts.active != ActiveMode::Passive;
+    let ends = activated && opts.exit_on_close;
+    let tell_closed = activated && !std::mem::replace(&mut socket.told_closed, true);
+    if ends {
+        registry.unconnected.remove(&handle);
+    }
+    Some(Ok(UnconnectedChange { owner, notices: state.notices, tell_closed }))
 }
 
 /// Set the active mode flag locally without sending any reactor command, for
@@ -804,9 +931,14 @@ pub(crate) fn live_owner(handle: SocketHandle) -> Option<crate::process::Process
 
 /// Set the controlling process PID for a socket.
 pub fn set_controlling_pid(handle: SocketHandle, pid: crate::process::ProcessId) {
-    with_entry_opts(handle, |opts| {
+    let connected = with_entry_opts(handle, |opts| {
         opts.controlling_pid = pid;
     });
+    if connected.is_none() {
+        if let Some(socket) = REGISTRY.write().unconnected.get_mut(&handle) {
+            socket.opts.controlling_pid = pid;
+        }
+    }
 }
 
 pub(crate) fn restore_recv_buffer(handle: SocketHandle, bytes: &[u8]) {
@@ -1098,10 +1230,21 @@ pub(crate) fn try_receive(
     })
 }
 
-#[cfg(windows)]
-pub(crate) fn blocking_receive_kind(handle: SocketHandle, length: usize) -> Option<tcp::ReceiveKind> {
-    let packet = with_entry_opts(handle, |opts| opts.packet)?;
-    Some(tcp::ReceiveKind::new(length, packet))
+/// Why a socket cannot be read.
+pub(crate) enum Unreadable {
+    /// Closed, or never a socket.
+    Gone,
+    /// See [`close_at_peer_end`].
+    Unconnected,
+}
+
+/// How a receive of `length` bytes reads this socket, whichever backend reads it.
+pub(crate) fn receive_kind(handle: SocketHandle, length: usize) -> Result<tcp::ReceiveKind, Unreadable> {
+    match with_entry_opts(handle, |opts| opts.packet) {
+        Some(packet) => Ok(tcp::ReceiveKind::new(length, packet)),
+        None if is_unconnected(handle) => Err(Unreadable::Unconnected),
+        None => Err(Unreadable::Gone),
+    }
 }
 
 #[cfg(windows)]
@@ -1460,6 +1603,41 @@ mod tests {
         // exit_on_close is on by default, so the read that met the peer's end
         // closed the socket, as OTP's driver does.
         assert!(!remove(handle), "the peer's end left the socket open");
+    }
+
+    /// Intent: after exit_on_close closes a passive socket at the peer's end,
+    /// Nera answers as OTP's driver, which keeps the port without its
+    /// descriptor until its owner closes it or exits. The Erlang answers are in
+    /// tests/tcp_exit_on_close.erl; this checks, on every backend, what the
+    /// registry keeps and when it lets go.
+    #[test]
+    fn a_passive_read_at_the_peer_end_keeps_the_socket_unconnected_until_its_owner_exits() {
+        if isolate_socket_test("socket::tests::a_passive_read_at_the_peer_end_keeps_the_socket_unconnected_until_its_owner_exits") {
+            return;
+        }
+        use crate::process::{IoResult, ProcessId};
+        let (listener, client, _) = make_test_pair();
+        let (server, _) = listener.accept().unwrap();
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        #[cfg(mio_supported)]
+        let server = TcpStream::from_std(server);
+        let handle = register(Socket::Stream(Arc::new(server))).unwrap();
+        let (first, second) = (ProcessId::new(7), ProcessId::new(8));
+        set_controlling_pid(handle, first);
+        with_entry_opts(handle, |opts| opts.send_timeout = Some(250));
+
+        assert!(matches!(read_test_stream(handle, 0), IoResult::Closed));
+        assert!(get_entry(handle).is_none(), "the descriptor outlived the peer's end");
+        assert!(matches!(receive_kind(handle, 0), Err(Unreadable::Unconnected)));
+        assert_eq!(get_opts(handle).map(|opts| opts.send_timeout), Some(Some(250)));
+
+        set_controlling_pid(handle, second);
+        remove_all_for_pid(first);
+        assert!(is_unconnected(handle), "a former owner's exit ended the socket");
+        remove_all_for_pid(second);
+        assert!(!is_unconnected(handle), "the owner's exit left the socket behind");
+        assert!(get_opts(handle).is_none());
+        assert!(matches!(receive_kind(handle, 0), Err(Unreadable::Gone)));
     }
 
     #[test]
