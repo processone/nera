@@ -360,11 +360,12 @@ impl Claim {
         receive: Receive,
     ) -> Option<IoResult> {
         let entry = self.entry.take().expect("an unparked claim");
+        let closed = super::get_entry(self.handle).is_none();
         let mut opts = entry.opts.lock();
         let (next, late) = take_next(&mut opts, self.handle, self.pid);
         let answer = if let Some(next) = next {
             super::push_front_recv_buffer(&opts, &receive.bytes);
-            pass_on(&entry, opts, self.handle, Some(next));
+            pass_on(&entry, opts, self.handle, Some(next), closed);
             Some(IoResult::Interrupted)
         } else {
             park(&entry, &mut opts, process, self.handle, receive, false);
@@ -387,10 +388,11 @@ impl Drop for Claim {
         let Some(entry) = self.entry.take() else {
             return;
         };
+        let closed = super::get_entry(self.handle).is_none();
         let mut opts = entry.opts.lock();
         if matches!(&opts.receive, Some(Slot::Reading { pid, .. }) if *pid == self.pid) {
             let (next, late) = take_next(&mut opts, self.handle, self.pid);
-            pass_on(&entry, opts, self.handle, next);
+            pass_on(&entry, opts, self.handle, next, closed);
             if let Some(late) = late {
                 off_reactor(late.wake());
             }
@@ -421,24 +423,35 @@ fn take_next(opts: &mut SocketOpts, handle: SocketHandle, pid: ProcessId) -> (Op
 /// socket with nothing in its buffer leaves the call to the reactor's signal
 /// or deadline. Otherwise the slot is emptied and a waiting count gets its
 /// registration.
+///
+/// `closed`: a close removed the handle before the turn ended, by the owner
+/// or by the end of stream the turn met under `exit_on_close`. The waiting
+/// call then leaves the wait answering `{error, closed}`, as at the reactor's
+/// close, and reads nothing: a reset that came after that end is not its
+/// answer. Callers read it before taking the option lock, which is taken
+/// after the registry lock, never before it.
 fn pass_on(
     entry: &Arc<SocketEntry>,
     mut opts: parking_lot::MutexGuard<'_, SocketOpts>,
     handle: SocketHandle,
     next: Option<Waiting>,
+    closed: bool,
 ) {
     match next {
-        Some(Waiting { receive, process }) => {
+        Some(Waiting { receive, process }) if !closed => {
             let ready = park(entry, &mut opts, &process, handle, receive, false);
             drop(opts);
             if ready {
                 off_reactor(wake(&process));
             }
         }
-        None => {
+        next => {
             opts.receive = None;
             let counted = opts.active == ActiveMode::Counted;
             drop(opts);
+            if let Some(next) = next {
+                off_reactor(next.answer(CLOSED).wake());
+            }
             if counted {
                 give_back(handle);
             }
@@ -700,11 +713,12 @@ pub(crate) fn resume(
         }
     });
     let progress = read(handle, &entry, &mut receive);
+    let closed = super::get_entry(handle).is_none();
     let mut opts = entry.opts.lock();
     let (next, late) = take_next(&mut opts, handle, pid);
     let result = match (progress, next) {
         (Progress::Done(result), next) => {
-            pass_on(&entry, opts, handle, next);
+            pass_on(&entry, opts, handle, next, closed);
             Some(result)
         }
         // A newer call came during the turn, before its deadline: it takes
@@ -712,7 +726,7 @@ pub(crate) fn resume(
         // receive parked.
         (_, Some(next)) => {
             super::push_front_recv_buffer(&opts, &receive.bytes);
-            pass_on(&entry, opts, handle, Some(next));
+            pass_on(&entry, opts, handle, Some(next), closed);
             Some(IoResult::Interrupted)
         }
         (progress, None) => {
@@ -1557,7 +1571,68 @@ mod tests {
                 "kind {index} answered {progress:?}"
             );
             assert!(super::super::get_entry(socket).is_none(), "the end closed the socket");
+            assert_eq!(
+                super::super::pending_peer_reset(&entry).map(|error| error.kind()),
+                Some(std::io::ErrorKind::ConnectionReset),
+                "kind {index}: the reset reached the socket and was left unread"
+            );
         }
+    }
+
+    // Goal: a call waiting for the slot behind a read that meets the peer's
+    // end answers closed, as at the reactor's close, when the call's own turn
+    // ends and when a worker's turn ends; a reset that follows the end is not
+    // its answer and stays unread.
+    #[test]
+    fn a_call_waiting_behind_a_read_that_meets_the_end_answers_closed() {
+        if super::super::isolate_socket_test(
+            "socket::passive_read::tests::a_call_waiting_behind_a_read_that_meets_the_end_answers_closed",
+        ) {
+            return;
+        }
+        let reset_left = |entry: &SocketEntry| {
+            super::super::pending_peer_reset(entry).map(|error| error.kind())
+                == Some(std::io::ErrorKind::ConnectionReset)
+        };
+
+        let (socket, peer) = connected();
+        let entry = entry(socket);
+        let reading = read_turn(socket, PID);
+        let (other, mut other_otp) = process_with(ProcessId::new(8));
+        queue(socket, &other, &mut other_otp, ReceiveKind::Available, None);
+        peer.shutdown(std::net::Shutdown::Write).unwrap();
+        settle();
+        assert!(matches!(first_read(socket, ReceiveKind::Available).0, Some(IoResult::Closed)));
+        reset_by_peer(peer);
+        drop(reading);
+        assert!(matches!(pick(&other, &mut other_otp), Some(IoResult::Closed)), "after the call's turn");
+        assert!(other_otp.parked_recv.is_none());
+        assert!(entry.opts.lock().receive.is_none());
+        assert!(reset_left(&entry), "after the call's turn, the reset was left unread");
+
+        let (socket, peer) = connected();
+        let entry = super::super::get_entry(socket).unwrap();
+        let (process, mut otp) = process();
+        start_on(&process, &mut otp, socket, receive(ReceiveKind::Available, b"", None));
+        peer.shutdown(std::net::Shutdown::Write).unwrap();
+        settle();
+        let (other, other_otp) = process_with(ProcessId::new(8));
+        let other_otp = std::rc::Rc::new(std::cell::RefCell::new(other_otp));
+        let (waiting, waiting_otp) = (Arc::clone(&other), std::rc::Rc::clone(&other_otp));
+        AFTER_SOURCE_READ.with(|hooks| {
+            // The worker's read met the end; a call comes before the turn
+            // ends, then the peer's reset.
+            hooks.borrow_mut().push_back(Box::new(move || {
+                queue(socket, &waiting, &mut waiting_otp.borrow_mut(), ReceiveKind::Available, None);
+                reset_by_peer(peer);
+            }));
+        });
+        assert!(matches!(resume(&process, &mut otp, PID), Some(IoResult::Closed)));
+        let mut other_otp = other_otp.borrow_mut();
+        assert!(matches!(pick(&other, &mut other_otp), Some(IoResult::Closed)), "after a worker's turn");
+        assert!(other_otp.parked_recv.is_none());
+        assert!(entry.opts.lock().receive.is_none());
+        assert!(reset_left(&entry), "after a worker's turn, the reset was left unread");
     }
 
     // Goal: a close that lands inside the read, after its handle check, still
