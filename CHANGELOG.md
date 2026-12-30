@@ -10,6 +10,15 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
 
 ### Changes since `v0.1.2-experimental`
 
+- After a passive receive closes a socket under `exit_on_close`, the socket
+  stays unconnected, as OTP's driver keeps the port: a later receive returns
+  `{error, enotconn}` instead of `{error, closed}`, and `inet:setopts/2` and
+  `inet:getopts/2` work on its `active`, `packet`, `send_timeout` and
+  `exit_on_close` options instead of returning `{error, einval}`. `getopts`
+  leaves out the kernel options, `setopts` does not set them and refuses
+  `tos`, and `inet:sockname/1` returns `{error, ebadf}`. An active mode tells
+  the owner `{tcp_closed, Socket}` and, under `exit_on_close`, ends the socket;
+  so do `gen_tcp:close/1` and the owner's exit.
 - `gen_tcp` honours `{exit_on_close, Bool}`, as in OTP. With the default, true,
   a receive or active read that sees the peer's end closes the socket, so the
   peer reads the end of the stream and a later `send/2` returns
