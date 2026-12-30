@@ -264,10 +264,13 @@ platform and scope.
   32-bit range is kept as given, where BEAM keeps only its low 32 bits.
   `{exit_on_close, Bool}` works as in OTP: with the default, true, a read that
   sees the peer's end closes the socket, and a later send returns
-  `{error, closed}`. After that close a passive receive returns
-  `{error, closed}` where BEAM returns `{error, enotconn}`, and
-  `inet:setopts/2` and `inet:getopts/2` return `{error, einval}`, which BEAM
-  does only for a socket that was active.
+  `{error, closed}`. A passive read leaves it unconnected, as on BEAM: a later
+  receive returns `{error, enotconn}`, and `inet:setopts/2` and
+  `inet:getopts/2` work on the options the socket keeps. When one `setopts`
+  call holds an active mode and `{exit_on_close, Bool}`, the new value decides
+  whether the active mode ends the socket wherever it stands in the list;
+  BEAM applies the list last to first, so only a value after the active mode
+  does.
   On Mio, a local close completes parked exact receives and backpressured sends
   with `{error, closed}` even if the peer stays open. Windows still uses a
   bounded blocking I/O pool and active reader threads. In `{packet, line}`

@@ -51,21 +51,28 @@ getopts(Socket, Options) when is_list(Options) ->
 getopts(_Socket, _Options) ->
     {error, einval}.
 
+%% An option read from a descriptor that exit_on_close closed answers closed:
+%% OTP leaves it out.
 getopts(_Socket, [], Acc) -> {ok, lists:reverse(Acc)};
 getopts(Socket, [Option | Rest], Acc) when is_atom(Option) ->
     case getopt(Socket, Option) of
         {ok, Value} -> getopts(Socket, Rest, [{Option, Value} | Acc]);
+        closed -> getopts(Socket, Rest, Acc);
         {error, _} = Error -> Error
     end;
 getopts(_Socket, _Options, _Acc) ->
     {error, einval}.
 
-%% Options this runtime does not model answer OTP's defaults.
+%% Options this runtime does not model answer OTP's defaults. sockname is
+%% ebadf once exit_on_close closed the socket's descriptor, when OTP still
+%% answers them all but tos, which it reads from the descriptor.
 getopt(Socket, Option) ->
     case fixed_option(Option) of
         {ok, _} = Fixed ->
             case nera_inet:sockname(Socket) of
                 {ok, _} -> Fixed;
+                {error, ebadf} when Option =:= tos -> closed;
+                {error, ebadf} -> Fixed;
                 {error, _} = Error -> Error
             end;
         error -> nera_inet:getopt(Socket, Option)

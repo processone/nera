@@ -52,21 +52,34 @@ pub unsafe extern "C" fn nera_rt_inet_peername(ctx: *mut ProcessContext, sock: u
     reply(ctx, answer(crate::socket::peer_addr(handle).and_then(address)))
 }
 
-/// `nera_inet:sockname(Sock)` -> `{ok, {Ip, Port}} | {error, Posix}`
+/// `nera_inet:sockname(Sock)` -> `{ok, {Ip, Port}} | {error, Posix}`; `ebadf`
+/// for a socket `exit_on_close` left unconnected, as OTP answers.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_inet_sockname(ctx: *mut ProcessContext, sock: u64) -> u64 {
     let Some(handle) = handle_arg(sock) else { return reply(ctx, IoValue::error("einval")) };
-    reply(ctx, answer(crate::socket::local_addr(handle).and_then(address)))
+    let local = crate::socket::local_addr(handle);
+    if local.is_err() && crate::socket::is_unconnected(handle) {
+        return reply(ctx, IoValue::error("ebadf"));
+    }
+    reply(ctx, answer(local.and_then(address)))
 }
 
 /// `nera_inet:getopt(Sock, Name)` -> `{ok, Value} | {error, einval}` for the
-/// options this runtime tracks; the caller supplies the fixed ones.
+/// options this runtime tracks; the caller supplies the fixed ones. A socket
+/// `exit_on_close` left unconnected answers its kept options and `closed` for
+/// the kernel's, which OTP leaves out because it reads them from the closed
+/// descriptor.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_inet_getopt(ctx: *mut ProcessContext, sock: u64, name: u64) -> u64 {
     let (Some(handle), Some(name)) = (handle_arg(sock), atom_arg(name)) else {
         return reply(ctx, IoValue::error("einval"));
     };
     let boolean = |on: i64| IoValue::atom(if on != 0 { "true" } else { "false" });
+    let kernel = |option| match crate::socket::kernel_option(handle, option) {
+        Ok(read) => Ok(Some(read)),
+        Err(_) if crate::socket::is_unconnected(handle) => Err(()),
+        Err(_) => Ok(None),
+    };
     let value = match name.as_str() {
         "active" => crate::socket::get_opts(handle).map(|opts| match opts.active {
             ActiveMode::Passive => IoValue::atom("false"),
@@ -83,13 +96,17 @@ pub unsafe extern "C" fn nera_rt_inet_getopt(ctx: *mut ProcessContext, sock: u64
             Some(ms) => IoValue::Int(i64::try_from(ms).expect("parsed from a small integer")),
         }),
         "exit_on_close" => crate::socket::get_opts(handle).map(|opts| boolean(i64::from(opts.exit_on_close))),
-        "linger" => crate::socket::kernel_option(handle, crate::socket::KernelOption::Linger)
-            .ok()
-            .map(|(on, seconds)| IoValue::Tuple(vec![boolean(on), IoValue::Int(seconds)])),
-        other => kernel_option_named(other).and_then(|option| {
-            let (value, _) = crate::socket::kernel_option(handle, option).ok()?;
-            Some(if matches!(other, "sndbuf" | "recbuf") { IoValue::Int(value) } else { boolean(value) })
-        }),
+        "linger" => match kernel(crate::socket::KernelOption::Linger) {
+            Ok(read) => read.map(|(on, seconds)| IoValue::Tuple(vec![boolean(on), IoValue::Int(seconds)])),
+            Err(()) => return reply(ctx, IoValue::atom("closed")),
+        },
+        other => match kernel_option_named(other).map(kernel) {
+            Some(Ok(read)) => read.map(|(value, _)| {
+                if matches!(other, "sndbuf" | "recbuf") { IoValue::Int(value) } else { boolean(value) }
+            }),
+            Some(Err(())) => return reply(ctx, IoValue::atom("closed")),
+            None => None,
+        },
     };
     reply(ctx, value.map_or_else(|| IoValue::error("einval"), IoValue::ok))
 }
