@@ -36,6 +36,11 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   wakes one sleeping scheduler worker instead of every worker. On a 36-core Mac,
   2,000 back-to-back 1 ms timeouts in one process used 0.26 s of processor time
   instead of 0.77 s and half the context switches, in the same wall time.
+- The thread that waits on sockets for `gen_udp` goes back to sleep once it
+  has taken in a burst of waits, cancels and closes. Each one used to send it
+  a wake signal, and it read at most 16 a turn, so a burst left a backlog that
+  kept it running turns with nothing to do, each polling every waiting socket,
+  until the backlog was read. A burst now leaves at most one signal.
 - Idle jemalloc arenas advance their normal decay without new allocations, using
   allocator background workers where available or the scheduler timer otherwise.
   This can reduce retained memory after connections close; Windows MSVC uses
