@@ -4,11 +4,12 @@
 //! instead of holding a worker or polling on a timer: one thread polls every
 //! waited-on socket and wakes the process when it is ready, when its deadline
 //! passes, or when the socket is closed. On Windows, which has no reactor,
-//! passive TCP receives and accepts that cannot finish at once park here too,
-//! and the thread finishes them when their socket is ready, as the Unix
-//! reactor does. The wait protocol, deadlines and cancellation are shared by
-//! every platform; `sys` is the only part that differs, one level-triggered
-//! descriptor poll per OS and the wake channel that interrupts it.
+//! TCP accepts, passive receives, sends and connects that cannot finish at
+//! once park here too, and the thread finishes them when their socket is
+//! ready, as the Unix reactor does. The wait protocol, deadlines and
+//! cancellation are shared by every platform; `sys` is the only part that
+//! differs, one level-triggered descriptor poll per OS and the wake channel
+//! that interrupts it.
 //! Level-triggered, so a socket that is already ready when its wait is
 //! registered (or whose edge arrived between a failed try and the
 //! registration) is seen at once. The wake channel is created at startup and
@@ -29,7 +30,7 @@ use crate::process::{IoResult, ProcessId};
 #[cfg(windows)]
 mod stream;
 #[cfg(windows)]
-pub(crate) use stream::{accept, closed as stream_closed, nudge, receive};
+pub(crate) use stream::{accept, closed as stream_closed, connect, nudge, receive, send};
 
 /// Commands handled per loop turn, so a burst of exits cannot hold back the
 /// readiness and deadline work that follows the drain.
@@ -43,6 +44,10 @@ enum Source {
     Udp(u64),
     #[cfg(windows)]
     Tcp(crate::socket::SocketHandle),
+    /// A stream still connecting, which has no handle yet; numbered by its
+    /// connect.
+    #[cfg(windows)]
+    Connect(u64),
 }
 
 struct Waiter {
@@ -271,7 +276,7 @@ fn answer(source: Source, end: End) -> IoResult {
             End::Error => "error",
         })),
         #[cfg(windows)]
-        Source::Tcp(_) => stream::answer(end),
+        Source::Tcp(_) | Source::Connect(_) => stream::answer(end),
     }
 }
 
@@ -340,6 +345,8 @@ enum Watched {
     Udp(Arc<crate::udp_handle::UdpEntry>),
     #[cfg(windows)]
     Tcp(Arc<crate::socket::SocketEntry>),
+    #[cfg(windows)]
+    Connect(Arc<std::net::TcpStream>),
 }
 
 impl Watched {
@@ -351,6 +358,8 @@ impl Watched {
                 crate::socket::Socket::Stream(stream) => sys::raw(&**stream),
                 crate::socket::Socket::Listener(listener) => sys::raw(&**listener),
             },
+            #[cfg(windows)]
+            Watched::Connect(stream) => sys::raw(&**stream),
         }
     }
 }
@@ -366,7 +375,15 @@ struct Probe {
     /// a receive with bytes already queued in front of the kernel's, so the
     /// poll only looks and does not wait.
     now: bool,
+    /// The poll can miss the source's change, so the thread looks at the
+    /// source every turn and waits at most `RECHECK` between turns.
+    recheck: bool,
 }
+
+/// Longest wait between looks at a source whose poll can miss its change.
+/// Before Windows 10 version 2004, WSAPoll does not report a connect that
+/// failed, so a refused connect would otherwise wait for its deadline.
+const RECHECK: Duration = Duration::from_millis(250);
 
 /// The probe for `source`, or `None` when its socket is gone.
 fn watch(source: Source, waiters: &[Waiter]) -> Option<Probe> {
@@ -380,10 +397,11 @@ fn watch(source: Source, waiters: &[Waiter]) -> Option<Probe> {
                 can_read: false,
                 can_write: false,
                 now: false,
+                recheck: false,
             })
         }
         #[cfg(windows)]
-        Source::Tcp(handle) => stream::watch(handle, waiters),
+        Source::Tcp(_) | Source::Connect(_) => stream::watch(source, waiters),
     }
 }
 
@@ -404,11 +422,7 @@ fn serve(source: Source, probe: &Probe, waiters: &mut Vec<Waiter>) {
             }
         }
         #[cfg(windows)]
-        Source::Tcp(handle) => {
-            if probe.can_read || probe.now {
-                stream::serve(handle, waiters);
-            }
-        }
+        Source::Tcp(_) | Source::Connect(_) => stream::serve(source, probe, waiters),
     }
 }
 
@@ -471,8 +485,13 @@ fn run(wake_socket: sys::WakeRx, rx: Receiver<Command>, poll: PollFn, held: Arc<
         held.store(watches.values().map(Vec::len).sum(), Ordering::Release);
 
         let timeout = if rx.is_empty() && !probes.iter().any(|(_, p)| p.now) {
-            watches.values().flatten().filter_map(|w| w.deadline).min()
-                .map(|d| d.saturating_duration_since(Instant::now()))
+            let deadline = watches.values().flatten().filter_map(|w| w.deadline).min()
+                .map(|d| d.saturating_duration_since(Instant::now()));
+            if probes.iter().any(|(_, p)| p.recheck) {
+                Some(deadline.map_or(RECHECK, |left| left.min(RECHECK)))
+            } else {
+                deadline
+            }
         } else {
             Some(Duration::ZERO)
         };
