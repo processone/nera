@@ -489,7 +489,7 @@ impl IoReactor {
                 return;
             }
 
-            self.expire_waits();
+            self.expire_waits(Instant::now());
             // Final flush of the pass, for what the last drain, events and
             // expiry queued; earlier flushes are listed on `flush_wakes`.
             self.flush_wakes();
@@ -532,10 +532,10 @@ impl IoReactor {
             .fold(Duration::from_millis(100), Duration::min)
     }
 
-    /// A receive that expires keeps its prefix for the next read. A send that
-    /// expires stops writing; the peer may already have part of it.
-    fn expire_waits(&mut self) {
-        let now = Instant::now();
+    /// Answer the waits due by `now`. A receive that expires keeps its prefix
+    /// for the next read. A send that expires stops writing; the peer may
+    /// already have part of it.
+    fn expire_waits(&mut self, now: Instant) {
         let expired: Vec<Token> = self.pending.iter()
             .filter(|(_, op)| op.deadline().is_some_and(|deadline| deadline <= now))
             .map(|(token, _)| *token).collect();
@@ -2013,7 +2013,7 @@ mod tests {
         peer.write_all(b"late").unwrap();
         std::thread::sleep(Duration::from_millis(20));
         let token = park_notify(&mut reactor, socket, &process, Some(Instant::now()));
-        reactor.expire_waits();
+        reactor.expire_waits(Instant::now());
         assert!(!reactor.pending.contains_key(&token));
         assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY);
         assert_eq!(process.published_status(), crate::process::ASTATUS_READY);
@@ -2029,7 +2029,7 @@ mod tests {
         let Some((mut reactor, socket, peer, process)) = notify_pair("a_reset_waiting_when_a_due_receive_registers_is_its_answer") else { return };
         crate::socket::passive_read::reset_by_peer(peer);
         park_receive(&mut reactor, socket, &process, ReceiveKind::Exact(4), b"ab", Some(Instant::now()));
-        reactor.expire_waits();
+        reactor.expire_waits(Instant::now());
         assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY, "the reset makes the receive ready");
         assert!(matches!(resume_receive(&process),
             Some(IoResult::Err(e)) if e.kind() == io::ErrorKind::ConnectionReset));
@@ -2109,7 +2109,7 @@ mod tests {
         let Some((mut reactor, socket, _peer, process)) = notify_pair("a_displaced_receive_at_its_deadline_answers_eintr") else { return };
         let first = park_receive(&mut reactor, socket, &process, ReceiveKind::Exact(4), b"ab", Some(Instant::now()));
         let newer = read_turn(socket, ProcessId::new(10));
-        reactor.expire_waits();
+        reactor.expire_waits(Instant::now());
         assert!(!reactor.pending.contains_key(&first));
         assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY);
         assert!(matches!(resume_receive(&process), Some(IoResult::Interrupted)));
@@ -2325,6 +2325,15 @@ mod tests {
             Some(crate::socket::passive_read::Turn::Queued)));
     }
 
+    /// Queue the call as `queue_call` does, at `now` by the test's clock, so
+    /// that a short deadline does not pass before it waits.
+    fn queue_call_at(now: Instant, socket: crate::socket::SocketHandle,
+        process: &Arc<crate::process::ProcessEntry>, deadline: Option<Instant>) {
+        crate::socket::passive_read::set_clock(Some(now));
+        queue_call(socket, process, deadline);
+        crate::socket::passive_read::set_clock(None);
+    }
+
     fn waiting_call(pid: u64) -> Arc<crate::process::ProcessEntry> {
         let process = Arc::new(crate::process::ProcessEntry::new(crate::process::Process::new(ProcessId::new(pid))));
         process.lock_for_runtime().transition(crate::process::ProcessState::Waiting(crate::process::WaitReason::IoWait));
@@ -2339,7 +2348,8 @@ mod tests {
     // Goal: the timer of a call waiting for the slot answers it at its
     // deadline, not before: the call leaves the wait and is woken for the
     // timeout while the turn ahead keeps the slot. A timer whose socket is
-    // gone, or whose call already left, does nothing.
+    // gone, or whose call already left, does nothing. The call queues by the
+    // test's clock, and the reactor's clock is given.
     #[test]
     fn a_turn_deadline_answers_the_call_still_waiting() {
         let Some((mut reactor, socket, _peer, process)) =
@@ -2347,16 +2357,17 @@ mod tests {
         answers_reach(&process);
         let entry = crate::socket::get_entry(socket).unwrap();
         let reading = read_turn(socket, ProcessId::new(10));
-        let deadline = Instant::now() + Duration::from_millis(20);
-        queue_call(socket, &process, Some(deadline));
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(20);
+        queue_call_at(start, socket, &process, Some(deadline));
         reactor.turn_deadlines.set(socket, Some((deadline, Arc::downgrade(&entry))));
         let gone = crate::socket::SocketHandle::try_from_raw((1 << 32) | 123).unwrap();
-        reactor.turn_deadlines.set(gone, Some((Instant::now(), std::sync::Weak::new())));
-        reactor.expire_waits();
+        reactor.turn_deadlines.set(gone, Some((start, std::sync::Weak::new())));
+        reactor.expire_waits(deadline - Duration::from_millis(1));
         assert_eq!(process.io_ready.load(Ordering::SeqCst), 0, "before its deadline");
         assert_eq!(reactor.turn_deadlines.due.len(), 1);
-        std::thread::sleep(Duration::from_millis(30));
-        reactor.expire_waits();
+        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+        reactor.expire_waits(Instant::now());
         assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::TIMED_OUT);
         assert!(reactor.turn_deadlines.due.is_empty());
         let answer = crate::socket::passive_read::pick_up(&process, &mut process.lock_for_runtime().otp,
@@ -2365,68 +2376,64 @@ mod tests {
         assert!(reading_alone(&entry, ProcessId::new(10)));
         process.io_ready.store(0, Ordering::SeqCst);
         reactor.turn_deadlines.set(socket, Some((Instant::now(), Arc::downgrade(&entry))));
-        reactor.expire_waits();
+        reactor.expire_waits(Instant::now());
         assert_eq!(process.io_ready.load(Ordering::SeqCst), 0, "the call already left");
         drop(reading);
     }
 
-    // Goal: a close that reaches the reactor while a call waits for the slot
-    // behind a read is that call's answer, `{error, closed}`, decided then:
-    // its deadline passing later does not change it, and the peer's reset
-    // stays for the read that holds the slot. A call whose timer answered it
+    // Goal: a close and the timer of a call waiting for the slot behind a
+    // read are ordered as the reactor handles them, as for a parked receive.
+    // A close queued before the deadline that the reactor drains only after
+    // it, ahead of the timer, answers `{error, closed}` and leaves the peer's
+    // reset for the read that holds the slot. A call whose timer answered it
     // first keeps the timeout through a later close.
     #[test]
-    fn a_close_answers_a_call_waiting_for_the_slot_unless_its_deadline_came_first() {
-        let Some((mut reactor, socket, peer, process)) =
-            notify_pair("a_close_answers_a_call_waiting_for_the_slot_unless_its_deadline_came_first") else { return };
+    fn a_close_answers_a_call_waiting_for_the_slot_unless_its_timer_came_first() {
+        if crate::socket::isolate_socket_test(
+            "reactor::tests::a_close_answers_a_call_waiting_for_the_slot_unless_its_timer_came_first") { return; }
+        let (handle, mut reactor) = active_registration_fixture();
+        assert!(GLOBAL_REACTOR.set(handle).is_ok(), "the calls' and the close's commands reach this reactor");
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let socket = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let (peer, _) = listener.accept().unwrap();
         let entry = crate::socket::get_entry(socket).unwrap();
         let reading = read_turn(socket, ProcessId::new(10));
         crate::socket::passive_read::reset_by_peer(peer);
-        let deadline = Instant::now() + Duration::from_millis(50);
-        queue_call(socket, &process, Some(deadline));
-        reactor.turn_deadlines.set(socket, Some((deadline, Arc::downgrade(&entry))));
-        assert!(crate::socket::remove_mio(socket, None));
-        reactor.deregister_handle(socket, Arc::clone(&entry));
-        assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::CLOSED);
+        let closed = waiting_call(9);
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(20);
+        queue_call_at(start, socket, &closed, Some(deadline));
+        reactor.drain_commands();
+        assert_eq!(reactor.turn_deadlines.due.len(), 1, "the call's timer");
+        assert!(crate::socket::remove_mio(socket, GLOBAL_REACTOR.get()));
+        std::thread::sleep(deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(10));
+        // The reactor's late pass, in its order: commands, then timers.
+        reactor.drain_commands();
+        reactor.expire_waits(Instant::now());
+        assert_eq!(closed.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::CLOSED);
         assert!(reactor.turn_deadlines.due.is_empty(), "the close took its timer");
         assert!(reading_alone(&entry, ProcessId::new(10)), "the read keeps the slot");
-        std::thread::sleep(deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(10));
-        reactor.turn_deadlines.set(socket, Some((deadline, Arc::downgrade(&entry))));
-        reactor.expire_waits();
-        let answer = crate::socket::passive_read::pick_up(&process, &mut process.lock_for_runtime().otp,
-            ProcessId::new(9), process.io_ready.swap(0, Ordering::SeqCst));
+        let answer = crate::socket::passive_read::pick_up(&closed, &mut closed.lock_for_runtime().otp,
+            ProcessId::new(9), closed.io_ready.swap(0, Ordering::SeqCst));
         assert!(matches!(answer, Some(IoResult::Closed)));
         assert_eq!(crate::socket::pending_peer_reset(&entry).map(|error| error.kind()),
             Some(io::ErrorKind::ConnectionReset), "the reset was left for the read");
         drop(reading);
 
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let socket = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
         let _peer = listener.accept().unwrap();
-        let entry = crate::socket::get_entry(socket).unwrap();
         let reading = read_turn(socket, ProcessId::new(10));
         let late = waiting_call(11);
-        let deadline = Instant::now() + Duration::from_millis(5);
-        queue_call(socket, &late, Some(deadline));
-        reactor.turn_deadlines.set(socket, Some((deadline, Arc::downgrade(&entry))));
-        std::thread::sleep(Duration::from_millis(10));
-        reactor.expire_waits();
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(5);
+        queue_call_at(start, socket, &late, Some(deadline));
+        reactor.drain_commands();
+        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+        reactor.expire_waits(Instant::now());
         assert_eq!(late.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::TIMED_OUT);
-        assert!(crate::socket::remove_mio(socket, None));
-        reactor.deregister_handle(socket, Arc::clone(&entry));
+        assert!(crate::socket::remove_mio(socket, GLOBAL_REACTOR.get()));
+        reactor.drain_commands();
         assert_eq!(late.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::TIMED_OUT, "the close came after");
-        drop(reading);
-
-        let socket = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
-        let _peer = listener.accept().unwrap();
-        let entry = crate::socket::get_entry(socket).unwrap();
-        let reading = read_turn(socket, ProcessId::new(10));
-        let held_back = waiting_call(12);
-        queue_call(socket, &held_back, Some(Instant::now()));
-        assert!(crate::socket::remove_mio(socket, None));
-        reactor.deregister_handle(socket, Arc::clone(&entry));
-        assert_eq!(held_back.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::TIMED_OUT,
-            "a close after the deadline, before its timer ran, answers the timeout");
         drop(reading);
     }
 
@@ -2446,6 +2453,8 @@ mod tests {
         let _peer = listener.accept().unwrap();
         let reading = read_turn(socket, ProcessId::new(10));
         let now = Instant::now();
+        // Every call here queues and takes the turn before its deadline.
+        crate::socket::passive_read::set_clock(Some(now));
         let far = now + Duration::from_secs(50 * 86_400);
         for round in 0..1_000 {
             queue_call(socket, &waiting_call(100 + round), Some(far + Duration::from_millis(round)));
@@ -2474,10 +2483,11 @@ mod tests {
         reactor.drain_commands();
         assert!(reactor.turn_deadlines.due.is_empty(), "the exit took its timer");
 
-        queue_call(socket, &waiting_call(25), Some(Instant::now() + Duration::from_secs(60)));
+        queue_call(socket, &waiting_call(25), Some(now + Duration::from_secs(60)));
         reactor.drain_commands();
         drop(reading);
         reactor.drain_commands();
+        crate::socket::passive_read::set_clock(None);
         assert!(matches!(crate::socket::get_entry(socket).unwrap().opts.lock().receive,
             Some(crate::socket::passive_read::Slot::Parked(ref receive)) if receive.pid == ProcessId::new(25)));
         assert!(reactor.turn_deadlines.due.is_empty(), "the call took the turn");
@@ -2502,7 +2512,7 @@ mod tests {
         park_receive(&mut reactor, socket, &process, ReceiveKind::Exact(4), b"ab", Some(Instant::now()));
         let newer = read_turn(socket, ProcessId::new(10));
         assert!(crate::socket::remove_mio(socket, None));
-        reactor.expire_waits();
+        reactor.expire_waits(Instant::now());
         assert_eq!(error_answer(&process), None, "the expiry did not answer it");
         assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY);
         assert!(matches!(resume_receive(&process), Some(IoResult::Interrupted)));
@@ -2977,7 +2987,7 @@ mod tests {
             pid: ProcessId::new(1), stream_handle: socket, kind: ReceiveKind::Available, buf: Vec::new(), deadline: Some(Instant::now()),
         });
         assert!(reactor.pending.contains_key(&token));
-        reactor.expire_waits();
+        reactor.expire_waits(Instant::now());
         assert!(reactor.pending.is_empty());
         assert!(!reactor.handle_to_token.contains_key(&socket));
         reactor.register_pending(token, PendingOp::Recv {
@@ -2994,7 +3004,7 @@ mod tests {
         };
         assert_eq!(buf, b"ab");
         *deadline = Some(Instant::now());
-        reactor.expire_waits();
+        reactor.expire_waits(Instant::now());
         assert!(reactor.pending.is_empty());
         assert!(!reactor.handle_to_token.contains_key(&socket));
         assert_eq!(PENDING_COUNT.load(Ordering::Relaxed), 0);
