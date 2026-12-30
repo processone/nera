@@ -754,14 +754,16 @@ enum ReceiveTurn {
     /// Read now: holding the slot, or, with no process to suspend, without it.
     Read(Option<crate::socket::passive_read::Claim>),
     Answer(crate::process::IoResult),
-    /// The process waits, in IO_WAIT, for the receive reading before it.
+    /// The process waits, in IO_WAIT, for its answer.
     Suspended,
 }
 
 /// Claim the slot. While another receive reads, a zero timeout, or a call
 /// whose deadline has passed, answers the timeout, as when nothing waits, and
-/// any other call suspends its process until that read ends; the worker
-/// thread goes on to other processes.
+/// any other call suspends its process, and its worker thread goes on to
+/// other processes. The call is woken for the turn when that read ends, or
+/// answered before then by its deadline, a close or a newer call taking its
+/// place.
 #[cfg(mio_supported)]
 unsafe fn take_receive_turn(
     ctx: *mut ProcessContext,
