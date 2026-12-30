@@ -1176,10 +1176,15 @@ pub(crate) fn accepted_outcome(
 }
 
 /// One attempt at an accept that parked, for its process `pid`: `None` while
-/// no connection is queued. The Unix reactor and the Windows readiness thread
-/// both serve a listener's parked accepts in order with it.
+/// no connection is queued, and while `pid` has exited and its exit has yet
+/// to cancel the accept, so a connection is not taken for a process that is
+/// gone. The Unix reactor and the Windows readiness thread both serve a
+/// listener's parked accepts in order with it.
 #[cfg(any(mio_supported, windows))]
 pub(crate) fn accept_parked(listener: SocketHandle, pid: crate::process::ProcessId) -> Option<crate::process::IoResult> {
+    if has_exited(pid) {
+        return None;
+    }
     match try_accept(listener) {
         Ok(handle) => Some(accepted_outcome(Ok(Some(handle)), pid)),
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => None,
@@ -1189,7 +1194,7 @@ pub(crate) fn accept_parked(listener: SocketHandle, pid: crate::process::Process
 
 /// Whether `pid` has exited. Without a running scheduler, as in unit tests,
 /// no process has.
-fn has_exited(pid: crate::process::ProcessId) -> bool {
+pub(crate) fn has_exited(pid: crate::process::ProcessId) -> bool {
     crate::scheduler::global_scheduler().is_some_and(|sched| {
         sched.process_table.get(&pid).is_none_or(|entry| entry.published_status() == crate::process::ASTATUS_EXITED)
     })
@@ -2226,17 +2231,6 @@ mod tests {
         }
     }
 
-    /// Bytes the kernel holds for `stream`.
-    #[cfg(windows)]
-    fn kernel_queued(stream: &std::net::TcpStream) -> usize {
-        use std::os::windows::io::AsRawSocket;
-        use windows_sys::Win32::Networking::WinSock::{ioctlsocket, FIONREAD};
-        let mut available = 0;
-        let rc = unsafe { ioctlsocket(stream.as_raw_socket() as usize, FIONREAD, &mut available) };
-        assert_eq!(rc, 0, "FIONREAD failed");
-        available as usize
-    }
-
     #[cfg(windows)]
     #[test]
     fn windows_timed_out_parked_exact_receive_keeps_its_prefix() {
@@ -2253,8 +2247,8 @@ mod tests {
         // has taken the prefix out of the kernel's queue when it times out.
         let (listener, mut peer, _) = make_test_pair();
         let (stream, _) = listener.accept().unwrap();
-        let stream = Arc::new(stream);
-        let handle = register(Socket::Stream(Arc::clone(&stream))).unwrap();
+        let handle = register(Socket::Stream(Arc::new(stream))).unwrap();
+        let received = || get_entry(handle).unwrap().stats.recv_oct.load(std::sync::atomic::Ordering::Relaxed);
         let expected = b"STATUS\r\n";
         let (prefix, suffix) = expected.split_at(b"STAT".len());
         let pid = ProcessId::new(69_997);
@@ -2262,10 +2256,10 @@ mod tests {
         let parked = receive(handle, pid, tcp::ReceiveKind::Exact(expected.len()), Some(deadline), false);
         peer.write_all(prefix).unwrap();
         let taken_by = Instant::now() + Duration::from_secs(2);
-        while kernel_queued(&stream) != 0 && Instant::now() < taken_by {
+        while received() < prefix.len() as u64 && Instant::now() < taken_by {
             std::thread::yield_now();
         }
-        let taken_while_parked = kernel_queued(&stream) == 0 && crate::readiness::result(pid).is_none();
+        let taken_while_parked = received() == prefix.len() as u64 && crate::readiness::result(pid).is_none();
         let first = ended(pid);
         peer.write_all(suffix).unwrap();
         let next = receive_waiting(handle, tcp::ReceiveKind::Exact(expected.len()), Some(Instant::now() + Duration::from_secs(2)), false);
@@ -2275,6 +2269,35 @@ mod tests {
         assert!(taken_while_parked, "the parked receive did not take the prefix before its deadline");
         assert!(matches!(first, Some(IoResult::Timeout)), "{first:?}");
         assert!(matches!(&next, IoResult::OkBytes(bytes) if bytes == expected), "{next:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_finished_parked_receive_lets_a_zero_timeout_receive_read_at_once() {
+        const TEST: &str = "socket::tests::windows_finished_parked_receive_lets_a_zero_timeout_receive_read_at_once";
+        if isolate_socket_test(TEST) {
+            return;
+        }
+        use crate::process::{IoResult, ProcessId};
+        use std::io::Write;
+        use std::time::Instant;
+
+        // A process woken with its parked receive's result can poll the bytes
+        // queued behind it at once: the finished receive no longer holds its
+        // place in front of them.
+        let (listener, mut peer, _) = make_test_pair();
+        let (stream, _) = listener.accept().unwrap();
+        let handle = register(Socket::Stream(Arc::new(stream))).unwrap();
+        let pid = ProcessId::new(69_993);
+        let parked = receive(handle, pid, tcp::ReceiveKind::Exact(4), None, false);
+        peer.write_all(b"ABCDEFGH").unwrap();
+        let first = ended(pid);
+        let next = receive(handle, pid, tcp::ReceiveKind::Exact(4), Some(Instant::now()), true);
+        assert!(remove(handle));
+
+        assert!(parked.is_none(), "the receive did not park");
+        assert!(matches!(&first, Some(IoResult::OkBytes(bytes)) if bytes == b"ABCD"), "{first:?}");
+        assert!(matches!(&next, Some(IoResult::OkBytes(bytes)) if bytes == b"EFGH"), "{next:?}");
     }
 
     #[cfg(windows)]
@@ -2323,6 +2346,9 @@ mod tests {
         let (listener, _peer, _) = make_test_pair();
         let (stream, _) = listener.accept().unwrap();
         let handle = register(Socket::Stream(Arc::new(stream))).unwrap();
+        // Without exit_on_close the end leaves the socket open, so the later
+        // receive meets the shut read side rather than a closed socket.
+        with_entry_opts(handle, |opts| opts.exit_on_close = false);
         let pid = ProcessId::new(69_996);
         let parked = receive(handle, pid, tcp::ReceiveKind::Available, None, false);
         shutdown(handle, std::net::Shutdown::Read).unwrap();

@@ -904,6 +904,12 @@ impl IoReactor {
 
     fn handle_recv(&mut self, token: Token) {
         let Some(PendingOp::Recv { pid, stream_handle, kind, mut buf, deadline }) = self.pending.remove(&token) else { return };
+        // A receive whose process exited reads nothing: the bytes would be
+        // lost to the socket's next reader. Its exit's cancellation ends it.
+        if crate::socket::has_exited(pid) {
+            self.pending.insert(token, PendingOp::Recv { pid, stream_handle, kind, buf, deadline });
+            return;
+        }
         if let Some(result) = crate::socket::try_receive(stream_handle, kind, &mut buf, deadline, false, ReadPath::Reactor) {
             self.finish_stream_op(pid, stream_handle, result);
         } else {

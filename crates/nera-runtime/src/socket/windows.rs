@@ -173,6 +173,14 @@ pub(crate) struct ParkedReceive {
 }
 
 impl ParkedReceive {
+    /// A receive that has reserved its parked place, as its first step does.
+    #[cfg(test)]
+    pub(crate) fn reserve(handle: SocketHandle, kind: ReceiveKind) -> Self {
+        let entry = get_entry(handle).expect("an open socket");
+        entry.opts.lock().windows_parked += 1;
+        ParkedReceive { entry, handle, kind, bytes: Vec::new() }
+    }
+
     pub(crate) fn handle(&self) -> SocketHandle {
         self.handle
     }

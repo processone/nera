@@ -189,6 +189,16 @@ fn park(channel: &Channel, source: Source, pid: ProcessId, op: Op, deadline: Opt
     }
 }
 
+/// Whether `waiter` is still its process's wait, which nobody has ended.
+#[cfg(windows)]
+fn held(waiter: &Waiter) -> bool {
+    in_parked(&PARKED.lock(), waiter)
+}
+
+fn in_parked(parked: &HashMap<ProcessId, (u64, Source)>, waiter: &Waiter) -> bool {
+    parked.get(&waiter.pid).is_some_and(|(id, _)| *id == waiter.id)
+}
+
 /// Takes the outcome of `pid`'s wait `id`; false when someone else has it.
 fn claim(pid: ProcessId, id: u64) -> bool {
     let mut parked = PARKED.lock();
@@ -435,16 +445,10 @@ fn run(wake_socket: sys::WakeRx, rx: Receiver<Command>, poll: PollFn, held: Arc<
                 }
             }
         }
-        let mut gone = Vec::new();
-        {
+        let gone: Vec<Waiter> = {
             let parked = PARKED.lock();
-            for waiters in watches.values_mut() {
-                let (live, taken): (Vec<_>, Vec<_>) = std::mem::take(waiters).into_iter()
-                    .partition(|w| parked.get(&w.pid).is_some_and(|(id, _)| *id == w.id));
-                *waiters = live;
-                gone.extend(taken);
-            }
-        }
+            watches.values_mut().flat_map(|waiters| waiters.extract_if(.., |w| !in_parked(&parked, w))).collect()
+        };
         // After the lock is released: giving a receive's prefix back takes
         // its socket's lock, and every park and exit waits on this one.
         gone.into_iter().for_each(discard);
