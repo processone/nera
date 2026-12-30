@@ -82,6 +82,7 @@ pub unsafe extern "C" fn nera_rt_inet_getopt(ctx: *mut ProcessContext, sock: u64
             None => IoValue::atom("infinity"),
             Some(ms) => IoValue::Int(i64::try_from(ms).expect("parsed from a small integer")),
         }),
+        "exit_on_close" => crate::socket::get_opts(handle).map(|opts| boolean(i64::from(opts.exit_on_close))),
         "linger" => crate::socket::kernel_option(handle, crate::socket::KernelOption::Linger)
             .ok()
             .map(|(on, seconds)| IoValue::Tuple(vec![boolean(on), IoValue::Int(seconds)])),

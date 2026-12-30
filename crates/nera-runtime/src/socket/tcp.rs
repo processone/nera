@@ -84,7 +84,10 @@ pub(super) fn read_passive_line(
     loop {
         let amount = line_capacity(line.len(), chunk.len());
         match read(&mut chunk[..amount]) {
-            Ok(0) => return Some(IoResult::Closed),
+            Ok(0) => {
+                super::close_at_peer_end(handle);
+                return Some(IoResult::Closed);
+            }
             Ok(n) => {
                 let (state, tail) = append_line(line, &chunk[..n], LineLimit::Reject);
                 if state == LineState::Oversized {
@@ -209,6 +212,7 @@ pub(crate) fn read_raw(
         };
         match incoming {
             Ok(0) => {
+                super::close_at_peer_end(handle);
                 return Some(match path {
                     // The resumed exact reader historically reports an I/O error at EOF.
                     #[cfg(mio_supported)]
@@ -238,6 +242,11 @@ pub(crate) fn read_raw(
                     && length == 0
                     && e.kind() == ErrorKind::NotFound =>
             {
+                return Some(IoResult::Closed);
+            }
+            // The socket was closed, by its owner or by the peer's end under
+            // `exit_on_close`; OTP answers a receive on it with `closed`.
+            Err(e) if e.kind() == ErrorKind::NotFound && super::get_entry(handle).is_none() => {
                 return Some(IoResult::Closed);
             }
             #[cfg(windows)]

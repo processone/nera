@@ -63,9 +63,9 @@ PAYLOADS = (0, 1, 2, 3, 5, 8, 13, 16, 1263, 4095, 4096, 4097, 8448, 65536, 26214
 SMALL_PAYLOADS = PAYLOADS[:9]
 
 # Each planted bug is a list of (pattern, replacement) edits of echo_server.erl made on a scratch copy.
-# BEAM closes a connection by itself when the peer closes or resets it (exit_on_close defaults to true),
-# which hides a server that forgets to close; the two close bugs therefore also turn that option off,
-# and Nera, which ignores the option, is unaffected. The byte-drop bug counts the stream's own bytes
+# BEAM closes a connection by itself when the peer closes or resets it, and Nera when the peer closes
+# it (exit_on_close defaults to true), which hides a server that forgets to close; the two close bugs
+# therefore also turn that option off. The byte-drop bug counts the stream's own bytes
 # because how many bytes one read returns depends on the engine and on timing.
 EXIT_ON_CLOSE_OFF = ("{show_econnreset, true}", "{show_econnreset, true},\n            {exit_on_close, false}")
 PLANTED_BUGS = {

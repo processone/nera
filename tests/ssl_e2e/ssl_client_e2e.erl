@@ -765,7 +765,7 @@ released(Tcp) -> element(1, inet:peername(Tcp)).
 %% The server answers, the relay holds the answer, the client shuts its write
 %% side down, and only then does the answer reach the client. A write shutdown
 %% is a half-close (NERA-824): the client still reads it. The relay keeps its
-%% client connection open after the client's end arrives; with BEAM's default
+%% client connection open after the client's end arrives; with the default
 %% exit_on_close it would close it and drop the held answer.
 data_after_write_shutdown() ->
     {Port, Relay, L} = relay(false, [{exit_on_close, false}]),

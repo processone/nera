@@ -227,10 +227,11 @@ further copy that also sets `{exit_on_close, false}`. Each lifecycle step that e
 waits for the service's socket count to drop before the next step. BEAM's default closes the socket
 in its driver as soon as the worker's receive fails, before the server has handled the worker's
 exit, so a later stop could still overtake that exit and read `peer_reset` (lifecycle seeds 867,
-936 and 1947 on `dfc30fe`, with a step between the reset and the stop). Nera ignores the option
-and closes the socket only when the service does; with the option off, BEAM drops it at that same
-point, so the step after a reset or half-close starts once the server has handled it on both
-engines. The restart lane has no client reset or half-close, so the option changes nothing there.
+936 and 1947 on `dfc30fe`, with a step between the reset and the stop). Nera's default now does
+the same when the receive sees the client's end. With the option off, both engines drop the socket
+only when the service does, so the step after a reset or half-close starts once the server has
+handled it on both engines. The restart lane has no client reset or half-close, so the option
+changes nothing there.
 
 A rule that BEAM fails is a problem in the harness, not in Nera, and is reported as
 such. Rule failures are not differences.
@@ -254,9 +255,9 @@ rehearsals: it continues, and shrinks only the first difference of each shape.
 engines and requires each to break a per-engine rule within the first 2,000 wire
 seeds on both engines: the 4,096th byte of a connection's stream dropped, no close after
 a peer reset, and no close after a client's half-close. BEAM closes a connection by itself
-when the peer closes or resets it, so the two no-close copies also set `{exit_on_close, false}`;
-without that BEAM could not leak, and the byte-drop counts stream bytes because the size of one
-read differs by engine and timing.
+when the peer closes or resets it, and Nera when the peer closes it, so the two no-close copies
+also set `{exit_on_close, false}`; without that the engines could not leak, and the byte-drop
+counts stream bytes because the size of one read differs by engine and timing.
 
 The run prints one `PASS` or `FAIL` line per rule and engine, then `fuzz_complete`.
 `fuzz-summary.json` holds the totals the soak checker reads. `results.jsonl` holds one row per
