@@ -240,6 +240,21 @@ consecutive executions apiece. The bounded blocking pool and per-socket active
 reader threads are still Windows backend limits; this is not evidence for
 reactor scalability, the full Windows suite, or a release ZIP.
 
+### Idle passive TCP connections on Windows
+
+With the same toolchain, a passive echo server (one acceptor, one
+`gen_tcp:recv/2` per connection, `NERA_SCHEDULERS=4`) driven by an external
+Python client stopped echoing at its fourth client, with three earlier
+clients idle, on the runtime at `47239eaa15854da2b8d4b820aa17693230f54034`:
+every waiting accept and receive held one of the four blocking pool workers.
+With waiting passive accepts and receives parked on the readiness thread, the
+same server held 1,000 idle loopback connections, echoed ten new clients with
+them open (1.6 ms each) and echoed every idle client again.
+`tests/tcp_idle_passive.erl` repeats the scenario in one program: on the old
+runtime its third client gets no echo within 5 s, and with the change it
+passed ten consecutive runs in 2.7 to 4.0 s. TCP sends and connects still use
+the bounded pool.
+
 ## Active TCP line close regression
 
 `tests/tcp_line_close.erl` compares the Erlang mailbox messages when a peer

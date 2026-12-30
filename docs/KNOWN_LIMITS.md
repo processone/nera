@@ -272,9 +272,12 @@ platform and scope.
   BEAM applies the list last to first, so only a value after the active mode
   does.
   On Mio, a local close completes parked exact receives and backpressured sends
-  with `{error, closed}` even if the peer stays open. Windows still uses a
-  bounded blocking I/O pool and active reader threads. In `{packet, line}`
-  mode a passive `gen_tcp:recv/2,3` with length zero returns one complete line.
+  with `{error, closed}` even if the peer stays open. On Windows, waiting
+  passive accepts and receives park on the readiness thread `gen_udp` uses,
+  which scans every waiting socket on each turn; sends and connects still use
+  a bounded blocking I/O pool, and active sockets a reader thread each. In
+  `{packet, line}` mode a passive `gen_tcp:recv/2,3` with length zero returns
+  one complete line.
   A positive length still requests that many bytes; BEAM rejects it with
   `{error, einval}`.
 - **Sockets, files and resolver:** `gen_udp` is passive and IPv4 only, and

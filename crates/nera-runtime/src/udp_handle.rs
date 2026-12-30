@@ -45,7 +45,7 @@ pub(crate) fn close(handle: u64) -> bool {
 fn announce_closed(_handles: &[u64]) {
     #[cfg(any(unix, windows))]
     for handle in _handles {
-        crate::udp_ready::closed(*handle);
+        crate::readiness::closed(*handle);
     }
 }
 

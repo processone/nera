@@ -1,13 +1,16 @@
-//! Readiness waits for UDP sockets.
+//! Readiness waits for sockets.
 //!
 //! A process that finds no datagram queued (or no room to send) parks here
 //! instead of holding a worker or polling on a timer: one thread polls every
 //! waited-on socket and wakes the process when it is ready, when its deadline
-//! passes, or when the socket is closed. The wait protocol, deadlines and
-//! cancellation are shared by every platform; `sys` is the only part that
-//! differs, one level-triggered descriptor poll per OS and the wake channel
-//! that interrupts it. Level-triggered, so a socket that is already ready when
-//! its wait is registered (or whose edge arrived between a failed try and the
+//! passes, or when the socket is closed. On Windows, which has no reactor,
+//! passive TCP receives and accepts that cannot finish at once park here too,
+//! and the thread finishes them when their socket is ready, as the Unix
+//! reactor does. The wait protocol, deadlines and cancellation are shared by
+//! every platform; `sys` is the only part that differs, one level-triggered
+//! descriptor poll per OS and the wake channel that interrupts it.
+//! Level-triggered, so a socket that is already ready when its wait is
+//! registered (or whose edge arrived between a failed try and the
 //! registration) is seen at once. The wake channel is created at startup and
 //! needs no new descriptor and no datagram delivery to signal, so a close can
 //! always reach a poll that holds the closed socket's descriptor.
@@ -23,23 +26,54 @@ use parking_lot::Mutex;
 use crate::io_value::IoValue;
 use crate::process::{IoResult, ProcessId};
 
+#[cfg(windows)]
+mod stream;
+#[cfg(windows)]
+pub(crate) use stream::{accept, closed as stream_closed, nudge, receive};
+
 /// Commands handled per loop turn, so a burst of exits cannot hold back the
 /// readiness and deadline work that follows the drain.
 const COMMANDS_PER_TURN: usize = 64;
 /// Wake bytes read per loop turn, for the same reason.
 const DRAIN_PER_TURN: usize = 16;
 
+/// A waited-on socket. UDP and TCP handles are numbered apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Source {
+    Udp(u64),
+    #[cfg(windows)]
+    Tcp(crate::socket::SocketHandle),
+}
+
 struct Waiter {
     pid: ProcessId,
-    write: bool,
+    op: Op,
     deadline: Option<Instant>,
     /// Names this wait in `PARKED`; the thread acts on the waiter only while
     /// that entry still carries this id.
     id: u64,
 }
 
+enum Op {
+    /// A UDP socket's readiness in one direction, answered with an atom; the
+    /// process then does its own receive or send.
+    Ready { write: bool },
+    /// A TCP operation the thread finishes for the process.
+    #[cfg(windows)]
+    Stream(stream::StreamOp),
+}
+
+/// How a wait ended without its socket becoming ready.
+#[derive(Clone, Copy)]
+enum End {
+    Ready,
+    Timeout,
+    Closed,
+    Error,
+}
+
 enum Command {
-    Wait { handle: u64, waiter: Waiter },
+    Wait { source: Source, waiter: Waiter },
     /// Nothing to apply: the thread drops waiters that were completed or
     /// cancelled elsewhere at the start of every turn, and this starts one.
     Sweep,
@@ -78,14 +112,14 @@ static CHANNEL: OnceLock<Result<Channel, ()>> = OnceLock::new();
 /// could not be told. A stale waiter in the thread can then never act on a
 /// later wait of the same process, and close and cancel do not depend on the
 /// thread being reachable. Exits of processes with no entry queue nothing.
-static PARKED: LazyLock<Mutex<HashMap<ProcessId, (u64, u64)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static PARKED: LazyLock<Mutex<HashMap<ProcessId, (u64, Source)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static NEXT_WAIT: AtomicU64 = AtomicU64::new(1);
 #[cfg(test)]
 static CANCELS_SENT: AtomicUsize = AtomicUsize::new(0);
 #[cfg(test)]
-static OUTCOMES: LazyLock<Mutex<Vec<(ProcessId, String)>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+static OUTCOMES: LazyLock<Mutex<Vec<(ProcessId, IoResult)>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
-type PollFn = fn(&sys::WakeRx, &mut [(u64, Probe)], Option<Duration>, &mut bool) -> std::io::Result<()>;
+type PollFn = fn(&sys::WakeRx, &mut [(Source, Probe)], Option<Duration>, &mut bool) -> std::io::Result<()>;
 
 fn start(poll: PollFn) -> std::io::Result<Channel> {
     start_with(poll, sys::WakeTx::signal)
@@ -99,7 +133,7 @@ fn start_with(poll: PollFn, send_wake: SendWake) -> std::io::Result<Channel> {
     let signalled = Arc::new(Mutex::new(false));
     let thread_signalled = Arc::clone(&signalled);
     std::thread::Builder::new()
-        .name("nera-udp-ready".into())
+        .name("nera-readiness".into())
         .spawn(move || run(wake_rx, rx, poll, thread_held, thread_signalled))?;
     Ok(Channel { tx, wake, held, send_wake, signalled })
 }
@@ -136,10 +170,17 @@ pub(crate) fn wait(handle: u64, pid: ProcessId, write: bool, deadline: Option<In
 }
 
 fn submit(channel: &Channel, handle: u64, pid: ProcessId, write: bool, deadline: Option<Instant>) -> Result<(), ()> {
+    park(channel, Source::Udp(handle), pid, Op::Ready { write }, deadline)
+}
+
+/// Hands `op` to the thread. `Err` means the thread could not be told and
+/// nothing was parked; the operation is dropped, here or at the thread's
+/// next turn.
+fn park(channel: &Channel, source: Source, pid: ProcessId, op: Op, deadline: Option<Instant>) -> Result<(), ()> {
     let id = NEXT_WAIT.fetch_add(1, Ordering::Relaxed);
-    PARKED.lock().insert(pid, (id, handle));
-    let waiter = Waiter { pid, write, deadline, id };
-    match notify(channel, Command::Wait { handle, waiter }) {
+    PARKED.lock().insert(pid, (id, source));
+    let waiter = Waiter { pid, op, deadline, id };
+    match notify(channel, Command::Wait { source, waiter }) {
         Ok(()) => Ok(()),
         // Unless the thread already took the wait and is publishing its
         // outcome, in which case the caller is parked on that outcome.
@@ -176,15 +217,19 @@ fn cancel_waits(channel: Option<&Channel>, pid: ProcessId) {
     }
 }
 
-/// Wakes the waiters of a socket that was closed.
+/// Wakes the waiters of a UDP socket that was closed.
 pub(crate) fn closed(handle: u64) {
     close_waits(CHANNEL.get().and_then(|c| c.as_ref().ok()), handle);
 }
 
 fn close_waits(channel: Option<&Channel>, handle: u64) {
+    close_source(channel, Source::Udp(handle));
+}
+
+fn close_source(channel: Option<&Channel>, source: Source) {
     let hit: Vec<ProcessId> = {
         let mut parked = PARKED.lock();
-        let hit: Vec<_> = parked.iter().filter(|(_, (_, h))| *h == handle).map(|(pid, _)| *pid).collect();
+        let hit: Vec<_> = parked.iter().filter(|(_, (_, s))| *s == source).map(|(pid, _)| *pid).collect();
         for pid in &hit {
             parked.remove(pid);
         }
@@ -193,7 +238,7 @@ fn close_waits(channel: Option<&Channel>, handle: u64) {
     // The waiters are answered here, not by the thread, so a closer never
     // depends on the thread being reachable.
     for pid in hit {
-        publish(pid, "closed");
+        publish(pid, answer(source, End::Closed));
     }
     if let Some(channel) = channel {
         let _ = notify(channel, Command::Sweep);
@@ -205,39 +250,161 @@ pub(crate) fn waiting() -> usize {
     CHANNEL.get().and_then(|c| c.as_ref().ok()).map_or(0, |c| c.held.load(Ordering::Acquire))
 }
 
-fn wake(waiter: &Waiter, outcome: &str) {
-    if claim(waiter.pid, waiter.id) {
-        publish(waiter.pid, outcome);
+/// What a wait on `source` that ended as `end` answers. A UDP wait answers an
+/// atom and the process acts on it; a TCP operation answers as its call does.
+fn answer(source: Source, end: End) -> IoResult {
+    match source {
+        Source::Udp(_) => IoResult::Value(IoValue::atom(match end {
+            End::Ready => "ready",
+            End::Timeout => "timeout",
+            End::Closed => "closed",
+            End::Error => "error",
+        })),
+        #[cfg(windows)]
+        Source::Tcp(_) => stream::answer(end),
     }
 }
 
-fn publish(pid: ProcessId, outcome: &str) {
+/// Ends `waiter` as `how` unless someone else took its outcome.
+fn end(source: Source, waiter: Waiter, how: End) {
+    if claim(waiter.pid, waiter.id) {
+        publish(release(waiter), answer(source, how));
+    }
+}
+
+/// The waiter's process, once the waiter is gone: a stream operation it held
+/// has given its prefix back to the front of its socket's queue before the
+/// process is answered and can read again.
+fn release(waiter: Waiter) -> ProcessId {
+    waiter.pid
+}
+
+fn publish(pid: ProcessId, result: IoResult) {
     #[cfg(test)]
-    OUTCOMES.lock().push((pid, outcome.to_string()));
-    crate::io_pool::wake_process_with_result(pid, IoResult::Value(IoValue::atom(outcome)));
+    OUTCOMES.lock().push((pid, copy(&result)));
+    crate::io_pool::wake_process_with_result(pid, result);
+}
+
+#[cfg(test)]
+fn copy(result: &IoResult) -> IoResult {
+    match result {
+        IoResult::OkBytes(bytes) => IoResult::OkBytes(bytes.clone()),
+        IoResult::OkNames(names) => IoResult::OkNames(names.clone()),
+        IoResult::OkHandle(handle) => IoResult::OkHandle(*handle),
+        IoResult::Ok => IoResult::Ok,
+        IoResult::Value(value) => IoResult::Value(value.clone()),
+        IoResult::Closed => IoResult::Closed,
+        IoResult::Timeout => IoResult::Timeout,
+        IoResult::MessageTooLarge => IoResult::MessageTooLarge,
+        IoResult::Err(error) => IoResult::Err(std::io::Error::new(error.kind(), error.to_string())),
+    }
+}
+
+/// The outcome recorded for `pid` as tests compare it: a UDP wait's atom, or
+/// a TCP result's debug form.
+#[cfg(test)]
+pub(crate) fn outcome(pid: ProcessId) -> Option<String> {
+    OUTCOMES.lock().iter().find(|(p, _)| *p == pid).map(|(_, result)| match result {
+        IoResult::Value(IoValue::Atom(name)) => name.clone(),
+        other => format!("{other:?}"),
+    })
+}
+
+/// The result `pid`'s wait ended with, once it has.
+#[cfg(all(test, windows))]
+pub(crate) fn result(pid: ProcessId) -> Option<IoResult> {
+    OUTCOMES.lock().iter().find(|(p, _)| *p == pid).map(|(_, result)| copy(result))
+}
+
+/// A polled socket, kept open while the poll holds its descriptor.
+enum Watched {
+    Udp(Arc<crate::udp_handle::UdpEntry>),
+    #[cfg(windows)]
+    Tcp(Arc<crate::socket::SocketEntry>),
+}
+
+impl Watched {
+    fn raw(&self) -> sys::Raw {
+        match self {
+            Watched::Udp(socket) => sys::raw(&socket.socket),
+            #[cfg(windows)]
+            Watched::Tcp(entry) => match &entry.socket {
+                crate::socket::Socket::Stream(stream) => sys::raw(&**stream),
+                crate::socket::Socket::Listener(listener) => sys::raw(&**listener),
+            },
+        }
+    }
 }
 
 /// One descriptor to poll, with the directions asked for and found ready.
 struct Probe {
-    socket: Arc<crate::udp_handle::UdpEntry>,
+    socket: Watched,
     want_read: bool,
     want_write: bool,
     can_read: bool,
     can_write: bool,
+    /// The thread can make progress on the source without readiness, such as
+    /// a receive with bytes already queued in front of the kernel's, so the
+    /// poll only looks and does not wait.
+    now: bool,
 }
 
-fn apply(command: Command, watches: &mut HashMap<u64, Vec<Waiter>>) {
+/// The probe for `source`, or `None` when its socket is gone.
+fn watch(source: Source, waiters: &[Waiter]) -> Option<Probe> {
+    match source {
+        Source::Udp(handle) => {
+            let socket = crate::udp_handle::get(handle)?;
+            Some(Probe {
+                socket: Watched::Udp(socket),
+                want_read: waiters.iter().any(|w| matches!(w.op, Op::Ready { write: false })),
+                want_write: waiters.iter().any(|w| matches!(w.op, Op::Ready { write: true })),
+                can_read: false,
+                can_write: false,
+                now: false,
+            })
+        }
+        #[cfg(windows)]
+        Source::Tcp(handle) => stream::watch(handle, waiters),
+    }
+}
+
+/// Acts on the waiters of a source its poll found ready, or that can make
+/// progress without readiness.
+fn serve(source: Source, probe: &Probe, waiters: &mut Vec<Waiter>) {
+    match source {
+        Source::Udp(_) => {
+            let (ready, rest): (Vec<_>, Vec<_>) = std::mem::take(waiters).into_iter()
+                .partition(|w| match w.op {
+                    Op::Ready { write } => if write { probe.can_write } else { probe.can_read },
+                    #[cfg(windows)]
+                    Op::Stream(_) => false,
+                });
+            *waiters = rest;
+            for w in ready {
+                end(source, w, End::Ready);
+            }
+        }
+        #[cfg(windows)]
+        Source::Tcp(handle) => {
+            if probe.can_read || probe.now {
+                stream::serve(handle, waiters);
+            }
+        }
+    }
+}
+
+fn apply(command: Command, watches: &mut HashMap<Source, Vec<Waiter>>) {
     match command {
-        Command::Wait { handle, waiter } => watches.entry(handle).or_default().push(waiter),
+        Command::Wait { source, waiter } => watches.entry(source).or_default().push(waiter),
         Command::Sweep => {}
     }
 }
 
 /// Ends every held wait with an error.
-fn fail_all(watches: &mut HashMap<u64, Vec<Waiter>>, held: &AtomicUsize) {
-    for waiters in watches.values_mut() {
+fn fail_all(watches: &mut HashMap<Source, Vec<Waiter>>, held: &AtomicUsize) {
+    for (source, waiters) in watches.iter_mut() {
         for w in waiters.drain(..) {
-            wake(&w, "error");
+            end(*source, w, End::Error);
         }
     }
     watches.clear();
@@ -245,7 +412,7 @@ fn fail_all(watches: &mut HashMap<u64, Vec<Waiter>>, held: &AtomicUsize) {
 }
 
 fn run(wake_socket: sys::WakeRx, rx: Receiver<Command>, poll: PollFn, held: Arc<AtomicUsize>, signalled: Arc<Mutex<bool>>) {
-    let mut watches: HashMap<u64, Vec<Waiter>> = HashMap::new();
+    let mut watches: HashMap<Source, Vec<Waiter>> = HashMap::new();
     loop {
         for _ in 0..COMMANDS_PER_TURN {
             match rx.try_recv() {
@@ -266,19 +433,16 @@ fn run(wake_socket: sys::WakeRx, rx: Receiver<Command>, poll: PollFn, held: Arc<
             }
         }
 
-        let mut probes: Vec<(u64, Probe)> = Vec::new();
-        for (handle, waiters) in &mut watches {
-            match crate::udp_handle::get(*handle) {
-                Some(socket) => probes.push((*handle, Probe {
-                    socket,
-                    want_read: waiters.iter().any(|w| !w.write),
-                    want_write: waiters.iter().any(|w| w.write),
-                    can_read: false,
-                    can_write: false,
-                })),
+        let mut probes: Vec<(Source, Probe)> = Vec::new();
+        for (source, waiters) in &mut watches {
+            if waiters.is_empty() {
+                continue;
+            }
+            match watch(*source, waiters) {
+                Some(probe) => probes.push((*source, probe)),
                 None => {
                     for w in waiters.drain(..) {
-                        wake(&w, "closed");
+                        end(*source, w, End::Closed);
                     }
                 }
             }
@@ -286,7 +450,7 @@ fn run(wake_socket: sys::WakeRx, rx: Receiver<Command>, poll: PollFn, held: Arc<
         watches.retain(|_, waiters| !waiters.is_empty());
         held.store(watches.values().map(Vec::len).sum(), Ordering::Release);
 
-        let timeout = if rx.is_empty() {
+        let timeout = if rx.is_empty() && !probes.iter().any(|(_, p)| p.now) {
             watches.values().flatten().filter_map(|w| w.deadline).min()
                 .map(|d| d.saturating_duration_since(Instant::now()))
         } else {
@@ -318,8 +482,8 @@ fn run(wake_socket: sys::WakeRx, rx: Receiver<Command>, poll: PollFn, held: Arc<
                 drop(probes);
                 fail_all(&mut watches, &held);
                 while let Ok(command) = rx.recv() {
-                    if let Command::Wait { waiter, .. } = command {
-                        wake(&waiter, "error");
+                    if let Command::Wait { source, waiter } = command {
+                        end(source, waiter, End::Error);
                     }
                 }
                 return;
@@ -332,22 +496,17 @@ fn run(wake_socket: sys::WakeRx, rx: Receiver<Command>, poll: PollFn, held: Arc<
         // Deadlines first: a packet that arrives after a waiter's deadline
         // stays queued for a later receive instead of being reported ready.
         let now = Instant::now();
-        for waiters in watches.values_mut() {
+        for (source, waiters) in watches.iter_mut() {
             let (expired, rest): (Vec<_>, Vec<_>) = std::mem::take(waiters).into_iter()
                 .partition(|w| w.deadline.is_some_and(|d| d <= now));
             *waiters = rest;
             for w in expired {
-                wake(&w, "timeout");
+                end(*source, w, End::Timeout);
             }
         }
-        for (handle, probe) in &probes {
-            let Some(waiters) = watches.get_mut(handle) else { continue };
-            let (ready, rest): (Vec<_>, Vec<_>) = std::mem::take(waiters).into_iter()
-                .partition(|w| if w.write { probe.can_write } else { probe.can_read });
-            *waiters = rest;
-            for w in ready {
-                wake(&w, "ready");
-            }
+        for (source, probe) in &probes {
+            let Some(waiters) = watches.get_mut(source) else { continue };
+            serve(*source, probe, waiters);
         }
         watches.retain(|_, waiters| !waiters.is_empty());
         held.store(watches.values().map(Vec::len).sum(), Ordering::Release);
@@ -356,9 +515,15 @@ fn run(wake_socket: sys::WakeRx, rx: Receiver<Command>, poll: PollFn, held: Arc<
 
 #[cfg(unix)]
 mod sys {
-    use super::Probe;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use super::{Probe, Source};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
     use std::time::Duration;
+
+    pub(super) type Raw = RawFd;
+
+    pub(super) fn raw(socket: &impl AsRawFd) -> Raw {
+        socket.as_raw_fd()
+    }
 
     /// Write end of the wake pipe. A pipe is created once at startup, so
     /// signalling needs neither a fresh descriptor nor a datagram that can be
@@ -528,13 +693,13 @@ mod sys {
         }
     }
 
-    pub(super) fn poll(wake: &WakeRx, probes: &mut [(u64, Probe)], timeout: Option<Duration>, woken: &mut bool) -> std::io::Result<()> {
+    pub(super) fn poll(wake: &WakeRx, probes: &mut [(Source, Probe)], timeout: Option<Duration>, woken: &mut bool) -> std::io::Result<()> {
         let mut fds = vec![libc::pollfd { fd: wake.0.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
         for (_, p) in probes.iter() {
             let mut events = 0;
             if p.want_read { events |= libc::POLLIN; }
             if p.want_write { events |= libc::POLLOUT; }
-            fds.push(libc::pollfd { fd: p.socket.socket.as_raw_fd(), events, revents: 0 });
+            fds.push(libc::pollfd { fd: p.socket.raw(), events, revents: 0 });
         }
         let ms = timeout.map_or(-1, |t| t.as_millis().min(i32::MAX as u128 - 1) as i32 + 1);
         let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
@@ -558,14 +723,20 @@ mod sys {
 
 #[cfg(windows)]
 mod sys {
-    use super::Probe;
+    use super::{Probe, Source};
     use std::io::{Read, Write};
     use std::net::TcpStream;
-    use std::os::windows::io::AsRawSocket;
+    use std::os::windows::io::{AsRawSocket, RawSocket};
     use std::time::Duration;
     use windows_sys::Win32::Networking::WinSock::{
         WSAPoll, POLLERR, POLLHUP, POLLNVAL, POLLRDNORM, POLLWRNORM, WSAPOLLFD,
     };
+
+    pub(super) type Raw = RawSocket;
+
+    pub(super) fn raw(socket: &impl AsRawSocket) -> Raw {
+        socket.as_raw_socket()
+    }
 
     /// Windows has no pipe WSAPoll accepts, so the wake channel is a loopback
     /// stream pair connected once at startup.
@@ -609,13 +780,13 @@ mod sys {
         }
     }
 
-    pub(super) fn poll(wake: &WakeRx, probes: &mut [(u64, Probe)], timeout: Option<Duration>, woken: &mut bool) -> std::io::Result<()> {
+    pub(super) fn poll(wake: &WakeRx, probes: &mut [(Source, Probe)], timeout: Option<Duration>, woken: &mut bool) -> std::io::Result<()> {
         let mut fds = vec![WSAPOLLFD { fd: wake.0.as_raw_socket() as usize, events: POLLRDNORM, revents: 0 }];
         for (_, p) in probes.iter() {
             let mut events = 0;
             if p.want_read { events |= POLLRDNORM; }
             if p.want_write { events |= POLLWRNORM; }
-            fds.push(WSAPOLLFD { fd: p.socket.socket.as_raw_socket() as usize, events, revents: 0 });
+            fds.push(WSAPOLLFD { fd: p.socket.raw() as usize, events, revents: 0 });
         }
         let ms = timeout.map_or(-1, |t| t.as_millis().min(i32::MAX as u128 - 1) as i32 + 1);
         let ready = unsafe { WSAPoll(fds.as_mut_ptr(), fds.len() as u32, ms) };
@@ -728,10 +899,6 @@ mod tests {
         }
     }
 
-    fn outcome(pid: ProcessId) -> Option<String> {
-        OUTCOMES.lock().iter().find(|(p, _)| *p == pid).map(|(_, o)| o.clone())
-    }
-
     fn reset() {
         OUTCOMES.lock().clear();
         until("idle thread", || waiting() == 0);
@@ -831,7 +998,7 @@ mod tests {
         until("closed", || outcome(stays).is_some());
     }
 
-    fn failing_poll(_: &sys::WakeRx, _: &mut [(u64, Probe)], _: Option<Duration>, _: &mut bool) -> std::io::Result<()> {
+    fn failing_poll(_: &sys::WakeRx, _: &mut [(Source, Probe)], _: Option<Duration>, _: &mut bool) -> std::io::Result<()> {
         Err(std::io::Error::from_raw_os_error(9))
     }
 
@@ -862,7 +1029,7 @@ mod tests {
     /// A poll whose first turn reports the wake socket readable once the test
     /// has queued its datagrams, and whose second turn counts what the first
     /// turn left behind before failing, which ends the thread.
-    fn flood_poll(wake: &sys::WakeRx, _: &mut [(u64, Probe)], _: Option<Duration>, woken: &mut bool) -> std::io::Result<()> {
+    fn flood_poll(wake: &sys::WakeRx, _: &mut [(Source, Probe)], _: Option<Duration>, woken: &mut bool) -> std::io::Result<()> {
         if FLOOD_POLLS.fetch_add(1, Ordering::SeqCst) == 0 {
             while !FLOOD_READY.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(1));
@@ -906,7 +1073,7 @@ mod tests {
     /// block only once every command is applied; such a poll looks without
     /// waiting instead, and when nothing woke it the thread is idle and the
     /// poll fails, which ends the count.
-    fn burst_poll(wake: &sys::WakeRx, probes: &mut [(u64, Probe)], timeout: Option<Duration>, woken: &mut bool) -> std::io::Result<()> {
+    fn burst_poll(wake: &sys::WakeRx, probes: &mut [(Source, Probe)], timeout: Option<Duration>, woken: &mut bool) -> std::io::Result<()> {
         let first = BURST_POLLS.fetch_add(1, Ordering::SeqCst) == 0;
         while !BURST_RELEASED.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(1));
@@ -972,7 +1139,7 @@ mod tests {
 
     /// A poll that is blocked, as an idle one is, until released; after the
     /// release it fails, which parks the thread on its command queue.
-    fn blocked_poll(_: &sys::WakeRx, _: &mut [(u64, Probe)], _: Option<Duration>, _: &mut bool) -> std::io::Result<()> {
+    fn blocked_poll(_: &sys::WakeRx, _: &mut [(Source, Probe)], _: Option<Duration>, _: &mut bool) -> std::io::Result<()> {
         POLLS.fetch_add(1, Ordering::SeqCst);
         ARMED.store(true, Ordering::SeqCst);
         while !RELEASE.load(Ordering::SeqCst) {
@@ -983,7 +1150,7 @@ mod tests {
 
     /// A poll that stays blocked, holding the sockets it watches, until a
     /// wake byte arrives, as the real one does.
-    fn wake_aware_poll(wake: &sys::WakeRx, probes: &mut [(u64, Probe)], _: Option<Duration>, woken: &mut bool) -> std::io::Result<()> {
+    fn wake_aware_poll(wake: &sys::WakeRx, probes: &mut [(Source, Probe)], _: Option<Duration>, woken: &mut bool) -> std::io::Result<()> {
         POLLS.fetch_add(1, Ordering::SeqCst);
         ARMED.store(true, Ordering::SeqCst);
         if !probes.is_empty() {
@@ -1152,7 +1319,7 @@ mod tests {
     static RACE_PID: AtomicUsize = AtomicUsize::new(0);
 
     /// A poll that finds every wanted direction ready at once.
-    fn ready_poll(_: &sys::WakeRx, probes: &mut [(u64, Probe)], _: Option<Duration>, _: &mut bool) -> std::io::Result<()> {
+    fn ready_poll(_: &sys::WakeRx, probes: &mut [(Source, Probe)], _: Option<Duration>, _: &mut bool) -> std::io::Result<()> {
         if RELEASE.load(Ordering::SeqCst) {
             return Err(std::io::Error::from_raw_os_error(9));
         }
@@ -1408,7 +1575,7 @@ mod tests {
             std::process::exit(code);
         }
         let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "udp_ready::tests::the_wake_pipe_stays_out_of_the_standard_descriptor_slots", "--test-threads=1"])
+            .args(["--exact", "readiness::tests::the_wake_pipe_stays_out_of_the_standard_descriptor_slots", "--test-threads=1"])
             .env("NERA_WAKE_STD_PROBE", "1")
             .status()
             .unwrap();

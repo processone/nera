@@ -108,7 +108,7 @@ pub fn global_func_info_table() -> &'static [(u32, u32, u32)] {
 pub extern "C" fn nera_runtime_init() {
     let _ = runtime_start_instant();
     #[cfg(any(unix, windows))]
-    crate::udp_ready::prepare();
+    crate::readiness::prepare();
     // Ensure the global atom table is initialised.
     // NOTE: We do NOT create the scheduler here. The scheduler is created
     // by nera_runtime_start_mfa() after all functions have been registered.
@@ -130,7 +130,7 @@ pub unsafe extern "C" fn nera_runtime_start(
     entry_fn: ErlFn,
 ) {
     #[cfg(any(unix, windows))]
-    crate::udp_ready::prepare();
+    crate::readiness::prepare();
     let _ = global_atom_table();
     // Ensure the global function table is initialized.
     let _ = global_function_table();
@@ -166,7 +166,7 @@ pub unsafe extern "C" fn nera_runtime_start_mfa(
     use crate::term::ErlTerm;
 
     #[cfg(any(unix, windows))]
-    crate::udp_ready::prepare();
+    crate::readiness::prepare();
     let _ = global_atom_table();
     let _ = global_function_table();
 

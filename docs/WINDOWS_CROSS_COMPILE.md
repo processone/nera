@@ -97,13 +97,17 @@ bash scripts/test-cross.sh target/release/nera x86_64-pc-windows-msvc
 ```
 
 Cross-linking Windows executables from macOS or Linux and the MinGW toolchain
-are not validated. The MSVC build uses the system allocator. Windows TCP
-accepts and passive reads occupy workers in a bounded blocking I/O pool.
-Active sockets use a socket reader thread instead of Nera's Unix `mio`
-reactor. The functional assertions in `tcp_reactor` and `tcp_reactor_stress`
-also run on Windows; their names do not imply Windows reactor coverage or
-scalability. In particular, do not rely on arbitrarily many simultaneous
-blocking calls making progress while all pool workers are occupied.
+are not validated. The MSVC build uses the system allocator. A Windows TCP
+accept or passive read that has to wait parks on the one readiness thread
+`gen_udp` also uses (`WSAPoll`) and holds no worker; `tcp_idle_passive`
+keeps 1,000 idle passive connections open and still serves new clients.
+TCP sends and connects occupy workers in a bounded blocking I/O pool of at
+most four, and active sockets use a socket reader thread each instead of
+Nera's Unix `mio` reactor. The functional assertions in `tcp_reactor` and
+`tcp_reactor_stress` also run on Windows; their names do not imply Windows
+reactor coverage or scalability. In particular, do not rely on arbitrarily
+many simultaneous blocking sends or connects making progress while all pool
+workers are occupied.
 
 Nera's timer thread fires `receive ... after`, `erlang:send_after/3` and
 `erlang:start_timer/3`. On Windows 10 1803 and later it waits for the next
