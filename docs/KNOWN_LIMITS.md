@@ -262,6 +262,12 @@ platform and scope.
   of its data, and the rest is dropped; BEAM keeps it queued for the peer.
   `send_timeout_close` reads `false` and has no effect. A timeout above the
   32-bit range is kept as given, where BEAM keeps only its low 32 bits.
+  `{exit_on_close, Bool}` works as in OTP: with the default, true, a read that
+  sees the peer's end closes the socket, and a later send returns
+  `{error, closed}`. After that close a passive receive returns
+  `{error, closed}` where BEAM returns `{error, enotconn}`, and
+  `inet:setopts/2` and `inet:getopts/2` return `{error, einval}`, which BEAM
+  does only for a socket that was active.
   On Mio, a local close completes parked exact receives and backpressured sends
   with `{error, closed}` even if the peer stays open. Windows still uses a
   bounded blocking I/O pool and active reader threads. In `{packet, line}`

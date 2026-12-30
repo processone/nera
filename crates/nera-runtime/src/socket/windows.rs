@@ -268,6 +268,11 @@ pub(crate) fn set_options(
             );
             if outcome.ended || !outcome.active {
                 opts.windows_active_reader = false;
+                if outcome.close {
+                    drop(reader);
+                    drop(opts);
+                    super::remove(handle);
+                }
                 return;
             }
             // Readiness does not own bytes. Release both locks while idle so a

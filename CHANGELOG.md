@@ -10,6 +10,13 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
 
 ### Changes since `v0.1.2-experimental`
 
+- `gen_tcp` honours `{exit_on_close, Bool}`, as in OTP. With the default, true,
+  a receive or active read that sees the peer's end closes the socket, so the
+  peer reads the end of the stream and a later `send/2` returns
+  `{error, closed}`; before, the option read `true` but the socket stayed open.
+  `false`, from `listen/2`, `connect/3,4` or `inet:setopts/2`, keeps it open
+  for writing, and accepted sockets inherit it. A send or raw receive on a
+  closed socket now returns `{error, closed}`, as in OTP, not `{error, enoent}`.
 - Idle jemalloc arenas advance their normal decay without new allocations, using
   allocator background workers where available or the scheduler timer otherwise.
   This can reduce retained memory after connections close; Windows MSVC uses

@@ -82,6 +82,9 @@ pub(crate) fn read_active(
         None => Settled { delivery: Delivery::Unavailable, active: false },
         Some(None) => Settled { delivery: Delivery::Pending, active: false },
         Some(Some(outcome)) => {
+            if outcome.close {
+                super::remove(handle);
+            }
             let delivery = if outcome.ended {
                 Delivery::Ended
             } else if outcome.sent > 0 {
