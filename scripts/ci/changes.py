@@ -24,8 +24,8 @@ Rules, first match wins:
   * `.gitattributes` sets line endings that tests read, so it starts every job.
   * The branch check workflow (.github/workflows/branch-check.yml) starts the
     `rust`, `windows` and `coverage` jobs it runs itself, not every job.
-  * The SSL drivers (scripts/test-ssl-interop.py, scripts/test-ssl-server.py)
-    start `build` and `e2e`, the job whose Linux part 1 runs them.
+  * The SSL drivers (scripts/test-ssl-client.py, scripts/test-ssl-interop.py,
+    scripts/test-ssl-server.py) start `build` and `e2e`, the job whose Linux part 1 runs them.
   * Pushes to main and manual starts run every job (see `--event`).
 """
 import argparse
@@ -112,6 +112,7 @@ EXACT_RULES = {
     # Line endings that tests read; every job checks out with it applied.
     ".gitattributes": ALL,
     ".github/workflows/branch-check.yml": BRANCH_CHECK,
+    "scripts/test-ssl-client.py": SSL_DRIVER,
     "scripts/test-ssl-interop.py": SSL_DRIVER,
     "scripts/test-ssl-server.py": SSL_DRIVER,
 }

@@ -184,7 +184,8 @@ class ChangeMapTest(unittest.TestCase):
     def test_ssl_drivers_start_only_the_e2e_path(self):
         # Intent: NERA-830 review (#277, run 52629970908): the SSL drivers run in the
         # Linux e2e part 1 steps only, so they start the build and e2e jobs.
-        for path in ("scripts/test-ssl-interop.py", "scripts/test-ssl-server.py"):
+        for path in ("scripts/test-ssl-client.py", "scripts/test-ssl-interop.py",
+                     "scripts/test-ssl-server.py"):
             with self.subTest(path=path):
                 self.assertEqual(selected([path]), {"build", "e2e"})
 
