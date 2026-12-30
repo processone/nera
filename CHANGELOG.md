@@ -10,6 +10,12 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
 
 ### Changes since `v0.1.2-experimental`
 
+- On Windows, `receive ... after` (and so `timer:sleep/1`), `erlang:send_after/3`
+  and `erlang:start_timer/3` fire within about 2 ms of their time instead of on
+  the next 15.625 ms clock tick. A 37 ms timeout used to resume about 10 ms late,
+  and five 10 ms waits in a row took about 78 ms; they now take about 54 ms.
+  The timer thread now waits on a high-resolution waitable timer (Windows 10 1803
+  and later) and does not raise the program's timer resolution.
 - Idle jemalloc arenas advance their normal decay without new allocations, using
   allocator background workers where available or the scheduler timer otherwise.
   This can reduce retained memory after connections close; Windows MSVC uses

@@ -105,7 +105,18 @@ also run on Windows; their names do not imply Windows reactor coverage or
 scalability. In particular, do not rely on arbitrarily many simultaneous
 blocking calls making progress while all pool workers are occupied.
 
+Nera's timer thread fires `receive ... after`, `erlang:send_after/3` and
+`erlang:start_timer/3`. On Windows 10 1803 and later it waits for the next
+deadline on a high-resolution waitable timer, so a timer fires within a few
+milliseconds of its time instead of on the next clock tick, which Windows
+gives a process every 15.625 ms by default. Earlier Windows versions keep the
+tick. Nera does not raise the process's timer resolution: the timer thread's
+waits with no deadline pending and idle scheduler workers' short parks still
+end on the default tick. Measure timer lateness natively with
+`scripts/test-native-timer.py` (see [CONTRIBUTING.md](../CONTRIBUTING.md));
+the smoke gate does not run it.
+
 The standalone `tcp_recv_fin` check is run separately for Unix `mio` builds,
-not by the Windows smoke gate. Reactor scalability and timer parity, comprehensive Windows path coverage,
+not by the Windows smoke gate. Reactor scalability, timer lateness, comprehensive Windows path coverage,
 crash unwind data, ZIP packaging, and the full native suite are outside
 the smoke gate.
