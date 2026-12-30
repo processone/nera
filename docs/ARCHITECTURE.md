@@ -364,6 +364,7 @@ The IR lowering emits a scan loop: fail_block calls `receive_next`, updates the 
 
 - Min-heap (`BinaryHeap`) of `TimerEntry` with lazy cancellation via `pid_to_timer` map
 - Dedicated `nera-timer` thread sleeps until the next deadline, pops expired entries, wakes processes
+- A batch that queued a process wakes one sleeping worker, not every worker; a worker that takes from the injector and leaves work there wakes the next sleeper
 - Its wait keeps wakes pending, so a timer inserted while it computes its sleep is not missed. On macOS it is a kqueue whose receive-deadline timer is marked `NOTE_CRITICAL`, so it fires on time even when macOS coalesces the timers of a utility- or background-priority process. On Windows it waits on an event and a high-resolution waitable timer, which fires on time instead of on the next 15.625 ms clock tick; elsewhere it is a condvar
 - `send_message` and `propagate_exit_signals` cancel timers when waking processes before their timeout fires
 - Scheduler termination checks `timer_wheel.has_pending_timers()`

@@ -23,6 +23,10 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   and five 10 ms waits in a row took about 78 ms; they now take about 54 ms.
   The timer thread now waits on a high-resolution waitable timer (Windows 10 1803
   and later) and does not raise the program's timer resolution.
+- A firing `receive ... after`, `erlang:send_after/3` or `erlang:start_timer/3`
+  wakes one sleeping scheduler worker instead of every worker. On a 36-core Mac,
+  2,000 back-to-back 1 ms timeouts in one process used 0.26 s of processor time
+  instead of 0.77 s and half the context switches, in the same wall time.
 - Idle jemalloc arenas advance their normal decay without new allocations, using
   allocator background workers where available or the scheduler timer otherwise.
   This can reduce retained memory after connections close; Windows MSVC uses
