@@ -9,6 +9,12 @@
 //! variable wait could last over 100 ms. There, exact waits use a kqueue
 //! timer marked `NOTE_CRITICAL`, which the kernel fires on time at any
 //! priority.
+//!
+//! Windows ends a timed wait on the first clock tick after its timeout, every
+//! 15.625 ms unless the process raises its timer resolution: a 37 ms wait
+//! lasted about 47 ms. There, exact waits use a high-resolution waitable timer
+//! (Windows 10 1803 and later), which expires on time without raising the
+//! process's resolution, so the workers' short parks keep their default cost.
 
 pub(crate) use imp::Waiter;
 
@@ -99,7 +105,87 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+mod imp {
+    use std::io;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::time::Duration;
+
+    use windows_sys::Win32::Foundation::WAIT_FAILED;
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, CreateWaitableTimerExW, SetEvent, SetWaitableTimer, WaitForMultipleObjects,
+        WaitForSingleObject, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, TIMER_ALL_ACCESS,
+    };
+
+    use super::Precision;
+
+    pub(crate) struct Waiter {
+        /// Auto-reset: a wake stays set until one wait consumes it.
+        wake: OwnedHandle,
+        /// None where Windows predates high-resolution timers; exact waits
+        /// then end on a clock tick like relaxed ones.
+        timer: Option<OwnedHandle>,
+    }
+
+    impl Waiter {
+        pub(crate) fn new() -> Self {
+            // SAFETY: no attributes or name; a non-null result is a fresh
+            // handle that only this Waiter owns and closes.
+            let wake = unsafe {
+                let event = CreateEventW(std::ptr::null(), 0, 0, std::ptr::null());
+                assert!(!event.is_null(), "failed to create the timer wake event: {}", io::Error::last_os_error());
+                OwnedHandle::from_raw_handle(event)
+            };
+            // SAFETY: as above. Windows before 1803 rejects the flag with null.
+            let timer = unsafe {
+                let timer = CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(),
+                    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+                (!timer.is_null()).then(|| OwnedHandle::from_raw_handle(timer))
+            };
+            Waiter { wake, timer }
+        }
+
+        pub(crate) fn wake(&self) {
+            // SAFETY: the event lives as long as self. Only fails for an
+            // invalid handle, which ownership rules out.
+            unsafe { SetEvent(self.wake.as_raw_handle()) };
+        }
+
+        /// Return once woken or after `timeout`, whichever comes first.
+        /// May also return early; callers recheck their condition.
+        pub(crate) fn wait(&self, timeout: Duration, precision: Precision) {
+            let wake = self.wake.as_raw_handle();
+            if let (Precision::Exact, Some(timer)) = (precision, &self.timer) {
+                // A negative due time is relative, in 100 ns units; rounding
+                // up keeps it from expiring early.
+                let units = i64::try_from(timeout.as_nanos().div_ceil(100)).unwrap_or(i64::MAX);
+                let due = -units.max(1);
+                // Arming also clears a signal left by a timer that expired
+                // after a wake ended the previous wait; relaxed waits ignore it.
+                // SAFETY: a valid timer and due time, with no completion routine.
+                let armed = unsafe {
+                    SetWaitableTimer(timer.as_raw_handle(), &due, 0, None, std::ptr::null(), 0)
+                } != 0;
+                if armed {
+                    let handles = [wake, timer.as_raw_handle()];
+                    // SAFETY: two valid handles that outlive the wait.
+                    if unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) } != WAIT_FAILED {
+                        return;
+                    }
+                }
+            }
+            let millis = u32::try_from(timeout.as_nanos().div_ceil(1_000_000)).unwrap_or(INFINITE - 1);
+            // SAFETY: a valid event handle.
+            if unsafe { WaitForSingleObject(wake, millis) } == WAIT_FAILED {
+                // Not expected for a valid handle. Poll instead of spinning or
+                // sleeping through wakes.
+                std::thread::sleep(timeout.min(Duration::from_millis(1)));
+            }
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 mod imp {
     use std::time::Duration;
 
