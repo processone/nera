@@ -1397,6 +1397,9 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn local_close_hides_shutdown_errors_but_not_peer_reset() {
+        if isolate_socket_test("socket::tests::local_close_hides_shutdown_errors_but_not_peer_reset") {
+            return;
+        }
         use crate::process::IoResult;
         let (_listener, stream, _port) = make_test_pair();
         #[cfg(mio_supported)]
@@ -1700,6 +1703,9 @@ mod tests {
 
     #[test]
     fn valid_handle_is_never_zero() {
+        if isolate_socket_test("socket::tests::valid_handle_is_never_zero") {
+            return;
+        }
         // Slot 0 + generation 0 would encode to the all-zeros sentinel
         // handle, which callers sometimes treat as "no handle". The
         // invariant is that `insert` never yields that encoding — the
@@ -2085,6 +2091,9 @@ mod tests {
 
     #[test]
     fn listen_accept_send_recv_roundtrip() {
+        if isolate_socket_test("socket::tests::listen_accept_send_recv_roundtrip") {
+            return;
+        }
         // Use std::net sockets directly to avoid interference from
         // concurrent scheduler tests calling shutdown_all() on the
         // global socket registry. Tests register/accept/remove via the
@@ -2127,8 +2136,9 @@ mod tests {
 
     #[test]
     fn remove_all_for_pid_cleans_owned_sockets() {
-        // Use std::net for TCP setup to avoid interference from
-        // concurrent scheduler tests calling shutdown_all().
+        if isolate_socket_test("socket::tests::remove_all_for_pid_cleans_owned_sockets") {
+            return;
+        }
         let pid = 42u64;
         let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = std_listener.local_addr().unwrap().port();
@@ -2143,7 +2153,6 @@ mod tests {
         let (a3, _) = retry_until_ok(|| std_listener.accept()).unwrap();
 
         // Register the listener and accepted streams in the registry.
-        // Do all registrations quickly to minimize the race window.
         #[cfg(mio_supported)]
         let listener = TcpListener::from_std(std_listener);
         #[cfg(windows)]
@@ -2165,14 +2174,6 @@ mod tests {
         let a3 = { a3.set_nonblocking(true).unwrap(); mio::net::TcpStream::from_std(a3) };
         let h3 = register(Socket::Stream(Arc::new(a3))).unwrap();
         set_controlling_pid(h3, crate::process::ProcessId::new(99)); // Different pid — should survive
-
-        // If a concurrent scheduler test called shutdown_all(), all
-        // sockets may already be gone.  In that case the test is vacuous
-        // but must not panic.
-        if get_opts(listener_handle).is_none() {
-            // shutdown_all() already ran — nothing left to test.
-            return;
-        }
 
         // Remove all sockets owned by pid 42
         remove_all_for_pid(crate::process::ProcessId::new(pid));
