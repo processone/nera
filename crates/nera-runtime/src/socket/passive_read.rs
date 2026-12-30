@@ -173,6 +173,11 @@ impl Waiting {
             flag,
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn pid(&self) -> ProcessId {
+        self.receive.pid
+    }
 }
 
 /// Whether a waiting call's deadline has passed. A test sets its thread's

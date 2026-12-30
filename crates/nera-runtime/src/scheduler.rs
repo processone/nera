@@ -4539,13 +4539,31 @@ mod tests {
         CONTENDED_ANSWERS.lock().unwrap().iter().find(|(of, _)| *of == pid).map(|(_, answer)| answer.clone())
     }
 
+    /// `contended_receive` with its thread's receive clock an hour ahead, so
+    /// any finite deadline has passed when the call meets the slot.
+    #[cfg(mio_supported)]
+    unsafe extern "C" fn late_receive(ctx: *mut crate::process::ProcessContext, args: *const u64, arity: u32) {
+        crate::socket::passive_read::set_clock(Some(Instant::now() + Duration::from_secs(3600)));
+        contended_receive(ctx, args, arity);
+        crate::socket::passive_read::set_clock(None);
+    }
+
     /// Start a process that calls `gen_tcp:recv` with `timeout`, and wake the
     /// worker for it.
     #[cfg(mio_supported)]
     fn start_receive(workers: &TestWorkers, timeout: ErlTerm) -> (ProcessId, Arc<ProcessEntry>) {
+        start_receive_as(workers, contended_receive, timeout)
+    }
+
+    #[cfg(mio_supported)]
+    fn start_receive_as(
+        workers: &TestWorkers,
+        call: crate::process::ErlFn,
+        timeout: ErlTerm,
+    ) -> (ProcessId, Arc<ProcessEntry>) {
         let scheduler = &workers.scheduler;
         let pid = scheduler.next_pid();
-        let entry = Arc::new(ProcessEntry::new(Process::with_entry(pid, contended_receive, vec![timeout])));
+        let entry = Arc::new(ProcessEntry::new(Process::with_entry(pid, call, vec![timeout])));
         scheduler.process_table.insert(pid, entry.clone());
         scheduler.alive_count.fetch_add(1, Ordering::AcqRel);
         scheduler.runnable_count.fetch_add(1, Ordering::AcqRel);
@@ -4557,7 +4575,9 @@ mod tests {
     // Goal: a receive that finds another one reading does not hold its
     // worker. With one worker and the socket's slot deliberately held, a
     // receive waiting for it is suspended and an unrelated process runs; a
-    // zero timeout answers `{error, timeout}` at once; a newer finite receive
+    // zero timeout, and a finite one whose deadline has passed, answer
+    // `{error, timeout}` at their call, leaving the waiting receive in its
+    // place; a newer finite receive
     // takes the waiting one's place, which answers `{error, eintr}`, and
     // answers `{error, timeout}` at its deadline while the slot is still
     // held. The bytes that come after are the next receive's.
@@ -4594,6 +4614,17 @@ mod tests {
         wait_for("the zero timeout was not answered", || contended_answer(poll).is_some());
         assert_eq!(contended_answer(poll).as_deref(), Some("timeout"));
         assert_eq!(contended_answer(waiting), None, "the first receive still waits");
+
+        let (late, _) = start_receive_as(&workers, late_receive, ErlTerm::small_int(20));
+        wait_for("the call past its deadline was not answered", || contended_answer(late).is_some());
+        assert_eq!(contended_answer(late).as_deref(), Some("timeout"));
+        assert_eq!(CONTENDED_CALLED.lock().unwrap().iter().filter(|&&pid| pid == late).count(), 1,
+            "answered at its call, without suspending");
+        let socket_entry = crate::socket::get_entry(socket).unwrap();
+        assert!(matches!(&socket_entry.opts.lock().receive,
+            Some(crate::socket::passive_read::Slot::Reading { next: Some(next), .. }) if next.pid() == waiting),
+            "the first receive keeps its place");
+        assert_eq!(waiting_entry.published_status(), ASTATUS_IO_WAIT);
 
         let (finite, _) = start_receive(&workers, ErlTerm::small_int(20));
         wait_for("the replaced receive was not answered", || contended_answer(waiting).is_some());
