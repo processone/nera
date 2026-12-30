@@ -75,7 +75,6 @@ fixed_option(mode) -> {ok, binary};
 fixed_option(header) -> {ok, 0};
 fixed_option(buffer) -> {ok, 1460};
 fixed_option(delay_send) -> {ok, false};
-fixed_option(exit_on_close) -> {ok, true};
 fixed_option(send_timeout_close) -> {ok, false};
 fixed_option(deliver) -> {ok, term};
 fixed_option(packet_size) -> {ok, 0};

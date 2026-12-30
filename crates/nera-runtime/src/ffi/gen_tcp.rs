@@ -85,7 +85,8 @@ fn recv_length(term: ErlTerm) -> Option<usize> {
 
 /// gen_tcp:listen(Port, Options) -> {ok, Handle} | {error, Reason}
 ///
-/// The accepted socket inherits the listener’s packet mode. `{ip, Address}`
+/// The accepted socket inherits the listener’s packet mode, `send_timeout`
+/// and `exit_on_close`. `{ip, Address}`
 /// selects an IPv4 tuple, `loopback`, or `any` (the default). `{port, P}`
 /// overrides the port argument. `{backlog, N}`
 /// sets the kernel's listen queue; see [`listen_backlog`].
@@ -107,13 +108,13 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_listen(
         Some(option) => option,
         None => tcp_port(argument),
     };
-    let (Some(port), Ok(ip), Ok(backlog), Ok(send_timeout)) =
-        (port, opts.bind_ip, opts.backlog, opts.send_timeout.transpose())
+    let (Some(port), Ok(ip), Ok(backlog), Ok(send_timeout), Ok(exit_on_close)) =
+        (port, opts.bind_ip, opts.backlog, opts.send_timeout.transpose(), opts.exit_on_close.transpose())
     else {
         return raise_badarg(ctx);
     };
     let opened = crate::socket::listen_with(ip, port, backlog, &opts.kernel);
-    let result = socket_opened(opened, context_pid(ctx), opts.packet, send_timeout);
+    let result = socket_opened(opened, context_pid(ctx), opts.packet, send_timeout, exit_on_close);
     direct_result(ctx, result)
 }
 
@@ -122,6 +123,7 @@ fn socket_opened(
     owner: crate::process::ProcessId,
     packet: Option<PacketMode>,
     send_timeout: Option<Option<u64>>,
+    exit_on_close: Option<bool>,
 ) -> crate::process::IoResult {
     opened.map_or_else(crate::process::IoResult::Err, |handle| {
         crate::socket::with_entry_opts(handle, |options| {
@@ -131,6 +133,9 @@ fn socket_opened(
             }
             if let Some(send_timeout) = send_timeout {
                 options.send_timeout = send_timeout;
+            }
+            if let Some(exit_on_close) = exit_on_close {
+                options.exit_on_close = exit_on_close;
             }
         });
         crate::process::IoResult::OkHandle(handle)
@@ -250,7 +255,9 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv(
 /// Extracts bytes from the process heap first (I/O threads/reactor can't
 /// access the heap), then tries non-blocking write on mio platforms. A send
 /// still waiting for the peer when the socket's `send_timeout` runs out, as
-/// counted from this call, returns `{error, timeout}`.
+/// counted from this call, returns `{error, timeout}`. A socket closed by
+/// `gen_tcp:close` or by the peer's end under `exit_on_close` answers
+/// `{error, closed}`.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_gen_tcp_send(
     ctx: *mut ProcessContext,
@@ -265,7 +272,9 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_send(
     };
 
     let Some(handle) = handle else { return socket_error(ctx, crate::atom_table::ATOM_ENOENT); };
-    let deadline = crate::socket::send_deadline(handle);
+    let Ok(deadline) = crate::socket::send_deadline(handle) else {
+        return socket_error(ctx, crate::atom_table::ATOM_CLOSED);
+    };
 
     #[cfg(mio_supported)]
     {
@@ -365,6 +374,9 @@ struct SocketOptions {
     /// The last `{send_timeout, T}`: `Some(Ok(None))` for `infinity`. Any
     /// malformed one is kept as `Err`, even when a later one is valid.
     send_timeout: Option<Result<Option<u64>, ()>>,
+    /// The last `{exit_on_close, Bool}`, kept as `Err` like `send_timeout`
+    /// once one is not a boolean.
+    exit_on_close: Option<Result<bool, ()>>,
 }
 
 /// `{send_timeout, T}` takes `infinity` or a non-negative integer of
@@ -414,6 +426,7 @@ unsafe fn parse_socket_opts(opts_term: ErlTerm) -> SocketOptions {
         backlog: Ok(crate::socket::DEFAULT_LISTEN_BACKLOG),
         kernel: Vec::new(),
         send_timeout: None,
+        exit_on_close: None,
     };
     let atoms = global_atom_table();
     let mut cursor = opts_term;
@@ -450,6 +463,17 @@ unsafe fn parse_socket_opts(opts_term: ErlTerm) -> SocketOptions {
             let parsed = value.ok_or(()).and_then(send_timeout_value);
             if !matches!(opts.send_timeout, Some(Err(()))) {
                 opts.send_timeout = Some(parsed);
+            }
+            continue;
+        }
+        if key.as_deref() == Some("exit_on_close") {
+            let parsed = match value.and_then(|v| v.as_atom_id()).and_then(|id| atoms.resolve(id)).as_deref() {
+                Some("true") => Ok(true),
+                Some("false") => Ok(false),
+                _ => Err(()),
+            };
+            if !matches!(opts.exit_on_close, Some(Err(()))) {
+                opts.exit_on_close = Some(parsed);
             }
             continue;
         }
@@ -549,8 +573,8 @@ unsafe fn connect_within(
         None => return raise_badarg(ctx),
     };
 
-    let SocketOptions { packet: packet_mode, kernel, send_timeout, .. } = parse_socket_opts(ErlTerm(opts_term));
-    let Ok(send_timeout) = send_timeout.transpose() else {
+    let SocketOptions { packet: packet_mode, kernel, send_timeout, exit_on_close, .. } = parse_socket_opts(ErlTerm(opts_term));
+    let (Ok(send_timeout), Ok(exit_on_close)) = (send_timeout.transpose(), exit_on_close.transpose()) else {
         return raise_badarg(ctx);
     };
 
@@ -565,7 +589,7 @@ unsafe fn connect_within(
             Err(e) if e.kind() == std::io::ErrorKind::TimedOut && e.raw_os_error().is_none() => {
                 crate::process::IoResult::Value(crate::io_value::IoValue::error("timeout"))
             }
-            opened => socket_opened(opened, self_pid, packet_mode, send_timeout),
+            opened => socket_opened(opened, self_pid, packet_mode, send_timeout, exit_on_close),
         }
     }))
 }
@@ -711,7 +735,8 @@ unsafe fn deliver_active_inline(
 }
 
 /// inet:setopts/2 — set socket options.
-/// Supports {active, once|true|false|N}, {packet, line|raw|0}.
+/// Supports {active, once|true|false|N}, {packet, line|raw|0},
+/// {send_timeout, T} and {exit_on_close, Bool}.
 /// Active reads deliver `{tcp, Socket, Data}` to the controlling process.
 /// `{active, N}` delivers N messages and then `{tcp_passive, Socket}`; see
 /// [`crate::socket::resolve_active`] for the counter rules.
@@ -727,8 +752,8 @@ pub unsafe extern "C" fn nera_rt_inet_setopts(
         return ErlTerm::atom(ATOM_OK).0;
     };
 
-    let SocketOptions { active, packet, kernel, send_timeout, .. } = parse_socket_opts(ErlTerm(opts_term));
-    let Ok(send_timeout) = send_timeout.transpose() else {
+    let SocketOptions { active, packet, kernel, send_timeout, exit_on_close, .. } = parse_socket_opts(ErlTerm(opts_term));
+    let (Ok(send_timeout), Ok(exit_on_close)) = (send_timeout.transpose(), exit_on_close.transpose()) else {
         return socket_error(ctx, ATOM_EINVAL);
     };
 
@@ -747,10 +772,17 @@ pub unsafe extern "C" fn nera_rt_inet_setopts(
     #[cfg(not(windows))]
     let answer = apply_socket_options(ctx, handle, &active, packet, &kernel);
 
-    // Set last, so an option the socket refuses leaves the timeout as it was.
+    // Set last, so an option the socket refuses leaves these as they were.
     // A send already waiting keeps the deadline it started with.
-    if let (Some(send_timeout), true) = (send_timeout, answer == ErlTerm::atom(ATOM_OK).0) {
-        crate::socket::with_entry_opts(handle, |opts| opts.send_timeout = send_timeout);
+    if answer == ErlTerm::atom(ATOM_OK).0 {
+        crate::socket::with_entry_opts(handle, |opts| {
+            if let Some(send_timeout) = send_timeout {
+                opts.send_timeout = send_timeout;
+            }
+            if let Some(exit_on_close) = exit_on_close {
+                opts.exit_on_close = exit_on_close;
+            }
+        });
     }
     answer
 }

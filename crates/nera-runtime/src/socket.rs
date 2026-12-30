@@ -106,7 +106,6 @@ pub enum PacketMode {
 
 /// Per-socket options for active-mode support.
 #[derive(Clone, Debug)]
-#[derive(Default)]
 pub struct SocketOpts {
     pub active: ActiveMode,
     /// Messages left while `active` is `Counted`; zero otherwise.
@@ -115,6 +114,14 @@ pub struct SocketOpts {
     /// `{send_timeout, Ms}`: how long one `gen_tcp:send` may wait for the peer
     /// to take its bytes. `None` is `infinity`. Accepted sockets inherit it.
     pub send_timeout: Option<u64>,
+    /// `{exit_on_close, Bool}`, true unless set: a read that sees the peer's
+    /// end closes the socket. Accepted sockets inherit it.
+    pub exit_on_close: bool,
+    /// An active read told the owner `tcp_closed` (the peer's end or a reset)
+    /// under `exit_on_close`, and its backend is removing the socket. Set before
+    /// the owner is told, so a send after `tcp_closed` fails even while the
+    /// removal is still under way.
+    pub closing: bool,
     /// PID of the controlling process (receives active-mode messages).
     pub controlling_pid: crate::process::ProcessId,
     /// Whether a `RegisterActive` command has been sent to the reactor
@@ -138,6 +145,27 @@ pub struct SocketOpts {
     windows_active_reader: bool,
     #[cfg(windows)]
     windows_closed: bool,
+}
+
+impl Default for SocketOpts {
+    fn default() -> Self {
+        Self {
+            active: ActiveMode::default(),
+            active_count: 0,
+            packet: PacketMode::default(),
+            send_timeout: None,
+            exit_on_close: true,
+            closing: false,
+            controlling_pid: crate::process::ProcessId::default(),
+            reactor_registered: false,
+            line_buffer: Vec::new(),
+            recv_buffer: Arc::default(),
+            #[cfg(windows)]
+            windows_active_reader: false,
+            #[cfg(windows)]
+            windows_closed: false,
+        }
+    }
 }
 
 /// A socket entry combining the socket resource and its per-socket options.
@@ -542,6 +570,17 @@ pub fn remove(handle: SocketHandle) -> bool {
     })
 }
 
+/// A passive read saw the peer's end: under `exit_on_close` the socket closes
+/// as `gen_tcp:close` closes it, as OTP's inet driver does, so the peer reads
+/// the end of the stream and a later send answers `closed`. The caller must not
+/// hold the option lock: removal takes the registry lock, which
+/// `remove_all_for_pid` holds while it waits for that lock.
+pub(crate) fn close_at_peer_end(handle: SocketHandle) {
+    if with_entry_opts(handle, |opts| opts.exit_on_close) == Some(true) {
+        remove(handle);
+    }
+}
+
 fn close_entry(handle: SocketHandle, notify: impl FnOnce(Arc<SocketEntry>)) -> bool {
     let Some(entry) = REGISTRY.write().remove(handle) else { return false };
     notify(entry);
@@ -853,11 +892,19 @@ fn recv_into_with_packet(
     read
 }
 
+/// A send found its socket closed: by `gen_tcp:close`, or by the peer's end
+/// under `exit_on_close`. OTP answers `{error, closed}` for both.
+pub(crate) struct SendClosed;
+
 /// When a send that starts now must give up: its socket's `send_timeout`
 /// from now, or `None` for `infinity` and for a timeout past the clock's range.
-pub(crate) fn send_deadline(handle: SocketHandle) -> Option<std::time::Instant> {
-    let ms = with_entry_opts(handle, |opts| opts.send_timeout).flatten()?;
-    std::time::Instant::now().checked_add(std::time::Duration::from_millis(ms))
+/// `Err` when the socket is gone or `closing`.
+pub(crate) fn send_deadline(handle: SocketHandle) -> Result<Option<std::time::Instant>, SendClosed> {
+    let ms = match with_entry_opts(handle, |opts| (!opts.closing).then_some(opts.send_timeout)) {
+        Some(Some(ms)) => ms,
+        None | Some(None) => return Err(SendClosed),
+    };
+    Ok(ms.and_then(|ms| std::time::Instant::now().checked_add(std::time::Duration::from_millis(ms))))
 }
 
 pub(crate) fn drive_send(
@@ -938,12 +985,16 @@ pub(crate) fn accept_if_open(listener_handle: SocketHandle) -> io::Result<Option
 }
 
 fn publish_accepted(listener: &SocketEntry, stream: TcpStream, _listener_handle: SocketHandle) -> io::Result<Option<SocketHandle>> {
-    let (packet, send_timeout) = {
+    let (packet, send_timeout, exit_on_close) = {
         let opts = listener.opts.lock();
-        (opts.packet, opts.send_timeout)
+        (opts.packet, opts.send_timeout, opts.exit_on_close)
     };
     let stream = SocketEntry::with_packet(Socket::Stream(Arc::new(stream)), packet);
-    stream.opts.lock().send_timeout = send_timeout;
+    {
+        let mut opts = stream.opts.lock();
+        opts.send_timeout = send_timeout;
+        opts.exit_on_close = exit_on_close;
+    }
     let mut registry = REGISTRY.write();
     registry.insert(stream).map(Some)
 }
@@ -1403,7 +1454,9 @@ mod tests {
         assert!(matches!(short, IoResult::Closed));
         #[cfg(not(windows))]
         assert!(matches!(short, IoResult::Err(error) if error.kind() == io::ErrorKind::UnexpectedEof));
-        assert!(remove(handle));
+        // exit_on_close is on by default, so the read that met the peer's end
+        // closed the socket, as OTP's driver does.
+        assert!(!remove(handle), "the peer's end left the socket open");
     }
 
     #[test]

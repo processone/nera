@@ -32,6 +32,10 @@ pub(crate) struct Outcome {
     /// The step stopped at its read bound with the source still readable, so
     /// the backend must release its locks and run another turn.
     pub more: bool,
+    /// The owner was told `tcp_closed` under `exit_on_close`: the step marked
+    /// the socket `closing`, and the backend removes it once it has released
+    /// the option lock, which removal must not be taken under.
+    pub close: bool,
 }
 
 /// Source reads one step makes before it hands the locks back. A peer that
@@ -101,6 +105,7 @@ pub(crate) fn read_step(
             Ok(None) => break,
             Ok(Some(0)) => {
                 opts.line_buffer.clear();
+                close_on_end(opts);
                 publish(route, ActiveMessage::Closed);
                 ended = true;
             }
@@ -128,7 +133,12 @@ pub(crate) fn read_step(
             }
             Err(error) => {
                 opts.line_buffer.clear();
-                publish(route, ActiveMessage::read_error(&error, policy.reason, reset_is_close));
+                let message = ActiveMessage::read_error(&error, policy.reason, reset_is_close);
+                // A reset the owner is told of as `tcp_closed` ends the socket as a FIN does.
+                if matches!(message, ActiveMessage::Closed) {
+                    close_on_end(opts);
+                }
+                publish(route, message);
                 ended = true;
             }
         }
@@ -146,6 +156,13 @@ pub(crate) fn read_step(
         ended,
         active: settled.active,
         more: more && settled.active && !ended,
+        close: opts.closing,
+    }
+}
+
+fn close_on_end(opts: &mut SocketOpts) {
+    if opts.exit_on_close {
+        opts.closing = true;
     }
 }
 
@@ -246,6 +263,28 @@ mod tests {
         assert_eq!(seen, [(0, Seen::Closed)]);
         assert!(outcome.ended && !outcome.active);
         assert_eq!((opts.active, opts.active_count), (ActiveMode::Passive, 0));
+    }
+
+    /// Intent: gen_tcp honours exit_on_close as OTP does. The peer's end, or a
+    /// reset the owner is told of as `tcp_closed`, marks the socket closing
+    /// for its backend to remove, only while the option is on; OTP 29.1 then
+    /// answers a send with `{error, closed}`.
+    #[test]
+    fn the_end_the_owner_is_told_of_closes_the_socket_only_under_exit_on_close() {
+        let ends: [fn() -> Read; 2] = [|| Ok(Some(0)), || Err(io::ErrorKind::ConnectionReset.into())];
+        for end in ends {
+            for exit_on_close in [true, false] {
+                let mut opts = SocketOpts { active: ActiveMode::Active, exit_on_close, ..SocketOpts::default() };
+                let mut told = 0;
+                let outcome = read_step(&mut opts, u32::MAX, style(), |_| end(), |_, message| {
+                    assert!(matches!(message, ActiveMessage::Closed));
+                    told += 1;
+                });
+                assert_eq!(told, 1, "the owner is told tcp_closed once");
+                assert!(outcome.ended && !outcome.active);
+                assert_eq!((outcome.close, opts.closing), (exit_on_close, exit_on_close));
+            }
+        }
     }
 
     #[test]
