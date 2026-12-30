@@ -271,8 +271,9 @@ Poolboy, macOS and packaging jobs still run on the batch pull request.
 Documentation, examples and benchmarks start no job beyond the change map and
 CI result, except that every tracked `.erl` file selects Windows because the
 Rust suite formats those files. A rule can name single end-to-end parts where
-only those run a file: the SSL drivers start Linux part 1 and the Linux build,
-and the native test storage and application spec drivers start part 1 on each
+only those run a file: the SSL drivers, their `tests/ssl_e2e/` fixtures and
+the logger driver start Linux part 1 and the Linux build, and the native test
+storage, application spec and stacktrace order drivers start part 1 on each
 system. The build and end-to-end jobs take their matrices, runners included,
 from the change map. A file that no rule names, and any change to
 `ci.yml`, the change map or its tests, starts every job; so does every push to

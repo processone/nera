@@ -72,6 +72,9 @@ SSL_SHUTDOWN_FIX = [
 COMPILER_SET = {"rust", "build", "e2e", "cowlib", "thoas", "poolboy", "cross", "windows"}
 ALL_SHARDS = [("linux", 1), ("linux", 2), ("linux", 3), ("macos", 1), ("macos", 2), ("macos", 3)]
 SSL_DRIVERS = ("scripts/test-ssl-client.py", "scripts/test-ssl-server.py", "scripts/test-ssl-interop.py")
+# The SSL drivers' fixtures, as tracked in tests/ssl_e2e/.
+SSL_E2E_ERLANG = ("tests/ssl_e2e/ssl_client_e2e.erl", "tests/ssl_e2e/ssl_cross_peer.erl",
+                  "tests/ssl_e2e/ssl_server_e2e.erl")
 
 
 def selected(files, event="pull_request"):
@@ -152,12 +155,36 @@ class ChangeMapTest(unittest.TestCase):
 
     def test_part_1_drivers_start_part_1_on_each_system(self):
         # Intent: a file starts only the end-to-end parts that run it. ci.yml runs
-        # these two drivers in part 1 on Linux and on macOS.
-        for path in ("scripts/test-test-storage.py", "scripts/test-app-specs.py"):
+        # these drivers in part 1 on Linux and on macOS.
+        for path in ("scripts/test-test-storage.py", "scripts/test-app-specs.py",
+                     "scripts/test-stacktrace-order.py"):
             with self.subTest(path=path):
                 self.assertEqual(selected([path]), {"build", "e2e"})
                 self.assertEqual(shards([path]), [("linux", 1), ("macos", 1)])
                 self.assertEqual(built([path]), ["linux", "macos"])
+
+    def test_ssl_driver_fixtures_start_only_linux_part_1(self):
+        # Intent: `nera test` reads only top-level tests/*.erl, so tests/ssl_e2e/ runs
+        # only through the SSL drivers in Linux part 1.
+        self.assertEqual(selected(["tests/ssl_e2e/server.escript"]), {"build", "e2e"})
+        for path in SSL_E2E_ERLANG:
+            with self.subTest(path=path):
+                # The workspace formatter sweeps every tracked .erl file, so Windows runs too.
+                self.assertEqual(selected([path]), {"build", "e2e", "windows"})
+        for path in SSL_E2E_ERLANG + ("tests/ssl_e2e/server.escript",):
+            with self.subTest(path=path):
+                self.assertEqual(shards([path]), [("linux", 1)])
+                self.assertEqual(built([path]), ["linux"])
+        # #277 without its stdlib change: its SSL driver and fixtures, and docs.
+        without_stdlib = [path for path in SSL_SHUTDOWN_FIX if path != "erlang/stdlib/ssl.erl"]
+        self.assertEqual(selected(without_stdlib), {"build", "e2e", "windows"})
+        self.assertEqual(shards(without_stdlib), [("linux", 1)])
+
+    def test_logger_driver_starts_only_linux_part_1_and_its_build(self):
+        # Intent: ci.yml runs scripts/test-logger.py in Linux part 1 only.
+        self.assertEqual(selected(["scripts/test-logger.py"]), {"build", "e2e"})
+        self.assertEqual(shards(["scripts/test-logger.py"]), [("linux", 1)])
+        self.assertEqual(built(["scripts/test-logger.py"]), ["linux"])
 
     def test_mixed_diffs_union_their_shards_and_builds(self):
         self.assertEqual(shards(SSL_SHUTDOWN_FIX), ALL_SHARDS)

@@ -31,7 +31,8 @@ Rules, first match wins:
   * The branch check workflow (.github/workflows/branch-check.yml) starts the
     `rust`, `windows` and `coverage` jobs it runs itself, not every job.
   * The SSL drivers (scripts/test-ssl-client.py, scripts/test-ssl-interop.py,
-    scripts/test-ssl-server.py) start the Linux build and Linux end-to-end part 1, which runs them.
+    scripts/test-ssl-server.py) and their tests/ssl_e2e/ fixtures start the
+    Linux build and Linux end-to-end part 1, which runs them.
   * Pushes to main and manual starts run every job (see `--event`).
 """
 import argparse
@@ -96,7 +97,7 @@ PACKAGING = frozenset({"vscode", "jetbrains", "packaging"})
 COVERAGE = frozenset({"coverage"})
 # The branch check workflow runs the Linux Rust checks, the Windows smoke job and the coverage job.
 BRANCH_CHECK = RUST | WINDOWS | COVERAGE
-# Drivers that ci.yml runs only in end-to-end part 1: on each system, or on Linux alone.
+# Files that ci.yml runs only in end-to-end part 1: on each system, or on Linux alone.
 PART_1 = frozenset({"build", shard("linux", 1), shard("macos", 1)})
 LINUX_PART_1 = frozenset({"build", shard("linux", 1)})
 
@@ -118,6 +119,8 @@ PREFIX_RULES = (
     ("crates/", COMPILER),
     ("erlang/", COMPILER),
     ("tests/include/", TEST_SOURCES),
+    # Fixtures of the SSL drivers; `nera test` reads only top-level tests/*.erl.
+    ("tests/ssl_e2e/", LINUX_PART_1),
     ("tests/integration/cowlib/", frozenset({"build", "cowlib"})),
     ("tests/integration/thoas/", frozenset({"build", "thoas"})),
     ("tests/integration/poolboy/", frozenset({"build", "poolboy"})),
@@ -142,6 +145,8 @@ EXACT_RULES = {
     "scripts/test-ssl-client.py": LINUX_PART_1,
     "scripts/test-ssl-server.py": LINUX_PART_1,
     "scripts/test-ssl-interop.py": LINUX_PART_1,
+    "scripts/test-logger.py": LINUX_PART_1,
+    "scripts/test-stacktrace-order.py": PART_1,
     ".github/workflows/release.yml": PACKAGING,
     # Release milestone: runs from main on its own; the target file is its input.
     ".github/workflows/release-milestone.yml": NONE,
