@@ -1663,9 +1663,9 @@ fn worker_loop(
         } // has_exit_signals
 
         // A parked passive receive. With the flag set, this worker does the
-        // read or answers a call that waited for the socket past its
-        // deadline; with it clear (a trapped exit signal woke it, say) or
-        // nothing to read, the process waits again.
+        // read, or gives the answer a call waiting for the socket was left
+        // with; with it clear (a trapped exit signal woke it, say) or nothing
+        // to read, the process waits again.
         #[cfg(mio_supported)]
         if proc.otp.parked_recv.is_some() && proc.wait_reason() == Some(WaitReason::IoWait) {
             let flag = proc_entry.io_ready.swap(0, Ordering::SeqCst);
@@ -4628,10 +4628,9 @@ mod tests {
 
     // Goal: the handoff of the slot is not readiness. A finite receive that
     // waited for the slot gets it before its deadline with nothing to read,
-    // and its one worker is busy until well after that deadline; bytes sent
-    // after the deadline and before the worker is free are not its data. The
-    // reactor answers it `{error, timeout}` at its deadline, and the next
-    // receive gets the bytes.
+    // and parks there without a wake; its one worker is busy until well after
+    // that deadline. The reactor answers it `{error, timeout}` at its
+    // deadline, before the peer sends bytes, which are the next receive's.
     #[test]
     #[cfg(mio_supported)]
     fn a_receive_handed_an_empty_slot_answers_at_its_deadline_however_late_it_runs() {
@@ -4650,14 +4649,20 @@ mod tests {
         let Some(crate::socket::passive_read::Turn::Read(held)) =
             crate::socket::passive_read::claim(socket, ProcessId::new(0x7777), None) else { panic!("a free slot") };
 
-        let called = Instant::now();
-        let (finite, finite_entry) = start_receive(&workers, ErlTerm::small_int(50));
+        let (finite, finite_entry) = start_receive(&workers, ErlTerm::small_int(300));
         wait_for("the finite receive was not suspended", || finite_entry.published_status() == ASTATUS_IO_WAIT);
         queue_process(&workers.scheduler, hold_worker);
         wake_parked(&workers.parked, &workers.threads, 1);
         wait_for("the worker was not taken", || BUSY_RUNNING.load(Ordering::SeqCst));
         drop(held);
-        thread::sleep(Duration::from_millis(100).saturating_sub(called.elapsed()));
+        let socket_entry = crate::socket::get_entry(socket).unwrap();
+        assert!(matches!(&socket_entry.opts.lock().receive,
+            Some(crate::socket::passive_read::Slot::Parked(receive)) if receive.pid == finite),
+            "the receive took the turn before its deadline");
+        assert_eq!(finite_entry.published_status(), ASTATUS_IO_WAIT, "the handoff did not wake it");
+        wait_for("the deadline did not answer the receive while its worker was busy", || {
+            socket_entry.opts.lock().receive.is_none() && finite_entry.published_status() == ASTATUS_READY
+        });
         peer.write_all(b"late").unwrap();
         thread::sleep(Duration::from_millis(20));
         assert_eq!(contended_answer(finite), None, "the worker is still busy");
