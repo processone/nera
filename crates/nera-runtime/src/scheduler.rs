@@ -4323,8 +4323,10 @@ mod tests {
 
     // What the process found as its I/O result when it ran: the bytes of an
     // `{ok, Binary}`, and the worker it ran on.
+    #[cfg(mio_supported)]
     static SIGNALLED_RECEIVE: std::sync::Mutex<Option<(Vec<u8>, u8)>> = std::sync::Mutex::new(None);
 
+    #[cfg(mio_supported)]
     unsafe extern "C" fn record_received(ctx: *mut crate::process::ProcessContext, _: *const u64, _: u32) {
         let result = ErlTerm((*ctx).result);
         let heap = &*(*ctx).heap_ptr;
@@ -4365,8 +4367,10 @@ mod tests {
     }
 
     // Whether the process found `{error, timeout}` as its I/O result when it ran.
+    #[cfg(mio_supported)]
     static EXPIRED_RECEIVE: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
 
+    #[cfg(mio_supported)]
     unsafe extern "C" fn record_timeout(ctx: *mut crate::process::ProcessContext, _: *const u64, _: u32) {
         let result = ErlTerm((*ctx).result);
         let timeout = result.is_tuple() && {
