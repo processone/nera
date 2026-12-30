@@ -758,9 +758,10 @@ enum ReceiveTurn {
     Suspended,
 }
 
-/// Claim the slot. While another receive reads, a zero timeout answers the
-/// timeout, as when nothing waits, and any other call suspends its process
-/// until that read ends; the worker thread goes on to other processes.
+/// Claim the slot. While another receive reads, a zero timeout, or a call
+/// whose deadline has passed, answers the timeout, as when nothing waits, and
+/// any other call suspends its process until that read ends; the worker
+/// thread goes on to other processes.
 #[cfg(mio_supported)]
 unsafe fn take_receive_turn(
     ctx: *mut ProcessContext,
@@ -788,7 +789,7 @@ unsafe fn take_receive_turn(
             (*ctx).status = crate::process::STATUS_IO_WAIT;
             ReceiveTurn::Suspended
         }
-        Some(Turn::Busy) => unreachable!("a call that can wait is queued"),
+        Some(Turn::Busy) => ReceiveTurn::Answer(crate::process::IoResult::Timeout),
         // A close removed the handle: the read reports it.
         None => ReceiveTurn::Read(None),
     }

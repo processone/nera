@@ -494,7 +494,8 @@ OTP refuses the newer receive with `{error, ealready}` instead. A newer
 receive that comes while the earlier one is reading waits for that read to
 end without holding a scheduler thread: the earlier receive returns what the
 read completed, or `{error, eintr}`, and the newer one reads next. With a zero
-timeout it returns `{error, timeout}` at once instead, and one whose timeout
+timeout, or one that has already ended, it returns `{error, timeout}` at once
+instead and leaves a receive waiting there in its place. One whose timeout
 ends while it waits returns `{error, timeout}` then, reading nothing, and
 leaves the earlier receive reading. A local close while it waits returns
 `{error, closed}`.
