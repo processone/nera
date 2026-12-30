@@ -51,6 +51,12 @@ struct Channel {
     /// Waits this channel's thread holds.
     held: Arc<AtomicUsize>,
     send_wake: SendWake,
+    /// Whether a wake byte was written that the thread has not drained and
+    /// cleared yet, so a burst of commands writes one byte instead of one each. One byte
+    /// per command outran the bounded drain: after a burst, every poll found
+    /// the wake channel readable and ran a turn with nothing to do until the
+    /// backlog was read.
+    signalled: Arc<Mutex<bool>>,
 }
 
 /// Creates, before any program code can start a child process, the wake pipe
@@ -90,10 +96,12 @@ fn start_with(poll: PollFn, send_wake: SendWake) -> std::io::Result<Channel> {
     let (tx, rx) = crossbeam_channel::unbounded();
     let held = Arc::new(AtomicUsize::new(0));
     let thread_held = Arc::clone(&held);
+    let signalled = Arc::new(Mutex::new(false));
+    let thread_signalled = Arc::clone(&signalled);
     std::thread::Builder::new()
         .name("nera-udp-ready".into())
-        .spawn(move || run(wake_rx, rx, poll, thread_held))?;
-    Ok(Channel { tx, wake, held, send_wake })
+        .spawn(move || run(wake_rx, rx, poll, thread_held, thread_signalled))?;
+    Ok(Channel { tx, wake, held, send_wake, signalled })
 }
 
 fn channel() -> Result<&'static Channel, ()> {
@@ -106,7 +114,18 @@ fn channel() -> Result<&'static Channel, ()> {
 /// rather than park on it.
 fn notify(channel: &Channel, command: Command) -> Result<(), ()> {
     channel.tx.send(command).map_err(|_| ())?;
-    (channel.send_wake)(&channel.wake).map_err(|_| ())
+    // The lock spans the write, so the mark is set only once a byte is in the
+    // channel, and a notifier that finds it set can rely on that byte: the
+    // thread clears the mark only after draining it, and the turns after the
+    // clear apply every command queued before it. A failed write leaves the
+    // mark clear, so the next notifier writes its own byte.
+    let mut signalled = channel.signalled.lock();
+    if *signalled {
+        return Ok(());
+    }
+    (channel.send_wake)(&channel.wake).map_err(|_| ())?;
+    *signalled = true;
+    Ok(())
 }
 
 /// Parks `pid` until `handle` is readable (or writable), `deadline` passes or
@@ -225,7 +244,7 @@ fn fail_all(watches: &mut HashMap<u64, Vec<Waiter>>, held: &AtomicUsize) {
     held.store(0, Ordering::Release);
 }
 
-fn run(wake_socket: sys::WakeRx, rx: Receiver<Command>, poll: PollFn, held: Arc<AtomicUsize>) {
+fn run(wake_socket: sys::WakeRx, rx: Receiver<Command>, poll: PollFn, held: Arc<AtomicUsize>, signalled: Arc<Mutex<bool>>) {
     let mut watches: HashMap<u64, Vec<Waiter>> = HashMap::new();
     loop {
         for _ in 0..COMMANDS_PER_TURN {
@@ -305,6 +324,9 @@ fn run(wake_socket: sys::WakeRx, rx: Receiver<Command>, poll: PollFn, held: Arc<
                 }
                 return;
             }
+            // After the drain, not before, so a byte written after the clear
+            // stays in the channel for the next poll.
+            *signalled.lock() = false;
         }
 
         // Deadlines first: a packet that arrives after a waiter's deadline
@@ -874,6 +896,60 @@ mod tests {
         assert_eq!(FLOOD_LEFT.load(Ordering::SeqCst), sent - DRAIN_PER_TURN);
     }
 
+    static BURST_POLLS: AtomicUsize = AtomicUsize::new(0);
+    static BURST_RELEASED: AtomicBool = AtomicBool::new(false);
+    static BURST_WOKEN: AtomicUsize = AtomicUsize::new(0);
+    static BURST_IDLE: AtomicBool = AtomicBool::new(false);
+
+    /// The real poll, held at its first call until the test has queued its
+    /// burst, counting the turns the wake channel woke. The thread asks to
+    /// block only once every command is applied; such a poll looks without
+    /// waiting instead, and when nothing woke it the thread is idle and the
+    /// poll fails, which ends the count.
+    fn burst_poll(wake: &sys::WakeRx, probes: &mut [(u64, Probe)], timeout: Option<Duration>, woken: &mut bool) -> std::io::Result<()> {
+        let first = BURST_POLLS.fetch_add(1, Ordering::SeqCst) == 0;
+        while !BURST_RELEASED.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // The first turn chose its timeout before the burst was queued.
+        let idle = !first && timeout.is_none();
+        sys::poll(wake, probes, if idle { Some(Duration::ZERO) } else { timeout }, woken)?;
+        if *woken {
+            BURST_WOKEN.fetch_add(1, Ordering::SeqCst);
+        } else if idle {
+            BURST_IDLE.store(true, Ordering::SeqCst);
+            return Err(std::io::Error::from_raw_os_error(9));
+        }
+        Ok(())
+    }
+
+    // A burst of parks used to write one wake byte each, more than the bounded
+    // drain reads in the turns that apply them, so the thread kept running
+    // woken turns with nothing to do after the last one was applied. The burst
+    // now leaves one byte, which wakes the turn that starts applying it.
+    #[test]
+    fn a_burst_of_parks_wakes_one_turn() {
+        let _serial = SERIAL.lock();
+        reset();
+        BURST_POLLS.store(0, Ordering::SeqCst);
+        BURST_RELEASED.store(false, Ordering::SeqCst);
+        BURST_WOKEN.store(0, Ordering::SeqCst);
+        BURST_IDLE.store(false, Ordering::SeqCst);
+        let channel = start(burst_poll).unwrap();
+        let (handle, _keep, _) = socket();
+        let parked: Vec<ProcessId> = (0..200).map(|n| ProcessId::new(9_400 + n)).collect();
+        for pid in &parked {
+            submit(&channel, handle, *pid, false, None).unwrap();
+        }
+        BURST_RELEASED.store(true, Ordering::SeqCst);
+        until("idle thread", || BURST_IDLE.load(Ordering::SeqCst));
+        assert_eq!(BURST_WOKEN.load(Ordering::SeqCst), 1, "woken turns for one burst");
+        // The failed idle poll ends every held wait, so each park was applied.
+        until("every wait ended", || parked.iter().all(|pid| outcome(*pid).is_some()));
+        assert!(parked.iter().all(|pid| outcome(*pid).as_deref() == Some("error")));
+        crate::udp_handle::close(handle);
+    }
+
     // A thread that is gone answers a new wait with an error and leaves
     // nothing parked, instead of reporting a wait that can never end.
     #[test]
@@ -882,7 +958,7 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded();
         drop(rx);
         let (wake, _wake_rx) = sys::wake_pair().unwrap();
-        let channel = Channel { tx, wake, held: Arc::new(AtomicUsize::new(0)), send_wake: sys::WakeTx::signal };
+        let channel = Channel { tx, wake, held: Arc::new(AtomicUsize::new(0)), send_wake: sys::WakeTx::signal, signalled: Arc::default() };
         let pid = ProcessId::new(9171);
         assert!(submit(&channel, 1, pid, false, None).is_err());
         assert!(!PARKED.lock().contains_key(&pid));
@@ -1226,9 +1302,11 @@ mod tests {
             let (tx, rx) = crossbeam_channel::unbounded();
             let held = Arc::new(AtomicUsize::new(0));
             let thread_held = Arc::clone(&held);
-            let channel = Channel { tx, wake: live_tx, held, send_wake: sys::WakeTx::signal };
+            let signalled: Arc<Mutex<bool>> = Arc::default();
+            let thread_signalled = Arc::clone(&signalled);
+            let channel = Channel { tx, wake: live_tx, held, send_wake: sys::WakeTx::signal, signalled };
             queued(&channel);
-            let thread = std::thread::spawn(move || run(wake_rx, rx, sys::poll, thread_held));
+            let thread = std::thread::spawn(move || run(wake_rx, rx, sys::poll, thread_held, thread_signalled));
             DeadWake { channel: Some(channel), _live_rx: live_rx, thread: Some(thread) }
         }
 
@@ -1290,14 +1368,16 @@ mod tests {
         let held = Arc::new(AtomicUsize::new(0));
         let thread_held = Arc::clone(&held);
         let (spare_tx, _spare_rx) = sys::wake_pair().unwrap();
-        let silent = Channel { tx: tx.clone(), wake: spare_tx, held: Arc::clone(&held), send_wake: no_wake };
-        let channel = Channel { tx, wake, held, send_wake: sys::WakeTx::signal };
+        let silent = Channel { tx: tx.clone(), wake: spare_tx, held: Arc::clone(&held), send_wake: no_wake, signalled: Arc::default() };
+        let signalled: Arc<Mutex<bool>> = Arc::default();
+        let thread_signalled = Arc::clone(&signalled);
+        let channel = Channel { tx, wake, held, send_wake: sys::WakeTx::signal, signalled };
         let bound = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
         let addr = bound.local_addr().unwrap();
         let handle = crate::udp_handle::register(bound, ProcessId::new(9000));
         let pid = ProcessId::new(9199);
         submit(&silent, handle, pid, false, None).unwrap();
-        let thread = std::thread::spawn(move || run(wake_rx, rx, sys::poll, thread_held));
+        let thread = std::thread::spawn(move || run(wake_rx, rx, sys::poll, thread_held, thread_signalled));
         until("thread holds the wait", || channel.held.load(Ordering::Acquire) == 1);
         assert!(UdpSocket::bind(addr).is_err(), "the watched port is bound");
         crate::udp_handle::close(handle);
