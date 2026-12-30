@@ -2503,9 +2503,9 @@ mod tests {
         std::thread::sleep(deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(10));
         // The reactor's late pass, in its order: commands, then timers.
         reactor.drain_commands();
+        assert!(reactor.turn_deadlines.due.is_empty(), "the close took its timer");
         reactor.expire_waits(Instant::now());
         assert_eq!(closed.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::CLOSED);
-        assert!(reactor.turn_deadlines.due.is_empty(), "the close took its timer");
         assert!(reading_alone(&entry, ProcessId::new(10)), "the read keeps the slot");
         let answer = crate::socket::passive_read::pick_up(&closed, &mut closed.lock_for_runtime().otp,
             ProcessId::new(9), closed.io_ready.swap(0, Ordering::SeqCst));
