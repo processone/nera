@@ -341,7 +341,7 @@ pub struct ProcessEntry {
     /// Group leader PID, independently accessible without locking the process.
     group_leader: AtomicProcessId,
     /// The signal for a passive receive parked or waiting in a socket's slot:
-    /// 0 none, `passive_read::READY` or `passive_read::TIMED_OUT`. See
+    /// 0 none, `passive_read::READY`, `TIMED_OUT` or `CLOSED`. See
     /// `socket::passive_read` for the wake order.
     #[cfg(mio_supported)]
     pub(crate) io_ready: AtomicU8,
