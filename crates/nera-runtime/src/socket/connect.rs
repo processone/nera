@@ -251,7 +251,10 @@ fn connected(stream: &TcpStream) -> Option<io::Result<()>> {
     match stream.peer_addr() {
         Ok(_) => Some(Ok(())),
         Err(error) if error.kind() == io::ErrorKind::NotConnected || started(&error) => None,
-        Err(error) => Some(Err(error)),
+        // A reset can land between the two looks. macOS then answers
+        // getpeername with EINVAL, as the connection is gone, and the reset
+        // waits on the socket as its error.
+        Err(error) => Some(Err(stream.take_error().ok().flatten().unwrap_or(error))),
     }
 }
 
@@ -427,6 +430,57 @@ pub(crate) mod tests {
         assert!(super::super::remove(handle));
 
         assert_eq!(peer.unwrap(), listener.local_addr().unwrap());
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn a_connect_reset_as_it_finishes_answers_the_reset() {
+        const TEST: &str = "socket::connect::tests::a_connect_reset_as_it_finishes_answers_the_reset";
+        if super::super::isolate_socket_test(TEST) {
+            return;
+        }
+        // NERA-913: once a loopback listener's queue is full, macOS completes
+        // a new connect and resets it straight after. A reset that landed
+        // between the look at the socket's error and the look at its peer
+        // made getpeername answer EINVAL, and gen_tcp:connect/4 returned
+        // {error, einval}, as in tests/inet_sockets.erl. Each connect may
+        // still connect before its reset, or miss its deadline if the system
+        // drops it, but it never fails with another error.
+        start_waiting();
+        use socket2::{Domain, Protocol, Type};
+        let listener = socket2::Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
+        listener.bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into()).unwrap();
+        listener.listen(0).unwrap();
+        let addr = listener.local_addr().unwrap().as_socket().unwrap();
+        let mut queued = Vec::new();
+        while let Ok(stream) = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)) {
+            queued.push(stream);
+            assert!(queued.len() < 1000, "the listener's queue never filled");
+        }
+        let mut answers = std::collections::BTreeMap::<String, usize>::new();
+        for n in 0..200 {
+            let (opened, made) = reported();
+            let pid = ProcessId::new(70_000 + n);
+            let deadline = Instant::now() + Duration::from_millis(300);
+            if let Connecting::Pending(parked) = connect(pid, vec![addr], Some(deadline), opened) {
+                park(pid, parked, Some(deadline)).unwrap();
+            }
+            let answer = match made.recv_timeout(Duration::from_secs(10)).expect("the connect's answer") {
+                Ok(handle) => {
+                    assert!(super::super::remove(handle));
+                    "connected".to_owned()
+                }
+                Err(error) if error.kind() == io::ErrorKind::ConnectionReset => "reset".to_owned(),
+                Err(error) if (error.kind(), error.raw_os_error()) == (io::ErrorKind::TimedOut, None) => {
+                    "deadline".to_owned()
+                }
+                Err(error) => format!("{error:?}"),
+            };
+            *answers.entry(answer).or_default() += 1;
+        }
+
+        answers.retain(|answer, _| !["connected", "reset", "deadline"].contains(&answer.as_str()));
+        assert!(answers.is_empty(), "connects past the full queue failed otherwise: {answers:?}");
     }
 
     /// Makes the system end `stream`'s connect after its first retry: Linux
