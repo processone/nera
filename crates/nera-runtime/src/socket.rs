@@ -861,9 +861,9 @@ pub(crate) struct UnconnectedChange {
 }
 
 /// `inet:setopts/2` on an unconnected socket, as OTP's driver applies it to a
-/// port whose descriptor it closed: the options it keeps change and kernel
-/// options are not set, but `tos`, which it must set on the descriptor, is
-/// refused. Asking for an active mode tells the owner `tcp_closed`, once, and
+/// port whose descriptor it closed: only the stored options change. Kernel
+/// options whose failed writes OTP reports are refused without a descriptor.
+/// Asking for an active mode tells the owner `tcp_closed`, once, and
 /// under `exit_on_close` the socket is gone. `None` when `handle` is not
 /// unconnected; `Some(Err(()))` is `einval` and changes nothing.
 ///
@@ -876,7 +876,7 @@ pub(crate) fn set_unconnected_options(
     requests: &[ActiveRequest],
     packet: Option<PacketMode>,
     stored: &StoredOptions,
-    tos: bool,
+    kernel: &[(KernelOption, i64)],
 ) -> Option<Result<UnconnectedChange, ()>> {
     // The read lock first: every setopts passes here.
     if !is_unconnected(handle) {
@@ -885,7 +885,7 @@ pub(crate) fn set_unconnected_options(
     let mut registry = REGISTRY.write();
     let socket = registry.unconnected.get_mut(&handle)?;
     let opts = &mut socket.opts;
-    if tos {
+    if kernel.iter().any(|(option, _)| option.propagates_write_error()) {
         return Some(Err(()));
     }
     let Ok(state) = resolve_active(opts.active, opts.active_count, requests) else {
@@ -1668,6 +1668,10 @@ pub enum KernelOption {
 }
 
 impl KernelOption {
+    fn propagates_write_error(self) -> bool {
+        matches!(self, Self::Tos | Self::Ttl)
+    }
+
     pub(crate) fn is_integer(self) -> bool {
         matches!(
             self,
@@ -1709,31 +1713,29 @@ pub fn kernel_option(handle: SocketHandle, option: KernelOption) -> io::Result<(
 
 /// Applies one kernel option to a socket, open or not yet bound.
 fn apply_option(sock: &socket2::Socket, option: KernelOption, value: i64) -> io::Result<()> {
-    match option {
-        KernelOption::NoDelay => sock.set_tcp_nodelay(value != 0),
-        KernelOption::KeepAlive => sock.set_keepalive(value != 0),
+    let write = match option {
+        KernelOption::NoDelay => return sock.set_tcp_nodelay(value != 0),
+        KernelOption::KeepAlive => return sock.set_keepalive(value != 0),
         // Winsock's SO_REUSEADDR lets another socket take a port in use.
         #[cfg(windows)]
-        KernelOption::ReuseAddr => Ok(()),
+        KernelOption::ReuseAddr => return Ok(()),
         #[cfg(not(windows))]
-        KernelOption::ReuseAddr => sock.set_reuse_address(value != 0),
-        KernelOption::SendBuffer => sock.set_send_buffer_size(value.max(0) as usize),
-        KernelOption::RecvBuffer => sock.set_recv_buffer_size(value.max(0) as usize),
+        KernelOption::ReuseAddr => return sock.set_reuse_address(value != 0),
+        KernelOption::SendBuffer => return sock.set_send_buffer_size(value.max(0) as usize),
+        KernelOption::RecvBuffer => return sock.set_recv_buffer_size(value.max(0) as usize),
         KernelOption::Linger => {
-            sock.set_linger((value >= 0).then(|| std::time::Duration::from_secs(value as u64)))
+            return sock.set_linger((value >= 0).then(|| std::time::Duration::from_secs(value as u64)));
         }
         // OTP's driver passes the low 32 bits as the C int `setsockopt` takes.
         KernelOption::Tos => sock.set_tos_v4(value as u32),
         KernelOption::Ttl => sock.set_ttl_v4(value as u32),
-        // OTP ignores failed writes of these non-propagating kernel options.
-        KernelOption::Broadcast => {
-            let _ = sock.set_broadcast(value != 0);
-            Ok(())
-        }
-        extra => {
-            let _ = kernel_options::write_int(sock, extra, value as i32);
-            Ok(())
-        }
+        KernelOption::Broadcast => sock.set_broadcast(value != 0),
+        extra => kernel_options::write_int(sock, extra, value as i32),
+    };
+    if option.propagates_write_error() {
+        write
+    } else {
+        Ok(())
     }
 }
 

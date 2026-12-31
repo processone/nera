@@ -82,8 +82,8 @@ fn recv_length(term: ErlTerm) -> Option<usize> {
 
 /// gen_tcp:listen(Port, Options) -> {ok, Handle} | {error, Reason}
 ///
-/// The accepted socket inherits the listener’s packet mode, `send_timeout`
-/// and `exit_on_close`. `{ip, Address}`
+/// The accepted socket inherits the listener's packet mode and stored
+/// driver options; the kernel supplies its inherited `tos`. `{ip, Address}`
 /// selects an IPv4 tuple, `loopback`, or `any` (the default). `{port, P}`
 /// overrides the port argument. `{backlog, N}`
 /// sets the kernel's listen queue; see [`listen_backlog`].
@@ -1068,11 +1068,11 @@ unsafe fn deliver_active_inline(
 }
 
 /// inet:setopts/2 — set socket options.
-/// Supports {active, once|true|false|N}, {packet, line|raw|0},
-/// {send_timeout, T}, {exit_on_close, Bool} and the kernel options of
-/// [`kernel_option_named`], `tos` included; an element OTP refuses is
-/// `{error, einval}` before anything changes, and the others OTP takes are
-/// accepted and ignored.
+/// The entire list is validated before application: malformed entries
+/// return `{error, einval}`, and a malformed list tail raises `bad_generator`.
+/// Kernel options recognized by [`kernel_option_named`] are applied in
+/// reverse order, like OTP's. Local driver options are kept for readback;
+/// other recognized and well-typed entries may be accepted without effect.
 /// Active reads deliver `{tcp, Socket, Data}` to the controlling process.
 /// `{active, N}` delivers N messages and then `{tcp_passive, Socket}`; see
 /// [`crate::socket::resolve_active`] for the counter rules.
@@ -1115,16 +1115,13 @@ pub unsafe extern "C" fn nera_rt_inet_setopts(
         exit_on_close,
         readback,
     };
-    let sets_tos = kernel
-        .iter()
-        .any(|(option, _)| *option == KernelOption::Tos);
     let unconnected = crate::socket::set_unconnected_options(
         handle,
         context_pid(ctx),
         &active,
         packet,
         &stored,
-        sets_tos,
+        &kernel,
     );
     if let Some(changed) = unconnected {
         let Ok(change) = changed else { return socket_error(ctx, ATOM_EINVAL) };

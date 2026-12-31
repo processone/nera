@@ -65,11 +65,10 @@ pub unsafe extern "C" fn nera_rt_inet_sockname(ctx: *mut ProcessContext, sock: u
     reply(ctx, answer(local.and_then(address)))
 }
 
-/// `nera_inet:getopt(Sock, Name)` -> `{ok, Value} | {error, einval}` for the
-/// options this runtime tracks; the caller supplies the fixed ones. A socket
-/// `exit_on_close` left unconnected answers its kept options and `omitted` for
-/// the kernel's, which OTP leaves out because it reads them from the closed
-/// descriptor.
+/// `nera_inet:getopt(Sock, Name)` returns `{ok, Value}` for an option it
+/// reads or retains, `{error, einval}` for a refused option or closed socket,
+/// and `omitted` when the kernel cannot read the option, including after
+/// `exit_on_close` discards the descriptor but keeps the socket.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_inet_getopt(ctx: *mut ProcessContext, sock: u64, name: u64) -> u64 {
     let (Some(handle), Some(name)) = (handle_arg(sock), atom_arg(name)) else {

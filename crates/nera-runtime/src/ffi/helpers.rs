@@ -418,13 +418,6 @@ pub(super) unsafe fn flatten_iolist(term: ErlTerm, buf: &mut Vec<u8>) -> bool {
 /// builtins, matching Erlang's `inet` error reason convention.
 pub(crate) fn io_error_to_atom_id(e: &std::io::Error) -> u32 {
     use std::io::ErrorKind;
-    #[cfg(unix)]
-    let enoprotoopt = libc::ENOPROTOOPT;
-    #[cfg(windows)]
-    let enoprotoopt = windows_sys::Win32::Networking::WinSock::WSAENOPROTOOPT;
-    if e.raw_os_error() == Some(enoprotoopt) {
-        return global_atom_table().intern("enoprotoopt");
-    }
     match e.kind() {
         ErrorKind::PermissionDenied   => ATOM_EACCES,
         ErrorKind::AddrInUse          => ATOM_EADDRINUSE,

@@ -6,26 +6,56 @@
 %% independently of how Nera waits on the sockets.
 
 test() ->
+    Cases = [{refused, fun (S, _, _) -> refused(S)
+                end}, {malformed_list, fun (S, _, _) -> malformed_list(S)
+                end}, {taken, fun (S, _, _) -> taken(S)
+                end}, {defaults, fun (S, L, _) -> defaults(S, L)
+                end}, {active_order, fun (S, _, _) -> active_order(S)
+                end}, {option_order, fun (S, _, _) -> option_order(S)
+                end}, {driver_readback, fun (S, _, _) -> driver_readback(S)
+                end}, {kernel_readback, fun (S, _, _) -> kernel_readback(S)
+                end}, {tos, fun (S, L, _) -> tos(S, L)
+                end}, {after_close, fun (S, L, _) -> after_close(S, L)
+                end}, {without_descriptor, fun without_descriptor/3}],
+    [] = [Failure || {Name, Check} <- Cases, Failure <- check_case(Name, Check)],
+    io:format("tcp_socket_options_ok~n").
+
+%% Independent sockets let one bad answer neither change the next case's
+%% state nor hide its result when verifying against the unchanged runtime.
+check_case(Name, Check) ->
+    try
+        with_sockets(Check)
+    of
+        ok -> []
+    catch
+        Class:Reason -> [{Name, Class, Reason}]
+    end.
+
+with_sockets(Check) ->
     {ok, L} = gen_tcp:listen(0, [{ip, {127, 0, 0, 1}}, binary, {active, false}]),
     {ok, Port} = inet:port(L),
     {ok, C} = gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {active, false}]),
     {ok, S} = gen_tcp:accept(L),
-    ok = refused(S),
-    ok = malformed_list(S),
-    ok = taken(S),
-    ok = defaults(S, L),
-    ok = active_order(S),
-    ok = option_order(S),
-    ok = readback(S),
-    ok = tos(S, L),
+    try
+        Check(S, L, C)
+    after
+        ok = gen_tcp:close(S),
+        ok = gen_tcp:close(C),
+        ok = gen_tcp:close(L)
+    end.
+
+after_close(S, L) ->
     ok = gen_tcp:close(S),
-    {error, einval} = inet:port(S),
-    {error, closed} = gen_tcp:shutdown(S, write),
-    ok = gen_tcp:close(C),
     ok = gen_tcp:close(L),
-    {error, einval} = inet:port(L),
-    {error, closed} = gen_tcp:shutdown(L, read),
-    io:format("tcp_socket_options_ok~n").
+    {{error, einval}, {error, closed}, {error, einval}, {error, closed}} =
+        {inet:port(S), gen_tcp:shutdown(S, write), inet:port(L), gen_tcp:shutdown(L, read)},
+    ok.
+
+without_descriptor(S, _L, C) ->
+    ok = gen_tcp:shutdown(C, write),
+    {error, closed} = gen_tcp:recv(S, 0, 2000),
+    {{ok, []}, {error, einval}} = {inet:getopts(S, [ttl]), inet:setopts(S, [{ttl, 37}])},
+    ok.
 
 refused(S) ->
     Refused =
@@ -54,14 +84,17 @@ refused(S) ->
     InvalidValues = [{nodelay, foo}, {packet, bad}, {active, bad}, {keepalive, 1}, {sndbuf, x}],
     %% In this order the valid packet entry would apply first unless validation
     %% fails before the driver sees the list.
-    [{Option, {error, einval}} = {Option, inet:setopts(S, [Option, {packet, line}])} ||
-        Option <- InvalidValues],
-    {ok, [{packet, 0}]} = inet:getopts(S, [packet]),
+    Expected = {[{Opt, {error, einval}} || Opt <- InvalidValues], {ok, [{packet, 0}]}},
+    Expected =
+        {
+            [{Opt, inet:setopts(S, [Opt, {packet, line}])} || Opt <- InvalidValues],
+            inet:getopts(S, [packet])
+        },
     ok.
 
 malformed_list(S) ->
-    {bad_generator, invalid_options} = generator_error(S, invalid_options),
-    {bad_generator, invalid_tail} = generator_error(S, [{packet, line} | invalid_tail]),
+    {{bad_generator, invalid_options}, {bad_generator, invalid_tail}} =
+        {generator_error(S, invalid_options), generator_error(S, [{packet, line} | invalid_tail])},
     {ok, [{packet, 0}]} = inet:getopts(S, [packet]),
     ok.
 
@@ -102,25 +135,22 @@ option_order(S) ->
         inet:getopts(S, [packet, send_timeout, nodelay]),
     ok.
 
-readback(S) ->
-    {
-        ok,
+driver_readback(S) ->
+    Defaults =
         [
             {reuseport, false},
             {show_econnreset, false},
             {read_ahead, true},
             {high_msgq_watermark, 8192}
-        ]
-    } =
-        inet:getopts(S, [reuseport, show_econnreset, read_ahead, high_msgq_watermark]),
-    ok =
-        inet:setopts(S, [
-            {show_econnreset, true},
-            {read_ahead, false},
-            {high_msgq_watermark, 12000}
-        ]),
-    {ok, [{show_econnreset, true}, {read_ahead, false}, {high_msgq_watermark, 12000}]} =
-        inet:getopts(S, [show_econnreset, read_ahead, high_msgq_watermark]),
+        ],
+    Before = read_individually(S, Defaults),
+    Updated = [{show_econnreset, true}, {read_ahead, false}, {high_msgq_watermark, 12000}],
+    ok = inet:setopts(S, Updated),
+    After = read_individually(S, Updated),
+    {Defaults, Updated} = {Before, After},
+    ok.
+
+kernel_readback(S) ->
     case os:type() of
         {win32, _} -> ok;
         {unix, _} ->
@@ -134,10 +164,15 @@ readback(S) ->
                     {keepintvl, 11}
                 ],
             ok = inet:setopts(S, Values),
-            {ok, Values} = inet:getopts(S, [K || {K, _} <- Values]),
-            {ok, [{keepalive, false}]} = inet:getopts(S, [keepalive]),
+            {Values, {ok, [{keepalive, false}]}} =
+                {read_individually(S, Values), inet:getopts(S, [keepalive])},
             ok
     end.
+
+read_individually(S, Options) -> [case inet:getopts(S, [K]) of
+            {ok, [{K, Value}]} -> {K, Value};
+            Error -> {K, Error}
+        end || {K, _} <- Options].
 
 tos(S, L) ->
     #{
