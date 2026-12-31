@@ -579,7 +579,9 @@ pub(super) unsafe fn apply_impl(
         (Some("inet"), Some("setopts"), 2) => Some(nera_rt_inet_setopts(ctx, arg_terms[0], arg_terms[1])),
         // nera module — runtime diagnostics
         (Some("nera"), Some("memory_stats"), 0) => Some(nera_rt_memory_stats(ctx)),
-        _ => None,
+        _ => unsafe {
+            super::socket_exports::call(ctx, mod_name.as_deref(), fun_name.as_deref(), &arg_terms)
+        },
     };
 
     if let Some(val) = result {

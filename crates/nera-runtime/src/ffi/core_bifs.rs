@@ -40,15 +40,17 @@ unsafe fn binary_term(ctx: *mut ProcessContext, bytes: &[u8]) -> u64 {
 // Function table
 // ---------------------------------------------------------------------------
 
-/// `erlang:function_exported/3`: a linked, exported compiled function.
-/// An atom no program ever interned names no function, so lookups never
-/// grow the atom table.
+/// `erlang:function_exported/3`: a compiled export or a native socket export.
+/// Lookups do not intern atoms.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_function_exported(ctx: *mut ProcessContext, module: u64, function: u64, arity: u64) -> u64 {
     let (Some(m), Some(f), Some(a)) = (ErlTerm(module).as_atom_id(), ErlTerm(function).as_atom_id(), ErlTerm(arity).as_small_int())
     else { return raise_badarg(ctx) };
     let Ok(a) = u32::try_from(a) else { return boolean(false) };
-    boolean(global_function_table().lookup_exported(m, f, a).is_some())
+    boolean(
+        global_function_table().lookup_exported(m, f, a).is_some()
+            || super::socket_exports::is_exported(m, f, a),
+    )
 }
 
 /// `erlang:module_loaded/1`: the module has at least one exported function in the program.

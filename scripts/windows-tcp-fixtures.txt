@@ -1,6 +1,7 @@
 tcp_accept_close
 tcp_accept_kill
 tcp_active_n
+tcp_dynamic_exports
 tcp_listen_port_option
 tcp_exit_on_close
 tcp_line_close
