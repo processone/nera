@@ -1473,7 +1473,9 @@ mod tests {
         FAIL_SEND.store(true, Ordering::SeqCst);
         std::thread::scope(|scope| {
             let failing = scope.spawn(|| submit(channel, handle, failed, false, None));
-            until("the failing wake is being written", || IN_FAILING_SEND.load(Ordering::SeqCst));
+            until("the failing wake is being written", || {
+                IN_FAILING_SEND.load(Ordering::SeqCst)
+            });
             let notifying = scope.spawn(|| {
                 let result = submit(channel, handle, other, false, None);
                 OTHER_RETURNED.store(true, Ordering::SeqCst);
@@ -1489,10 +1491,15 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
             LET_FAIL.store(true, Ordering::SeqCst);
-            assert!(failing.join().unwrap().is_err(), "the failed wake fails its own wait");
+            assert!(
+                failing.join().unwrap().is_err(),
+                "the failed wake fails its own wait"
+            );
             assert!(notifying.join().unwrap().is_ok());
         });
-        until("the thread holds the other wait", || channel.held.load(Ordering::Acquire) == 1);
+        until("the thread holds the other wait", || {
+            channel.held.load(Ordering::Acquire) == 1
+        });
         assert!(!PARKED.lock().contains_key(&failed));
         cancel_waits(None, other);
         drop(running);
