@@ -345,3 +345,42 @@ fn fast_xml_fun_references_match_otp_29() {
         "{tree,implicit_fun,{attr,{4,80},[],none},{tree,module_qualifier,{attr,0,[],none},{module_qualifier,{var,{4,84},Mod},{tree,arity_qualifier,{attr,0,[],none},{arity_qualifier,{var,{4,88},Fun},{var,{4,92},Arity}}}}}}]"
     ));
 }
+
+#[test]
+fn fast_xml_typed_binary_segments_match_otp_29() {
+    let source = concat!(
+        "-module(fxml_binary_probe).\n",
+        "-compile({parse_transform, fxml_gen_pt}).\n",
+        "-export([items/0]).\n",
+        "items() -> [ast__mark_(<<Value:16/integer-signed-big, Data/binary>>), ast__mark_(<<N:8/unit:2>>)].\n",
+    );
+    let mut parser = Parser::new(source);
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    assert_eq!(literal_form(&module.functions[0].clauses[0].body[0], &parser), concat!(
+        "[{tree,binary,{attr,{4,24},[],none},[{tree,binary_field,{attr,{4,26},[],none},{binary_field,{tree,size_qualifier,{attr,0,[],none},{size_qualifier,{var,{4,26},Value},{integer,{4,32},16}}},[{tree,atom,{attr,{4,26},[],none},integer},{tree,atom,{attr,{4,26},[],none},signed},{tree,atom,{attr,{4,26},[],none},big}]}},",
+        "{tree,binary_field,{attr,{4,55},[],none},{binary_field,{var,{4,55},Data},[{tree,atom,{attr,{4,55},[],none},binary}]}}]},",
+        "{tree,binary,{attr,{4,82},[],none},[{tree,binary_field,{attr,{4,84},[],none},{binary_field,{tree,size_qualifier,{attr,0,[],none},{size_qualifier,{var,{4,84},N},{integer,{4,86},8}}},[{tree,size_qualifier,{attr,{4,84},[],none},{size_qualifier,{tree,atom,{attr,0,[],none},unit},{tree,integer,{attr,0,[],none},2}}}]}}]}]"
+    ));
+}
+
+#[test]
+fn fast_xml_binary_aliases_and_sized_patterns_match_otp_29() {
+    let source = concat!(
+        "-module(fxml_bits_probe).\n",
+        "-compile({parse_transform, fxml_gen_pt}).\n",
+        "-export([items/0]).\n",
+        "items() -> [ast__mark_(<<A/bits, B/bitstring, C/bytes>>), ast__mark_(case B of <<X:16/signed>> -> X end)].\n",
+    );
+    let mut parser = Parser::new(source);
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    assert_eq!(literal_form(&module.functions[0].clauses[0].body[0], &parser), concat!(
+        "[{tree,binary,{attr,{4,24},[],none},[{tree,binary_field,{attr,{4,26},[],none},{binary_field,{var,{4,26},A},[{tree,atom,{attr,{4,26},[],none},bits}]}},{tree,binary_field,{attr,{4,34},[],none},{binary_field,{var,{4,34},B},[{tree,atom,{attr,{4,34},[],none},bitstring}]}},{tree,binary_field,{attr,{4,47},[],none},{binary_field,{var,{4,47},C},[{tree,atom,{attr,{4,47},[],none},bytes}]}}]},",
+        "{tree,case_expr,{attr,{4,70},[],none},{case_expr,{var,{4,75},B},[{tree,clause,{attr,{4,80},[],none},{clause,[{tree,binary,{attr,{4,80},[],none},[{tree,binary_field,{attr,{4,82},[],none},{binary_field,{tree,size_qualifier,{attr,0,[],none},{size_qualifier,{var,{4,82},X},{integer,{4,84},16}}},[{tree,atom,{attr,{4,82},[],none},signed}]}}]}],none,[{var,{4,99},X}]}}]}}]"
+    ));
+}

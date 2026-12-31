@@ -86,6 +86,75 @@ impl Fxml<'_> {
         Some(self.tree("module_qualifier", data, span, anchor))
     }
 
+    fn binary_field(
+        &mut self,
+        mut value: Expr,
+        size: Option<&Expr>,
+        spec: &crate::ast::BinSegmentType,
+        span: Span,
+        value_span: Span,
+    ) -> Option<Expr> {
+        use crate::ast::{BinSegmentKind, BinSpecifier};
+        if let Some(size) = size {
+            let size = self.expression(size)?;
+            let tag = self.atom("size_qualifier", span);
+            let data = Expr::Tuple(vec![tag, value, size], span);
+            value = self.tree_at("size_qualifier", data, span, Expr::Integer(0, span));
+        }
+        let written = spec
+            .specifiers_span
+            .and_then(|at| self.source.get(at.start..at.end));
+        let names: Vec<_> = written
+            .into_iter()
+            .flat_map(|text| {
+                Lexer::new(text)
+                    .filter_map(Result::ok)
+                    .filter_map(move |(token, at)| {
+                        matches!(token, Token::Atom | Token::QuotedAtom)
+                            .then(|| text[at.start..at.end].trim_matches('\''))
+                    })
+            })
+            .collect();
+        let mut types = Vec::new();
+        for (index, item) in spec.specifiers.iter().enumerate() {
+            let name = match item {
+                BinSpecifier::Type(BinSegmentKind::Integer) => "integer",
+                BinSpecifier::Type(BinSegmentKind::Float) => "float",
+                BinSpecifier::Type(BinSegmentKind::Binary) => "binary",
+                BinSpecifier::Type(BinSegmentKind::Bitstring) => *names.get(index)?,
+                BinSpecifier::Type(BinSegmentKind::Utf8) => "utf8",
+                BinSpecifier::Type(BinSegmentKind::Utf16) => "utf16",
+                BinSpecifier::Type(BinSegmentKind::Utf32) => "utf32",
+                BinSpecifier::Bytes => "bytes",
+                BinSpecifier::Signedness(crate::ast::Signedness::Signed) => "signed",
+                BinSpecifier::Signedness(crate::ast::Signedness::Unsigned) => "unsigned",
+                BinSpecifier::Endianness(crate::ast::Endianness::Big) => "big",
+                BinSpecifier::Endianness(crate::ast::Endianness::Little) => "little",
+                BinSpecifier::Endianness(crate::ast::Endianness::Native) => "native",
+                BinSpecifier::Unit(unit) => {
+                    let unit_atom = self.atom("unit", span);
+                    let unit_atom = self.tree_at("atom", unit_atom, span, Expr::Integer(0, span));
+                    let unit_value = self.tree_at(
+                        "integer",
+                        Expr::Integer(*unit as i64, span),
+                        span,
+                        Expr::Integer(0, span),
+                    );
+                    let tag = self.atom("size_qualifier", span);
+                    let data = Expr::Tuple(vec![tag, unit_atom, unit_value], span);
+                    types.push(self.tree("size_qualifier", data, span, value_span));
+                    continue;
+                }
+            };
+            let atom = self.atom(name, span);
+            types.push(self.tree("atom", atom, span, value_span));
+        }
+        let types = self.list(types, span);
+        let tag = self.atom("binary_field", span);
+        let data = Expr::Tuple(vec![tag, value, types], span);
+        Some(self.tree("binary_field", data, span, value_span))
+    }
+
     fn arity_qualifier(&mut self, name: Expr, arity: Expr, span: Span) -> Expr {
         let tag = self.atom("arity_qualifier", span);
         let data = Expr::Tuple(vec![tag, name, arity], span);
@@ -158,18 +227,14 @@ impl Fxml<'_> {
             Pattern::Binary(segments, _) => {
                 let mut fields = Vec::new();
                 for segment in segments {
-                    if segment.size.is_some() || segment.type_spec.explicit {
-                        return None;
-                    }
                     let value = self.pattern(&segment.value)?;
-                    let tag = self.atom("binary_field", segment.span);
-                    let data = Expr::Tuple(vec![tag, value, Expr::Nil(span)], span);
-                    fields.push(self.tree(
-                        "binary_field",
-                        data,
+                    fields.push(self.binary_field(
+                        value,
+                        segment.size.as_deref(),
+                        &segment.type_spec,
                         segment.span,
                         pattern_span(&segment.value),
-                    ));
+                    )?);
                 }
                 let fields = self.list(fields, span);
                 Some(self.tree("binary", fields, span, span))
@@ -641,18 +706,14 @@ impl Fxml<'_> {
             Expr::Binary(segments, _) => {
                 let mut fields = Vec::new();
                 for segment in segments {
-                    if segment.size.is_some() || segment.type_spec.explicit {
-                        return None;
-                    }
                     let value = self.expression(&segment.value)?;
-                    let tag = self.atom("binary_field", segment.span);
-                    let data = Expr::Tuple(vec![tag, value, Expr::Nil(span)], span);
-                    fields.push(self.tree(
-                        "binary_field",
-                        data,
+                    fields.push(self.binary_field(
+                        value,
+                        segment.size.as_deref(),
+                        &segment.type_spec,
                         segment.span,
                         segment.value.span(),
-                    ));
+                    )?);
                 }
                 let fields = self.list(fields, span);
                 Some(self.tree("binary", fields, span, span))
