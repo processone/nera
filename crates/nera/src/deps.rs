@@ -815,6 +815,8 @@ utils = { path = "../shared_utils" }
         let content = std::fs::read_to_string(dir.join(".gitignore")).unwrap();
         assert!(content.contains("*.o"));
         assert!(content.contains(".nera/"));
+
+        cleanup(&dir);
     }
 
     #[test]
