@@ -270,7 +270,17 @@ platform and scope.
   call holds an active mode and `{exit_on_close, Bool}`, the new value decides
   whether the active mode ends the socket wherever it stands in the list;
   BEAM applies the list last to first, so only a value after the active mode
-  does.
+  does. On BEAM a send already waiting when the read sees the end is answered
+  `{error, closed}` and the next one `{error, enotconn}`; Nera answers the
+  next one `{error, closed}` as well.
+  `inet:setopts/2` refuses what BEAM refuses on a TCP socket, but takes the
+  other options BEAM takes without applying those FEATURES.md does not list,
+  `{raw, _, _, _}` and system-dependent ones such as `priority` and
+  `keepidle` included, and without checking their values, where BEAM answers
+  `{error, einval}` for a bad one. Only `active` entries in one list apply
+  last to first; for any other option given twice the last one wins, where on
+  BEAM the first does. `{tos, N}` is set by `inet:setopts/2` only;
+  `gen_tcp:listen/2` and `gen_tcp:connect/3,4` ignore it.
   On Mio, a local close completes parked exact receives and backpressured sends
   with `{error, closed}` even if the peer stays open. On Windows, waiting
   passive accepts and receives, sends and connects park on the readiness

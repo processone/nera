@@ -17,6 +17,17 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   earlier send's rest, and a second send that had to wait took the first one's
   place, which then never returned. A send waiting behind another still ends at
   its `send_timeout`, when its process exits or when the socket is closed.
+- TCP sockets answer more like OTP. On a socket `exit_on_close` left
+  unconnected, only the first `gen_tcp:send/2` returns `{error, closed}` and
+  later ones `{error, enotconn}`; `inet:peername/1`, `gen_tcp:shutdown/2` and
+  `gen_tcp:unrecv/2` return `{error, enotconn}`, `inet:port/1`
+  `{error, ebadf}`, and `inet:getstat/1,2` the counts the socket had instead
+  of `{error, einval}`. `inet:setopts/2` returns `{error, einval}` for an
+  option OTP refuses on a TCP socket, such as an unknown name, before
+  changing any, and sets `{tos, N}`. `inet:getopts/2` answers `buffer` 9216
+  and leaves out `read_packets`. A `setopts` list of several active modes
+  applies them last to first, so `[{active, once}, {active, true}]` is
+  `once`, not `true`.
 - After a passive receive closes a socket under `exit_on_close`, the socket
   stays unconnected, as OTP's driver keeps the port: a later receive returns
   `{error, enotconn}` instead of `{error, closed}`, and `inet:setopts/2` and

@@ -45,7 +45,8 @@ fn answer(result: io::Result<IoValue>) -> IoValue {
     IoValue::from_result(result.map(IoValue::ok))
 }
 
-/// `nera_inet:peername(Sock)` -> `{ok, {Ip, Port}} | {error, Posix}`
+/// `nera_inet:peername(Sock)` -> `{ok, {Ip, Port}} | {error, Posix}`;
+/// `enotconn` for a socket `exit_on_close` left unconnected, as OTP answers.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_inet_peername(ctx: *mut ProcessContext, sock: u64) -> u64 {
     let Some(handle) = handle_arg(sock) else { return reply(ctx, IoValue::error("einval")) };
@@ -66,7 +67,7 @@ pub unsafe extern "C" fn nera_rt_inet_sockname(ctx: *mut ProcessContext, sock: u
 
 /// `nera_inet:getopt(Sock, Name)` -> `{ok, Value} | {error, einval}` for the
 /// options this runtime tracks; the caller supplies the fixed ones. A socket
-/// `exit_on_close` left unconnected answers its kept options and `closed` for
+/// `exit_on_close` left unconnected answers its kept options and `omitted` for
 /// the kernel's, which OTP leaves out because it reads them from the closed
 /// descriptor.
 #[no_mangle]
@@ -98,41 +99,42 @@ pub unsafe extern "C" fn nera_rt_inet_getopt(ctx: *mut ProcessContext, sock: u64
         "exit_on_close" => crate::socket::read_opts(handle, |opts| boolean(i64::from(opts.exit_on_close))),
         "linger" => match kernel(crate::socket::KernelOption::Linger) {
             Ok(read) => read.map(|(on, seconds)| IoValue::Tuple(vec![boolean(on), IoValue::Int(seconds)])),
-            Err(()) => return reply(ctx, IoValue::atom("closed")),
+            Err(()) => return reply(ctx, IoValue::atom("omitted")),
         },
         other => match kernel_option_named(other).map(kernel) {
             Some(Ok(read)) => read.map(|(value, _)| {
-                if matches!(other, "sndbuf" | "recbuf") { IoValue::Int(value) } else { boolean(value) }
+                if matches!(other, "sndbuf" | "recbuf" | "tos") { IoValue::Int(value) } else { boolean(value) }
             }),
-            Some(Err(())) => return reply(ctx, IoValue::atom("closed")),
+            Some(Err(())) => return reply(ctx, IoValue::atom("omitted")),
             None => None,
         },
     };
     reply(ctx, value.map_or_else(|| IoValue::error("einval"), IoValue::ok))
 }
 
-/// `nera_inet:stat(Sock, Name)` -> `{ok, Count} | {error, einval}`
+/// `nera_inet:stat(Sock, Name)` -> `{ok, Count} | {error, einval}`. A socket
+/// `exit_on_close` left unconnected reports the counts it had, as in OTP.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_inet_stat(ctx: *mut ProcessContext, sock: u64, name: u64) -> u64 {
-    use std::sync::atomic::Ordering::Relaxed;
     let (Some(handle), Some(name)) = (handle_arg(sock), atom_arg(name)) else {
         return reply(ctx, IoValue::error("einval"));
     };
-    let Some(entry) = crate::socket::get_entry(handle) else {
+    let Some(traffic) = crate::socket::traffic(handle) else {
         return reply(ctx, IoValue::error("einval"));
     };
-    let stats = &entry.stats;
     let count = match name.as_str() {
-        "recv_oct" => stats.recv_oct.load(Relaxed),
-        "recv_cnt" => stats.recv_cnt.load(Relaxed),
-        "send_oct" => stats.send_oct.load(Relaxed),
-        "send_cnt" => stats.send_cnt.load(Relaxed),
+        "recv_oct" => traffic.recv_oct,
+        "recv_cnt" => traffic.recv_cnt,
+        "send_oct" => traffic.send_oct,
+        "send_cnt" => traffic.send_cnt,
         _ => return reply(ctx, IoValue::error("einval")),
     };
     reply(ctx, IoValue::ok(IoValue::Int(count as i64)))
 }
 
-/// `gen_tcp:shutdown(Sock, How)` with `How` = `read`, `write` or `read_write`.
+/// `gen_tcp:shutdown(Sock, How)` with `How` = `read`, `write` or `read_write`;
+/// `{error, enotconn}` for a socket `exit_on_close` left unconnected, as OTP
+/// answers.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_gen_tcp_shutdown(ctx: *mut ProcessContext, sock: u64, how: u64) -> u64 {
     let how = match atom_arg(how).as_deref() {
@@ -148,13 +150,16 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_shutdown(ctx: *mut ProcessContext, sock
     })
 }
 
-/// `gen_tcp:unrecv(Sock, Data)` puts bytes back in front of the unread data.
+/// `gen_tcp:unrecv(Sock, Data)` puts bytes back in front of the unread data;
+/// a socket `exit_on_close` left unconnected answers `{error, enotconn}`, as
+/// in OTP.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_gen_tcp_unrecv(ctx: *mut ProcessContext, sock: u64, data: u64) -> u64 {
     let Some(bytes) = iodata_to_bytes(ErlTerm(data)) else { return raise_badarg(ctx) };
     let Some(handle) = handle_arg(sock) else { return reply(ctx, IoValue::error("closed")) };
     if crate::socket::get_entry(handle).is_none() {
-        return reply(ctx, IoValue::error("closed"));
+        let reason = if crate::socket::is_unconnected(handle) { "enotconn" } else { "closed" };
+        return reply(ctx, IoValue::error(reason));
     }
     crate::socket::restore_recv_buffer(handle, &bytes);
     reply(ctx, IoValue::ok_atom())
