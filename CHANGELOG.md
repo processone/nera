@@ -58,7 +58,15 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   are read on that same readiness thread instead of one reader thread each, so
   a server's thread count no longer grows with its active connections. A
   Winsock connection timeout on an active socket now ends its reads with
-  `{tcp_error, Socket, Reason}` instead of being taken for no data.
+  `{tcp_error, Socket, etimedout}` and `{tcp_closed, Socket}` instead of being
+  taken for no data.
+- An active socket whose read fails with an error other than a reset, such as
+  a connection the system timed out, now tells its owner
+  `{tcp_error, Socket, Reason}` and then `{tcp_closed, Socket}`, as in OTP, and
+  under `exit_on_close` the socket closes. Before, no `tcp_closed` followed and
+  the socket stayed open. On native Windows the reason is now OTP's atom, such
+  as `etimedout`, instead of the error's text, and a line too long for an
+  active socket reports `emsgsize`.
 - On native Windows, `gen_tcp:recv/2,3` on a closed socket, such as an active
   socket the peer's end closed under `exit_on_close`, returns
   `{error, closed}`, as on Unix and in OTP, instead of `{error, enoent}`.
