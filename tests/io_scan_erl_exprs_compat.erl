@@ -29,9 +29,9 @@ test() ->
     ok = file:close(InvalidFloat),
     {ok, LargeLocation} = file:open("tests/scan_fixtures/expressions.txt", [read]),
     Line = 1152921504606846975,
+    LargeFirst = io:scan_erl_exprs(LargeLocation, "", Line),
     {ok, [{atom,Line,alpha},{'(',Line},{integer,Line,42},{',',Line},
-          {string,Line,"hello"},{')',Line},{dot,Line}], 1152921504606846976} =
-        io:scan_erl_exprs(LargeLocation, "", Line),
+          {string,Line,"hello"},{')',Line},{dot,Line}], 1152921504606846976} = LargeFirst,
     {ok, [{var,1152921504606846976,'X'} | _], 1152921504606846977} =
         io:scan_erl_exprs(LargeLocation, "", 1152921504606846976),
     ok = file:close(LargeLocation),
