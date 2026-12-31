@@ -326,11 +326,34 @@ pub(crate) fn write_progress(
     }
 }
 
+/// How an active read error's reason reaches the owner.
 #[derive(Clone, Copy)]
 pub(crate) enum ReasonTerm {
-    #[cfg(mio_supported)]
+    /// OTP's reason atom, such as `etimedout`.
     Atom,
+    /// The error's text, which the Unix inline `setopts` read has always sent.
+    #[cfg(mio_supported)]
     Binary,
+}
+
+/// The error a line too long for its socket reports, as a passive receive does.
+pub(crate) fn message_too_large() -> io::Error {
+    #[cfg(windows)]
+    return io::Error::from_raw_os_error(windows_sys::Win32::Networking::WinSock::WSAEMSGSIZE);
+    #[cfg(unix)]
+    return io::Error::from_raw_os_error(libc::EMSGSIZE);
+    #[cfg(not(any(windows, unix)))]
+    io::Error::new(io::ErrorKind::InvalidData, "message too large")
+}
+
+/// OTP's reason atom for an active read error. The shared mapping, which file
+/// and UDP errors also use, has no `emsgsize`.
+fn reason_atom(error: &io::Error) -> ErlTerm {
+    let too_large = message_too_large().raw_os_error();
+    if too_large.is_some() && error.raw_os_error() == too_large {
+        return ErlTerm::atom(global_atom_table().intern("emsgsize"));
+    }
+    ErlTerm::atom(crate::ffi::helpers::io_error_to_atom_id(error))
 }
 
 pub(crate) enum ActiveMessage<'a> {
@@ -372,10 +395,8 @@ impl<'a> ActiveMessage<'a> {
             Self::Passive => heap.tcp_tuple(&[atom("tcp_passive"), socket]),
             Self::Error(error, format) => {
                 let reason = match format {
+                    ReasonTerm::Atom => reason_atom(error),
                     #[cfg(mio_supported)]
-                    ReasonTerm::Atom => {
-                        ErlTerm::atom(crate::ffi::helpers::io_error_to_atom_id(error))
-                    }
                     ReasonTerm::Binary => heap.tcp_binary(error.to_string().as_bytes()),
                 };
                 heap.tcp_tuple(&[atom("tcp_error"), socket, reason])

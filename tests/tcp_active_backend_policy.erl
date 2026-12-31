@@ -134,9 +134,10 @@ active_limit(Socket, Peer, Expected) ->
             after 5000 -> erlang:error(whole_line_missing)
             end;
         retained_error ->
+            %% OTP's reason; unlike OTP, the line stays for a passive receive.
             receive
-                {tcp_error, Socket, Reason} when is_binary(Reason) -> ok
-            after 5000 -> erlang:error(binary_line_error_missing)
+                {tcp_error, Socket, emsgsize} -> ok
+            after 5000 -> erlang:error(emsgsize_line_error_missing)
             end,
             {ok, Line} = gen_tcp:recv(Socket, byte_size(Line), 2000),
             ok;

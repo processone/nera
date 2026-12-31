@@ -670,7 +670,8 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_close(
 /// Finite timeouts use a monotonic deadline shared by all partial reads.
 /// A zero-length read returns one complete line in line mode, or whatever
 /// data is available in raw mode. A positive length requests an exact read.
-/// A socket that `exit_on_close` left unconnected answers `{error, enotconn}`.
+/// A socket that `exit_on_close` left unconnected answers `{error, enotconn}`,
+/// and one that is closed answers `{error, closed}`, as a closed port does.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
     ctx: *mut ProcessContext,
@@ -697,9 +698,6 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
     let kind = match crate::socket::receive_kind(handle, length) {
         Ok(kind) => kind,
         Err(crate::socket::Unreadable::Unconnected) => return socket_error(ctx, ATOM_ENOTCONN),
-        #[cfg(windows)]
-        Err(crate::socket::Unreadable::Gone) => return socket_error(ctx, ATOM_ENOENT),
-        #[cfg(mio_supported)]
         Err(crate::socket::Unreadable::Gone) => return socket_error(ctx, ATOM_CLOSED),
     };
     #[cfg(windows)]

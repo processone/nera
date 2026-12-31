@@ -584,10 +584,10 @@ pub(crate) enum Look {
 }
 
 /// The active read Windows has always made: a line too long for a passive
-/// receive is an error here too, and a read error's reason is its text.
+/// receive is an error here too. A read error's reason is OTP's atom.
 const ACTIVE_READ: ReadPolicy = ReadPolicy {
     lines: LineLimit::Reject,
-    reason: ReasonTerm::Binary,
+    reason: ReasonTerm::Atom,
     inline: false,
     stop_on_partial: false,
 };
@@ -626,6 +626,15 @@ pub(crate) enum Turn {
 /// One read turn of active socket `handle` on the readiness thread: the
 /// shared step over what the socket holds now.
 pub(crate) fn active_turn(handle: SocketHandle, deliver: &Deliver) -> Turn {
+    active_turn_reading(handle, deliver, read_now)
+}
+
+/// An [`active_turn`] whose reads `read` makes, as [`read_now`] does.
+fn active_turn_reading(
+    handle: SocketHandle,
+    deliver: &Deliver,
+    read: impl Fn(&TcpStream, &mut [u8]) -> io::Result<usize>,
+) -> Turn {
     let Some(entry) = get_entry(handle) else {
         return Turn::Ended;
     };
@@ -647,7 +656,7 @@ pub(crate) fn active_turn(handle: SocketHandle, deliver: &Deliver) -> Turn {
         &mut opts,
         u32::MAX,
         ACTIVE_READ,
-        |chunk| match read_now(stream, chunk) {
+        |chunk| match read(stream, chunk) {
             Ok(n) => {
                 entry.stats.received(n);
                 Ok(Some(n))
@@ -1208,6 +1217,65 @@ mod tests {
         assert_eq!(line.1, b"STAT", "line receive's prefix");
         assert!(cancelled.0.is_none(), "cancelled zero wait: {:?}", cancelled.0);
         assert_eq!(cancelled.2, b"STAT", "the parked receive keeps its prefix");
+    }
+
+    /// The elements of the tuple `message` sends `handle`'s owner. Only messages
+    /// whose elements are immediates, such as `tcp_error` and `tcp_closed`.
+    fn told(handle: SocketHandle, message: ActiveMessage<'_>) -> Vec<crate::term::ErlTerm> {
+        let mut heap = crate::heap::FragmentHeap::new();
+        let term = message.into_term(handle, &mut heap);
+        let ptr = term.as_boxed_ptr().expect("a tuple");
+        // SAFETY: the heap holds the tuple, whose header word counts the
+        // elements that follow it.
+        unsafe {
+            let arity = crate::term::BoxedHeader(*ptr).arity() as usize;
+            (1..=arity).map(|n| crate::term::ErlTerm(*ptr.add(n))).collect()
+        }
+    }
+
+    #[test]
+    fn windows_connection_timeout_ends_active_reads_with_etimedout_then_tcp_closed() {
+        const TEST: &str =
+            "socket::windows::tests::windows_connection_timeout_ends_active_reads_with_etimedout_then_tcp_closed";
+        if super::super::isolate_socket_test(TEST) {
+            return;
+        }
+        use crate::term::ErlTerm;
+        use windows_sys::Win32::Networking::WinSock::WSAETIMEDOUT;
+        // A Winsock WSAETIMEDOUT on an active socket's read is the connection
+        // failing, not "nothing queued". The owner is told what OTP's driver
+        // sends, {tcp_error, Socket, etimedout} and then {tcp_closed, Socket},
+        // and under the default exit_on_close the socket closes. The read
+        // stands in for the overlapped read that read_now cancels at once.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let _peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let handle = super::super::register(Socket::Stream(Arc::new(stream))).unwrap();
+        super::super::with_entry_opts(handle, |opts| {
+            opts.active = ActiveMode::Active;
+            opts.windows_watched = true;
+        });
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let deliver: Deliver = {
+            let seen = Arc::clone(&seen);
+            Box::new(move |_: ProcessId, message: ActiveMessage<'_>| seen.lock().push(told(handle, message)))
+        };
+        let turn = active_turn_reading(handle, &deliver, |_, _| {
+            zero_wait_read(Err(io::Error::from_raw_os_error(WSAETIMEDOUT)))
+        });
+        let open = get_entry(handle).is_some();
+        if open {
+            super::super::remove(handle);
+        }
+
+        let atom = |name| ErlTerm::atom(crate::atom_table::global_atom_table().intern(name));
+        let socket = handle.to_term();
+        assert_eq!(
+            *seen.lock(),
+            [vec![atom("tcp_error"), socket, atom("etimedout")], vec![atom("tcp_closed"), socket]],
+        );
+        assert!(matches!(turn, Turn::Ended), "the watch went on after the error");
+        assert!(!open, "exit_on_close left the socket open");
     }
 
     #[test]
