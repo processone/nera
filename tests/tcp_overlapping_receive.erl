@@ -1,7 +1,8 @@
 %% SKIP: runs separately on native builds with the socket reactor
-%% A waiting passive receive whose wait a newer call on the same socket takes
-%% returns {error, eintr}; its prefix stays on the socket, and the socket's
-%% descriptor closes at a local close once every caller has its answer.
+%% A waiting passive receive whose wait a newer receive on the same socket
+%% takes returns {error, eintr}; its prefix stays on the socket. A send that
+%% parks beside it leaves it its wait, as on OTP. The socket's descriptor
+%% closes at a local close once every caller has its answer.
 -module(tcp_overlapping_receive).
 -export([test/0]).
 
@@ -24,16 +25,22 @@ receive_after_receive(Socket, Peer) ->
     {second, {ok, <<"abcd">>}} = {second, result(Second)},
     closes(Socket, Peer, [First, Second]).
 
-%% A send that parks takes the wait; the prefix is read after it.
+%% A send that parks leaves the receive waiting beside it, holding its
+%% prefix; the receive completes with the peer's next bytes, and the send once
+%% the peer reads. The peer's read of the first record shows the send started.
 send_after_receive(Socket, Peer) ->
     First = park(fun () -> gen_tcp:recv(Socket, 4, 10000) end, Peer),
-    Payload = binary:copy(<<"field=account&state=enabled\r\n">>, 600000),
+    Record = <<"field=account&state=enabled\r\n">>,
+    Payload = binary:copy(Record, 600000),
     Writer = start(fun () -> gen_tcp:send(Socket, Payload) end),
-    {first, {error, eintr}} = {first, result(First)},
-    ok = drain(Peer, byte_size(Payload)),
-    {writer, ok} = {writer, result(Writer)},
+    ok = await_parked(Writer),
+    {first_record, {ok, Record}} = {first_record, gen_tcp:recv(Peer, byte_size(Record), 2000)},
+    ok = await_parked(Writer),
+    {first, did_not_resume} = {first, result(First, 200)},
     ok = gen_tcp:send(Peer, <<"cd">>),
-    {next, {ok, <<"abcd">>}} = {next, gen_tcp:recv(Socket, 4, 2000)},
+    {first, {ok, <<"abcd">>}} = {first, result(First)},
+    ok = drain(Peer, byte_size(Payload) - byte_size(Record)),
+    {writer, ok} = {writer, result(Writer)},
     closes(Socket, Peer, [First, Writer]).
 
 %% The interrupted caller's retry takes the wait back from the newer receive,
@@ -99,10 +106,13 @@ start(Operation) ->
         end).
 
 result(Worker) ->
+    result(Worker, 2000).
+
+result(Worker, Timeout) ->
     receive
         {result, Worker, Result} -> Result
     after
-        2000 -> did_not_resume
+        Timeout -> did_not_resume
     end.
 
 drain(_Peer, 0) -> ok;

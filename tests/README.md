@@ -95,10 +95,13 @@ The generic runner skips this Mio-only fixture; Linux and macOS end-to-end jobs
 build it with `-e tcp_local_close:test` and require `tcp_local_close_ok`.
 
 `tcp_overlapping_receive` parks an exact receive holding a two-byte prefix,
-then lets a second receive or a backpressured send on the same socket take its
-wait. The first receive must return `{error, eintr}` within two seconds, and
-the prefix must stay on the socket for the next read. An interrupted caller
-that retries takes the wait back and reads the second receive's prefix at once.
+then lets a second receive on the same socket take its wait. The first
+receive must return `{error, eintr}` within two seconds, and the prefix must
+stay on the socket for the next read. An interrupted caller that retries
+takes the wait back and reads the second receive's prefix at once. A
+backpressured send that parks instead leaves the receive waiting: it must
+have no answer 200 ms later, and the peer's next two bytes must complete it
+with its prefix before the send returns `ok` once the peer reads.
 After each case, with every caller still alive, the fixture checks two
 things apart. A local close must reach the peer as `closed`, which a close
 sends even while a caller still holds the descriptor. Then the process's
@@ -108,6 +111,20 @@ refuses a second receive with `{error, ealready}`, so this fixture runs on
 Nera only. Like `tcp_local_close`, it is skipped by the generic
 runner; the Linux and macOS end-to-end jobs build it with
 `-e tcp_overlapping_receive:test` and require `tcp_overlapping_receive_ok`.
+
+`tcp_parked_send` parks a backpressured send, confirmed by the peer reading
+its first record, then starts a receive or a second send on the same socket.
+The receive must get the peer's `ping` within two seconds while the send still
+waits, and once the peer reads, the first send must return `ok`. A second send
+must still be waiting 200 ms after it parks, and the peer must then read the
+first send's bytes and the second's, whole and in that order, before both
+return `ok`. With `{send_timeout, 500}` the send must return
+`{error, timeout}` while a receive beside it keeps waiting and then gets the
+peer's next bytes. The fixture runs unchanged on BEAM, where the writer sends
+twice in the first case because OTP queues a first large send. Like
+`tcp_local_close`, it is skipped by the generic runner; the Linux and macOS
+end-to-end jobs build it with `-e tcp_parked_send:test` and require
+`tcp_parked_send_ok`.
 
 `tcp_send_timeout` checks the `send_timeout` option. Its default is
 `infinity`, accepted sockets inherit it from their listener, `inet:setopts/2`
@@ -823,6 +840,7 @@ The printable list regressions `io_format_printable_list` and
 |---------------------------|-------------------------------------------|------------|
 | `tcp_line_close.erl` | On the reactor path, peer close discards an incomplete last line on an active `{packet, line}` socket. A complete preceding line arrives before `tcp_closed`; no further socket message is already queued. Covers `{active, true}` and `{active, once}` armed before sending or after peer close; also runnable on BEAM | 4 cases |
 | `tcp_recv_fin.erl` | A clean peer FIN returns `{error, closed}` to a raw passive zero-timeout poll and to a waiting `gen_tcp:recv(Socket, 0)`; native reactor builds and BEAM only | 2 cases |
+| `tcp_parked_send.erl` | A backpressured send keeps its wait beside a receive, a second send or the send's own `send_timeout`: the receive gets the peer's bytes at once, the peer reads both sends whole and in order, and every caller gets its answer; native reactor builds and BEAM only | 3 cases |
 | `tcp_recv_close.erl` | Local socket close wakes a pending raw `gen_tcp:recv(Socket, 0)` with `{error, closed}`; also run on BEAM | Pending local close |
 | `tcp_recv_line.erl` | Passive zero-length `gen_tcp:recv/2,3` keeps CRLF, LF and empty lines, retains a partial line across a poll and a measured finite wait, discards an unfinished tail at close, and wakes a waiting reader on line completion or local close; also runnable on BEAM | 4 cases |
 | `tcp_recv_line_limit.erl` | Passive line reads accept exactly 300,000 bytes, reject larger lines without returning a prefix, and preserve the rejected bytes for a raw read | Boundary and recovery |
