@@ -34,10 +34,20 @@ pub(crate) enum Connecting {
     Pending(ParkedConnect),
 }
 
+#[cfg(test)]
+pub(crate) fn connect(
+    pid: ProcessId,
+    targets: Vec<SocketAddr>,
+    deadline: Option<Instant>,
+    opened: Opened,
+) -> Connecting {
+    connect_with_tos(pid, targets, deadline, None, opened)
+}
+
 /// Starts a connect to `targets` in order, as `gen_tcp:connect/4` does: each
 /// address is tried until one accepts, every one has failed, or `deadline`
 /// passes.
-pub(crate) fn connect(
+pub(crate) fn connect_with_tos(
     pid: ProcessId,
     targets: Vec<SocketAddr>,
     deadline: Option<Instant>,
@@ -81,7 +91,7 @@ pub(crate) fn connect_after_lookup(
         Ok(targets) => targets.collect(),
         Err(error) => return opened(Err(error)),
     };
-    let parked = match connect(pid, targets, deadline, tos, opened) {
+    let parked = match connect_with_tos(pid, targets, deadline, tos, opened) {
         Connecting::Done(result) => return result,
         Connecting::Pending(parked) => parked,
     };
@@ -372,7 +382,7 @@ pub(crate) mod tests {
 
     fn parked(pid: ProcessId, targets: Vec<SocketAddr>, deadline: Option<Instant>) -> Receiver<io::Result<SocketHandle>> {
         let (opened, made) = reported();
-        match connect(pid, targets, deadline, None, opened) {
+        match connect(pid, targets, deadline, opened) {
             Connecting::Pending(parked) => park(pid, parked, deadline).unwrap(),
             Connecting::Done(result) => panic!("the connect did not park: {result:?}"),
         }
@@ -424,7 +434,7 @@ pub(crate) mod tests {
         let (opened, made) = reported();
         let pid = ProcessId::new(69_989);
         let targets = vec![stalled.addr, listener.local_addr().unwrap()];
-        let Connecting::Pending(parked) = connect(pid, targets, None, None, opened) else {
+        let Connecting::Pending(parked) = connect(pid, targets, None, opened) else {
             panic!("the connect did not park");
         };
         give_up_soon(parked.stream().expect("a connecting stream"));

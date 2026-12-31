@@ -140,24 +140,20 @@ readback(S) ->
     end.
 
 tos(S, L) ->
-    case os:type() of
-        {win32, _} -> io:format("tcp_socket_options_tos: ~p~n", [tos_results(S, L)]);
-        {unix, _} ->
-            #{
-                initial := {ok, [{tos, 0}]},
-                repeated := {ok, {ok, [{tos, 16}]}},
-                wide := {ok, {ok, [{tos, 8}]}},
-                listener := {ok, {ok, [{tos, 32}]}},
-                inherited := {{ok, [{tos, 40}]}, {ok, [{tos, 40}]}},
-                connect3 := {ok, [{tos, 24}]},
-                connect4 := {ok, [{tos, 48}]}
-            } =
-                tos_results(S, L),
-            ok
-    end.
+    #{
+        initial := {ok, [{tos, 0}]},
+        repeated := {ok, {ok, [{tos, 16}]}},
+        wide := {ok, {ok, [{tos, 8}]}},
+        listener := {ok, {ok, [{tos, 32}]}},
+        inherited := {{ok, [{tos, 40}]}, {ok, [{tos, 40}]}},
+        connect3 := {ok, [{tos, 24}]},
+        connect4 := {ok, [{tos, 48}]}
+    } =
+        tos_results(S, L),
+    ok.
 
-%% OTP delegates IP_TOS to Winsock. This entry isolates its native answer
-%% from the rest of the fixture until that answer can be pinned on Windows.
+%% Keep this entry usable on a native OTP installation without Nera.
+
 tos_probe() ->
     Ip = {127, 0, 0, 1},
     {ok, L} = gen_tcp:listen(0, [{ip, Ip}, {active, false}]),

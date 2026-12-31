@@ -5,8 +5,10 @@
 use super::helpers::*;
 use crate::atom_table::*;
 use crate::process::ProcessContext;
+use crate::socket::{
+    ActiveMode, ActiveRequest, KernelOption, PacketMode, ReadbackChanges, StoredOptions,
+};
 use crate::term::*;
-use super::helpers::*;
 use std::net::Ipv4Addr;
 
 /// Queue an active-mode message in a process's inbox, from any thread. The
@@ -794,13 +796,13 @@ unsafe fn connect_within(
             opened => socket_opened(opened, self_pid, packet_mode, stored),
         }
     };
-    use crate::socket::connect::{connect, connect_after_lookup, park, Connecting};
+    use crate::socket::connect::{connect_after_lookup, connect_with_tos, park, Connecting};
     let Ok(ip) = addr_str.parse::<std::net::IpAddr>() else {
         return submit_io_and_wait(ctx, Box::new(move || {
             connect_after_lookup(self_pid, &addr_str, port, deadline, tos, Box::new(opened))
         }));
     };
-    let result = match connect(
+    let result = match connect_with_tos(
         self_pid,
         vec![std::net::SocketAddr::new(ip, port)],
         deadline,
