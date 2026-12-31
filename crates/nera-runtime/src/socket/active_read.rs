@@ -127,9 +127,6 @@ pub(crate) fn read_step(
                 // FIN does.
                 let then_closed = matches!(message, ActiveMessage::Error(..));
                 close_on_end(opts);
-                // OTP leaves the selected mode in place when it disables
-                // reads on a socket it keeps open after an error.
-                opts.active_read_ended = !opts.closing;
                 publish(route, message);
                 if then_closed {
                     publish(route, ActiveMessage::Closed);
@@ -158,6 +155,8 @@ pub(crate) fn read_step(
 fn close_on_end(opts: &mut SocketOpts) {
     if opts.exit_on_close {
         opts.closing = true;
+    } else {
+        opts.active_read_ended = true;
     }
 }
 

@@ -525,7 +525,10 @@ receive returned `{error, closed}`; reactivation succeeded without a second
 `tcp_closed`. OTP's [`inet_drv.c`](https://github.com/erlang/otp/blob/OTP-29.1.3/erts/emulator/drivers/common/inet_drv.c)
 uses the same error path for a connection that the system times out: passive
 mode replies with the kernel error atom and closes the descriptor if
-`exit_on_close` is true.
+`exit_on_close` is true. OTP 29.1.3 also passed the extended
+`tcp_exit_on_close` fixture with a clean peer FIN: the socket kept `active`
+set to `once`, could still write, and did not repeat `tcp_closed` after either
+reactivation or a later passive close that left the socket unconnected.
 
 On macOS 27.2.1 arm64 on 2026-12-31, Nera at `7aff6618` passed the locked
 Rust workspace suite (993 runtime unit tests passed, one ignored) and the

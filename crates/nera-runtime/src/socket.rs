@@ -125,8 +125,8 @@ pub struct SocketOpts {
     /// the owner is told, so a send after `tcp_closed` fails even while the
     /// removal is still under way.
     pub closing: bool,
-    /// An active read failed while `exit_on_close` was off. The write side and
-    /// active option remain, but the read side no longer produces messages.
+    /// An active read told the owner `tcp_closed` while `exit_on_close` was
+    /// off. The write side and active option remain, but reads have ended.
     pub(crate) active_read_ended: bool,
     /// PID of the controlling process (receives active-mode messages).
     pub controlling_pid: crate::process::ProcessId,
@@ -706,9 +706,12 @@ fn close_entry(handle: SocketHandle, unconnected: bool, notify: impl FnOnce(Arc<
             return false;
         };
         if unconnected {
-            let opts = kept_options(&entry.opts.lock());
+            let (opts, told_closed) = {
+                let live = entry.opts.lock();
+                (kept_options(&live), live.active_read_ended)
+            };
             let traffic = entry.stats.traffic();
-            registry.unconnected.insert(handle, Unconnected { opts, told_closed: false, send_owes_closed: true, traffic });
+            registry.unconnected.insert(handle, Unconnected { opts, told_closed, send_owes_closed: true, traffic });
         }
         entry
     };
@@ -973,8 +976,8 @@ pub(crate) struct Settlement {
     pub active: bool,
 }
 
-/// Charge delivery before the mode changes. An active read error can stop
-/// reading without making the socket passive: OTP leaves the active option
+/// Charge delivery before the mode changes. An active read can end without
+/// making the socket passive: OTP leaves the active option
 /// in place when `exit_on_close` is off. Callers publish under the option lock
 /// so an option change cannot get between delivery and its notice.
 pub(crate) fn settle_delivery(opts: &mut SocketOpts, delivered: u32, ended: bool) -> Settlement {

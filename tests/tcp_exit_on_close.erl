@@ -220,12 +220,23 @@ setopts_false_keeps_passive_open(S, P) ->
     {ok, <<"y">>} = gen_tcp:recv(P, 0, 2000),
     ok.
 
+%% OTP 29.1.3 keeps the active option and remembers its first tcp_closed
+%% across both reactivation and the later passive close of the descriptor.
 setopts_false_keeps_active_open(S, P) ->
     ok = inet:setopts(S, [{active, once}, {exit_on_close, false}]),
     ok = gen_tcp:shutdown(P, write),
     receive {tcp_closed, S} -> ok after 2000 -> error(no_tcp_closed) end,
+    {ok, [{active, once}]} = inet:getopts(S, [active]),
+    ok = inet:setopts(S, [{active, once}]),
+    receive {tcp_closed, S} -> error(told_twice_after_fin) after 100 -> ok end,
     ok = gen_tcp:send(S, <<"y">>),
     {ok, <<"y">>} = gen_tcp:recv(P, 0, 2000),
+    ok = inet:setopts(S, [{active, false}, {exit_on_close, true}]),
+    {error, closed} = gen_tcp:recv(S, 0, 2000),
+    {error, enotconn} = gen_tcp:recv(S, 0, 0),
+    ok = inet:setopts(S, [{active, once}]),
+    receive {tcp_closed, S} -> error(told_twice_after_passive_close) after 0 -> ok end,
+    {error, einval} = inet:getopts(S, [active]),
     ok.
 
 accepted_socket_inherits(S, P) ->

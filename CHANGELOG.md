@@ -99,9 +99,11 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   under `exit_on_close` the socket closes. Before, no `tcp_closed` followed and
   the socket stayed open. All active read paths now report OTP's reason atom,
   such as `etimedout`, instead of error text. With `exit_on_close` off, the
-  socket stops reading after a read error; setting an active mode again does
-  not deliver another `tcp_closed`. On Windows, a line too long for an active
-  socket still reports `emsgsize` and stays available for a passive receive.
+  socket stops reading after a read error or the peer's FIN, but keeps its
+  active option and write side. Setting an active mode again does not deliver
+  another `tcp_closed`, even if a later passive close left it unconnected.
+  On Windows, a line too long for an active socket still reports `emsgsize`
+  and stays available for a passive receive.
 - When the system times out a TCP connection, a passive `gen_tcp:recv/2,3`
   returns `{error, etimedout}` and closes the socket under `exit_on_close`.
   A receive's own deadline still returns `{error, timeout}` without closing.
