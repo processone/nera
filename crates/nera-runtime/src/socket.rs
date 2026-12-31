@@ -196,16 +196,15 @@ pub struct SocketEntry {
     // handing any bytes won by a cancelled read back to the next reader.
     #[cfg(windows)]
     windows_read: Mutex<()>,
-    /// Serializes Winsock writes: a process's own send attempt together with
-    /// parking what it could not write, and the readiness thread's turn for
-    /// the send at the head of the socket.
-    #[cfg(windows)]
-    windows_write: Mutex<()>,
-    /// Sends parked on the readiness thread. A process's send writes only when
-    /// none is parked ahead of it, so one send's bytes never land inside
-    /// another's.
-    #[cfg(windows)]
-    windows_sends: std::sync::atomic::AtomicUsize,
+    /// Serializes the socket's writes: a process's own send attempt together
+    /// with parking what it could not write, and the write of a parked send's
+    /// rest by the Unix reactor or the Windows readiness thread.
+    send_turn: Mutex<()>,
+    /// Sends parked on the socket, each counted by its `SendPlace`. A
+    /// process's send writes only when none is parked ahead of it, so one
+    /// send's bytes never land inside another's. Shared with the places, which
+    /// keep only this count alive, never the entry and its descriptor.
+    parked_sends: Arc<std::sync::atomic::AtomicUsize>,
     /// Orders every change of the active mode with every active read on one
     /// socket: a count moves only between whole reads, so a read never works
     /// from credits another process has since taken or added. Held across a
@@ -265,10 +264,8 @@ impl SocketEntry {
             stats: SocketStats::default(),
             #[cfg(windows)]
             windows_read: Mutex::new(()),
-            #[cfg(windows)]
-            windows_write: Mutex::new(()),
-            #[cfg(windows)]
-            windows_sends: std::sync::atomic::AtomicUsize::new(0),
+            send_turn: Mutex::new(()),
+            parked_sends: Arc::default(),
             #[cfg(mio_supported)]
             active_gate: Mutex::new(()),
             queued: Arc::new(Mutex::new(Vec::new())),
@@ -1098,20 +1095,86 @@ pub(crate) fn send_deadline(handle: SocketHandle) -> Result<Option<std::time::In
     Ok(ms.and_then(|ms| std::time::Instant::now().checked_add(std::time::Duration::from_millis(ms))))
 }
 
-/// Writes what the socket takes now of `data` past `offset`, for a send the
-/// Unix reactor may finish.
-#[cfg(mio_supported)]
-pub(crate) fn drive_send(
+/// A parked send's place on its socket. While it lives, a newer send on the
+/// socket parks behind it instead of writing. The parked send holds it until
+/// it has written its last byte or will write no more.
+pub struct SendPlace(Arc<std::sync::atomic::AtomicUsize>);
+
+impl SendPlace {
+    fn take(entry: &SocketEntry) -> Self {
+        entry.parked_sends.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        SendPlace(Arc::clone(&entry.parked_sends))
+    }
+
+    /// The place of a send parked on `handle`, as one its process parked.
+    #[cfg(test)]
+    pub(crate) fn reserve(handle: SocketHandle) -> Self {
+        Self::take(&get_entry(handle).expect("an open socket"))
+    }
+}
+
+impl Drop for SendPlace {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// How a send stands once its process has tried it.
+pub(crate) enum SendStart<R> {
+    /// Written whole, or failed.
+    Done(crate::process::IoResult),
+    /// Its rest is parked; `R` is what parking it returned.
+    Parked(R),
+}
+
+/// Starts a send on `handle`'s stream as its process calls it. The send writes
+/// at once only when no send is parked on the socket ahead of it. Otherwise,
+/// and for what the socket could not take, `park` gets the socket, the bytes,
+/// the offset past which none is written yet and the send's place. `park` runs
+/// in the socket's turn, so a newer send parks after this one.
+pub(crate) fn start_send<R>(
     handle: SocketHandle,
+    data: Vec<u8>,
+    park: impl FnOnce(Arc<SocketEntry>, Vec<u8>, usize, SendPlace) -> R,
+) -> SendStart<R> {
+    let (entry, stream) = match get_stream_entry(handle) {
+        Ok(found) => found,
+        Err(error) => return SendStart::Done(crate::process::IoResult::Err(error)),
+    };
+    let turn = entry.send_turn.lock();
+    let mut offset = 0;
+    if entry.parked_sends.load(std::sync::atomic::Ordering::Acquire) == 0 {
+        if let Some(result) = send_on(&entry, &stream, &data, &mut offset, tcp::WritePath::Inline) {
+            return SendStart::Done(result);
+        }
+    }
+    let place = SendPlace::take(&entry);
+    let parked = park(Arc::clone(&entry), data, offset, place);
+    drop(turn);
+    SendStart::Parked(parked)
+}
+
+/// Writes what the socket takes now of a parked send's rest past `offset`,
+/// for the thread that holds the send.
+pub(crate) fn resume_send(
+    entry: &SocketEntry,
+    stream: &TcpStream,
     data: &[u8],
     offset: &mut usize,
-    path: tcp::WritePath,
 ) -> Option<crate::process::IoResult> {
+    let _turn = entry.send_turn.lock();
+    send_on(entry, stream, data, offset, tcp::WritePath::Reactor)
+}
+
+/// `resume_send` on `handle`'s stream, for the Unix reactor, which keeps a
+/// parked send's socket by its handle.
+#[cfg(mio_supported)]
+pub(crate) fn drive_send(handle: SocketHandle, data: &[u8], offset: &mut usize) -> Option<crate::process::IoResult> {
     let (entry, stream) = match get_stream_entry(handle) {
         Ok(found) => found,
         Err(error) => return Some(crate::process::IoResult::Err(error)),
     };
-    send_on(&entry, &stream, data, offset, path)
+    resume_send(&entry, &stream, data, offset)
 }
 
 /// Writes what the socket takes now of `data` past `offset`, on a stream
@@ -2479,11 +2542,8 @@ mod tests {
     #[test]
     fn send_invalid_handle() {
         let handle = encode_handle(SocketHandle::MAX_INDEX, 1);
-        #[cfg(mio_supported)]
-        let result = drive_send(handle, b"hello", &mut 0, tcp::WritePath::Inline);
-        #[cfg(windows)]
-        let result = windows::send(handle, crate::process::ProcessId::new(1), b"hello".to_vec(), None);
-        assert!(matches!(result, Some(crate::process::IoResult::Err(error)) if error.kind() == io::ErrorKind::NotFound));
+        let result = start_send(handle, b"hello".to_vec(), |_, _, _, _| ());
+        assert!(matches!(result, SendStart::Done(crate::process::IoResult::Err(error)) if error.kind() == io::ErrorKind::NotFound));
     }
 
     #[test]
