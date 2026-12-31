@@ -405,3 +405,57 @@ fn roster_upsert_backends_match_otp_29_query_records() {
         ]
     );
 }
+
+#[test]
+fn pubsub_like_escape_matches_otp_29_query_record() {
+    use nera_syntax::ast::CallTarget;
+    let source = concat!(
+        "-module(sql_escape_probe).\n",
+        "-compile({parse_transform, ejabberd_sql_pt}).\n",
+        "-define(SQL(S), sql__mark_(S)).\n",
+        "-export([query/3]).\n",
+        "query(Host, Service, Pattern) -> ?SQL(\"DELETE FROM pubsub_node where host=%(Host)s or host=%(Service)s or host like %(Pattern)s %ESCAPE\").\n",
+    );
+    let mut preproc = Preprocessor::new(source, Path::new("sql_escape_probe.erl"));
+    let tokens = preproc.process(Lexer::lex_all(source).unwrap()).unwrap();
+    let combined = preproc.take_combined_source();
+    let mut parser = Parser::with_preprocessed(&combined, tokens, Default::default());
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    let Expr::RecordCreate { fields, .. } = &module.functions[0].clauses[0].body[0] else {
+        panic!("expected a query record")
+    };
+    let field = |name| {
+        &fields
+            .iter()
+            .find(|field| field.field_name.and_then(|id| parser.resolve(id)) == Some(name))
+            .unwrap()
+            .value
+    };
+    let Expr::Binary(segments, _) = field("hash") else {
+        panic!("expected a binary hash")
+    };
+    assert!(
+        matches!(&segments[..], [segment] if matches!(&segment.value, Expr::String(value, _) if value == "Q61544528"))
+    );
+    let Expr::Fun(None, formatter, _) = field("args") else {
+        panic!("expected an argument formatter")
+    };
+    let mut tail = &formatter[0].body[0];
+    let mut values = Vec::new();
+    while let Expr::Cons(head, next, _) = tail {
+        values.push(&**head);
+        tail = next;
+    }
+    assert!(matches!(tail, Expr::Nil(_)));
+    assert_eq!(values.len(), 4);
+    let Expr::Call(CallTarget::Expr(access), args, _) = values[3] else {
+        panic!("expected the escape call")
+    };
+    assert!(args.is_empty());
+    assert!(
+        matches!(&**access, Expr::RecordAccess { field_name, .. } if parser.resolve(*field_name) == Some("like_escape"))
+    );
+}

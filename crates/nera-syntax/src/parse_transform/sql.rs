@@ -105,7 +105,7 @@ fn result_term(name: &str, kind: &str) -> Term {
     }
 }
 
-fn escape_call(kind: &str, name: &str) -> Term {
+fn escape_call(kind: &str, name: Option<&str>) -> Term {
     let access = tree(
         "record_access",
         tuple(vec![
@@ -115,7 +115,7 @@ fn escape_call(kind: &str, name: &str) -> Term {
             syntax_atom(kind),
         ]),
     );
-    application(access, vec![variable(name)])
+    application(access, name.map(variable).into_iter().collect())
 }
 
 impl Term {
@@ -175,7 +175,7 @@ struct ResultField {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Query {
     parts: Vec<Part>,
-    parameters: Vec<(String, &'static str)>,
+    parameters: Vec<(Option<String>, &'static str)>,
     indices: Vec<usize>,
     param_pos: usize,
     results: Vec<ResultField>,
@@ -256,7 +256,19 @@ impl Query {
         let mut text = String::new();
         while i < chars.len() {
             if chars[i..].starts_with(&['%', 'E', 'S', 'C', 'A', 'P', 'E']) {
-                return None;
+                if !text.is_empty() {
+                    query.parts.push(Part::Text(std::mem::take(&mut text)));
+                }
+                let index = query.param_pos;
+                query.parts.push(Part::Parameter {
+                    index,
+                    kind: "string",
+                });
+                query.parameters.push((None, "like_escape"));
+                query.indices.push(index);
+                query.param_pos += 1;
+                i += 7;
+                continue;
             }
             if matches!(chars[i], '%' | '@') && chars.get(i + 1) == Some(&'(') {
                 if !text.is_empty() {
@@ -301,7 +313,7 @@ impl Query {
                     }
                     let index = query.param_pos;
                     query.parts.push(Part::Parameter { index, kind });
-                    query.parameters.push((name, kind));
+                    query.parameters.push((Some(name), kind));
                     query.indices.push(index);
                     query.param_pos += 1;
                 } else {
@@ -338,7 +350,12 @@ impl Query {
         let args = self
             .parameters
             .iter()
-            .map(|(name, kind)| escape_call(if *kind == "host" { "string" } else { kind }, name))
+            .map(|(name, kind)| {
+                escape_call(
+                    if *kind == "host" { "string" } else { kind },
+                    name.as_deref(),
+                )
+            })
             .collect();
         let vars: Vec<_> = self
             .results
@@ -665,10 +682,14 @@ impl Sql<'_> {
                 field_name_span: span,
                 span,
             };
-            let argument = self.var(name, span);
+            let arguments = name
+                .as_ref()
+                .map(|name| self.var(name, span))
+                .into_iter()
+                .collect();
             args.push(Expr::Call(
                 CallTarget::Expr(Box::new(access)),
-                vec![argument],
+                arguments,
                 span,
             ));
         }
