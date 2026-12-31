@@ -247,3 +247,101 @@ fn fast_xml_guard_alternatives_match_otp_29() {
         "[{var,{4,71},X}]}}]}"
     ));
 }
+
+#[test]
+fn fast_xml_prefix_catch_block_and_send_match_otp_29() {
+    let source = concat!(
+        "-module(fxml_extra_probe).\n",
+        "-compile({parse_transform, fxml_gen_pt}).\n",
+        "-export([items/1, foo/1]).\n",
+        "items(X) -> [ast__mark_(-X), ast__mark_(catch foo(X)), ast__mark_(begin foo(X), X end), ast__mark_(if X > 0 -> X; true -> 0 end), ast__mark_(receive {msg, M} -> M after 1000 -> timeout end), ast__mark_(X ! pong), ast__mark_(fun foo/1), ast__mark_(#{name => X})].\n",
+        "foo(X) -> X.\n",
+    );
+    let mut parser = Parser::new(source);
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    let Expr::Cons(prefix, rest, _) = &module.functions[0].clauses[0].body[0] else {
+        panic!("expected a list")
+    };
+    assert_eq!(literal_form(prefix, &parser), "{tree,prefix_expr,{attr,{4,25},[],none},{prefix_expr,{tree,operator,{attr,{4,25},[],none},-},{var,{4,26},X}}}");
+    let Expr::Cons(catch, rest, _) = &**rest else {
+        panic!("expected catch")
+    };
+    assert_eq!(literal_form(catch, &parser), "{tree,catch_expr,{attr,{4,41},[],none},{tree,application,{attr,{4,47},[],none},{application,{atom,{4,47},foo},[{var,{4,51},X}]}}}");
+    let Expr::Cons(block, rest, _) = &**rest else {
+        panic!("expected block")
+    };
+    assert_eq!(literal_form(block, &parser), "{tree,block_expr,{attr,{4,67},[],none},[{tree,application,{attr,{4,73},[],none},{application,{atom,{4,73},foo},[{var,{4,77},X}]}},{var,{4,81},X}]}");
+    let Expr::Cons(_, rest, _) = &**rest else {
+        panic!("expected if")
+    };
+    let Expr::Cons(_, rest, _) = &**rest else {
+        panic!("expected receive")
+    };
+    let Expr::Cons(send, _, _) = &**rest else {
+        panic!("expected send")
+    };
+    assert_eq!(literal_form(send, &parser), "{tree,infix_expr,{attr,{4,205},[],none},{infix_expr,{tree,operator,{attr,{4,205},[],none},!},{var,{4,203},X},{atom,{4,207},pong}}}");
+}
+
+#[test]
+fn fast_xml_if_and_receive_clauses_match_otp_29() {
+    let source = concat!(
+        "-module(fxml_receive_probe).\n",
+        "-compile({parse_transform, fxml_gen_pt}).\n",
+        "-export([items/0]).\n",
+        "items() -> [ast__mark_(if X > 0 -> X; true -> 0 end), ast__mark_(receive {msg, M} -> M after 1000 -> timeout end), ast__mark_(receive stop -> ok end)].\n",
+    );
+    let mut parser = Parser::new(source);
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    assert_eq!(literal_form(&module.functions[0].clauses[0].body[0], &parser), concat!(
+        "[{tree,if_expr,{attr,{4,24},[],none},[{tree,clause,{attr,{4,27},[],none},{clause,[],{tree,disjunction,{attr,0,[],none},[{tree,conjunction,{attr,0,[],none},[{tree,infix_expr,{attr,{4,29},[],none},{infix_expr,{tree,operator,{attr,{4,29},[],none},>},{var,{4,27},X},{integer,{4,31},0}}}]}]},[{var,{4,36},X}]}},",
+        "{tree,clause,{attr,{4,39},[],none},{clause,[],{tree,disjunction,{attr,0,[],none},[{tree,conjunction,{attr,0,[],none},[{atom,{4,39},true}]}]},[{integer,{4,47},0}]}}]},",
+        "{tree,receive_expr,{attr,{4,66},[],none},{receive_expr,[{tree,clause,{attr,{4,74},[],none},{clause,[{tree,tuple,{attr,{4,74},[],none},[{atom,{4,75},msg},{var,{4,80},M}]}],none,[{var,{4,86},M}]}}],{integer,{4,94},1000},[{atom,{4,102},timeout}]}},",
+        "{tree,receive_expr,{attr,{4,127},[],none},{receive_expr,[{tree,clause,{attr,{4,135},[],none},{clause,[{atom,{4,135},stop}],none,[{atom,{4,143},ok}]}}],none,[]}}]"
+    ));
+}
+
+#[test]
+fn fast_xml_map_construction_and_update_match_otp_29() {
+    let source = concat!(
+        "-module(fxml_maps_probe).\n",
+        "-compile({parse_transform, fxml_gen_pt}).\n",
+        "-export([items/1]).\n",
+        "items(M) -> [ast__mark_(#{name => value, id => 7}), ast__mark_(M#{name := value, id => 7})].\n",
+    );
+    let mut parser = Parser::new(source);
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    assert_eq!(literal_form(&module.functions[0].clauses[0].body[0], &parser), concat!(
+        "[{tree,map_expr,{attr,{4,25},[],none},{map_expr,none,[{tree,map_field_assoc,{attr,{4,32},[],none},{map_field_assoc,{atom,{4,27},name},{atom,{4,35},value}}},{tree,map_field_assoc,{attr,{4,45},[],none},{map_field_assoc,{atom,{4,42},id},{integer,{4,48},7}}}]}},",
+        "{tree,map_expr,{attr,{4,65},[],none},{map_expr,{var,{4,64},M},[{tree,map_field_exact,{attr,{4,72},[],none},{map_field_exact,{atom,{4,67},name},{atom,{4,75},value}}},{tree,map_field_assoc,{attr,{4,85},[],none},{map_field_assoc,{atom,{4,82},id},{integer,{4,88},7}}}]}}]"
+    ));
+}
+
+#[test]
+fn fast_xml_fun_references_match_otp_29() {
+    let source = concat!(
+        "-module(fxml_funref_probe).\n",
+        "-compile({parse_transform, fxml_gen_pt}).\n",
+        "-export([items/0]).\n",
+        "items() -> [ast__mark_(fun foo/1), ast__mark_(fun lists:reverse/1), ast__mark_(fun Mod:Fun/Arity)].\n",
+    );
+    let mut parser = Parser::new(source);
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    assert_eq!(literal_form(&module.functions[0].clauses[0].body[0], &parser), concat!(
+        "[{tree,implicit_fun,{attr,{4,24},[],none},{tree,arity_qualifier,{attr,0,[],none},{arity_qualifier,{tree,atom,{attr,{4,24},[],none},foo},{tree,integer,{attr,{4,24},[],none},1}}}},",
+        "{tree,implicit_fun,{attr,{4,47},[],none},{tree,module_qualifier,{attr,0,[],none},{module_qualifier,{atom,{4,51},lists},{tree,arity_qualifier,{attr,0,[],none},{arity_qualifier,{atom,{4,57},reverse},{integer,{4,65},1}}}}}},",
+        "{tree,implicit_fun,{attr,{4,80},[],none},{tree,module_qualifier,{attr,0,[],none},{module_qualifier,{var,{4,84},Mod},{tree,arity_qualifier,{attr,0,[],none},{arity_qualifier,{var,{4,88},Fun},{var,{4,92},Arity}}}}}}]"
+    ));
+}

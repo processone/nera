@@ -1,5 +1,7 @@
 use super::{intern, resolve, Rewrite};
-use crate::ast::{AtomId, BinOp, CallTarget, CatchClass, Expr, Guard, Pattern};
+use crate::ast::{
+    AtomId, BinOp, CallTarget, CatchClass, Expr, FunRefTarget, Guard, Pattern, UnaryOp,
+};
 use crate::lexer::Lexer;
 use crate::parser::pattern_span;
 use crate::parser::Parser;
@@ -82,6 +84,27 @@ impl Fxml<'_> {
         let tag = self.atom("module_qualifier", span);
         let data = Expr::Tuple(vec![tag, module, function], span);
         Some(self.tree("module_qualifier", data, span, anchor))
+    }
+
+    fn arity_qualifier(&mut self, name: Expr, arity: Expr, span: Span) -> Expr {
+        let tag = self.atom("arity_qualifier", span);
+        let data = Expr::Tuple(vec![tag, name, arity], span);
+        self.tree_at("arity_qualifier", data, span, Expr::Integer(0, span))
+    }
+
+    fn map_field(
+        &mut self,
+        key: &Expr,
+        value: &Expr,
+        kind: &str,
+        span: Span,
+        anchor: Span,
+    ) -> Option<Expr> {
+        let key = self.expression(key)?;
+        let value = self.expression(value)?;
+        let tag = self.atom(kind, span);
+        let data = Expr::Tuple(vec![tag, key, value], span);
+        Some(self.tree(kind, data, span, anchor))
     }
 
     fn pattern(&mut self, pattern: &Pattern) -> Option<Expr> {
@@ -313,6 +336,90 @@ impl Fxml<'_> {
                 let data = Expr::Tuple(vec![tag, values, suffix], span);
                 Some(self.tree("list", data, span, span))
             }
+            Expr::Map(fields, _) => {
+                let mut quoted = Vec::new();
+                for field in fields {
+                    let kind = match field.op {
+                        crate::ast::MapFieldOp::Assoc => "map_field_assoc",
+                        crate::ast::MapFieldOp::Exact => "map_field_exact",
+                    };
+                    quoted.push(self.map_field(
+                        &field.key,
+                        &field.value,
+                        kind,
+                        field.span,
+                        field.op_span,
+                    )?);
+                }
+                let fields = self.list(quoted, span);
+                let tag = self.atom("map_expr", span);
+                let none = self.atom("none", span);
+                let data = Expr::Tuple(vec![tag, none, fields], span);
+                Some(self.tree("map_expr", data, span, span))
+            }
+            Expr::MapUpdate(base, fields, operation) => {
+                let base = self.expression(base)?;
+                let mut quoted = Vec::new();
+                for field in fields {
+                    let kind = match field.op {
+                        crate::ast::MapUpdateOp::Assoc => "map_field_assoc",
+                        crate::ast::MapUpdateOp::Exact => "map_field_exact",
+                    };
+                    let start = field.key.span().end;
+                    let between = self.source.get(start..field.value.span().start)?;
+                    let token = Lexer::new(between)
+                        .filter_map(Result::ok)
+                        .find(|(token, _)| matches!(token, Token::FatArrow | Token::ColonEq))?
+                        .1;
+                    let anchor = Span::new(start + token.start, start + token.end);
+                    quoted.push(self.map_field(
+                        &field.key,
+                        &field.value,
+                        kind,
+                        field.span,
+                        anchor,
+                    )?);
+                }
+                let fields = self.list(quoted, span);
+                let tag = self.atom("map_expr", span);
+                let data = Expr::Tuple(vec![tag, base, fields], span);
+                Some(self.tree("map_expr", data, span, operation.anchor))
+            }
+            Expr::UnaryOp(op, value, operation) => {
+                let value = self.expression(value)?;
+                let name = match op {
+                    UnaryOp::Pos => "+",
+                    UnaryOp::Neg => "-",
+                    UnaryOp::Not => "not",
+                    UnaryOp::Bnot => "bnot",
+                };
+                let operator = self.atom(name, span);
+                let operator = self.tree("operator", operator, span, operation.anchor);
+                let tag = self.atom("prefix_expr", span);
+                let data = Expr::Tuple(vec![tag, operator, value], span);
+                Some(self.tree("prefix_expr", data, span, operation.anchor))
+            }
+            Expr::Catch(value, _) => {
+                let value = self.expression(value)?;
+                Some(self.tree("catch_expr", value, span, span))
+            }
+            Expr::Block(values, _) => {
+                let values = values
+                    .iter()
+                    .map(|value| self.expression(value))
+                    .collect::<Option<Vec<_>>>()?;
+                let values = self.list(values, span);
+                Some(self.tree("block_expr", values, span, span))
+            }
+            Expr::Send(left, right, operation) => {
+                let left = self.expression(left)?;
+                let right = self.expression(right)?;
+                let operator = self.atom("!", span);
+                let operator = self.tree("operator", operator, span, operation.anchor);
+                let tag = self.atom("infix_expr", span);
+                let data = Expr::Tuple(vec![tag, operator, left, right], span);
+                Some(self.tree("infix_expr", data, span, operation.anchor))
+            }
             Expr::Try {
                 body,
                 of_clauses,
@@ -353,6 +460,49 @@ impl Fxml<'_> {
                 let data = Expr::Tuple(vec![tag, body, of, catches, after], span);
                 Some(self.tree("try_expr", data, span, span))
             }
+            Expr::If(clauses, _) => {
+                let clauses = clauses
+                    .iter()
+                    .map(|clause| {
+                        self.quoted_clause(
+                            vec![],
+                            &Some(clause.guard.clone()),
+                            &clause.body,
+                            clause.span,
+                        )
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                let clauses = self.list(clauses, span);
+                Some(self.tree("if_expr", clauses, span, span))
+            }
+            Expr::Receive(clauses, after, _) => {
+                let clauses = clauses
+                    .iter()
+                    .map(|clause| {
+                        self.clause(
+                            std::slice::from_ref(&clause.pattern),
+                            &clause.guard,
+                            &clause.body,
+                            clause.span,
+                        )
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                let clauses = self.list(clauses, span);
+                let (timeout, body) = if let Some(after) = after {
+                    let timeout = self.expression(&after.timeout)?;
+                    let body = after
+                        .body
+                        .iter()
+                        .map(|value| self.expression(value))
+                        .collect::<Option<Vec<_>>>()?;
+                    (timeout, self.list(body, span))
+                } else {
+                    (self.atom("none", span), Expr::Nil(span))
+                };
+                let tag = self.atom("receive_expr", span);
+                let data = Expr::Tuple(vec![tag, clauses, timeout, body], span);
+                Some(self.tree("receive_expr", data, span, span))
+            }
             Expr::Case(value, clauses, _) => {
                 let value = self.expression(value)?;
                 let clauses = clauses
@@ -385,6 +535,59 @@ impl Fxml<'_> {
                     .collect::<Option<Vec<_>>>()?;
                 let clauses = self.list(clauses, span);
                 Some(self.tree("fun_expr", clauses, span, span))
+            }
+            Expr::FunRef(target, _) => {
+                let qualifier = match target {
+                    FunRefTarget::Local(name, arity) => {
+                        let name = self.tree("atom", Expr::Atom(*name, span), span, span);
+                        let arity =
+                            self.tree("integer", Expr::Integer(*arity as i64, span), span, span);
+                        self.arity_qualifier(name, arity, span)
+                    }
+                    FunRefTarget::Remote(module, function, arity) => {
+                        let text = self.source.get(span.start..span.end)?;
+                        let tokens: Vec<_> = Lexer::new(text)
+                            .filter_map(Result::ok)
+                            .filter(|(token, _)| !matches!(token, Token::Comment))
+                            .collect();
+                        let [(_, _), (_, module_span), (Token::Colon, _), (_, function_span), (Token::Slash, _), (_, arity_span)] =
+                            &tokens[..]
+                        else {
+                            return None;
+                        };
+                        let absolute =
+                            |at: &Span| Span::new(span.start + at.start, span.start + at.end);
+                        let module = self.primitive(
+                            "atom",
+                            Expr::Atom(*module, absolute(module_span)),
+                            absolute(module_span),
+                        );
+                        let function = self.primitive(
+                            "atom",
+                            Expr::Atom(*function, absolute(function_span)),
+                            absolute(function_span),
+                        );
+                        let arity = self.primitive(
+                            "integer",
+                            Expr::Integer(*arity as i64, absolute(arity_span)),
+                            absolute(arity_span),
+                        );
+                        let arity = self.arity_qualifier(function, arity, span);
+                        let tag = self.atom("module_qualifier", span);
+                        let data = Expr::Tuple(vec![tag, module, arity], span);
+                        self.tree_at("module_qualifier", data, span, Expr::Integer(0, span))
+                    }
+                    FunRefTarget::DynamicRemote(module, function, arity) => {
+                        let module = self.expression(module)?;
+                        let function = self.expression(function)?;
+                        let arity = self.expression(arity)?;
+                        let arity = self.arity_qualifier(function, arity, span);
+                        let tag = self.atom("module_qualifier", span);
+                        let data = Expr::Tuple(vec![tag, module, arity], span);
+                        self.tree_at("module_qualifier", data, span, Expr::Integer(0, span))
+                    }
+                };
+                Some(self.tree("implicit_fun", qualifier, span, span))
             }
             Expr::Remote(module, function, operation) => {
                 self.remote(module, function, span, operation.anchor)
