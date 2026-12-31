@@ -459,3 +459,132 @@ fn pubsub_like_escape_matches_otp_29_query_record() {
         matches!(&**access, Expr::RecordAccess { field_name, .. } if parser.resolve(*field_name) == Some("like_escape"))
     );
 }
+
+#[test]
+fn invite_timestamp_query_and_insert_match_otp_29_backends() {
+    use nera_syntax::ast::CallTarget;
+    let source = concat!(
+        "-module(sql_time_probe).\n",
+        "-compile({parse_transform, ejabberd_sql_pt}).\n",
+        "-define(SQL(S), sql__mark_(S)).\n",
+        "-define(SQL_INSERT(T, F), sql_insert__mark_(T, F)).\n",
+        "query(NOW) -> ?SQL(\"DELETE FROM invite_token WHERE expires < %(NOW)t\").\n",
+        "insert(LUser, Timestamp) -> ?SQL_INSERT(\"muc_room\", [\"username=%(LUser)s\", \"created_at=%(Timestamp)t\"]).\n",
+    );
+    let mut preproc = Preprocessor::new(source, Path::new("sql_time_probe.erl"));
+    let tokens = preproc.process(Lexer::lex_all(source).unwrap()).unwrap();
+    let combined = preproc.take_combined_source();
+    let mut parser = Parser::with_preprocessed(&combined, tokens, Default::default());
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    for (function, hash) in module.functions.iter().zip(["Q33349618", "Q100522808"]) {
+        let mut tail = &function.clauses[0].body[0];
+        for (backend, postgres) in [("pgsql", true), ("any", false)] {
+            let Expr::Cons(entry, next, _) = tail else {
+                panic!("expected a backend list")
+            };
+            let Expr::Tuple(pair, _) = &**entry else {
+                panic!("expected a backend tuple")
+            };
+            assert!(
+                matches!(&pair[0], Expr::Atom(name, _) if parser.resolve(*name) == Some(backend))
+            );
+            let Expr::RecordCreate { fields, .. } = &pair[1] else {
+                panic!("expected a query record")
+            };
+            let field = |name| {
+                &fields
+                    .iter()
+                    .find(|field| field.field_name.and_then(|id| parser.resolve(id)) == Some(name))
+                    .unwrap()
+                    .value
+            };
+            assert!(
+                matches!(field("hash"), Expr::Binary(segments, _) if matches!(&segments[..], [segment] if matches!(&segment.value, Expr::String(value, _) if value == hash)))
+            );
+            let Expr::Fun(None, args, _) = field("args") else {
+                panic!("expected arguments")
+            };
+            let mut args_tail = &args[0].body[0];
+            let mut last = None;
+            while let Expr::Cons(value, next, _) = args_tail {
+                last = Some(&**value);
+                args_tail = next;
+            }
+            assert!(
+                matches!(last, Some(Expr::Call(CallTarget::Expr(access), _, _)) if matches!(&**access, Expr::RecordAccess { field_name, .. } if parser.resolve(*field_name) == Some("timestamp")))
+            );
+            let Expr::Fun(None, formatter, _) = field("format_query") else {
+                panic!("expected formatter")
+            };
+            let mut chunks = &formatter[0].body[0];
+            let mut strings = Vec::new();
+            while let Expr::Cons(value, next, _) = chunks {
+                if let Expr::Binary(segments, _) = &**value {
+                    if let [segment] = &segments[..] {
+                        if let Expr::String(value, _) = &segment.value {
+                            strings.push(value.as_str());
+                        }
+                    }
+                }
+                chunks = next;
+            }
+            assert_eq!(strings.contains(&"to_timestamp("), postgres);
+            assert_eq!(strings.contains(&", 'YYYY-MM-DD HH24:MI:SS')"), postgres);
+            tail = next;
+        }
+        assert!(matches!(tail, Expr::Nil(_)));
+    }
+}
+
+#[test]
+fn timestamp_upsert_wraps_postgresql_parameters_as_otp_29() {
+    let source = concat!(
+        "-module(sql_time_probe).\n",
+        "-compile({parse_transform, ejabberd_sql_pt}).\n",
+        "-define(SQL_UPSERT(T, F), sql_upsert__mark_(T, F)).\n",
+        "upsert(Token, ExpiresT) -> ?SQL_UPSERT(\"invite_token\", [\"!token=%(Token)s\", \"expires=%(ExpiresT)t\"]).\n",
+    );
+    let mut preproc = Preprocessor::new(source, Path::new("sql_time_probe.erl"));
+    let tokens = preproc.process(Lexer::lex_all(source).unwrap()).unwrap();
+    let combined = preproc.take_combined_source();
+    let mut parser = Parser::with_preprocessed(&combined, tokens, Default::default());
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    let Expr::Fun(None, branches, _) = &module.functions[0].clauses[0].body[0] else {
+        panic!("expected backend dispatch")
+    };
+    let Expr::Call(_, args, _) = &branches[0].body[0] else {
+        panic!("expected PostgreSQL query")
+    };
+    let Expr::RecordCreate { fields, .. } = &args[0] else {
+        panic!("expected a query record")
+    };
+    let field = |name| {
+        &fields
+            .iter()
+            .find(|field| field.field_name.and_then(|id| parser.resolve(id)) == Some(name))
+            .unwrap()
+            .value
+    };
+    assert!(
+        matches!(field("hash"), Expr::Binary(segments, _) if matches!(&segments[..], [segment] if matches!(&segment.value, Expr::String(value, _) if value == "Q81639366")))
+    );
+    let Expr::Fun(None, formatter, _) = field("format_query") else {
+        panic!("expected formatter")
+    };
+    let mut tail = &formatter[0].body[0];
+    let mut wrappers = 0;
+    while let Expr::Cons(value, next, _) = tail {
+        if matches!(&**value, Expr::Binary(segments, _) if matches!(&segments[..], [segment] if matches!(&segment.value, Expr::String(value, _) if value == "to_timestamp(")))
+        {
+            wrappers += 1;
+        }
+        tail = next;
+    }
+    assert_eq!(wrappers, 2);
+}

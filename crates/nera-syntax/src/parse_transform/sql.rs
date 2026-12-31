@@ -180,6 +180,7 @@ struct Query {
     param_pos: usize,
     results: Vec<ResultField>,
     res_pos: usize,
+    need_timestamp_pass: bool,
     host: Option<String>,
     used: Vec<String>,
 }
@@ -231,6 +232,7 @@ impl Query {
             param_pos: 0,
             results: vec![],
             res_pos: 0,
+            need_timestamp_pass: false,
             host: None,
             used: vec![],
         }
@@ -248,6 +250,7 @@ impl Query {
             param_pos,
             results: vec![],
             res_pos: 0,
+            need_timestamp_pass: false,
             host: None,
             used: vec![],
         };
@@ -296,12 +299,13 @@ impl Query {
                     's' => "string",
                     'd' => "integer",
                     'b' => "boolean",
-                    't' if !input => "timestamp",
+                    't' => "timestamp",
                     'H' if input => "host",
                     _ => return None,
                 };
                 i += 1;
                 if input {
+                    query.need_timestamp_pass |= kind == "timestamp";
                     query.used.insert(0, name.clone());
                     if kind == "host" {
                         query.host = Some(name.clone());
@@ -384,7 +388,11 @@ impl Query {
             host,
             list(self.used.iter().map(|name| string(name)).collect()),
             atom("true"),
-            atom("false"),
+            atom(if self.need_timestamp_pass {
+                "true"
+            } else {
+                "false"
+            }),
             atom("false"),
             atom("false"),
         ])
@@ -463,7 +471,9 @@ impl Rewrite for Sql<'_> {
             return false;
         };
         let span = *span;
-        let Some(rewritten) = self.schema_check(&current, Some(span), &legacy, Some(span), span)
+        let timestamp = current.need_timestamp_pass || legacy.need_timestamp_pass;
+        let Some(rewritten) =
+            self.schema_check(&current, Some(span), &legacy, Some(span), span, timestamp)
         else {
             return false;
         };
@@ -480,12 +490,13 @@ impl Sql<'_> {
         legacy: &Query,
         legacy_loc: Option<Span>,
         span: Span,
+        timestamp: bool,
     ) -> Option<Expr> {
-        let current_expr = self.query(current, current.state().hash()?, span, current_loc);
+        let current_expr = self.backend_query(current, span, current_loc, timestamp)?;
         if current == legacy && current_loc == legacy_loc {
             return Some(current_expr);
         }
-        let legacy_expr = self.query(legacy, legacy.state().hash()?, span, legacy_loc);
+        let legacy_expr = self.backend_query(legacy, span, legacy_loc, timestamp)?;
         let module = self.atom("ejabberd_sql", span);
         let function = self.atom("use_multihost_schema", span);
         let schema = Expr::Call(
@@ -525,6 +536,7 @@ impl Sql<'_> {
         let Some(parsed) = parse_fields(fields, false) else {
             return false;
         };
+        let timestamp = parsed.iter().any(|field| field.query.need_timestamp_pass);
         let current = Query::insert(table, parsed.iter());
         let legacy = Query::insert(
             table,
@@ -537,7 +549,8 @@ impl Sql<'_> {
             .iter()
             .find(|field| field.name != "server_host" || table == "route")
             .map(|field| field.span);
-        let Some(rewritten) = self.schema_check(&current, current_loc, &legacy, legacy_loc, *span)
+        let Some(rewritten) =
+            self.schema_check(&current, current_loc, &legacy, legacy_loc, *span, timestamp)
         else {
             return false;
         };
@@ -669,7 +682,38 @@ impl Sql<'_> {
         }
     }
 
-    fn query(&mut self, query: &Query, hash: u32, span: Span, location: Option<Span>) -> Expr {
+    fn backend_query(
+        &mut self,
+        query: &Query,
+        span: Span,
+        location: Option<Span>,
+        timestamp: bool,
+    ) -> Option<Expr> {
+        let hash = query.state().hash()?;
+        if !timestamp {
+            return Some(self.query(query, hash, span, location, false));
+        }
+        let pgsql = self.query(query, hash, span, location, true);
+        let any = self.query(query, hash, span, location, false);
+        let pgsql_tag = self.atom("pgsql", span);
+        let any_tag = self.atom("any", span);
+        Some(self.list(
+            vec![
+                Expr::Tuple(vec![pgsql_tag, pgsql], span),
+                Expr::Tuple(vec![any_tag, any], span),
+            ],
+            span,
+        ))
+    }
+
+    fn query(
+        &mut self,
+        query: &Query,
+        hash: u32,
+        span: Span,
+        location: Option<Span>,
+        postgres: bool,
+    ) -> Expr {
         let mut args = Vec::new();
         for (name, kind) in &query.parameters {
             let base = self.var("__SQLEscape", span);
@@ -702,12 +746,18 @@ impl Sql<'_> {
         for part in &query.parts {
             match part {
                 Part::Text(value) => text.push_str(value),
-                Part::Parameter { index, .. } => {
+                Part::Parameter { index, kind } => {
                     if !text.is_empty() {
                         chunks.push(self.binary(&text, span));
                         text.clear();
                     }
+                    if postgres && *kind == "timestamp" {
+                        chunks.push(self.binary("to_timestamp(", span));
+                    }
                     chunks.push(self.var(&format!("__V{index}"), span));
+                    if postgres && *kind == "timestamp" {
+                        chunks.push(self.binary(", 'YYYY-MM-DD HH24:MI:SS')", span));
+                    }
                 }
             }
         }

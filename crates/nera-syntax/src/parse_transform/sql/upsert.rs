@@ -18,6 +18,7 @@ impl Piece {
                 param_pos: 0,
                 results: vec![],
                 res_pos: 0,
+                need_timestamp_pass: false,
                 host: None,
                 used: vec![],
             },
@@ -341,9 +342,15 @@ impl super::Sql<'_> {
         true
     }
 
-    fn sql_call(&mut self, piece: Piece, span: Span) -> Option<crate::ast::Expr> {
+    fn sql_call(&mut self, piece: Piece, span: Span, postgres: bool) -> Option<crate::ast::Expr> {
         use crate::ast::{CallTarget, Expr};
-        let query = self.query(&piece.query, piece.query.state().hash()?, span, piece.loc);
+        let query = self.query(
+            &piece.query,
+            piece.query.state().hash()?,
+            span,
+            piece.loc,
+            postgres,
+        );
         let module = self.atom("ejabberd_sql", span);
         let function = self.atom("sql_query_t", span);
         Some(Expr::Call(
@@ -375,8 +382,8 @@ impl super::Sql<'_> {
         span: Span,
     ) -> Option<crate::ast::Expr> {
         use crate::ast::{CaseClause, Expr, Pattern};
-        let update_call = self.sql_call(update(table, fields, false), span)?;
-        let insert_call = self.sql_call(insert(table, fields), span)?;
+        let update_call = self.sql_call(update(table, fields, false), span, false)?;
+        let insert_call = self.sql_call(insert(table, fields), span, false)?;
         let result = self.pattern("__UpdateRes", span);
         let result_value = self.var("__UpdateRes", span);
         let updated = self.sql_updated_pattern(span);
@@ -428,9 +435,9 @@ impl super::Sql<'_> {
         span: Span,
     ) -> Option<crate::ast::Expr> {
         use crate::ast::{CaseClause, Expr, Pattern};
-        let select_call = self.sql_call(select(table, fields), span)?;
-        let insert_call = self.sql_call(insert(table, fields), span)?;
-        let update_call = self.sql_call(update(table, fields, false), span)?;
+        let select_call = self.sql_call(select(table, fields), span, false)?;
+        let insert_call = self.sql_call(insert(table, fields), span, false)?;
+        let update_call = self.sql_call(update(table, fields, false), span, false)?;
         let selected = self.sql_pattern_atom("selected", span);
         let empty = Pattern::Tuple(vec![selected, Pattern::Nil(span)], span);
         let yes = self.sql_pattern_atom("true", span);
@@ -496,7 +503,7 @@ impl super::Sql<'_> {
                     anchor: span,
                 },
             );
-            let call = self.sql_call(piece, span)?;
+            let call = self.sql_call(piece, span, true)?;
             let ok = self.atom("ok", span);
             clauses.push(FunctionClause {
                 name_span: span,
@@ -527,7 +534,7 @@ impl super::Sql<'_> {
             span,
         });
         let mysql_pattern = self.sql_pattern_atom("mysql", span);
-        let call = self.sql_call(mysql(table, fields), span)?;
+        let call = self.sql_call(mysql(table, fields), span, false)?;
         let ok = self.atom("ok", span);
         clauses.push(FunctionClause {
             name_span: span,
