@@ -6,8 +6,9 @@
 %% answer, must not use up what serves the other sockets: while they wait, an
 %% echo server still accepts and echoes a new client, and each send and
 %% connect then ends as it would alone. Windows once held a worker of a pool
-%% of at most four for every waiting send and connect, so the server stopped
-%% answering once four of them waited.
+%% of at most four for every waiting send and connect, and Unix one of its two
+%% for every waiting connect, so the server stopped answering once the pool's
+%% workers all waited.
 test() ->
     Self = self(),
     {Pid, Ref} = spawn_monitor(fun () -> Self ! {served, scenario()} end),
@@ -29,7 +30,7 @@ scenario() ->
     ok = echoed(EchoPort, <<"before">>),
     Stalled = [stall(N) || N <- lists:seq(1, 16)],
     ok = echoed(EchoPort, <<"while sends wait">>),
-    ok = slow_connects(EchoPort),
+    ok = waiting_connects(EchoPort),
     lists:foreach(fun drain/1, Stalled),
     ok = echoed(EchoPort, <<"after">>).
 
@@ -80,42 +81,97 @@ drain({Sender, Client, Peer, Payload}) ->
     ok = gen_tcp:close(Client),
     ok = gen_tcp:close(Peer).
 
-%% Unix refuses a connect to a closed loopback port at once; Windows retries
-%% it and refuses it about two seconds later. Where it is that slow, the
-%% server must answer while all the connects still wait, and every connect
-%% then answers the refusal. Half of them connect to a name, which is looked
-%% up first.
-slow_connects(EchoPort) ->
-    Closed = closed_port(),
-    Started = erlang:monotonic_time(millisecond),
-    {error, econnrefused} = gen_tcp:connect({127,0,0,1}, Closed, [binary]),
-    Slow = erlang:monotonic_time(millisecond) - Started >= 500,
+%% Connects that wait for an answer must not hold up the server either. Where
+%% a connect waits depends on the system, so the fixture looks for a place:
+%% Windows retries a connect to a closed loopback port and refuses it about
+%% two seconds later; macOS drops packets to a loopback address it does not
+%% have, and Linux connects to a listener whose queue is full, so there a
+%% connect waits for its deadline. Once every connect has started, the
+%% server must answer while they all still wait; were each holding a pool
+%% worker, the echo's own connect would run only after some had answered.
+%% Every connect then ends as it would alone. Where a name reaches the place,
+%% half of them connect to it, and it is looked up first.
+waiting_connects(EchoPort) ->
+    {Addresses, Port, Timeout, Expected, Held} = waiting_target(),
     Parent = self(),
     Connects = [{Address, spawn_link(fun () ->
-                    Parent ! {connected, self(), gen_tcp:connect(Address, Closed, [binary], 10000)}
+                    Parent ! {connected, self(), gen_tcp:connect(Address, Port, [binary], Timeout)}
                 end)}
-                || Address <- [{127,0,0,1}, "localhost", {127,0,0,1}, "localhost",
-                               {127,0,0,1}, "localhost", {127,0,0,1}, "localhost"]],
+                || Address <- Addresses],
+    StartBy = erlang:monotonic_time(millisecond) + 5000,
+    lists:foreach(fun ({_, Connect}) -> ok = await_connecting(Connect, StartBy) end, Connects),
     ok = echoed(EchoPort, <<"while connects wait">>),
-    case Slow of
-        true ->
-            [] = [Address || {Address, Connect} <- Connects, answered(Connect)];
-        false ->
-            ok
-    end,
+    [] = [Address || {Address, Connect} <- Connects, answered(Connect)],
     lists:foreach(
         fun ({Address, Connect}) ->
             receive
-                {connected, Connect, {error, econnrefused}} -> ok;
+                {connected, Connect, Expected} -> ok;
                 %% A name can resolve to an address the host cannot use, such
                 %% as ::1 without IPv6, and the last address's error is the
-                %% answer.
-                {connected, Connect, {error, _}} when is_list(Address) -> ok;
+                %% answer of a connect that every address refuses.
+                {connected, Connect, {error, _}} when is_list(Address), Expected =:= {error, econnrefused} -> ok;
                 {connected, Connect, Result} -> erlang:error({connect_result, Address, Result})
-            after 15000 -> erlang:error({connect_not_answered, Address})
+            after Timeout + 5000 -> erlang:error({connect_not_answered, Address})
             end
         end,
-        Connects).
+        Connects),
+    lists:foreach(fun gen_tcp:close/1, Held).
+
+%% {Addresses, Port, Timeout, Expected, Held}: where a connect waits on this
+%% system, what it answers and the sockets that keep it waiting.
+waiting_target() ->
+    Closed = closed_port(),
+    Started = erlang:monotonic_time(millisecond),
+    {error, econnrefused} = gen_tcp:connect({127,0,0,1}, Closed, [binary]),
+    Mixed = [{127,0,0,1}, "localhost", {127,0,0,1}, "localhost",
+             {127,0,0,1}, "localhost", {127,0,0,1}, "localhost"],
+    case erlang:monotonic_time(millisecond) - Started >= 500 of
+        true ->
+            {Mixed, Closed, 10000, {error, econnrefused}, []};
+        false ->
+            case gen_tcp:connect({127,0,0,2}, Closed, [binary], 300) of
+                {error, timeout} ->
+                    {lists:duplicate(8, {127,0,0,2}), Closed, 3000, {error, timeout}, []};
+                _ ->
+                    {Port, Held} = full_queue(),
+                    {Mixed, Port, 3000, {error, timeout}, Held}
+            end
+    end.
+
+%% A loopback listener with a backlog of 0, which never accepts, and the
+%% connections that fill its queue, once a connect to it waits.
+full_queue() ->
+    {ok, Listener} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {backlog, 0}, {active, false}]),
+    {ok, Port} = inet:port(Listener),
+    {Port, [Listener | fill(Port, 8)]}.
+
+fill(_Port, 0) -> erlang:error(no_waiting_connect);
+fill(Port, Left) ->
+    case gen_tcp:connect({127,0,0,1}, Port, [{active, false}], 300) of
+        {ok, Socket} -> [Socket | fill(Port, Left - 1)];
+        {error, timeout} -> [];
+        {error, Reason} -> erlang:error({no_waiting_connect, Reason})
+    end.
+
+%% gen_tcp:connect/4 connects in a helper it monitors and hands the helper
+%% its reply address before it waits. A helper that waits with that message
+%% taken has started its connect, so the echo's own connect comes after all
+%% of them.
+await_connecting(Connect, Deadline) ->
+    Connecting = case {process_info(Connect, status), process_info(Connect, monitors)} of
+        {{status, waiting}, {monitors, [{process, Helper}]}} ->
+            {process_info(Helper, status), process_info(Helper, message_queue_len)}
+                =:= {{status, waiting}, {message_queue_len, 0}};
+        _ -> false
+    end,
+    case Connecting of
+        true -> ok;
+        false ->
+            case erlang:monotonic_time(millisecond) >= Deadline of
+                true -> erlang:error(connect_did_not_start);
+                false -> await_connecting(Connect, Deadline)
+            end
+    end.
 
 answered(Connect) ->
     receive

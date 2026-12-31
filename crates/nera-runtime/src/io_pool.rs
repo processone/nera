@@ -1,10 +1,10 @@
 //! I/O thread pool for async blocking I/O operations.
 //!
-//! When an FFI function would block (file I/O, a name lookup, a TCP connect
-//! outside Windows), it submits a work item to this pool and sets
-//! `STATUS_IO_WAIT`. The pool executes the blocking operation on a dedicated
-//! I/O thread, then wakes the process by storing the result and re-enqueuing
-//! it — identical to how `send_message` wakes a `RECEIVE_WAIT` process.
+//! When an FFI function would block (file I/O, a name lookup), it submits a
+//! work item to this pool and sets `STATUS_IO_WAIT`. The pool executes the
+//! blocking operation on a dedicated I/O thread, then wakes the process by
+//! storing the result and re-enqueuing it — identical to how `send_message`
+//! wakes a `RECEIVE_WAIT` process.
 //!
 //! Cancellation is lazy: when a process exits while I/O is in flight, the
 //! `pending` mapping is removed. The I/O thread discards the result.
@@ -159,14 +159,12 @@ impl IoPool {
 
 /// The request a worker runs, for work that hands its process's wait to
 /// another thread.
-#[cfg(any(windows, test))]
 struct Running {
     pending: Arc<Mutex<HashMap<ProcessId, IoRequestId>>>,
     pid: ProcessId,
     id: IoRequestId,
 }
 
-#[cfg(any(windows, test))]
 thread_local! {
     static RUNNING: std::cell::RefCell<Option<Running>> = const { std::cell::RefCell::new(None) };
 }
@@ -176,7 +174,6 @@ thread_local! {
 /// it does for a cancelled request. False when the request was cancelled
 /// already, as by its process's exit, or this is not a worker running one:
 /// nothing may answer the process then.
-#[cfg(any(windows, test))]
 pub(crate) fn hand_off() -> bool {
     RUNNING.with(|running| {
         let Some(Running { pending, pid, id }) = running.borrow_mut().take() else {
@@ -221,13 +218,11 @@ fn io_worker_loop(
         }
 
         // Execute the blocking I/O operation
-        #[cfg(any(windows, test))]
         RUNNING.with(|running| {
             *running.borrow_mut() =
                 Some(Running { pending: Arc::clone(&pending), pid: request.owner_pid, id: request.id });
         });
         let result = (request.work)();
-        #[cfg(any(windows, test))]
         RUNNING.with(|running| running.borrow_mut().take());
 
         // Check if cancelled (process exited or was killed)
@@ -480,10 +475,11 @@ mod tests {
 
     #[test]
     fn a_handed_off_request_frees_its_worker_and_a_cancelled_one_cannot_hand_off() {
-        // A Windows connect to a name hands its wait to the readiness thread
-        // once the name is looked up, so the pool stops counting it while the
-        // connect is still in progress. A request cancelled by its process's
-        // exit while it ran has nobody left to answer and must not hand off.
+        // A connect to a name hands its wait to the Unix reactor or the
+        // Windows readiness thread once the name is looked up, so the pool
+        // stops counting it while the connect is still in progress. A request
+        // cancelled by its process's exit while it ran has nobody left to
+        // answer and must not hand off.
         use std::sync::mpsc::channel;
         let wait = std::time::Duration::from_secs(5);
         let pool = Arc::new(IoPool::new(1));

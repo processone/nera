@@ -275,8 +275,9 @@ platform and scope.
   with `{error, closed}` even if the peer stays open. On Windows, waiting
   passive accepts and receives, sends and connects park on the readiness
   thread `gen_udp` uses, which scans every waiting socket on each turn and
-  reads active sockets the same way; a connect to a name looks the name up
-  on a bounded blocking I/O pool first. In
+  reads active sockets the same way; on Mio a waiting connect parks on the
+  reactor. On both, a connect to a name looks the name up on a bounded
+  blocking I/O pool first. In
   `{packet, line}` mode a passive `gen_tcp:recv/2,3` with length zero returns
   one complete line.
   A positive length still requests that many bytes; BEAM rejects it with

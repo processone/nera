@@ -270,6 +270,20 @@ its sender's bytes whole and in order. The runtime tests for parked sends
 (order, deadline, close) and parked connects (each address in turn, deadline)
 also passed ten consecutive runs.
 
+### Waiting TCP connects on Unix
+
+The connect half of `tests/tcp_parked_send_connect.erl` also waits on Linux
+and macOS: eight connects go to `127.0.0.2` on macOS, which drops them, or to
+a listener whose queue is full on Linux, and must all have started before the
+server echoes another client while they still wait. On macOS with the runtime
+before this change, each waiting connect held one of the two blocking I/O
+workers: the echo's own connect ran only once the first two connects reached
+their 3 s deadline, by which time seven of the eight had answered, and the
+program failed. With waiting connects parked on the reactor, it passed ten
+consecutive runs on macOS. The runtime tests for parked connects (each address
+in turn, an address that fails after the connect waited, deadline, exit) also
+passed ten consecutive runs.
+
 ## Active TCP line close regression
 
 `tests/tcp_line_close.erl` compares the Erlang mailbox messages when a peer

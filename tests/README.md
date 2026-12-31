@@ -135,10 +135,14 @@ then every idle one must still be echoed. Hosts other than Windows run it with
 100 connections.
 `tcp_parked_send_connect` stalls sixteen senders on sockets whose peers do not
 read, each sending far more than its socket's buffers hold, and an echo server
-must still accept and echo a new client. Where a refused loopback connect takes
-at least 500 ms, as on Windows, eight connects to a closed port, half of them
-by name, must still be waiting after another client is echoed, and then answer
-the refusal. Each stalled peer then reads every send whole.
+must still accept and echo a new client. Once eight connects that wait for
+an answer have all started, another client must be echoed while they wait: on
+Windows they go to a closed port, which it refuses after about two seconds, on
+macOS to `127.0.0.2`, which it does not answer, and on Linux to a listener
+whose queue is full. Each then answers as it would alone, the refusal on
+Windows and `{error, timeout}` at its 3 s deadline elsewhere; where a name
+reaches the port, as on Windows and Linux, half of them connect by name. Each
+stalled peer then reads every send whole.
 `gen_udp_passive`, `udp_wait_native`, `tcp_connect_late_native` and `timed_wait_native`
 cover the nonblocking UDP wait with its cancellation, late connect completions,
 and the timed helpers' deadline and caller-exit rules on Nera only.

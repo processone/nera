@@ -526,10 +526,10 @@ unsafe fn parse_socket_opts(opts_term: ErlTerm) -> SocketOptions {
 /// (list of char codes), a binary, an atom, or an IPv4 tuple. Options include
 /// `[{active, false}, {packet, raw|line}]`.
 ///
-/// The connect does not block the scheduler thread. Elsewhere it runs on the
-/// I/O pool. On Windows a literal address starts connecting at once and a
-/// name is looked up on the pool; a connect still in progress then waits on
-/// the readiness thread, which holds no worker.
+/// The connect does not block the scheduler thread. A literal address starts
+/// connecting at once and a name is looked up on the I/O pool; a connect
+/// still in progress then waits with the Unix reactor or on the Windows
+/// readiness thread, neither of which holds a worker.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_gen_tcp_connect(
     ctx: *mut ProcessContext,
@@ -541,9 +541,9 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_connect(
 }
 
 /// `nera_tcp:connect(Address, Port, Options, DeadlineMs)`: as connect/3 before
-/// the absolute deadline, in `erlang:monotonic_time(millisecond)`. Queued work
-/// that starts after the deadline connects to nothing, and each address
-/// attempt is capped by the time left.
+/// the absolute deadline, in `erlang:monotonic_time(millisecond)`. No address
+/// is tried once the deadline has passed, as after a slow name lookup, and a
+/// connect still in progress at the deadline answers `{error, timeout}`.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_tcp_connect_until(
     ctx: *mut ProcessContext,
@@ -595,30 +595,23 @@ unsafe fn connect_within(
             opened => socket_opened(opened, self_pid, packet_mode, send_timeout, exit_on_close),
         }
     };
-    #[cfg(not(windows))]
-    {
-        submit_io_and_wait(ctx, Box::new(move || opened(crate::socket::connect_until(&addr_str, port, deadline))))
-    }
-    #[cfg(windows)]
-    {
-        use crate::socket::windows::{connect, Connecting};
-        let Ok(ip) = addr_str.parse::<std::net::IpAddr>() else {
-            return submit_io_and_wait(ctx, Box::new(move || {
-                crate::socket::windows::connect_after_lookup(self_pid, &addr_str, port, deadline, Box::new(opened))
-            }));
-        };
-        let result = match connect(self_pid, vec![std::net::SocketAddr::new(ip, port)], deadline, Box::new(opened)) {
-            Connecting::Done(result) => result,
-            Connecting::Pending(parked) => match crate::readiness::connect(self_pid, parked, deadline) {
-                Ok(()) => {
-                    (*ctx).status = crate::process::STATUS_IO_WAIT;
-                    return ErlTerm::nil().0;
-                }
-                Err(result) => result,
-            },
-        };
-        direct_result(ctx, result)
-    }
+    use crate::socket::connect::{connect, connect_after_lookup, park, Connecting};
+    let Ok(ip) = addr_str.parse::<std::net::IpAddr>() else {
+        return submit_io_and_wait(ctx, Box::new(move || {
+            connect_after_lookup(self_pid, &addr_str, port, deadline, Box::new(opened))
+        }));
+    };
+    let result = match connect(self_pid, vec![std::net::SocketAddr::new(ip, port)], deadline, Box::new(opened)) {
+        Connecting::Done(result) => result,
+        Connecting::Pending(parked) => match park(self_pid, parked, deadline) {
+            Ok(()) => {
+                (*ctx).status = crate::process::STATUS_IO_WAIT;
+                return ErlTerm::nil().0;
+            }
+            Err(result) => result,
+        },
+    };
+    direct_result(ctx, result)
 }
 
 /// inet:port(Socket) -> {ok, Port} | {error, badarg}
