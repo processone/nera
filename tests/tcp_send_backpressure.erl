@@ -1,12 +1,12 @@
 %% EXPECT: tcp_send_backpressure_ok
 %% NERA-622: a send that parks before the peer reads must resume without
 %% dropping or duplicating bytes and leave the socket usable.
-%% The export goes out in two sends, its records and then its trailer, because
-%% which send waits depends on the system. Linux and macOS take only what fits
-%% in the socket's buffers, so the records' send waits for the rest. Windows
-%% takes a whole send while the socket's send buffer has room, however large,
-%% so the records go out at once and the trailer, sent while that buffer is
-%% full, is the send that waits.
+%% The writer streams the export in 1 MB sends, because which send waits
+%% depends on the system. Linux and macOS take only what fits in the socket's
+%% buffers, so a send waits once they are full. Windows takes a single send
+%% whole however large: one 17 MB send of this export, and a short send after
+%% it, both finished at once while the peer read nothing, but the third of a
+%% run of 1 MB sends waited.
 -module(tcp_send_backpressure).
 -export([test/0]).
 
@@ -21,14 +21,10 @@ test() ->
         Part1 = binary:copy(<<"field=account&state=enabled\r\n">>, 200000),
         Part2 = binary:copy(<<"field=session&state=expired\r\n">>, 200000),
         Part3 = binary:copy(<<"field=receipt&state=pending\r\n">>, 200000),
-        Records = <<Part1/binary, Part2/binary, Part3/binary>>,
-        Trailer = <<"end of export\r\n">>,
-        Payload = <<Records/binary, Trailer/binary>>,
+        Payload = <<Part1/binary, Part2/binary, Part3/binary, "end of export\r\n">>,
         Parent = self(),
         {Writer, Ref} = spawn_monitor(fun() ->
-            First = gen_tcp:send(Socket, Records),
-            Second = gen_tcp:send(Socket, Trailer),
-            Parent ! {sent, self(), {First, Second}}
+            Parent ! {sent, self(), [gen_tcp:send(Socket, Block) || Block <- blocks(Payload)]}
         end),
         ok = await_parked(Writer, erlang:monotonic_time(millisecond) + 3000),
         %% Read only the first record; withhold the rest until the writer is
@@ -39,8 +35,8 @@ test() ->
         {ok, Tail} = gen_tcp:recv(Peer, byte_size(Payload) - byte_size(Prefix), 10000),
         Payload = <<Prefix/binary, Tail/binary>>,
         receive
-            {sent, Writer, {ok, ok}} -> ok;
-            {sent, Writer, Results} -> erlang:error({send_results, Results})
+            {sent, Writer, Results} ->
+                [] = [Result || Result <- Results, Result =/= ok]
         after 2000 -> erlang:error(send_did_not_finish)
         end,
         receive
@@ -55,6 +51,9 @@ test() ->
         gen_tcp:close(Socket)
     end,
     io:format("tcp_send_backpressure_ok~n").
+
+blocks(Bytes) when byte_size(Bytes) =< 1048576 -> [Bytes];
+blocks(<<Block:1048576/binary, Rest/binary>>) -> [Block | blocks(Rest)].
 
 await_parked(Writer, Deadline) ->
     case process_info(Writer, status) of

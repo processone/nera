@@ -155,11 +155,10 @@ connections and bounded timeouts.
 
 `tcp_bif_dispatch` runs direct and dynamic TCP calls on real loopback sockets.
 It checks accepted line framing, timeout, active delivery, and cleanup when
-an owner exits. `tcp_send_backpressure` sends an export as its records and then
-a short trailer, holds the peer until the writer parks, then reads the entire
-export in order and checks that the socket remains usable. On Linux and macOS
-the records' send parks. Windows takes that whole send while the socket's send
-buffer has room, so there the trailer's send parks. It also runs in the
+an owner exits. `tcp_send_backpressure` streams an export in 1 MB sends,
+holds the peer until the writer parks, then reads the entire export in order
+and checks that the socket remains usable. Windows takes a single send whole
+however large, so only a stream of sends parks there. It also runs in the
 Windows smoke.
 
 Build `tcp_active_backend_policy.erl` separately with the entry point
