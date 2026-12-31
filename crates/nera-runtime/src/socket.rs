@@ -40,6 +40,7 @@ use std::net::{TcpListener, TcpStream};
 
 pub(crate) mod active_read;
 pub(crate) mod connect;
+mod kernel_options;
 #[cfg(mio_supported)]
 pub(crate) mod mio_read;
 #[cfg(mio_supported)]
@@ -107,13 +108,75 @@ pub enum PacketMode {
     Line = 1,
 }
 
-/// Per-socket options for active-mode support.
+/// Driver-level settings that `getopts` can read without a descriptor.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ReadbackOptions {
+    pub show_econnreset: bool,
+    pub read_ahead: bool,
+    pub high_msgq_watermark: i32,
+    #[cfg(windows)]
+    pub reuseport: bool,
+}
+
+impl Default for ReadbackOptions {
+    fn default() -> Self {
+        Self {
+            show_econnreset: false,
+            read_ahead: true,
+            high_msgq_watermark: 8192,
+            #[cfg(windows)]
+            reuseport: false,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ReadbackChanges {
+    pub show_econnreset: Option<bool>,
+    pub read_ahead: Option<bool>,
+    pub high_msgq_watermark: Option<i32>,
+    // OTP records a compatibility bit rather than reading a Winsock option.
+    #[cfg(windows)]
+    pub reuseport: Option<bool>,
+}
+
+pub(crate) struct StoredOptions {
+    pub send_timeout: Option<Option<u64>>,
+    pub exit_on_close: Option<bool>,
+    pub readback: ReadbackChanges,
+}
+
+impl StoredOptions {
+    pub(crate) fn apply(&self, opts: &mut SocketOpts) {
+        if let Some(value) = self.send_timeout {
+            opts.send_timeout = value;
+        }
+        if let Some(value) = self.exit_on_close {
+            opts.exit_on_close = value;
+        }
+        if let Some(value) = self.readback.show_econnreset {
+            opts.readback.show_econnreset = value;
+        }
+        if let Some(value) = self.readback.read_ahead {
+            opts.readback.read_ahead = value;
+        }
+        if let Some(value) = self.readback.high_msgq_watermark {
+            opts.readback.high_msgq_watermark = value;
+        }
+        #[cfg(windows)]
+        if let Some(value) = self.readback.reuseport {
+            opts.readback.reuseport = value;
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SocketOpts {
     pub active: ActiveMode,
     /// Messages left while `active` is `Counted`; zero otherwise.
     pub active_count: u16,
     pub packet: PacketMode,
+    pub(crate) readback: ReadbackOptions,
     /// `{send_timeout, Ms}`: how long one `gen_tcp:send` may wait for the peer
     /// to take its bytes. `None` is `infinity`. Accepted sockets inherit it.
     pub send_timeout: Option<u64>,
@@ -173,6 +236,7 @@ impl Default for SocketOpts {
             active: ActiveMode::default(),
             active_count: 0,
             packet: PacketMode::default(),
+            readback: ReadbackOptions::default(),
             send_timeout: None,
             exit_on_close: true,
             closing: false,
@@ -707,6 +771,7 @@ fn kept_options(opts: &SocketOpts) -> SocketOpts {
         active: opts.active,
         active_count: opts.active_count,
         packet: opts.packet,
+        readback: opts.readback,
         send_timeout: opts.send_timeout,
         exit_on_close: opts.exit_on_close,
         controlling_pid: opts.controlling_pid,
@@ -810,8 +875,7 @@ pub(crate) fn set_unconnected_options(
     caller: crate::process::ProcessId,
     requests: &[ActiveRequest],
     packet: Option<PacketMode>,
-    send_timeout: Option<Option<u64>>,
-    exit_on_close: Option<bool>,
+    stored: &StoredOptions,
     tos: bool,
 ) -> Option<Result<UnconnectedChange, ()>> {
     // The read lock first: every setopts passes here.
@@ -831,12 +895,7 @@ pub(crate) fn set_unconnected_options(
     if let Some(packet) = packet {
         opts.packet = packet;
     }
-    if let Some(send_timeout) = send_timeout {
-        opts.send_timeout = send_timeout;
-    }
-    if let Some(exit_on_close) = exit_on_close {
-        opts.exit_on_close = exit_on_close;
-    }
+    stored.apply(opts);
     let owner = ensure_owner(opts, caller);
     let activated = !requests.is_empty() && opts.active != ActiveMode::Passive;
     let ends = activated && opts.exit_on_close;
@@ -1300,15 +1359,21 @@ pub(crate) fn accept_if_open(listener_handle: SocketHandle) -> io::Result<Option
 }
 
 fn publish_accepted(listener: &SocketEntry, stream: TcpStream, _listener_handle: SocketHandle) -> io::Result<Option<SocketHandle>> {
-    let (packet, send_timeout, exit_on_close) = {
+    let (packet, send_timeout, exit_on_close, readback) = {
         let opts = listener.opts.lock();
-        (opts.packet, opts.send_timeout, opts.exit_on_close)
+        (
+            opts.packet,
+            opts.send_timeout,
+            opts.exit_on_close,
+            opts.readback,
+        )
     };
     let stream = SocketEntry::with_packet(Socket::Stream(Arc::new(stream)), packet);
     {
         let mut opts = stream.opts.lock();
         opts.send_timeout = send_timeout;
         opts.exit_on_close = exit_on_close;
+        opts.readback = readback;
     }
     let mut registry = REGISTRY.write();
     registry.insert(stream).map(Some)
@@ -1560,7 +1625,15 @@ pub fn local_addr(handle: SocketHandle) -> io::Result<std::net::SocketAddr> {
 
 /// Half-close or close a stream: `Read`, `Write` or `Both`.
 pub fn shutdown(handle: SocketHandle, how: std::net::Shutdown) -> io::Result<()> {
-    let entry = get_entry(handle).ok_or_else(|| no_descriptor(handle))?;
+    let Some(entry) = get_entry(handle) else {
+        // Unlike peername, shutdown distinguishes explicit close from einval.
+        let kind = if is_unconnected(handle) {
+            io::ErrorKind::NotConnected
+        } else {
+            io::ErrorKind::NotFound
+        };
+        return Err(kind.into());
+    };
     match &entry.socket {
         Socket::Stream(s) => {
             s.shutdown(how)?;
@@ -1575,7 +1648,7 @@ pub fn shutdown(handle: SocketHandle, how: std::net::Shutdown) -> io::Result<()>
 }
 
 /// A kernel-level option the socket reports for `inet:getopts`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KernelOption {
     NoDelay,
     KeepAlive,
@@ -1585,6 +1658,27 @@ pub enum KernelOption {
     Linger,
     /// `IP_TOS`, the type of service of the packets the socket sends.
     Tos,
+    #[cfg(unix)]
+    ReusePort,
+    DontRoute,
+    Broadcast,
+    Ttl,
+    KeepCount,
+    KeepInterval,
+}
+
+impl KernelOption {
+    pub(crate) fn is_integer(self) -> bool {
+        matches!(
+            self,
+            Self::SendBuffer
+                | Self::RecvBuffer
+                | Self::Tos
+                | Self::Ttl
+                | Self::KeepCount
+                | Self::KeepInterval
+        )
+    }
 }
 
 /// Reads one kernel option; `Linger` is `(on, seconds)`, the others are
@@ -1603,15 +1697,18 @@ pub fn kernel_option(handle: SocketHandle, option: KernelOption) -> io::Result<(
         KernelOption::SendBuffer => (sock.send_buffer_size()? as i64, 0),
         KernelOption::RecvBuffer => (sock.recv_buffer_size()? as i64, 0),
         KernelOption::Tos => (i64::from(sock.tos_v4()?), 0),
+        KernelOption::Broadcast => flag(sock.broadcast()?),
+        KernelOption::Ttl => (i64::from(sock.ttl_v4()?), 0),
         KernelOption::Linger => match sock.linger()? {
             Some(seconds) => (1, seconds.as_secs() as i64),
             None => (0, 0),
         },
+        extra => (i64::from(kernel_options::read_int(&sock, extra)?), 0),
     })
 }
 
 /// Applies one kernel option to a socket, open or not yet bound.
-fn apply_option(sock: &socket2::SockRef<'_>, option: KernelOption, value: i64) -> io::Result<()> {
+fn apply_option(sock: &socket2::Socket, option: KernelOption, value: i64) -> io::Result<()> {
     match option {
         KernelOption::NoDelay => sock.set_tcp_nodelay(value != 0),
         KernelOption::KeepAlive => sock.set_keepalive(value != 0),
@@ -1627,6 +1724,16 @@ fn apply_option(sock: &socket2::SockRef<'_>, option: KernelOption, value: i64) -
         }
         // OTP's driver passes the low 32 bits as the C int `setsockopt` takes.
         KernelOption::Tos => sock.set_tos_v4(value as u32),
+        KernelOption::Ttl => sock.set_ttl_v4(value as u32),
+        // OTP ignores failed writes of these non-propagating kernel options.
+        KernelOption::Broadcast => {
+            let _ = sock.set_broadcast(value != 0);
+            Ok(())
+        }
+        extra => {
+            let _ = kernel_options::write_int(sock, extra, value as i32);
+            Ok(())
+        }
     }
 }
 
