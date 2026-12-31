@@ -5051,9 +5051,10 @@ mod tests {
     }
 
     // Goal (review of the parked-send change): a receive signalled beside a
-    // send whose write consumed the peer's reset still answers it, after its
-    // queued bytes, when a local close removes the socket before its worker
-    // takes the reset. The send's own failure shows the write consumed it.
+    // send whose write consumed the peer's reset still answers it when a local
+    // close removes the socket before the signalled process's worker resumes
+    // it; the queued-bytes order is the open-socket test's. The send's own
+    // failure shows the write consumed it.
     #[test]
     fn a_signalled_receive_answers_the_consumed_reset_after_a_local_close() {
         if crate::socket::isolate_socket_test(
@@ -5079,24 +5080,39 @@ mod tests {
             reactor.drain_commands();
             return;
         }
-        let entry = crate::socket::get_entry(socket).unwrap();
-        // The local close lands after the signal and before the worker reads.
+        // The local close lands after the signal and before the worker resumes
+        // the process that was signalled.
         crate::socket::remove_mio(socket, Some(&commands));
         reactor.drain_commands();
         assert!(crate::socket::get_entry(socket).is_none());
-        let mut parked = crate::socket::passive_read::Receive::new(ProcessId::new(9), ReceiveKind::Available, Vec::new(), None);
-        let first = crate::socket::passive_read::read(socket, &entry, &mut parked);
-        let crate::socket::passive_read::Progress::Done(first) = first else { panic!("the worker reads at once") };
-        let answer = match first {
-            IoResult::OkBytes(bytes) => {
-                assert_eq!(bytes, b"ab", "the queued bytes come first");
-                let mut next = crate::socket::passive_read::Receive::new(ProcessId::new(9), ReceiveKind::Available, Vec::new(), None);
-                let crate::socket::passive_read::Progress::Done(next) = crate::socket::passive_read::read(socket, &entry, &mut next) else { panic!("reads at once") };
-                next
-            }
-            other => other,
-        };
-        assert!(matches!(&answer, IoResult::Err(e) if e.kind() == io::ErrorKind::ConnectionReset), "the consumed reset survives the close");
+        let answer = resume_receive(&process);
+        assert!(matches!(&answer, Some(IoResult::Err(e)) if e.kind() == io::ErrorKind::ConnectionReset),
+            "the signalled receive answers the consumed reset after the close: {:?}", answer.as_ref().map(std::mem::discriminant));
+    }
+
+    // Goal: the same ordering where the reset is saved without a real write
+    // (macOS writes do not consume it): a receive signalled by readiness, a
+    // local close, then the signalled process's own pickup.
+    #[test]
+    fn a_signalled_receive_answers_a_saved_reset_after_a_local_close() {
+        if crate::socket::isolate_socket_test(
+            "reactor::tests::a_signalled_receive_answers_a_saved_reset_after_a_local_close",
+        ) {
+            return;
+        }
+        let (commands, mut reactor) = active_registration_fixture();
+        let (socket, peer) = send_pair();
+        let process = waiting_call(9);
+        let receive = park_notify(&mut reactor, socket, &process, None);
+        crate::socket::get_entry(socket).unwrap().reset_written(true);
+        drop(peer);
+        serve_until(&mut reactor, "the receive's signal", |r| !r.pending.contains_key(&receive));
+        assert_eq!(process_ready(&process), crate::socket::passive_read::READY);
+        crate::socket::remove_mio(socket, Some(&commands));
+        reactor.drain_commands();
+        assert!(crate::socket::get_entry(socket).is_none());
+        assert!(matches!(resume_receive(&process), Some(IoResult::Err(ref e)) if e.kind() == io::ErrorKind::ConnectionReset),
+            "the saved reset survives the close");
     }
 
     // Goal: closing a socket with a send and a receive waiting answers both and
