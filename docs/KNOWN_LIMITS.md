@@ -251,6 +251,13 @@ platform and scope.
   supported external-term types. Dumps reject values that Nera cannot preserve.
   OTP access modes such as `private` are recorded but not enforced. `ets:new/2`
   without `named_table` returns an integer where BEAM returns a reference.
+- **Process ports:** `open_port/2` supports `spawn` and `spawn_executable`,
+  binary or byte-list output, `exit_status`, `stderr_to_stdout`, `use_stdio`,
+  `stream`, and the `args`, `cd` and `env` options. Other settings, including
+  `eof`, packet and line framing, are rejected. Port commands queue in memory
+  without OTP's busy-port backpressure. `port_info/2` reports an approximation
+  for memory use, and TCP sockets and files are not included in `ports/0`.
+  Port terms in the external term format are limited to the local node.
 - **Sockets:** `gen_tcp:listen/2` accepts an IPv4 tuple, `loopback`, or `any`
   in `{ip, Address}`. Without `ip` it still binds all IPv4 interfaces. A
   `{port, P}` option in the list takes precedence over the port argument.

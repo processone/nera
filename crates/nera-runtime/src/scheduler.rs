@@ -993,6 +993,7 @@ fn propagate_exit_signals(
     use crate::term::{BoxedHeader, ErlTerm, REFERENCE_ID_WORD_INDEX, REFERENCE_TOTAL_WORDS};
 
     unregister_dead_process(dead_pid, registered_names);
+    crate::port::cleanup_owner(dead_pid);
     crate::ets::cleanup_tables_owned_by(dead_pid, |id, table, heir| {
         let Some(entry) = process_table.get(&heir.pid).map(|entry| entry.clone()) else {
             return false;

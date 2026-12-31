@@ -4,7 +4,7 @@
 -module(erlang).
 -export([phash/2, split_binary/2,
          function_exported/3, module_loaded/1, is_builtin/3,
-         is_port/1, nif_error/1, nif_error/2,
+         nif_error/1, nif_error/2,
          system_info/1, system_flag/2, memory/0,
          unique_integer/1,
          convert_time_unit/3, system_time/0, timestamp/0, time_offset/0, time_offset/1,
@@ -32,9 +32,6 @@ is_builtin(Module, Function, Arity)
        Arity >= -(1 bsl 59), Arity < (1 bsl 59) ->
     nera_otp_bifs:is_builtin(Module, Function, Arity);
 is_builtin(_, _, _) -> erlang:error(badarg).
-
-%% Nera has no ports: sockets and files are not port identifiers.
-is_port(_) -> false.
 
 nif_error(Reason) -> erlang:error(Reason).
 nif_error(Reason, Args) -> erlang:error(Reason, Args).

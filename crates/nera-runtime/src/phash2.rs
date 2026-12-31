@@ -172,6 +172,8 @@ pub(crate) unsafe fn hash(term: ErlTerm) -> u32 {
             }
         } else if let Some(pid) = term.as_pid_id() {
             hash = uint_hash(hash, pid.get() as u32, 0, hc(5));
+        } else if let Some(port) = term.as_port_id() {
+            hash = uint_hash(hash, port as u32, (port >> 32) as u32, hc(6));
         } else if let Some(ptr) = term.as_boxed_ptr() {
             let header = BoxedHeader(*ptr);
             match header.subtype() {

@@ -25,6 +25,7 @@ use super::map_ops::*;
 use super::misc::*;
 use super::persistent_term::*;
 use super::process::*;
+use super::port::*;
 use super::string_ops::*;
 use super::timer::*;
 use super::tuple_ops::*;
@@ -452,6 +453,13 @@ pub(super) unsafe fn apply_impl(
         (Some("erlang"), Some("is_list"), 1) => Some(nera_rt_is_list(ctx, arg_terms[0])),
         (Some("erlang"), Some("is_tuple"), 1) => Some(nera_rt_is_tuple(ctx, arg_terms[0])),
         (Some("erlang"), Some("is_pid"), 1) => Some(nera_rt_is_pid(ctx, arg_terms[0])),
+        (Some("erlang"), Some("is_port"), 1) => Some(nera_rt_is_port(ctx, arg_terms[0])),
+        (Some("erlang"), Some("open_port"), 2) => Some(nera_rt_open_port(ctx, arg_terms[0], arg_terms[1])),
+        (Some("erlang"), Some("port_command"), 2) => Some(nera_rt_port_command(ctx, arg_terms[0], arg_terms[1])),
+        (Some("erlang"), Some("port_close"), 1) => Some(nera_rt_port_close(ctx, arg_terms[0])),
+        (Some("erlang"), Some("port_info"), 2) => Some(nera_rt_port_info(ctx, arg_terms[0], arg_terms[1])),
+        (Some("erlang"), Some("port_to_list"), 1) => Some(nera_rt_port_to_list(ctx, arg_terms[0])),
+        (Some("erlang"), Some("ports"), 0) => Some(nera_rt_ports(ctx)),
         (Some("erlang"), Some("is_binary"), 1) => Some(nera_rt_is_binary(ctx, arg_terms[0])),
         (Some("erlang"), Some("is_bitstring"), 1) => Some(nera_rt_is_bitstring(ctx, arg_terms[0])),
         (Some("erlang"), Some("is_map"), 1) => Some(nera_rt_is_map(ctx, arg_terms[0])),

@@ -258,7 +258,7 @@ impl TermKey {
     /// All input terms and reachable objects must remain live and unmoved by GC
     /// for this call. Binary backing bytes must not be concurrently mutated.
     pub(crate) unsafe fn from_term(term: ErlTerm) -> Self {
-        if term.is_atom() || term.is_small_int() || term.is_pid() || term.is_nil() {
+        if term.is_atom() || term.is_small_int() || term.is_pid() || term.is_port() || term.is_nil() {
             return TermKey::Immediate(term.0);
         }
         let mut bytes = Vec::new();
@@ -302,7 +302,7 @@ impl TermKey {
         };
         // Tag nested immediates too, so their raw bytes cannot be confused
         // with the container tags used for captured graphs.
-        if term.is_atom() || term.is_small_int() || term.is_pid() || term.is_nil() {
+        if term.is_atom() || term.is_small_int() || term.is_pid() || term.is_port() || term.is_nil() {
             out.push(b'V');
             out.extend_from_slice(&term.0.to_le_bytes());
             return;
@@ -423,7 +423,7 @@ thread_local! {
 /// All input terms and reachable objects must remain live and unmoved by GC
 /// for this call. Binary backing bytes must not be concurrently mutated.
 unsafe fn terms_equal(a: ErlTerm, b: &TermKey) -> bool {
-    if a.is_atom() || a.is_small_int() || a.is_pid() || a.is_nil() {
+    if a.is_atom() || a.is_small_int() || a.is_pid() || a.is_port() || a.is_nil() {
         return *b == TermKey::Immediate(a.0);
     }
     TermKey::from_term(a) == *b
@@ -504,7 +504,7 @@ pub(crate) unsafe fn count_heap_words(term: ErlTerm) -> usize {
 /// True for the terms ETS copies stand alone: atoms, small integers, pids and nil.
 #[inline]
 fn is_unboxed(term: ErlTerm) -> bool {
-    term.is_atom() || term.is_small_int() || term.is_pid() || term.is_nil()
+    term.is_atom() || term.is_small_int() || term.is_pid() || term.is_port() || term.is_nil()
 }
 
 /// Words a term's own storage needs in a `CompactHeap` (for a list, every
@@ -952,7 +952,7 @@ impl<'a, T: CopyTarget> EtsCopier<'a, T> {
 /// Deep-copy a term from a process heap into a `CompactHeap`.
 /// Used for the bigint fallback path.
 fn copy_from_process_heap_to_compact(term: ErlTerm, heap: &mut CompactHeap) -> ErlTerm {
-    if term.is_atom() || term.is_small_int() || term.is_pid() || term.is_nil() {
+    if term.is_atom() || term.is_small_int() || term.is_pid() || term.is_port() || term.is_nil() {
         return term;
     }
     if term.is_boxed() {
@@ -980,7 +980,7 @@ fn copy_from_process_heap_to_compact(term: ErlTerm, heap: &mut CompactHeap) -> E
 /// All input terms and reachable objects must remain live and unmoved by GC
 /// for this call. Binary backing bytes must not be concurrently mutated.
 unsafe fn copy_to_process_heap(term: ErlTerm, heap: &mut ProcessHeap) -> ErlTerm {
-    if term.is_atom() || term.is_small_int() || term.is_pid() || term.is_nil() {
+    if term.is_atom() || term.is_small_int() || term.is_pid() || term.is_port() || term.is_nil() {
         return term;
     }
     deep_copy_into_heap(term, heap)

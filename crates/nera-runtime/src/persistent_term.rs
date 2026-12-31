@@ -28,7 +28,7 @@ use crate::term::ErlTerm;
 /// Check if an Erlang term is an immediate value (no heap allocation needed).
 #[inline(always)]
 fn is_immediate(term: ErlTerm) -> bool {
-    term.is_atom() || term.is_small_int() || term.is_pid() || term.is_nil()
+    term.is_atom() || term.is_small_int() || term.is_pid() || term.is_port() || term.is_nil()
 }
 
 /// A stored value in the persistent term store.

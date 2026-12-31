@@ -94,3 +94,5 @@ pub(crate) mod resource;
 #[cfg(all(test, target_env = "msvc"))]
 #[path = "../tests/support/msvc_metadata.rs"]
 mod msvc_test_metadata;
+
+mod port;

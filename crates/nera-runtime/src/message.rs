@@ -3,7 +3,7 @@
 //! Erlang processes are fully isolated: they share no heap memory.
 //! When a message is sent from one process to another the term is
 //! deep-copied into the receiver's heap. Immediate values (small
-//! integers, atoms, pids, nil) require no allocation.
+//! integers, atoms, pids, ports, nil) require no allocation.
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
@@ -17,7 +17,7 @@ use crate::term::{
     BOXED_FLOAT, BOXED_MAP, BOXED_MATCH_CTX, BOXED_REFC_BINARY, BOXED_REFERENCE, BOXED_TUPLE,
     EXTERNAL_BIT, REFC_BINARY_OFFSET_WORD_INDEX, REFC_BINARY_PTR_WORD_INDEX,
     REFC_BINARY_TOTAL_WORDS, REFERENCE_TOTAL_WORDS, TAG_ATOM, TAG_BOXED, TAG_CONS, TAG_MASK,
-    TAG_NIL, TAG_PID, TAG_SMALL_INT,
+    TAG_NIL, TAG_PID, TAG_PORT, TAG_SMALL_INT,
 };
 
 // ---------------------------------------------------------------------------
@@ -95,7 +95,7 @@ pub unsafe fn direct_copy_message(msg: ErlTerm, target: &mut ProcessHeap) -> Erl
         msg
     };
     match msg.tag() {
-        TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_NIL => msg,
+        TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_PORT | TAG_NIL => msg,
         TAG_BOXED if msg.is_refc_binary() => unsafe {
             let ptr = msg.as_boxed_ptr().unwrap();
             let header = BoxedHeader(*ptr);
@@ -122,7 +122,7 @@ pub unsafe fn direct_copy_message(msg: ErlTerm, target: &mut ProcessHeap) -> Erl
                         elem
                     };
                     match elem.tag() {
-                        TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_NIL => {}
+                        TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_PORT | TAG_NIL => {}
                         TAG_BOXED if elem.is_refc_binary() => {}
                         _ => {
                             all_simple = false;
@@ -141,7 +141,7 @@ pub unsafe fn direct_copy_message(msg: ErlTerm, target: &mut ProcessHeap) -> Erl
                             elem
                         };
                         let val = match elem.tag() {
-                            TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_NIL => elem,
+                            TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_PORT | TAG_NIL => elem,
                             _ => {
                                 // Refc binary (checked above)
                                 let bp = elem.as_boxed_ptr().unwrap();
@@ -255,7 +255,7 @@ impl MessageFragment {
             return Self::from_term(term.strip_external_bit());
         }
         match term.tag() {
-            TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_NIL => {
+            TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_PORT | TAG_NIL => {
                 MessageFragment::Immediate(crate::message::ImmediateTerm::new(term))
             }
             TAG_BOXED if term.is_refc_binary() => {
@@ -294,7 +294,7 @@ impl MessageFragment {
                                 elem
                             };
                             match elem.tag() {
-                                TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_NIL => {
+                                TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_PORT | TAG_NIL => {
                                     *item = FragmentElem::Immediate(
                                         crate::message::ImmediateTerm::new(elem),
                                     );
@@ -336,7 +336,7 @@ impl MessageFragment {
                                 elem
                             };
                             match elem.tag() {
-                                TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_NIL => {
+                                TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_PORT | TAG_NIL => {
                                     elems.push(FragmentElem::Immediate(
                                         crate::message::ImmediateTerm::new(elem),
                                     ));
@@ -572,7 +572,7 @@ impl<'a> TermCopier<'a> {
         };
         match term.tag() {
             // Immediates require no heap allocation.
-            TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_NIL => term,
+            TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_PORT | TAG_NIL => term,
             TAG_CONS => unsafe { self.copy_list(term) },
             TAG_BOXED => unsafe { self.copy_boxed(term) },
             _ => term,
