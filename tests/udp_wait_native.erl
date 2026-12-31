@@ -3,7 +3,7 @@
 %% the runtime's readiness thread, a wait of a killed non-owner is removed
 %% without touching the owner's wait or socket, and a datagram sent after a
 %% receive has completed with timeout is received by the next receive. The Rust
-%% tests in udp_ready.rs show a wait whose deadline has passed ending with
+%% tests in readiness.rs show a wait whose deadline has passed ending with
 %% timeout rather than ready; the window between a wait becoming ready and
 %% the retry that follows it is not observed by any test. The wait count
 %% is a Nera runtime call, so this module is not run on BEAM.

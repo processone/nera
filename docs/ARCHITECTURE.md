@@ -219,8 +219,9 @@ src/
 ├── socket/
 │   ├── tcp.rs        # Shared TCP framing, receive/write progress, and active messages
 │   ├── mio_read.rs   # Unix inline and worker active reads
-│   └── windows.rs    # Winsock readiness, overlapped I/O, and active reader threads
-├── io_pool.rs        # Lazy-started pool for blocking I/O (file I/O, and TCP on Windows)
+│   └── windows.rs    # Winsock reads, overlapped I/O, and active reader threads
+├── readiness.rs      # Readiness thread for idle UDP waits, and Windows passive TCP
+├── io_pool.rs        # Lazy-started pool for blocking I/O (file I/O, and TCP sends and connects on Windows)
 ├── reactor.rs        # mio event-driven reactor (epoll/kqueue)
 ├── ets.rs            # ETS table implementation (HashMap-backed)
 ├── ets_pool.rs       # mmap-backed bump allocator for ETS word buffers
@@ -371,7 +372,7 @@ The IR lowering emits a scan loop: fail_block calls `receive_next`, updates the 
 
 ### I/O Architecture
 
-**mio reactor** (`reactor.rs`): Event-driven I/O using mio (epoll/kqueue/poll). Gated behind `#[cfg(mio_supported)]`, which `build.rs` sets for every Unix target; Windows uses Winsock and the I/O pool instead, and any other target stops the build.
+**mio reactor** (`reactor.rs`): Event-driven I/O using mio (epoll/kqueue/poll). Gated behind `#[cfg(mio_supported)]`, which `build.rs` sets for every Unix target; Windows uses Winsock, the readiness thread and the I/O pool instead, and any other target stops the build.
 
 - Single `nera-reactor` thread runs `mio::Poll`, dispatches readiness events
 - Reactor does NOT own sockets — they live in a global socket registry as `Arc<mio::net::TcpStream/TcpListener>`
@@ -380,7 +381,7 @@ The IR lowering emits a scan loop: fail_block calls `receive_next`, updates the 
 - Commands sent via `crossbeam-channel` + `mio::Waker`
 - `ASTATUS_IO_WAIT (=4)`: Distinct from receive-waiting; `try_wake_io()` CAS `IO_WAIT→READY`
 
-**I/O pool** (`io_pool.rs`): 2 threads on Unix (file I/O only; TCP runs on the reactor), up to 4 threads on Windows (file I/O and TCP). Lazy-started with double-checked locking — threads only spawned on first I/O submission.
+**I/O pool** (`io_pool.rs`): 2 threads on Unix (file I/O only; TCP runs on the reactor), up to 4 threads on Windows (file I/O, and TCP sends and connects). Lazy-started with double-checked locking — threads only spawned on first I/O submission.
 
 ### ETS
 
