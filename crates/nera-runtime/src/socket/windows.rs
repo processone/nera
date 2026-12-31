@@ -1,7 +1,7 @@
 //! Winsock reads that wait without mutating shared receive timeout options,
 //! and the sends and connects the readiness thread finishes.
 
-use super::active_read::{read_step, ReadPolicy};
+use super::active_read::{read_step, Outcome, ReadPolicy};
 use super::tcp::{self, ActiveMessage, LineLimit, ReadPath, ReasonTerm, ReceiveKind, WritePath};
 use super::{
     get_entry, publish_accepted,
@@ -16,14 +16,12 @@ use std::sync::Arc;
 use std::time::Instant;
 use windows_sys::Win32::Networking::WinSock::{WSAGetLastError, WSAPoll, POLLRDNORM, WSAPOLLFD};
 
-// A cloned socket stays open while a reader owns it. Bound how long it can
-// wait before noticing local close, cancellation or a mode change.
+// An overlapped read keeps its socket open until it completes. Bound how long
+// one with no deadline waits before it notices a local close.
 const CANCEL_CHECK_MS: u32 = 100;
 
 pub(super) fn on_close(entry: &SocketEntry) {
-    let mut opts = entry.opts.lock();
-    opts.windows_closed = true;
-    entry.windows_active_ready.notify_one();
+    entry.opts.lock().windows_closed = true;
 }
 
 /// Whether `socket` has something to read within `ms`: data, the peer's
@@ -58,8 +56,8 @@ pub(crate) fn try_accept(handle: SocketHandle) -> io::Result<SocketHandle> {
 }
 
 /// Reads what the socket holds now, or `WouldBlock`. The read is an
-/// overlapped one, as the active reader's are, cancelled at once when nothing
-/// is queued; bytes it won before the cancel are returned, not lost.
+/// overlapped one, cancelled at once when nothing is queued; bytes it won
+/// before the cancel are returned, not lost.
 pub(super) fn read_now(stream: &TcpStream, chunk: &mut [u8]) -> io::Result<usize> {
     if !wait_readable(stream, 0)? {
         return Err(io::ErrorKind::WouldBlock.into());
@@ -129,8 +127,9 @@ fn step(
         }
         super::recv_entry(entry, stream, chunk, packet)
     });
-    // Pair release and notification under the option lock so the active
-    // reader cannot miss the notification between try_lock and waiting.
+    // Release the read turn and read the watch under the option lock: the
+    // readiness thread leaves an active socket alone while its read turn is
+    // taken, so a watch that thread looked at before the release is nudged.
     let mut opts = entry.opts.lock();
     if result.is_none() && inline {
         super::push_front_recv_buffer(&opts, bytes);
@@ -138,13 +137,14 @@ fn step(
         opts.windows_parked += 1;
     }
     drop(reader);
-    entry.windows_active_ready.notify_one();
+    let finished = inline && result.is_some();
     // Bytes a finished inline receive handed back while a receive was parked
     // lead the socket now, and the parked one must see them without new
     // readiness.
-    let handed_back = inline && result.is_some() && opts.windows_parked > 0 && !opts.recv_buffer.lock().is_empty();
+    let handed_back = finished && opts.windows_parked > 0 && !opts.recv_buffer.lock().is_empty();
+    let watched = finished && opts.windows_watched;
     drop(opts);
-    if handed_back {
+    if handed_back || watched {
         crate::readiness::nudge();
     }
     result
@@ -172,7 +172,7 @@ pub(crate) fn receive(
 
 /// A passive receive parked on the readiness thread. While it lives it holds
 /// the place its first step reserved: the socket's inline receives wait
-/// behind it and the active reader stays out. A receive that ends without a
+/// behind it and its active reads stay out. A receive that ends without a
 /// result leaves its prefix as `tcp::timed_out` and `tcp::abandon_receive`
 /// say; one dropped any other way, as when its wait could not be parked,
 /// gives the prefix back to the front of the socket's queue.
@@ -235,9 +235,6 @@ impl Drop for ParkedReceive {
         let mut opts = self.entry.opts.lock();
         super::push_front_recv_buffer(&opts, &self.bytes);
         opts.windows_parked -= 1;
-        if opts.windows_parked == 0 {
-            self.entry.windows_active_ready.notify_one();
-        }
     }
 }
 
@@ -511,6 +508,9 @@ pub(super) fn on_read_shutdown(entry: &SocketEntry) {
     crate::readiness::nudge();
 }
 
+/// Applies `setopts` to a socket. An active stream socket is handed to the
+/// readiness thread, which reads it for its owner through `deliver` until it
+/// leaves active mode or closes.
 pub(crate) fn set_options(
     handle: SocketHandle,
     pid: ProcessId,
@@ -541,88 +541,172 @@ pub(crate) fn set_options(
         for _ in 0..notices {
             deliver(opts.controlling_pid, ActiveMessage::Passive);
         }
-        if opts.active == ActiveMode::Passive {
-            entry.windows_active_ready.notify_one();
+        if opts.active == ActiveMode::Passive || !matches!(entry.socket, Socket::Stream(_)) {
             return Ok(());
         }
-        if opts.windows_active_reader || !matches!(entry.socket, Socket::Stream(_)) {
-            return Ok(());
-        }
-        opts.windows_active_reader = true;
-    }
-    std::thread::spawn(move || {
-        let Socket::Stream(stream) = &entry.socket else {
-            unreachable!()
-        };
-        let mut readiness = Ok(false);
-        loop {
-            let mut opts = entry.opts.lock();
-            if opts.active == ActiveMode::Passive || opts.windows_closed {
-                opts.windows_active_reader = false;
-                return;
-            }
-            // Never wait on the read lock while holding options. A passive
-            // receive can own the read lock while it needs the option lock.
-            // A parked passive receive owns the socket's bytes until it ends.
-            let reader = if opts.windows_parked > 0 { None } else { entry.windows_read.try_lock() };
-            let Some(reader) = reader else {
-                entry.windows_active_ready.wait(&mut opts);
-                continue;
-            };
-            let mut failed = None;
-            let ready = match std::mem::replace(&mut readiness, Ok(false)) {
-                Ok(ready) => ready,
-                Err(error) => {
-                    failed = Some(error);
-                    true
-                }
-            };
-            let outcome = read_step(
-                &mut opts,
-                u32::MAX,
-                ReadPolicy { lines: LineLimit::Reject, reason: ReasonTerm::Binary, inline: false, stop_on_partial: false },
-                |chunk| {
-                    if let Some(error) = failed.take() {
-                        return Err(error);
-                    }
-                    if !ready {
-                        return Ok(None);
-                    }
-                    match read_chunk(stream, Some(Instant::now()), chunk, || false) {
-                        Err(error) if error.kind() == io::ErrorKind::TimedOut => Ok(None),
-                        Err(error) => Err(error),
-                        Ok(n) => {
-                            entry.stats.received(n);
-                            Ok(Some(n))
-                        }
-                    }
-                },
-                |route, message| deliver(route.owner, message),
-            );
-            if outcome.ended || !outcome.active {
-                opts.windows_active_reader = false;
-                if outcome.close {
-                    drop(reader);
-                    drop(opts);
-                    super::remove(handle);
-                }
-                return;
-            }
-            // Readiness does not own bytes. Release both locks while idle so a
-            // passive poll can take the retained prefix.
-            drop(reader);
+        if opts.windows_watched {
+            // The thread polls the socket for the kernel's bytes. Bytes this
+            // change handed back to the reads, such as a partial line a
+            // switch to raw packets returns, are read only once it looks.
+            let handed_back = !opts.recv_buffer.lock().is_empty();
             drop(opts);
-            if outcome.more {
-                // The read bound ended the turn with data still queued: let a
-                // passive receive or setopts take the locks, then read again.
-                std::thread::yield_now();
-                readiness = Ok(true);
-                continue;
+            if handed_back {
+                crate::readiness::nudge();
             }
-            readiness = wait_readable(stream.as_ref(), CANCEL_CHECK_MS);
+            return Ok(());
         }
-    });
-    Ok(())
+        opts.windows_watched = true;
+    }
+    if crate::readiness::watch_active(handle, Box::new(deliver)).is_ok() {
+        return Ok(());
+    }
+    // Nothing reads the socket, so it does not stay active.
+    let mut opts = entry.opts.lock();
+    opts.windows_watched = false;
+    opts.active = ActiveMode::Passive;
+    opts.active_count = 0;
+    super::requeue_line_buffer(&mut opts);
+    Err(io::Error::other("the socket readiness thread is unavailable"))
+}
+
+/// How an active socket's messages reach their processes.
+pub(crate) type Deliver = Box<dyn Fn(ProcessId, ActiveMessage<'_>) + Send>;
+
+/// What the readiness thread does with an active socket's watch on a turn.
+pub(crate) enum Look {
+    /// The socket closed or left active mode: the watch ends.
+    Ended,
+    /// A passive receive holds the socket's bytes; the watch waits for it.
+    Held,
+    /// Poll the socket, and read it without waiting (`now`) when bytes are
+    /// already queued in front of the kernel's.
+    Poll { entry: Arc<SocketEntry>, now: bool },
+}
+
+/// The active read Windows has always made: a line too long for a passive
+/// receive is an error here too, and a read error's reason is its text.
+const ACTIVE_READ: ReadPolicy = ReadPolicy {
+    lines: LineLimit::Reject,
+    reason: ReasonTerm::Binary,
+    inline: false,
+    stop_on_partial: false,
+};
+
+/// What the readiness thread does with the watch of active socket `handle`.
+pub(crate) fn active_look(handle: SocketHandle) -> Look {
+    let Some(entry) = get_entry(handle) else {
+        return Look::Ended;
+    };
+    let mut opts = entry.opts.lock();
+    if opts.active == ActiveMode::Passive || opts.windows_closed {
+        opts.windows_watched = false;
+        return Look::Ended;
+    }
+    // A parked receive ends on the readiness thread, which looks again on its
+    // next turn; a receive a process runs nudges it when it lets go.
+    if opts.windows_parked > 0 || entry.windows_read.is_locked() {
+        return Look::Held;
+    }
+    let now = !opts.recv_buffer.lock().is_empty();
+    drop(opts);
+    Look::Poll { entry, now }
+}
+
+/// What a read turn leaves the watch of an active socket to do.
+pub(crate) enum Turn {
+    /// The socket closed or left active mode: the watch ends.
+    Ended,
+    /// Read the socket when it is next readable.
+    Wait,
+    /// The step stopped at its read bound: read again on the next turn
+    /// without waiting for readiness.
+    Again,
+}
+
+/// One read turn of active socket `handle` on the readiness thread: the
+/// shared step over what the socket holds now.
+pub(crate) fn active_turn(handle: SocketHandle, deliver: &Deliver) -> Turn {
+    let Some(entry) = get_entry(handle) else {
+        return Turn::Ended;
+    };
+    let Socket::Stream(stream) = &entry.socket else {
+        return Turn::Ended;
+    };
+    let mut opts = entry.opts.lock();
+    if opts.active == ActiveMode::Passive || opts.windows_closed {
+        opts.windows_watched = false;
+        return Turn::Ended;
+    }
+    // Never wait on the read lock while holding options. A passive receive
+    // can own the read lock while it needs the option lock.
+    let reader = if opts.windows_parked > 0 { None } else { entry.windows_read.try_lock() };
+    let Some(reader) = reader else {
+        return Turn::Wait;
+    };
+    let outcome = read_step(
+        &mut opts,
+        u32::MAX,
+        ACTIVE_READ,
+        |chunk| match read_now(stream, chunk) {
+            Ok(n) => {
+                entry.stats.received(n);
+                Ok(Some(n))
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+            Err(error) => Err(error),
+        },
+        |route, message| deliver(route.owner, message),
+    );
+    end_turn(handle, &outcome, opts, reader)
+}
+
+/// Ends the active reads of `handle` for a readiness thread that can no
+/// longer poll: the owner gets the bytes already read and then `error`, as
+/// a failed read reports it.
+pub(crate) fn active_fail(handle: SocketHandle, deliver: &Deliver, error: &io::Error) {
+    let Some(entry) = get_entry(handle) else {
+        return;
+    };
+    // The read turn before the option lock, in the order a receive takes them.
+    let reader = entry.windows_read.lock();
+    let mut opts = entry.opts.lock();
+    if opts.active == ActiveMode::Passive || opts.windows_closed {
+        opts.windows_watched = false;
+        return;
+    }
+    let failed = || {
+        error
+            .raw_os_error()
+            .map_or_else(|| io::Error::new(error.kind(), error.to_string()), io::Error::from_raw_os_error)
+    };
+    let outcome = read_step(
+        &mut opts,
+        u32::MAX,
+        ACTIVE_READ,
+        |_| Err(failed()),
+        |route, message| deliver(route.owner, message),
+    );
+    end_turn(handle, &outcome, opts, reader);
+}
+
+/// What the watch does after a turn: it goes on while the socket stays active.
+fn end_turn(
+    handle: SocketHandle,
+    outcome: &Outcome,
+    mut opts: parking_lot::MutexGuard<'_, super::SocketOpts>,
+    reader: parking_lot::MutexGuard<'_, ()>,
+) -> Turn {
+    if outcome.active && !outcome.ended {
+        return if outcome.more { Turn::Again } else { Turn::Wait };
+    }
+    opts.windows_watched = false;
+    drop(reader);
+    drop(opts);
+    // Removal takes the option lock.
+    if outcome.close {
+        super::remove(handle);
+    }
+    Turn::Ended
 }
 
 #[cfg(test)]
@@ -958,6 +1042,128 @@ mod tests {
 
         assert!(matches!(answer(pid), Some(IoResult::Timeout)), "{:?}", answer(pid));
         assert!(answered_at >= deadline, "the connect timed out before its deadline");
+    }
+
+    /// The threads this process runs now.
+    fn threads() -> usize {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+        };
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+        assert!(snapshot != INVALID_HANDLE_VALUE, "thread snapshot: {}", io::Error::last_os_error());
+        let _snapshot_owner = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+        let mut thread = THREADENTRY32 { dwSize: std::mem::size_of::<THREADENTRY32>() as u32, ..Default::default() };
+        let mut count = 0;
+        let mut more = unsafe { Thread32First(snapshot, &mut thread) } != 0;
+        while more {
+            count += usize::from(thread.th32OwnerProcessID == std::process::id());
+            more = unsafe { Thread32Next(snapshot, &mut thread) } != 0;
+        }
+        count
+    }
+
+    #[test]
+    fn windows_active_sockets_are_read_without_a_thread_each() {
+        const TEST: &str = "socket::windows::tests::windows_active_sockets_are_read_without_a_thread_each";
+        if super::super::isolate_socket_test(TEST) {
+            return;
+        }
+        // NERA-843: each active socket started a reader thread of its own, so
+        // a server with many active connections ran as many threads. Every
+        // socket's bytes must still reach its own owner.
+        const SOCKETS: usize = 200;
+        let before = threads();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut sockets: Vec<(SocketHandle, TcpStream)> = (0..SOCKETS)
+            .map(|_| {
+                let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+                let (stream, _) = listener.accept().unwrap();
+                let handle = super::super::register(Socket::Stream(Arc::new(stream))).unwrap();
+                let tx = tx.clone();
+                let deliver = move |_, message: ActiveMessage<'_>| {
+                    if let ActiveMessage::Data(bytes) = message {
+                        let _ = tx.send((handle, bytes.to_vec()));
+                    }
+                };
+                set_options(handle, ProcessId::new(1), &[ActiveMode::Active.into()], None, &[], deliver).unwrap();
+                (handle, peer)
+            })
+            .collect();
+        let sent: Vec<String> = (0..SOCKETS).map(|i| format!("socket {i}")).collect();
+        for ((_, peer), text) in sockets.iter_mut().zip(&sent) {
+            peer.write_all(text.as_bytes()).unwrap();
+        }
+        let mut received: std::collections::HashMap<SocketHandle, Vec<u8>> = Default::default();
+        let mut left: usize = sent.iter().map(String::len).sum();
+        let end = Instant::now() + Duration::from_secs(5);
+        while left > 0 {
+            let Ok((handle, bytes)) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) else {
+                break;
+            };
+            left = left.saturating_sub(bytes.len());
+            received.entry(handle).or_default().extend(bytes);
+        }
+        let during = threads();
+        for (handle, _) in &sockets {
+            super::super::remove(*handle);
+        }
+
+        assert!(
+            during.saturating_sub(before) < SOCKETS / 2,
+            "{SOCKETS} active sockets took the process from {before} to {during} threads"
+        );
+        for ((handle, _), text) in sockets.iter().zip(&sent) {
+            assert_eq!(received.get(handle).map(Vec::as_slice), Some(text.as_bytes()), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_active_socket_is_read_while_a_send_on_it_is_parked() {
+        const TEST: &str = "socket::windows::tests::an_active_socket_is_read_while_a_send_on_it_is_parked";
+        if super::super::isolate_socket_test(TEST) {
+            return;
+        }
+        // NERA-843: the readiness thread reads an active socket while a send
+        // on that socket waits there for its peer to read. The peer's bytes
+        // reach the owner while the send waits, and the send is answered
+        // once the peer has read it whole.
+        let (handle, mut peer) = pair();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let deliver = move |_, message: ActiveMessage<'_>| {
+            if let ActiveMessage::Data(bytes) = message {
+                let _ = tx.send(bytes.to_vec());
+            }
+        };
+        set_options(handle, ProcessId::new(69_989), &[ActiveMode::Active.into()], None, &[], deliver).unwrap();
+        let filled = fill(handle);
+        let sender = ProcessId::new(69_990);
+        let rest: Vec<u8> = (0..1 << 20).map(|i| (i % 239) as u8).collect();
+        assert!(send(handle, sender, rest.clone(), None).is_none(), "the send did not park");
+        let text = b"sent while the send waits";
+        peer.write_all(text).unwrap();
+        let mut read = Vec::new();
+        let end = Instant::now() + Duration::from_secs(5);
+        while read.len() < text.len() {
+            let Ok(bytes) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) else {
+                break;
+            };
+            read.extend(bytes);
+        }
+        let waited = answer(sender).is_some();
+        let mut received = vec![0; filled.len() + rest.len()];
+        peer.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        peer.read_exact(&mut received).unwrap();
+        until("the send's answer", || answer(sender).is_some());
+        let answered = answer(sender);
+        assert!(super::super::remove(handle));
+
+        assert_eq!(read, text, "the owner's bytes while the send waited");
+        assert!(!waited, "the send was answered before the peer read");
+        assert!(received[filled.len()..] == rest[..], "the send's bytes");
+        assert!(matches!(answered, Some(IoResult::Ok)), "{answered:?}");
     }
 
     #[test]

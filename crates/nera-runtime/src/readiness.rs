@@ -6,10 +6,11 @@
 //! passes, or when the socket is closed. On Windows, which has no reactor,
 //! TCP accepts, passive receives, sends and connects that cannot finish at
 //! once park here too, and the thread finishes them when their socket is
-//! ready, as the Unix reactor does. The wait protocol, deadlines and
-//! cancellation are shared by every platform; `sys` is the only part that
-//! differs, one level-triggered descriptor poll per OS and the wake channel
-//! that interrupts it.
+//! ready, as the Unix reactor does; it also reads every active TCP socket for
+//! its owner, as the reactor's workers do, so no socket needs a thread of its
+//! own. The wait protocol, deadlines and cancellation are shared by every
+//! platform; `sys` is the only part that differs, one level-triggered
+//! descriptor poll per OS and the wake channel that interrupts it.
 //! Level-triggered, so a socket that is already ready when its wait is
 //! registered (or whose edge arrived between a failed try and the
 //! registration) is seen at once. The wake channel is created at startup and
@@ -30,7 +31,21 @@ use crate::process::{IoResult, ProcessId};
 #[cfg(windows)]
 mod stream;
 #[cfg(windows)]
-pub(crate) use stream::{accept, closed as stream_closed, connect, nudge, receive, send};
+pub(crate) use stream::{accept, closed as stream_closed, connect, nudge, receive, send, watch_active};
+#[cfg(windows)]
+use stream::Actives;
+
+/// Only Windows reads active sockets here; the Unix reactor reads its own.
+#[cfg(not(windows))]
+#[derive(Default)]
+struct Actives(());
+
+#[cfg(not(windows))]
+impl Actives {
+    fn probe(&mut self, _probes: &mut Vec<(Source, Probe)>) {}
+    fn serve(&mut self, _probes: &[(Source, Probe)]) {}
+    fn fail_all(&mut self, _error: &std::io::Error) {}
+}
 
 /// Commands handled per loop turn, so a burst of exits cannot hold back the
 /// readiness and deadline work that follows the drain.
@@ -79,6 +94,9 @@ enum End {
 
 enum Command {
     Wait { source: Source, waiter: Waiter },
+    /// Read an active TCP socket for its owner while it stays active.
+    #[cfg(windows)]
+    Active(stream::Active),
     /// Nothing to apply: the thread drops waiters that were completed or
     /// cancelled elsewhere at the start of every turn, and this starts one.
     Sweep,
@@ -426,11 +444,15 @@ fn serve(source: Source, probe: &Probe, waiters: &mut Vec<Waiter>) {
     }
 }
 
-fn apply(command: Command, watches: &mut HashMap<Source, Vec<Waiter>>) {
+fn apply(command: Command, watches: &mut HashMap<Source, Vec<Waiter>>, actives: &mut Actives) {
     match command {
         Command::Wait { source, waiter } => watches.entry(source).or_default().push(waiter),
+        #[cfg(windows)]
+        Command::Active(active) => actives.insert(active),
         Command::Sweep => {}
     }
+    #[cfg(not(windows))]
+    let _ = actives;
 }
 
 /// Ends every held wait with an error.
@@ -446,15 +468,17 @@ fn fail_all(watches: &mut HashMap<Source, Vec<Waiter>>, held: &AtomicUsize) {
 
 fn run(wake_socket: sys::WakeRx, rx: Receiver<Command>, poll: PollFn, held: Arc<AtomicUsize>, signalled: Arc<Mutex<bool>>) {
     let mut watches: HashMap<Source, Vec<Waiter>> = HashMap::new();
+    let mut actives = Actives::default();
     loop {
         for _ in 0..COMMANDS_PER_TURN {
             match rx.try_recv() {
-                Ok(command) => apply(command, &mut watches),
+                Ok(command) => apply(command, &mut watches, &mut actives),
                 Err(crossbeam_channel::TryRecvError::Empty) => break,
                 // No sender is left to wake or answer: nothing can start a
                 // wait again, so end the ones held and stop.
                 Err(crossbeam_channel::TryRecvError::Disconnected) => {
                     fail_all(&mut watches, &held);
+                    actives.fail_all(&std::io::Error::other("the socket readiness thread stopped"));
                     return;
                 }
             }
@@ -483,6 +507,8 @@ fn run(wake_socket: sys::WakeRx, rx: Receiver<Command>, poll: PollFn, held: Arc<
         }
         watches.retain(|_, waiters| !waiters.is_empty());
         held.store(watches.values().map(Vec::len).sum(), Ordering::Release);
+        let first_active = probes.len();
+        actives.probe(&mut probes);
 
         let timeout = if rx.is_empty() && !probes.iter().any(|(_, p)| p.now) {
             let deadline = watches.values().flatten().filter_map(|w| w.deadline).min()
@@ -496,16 +522,18 @@ fn run(wake_socket: sys::WakeRx, rx: Receiver<Command>, poll: PollFn, held: Arc<
             Some(Duration::ZERO)
         };
         let mut woken = false;
-        if poll(&wake_socket, &mut probes, timeout, &mut woken).is_err() {
+        if let Err(error) = poll(&wake_socket, &mut probes, timeout, &mut woken) {
             // A poll that fails for good cannot report readiness: every wait
-            // is ended with an error instead of parking with no source.
+            // is ended with an error instead of parking with no source, and
+            // every active socket's reads end with it.
             fail_all(&mut watches, &held);
             // A blocked thread must not keep the watched sockets' descriptors.
             drop(probes);
+            actives.fail_all(&error);
             // Nothing can be polled, so block for the next command rather
             // than retry a failing poll in a tight loop.
             match rx.recv() {
-                Ok(command) => apply(command, &mut watches),
+                Ok(command) => apply(command, &mut watches, &mut actives),
                 Err(_) => return,
             }
             continue;
@@ -514,15 +542,19 @@ fn run(wake_socket: sys::WakeRx, rx: Receiver<Command>, poll: PollFn, held: Arc<
             // Every notification means the same thing, so a bounded drain
             // loses nothing: the next poll sees the wake channel again if
             // bytes remain.
-            if wake_socket.drain(DRAIN_PER_TURN).is_err() {
+            if let Err(error) = wake_socket.drain(DRAIN_PER_TURN) {
                 // The wake channel is gone, so no later poll can be
-                // interrupted: end every wait and answer later ones the same
-                // way instead of parking them.
+                // interrupted: end every wait and active read, and answer
+                // later ones the same way instead of parking them.
                 drop(probes);
                 fail_all(&mut watches, &held);
+                actives.fail_all(&error);
                 while let Ok(command) = rx.recv() {
-                    if let Command::Wait { source, waiter } = command {
-                        end(source, waiter, End::Error);
+                    match command {
+                        Command::Wait { source, waiter } => end(source, waiter, End::Error),
+                        #[cfg(windows)]
+                        Command::Active(active) => active.fail(&error),
+                        Command::Sweep => {}
                     }
                 }
                 return;
@@ -543,10 +575,11 @@ fn run(wake_socket: sys::WakeRx, rx: Receiver<Command>, poll: PollFn, held: Arc<
                 end(*source, w, End::Timeout);
             }
         }
-        for (source, probe) in &probes {
+        for (source, probe) in &probes[..first_active] {
             let Some(waiters) = watches.get_mut(source) else { continue };
             serve(*source, probe, waiters);
         }
+        actives.serve(&probes[first_active..]);
         watches.retain(|_, waiters| !waiters.is_empty());
         held.store(watches.values().map(Vec::len).sum(), Ordering::Release);
     }

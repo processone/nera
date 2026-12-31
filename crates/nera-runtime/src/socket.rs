@@ -141,8 +141,11 @@ pub struct SocketOpts {
     pub line_buffer: Vec<u8>,
     /// Retained read prefixes are shared across option snapshots, not copied with them.
     pub recv_buffer: Arc<Mutex<VecDeque<u8>>>,
+    /// The readiness thread reads this active socket for its owner. Set when
+    /// `setopts` hands the socket to the thread, and cleared, under this lock,
+    /// when the thread lets it go.
     #[cfg(windows)]
-    windows_active_reader: bool,
+    windows_watched: bool,
     #[cfg(windows)]
     windows_closed: bool,
     /// The read side was shut down here. Winsock then fails reads with
@@ -169,7 +172,7 @@ impl Default for SocketOpts {
             line_buffer: Vec::new(),
             recv_buffer: Arc::default(),
             #[cfg(windows)]
-            windows_active_reader: false,
+            windows_watched: false,
             #[cfg(windows)]
             windows_closed: false,
             #[cfg(windows)]
@@ -203,8 +206,6 @@ pub struct SocketEntry {
     /// another's.
     #[cfg(windows)]
     windows_sends: std::sync::atomic::AtomicUsize,
-    #[cfg(windows)]
-    windows_active_ready: parking_lot::Condvar,
     /// Orders every change of the active mode with every active read on one
     /// socket: a count moves only between whole reads, so a read never works
     /// from credits another process has since taken or added. Held across a
@@ -268,8 +269,6 @@ impl SocketEntry {
             windows_write: Mutex::new(()),
             #[cfg(windows)]
             windows_sends: std::sync::atomic::AtomicUsize::new(0),
-            #[cfg(windows)]
-            windows_active_ready: parking_lot::Condvar::new(),
             #[cfg(mio_supported)]
             active_gate: Mutex::new(()),
             queued: Arc::new(Mutex::new(Vec::new())),
