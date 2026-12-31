@@ -2071,27 +2071,33 @@ mod tests {
     }
 
     // Goal (review of the parked-send change): a reset a send consumed is the
-    // answer of the next real receive after a short read, and of the reactor's
-    // own read, not an end of stream; each takes it once.
+    // answer of the next real receive after a short read, of the reactor's own
+    // read, and of a line or exact read, each taking it once. As a kernel
+    // reset does, it leaves the socket open: the end of the stream follows on
+    // the receive after it and closes the socket then.
     #[test]
     fn a_consumed_reset_is_the_answer_of_the_next_inline_and_reactor_reads() {
         for path in [ReadPath::Inline, ReadPath::Resumed] {
-            let Some((socket, mut peer)) = pair("socket::passive_read::tests::a_consumed_reset_is_the_answer_of_the_next_inline_and_reactor_reads") else {
-                return;
-            };
-            let entry = entry(socket);
-            peer.write_all(b"ab").unwrap();
-            drop(peer);
-            settle();
-            entry.reset_written(true);
-            let mut buf = Vec::new();
-            let first = crate::socket::try_receive(socket, ReceiveKind::Available, &mut buf, None, false, path);
-            assert!(matches!(first, Some(IoResult::OkBytes(ref bytes)) if bytes == b"ab"), "the queued bytes come first");
-            let reset = crate::socket::try_receive(socket, ReceiveKind::Available, &mut buf, None, false, path);
-            assert!(matches!(reset, Some(IoResult::Err(ref e)) if e.kind() == std::io::ErrorKind::ConnectionReset));
-            let end = crate::socket::try_receive(socket, ReceiveKind::Available, &mut buf, None, false, path);
-            assert!(matches!(end, Some(IoResult::Closed)), "the reset is answered once");
-            crate::socket::remove(socket);
+            for (kind, queued) in [(ReceiveKind::Available, &b"ab"[..]), (ReceiveKind::Exact(2), b"ab"), (ReceiveKind::Line, b"ab\n")] {
+                let Some((socket, mut peer)) = pair("socket::passive_read::tests::a_consumed_reset_is_the_answer_of_the_next_inline_and_reactor_reads") else {
+                    return;
+                };
+                let entry = entry(socket);
+                peer.write_all(queued).unwrap();
+                drop(peer);
+                settle();
+                entry.reset_written(true);
+                let mut buf = Vec::new();
+                let first = crate::socket::try_receive(socket, kind, &mut buf, None, false, path);
+                assert!(matches!(first, Some(IoResult::OkBytes(ref bytes)) if bytes == queued), "the queued bytes come first");
+                let reset = crate::socket::try_receive(socket, kind, &mut buf, None, false, path);
+                assert!(matches!(reset, Some(IoResult::Err(ref e)) if e.kind() == std::io::ErrorKind::ConnectionReset));
+                assert!(crate::socket::get_entry(socket).is_some(), "the reset leaves the socket open");
+                let end = crate::socket::try_receive(socket, kind, &mut buf, None, false, path);
+                assert!(matches!(end, Some(IoResult::Closed) | Some(IoResult::Err(_))), "the end of the stream follows");
+                assert!(crate::socket::get_entry(socket).is_none(), "and closes the socket");
+                crate::socket::remove(socket);
+            }
         }
     }
 

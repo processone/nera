@@ -2,15 +2,15 @@
 //! registration, in the order they parked, and the receive that waits beside
 //! a parked send.
 //!
-//! A queued send never registers with the poll. The first takes the
-//! registration when the operation holding it leaves, so the peer gets each
-//! send whole and in turn. Queued sends are indexed by token, by process and
-//! by deadline, so a send that leaves before its turn (a deadline, an exit)
-//! is taken out directly rather than found by a scan of every wait, so a
-//! burst of them on one stalled socket does work in proportion to the burst
-//! only. A receive beside the holding send keeps
-//! its wait, as on OTP: the registration listens for reads as well, and the
-//! receive takes it once no send is left.
+//! A queued send never registers with the poll. The first is served under the
+//! descriptor's registration when the operation holding it leaves, so the
+//! peer gets each send in the order they parked. Queued sends are indexed by
+//! token, by process and by deadline, so a send that leaves before its turn (a
+//! deadline, an exit) is found and removed through the index rather than by
+//! scanning the queue. An exit still scans the reactor's other pending waits
+//! and active readers once. A receive beside the holding send keeps its wait,
+//! as on OTP: the registration listens for reads as well, and the receive
+//! becomes the holder once no send is left.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Instant;
@@ -100,6 +100,9 @@ impl SendsBehind {
 
     /// The socket closed; its close answers every send still queued.
     pub(super) fn take_handle(&mut self, handle: SocketHandle) -> Vec<PendingOp> {
+        // The receive beside them is answered with the rest of the socket's
+        // waits; its place goes with the sends so closes leave no entry.
+        self.beside.remove(&handle);
         let tokens: Vec<Token> = self.queues.get(&handle).into_iter().flat_map(BTreeMap::values).copied().collect();
         tokens.into_iter().filter_map(|token| self.remove(token)).collect()
     }

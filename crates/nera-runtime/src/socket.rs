@@ -788,13 +788,6 @@ pub(crate) fn pending_peer_reset(entry: &SocketEntry) -> Option<io::Error> {
     }
 }
 
-/// Takes the reset a send consumed for the socket's next end of stream, if
-/// the socket is still open.
-#[cfg(mio_supported)]
-pub(crate) fn take_consumed_reset(handle: SocketHandle) -> bool {
-    get_entry(handle).is_some_and(|entry| entry.take_reset())
-}
-
 /// Whether `result` is the end of stream a send's consumed reset left behind
 /// (see `reset_state`), taking the flag once. An exact receive reports its end
 /// of stream as `UnexpectedEof`; any other error is its own answer.
@@ -1373,6 +1366,13 @@ fn recv_entry(
     };
     #[cfg(windows)]
     let read = windows::read_now(stream, dest);
+    // The end of the stream a send's write consumed a reset for is that reset,
+    // decided on this held entry before any close, so the receive answers it as
+    // the kernel's own read would, and the next one finds the closed end.
+    #[cfg(mio_supported)]
+    if matches!(read, Ok(0)) && entry.take_reset() {
+        return Err(io::ErrorKind::ConnectionReset.into());
+    }
     if let Ok(n) = read {
         entry.stats.received(n);
     }
