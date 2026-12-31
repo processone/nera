@@ -1,7 +1,7 @@
 use super::{intern, Rewrite};
 use crate::ast::{
-    AtomId, BinSegment, BinSegmentType, CallTarget, CaseClause, Expr, FunctionClause,
-    OperationSpan, Pattern, RecordFieldAssign,
+    AtomId, BinSegment, BinSegmentType, CallTarget, CaseClause, Expr, FunctionClause, Guard,
+    IfClause, OperationSpan, Pattern, RecordFieldAssign,
 };
 use crate::span::Span;
 use string_interner::DefaultStringInterner;
@@ -55,6 +55,54 @@ fn application(callee: Term, args: Vec<Term>) -> Term {
         tuple(vec![atom("application"), callee, list(args)]),
     )
 }
+fn remote_call(module: &str, name: &str, args: Vec<Term>) -> Term {
+    let target = tree(
+        "module_qualifier",
+        tuple(vec![
+            atom("module_qualifier"),
+            syntax_atom(module),
+            syntax_atom(name),
+        ]),
+    );
+    application(target, args)
+}
+
+fn result_term(index: usize, kind: &str) -> Term {
+    let value = variable(&format!("__V{index}"));
+    match kind {
+        "string" => value,
+        "boolean" => remote_call("ejabberd_sql", "to_bool", vec![value]),
+        "timestamp" => remote_call(
+            "ejabberd_sql",
+            "to_timestamp",
+            vec![value, variable("__DbType")],
+        ),
+        "integer" => {
+            let is_binary = application(syntax_atom("is_binary"), vec![value.clone()]);
+            let converted = application(syntax_atom("binary_to_integer"), vec![value.clone()]);
+            let clause = |guard, body| {
+                tree(
+                    "clause",
+                    tuple(vec![
+                        atom("clause"),
+                        list(vec![]),
+                        tree("conjunction", list(vec![guard])),
+                        list(vec![body]),
+                    ]),
+                )
+            };
+            tree(
+                "if_expr",
+                list(vec![
+                    clause(is_binary, converted),
+                    clause(syntax_atom("true"), value),
+                ]),
+            )
+        }
+        _ => unreachable!(),
+    }
+}
+
 fn escape_call(kind: &str, name: &str) -> Term {
     let access = tree(
         "record_access",
@@ -165,8 +213,9 @@ impl Query {
                 i += 1;
                 let kind = match chars.get(i)? {
                     's' => "string",
-                    'd' if input => "integer",
-                    'b' if input => "boolean",
+                    'd' => "integer",
+                    'b' => "boolean",
+                    't' if !input => "timestamp",
                     'H' if input => "host",
                     _ => return None,
                 };
@@ -219,6 +268,12 @@ impl Query {
         let vars: Vec<_> = (0..self.results.len())
             .map(|index| variable(&format!("__V{index}")))
             .collect();
+        let results = self
+            .results
+            .iter()
+            .enumerate()
+            .map(|(index, kind)| result_term(index, kind))
+            .collect();
         let host = match &self.host {
             Some(name) => tuple(vec![atom("true"), string(name)]),
             None => atom("false"),
@@ -230,7 +285,7 @@ impl Query {
             list(params),
             integer(self.parameters.len()),
             list(args),
-            list(vars.clone()),
+            list(results),
             list(vars),
             integer(self.results.len()),
             host,
@@ -381,6 +436,61 @@ impl Sql<'_> {
         }
     }
 
+    fn result(&mut self, index: usize, kind: &str, span: Span) -> Expr {
+        let value = self.var(&format!("__V{index}"), span);
+        match kind {
+            "string" => value,
+            "boolean" | "timestamp" => {
+                let module = self.atom("ejabberd_sql", span);
+                let function = self.atom(
+                    if kind == "boolean" {
+                        "to_bool"
+                    } else {
+                        "to_timestamp"
+                    },
+                    span,
+                );
+                let mut args = vec![value];
+                if kind == "timestamp" {
+                    args.push(self.var("__DbType", span));
+                }
+                Expr::Call(
+                    CallTarget::Remote(Box::new(module), Box::new(function)),
+                    args,
+                    span,
+                )
+            }
+            "integer" => {
+                let predicate = intern(self.atoms, "is_binary");
+                let convert = intern(self.atoms, "binary_to_integer");
+                let is_binary = Expr::Call(
+                    CallTarget::Local(predicate, span),
+                    vec![value.clone()],
+                    span,
+                );
+                let converted =
+                    Expr::Call(CallTarget::Local(convert, span), vec![value.clone()], span);
+                let yes = self.atom("true", span);
+                Expr::If(
+                    vec![
+                        IfClause {
+                            guard: Guard::Test(Box::new(is_binary)),
+                            body: vec![converted],
+                            span,
+                        },
+                        IfClause {
+                            guard: Guard::Test(Box::new(yes)),
+                            body: vec![value],
+                            span,
+                        },
+                    ],
+                    span,
+                )
+            }
+            _ => unreachable!(),
+        }
+    }
+
     fn query(&mut self, query: &Query, hash: u32, span: Span) -> Expr {
         let mut args = Vec::new();
         for (name, kind) in &query.parameters {
@@ -429,8 +539,11 @@ impl Sql<'_> {
         let params = self.pattern_list(params, span);
         let query_fn = self.function(vec![params], query_body, span);
 
-        let result_vars: Vec<_> = (0..query.results.len())
-            .map(|i| self.var(&format!("__V{i}"), span))
+        let result_vars: Vec<_> = query
+            .results
+            .iter()
+            .enumerate()
+            .map(|(i, kind)| self.result(i, kind, span))
             .collect();
         let result = Expr::Tuple(result_vars, span);
         let result_patterns = (0..query.results.len())

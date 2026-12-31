@@ -71,3 +71,174 @@ fn roster_sql_marker_matches_otp_29_query_records() {
         );
     }
 }
+
+#[test]
+fn roster_boolean_result_matches_otp_29_query_record() {
+    use nera_syntax::ast::CallTarget;
+    let source = concat!(
+        "-module(sql_typed_roster_probe).\n",
+        "-compile({parse_transform, ejabberd_sql_pt}).\n",
+        "-define(SQL(S), sql__mark_(S)).\n",
+        "-export([query/2]).\n",
+        "query(LUser, LServer) -> ?SQL(\"select @(username)s, @(jid)s, @(nick)s, @(subscription)s, @(approved)b, @(ask)s, @(askmessage)s, @(server)s, @(subscribe)s, @(type)s from rosterusers where username=%(LUser)s and %(LServer)H\").\n",
+    );
+    let mut preproc = Preprocessor::new(source, Path::new("sql_typed_roster_probe.erl"));
+    let tokens = preproc.process(Lexer::lex_all(source).unwrap()).unwrap();
+    let combined = preproc.take_combined_source();
+    let mut parser = Parser::with_preprocessed(&combined, tokens, Default::default());
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    let Expr::Case(_, clauses, _) = &module.functions[0].clauses[0].body[0] else {
+        panic!("expected a schema check")
+    };
+    for (clause, hash) in clauses.iter().zip(["Q29244623", "Q20543764"]) {
+        let Expr::RecordCreate { fields, .. } = &clause.body[0] else {
+            panic!("expected a query record")
+        };
+        let field = |name| {
+            &fields
+                .iter()
+                .find(|field| field.field_name.and_then(|id| parser.resolve(id)) == Some(name))
+                .unwrap()
+                .value
+        };
+        let Expr::Binary(segments, _) = field("hash") else {
+            panic!("expected a binary hash")
+        };
+        assert!(
+            matches!(&segments[..], [segment] if matches!(&segment.value, Expr::String(value, _) if value == hash))
+        );
+        let Expr::Fun(None, formatter, _) = field("format_res") else {
+            panic!("expected a result formatter")
+        };
+        let Expr::Tuple(values, _) = &formatter[0].body[0] else {
+            panic!("expected result tuple")
+        };
+        assert_eq!(values.len(), 10);
+        let Expr::Call(CallTarget::Remote(module, function), args, _) = &values[4] else {
+            panic!("expected boolean conversion")
+        };
+        assert!(
+            matches!(&**module, Expr::Atom(name, _) if parser.resolve(*name) == Some("ejabberd_sql"))
+        );
+        assert!(
+            matches!(&**function, Expr::Atom(name, _) if parser.resolve(*name) == Some("to_bool"))
+        );
+        assert!(
+            matches!(&args[..], [Expr::Variable(name, _)] if parser.resolve(*name) == Some("__V4"))
+        );
+    }
+}
+
+#[test]
+fn last_activity_integer_result_matches_otp_29_query_record() {
+    let source = concat!(
+        "-module(sql_last_probe).\n",
+        "-compile({parse_transform, ejabberd_sql_pt}).\n",
+        "-define(SQL(S), sql__mark_(S)).\n",
+        "-export([query/2]).\n",
+        "query(LUser, LServer) -> ?SQL(\"select @(seconds)d, @(state)s from last where username=%(LUser)s and %(LServer)H\").\n",
+    );
+    let mut preproc = Preprocessor::new(source, Path::new("sql_last_probe.erl"));
+    let tokens = preproc.process(Lexer::lex_all(source).unwrap()).unwrap();
+    let combined = preproc.take_combined_source();
+    let mut parser = Parser::with_preprocessed(&combined, tokens, Default::default());
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    let Expr::Case(_, clauses, _) = &module.functions[0].clauses[0].body[0] else {
+        panic!("expected a schema check")
+    };
+    for (clause, hash) in clauses.iter().zip(["Q48810930", "Q102782797"]) {
+        let Expr::RecordCreate { fields, .. } = &clause.body[0] else {
+            panic!("expected a query record")
+        };
+        let field = |name| {
+            &fields
+                .iter()
+                .find(|field| field.field_name.and_then(|id| parser.resolve(id)) == Some(name))
+                .unwrap()
+                .value
+        };
+        let Expr::Binary(segments, _) = field("hash") else {
+            panic!("expected a binary hash")
+        };
+        assert!(
+            matches!(&segments[..], [segment] if matches!(&segment.value, Expr::String(value, _) if value == hash))
+        );
+        let Expr::Fun(None, formatter, _) = field("format_res") else {
+            panic!("expected a result formatter")
+        };
+        let Expr::Tuple(values, _) = &formatter[0].body[0] else {
+            panic!("expected result tuple")
+        };
+        assert!(
+            matches!(&values[..], [Expr::If(clauses, _), Expr::Variable(_, _)] if clauses.len() == 2)
+        );
+    }
+}
+
+#[test]
+fn fast_auth_timestamp_results_match_otp_29_query_record() {
+    use nera_syntax::ast::CallTarget;
+    let source = concat!(
+        "-module(sql_fast_auth_probe).\n",
+        "-compile({parse_transform, ejabberd_sql_pt}).\n",
+        "-define(SQL(S), sql__mark_(S)).\n",
+        "-export([query/3]).\n",
+        "query(LUser, UAs, LServer) -> ?SQL(\"select @(type)s, @(token)s, @(created_at)t, @(expires)t from auth_fast_tokens where username=%(LUser)s and ua=%(UAs)s and %(LServer)H\").\n",
+    );
+    let mut preproc = Preprocessor::new(source, Path::new("sql_fast_auth_probe.erl"));
+    let tokens = preproc.process(Lexer::lex_all(source).unwrap()).unwrap();
+    let combined = preproc.take_combined_source();
+    let mut parser = Parser::with_preprocessed(&combined, tokens, Default::default());
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    let Expr::Case(_, clauses, _) = &module.functions[0].clauses[0].body[0] else {
+        panic!("expected a schema check")
+    };
+    for (clause, hash) in clauses.iter().zip(["Q65378693", "Q122927802"]) {
+        let Expr::RecordCreate { fields, .. } = &clause.body[0] else {
+            panic!("expected a query record")
+        };
+        let field = |name| {
+            &fields
+                .iter()
+                .find(|field| field.field_name.and_then(|id| parser.resolve(id)) == Some(name))
+                .unwrap()
+                .value
+        };
+        let Expr::Binary(segments, _) = field("hash") else {
+            panic!("expected a binary hash")
+        };
+        assert!(
+            matches!(&segments[..], [segment] if matches!(&segment.value, Expr::String(value, _) if value == hash))
+        );
+        let Expr::Fun(None, formatter, _) = field("format_res") else {
+            panic!("expected a result formatter")
+        };
+        let Expr::Tuple(values, _) = &formatter[0].body[0] else {
+            panic!("expected result tuple")
+        };
+        assert_eq!(values.len(), 4);
+        for (index, value) in values.iter().enumerate().skip(2) {
+            let Expr::Call(CallTarget::Remote(module, function), args, _) = value else {
+                panic!("expected timestamp conversion")
+            };
+            assert!(
+                matches!(&**module, Expr::Atom(name, _) if parser.resolve(*name) == Some("ejabberd_sql"))
+            );
+            assert!(
+                matches!(&**function, Expr::Atom(name, _) if parser.resolve(*name) == Some("to_timestamp"))
+            );
+            assert!(
+                matches!(&args[..], [Expr::Variable(name, _), Expr::Variable(db, _)] if parser.resolve(*name) == Some(&format!("__V{index}")) && parser.resolve(*db) == Some("__DbType"))
+            );
+        }
+    }
+}
