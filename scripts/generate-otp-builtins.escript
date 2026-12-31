@@ -14,9 +14,19 @@ main(_) ->
     io:format("    lists:member({Function, Arity}, functions(Module)).\n\n"),
     lists:foreach(fun(Module) ->
         Entries = [{F, A} || {M, F, A} <- Builtins, M =:= Module],
-        io:format("functions(~0tp) -> ~0tp;\n", [Module, Entries])
+        %% Lowering nested list literals must fit on an LSP worker's stack.
+        case length(Entries) =< 32 of
+            true -> io:format("functions(~0tp) -> ~0tp;\n", [Module, Entries]);
+            false -> io:format("functions(~0tp) -> lists:append(~0tp);\n", [Module, chunks(Entries)])
+        end
     end, lists:usort([M || {M, _, _} <- Builtins])),
     io:format("functions(_) -> [].\n").
+
+chunks([]) -> [];
+chunks(Entries) when length(Entries) =< 32 -> [Entries];
+chunks(Entries) ->
+    {Head, Tail} = lists:split(32, Entries),
+    [Head | chunks(Tail)].
 
 exports(Module) ->
     case code:which(Module) of
