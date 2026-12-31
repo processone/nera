@@ -1290,6 +1290,7 @@ version = "0.1.2"
 dependencies = [
  "codespan-reporting",
  "logos",
+ "nera-runtime",
  "num-bigint",
  "string-interner",
  "tempfile",

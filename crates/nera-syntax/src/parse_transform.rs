@@ -5,6 +5,7 @@
 //! lowering. Transforms that only add exports act inside the parser instead.
 
 mod fxml;
+mod sql;
 
 use std::collections::HashSet;
 
@@ -40,6 +41,11 @@ pub(crate) fn apply(
             Some("fxml_gen_pt") => {
                 let marker = intern(interner, "ast__mark_");
                 walk_module(&mut fxml::Fxml { atoms: interner, source, location, marker }, module);
+            }
+            Some("ejabberd_sql_pt") => {
+                let marker = intern(interner, "sql__mark_");
+                let name = module.name;
+                walk_module(&mut sql::Sql { atoms: interner, location, marker, module: name }, module);
             }
             Some("vararg") => {
                 let mut rewrite = Vararg {
