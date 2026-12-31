@@ -59,6 +59,9 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   a server's thread count no longer grows with its active connections. A
   Winsock connection timeout on an active socket now ends its reads with
   `{tcp_error, Socket, Reason}` instead of being taken for no data.
+- On native Windows, `gen_tcp:recv/2,3` on a closed socket, such as an active
+  socket the peer's end closed under `exit_on_close`, returns
+  `{error, closed}`, as on Unix and in OTP, instead of `{error, enoent}`.
 - A connection accepted just as the process waiting in `gen_tcp:accept/1`
   exits is closed instead of being left open with no owner.
 - Idle jemalloc arenas advance their normal decay without new allocations, using
