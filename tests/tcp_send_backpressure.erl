@@ -1,6 +1,12 @@
 %% EXPECT: tcp_send_backpressure_ok
 %% NERA-622: a send that parks before the peer reads must resume without
 %% dropping or duplicating bytes and leave the socket usable.
+%% The export goes out in two sends, its records and then its trailer, because
+%% which send waits depends on the system. Linux and macOS take only what fits
+%% in the socket's buffers, so the records' send waits for the rest. Windows
+%% takes a whole send while the socket's send buffer has room, however large,
+%% so the records go out at once and the trailer, sent while that buffer is
+%% full, is the send that waits.
 -module(tcp_send_backpressure).
 -export([test/0]).
 
@@ -15,10 +21,14 @@ test() ->
         Part1 = binary:copy(<<"field=account&state=enabled\r\n">>, 200000),
         Part2 = binary:copy(<<"field=session&state=expired\r\n">>, 200000),
         Part3 = binary:copy(<<"field=receipt&state=pending\r\n">>, 200000),
-        Payload = <<Part1/binary, Part2/binary, Part3/binary, "end of export\r\n">>,
+        Records = <<Part1/binary, Part2/binary, Part3/binary>>,
+        Trailer = <<"end of export\r\n">>,
+        Payload = <<Records/binary, Trailer/binary>>,
         Parent = self(),
         {Writer, Ref} = spawn_monitor(fun() ->
-            Parent ! {sent, self(), gen_tcp:send(Socket, Payload)}
+            First = gen_tcp:send(Socket, Records),
+            Second = gen_tcp:send(Socket, Trailer),
+            Parent ! {sent, self(), {First, Second}}
         end),
         ok = await_parked(Writer, erlang:monotonic_time(millisecond) + 3000),
         %% Read only the first record; withhold the rest until the writer is
@@ -29,8 +39,8 @@ test() ->
         {ok, Tail} = gen_tcp:recv(Peer, byte_size(Payload) - byte_size(Prefix), 10000),
         Payload = <<Prefix/binary, Tail/binary>>,
         receive
-            {sent, Writer, ok} -> ok;
-            {sent, Writer, Result} -> erlang:error({send_result, Result})
+            {sent, Writer, {ok, ok}} -> ok;
+            {sent, Writer, Results} -> erlang:error({send_results, Results})
         after 2000 -> erlang:error(send_did_not_finish)
         end,
         receive
