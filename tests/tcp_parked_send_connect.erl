@@ -115,7 +115,9 @@ waiting_connects(EchoPort) ->
             end
         end,
         Connects),
-    lists:foreach(fun gen_tcp:close/1, Held).
+    %% A direct call: Nera's apply does not reach gen_tcp:close/1 yet, so
+    %% fun gen_tcp:close/1 raises undef (NERA-887).
+    lists:foreach(fun (Socket) -> ok = gen_tcp:close(Socket) end, Held).
 
 %% {Addresses, Port, Timeout, Expected, Held}: where a connect waits on this
 %% system, what it answers and the sockets that keep it waiting.
