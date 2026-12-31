@@ -2094,11 +2094,11 @@ mod tests {
         assert!(matches!(reactor.pending.get(&first), Some(PendingOp::Accept { pid, .. }) if *pid == ProcessId::new(41)),
             "a second accept must not discard the first suspended process");
 
-        let _client1 = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let _client1 = resetting_peer(port);
         drive_until(&mut reactor, |r| !matches!(r.pending.get(&first), Some(PendingOp::Accept { pid, .. }) if *pid == ProcessId::new(41)));
         assert!(matches!(reactor.pending.get(&first), Some(PendingOp::Accept { pid, .. }) if *pid == ProcessId::new(42)),
             "accepting one connection must leave the next waiter registered");
-        let _client2 = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let _client2 = resetting_peer(port);
         drive_until(&mut reactor, |r| r.pending.is_empty());
         assert!(!reactor.handle_to_token.contains_key(&listener));
         assert_eq!(PENDING_COUNT.load(Ordering::Relaxed), 0);
@@ -2114,8 +2114,9 @@ mod tests {
                 continue;
             }
             assert_eq!(reactor.pending.get(&token).map(PendingOp::pid), Some(pid));
-            let _client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let client = resetting_peer(port);
             drive_until(&mut reactor, |r| r.pending.get(&token).is_none_or(|op| op.pid() != pid));
+            drop(client);
             crate::socket::remove_all_for_pid(pid);
         }
         assert!(reactor.pending.is_empty());
@@ -2125,7 +2126,7 @@ mod tests {
         // Cancelling a head must also serve a connection already ready for
         // the next waiter, without needing a new edge on the listener.
         enqueue_acceptors(&mut reactor, listener, &[crate::process::ProcessId::new(51), crate::process::ProcessId::new(52)]);
-        let _client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let _client = resetting_peer(port);
         reactor.cancel_for_pid(crate::process::ProcessId::new(51));
         drive_until(&mut reactor, |r| r.pending.is_empty());
         assert!(reactor.accept_waiters.is_empty());
@@ -2235,6 +2236,17 @@ mod tests {
             reactor.register_pending(token, PendingOp::Accept { pid, listener_handle: listener });
         }
         first
+    }
+
+    /// A loopback client whose drop resets the connection, so neither end
+    /// waits in TIME_WAIT (30 s on macOS). Closed gracefully, the 2,048 peers
+    /// of `concurrent_accepts_preserve_waiters` left about 4,000 such sockets
+    /// per run, so a few runs in a row used up macOS's 16,384 ephemeral ports
+    /// and every local connect failed with EADDRNOTAVAIL until they expired.
+    fn resetting_peer(port: u16) -> std::net::TcpStream {
+        let stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        socket2::SockRef::from(&stream).set_linger(Some(std::time::Duration::ZERO)).unwrap();
+        stream
     }
 
     fn drive_until(reactor: &mut IoReactor, done: impl Fn(&IoReactor) -> bool) {
