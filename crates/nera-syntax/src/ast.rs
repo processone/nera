@@ -215,7 +215,7 @@ pub enum Expr {
     Receive(Vec<CaseClause>, Option<AfterClause>, Span),
     Call(CallTarget, Vec<Expr>, Span),
     /// A remote qualifier without a call, retained for parse transforms.
-    Remote(Box<Expr>, Box<Expr>, Span),
+    Remote(Box<Expr>, Box<Expr>, OperationSpan),
     Send(Box<Expr>, Box<Expr>, OperationSpan),
     Block(Vec<Expr>, Span),
     /// A binary expression, e.g. `<<1, 2, X:16>>`.
@@ -300,7 +300,8 @@ impl Expr {
             | Expr::Match(_, _, s)
             | Expr::Send(_, _, s)
             | Expr::MapUpdate(_, _, s)
-            | Expr::Binary(_, s) => s.expression,
+            | Expr::Binary(_, s)
+            | Expr::Remote(_, _, s) => s.expression,
             Expr::Integer(_, s)
             | Expr::BigInteger(_, s)
             | Expr::Float(_, s)
@@ -314,7 +315,6 @@ impl Expr {
             | Expr::If(_, s)
             | Expr::Receive(_, _, s)
             | Expr::Call(_, _, s)
-            | Expr::Remote(_, _, s)
             | Expr::Block(_, s)
             | Expr::Map(_, s)
             | Expr::ListComp(_, _, s)

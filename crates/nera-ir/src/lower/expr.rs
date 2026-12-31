@@ -55,7 +55,7 @@ impl IrBuilder {
             ast::Expr::Atom(id, _) => Ok(self.emit_const(Literal::Atom(*id))),
 
             ast::Expr::Remote(_, _, span) => Err(LowerError::Unsupported(
-                "bare remote expression outside a parse transform".into(), Some(*span),
+                "bare remote expression outside a parse transform".into(), Some(span.expression),
             )),
 
             ast::Expr::Nil(_) => Ok(self.emit_const(Literal::Nil)),

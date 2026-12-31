@@ -59,6 +59,7 @@ impl AnnotationWalk {
 pub struct Parser<'src> {
     source: &'src str,
     expansions: Option<std::borrow::Cow<'src, crate::preproc::ExpansionSpans>>,
+    segments: Vec<crate::preproc::FileSegment>,
     tokens: Vec<(Token, Span)>,
     stacktrace_sites: Vec<(usize, Span)>,
     type_declaration_tokens: Vec<(std::ops::Range<usize>, bool)>,
@@ -91,6 +92,7 @@ impl<'src> Parser<'src> {
         Self {
             source,
             expansions: None,
+            segments: Vec::new(),
             tokens,
             stacktrace_sites: Vec::new(),
             annotation_walk: None,
@@ -119,6 +121,7 @@ impl<'src> Parser<'src> {
         Self {
             source,
             expansions: None,
+            segments: Vec::new(),
             tokens,
             stacktrace_sites: Vec::new(),
             annotation_walk: None,
@@ -143,6 +146,7 @@ impl<'src> Parser<'src> {
         Self {
             source,
             expansions: None,
+            segments: Vec::new(),
             tokens,
             stacktrace_sites: Vec::new(),
             annotation_walk: None,
@@ -166,6 +170,7 @@ impl<'src> Parser<'src> {
         let mut parser = Self::with_tokens(combined_source, processed.tokens, interner);
         parser.expansions = Some(std::borrow::Cow::Owned(processed.expansions));
         parser.stacktrace_sites = processed.stacktrace_sites;
+        parser.segments = processed.segments;
         parser
     }
 
@@ -384,7 +389,8 @@ impl<'src> Parser<'src> {
     pub fn apply_parse_transforms(&mut self, module: &mut Module, is_auto_import: &dyn Fn(&str, u32) -> bool) {
         let (source, tokens, expansions) = (self.source, &self.tokens, self.expansions.as_deref());
         let written = |name: Span| written_call(source, expansions, tokens, name);
-        crate::parse_transform::apply(module, &mut self.interner, &written, is_auto_import, false);
+        let location = |span| transform_location(source, &self.segments, expansions, span);
+        crate::parse_transform::apply(module, &mut self.interner, &written, &location, is_auto_import, false);
     }
 
     /// Transform a native compilation unit containing PropEr's type server.
@@ -396,7 +402,8 @@ impl<'src> Parser<'src> {
     ) -> Expr {
         let (source, tokens, expansions) = (self.source, &self.tokens, self.expansions.as_deref());
         let written = |name| written_call(source, expansions, tokens, name);
-        crate::parse_transform::apply(module, &mut self.interner, &written, is_auto_import, true);
+        let location = |span| transform_location(source, &self.segments, expansions, span);
+        crate::parse_transform::apply(module, &mut self.interner, &written, &location, is_auto_import, true);
 
         let spelling = |span: Span| {
             let span = expansions.and_then(|m| m.spelling(span)).unwrap_or(span);
@@ -1533,7 +1540,8 @@ impl<'src> Parser<'src> {
         if self.check(&Token::Colon)
             && self.tokens.get(self.pos + 1).map(|t| &t.0) != Some(&Token::Colon)
         {
-            self.prepend_annotation(self.stacktrace_span(self.pos));
+            let anchor = self.stacktrace_span(self.pos);
+            self.prepend_annotation(anchor);
             self.advance();
             let function = self.parse_remote_function()?;
             if self.check(&Token::LParen) {
@@ -1549,7 +1557,7 @@ impl<'src> Parser<'src> {
                 );
             } else {
                 let span = expr_span(&expr).merge(expr_span(&function));
-                expr = Expr::Remote(Box::new(expr), Box::new(function), span);
+                expr = Expr::Remote(Box::new(expr), Box::new(function), OperationSpan { expression: span, anchor });
             }
         }
 
@@ -4089,6 +4097,22 @@ impl<'src> Parser<'src> {
 // ---------------------------------------------------------------------------
 // AST construction and span helpers
 // ---------------------------------------------------------------------------
+
+fn transform_location(
+    source: &str,
+    segments: &[crate::preproc::FileSegment],
+    expansions: Option<&crate::preproc::ExpansionSpans>,
+    span: Span,
+) -> (usize, usize) {
+    let span = expansions.map_or(span, |map| map.origin(span));
+    let offset = span.start.min(source.len());
+    let start = segments.iter().find(|segment| segment.start <= offset && offset < segment.end)
+        .map_or(0, |segment| segment.start);
+    let prefix = &source[start..offset];
+    let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
+    let column = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+    (line, column)
+}
 
 // Keep numeric unary plus usable wherever a literal is required, while
 // retaining the checked operation for every dynamic or nonnumeric operand.

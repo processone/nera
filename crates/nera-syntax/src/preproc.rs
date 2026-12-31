@@ -53,6 +53,7 @@ pub struct PreprocessedTokens {
     pub(crate) tokens: Vec<(Token, Span)>,
     pub(crate) expansions: ExpansionSpans,
     pub(crate) stacktrace_sites: Vec<(usize, Span)>,
+    pub(crate) segments: Vec<FileSegment>,
 }
 
 impl PreprocessedTokens {
@@ -63,6 +64,7 @@ impl PreprocessedTokens {
     pub fn hash_expansions(&self, state: &mut impl std::hash::Hasher) {
         std::hash::Hash::hash(&self.expansions, state);
         std::hash::Hash::hash(&self.stacktrace_sites, state);
+        std::hash::Hash::hash(&self.segments, state);
     }
 }
 
@@ -79,7 +81,7 @@ pub struct MacroLocation {
 }
 
 /// Describes a byte range in `combined_source` that belongs to a specific file.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Hash)]
 pub struct FileSegment {
     /// Start byte offset in `combined_source` (inclusive).
     pub start: usize,
@@ -413,6 +415,7 @@ impl<'src> Preprocessor<'src> {
         let AnnotatedTokens { tokens, sites } = self.preprocess(tokens)?;
         Ok(PreprocessedTokens {
             tokens, expansions: std::mem::take(&mut self.expansions), stacktrace_sites: sites,
+            segments: self.segments.clone(),
         })
     }
 

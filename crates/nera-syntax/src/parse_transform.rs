@@ -4,6 +4,8 @@
 //! knows on the parsed module, after `Parser::parse_module` and before
 //! lowering. Transforms that only add exports act inside the parser instead.
 
+mod fxml;
+
 use std::collections::HashSet;
 
 use string_interner::{DefaultStringInterner, DefaultSymbol, Symbol};
@@ -26,6 +28,7 @@ pub(crate) fn apply(
     module: &mut Module,
     interner: &mut DefaultStringInterner,
     written: &dyn Fn(Span) -> Option<String>,
+    location: &dyn Fn(Span) -> (usize, usize),
     is_auto_import: &dyn Fn(&str, u32) -> bool,
     native_types: bool,
 ) {
@@ -33,6 +36,10 @@ pub(crate) fn apply(
     expand_map_comprehensions(module, interner);
     for transform in module.parse_transforms.clone() {
         match resolve(interner, transform) {
+            Some("fxml_gen_pt") => {
+                let marker = intern(interner, "ast__mark_");
+                walk_module(&mut fxml::Fxml { atoms: interner, location, marker }, module);
+            }
             Some("vararg") => {
                 let mut rewrite = Vararg {
                     make_fun: intern(interner, "MAKE_FUN"),
