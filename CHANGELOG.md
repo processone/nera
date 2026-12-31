@@ -32,6 +32,14 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   and five 10 ms waits in a row took about 78 ms; they now take about 54 ms.
   The timer thread now waits on a high-resolution waitable timer (Windows 10 1803
   and later) and does not raise the program's timer resolution.
+- Idle scheduler workers sleep until there is work for them instead of waking
+  every 2 ms to look for it. On a 36-core Mac, a program waiting 2 s in one
+  `receive ... after` made about 140 context switches instead of 29,600 and
+  used no measurable processor time instead of 0.36 s; 2,000 back-to-back 1 ms
+  timeouts made 6,100 instead of 35,800 and used 0.03 s instead of 0.17 s, and
+  one busy process left the other workers asleep, in the same wall times. A
+  worker still checks every 2 ms while more processes are runnable than the
+  other workers can be running.
 - A firing `receive ... after`, `erlang:send_after/3` or `erlang:start_timer/3`
   wakes one sleeping scheduler worker instead of every worker. On a 36-core Mac,
   2,000 back-to-back 1 ms timeouts in one process used 0.26 s of processor time

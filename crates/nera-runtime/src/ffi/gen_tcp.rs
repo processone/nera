@@ -38,12 +38,7 @@ fn push_active_fragment(
     if dest.try_wake() {
         sched.runnable_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         sched.injector.push(dest);
-        for t in sched.worker_threads.iter() {
-            if let Some(t) = t.get() {
-                t.unpark();
-                break;
-            }
-        }
+        sched.wake_workers(1);
     }
 }
 

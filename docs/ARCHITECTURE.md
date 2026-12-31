@@ -307,7 +307,8 @@ Thread 0          Thread 1          Thread 2          Thread N
 ```
 
 - **N threads** (one per CPU core), each with a local `crossbeam_deque::Worker`
-- **Strategy**: pop local → steal from global injector → steal from random peer → park (condvar with 10ms timeout)
+- **Strategy**: pop local → steal from global injector → steal from random peer → park
+- **Idle workers**: a worker with nothing to take sleeps until a producer wakes it, unless more processes are runnable than the other awake workers can be running; then one may wait behind a busy worker's process, and the worker polls every 2 ms to steal it. A worker whose process used its whole slice wakes one sleeper when more processes are runnable than workers are awake and no idle worker is polling; work shorter than a slice stays on its worker. When every process looks blocked, a worker confirms it across a 2 ms and a 1 ms park and stops the runtime; the timer thread and the reactor ask a sleeper to check again when their last pending timer or registration ends without queuing a process
 - **Reduction counting**: Each function entry decrements reductions; yield after 4,000
 - **Back-edge yield checks**: CFG back-edges get `YieldCheck` instructions — full suspend/resume points that prevent infinite loops from starving the scheduler
 - **Process states**: Ready → Running → Waiting (receive/I/O) → Exited
@@ -365,7 +366,7 @@ The IR lowering emits a scan loop: fail_block calls `receive_next`, updates the 
 
 - Min-heap (`BinaryHeap`) of `TimerEntry` with lazy cancellation via `pid_to_timer` map
 - Dedicated `nera-timer` thread sleeps until the next deadline, pops expired entries, wakes processes
-- A batch that queued a process wakes one sleeping worker, not every worker; a worker that takes from the injector and leaves work there wakes the next sleeper
+- A batch that queued a process wakes one sleeping worker, not every worker; a worker that takes from the injector and leaves work there wakes the next sleeper. A batch that fired the last pending timer and queued nothing, such as a `send_after` to a name whose process has exited, asks a sleeping worker to check for termination
 - Its wait keeps wakes pending, so a timer inserted while it computes its sleep is not missed. On macOS it is a kqueue whose receive-deadline timer is marked `NOTE_CRITICAL`, so it fires on time even when macOS coalesces the timers of a utility- or background-priority process. On Windows it waits on an event and a high-resolution waitable timer, which fires on time instead of on the next 15.625 ms clock tick; elsewhere it is a condvar
 - `send_message` and `propagate_exit_signals` cancel timers when waking processes before their timeout fires
 - Scheduler termination checks `timer_wheel.has_pending_timers()`
