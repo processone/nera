@@ -1331,6 +1331,19 @@ impl<'src> Parser<'src> {
         self.parse_expr_bp(0)
     }
 
+    pub(crate) fn parse_single_expression(&mut self) -> Result<Expr, ParseError> {
+        let expr = self.parse_expr()?;
+        self.expect(&Token::Dot)?;
+        if !self.at_end() {
+            return Err(ParseError::UnexpectedToken {
+                expected: "end of expression".into(),
+                found: "trailing tokens".into(),
+                span: expr.span(), hint: None,
+            });
+        }
+        Ok(expr)
+    }
+
     /// Parse a complete preprocessor condition, including its directive delimiters.
     pub(crate) fn parse_condition(&mut self) -> Result<Expr, ParseError> {
         self.expect(&Token::LParen)?;

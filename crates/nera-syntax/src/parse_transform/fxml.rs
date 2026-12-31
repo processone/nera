@@ -1,5 +1,6 @@
 use super::{intern, resolve, Rewrite};
 use crate::ast::{AtomId, CallTarget, Expr};
+use crate::parser::Parser;
 use crate::span::Span;
 use string_interner::DefaultStringInterner;
 
@@ -82,8 +83,15 @@ impl Fxml<'_> {
             }
             Expr::Variable(id, _) => Some(self.primitive("var", Expr::Atom(*id, span), span)),
             Expr::Atom(id, _) => {
-                if resolve(self.atoms, *id)?.starts_with('?') {
-                    return None;
+                let name = resolve(self.atoms, *id)?.to_owned();
+                if let Some(code) = name.strip_prefix('?') {
+                    let source = format!("{code}.");
+                    let mut parser = Parser::with_interner(&source, std::mem::take(self.atoms));
+                    let parsed = parser.parse_single_expression().ok();
+                    *self.atoms = parser.into_interner();
+                    if let Some(expression) = parsed {
+                        return Some(expression);
+                    }
                 }
                 Some(self.primitive("atom", Expr::Atom(*id, span), span))
             }
@@ -98,6 +106,23 @@ impl Fxml<'_> {
                     .collect::<Option<Vec<_>>>()?;
                 let values = self.list(values, span);
                 Some(self.tree("tuple", values, span, span))
+            }
+            Expr::Cons(_, _, _) => {
+                let mut values = Vec::new();
+                let mut tail = expr;
+                while let Expr::Cons(head, next, _) = tail {
+                    values.push(self.expression(head)?);
+                    tail = next;
+                }
+                let suffix = if matches!(tail, Expr::Nil(_)) {
+                    self.atom("none", span)
+                } else {
+                    self.expression(tail)?
+                };
+                let values = self.list(values, span);
+                let tag = self.atom("list", span);
+                let data = Expr::Tuple(vec![tag, values, suffix], span);
+                Some(self.tree("list", data, span, span))
             }
             Expr::Remote(module, function, operation) => {
                 let module = self.expression(module)?;
