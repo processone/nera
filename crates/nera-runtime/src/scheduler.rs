@@ -51,7 +51,9 @@ thread_local! {
 /// A producer that has queued work claims a bit with `claim` and unparks that
 /// worker. An idle worker sleeps until woken unless a runnable process may be
 /// queued out of its sight, so this wake is how it takes new work. `claim`
-/// clears the bit, so two producers never pick the same worker for one wake.
+/// clears the bit, so two claims never pick the same worker. The extra wakes
+/// of a timer batch do not claim and leave the bit set, so a later claim can
+/// pick a worker they already woke; see `wake_parked_batch`.
 pub(crate) struct ParkedWorkers {
     words: Vec<AtomicU64>,
     /// Idle workers in a timed park, polling to steal. While one polls, a
@@ -116,6 +118,20 @@ impl ParkedWorkers {
         self.words[worker / 64].load(Ordering::SeqCst) & (1 << (worker % 64)) != 0
     }
 
+    /// Marked workers, lowest first, leaving their bits set.
+    fn marked(&self) -> impl Iterator<Item = usize> + '_ {
+        self.words.iter().enumerate().flat_map(|(index, word)| {
+            let mut bits = word.load(Ordering::SeqCst);
+            std::iter::from_fn(move || {
+                (bits != 0).then(|| {
+                    let bit = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    index * 64 + bit
+                })
+            })
+        })
+    }
+
     /// Clear and return one marked worker, if any.
     pub(crate) fn claim(&self) -> Option<usize> {
         for (index, word) in self.words.iter().enumerate() {
@@ -143,6 +159,37 @@ pub(crate) fn wake_parked(
     std::sync::atomic::fence(Ordering::SeqCst);
     for _ in 0..count.min(threads.len()) {
         let Some(worker) = parked.claim() else { return };
+        if let Some(thread) = threads.get(worker).and_then(|t| t.get()) {
+            thread.unpark();
+        }
+    }
+}
+
+/// Wake one parked worker per process in a batch of `count` the caller has
+/// queued, never more than have marked themselves parked.
+///
+/// One is claimed, as any other single wake is, so a single firing wakes
+/// exactly one worker. The rest are unparked and keep their bits until they
+/// leave their park: a wake that the first workers pass along the chain in
+/// `worker_loop` while these are still waking lands on one of them instead of
+/// on a worker still asleep. Claiming them all sent those passed-along wakes
+/// to sleepers, which found the batch already taken: 16 processes on 1 ms
+/// receive timeouts took about 19 wakes a round on Linux, more context
+/// switches than waking every worker. A reactor or I/O wake in the same window
+/// also lands on a worker that is already waking; that worker still rechecks
+/// the queues, so the work waits for it instead of for a fresh one, and is
+/// never lost.
+pub(crate) fn wake_parked_batch(
+    parked: &ParkedWorkers,
+    threads: &[OnceLock<thread::Thread>],
+    count: usize,
+) {
+    if count == 0 {
+        return;
+    }
+    // Its fence also orders the caller's pushes before `marked` reads the bits.
+    wake_parked(parked, threads, 1);
+    for worker in parked.marked().take(count - 1) {
         if let Some(thread) = threads.get(worker).and_then(|t| t.get()) {
             thread.unpark();
         }
@@ -194,7 +241,7 @@ fn park_thread(timeout: Option<Duration>) {
 
 /// Publish that `worker_id` is about to sleep, then recheck the queues, and
 /// park only if they are still empty. Returns whether it parked. With no
-/// `timeout` the worker sleeps until a wake claims it, so it also stays awake
+/// `timeout` the worker sleeps until a wake unparks it, so it also stays awake
 /// while a termination check is requested.
 ///
 /// The bit comes first: a producer that queued work before the bit was set is
@@ -1245,28 +1292,8 @@ fn timer_thread_loop(
             return;
         }
 
-        // Fire all expired timers.
-        let had_pending = timer_wheel.has_pending_timers();
-        let now = current_time_ms();
-        let mut queued = false;
-        for entry in timer_wheel.pop_expired(now) {
-            queued |= wake_process_for_timer(entry.owner_pid, &process_table, &injector, &runnable_count);
-        }
-        queued |= timer_wheel.fire_due_message_timers(|delivery| {
-            deliver_timer_message(delivery, &process_table, &injector, &runnable_count)
-        }) > 0;
-
-        // One sleeper per batch, not every worker: the others would each pay
-        // a context switch to find nothing. A worker that takes from the
-        // injector and leaves work there wakes the next sleeper, so a larger
-        // batch still spreads across workers.
-        if queued {
-            wake_parked(&parked, &worker_threads, 1);
-        } else if had_pending && !timer_wheel.has_pending_timers() {
-            // The last pending timer woke nobody, as one sent to a name whose
-            // process has exited: every process may now be blocked.
-            request_check(&parked, &worker_threads, &runnable_count);
-        }
+        fire_due_timers(current_time_ms(), &timer_wheel, &process_table, &injector, &runnable_count,
+            &parked, &worker_threads);
 
         #[cfg(not(target_env = "msvc"))]
         if use_timer_decay && std::time::Instant::now() >= next_decay {
@@ -1276,8 +1303,45 @@ fn timer_thread_loop(
     }
 }
 
+/// Queue every process whose receive timeout is due at `now_ms` or whose
+/// `send_after`/`start_timer` message is due, then wake one sleeping worker
+/// per queued process, or ask a sleeper to check for termination when the
+/// last pending timer queued nobody.
+fn fire_due_timers(
+    now_ms: u64,
+    timer_wheel: &TimerWheel,
+    process_table: &ProcessTable,
+    injector: &Arc<Injector<Arc<ProcessEntry>>>,
+    runnable_count: &Arc<AtomicI64>,
+    parked: &ParkedWorkers,
+    worker_threads: &[OnceLock<thread::Thread>],
+) {
+    let had_pending = timer_wheel.has_pending_timers();
+    let mut queued = 0;
+    for entry in timer_wheel.pop_expired(now_ms) {
+        queued += usize::from(wake_process_for_timer(entry.owner_pid, process_table, injector, runnable_count));
+    }
+    queued += timer_wheel.fire_due_message_timers(|delivery| {
+        deliver_timer_message(delivery, process_table, injector, runnable_count)
+    });
+
+    if queued > 0 {
+        // All at once, one per process. Waking every worker made those with
+        // nothing to take each pay a context switch. Waking one and leaving
+        // the rest to the chain in `worker_loop` cost a wake latency per hop:
+        // a woken worker takes about half of what is left in the injector, so
+        // a batch of 16 waited on five wakes in a row.
+        wake_parked_batch(parked, worker_threads, queued);
+    } else if had_pending && !timer_wheel.has_pending_timers() {
+        // The last pending timer woke nobody, as one sent to a name whose
+        // process has exited: every process may now be blocked.
+        request_check(parked, worker_threads, runnable_count);
+    }
+}
+
 /// Publish a fired `send_after`/`start_timer` message. Returns true when it
-/// queued its receiver; the caller wakes a worker after the batch.
+/// queued its receiver; the caller wakes a sleeper per queued process after
+/// the batch.
 fn deliver_timer_message(
     delivery: crate::timer::MessageDelivery,
     process_table: &ProcessTable,
@@ -1299,7 +1363,7 @@ fn deliver_timer_message(
 }
 
 /// Queue the process whose receive timer fired. Returns true when it queued
-/// it; the caller wakes a worker after the batch.
+/// it; the caller wakes a sleeper per queued process after the batch.
 fn wake_process_for_timer(
     pid: ProcessId,
     process_table: &ProcessTable,
@@ -4347,8 +4411,10 @@ mod tests {
                                 match (sleep, timeout) {
                                     (FixturePark::Bounded(limit), _) | (FixturePark::AsAsked, Some(limit)) =>
                                         thread::park_timeout(limit),
-                                    // park may return spuriously; a wake clears
-                                    // the bit when it claims this worker.
+                                    // park may return spuriously; a wake that
+                                    // claims this worker clears the bit. A timer
+                                    // batch's unclaimed wakes leave it set, so
+                                    // these modes do not see them.
                                     (FixturePark::UntilClaimed, _) | (FixturePark::AsAsked, None) =>
                                         while view.parked.is_marked(id)
                                             && !view.scheduler.shutdown.load(Ordering::SeqCst)
@@ -5042,6 +5108,64 @@ mod tests {
         receive.cancel_in_a_pass();
         wait_for("idle workers never saw that every process is blocked",
             || workers.scheduler.shutdown.load(Ordering::SeqCst));
+    }
+
+    // Goal: a timer batch that queues several processes wakes a sleeper for
+    // each of them at once. Waking one and leaving the rest to the worker
+    // chain made 16 processes on back-to-back 1 ms receive timeouts run 6%
+    // slower on Linux. Two timed receives and one `send_after` message come due
+    // together while four threads sleep as parked workers do: bit set, then
+    // park. They take no work and pass no wake on, so only the batch can wake
+    // them; an unpark sent before a sleeper reaches its park still ends it.
+    #[test]
+    fn timer_batch_wakes_a_sleeper_for_each_queued_process() {
+        const WORKERS: usize = 4;
+        let scheduler = Scheduler::new(WORKERS);
+        let parked = Arc::new(ParkedWorkers::new(WORKERS));
+        let threads: Arc<Vec<OnceLock<thread::Thread>>> = Arc::new((0..WORKERS).map(|_| OnceLock::new()).collect());
+        let woke: Arc<Vec<AtomicBool>> = Arc::new((0..WORKERS).map(|_| AtomicBool::new(false)).collect());
+        let stop = Arc::new(AtomicBool::new(false));
+        let (ready, marked) = std::sync::mpsc::channel();
+        let sleepers: Vec<_> = (0..WORKERS).map(|id| {
+            let (parked, threads, woke, stop, ready) =
+                (parked.clone(), threads.clone(), woke.clone(), stop.clone(), ready.clone());
+            thread::spawn(move || {
+                threads[id].set(thread::current()).unwrap();
+                parked.mark(id);
+                ready.send(()).unwrap();
+                thread::park_timeout(LONG_PARK);
+                woke[id].store(!stop.load(Ordering::SeqCst), Ordering::SeqCst);
+            })
+        }).collect();
+        for _ in 0..WORKERS { marked.recv().unwrap(); }
+
+        for _ in 0..2 {
+            let (_, entry) = running_process(&scheduler);
+            assert!(!publish_wait(entry.lock_for_runtime(), &entry, timed_wait(1),
+                &scheduler.timer_wheel, &scheduler.runnable_count));
+        }
+        let (pid, entry) = running_process(&scheduler);
+        assert!(!publish_wait(entry.lock_for_runtime(), &entry,
+            ProcessState::Waiting(WaitReason::Receive { timeout_deadline_ms: None }),
+            &scheduler.timer_wheel, &scheduler.runnable_count));
+        scheduler.timer_wheel.register_message_timer(1, Duration::ZERO, crate::timer::MessageDelivery {
+            dest: pid,
+            message: crate::message::MessageFragment::Immediate(
+                crate::message::ImmediateTerm::new(ErlTerm::atom(crate::atom_table::ATOM_OK))),
+        }, Some(&entry));
+
+        fire_due_timers(1, &scheduler.timer_wheel, &scheduler.process_table, &scheduler.injector,
+            &scheduler.runnable_count, &parked, &threads);
+
+        assert_eq!(scheduler.runnable_count.load(Ordering::Acquire), 3, "the batch did not queue all three");
+        let woken = || woke.iter().filter(|w| w.load(Ordering::SeqCst)).count();
+        let deadline = Instant::now() + WAKE_DEADLINE;
+        while woken() < 3 && Instant::now() < deadline { thread::yield_now(); }
+        let count = woken();
+        stop.store(true, Ordering::SeqCst);
+        for t in threads.iter().filter_map(|t| t.get()) { t.unpark(); }
+        for sleeper in sleepers { sleeper.join().unwrap(); }
+        assert!(count >= 3, "a batch of three woke {count} of {WORKERS} sleepers");
     }
 
     // Goal: no wake is lost when a worker parks. Two windows: work queued before
