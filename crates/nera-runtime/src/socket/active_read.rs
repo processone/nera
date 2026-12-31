@@ -8,7 +8,7 @@
 //! between the read and its publication, so a demotion never leaves a message
 //! behind that it did not see, and an ownership transfer is ordered with them.
 
-use super::tcp::{append_line, line_capacity, ActiveMessage, LineLimit, LineState, ReasonTerm};
+use super::tcp::{append_line, line_capacity, message_too_large, ActiveMessage, LineLimit, LineState, ReasonTerm};
 use super::{drain_recv_buffer, requeue_line_buffer, settle_delivery, ActiveMode, PacketMode, SocketOpts};
 use crate::process::ProcessId;
 use std::io;
@@ -45,16 +45,6 @@ pub(crate) const MAX_READS: u32 = 64;
 
 /// `Ok(None)` means nothing is readable now and `Ok(Some(0))` is end of stream.
 pub(crate) type Read = io::Result<Option<usize>>;
-
-/// The error an oversized line reports, as a passive receive does.
-fn message_too_large() -> io::Error {
-    #[cfg(windows)]
-    return io::Error::from_raw_os_error(windows_sys::Win32::Networking::WinSock::WSAEMSGSIZE);
-    #[cfg(unix)]
-    return io::Error::from_raw_os_error(libc::EMSGSIZE);
-    #[cfg(not(any(windows, unix)))]
-    io::Error::new(io::ErrorKind::InvalidData, "message too large")
-}
 
 /// What the backends have always differed in: how a read error is reported
 /// and how long a line may grow.
@@ -134,11 +124,15 @@ pub(crate) fn read_step(
             Err(error) => {
                 opts.line_buffer.clear();
                 let message = ActiveMessage::read_error(&error, policy.reason, reset_is_close);
-                // A reset the owner is told of as `tcp_closed` ends the socket as a FIN does.
-                if matches!(message, ActiveMessage::Closed) {
-                    close_on_end(opts);
-                }
+                // As OTP's driver does, any other read error is followed by
+                // `tcp_closed`, and either way the read ends the socket as a
+                // FIN does.
+                let then_closed = matches!(message, ActiveMessage::Error(..));
+                close_on_end(opts);
                 publish(route, message);
+                if then_closed {
+                    publish(route, ActiveMessage::Closed);
+                }
                 ended = true;
             }
         }
@@ -184,7 +178,7 @@ mod tests {
     }
 
     fn style() -> ReadPolicy {
-        ReadPolicy { lines: LineLimit::Reject, reason: ReasonTerm::Binary, inline: false, stop_on_partial: false }
+        ReadPolicy { lines: LineLimit::Reject, reason: ReasonTerm::Atom, inline: false, stop_on_partial: false }
     }
 
     fn counted(count: u16, packet: PacketMode) -> SocketOpts {
@@ -284,6 +278,38 @@ mod tests {
                 assert!(outcome.ended && !outcome.active);
                 assert_eq!((outcome.close, opts.closing), (exit_on_close, exit_on_close));
             }
+        }
+    }
+
+    /// The error a read returns when the system timed out the connection.
+    fn connection_timed_out() -> io::Error {
+        #[cfg(windows)]
+        return io::Error::from_raw_os_error(windows_sys::Win32::Networking::WinSock::WSAETIMEDOUT);
+        #[cfg(unix)]
+        return io::Error::from_raw_os_error(libc::ETIMEDOUT);
+        #[cfg(not(any(windows, unix)))]
+        io::ErrorKind::TimedOut.into()
+    }
+
+    /// Intent: an active read error reaches the owner as OTP's driver sends it
+    /// (inet_drv's tcp_recv_error): `{tcp_error, Socket, Reason}` and then
+    /// `{tcp_closed, Socket}`, and the socket closes as at the peer's end, only
+    /// under exit_on_close.
+    #[test]
+    fn a_read_error_is_followed_by_tcp_closed_and_closes_only_under_exit_on_close() {
+        for exit_on_close in [true, false] {
+            let mut opts = SocketOpts { active: ActiveMode::Active, exit_on_close, ..SocketOpts::default() };
+            let mut told = Vec::new();
+            let outcome = read_step(&mut opts, u32::MAX, style(), |_| Err(connection_timed_out()), |_, message| {
+                told.push(match message {
+                    ActiveMessage::Error(error, _) => format!("tcp_error {:?}", error.kind()),
+                    ActiveMessage::Closed => "tcp_closed".to_string(),
+                    _ => panic!("a read error sends no data or notice"),
+                });
+            });
+            assert_eq!(told, ["tcp_error TimedOut", "tcp_closed"]);
+            assert!(outcome.ended && !outcome.active);
+            assert_eq!((outcome.close, opts.closing), (exit_on_close, exit_on_close));
         }
     }
 
