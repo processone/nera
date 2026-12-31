@@ -88,7 +88,7 @@ const READS_PER_ATTEMPT: usize = 16;
 /// queued now. A receive started by a process (`Inline`) waits behind any
 /// receive already parked on the socket, and gives up at once when it only
 /// polls. The parked receive at the head of the socket's queue reads on the
-/// readiness thread (`Reactor`).
+/// readiness thread (`Resumed`).
 ///
 /// An `Inline` step that answers `None` has reserved its parked place and
 /// given its prefix back to the front of the socket's queue, both before it
