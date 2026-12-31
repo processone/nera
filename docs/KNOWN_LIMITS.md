@@ -234,6 +234,13 @@ platform and scope.
   through its `App_app` callback module. A loaded specification without `mod`
   is a library application. `stop/1` calls the callback's `stop/1` but does not
   shut down the supervision tree.
+- **Expression scanning:** `io:scan_erl_exprs/3` uses Nera's compiler lexer
+  for files and standard input, so it supports the compiler's token subset,
+  expects UTF-8 input, and can report different lexical errors from OTP;
+  malformed input can be consumed through EOF before an error is returned.
+  File scanning reads one byte at a time and may be slow on large inputs.
+  Process-backed I/O devices receive the standard `get_until` request.
+  Buffered standard-input text is private to the calling process.
 - **`re`:** runs on a Rust engine that has lookaround and backreferences but
   not all of PCRE. `$` without `multiline` matches only at the very end, and
   newline, `bsr` and match-limit options are ignored. Compiled patterns are

@@ -259,6 +259,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "nera_internal", function: "os_find_executable", arity: 1, ffi_symbol: Some("nera_rt_os_find_executable"), param_names: None, spec: Some("-spec os_find_executable(Name :: iodata()) -> binary() | false.") },
     BifEntry { module: "nera_internal", function: "os_cmd", arity: 1, ffi_symbol: Some("nera_rt_os_cmd"), param_names: None, spec: Some("-spec os_cmd(Command :: iodata()) -> {ok, binary()} | {error, atom()}.") },
     BifEntry { module: "nera_internal", function: "read_stdin_line", arity: 0, ffi_symbol: Some("nera_rt_read_stdin_line"), param_names: None, spec: Some("-spec read_stdin_line() -> {ok, binary()} | {error, atom()}.") },
+    BifEntry { module: "nera_internal", function: "scan_erl_exprs", arity: 3, ffi_symbol: Some("nera_rt_scan_erl_exprs"), param_names: None, spec: None },
     BifEntry { module: "nera_internal", function: "program_args", arity: 0, ffi_symbol: Some("nera_rt_program_args"), param_names: None, spec: Some("-spec program_args() -> [binary()].") },
     BifEntry { module: "nera_internal", function: "program_path", arity: 0, ffi_symbol: Some("nera_rt_program_path"), param_names: None, spec: Some("-spec program_path() -> binary() | false.") },
     BifEntry { module: "nera_internal", function: "read_timer", arity: 1, ffi_symbol: Some("nera_rt_read_timer"), param_names: None, spec: Some("-spec read_timer(Ref :: reference()) -> non_neg_integer() | false.") },

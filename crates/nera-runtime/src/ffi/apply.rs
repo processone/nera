@@ -484,6 +484,7 @@ pub(super) unsafe fn apply_impl(
             Some(nera_rt_binary_to_term(ctx, arg_terms[0]))
         }
         (Some("erlang"), Some("binary_to_term"), 2) => Some(nera_rt_binary_to_term_2(ctx, arg_terms[0], arg_terms[1])),
+        (Some("nera_internal"), Some("scan_erl_exprs"), 3) => Some(super::scan::nera_rt_scan_erl_exprs(ctx, arg_terms[0], arg_terms[1], arg_terms[2])),
         (Some("erlang"), Some("map_size"), 1) => Some(nera_rt_map_size(ctx, arg_terms[0])),
         (Some("erlang"), Some("max"), 2) => Some(nera_rt_max(ctx, arg_terms[0], arg_terms[1])),
         (Some("erlang"), Some("min"), 2) => Some(nera_rt_min(ctx, arg_terms[0], arg_terms[1])),
