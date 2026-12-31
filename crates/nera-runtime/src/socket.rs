@@ -1575,7 +1575,7 @@ pub fn listen_with(
 }
 
 /// A blocking connect, for tests that need a connected socket at once.
-/// `gen_tcp:connect` uses [`connect::connect`], which waits without a worker.
+/// `gen_tcp:connect` uses [`connect::connect_with_tos`], which waits without a worker.
 #[cfg(test)]
 pub(crate) fn connect(addr: &str, port: u16) -> io::Result<SocketHandle> {
     let stream = std::net::TcpStream::connect(format!("{addr}:{port}"))?;
