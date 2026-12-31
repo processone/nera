@@ -181,3 +181,47 @@ fn fast_xml_case_and_fun_match_otp_29() {
         "{tree,fun_expr,{attr,{4,96},[],none},[{tree,clause,{attr,{4,99},[],none},{clause,[{tree,tuple,{attr,{4,100},[],none},[{atom,{4,101},jid},{var,{4,105},_U},{var,{4,108},_S},{var,{4,111},_R}]}],none,[{tree,list,{attr,{4,119},[],none},{list,[{var,{4,120},_U},{var,{4,123},_S},{var,{4,126},_R}],none}}]}}]}]"
     ));
 }
+
+#[test]
+fn fast_xml_try_catch_matches_otp_29() {
+    let source = concat!(
+        "-module(fxml_try_probe).\n",
+        "-compile({parse_transform, fxml_gen_pt}).\n",
+        "-export([items/0]).\n",
+        "items() -> ast__mark_(try decode(El) of JSON -> encode_json(JSON) catch _:_ -> [<<\"XmlString\">>, fxml:element_to_binary(El)] end).\n",
+    );
+    let mut parser = Parser::new(source);
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    assert_eq!(literal_form(&module.functions[0].clauses[0].body[0], &parser), concat!(
+        "{tree,try_expr,{attr,{4,23},[],none},{try_expr,",
+        "[{tree,application,{attr,{4,27},[],none},{application,{atom,{4,27},decode},[{var,{4,34},El}]}}],",
+        "[{tree,clause,{attr,{4,41},[],none},{clause,[{var,{4,41},JSON}],none,[{tree,application,{attr,{4,49},[],none},{application,{atom,{4,49},encode_json},[{var,{4,61},JSON}]}}]}}],",
+        "[{tree,clause,{attr,{4,73},[],none},{clause,[{tree,class_qualifier,{attr,0,[],none},{class_qualifier,{var,{4,73},_},{var,{4,75},_},{var,{4,75},_}}}],none,",
+        "[{tree,list,{attr,{4,80},[],none},{list,[{tree,binary,{attr,{4,81},[],none},[{tree,binary_field,{attr,{4,83},[],none},{binary_field,{string,{4,83},[88,109,108,83,116,114,105,110,103]},[]}}]},",
+        "{tree,application,{attr,{4,98},[],none},{application,{tree,module_qualifier,{attr,{4,102},[],none},{module_qualifier,{atom,{4,98},fxml},{atom,{4,103},element_to_binary}}},[{var,{4,121},El}]}}],none}}]}}],[]}}"
+    ));
+}
+
+#[test]
+fn fast_xml_catch_classes_match_otp_29() {
+    let source = concat!(
+        "-module(fxml_catch_probe).\n",
+        "-compile({parse_transform, fxml_gen_pt}).\n",
+        "-export([items/0]).\n",
+        "items() -> [ast__mark_(try f() catch Reason -> Reason end), ast__mark_(try f() catch error:Reason:Stack -> Stack end)].\n",
+    );
+    let mut parser = Parser::new(source);
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    assert_eq!(literal_form(&module.functions[0].clauses[0].body[0], &parser), concat!(
+        "[{tree,try_expr,{attr,{4,24},[],none},{try_expr,[{tree,application,{attr,{4,28},[],none},{application,{atom,{4,28},f},[]}}],[],",
+        "[{tree,clause,{attr,{4,38},[],none},{clause,[{var,{4,38},Reason}],none,[{var,{4,48},Reason}]}}],[]}},",
+        "{tree,try_expr,{attr,{4,72},[],none},{try_expr,[{tree,application,{attr,{4,76},[],none},{application,{atom,{4,76},f},[]}}],[],",
+        "[{tree,clause,{attr,{4,86},[],none},{clause,[{tree,class_qualifier,{attr,0,[],none},{class_qualifier,{atom,{4,86},error},{var,{4,92},Reason},{var,{4,99},Stack}}}],none,[{var,{4,108},Stack}]}}],[]}}]"
+    ));
+}

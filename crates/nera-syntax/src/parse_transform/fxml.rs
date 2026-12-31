@@ -1,5 +1,5 @@
 use super::{intern, resolve, Rewrite};
-use crate::ast::{AtomId, BinOp, CallTarget, Expr, Pattern};
+use crate::ast::{AtomId, BinOp, CallTarget, CatchClass, Expr, Pattern};
 use crate::lexer::Lexer;
 use crate::parser::pattern_span;
 use crate::parser::Parser;
@@ -62,14 +62,18 @@ impl Fxml<'_> {
         Expr::Tuple(vec![tag, position, value], source)
     }
 
-    fn tree(&mut self, kind: &str, data: Expr, source: Span, anchor: Span) -> Expr {
+    fn tree_at(&mut self, kind: &str, data: Expr, source: Span, position: Expr) -> Expr {
         let tree = self.atom("tree", source);
         let kind = self.atom(kind, source);
         let attr = self.atom("attr", source);
         let none = self.atom("none", source);
-        let position = self.position(anchor, source);
         let attrs = Expr::Tuple(vec![attr, position, Expr::Nil(source), none], source);
         Expr::Tuple(vec![tree, kind, attrs, data], source)
+    }
+
+    fn tree(&mut self, kind: &str, data: Expr, source: Span, anchor: Span) -> Expr {
+        let position = self.position(anchor, source);
+        self.tree_at(kind, data, source, position)
     }
 
     fn remote(&mut self, module: &Expr, function: &Expr, span: Span, anchor: Span) -> Option<Expr> {
@@ -158,13 +162,23 @@ impl Fxml<'_> {
         body: &[Expr],
         span: Span,
     ) -> Option<Expr> {
-        if guard.is_some() {
-            return None;
-        }
         let patterns = patterns
             .iter()
             .map(|pattern| self.pattern(pattern))
             .collect::<Option<Vec<_>>>()?;
+        self.quoted_clause(patterns, guard, body, span)
+    }
+
+    fn quoted_clause(
+        &mut self,
+        patterns: Vec<Expr>,
+        guard: &Option<crate::ast::Guard>,
+        body: &[Expr],
+        span: Span,
+    ) -> Option<Expr> {
+        if guard.is_some() {
+            return None;
+        }
         let patterns = self.list(patterns, span);
         let body = body
             .iter()
@@ -175,6 +189,49 @@ impl Fxml<'_> {
         let none = self.atom("none", span);
         let data = Expr::Tuple(vec![tag, patterns, none, body], span);
         Some(self.tree("clause", data, span, span))
+    }
+
+    fn catch_clause(&mut self, clause: &crate::ast::CatchClause) -> Option<Expr> {
+        let span = clause.span;
+        if matches!(clause.class, CatchClass::Throw) {
+            let prefix = self
+                .source
+                .get(span.start..pattern_span(&clause.pattern).start)?;
+            let explicit = Lexer::new(prefix)
+                .filter_map(Result::ok)
+                .any(|(token, _)| token == Token::Colon);
+            if !explicit {
+                return self.clause(
+                    std::slice::from_ref(&clause.pattern),
+                    &clause.guard,
+                    &clause.body,
+                    span,
+                );
+            }
+        }
+        let class = match &clause.class {
+            CatchClass::Variable(name, at) => self.primitive("var", Expr::Atom(*name, *at), *at),
+            CatchClass::OtherAtom(name, at) => self.primitive("atom", Expr::Atom(*name, *at), *at),
+            other => {
+                let name = match other {
+                    CatchClass::Throw => "throw",
+                    CatchClass::Error => "error",
+                    CatchClass::Exit => "exit",
+                    _ => return None,
+                };
+                let atom = self.atom(name, span);
+                self.primitive("atom", atom, span)
+            }
+        };
+        let reason = self.pattern(&clause.pattern)?;
+        let stack = match &clause.stacktrace {
+            Some(pattern) => self.pattern(pattern)?,
+            None => self.pattern(&Pattern::Wildcard(pattern_span(&clause.pattern)))?,
+        };
+        let tag = self.atom("class_qualifier", span);
+        let data = Expr::Tuple(vec![tag, class, reason, stack], span);
+        let qualifier = self.tree_at("class_qualifier", data, span, Expr::Integer(0, span));
+        self.quoted_clause(vec![qualifier], &clause.guard, &clause.body, span)
     }
 
     fn expression(&mut self, expr: &Expr) -> Option<Expr> {
@@ -232,6 +289,46 @@ impl Fxml<'_> {
                 let tag = self.atom("list", span);
                 let data = Expr::Tuple(vec![tag, values, suffix], span);
                 Some(self.tree("list", data, span, span))
+            }
+            Expr::Try {
+                body,
+                of_clauses,
+                catch_clauses,
+                after_body,
+                ..
+            } => {
+                let body = body
+                    .iter()
+                    .map(|expr| self.expression(expr))
+                    .collect::<Option<Vec<_>>>()?;
+                let body = self.list(body, span);
+                let of = of_clauses
+                    .iter()
+                    .map(|clause| {
+                        self.clause(
+                            std::slice::from_ref(&clause.pattern),
+                            &clause.guard,
+                            &clause.body,
+                            clause.span,
+                        )
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                let of = self.list(of, span);
+                let catches = catch_clauses
+                    .iter()
+                    .map(|clause| self.catch_clause(clause))
+                    .collect::<Option<Vec<_>>>()?;
+                let catches = self.list(catches, span);
+                let after = after_body
+                    .as_deref()
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(|expr| self.expression(expr))
+                    .collect::<Option<Vec<_>>>()?;
+                let after = self.list(after, span);
+                let tag = self.atom("try_expr", span);
+                let data = Expr::Tuple(vec![tag, body, of, catches, after], span);
+                Some(self.tree("try_expr", data, span, span))
             }
             Expr::Case(value, clauses, _) => {
                 let value = self.expression(value)?;
