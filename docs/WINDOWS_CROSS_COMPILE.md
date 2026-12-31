@@ -98,16 +98,19 @@ bash scripts/test-cross.sh target/release/nera x86_64-pc-windows-msvc
 
 Cross-linking Windows executables from macOS or Linux and the MinGW toolchain
 are not validated. The MSVC build uses the system allocator. A Windows TCP
-accept or passive read that has to wait parks on the one readiness thread
-`gen_udp` also uses (`WSAPoll`) and holds no worker; `tcp_idle_passive`
-keeps 1,000 idle passive connections open and still serves new clients.
-TCP sends and connects occupy workers in a bounded blocking I/O pool of at
-most four, and active sockets use a socket reader thread each instead of
-Nera's Unix `mio` reactor. The functional assertions in `tcp_reactor` and
-`tcp_reactor_stress` also run on Windows; their names do not imply Windows
-reactor coverage or scalability. In particular, do not rely on arbitrarily
-many simultaneous blocking sends or connects making progress while all pool
-workers are occupied.
+accept, passive read, send or connect that has to wait parks on the one
+readiness thread `gen_udp` also uses (`WSAPoll`) and holds no worker;
+`tcp_idle_passive` keeps 1,000 idle passive connections open and still serves
+new clients, and `tcp_parked_send_connect` serves them while sixteen sends
+wait for peers that do not read and eight connects wait for an answer. The
+thread scans every waiting socket on each turn. A connect to a name first
+looks the name up on a worker of a blocking I/O pool of at most four. Before
+Windows 10 version 2004, `WSAPoll` does not report a connect that failed, so
+the thread looks at waiting connects at least every 250 ms and answers such a
+refusal up to that much late. Active sockets use a socket reader thread each
+instead of Nera's Unix `mio` reactor. The functional assertions in
+`tcp_reactor` and `tcp_reactor_stress` also run on Windows; their names do not
+imply Windows reactor coverage or scalability.
 
 Nera's timer thread fires `receive ... after`, `erlang:send_after/3` and
 `erlang:start_timer/3`. On Windows 10 1803 and later it waits for the next

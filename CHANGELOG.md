@@ -45,7 +45,15 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   has to wait parks on the readiness thread `gen_udp` uses instead of holding
   one of at most four blocking I/O workers, so a passive server no longer stops
   answering at its fourth idle client. The Windows smoke gate holds 1,000 idle
-  connections. TCP sends and connects still use the bounded pool.
+  connections.
+- On native Windows, a `gen_tcp:send/2` whose peer is not reading, and a
+  `gen_tcp:connect/3,4` still waiting for an answer, park on that readiness
+  thread too instead of holding a blocking I/O worker, so four stalled sends or
+  slow connects no longer stop a server from accepting and answering other
+  clients. A send writes what the socket takes at once; the rest goes out after
+  any send already waiting on the socket, and `send_timeout` and a local close
+  end it as before. A connect to a name still looks the name up on a worker,
+  which is free again once the connect has started.
 - A connection accepted just as the process waiting in `gen_tcp:accept/1`
   exits is closed instead of being left open with no owner.
 - Idle jemalloc arenas advance their normal decay without new allocations, using

@@ -278,29 +278,28 @@ pub(crate) fn abandon_receive(handle: SocketHandle, kind: ReceiveKind, bytes: &[
     }
 }
 
+/// Who runs a nonblocking send: the process that called it, which parks the
+/// rest when the socket is full, or the thread that finishes a parked send
+/// (the Unix reactor or the Windows readiness thread), which owns its
+/// deadline and expires it there.
 #[derive(Clone, Copy)]
 pub(crate) enum WritePath {
-    #[cfg(mio_supported)]
     Inline,
-    /// The reactor owns a parked send's deadline and expires it there.
-    #[cfg(mio_supported)]
     Reactor,
-    /// The writer waits in the kernel, so it carries the send's deadline.
-    #[cfg(windows)]
-    Blocking { deadline: Option<Instant> },
 }
 
-/// The error a blocking reader or writer returns when its own deadline
-/// passes. It has no OS code, which keeps a send's apart from a kernel
-/// `ETIMEDOUT` on a dead peer.
+/// The error an overlapped Winsock read returns when its own deadline passes.
+/// It has no OS code, which keeps it apart from a kernel `ETIMEDOUT` on a dead
+/// peer.
 #[cfg(windows)]
 pub(crate) fn deadline_passed() -> io::Error {
     ErrorKind::TimedOut.into()
 }
 
 /// Return `None` when a nonblocking writer must keep the offset and resume.
-/// A send whose deadline passes returns `Timeout`; how much of it the peer
-/// will receive is unknown, as with OTP's `send_timeout`.
+/// The thread that holds a parked send ends it as `Timeout` at its deadline;
+/// how much of it the peer will receive is unknown, as with OTP's
+/// `send_timeout`.
 #[inline]
 pub(crate) fn write_progress(
     data: &[u8],
@@ -315,23 +314,13 @@ pub(crate) fn write_progress(
     loop {
         match write(&data[*offset..]) {
             Ok(n) if *offset + n == data.len() => return Some(IoResult::Ok),
-            #[cfg(mio_supported)]
             Ok(n) if matches!(path, WritePath::Inline) => {
                 *offset += n;
                 return None;
             }
             Ok(0) => return Some(IoResult::Err(io::ErrorKind::WriteZero.into())),
             Ok(n) => *offset += n,
-            #[cfg(mio_supported)]
             Err(e) if e.kind() == ErrorKind::WouldBlock => return None,
-            #[cfg(windows)]
-            Err(e) if matches!(path, WritePath::Blocking { .. }) && e.kind() == ErrorKind::Interrupted => {
-                continue
-            }
-            #[cfg(windows)]
-            Err(e) if e.kind() == ErrorKind::TimedOut && e.raw_os_error().is_none() => {
-                return Some(IoResult::Timeout)
-            }
             Err(e) => return Some(IoResult::Err(e)),
         }
     }

@@ -1,10 +1,10 @@
 //! I/O thread pool for async blocking I/O operations.
 //!
-//! When an FFI function would block (TCP accept/recv/send, file read/write),
-//! it submits a work item to this pool and sets `STATUS_IO_WAIT`. The pool
-//! executes the blocking operation on a dedicated I/O thread, then wakes
-//! the process by storing the result and re-enqueuing it — identical to how
-//! `send_message` wakes a `RECEIVE_WAIT` process.
+//! When an FFI function would block (file I/O, a name lookup, a TCP connect
+//! outside Windows), it submits a work item to this pool and sets
+//! `STATUS_IO_WAIT`. The pool executes the blocking operation on a dedicated
+//! I/O thread, then wakes the process by storing the result and re-enqueuing
+//! it — identical to how `send_message` wakes a `RECEIVE_WAIT` process.
 //!
 //! Cancellation is lazy: when a process exits while I/O is in flight, the
 //! `pending` mapping is removed. The I/O thread discards the result.
@@ -157,6 +157,40 @@ impl IoPool {
 // I/O worker thread
 // ---------------------------------------------------------------------------
 
+/// The request a worker runs, for work that hands its process's wait to
+/// another thread.
+#[cfg(any(windows, test))]
+struct Running {
+    pending: Arc<Mutex<HashMap<ProcessId, IoRequestId>>>,
+    pid: ProcessId,
+    id: IoRequestId,
+}
+
+#[cfg(any(windows, test))]
+thread_local! {
+    static RUNNING: std::cell::RefCell<Option<Running>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Hands the wait of the request this worker runs to another thread, which
+/// must then answer the process. The worker drops what the work returns, as
+/// it does for a cancelled request. False when the request was cancelled
+/// already, as by its process's exit, or this is not a worker running one:
+/// nothing may answer the process then.
+#[cfg(any(windows, test))]
+pub(crate) fn hand_off() -> bool {
+    RUNNING.with(|running| {
+        let Some(Running { pending, pid, id }) = running.borrow_mut().take() else {
+            return false;
+        };
+        let mut pending = pending.lock();
+        if pending.get(&pid) != Some(&id) {
+            return false;
+        }
+        pending.remove(&pid);
+        true
+    })
+}
+
 fn io_worker_loop(
     queue: Arc<Mutex<VecDeque<IoRequest>>>,
     queue_cvar: Arc<Condvar>,
@@ -187,7 +221,14 @@ fn io_worker_loop(
         }
 
         // Execute the blocking I/O operation
+        #[cfg(any(windows, test))]
+        RUNNING.with(|running| {
+            *running.borrow_mut() =
+                Some(Running { pending: Arc::clone(&pending), pid: request.owner_pid, id: request.id });
+        });
         let result = (request.work)();
+        #[cfg(any(windows, test))]
+        RUNNING.with(|running| running.borrow_mut().take());
 
         // Check if cancelled (process exited or was killed)
         let cancelled = {
@@ -425,6 +466,45 @@ mod tests {
             barrier.wait();
             shutdown.join().unwrap();
         });
+    }
+
+    #[test]
+    fn a_handed_off_request_frees_its_worker_and_a_cancelled_one_cannot_hand_off() {
+        // A Windows connect to a name hands its wait to the readiness thread
+        // once the name is looked up, so the pool stops counting it while the
+        // connect is still in progress. A request cancelled by its process's
+        // exit while it ran has nobody left to answer and must not hand off.
+        use std::sync::mpsc::channel;
+        let wait = std::time::Duration::from_secs(5);
+        let pool = Arc::new(IoPool::new(1));
+        let (handed_tx, handed_rx) = channel();
+        let counted = Arc::clone(&pool);
+        pool.submit(crate::process::ProcessId::new(7101), Box::new(move || {
+            let handed = hand_off();
+            handed_tx.send((handed, counted.has_pending())).unwrap();
+            IoResult::Ok
+        }));
+        let handed_off = handed_rx.recv_timeout(wait).unwrap();
+        let (started_tx, started_rx) = channel();
+        let (go_tx, go_rx) = channel::<()>();
+        let (refused_tx, refused_rx) = channel();
+        let cancelled = crate::process::ProcessId::new(7102);
+        pool.submit(cancelled, Box::new(move || {
+            started_tx.send(()).unwrap();
+            let _ = go_rx.recv();
+            refused_tx.send(hand_off()).unwrap();
+            IoResult::Ok
+        }));
+        started_rx.recv_timeout(wait).unwrap();
+        pool.cancel_for_pid(cancelled);
+        go_tx.send(()).unwrap();
+        let cancelled_handed_off = refused_rx.recv_timeout(wait).unwrap();
+        pool.shutdown();
+        pool.join();
+
+        assert_eq!(handed_off, (true, false), "(handed off, still counted by the pool)");
+        assert!(!cancelled_handed_off, "a cancelled request handed off");
+        assert!(!hand_off(), "a thread that runs no request handed one off");
     }
 
     #[test]
