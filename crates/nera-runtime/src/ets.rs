@@ -83,8 +83,8 @@ pub struct EtsTable {
     protection: TableProtection,
     /// Owning process PID.  Atomic for lock-free reads in `ets:info`.
     owner: AtomicProcessId,
-    /// Immutable heir configuration; gift storage is independent of the creator.
-    heir: Option<Arc<EtsHeir>>,
+    /// Gift storage is independent of the process that configured the heir.
+    heir: RwLock<Option<Arc<EtsHeir>>>,
     /// Key-value store dispatched by table type.
     storage: EtsStorage,
     /// mmap-backed region pool for word buffer allocation.
@@ -1210,7 +1210,7 @@ impl EtsRegistry {
             named,
             protection,
             owner: AtomicProcessId::new(owner_pid),
-            heir: heir.map(Arc::new),
+            heir: RwLock::new(heir.map(Arc::new)),
             storage,
             pool: Mutex::new(EtsRegionPool::new()),
         });
@@ -1296,8 +1296,9 @@ impl EtsRegistry {
                 .collect()
         };
         for (id, table) in owned {
-            if let Some(heir) = &table.heir {
-                if heir.pid != pid && transfer(id, &table, heir) {
+            let heir = table.heir.read().unwrap().clone();
+            if let Some(heir) = heir {
+                if heir.pid != pid && transfer(id, &table, &heir) {
                     continue;
                 }
             }
@@ -1344,6 +1345,18 @@ impl EtsRegistry {
         true
     }
 
+    fn set_heir(&self, id_or_name: ErlTerm, owner: ProcessId, update: Option<Option<EtsHeir>>) -> bool {
+        let Some(id) = self.resolve_id(id_or_name) else { return false };
+        let tables = self.tables.read().unwrap();
+        let Some(table) = tables.get(&id) else { return false };
+        let _owners = self.pid_to_tables.write().unwrap();
+        if table.owner() != owner { return false; }
+        if let Some(heir) = update {
+            *table.heir.write().unwrap() = heir.map(Arc::new);
+        }
+        true
+    }
+
     fn get_table(&self, id_or_name: ErlTerm) -> Option<Arc<EtsTable>> {
         self.get_table_with_id(id_or_name).map(|(_, table)| table)
     }
@@ -1353,6 +1366,10 @@ impl EtsRegistry {
         let table = self.tables.read().unwrap().get(&table_id).cloned()?;
         Some((table_id, table))
     }
+}
+
+pub(crate) fn ets_set_heir(table: ErlTerm, owner: ProcessId, update: Option<Option<EtsHeir>>) -> bool {
+    registry().set_heir(table, owner, update)
 }
 
 static ETS_REGISTRY: OnceLock<EtsRegistry> = OnceLock::new();
@@ -1660,6 +1677,70 @@ pub fn ets_delete_all_objects(table_ref: impl TableRef) -> bool {
     }
     table.pool.lock().unwrap().reclaim_dead_regions();
     true
+}
+
+/// Compare and replace one complete ETS object under its table's write lock.
+/// # Safety
+/// Both tuples and their reachable values must remain live and immutable.
+pub(crate) unsafe fn ets_replace_if_equal(table_ref: ErlTerm, expected: ErlTerm, replacement: ErlTerm) -> Result<bool, EtsError> {
+    let table = registry().get_table(table_ref).ok_or(EtsError::InvalidTable)?;
+    if matches!(table.table_type, TableType::Bag) { return Err(EtsError::InvalidMatchSpec); }
+    let elements = |term: ErlTerm| -> Option<Vec<ErlTerm>> {
+        let ptr = term.as_boxed_ptr()?;
+        let header = BoxedHeader(*ptr);
+        if header.subtype() != BOXED_TUPLE || (header.arity() as usize) < table.keypos { return None; }
+        Some((0..header.arity() as usize).map(|i| ErlTerm(*ptr.add(i + 1))).collect())
+    };
+    let old = elements(expected).ok_or(EtsError::InvalidMatchSpec)?;
+    let new = elements(replacement).ok_or(EtsError::InvalidMatchSpec)?;
+    let old_key = old[table.keypos - 1];
+    if compare_terms_mode(old_key, new[table.keypos - 1], true) != 0 {
+        return Err(EtsError::InvalidMatchSpec);
+    }
+    let matches = |row: &StoredTuple| {
+        row.elements.len() == old.len() && row.elements.iter().zip(&old)
+            .all(|(&a, &b)| compare_terms_mode(a, b, true) == 0)
+    };
+    let compact = alloc_compact_for_elements(&table.pool, &new);
+    let stored = deep_copy_tuple_to_stored(&new, compact);
+    let key = TermKey::from_term(old_key);
+    let replaced = match &table.storage {
+        EtsStorage::Set(lock) => {
+            let mut rows = lock.write().unwrap();
+            match rows.get_mut(&key) {
+                Some(row) if matches(row) => { *row = stored; true }
+                _ => false,
+            }
+        }
+        EtsStorage::OrderedSet(lock) => {
+            let mut rows = lock.write().unwrap();
+            let ord_key = OrdTermKey { term: old_key, eq_key: key };
+            match rows.entry(ord_key) {
+                Entry::Occupied(mut entry) if matches(entry.get()) && entry.key().term.is_immediate() => {
+                    entry.insert(stored);
+                    true
+                }
+                Entry::Occupied(entry) if matches(entry.get()) => {
+                    let old = entry.remove_entry();
+                    let key = TermKey::from_term(stored.elements[table.keypos - 1]);
+                    rows.insert(OrdTermKey::stored(&stored, table.keypos, key), stored);
+                    drop(old);
+                    true
+                }
+                _ => false,
+            }
+        }
+        EtsStorage::DuplicateBag(lock) => {
+            let mut rows = lock.write().unwrap();
+            match rows.get_mut(&key).and_then(|bucket| bucket.iter_mut().find(|row| matches(row))) {
+                Some(row) => { *row = stored; true }
+                None => false,
+            }
+        }
+        EtsStorage::Bag(_) => return Err(EtsError::InvalidMatchSpec),
+    };
+    if replaced { table.pool.lock().unwrap().reclaim_dead_regions(); }
+    Ok(replaced)
 }
 
 /// Update a specific element of a tuple in the table.
@@ -2482,17 +2563,22 @@ pub fn ets_info(table_ref: ErlTerm, item: Option<&str>, heap: &mut ProcessHeap) 
         Some("protection") => {
             ErlTerm::atom(crate::atom_table::global_atom_table().intern(protection))
         }
+        Some("named_table") => ErlTerm::atom(if table.named { crate::atom_table::ATOM_TRUE } else { crate::atom_table::ATOM_FALSE }),
         Some("size") => ErlTerm::small_int(storage_len() as i64),
         Some("name") => ErlTerm::atom(table.name),
         Some("type") => {
             let atom_table = crate::atom_table::global_atom_table();
             ErlTerm::atom(atom_table.intern(type_atom_name))
         }
-        Some("keypos") => ErlTerm::small_int(table.keypos as i64),
-        Some("heir") => table.heir.as_ref().map_or_else(
-            || ErlTerm::atom(crate::atom_table::global_atom_table().intern("none")),
-            |heir| ErlTerm::pid(heir.pid),
-        ),
+        Some("keypos") => {
+            ErlTerm::small_int(table.keypos as i64)
+        }
+        Some("heir") => {
+            table.heir.read().unwrap().as_ref().map_or_else(
+                || ErlTerm::atom(crate::atom_table::global_atom_table().intern("none")),
+                |heir| ErlTerm::pid(heir.pid),
+            )
+        }
         Some("owner") => {
             let pid = table.owner.load(Ordering::Relaxed);
             ErlTerm::pid(pid)
@@ -2522,10 +2608,11 @@ pub fn ets_info(table_ref: ErlTerm, item: Option<&str>, heap: &mut ProcessHeap) 
                     atom_table.intern("protection"),
                     ErlTerm::atom(atom_table.intern(protection)),
                 ),
+                (atom_table.intern("named_table"), ErlTerm::atom(if table.named { crate::atom_table::ATOM_TRUE } else { crate::atom_table::ATOM_FALSE })),
                 (atom_table.intern("owner"), ErlTerm::pid(owner_pid)),
                 (
                     atom_table.intern("heir"),
-                    table.heir.as_ref().map_or_else(
+                    table.heir.read().unwrap().as_ref().map_or_else(
                         || ErlTerm::atom(atom_table.intern("none")),
                         |heir| ErlTerm::pid(heir.pid),
                     ),

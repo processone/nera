@@ -207,12 +207,16 @@ platform and scope.
 - **Distributed Erlang** (`net_kernel`, `node/0`, remote spawn, `rpc`): not
   implemented. Nera runs single-node programs.
 - **Hot code upgrade and code loading:** not supported. Every module is linked
-  into the program, so `code:load_binary/3`, `load_file/1`, `delete/1`,
-  `add_patha/1`, `add_pathsz/1`, `get_object_code/1`, `objfile_extension/0`,
-  `stick_mod/1` and `unstick_mod/1` are not provided. `code:which/1` answers
+  into the program: `code:load_file/1` reports a linked module as loaded and a
+  missing one as `{error, nofile}`, while `code:load_binary/3` returns
+  `{error, badfile}` even for valid BEAM code. `code:delete/1` cannot unload a
+  linked module and returns `false`; `code:get_object_code/1` returns `error`
+  because native programs contain no BEAM object code. Search paths are kept
+  for path queries but cannot make modules loadable. `code:which/1` answers
   `preloaded` for a linked module and `non_existing` otherwise, and
   `code:lib_dir/1,2` and `priv_dir/1` look for `lib/App[-Vsn]` beside the
-  executable.
+  executable. `erlang:is_builtin/3` uses the OTP 29 builtin catalogue; a
+  `true` result does not mean Nera implements that function.
 - **`erlang:function_exported/3`:** recognizes compiled Erlang exports, the
   native socket functions in `gen_tcp` and `inet`, and the native
   `file:read_file/1`, `write_file/2`, `list_dir/1` and `get_cwd/0`. Other
@@ -238,10 +242,15 @@ platform and scope.
   `match_delete/2`, `select_count/2` and `match_spec_run/2` accept nested
   patterns and the full guard syntax. Flat heads without guards run natively;
   the rest scan a snapshot, and `ets:take/2`, `delete_object/2` and
-  `update_counter/4` with a default are not atomic. `ets:fun2ms/1`, `setopts/2`,
-  `select_replace/2` and `tab2file/2`, `file2tab/1` are missing. OTP access modes such as `private` are not
-  enforced. `ets:new/2` without `named_table` returns an integer where BEAM
-  returns a reference.
+  `update_counter/4` with a default are not atomic. `select_replace/2` uses a
+  snapshot with atomic per-object replacement; its key-preservation validation
+  supports a subset of OTP match specs, and a conflicting `duplicate_bag` row
+  is skipped. The `ms_transform` rewrite handles common `ets:fun2ms/1` forms,
+  but not all OTP match-spec syntax; untranslated calls raise `badarg`. Default
+  `tab2file/2` and `file2tab/1` use OTP disk-log framing, limited to Nera's
+  supported external-term types. Dumps reject values that Nera cannot preserve.
+  OTP access modes such as `private` are recorded but not enforced. `ets:new/2`
+  without `named_table` returns an integer where BEAM returns a reference.
 - **Sockets:** `gen_tcp:listen/2` accepts an IPv4 tuple, `loopback`, or `any`
   in `{ip, Address}`. Without `ip` it still binds all IPv4 interfaces. A
   `{port, P}` option in the list takes precedence over the port argument.
@@ -320,6 +329,9 @@ These are real differences from the BEAM that we have reproduced.
   depth. The ordering fix also applies to head-nested `ordered_set` keys.
   This is not a guarantee for every graph shape: sorting map keys still
   invokes nested comparisons, and deeply nested ETF decoding remains recursive.
+- **External term format:** `binary_to_term/1,2` handles a subset of ETF tags;
+  compressed terms, references, ports and external funs are not decoded. The
+  `safe` option rejects atoms not already present in the native atom table.
 - `erlang:phash2/1,2` use OTP's portable hash for data terms, replacing the
   earlier Nera-specific hash. Hashes previously stored by Nera may change.
   Native funs lack BEAM's module/index metadata, so their hashes are not

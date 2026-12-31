@@ -173,6 +173,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "erlang", function: "exit",               arity: 2, ffi_symbol: Some("nera_rt_exit_2"),             param_names: Some(&["Pid", "Reason"]), spec: Some("-spec exit(Pid, Reason) -> true.") },
     BifEntry { module: "erlang", function: "term_to_binary",     arity: 1, ffi_symbol: Some("nera_rt_term_to_binary"),     param_names: None, spec: Some("-spec term_to_binary(Term) -> binary().") },
     BifEntry { module: "erlang", function: "binary_to_term",     arity: 1, ffi_symbol: Some("nera_rt_binary_to_term"),     param_names: None, spec: Some("-spec binary_to_term(Binary) -> term().") },
+    BifEntry { module: "erlang", function: "binary_to_term",     arity: 2, ffi_symbol: Some("nera_rt_binary_to_term_2"),   param_names: Some(&["Binary", "Options"]), spec: Some("-spec binary_to_term(Binary, Options) -> term().") },
 
     // -------------------------------------------------------------------------
     // erlang module — binary/map size
@@ -256,6 +257,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "nera_internal", function: "read_timer", arity: 1, ffi_symbol: Some("nera_rt_read_timer"), param_names: None, spec: Some("-spec read_timer(Ref :: reference()) -> non_neg_integer() | false.") },
     BifEntry { module: "nera_internal", function: "allocated_bytes", arity: 0, ffi_symbol: Some("nera_rt_allocated_bytes"), param_names: None, spec: Some("-spec allocated_bytes() -> non_neg_integer().") },
     BifEntry { module: "nera_internal", function: "ets_all", arity: 0, ffi_symbol: Some("nera_rt_ets_all"), param_names: None, spec: Some("-spec ets_all() -> [term()].") },
+    BifEntry { module: "nera_internal", function: "ets_replace_if_equal", arity: 3, ffi_symbol: Some("nera_rt_ets_replace_if_equal"), param_names: None, spec: Some("-spec ets_replace_if_equal(Table, Old, New) -> boolean().") },
     BifEntry { module: "nera_internal", function: "try_process_info", arity: 2, ffi_symbol: Some("nera_rt_try_process_info"), param_names: Some(&["Pid", "Item"]), spec: Some("-spec try_process_info(pid(), atom() | [atom()]) -> tuple() | [tuple()] | undefined | unavailable.") },
     BifEntry { module: "nera_internal", function: "format_crash_term", arity: 1, ffi_symbol: Some("nera_rt_format_crash_term"), param_names: Some(&["Term"]), spec: Some("-spec format_crash_term(term()) -> binary().") },
     BifEntry { module: "nera_internal", function: "expose_call_replies", arity: 0, ffi_symbol: Some("nera_rt_expose_call_replies"), param_names: None, spec: Some("-spec expose_call_replies() -> ok.") },
@@ -411,6 +413,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     // ets module
     // -------------------------------------------------------------------------
     BifEntry { module: "ets", function: "new",                arity: 2, ffi_symbol: Some("nera_rt_ets_new"),                param_names: Some(&["Name", "Options"]), spec: Some("-spec new(Name, Options) -> tid() | atom().") },
+    BifEntry { module: "ets", function: "setopts",            arity: 2, ffi_symbol: Some("nera_rt_ets_setopts"),            param_names: None, spec: Some("-spec setopts(Table, Options) -> true.") },
     BifEntry { module: "ets", function: "insert",             arity: 2, ffi_symbol: Some("nera_rt_ets_insert"),             param_names: Some(&["Table", "Objects"]), spec: Some("-spec insert(Table, ObjectOrObjects) -> true.") },
     BifEntry { module: "ets", function: "lookup",             arity: 2, ffi_symbol: Some("nera_rt_ets_lookup"),             param_names: Some(&["Table", "Key"]), spec: Some("-spec lookup(Table, Key) -> [Object].") },
     BifEntry { module: "ets", function: "delete",             arity: 2, ffi_symbol: Some("nera_rt_ets_delete"),             param_names: Some(&["Table", "Key"]), spec: Some("-spec delete(Table, Key) -> true.") },
@@ -437,6 +440,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     // persistent_term module (OTP 21+)
     // -------------------------------------------------------------------------
     BifEntry { module: "persistent_term", function: "put",   arity: 2, ffi_symbol: Some("nera_rt_persistent_term_put"),   param_names: Some(&["Key", "Value"]), spec: Some("-spec put(Key, Value) -> ok.") },
+    BifEntry { module: "persistent_term", function: "get",   arity: 0, ffi_symbol: Some("nera_rt_persistent_term_get_all"), param_names: None, spec: Some("-spec get() -> [{term(), term()}].") },
     BifEntry { module: "persistent_term", function: "get",   arity: 1, ffi_symbol: Some("nera_rt_persistent_term_get"),   param_names: None, spec: Some("-spec get(Key) -> Value.") },
     BifEntry { module: "persistent_term", function: "get",   arity: 2, ffi_symbol: Some("nera_rt_persistent_term_get_2"), param_names: Some(&["Key", "Default"]), spec: Some("-spec get(Key, Default) -> Value.") },
     BifEntry { module: "persistent_term", function: "erase", arity: 1, ffi_symbol: Some("nera_rt_persistent_term_erase"), param_names: None, spec: Some("-spec erase(Key) -> boolean().") },

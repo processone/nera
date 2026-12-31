@@ -2017,6 +2017,10 @@ fn etf_encode_bigint_from_i64(val: i64, buf: &mut Vec<u8>) {
 /// Decode an ETF-encoded term from `data` starting at `pos`.
 /// Returns `(term, new_pos)` on success.
 fn etf_decode(heap: &mut ProcessHeap, data: &[u8], pos: usize) -> Result<(ErlTerm, usize), ()> {
+    etf_decode_with_options(heap, data, pos, false)
+}
+
+fn etf_decode_with_options(heap: &mut ProcessHeap, data: &[u8], pos: usize, safe: bool) -> Result<(ErlTerm, usize), ()> {
     if pos >= data.len() {
         return Err(());
     }
@@ -2072,7 +2076,7 @@ fn etf_decode(heap: &mut ProcessHeap, data: &[u8], pos: usize) -> Result<(ErlTer
             }
             let name = std::str::from_utf8(&data[pos..pos + len]).map_err(|_| ())?;
             let table = global_atom_table();
-            let id = table.intern(name);
+            let id = if safe { table.lookup_by_name(name).ok_or(())? } else { table.intern(name) };
             Ok((ErlTerm::atom(id), pos + len))
         }
 
@@ -2087,7 +2091,7 @@ fn etf_decode(heap: &mut ProcessHeap, data: &[u8], pos: usize) -> Result<(ErlTer
             }
             let name = std::str::from_utf8(&data[pos..pos + len]).map_err(|_| ())?;
             let table = global_atom_table();
-            let id = table.intern(name);
+            let id = if safe { table.lookup_by_name(name).ok_or(())? } else { table.intern(name) };
             Ok((ErlTerm::atom(id), pos + len))
         }
 
@@ -2124,12 +2128,12 @@ fn etf_decode(heap: &mut ProcessHeap, data: &[u8], pos: usize) -> Result<(ErlTer
             }
             let mut elements = Vec::with_capacity(count);
             for _ in 0..count {
-                let (elem, new_pos) = etf_decode(heap, data, pos)?;
+                let (elem, new_pos) = etf_decode_with_options(heap, data, pos, safe)?;
                 elements.push(elem);
                 pos = new_pos;
             }
             // Decode tail
-            let (tail, pos) = etf_decode(heap, data, pos)?;
+            let (tail, pos) = etf_decode_with_options(heap, data, pos, safe)?;
             // Build list from back to front
             let mut list = tail;
             for elem in elements.into_iter().rev() {
@@ -2150,7 +2154,7 @@ fn etf_decode(heap: &mut ProcessHeap, data: &[u8], pos: usize) -> Result<(ErlTer
             }
             let mut elements = Vec::with_capacity(arity);
             for _ in 0..arity {
-                let (elem, new_pos) = etf_decode(heap, data, pos)?;
+                let (elem, new_pos) = etf_decode_with_options(heap, data, pos, safe)?;
                 elements.push(elem);
                 pos = new_pos;
             }
@@ -2170,7 +2174,7 @@ fn etf_decode(heap: &mut ProcessHeap, data: &[u8], pos: usize) -> Result<(ErlTer
             }
             let mut elements = Vec::with_capacity(arity);
             for _ in 0..arity {
-                let (elem, new_pos) = etf_decode(heap, data, pos)?;
+                let (elem, new_pos) = etf_decode_with_options(heap, data, pos, safe)?;
                 elements.push(elem);
                 pos = new_pos;
             }
@@ -2205,8 +2209,8 @@ fn etf_decode(heap: &mut ProcessHeap, data: &[u8], pos: usize) -> Result<(ErlTer
             }
             let mut pairs = Vec::with_capacity(npairs);
             for _ in 0..npairs {
-                let (key, new_pos) = etf_decode(heap, data, pos)?;
-                let (val, new_pos) = etf_decode(heap, data, new_pos)?;
+                let (key, new_pos) = etf_decode_with_options(heap, data, pos, safe)?;
+                let (val, new_pos) = etf_decode_with_options(heap, data, new_pos, safe)?;
                 pairs.push([key, val]);
                 pos = new_pos;
             }
@@ -2262,7 +2266,7 @@ fn etf_decode(heap: &mut ProcessHeap, data: &[u8], pos: usize) -> Result<(ErlTer
 
         NEW_PID_EXT => {
             // Decode node atom
-            let (_node, pos) = etf_decode(heap, data, pos)?;
+            let (_node, pos) = etf_decode_with_options(heap, data, pos, safe)?;
             if pos + 12 > data.len() {
                 return Err(());
             }
@@ -2321,6 +2325,42 @@ pub unsafe fn bif_binary_to_term(
     match etf_decode(heap, bytes, 1) {
         Ok((term, _pos)) => Ok(term),
         Err(()) => Err(ErlTerm::atom(ATOM_BADARG)),
+    }
+}
+
+/// Decode an external term with OTP's safe and used options.
+/// # Safety
+/// Input terms must remain live, immutable and unmoved for the call.
+pub unsafe fn bif_binary_to_term_options(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<ErlTerm, ErlTerm> {
+    let badarg = ErlTerm::atom(ATOM_BADARG);
+    if args.len() != 2 {
+        return Err(badarg);
+    }
+    let mut safe = false;
+    let mut used = false;
+    let mut options = args[1];
+    while let Some(cell) = options.as_cons_ptr() {
+        let option = unsafe { (*cell).head };
+        let name = option.as_atom_id().and_then(|id| global_atom_table().resolve(id));
+        match name.as_deref() {
+            Some("safe") => safe = true,
+            Some("used") => used = true,
+            _ => return Err(badarg),
+        }
+        options = unsafe { (*cell).tail };
+    }
+    if !options.is_nil() {
+        return Err(badarg);
+    }
+    let bytes = unsafe { args[0].binary_bytes_any() }.ok_or(badarg)?;
+    if bytes.first() != Some(&ETF_VERSION) {
+        return Err(badarg);
+    }
+    let (term, pos) = etf_decode_with_options(heap, bytes, 1, safe).map_err(|()| badarg)?;
+    if used {
+        Ok(heap.alloc_tuple(&[term, ErlTerm::small_int(pos as i64)]))
+    } else {
+        Ok(term)
     }
 }
 

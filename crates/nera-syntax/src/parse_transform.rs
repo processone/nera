@@ -18,6 +18,8 @@ use crate::ast::{
 };
 use crate::span::Span;
 
+mod match_spec;
+
 /// PropEr's `?MAX_ARITY` (`proper_internal.hrl`): the largest arity its
 /// `vararg` transform gives a generated fun.
 const VARARG_MAX_ARITY: usize = 20;
@@ -65,6 +67,7 @@ pub(crate) fn apply(
                     module,
                 );
             }
+            Some("ms_transform") => match_spec::apply(module, interner),
             Some("vararg") => {
                 let mut rewrite = Vararg {
                     make_fun: intern(interner, "MAKE_FUN"),

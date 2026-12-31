@@ -475,6 +475,7 @@ pub(super) unsafe fn apply_impl(
         (Some("erlang"), Some("binary_to_term"), 1) => {
             Some(nera_rt_binary_to_term(ctx, arg_terms[0]))
         }
+        (Some("erlang"), Some("binary_to_term"), 2) => Some(nera_rt_binary_to_term_2(ctx, arg_terms[0], arg_terms[1])),
         (Some("erlang"), Some("map_size"), 1) => Some(nera_rt_map_size(ctx, arg_terms[0])),
         (Some("erlang"), Some("max"), 2) => Some(nera_rt_max(ctx, arg_terms[0], arg_terms[1])),
         (Some("erlang"), Some("min"), 2) => Some(nera_rt_min(ctx, arg_terms[0], arg_terms[1])),
@@ -888,6 +889,7 @@ pub(super) unsafe fn apply_impl(
         (Some("lists"), Some("nth"), 2) => Some(nera_rt_lists_nth(ctx, arg_terms[0], arg_terms[1])),
         // ets module
         (Some("ets"), Some("new"), 2) => Some(nera_rt_ets_new(ctx, arg_terms[0], arg_terms[1])),
+        (Some("ets"), Some("setopts"), 2) => Some(nera_rt_ets_setopts(ctx, arg_terms[0], arg_terms[1])),
         (Some("ets"), Some("insert"), 2) => {
             Some(nera_rt_ets_insert(ctx, arg_terms[0], arg_terms[1]))
         }
@@ -936,6 +938,7 @@ pub(super) unsafe fn apply_impl(
         (Some("persistent_term"), Some("put"), 2) => {
             Some(nera_rt_persistent_term_put(ctx, arg_terms[0], arg_terms[1]))
         }
+        (Some("persistent_term"), Some("get"), 0) => Some(nera_rt_persistent_term_get_all(ctx)),
         (Some("persistent_term"), Some("get"), 1) => {
             Some(nera_rt_persistent_term_get(ctx, arg_terms[0]))
         }

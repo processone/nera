@@ -56,6 +56,8 @@ check_expr(Call, Vars) when is_tuple(Call), tuple_size(Call) >= 2 ->
         false -> erlang:error(badarg)
     end;
 check_expr([H | T], Vars) -> check_expr(H, Vars), check_expr(T, Vars);
+check_expr(Map, Vars) when is_map(Map) ->
+    lists:foreach(fun({K, V}) -> check_expr(K, Vars), check_expr(V, Vars) end, maps:to_list(Map));
 check_expr(_, _) -> ok.
 
 check_list(Exprs, Vars) -> lists:foreach(fun(E) -> check_expr(E, Vars) end, Exprs).
@@ -143,7 +145,25 @@ guards(Guards, Binds, Term) ->
               end, Guards).
 
 body(Body, Binds, Term) ->
-    lists:last([expr(E, Binds, Term) || E <- Body]).
+    lists:last([body_expr(E, Binds, Term) || E <- Body]).
+
+%% OTP keeps a failed body operation as 'EXIT' at that expression's position;
+%% guards still treat an error as a failed match.
+body_expr({const, _} = Const, Binds, Term) -> expr(Const, Binds, Term);
+body_expr({Tuple}, Binds, Term) when is_tuple(Tuple) ->
+    list_to_tuple([body_expr(E, Binds, Term) || E <- tuple_to_list(Tuple)]);
+body_expr([H | T], Binds, Term) -> [body_expr(H, Binds, Term) | body_expr(T, Binds, Term)];
+body_expr(Map, Binds, Term) when is_map(Map) ->
+    maps:from_list([{body_expr(K, Binds, Term), body_expr(V, Binds, Term)} || {K, V} <- maps:to_list(Map)]);
+body_expr({'andalso', A, B}, Binds, Term) ->
+    try body_expr(A, Binds, Term) andalso body_expr(B, Binds, Term) catch error:_ -> 'EXIT' end;
+body_expr({'orelse', A, B}, Binds, Term) ->
+    try body_expr(A, Binds, Term) orelse body_expr(B, Binds, Term) catch error:_ -> 'EXIT' end;
+body_expr(Call, Binds, Term) when is_tuple(Call), tuple_size(Call) >= 2 ->
+    [Op | Args] = tuple_to_list(Call),
+    try apply_operator(Op, [body_expr(A, Binds, Term) || A <- Args]) catch error:_ -> 'EXIT' end;
+body_expr(Value, Binds, Term) ->
+    try expr(Value, Binds, Term) catch error:_ -> 'EXIT' end.
 
 expr('$_', _, Term) -> Term;
 expr('$$', Binds, _) -> [V || {_, V} <- lists:sort(fun({A, _}, {B, _}) -> var_index(A) =< var_index(B) end,
@@ -158,6 +178,8 @@ expr({{}}, _, _) -> {};
 expr({Tuple}, Binds, Term) when is_tuple(Tuple) ->
     list_to_tuple([expr(E, Binds, Term) || E <- tuple_to_list(Tuple)]);
 expr([H | T], Binds, Term) -> [expr(H, Binds, Term) | expr(T, Binds, Term)];
+expr(Map, Binds, Term) when is_map(Map) ->
+    maps:from_list([{expr(K, Binds, Term), expr(V, Binds, Term)} || {K, V} <- maps:to_list(Map)]);
 expr({'andalso', A, B}, Binds, Term) -> expr(A, Binds, Term) andalso expr(B, Binds, Term);
 expr({'orelse', A, B}, Binds, Term) -> expr(A, Binds, Term) orelse expr(B, Binds, Term);
 expr({self}, _, _) -> self();

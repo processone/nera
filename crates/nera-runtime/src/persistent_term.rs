@@ -40,6 +40,11 @@ struct StoredValue {
     _heap: Option<CompactHeap>,
 }
 
+struct StoredEntry {
+    key: StoredValue,
+    value: StoredValue,
+}
+
 /// The global persistent term store.
 ///
 /// Split into two maps for performance:
@@ -47,7 +52,7 @@ struct StoredValue {
 /// - `complex`: complex term keys → lookup via TermKey byte serialization
 struct PersistentTermStore {
     fast: RwLock<HashMap<u64, StoredValue>>,
-    complex: RwLock<HashMap<TermKey, StoredValue>>,
+    complex: RwLock<HashMap<TermKey, StoredEntry>>,
     pool: Mutex<EtsRegionPool>,
 }
 
@@ -102,7 +107,11 @@ pub(crate) unsafe fn persistent_term_put(key: ErlTerm, value: ErlTerm) {
         s.fast.write().insert(key.0, stored);
     } else {
         let term_key = TermKey::from_term(key);
-        s.complex.write().insert(term_key, stored);
+        let stored_key = store_value(s, key);
+        s.complex.write().insert(term_key, StoredEntry {
+            key: stored_key,
+            value: stored,
+        });
     }
 }
 
@@ -124,11 +133,41 @@ pub(crate) unsafe fn persistent_term_get(key: ErlTerm, heap: &mut ProcessHeap) -
 
     let term_key = TermKey::from_term(key);
     let data = s.complex.read();
-    let stored = data.get(&term_key)?;
+    let stored = &data.get(&term_key)?.value;
     if stored.is_immediate {
         return Some(stored.root);
     }
     Some(deep_copy_into_heap(stored.root, heap))
+}
+
+/// Return a snapshot of keys and values copied into the caller's heap.
+/// # Safety
+/// The caller must provide a live process heap.
+pub(crate) unsafe fn persistent_term_get_all(heap: &mut ProcessHeap) -> ErlTerm {
+    let s = store();
+    let fast = s.fast.read();
+    let complex = s.complex.read();
+    let mut list = ErlTerm::nil();
+    for (&key, value) in fast.iter() {
+        let copied = if value.is_immediate {
+            value.root
+        } else {
+            deep_copy_into_heap(value.root, heap)
+        };
+        let pair = heap.alloc_tuple(&[ErlTerm(key), copied]);
+        list = heap.alloc_cons(pair, list);
+    }
+    for entry in complex.values() {
+        let key = deep_copy_into_heap(entry.key.root, heap);
+        let value = if entry.value.is_immediate {
+            entry.value.root
+        } else {
+            deep_copy_into_heap(entry.value.root, heap)
+        };
+        let pair = heap.alloc_tuple(&[key, value]);
+        list = heap.alloc_cons(pair, list);
+    }
+    list
 }
 
 /// `persistent_term:erase/1` — remove a key-value pair.

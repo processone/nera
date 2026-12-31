@@ -264,3 +264,15 @@ pub unsafe extern "C" fn nera_rt_binary_to_term(ctx: *mut ProcessContext, bin: u
         Err(_) => raise_badarg(ctx),
     }
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_binary_to_term_2(ctx: *mut ProcessContext, bin: u64, options: u64) -> u64 {
+    let result = with_ctx_heap(ctx, |heap| {
+        bif::bif_binary_to_term_options(heap, &[ErlTerm(bin), ErlTerm(options)])
+    });
+    match result {
+        Ok(val) => val.0,
+        Err(_) => raise_badarg(ctx),
+    }
+}
+
