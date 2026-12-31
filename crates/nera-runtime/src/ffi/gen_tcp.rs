@@ -772,9 +772,9 @@ unsafe fn deliver_active_inline(
 /// Active reads deliver `{tcp, Socket, Data}` to the controlling process.
 /// `{active, N}` delivers N messages and then `{tcp_passive, Socket}`; see
 /// [`crate::socket::resolve_active`] for the counter rules.
-/// The Unix reactor and the Windows reader both keep receiving in `true`
-/// mode. A socket that `exit_on_close` left unconnected takes the options
-/// OTP's driver keeps; see [`crate::socket::set_unconnected_options`].
+/// The Unix reactor and the Windows readiness thread both keep receiving in
+/// `true` mode. A socket that `exit_on_close` left unconnected takes the
+/// options OTP's driver keeps; see [`crate::socket::set_unconnected_options`].
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_inet_setopts(
     ctx: *mut ProcessContext,

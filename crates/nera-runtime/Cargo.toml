@@ -55,3 +55,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Networking_WinSock", "Win
 [dev-dependencies]
 proptest = "1"
 tempfile = "3.27"
+
+# Tests count the process's threads.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_Diagnostics_ToolHelp"] }

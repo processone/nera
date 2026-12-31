@@ -912,9 +912,10 @@ pub(crate) fn run_worker_read_turn(
     }
 }
 
-// Non-mio platforms use reader threads that deliver owned message fragments,
-// never reactor readiness notifications. Release a synthetic/stale notification
-// without referencing Unix descriptors or the unavailable reactor module.
+// Windows reads active sockets on the readiness thread, which delivers owned
+// message fragments, never reactor readiness notifications. Release a
+// synthetic/stale notification without referencing Unix descriptors or the
+// unavailable reactor module.
 #[cfg(windows)]
 fn handle_active_read_on_worker(
     _proc: &mut InboxReceiver<'_>,
