@@ -160,3 +160,24 @@ fn fast_xml_calls_binaries_and_matches_match_otp_29() {
         "{tree,match_expr,{attr,{4,135},[],none},{match_expr,{var,{4,135},XMLNS},{tree,application,{attr,{4,143},[],none},{application,{atom,{4,143},get_attr},[{tree,binary,{attr,{4,152},[],none},[{tree,binary_field,{attr,{4,154},[],none},{binary_field,{string,{4,154},[120,109,108,110,115]},[]}}]},{var,{4,165},Attrs},{var,{4,172},TopXMLNS}]}}}}]"
     ));
 }
+
+#[test]
+fn fast_xml_case_and_fun_match_otp_29() {
+    let source = concat!(
+        "-module(fxml_control_probe).\n",
+        "-compile({parse_transform, fxml_gen_pt}).\n",
+        "-export([items/0]).\n",
+        "items() -> [ast__mark_(case VLabel of none -> InVar; _ -> [{field,Res}|InVar] end), ast__mark_(fun({jid,_U,_S,_R}) -> [_U,_S,_R] end)].\n",
+    );
+    let mut parser = Parser::new(source);
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    assert_eq!(literal_form(&module.functions[0].clauses[0].body[0], &parser), concat!(
+        "[{tree,case_expr,{attr,{4,24},[],none},{case_expr,{var,{4,29},VLabel},[",
+        "{tree,clause,{attr,{4,39},[],none},{clause,[{atom,{4,39},none}],none,[{var,{4,47},InVar}]}},",
+        "{tree,clause,{attr,{4,54},[],none},{clause,[{var,{4,54},_}],none,[{tree,list,{attr,{4,59},[],none},{list,[{tree,tuple,{attr,{4,60},[],none},[{atom,{4,61},field},{var,{4,67},Res}]}],{var,{4,72},InVar}}}]}}]}},",
+        "{tree,fun_expr,{attr,{4,96},[],none},[{tree,clause,{attr,{4,99},[],none},{clause,[{tree,tuple,{attr,{4,100},[],none},[{atom,{4,101},jid},{var,{4,105},_U},{var,{4,108},_S},{var,{4,111},_R}]}],none,[{tree,list,{attr,{4,119},[],none},{list,[{var,{4,120},_U},{var,{4,123},_S},{var,{4,126},_R}],none}}]}}]}]"
+    ));
+}

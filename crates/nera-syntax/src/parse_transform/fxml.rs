@@ -104,8 +104,77 @@ impl Fxml<'_> {
                 let values = self.list(values, span);
                 Some(self.tree("tuple", values, span, span))
             }
+            Pattern::Cons(_, _, _) => {
+                let mut values = Vec::new();
+                let mut tail = pattern;
+                while let Pattern::Cons(head, next, _) = tail {
+                    values.push(self.pattern(head)?);
+                    tail = next;
+                }
+                let suffix = if matches!(tail, Pattern::Nil(_)) {
+                    self.atom("none", span)
+                } else {
+                    self.pattern(tail)?
+                };
+                let values = self.list(values, span);
+                let tag = self.atom("list", span);
+                let data = Expr::Tuple(vec![tag, values, suffix], span);
+                Some(self.tree("list", data, span, span))
+            }
+            Pattern::Match(left, right, _) => {
+                let left = self.pattern(left)?;
+                let right = self.pattern(right)?;
+                let tag = self.atom("match_expr", span);
+                let data = Expr::Tuple(vec![tag, left, right], span);
+                Some(self.tree("match_expr", data, span, span))
+            }
+            Pattern::Binary(segments, _) => {
+                let mut fields = Vec::new();
+                for segment in segments {
+                    if segment.size.is_some() || segment.type_spec.explicit {
+                        return None;
+                    }
+                    let value = self.pattern(&segment.value)?;
+                    let tag = self.atom("binary_field", segment.span);
+                    let data = Expr::Tuple(vec![tag, value, Expr::Nil(span)], span);
+                    fields.push(self.tree(
+                        "binary_field",
+                        data,
+                        segment.span,
+                        pattern_span(&segment.value),
+                    ));
+                }
+                let fields = self.list(fields, span);
+                Some(self.tree("binary", fields, span, span))
+            }
             _ => None,
         }
+    }
+
+    fn clause(
+        &mut self,
+        patterns: &[Pattern],
+        guard: &Option<crate::ast::Guard>,
+        body: &[Expr],
+        span: Span,
+    ) -> Option<Expr> {
+        if guard.is_some() {
+            return None;
+        }
+        let patterns = patterns
+            .iter()
+            .map(|pattern| self.pattern(pattern))
+            .collect::<Option<Vec<_>>>()?;
+        let patterns = self.list(patterns, span);
+        let body = body
+            .iter()
+            .map(|expr| self.expression(expr))
+            .collect::<Option<Vec<_>>>()?;
+        let body = self.list(body, span);
+        let tag = self.atom("clause", span);
+        let none = self.atom("none", span);
+        let data = Expr::Tuple(vec![tag, patterns, none, body], span);
+        Some(self.tree("clause", data, span, span))
     }
 
     fn expression(&mut self, expr: &Expr) -> Option<Expr> {
@@ -163,6 +232,39 @@ impl Fxml<'_> {
                 let tag = self.atom("list", span);
                 let data = Expr::Tuple(vec![tag, values, suffix], span);
                 Some(self.tree("list", data, span, span))
+            }
+            Expr::Case(value, clauses, _) => {
+                let value = self.expression(value)?;
+                let clauses = clauses
+                    .iter()
+                    .map(|clause| {
+                        self.clause(
+                            std::slice::from_ref(&clause.pattern),
+                            &clause.guard,
+                            &clause.body,
+                            clause.span,
+                        )
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                let clauses = self.list(clauses, span);
+                let tag = self.atom("case_expr", span);
+                let data = Expr::Tuple(vec![tag, value, clauses], span);
+                Some(self.tree("case_expr", data, span, span))
+            }
+            Expr::Fun(None, clauses, _) => {
+                let clauses = clauses
+                    .iter()
+                    .map(|clause| {
+                        self.clause(
+                            &clause.patterns,
+                            &clause.guard,
+                            &clause.body,
+                            clause.params_span,
+                        )
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                let clauses = self.list(clauses, span);
+                Some(self.tree("fun_expr", clauses, span, span))
             }
             Expr::Remote(module, function, operation) => {
                 self.remote(module, function, span, operation.anchor)
