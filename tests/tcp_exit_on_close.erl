@@ -234,8 +234,17 @@ setopts_false_keeps_active_open(S, P) ->
     ok = inet:setopts(S, [{active, false}, {exit_on_close, true}]),
     {error, closed} = gen_tcp:recv(S, 0, 2000),
     {error, enotconn} = gen_tcp:recv(S, 0, 0),
+    ok = inet:setopts(S, [{exit_on_close, false}]),
     ok = inet:setopts(S, [{active, once}]),
-    receive {tcp_closed, S} -> error(told_twice_after_passive_close) after 0 -> ok end,
+    %% A queued close would precede the passive notice in the same inbox.
+    ok = inet:setopts(S, [{active, 0}]),
+    receive
+        {tcp_closed, S} -> error(told_twice_after_passive_close);
+        {tcp_passive, S} -> ok
+    after 2000 -> error(no_passive_after_close)
+    end,
+    ok = inet:setopts(S, [{exit_on_close, true}]),
+    ok = inet:setopts(S, [{active, once}]),
     {error, einval} = inet:getopts(S, [active]),
     ok.
 
