@@ -514,6 +514,27 @@ target/release/nera build tests/tcp_active_n_handoff.erl -o /tmp/tcp_active_n_ha
 On BEAM: `erlc tests/tcp_active_n.erl && erl -noshell -eval 'tcp_active_n:test(),halt().'`.
 The reactor entry is `tcp_active_backend_policy:mio`.
 
+## TCP read errors
+
+On macOS arm64, OTP 29.1.3's default `inet` backend was checked with a loopback
+peer closed with `{linger, {true, 0}}`. With `{show_econnreset, true}` and
+`{exit_on_close, false}`, an `{active, once}` receiver got
+`{tcp_error, Socket, econnreset}` followed by `{tcp_closed, Socket}`. The
+`active` option still read `once`. After switching to passive, a zero-wait
+receive returned `{error, closed}`; reactivation succeeded without a second
+`tcp_closed`. OTP's [`inet_drv.c`](https://github.com/erlang/otp/blob/OTP-29.1.3/erts/emulator/drivers/common/inet_drv.c)
+uses the same error path for a connection that the system times out: passive
+mode replies with the kernel error atom and closes the descriptor if
+`exit_on_close` is true.
+
+The runtime regressions supply the kernel timeout at the read boundary;
+they do not induce a network outage. The Unix inline reason-atom test uses
+an actual loopback reset. `tcp_recv_timeout` separately verifies that a
+receive's own deadline returns `timeout` and leaves the socket usable.
+The `winsock` entry of the [standalone backend policy check](tests/README.md#tcp-receive-timeout-regression)
+expects `{tcp_error, Socket, emsgsize}` for an oversized active line and
+checks that the following passive receive can still read the entire line.
+
 ## Cowboy plain-HTTP and HTTPS hello — 2026-12-29
 
 On macOS 27 arm64 at main `9c806f0d`, a release build compared the same

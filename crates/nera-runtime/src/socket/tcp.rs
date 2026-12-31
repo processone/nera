@@ -112,7 +112,7 @@ pub(super) fn read_passive_line(
             Err(e) if e.kind() == io::ErrorKind::NotFound && super::get_entry(handle).is_none() => {
                 return Some(IoResult::Closed);
             }
-            Err(e) if e.kind() == io::ErrorKind::TimedOut => break,
+            Err(e) if e.kind() == ErrorKind::TimedOut && e.raw_os_error().is_none() => break,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {
                 if poll_only {
                     continue;
@@ -165,7 +165,7 @@ pub(super) fn receive(
     mut read: impl FnMut(&mut [u8], super::PacketMode) -> io::Result<usize>,
 ) -> Option<IoResult> {
     use super::PacketMode;
-    match kind {
+    let result = match kind {
         ReceiveKind::Line => read_passive_line(handle, bytes, deadline, poll_only, |chunk| {
             read(chunk, PacketMode::Line)
         }),
@@ -178,6 +178,24 @@ pub(super) fn receive(
                 read(chunk, PacketMode::Raw)
             })
         }
+    };
+    // On Windows a resumed reader must claim its answer before closing
+    // notifies the other parked operations on the socket.
+    if !(cfg!(windows) && matches!(path, ReadPath::Resumed)) {
+        if let Some(result) = &result {
+            close_on_connection_timeout(handle, result);
+        }
+    }
+    result
+}
+
+pub(crate) fn is_connection_timeout(error: &io::Error) -> bool {
+    error.kind() == ErrorKind::TimedOut && error.raw_os_error().is_some()
+}
+
+pub(crate) fn close_on_connection_timeout(handle: SocketHandle, result: &IoResult) {
+    if matches!(result, IoResult::Err(error) if is_connection_timeout(error)) {
+        super::close_at_peer_end(handle);
     }
 }
 
@@ -246,8 +264,7 @@ pub(crate) fn read_raw(
             Err(e) if e.kind() == ErrorKind::NotFound && super::get_entry(handle).is_none() => {
                 return Some(IoResult::Closed);
             }
-            #[cfg(windows)]
-            Err(e) if e.kind() == ErrorKind::TimedOut => break,
+            Err(e) if e.kind() == ErrorKind::TimedOut && e.raw_os_error().is_none() => break,
             // Winsock's interrupted call is a retry: fall through to the deadline check.
             #[cfg(windows)]
             Err(e) if e.kind() == ErrorKind::Interrupted => {}
@@ -326,16 +343,6 @@ pub(crate) fn write_progress(
     }
 }
 
-/// How an active read error's reason reaches the owner.
-#[derive(Clone, Copy)]
-pub(crate) enum ReasonTerm {
-    /// OTP's reason atom, such as `etimedout`.
-    Atom,
-    /// The error's text, which the Unix inline `setopts` read has always sent.
-    #[cfg(mio_supported)]
-    Binary,
-}
-
 /// The error a line too long for its socket reports, as a passive receive does.
 pub(crate) fn message_too_large() -> io::Error {
     #[cfg(windows)]
@@ -361,15 +368,11 @@ pub(crate) enum ActiveMessage<'a> {
     Closed,
     /// `{tcp_passive, Socket}`: an `{active, N}` count ran out.
     Passive,
-    Error(&'a io::Error, ReasonTerm),
+    Error(&'a io::Error),
 }
 
 impl<'a> ActiveMessage<'a> {
-    pub(crate) fn read_error(
-        error: &'a io::Error,
-        reason: ReasonTerm,
-        reset_is_close: bool,
-    ) -> Self {
+    pub(crate) fn read_error(error: &'a io::Error, reset_is_close: bool) -> Self {
         if reset_is_close
             && matches!(
                 error.kind(),
@@ -379,7 +382,7 @@ impl<'a> ActiveMessage<'a> {
         {
             Self::Closed
         } else {
-            Self::Error(error, reason)
+            Self::Error(error)
         }
     }
 
@@ -393,14 +396,7 @@ impl<'a> ActiveMessage<'a> {
             }
             Self::Closed => heap.tcp_tuple(&[atom("tcp_closed"), socket]),
             Self::Passive => heap.tcp_tuple(&[atom("tcp_passive"), socket]),
-            Self::Error(error, format) => {
-                let reason = match format {
-                    ReasonTerm::Atom => reason_atom(error),
-                    #[cfg(mio_supported)]
-                    ReasonTerm::Binary => heap.tcp_binary(error.to_string().as_bytes()),
-                };
-                heap.tcp_tuple(&[atom("tcp_error"), socket, reason])
-            }
+            Self::Error(error) => heap.tcp_tuple(&[atom("tcp_error"), socket, reason_atom(error)]),
         }
     }
 }
@@ -425,5 +421,61 @@ impl MessageHeap for FragmentHeap {
     }
     fn tcp_tuple(&mut self, items: &[ErlTerm]) -> ErlTerm {
         self.alloc_tuple(items)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_passive_connection_timeout_is_etimedout_and_obeys_exit_on_close() {
+        const TEST: &str =
+            "socket::tcp::tests::a_passive_connection_timeout_is_etimedout_and_obeys_exit_on_close";
+        if super::super::isolate_socket_test(TEST) {
+            return;
+        }
+        // OTP's inet driver replies with the kernel error atom and closes
+        // only with exit_on_close. Supply the kernel timeout at the read
+        // boundary, since loopback cannot lose a peer to a routing outage.
+        #[cfg(windows)]
+        let errno = windows_sys::Win32::Networking::WinSock::WSAETIMEDOUT;
+        #[cfg(unix)]
+        let errno = libc::ETIMEDOUT;
+        for kind in [
+            ReceiveKind::Available,
+            ReceiveKind::Exact(8),
+            ReceiveKind::Line,
+        ] {
+            for exit_on_close in [true, false] {
+                let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+                let handle =
+                    super::super::connect("127.0.0.1", listener.local_addr().unwrap().port())
+                        .unwrap();
+                let (_peer, _) = listener.accept().unwrap();
+                super::super::with_entry_opts(handle, |opts| opts.exit_on_close = exit_on_close)
+                    .unwrap();
+                let result = receive(
+                    handle,
+                    kind,
+                    &mut Vec::new(),
+                    None,
+                    false,
+                    ReadPath::Inline,
+                    |_, _| Err(io::Error::from_raw_os_error(errno)),
+                )
+                .expect("a connection failure finishes the call");
+                let mut heap = ProcessHeap::new();
+                let term = crate::io_pool::io_result_to_term(&mut heap, result);
+                // SAFETY: the process heap still owns `term`.
+                assert_eq!(
+                    unsafe { crate::bif::format_term(term) },
+                    "{error,etimedout}"
+                );
+                assert_eq!(super::super::is_unconnected(handle), exit_on_close);
+                assert_eq!(super::super::get_entry(handle).is_none(), exit_on_close);
+                super::super::remove(handle);
+            }
+        }
     }
 }

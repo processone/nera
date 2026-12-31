@@ -125,6 +125,9 @@ pub struct SocketOpts {
     /// the owner is told, so a send after `tcp_closed` fails even while the
     /// removal is still under way.
     pub closing: bool,
+    /// An active read failed while `exit_on_close` was off. The write side and
+    /// active option remain, but the read side no longer produces messages.
+    pub(crate) active_read_ended: bool,
     /// PID of the controlling process (receives active-mode messages).
     pub controlling_pid: crate::process::ProcessId,
     /// Whether a `RegisterActive` command has been sent to the reactor
@@ -167,6 +170,12 @@ pub struct SocketOpts {
     windows_parked: usize,
 }
 
+impl SocketOpts {
+    pub(crate) fn active_read_armed(&self) -> bool {
+        self.active != ActiveMode::Passive && !self.active_read_ended && !self.closing
+    }
+}
+
 impl Default for SocketOpts {
     fn default() -> Self {
         Self {
@@ -176,6 +185,7 @@ impl Default for SocketOpts {
             send_timeout: None,
             exit_on_close: true,
             closing: false,
+            active_read_ended: false,
             controlling_pid: crate::process::ProcessId::default(),
             reactor_registered: false,
             line_buffer: Vec::new(),
@@ -600,7 +610,11 @@ static REGISTRY: RwLock<Registry> = RwLock::new(Registry::new());
 pub(crate) fn report_local_close(handle: SocketHandle, result: crate::process::IoResult) -> crate::process::IoResult {
     use crate::process::IoResult;
     match &result {
-        IoResult::Err(error) if error.kind() != io::ErrorKind::ConnectionReset && get_entry(handle).is_none() => {
+        IoResult::Err(error)
+            if error.kind() != io::ErrorKind::ConnectionReset
+                && !tcp::is_connection_timeout(error)
+                && get_entry(handle).is_none() =>
+        {
             IoResult::Closed
         }
         _ => result,
@@ -969,7 +983,7 @@ pub(crate) fn settle_delivery(opts: &mut SocketOpts, delivered: u32, ended: bool
         opts.active = ActiveMode::Passive;
         opts.active_count = 0;
     }
-    Settlement { notice, active: opts.active != ActiveMode::Passive }
+    Settlement { notice, active: opts.active_read_armed() }
 }
 
 /// Commit a transition the caller already resolved against the live socket
@@ -1093,6 +1107,9 @@ fn recv_entry(entry: &SocketEntry, stream: &TcpStream, dest: &mut [u8], packet: 
             return Ok(0);
         }
         let buffered = drain_recv_buffer(&opts, dest, packet);
+        if buffered == 0 && opts.active_read_ended {
+            return Ok(0);
+        }
         // After a read shutdown the bytes already taken from the kernel are
         // still read, and then the stream ends, as Winsock's `WSAESHUTDOWN`
         // would end a read that a poll need not wake.
