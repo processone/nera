@@ -142,7 +142,10 @@ pub unsafe extern "C" fn nera_rt_open_port(
             #[cfg(unix)]
             shell.arg("-c").arg(format!("exec {program}"));
             #[cfg(windows)]
-            shell.arg("/C").arg(&program);
+            {
+                use std::os::windows::process::CommandExt;
+                shell.arg("/C").raw_arg(&program);
+            }
             shell
         }
         "spawn_executable" => {

@@ -119,12 +119,12 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "erlang", function: "is_tuple",     arity: 1, ffi_symbol: Some("nera_rt_is_tuple"),     param_names: None, spec: Some("-spec is_tuple(Term) -> boolean().") },
     BifEntry { module: "erlang", function: "is_pid",       arity: 1, ffi_symbol: Some("nera_rt_is_pid"),       param_names: None, spec: Some("-spec is_pid(Term) -> boolean().") },
     BifEntry { module: "erlang", function: "is_port",      arity: 1, ffi_symbol: Some("nera_rt_is_port"),      param_names: None, spec: Some("-spec is_port(Term) -> boolean().") },
-    BifEntry { module: "erlang", function: "open_port", arity: 2, ffi_symbol: Some("nera_rt_open_port"), param_names: None, spec: None },
-    BifEntry { module: "erlang", function: "port_command", arity: 2, ffi_symbol: Some("nera_rt_port_command"), param_names: None, spec: None },
-    BifEntry { module: "erlang", function: "port_close", arity: 1, ffi_symbol: Some("nera_rt_port_close"), param_names: None, spec: None },
-    BifEntry { module: "erlang", function: "port_info", arity: 2, ffi_symbol: Some("nera_rt_port_info"), param_names: None, spec: None },
-    BifEntry { module: "erlang", function: "port_to_list", arity: 1, ffi_symbol: Some("nera_rt_port_to_list"), param_names: None, spec: None },
-    BifEntry { module: "erlang", function: "ports", arity: 0, ffi_symbol: Some("nera_rt_ports"), param_names: None, spec: None },
+    BifEntry { module: "erlang", function: "open_port", arity: 2, ffi_symbol: Some("nera_rt_open_port"), param_names: None, spec: Some("-spec open_port(Name, Settings) -> port().") },
+    BifEntry { module: "erlang", function: "port_command", arity: 2, ffi_symbol: Some("nera_rt_port_command"), param_names: None, spec: Some("-spec port_command(Port, Data) -> boolean().") },
+    BifEntry { module: "erlang", function: "port_close", arity: 1, ffi_symbol: Some("nera_rt_port_close"), param_names: None, spec: Some("-spec port_close(Port) -> true.") },
+    BifEntry { module: "erlang", function: "port_info", arity: 2, ffi_symbol: Some("nera_rt_port_info"), param_names: None, spec: Some("-spec port_info(Port, Item) -> tuple() | undefined.") },
+    BifEntry { module: "erlang", function: "port_to_list", arity: 1, ffi_symbol: Some("nera_rt_port_to_list"), param_names: None, spec: Some("-spec port_to_list(Port) -> string().") },
+    BifEntry { module: "erlang", function: "ports", arity: 0, ffi_symbol: Some("nera_rt_ports"), param_names: None, spec: Some("-spec ports() -> [port()].") },
     BifEntry { module: "erlang", function: "is_binary",    arity: 1, ffi_symbol: Some("nera_rt_is_binary"),    param_names: None, spec: Some("-spec is_binary(Term) -> boolean().") },
     BifEntry { module: "erlang", function: "is_bitstring", arity: 1, ffi_symbol: Some("nera_rt_is_bitstring"), param_names: None, spec: Some("-spec is_bitstring(Term) -> boolean().") },
     BifEntry { module: "erlang", function: "is_map",       arity: 1, ffi_symbol: Some("nera_rt_is_map"),       param_names: None, spec: Some("-spec is_map(Term) -> boolean().") },
@@ -260,7 +260,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "nera_internal", function: "os_find_executable", arity: 1, ffi_symbol: Some("nera_rt_os_find_executable"), param_names: None, spec: Some("-spec os_find_executable(Name :: iodata()) -> binary() | false.") },
     BifEntry { module: "nera_internal", function: "os_cmd", arity: 1, ffi_symbol: Some("nera_rt_os_cmd"), param_names: None, spec: Some("-spec os_cmd(Command :: iodata()) -> {ok, binary()} | {error, atom()}.") },
     BifEntry { module: "nera_internal", function: "read_stdin_line", arity: 0, ffi_symbol: Some("nera_rt_read_stdin_line"), param_names: None, spec: Some("-spec read_stdin_line() -> {ok, binary()} | {error, atom()}.") },
-    BifEntry { module: "nera_internal", function: "scan_erl_exprs", arity: 3, ffi_symbol: Some("nera_rt_scan_erl_exprs"), param_names: None, spec: None },
+    BifEntry { module: "nera_internal", function: "scan_erl_exprs", arity: 3, ffi_symbol: Some("nera_rt_scan_erl_exprs"), param_names: None, spec: Some("-spec scan_erl_exprs(Source, Location, Eof) -> term().") },
     BifEntry { module: "nera_internal", function: "program_args", arity: 0, ffi_symbol: Some("nera_rt_program_args"), param_names: None, spec: Some("-spec program_args() -> [binary()].") },
     BifEntry { module: "nera_internal", function: "program_path", arity: 0, ffi_symbol: Some("nera_rt_program_path"), param_names: None, spec: Some("-spec program_path() -> binary() | false.") },
     BifEntry { module: "nera_internal", function: "read_timer", arity: 1, ffi_symbol: Some("nera_rt_read_timer"), param_names: None, spec: Some("-spec read_timer(Ref :: reference()) -> non_neg_integer() | false.") },
@@ -711,12 +711,7 @@ mod tests {
 
     #[test]
     fn unsupported_otp_auto_imports_are_not_available_bifs() {
-        for (name, arity) in [
-            ("open_port", 2),
-            ("port_close", 1),
-            ("is_port", 1),
-            ("spawn_link", 2),
-        ] {
+        for (name, arity) in [("alias", 0), ("spawn_link", 2)] {
             assert!(is_auto_import(name, arity));
             assert!(!is_known_bif("erlang", name, arity));
         }

@@ -269,7 +269,9 @@ platform and scope.
   `eof`, packet and line framing, are rejected. Port commands queue in memory
   without OTP's busy-port backpressure. `port_info/2` reports an approximation
   for memory use, and TCP sockets and files are not included in `ports/0`.
-  Port terms in the external term format are limited to the local node.
+  Port terms in the external term format are limited to the local node. The
+  port message protocol (`Port ! {Owner, {command, Data}}` and close messages)
+  is not supported; use `port_command/2` and `port_close/1`.
 - **Sockets:** `gen_tcp:listen/2` accepts an IPv4 tuple, `loopback`, or `any`
   in `{ip, Address}`. Without `ip` it still binds all IPv4 interfaces. A
   `{port, P}` option in the list takes precedence over the port argument.
@@ -349,7 +351,8 @@ These are real differences from the BEAM that we have reproduced.
   This is not a guarantee for every graph shape: sorting map keys still
   invokes nested comparisons, and deeply nested ETF decoding remains recursive.
 - **External term format:** `binary_to_term/1,2` handles a subset of ETF tags;
-  compressed terms, references, ports and external funs are not decoded. The
+  compressed terms, references and external funs are not decoded; ports are
+  decoded only for the local node. The
   `safe` option rejects atoms not already present in the native atom table.
 - `erlang:phash2/1,2` use OTP's portable hash for data terms, replacing the
   earlier Nera-specific hash. Hashes previously stored by Nera may change.

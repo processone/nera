@@ -180,6 +180,18 @@ class ChangeMapTest(unittest.TestCase):
         self.assertEqual(selected(without_stdlib), {"build", "e2e", "windows"})
         self.assertEqual(shards(without_stdlib), [("linux", 1)])
 
+    def test_restart_and_scanner_driver_starts_linux_part_1(self):
+        # Intent: the restart and standard-input fixtures run in Linux part 1.
+        for path in ("scripts/test-init-scan.py", "tests/scan_fixtures/stdin_input.txt"):
+            with self.subTest(path=path):
+                self.assertEqual(selected([path]), {"build", "e2e"})
+                self.assertEqual(shards([path]), [("linux", 1)])
+        for path in ("tests/restart_fixtures/init_restart_compat.erl",
+                     "tests/scan_fixtures/stdin_driver.erl"):
+            with self.subTest(path=path):
+                self.assertEqual(selected([path]), {"build", "e2e", "windows"})
+                self.assertEqual(shards([path]), [("linux", 1)])
+
     def test_logger_driver_starts_only_linux_part_1_and_its_build(self):
         # Intent: ci.yml runs scripts/test-logger.py in Linux part 1 only.
         self.assertEqual(selected(["scripts/test-logger.py"]), {"build", "e2e"})

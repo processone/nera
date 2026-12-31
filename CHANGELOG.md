@@ -40,6 +40,10 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   stack within 200 elements in a debug build and at 4,096 in a release build.
   Those steps now loop over the elements; a debug build checks a
   10,000-element list.
+- Add process ports and additional OTP compatibility for ETS, behaviours,
+  logging, persistent terms, code loading, expression scanning and in-process
+  restart. These are partial implementations; see [known limits](docs/KNOWN_LIMITS.md).
+
 - On the Unix socket reactor, a `gen_tcp:send/2` started while an earlier send
   on the same socket is still waiting for its peer to read now waits behind it,
   so the peer gets each send whole and in the order they were called, as on

@@ -121,6 +121,8 @@ PREFIX_RULES = (
     ("tests/include/", TEST_SOURCES),
     # Fixtures of the SSL drivers; `nera test` reads only top-level tests/*.erl.
     ("tests/ssl_e2e/", LINUX_PART_1),
+    ("tests/restart_fixtures/", LINUX_PART_1),
+    ("tests/scan_fixtures/", LINUX_PART_1),
     ("tests/integration/cowlib/", frozenset({"build", "cowlib"})),
     ("tests/integration/thoas/", frozenset({"build", "thoas"})),
     ("tests/integration/poolboy/", frozenset({"build", "poolboy"})),
@@ -146,6 +148,7 @@ EXACT_RULES = {
     "scripts/test-ssl-server.py": LINUX_PART_1,
     "scripts/test-ssl-interop.py": LINUX_PART_1,
     "scripts/test-logger.py": LINUX_PART_1,
+    "scripts/test-init-scan.py": LINUX_PART_1,
     "scripts/test-stacktrace-order.py": PART_1,
     ".github/workflows/release.yml": PACKAGING,
     # Release milestone: runs from main on its own; the target file is its input.

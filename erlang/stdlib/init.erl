@@ -1,4 +1,4 @@
-%% Command-line access for a native program, which has no emulator flags.
+%% Native initialization and command-line access, without emulator flags.
 -module(init).
 -export([get_plain_arguments/0, get_argument/1, get_arguments/0, get_status/0, stop/0, stop/1, restart/0]).
 

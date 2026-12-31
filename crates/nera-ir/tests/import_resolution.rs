@@ -61,7 +61,7 @@ fn catalogue_names_do_not_claim_native_availability() {
             Resolution::AutoImport
         );
     }
-    for (name, arity) in [("alias", 0), ("port_close", 1), ("is_record", 2)] {
+    for (name, arity) in [("alias", 0), ("spawn_link", 2), ("is_record", 2)] {
         assert!(!bif_table::is_known_bif("erlang", name, arity));
     }
 }

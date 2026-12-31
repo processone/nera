@@ -17,7 +17,7 @@ start() ->
     ok = try missing_dependency:run() catch error:undef -> ok end,
     F = fun missing_dependency:run/0,
     ok = try F() catch error:undef -> ok end,
-    ok = try open_port({spawn, "unused"}, []) catch error:undef -> ok end,
+    ok = try spawn_link(fun() -> ok end, []) catch error:undef -> ok end,
     ok = try alias() catch error:undef -> ok end,
     Alias = fun alias/0,
     ok = try Alias() catch error:undef -> ok end,
