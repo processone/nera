@@ -8,16 +8,21 @@
 //! socket stays alive until it is deregistered. Poll uses `SourceFd` to register
 //! raw file descriptors obtained from the registry. This allows FFI threads
 //! to attempt non-blocking I/O directly (fast path) while the reactor
-//! handles the WouldBlock fallback.
+//! handles the WouldBlock fallback. A connect still in progress has no
+//! registry entry yet, so the reactor holds its stream (`connects.rs`) until
+//! it answers, fails over or reaches its deadline.
 //!
-//! File I/O still uses the blocking thread pool (`io_pool.rs`) since regular
-//! files do not support readiness polling on any OS.
+//! File I/O and name lookups still use the blocking thread pool (`io_pool.rs`)
+//! since regular files do not support readiness polling on any OS and the
+//! system resolver blocks.
 
 use crate::socket::ActiveMode;
 use std::collections::HashMap;
 
 mod accept_waiters;
 use accept_waiters::AcceptWaiters;
+mod connects;
+use connects::Connects;
 use std::io;
 use crate::socket::tcp::{ReadPath, ReceiveKind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -163,6 +168,13 @@ pub enum ReactorCommand {
     CancelForPid {
         pid: ProcessId,
     },
+    /// Wait for a connect still in progress, which has no socket handle yet.
+    Connect {
+        token: Token,
+        pid: ProcessId,
+        parked: crate::socket::connect::ParkedConnect,
+        deadline: Option<Instant>,
+    },
     /// Shut down the reactor thread.
     Shutdown,
     /// Register a socket for persistent active-mode readiness notifications.
@@ -245,7 +257,7 @@ impl ReactorHandle {
     /// pushed between reactor drains cost at most one `waker.wake()` syscall.
     pub fn send_command(&self, cmd: ReactorCommand) {
         let registration = if matches!(&cmd,
-            ReactorCommand::Register { .. } | ReactorCommand::RegisterActive { .. }) {
+            ReactorCommand::Register { .. } | ReactorCommand::RegisterActive { .. } | ReactorCommand::Connect { .. }) {
             self.pending_registrations.fetch_add(1, Ordering::AcqRel);
             Some(PendingRegistration(Arc::clone(&self.pending_registrations)))
         } else {
@@ -273,6 +285,17 @@ impl ReactorHandle {
     /// Cancel all pending operations for a process.
     pub fn cancel_for_pid(&self, pid: ProcessId) {
         self.send_command(ReactorCommand::CancelForPid { pid });
+    }
+
+    /// Wait for a connect still in progress, then answer its process.
+    pub(crate) fn park_connect(
+        &self,
+        pid: ProcessId,
+        parked: crate::socket::connect::ParkedConnect,
+        deadline: Option<Instant>,
+    ) {
+        let token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
+        self.send_command(ReactorCommand::Connect { token, pid, parked, deadline });
     }
 
     /// Includes registrations queued or being processed, not just live I/O.
@@ -319,6 +342,9 @@ struct IoReactor {
 
     /// Socket handle → Token for active registrations (lookup + dedup).
     active_handle_to_token: HashMap<crate::socket::SocketHandle, Token>,
+
+    /// Connects in progress, each under its own token.
+    connects: Connects,
 
     /// Processes this loop pass queued on the injector and has not yet woken
     /// workers for; see `flush_wakes`.
@@ -420,6 +446,7 @@ impl IoReactor {
             // expiry queued; earlier flushes are listed on `flush_wakes`.
             self.flush_wakes();
             let timeout = self.pending.values().filter_map(PendingOp::deadline)
+                .chain(self.connects.deadlines())
                 .map(|deadline| deadline.saturating_duration_since(Instant::now()))
                 .fold(Duration::from_millis(100), Duration::min);
 
@@ -453,7 +480,8 @@ impl IoReactor {
     }
 
     /// A receive that expires keeps its prefix for the next read. A send that
-    /// expires stops writing; the peer may already have part of it.
+    /// expires stops writing; the peer may already have part of it. A connect
+    /// that expires closes its stream and answers timeout.
     fn expire_waits(&mut self) {
         let now = Instant::now();
         let expired: Vec<Token> = self.pending.iter()
@@ -471,6 +499,9 @@ impl IoReactor {
             };
             self.deregister_fd(handle);
             self.resume_active(handle);
+            self.complete(pid, result);
+        }
+        for (pid, result) in self.connects.expire(self.poll.registry(), now) {
             self.complete(pid, result);
         }
     }
@@ -512,6 +543,11 @@ impl IoReactor {
                 }
                 ReactorCommand::CancelForPid { pid } => {
                     self.cancel_for_pid(pid);
+                }
+                ReactorCommand::Connect { token, pid, parked, deadline } => {
+                    if let Some((pid, result)) = self.connects.park(self.poll.registry(), token, pid, parked, deadline) {
+                        self.complete(pid, result);
+                    }
                 }
                 ReactorCommand::RegisterActive { stream_handle, controlling_pid } => {
                     self.handle_register_active(stream_handle, controlling_pid);
@@ -738,6 +774,7 @@ impl IoReactor {
     fn cancel_for_pid(&mut self, pid: ProcessId) {
         // A dead acceptor may be queued rather than the registered head.
         self.accept_waiters.cancel(pid);
+        self.connects.cancel(self.poll.registry(), pid);
         let to_remove: Vec<Token> = self
             .pending
             .iter()
@@ -792,6 +829,13 @@ impl IoReactor {
     /// edge goes to the count, and neither does the other's work.
     fn handle_event_dir(&mut self, token: Token, readable: bool, writable: bool) {
         COUNTER_EVENTS.fetch_add(1, Ordering::Relaxed);
+
+        if self.connects.holds(token) {
+            if let Some((pid, result)) = self.connects.serve(self.poll.registry(), token) {
+                self.complete(pid, result);
+            }
+            return;
+        }
 
         // 1. Check persistent active registrations first.
         if let Some(reg) = self.active_regs.get(&token) {
@@ -1210,6 +1254,7 @@ pub fn spawn_reactor() -> (ReactorHandle, JoinHandle<()>) {
                 accept_waiters: AcceptWaiters::default(),
                 active_regs: HashMap::new(),
                 active_handle_to_token: HashMap::new(),
+                connects: Connects::default(),
                 pending_wakes: 0,
             };
             reactor.run();
@@ -1248,6 +1293,7 @@ impl LoopbackReceive {
             accept_waiters: AcceptWaiters::default(),
             active_regs: HashMap::new(),
             active_handle_to_token: HashMap::new(),
+            connects: Connects::default(),
             pending_wakes: 0,
         };
         let listener = crate::socket::listen(std::net::Ipv4Addr::LOCALHOST, 0, crate::socket::DEFAULT_LISTEN_BACKLOG).unwrap();
@@ -1375,6 +1421,7 @@ mod tests {
             pending: HashMap::new(), handle_to_token: HashMap::new(),
             accept_waiters: AcceptWaiters::default(), active_regs: HashMap::new(),
             active_handle_to_token: HashMap::new(),
+            connects: Connects::default(),
             pending_wakes: 0,
         };
         assert!(!handle.has_pending());
@@ -2082,6 +2129,7 @@ mod tests {
             accept_waiters: AcceptWaiters::default(),
             active_regs: HashMap::new(),
             active_handle_to_token: HashMap::new(),
+            connects: Connects::default(),
             pending_wakes: 0,
         };
         let listener = crate::socket::listen(std::net::Ipv4Addr::LOCALHOST, 0, crate::socket::DEFAULT_LISTEN_BACKLOG).unwrap();
@@ -2164,6 +2212,7 @@ mod tests {
                 accept_waiters: AcceptWaiters::default(),
                 active_regs: HashMap::new(),
                 active_handle_to_token: HashMap::new(),
+                connects: Connects::default(),
                 pending_wakes: 0,
             };
             for listener in 0..listeners {
@@ -2259,6 +2308,34 @@ mod tests {
                 reactor.handle_event(event.token());
             }
         }
+    }
+
+    // NERA-873: a connect parked on the reactor ends with its process's exit,
+    // as gen_tcp:connect/4 kills its helper at the deadline. It must not keep
+    // the program waiting for it, nor its stream connecting for nobody.
+    #[test]
+    fn an_exit_ends_its_parked_connect_and_closes_its_stream() {
+        if isolate_active_registration("an_exit_ends_its_parked_connect_and_closes_its_stream") {
+            return;
+        }
+        use crate::socket::connect::{connect, tests::{reported, stalled}, Connecting};
+        let (handle, mut reactor) = active_registration_fixture();
+        let stalled = stalled();
+        let (opened, made) = reported();
+        let pid = ProcessId::new(73);
+        let Connecting::Pending(parked) = connect(pid, vec![stalled.addr], None, opened) else {
+            panic!("the connect did not park");
+        };
+        let stream = Arc::downgrade(parked.stream().expect("a connecting stream"));
+        handle.park_connect(pid, parked, None);
+        reactor.drain_commands();
+        assert!(handle.has_pending(), "a parked connect does not keep the program waiting for it");
+        handle.cancel_for_pid(pid);
+        reactor.drain_commands();
+
+        assert!(!handle.has_pending(), "the exited process's connect is still counted");
+        assert!(stream.upgrade().is_none(), "the exited process's connect kept its stream open");
+        assert!(made.try_recv().is_err(), "the exited process's connect was answered");
     }
 
     #[test]

@@ -479,7 +479,7 @@ impl Scheduler {
             registered_names: Arc::new(RwLock::new(HashMap::new())),
             timer_wheel: Arc::new(TimerWheel::new()),
             worker_notify: Arc::new((Mutex::new(()), Condvar::new())),
-            // On mio platforms TCP I/O uses the reactor; pool is only for file I/O.
+            // On mio platforms TCP I/O uses the reactor; the pool serves file I/O and name lookups.
             #[cfg(mio_supported)]
             io_pool: Arc::new(IoPool::new(2)),
             #[cfg(windows)]

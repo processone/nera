@@ -9,7 +9,8 @@
 
 use super::{claim, publish, End, Op, Probe, Source, Waiter, Watched};
 use crate::process::{IoResult, ProcessId};
-use crate::socket::windows::{Deliver, Look, ParkedConnect, ParkedReceive, ParkedSend, Turn};
+use crate::socket::connect::ParkedConnect;
+use crate::socket::windows::{Deliver, Look, ParkedReceive, ParkedSend, Turn};
 use crate::socket::{self, SocketHandle};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};

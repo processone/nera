@@ -218,11 +218,15 @@ src/
 ├── socket.rs         # Socket registry, retained bytes, and accept/close lifecycle
 ├── socket/
 │   ├── tcp.rs        # Shared TCP framing, receive/write progress, and active messages
+│   ├── connect.rs    # Shared TCP connect: nonblocking start, fail-over to the next address, deadline
 │   ├── mio_read.rs   # Unix inline and worker active reads
-│   └── windows.rs    # Winsock reads, sends and connects, overlapped I/O, and active reads on the readiness thread
+│   └── windows.rs    # Winsock reads and sends, overlapped I/O, and active reads on the readiness thread
 ├── readiness.rs      # Readiness thread for idle UDP waits, and Windows TCP accepts, passive receives, sends, connects and active reads
-├── io_pool.rs        # Lazy-started pool for blocking I/O (file I/O and name lookups, and TCP connects on Unix)
+├── io_pool.rs        # Lazy-started pool for blocking I/O (file I/O and name lookups)
 ├── reactor.rs        # mio event-driven reactor (epoll/kqueue)
+├── reactor/
+│   ├── accept_waiters.rs # Ordered accept requests, cancelled by process
+│   └── connects.rs   # TCP connects the reactor holds until they answer or their deadline passes
 ├── ets.rs            # ETS table implementation (HashMap-backed)
 ├── ets_pool.rs       # mmap-backed bump allocator for ETS word buffers
 └── ffi/
@@ -381,7 +385,7 @@ The IR lowering emits a scan loop: fail_block calls `receive_next`, updates the 
 - Commands sent via `crossbeam-channel` + `mio::Waker`
 - `ASTATUS_IO_WAIT (=4)`: Distinct from receive-waiting; `try_wake_io()` CAS `IO_WAIT→READY`
 
-**I/O pool** (`io_pool.rs`): 2 threads on Unix (file I/O, name lookups and TCP connects; other TCP runs on the reactor), up to 4 threads on Windows (file I/O and name lookups; a TCP connect to a name hands its wait to the readiness thread once the name is looked up). Lazy-started with double-checked locking — threads only spawned on first I/O submission.
+**I/O pool** (`io_pool.rs`): 2 threads on Unix and up to 4 on Windows, for file I/O and name lookups; TCP runs on the Unix reactor or the Windows readiness thread. A TCP connect starts nonblocking (`socket/connect.rs`, shared by both systems); one still in progress waits with the reactor or the readiness thread, which tries the next address when one fails and answers `{error, timeout}` at the deadline. A connect to a name is looked up on the pool and then hands its wait over the same way, so no waiting connect holds a worker. Lazy-started with double-checked locking — threads only spawned on first I/O submission.
 
 ### ETS
 

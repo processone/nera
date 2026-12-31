@@ -54,6 +54,13 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   any send already waiting on the socket, and `send_timeout` and a local close
   end it as before. A connect to a name still looks the name up on a worker,
   which is free again once the connect has started.
+- On Linux and macOS, a `gen_tcp:connect/3,4` still waiting for an answer
+  waits with the socket reactor instead of holding one of the two blocking I/O
+  workers, so two slow connects no longer hold up every other connect, name
+  lookup and file operation. It still tries the next address when one fails
+  and answers `{error, timeout}` at its deadline, and the connect code is now
+  shared with Windows. A connect to a name still looks the name up on a
+  worker first.
 - On native Windows, active `gen_tcp` sockets (`{active, once}`, `true` or `N`)
   are read on that same readiness thread instead of one reader thread each, so
   a server's thread count no longer grows with its active connections. A
