@@ -9,7 +9,7 @@
 %% keeps the port without its descriptor: a later receive is enotconn, and
 %% setopts and getopts work on the options the driver keeps. Every expected
 %% value is what BEAM answers to the same steps: OTP 29.1, and 29.0.5 for the
-%% unconnected socket.
+%% unconnected socket; OTP 29.1.3 for unconnected_answers.
 
 test() ->
     ok = with_pair([], [], fun passive_default_closes/2),
@@ -17,6 +17,7 @@ test() ->
     ok = with_pair([], [], fun counted_default_closes/2),
     ok = with_pair([], [], fun line_and_exact_reads_close/2),
     ok = with_pair([], [], fun passive_close_leaves_unconnected/2),
+    ok = with_pair([], [], fun unconnected_answers/2),
     ok = with_pair([], [], fun activation_ends_unconnected/2),
     ok = with_pair([], [], fun activation_without_exit_on_close_keeps_unconnected/2),
     ok = with_pair([], [], fun unconnected_follows_its_owner/2),
@@ -123,6 +124,32 @@ passive_close_leaves_unconnected(S, P) ->
     {error, enotconn} = gen_tcp:recv(S, 0, 100),
     {error, closed} = gen_tcp:send(S, <<"y">>),
     {error, closed} = gen_tcp:recv(P, 0, 2000),
+    ok.
+
+%% The driver keeps the port's counters, answers calls that need the
+%% descriptor enotconn (port, which reads it, ebadf), and the first send after
+%% the end closed, as a send that met the end would be, and every later one
+%% enotconn.
+unconnected_answers(S, P) ->
+    ok = gen_tcp:send(S, <<"abc">>),
+    {ok, <<"abc">>} = gen_tcp:recv(P, 3, 2000),
+    ok = gen_tcp:send(P, <<"x">>),
+    ok = gen_tcp:shutdown(P, write),
+    {ok, <<"x">>} = gen_tcp:recv(S, 0, 2000),
+    {error, closed} = gen_tcp:recv(S, 0, 2000),
+    {error, enotconn} = inet:peername(S),
+    {error, ebadf} = inet:port(S),
+    {error, enotconn} = gen_tcp:shutdown(S, write),
+    {error, enotconn} = gen_tcp:unrecv(S, <<"z">>),
+    {ok, [{recv_oct, 1}, {recv_cnt, 1}, {send_oct, 3}, {send_cnt, 1}]} =
+        inet:getstat(S, [recv_oct, recv_cnt, send_oct, send_cnt]),
+    {error, closed} = gen_tcp:send(S, <<"y">>),
+    {error, enotconn} = gen_tcp:send(S, <<"y">>),
+    {error, enotconn} = gen_tcp:send(S, <<"y">>),
+    {error, closed} = gen_tcp:recv(P, 0, 2000),
+    ok = gen_tcp:close(S),
+    {error, einval} = inet:getstat(S, [recv_oct]),
+    {error, closed} = gen_tcp:send(S, <<"y">>),
     ok.
 
 %% An active mode tells the owner tcp_closed and, under exit_on_close, ends

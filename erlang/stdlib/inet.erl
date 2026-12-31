@@ -51,45 +51,43 @@ getopts(Socket, Options) when is_list(Options) ->
 getopts(_Socket, _Options) ->
     {error, einval}.
 
-%% An option read from a descriptor that exit_on_close closed answers closed:
-%% OTP leaves it out.
+%% An option OTP leaves out answers omitted: read_packets, which it reports
+%% only for UDP, and one read from a descriptor that exit_on_close closed.
 getopts(_Socket, [], Acc) -> {ok, lists:reverse(Acc)};
 getopts(Socket, [Option | Rest], Acc) when is_atom(Option) ->
     case getopt(Socket, Option) of
         {ok, Value} -> getopts(Socket, Rest, [{Option, Value} | Acc]);
-        closed -> getopts(Socket, Rest, Acc);
+        omitted -> getopts(Socket, Rest, Acc);
         {error, _} = Error -> Error
     end;
 getopts(_Socket, _Options, _Acc) ->
     {error, einval}.
 
-%% Options this runtime does not model answer OTP's defaults. sockname is
-%% ebadf once exit_on_close closed the socket's descriptor, when OTP still
-%% answers them all but tos, which it reads from the descriptor.
+%% Options this runtime does not model answer OTP's defaults on a socket that
+%% is open, or that exit_on_close left unconnected (sockname is then ebadf),
+%% as OTP keeps them with the port. A closed socket answers sockname's error.
 getopt(Socket, Option) ->
     case fixed_option(Option) of
-        {ok, _} = Fixed ->
+        error -> nera_inet:getopt(Socket, Option);
+        Fixed ->
             case nera_inet:sockname(Socket) of
                 {ok, _} -> Fixed;
-                {error, ebadf} when Option =:= tos -> closed;
                 {error, ebadf} -> Fixed;
                 {error, _} = Error -> Error
-            end;
-        error -> nera_inet:getopt(Socket, Option)
+            end
     end.
 
 fixed_option(mode) -> {ok, binary};
 fixed_option(header) -> {ok, 0};
-fixed_option(buffer) -> {ok, 1460};
+fixed_option(buffer) -> {ok, 9216};
 fixed_option(delay_send) -> {ok, false};
 fixed_option(send_timeout_close) -> {ok, false};
 fixed_option(deliver) -> {ok, term};
 fixed_option(packet_size) -> {ok, 0};
-fixed_option(read_packets) -> {ok, 4};
+fixed_option(read_packets) -> omitted;
 fixed_option(high_watermark) -> {ok, 8192};
 fixed_option(low_watermark) -> {ok, 4096};
 fixed_option(priority) -> {ok, 0};
-fixed_option(tos) -> {ok, 0};
 fixed_option(_) -> error.
 
 getstat(Socket) ->

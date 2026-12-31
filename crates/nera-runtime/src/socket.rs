@@ -250,6 +250,25 @@ impl SocketStats {
     pub fn sent(&self, n: usize) {
         Self::add(&self.send_oct, &self.send_cnt, n);
     }
+
+    fn traffic(&self) -> Traffic {
+        use std::sync::atomic::Ordering::Relaxed;
+        Traffic {
+            recv_oct: self.recv_oct.load(Relaxed),
+            recv_cnt: self.recv_cnt.load(Relaxed),
+            send_oct: self.send_oct.load(Relaxed),
+            send_cnt: self.send_cnt.load(Relaxed),
+        }
+    }
+}
+
+/// The totals [`SocketStats`] counted, as `inet:getstat` reads them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Traffic {
+    pub recv_oct: u64,
+    pub recv_cnt: u64,
+    pub send_oct: u64,
+    pub send_cnt: u64,
 }
 
 impl SocketEntry {
@@ -439,6 +458,13 @@ struct Unconnected {
     opts: SocketOpts,
     /// The owner was told `{tcp_closed, Socket}`, which the driver sends once.
     told_closed: bool,
+    /// The next send answers `{error, closed}` and every later one
+    /// `{error, enotconn}`, as the delayed-close flag the driver sets when the
+    /// read sees the end makes them. The driver skips the flag when a send is
+    /// waiting then, since that send is answered `closed`; here it is always set.
+    send_owes_closed: bool,
+    /// The counters at the close, which `inet:getstat` goes on reporting.
+    traffic: Traffic,
 }
 
 impl Registry {
@@ -656,7 +682,8 @@ fn close_entry(handle: SocketHandle, unconnected: bool, notify: impl FnOnce(Arc<
         };
         if unconnected {
             let opts = kept_options(&entry.opts.lock());
-            registry.unconnected.insert(handle, Unconnected { opts, told_closed: false });
+            let traffic = entry.stats.traffic();
+            registry.unconnected.insert(handle, Unconnected { opts, told_closed: false, send_owes_closed: true, traffic });
         }
         entry
     };
@@ -837,19 +864,13 @@ pub(crate) struct ActiveState {
 /// keeps counting, and any other sum makes the socket passive with a
 /// notification, including `0` on a socket that was already passive.
 ///
-/// A list holding an integer applies its options last to first, as OTP does,
-/// and any notice on the way is kept: from passive, `[{active, 2}, {active, -2}]`
-/// leaves 2 credits after a `tcp_passive`, and `[{active, true}, {active, 3}]`
-/// stays `true`. A list of only `true`, `once` and `false` keeps this runtime's
-/// earlier rule that the last one wins.
+/// A list's `active` options apply last to first, as OTP does, so the first
+/// one decides the mode, and any notice on the way is kept: from passive,
+/// `[{active, 2}, {active, -2}]` leaves 2 credits after a `tcp_passive`,
+/// `[{active, true}, {active, 3}]` stays `true` and `[{active, once},
+/// {active, true}]` is `once`.
 pub(crate) fn resolve_active(mode: ActiveMode, count: u16, requests: &[ActiveRequest]) -> Result<ActiveState, ()> {
     let mut state = ActiveState { mode, count, notices: 0 };
-    if !requests.iter().any(|request| matches!(request, ActiveRequest::Count(_))) {
-        if let Some(ActiveRequest::Mode(mode)) = requests.last() {
-            state = ActiveState { mode: *mode, count: 0, notices: 0 };
-        }
-        return Ok(state);
-    }
     for request in requests.iter().rev() {
         let next = match *request {
             ActiveRequest::Mode(mode) => ActiveState { mode, count: 0, notices: 0 },
@@ -1080,19 +1101,45 @@ fn recv_entry(entry: &SocketEntry, stream: &TcpStream, dest: &mut [u8], packet: 
     read
 }
 
-/// A send found its socket closed: by `gen_tcp:close`, or by the peer's end
-/// under `exit_on_close`. OTP answers `{error, closed}` for both.
-pub(crate) struct SendClosed;
+/// Why a send found no socket to write to, as OTP answers it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SendRefused {
+    /// `{error, closed}`: closed by `gen_tcp:close`, by the peer's end under
+    /// `exit_on_close`, or the first send since that end left it unconnected.
+    Closed,
+    /// `{error, enotconn}`: any later send to a socket left unconnected.
+    NotConnected,
+}
 
 /// When a send that starts now must give up: its socket's `send_timeout`
 /// from now, or `None` for `infinity` and for a timeout past the clock's range.
-/// `Err` when the socket is gone or `closing`.
-pub(crate) fn send_deadline(handle: SocketHandle) -> Result<Option<std::time::Instant>, SendClosed> {
+/// `Err` when the socket is gone, unconnected or `closing`.
+pub(crate) fn send_deadline(handle: SocketHandle) -> Result<Option<std::time::Instant>, SendRefused> {
     let ms = match with_entry_opts(handle, |opts| (!opts.closing).then_some(opts.send_timeout)) {
         Some(Some(ms)) => ms,
-        None | Some(None) => return Err(SendClosed),
+        Some(None) => return Err(SendRefused::Closed),
+        None => return Err(refused_send(handle)),
     };
     Ok(ms.and_then(|ms| std::time::Instant::now().checked_add(std::time::Duration::from_millis(ms))))
+}
+
+fn refused_send(handle: SocketHandle) -> SendRefused {
+    let mut registry = REGISTRY.write();
+    let Some(socket) = registry.unconnected.get_mut(&handle) else { return SendRefused::Closed };
+    if std::mem::take(&mut socket.send_owes_closed) {
+        SendRefused::Closed
+    } else {
+        SendRefused::NotConnected
+    }
+}
+
+/// The counters `inet:getstat` reads, live or kept by a socket left
+/// unconnected; `None` when the socket is closed.
+pub(crate) fn traffic(handle: SocketHandle) -> Option<Traffic> {
+    match get_entry(handle) {
+        Some(entry) => Some(entry.stats.traffic()),
+        None => REGISTRY.read().unconnected.get(&handle).map(|socket| socket.traffic),
+    }
 }
 
 /// A parked send's place on its socket. While it lives, a newer send on the
@@ -1501,9 +1548,19 @@ pub fn local_port(handle: SocketHandle) -> Option<u16> {
     }
 }
 
+/// The error for a handle with no descriptor: `ENOTCONN` for a socket
+/// `exit_on_close` left unconnected, as OTP answers, else `EINVAL`.
+fn no_descriptor(handle: SocketHandle) -> io::Error {
+    if is_unconnected(handle) {
+        io::ErrorKind::NotConnected.into()
+    } else {
+        io::ErrorKind::InvalidInput.into()
+    }
+}
+
 /// The remote end of a stream: `ENOTCONN` for a listener, as `inet:peername` reports it.
 pub fn peer_addr(handle: SocketHandle) -> io::Result<std::net::SocketAddr> {
-    let entry = get_entry(handle).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let entry = get_entry(handle).ok_or_else(|| no_descriptor(handle))?;
     match &entry.socket {
         Socket::Stream(s) => s.peer_addr(),
         Socket::Listener(_) => Err(io::ErrorKind::NotConnected.into()),
@@ -1520,7 +1577,7 @@ pub fn local_addr(handle: SocketHandle) -> io::Result<std::net::SocketAddr> {
 
 /// Half-close or close a stream: `Read`, `Write` or `Both`.
 pub fn shutdown(handle: SocketHandle, how: std::net::Shutdown) -> io::Result<()> {
-    let entry = get_entry(handle).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let entry = get_entry(handle).ok_or_else(|| no_descriptor(handle))?;
     match &entry.socket {
         Socket::Stream(s) => {
             s.shutdown(how)?;
@@ -1543,6 +1600,8 @@ pub enum KernelOption {
     SendBuffer,
     RecvBuffer,
     Linger,
+    /// `IP_TOS`, the type of service of the packets the socket sends.
+    Tos,
 }
 
 /// Reads one kernel option; `Linger` is `(on, seconds)`, the others are
@@ -1560,6 +1619,7 @@ pub fn kernel_option(handle: SocketHandle, option: KernelOption) -> io::Result<(
         KernelOption::ReuseAddr => flag(sock.reuse_address()?),
         KernelOption::SendBuffer => (sock.send_buffer_size()? as i64, 0),
         KernelOption::RecvBuffer => (sock.recv_buffer_size()? as i64, 0),
+        KernelOption::Tos => (i64::from(sock.tos_v4()?), 0),
         KernelOption::Linger => match sock.linger()? {
             Some(seconds) => (1, seconds.as_secs() as i64),
             None => (0, 0),
@@ -1582,6 +1642,8 @@ fn apply_option(sock: &socket2::SockRef<'_>, option: KernelOption, value: i64) -
         KernelOption::Linger => {
             sock.set_linger((value >= 0).then(|| std::time::Duration::from_secs(value as u64)))
         }
+        // OTP's driver passes the low 32 bits as the C int `setsockopt` takes.
+        KernelOption::Tos => sock.set_tos_v4(value as u32),
     }
 }
 
@@ -1799,8 +1861,10 @@ mod tests {
             return;
         }
         use crate::process::{IoResult, ProcessId};
-        let (listener, client, _) = make_test_pair();
+        use std::io::Write;
+        let (listener, mut client, _) = make_test_pair();
         let (server, _) = listener.accept().unwrap();
+        client.write_all(b"abc").unwrap();
         client.shutdown(std::net::Shutdown::Write).unwrap();
         #[cfg(mio_supported)]
         let server = TcpStream::from_std(server);
@@ -1809,10 +1873,16 @@ mod tests {
         set_controlling_pid(handle, first);
         with_entry_opts(handle, |opts| opts.send_timeout = Some(250));
 
+        assert!(matches!(read_test_stream(handle, 3), IoResult::OkBytes(bytes) if bytes == b"abc"));
         assert!(matches!(read_test_stream(handle, 0), IoResult::Closed));
         assert!(get_entry(handle).is_none(), "the descriptor outlived the peer's end");
         assert!(matches!(receive_kind(handle, 0), Err(Unreadable::Unconnected)));
         assert_eq!(get_opts(handle).map(|opts| opts.send_timeout), Some(Some(250)));
+        assert_eq!(traffic(handle), Some(Traffic { recv_oct: 3, recv_cnt: 1, send_oct: 0, send_cnt: 0 }));
+        assert_eq!(peer_addr(handle).map_err(|error| error.kind()), Err(io::ErrorKind::NotConnected));
+        assert_eq!(shutdown(handle, std::net::Shutdown::Write).map_err(|error| error.kind()), Err(io::ErrorKind::NotConnected));
+        assert_eq!(send_deadline(handle), Err(SendRefused::Closed), "the first send after the end");
+        assert_eq!(send_deadline(handle), Err(SendRefused::NotConnected));
 
         set_controlling_pid(handle, second);
         remove_all_for_pid(first);
@@ -1821,6 +1891,9 @@ mod tests {
         assert!(!is_unconnected(handle), "the owner's exit left the socket behind");
         assert!(get_opts(handle).is_none());
         assert!(matches!(receive_kind(handle, 0), Err(Unreadable::Gone)));
+        assert_eq!(traffic(handle), None);
+        assert_eq!(peer_addr(handle).map_err(|error| error.kind()), Err(io::ErrorKind::InvalidInput));
+        assert_eq!(send_deadline(handle), Err(SendRefused::Closed));
     }
 
     #[test]
@@ -1885,7 +1958,11 @@ mod tests {
             (vec![mode(Active), count(100_000)], Err(())),
             (vec![count(32767), count(1)], Err(())),
             (vec![count(i64::MAX)], Err(())),
-            (vec![mode(Once), mode(Active)], Ok((Active, 0, false))),
+            (vec![mode(Once), mode(Active)], Ok((Once, 0, false))),
+            (vec![mode(Active), mode(Once)], Ok((Active, 0, false))),
+            (vec![mode(Active), mode(Passive)], Ok((Active, 0, false))),
+            (vec![mode(Passive), mode(Active)], Ok((Passive, 0, false))),
+            (vec![mode(Passive), mode(Once), mode(Active)], Ok((Passive, 0, false))),
         ];
         for (requests, expected) in cases {
             let got = resolve_active(Passive, 0, &requests).map(|state| (state.mode, state.count, state.notices > 0));
