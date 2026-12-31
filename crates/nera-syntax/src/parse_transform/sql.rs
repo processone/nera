@@ -1,3 +1,5 @@
+mod upsert;
+
 use super::{intern, Rewrite};
 use crate::ast::{
     AtomId, BinSegment, BinSegmentType, CallTarget, CaseClause, Expr, FunctionClause, Guard,
@@ -67,8 +69,8 @@ fn remote_call(module: &str, name: &str, args: Vec<Term>) -> Term {
     application(target, args)
 }
 
-fn result_term(index: usize, kind: &str) -> Term {
-    let value = variable(&format!("__V{index}"));
+fn result_term(name: &str, kind: &str) -> Term {
+    let value = variable(name);
     match kind {
         "string" => value,
         "boolean" => remote_call("ejabberd_sql", "to_bool", vec![value]),
@@ -165,24 +167,39 @@ enum Part {
     Parameter { index: usize, kind: &'static str },
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct ResultField {
+    name: String,
+    kind: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Query {
     parts: Vec<Part>,
     parameters: Vec<(String, &'static str)>,
     indices: Vec<usize>,
     param_pos: usize,
-    results: Vec<&'static str>,
+    results: Vec<ResultField>,
+    res_pos: usize,
     host: Option<String>,
     used: Vec<String>,
 }
 
-struct InsertField {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FieldMode {
+    Key,
+    Update,
+    NoUpdate,
+}
+
+struct SqlField {
     name: String,
+    mode: FieldMode,
     query: Query,
     span: Span,
 }
 
 impl Query {
-    fn insert<'a>(table: &str, fields: impl Iterator<Item = &'a InsertField>) -> Self {
+    fn insert<'a>(table: &str, fields: impl Iterator<Item = &'a SqlField>) -> Self {
         let fields: Vec<_> = fields.collect();
         let mut parts = vec![
             Part::Text("INSERT INTO ".into()),
@@ -213,6 +230,7 @@ impl Query {
             indices,
             param_pos: 0,
             results: vec![],
+            res_pos: 0,
             host: None,
             used: vec![],
         }
@@ -229,6 +247,7 @@ impl Query {
             indices: vec![],
             param_pos,
             results: vec![],
+            res_pos: 0,
             host: None,
             used: vec![],
         };
@@ -287,7 +306,11 @@ impl Query {
                     query.param_pos += 1;
                 } else {
                     query.parts.push(Part::Text(name));
-                    query.results.push(kind);
+                    query.results.push(ResultField {
+                        name: format!("__V{}", query.res_pos),
+                        kind,
+                    });
+                    query.res_pos += 1;
                 }
             } else {
                 text.push(chars[i]);
@@ -317,14 +340,15 @@ impl Query {
             .iter()
             .map(|(name, kind)| escape_call(if *kind == "host" { "string" } else { kind }, name))
             .collect();
-        let vars: Vec<_> = (0..self.results.len())
-            .map(|index| variable(&format!("__V{index}")))
+        let vars: Vec<_> = self
+            .results
+            .iter()
+            .map(|field| variable(&field.name))
             .collect();
         let results = self
             .results
             .iter()
-            .enumerate()
-            .map(|(index, kind)| result_term(index, kind))
+            .map(|field| result_term(&field.name, field.kind))
             .collect();
         let host = match &self.host {
             Some(name) => tuple(vec![atom("true"), string(name)]),
@@ -339,7 +363,7 @@ impl Query {
             list(args),
             list(results),
             list(vars),
-            integer(self.results.len()),
+            integer(self.res_pos),
             host,
             list(self.used.iter().map(|name| string(name)).collect()),
             atom("true"),
@@ -350,11 +374,51 @@ impl Query {
     }
 }
 
+fn parse_fields(fields: &Expr, upsert: bool) -> Option<Vec<SqlField>> {
+    let mut items = Vec::new();
+    let mut tail = fields;
+    while let Expr::Cons(head, next, _) = tail {
+        let Expr::String(value, position) = &**head else {
+            return None;
+        };
+        items.push((value.as_str(), *position));
+        tail = next;
+    }
+    if !matches!(tail, Expr::Nil(_)) {
+        return None;
+    }
+    let mut parsed = Vec::new();
+    let mut position = 0;
+    for (value, span) in items.into_iter().rev() {
+        let (mode, value) = match value.chars().next() {
+            Some('!') if upsert => (FieldMode::Key, &value[1..]),
+            Some('-') if upsert => (FieldMode::NoUpdate, &value[1..]),
+            Some('!' | '-') => return None,
+            _ => (FieldMode::Update, value),
+        };
+        let (name, value) = value.split_once('=')?;
+        let query = Query::parse_from(value, true, position)?;
+        if !query.results.is_empty() {
+            return None;
+        }
+        position = query.param_pos;
+        parsed.push(SqlField {
+            name: name.into(),
+            mode,
+            query,
+            span,
+        });
+    }
+    parsed.reverse();
+    Some(parsed)
+}
+
 pub(super) struct Sql<'a> {
     pub atoms: &'a mut DefaultStringInterner,
     pub location: &'a dyn Fn(Span) -> (usize, usize),
     pub marker: AtomId,
     pub insert_marker: AtomId,
+    pub upsert_marker: AtomId,
     pub module: AtomId,
 }
 
@@ -365,6 +429,9 @@ impl Rewrite for Sql<'_> {
         };
         if *name == self.insert_marker {
             return self.insert(expr);
+        }
+        if *name == self.upsert_marker {
+            return self.upsert(expr);
         }
         if *name != self.marker || args.len() != 1 {
             return false;
@@ -438,41 +505,9 @@ impl Sql<'_> {
         let [Expr::String(table, _), fields] = &args[..] else {
             return false;
         };
-        let mut items = Vec::new();
-        let mut tail = fields;
-        while let Expr::Cons(head, next, _) = tail {
-            let Expr::String(value, position) = &**head else {
-                return false;
-            };
-            items.push((value.as_str(), *position));
-            tail = next;
-        }
-        if !matches!(tail, Expr::Nil(_)) {
+        let Some(parsed) = parse_fields(fields, false) else {
             return false;
-        }
-        let mut parsed = Vec::new();
-        let mut position = 0;
-        for (value, span) in items.into_iter().rev() {
-            if value.starts_with(['!', '-']) {
-                return false;
-            }
-            let Some((name, value)) = value.split_once('=') else {
-                return false;
-            };
-            let Some(query) = Query::parse_from(value, true, position) else {
-                return false;
-            };
-            if !query.results.is_empty() {
-                return false;
-            }
-            position = query.param_pos;
-            parsed.push(InsertField {
-                name: name.into(),
-                query,
-                span,
-            });
-        }
-        parsed.reverse();
+        };
         let current = Query::insert(table, parsed.iter());
         let legacy = Query::insert(
             table,
@@ -562,8 +597,8 @@ impl Sql<'_> {
         }
     }
 
-    fn result(&mut self, index: usize, kind: &str, span: Span) -> Expr {
-        let value = self.var(&format!("__V{index}"), span);
+    fn result(&mut self, name: &str, kind: &str, span: Span) -> Expr {
+        let value = self.var(name, span);
         match kind {
             "string" => value,
             "boolean" | "timestamp" => {
@@ -670,12 +705,13 @@ impl Sql<'_> {
         let result_vars: Vec<_> = query
             .results
             .iter()
-            .enumerate()
-            .map(|(i, kind)| self.result(i, kind, span))
+            .map(|field| self.result(&field.name, field.kind, span))
             .collect();
         let result = Expr::Tuple(result_vars, span);
-        let result_patterns = (0..query.results.len())
-            .map(|i| self.pattern(&format!("__V{i}"), span))
+        let result_patterns = query
+            .results
+            .iter()
+            .map(|field| self.pattern(&field.name, span))
             .collect();
         let result_patterns = self.pattern_list(result_patterns, span);
         let db_type = self.pattern("__DbType", span);

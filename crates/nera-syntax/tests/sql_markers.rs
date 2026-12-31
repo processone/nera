@@ -308,3 +308,100 @@ fn roster_insert_matches_otp_29_query_records() {
         );
     }
 }
+
+#[test]
+fn roster_upsert_backends_match_otp_29_query_records() {
+    fn hashes(expr: &Expr, parser: &Parser<'_>, output: &mut Vec<String>) {
+        match expr {
+            Expr::Case(value, clauses, _) => {
+                hashes(value, parser, output);
+                for clause in clauses {
+                    for item in &clause.body {
+                        hashes(item, parser, output);
+                    }
+                }
+            }
+            Expr::Fun(_, clauses, _) => {
+                for clause in clauses {
+                    for item in &clause.body {
+                        hashes(item, parser, output);
+                    }
+                }
+            }
+            Expr::Call(_, args, _) => {
+                for arg in args {
+                    hashes(arg, parser, output);
+                }
+            }
+            Expr::RecordCreate { fields, .. } => {
+                let hash = fields
+                    .iter()
+                    .find(|field| {
+                        field.field_name.and_then(|id| parser.resolve(id)) == Some("hash")
+                    })
+                    .unwrap();
+                let Expr::Binary(segments, _) = &hash.value else {
+                    panic!("expected a query hash")
+                };
+                let [segment] = &segments[..] else {
+                    panic!("expected one hash segment")
+                };
+                let Expr::String(value, _) = &segment.value else {
+                    panic!("expected a literal hash")
+                };
+                output.push(value.clone());
+            }
+            _ => (),
+        }
+    }
+    let source = concat!(
+        "-module(sql_upsert_probe).\n",
+        "-compile({parse_transform, ejabberd_sql_pt}).\n",
+        "-define(SQL_UPSERT_MARK, sql_upsert__mark_).\n",
+        "-export([query/3]).\n",
+        "query(LUser, LServer, Version) -> ?SQL_UPSERT_MARK(\"roster_version\", [\"!username=%(LUser)s\", \"!server_host=%(LServer)s\", \"version=%(Version)s\"]).\n",
+    );
+    let mut preproc = Preprocessor::new(source, Path::new("sql_upsert_probe.erl"));
+    let tokens = preproc.process(Lexer::lex_all(source).unwrap()).unwrap();
+    let combined = preproc.take_combined_source();
+    let mut parser = Parser::with_preprocessed(&combined, tokens, Default::default());
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    let body = &module.functions[0].clauses[0].body[0];
+    let Expr::Case(_, schemas, _) = body else {
+        panic!("expected a schema check")
+    };
+    for schema in schemas {
+        let Expr::Fun(None, branches, _) = &schema.body[0] else {
+            panic!("expected backend dispatch")
+        };
+        assert_eq!(branches.len(), 5);
+        assert!(branches[0].guard.is_some() && branches[1].guard.is_some());
+        assert!(branches[2..].iter().all(|branch| branch.guard.is_none()));
+    }
+    let mut found = Vec::new();
+    hashes(body, &parser, &mut found);
+    assert_eq!(
+        found,
+        [
+            "Q35157715",
+            "Q84645260",
+            "Q91586212",
+            "Q85140566",
+            "Q36798349",
+            "Q80039865",
+            "Q36798349",
+            "Q85140566",
+            "Q89607198",
+            "Q126711189",
+            "Q60056977",
+            "Q79242538",
+            "Q25138982",
+            "Q81311450",
+            "Q25138982",
+            "Q79242538",
+        ]
+    );
+}
