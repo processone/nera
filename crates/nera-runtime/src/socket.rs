@@ -973,10 +973,10 @@ pub(crate) struct Settlement {
     pub active: bool,
 }
 
-/// The one place a read step is charged to the socket, whichever backend read:
-/// credit the delivered messages, and turn the socket passive when the stream
-/// ended or failed. Callers hold the option lock and publish the data, then the
-/// notice, along the route they read under before releasing it.
+/// Charge delivery before the mode changes. An active read error can stop
+/// reading without making the socket passive: OTP leaves the active option
+/// in place when `exit_on_close` is off. Callers publish under the option lock
+/// so an option change cannot get between delivery and its notice.
 pub(crate) fn settle_delivery(opts: &mut SocketOpts, delivered: u32, ended: bool) -> Settlement {
     let notice = account_delivered(opts, delivered);
     if ended {
@@ -1755,11 +1755,12 @@ mod tests {
         isolate_socket_test("socket::tests::missing_isolated_socket_test");
     }
 
-    // NERA-692: a stop right after a peer reset must see econnreset, as BEAM does.
+    // OTP reports a peer reset or a kernel connection timeout even when the
+    // receive closes the socket. An error from the local shutdown is closed.
     #[cfg(not(windows))]
     #[test]
-    fn local_close_hides_shutdown_errors_but_not_peer_reset() {
-        if isolate_socket_test("socket::tests::local_close_hides_shutdown_errors_but_not_peer_reset") {
+    fn local_close_hides_shutdown_errors_but_not_peer_errors() {
+        if isolate_socket_test("socket::tests::local_close_hides_shutdown_errors_but_not_peer_errors") {
             return;
         }
         use crate::process::IoResult;
@@ -1777,6 +1778,15 @@ mod tests {
         assert!(remove(handle));
         assert!(matches!(report_local_close(handle, error(io::ErrorKind::ConnectionReset)), IoResult::Err(_)));
         assert!(matches!(report_local_close(handle, error(io::ErrorKind::NotConnected)), IoResult::Closed));
+        let kernel_timeout = IoResult::Err(io::Error::from_raw_os_error(libc::ETIMEDOUT));
+        assert!(matches!(
+            report_local_close(handle, kernel_timeout),
+            IoResult::Err(err) if err.raw_os_error() == Some(libc::ETIMEDOUT)
+        ));
+        assert!(matches!(
+            report_local_close(handle, error(io::ErrorKind::TimedOut)),
+            IoResult::Closed
+        ));
     }
 
     // Helper: create a std::net listener + stream pair for testing.

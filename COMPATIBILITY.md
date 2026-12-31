@@ -527,10 +527,14 @@ uses the same error path for a connection that the system times out: passive
 mode replies with the kernel error atom and closes the descriptor if
 `exit_on_close` is true.
 
-The runtime regressions supply the kernel timeout at the read boundary;
-they do not induce a network outage. The Unix inline reason-atom test uses
-an actual loopback reset. `tcp_recv_timeout` separately verifies that a
-receive's own deadline returns `timeout` and leaves the socket usable.
+On macOS 27.2.1 arm64 on 2026-12-31, Nera at `7aff6618` passed the locked
+Rust workspace suite (993 runtime unit tests passed, one ignored) and the
+Unix inline reason-atom test passed ten consecutive runs. The shared
+regressions supply the kernel timeout at the read boundary; they do not
+induce a network outage. The Unix inline test uses an actual loopback reset.
+`tcp_recv_timeout` separately checks that a receive's own deadline returns
+`timeout` and leaves the socket usable. Native Windows tests and the Winsock
+policy entry were not run for this macOS result.
 The `winsock` entry of the [standalone backend policy check](tests/README.md#tcp-receive-timeout-regression)
 expects `{tcp_error, Socket, emsgsize}` for an oversized active line and
 checks that the following passive receive can still read the entire line.
