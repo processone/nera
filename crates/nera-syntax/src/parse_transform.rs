@@ -44,8 +44,9 @@ pub(crate) fn apply(
             }
             Some("ejabberd_sql_pt") => {
                 let marker = intern(interner, "sql__mark_");
+                let insert_marker = intern(interner, "sql_insert__mark_");
                 let name = module.name;
-                walk_module(&mut sql::Sql { atoms: interner, location, marker, module: name }, module);
+                walk_module(&mut sql::Sql { atoms: interner, location, marker, insert_marker, module: name }, module);
             }
             Some("vararg") => {
                 let mut rewrite = Vararg {

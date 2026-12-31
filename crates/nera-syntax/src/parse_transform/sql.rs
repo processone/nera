@@ -168,16 +168,66 @@ enum Part {
 struct Query {
     parts: Vec<Part>,
     parameters: Vec<(String, &'static str)>,
+    indices: Vec<usize>,
+    param_pos: usize,
     results: Vec<&'static str>,
     host: Option<String>,
     used: Vec<String>,
 }
 
+struct InsertField {
+    name: String,
+    query: Query,
+    span: Span,
+}
+
 impl Query {
+    fn insert<'a>(table: &str, fields: impl Iterator<Item = &'a InsertField>) -> Self {
+        let fields: Vec<_> = fields.collect();
+        let mut parts = vec![
+            Part::Text("INSERT INTO ".into()),
+            Part::Text(table.into()),
+            Part::Text("(".into()),
+        ];
+        for (index, field) in fields.iter().enumerate() {
+            if index != 0 {
+                parts.push(Part::Text(", ".into()));
+            }
+            parts.push(Part::Text(field.name.clone()));
+        }
+        parts.push(Part::Text(") VALUES (".into()));
+        let mut parameters = Vec::new();
+        let mut indices = Vec::new();
+        for (index, field) in fields.iter().enumerate() {
+            if index != 0 {
+                parts.push(Part::Text(", ".into()));
+            }
+            parts.extend(field.query.parts.iter().cloned());
+            parameters.extend(field.query.parameters.iter().cloned());
+            indices.extend(field.query.indices.iter().copied());
+        }
+        parts.push(Part::Text(");".into()));
+        Self {
+            parts,
+            parameters,
+            indices,
+            param_pos: 0,
+            results: vec![],
+            host: None,
+            used: vec![],
+        }
+    }
+
     fn parse(source: &str, multihost: bool) -> Option<Self> {
+        Self::parse_from(source, multihost, 0)
+    }
+
+    fn parse_from(source: &str, multihost: bool, param_pos: usize) -> Option<Self> {
         let mut query = Query {
             parts: vec![],
             parameters: vec![],
+            indices: vec![],
+            param_pos,
             results: vec![],
             host: None,
             used: vec![],
@@ -230,9 +280,11 @@ impl Query {
                         }
                         query.parts.push(Part::Text("server_host=".into()));
                     }
-                    let index = query.parameters.len();
+                    let index = query.param_pos;
                     query.parts.push(Part::Parameter { index, kind });
                     query.parameters.push((name, kind));
+                    query.indices.push(index);
+                    query.param_pos += 1;
                 } else {
                     query.parts.push(Part::Text(name));
                     query.results.push(kind);
@@ -259,7 +311,7 @@ impl Query {
                 }
             })
             .collect();
-        let params = (0..self.parameters.len()).map(integer).collect();
+        let params = self.indices.iter().copied().map(integer).collect();
         let args = self
             .parameters
             .iter()
@@ -283,7 +335,7 @@ impl Query {
             atom("undefined"),
             list(parts),
             list(params),
-            integer(self.parameters.len()),
+            integer(self.param_pos),
             list(args),
             list(results),
             list(vars),
@@ -302,6 +354,7 @@ pub(super) struct Sql<'a> {
     pub atoms: &'a mut DefaultStringInterner,
     pub location: &'a dyn Fn(Span) -> (usize, usize),
     pub marker: AtomId,
+    pub insert_marker: AtomId,
     pub module: AtomId,
 }
 
@@ -310,6 +363,9 @@ impl Rewrite for Sql<'_> {
         let Expr::Call(CallTarget::Local(name, _), args, _) = expr else {
             return false;
         };
+        if *name == self.insert_marker {
+            return self.insert(expr);
+        }
         if *name != self.marker || args.len() != 1 {
             return false;
         }
@@ -322,51 +378,121 @@ impl Rewrite for Sql<'_> {
         let Some(legacy) = Query::parse(text, false) else {
             return false;
         };
-        let Some(current_hash) = current.state().hash() else {
-            return false;
-        };
-        let Some(legacy_hash) = legacy.state().hash() else {
-            return false;
-        };
         let span = *span;
-        let current_expr = self.query(&current, current_hash, span);
-        *expr = if current == legacy {
-            current_expr
-        } else {
-            let legacy_expr = self.query(&legacy, legacy_hash, span);
-            let module = self.atom("ejabberd_sql", span);
-            let function = self.atom("use_multihost_schema", span);
-            let schema = Expr::Call(
-                CallTarget::Remote(Box::new(module), Box::new(function)),
-                vec![],
-                span,
-            );
-            let yes = Pattern::Atom(intern(self.atoms, "true"), span);
-            let no = Pattern::Atom(intern(self.atoms, "false"), span);
-            Expr::Case(
-                Box::new(schema),
-                vec![
-                    CaseClause {
-                        pattern: yes,
-                        guard: None,
-                        body: vec![current_expr],
-                        span,
-                    },
-                    CaseClause {
-                        pattern: no,
-                        guard: None,
-                        body: vec![legacy_expr],
-                        span,
-                    },
-                ],
-                span,
-            )
+        let Some(rewritten) = self.schema_check(&current, Some(span), &legacy, Some(span), span)
+        else {
+            return false;
         };
+        *expr = rewritten;
         true
     }
 }
 
 impl Sql<'_> {
+    fn schema_check(
+        &mut self,
+        current: &Query,
+        current_loc: Option<Span>,
+        legacy: &Query,
+        legacy_loc: Option<Span>,
+        span: Span,
+    ) -> Option<Expr> {
+        let current_expr = self.query(current, current.state().hash()?, span, current_loc);
+        if current == legacy && current_loc == legacy_loc {
+            return Some(current_expr);
+        }
+        let legacy_expr = self.query(legacy, legacy.state().hash()?, span, legacy_loc);
+        let module = self.atom("ejabberd_sql", span);
+        let function = self.atom("use_multihost_schema", span);
+        let schema = Expr::Call(
+            CallTarget::Remote(Box::new(module), Box::new(function)),
+            vec![],
+            span,
+        );
+        let yes = Pattern::Atom(intern(self.atoms, "true"), span);
+        let no = Pattern::Atom(intern(self.atoms, "false"), span);
+        Some(Expr::Case(
+            Box::new(schema),
+            vec![
+                CaseClause {
+                    pattern: yes,
+                    guard: None,
+                    body: vec![current_expr],
+                    span,
+                },
+                CaseClause {
+                    pattern: no,
+                    guard: None,
+                    body: vec![legacy_expr],
+                    span,
+                },
+            ],
+            span,
+        ))
+    }
+
+    fn insert(&mut self, expr: &mut Expr) -> bool {
+        let Expr::Call(_, args, span) = expr else {
+            return false;
+        };
+        let [Expr::String(table, _), fields] = &args[..] else {
+            return false;
+        };
+        let mut items = Vec::new();
+        let mut tail = fields;
+        while let Expr::Cons(head, next, _) = tail {
+            let Expr::String(value, position) = &**head else {
+                return false;
+            };
+            items.push((value.as_str(), *position));
+            tail = next;
+        }
+        if !matches!(tail, Expr::Nil(_)) {
+            return false;
+        }
+        let mut parsed = Vec::new();
+        let mut position = 0;
+        for (value, span) in items.into_iter().rev() {
+            if value.starts_with(['!', '-']) {
+                return false;
+            }
+            let Some((name, value)) = value.split_once('=') else {
+                return false;
+            };
+            let Some(query) = Query::parse_from(value, true, position) else {
+                return false;
+            };
+            if !query.results.is_empty() {
+                return false;
+            }
+            position = query.param_pos;
+            parsed.push(InsertField {
+                name: name.into(),
+                query,
+                span,
+            });
+        }
+        parsed.reverse();
+        let current = Query::insert(table, parsed.iter());
+        let legacy = Query::insert(
+            table,
+            parsed
+                .iter()
+                .filter(|field| field.name != "server_host" || table == "route"),
+        );
+        let current_loc = parsed.first().map(|field| field.span);
+        let legacy_loc = parsed
+            .iter()
+            .find(|field| field.name != "server_host" || table == "route")
+            .map(|field| field.span);
+        let Some(rewritten) = self.schema_check(&current, current_loc, &legacy, legacy_loc, *span)
+        else {
+            return false;
+        };
+        *expr = rewritten;
+        true
+    }
+
     fn atom(&mut self, name: &str, span: Span) -> Expr {
         Expr::Atom(intern(self.atoms, name), span)
     }
@@ -491,7 +617,7 @@ impl Sql<'_> {
         }
     }
 
-    fn query(&mut self, query: &Query, hash: u32, span: Span) -> Expr {
+    fn query(&mut self, query: &Query, hash: u32, span: Span, location: Option<Span>) -> Expr {
         let mut args = Vec::new();
         for (name, kind) in &query.parameters {
             let base = self.var("__SQLEscape", span);
@@ -533,7 +659,9 @@ impl Sql<'_> {
             chunks.push(self.binary(&text, span));
         }
         let query_body = self.list(chunks, span);
-        let params = (0..query.parameters.len())
+        let params = query
+            .indices
+            .iter()
             .map(|i| self.pattern(&format!("__V{i}"), span))
             .collect();
         let params = self.pattern_list(params, span);
@@ -553,20 +681,20 @@ impl Sql<'_> {
         let db_type = self.pattern("__DbType", span);
         let result_fn = self.function(vec![result_patterns, db_type], result, span);
 
-        let (line, column) = (self.location)(span);
-        let loc = Expr::Tuple(
-            vec![
-                Expr::Atom(self.module, span),
+        let position = match location {
+            Some(location) => {
+                let (line, column) = (self.location)(location);
                 Expr::Tuple(
                     vec![
                         Expr::Integer(line as i64, span),
                         Expr::Integer(column as i64, span),
                     ],
                     span,
-                ),
-            ],
-            span,
-        );
+                )
+            }
+            None => self.atom("undefined", span),
+        };
+        let loc = Expr::Tuple(vec![Expr::Atom(self.module, span), position], span);
         let hash = self.binary(&format!("Q{hash}"), span);
         let fields = vec![
             self.field("hash", hash, span),

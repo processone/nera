@@ -242,3 +242,69 @@ fn fast_auth_timestamp_results_match_otp_29_query_record() {
         }
     }
 }
+
+#[test]
+fn roster_insert_matches_otp_29_query_records() {
+    use nera_syntax::ast::Pattern;
+    let source = concat!(
+        "-module(sql_insert_probe).\n",
+        "-compile({parse_transform, ejabberd_sql_pt}).\n",
+        "-define(SQL_INSERT(T, Fs), sql_insert__mark_(T, Fs)).\n",
+        "-export([query/3]).\n",
+        "query(LUser, LServer, Ver) -> ?SQL_INSERT(\"roster_version\", [\"username=%(LUser)s\", \"server_host=%(LServer)s\", \"version=%(Ver)s\"]).\n",
+    );
+    let mut preproc = Preprocessor::new(source, Path::new("sql_insert_probe.erl"));
+    let tokens = preproc.process(Lexer::lex_all(source).unwrap()).unwrap();
+    let combined = preproc.take_combined_source();
+    let mut parser = Parser::with_preprocessed(&combined, tokens, Default::default());
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    let Expr::Case(_, clauses, _) = &module.functions[0].clauses[0].body[0] else {
+        panic!("expected a schema check")
+    };
+    for (clause, hash, names) in clauses
+        .iter()
+        .zip(["Q8382854", "Q89394652"])
+        .zip([vec!["__V2", "__V1", "__V0"], vec!["__V2", "__V0"]])
+        .map(|((a, b), c)| (a, b, c))
+    {
+        let Expr::RecordCreate { fields, .. } = &clause.body[0] else {
+            panic!("expected a query record")
+        };
+        let field = |name| {
+            &fields
+                .iter()
+                .find(|field| field.field_name.and_then(|id| parser.resolve(id)) == Some(name))
+                .unwrap()
+                .value
+        };
+        let Expr::Binary(segments, _) = field("hash") else {
+            panic!("expected a binary hash")
+        };
+        assert!(
+            matches!(&segments[..], [segment] if matches!(&segment.value, Expr::String(value, _) if value == hash))
+        );
+        let Expr::Fun(None, formatter, _) = field("format_query") else {
+            panic!("expected a query formatter")
+        };
+        let mut tail = &formatter[0].patterns[0];
+        let mut variables = Vec::new();
+        while let Pattern::Cons(head, next, _) = tail {
+            let Pattern::Variable(name, _) = &**head else {
+                panic!("expected a parameter")
+            };
+            variables.push(parser.resolve(*name).unwrap());
+            tail = next;
+        }
+        assert!(matches!(tail, Pattern::Nil(_)));
+        assert_eq!(variables, names);
+        let Expr::Tuple(loc, _) = field("loc") else {
+            panic!("expected location")
+        };
+        assert!(
+            matches!(&loc[..], [_, Expr::Tuple(position, _)] if matches!(&position[..], [Expr::Integer(5, _), Expr::Integer(62, _)]))
+        );
+    }
+}
