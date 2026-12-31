@@ -86,6 +86,125 @@ impl Fxml<'_> {
         Some(self.tree("module_qualifier", data, span, anchor))
     }
 
+    fn qualifier(&mut self, qualifier: &crate::ast::LcQualifier) -> Option<Expr> {
+        use crate::ast::{LcQualifier, ListGeneratorMode};
+        let (pattern, source, span, kind) = match qualifier {
+            LcQualifier::Generator(pattern, source, generator) => (
+                pattern,
+                &**source,
+                generator.span,
+                match generator.mode {
+                    ListGeneratorMode::Relaxed => "generator",
+                    ListGeneratorMode::Strict => "strict_generator",
+                },
+            ),
+            LcQualifier::BinGenerator(pattern, source, span) => {
+                (pattern, &**source, *span, "binary_generator")
+            }
+            LcQualifier::Filter(expression, _) => return self.expression(expression),
+            LcQualifier::MapGenerator {
+                key,
+                value,
+                source,
+                generator,
+            } => {
+                let span = generator.span;
+                let field_start = pattern_span(key).end;
+                let between = self.source.get(field_start..pattern_span(value).start)?;
+                let field_anchor = Lexer::new(between)
+                    .filter_map(Result::ok)
+                    .find(|(token, _)| *token == Token::ColonEq)?
+                    .1;
+                let field_anchor = Span::new(
+                    field_start + field_anchor.start,
+                    field_start + field_anchor.end,
+                );
+                let text = self.source.get(span.start..source.span().start)?;
+                let anchor = Lexer::new(text)
+                    .filter_map(Result::ok)
+                    .filter(|(token, _)| matches!(token, Token::LArrow | Token::StrictLArrow))
+                    .last()?
+                    .1;
+                let anchor = Span::new(span.start + anchor.start, span.start + anchor.end);
+                let key = self.pattern(key)?;
+                let value = self.pattern(value)?;
+                let field_tag = self.atom("map_field_exact", span);
+                let field_data = Expr::Tuple(vec![field_tag, key, value], span);
+                let field = self.tree("map_field_exact", field_data, span, field_anchor);
+                let source = self.expression(source)?;
+                let kind = match generator.mode {
+                    ListGeneratorMode::Relaxed => "map_generator",
+                    ListGeneratorMode::Strict => "strict_map_generator",
+                };
+                let tag = self.atom(kind, span);
+                let data = Expr::Tuple(vec![tag, field, source], span);
+                return Some(self.tree(kind, data, span, anchor));
+            }
+        };
+        let text = self.source.get(span.start..source.span().start)?;
+        let anchor = Lexer::new(text)
+            .filter_map(Result::ok)
+            .filter(|(token, _)| {
+                matches!(
+                    token,
+                    Token::LArrow | Token::StrictLArrow | Token::BinLArrow
+                )
+            })
+            .last()?
+            .1;
+        let anchor = Span::new(span.start + anchor.start, span.start + anchor.end);
+        let pattern = self.pattern(pattern)?;
+        let source = self.expression(source)?;
+        let tag = self.atom(kind, span);
+        let data = Expr::Tuple(vec![tag, pattern, source], span);
+        Some(self.tree(kind, data, span, anchor))
+    }
+
+    fn record_field(
+        &mut self,
+        name: Option<AtomId>,
+        name_span: Span,
+        value: Expr,
+        span: Span,
+    ) -> Expr {
+        let name = match name {
+            Some(name) => self.primitive("atom", Expr::Atom(name, name_span), name_span),
+            None => {
+                let wildcard = self.atom("_", name_span);
+                self.primitive("var", wildcard, name_span)
+            }
+        };
+        let tag = self.atom("record_field", span);
+        let data = Expr::Tuple(vec![tag, name, value], span);
+        self.tree("record_field", data, span, name_span)
+    }
+
+    fn record_expr(
+        &mut self,
+        base: Option<Expr>,
+        name: AtomId,
+        fields: Vec<Expr>,
+        span: Span,
+        anchor: Span,
+    ) -> Expr {
+        let base = base.unwrap_or_else(|| self.atom("none", span));
+        let record = self.tree("atom", Expr::Atom(name, span), span, anchor);
+        let fields = self.list(fields, span);
+        let tag = self.atom("record_expr", span);
+        let data = Expr::Tuple(vec![tag, base, record, fields], span);
+        self.tree("record_expr", data, span, anchor)
+    }
+
+    fn record_anchor(&self, base: &Expr, span: Span) -> Option<Span> {
+        let start = base.span().end;
+        let text = self.source.get(start..span.end)?;
+        let anchor = Lexer::new(text)
+            .filter_map(Result::ok)
+            .find(|(token, _)| *token == Token::Hash)?
+            .1;
+        Some(Span::new(start + anchor.start, start + anchor.end))
+    }
+
     fn binary_field(
         &mut self,
         mut value: Expr,
@@ -223,6 +342,23 @@ impl Fxml<'_> {
                 let tag = self.atom("match_expr", span);
                 let data = Expr::Tuple(vec![tag, left, right], span);
                 Some(self.tree("match_expr", data, span, span))
+            }
+            Pattern::Record {
+                record_name,
+                fields,
+                ..
+            } => {
+                let mut quoted = Vec::new();
+                for field in fields {
+                    let value = self.pattern(&field.pattern)?;
+                    quoted.push(self.record_field(
+                        field.field_name,
+                        field.field_name_span,
+                        value,
+                        field.span,
+                    ));
+                }
+                Some(self.record_expr(None, *record_name, quoted, span, span))
             }
             Pattern::Binary(segments, _) => {
                 let mut fields = Vec::new();
@@ -401,6 +537,110 @@ impl Fxml<'_> {
                 let data = Expr::Tuple(vec![tag, values, suffix], span);
                 Some(self.tree("list", data, span, span))
             }
+            Expr::MapComp(field, qualifiers, _) => {
+                let kind = match field.op {
+                    crate::ast::MapFieldOp::Assoc => "map_field_assoc",
+                    crate::ast::MapFieldOp::Exact => "map_field_exact",
+                };
+                let body =
+                    self.map_field(&field.key, &field.value, kind, field.span, field.op_span)?;
+                let qualifiers = qualifiers
+                    .iter()
+                    .map(|q| self.qualifier(q))
+                    .collect::<Option<Vec<_>>>()?;
+                let qualifiers = self.list(qualifiers, span);
+                let tag = self.atom("map_comp", span);
+                let data = Expr::Tuple(vec![tag, body, qualifiers], span);
+                Some(self.tree("map_comp", data, span, span))
+            }
+            Expr::ListComp(body, qualifiers, _) | Expr::BinComp(body, qualifiers, _) => {
+                let kind = if matches!(expr, Expr::ListComp(..)) {
+                    "list_comp"
+                } else {
+                    "binary_comp"
+                };
+                let body = self.expression(body)?;
+                let qualifiers = qualifiers
+                    .iter()
+                    .map(|q| self.qualifier(q))
+                    .collect::<Option<Vec<_>>>()?;
+                let qualifiers = self.list(qualifiers, span);
+                let tag = self.atom(kind, span);
+                let data = Expr::Tuple(vec![tag, body, qualifiers], span);
+                Some(self.tree(kind, data, span, span))
+            }
+            Expr::RecordCreate {
+                record_name,
+                fields,
+                ..
+            } => {
+                let mut quoted = Vec::new();
+                for field in fields {
+                    let value = self.expression(&field.value)?;
+                    quoted.push(self.record_field(
+                        field.field_name,
+                        field.field_name_span,
+                        value,
+                        field.span,
+                    ));
+                }
+                Some(self.record_expr(None, *record_name, quoted, span, span))
+            }
+            Expr::RecordUpdate {
+                base,
+                record_name,
+                fields,
+                ..
+            } => {
+                let anchor = self.record_anchor(base, span)?;
+                let base = self.expression(base)?;
+                let mut quoted = Vec::new();
+                for field in fields {
+                    let value = self.expression(&field.value)?;
+                    quoted.push(self.record_field(
+                        field.field_name,
+                        field.field_name_span,
+                        value,
+                        field.span,
+                    ));
+                }
+                Some(self.record_expr(Some(base), *record_name, quoted, span, anchor))
+            }
+            Expr::RecordAccess {
+                base,
+                record_name,
+                field_name,
+                field_name_span,
+                ..
+            } => {
+                let anchor = self.record_anchor(base, span)?;
+                let base = self.expression(base)?;
+                let record = self.tree("atom", Expr::Atom(*record_name, span), span, anchor);
+                let field = self.primitive(
+                    "atom",
+                    Expr::Atom(*field_name, *field_name_span),
+                    *field_name_span,
+                );
+                let tag = self.atom("record_access", span);
+                let data = Expr::Tuple(vec![tag, base, record, field], span);
+                Some(self.tree("record_access", data, span, anchor))
+            }
+            Expr::RecordIndex {
+                record_name,
+                field_name,
+                field_name_span,
+                ..
+            } => {
+                let record = self.tree("atom", Expr::Atom(*record_name, span), span, span);
+                let field = self.primitive(
+                    "atom",
+                    Expr::Atom(*field_name, *field_name_span),
+                    *field_name_span,
+                );
+                let tag = self.atom("record_index_expr", span);
+                let data = Expr::Tuple(vec![tag, record, field], span);
+                Some(self.tree("record_index_expr", data, span, span))
+            }
             Expr::Map(fields, _) => {
                 let mut quoted = Vec::new();
                 for field in fields {
@@ -525,6 +765,57 @@ impl Fxml<'_> {
                 let data = Expr::Tuple(vec![tag, body, of, catches, after], span);
                 Some(self.tree("try_expr", data, span, span))
             }
+            Expr::Maybe {
+                body, else_clauses, ..
+            } => {
+                let mut quoted = Vec::new();
+                for item in body {
+                    let value = match item {
+                        crate::ast::MaybeExpr::Expr(expr) => self.expression(expr)?,
+                        crate::ast::MaybeExpr::CondMatch(pattern, value, item_span) => {
+                            let start = pattern_span(pattern).end;
+                            let between = self.source.get(start..value.span().start)?;
+                            let op = Lexer::new(between)
+                                .filter_map(Result::ok)
+                                .find(|(token, _)| *token == Token::MaybeMatch)?
+                                .1;
+                            let anchor = Span::new(start + op.start, start + op.end);
+                            let pattern = self.pattern(pattern)?;
+                            let value = self.expression(value)?;
+                            let tag = self.atom("maybe_match_expr", *item_span);
+                            let data = Expr::Tuple(vec![tag, pattern, value], *item_span);
+                            self.tree("maybe_match_expr", data, *item_span, anchor)
+                        }
+                    };
+                    quoted.push(value);
+                }
+                let quoted = self.list(quoted, span);
+                let otherwise = if let Some(first) = else_clauses.first() {
+                    let prefix = self.source.get(span.start..first.span.start)?;
+                    let keyword = Lexer::new(prefix)
+                        .filter_map(Result::ok)
+                        .filter(|(token, _)| *token == Token::KwElse)
+                        .last()?
+                        .1;
+                    let anchor = Span::new(span.start + keyword.start, span.start + keyword.end);
+                    let mut clauses = Vec::new();
+                    for clause in else_clauses {
+                        clauses.push(self.clause(
+                            std::slice::from_ref(&clause.pattern),
+                            &clause.guard,
+                            &clause.body,
+                            clause.span,
+                        )?);
+                    }
+                    let clauses = self.list(clauses, span);
+                    self.tree("else_expr", clauses, span, anchor)
+                } else {
+                    self.atom("none", span)
+                };
+                let tag = self.atom("maybe_expr", span);
+                let data = Expr::Tuple(vec![tag, quoted, otherwise], span);
+                Some(self.tree("maybe_expr", data, span, span))
+            }
             Expr::If(clauses, _) => {
                 let clauses = clauses
                     .iter()
@@ -585,6 +876,29 @@ impl Fxml<'_> {
                 let tag = self.atom("case_expr", span);
                 let data = Expr::Tuple(vec![tag, value, clauses], span);
                 Some(self.tree("case_expr", data, span, span))
+            }
+            Expr::Fun(Some(name), clauses, _) => {
+                let mut quoted = Vec::new();
+                for clause in clauses {
+                    let text = self.source.get(span.start..clause.params_span.start)?;
+                    let name_pos = Lexer::new(text)
+                        .filter_map(Result::ok)
+                        .filter(|(token, _)| matches!(token, Token::Variable))
+                        .last()?
+                        .1;
+                    let anchor = Span::new(span.start + name_pos.start, span.start + name_pos.end);
+                    quoted.push(self.clause(
+                        &clause.patterns,
+                        &clause.guard,
+                        &clause.body,
+                        anchor,
+                    )?);
+                }
+                let name = self.tree("variable", Expr::Atom(*name, span), span, span);
+                let clauses = self.list(quoted, span);
+                let tag = self.atom("named_fun_expr", span);
+                let data = Expr::Tuple(vec![tag, name, clauses], span);
+                Some(self.tree("named_fun_expr", data, span, span))
             }
             Expr::Fun(None, clauses, _) => {
                 let clauses = clauses

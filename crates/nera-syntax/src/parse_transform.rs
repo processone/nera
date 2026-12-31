@@ -34,8 +34,6 @@ pub(crate) fn apply(
     is_auto_import: &dyn Fn(&str, u32) -> bool,
     native_types: bool,
 ) {
-    expand_record_forms(module, interner);
-    expand_map_comprehensions(module, interner);
     for transform in module.parse_transforms.clone() {
         match resolve(interner, transform) {
             Some("fxml_gen_pt") => {
@@ -82,6 +80,8 @@ pub(crate) fn apply(
             _ => {}
         }
     }
+    expand_record_forms(module, interner);
+    expand_map_comprehensions(module, interner);
 }
 
 fn intern(interner: &mut DefaultStringInterner, name: &str) -> AtomId {

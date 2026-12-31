@@ -384,3 +384,122 @@ fn fast_xml_binary_aliases_and_sized_patterns_match_otp_29() {
         "{tree,case_expr,{attr,{4,70},[],none},{case_expr,{var,{4,75},B},[{tree,clause,{attr,{4,80},[],none},{clause,[{tree,binary,{attr,{4,80},[],none},[{tree,binary_field,{attr,{4,82},[],none},{binary_field,{tree,size_qualifier,{attr,0,[],none},{size_qualifier,{var,{4,82},X},{integer,{4,84},16}}},[{tree,atom,{attr,{4,82},[],none},signed}]}}]}],none,[{var,{4,99},X}]}}]}}]"
     ));
 }
+
+#[test]
+fn fast_xml_record_forms_match_otp_29() {
+    let source = concat!(
+        "-module(fxml_records_probe).\n",
+        "-compile({parse_transform, fxml_gen_pt}).\n",
+        "-export([items/1]).\n",
+        "-record(user, {name, age}).\n",
+        "items(R) -> [ast__mark_(#user{name = Alice}), ast__mark_(R#user{age = Age}), ast__mark_(R#user.name), ast__mark_(#user.age), ast__mark_(case R of #user{name = N} -> N end)].\n",
+    );
+    let mut parser = Parser::new(source);
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    assert_eq!(literal_form(&module.functions[0].clauses[0].body[0], &parser), concat!(
+        "[{tree,record_expr,{attr,{5,25},[],none},{record_expr,none,{tree,atom,{attr,{5,25},[],none},user},[{tree,record_field,{attr,{5,31},[],none},{record_field,{atom,{5,31},name},{var,{5,38},Alice}}}]}},",
+        "{tree,record_expr,{attr,{5,59},[],none},{record_expr,{var,{5,58},R},{tree,atom,{attr,{5,59},[],none},user},[{tree,record_field,{attr,{5,65},[],none},{record_field,{atom,{5,65},age},{var,{5,71},Age}}}]}},",
+        "{tree,record_access,{attr,{5,90},[],none},{record_access,{var,{5,89},R},{tree,atom,{attr,{5,90},[],none},user},{atom,{5,96},name}}},",
+        "{tree,record_index_expr,{attr,{5,114},[],none},{record_index_expr,{tree,atom,{attr,{5,114},[],none},user},{atom,{5,120},age}}},",
+        "{tree,case_expr,{attr,{5,137},[],none},{case_expr,{var,{5,142},R},[{tree,clause,{attr,{5,147},[],none},{clause,[{tree,record_expr,{attr,{5,147},[],none},{record_expr,none,{tree,atom,{attr,{5,147},[],none},user},[{tree,record_field,{attr,{5,153},[],none},{record_field,{atom,{5,153},name},{var,{5,160},N}}}]}}],none,[{var,{5,166},N}]}}]}}]"
+    ));
+}
+
+#[test]
+fn fast_xml_list_and_binary_comprehensions_match_otp_29() {
+    let source = concat!(
+        "-module(fxml_comp_probe).\n",
+        "-compile({parse_transform, fxml_gen_pt}).\n",
+        "-export([items/0]).\n",
+        "items() -> [ast__mark_([X || X <- List, X > 0]), ast__mark_(<< <<X>> || <<X>> <= Data >>), ast__mark_([X || X <:- List])].\n",
+    );
+    let mut parser = Parser::new(source);
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    assert_eq!(literal_form(&module.functions[0].clauses[0].body[0], &parser), concat!(
+        "[{tree,list_comp,{attr,{4,24},[],none},{list_comp,{var,{4,25},X},[{tree,generator,{attr,{4,32},[],none},{generator,{var,{4,30},X},{var,{4,35},List}}},{tree,infix_expr,{attr,{4,43},[],none},{infix_expr,{tree,operator,{attr,{4,43},[],none},>},{var,{4,41},X},{integer,{4,45},0}}}]}},",
+        "{tree,binary_comp,{attr,{4,61},[],none},{binary_comp,{tree,binary,{attr,{4,64},[],none},[{tree,binary_field,{attr,{4,66},[],none},{binary_field,{var,{4,66},X},[]}}]},[{tree,binary_generator,{attr,{4,79},[],none},{binary_generator,{tree,binary,{attr,{4,73},[],none},[{tree,binary_field,{attr,{4,75},[],none},{binary_field,{var,{4,75},X},[]}}]},{var,{4,82},Data}}}]}},",
+        "{tree,list_comp,{attr,{4,103},[],none},{list_comp,{var,{4,104},X},[{tree,strict_generator,{attr,{4,111},[],none},{strict_generator,{var,{4,109},X},{var,{4,115},List}}}]}}]"
+    ));
+}
+
+#[test]
+fn fast_xml_map_comprehension_matches_otp_29() {
+    let source = concat!(
+        "-module(fxml_mapcomp_probe).\n",
+        "-compile({parse_transform, fxml_gen_pt}).\n",
+        "-export([items/0]).\n",
+        "items() -> ast__mark_(#{K => V || K := V <- Map}).\n",
+    );
+    let mut parser = Parser::new(source);
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    assert_eq!(literal_form(&module.functions[0].clauses[0].body[0], &parser), "{tree,map_comp,{attr,{4,23},[],none},{map_comp,{tree,map_field_assoc,{attr,{4,27},[],none},{map_field_assoc,{var,{4,25},K},{var,{4,30},V}}},[{tree,map_generator,{attr,{4,42},[],none},{map_generator,{tree,map_field_exact,{attr,{4,37},[],none},{map_field_exact,{var,{4,35},K},{var,{4,40},V}}},{var,{4,45},Map}}}]}}");
+}
+
+#[test]
+fn fast_xml_record_builtins_are_quoted_before_expansion_as_in_otp_29() {
+    let source = concat!(
+        "-module(fxml_record_bif_probe).\n",
+        "-compile({parse_transform, fxml_gen_pt}).\n",
+        "-export([items/0]).\n",
+        "-record(user, {name, age}).\n",
+        "items() -> [ast__mark_(is_record(Item, user)), ast__mark_(record_info(fields, user))].\n",
+    );
+    let mut parser = Parser::new(source);
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    assert_eq!(literal_form(&module.functions[0].clauses[0].body[0], &parser), concat!(
+        "[{tree,application,{attr,{5,24},[],none},{application,{atom,{5,24},is_record},[{var,{5,34},Item},{atom,{5,40},user}]}},",
+        "{tree,application,{attr,{5,59},[],none},{application,{atom,{5,59},record_info},[{atom,{5,71},fields},{atom,{5,79},user}]}}]"
+    ));
+}
+
+#[test]
+fn fast_xml_named_fun_matches_otp_29() {
+    let source = concat!(
+        "-module(fxml_named_probe).\n",
+        "-compile({parse_transform, fxml_gen_pt}).\n",
+        "-export([items/0]).\n",
+        "items() -> ast__mark_(fun Loop(0) -> done; Loop(N) -> Loop(N-1) end).\n",
+    );
+    let mut parser = Parser::new(source);
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    assert_eq!(literal_form(&module.functions[0].clauses[0].body[0], &parser), concat!(
+        "{tree,named_fun_expr,{attr,{4,23},[],none},{named_fun_expr,{tree,variable,{attr,{4,23},[],none},Loop},[",
+        "{tree,clause,{attr,{4,27},[],none},{clause,[{integer,{4,32},0}],none,[{atom,{4,38},done}]}},",
+        "{tree,clause,{attr,{4,44},[],none},{clause,[{var,{4,49},N}],none,[{tree,application,{attr,{4,55},[],none},{application,{var,{4,55},Loop},[{tree,infix_expr,{attr,{4,61},[],none},{infix_expr,{tree,operator,{attr,{4,61},[],none},-},{var,{4,60},N},{integer,{4,62},1}}}]}}]}}]}}"
+    ));
+}
+
+#[test]
+fn fast_xml_maybe_expression_matches_otp_29() {
+    let source = concat!(
+        "-module(fxml_maybe_probe).\n",
+        "-compile({parse_transform, fxml_gen_pt}).\n",
+        "-export([items/0]).\n",
+        "items() -> ast__mark_(maybe {ok, Value} ?= fetch(), Value else Error -> Error end).\n",
+    );
+    let mut parser = Parser::new(source);
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    assert_eq!(literal_form(&module.functions[0].clauses[0].body[0], &parser), concat!(
+        "{tree,maybe_expr,{attr,{4,23},[],none},{maybe_expr,[{tree,maybe_match_expr,{attr,{4,41},[],none},{maybe_match_expr,",
+        "{tree,tuple,{attr,{4,29},[],none},[{atom,{4,30},ok},{var,{4,34},Value}]},{tree,application,{attr,{4,44},[],none},{application,{atom,{4,44},fetch},[]}}}},{var,{4,53},Value}],",
+        "{tree,else_expr,{attr,{4,59},[],none},[{tree,clause,{attr,{4,64},[],none},{clause,[{var,{4,64},Error}],none,[{var,{4,73},Error}]}}]}}}"
+    ));
+}
