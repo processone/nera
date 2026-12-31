@@ -186,14 +186,14 @@ def test_parse_corpus_rejects_unknown_fields_and_excludes_without_reason():
         raise AssertionError(f"accepted a bad corpus line: {bad!r}")
 
 
-def test_committed_corpus_pins_grpcbox_as_header_only_and_counts_the_rest():
+def test_committed_corpus_pins_headers_and_includes_fast_xml_generator():
     pins = otp_coverage.read_pins()
     header_only = [p.repo for p in pins if p.header_only]
     assert header_only == ["tsloughter/grpcbox"], header_only
     counted = [p for p in pins if not p.header_only]
     assert all(not p.header_only for p in counted)
     fast_xml = next(p for p in pins if p.repo == "processone/fast_xml")
-    assert [path for path, _ in fast_xml.excludes] == ["src/fxml_gen.erl", "src/fxml_gen_pt.erl"], fast_xml
+    assert [path for path, _ in fast_xml.excludes] == ["src/fxml_gen_pt.erl"], fast_xml
 
 
 def test_excluded_rows_print_each_module_with_its_reason():
@@ -263,7 +263,7 @@ if __name__ == "__main__":
     test_check_command_passes_each_define_as_nera_d_and_each_include_in_order()
     test_parse_corpus_reads_each_field_and_skips_comments()
     test_parse_corpus_rejects_unknown_fields_and_excludes_without_reason()
-    test_committed_corpus_pins_grpcbox_as_header_only_and_counts_the_rest()
+    test_committed_corpus_pins_headers_and_includes_fast_xml_generator()
     test_excluded_rows_print_each_module_with_its_reason()
     test_pregenerate_compiles_asn1_into_the_library_src_folder()
     test_scan_reads_defines_excludes_and_only_listed_libraries()
