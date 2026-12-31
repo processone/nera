@@ -5072,7 +5072,9 @@ mod tests {
         if !reset_the_send(10) {
             // The kernel did not clear the reset with the write, so there is
             // no consumed reset to keep.
-            assert!(!cfg!(target_os = "linux"), "the write consumed the reset on Linux");
+            if cfg!(target_os = "linux") {
+                panic!("the write consumed the reset on Linux, so the send fails with it");
+            }
             crate::socket::remove_mio(socket, Some(&commands));
             reactor.drain_commands();
             return;
