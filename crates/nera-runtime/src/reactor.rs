@@ -513,7 +513,8 @@ impl IoReactor {
             // previous poll. Both phases may enqueue more commands as a
             // side effect (e.g. RearmActive after an active-read dispatch);
             // a second drain pass below catches those.
-            self.drain_commands();
+            let live_at_start = PENDING_COUNT.load(Ordering::Acquire) > 0;
+            let mut registered = self.drain_commands();
             if self.shutdown.load(Ordering::SeqCst) {
                 return;
             }
@@ -528,7 +529,7 @@ impl IoReactor {
             // Edge-triggered readiness is consumed once: a pass that restarts
             // without polling must not handle this batch again.
             events.clear();
-            self.drain_commands();
+            registered |= self.drain_commands();
             if self.shutdown.load(Ordering::SeqCst) {
                 return;
             }
@@ -537,6 +538,12 @@ impl IoReactor {
             // Final flush of the pass, for what the last drain, events and
             // expiry queued; earlier flushes are listed on `flush_wakes`.
             self.flush_wakes();
+            // A pass that ended the last registration, such as the receive of
+            // a process that exited, can leave every process blocked; idle
+            // workers sleep until woken and would not see it.
+            if (live_at_start || registered) && PENDING_COUNT.load(Ordering::Acquire) == 0 {
+                crate::scheduler::request_idle_check();
+            }
             let timeout = self.poll_timeout(Instant::now());
 
             // About to block: publish wake_pending=false so the next worker
@@ -660,16 +667,19 @@ impl IoReactor {
     /// Drains until the channel is empty. It flushes wakes before the first
     /// command and again before the 257th, 513th and so on, so a process a
     /// command finished does not wait for the whole backlog; the amount of
-    /// work a drain does is not limited.
-    fn drain_commands(&mut self) {
-        self.drain_commands_with(|_| {});
+    /// work a drain does is not limited. Returns whether it handled a
+    /// registration.
+    fn drain_commands(&mut self) -> bool {
+        self.drain_commands_with(|_| {})
     }
 
     // The observation point lets tests freeze the actual processing handoff.
     // Production supplies a zero-capture no-op observer.
-    fn drain_commands_with(&mut self, mut before_handle: impl FnMut(&mut Self)) {
+    fn drain_commands_with(&mut self, mut before_handle: impl FnMut(&mut Self)) -> bool {
         let mut handled = 0usize;
-        while let Ok(QueuedCommand { command: cmd, _registration }) = self.cmd_rx.try_recv() {
+        let mut registered = false;
+        while let Ok(QueuedCommand { command: cmd, _registration: registration }) = self.cmd_rx.try_recv() {
+            registered |= registration.is_some();
             if handled.is_multiple_of(WAKE_FLUSH_INTERVAL) {
                 // Processes finished by the commands before this slice do not
                 // wait for the rest of a backlog.
@@ -735,10 +745,11 @@ impl IoReactor {
                         );
                     }
                     self.shutdown.store(true, Ordering::SeqCst);
-                    return;
+                    return registered;
                 }
             }
         }
+        registered
     }
 
     fn register_pending(&mut self, token: Token, op: PendingOp) {
@@ -1707,6 +1718,40 @@ pub(crate) fn run_pass_finishing_receive(pid: ProcessId) {
     });
     assert!(!fixture.reactor.pending.contains_key(&token), "the pass must finish the receive");
     fixture.finish();
+}
+
+/// Test support for the scheduler's wake tests: a receive parked for `pid`,
+/// which `cancel_in_a_pass` cancels in one real reactor pass, as when the
+/// process exits.
+#[cfg(test)]
+pub(crate) struct ParkedReceive {
+    fixture: LoopbackReceive,
+    token: Token,
+    pid: ProcessId,
+}
+
+#[cfg(test)]
+impl ParkedReceive {
+    pub(crate) fn new(pid: ProcessId) -> Self {
+        let mut fixture = LoopbackReceive::new();
+        let token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
+        let op = fixture.receive(pid);
+        fixture.reactor.register_pending(token, op);
+        assert!(fixture.reactor.pending.contains_key(&token), "the receive must park first");
+        ParkedReceive { fixture, token, pid }
+    }
+
+    pub(crate) fn cancel_in_a_pass(mut self) {
+        let command = ReactorCommand::CancelForPid { pid: self.pid };
+        self.fixture.commands.send(QueuedCommand { command, _registration: None }).unwrap();
+        let stop = Arc::clone(&self.fixture.reactor.shutdown);
+        self.fixture.reactor.run_with_poll(|_, _, _| {
+            stop.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        assert!(!self.fixture.reactor.pending.contains_key(&self.token), "the pass must cancel the receive");
+        self.fixture.finish();
+    }
 }
 
 /// Test support for the scheduler's wake tests: a receive that finishes as the
