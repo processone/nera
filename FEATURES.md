@@ -501,8 +501,8 @@ leaves the earlier receive reading. A local close while it waits returns
 `{error, closed}`. A send that has to wait and a receive on the same
 socket wait side by side, whichever came first, as on OTP: the receive gets
 the peer's bytes at once while the send waits for the peer to read. A
-`send_timeout`, a close or the exit of its process answers each waiting send
-on its own.
+`send_timeout` or a close answers each waiting send on its own, and the exit
+of its process cancels it.
 
 ### file module
 

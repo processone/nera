@@ -287,6 +287,9 @@ pub struct SocketEntry {
     /// publication of its result waits for the verdict (`take_reset`).
     #[cfg(mio_supported)]
     pub(crate) reset_state: std::sync::atomic::AtomicU8,
+    /// How many times a reader found a write in progress and waited for it.
+    #[cfg(all(test, mio_supported))]
+    pub(crate) reset_waits: std::sync::atomic::AtomicUsize,
     // Serializes Winsock reads across the active and passive paths, including
     // handing any bytes won by a cancelled read back to the next reader.
     #[cfg(windows)]
@@ -385,6 +388,8 @@ impl SocketEntry {
             stats: SocketStats::default(),
             #[cfg(mio_supported)]
             reset_state: std::sync::atomic::AtomicU8::new(0),
+            #[cfg(all(test, mio_supported))]
+            reset_waits: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(windows)]
             windows_read: Mutex::new(()),
             send_turn: Mutex::new(()),
@@ -751,6 +756,8 @@ impl SocketEntry {
         loop {
             let state = self.reset_state.load(Acquire);
             if state & RESET_WRITING != 0 {
+                #[cfg(test)]
+                self.reset_waits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 std::thread::yield_now();
             } else if state & RESET_TAKEN == 0 {
                 return false;
@@ -779,6 +786,13 @@ pub(crate) fn pending_peer_reset(entry: &SocketEntry) -> Option<io::Error> {
         },
         Socket::Listener(_) => None,
     }
+}
+
+/// Takes the reset a send consumed for the socket's next end of stream, if
+/// the socket is still open.
+#[cfg(mio_supported)]
+pub(crate) fn take_consumed_reset(handle: SocketHandle) -> bool {
+    get_entry(handle).is_some_and(|entry| entry.take_reset())
 }
 
 /// Whether `result` is the end of stream a send's consumed reset left behind

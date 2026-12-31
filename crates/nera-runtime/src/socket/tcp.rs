@@ -91,7 +91,13 @@ pub(super) fn read_passive_line(
         let amount = line_capacity(line.len(), chunk.len());
         match read(&mut chunk[..amount]) {
             Ok(0) => {
+                #[cfg(mio_supported)]
+                let reset = super::take_consumed_reset(handle);
                 super::close_at_peer_end(handle);
+                #[cfg(mio_supported)]
+                if reset {
+                    return Some(IoResult::Err(ErrorKind::ConnectionReset.into()));
+                }
                 return Some(IoResult::Closed);
             }
             Ok(n) => {
@@ -235,7 +241,15 @@ pub(crate) fn read_raw(
         };
         match incoming {
             Ok(0) => {
+                // A reset a parked send's write consumed is this end of
+                // stream's answer, on every read path.
+                #[cfg(mio_supported)]
+                let reset = super::take_consumed_reset(handle);
                 super::close_at_peer_end(handle);
+                #[cfg(mio_supported)]
+                if reset {
+                    return Some(IoResult::Err(ErrorKind::ConnectionReset.into()));
+                }
                 return Some(match path {
                     // The resumed exact reader historically reports an I/O error at EOF.
                     #[cfg(mio_supported)]

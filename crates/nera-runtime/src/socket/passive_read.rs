@@ -2070,6 +2070,31 @@ mod tests {
             "the reset is answered once");
     }
 
+    // Goal (review of the parked-send change): a reset a send consumed is the
+    // answer of the next real receive after a short read, and of the reactor's
+    // own read, not an end of stream; each takes it once.
+    #[test]
+    fn a_consumed_reset_is_the_answer_of_the_next_inline_and_reactor_reads() {
+        for path in [ReadPath::Inline, ReadPath::Resumed] {
+            let Some((socket, mut peer)) = pair("socket::passive_read::tests::a_consumed_reset_is_the_answer_of_the_next_inline_and_reactor_reads") else {
+                return;
+            };
+            let entry = entry(socket);
+            peer.write_all(b"ab").unwrap();
+            drop(peer);
+            settle();
+            entry.reset_written(true);
+            let mut buf = Vec::new();
+            let first = crate::socket::try_receive(socket, ReceiveKind::Available, &mut buf, None, false, path);
+            assert!(matches!(first, Some(IoResult::OkBytes(ref bytes)) if bytes == b"ab"), "the queued bytes come first");
+            let reset = crate::socket::try_receive(socket, ReceiveKind::Available, &mut buf, None, false, path);
+            assert!(matches!(reset, Some(IoResult::Err(ref e)) if e.kind() == std::io::ErrorKind::ConnectionReset));
+            let end = crate::socket::try_receive(socket, ReceiveKind::Available, &mut buf, None, false, path);
+            assert!(matches!(end, Some(IoResult::Closed)), "the reset is answered once");
+            crate::socket::remove(socket);
+        }
+    }
+
     // Goal (review of the parked-send change): a reader that reaches the end of
     // stream while a send's write is in progress waits for the write's verdict,
     // so a reset the write consumed is never missed.
@@ -2084,7 +2109,10 @@ mod tests {
             let entry = Arc::clone(&entry);
             std::thread::spawn(move || entry.take_reset())
         };
-        for _ in 0..2000 {
+        // The reader has entered the check and is waiting on the write.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while entry.reset_waits.load(Ordering::SeqCst) == 0 {
+            assert!(std::time::Instant::now() < end, "the reader never reached the check");
             std::thread::yield_now();
         }
         assert!(!reader.is_finished(), "the reader answered before the write published");

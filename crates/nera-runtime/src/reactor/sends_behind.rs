@@ -6,8 +6,9 @@
 //! registration when the operation holding it leaves, so the peer gets each
 //! send whole and in turn. Queued sends are indexed by token, by process and
 //! by deadline, so a send that leaves before its turn (a deadline, an exit)
-//! is taken out directly, and a burst of them on one stalled socket costs
-//! nothing to the sockets around it. A receive beside the holding send keeps
+//! is taken out directly rather than found by a scan of every wait, so a
+//! burst of them on one stalled socket does work in proportion to the burst
+//! only. A receive beside the holding send keeps
 //! its wait, as on OTP: the registration listens for reads as well, and the
 //! receive takes it once no send is left.
 
