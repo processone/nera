@@ -104,6 +104,27 @@ pub unsafe extern "C" fn nera_rt_loaded_modules(ctx: *mut ProcessContext) -> u64
 // Processes and identifiers
 // ---------------------------------------------------------------------------
 
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_restart_entry(ctx: *mut ProcessContext) -> u64 {
+    let Some(&entry) = crate::entry::INITIAL_ENTRY.get() else {
+        return raise_badarg(ctx);
+    };
+    with_sched_from_ctx(ctx, |scheduler| {
+        let Some(scheduler) = scheduler else { return raise_badarg(ctx) };
+        let Some(pid) = scheduler.try_next_pid() else {
+            return raise_error(ctx, ErlTerm::atom(crate::atom_table::ATOM_SYSTEM_LIMIT).0);
+        };
+        let process = crate::process::Process::with_entry(pid, entry, Vec::new());
+        let process = std::sync::Arc::new(crate::process::ProcessEntry::new(process));
+        crate::scheduler::reset_initial_process(pid);
+        scheduler.process_table.insert(pid, std::sync::Arc::clone(&process));
+        scheduler.alive_count.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        scheduler.runnable_count.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        scheduler.dispatch_to_worker(process);
+        ErlTerm::atom(crate::atom_table::ATOM_OK).0
+    })
+}
+
 /// `erlang:processes/0`: the live processes.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_processes(ctx: *mut ProcessContext) -> u64 {

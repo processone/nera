@@ -244,6 +244,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "nera_internal", function: "module_loaded", arity: 1, ffi_symbol: Some("nera_rt_module_loaded"), param_names: None, spec: Some("-spec module_loaded(Module :: atom()) -> boolean().") },
     BifEntry { module: "nera_internal", function: "loaded_modules", arity: 0, ffi_symbol: Some("nera_rt_loaded_modules"), param_names: None, spec: Some("-spec loaded_modules() -> [atom()].") },
     BifEntry { module: "nera_internal", function: "processes", arity: 0, ffi_symbol: Some("nera_rt_processes"), param_names: None, spec: Some("-spec processes() -> [pid()].") },
+    BifEntry { module: "nera_internal", function: "restart_entry", arity: 0, ffi_symbol: Some("nera_rt_restart_entry"), param_names: None, spec: Some("-spec restart_entry() -> ok.") },
     BifEntry { module: "nera_internal", function: "pid_to_list", arity: 1, ffi_symbol: Some("nera_rt_pid_to_list"), param_names: None, spec: Some("-spec pid_to_list(Pid :: pid()) -> string().") },
     BifEntry { module: "nera_internal", function: "ref_to_list", arity: 1, ffi_symbol: Some("nera_rt_ref_to_list"), param_names: None, spec: Some("-spec ref_to_list(Ref :: reference()) -> string().") },
     BifEntry { module: "nera_internal", function: "list_to_pid", arity: 1, ffi_symbol: Some("nera_rt_list_to_pid"), param_names: None, spec: Some("-spec list_to_pid(String :: string()) -> pid().") },

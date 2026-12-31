@@ -83,6 +83,8 @@ impl FunctionTable {
 
 static GLOBAL_FUNCTION_TABLE: OnceLock<FunctionTable> = OnceLock::new();
 
+pub(crate) static INITIAL_ENTRY: OnceLock<ErlFn> = OnceLock::new();
+
 /// Return a reference to the global function table.
 pub fn global_function_table() -> &'static FunctionTable {
     GLOBAL_FUNCTION_TABLE.get_or_init(FunctionTable::new)
@@ -141,6 +143,7 @@ pub unsafe extern "C" fn nera_runtime_start(entry_fn: ErlFn) {
     // Ensure the global function table is initialized.
     let _ = global_function_table();
 
+    let _ = INITIAL_ENTRY.set(entry_fn);
     let num_threads = runtime_scheduler_threads();
     let scheduler = Scheduler::new(num_threads);
 
@@ -192,6 +195,7 @@ pub unsafe extern "C" fn nera_runtime_start_mfa(mod_atom: u64, fun_atom: u64) {
         }
     };
 
+    let _ = INITIAL_ENTRY.set(func);
     let num_threads = runtime_scheduler_threads();
     let scheduler = Scheduler::new(num_threads);
 

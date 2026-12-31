@@ -234,6 +234,11 @@ platform and scope.
   through its `App_app` callback module. A loaded specification without `mod`
   is a library application. `stop/1` calls the callback's `stop/1` but does not
   shut down the supervision tree.
+- **`init:restart/0`:** restarts the compiled entry inside the same native
+  process after invoking application stop callbacks, terminating remaining
+  processes and clearing persistent terms. Linked native code cannot be
+  unloaded, and application stop failures do not prevent the restart.
+  OTP boot scripts and restart options are not supported.
 - **Expression scanning:** `io:scan_erl_exprs/3` uses Nera's compiler lexer
   for files and standard input, so it supports the compiler's token subset,
   expects UTF-8 input, and can report different lexical errors from OTP;
