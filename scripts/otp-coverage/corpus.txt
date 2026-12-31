@@ -34,7 +34,7 @@ open-telemetry/opentelemetry-erlang 92b6f9c6b19bfd56733be821ab47152902ccb887
 potatosalad/erlang-jose 4de24ea4b63dd7256b796921252c69958248a05c
 processone/cache_tab b3d083a8bca01464402d091aace98211aae8d1ce
 processone/ejabberd 10d2b01f9a1bad75fb7372059bea3befe96aeb3f define=ALL_DEFS=[]
-processone/fast_xml 91a03f8000639eeb4bc4d0401cd12f241f45bedd "exclude=src/fxml_gen.erl: build-time code generator; it uses the fxml_gen_pt parse transform, which nera does not run (tier T)" "exclude=src/fxml_gen_pt.erl: parse transform of the build-time generator; nera does not run parse transforms (tier T)"
+processone/fast_xml 91a03f8000639eeb4bc4d0401cd12f241f45bedd "exclude=src/fxml_gen_pt.erl: the parse transform is implemented by nera; its tooling dependencies are outside the generator check (tier T)"
 processone/fast_yaml f322e4b5f371cd4b11a9607bf4ed3eae21b8f5b4
 processone/p1_utils da6da6b95406268c027be1a04136a829dcfa3895
 processone/stringprep 8fcf2e26df196d3d103d2963d1a16c6bae237c30
