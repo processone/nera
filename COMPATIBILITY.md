@@ -237,7 +237,7 @@ The smoke script printed every TCP completion marker. The `tcp_*` run passed
 20 fixtures with no failures and one existing skip (`tcp_recv_fin`, run
 separately by the Unix reactor gate). The four edited fixtures completed ten
 consecutive executions apiece. The bounded blocking pool and per-socket active
-reader threads are still Windows backend limits; this is not evidence for
+reader threads were still Windows backend limits; this is not evidence for
 reactor scalability, the full Windows suite, or a release ZIP.
 
 ### Idle passive TCP connections on Windows
@@ -252,8 +252,23 @@ same server held 1,000 idle loopback connections, echoed ten new clients with
 them open (1.6 ms each) and echoed every idle client again.
 `tests/tcp_idle_passive.erl` repeats the scenario in one program: on the old
 runtime its third client gets no echo within 5 s, and with the change it
-passed ten consecutive runs in 2.7 to 4.0 s. TCP sends and connects still use
-the bounded pool.
+passed ten consecutive runs in 2.7 to 4.0 s.
+
+### Waiting TCP sends and connects on Windows
+
+`tests/tcp_parked_send_connect.erl` stalls sixteen senders on loopback sockets
+whose peers do not read, and an echo server must then accept and echo a new
+client. It then starts eight connects to a closed port, four to `127.0.0.1`
+and four to `localhost`, which Windows refuses only after about two seconds of
+retries, and the server must echo another client while they wait. On the
+runtime before this change, every waiting send and connect held one of the
+four blocking pool workers: the program stalled and reached its 25 s limit,
+and its connect half run alone echoed the client only after five of the eight
+connects had answered. With waiting sends and connects parked on the
+readiness thread, the program passed ten consecutive runs, each peer reading
+its sender's bytes whole and in order. The runtime tests for parked sends
+(order, deadline, close) and parked connects (each address in turn, deadline)
+also passed ten consecutive runs.
 
 ## Active TCP line close regression
 

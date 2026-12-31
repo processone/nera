@@ -239,10 +239,12 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv(
 
 /// gen_tcp:send(Sock, Data) -> ok | {error, Reason}
 ///
-/// Extracts bytes from the process heap first (I/O threads/reactor can't
-/// access the heap), then tries non-blocking write on mio platforms. A send
-/// still waiting for the peer when the socket's `send_timeout` runs out, as
-/// counted from this call, returns `{error, timeout}`. A socket closed by
+/// Extracts bytes from the process heap first (the threads that finish a send
+/// can't access the heap), then writes what the socket takes at once. The
+/// rest waits for room with the Unix reactor or on the Windows readiness
+/// thread, neither of which holds a worker. A send still waiting for the peer
+/// when the socket's `send_timeout` runs out, as counted from this call,
+/// returns `{error, timeout}`. A socket closed by
 /// `gen_tcp:close` or by the peer's end under `exit_on_close` answers
 /// `{error, closed}`.
 #[no_mangle]
@@ -274,10 +276,13 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_send(
         })
     }
     #[cfg(windows)]
-    submit_io_and_wait(ctx, Box::new(move || {
-        crate::socket::drive_send(handle, &bytes, &mut 0, crate::socket::tcp::WritePath::Blocking { deadline })
-            .expect("blocking send must complete")
-    }))
+    match crate::socket::windows::send(handle, context_pid(ctx), bytes, deadline) {
+        Some(result) => direct_result(ctx, result),
+        None => {
+            (*ctx).status = crate::process::STATUS_IO_WAIT;
+            ErlTerm::nil().0
+        }
+    }
 }
 
 /// # Safety
@@ -520,8 +525,10 @@ unsafe fn parse_socket_opts(opts_term: ErlTerm) -> SocketOptions {
 /// (list of char codes), a binary, an atom, or an IPv4 tuple. Options include
 /// `[{active, false}, {packet, raw|line}]`.
 ///
-/// Submits the blocking connect to the I/O pool so the scheduler thread
-/// is not blocked.
+/// The connect does not block the scheduler thread. Elsewhere it runs on the
+/// I/O pool. On Windows a literal address starts connecting at once and a
+/// name is looked up on the pool; a connect still in progress then waits on
+/// the readiness thread, which holds no worker.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_gen_tcp_connect(
     ctx: *mut ProcessContext,
@@ -573,8 +580,8 @@ unsafe fn connect_within(
         return raise_badarg(ctx);
     };
 
-    submit_io_and_wait(ctx, Box::new(move || {
-        let opened = crate::socket::connect_until(&addr_str, port, deadline).and_then(|handle| {
+    let opened = move |opened: std::io::Result<crate::socket::SocketHandle>| {
+        let opened = opened.and_then(|handle| {
             crate::socket::set_kernel_options(handle, &kernel).inspect_err(|_| {
                 crate::socket::remove(handle);
             })?;
@@ -586,7 +593,31 @@ unsafe fn connect_within(
             }
             opened => socket_opened(opened, self_pid, packet_mode, send_timeout, exit_on_close),
         }
-    }))
+    };
+    #[cfg(not(windows))]
+    {
+        submit_io_and_wait(ctx, Box::new(move || opened(crate::socket::connect_until(&addr_str, port, deadline))))
+    }
+    #[cfg(windows)]
+    {
+        use crate::socket::windows::{connect, Connecting};
+        let Ok(ip) = addr_str.parse::<std::net::IpAddr>() else {
+            return submit_io_and_wait(ctx, Box::new(move || {
+                crate::socket::windows::connect_after_lookup(self_pid, &addr_str, port, deadline, Box::new(opened))
+            }));
+        };
+        let result = match connect(self_pid, vec![std::net::SocketAddr::new(ip, port)], deadline, Box::new(opened)) {
+            Connecting::Done(result) => result,
+            Connecting::Pending(parked) => match crate::readiness::connect(self_pid, parked, deadline) {
+                Ok(()) => {
+                    (*ctx).status = crate::process::STATUS_IO_WAIT;
+                    return ErlTerm::nil().0;
+                }
+                Err(result) => result,
+            },
+        };
+        direct_result(ctx, result)
+    }
 }
 
 /// inet:port(Socket) -> {ok, Port} | {error, badarg}

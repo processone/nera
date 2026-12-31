@@ -193,6 +193,16 @@ pub struct SocketEntry {
     // handing any bytes won by a cancelled read back to the next reader.
     #[cfg(windows)]
     windows_read: Mutex<()>,
+    /// Serializes Winsock writes: a process's own send attempt together with
+    /// parking what it could not write, and the readiness thread's turn for
+    /// the send at the head of the socket.
+    #[cfg(windows)]
+    windows_write: Mutex<()>,
+    /// Sends parked on the readiness thread. A process's send writes only when
+    /// none is parked ahead of it, so one send's bytes never land inside
+    /// another's.
+    #[cfg(windows)]
+    windows_sends: std::sync::atomic::AtomicUsize,
     #[cfg(windows)]
     windows_active_ready: parking_lot::Condvar,
     /// Orders every change of the active mode with every active read on one
@@ -255,11 +265,29 @@ impl SocketEntry {
             #[cfg(windows)]
             windows_read: Mutex::new(()),
             #[cfg(windows)]
+            windows_write: Mutex::new(()),
+            #[cfg(windows)]
+            windows_sends: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(windows)]
             windows_active_ready: parking_lot::Condvar::new(),
             #[cfg(mio_supported)]
             active_gate: Mutex::new(()),
             queued: Arc::new(Mutex::new(Vec::new())),
         })
+    }
+}
+
+/// Windows streams are nonblocking while open. Closing a nonblocking socket
+/// with a nonzero `{linger, {true, Seconds}}` fails with `WSAEWOULDBLOCK` and
+/// leaves the socket open with no disconnect started, so the stream goes
+/// back to blocking mode before its last owner closes it, and the close
+/// lingers as asked.
+#[cfg(windows)]
+impl Drop for SocketEntry {
+    fn drop(&mut self) {
+        if let Socket::Stream(stream) = &self.socket {
+            let _ = stream.set_nonblocking(false);
+        }
     }
 }
 
@@ -578,6 +606,12 @@ where
 
 /// Register a socket and return its handle.
 pub fn register(sock: Socket) -> io::Result<SocketHandle> {
+    // A Windows send writes what the stream takes now and parks the rest on
+    // the readiness thread, so no writer may block in the kernel.
+    #[cfg(windows)]
+    if let Socket::Stream(stream) = &sock {
+        stream.set_nonblocking(true)?;
+    }
     REGISTRY.write().insert(SocketEntry::new(sock))
 }
 
@@ -1065,6 +1099,9 @@ pub(crate) fn send_deadline(handle: SocketHandle) -> Result<Option<std::time::In
     Ok(ms.and_then(|ms| std::time::Instant::now().checked_add(std::time::Duration::from_millis(ms))))
 }
 
+/// Writes what the socket takes now of `data` past `offset`, for a send the
+/// Unix reactor may finish.
+#[cfg(mio_supported)]
 pub(crate) fn drive_send(
     handle: SocketHandle,
     data: &[u8],
@@ -1075,25 +1112,25 @@ pub(crate) fn drive_send(
         Ok(found) => found,
         Err(error) => return Some(crate::process::IoResult::Err(error)),
     };
+    send_on(&entry, &stream, data, offset, path)
+}
+
+/// Writes what the socket takes now of `data` past `offset`, on a stream
+/// already looked up, for a writer that keeps its socket's entry.
+pub(crate) fn send_on(
+    entry: &SocketEntry,
+    stream: &TcpStream,
+    data: &[u8],
+    offset: &mut usize,
+    path: tcp::WritePath,
+) -> Option<crate::process::IoResult> {
     tcp::write_progress(data, offset, path, |data| {
-        let written = write_chunk(handle, &stream, data, path);
+        let written = std::io::Write::write(&mut &*stream, data);
         if let Ok(n) = &written {
             entry.stats.sent(*n);
         }
         written
     })
-}
-
-/// One write. A Windows writer with a deadline waits on an overlapped send,
-/// which stops at the deadline without changing options that other readers
-/// and writers of the socket share.
-fn write_chunk(_handle: SocketHandle, stream: &TcpStream, data: &[u8], _path: tcp::WritePath) -> io::Result<usize> {
-    use std::io::Write;
-    #[cfg(windows)]
-    if let tcp::WritePath::Blocking { deadline: Some(deadline) } = _path {
-        return windows::send_until(_handle, stream, data, deadline);
-    }
-    (&*stream).write(data)
 }
 
 // ---------------------------------------------------------------------------
@@ -2442,11 +2479,11 @@ mod tests {
 
     #[test]
     fn send_invalid_handle() {
+        let handle = encode_handle(SocketHandle::MAX_INDEX, 1);
         #[cfg(mio_supported)]
-        let path = tcp::WritePath::Inline;
+        let result = drive_send(handle, b"hello", &mut 0, tcp::WritePath::Inline);
         #[cfg(windows)]
-        let path = tcp::WritePath::Blocking { deadline: None };
-        let result = drive_send(encode_handle(SocketHandle::MAX_INDEX, 1), b"hello", &mut 0, path);
+        let result = windows::send(handle, crate::process::ProcessId::new(1), b"hello".to_vec(), None);
         assert!(matches!(result, Some(crate::process::IoResult::Err(error)) if error.kind() == io::ErrorKind::NotFound));
     }
 

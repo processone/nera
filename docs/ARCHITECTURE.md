@@ -219,9 +219,9 @@ src/
 ├── socket/
 │   ├── tcp.rs        # Shared TCP framing, receive/write progress, and active messages
 │   ├── mio_read.rs   # Unix inline and worker active reads
-│   └── windows.rs    # Winsock reads, overlapped I/O, and active reader threads
-├── readiness.rs      # Readiness thread for idle UDP waits, and Windows passive TCP
-├── io_pool.rs        # Lazy-started pool for blocking I/O (file I/O, and TCP sends and connects on Windows)
+│   └── windows.rs    # Winsock reads, sends and connects, overlapped I/O, and active reader threads
+├── readiness.rs      # Readiness thread for idle UDP waits, and Windows TCP accepts, passive receives, sends and connects
+├── io_pool.rs        # Lazy-started pool for blocking I/O (file I/O and name lookups, and TCP connects on Unix)
 ├── reactor.rs        # mio event-driven reactor (epoll/kqueue)
 ├── ets.rs            # ETS table implementation (HashMap-backed)
 ├── ets_pool.rs       # mmap-backed bump allocator for ETS word buffers
@@ -381,7 +381,7 @@ The IR lowering emits a scan loop: fail_block calls `receive_next`, updates the 
 - Commands sent via `crossbeam-channel` + `mio::Waker`
 - `ASTATUS_IO_WAIT (=4)`: Distinct from receive-waiting; `try_wake_io()` CAS `IO_WAIT→READY`
 
-**I/O pool** (`io_pool.rs`): 2 threads on Unix (file I/O only; TCP runs on the reactor), up to 4 threads on Windows (file I/O, and TCP sends and connects). Lazy-started with double-checked locking — threads only spawned on first I/O submission.
+**I/O pool** (`io_pool.rs`): 2 threads on Unix (file I/O, name lookups and TCP connects; other TCP runs on the reactor), up to 4 threads on Windows (file I/O and name lookups; a TCP connect to a name hands its wait to the readiness thread once the name is looked up). Lazy-started with double-checked locking — threads only spawned on first I/O submission.
 
 ### ETS
 

@@ -481,7 +481,7 @@ On both backends, an active line socket sends `{tcp_closed, Socket}` at peer
 close without also delivering an unterminated tail. Closing a listener or a
 passive socket wakes waiting operations with `{error, closed}`. See the
 [Windows backend limits](docs/WINDOWS_CROSS_COMPILE.md#emit-windows-objects-from-macos-or-linux)
-for the blocking pool's concurrency limits.
+for how waiting Windows TCP operations are served.
 On the mio reactor path, queued and in-flight registration commands keep the
 scheduler alive until registration completes or fails. This includes active
 TCP registration before any readiness event exists. Locally closing a Mio

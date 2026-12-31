@@ -1,21 +1,23 @@
-//! Waits for Windows sockets without mutating shared receive timeout options.
+//! Winsock reads that wait without mutating shared receive timeout options,
+//! and the sends and connects the readiness thread finishes.
 
 use super::active_read::{read_step, ReadPolicy};
-use super::tcp::{self, ActiveMessage, LineLimit, ReadPath, ReasonTerm, ReceiveKind};
+use super::tcp::{self, ActiveMessage, LineLimit, ReadPath, ReasonTerm, ReceiveKind, WritePath};
 use super::{
     get_entry, publish_accepted,
     ActiveMode, ActiveRequest, PacketMode, Socket, SocketEntry, SocketHandle, REGISTRY,
 };
 use crate::process::{IoResult, ProcessId};
 use std::io;
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
 use std::os::windows::io::AsRawSocket;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 use windows_sys::Win32::Networking::WinSock::{WSAGetLastError, WSAPoll, POLLRDNORM, WSAPOLLFD};
 
-// A cloned socket stays open while a reader or sender owns it. Bound how long
-// it can wait before noticing local close, cancellation or a mode change.
+// A cloned socket stays open while a reader owns it. Bound how long it can
+// wait before noticing local close, cancellation or a mode change.
 const CANCEL_CHECK_MS: u32 = 100;
 
 pub(super) fn on_close(entry: &SocketEntry) {
@@ -51,14 +53,13 @@ pub(crate) fn try_accept(handle: SocketHandle) -> io::Result<SocketHandle> {
         }
         listener.accept()?
     };
-    stream.set_nonblocking(false)?;
+    stream.set_nonblocking(true)?;
     publish_accepted(&entry, stream, handle)?.ok_or_else(|| io::ErrorKind::NotFound.into())
 }
 
-/// Reads what the socket holds now, or `WouldBlock`. The stream stays in
-/// blocking mode for the active reader and the senders, so the read is an
-/// overlapped one that is cancelled at once when nothing is queued; bytes it
-/// won before the cancel are returned, not lost.
+/// Reads what the socket holds now, or `WouldBlock`. The read is an
+/// overlapped one, as the active reader's are, cancelled at once when nothing
+/// is queued; bytes it won before the cancel are returned, not lost.
 pub(super) fn read_now(stream: &TcpStream, chunk: &mut [u8]) -> io::Result<usize> {
     if !wait_readable(stream, 0)? {
         return Err(io::ErrorKind::WouldBlock.into());
@@ -240,6 +241,269 @@ impl Drop for ParkedReceive {
     }
 }
 
+/// A send as `gen_tcp:send/2` starts it: written at once, or parked on the
+/// readiness thread (`None`) with what the socket could not take, until the
+/// socket takes it, its deadline passes or it closes.
+pub(crate) fn send(handle: SocketHandle, pid: ProcessId, bytes: Vec<u8>, deadline: Option<Instant>) -> Option<IoResult> {
+    let (entry, stream) = match super::get_stream_entry(handle) {
+        Ok(found) => found,
+        Err(error) => return Some(IoResult::Err(error)),
+    };
+    // Held until the rest is parked, so a send that comes after this one
+    // writes after it, and a parked rest is always the oldest unwritten one.
+    let turn = entry.windows_write.lock();
+    let mut offset = 0;
+    if entry.windows_sends.load(Ordering::Acquire) == 0 {
+        if let Some(result) = super::send_on(&entry, &stream, &bytes, &mut offset, WritePath::Inline) {
+            return Some(result);
+        }
+    }
+    entry.windows_sends.fetch_add(1, Ordering::AcqRel);
+    let parked = ParkedSend { entry: Arc::clone(&entry), handle, bytes, offset };
+    let parked = crate::readiness::send(pid, parked, deadline).err();
+    drop(turn);
+    parked
+}
+
+/// What a send could not write at once, parked on the readiness thread. While
+/// it lives, later sends on its socket park behind it.
+pub(crate) struct ParkedSend {
+    entry: Arc<SocketEntry>,
+    handle: SocketHandle,
+    bytes: Vec<u8>,
+    offset: usize,
+}
+
+impl ParkedSend {
+    /// A send that holds its parked place, as one its process parked does.
+    #[cfg(test)]
+    fn reserve(handle: SocketHandle, bytes: Vec<u8>) -> Self {
+        let entry = get_entry(handle).expect("an open socket");
+        entry.windows_sends.fetch_add(1, Ordering::AcqRel);
+        ParkedSend { entry, handle, bytes, offset: 0 }
+    }
+
+    pub(crate) fn handle(&self) -> SocketHandle {
+        self.handle
+    }
+
+    /// Writes what the socket takes now. A send its socket's close cut off
+    /// answers `closed`, as one that starts after the close does.
+    pub(crate) fn attempt(&mut self) -> Option<IoResult> {
+        let Socket::Stream(stream) = &self.entry.socket else {
+            return Some(IoResult::Err(io::ErrorKind::NotFound.into()));
+        };
+        let _turn = self.entry.windows_write.lock();
+        match super::send_on(&self.entry, stream, &self.bytes, &mut self.offset, WritePath::Reactor) {
+            // The close marks the socket before it shuts the stream down.
+            Some(IoResult::Err(_)) if self.entry.opts.lock().windows_closed => Some(IoResult::Closed),
+            result => result,
+        }
+    }
+}
+
+impl Drop for ParkedSend {
+    fn drop(&mut self) {
+        self.entry.windows_sends.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// What a connect does with its result on the thread that finishes it: apply
+/// the caller's options to the stream it opened, or answer why it could not.
+pub(crate) type Opened = Box<dyn FnOnce(io::Result<SocketHandle>) -> IoResult + Send>;
+
+/// The error a connect answers when its deadline passes. It has no OS code,
+/// which keeps it apart from a connection the system timed out.
+pub(crate) fn connect_expired() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "connect deadline")
+}
+
+/// How a connect stands once started.
+pub(crate) enum Connecting {
+    /// It connected, or failed, at once.
+    Done(IoResult),
+    /// Its stream is still connecting, for the readiness thread to finish.
+    Pending(ParkedConnect),
+}
+
+/// Starts a connect to `targets` in order, as `gen_tcp:connect/4` does: each
+/// address is tried until one accepts, every one has failed, or `deadline`
+/// passes.
+pub(crate) fn connect(
+    pid: ProcessId,
+    targets: Vec<SocketAddr>,
+    deadline: Option<Instant>,
+    opened: Opened,
+) -> Connecting {
+    if deadline.is_some_and(|at| Instant::now() >= at) {
+        return Connecting::Done(opened(Err(connect_expired())));
+    }
+    let mut parked = ParkedConnect {
+        pid,
+        stream: None,
+        targets: targets.into_iter(),
+        last: io::Error::new(io::ErrorKind::InvalidInput, "no address to connect to"),
+        opened: Some(opened),
+    };
+    match parked.next() {
+        Some(result) => Connecting::Done(result),
+        None => Connecting::Pending(parked),
+    }
+}
+
+/// A connect to a name, run on an I/O worker: the worker looks the name up,
+/// which cannot be interrupted, and a connect still in progress afterwards
+/// waits on the readiness thread, which answers the process, so the worker
+/// is free again. The deadline is checked before the lookup and after it.
+pub(crate) fn connect_after_lookup(
+    pid: ProcessId,
+    addr: &str,
+    port: u16,
+    deadline: Option<Instant>,
+    opened: Opened,
+) -> IoResult {
+    use std::net::ToSocketAddrs;
+    if deadline.is_some_and(|at| Instant::now() >= at) {
+        return opened(Err(connect_expired()));
+    }
+    let targets = match (addr, port).to_socket_addrs() {
+        Ok(targets) => targets.collect(),
+        Err(error) => return opened(Err(error)),
+    };
+    let parked = match connect(pid, targets, deadline, opened) {
+        Connecting::Done(result) => return result,
+        Connecting::Pending(parked) => parked,
+    };
+    // A cancelled request is answered by nobody: its process exited.
+    if !crate::io_pool::hand_off() {
+        return IoResult::Closed;
+    }
+    match crate::readiness::connect(pid, parked, deadline) {
+        // An exit whose cleanup ran between the hand-off and the park found
+        // no wait to cancel; its status was published before that cleanup.
+        Ok(()) if super::has_exited(pid) => crate::readiness::cancel_for_pid(pid),
+        Ok(()) => {}
+        Err(result) => crate::io_pool::wake_process_with_result(pid, result),
+    }
+    // The worker drops what a handed-off request returns.
+    IoResult::Ok
+}
+
+/// A connect in progress on the readiness thread. Its stream stays open, and
+/// its poll valid, until the thread drops the connect.
+pub(crate) struct ParkedConnect {
+    pid: ProcessId,
+    stream: Option<Arc<TcpStream>>,
+    targets: std::vec::IntoIter<SocketAddr>,
+    last: io::Error,
+    opened: Option<Opened>,
+}
+
+impl ParkedConnect {
+    /// The connecting stream, for the poll.
+    pub(crate) fn stream(&self) -> Option<&Arc<TcpStream>> {
+        self.stream.as_ref()
+    }
+
+    /// Where the connect stands: `None` while its stream still connects.
+    pub(crate) fn attempt(&mut self) -> Option<IoResult> {
+        let Some(stream) = self.stream.take() else {
+            return self.next();
+        };
+        match connected(&stream) {
+            None => {
+                self.stream = Some(stream);
+                None
+            }
+            Some(Ok(())) => Some(self.open(super::register(Socket::Stream(stream)))),
+            Some(Err(error)) => {
+                self.last = error;
+                self.next()
+            }
+        }
+    }
+
+    /// The deadline passed before a connection was made.
+    pub(crate) fn time_out(mut self) -> IoResult {
+        self.stream = None;
+        self.open(Err(connect_expired()))
+    }
+
+    /// Starts the next address: `None` while it connects, or the connect's
+    /// answer when it connected at once or no address is left.
+    fn next(&mut self) -> Option<IoResult> {
+        self.stream = None;
+        while let Some(target) = self.targets.next() {
+            match start_connect(target) {
+                Ok((stream, false)) => {
+                    self.stream = Some(Arc::new(stream));
+                    return None;
+                }
+                Ok((stream, true)) => return Some(self.open(super::register(Socket::Stream(Arc::new(stream))))),
+                Err(error) => self.last = error,
+            }
+        }
+        let last = std::mem::replace(&mut self.last, io::ErrorKind::Other.into());
+        Some(self.open(Err(last)))
+    }
+
+    /// The caller's answer for `stream`. A connection made for a process that
+    /// exited is closed, as an accepted one is.
+    fn open(&mut self, stream: io::Result<SocketHandle>) -> IoResult {
+        let Some(opened) = self.opened.take() else {
+            return IoResult::Closed;
+        };
+        match opened(stream) {
+            // The caller made the process the stream's owner, so either the
+            // exit's cleanup closes it or this sees the exit.
+            IoResult::OkHandle(handle) if super::has_exited(self.pid) => {
+                super::remove(handle);
+                IoResult::Closed
+            }
+            result => result,
+        }
+    }
+}
+
+/// Starts a nonblocking connect to `target`: the stream, and whether it is
+/// connected already.
+fn start_connect(target: SocketAddr) -> io::Result<(TcpStream, bool)> {
+    use socket2::{Domain, Protocol, Type};
+    let socket = socket2::Socket::new(Domain::for_address(target), Type::STREAM, Some(Protocol::TCP))?;
+    socket.set_nonblocking(true)?;
+    match socket.connect(&target.into()) {
+        Ok(()) => Ok((socket.into(), true)),
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok((socket.into(), false)),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether a nonblocking connect finished: `None` while it is in progress,
+/// otherwise how it ended. Winsock gives a connecting socket its peer address
+/// before it connects, and WSAPoll before Windows 10 version 2004 never
+/// reports a failed connect, so `select` decides: writable means connected,
+/// an exception that the connect failed.
+fn connected(stream: &TcpStream) -> Option<io::Result<()>> {
+    use windows_sys::Win32::Networking::WinSock::{select, FD_SET, SOCKET_ERROR, TIMEVAL};
+    let one = || {
+        let mut set = FD_SET { fd_count: 1, fd_array: [0; 64] };
+        set.fd_array[0] = stream.as_raw_socket() as usize;
+        set
+    };
+    let (mut writable, mut failed) = (one(), one());
+    let now = TIMEVAL { tv_sec: 0, tv_usec: 0 };
+    if unsafe { select(0, std::ptr::null_mut(), &mut writable, &mut failed, &now) } == SOCKET_ERROR {
+        return Some(Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() })));
+    }
+    if failed.fd_count > 0 {
+        return Some(Err(match stream.take_error() {
+            Ok(Some(error)) | Err(error) => error,
+            Ok(None) => io::Error::other("connect failed with no error set"),
+        }));
+    }
+    (writable.fd_count > 0).then_some(Ok(()))
+}
+
 /// A local `shutdown(read)`: receives parked on the socket end as closed, as
 /// a receive after it does.
 pub(super) fn on_read_shutdown(entry: &SocketEntry) {
@@ -398,28 +662,6 @@ fn read_chunk(
     read
 }
 
-/// Writes what the socket takes before the deadline. An overlapped send waits
-/// without changing the socket's shared timeout options. A send cut off by the
-/// deadline returns its `TimedOut`, and one cut off by close `NotFound`; part
-/// of its bytes may already be on their way, as with OTP's `send_timeout`.
-pub(crate) fn send_until(
-    handle: SocketHandle,
-    stream: &TcpStream,
-    data: &[u8],
-    deadline: Instant,
-) -> io::Result<usize> {
-    use windows_sys::Win32::Networking::WinSock::{WSASend, WSABUF};
-
-    let closed = || get_entry(handle).is_none();
-    let buf = WSABUF {
-        len: data.len().min(u32::MAX as usize) as u32,
-        buf: data.as_ptr().cast_mut(),
-    };
-    overlapped(stream, Some(deadline), &closed, |socket, op| unsafe {
-        WSASend(socket, &buf, 1, std::ptr::null_mut(), 0, op, None)
-    })
-}
-
 /// Runs one overlapped Winsock operation that `submit` starts, waiting for it
 /// until the deadline or until `closed` turns true, and then cancelling it.
 /// The bytes it moved, or the Winsock error it ended with; a cancelled one
@@ -507,12 +749,216 @@ fn overlapped(
 mod tests {
     use super::*;
     use std::cell::Cell;
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::rc::Rc;
     use std::time::Duration;
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+    /// A registered stream and its unregistered peer, with buffers that bound
+    /// what the stream takes before the peer reads.
+    fn pair() -> (SocketHandle, TcpStream) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let peer = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        // Set before the connect, which fixes the window the peer may offer.
+        peer.set_recv_buffer_size(256 * 1024).unwrap();
+        peer.connect(&listener.local_addr().unwrap().into()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        socket2::SockRef::from(&stream).set_send_buffer_size(256 * 1024).unwrap();
+        (super::super::register(Socket::Stream(Arc::new(stream))).unwrap(), peer.into())
+    }
+
+    /// Writes to the stream until it takes no more, as a sender whose peer
+    /// does not read leaves it, and returns what it wrote. Windows takes a
+    /// whole write while the socket's buffer has room, so only a full socket
+    /// parks a send.
+    fn fill(handle: SocketHandle) -> Vec<u8> {
+        let (entry, stream) = super::super::get_stream_entry(handle).unwrap();
+        let chunk: Vec<u8> = (0..64 * 1024).map(|i| (i % 241) as u8).collect();
+        let mut written = Vec::new();
+        loop {
+            let mut offset = 0;
+            match super::super::send_on(&entry, &stream, &chunk, &mut offset, WritePath::Inline) {
+                None => {
+                    written.extend_from_slice(&chunk[..offset]);
+                    return written;
+                }
+                Some(IoResult::Ok) => written.extend_from_slice(&chunk),
+                Some(other) => panic!("filling the socket failed: {other:?}"),
+            }
+            assert!(written.len() < 64 << 20, "the socket never filled");
+        }
+    }
+
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < end, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn answer(pid: ProcessId) -> Option<IoResult> {
+        crate::readiness::result(pid)
+    }
+
+    #[test]
+    fn parked_sends_go_out_whole_in_the_order_they_parked() {
+        const TEST: &str = "socket::windows::tests::parked_sends_go_out_whole_in_the_order_they_parked";
+        if super::super::isolate_socket_test(TEST) {
+            return;
+        }
+        // Windows TCP sends must not hold a pool worker while their peer does
+        // not read. Two processes send on one such socket: the first send's
+        // rest parks on the readiness thread and the second parks behind it.
+        // The peer reads each send whole, the first before the second, and
+        // each sender is answered once its bytes are written.
+        let (handle, mut peer) = pair();
+        let (first, second) = (ProcessId::new(69_981), ProcessId::new(69_982));
+        let filled = fill(handle);
+        let head: Vec<u8> = (0..8 << 20).map(|i| (i % 251) as u8).collect();
+        let tail = b"the second send ".repeat(64);
+        assert!(send(handle, first, head.clone(), None).is_none(), "the first send did not park");
+        assert!(send(handle, second, tail.clone(), None).is_none(), "the second send did not park");
+        let waited = (answer(first).is_some(), answer(second).is_some());
+        let mut received = vec![0; filled.len() + head.len() + tail.len()];
+        peer.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        peer.read_exact(&mut received).unwrap();
+        until("both sends' answers", || answer(first).is_some() && answer(second).is_some());
+        let answers = (answer(first), answer(second));
+        assert!(super::super::remove(handle));
+
+        let (before, sent) = received.split_at(filled.len());
+        assert_eq!(waited, (false, false), "a send was answered before the peer read");
+        assert!(before == filled, "the bytes written before the sends");
+        assert!(sent[..head.len()] == head[..], "the first send's bytes");
+        assert!(sent[head.len()..] == tail[..], "the second send's bytes");
+        assert!(matches!(answers, (Some(IoResult::Ok), Some(IoResult::Ok))), "{answers:?}");
+    }
+
+    #[test]
+    fn a_send_never_writes_ahead_of_a_parked_one() {
+        const TEST: &str = "socket::windows::tests::a_send_never_writes_ahead_of_a_parked_one";
+        if super::super::isolate_socket_test(TEST) {
+            return;
+        }
+        // The socket can have room again before the readiness thread writes a
+        // parked send's rest. A send started then must wait behind it, or its
+        // bytes would land inside the parked send's. The parked send here is
+        // the test's, so the later one, whose deadline has passed, can only
+        // time out where it waits.
+        let (handle, mut peer) = pair();
+        let parked = ParkedSend::reserve(handle, b"parked".to_vec());
+        let later = ProcessId::new(69_983);
+        let started = send(handle, later, b"later".to_vec(), Some(Instant::now()));
+        assert!(started.is_none(), "the later send wrote ahead of the parked one: {started:?}");
+        until("the later send's answer", || answer(later).is_some());
+        peer.set_nonblocking(true).unwrap();
+        let read = peer.read(&mut [0; 16]);
+        drop(parked);
+        assert!(super::super::remove(handle));
+
+        assert!(matches!(answer(later), Some(IoResult::Timeout)), "{:?}", answer(later));
+        assert!(read.is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock), "the peer received bytes");
+    }
+
+    #[test]
+    fn a_parked_send_ends_at_its_deadline_or_when_its_socket_closes() {
+        const TEST: &str = "socket::windows::tests::a_parked_send_ends_at_its_deadline_or_when_its_socket_closes";
+        if super::super::isolate_socket_test(TEST) {
+            return;
+        }
+        // As with OTP's send_timeout, a send still waiting for its peer at its
+        // deadline answers timeout; one waiting when its socket is closed
+        // answers closed, as a send after the close does.
+        let (handle, _peer) = pair();
+        fill(handle);
+        let bulk = vec![7u8; 8 << 20];
+        let (timed, closed) = (ProcessId::new(69_984), ProcessId::new(69_985));
+        let deadline = Instant::now() + Duration::from_millis(200);
+        assert!(send(handle, timed, bulk.clone(), Some(deadline)).is_none(), "the timed send did not park");
+        until("the timed send's answer", || answer(timed).is_some());
+        let timed_at = Instant::now();
+        assert!(send(handle, closed, bulk, None).is_none(), "the second send did not park");
+        assert!(super::super::remove(handle));
+        until("the closed send's answer", || answer(closed).is_some());
+
+        assert!(matches!(answer(timed), Some(IoResult::Timeout)), "{:?}", answer(timed));
+        assert!(timed_at >= deadline, "the send timed out before its deadline");
+        assert!(matches!(answer(closed), Some(IoResult::Closed)), "{:?}", answer(closed));
+    }
+
+    /// A loopback address nothing listens on.
+    fn closed_port() -> SocketAddr {
+        TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap()
+    }
+
+    fn handle_or_error() -> Opened {
+        Box::new(|opened| match opened {
+            Ok(handle) => IoResult::OkHandle(handle),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut && error.raw_os_error().is_none() => {
+                IoResult::Timeout
+            }
+            Err(error) => IoResult::Err(error),
+        })
+    }
+
+    fn park_connect(pid: ProcessId, targets: Vec<SocketAddr>, deadline: Option<Instant>) {
+        match connect(pid, targets, deadline, handle_or_error()) {
+            Connecting::Pending(parked) => crate::readiness::connect(pid, parked, deadline).unwrap(),
+            Connecting::Done(result) => panic!("the connect did not park: {result:?}"),
+        }
+    }
+
+    #[test]
+    fn a_parked_connect_tries_each_address_in_turn() {
+        const TEST: &str = "socket::windows::tests::a_parked_connect_tries_each_address_in_turn";
+        if super::super::isolate_socket_test(TEST) {
+            return;
+        }
+        // Windows TCP connects must not hold a pool worker while they wait,
+        // and gen_tcp:connect tries a name's addresses in order. Windows
+        // reports a refused loopback connect only after retrying it, so the
+        // refusal reaches the readiness thread, which then connects to the
+        // next address, or answers the refusal when none is left.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let (refused, opened) = (ProcessId::new(69_986), ProcessId::new(69_987));
+        park_connect(refused, vec![closed_port()], None);
+        park_connect(opened, vec![closed_port(), listener.local_addr().unwrap()], None);
+        until("both connects' answers", || answer(refused).is_some() && answer(opened).is_some());
+        let Some(IoResult::OkHandle(handle)) = answer(opened) else {
+            panic!("the second address did not connect: {:?}", answer(opened));
+        };
+        let peer = super::super::peer_addr(handle);
+        assert!(super::super::remove(handle));
+
+        assert_eq!(peer.unwrap(), listener.local_addr().unwrap());
+        assert!(
+            matches!(answer(refused), Some(IoResult::Err(error)) if error.kind() == io::ErrorKind::ConnectionRefused),
+            "{:?}",
+            answer(refused)
+        );
+    }
+
+    #[test]
+    fn a_parked_connect_answers_timeout_at_its_deadline() {
+        const TEST: &str = "socket::windows::tests::a_parked_connect_answers_timeout_at_its_deadline";
+        if super::super::isolate_socket_test(TEST) {
+            return;
+        }
+        // Windows takes about two seconds to report a refused loopback
+        // connect, so a connect with a shorter deadline is still waiting when
+        // the deadline passes, and answers as gen_tcp:connect/4's timeout.
+        let pid = ProcessId::new(69_988);
+        let deadline = Instant::now() + Duration::from_millis(200);
+        park_connect(pid, vec![closed_port()], Some(deadline));
+        until("the connect's answer", || answer(pid).is_some());
+        let answered_at = Instant::now();
+
+        assert!(matches!(answer(pid), Some(IoResult::Timeout)), "{:?}", answer(pid));
+        assert!(answered_at >= deadline, "the connect timed out before its deadline");
+    }
 
     #[test]
     fn windows_connection_timeout_ends_a_passive_receive_as_timeout_with_its_prefix() {
