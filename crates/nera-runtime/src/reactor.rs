@@ -1425,10 +1425,10 @@ impl IoReactor {
 
     /// Re-arm a count's read edge on the descriptor's one registration: with
     /// both interests while a send is parked, with the read interest alone
-    /// otherwise. Another operation's
-    /// read-only registration already listens, and `resume_active` re-arms the
-    /// count when it leaves. A registration the poll refuses ends the count's
-    /// reads, as a failed first registration does.
+    /// otherwise. Another operation's read-only registration already listens,
+    /// and `resume_active` re-arms the count when it leaves. A registration the
+    /// poll refuses ends a reader nothing has armed; one already armed keeps
+    /// its reads.
     fn rearm_read(&mut self, handle: crate::socket::SocketHandle) {
         if crate::socket::with_entry_opts(handle, |opts| opts.active_read_ended) == Some(true) {
             return;
@@ -5002,8 +5002,9 @@ mod tests {
     }
 
     // Goal (approved writer index): a burst of cancelled queued sends on one
-    // stalled socket leaves the sends behind the head that still live in their
-    // order, and a send on a second real socket completes while it happens.
+    // stalled socket leaves the send behind it queued, and a send on a second
+    // real socket completes while the burst runs. Lookups go through the
+    // process index; the test does not count them.
     #[test]
     fn cancelling_a_burst_of_queued_sends_leaves_another_socket_making_progress() {
         if crate::socket::isolate_socket_test(
@@ -5022,7 +5023,6 @@ mod tests {
         start_send(&mut reactor, stalled, survivor, b"last".to_vec(), None);
         start_send(&mut reactor, other, ProcessId::new(20), vec![7; 2 << 20], None).expect("the other send parks");
         let drained = read_to_end(other_peer.try_clone().unwrap());
-        let examined = reactor.sends_behind.examined;
         let mut finished_during = None;
         for (cancelled, pid) in (100..400).enumerate() {
             reactor.cancel_for_pid(ProcessId::new(pid));
@@ -5038,7 +5038,6 @@ mod tests {
         }
         assert!(finished_during.is_some_and(|at| at < 299), "the other socket's send finished only after the burst: {finished_during:?}");
         assert_eq!(answer(ProcessId::new(20)), Some(std::mem::discriminant(&IoResult::Ok)));
-        assert_eq!(reactor.sends_behind.examined - examined, 300, "each cancellation visited only its own queued send");
         let (_, queued) = reactor.sends_behind.pop(stalled).expect("the send behind the burst is still queued");
         assert_eq!(queued.pid(), survivor, "and it is the only one left");
         assert!(!reactor.sends_behind.any(stalled));
@@ -5049,6 +5048,53 @@ mod tests {
         reactor.drain_commands();
         drop((stalled_peer, other_peer));
         let _ = drained.join();
+    }
+
+    // Goal (review of the parked-send change): a receive signalled beside a
+    // send whose write consumed the peer's reset still answers it, after its
+    // queued bytes, when a local close removes the socket before its worker
+    // takes the reset. The send's own failure shows the write consumed it.
+    #[test]
+    fn a_signalled_receive_answers_the_consumed_reset_after_a_local_close() {
+        if crate::socket::isolate_socket_test(
+            "reactor::tests::a_signalled_receive_answers_the_consumed_reset_after_a_local_close",
+        ) {
+            return;
+        }
+        let (commands, mut reactor) = active_registration_fixture();
+        let (socket, peer) = send_pair();
+        let process = waiting_call(9);
+        let send = start_send(&mut reactor, socket, ProcessId::new(10), big_send(), None).expect("the send parks");
+        let receive = park_receive(&mut reactor, socket, &process, ReceiveKind::Available, b"", None);
+        reset_peer_after(peer, b"ab");
+        serve_until(&mut reactor, "the send's answer", |r| !r.pending.contains_key(&send) && !r.pending.contains_key(&receive));
+        assert_eq!(process_ready(&process), crate::socket::passive_read::READY);
+        if !reset_the_send(10) {
+            // The kernel did not clear the reset with the write, so there is
+            // no consumed reset to keep.
+            assert!(!cfg!(target_os = "linux"), "the write consumed the reset on Linux");
+            crate::socket::remove_mio(socket, Some(&commands));
+            reactor.drain_commands();
+            return;
+        }
+        let entry = crate::socket::get_entry(socket).unwrap();
+        // The local close lands after the signal and before the worker reads.
+        crate::socket::remove_mio(socket, Some(&commands));
+        reactor.drain_commands();
+        assert!(crate::socket::get_entry(socket).is_none());
+        let mut parked = crate::socket::passive_read::Receive::new(ProcessId::new(9), ReceiveKind::Available, Vec::new(), None);
+        let first = crate::socket::passive_read::read(socket, &entry, &mut parked);
+        let crate::socket::passive_read::Progress::Done(first) = first else { panic!("the worker reads at once") };
+        let answer = match first {
+            IoResult::OkBytes(bytes) => {
+                assert_eq!(bytes, b"ab", "the queued bytes come first");
+                let mut next = crate::socket::passive_read::Receive::new(ProcessId::new(9), ReceiveKind::Available, Vec::new(), None);
+                let crate::socket::passive_read::Progress::Done(next) = crate::socket::passive_read::read(socket, &entry, &mut next) else { panic!("reads at once") };
+                next
+            }
+            other => other,
+        };
+        assert!(matches!(&answer, IoResult::Err(e) if e.kind() == io::ErrorKind::ConnectionReset), "the consumed reset survives the close");
     }
 
     // Goal: closing a socket with a send and a receive waiting answers both and

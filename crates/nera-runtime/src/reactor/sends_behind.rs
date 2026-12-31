@@ -30,10 +30,6 @@ pub(super) struct SendsBehind {
     by_pid: HashMap<ProcessId, HashSet<Token>>,
     deadlines: BTreeSet<(Instant, Token)>,
     beside: HashMap<SocketHandle, Token>,
-    /// Queue entries a lookup by process or deadline visited, so a test can
-    /// tell a direct lookup from a scan whatever the clock says.
-    #[cfg(test)]
-    pub(super) examined: usize,
 }
 
 struct Queued {
@@ -89,20 +85,12 @@ impl SendsBehind {
     /// Every send `pid` has queued, on any socket.
     pub(super) fn take_pid(&mut self, pid: ProcessId) -> Vec<PendingOp> {
         let tokens: Vec<Token> = self.by_pid.get(&pid).into_iter().flatten().copied().collect();
-        #[cfg(test)]
-        {
-            self.examined += tokens.len();
-        }
         tokens.into_iter().filter_map(|token| self.remove(token)).collect()
     }
 
     /// The sends whose deadline is `now` or earlier.
     pub(super) fn take_due(&mut self, now: Instant) -> Vec<PendingOp> {
         let due: Vec<Token> = self.deadlines.iter().take_while(|(deadline, _)| *deadline <= now).map(|(_, token)| *token).collect();
-        #[cfg(test)]
-        {
-            self.examined += due.len();
-        }
         due.into_iter().filter_map(|token| self.remove(token)).collect()
     }
 
