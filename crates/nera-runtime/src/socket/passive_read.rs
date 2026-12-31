@@ -182,9 +182,9 @@ impl Waiting {
     }
 }
 
-/// Whether a waiting call's deadline has passed. A test sets its thread's
-/// clock to put a step before or after a deadline whatever the host's
-/// scheduling.
+/// Whether a receive's or a waiting call's deadline has passed. A test sets
+/// its thread's clock to put a step before or after a deadline whatever the
+/// host's scheduling.
 fn reached(deadline: Option<Instant>) -> bool {
     #[cfg(test)]
     if let Some(now) = CLOCK.with(std::cell::Cell::get) {
@@ -598,7 +598,7 @@ pub(crate) fn read(handle: SocketHandle, entry: &SocketEntry, receive: &mut Rece
                 return Err(ErrorKind::WouldBlock.into());
             }
             reads += 1;
-            if late.is_none() && super::tcp::deadline_reached(deadline) {
+            if late.is_none() && reached(deadline) {
                 late = Some(queued(entry));
             }
             let read = match &mut late {
@@ -630,7 +630,7 @@ pub(crate) fn read(handle: SocketHandle, entry: &SocketEntry, receive: &mut Rece
             super::report_local_close(handle, result),
         )),
         None if reads == MAX_READS => Progress::Yield,
-        None if super::tcp::deadline_reached(receive.deadline) => {
+        None if reached(receive.deadline) => {
             Progress::Done(super::tcp::timed_out(handle, &receive.bytes))
         }
         None => Progress::Wait,
@@ -1062,6 +1062,17 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
     }
 
+    /// Waits until `bytes` bytes are queued for the socket: a loopback write
+    /// may reach the socket only after the write returns.
+    fn arrived(handle: SocketHandle, bytes: usize) {
+        let entry = entry(handle);
+        let give_up = Instant::now() + Duration::from_secs(10);
+        while queued(&entry) < bytes {
+            assert!(Instant::now() < give_up, "{bytes} bytes never reached the socket");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     fn drain_buffer(handle: SocketHandle) -> Vec<u8> {
         super::super::with_entry_opts(handle, |opts| opts.recv_buffer.lock().drain(..).collect())
             .unwrap()
@@ -1469,6 +1480,8 @@ mod tests {
     // Goal: a turn that starts before the deadline and crosses it starts the
     // cap at its first read after the deadline: bytes sent after that read
     // stay on the socket for the next receive, and the answer is the timeout.
+    // The test's clock puts the first read before the deadline and the next
+    // after it, and each read waits for the bytes sent before it to arrive.
     #[test]
     fn a_turn_crossing_the_deadline_leaves_bytes_sent_after_it() {
         let Some((socket, mut peer)) = pair(
@@ -1476,30 +1489,31 @@ mod tests {
         ) else {
             return;
         };
-        let deadline = Instant::now() + Duration::from_millis(100);
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(3600);
         peer.write_all(b"abcd").unwrap();
-        settle();
+        arrived(socket, 4);
         let mut later = peer.try_clone().unwrap();
         AFTER_SOURCE_READ.with(|hooks| {
             let mut hooks = hooks.borrow_mut();
             // The first read took "abcd"; the deadline passes, then four bytes
             // come before the read that starts the cap.
             hooks.push_back(Box::new(move || {
-                std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                set_clock(Some(deadline));
                 peer.write_all(b"efgh").unwrap();
-                settle();
+                arrived(socket, 4);
             }));
             // These would complete the receive.
             hooks.push_back(Box::new(move || {
                 later.write_all(b"end").unwrap();
-                settle();
+                arrived(socket, 3);
             }));
         });
         let mut parked = receive(ReceiveKind::Exact(11), b"", Some(deadline));
-        assert!(matches!(
-            read_now(socket, &mut parked),
-            Progress::Done(IoResult::Timeout)
-        ));
+        set_clock(Some(start));
+        let progress = read_now(socket, &mut parked);
+        set_clock(None);
+        assert!(matches!(progress, Progress::Done(IoResult::Timeout)));
         assert_eq!(drain_buffer(socket), b"abcdefgh");
         let mut next = Vec::new();
         assert!(matches!(
