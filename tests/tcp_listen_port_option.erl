@@ -48,8 +48,11 @@ test() ->
 
 %% Try ports from the dynamic range until a TCP listen succeeds. Another
 %% program's listener, or one this program just closed, can hold a port a
-%% moment, so only an address-in-use answer moves on, and only a bounded
-%% number of times.
+%% moment (eaddrinuse). Windows answers eacces for a port inside a range it
+%% has excluded for its own services, which `netsh int ipv4 show
+%% excludedportrange protocol=tcp` lists and which differ from one machine
+%% and boot to the next. Only those two errors move on, and only a bounded
+%% number of times; any other error still fails the test.
 on_free_port(Listen) -> on_free_port(Listen, 40).
 
 on_free_port(_Listen, 0) -> erlang:error(no_free_tcp_port);
@@ -58,6 +61,7 @@ on_free_port(Listen, Tries) ->
     case Listen(Port) of
         {ok, L} -> {L, Port};
         {error, eaddrinuse} -> on_free_port(Listen, Tries - 1);
+        {error, eacces} -> on_free_port(Listen, Tries - 1);
         false -> on_free_port(Listen, Tries - 1)
     end.
 
