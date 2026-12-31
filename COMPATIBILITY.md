@@ -570,9 +570,35 @@ do not induce a network outage. The Unix inline test uses an actual loopback
 reset. `tcp_recv_timeout` separately checks that a receive's own deadline
 returns `timeout` and leaves the socket usable. The macOS run does not cover
 native Windows or the Winsock policy entry.
-The `winsock` entry of the [standalone backend policy check](tests/README.md#tcp-receive-timeout-regression)
-expects `{tcp_error, Socket, emsgsize}` for an oversized active line and
-checks that the following passive receive can still read the entire line.
+
+On Windows x64 on 2026-12-31 with Rust 1.100.0 and Visual Studio 2022 Build
+Tools (MSVC linker 14.44.35207), an unmodified Nera source copy at `b7daaf45`
+passed the locked runtime suite (868 unit tests, four integration tests and
+41 doc-tests) and both release builds. The `winsock` entry of the
+[standalone backend policy check](tests/README.md#tcp-receive-timeout-regression)
+printed `tcp_active_backend_policy_ok winsock previous_owner caller retained_error`.
+It checks that an oversized active line reports `{tcp_error, Socket, emsgsize}`
+and the following passive receive can still read the entire line.
+`tcp_exit_on_close` printed `tcp_exit_on_close_ok` in ten consecutive runs.
+
+Runtime Clippy initially rejected an unused `ActiveMode` import. It passed
+on the same source with only the platform and test guard on that import,
+which is the lint fix included here. The timeout regressions rejected both
+an early socket close that replaced `etimedout` with `closed` and a zero-wait
+read that discarded `WSAETIMEDOUT`; both passed with the source restored.
+
+Run from an x64 Developer PowerShell for Visual Studio:
+
+```powershell
+cargo clippy -p nera-runtime --all-targets --locked -- -D warnings
+cargo test -p nera-runtime --locked --no-fail-fast
+cargo build --release --locked -p nera-runtime
+cargo build --release --locked -p nera
+.\target\release\nera.exe build tests\tcp_active_backend_policy.erl -j 1 -o tcp-active-winsock.exe -e tcp_active_backend_policy:winsock
+.\tcp-active-winsock.exe
+.\target\release\nera.exe build tests\tcp_exit_on_close.erl -j 1 -o tcp-exit-on-close.exe -e tcp_exit_on_close:test
+1..10 | ForEach-Object { .\tcp-exit-on-close.exe; if ($LASTEXITCODE -ne 0) { throw 'tcp_exit_on_close failed' } }
+```
 
 ## Cowboy plain-HTTP and HTTPS hello — 2026-12-29
 

@@ -9,7 +9,9 @@
 //! behind that it did not see, and an ownership transfer is ordered with them.
 
 use super::tcp::{append_line, line_capacity, message_too_large, ActiveMessage, LineLimit, LineState};
-use super::{drain_recv_buffer, requeue_line_buffer, settle_delivery, ActiveMode, PacketMode, SocketOpts};
+#[cfg(any(mio_supported, test))]
+use super::ActiveMode;
+use super::{drain_recv_buffer, requeue_line_buffer, settle_delivery, PacketMode, SocketOpts};
 use crate::process::ProcessId;
 use std::io;
 
