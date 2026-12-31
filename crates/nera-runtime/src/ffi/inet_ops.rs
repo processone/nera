@@ -81,21 +81,21 @@ pub unsafe extern "C" fn nera_rt_inet_getopt(ctx: *mut ProcessContext, sock: u64
         Err(_) => Ok(None),
     };
     let value = match name.as_str() {
-        "active" => crate::socket::with_entry_opts(handle, |opts| match opts.active {
+        "active" => crate::socket::read_opts(handle, |opts| match opts.active {
             ActiveMode::Passive => IoValue::atom("false"),
             ActiveMode::Once => IoValue::atom("once"),
             ActiveMode::Active => IoValue::atom("true"),
             ActiveMode::Counted => IoValue::Int(i64::from(opts.active_count)),
         }),
-        "packet" => crate::socket::with_entry_opts(handle, |opts| match opts.packet {
+        "packet" => crate::socket::read_opts(handle, |opts| match opts.packet {
             PacketMode::Raw => IoValue::Int(0),
             PacketMode::Line => IoValue::atom("line"),
         }),
-        "send_timeout" => crate::socket::with_entry_opts(handle, |opts| match opts.send_timeout {
+        "send_timeout" => crate::socket::read_opts(handle, |opts| match opts.send_timeout {
             None => IoValue::atom("infinity"),
             Some(ms) => IoValue::Int(i64::try_from(ms).expect("parsed from a small integer")),
         }),
-        "exit_on_close" => crate::socket::get_opts(handle).map(|opts| boolean(i64::from(opts.exit_on_close))),
+        "exit_on_close" => crate::socket::read_opts(handle, |opts| boolean(i64::from(opts.exit_on_close))),
         "linger" => match kernel(crate::socket::KernelOption::Linger) {
             Ok(read) => read.map(|(on, seconds)| IoValue::Tuple(vec![boolean(on), IoValue::Int(seconds)])),
             Err(()) => return reply(ctx, IoValue::atom("closed")),

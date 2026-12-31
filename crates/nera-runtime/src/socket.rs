@@ -746,9 +746,15 @@ pub fn shutdown_all() {
 
 /// Get a copy of the socket options for a handle, connected or not.
 pub fn get_opts(handle: SocketHandle) -> Option<SocketOpts> {
+    read_opts(handle, SocketOpts::clone)
+}
+
+/// Read a socket's options, connected or not, where they are: a copy would
+/// also copy the bytes of a receive parked in them.
+pub(crate) fn read_opts<R>(handle: SocketHandle, read: impl FnOnce(&SocketOpts) -> R) -> Option<R> {
     match get_entry(handle) {
-        Some(entry) => Some(entry.opts.lock().clone()),
-        None => REGISTRY.read().unconnected.get(&handle).map(|socket| socket.opts.clone()),
+        Some(entry) => Some(read(&entry.opts.lock())),
+        None => REGISTRY.read().unconnected.get(&handle).map(|socket| read(&socket.opts)),
     }
 }
 
