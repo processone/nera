@@ -3,18 +3,19 @@
 use super::active_read::{read_step, ReadPolicy};
 use super::tcp::{self, ActiveMessage, LineLimit, ReadPath, ReasonTerm, ReceiveKind};
 use super::{
-    drain_recv_buffer, get_entry, publish_accepted,
+    get_entry, publish_accepted,
     ActiveMode, ActiveRequest, PacketMode, Socket, SocketEntry, SocketHandle, REGISTRY,
 };
 use crate::process::{IoResult, ProcessId};
 use std::io;
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::os::windows::io::AsRawSocket;
+use std::sync::Arc;
 use std::time::Instant;
 use windows_sys::Win32::Networking::WinSock::{WSAGetLastError, WSAPoll, POLLRDNORM, WSAPOLLFD};
 
-// A cloned socket stays open while a worker owns it. Bound how long the
-// worker can wait before noticing local close, cancellation or a mode change.
+// A cloned socket stays open while a reader or sender owns it. Bound how long
+// it can wait before noticing local close, cancellation or a mode change.
 const CANCEL_CHECK_MS: u32 = 100;
 
 pub(super) fn on_close(entry: &SocketEntry) {
@@ -23,62 +24,21 @@ pub(super) fn on_close(entry: &SocketEntry) {
     entry.windows_active_ready.notify_one();
 }
 
-fn wait_accept(
-    handle: SocketHandle,
-    listener: &TcpListener,
-    cancelled: impl Fn() -> bool,
-) -> io::Result<TcpStream> {
-    loop {
-        if cancelled() {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        if get_entry(handle).is_none() {
-            return Err(io::ErrorKind::NotFound.into());
-        }
-        if !wait_readable(listener)? {
-            continue;
-        }
-        if cancelled() {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        // Serialize the nonblocking accept attempt with removal. Never hold
-        // the registry lock while waiting for a connection.
-        let result = {
-            let registry = REGISTRY.read();
-            if registry.get(handle).is_none() {
-                return Err(io::ErrorKind::NotFound.into());
-            }
-            listener.accept()
-        };
-        match result {
-            Ok((stream, _)) => {
-                stream.set_nonblocking(false)?;
-                return Ok(stream);
-            }
-            // Another acceptor can take the connection that made us ready.
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                ) => {}
-            Err(e) => return Err(e),
-        }
-    }
-}
-
-fn wait_readable(socket: &impl AsRawSocket) -> io::Result<bool> {
+/// Whether `socket` has something to read within `ms`: data, the peer's
+/// close, an error or, for a listener, a connection.
+fn wait_readable(socket: &impl AsRawSocket, ms: u32) -> io::Result<bool> {
     let mut poll = WSAPOLLFD {
         fd: socket.as_raw_socket() as usize,
         events: POLLRDNORM,
         revents: 0,
     };
-    match unsafe { WSAPoll(&mut poll, 1, CANCEL_CHECK_MS as i32) } {
+    match unsafe { WSAPoll(&mut poll, 1, ms as i32) } {
         -1 => Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() })),
         n => Ok(n > 0),
     }
 }
 
-/// One nonblocking accept attempt, serialized with removal like `wait_accept`.
+/// One nonblocking accept attempt, serialized with removal.
 pub(crate) fn try_accept(handle: SocketHandle) -> io::Result<SocketHandle> {
     let entry = get_entry(handle).ok_or(io::ErrorKind::NotFound)?;
     let Socket::Listener(listener) = &entry.socket else {
@@ -95,89 +55,196 @@ pub(crate) fn try_accept(handle: SocketHandle) -> io::Result<SocketHandle> {
     publish_accepted(&entry, stream, handle)?.ok_or_else(|| io::ErrorKind::NotFound.into())
 }
 
-pub(crate) fn accept(
-    handle: SocketHandle,
-    cancelled: impl Fn() -> bool,
-) -> io::Result<SocketHandle> {
-    let entry = get_entry(handle).ok_or(io::ErrorKind::NotFound)?;
-    let Socket::Listener(listener) = &entry.socket else {
-        return Err(io::ErrorKind::NotFound.into());
-    };
-    let stream = wait_accept(handle, listener, cancelled)?;
-    publish_accepted(&entry, stream, handle)?.ok_or_else(|| io::ErrorKind::NotFound.into())
+/// Reads what the socket holds now, or `WouldBlock`. The stream stays in
+/// blocking mode for the active reader and the senders, so the read is an
+/// overlapped one that is cancelled at once when nothing is queued; bytes it
+/// won before the cancel are returned, not lost.
+pub(super) fn read_now(stream: &TcpStream, chunk: &mut [u8]) -> io::Result<usize> {
+    if !wait_readable(stream, 0)? {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    zero_wait_read(read_chunk(stream, Some(Instant::now()), chunk, || false))
 }
 
-pub(crate) fn recv_passive(
+/// What a zero-wait read's result means for a passive receive. Only the
+/// wait's own cancellation, whose error has no OS code, means nothing is
+/// queued: a Winsock `WSAETIMEDOUT` is the connection failing, and the receive
+/// answers it as a timeout.
+fn zero_wait_read(read: io::Result<usize>) -> io::Result<usize> {
+    match read {
+        Err(error) if error.kind() == io::ErrorKind::TimedOut && error.raw_os_error().is_none() => {
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+        read => read,
+    }
+}
+
+/// Reads a parked receive takes per attempt. WSAPoll is level-triggered, so a
+/// receive that stops with bytes still queued is polled ready again on the
+/// next turn, and one large receive cannot hold the readiness thread from the
+/// other sockets. The Unix reactor's edge-triggered poll gives no such second
+/// look, which is why the bound lives here and not in the shared read loop.
+const READS_PER_ATTEMPT: usize = 16;
+
+/// One step of a passive receive: what `tcp::receive` makes of the bytes
+/// queued now. A receive started by a process (`Inline`) waits behind any
+/// receive already parked on the socket, and gives up at once when it only
+/// polls. The parked receive at the head of the socket's queue reads on the
+/// readiness thread (`Reactor`).
+///
+/// An `Inline` step that answers `None` has reserved its parked place and
+/// given its prefix back to the front of the socket's queue, both before it
+/// let go of the read turn, so no other reader can take bytes from behind the
+/// prefix or slip in ahead of the parked receive.
+fn step(
+    entry: &SocketEntry,
     handle: SocketHandle,
     kind: ReceiveKind,
+    bytes: &mut Vec<u8>,
     deadline: Option<Instant>,
     poll_only: bool,
-) -> IoResult {
-    let Some(entry) = get_entry(handle) else {
-        return IoResult::Closed;
-    };
+    path: ReadPath,
+) -> Option<IoResult> {
     let Socket::Stream(stream) = &entry.socket else {
-        return IoResult::Err(io::ErrorKind::NotFound.into());
+        return Some(IoResult::Err(io::ErrorKind::NotFound.into()));
     };
-    let reader = if poll_only {
-        entry.windows_read.try_lock()
-    } else if let Some(deadline) = deadline {
-        entry.windows_read.try_lock_until(deadline)
-    } else {
-        Some(entry.windows_read.lock())
+    let inline = matches!(path, ReadPath::Inline);
+    let reader = {
+        let mut opts = entry.opts.lock();
+        let reader = if inline && opts.windows_parked > 0 { None } else { entry.windows_read.try_lock() };
+        if reader.is_none() && inline && !poll_only {
+            opts.windows_parked += 1;
+        }
+        reader
     };
     let Some(reader) = reader else {
-        return if get_entry(handle).is_none() {
-            IoResult::Closed
-        } else {
-            IoResult::Timeout
-        };
+        return poll_only.then(|| tcp::timed_out(handle, bytes));
     };
-    let result = read_passive(handle, &entry, stream, kind, deadline, poll_only);
+    let mut reads = 0;
+    let result = tcp::receive(handle, kind, bytes, deadline, poll_only, path, |chunk, packet| {
+        reads += 1;
+        if !inline && reads > READS_PER_ATTEMPT {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        super::recv_entry(entry, stream, chunk, packet)
+    });
     // Pair release and notification under the option lock so the active
     // reader cannot miss the notification between try_lock and waiting.
-    let _opts = entry.opts.lock();
+    let mut opts = entry.opts.lock();
+    if result.is_none() && inline {
+        super::push_front_recv_buffer(&opts, bytes);
+        bytes.clear();
+        opts.windows_parked += 1;
+    }
     drop(reader);
     entry.windows_active_ready.notify_one();
+    // Bytes a finished inline receive handed back while a receive was parked
+    // lead the socket now, and the parked one must see them without new
+    // readiness.
+    let handed_back = inline && result.is_some() && opts.windows_parked > 0 && !opts.recv_buffer.lock().is_empty();
+    drop(opts);
+    if handed_back {
+        crate::readiness::nudge();
+    }
     result
 }
 
-fn read_passive(
+/// A passive receive as `gen_tcp:recv/3` starts it: finished at once, or
+/// parked on the readiness thread (`None`) until it can finish.
+pub(crate) fn receive(
     handle: SocketHandle,
-    entry: &SocketEntry,
-    stream: &TcpStream,
+    pid: ProcessId,
     kind: ReceiveKind,
     deadline: Option<Instant>,
     poll_only: bool,
-) -> IoResult {
-    let read = |chunk: &mut [u8], packet| {
-        let n = {
-            let opts = entry.opts.lock();
-            if opts.windows_closed {
-                return Ok(0);
-            }
-            drain_recv_buffer(&opts, chunk, packet)
-        };
-        if n > 0 {
-            return Ok(n);
-        }
-        let read = read_chunk(stream, deadline, chunk, || get_entry(handle).is_none());
-        if let Ok(n) = read {
-            entry.stats.received(n);
-        }
-        read
+) -> Option<IoResult> {
+    let Some(entry) = get_entry(handle) else {
+        return Some(IoResult::Closed);
     };
     let mut bytes = Vec::new();
-    tcp::receive(
-        handle,
-        kind,
-        &mut bytes,
-        deadline,
-        poll_only,
-        ReadPath::Winsock,
-        read,
-    )
-    .unwrap_or_else(|| tcp::timed_out(handle, &bytes))
+    if let Some(result) = step(&entry, handle, kind, &mut bytes, deadline, poll_only, ReadPath::Inline) {
+        return Some(result);
+    }
+    let parked = ParkedReceive { entry, handle, kind, bytes };
+    crate::readiness::receive(pid, parked, deadline).err()
+}
+
+/// A passive receive parked on the readiness thread. While it lives it holds
+/// the place its first step reserved: the socket's inline receives wait
+/// behind it and the active reader stays out. A receive that ends without a
+/// result leaves its prefix as `tcp::timed_out` and `tcp::abandon_receive`
+/// say; one dropped any other way, as when its wait could not be parked,
+/// gives the prefix back to the front of the socket's queue.
+pub(crate) struct ParkedReceive {
+    entry: Arc<SocketEntry>,
+    handle: SocketHandle,
+    kind: ReceiveKind,
+    bytes: Vec<u8>,
+}
+
+impl ParkedReceive {
+    /// A receive that has reserved its parked place, as its first step does.
+    #[cfg(test)]
+    pub(crate) fn reserve(handle: SocketHandle, kind: ReceiveKind) -> Self {
+        let entry = get_entry(handle).expect("an open socket");
+        entry.opts.lock().windows_parked += 1;
+        ParkedReceive { entry, handle, kind, bytes: Vec::new() }
+    }
+
+    pub(crate) fn handle(&self) -> SocketHandle {
+        self.handle
+    }
+
+    pub(crate) fn kind(&self) -> ReceiveKind {
+        self.kind
+    }
+
+    /// Whether an attempt can finish without the socket becoming readable:
+    /// bytes wait in front of the kernel's queue, or the read side was shut
+    /// down, which a poll need not report.
+    pub(crate) fn runs_without_readiness(&self) -> bool {
+        let opts = self.entry.opts.lock();
+        opts.windows_read_shut || !opts.recv_buffer.lock().is_empty()
+    }
+
+    /// One step on the readiness thread. A result owns or has given back every
+    /// byte the receive read.
+    pub(crate) fn attempt(&mut self, deadline: Option<Instant>) -> Option<IoResult> {
+        let result = step(&self.entry, self.handle, self.kind, &mut self.bytes, deadline, false, ReadPath::Reactor);
+        if result.is_some() {
+            self.bytes.clear();
+        }
+        result
+    }
+
+    /// The receive's deadline passed.
+    pub(crate) fn time_out(mut self) -> IoResult {
+        tcp::timed_out(self.handle, &std::mem::take(&mut self.bytes))
+    }
+
+    /// Nobody takes the receive's result: its process exited, or its socket
+    /// closed.
+    pub(crate) fn abandon(mut self) {
+        tcp::abandon_receive(self.handle, self.kind, &std::mem::take(&mut self.bytes));
+    }
+}
+
+impl Drop for ParkedReceive {
+    fn drop(&mut self) {
+        let mut opts = self.entry.opts.lock();
+        super::push_front_recv_buffer(&opts, &self.bytes);
+        opts.windows_parked -= 1;
+        if opts.windows_parked == 0 {
+            self.entry.windows_active_ready.notify_one();
+        }
+    }
+}
+
+/// A local `shutdown(read)`: receives parked on the socket end as closed, as
+/// a receive after it does.
+pub(super) fn on_read_shutdown(entry: &SocketEntry) {
+    entry.opts.lock().windows_read_shut = true;
+    crate::readiness::nudge();
 }
 
 pub(crate) fn set_options(
@@ -232,7 +299,9 @@ pub(crate) fn set_options(
             }
             // Never wait on the read lock while holding options. A passive
             // receive can own the read lock while it needs the option lock.
-            let Some(reader) = entry.windows_read.try_lock() else {
+            // A parked passive receive owns the socket's bytes until it ends.
+            let reader = if opts.windows_parked > 0 { None } else { entry.windows_read.try_lock() };
+            let Some(reader) = reader else {
                 entry.windows_active_ready.wait(&mut opts);
                 continue;
             };
@@ -286,7 +355,7 @@ pub(crate) fn set_options(
                 readiness = Ok(true);
                 continue;
             }
-            readiness = wait_readable(stream.as_ref());
+            readiness = wait_readable(stream.as_ref(), CANCEL_CHECK_MS);
         }
     });
     Ok(())
@@ -439,11 +508,55 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use std::io::Write;
+    use std::net::TcpListener;
     use std::rc::Rc;
-    use std::sync::Arc;
     use std::time::Duration;
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+    #[test]
+    fn windows_connection_timeout_ends_a_passive_receive_as_timeout_with_its_prefix() {
+        const TEST: &str =
+            "socket::windows::tests::windows_connection_timeout_ends_a_passive_receive_as_timeout_with_its_prefix";
+        if super::super::isolate_socket_test(TEST) {
+            return;
+        }
+        use windows_sys::Win32::Networking::WinSock::WSAETIMEDOUT;
+        // A Winsock WSAETIMEDOUT on a parked receive's read is the connection
+        // failing, so the receive answers timeout and its prefix leads the next
+        // receive, as the blocking receive did; it is not "nothing queued",
+        // which parks the receive again. The zero wait's own cancellation is.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let _peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let handle = super::super::register(Socket::Stream(Arc::new(stream))).unwrap();
+        let ends = |kind, failure: fn() -> io::Error| {
+            let mut reads = 0;
+            let mut bytes = Vec::new();
+            let result = tcp::receive(handle, kind, &mut bytes, None, false, ReadPath::Reactor, |chunk, _| {
+                reads += 1;
+                zero_wait_read(if reads == 1 {
+                    chunk[..4].copy_from_slice(b"STAT");
+                    Ok(4)
+                } else {
+                    Err(failure())
+                })
+            });
+            let kept: Vec<u8> = get_entry(handle).unwrap().opts.lock().recv_buffer.lock().drain(..).collect();
+            (result, kept, bytes)
+        };
+        let exact = ends(ReceiveKind::Exact(8), || io::Error::from_raw_os_error(WSAETIMEDOUT));
+        let line = ends(ReceiveKind::Line, || io::Error::from_raw_os_error(WSAETIMEDOUT));
+        let cancelled = ends(ReceiveKind::Exact(8), tcp::deadline_passed);
+        assert!(super::super::remove(handle));
+
+        assert!(matches!(exact.0, Some(IoResult::Timeout)), "exact: {:?}", exact.0);
+        assert_eq!(exact.1, b"STAT", "exact receive's prefix");
+        assert!(matches!(line.0, Some(IoResult::Timeout)), "line: {:?}", line.0);
+        assert_eq!(line.1, b"STAT", "line receive's prefix");
+        assert!(cancelled.0.is_none(), "cancelled zero wait: {:?}", cancelled.0);
+        assert_eq!(cancelled.2, b"STAT", "the parked receive keeps its prefix");
+    }
 
     #[test]
     fn windows_passive_cancel_reaps_and_retains_completed_bytes() {
@@ -453,13 +566,11 @@ mod tests {
             return;
         }
         // NERA-596: if completion wins after the deadline chooses to cancel,
-        // the next passive receive must still see bytes owned by that read.
+        // the bytes that read won are returned to its reader, not lost.
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let mut peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (stream, _) = listener.accept().unwrap();
-        let handle = super::super::register(Socket::Stream(Arc::new(stream))).unwrap();
-        let expected = b"STATUS\r\n";
-        let (prefix, suffix) = expected.split_at(b"STAT".len());
+        let prefix = b"STAT";
         let mut sender = peer.try_clone().unwrap();
         let completed = Rc::new(Cell::new(false));
         let observed = Rc::clone(&completed);
@@ -473,25 +584,18 @@ mod tests {
                 );
             }));
         });
-        let first = recv_passive(
-            handle,
-            ReceiveKind::Exact(expected.len()),
+        let mut chunk = [0u8; 8];
+        let read = read_chunk(
+            &stream,
             Some(Instant::now() + Duration::from_millis(40)),
-            false,
+            &mut chunk,
+            || false,
         );
         assert!(
             completed.get(),
             "pending read did not complete before cancellation"
         );
-        assert!(matches!(first, IoResult::Timeout), "{first:?}");
-        peer.write_all(suffix).unwrap();
-        let next = recv_passive(
-            handle,
-            ReceiveKind::Exact(expected.len()),
-            Some(Instant::now() + Duration::from_secs(2)),
-            false,
-        );
-        assert!(super::super::remove(handle));
-        assert!(matches!(next, IoResult::OkBytes(bytes) if bytes == expected));
+        assert_eq!(read.unwrap(), prefix.len());
+        assert_eq!(&chunk[..prefix.len()], prefix);
     }
 }

@@ -148,12 +148,11 @@ impl ReceiveKind {
 
 #[derive(Clone, Copy)]
 pub(crate) enum ReadPath {
-    #[cfg(mio_supported)]
+    /// The receiving process's own attempt when it starts the receive.
     Inline,
-    #[cfg(mio_supported)]
+    /// A parked receive resumed by the reactor, or on Windows by the
+    /// readiness thread.
     Reactor,
-    #[cfg(windows)]
-    Winsock,
 }
 
 pub(super) fn receive(
@@ -182,8 +181,8 @@ pub(super) fn receive(
     }
 }
 
-/// One raw read or an exact-length receive. `None` parks a Mio receive
-/// without giving up the prefix it owns. Blocking callers never park here.
+/// One raw read or an exact-length receive. `None` parks the receive without
+/// giving up the prefix it owns.
 #[inline]
 pub(crate) fn read_raw(
     handle: SocketHandle,
@@ -230,11 +229,9 @@ pub(crate) fn read_raw(
                 }
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => match path {
-                #[cfg(mio_supported)]
                 ReadPath::Reactor => return None,
-                #[cfg(mio_supported)]
                 ReadPath::Inline if !deadline_reached(deadline) => return None,
-                _ => break,
+                ReadPath::Inline => break,
             },
             #[cfg(mio_supported)]
             Err(e)
@@ -259,7 +256,6 @@ pub(crate) fn read_raw(
         if !poll_only && deadline_reached(deadline) {
             break;
         }
-        #[cfg(mio_supported)]
         if matches!(path, ReadPath::Inline) && !poll_only {
             return None;
         }
@@ -270,6 +266,16 @@ pub(crate) fn read_raw(
 pub(crate) fn timed_out(handle: SocketHandle, bytes: &[u8]) -> IoResult {
     restore_recv_buffer(handle, bytes);
     IoResult::Timeout
+}
+
+/// What a parked receive leaves when its process exits before taking its
+/// result: a line's bytes lead the socket's next receive, and the bytes any
+/// other receive read are dropped. The Unix reactor and the Windows readiness
+/// thread end abandoned receives alike.
+pub(crate) fn abandon_receive(handle: SocketHandle, kind: ReceiveKind, bytes: &[u8]) {
+    if kind == ReceiveKind::Line {
+        restore_recv_buffer(handle, bytes);
+    }
 }
 
 #[derive(Clone, Copy)]

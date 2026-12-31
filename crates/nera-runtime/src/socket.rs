@@ -145,6 +145,14 @@ pub struct SocketOpts {
     windows_active_reader: bool,
     #[cfg(windows)]
     windows_closed: bool,
+    /// The read side was shut down here. Winsock then fails reads with
+    /// `WSAESHUTDOWN`, but a poll need not report the socket readable, so
+    /// passive receives look at this instead of waiting.
+    #[cfg(windows)]
+    windows_read_shut: bool,
+    /// Passive receives parked on the readiness thread.
+    #[cfg(windows)]
+    windows_parked: usize,
 }
 
 impl Default for SocketOpts {
@@ -164,6 +172,10 @@ impl Default for SocketOpts {
             windows_active_reader: false,
             #[cfg(windows)]
             windows_closed: false,
+            #[cfg(windows)]
+            windows_read_shut: false,
+            #[cfg(windows)]
+            windows_parked: 0,
         }
     }
 }
@@ -584,9 +596,9 @@ fn close(handle: SocketHandle, unconnected: bool) -> bool {
 
     #[cfg(windows)]
     close_entry(handle, unconnected, |entry| {
-        #[cfg(windows)]
         windows::on_close(&entry);
         shutdown_stream(&entry);
+        crate::readiness::stream_closed(handle);
     })
 }
 
@@ -970,11 +982,6 @@ pub(crate) fn has_recv_buffer(handle: SocketHandle) -> bool {
     with_entry_opts(handle, |opts| !opts.recv_buffer.lock().is_empty()).unwrap_or(false)
 }
 
-#[cfg(any(not(windows), test))]
-fn consume_recv_buffer(handle: SocketHandle, dest: &mut [u8], packet: PacketMode) -> usize {
-    with_entry_opts(handle, |opts| drain_recv_buffer(opts, dest, packet)).unwrap_or(0)
-}
-
 fn drain_recv_buffer(opts: &SocketOpts, dest: &mut [u8], packet: PacketMode) -> usize {
     let mut buffer = opts.recv_buffer.lock();
     let mut n = dest.len().min(buffer.len());
@@ -997,14 +1004,36 @@ pub(crate) fn recv_into(handle: SocketHandle, dest: &mut [u8]) -> io::Result<usi
     recv_into_with_packet(handle, dest, PacketMode::Raw)
 }
 
-#[cfg(any(not(windows), test))]
+#[cfg(any(mio_supported, test))]
 fn recv_into_with_packet(
     handle: SocketHandle,
     dest: &mut [u8],
     packet: PacketMode,
 ) -> io::Result<usize> {
     let (entry, stream) = get_stream_entry(handle)?;
-    let buffered = consume_recv_buffer(handle, dest, packet);
+    recv_entry(&entry, &stream, dest, packet)
+}
+
+/// One read for a receive: the bytes an earlier receive left in front of the
+/// socket's queue, else what the socket holds now, or `WouldBlock`.
+fn recv_entry(entry: &SocketEntry, stream: &TcpStream, dest: &mut [u8], packet: PacketMode) -> io::Result<usize> {
+    let buffered = {
+        let opts = entry.opts.lock();
+        // A local close ends the stream for a reader that still holds it.
+        #[cfg(windows)]
+        if opts.windows_closed {
+            return Ok(0);
+        }
+        let buffered = drain_recv_buffer(&opts, dest, packet);
+        // After a read shutdown the bytes already taken from the kernel are
+        // still read, and then the stream ends, as Winsock's `WSAESHUTDOWN`
+        // would end a read that a poll need not wake.
+        #[cfg(windows)]
+        if buffered == 0 && opts.windows_read_shut {
+            return Ok(0);
+        }
+        buffered
+    };
     if buffered > 0 {
         return Ok(buffered);
     }
@@ -1014,10 +1043,7 @@ fn recv_into_with_packet(
         consume_fd(stream.as_raw_fd(), dest)
     };
     #[cfg(windows)]
-    let read = {
-        use std::io::Read;
-        (&*stream).read(dest)
-    };
+    let read = windows::read_now(stream, dest);
     if let Ok(n) = read {
         entry.stats.received(n);
     }
@@ -1071,8 +1097,8 @@ fn write_chunk(_handle: SocketHandle, stream: &TcpStream, data: &[u8], _path: tc
 }
 
 // ---------------------------------------------------------------------------
-// Blocking operations (used by I/O pool on non-mio platforms, and kept
-// for backward compatibility on mio platforms)
+// Accepts and passive receives: what a process tries first, and the steps
+// the Unix reactor and the Windows readiness thread run for those that park
 // ---------------------------------------------------------------------------
 
 /// Takes a connection that is already waiting: `WouldBlock` when none is,
@@ -1087,14 +1113,8 @@ pub(crate) fn try_accept(listener_handle: SocketHandle) -> io::Result<SocketHand
     windows::try_accept(listener_handle)
 }
 
-/// Accept a connection on a listener socket. Returns the new stream
-/// handle, or an IO error.
-#[cfg(windows)]
-pub fn accept(listener_handle: SocketHandle) -> io::Result<SocketHandle> {
-    windows::accept(listener_handle, || false)
-}
-
-/// Accept a connection on platforms without the Winsock wait path.
+/// Accept a connection that is waiting on a listener socket: `WouldBlock`
+/// when none is.
 #[cfg(not(windows))]
 pub fn accept(listener_handle: SocketHandle) -> io::Result<SocketHandle> {
     accept_if_open(listener_handle)?
@@ -1139,6 +1159,14 @@ pub(crate) fn accepted_outcome(
     match accepted {
         Ok(Some(handle)) => {
             set_controlling_pid(handle, owner);
+            // An exit closes the sockets its process owns. Taking ownership
+            // before looking at the process means that either the exit's
+            // cleanup sees the new owner or this sees the exit, so a
+            // connection accepted for a process that is gone is not leaked.
+            if has_exited(owner) {
+                remove(handle);
+                return IoResult::Closed;
+            }
             IoResult::OkHandle(handle)
         }
         Ok(None) => IoResult::Closed,
@@ -1147,14 +1175,29 @@ pub(crate) fn accepted_outcome(
     }
 }
 
-#[cfg(windows)]
-pub(crate) fn accept_blocking(
-    handle: SocketHandle,
-    owner: crate::process::ProcessId,
-    _cancelled: impl Fn() -> bool,
-) -> crate::process::IoResult {
-    let accepted = windows::accept(handle, _cancelled).map(Some);
-    accepted_outcome(accepted, owner)
+/// One attempt at an accept that parked, for its process `pid`: `None` while
+/// no connection is queued, and while `pid` has exited and its exit has yet
+/// to cancel the accept, so a connection is not taken for a process that is
+/// gone. The Unix reactor and the Windows readiness thread both serve a
+/// listener's parked accepts in order with it.
+#[cfg(any(mio_supported, windows))]
+pub(crate) fn accept_parked(listener: SocketHandle, pid: crate::process::ProcessId) -> Option<crate::process::IoResult> {
+    if has_exited(pid) {
+        return None;
+    }
+    match try_accept(listener) {
+        Ok(handle) => Some(accepted_outcome(Ok(Some(handle)), pid)),
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => None,
+        Err(error) => Some(accept_error(error)),
+    }
+}
+
+/// Whether `pid` has exited. Without a running scheduler, as in unit tests,
+/// no process has.
+pub(crate) fn has_exited(pid: crate::process::ProcessId) -> bool {
+    crate::scheduler::global_scheduler().is_some_and(|sched| {
+        sched.process_table.get(&pid).is_none_or(|entry| entry.published_status() == crate::process::ASTATUS_EXITED)
+    })
 }
 
 pub(crate) fn accept_error(error: io::Error) -> crate::process::IoResult {
@@ -1247,9 +1290,17 @@ pub(crate) fn receive_kind(handle: SocketHandle, length: usize) -> Result<tcp::R
     }
 }
 
+/// A passive receive as `gen_tcp:recv/3` starts it: finished at once, or
+/// parked on the readiness thread (`None`), which wakes `pid` with its result.
 #[cfg(windows)]
-pub(crate) fn recv_blocking(handle: SocketHandle, kind: tcp::ReceiveKind, deadline: Option<std::time::Instant>, poll_only: bool) -> crate::process::IoResult {
-    windows::recv_passive(handle, kind, deadline, poll_only)
+pub(crate) fn receive(
+    handle: SocketHandle,
+    pid: crate::process::ProcessId,
+    kind: tcp::ReceiveKind,
+    deadline: Option<std::time::Instant>,
+    poll_only: bool,
+) -> Option<crate::process::IoResult> {
+    windows::receive(handle, pid, kind, deadline, poll_only)
 }
 
 /// The listen queue `gen_tcp:listen/2` asks for without `{backlog, N}`.
@@ -1372,7 +1423,14 @@ pub fn local_addr(handle: SocketHandle) -> io::Result<std::net::SocketAddr> {
 pub fn shutdown(handle: SocketHandle, how: std::net::Shutdown) -> io::Result<()> {
     let entry = get_entry(handle).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     match &entry.socket {
-        Socket::Stream(s) => s.shutdown(how),
+        Socket::Stream(s) => {
+            s.shutdown(how)?;
+            #[cfg(windows)]
+            if how != std::net::Shutdown::Write {
+                windows::on_read_shutdown(&entry);
+            }
+            Ok(())
+        }
         Socket::Listener(_) => Err(io::ErrorKind::NotConnected.into()),
     }
 }
@@ -1576,7 +1634,33 @@ mod tests {
         #[cfg(mio_supported)]
         return tcp::read_raw(handle, length, &mut Vec::new(), None, false, tcp::ReadPath::Reactor, |bytes| recv_into(handle, bytes)).unwrap();
         #[cfg(windows)]
-        recv_blocking(handle, tcp::ReceiveKind::new(length, PacketMode::Raw), None, false)
+        receive_waiting(handle, tcp::ReceiveKind::new(length, PacketMode::Raw), None, false)
+    }
+
+    /// A passive receive as `gen_tcp:recv/3` runs it on Windows: finished at
+    /// once, or parked on the readiness thread until it ends.
+    #[cfg(windows)]
+    fn receive_waiting(
+        handle: SocketHandle,
+        kind: tcp::ReceiveKind,
+        deadline: Option<std::time::Instant>,
+        poll_only: bool,
+    ) -> crate::process::IoResult {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::time::{Duration, Instant};
+        static NEXT_PID: AtomicU64 = AtomicU64::new(70_000);
+        let pid = crate::process::ProcessId::new(NEXT_PID.fetch_add(1, Ordering::Relaxed));
+        if let Some(result) = receive(handle, pid, kind, deadline, poll_only) {
+            return result;
+        }
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(result) = crate::readiness::result(pid) {
+                return result;
+            }
+            assert!(Instant::now() < end, "the parked receive never ended");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     #[test]
@@ -1952,7 +2036,7 @@ mod tests {
         #[cfg(mio_supported)]
         let header = try_receive(handle, tcp::ReceiveKind::Line, &mut Vec::new(), None, false, tcp::ReadPath::Inline).unwrap();
         #[cfg(windows)]
-        let header = recv_blocking(handle, tcp::ReceiveKind::Line, None, false);
+        let header = receive_waiting(handle, tcp::ReceiveKind::Line, None, false);
         let body = read_test_stream(handle, 8);
         assert!(remove(handle));
 
@@ -1981,13 +2065,13 @@ mod tests {
         stream.set_read_timeout(Some(shared_timeout)).unwrap();
         let handle = register(Socket::Stream(Arc::clone(&stream))).unwrap();
         let deadline = Instant::now() + Duration::from_millis(250);
-        let result = recv_blocking(handle, tcp::ReceiveKind::Line, Some(deadline), false);
+        let result = receive_waiting(handle, tcp::ReceiveKind::Line, Some(deadline), false);
         let time_reached = Instant::now() >= deadline;
         let timeout_after_idle = stream.read_timeout().unwrap();
 
         let command = b"QUIT\r\n";
         peer.write_all(command).unwrap();
-        let line = recv_blocking(handle, tcp::ReceiveKind::Line, Some(Instant::now() + Duration::from_secs(2)), false);
+        let line = receive_waiting(handle, tcp::ReceiveKind::Line, Some(Instant::now() + Duration::from_secs(2)), false);
         let timeout_after_line = stream.read_timeout().unwrap();
         assert!(remove(handle));
 
@@ -2005,54 +2089,49 @@ mod tests {
         if isolate_socket_test(TEST) {
             return;
         }
-        use crate::process::IoResult;
-        use std::sync::mpsc;
+        use crate::process::{IoResult, ProcessId};
         use std::time::{Duration, Instant};
 
         let (listener, _peer, _) = make_test_pair();
         let (stream, _) = listener.accept().unwrap();
         let handle = register(Socket::Stream(Arc::new(stream))).unwrap();
         let entry = get_entry(handle).unwrap();
-        let idle = std::thread::spawn(move || {
-            windows::recv_passive(handle, tcp::ReceiveKind::Available, None, false)
-        });
-        let startup_deadline = Instant::now() + Duration::from_secs(2);
-        while !entry.windows_read.is_locked() && Instant::now() < startup_deadline {
-            std::thread::yield_now();
-        }
-        let reader_started = entry.windows_read.is_locked();
+        let idle = ProcessId::new(69_999);
+        let parked = receive(handle, idle, tcp::ReceiveKind::Available, None, false);
+        let idle_parked = parked.is_none() && entry.opts.lock().windows_parked == 1;
         let cases = [
             (0, PacketMode::Raw, true),
             (0, PacketMode::Raw, false),
             (8, PacketMode::Raw, false),
             (0, PacketMode::Line, false),
         ];
-        let (tx, rx) = mpsc::channel();
-        let competing = std::thread::spawn(move || {
-            for (length, packet, poll) in cases {
-                let deadline = Instant::now() + Duration::from_millis(if poll { 0 } else { 40 });
-                let result = windows::recv_passive(handle, tcp::ReceiveKind::new(length, packet), Some(deadline), poll);
-                tx.send((result, Instant::now() >= deadline)).unwrap();
-            }
-        });
-        // Observe the results before closing: close must not be what frees
-        // the competing receives. Always close before joining either thread.
-        let readings = (0..cases.len())
-            .map(|_| rx.recv_timeout(Duration::from_secs(2)))
-            .collect::<Result<Vec<_>, _>>();
-        let removed = remove(handle);
-        let idle_result = idle.join().unwrap();
-        competing.join().unwrap();
-
-        assert!(reader_started, "idle receive did not acquire the read lock");
-        assert!(removed);
-        assert!(matches!(idle_result, IoResult::Closed));
-        for ((length, packet, poll), (result, deadline_reached)) in cases
+        // The competing receives end on their own deadlines, before the close
+        // that frees the idle one.
+        let readings: Vec<_> = cases
             .into_iter()
-            .zip(readings.expect("a competing receive outlived its deadline"))
-        {
-            assert!(matches!(result, IoResult::Timeout), "{length} {packet:?} {poll}");
+            .map(|(length, packet, poll)| {
+                let deadline = Instant::now() + Duration::from_millis(if poll { 0 } else { 40 });
+                let result = receive_waiting(handle, tcp::ReceiveKind::new(length, packet), Some(deadline), poll);
+                (result, Instant::now() >= deadline, Instant::now() < deadline + Duration::from_secs(2))
+            })
+            .collect();
+        let removed = remove(handle);
+        let end = Instant::now() + Duration::from_secs(5);
+        let idle_result = loop {
+            if let Some(result) = crate::readiness::result(idle) {
+                break result;
+            }
+            assert!(Instant::now() < end, "close did not end the idle receive");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+
+        assert!(idle_parked, "the idle receive did not park");
+        assert!(removed);
+        assert!(matches!(idle_result, IoResult::Closed), "{idle_result:?}");
+        for ((length, packet, poll), (result, deadline_reached, in_time)) in cases.into_iter().zip(readings) {
+            assert!(matches!(result, IoResult::Timeout), "{length} {packet:?} {poll}: {result:?}");
             assert!(deadline_reached, "{length} {packet:?} {poll} returned early");
+            assert!(in_time, "{length} {packet:?} {poll} outlived its deadline");
         }
     }
 
@@ -2116,12 +2195,14 @@ mod tests {
             |_, _| {},
         )
         .unwrap();
-        let result = windows::recv_passive(
+        let result = receive(
             handle,
+            ProcessId::new(69_998),
             tcp::ReceiveKind::Exact(prefix.len()),
             Some(Instant::now()),
             true,
-        );
+        )
+        .expect("a poll finishes at once");
         assert!(remove(handle));
         assert!(
             matches!(&result, IoResult::OkBytes(bytes) if bytes == prefix),
@@ -2131,6 +2212,153 @@ mod tests {
             rx.try_recv().is_err(),
             "the unfinished line was delivered as an active message"
         );
+    }
+
+    /// A passive receive's result once it has ended, waiting up to two
+    /// seconds for a parked one.
+    #[cfg(windows)]
+    fn ended(pid: crate::process::ProcessId) -> Option<crate::process::IoResult> {
+        use std::time::{Duration, Instant};
+        let end = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Some(result) = crate::readiness::result(pid) {
+                return Some(result);
+            }
+            if Instant::now() >= end {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_timed_out_parked_exact_receive_keeps_its_prefix() {
+        const TEST: &str = "socket::tests::windows_timed_out_parked_exact_receive_keeps_its_prefix";
+        if isolate_socket_test(TEST) {
+            return;
+        }
+        use crate::process::{IoResult, ProcessId};
+        use std::io::Write;
+        use std::time::{Duration, Instant};
+
+        // An exact receive that times out leaves the bytes it read for the
+        // next receive, as the Unix reactor's does: here the parked receive
+        // has taken the prefix out of the kernel's queue when it times out.
+        let (listener, mut peer, _) = make_test_pair();
+        let (stream, _) = listener.accept().unwrap();
+        let handle = register(Socket::Stream(Arc::new(stream))).unwrap();
+        let received = || get_entry(handle).unwrap().stats.recv_oct.load(std::sync::atomic::Ordering::Relaxed);
+        let expected = b"STATUS\r\n";
+        let (prefix, suffix) = expected.split_at(b"STAT".len());
+        let pid = ProcessId::new(69_997);
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let parked = receive(handle, pid, tcp::ReceiveKind::Exact(expected.len()), Some(deadline), false);
+        peer.write_all(prefix).unwrap();
+        let taken_by = Instant::now() + Duration::from_secs(2);
+        while received() < prefix.len() as u64 && Instant::now() < taken_by {
+            std::thread::yield_now();
+        }
+        let taken_while_parked = received() == prefix.len() as u64 && crate::readiness::result(pid).is_none();
+        let first = ended(pid);
+        peer.write_all(suffix).unwrap();
+        let next = receive_waiting(handle, tcp::ReceiveKind::Exact(expected.len()), Some(Instant::now() + Duration::from_secs(2)), false);
+        assert!(remove(handle));
+
+        assert!(parked.is_none(), "the receive did not park");
+        assert!(taken_while_parked, "the parked receive did not take the prefix before its deadline");
+        assert!(matches!(first, Some(IoResult::Timeout)), "{first:?}");
+        assert!(matches!(&next, IoResult::OkBytes(bytes) if bytes == expected), "{next:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_finished_parked_receive_lets_a_zero_timeout_receive_read_at_once() {
+        const TEST: &str = "socket::tests::windows_finished_parked_receive_lets_a_zero_timeout_receive_read_at_once";
+        if isolate_socket_test(TEST) {
+            return;
+        }
+        use crate::process::{IoResult, ProcessId};
+        use std::io::Write;
+        use std::time::Instant;
+
+        // A process woken with its parked receive's result can poll the bytes
+        // queued behind it at once: the finished receive no longer holds its
+        // place in front of them.
+        let (listener, mut peer, _) = make_test_pair();
+        let (stream, _) = listener.accept().unwrap();
+        let handle = register(Socket::Stream(Arc::new(stream))).unwrap();
+        let pid = ProcessId::new(69_993);
+        let parked = receive(handle, pid, tcp::ReceiveKind::Exact(4), None, false);
+        peer.write_all(b"ABCDEFGH").unwrap();
+        let first = ended(pid);
+        let next = receive(handle, pid, tcp::ReceiveKind::Exact(4), Some(Instant::now()), true);
+        assert!(remove(handle));
+
+        assert!(parked.is_none(), "the receive did not park");
+        assert!(matches!(&first, Some(IoResult::OkBytes(bytes)) if bytes == b"ABCD"), "{first:?}");
+        assert!(matches!(&next, Some(IoResult::OkBytes(bytes)) if bytes == b"EFGH"), "{next:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_large_parked_exact_receive_keeps_every_byte_in_order() {
+        const TEST: &str = "socket::tests::windows_large_parked_exact_receive_keeps_every_byte_in_order";
+        if isolate_socket_test(TEST) {
+            return;
+        }
+        use crate::process::IoResult;
+        use std::io::Write;
+        use std::time::{Duration, Instant};
+
+        // The readiness thread reads a large exact receive over several of
+        // its turns; the receive must still end with every byte in order.
+        let (listener, mut peer, _) = make_test_pair();
+        let (stream, _) = listener.accept().unwrap();
+        let handle = register(Socket::Stream(Arc::new(stream))).unwrap();
+        let sent: Vec<u8> = (0..256 * 1024).map(|i| (i % 251) as u8).collect();
+        let writer = {
+            let sent = sent.clone();
+            std::thread::spawn(move || peer.write_all(&sent).map(|()| peer))
+        };
+        let received = receive_waiting(handle, tcp::ReceiveKind::Exact(sent.len()), Some(Instant::now() + Duration::from_secs(5)), false);
+        let _peer = writer.join().unwrap().unwrap();
+        assert!(remove(handle));
+
+        let IoResult::OkBytes(received) = received else {
+            panic!("the receive did not finish: {received:?}");
+        };
+        assert!(received == sent, "the bytes arrived changed or out of order");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_read_shutdown_closes_parked_and_later_receives() {
+        const TEST: &str = "socket::tests::windows_read_shutdown_closes_parked_and_later_receives";
+        if isolate_socket_test(TEST) {
+            return;
+        }
+        use crate::process::{IoResult, ProcessId};
+        use std::time::{Duration, Instant};
+
+        // A receive after `shutdown(Socket, read)` ends as closed, and so does
+        // one already waiting, as when it waited on a worker.
+        let (listener, _peer, _) = make_test_pair();
+        let (stream, _) = listener.accept().unwrap();
+        let handle = register(Socket::Stream(Arc::new(stream))).unwrap();
+        // Without exit_on_close the end leaves the socket open, so the later
+        // receive meets the shut read side rather than a closed socket.
+        with_entry_opts(handle, |opts| opts.exit_on_close = false);
+        let pid = ProcessId::new(69_996);
+        let parked = receive(handle, pid, tcp::ReceiveKind::Available, None, false);
+        shutdown(handle, std::net::Shutdown::Read).unwrap();
+        let waiting = ended(pid);
+        let later = receive_waiting(handle, tcp::ReceiveKind::Exact(4), Some(Instant::now() + Duration::from_secs(1)), false);
+        assert!(remove(handle));
+
+        assert!(parked.is_none(), "the receive did not park");
+        assert!(matches!(waiting, Some(IoResult::Closed)), "{waiting:?}");
+        assert!(matches!(later, IoResult::Closed), "{later:?}");
     }
 
     // ---------------------------------------------------------------
@@ -2224,7 +2452,7 @@ mod tests {
 
     #[test]
     fn accept_invalid_handle() {
-        let result = accept(encode_handle(SocketHandle::MAX_INDEX, 1));
+        let result = try_accept(encode_handle(SocketHandle::MAX_INDEX, 1));
         assert!(result.is_err());
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
     }
@@ -2240,7 +2468,7 @@ mod tests {
         };
 
         let handle = register(Socket::Stream(Arc::new(stream))).unwrap();
-        let result = accept(handle);
+        let result = try_accept(handle);
         assert!(result.is_err());
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
         remove(handle);

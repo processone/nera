@@ -163,9 +163,9 @@ unsafe fn socket_error(ctx: *mut ProcessContext, reason: u32) -> u64 {
 
 /// gen_tcp:accept(LSock) -> {ok, Handle} | {error, Reason}
 ///
-/// On mio-supported platforms: tries non-blocking accept first (fast path).
-/// If WouldBlock, registers with the reactor and suspends.
-/// On other platforms: submits to the blocking I/O pool.
+/// Takes a connection that is already queued. Otherwise the process parks
+/// until one is: with the reactor on Unix, on the socket readiness thread on
+/// Windows. Neither holds a worker while it waits.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_gen_tcp_accept(
     ctx: *mut ProcessContext,
@@ -175,42 +175,29 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_accept(
         return socket_error(ctx, crate::atom_table::ATOM_CLOSED);
     };
     let self_pid = context_pid(ctx);
-
-    #[cfg(mio_supported)]
-    {
-        match crate::socket::accept(handle) {
-            Ok(stream_handle) => {
-                let result = crate::socket::accepted_outcome(Ok(Some(stream_handle)), self_pid);
-                with_ctx_heap(ctx, |heap| crate::io_pool::io_result_to_term(heap, result).0)
+    let result = match crate::socket::try_accept(handle) {
+        Ok(stream_handle) => crate::socket::accepted_outcome(Ok(Some(stream_handle)), self_pid),
+        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+            #[cfg(mio_supported)]
+            return submit_to_reactor_and_wait(
+                ctx,
+                crate::reactor::PendingOp::Accept {
+                    pid: self_pid,
+                    listener_handle: handle,
+                },
+            );
+            #[cfg(windows)]
+            match crate::readiness::accept(handle, self_pid) {
+                Ok(()) => {
+                    (*ctx).status = crate::process::STATUS_IO_WAIT;
+                    return ErlTerm::nil().0;
+                }
+                Err(result) => result,
             }
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                submit_to_reactor_and_wait(
-                    ctx,
-                    crate::reactor::PendingOp::Accept {
-                        pid: self_pid,
-                        listener_handle: handle,
-                    },
-                )
-            }
-            Err(e) => with_ctx_heap(ctx, |heap| {
-                crate::io_pool::io_result_to_term(heap, crate::socket::accept_error(e)).0
-            }),
         }
-    }
-
-    #[cfg(windows)]
-    {
-        #[cfg(windows)]
-        let owner = with_sched_from_ctx(ctx, |sched| {
-            sched.and_then(|s| s.process_table.get(&self_pid))
-                .map(|entry| std::sync::Arc::downgrade(&entry))
-        });
-        submit_io_and_wait(ctx, Box::new(move || {
-            let cancelled = || owner.as_ref().and_then(std::sync::Weak::upgrade)
-                .is_none_or(|entry| entry.published_status() == crate::process::ASTATUS_EXITED);
-            crate::socket::accept_blocking(handle, self_pid, cancelled)
-        }))
-    }
+        Err(e) => crate::socket::accept_error(e),
+    };
+    with_ctx_heap(ctx, |heap| crate::io_pool::io_result_to_term(heap, result).0)
 }
 
 /// `nera_tcp:try_accept(LSock)` -> `{ok, Handle} | {error, eagain} | {error, Reason}`
@@ -686,7 +673,13 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
     };
     #[cfg(windows)]
     {
-        submit_io_and_wait(ctx, Box::new(move || crate::socket::recv_blocking(handle, kind, deadline, poll_only)))
+        match crate::socket::receive(handle, context_pid(ctx), kind, deadline, poll_only) {
+            Some(result) => with_ctx_heap(ctx, |heap| crate::io_pool::io_result_to_term(heap, result).0),
+            None => {
+                (*ctx).status = crate::process::STATUS_IO_WAIT;
+                ErlTerm::nil().0
+            }
+        }
     }
     #[cfg(mio_supported)]
     {
