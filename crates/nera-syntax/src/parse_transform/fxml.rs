@@ -1,5 +1,5 @@
 use super::{intern, resolve, Rewrite};
-use crate::ast::{AtomId, BinOp, CallTarget, CatchClass, Expr, Pattern};
+use crate::ast::{AtomId, BinOp, CallTarget, CatchClass, Expr, Guard, Pattern};
 use crate::lexer::Lexer;
 use crate::parser::pattern_span;
 use crate::parser::Parser;
@@ -176,9 +176,10 @@ impl Fxml<'_> {
         body: &[Expr],
         span: Span,
     ) -> Option<Expr> {
-        if guard.is_some() {
-            return None;
-        }
+        let guard = match guard {
+            Some(guard) => self.guard(guard, span)?,
+            None => self.atom("none", span),
+        };
         let patterns = self.list(patterns, span);
         let body = body
             .iter()
@@ -186,9 +187,31 @@ impl Fxml<'_> {
             .collect::<Option<Vec<_>>>()?;
         let body = self.list(body, span);
         let tag = self.atom("clause", span);
-        let none = self.atom("none", span);
-        let data = Expr::Tuple(vec![tag, patterns, none, body], span);
+        let data = Expr::Tuple(vec![tag, patterns, guard, body], span);
         Some(self.tree("clause", data, span, span))
+    }
+
+    fn guard(&mut self, guard: &Guard, span: Span) -> Option<Expr> {
+        let alternatives: Vec<&Guard> = match guard {
+            Guard::Disjunction(alternatives) => alternatives.iter().collect(),
+            other => vec![other],
+        };
+        let mut conjunctions = Vec::new();
+        for alternative in alternatives {
+            let tests: Vec<&Expr> = match alternative {
+                Guard::Test(test) => vec![test],
+                Guard::Conjunction(tests) => tests.iter().collect(),
+                Guard::Disjunction(_) => return None,
+            };
+            let tests = tests
+                .into_iter()
+                .map(|test| self.expression(test))
+                .collect::<Option<Vec<_>>>()?;
+            let tests = self.list(tests, span);
+            conjunctions.push(self.tree_at("conjunction", tests, span, Expr::Integer(0, span)));
+        }
+        let conjunctions = self.list(conjunctions, span);
+        Some(self.tree_at("disjunction", conjunctions, span, Expr::Integer(0, span)))
     }
 
     fn catch_clause(&mut self, clause: &crate::ast::CatchClause) -> Option<Expr> {

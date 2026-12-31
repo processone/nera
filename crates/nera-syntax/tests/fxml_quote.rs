@@ -225,3 +225,25 @@ fn fast_xml_catch_classes_match_otp_29() {
         "[{tree,clause,{attr,{4,86},[],none},{clause,[{tree,class_qualifier,{attr,0,[],none},{class_qualifier,{atom,{4,86},error},{var,{4,92},Reason},{var,{4,99},Stack}}}],none,[{var,{4,108},Stack}]}}],[]}}]"
     ));
 }
+
+#[test]
+fn fast_xml_guard_alternatives_match_otp_29() {
+    let source = concat!(
+        "-module(fxml_guard_probe).\n",
+        "-compile({parse_transform, fxml_gen_pt}).\n",
+        "-export([items/0]).\n",
+        "items() -> ast__mark_(fun(X) when is_atom(X), X =/= none; X =:= ok -> X end).\n",
+    );
+    let mut parser = Parser::new(source);
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    assert_eq!(literal_form(&module.functions[0].clauses[0].body[0], &parser), concat!(
+        "{tree,fun_expr,{attr,{4,23},[],none},[{tree,clause,{attr,{4,26},[],none},{clause,[{var,{4,27},X}],",
+        "{tree,disjunction,{attr,0,[],none},[{tree,conjunction,{attr,0,[],none},[{tree,application,{attr,{4,35},[],none},{application,{atom,{4,35},is_atom},[{var,{4,43},X}]}},",
+        "{tree,infix_expr,{attr,{4,49},[],none},{infix_expr,{tree,operator,{attr,{4,49},[],none},=/=},{var,{4,47},X},{atom,{4,53},none}}}]},",
+        "{tree,conjunction,{attr,0,[],none},[{tree,infix_expr,{attr,{4,61},[],none},{infix_expr,{tree,operator,{attr,{4,61},[],none},=:=},{var,{4,59},X},{atom,{4,65},ok}}}]}]},",
+        "[{var,{4,71},X}]}}]}"
+    ));
+}
