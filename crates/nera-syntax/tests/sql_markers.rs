@@ -588,3 +588,139 @@ fn timestamp_upsert_wraps_postgresql_parameters_as_otp_29() {
     }
     assert_eq!(wrappers, 2);
 }
+
+#[test]
+fn matching_users_list_query_matches_otp_29_backends() {
+    use nera_syntax::ast::CallTarget;
+    let source = concat!(
+        "-module(sql_list_probe).\n",
+        "-compile({parse_transform, ejabberd_sql_pt}).\n",
+        "-define(SQL(S), sql__mark_(S)).\n",
+        "-export([query/1]).\n",
+        "query(LUsers) -> ?SQL(\"select @(distinct username)s from users where username in %(LUsers)ls\").\n",
+    );
+    let mut preproc = Preprocessor::new(source, Path::new("sql_list_probe.erl"));
+    let tokens = preproc.process(Lexer::lex_all(source).unwrap()).unwrap();
+    let combined = preproc.take_combined_source();
+    let mut parser = Parser::with_preprocessed(&combined, tokens, Default::default());
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    let mut tail = &module.functions[0].clauses[0].body[0];
+    for (backend, hash, conversion, escape, text) in [
+        (
+            "pgsql",
+            "Q21988805",
+            "to_array",
+            "in_array_string",
+            "select distinct username from users where username = any(",
+        ),
+        (
+            "any",
+            "Q22969",
+            "to_list",
+            "string",
+            "select distinct username from users where username in ",
+        ),
+    ] {
+        let Expr::Cons(entry, next, _) = tail else {
+            panic!("expected a backend list")
+        };
+        let Expr::Tuple(pair, _) = &**entry else {
+            panic!("expected a backend tuple")
+        };
+        assert!(matches!(&pair[0], Expr::Atom(name, _) if parser.resolve(*name) == Some(backend)));
+        let Expr::RecordCreate { fields, .. } = &pair[1] else {
+            panic!("expected a query record")
+        };
+        let field = |name| {
+            &fields
+                .iter()
+                .find(|field| field.field_name.and_then(|id| parser.resolve(id)) == Some(name))
+                .unwrap()
+                .value
+        };
+        assert!(
+            matches!(field("hash"), Expr::Binary(segments, _) if matches!(&segments[..], [segment] if matches!(&segment.value, Expr::String(value, _) if value == hash)))
+        );
+        assert!(matches!(field("flags"), Expr::Integer(1, _)));
+        let Expr::Fun(None, args, _) = field("args") else {
+            panic!("expected argument formatter")
+        };
+        let Expr::Cons(call, _, _) = &args[0].body[0] else {
+            panic!("expected argument")
+        };
+        assert!(
+            matches!(&**call, Expr::Call(CallTarget::Remote(module, function), values, _) if matches!(&**module, Expr::Atom(name, _) if parser.resolve(*name) == Some("ejabberd_sql")) && matches!(&**function, Expr::Atom(name, _) if parser.resolve(*name) == Some(conversion)) && matches!(&values[0], Expr::RecordAccess { field_name, .. } if parser.resolve(*field_name) == Some(escape)))
+        );
+        let Expr::Fun(None, formatter, _) = field("format_query") else {
+            panic!("expected query formatter")
+        };
+        let Expr::Cons(first, rest, _) = &formatter[0].body[0] else {
+            panic!("expected SQL chunks")
+        };
+        assert!(
+            matches!(&**first, Expr::Binary(segments, _) if matches!(&segments[..], [segment] if matches!(&segment.value, Expr::String(value, _) if value == text)))
+        );
+        let Expr::Cons(_, after_param, _) = &**rest else {
+            panic!("expected parameter")
+        };
+        if backend == "pgsql" {
+            assert!(
+                matches!(&**after_param, Expr::Cons(value, _, _) if matches!(&**value, Expr::Binary(segments, _) if matches!(&segments[..], [segment] if matches!(&segment.value, Expr::String(value, _) if value == ")"))))
+            );
+        } else {
+            assert!(matches!(&**after_param, Expr::Nil(_)));
+        }
+        tail = next;
+    }
+    assert!(matches!(tail, Expr::Nil(_)));
+}
+
+#[test]
+fn integer_and_boolean_list_parameters_match_otp_29() {
+    let source = concat!(
+        "-module(sql_list_types).\n",
+        "-compile({parse_transform, ejabberd_sql_pt}).\n",
+        "-define(SQL(S), sql__mark_(S)).\n",
+        "ids(IDs) -> ?SQL(\"select @(id)d from archive where id in %(IDs)ld\").\n",
+        "flags(Flags) -> ?SQL(\"select @(active)b from accounts where active in %(Flags)lb\").\n",
+    );
+    let mut preproc = Preprocessor::new(source, Path::new("sql_list_types.erl"));
+    let tokens = preproc.process(Lexer::lex_all(source).unwrap()).unwrap();
+    let combined = preproc.take_combined_source();
+    let mut parser = Parser::with_preprocessed(&combined, tokens, Default::default());
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    for (function, hashes) in module
+        .functions
+        .iter()
+        .zip([["Q77118287", "Q26824046"], ["Q2476405", "Q77087679"]])
+    {
+        let mut tail = &function.clauses[0].body[0];
+        for hash in hashes {
+            let Expr::Cons(entry, next, _) = tail else {
+                panic!("expected a backend list")
+            };
+            let Expr::Tuple(pair, _) = &**entry else {
+                panic!("expected a backend tuple")
+            };
+            let Expr::RecordCreate { fields, .. } = &pair[1] else {
+                panic!("expected a query record")
+            };
+            let value = &fields
+                .iter()
+                .find(|field| field.field_name.and_then(|id| parser.resolve(id)) == Some("hash"))
+                .unwrap()
+                .value;
+            assert!(
+                matches!(value, Expr::Binary(segments, _) if matches!(&segments[..], [segment] if matches!(&segment.value, Expr::String(value, _) if value == hash)))
+            );
+            tail = next;
+        }
+        assert!(matches!(tail, Expr::Nil(_)));
+    }
+}

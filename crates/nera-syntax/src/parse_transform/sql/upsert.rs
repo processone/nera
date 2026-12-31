@@ -19,6 +19,7 @@ impl Piece {
                 results: vec![],
                 res_pos: 0,
                 need_timestamp_pass: false,
+                has_list: false,
                 host: None,
                 used: vec![],
             },

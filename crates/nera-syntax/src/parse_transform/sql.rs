@@ -106,16 +106,31 @@ fn result_term(name: &str, kind: &str) -> Term {
 }
 
 fn escape_call(kind: &str, name: Option<&str>) -> Term {
+    let list_kind = kind.strip_prefix("list_").map(|inner| ("to_list", inner));
+    let array_kind = kind.strip_prefix("array_").map(|inner| ("to_array", inner));
+    let conversion = list_kind.or(array_kind);
+    let field = match conversion {
+        Some(("to_array", "string")) => "in_array_string",
+        Some((_, inner)) => inner,
+        None => kind,
+    };
     let access = tree(
         "record_access",
         tuple(vec![
             atom("record_access"),
             variable("__SQLEscape"),
             syntax_atom("sql_escape"),
-            syntax_atom(kind),
+            syntax_atom(field),
         ]),
     );
-    application(access, name.map(variable).into_iter().collect())
+    match conversion {
+        Some((function, _)) => remote_call(
+            "ejabberd_sql",
+            function,
+            vec![access, variable(name.expect("list parameters have names"))],
+        ),
+        None => application(access, name.map(variable).into_iter().collect()),
+    }
 }
 
 impl Term {
@@ -181,6 +196,7 @@ struct Query {
     results: Vec<ResultField>,
     res_pos: usize,
     need_timestamp_pass: bool,
+    has_list: bool,
     host: Option<String>,
     used: Vec<String>,
 }
@@ -233,6 +249,7 @@ impl Query {
             results: vec![],
             res_pos: 0,
             need_timestamp_pass: false,
+            has_list: false,
             host: None,
             used: vec![],
         }
@@ -251,6 +268,7 @@ impl Query {
             results: vec![],
             res_pos: 0,
             need_timestamp_pass: false,
+            has_list: false,
             host: None,
             used: vec![],
         };
@@ -301,11 +319,21 @@ impl Query {
                     'b' => "boolean",
                     't' => "timestamp",
                     'H' if input => "host",
+                    'l' if input => {
+                        i += 1;
+                        match chars.get(i)? {
+                            's' => "list_string",
+                            'd' => "list_integer",
+                            'b' => "list_boolean",
+                            _ => return None,
+                        }
+                    }
                     _ => return None,
                 };
                 i += 1;
                 if input {
                     query.need_timestamp_pass |= kind == "timestamp";
+                    query.has_list |= kind.starts_with("list_");
                     query.used.insert(0, name.clone());
                     if kind == "host" {
                         query.host = Some(name.clone());
@@ -339,15 +367,52 @@ impl Query {
         Some(query)
     }
 
+    fn array_variant(&self) -> Option<Self> {
+        let mut result = self.clone();
+        let mut parts = Vec::new();
+        for part in &self.parts {
+            if matches!(part, Part::Parameter { kind, .. } if kind.starts_with("list_")) {
+                let Some(Part::Text(previous)) = parts.last_mut() else {
+                    return None;
+                };
+                let trimmed = previous.trim_end_matches(' ');
+                if let Some(prefix) = trimmed.strip_suffix("in") {
+                    if prefix.is_empty() || prefix.ends_with(' ') {
+                        *previous = format!("{} = any(", prefix.trim_end_matches(' '));
+                    }
+                }
+                parts.push(part.clone());
+                parts.push(Part::Text(")".into()));
+            } else {
+                parts.push(part.clone());
+            }
+        }
+        result.parts = parts;
+        for (_, kind) in &mut result.parameters {
+            *kind = match *kind {
+                "list_string" => "array_string",
+                "list_integer" => "array_integer",
+                "list_boolean" => "array_boolean",
+                other => other,
+            };
+        }
+        Some(result)
+    }
+
     fn state(&self) -> Term {
         let parts = self
             .parts
             .iter()
             .map(|part| match part {
                 Part::Text(value) => tuple(vec![atom("str"), string(value)]),
-                Part::Parameter { index, kind } => {
-                    tuple(vec![atom("var"), integer(*index), atom(kind)])
-                }
+                Part::Parameter { index, kind } => tuple(vec![
+                    atom("var"),
+                    integer(*index),
+                    match kind.strip_prefix("list_") {
+                        Some(inner) => tuple(vec![atom("list"), atom(inner)]),
+                        None => atom(kind),
+                    },
+                ]),
             })
             .collect();
         let params = self.indices.iter().copied().map(integer).collect();
@@ -394,7 +459,7 @@ impl Query {
                 "false"
             }),
             atom("false"),
-            atom("false"),
+            atom(if self.has_list { "true" } else { "false" }),
         ])
     }
 }
@@ -423,7 +488,7 @@ fn parse_fields(fields: &Expr, upsert: bool) -> Option<Vec<SqlField>> {
         };
         let (name, value) = value.split_once('=')?;
         let query = Query::parse_from(value, true, position)?;
-        if !query.results.is_empty() {
+        if !query.results.is_empty() || query.has_list {
             return None;
         }
         position = query.param_pos;
@@ -471,7 +536,10 @@ impl Rewrite for Sql<'_> {
             return false;
         };
         let span = *span;
-        let timestamp = current.need_timestamp_pass || legacy.need_timestamp_pass;
+        let timestamp = current.need_timestamp_pass
+            || legacy.need_timestamp_pass
+            || current.has_list
+            || legacy.has_list;
         let Some(rewritten) =
             self.schema_check(&current, Some(span), &legacy, Some(span), span, timestamp)
         else {
@@ -689,12 +757,16 @@ impl Sql<'_> {
         location: Option<Span>,
         timestamp: bool,
     ) -> Option<Expr> {
-        let hash = query.state().hash()?;
         if !timestamp {
-            return Some(self.query(query, hash, span, location, false));
+            return Some(self.query(query, query.state().hash()?, span, location, false));
         }
-        let pgsql = self.query(query, hash, span, location, true);
-        let any = self.query(query, hash, span, location, false);
+        let pg_query = if query.has_list {
+            query.array_variant()?
+        } else {
+            query.clone()
+        };
+        let pgsql = self.query(&pg_query, pg_query.state().hash()?, span, location, true);
+        let any = self.query(query, query.state().hash()?, span, location, false);
         let pgsql_tag = self.atom("pgsql", span);
         let any_tag = self.atom("any", span);
         Some(self.list(
@@ -718,7 +790,17 @@ impl Sql<'_> {
         for (name, kind) in &query.parameters {
             let base = self.var("__SQLEscape", span);
             let record_name = intern(self.atoms, "sql_escape");
-            let field_name = intern(self.atoms, if *kind == "host" { "string" } else { kind });
+            let conversion = kind
+                .strip_prefix("list_")
+                .map(|inner| ("to_list", inner))
+                .or_else(|| kind.strip_prefix("array_").map(|inner| ("to_array", inner)));
+            let field = match conversion {
+                Some(("to_array", "string")) => "in_array_string",
+                Some((_, inner)) => inner,
+                None if *kind == "host" => "string",
+                None => kind,
+            };
+            let field_name = intern(self.atoms, field);
             let access = Expr::RecordAccess {
                 base: Box::new(base),
                 record_name,
@@ -731,11 +813,23 @@ impl Sql<'_> {
                 .map(|name| self.var(name, span))
                 .into_iter()
                 .collect();
-            args.push(Expr::Call(
-                CallTarget::Expr(Box::new(access)),
-                arguments,
-                span,
-            ));
+            if let Some((function, _)) = conversion {
+                let module = self.atom("ejabberd_sql", span);
+                let function = self.atom(function, span);
+                let mut values = vec![access];
+                values.extend(arguments);
+                args.push(Expr::Call(
+                    CallTarget::Remote(Box::new(module), Box::new(function)),
+                    values,
+                    span,
+                ));
+            } else {
+                args.push(Expr::Call(
+                    CallTarget::Expr(Box::new(access)),
+                    arguments,
+                    span,
+                ));
+            }
         }
         let args_body = self.list(args, span);
         let escape_pattern = self.pattern("__SQLEscape", span);
@@ -808,7 +902,11 @@ impl Sql<'_> {
             self.field("args", args_fn, span),
             self.field("format_query", query_fn, span),
             self.field("format_res", result_fn, span),
-            self.field("flags", Expr::Integer(0, span), span),
+            self.field(
+                "flags",
+                Expr::Integer(i64::from(query.has_list), span),
+                span,
+            ),
             self.field("loc", loc, span),
         ];
         Expr::RecordCreate {
