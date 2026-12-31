@@ -2,7 +2,7 @@
 //! and the sends and connects the readiness thread finishes.
 
 use super::active_read::{read_step, Outcome, ReadPolicy};
-use super::tcp::{self, ActiveMessage, LineLimit, ReadPath, ReasonTerm, ReceiveKind, WritePath};
+use super::tcp::{self, ActiveMessage, LineLimit, ReadPath, ReasonTerm, ReceiveKind};
 use super::{
     get_entry, publish_accepted,
     ActiveMode, ActiveRequest, PacketMode, Socket, SocketEntry, SocketHandle, REGISTRY,
@@ -11,7 +11,6 @@ use crate::process::{IoResult, ProcessId};
 use std::io;
 use std::net::{SocketAddr, TcpStream};
 use std::os::windows::io::AsRawSocket;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 use windows_sys::Win32::Networking::WinSock::{WSAGetLastError, WSAPoll, POLLRDNORM, WSAPOLLFD};
@@ -242,24 +241,14 @@ impl Drop for ParkedReceive {
 /// readiness thread (`None`) with what the socket could not take, until the
 /// socket takes it, its deadline passes or it closes.
 pub(crate) fn send(handle: SocketHandle, pid: ProcessId, bytes: Vec<u8>, deadline: Option<Instant>) -> Option<IoResult> {
-    let (entry, stream) = match super::get_stream_entry(handle) {
-        Ok(found) => found,
-        Err(error) => return Some(IoResult::Err(error)),
-    };
-    // Held until the rest is parked, so a send that comes after this one
-    // writes after it, and a parked rest is always the oldest unwritten one.
-    let turn = entry.windows_write.lock();
-    let mut offset = 0;
-    if entry.windows_sends.load(Ordering::Acquire) == 0 {
-        if let Some(result) = super::send_on(&entry, &stream, &bytes, &mut offset, WritePath::Inline) {
-            return Some(result);
-        }
+    let started = super::start_send(handle, bytes, |entry, bytes, offset, place| {
+        let parked = ParkedSend { entry, handle, bytes, offset, _place: place };
+        crate::readiness::send(pid, parked, deadline).err()
+    });
+    match started {
+        super::SendStart::Done(result) => Some(result),
+        super::SendStart::Parked(unavailable) => unavailable,
     }
-    entry.windows_sends.fetch_add(1, Ordering::AcqRel);
-    let parked = ParkedSend { entry: Arc::clone(&entry), handle, bytes, offset };
-    let parked = crate::readiness::send(pid, parked, deadline).err();
-    drop(turn);
-    parked
 }
 
 /// What a send could not write at once, parked on the readiness thread. While
@@ -269,6 +258,7 @@ pub(crate) struct ParkedSend {
     handle: SocketHandle,
     bytes: Vec<u8>,
     offset: usize,
+    _place: super::SendPlace,
 }
 
 impl ParkedSend {
@@ -276,8 +266,7 @@ impl ParkedSend {
     #[cfg(test)]
     fn reserve(handle: SocketHandle, bytes: Vec<u8>) -> Self {
         let entry = get_entry(handle).expect("an open socket");
-        entry.windows_sends.fetch_add(1, Ordering::AcqRel);
-        ParkedSend { entry, handle, bytes, offset: 0 }
+        ParkedSend { entry, handle, bytes, offset: 0, _place: super::SendPlace::reserve(handle) }
     }
 
     pub(crate) fn handle(&self) -> SocketHandle {
@@ -290,18 +279,11 @@ impl ParkedSend {
         let Socket::Stream(stream) = &self.entry.socket else {
             return Some(IoResult::Err(io::ErrorKind::NotFound.into()));
         };
-        let _turn = self.entry.windows_write.lock();
-        match super::send_on(&self.entry, stream, &self.bytes, &mut self.offset, WritePath::Reactor) {
+        match super::resume_send(&self.entry, stream, &self.bytes, &mut self.offset) {
             // The close marks the socket before it shuts the stream down.
             Some(IoResult::Err(_)) if self.entry.opts.lock().windows_closed => Some(IoResult::Closed),
             result => result,
         }
-    }
-}
-
-impl Drop for ParkedSend {
-    fn drop(&mut self) {
-        self.entry.windows_sends.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -841,6 +823,7 @@ fn overlapped(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::tcp::WritePath;
     use std::cell::Cell;
     use std::io::{Read, Write};
     use std::net::TcpListener;

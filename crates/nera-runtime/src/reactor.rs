@@ -18,6 +18,8 @@ use std::collections::HashMap;
 
 mod accept_waiters;
 use accept_waiters::AcceptWaiters;
+mod sends_behind;
+use sends_behind::SendsBehind;
 use std::io;
 use crate::socket::tcp::{ReadPath, ReceiveKind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -98,13 +100,15 @@ pub enum PendingOp {
         buf: Vec<u8>,
         deadline: Option<Instant>,
     },
-    /// Waiting to write remaining bytes.
+    /// Waiting to write remaining bytes. Its place keeps newer sends on the
+    /// socket behind it until it leaves.
     Send {
         pid: ProcessId,
         stream_handle: crate::socket::SocketHandle,
         buf: Vec<u8>,
         offset: usize,
         deadline: Option<Instant>,
+        place: crate::socket::SendPlace,
     },
 }
 
@@ -313,6 +317,10 @@ struct IoReactor {
     /// lives in `pending`; all waiters share its one poll registration.
     accept_waiters: AcceptWaiters,
 
+    /// Sends parked behind the operation holding their descriptor's
+    /// registration, in arrival order. They wait in `pending`, unregistered.
+    sends_behind: SendsBehind,
+
     /// Persistent active-mode registrations (NOT removed per event).
     /// Reactor dispatches readiness notifications; workers do actual reads.
     active_regs: HashMap<Token, ActiveReg>,
@@ -323,6 +331,14 @@ struct IoReactor {
     /// Processes this loop pass queued on the injector and has not yet woken
     /// workers for; see `flush_wakes`.
     pending_wakes: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The answers this thread's reactor gave, in order, for tests that run
+    /// one without a scheduler to take them.
+    static ANSWERED: std::cell::RefCell<Vec<(ProcessId, std::mem::Discriminant<IoResult>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Commands handled, and processes completed, between two wake flushes inside
@@ -338,6 +354,8 @@ impl IoReactor {
     /// `dispatch_to_worker` per receive, saturated the reactor core in
     /// measurement.
     fn complete(&mut self, pid: ProcessId, result: IoResult) {
+        #[cfg(test)]
+        ANSWERED.with(|answered| answered.borrow_mut().push((pid, std::mem::discriminant(&result))));
         if complete_io(pid, result) {
             self.note_queued();
         }
@@ -456,22 +474,53 @@ impl IoReactor {
     /// expires stops writing; the peer may already have part of it.
     fn expire_waits(&mut self) {
         let now = Instant::now();
-        let expired: Vec<Token> = self.pending.iter()
+        let mut expired: Vec<(bool, Token)> = self.pending.iter()
             .filter(|(_, op)| op.deadline().is_some_and(|deadline| deadline <= now))
-            .map(|(token, _)| *token).collect();
-        for token in expired {
-            let op = self.pending.remove(&token).expect("expired wait");
+            .map(|(token, op)| (self.holds_registration(op.socket_handle(), *token), *token)).collect();
+        // Sends behind leave first: a holder's leaving hands its registration
+        // on and may run sends behind it under its own token.
+        expired.sort_unstable_by_key(|(holds, _)| *holds);
+        for (holds, token) in expired {
+            let Some(op) = self.pending.remove(&token) else { continue };
             PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
             let pid = op.pid();
             let handle = op.socket_handle();
             let result = match op {
                 PendingOp::Recv { buf, .. } => crate::socket::tcp::timed_out(handle, &buf),
-                PendingOp::Send { .. } => IoResult::Timeout,
+                // Its place goes before the answer, so the sender's next send
+                // is not queued behind it.
+                PendingOp::Send { place, .. } => {
+                    drop(place);
+                    IoResult::Timeout
+                }
                 PendingOp::Accept { .. } => unreachable!("accepts have no deadline"),
             };
+            if !holds {
+                self.sends_behind.remove(handle, token);
+                self.complete(pid, result);
+                continue;
+            }
             self.deregister_fd(handle);
             self.resume_active(handle);
             self.complete(pid, result);
+            self.register_next_send(handle);
+        }
+    }
+
+    /// Whether `token`'s operation holds `handle`'s registration, rather than
+    /// waiting behind it as a send does.
+    fn holds_registration(&self, handle: crate::socket::SocketHandle, token: Token) -> bool {
+        self.handle_to_token.get(&handle) == Some(&token)
+    }
+
+    /// The operation holding `handle`'s registration left; the first send
+    /// parked behind it registers in its place.
+    fn register_next_send(&mut self, handle: crate::socket::SocketHandle) {
+        while !self.handle_to_token.contains_key(&handle) {
+            let Some(token) = self.sends_behind.pop(handle) else { return };
+            let op = self.pending.remove(&token).expect("a send parked behind");
+            PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
+            self.register_holder(token, op);
         }
     }
 
@@ -548,6 +597,24 @@ impl IoReactor {
     }
 
     fn register_pending(&mut self, token: Token, op: PendingOp) {
+        // A send waits behind the sends already parked on its socket rather
+        // than take the registration from the first of them.
+        if let PendingOp::Send { stream_handle, .. } = &op {
+            let handle = *stream_handle;
+            let held_by_send = self.handle_to_token.get(&handle)
+                .is_some_and(|holder| matches!(self.pending.get(holder), Some(PendingOp::Send { .. })));
+            if held_by_send || self.sends_behind.any(handle) {
+                self.sends_behind.push(handle, token);
+                self.pending.insert(token, op);
+                PENDING_COUNT.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+        }
+        self.register_holder(token, op);
+    }
+
+    /// `op` takes its descriptor's one registration.
+    fn register_holder(&mut self, token: Token, op: PendingOp) {
         let handle = op.socket_handle();
         // A send parked on a counting socket keeps its counted reads: the one
         // registration the descriptor has listens for both, and a read event
@@ -641,8 +708,10 @@ impl IoReactor {
         drop(entry);
 
         self.handle_to_token.remove(&handle);
+        self.sends_behind.clear(handle);
 
-        // Remove any pending ops for this handle.
+        // Remove any pending ops for this handle, the sends behind its
+        // registration among them.
         let to_remove: Vec<Token> = self
             .pending
             .iter()
@@ -755,11 +824,17 @@ impl IoReactor {
                     }
                 } else {
                     let handle = op.socket_handle();
+                    let holds = self.holds_registration(handle, tok);
                     if let PendingOp::Recv { kind, buf, .. } = op {
                         crate::socket::tcp::abandon_receive(handle, kind, &buf);
                     }
-                    self.deregister_fd(handle);
-                    self.resume_active(handle);
+                    if holds {
+                        self.deregister_fd(handle);
+                        self.resume_active(handle);
+                        self.register_next_send(handle);
+                    } else {
+                        self.sends_behind.remove(handle, tok);
+                    }
                 }
             }
         }
@@ -917,12 +992,27 @@ impl IoReactor {
         }
     }
 
+    /// Writes the parked send at `token`, and then each send behind it in turn
+    /// until one cannot finish yet. A send that finishes hands the next one its
+    /// token, so the descriptor's registration stays as it is.
     fn handle_send(&mut self, token: Token) {
-        let Some(PendingOp::Send { pid, stream_handle, buf, mut offset, deadline }) = self.pending.remove(&token) else { return };
-        if let Some(result) = crate::socket::drive_send(stream_handle, &buf, &mut offset, crate::socket::tcp::WritePath::Reactor) {
-            self.finish_stream_op(pid, stream_handle, result);
-        } else {
-            self.pending.insert(token, PendingOp::Send { pid, stream_handle, buf, offset, deadline });
+        loop {
+            let Some(PendingOp::Send { pid, stream_handle, buf, mut offset, deadline, place }) = self.pending.remove(&token) else { return };
+            let Some(result) = crate::socket::drive_send(stream_handle, &buf, &mut offset) else {
+                self.pending.insert(token, PendingOp::Send { pid, stream_handle, buf, offset, deadline, place });
+                return;
+            };
+            // Its place goes before the answer, so the sender's next send is
+            // not queued behind one that has finished.
+            drop(place);
+            let Some(next) = self.sends_behind.pop(stream_handle) else {
+                self.finish_stream_op(pid, stream_handle, result);
+                return;
+            };
+            let next = self.pending.remove(&next).expect("a send parked behind");
+            self.pending.insert(token, next);
+            PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
+            self.complete(pid, crate::socket::report_local_close(stream_handle, result));
         }
     }
 
@@ -936,6 +1026,7 @@ impl IoReactor {
         self.deregister_fd(handle);
         self.resume_active(handle);
         self.complete(pid, crate::socket::report_local_close(handle, result));
+        self.register_next_send(handle);
     }
 
     // -- Persistent active-mode registration/deregistration -----------------
@@ -1208,6 +1299,7 @@ pub fn spawn_reactor() -> (ReactorHandle, JoinHandle<()>) {
                 pending: HashMap::new(),
                 handle_to_token: HashMap::new(),
                 accept_waiters: AcceptWaiters::default(),
+                sends_behind: SendsBehind::default(),
                 active_regs: HashMap::new(),
                 active_handle_to_token: HashMap::new(),
                 pending_wakes: 0,
@@ -1246,6 +1338,7 @@ impl LoopbackReceive {
             pending: HashMap::new(),
             handle_to_token: HashMap::new(),
             accept_waiters: AcceptWaiters::default(),
+            sends_behind: SendsBehind::default(),
             active_regs: HashMap::new(),
             active_handle_to_token: HashMap::new(),
             pending_wakes: 0,
@@ -1373,7 +1466,8 @@ mod tests {
         let reactor = IoReactor {
             poll, cmd_rx, shutdown: Arc::new(AtomicBool::new(false)), wake_pending,
             pending: HashMap::new(), handle_to_token: HashMap::new(),
-            accept_waiters: AcceptWaiters::default(), active_regs: HashMap::new(),
+            accept_waiters: AcceptWaiters::default(), sends_behind: SendsBehind::default(),
+            active_regs: HashMap::new(),
             active_handle_to_token: HashMap::new(),
             pending_wakes: 0,
         };
@@ -1696,6 +1790,7 @@ mod tests {
         let token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
         reactor.register_pending(token, PendingOp::Send {
             pid: ProcessId::new(3), stream_handle: socket, buf: vec![7u8; 32 << 20], offset: 0, deadline: None,
+            place: crate::socket::SendPlace::reserve(socket),
         });
         assert!(reactor.pending.contains_key(&token), "the send must park");
         reactor.handle_register_active(socket, ProcessId::new(1));
@@ -1824,6 +1919,220 @@ mod tests {
         reactor.handle_event_dir(token, true, false);
         assert!(in_flight(&reactor), "a readable edge belongs to the count");
         crate::socket::remove(socket);
+    }
+
+    /// A registered stream and its peer, which reads only when a test says.
+    fn send_pair() -> (crate::socket::SocketHandle, std::net::TcpStream) {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let socket = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        (socket, peer)
+    }
+
+    /// Starts a send as `gen_tcp:send/2` does and parks what it could not
+    /// write on `reactor`: its token, or `None` when it wrote at once.
+    fn start_send(
+        reactor: &mut IoReactor,
+        socket: crate::socket::SocketHandle,
+        pid: ProcessId,
+        bytes: Vec<u8>,
+        deadline: Option<Instant>,
+    ) -> Option<Token> {
+        let started = crate::socket::start_send(socket, bytes, |_, buf, offset, place| {
+            PendingOp::Send { pid, stream_handle: socket, buf, offset, deadline, place }
+        });
+        match started {
+            crate::socket::SendStart::Done(_) => None,
+            crate::socket::SendStart::Parked(op) => {
+                let token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
+                reactor.register_pending(token, op);
+                Some(token)
+            }
+        }
+    }
+
+    /// Runs the reactor's events and deadlines until `done`.
+    fn serve_until(reactor: &mut IoReactor, what: &str, done: impl Fn(&IoReactor) -> bool) {
+        let mut events = Events::with_capacity(16);
+        let end = Instant::now() + Duration::from_secs(10);
+        while !done(reactor) {
+            assert!(Instant::now() < end, "timed out waiting for {what}");
+            reactor.poll.poll(&mut events, Some(Duration::from_millis(10))).unwrap();
+            for event in events.iter() {
+                reactor.handle_event_dir(event.token(), event.is_readable(), event.is_writable());
+            }
+            reactor.expire_waits();
+        }
+    }
+
+    fn answer(pid: ProcessId) -> Option<std::mem::Discriminant<IoResult>> {
+        ANSWERED.with(|answered| answered.borrow().iter().find(|(who, _)| *who == pid).map(|(_, result)| *result))
+    }
+
+    /// Reads the peer until the stream ends, as a reader the senders wait for.
+    fn read_to_end(mut peer: std::net::TcpStream) -> thread::JoinHandle<Vec<u8>> {
+        thread::spawn(move || {
+            use std::io::Read;
+            peer.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut received = Vec::new();
+            peer.read_to_end(&mut received).unwrap();
+            received
+        })
+    }
+
+    fn big_send() -> Vec<u8> {
+        (0..32 << 20).map(|i| (i % 251) as u8).collect()
+    }
+
+    // NERA-854: a socket can have room again before the reactor writes a
+    // parked send's rest. A send started then must not write at once, or its
+    // bytes land inside the parked send's; it waits behind it, and the peer
+    // gets each send whole, in the order they were called.
+    #[test]
+    fn a_send_started_while_another_is_parked_goes_out_after_it() {
+        if crate::socket::isolate_socket_test(
+            "reactor::tests::a_send_started_while_another_is_parked_goes_out_after_it",
+        ) {
+            return;
+        }
+        use std::io::Read;
+        let (commands, mut reactor) = active_registration_fixture();
+        let (socket, mut peer) = send_pair();
+        let (first, later) = (ProcessId::new(11), ProcessId::new(12));
+        let (parked, tail) = (big_send(), b"the later send ".repeat(64));
+        let first_token = start_send(&mut reactor, socket, first, parked.clone(), None).expect("the first send parks");
+        let Some(PendingOp::Send { offset: written, .. }) = reactor.pending.get(&first_token) else { panic!("the first send left") };
+        let written = *written;
+        // The peer reads the first send's bytes, never more than were written,
+        // until the socket has room again; the reactor has not written since.
+        let fd = crate::socket::get_raw_fd(socket).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut head = Vec::new();
+        loop {
+            let mut writable = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
+            if unsafe { libc::poll(&mut writable, 1, 20) } == 1 {
+                break;
+            }
+            assert!(head.len() < written, "the socket never had room again");
+            let mut chunk = vec![0; (16 << 10).min(written - head.len())];
+            peer.read_exact(&mut chunk).unwrap();
+            head.extend(chunk);
+        }
+
+        let later_token = start_send(&mut reactor, socket, later, tail.clone(), None);
+        let drained = read_to_end(peer);
+        serve_until(&mut reactor, "both sends", |r| r.pending.is_empty());
+        crate::socket::remove_mio(socket, Some(&commands));
+        reactor.drain_commands();
+        let mut received = head;
+        received.extend(drained.join().unwrap());
+
+        assert!(later_token.is_some(), "the later send wrote ahead of the parked one");
+        let expected: Vec<u8> = parked.iter().chain(&tail).copied().collect();
+        assert!(received.len() == expected.len() && received == expected,
+            "the peer got {} bytes out of order, not the {} of both sends in turn", received.len(), expected.len());
+        let ok = std::mem::discriminant(&IoResult::Ok);
+        assert_eq!((answer(first), answer(later)), (Some(ok), Some(ok)));
+    }
+
+    // NERA-854: a send behind a parked one keeps send_timeout and exit as a
+    // parked send does, and leaving does not take the registration of the send
+    // ahead of it. A close answers every send still waiting with closed.
+    #[test]
+    fn a_send_behind_a_parked_one_ends_at_its_deadline_its_exit_or_the_close() {
+        if crate::socket::isolate_socket_test(
+            "reactor::tests::a_send_behind_a_parked_one_ends_at_its_deadline_its_exit_or_the_close",
+        ) {
+            return;
+        }
+        let (commands, mut reactor) = active_registration_fixture();
+        let (socket, _peer) = send_pair();
+        let (first, timed, exiting, last) = (ProcessId::new(21), ProcessId::new(22), ProcessId::new(23), ProcessId::new(24));
+        let first_token = start_send(&mut reactor, socket, first, big_send(), None).expect("the first send parks");
+        let deadline = Instant::now() + Duration::from_millis(30);
+        let behind = [
+            start_send(&mut reactor, socket, timed, b"timed".to_vec(), Some(deadline)),
+            start_send(&mut reactor, socket, exiting, b"exiting".to_vec(), None),
+            start_send(&mut reactor, socket, last, b"last".to_vec(), None),
+        ];
+        serve_until(&mut reactor, "the timed send's deadline", |_| answer(timed).is_some());
+        let timed_at = Instant::now();
+        reactor.cancel_for_pid(exiting);
+        let holder = reactor.handle_to_token.get(&socket).copied();
+        let still_parked = reactor.pending.len();
+        crate::socket::remove_mio(socket, Some(&commands));
+        reactor.drain_commands();
+
+        assert!(behind.iter().all(Option::is_some), "a send behind the parked one wrote at once");
+        assert!(timed_at >= deadline, "the timed send ended before its deadline");
+        assert_eq!(holder, Some(first_token), "a send leaving from behind took the first send's registration");
+        assert_eq!(still_parked, 2, "the first send and the last one still wait");
+        let (timeout, closed) = (std::mem::discriminant(&IoResult::Timeout), std::mem::discriminant(&IoResult::Closed));
+        assert_eq!((answer(timed), answer(exiting)), (Some(timeout), None));
+        assert_eq!((answer(first), answer(last)), (Some(closed), Some(closed)));
+        assert!(reactor.pending.is_empty() && !reactor.sends_behind.any(socket));
+    }
+
+    // NERA-854: when the parked send ends at its deadline, the send behind it
+    // takes the socket and goes out whole after the bytes the first one wrote.
+    #[test]
+    fn a_send_behind_one_that_times_out_goes_out_whole_after_it() {
+        if crate::socket::isolate_socket_test(
+            "reactor::tests::a_send_behind_one_that_times_out_goes_out_whole_after_it",
+        ) {
+            return;
+        }
+        let (commands, mut reactor) = active_registration_fixture();
+        let (socket, peer) = send_pair();
+        let (first, later) = (ProcessId::new(31), ProcessId::new(32));
+        let (parked, tail) = (big_send(), b"after the timeout ".repeat(64));
+        let deadline = Some(Instant::now() + Duration::from_millis(30));
+        start_send(&mut reactor, socket, first, parked.clone(), deadline).expect("the first send parks");
+        start_send(&mut reactor, socket, later, tail.clone(), None).expect("the later send waits behind it");
+        serve_until(&mut reactor, "the first send's deadline", |_| answer(first).is_some());
+        let drained = read_to_end(peer);
+        serve_until(&mut reactor, "the later send", |r| r.pending.is_empty());
+        crate::socket::remove_mio(socket, Some(&commands));
+        reactor.drain_commands();
+        let received = drained.join().unwrap();
+
+        let (timeout, ok) = (std::mem::discriminant(&IoResult::Timeout), std::mem::discriminant(&IoResult::Ok));
+        assert_eq!((answer(first), answer(later)), (Some(timeout), Some(ok)));
+        let written = received.len().saturating_sub(tail.len());
+        assert!(received.ends_with(&tail), "the later send's bytes are not last and whole");
+        assert!(received[..written] == parked[..written], "the first send's bytes are not a prefix of it");
+    }
+
+    // NERA-854: a receive that takes a parked send's registration leaves the
+    // sends behind it waiting their turn; they go out once the receive ends.
+    #[test]
+    fn sends_behind_a_parked_one_go_out_after_a_receive_takes_the_socket() {
+        if crate::socket::isolate_socket_test(
+            "reactor::tests::sends_behind_a_parked_one_go_out_after_a_receive_takes_the_socket",
+        ) {
+            return;
+        }
+        use std::io::Write;
+        let (commands, mut reactor) = active_registration_fixture();
+        let (socket, mut peer) = send_pair();
+        let (first, later, receiver) = (ProcessId::new(41), ProcessId::new(42), ProcessId::new(43));
+        let tail = b"behind the receive ".repeat(64);
+        start_send(&mut reactor, socket, first, big_send(), None).expect("the first send parks");
+        start_send(&mut reactor, socket, later, tail.clone(), None).expect("the later send waits behind it");
+        reactor.register_pending(Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed)), PendingOp::Recv {
+            pid: receiver, stream_handle: socket, kind: ReceiveKind::Available, buf: Vec::new(), deadline: None,
+        });
+        peer.write_all(b"ping").unwrap();
+        serve_until(&mut reactor, "the receive", |_| answer(receiver).is_some());
+        let drained = read_to_end(peer);
+        serve_until(&mut reactor, "the later send", |_| answer(later).is_some());
+        crate::socket::remove_mio(socket, Some(&commands));
+        reactor.drain_commands();
+        let received = drained.join().unwrap();
+
+        let bytes = std::mem::discriminant(&IoResult::OkBytes(Vec::new()));
+        assert_eq!((answer(receiver), answer(later)), (Some(bytes), Some(std::mem::discriminant(&IoResult::Ok))));
+        assert!(received.ends_with(&tail), "the later send's bytes are not last and whole");
     }
 
     /// A top-up queues `RegisterActive`, a demotion lands before the reactor
@@ -2080,6 +2389,7 @@ mod tests {
             pending: HashMap::new(),
             handle_to_token: HashMap::new(),
             accept_waiters: AcceptWaiters::default(),
+            sends_behind: SendsBehind::default(),
             active_regs: HashMap::new(),
             active_handle_to_token: HashMap::new(),
             pending_wakes: 0,
@@ -2162,6 +2472,7 @@ mod tests {
                 pending: HashMap::new(),
                 handle_to_token: HashMap::new(),
                 accept_waiters: AcceptWaiters::default(),
+                sends_behind: SendsBehind::default(),
                 active_regs: HashMap::new(),
                 active_handle_to_token: HashMap::new(),
                 pending_wakes: 0,

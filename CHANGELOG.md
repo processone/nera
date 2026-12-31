@@ -10,6 +10,13 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
 
 ### Changes since `v0.1.2-experimental`
 
+- On the Unix socket reactor, a `gen_tcp:send/2` started while an earlier send
+  on the same socket is still waiting for its peer to read now waits behind it,
+  so the peer gets each send whole and in the order they were called, as on
+  Windows. Before, a send that found room could write its bytes ahead of the
+  earlier send's rest, and a second send that had to wait took the first one's
+  place, which then never returned. A send waiting behind another still ends at
+  its `send_timeout`, when its process exits or when the socket is closed.
 - After a passive receive closes a socket under `exit_on_close`, the socket
   stays unconnected, as OTP's driver keeps the port: a later receive returns
   `{error, enotconn}` instead of `{error, closed}`, and `inet:setopts/2` and
