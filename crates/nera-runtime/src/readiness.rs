@@ -1435,6 +1435,69 @@ mod tests {
         crate::udp_handle::close(handle);
     }
 
+    static IN_FAILING_SEND: AtomicBool = AtomicBool::new(false);
+    static LET_FAIL: AtomicBool = AtomicBool::new(false);
+    static OTHER_RETURNED: AtomicBool = AtomicBool::new(false);
+
+    /// While `FAIL_SEND` is set, the next wake is held until `LET_FAIL` and
+    /// then fails; every other wake is sent.
+    fn held_failing_send(wake: &sys::WakeTx) -> std::io::Result<()> {
+        if !FAIL_SEND.swap(false, Ordering::SeqCst) {
+            return wake.signal();
+        }
+        IN_FAILING_SEND.store(true, Ordering::SeqCst);
+        let end = Instant::now() + Duration::from_secs(5);
+        while !LET_FAIL.load(Ordering::SeqCst) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Err(std::io::Error::from_raw_os_error(9))
+    }
+
+    // A notifier that queues its command while another one's wake write is
+    // failing must not count on that write: it writes its own byte once the
+    // failure is known, so the thread, blocked in a poll that only a wake
+    // byte ends, still takes its wait. Counting on the failed write would
+    // leave the wait parked for good. This is notify's rule that the mark is
+    // set only once a byte is written, and stays clear when the write fails.
+    #[test]
+    fn a_notifier_behind_a_failing_wake_writes_its_own() {
+        let _serial = SERIAL.lock();
+        let running = Running::armed(wake_aware_poll, held_failing_send);
+        for flag in [&IN_FAILING_SEND, &LET_FAIL, &OTHER_RETURNED] {
+            flag.store(false, Ordering::SeqCst);
+        }
+        let (handle, _keep, _) = socket();
+        let (failed, other) = (ProcessId::new(9301), ProcessId::new(9302));
+        let channel = running.channel();
+        FAIL_SEND.store(true, Ordering::SeqCst);
+        std::thread::scope(|scope| {
+            let failing = scope.spawn(|| submit(channel, handle, failed, false, None));
+            until("the failing wake is being written", || IN_FAILING_SEND.load(Ordering::SeqCst));
+            let notifying = scope.spawn(|| {
+                let result = submit(channel, handle, other, false, None);
+                OTHER_RETURNED.store(true, Ordering::SeqCst);
+                result
+            });
+            until("both commands queued", || channel.tx.len() == 2);
+            // The other notifier now waits on the mark's lock until the
+            // failing write returns, which nothing can observe. One that read
+            // the mark without that lock would find it set and return well
+            // within this bound, before the write fails.
+            let overlap = Instant::now() + Duration::from_millis(100);
+            while !OTHER_RETURNED.load(Ordering::SeqCst) && Instant::now() < overlap {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            LET_FAIL.store(true, Ordering::SeqCst);
+            assert!(failing.join().unwrap().is_err(), "the failed wake fails its own wait");
+            assert!(notifying.join().unwrap().is_ok());
+        });
+        until("the thread holds the other wait", || channel.held.load(Ordering::Acquire) == 1);
+        assert!(!PARKED.lock().contains_key(&failed));
+        cancel_waits(None, other);
+        drop(running);
+        crate::udp_handle::close(handle);
+    }
+
     // A pipe nobody drains fills up. The send that finds it full is counted as
     // signalled because the pipe is readable. Some kernels free write room
     // only after a whole buffer is consumed, so the drain is repeated.
