@@ -28,6 +28,7 @@ pub(crate) fn apply(
     module: &mut Module,
     interner: &mut DefaultStringInterner,
     written: &dyn Fn(Span) -> Option<String>,
+    source: &str,
     location: &dyn Fn(Span) -> (usize, usize),
     is_auto_import: &dyn Fn(&str, u32) -> bool,
     native_types: bool,
@@ -38,7 +39,7 @@ pub(crate) fn apply(
         match resolve(interner, transform) {
             Some("fxml_gen_pt") => {
                 let marker = intern(interner, "ast__mark_");
-                walk_module(&mut fxml::Fxml { atoms: interner, location, marker }, module);
+                walk_module(&mut fxml::Fxml { atoms: interner, source, location, marker }, module);
             }
             Some("vararg") => {
                 let mut rewrite = Vararg {

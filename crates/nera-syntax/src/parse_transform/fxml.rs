@@ -1,11 +1,15 @@
 use super::{intern, resolve, Rewrite};
-use crate::ast::{AtomId, CallTarget, Expr};
+use crate::ast::{AtomId, BinOp, CallTarget, Expr, Pattern};
+use crate::lexer::Lexer;
+use crate::parser::pattern_span;
 use crate::parser::Parser;
 use crate::span::Span;
+use crate::token::Token;
 use string_interner::DefaultStringInterner;
 
 pub(super) struct Fxml<'a> {
     pub atoms: &'a mut DefaultStringInterner,
+    pub source: &'a str,
     pub location: &'a dyn Fn(Span) -> (usize, usize),
     pub marker: AtomId,
 }
@@ -68,6 +72,42 @@ impl Fxml<'_> {
         Expr::Tuple(vec![tree, kind, attrs, data], source)
     }
 
+    fn remote(&mut self, module: &Expr, function: &Expr, span: Span, anchor: Span) -> Option<Expr> {
+        let module = self.expression(module)?;
+        let function = self.expression(function)?;
+        let tag = self.atom("module_qualifier", span);
+        let data = Expr::Tuple(vec![tag, module, function], span);
+        Some(self.tree("module_qualifier", data, span, anchor))
+    }
+
+    fn pattern(&mut self, pattern: &Pattern) -> Option<Expr> {
+        let span = pattern_span(pattern);
+        match pattern {
+            Pattern::Wildcard(_) => {
+                let wildcard = self.atom("_", span);
+                Some(self.primitive("var", wildcard, span))
+            }
+            Pattern::Variable(id, _) => Some(self.primitive("var", Expr::Atom(*id, span), span)),
+            Pattern::Atom(id, _) => self.expression(&Expr::Atom(*id, span)),
+            Pattern::Integer(value, _) => self.expression(&Expr::Integer(*value, span)),
+            Pattern::BigInteger(value, _) => {
+                self.expression(&Expr::BigInteger(value.clone(), span))
+            }
+            Pattern::Float(value, _) => self.expression(&Expr::Float(*value, span)),
+            Pattern::String(value, _) => self.expression(&Expr::String(value.clone(), span)),
+            Pattern::Nil(_) => self.expression(&Expr::Nil(span)),
+            Pattern::Tuple(items, _) => {
+                let values = items
+                    .iter()
+                    .map(|item| self.pattern(item))
+                    .collect::<Option<Vec<_>>>()?;
+                let values = self.list(values, span);
+                Some(self.tree("tuple", values, span, span))
+            }
+            _ => None,
+        }
+    }
+
     fn expression(&mut self, expr: &Expr) -> Option<Expr> {
         let span = expr.span();
         match expr {
@@ -125,13 +165,105 @@ impl Fxml<'_> {
                 Some(self.tree("list", data, span, span))
             }
             Expr::Remote(module, function, operation) => {
-                let module = self.expression(module)?;
-                let function = self.expression(function)?;
-                let tag = self.atom("module_qualifier", span);
-                let data = Expr::Tuple(vec![tag, module, function], span);
-                Some(self.tree("module_qualifier", data, span, operation.anchor))
+                self.remote(module, function, span, operation.anchor)
+            }
+            Expr::Call(target, args, _) => {
+                let callee = match target {
+                    CallTarget::Local(name, name_span) => {
+                        self.expression(&Expr::Atom(*name, *name_span))?
+                    }
+                    CallTarget::Variable(name, name_span) => {
+                        self.expression(&Expr::Variable(*name, *name_span))?
+                    }
+                    CallTarget::Expr(expr) => self.expression(expr)?,
+                    CallTarget::Remote(module, function) => {
+                        let start = module.span().end;
+                        let between = self.source.get(start..function.span().start)?;
+                        let colon = Lexer::new(between)
+                            .filter_map(Result::ok)
+                            .filter(|(token, _)| *token == Token::Colon)
+                            .last()?
+                            .1;
+                        let anchor = Span::new(start + colon.start, start + colon.end);
+                        self.remote(module, function, span, anchor)?
+                    }
+                };
+                let args = args
+                    .iter()
+                    .map(|arg| self.expression(arg))
+                    .collect::<Option<Vec<_>>>()?;
+                let args = self.list(args, span);
+                let tag = self.atom("application", span);
+                let data = Expr::Tuple(vec![tag, callee, args], span);
+                Some(self.tree("application", data, span, span))
+            }
+            Expr::BinOp(op, left, right, operation) => {
+                let left = self.expression(left)?;
+                let right = self.expression(right)?;
+                let operator = self.atom(operator_name(*op), span);
+                let operator = self.tree("operator", operator, span, operation.anchor);
+                let tag = self.atom("infix_expr", span);
+                let data = Expr::Tuple(vec![tag, operator, left, right], span);
+                Some(self.tree("infix_expr", data, span, operation.anchor))
+            }
+            Expr::Match(pattern, value, _) => {
+                let pattern = self.pattern(pattern)?;
+                let value = self.expression(value)?;
+                let tag = self.atom("match_expr", span);
+                let data = Expr::Tuple(vec![tag, pattern, value], span);
+                Some(self.tree("match_expr", data, span, span))
+            }
+            Expr::Binary(segments, _) => {
+                let mut fields = Vec::new();
+                for segment in segments {
+                    if segment.size.is_some() || segment.type_spec.explicit {
+                        return None;
+                    }
+                    let value = self.expression(&segment.value)?;
+                    let tag = self.atom("binary_field", segment.span);
+                    let data = Expr::Tuple(vec![tag, value, Expr::Nil(span)], span);
+                    fields.push(self.tree(
+                        "binary_field",
+                        data,
+                        segment.span,
+                        segment.value.span(),
+                    ));
+                }
+                let fields = self.list(fields, span);
+                Some(self.tree("binary", fields, span, span))
             }
             _ => None,
         }
+    }
+}
+
+fn operator_name(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::IntDiv => "div",
+        BinOp::Rem => "rem",
+        BinOp::Eq => "==",
+        BinOp::ExactEq => "=:=",
+        BinOp::NotEq => "/=",
+        BinOp::ExactNotEq => "=/=",
+        BinOp::Lt => "<",
+        BinOp::Gt => ">",
+        BinOp::LtEq => "=<",
+        BinOp::GtEq => ">=",
+        BinOp::And => "and",
+        BinOp::Or => "or",
+        BinOp::Xor => "xor",
+        BinOp::Andalso => "andalso",
+        BinOp::Orelse => "orelse",
+        BinOp::Band => "band",
+        BinOp::Bor => "bor",
+        BinOp::Bxor => "bxor",
+        BinOp::Bsl => "bsl",
+        BinOp::Bsr => "bsr",
+        BinOp::ListAppend => "++",
+        BinOp::ListSubtract => "--",
     }
 }

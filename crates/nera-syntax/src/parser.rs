@@ -390,7 +390,7 @@ impl<'src> Parser<'src> {
         let (source, tokens, expansions) = (self.source, &self.tokens, self.expansions.as_deref());
         let written = |name: Span| written_call(source, expansions, tokens, name);
         let location = |span| transform_location(source, &self.segments, expansions, span);
-        crate::parse_transform::apply(module, &mut self.interner, &written, &location, is_auto_import, false);
+        crate::parse_transform::apply(module, &mut self.interner, &written, source, &location, is_auto_import, false);
     }
 
     /// Transform a native compilation unit containing PropEr's type server.
@@ -403,7 +403,7 @@ impl<'src> Parser<'src> {
         let (source, tokens, expansions) = (self.source, &self.tokens, self.expansions.as_deref());
         let written = |name| written_call(source, expansions, tokens, name);
         let location = |span| transform_location(source, &self.segments, expansions, span);
-        crate::parse_transform::apply(module, &mut self.interner, &written, &location, is_auto_import, true);
+        crate::parse_transform::apply(module, &mut self.interner, &written, source, &location, is_auto_import, true);
 
         let spelling = |span: Span| {
             let span = expansions.and_then(|m| m.spelling(span)).unwrap_or(span);

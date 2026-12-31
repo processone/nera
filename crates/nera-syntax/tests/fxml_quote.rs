@@ -5,6 +5,14 @@ use nera_syntax::{ast::Expr, lexer::Lexer, parser::Parser, preproc::Preprocessor
 fn literal_form(expr: &Expr, parser: &Parser<'_>) -> String {
     match expr {
         Expr::Integer(value, _) => value.to_string(),
+        Expr::String(value, _) => format!(
+            "[{}]",
+            value
+                .chars()
+                .map(|ch| (ch as u32).to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
         Expr::Atom(id, _) => parser.resolve(*id).unwrap().to_string(),
         Expr::Nil(_) => "[]".into(),
         Expr::Cons(_, _, _) => {
@@ -130,4 +138,25 @@ fn fast_xml_antiquotation_matches_otp_29() {
     assert_eq!(parser.resolve(*name), Some("a"));
     assert!(matches!(&args[..], [Expr::Variable(id, _)] if parser.resolve(*id) == Some("Name")));
     assert_eq!(literal_form(&items[2], &parser), "{atom,{4,81},?@}");
+}
+
+#[test]
+fn fast_xml_calls_binaries_and_matches_match_otp_29() {
+    let source = concat!(
+        "-module(fxml_calls_probe).\n",
+        "-compile({parse_transform, fxml_gen_pt}).\n",
+        "-export([items/0]).\n",
+        "items() -> [ast__mark_(get_mod(Name, XMLNS)), ast__mark_(Mod:do_decode(Name, XMLNS, El, Opts)), ast__mark_(XMLNS == <<>>), ast__mark_(XMLNS = get_attr(<<\"xmlns\">>, Attrs, TopXMLNS))].\n",
+    );
+    let mut parser = Parser::new(source);
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    assert_eq!(literal_form(&module.functions[0].clauses[0].body[0], &parser), concat!(
+        "[{tree,application,{attr,{4,24},[],none},{application,{atom,{4,24},get_mod},[{var,{4,32},Name},{var,{4,38},XMLNS}]}},",
+        "{tree,application,{attr,{4,58},[],none},{application,{tree,module_qualifier,{attr,{4,61},[],none},{module_qualifier,{var,{4,58},Mod},{atom,{4,62},do_decode}}},[{var,{4,72},Name},{var,{4,78},XMLNS},{var,{4,85},El},{var,{4,89},Opts}]}},",
+        "{tree,infix_expr,{attr,{4,114},[],none},{infix_expr,{tree,operator,{attr,{4,114},[],none},==},{var,{4,108},XMLNS},{tree,binary,{attr,{4,117},[],none},[]}}},",
+        "{tree,match_expr,{attr,{4,135},[],none},{match_expr,{var,{4,135},XMLNS},{tree,application,{attr,{4,143},[],none},{application,{atom,{4,143},get_attr},[{tree,binary,{attr,{4,152},[],none},[{tree,binary_field,{attr,{4,154},[],none},{binary_field,{string,{4,154},[120,109,108,110,115]},[]}}]},{var,{4,165},Attrs},{var,{4,172},TopXMLNS}]}}}}]"
+    ));
 }
