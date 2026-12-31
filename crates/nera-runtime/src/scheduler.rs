@@ -1339,8 +1339,21 @@ fn publish_io_wait(
     // their in-flight flags cannot strand or spin the reactor. Ordinary mail
     // does not interrupt an I/O wait, but pending exits need classification.
     proc.drain_inbox();
+    #[cfg(mio_supported)]
+    let passive_receive = proc.otp.parked_recv.is_some();
     drop(proc);
-    if entry.has_exit_signals.load(Ordering::Acquire) && entry.try_wake_io() {
+    // A readiness signal for a parked passive receive that landed before
+    // IO_WAIT was published failed its CAS; the transition's Release store
+    // needs a SeqCst fence before the flag load (the reactor stores the flag,
+    // then CASes, both SeqCst). Other I/O waits get no such signal.
+    #[cfg(mio_supported)]
+    let signalled = passive_receive && {
+        std::sync::atomic::fence(Ordering::SeqCst);
+        entry.io_ready.load(Ordering::SeqCst) != 0
+    };
+    #[cfg(not(mio_supported))]
+    let signalled = false;
+    if (signalled || entry.has_exit_signals.load(Ordering::Acquire)) && entry.try_wake_io() {
         runnable_count.fetch_add(1, Ordering::AcqRel);
         return true;
     }
@@ -1648,6 +1661,34 @@ fn worker_loop(
                 continue;
             }
         } // has_exit_signals
+
+        // A parked passive receive. With the flag set, this worker does the
+        // read, or gives the answer a call waiting for the socket was left
+        // with; with it clear (a trapped exit signal woke it, say) or nothing
+        // to read, the process waits again.
+        #[cfg(mio_supported)]
+        if proc.otp.parked_recv.is_some() && proc.wait_reason() == Some(WaitReason::IoWait) {
+            let flag = proc_entry.io_ready.swap(0, Ordering::SeqCst);
+            let pid = proc.id;
+            let result = crate::socket::passive_read::pick_up(&proc_entry, &mut proc.otp, pid, flag);
+            match result {
+                Some(result) => {
+                    let term = crate::io_pool::io_result_to_term(&mut proc.heap, result);
+                    proc.context.result = term.0;
+                    proc.transition_to(ProcessState::Ready);
+                    // Fall through to run.
+                }
+                None => {
+                    if publish_io_wait(proc, &proc_entry, &runnable_count) {
+                        local.push(proc_entry);
+                        continue;
+                    }
+                    drop(proc_entry);
+                    idle_spins += 1;
+                    continue;
+                }
+            }
+        }
 
         if proc.status() == ProcessStatus::Waiting {
             // Safety net: drain_inbox may have delivered messages that arrived
@@ -2530,6 +2571,72 @@ mod tests {
             assert_eq!(unsafe { crate::process::process_exit_signals(&mut guard) },
                 Some(ErlTerm::atom(ATOM_KILLED)));
         }
+    }
+
+    /// Park a passive receive on `entry` over a fresh loopback socket. The
+    /// returned peer keeps the connection open.
+    #[cfg(mio_supported)]
+    fn park_receive_on(entry: &ProcessEntry) -> std::net::TcpStream {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let socket = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        let mut proc = entry.lock_for_runtime();
+        let pid = proc.id;
+        crate::socket::passive_read::hold(&mut proc.otp, socket, crate::socket::passive_read::Receive::new(
+            pid, crate::socket::tcp::ReceiveKind::Available, Vec::new(), None,
+        ));
+        peer
+    }
+
+    /// A readiness signal that lands before IO_WAIT is published fails its
+    /// CAS; the worker sees the flag after publishing and queues the process
+    /// itself, exactly once.
+    #[cfg(mio_supported)]
+    #[test]
+    fn readiness_before_the_wait_is_published_makes_the_worker_wake_itself() {
+        if crate::socket::isolate_socket_test(
+            "scheduler::tests::readiness_before_the_wait_is_published_makes_the_worker_wake_itself") { return; }
+        let scheduler = Scheduler::new(1);
+        let (_pid, entry) = running_process(&scheduler);
+        let _peer = park_receive_on(&entry);
+        entry.io_ready.store(crate::socket::passive_read::READY, Ordering::SeqCst);
+        assert!(!entry.try_wake_io_seqcst(), "a running process cannot leave IO_WAIT");
+        let guard = entry.lock_for_runtime();
+        assert!(publish_io_wait(guard, &entry, &scheduler.runnable_count));
+        assert_eq!(entry.published_status(), ASTATUS_READY);
+        assert_eq!(scheduler.runnable_count.load(Ordering::Acquire), 1);
+        assert!(!entry.try_wake_io_seqcst(), "only one wake leaves IO_WAIT");
+    }
+
+    /// An I/O wait with no parked passive receive (an accept, a send, UDP or
+    /// pool I/O) gets no readiness signal and does not read the flag.
+    #[cfg(mio_supported)]
+    #[test]
+    fn an_io_wait_without_a_parked_receive_ignores_the_flag() {
+        let scheduler = Scheduler::new(1);
+        let (_pid, entry) = running_process(&scheduler);
+        entry.io_ready.store(crate::socket::passive_read::READY, Ordering::SeqCst);
+        let guard = entry.lock_for_runtime();
+        assert!(!publish_io_wait(guard, &entry, &scheduler.runnable_count));
+        assert_eq!(entry.published_status(), ASTATUS_IO_WAIT);
+    }
+
+    /// With the flag clear the wait is published, and a later signal still
+    /// wakes it.
+    #[cfg(mio_supported)]
+    #[test]
+    fn a_wait_published_without_the_flag_is_woken_by_a_later_signal() {
+        if crate::socket::isolate_socket_test(
+            "scheduler::tests::a_wait_published_without_the_flag_is_woken_by_a_later_signal") { return; }
+        let scheduler = Scheduler::new(1);
+        let (_pid, entry) = running_process(&scheduler);
+        let _peer = park_receive_on(&entry);
+        let guard = entry.lock_for_runtime();
+        assert!(!publish_io_wait(guard, &entry, &scheduler.runnable_count));
+        assert_eq!(entry.published_status(), ASTATUS_IO_WAIT);
+        entry.io_ready.store(crate::socket::passive_read::READY, Ordering::SeqCst);
+        assert!(entry.try_wake_io_seqcst());
+        assert_eq!(entry.published_status(), ASTATUS_READY);
     }
 
     #[test]
@@ -4215,6 +4322,161 @@ mod tests {
         });
     }
 
+    // What the process found as its I/O result when it ran: the bytes of an
+    // `{ok, Binary}`, and the worker it ran on.
+    #[cfg(mio_supported)]
+    static SIGNALLED_RECEIVE: std::sync::Mutex<Option<(Vec<u8>, u8)>> = std::sync::Mutex::new(None);
+
+    #[cfg(mio_supported)]
+    unsafe extern "C" fn record_received(ctx: *mut crate::process::ProcessContext, _: *const u64, _: u32) {
+        let result = ErlTerm((*ctx).result);
+        let heap = &*(*ctx).heap_ptr;
+        let bytes = if result.is_tuple() {
+            let ptr = result.as_boxed_ptr().expect("a tuple is boxed");
+            let ok = crate::term::BoxedHeader(*ptr).arity() == 2
+                && ErlTerm(*ptr.add(1)) == ErlTerm::atom(crate::atom_table::ATOM_OK);
+            ok.then(|| ErlTerm(*ptr.add(2)).borrow(heap).binary_bytes().map(<[u8]>::to_vec)).flatten()
+        } else {
+            None
+        };
+        let worker = CURRENT_WORKER.with(|c| c.get());
+        *SIGNALLED_RECEIVE.lock().unwrap() = Some((bytes.unwrap_or_default(), worker));
+        WAKE_RUN_NS.fetch_max(wake_now_ns(), Ordering::SeqCst);
+    }
+
+    // Goal: a passive receive the reactor only signals is read by the worker
+    // the signal wakes, which then runs the process with the bytes as its
+    // result. Worker 1 parks until a wake claims it and worker 0 never runs, so
+    // only the pass's wake can run the process, and only worker 1 can read.
+    #[test]
+    #[cfg(mio_supported)]
+    fn signalled_passive_receive_is_read_by_the_worker_it_wakes() {
+        if crate::socket::isolate_socket_test(
+            "scheduler::tests::signalled_passive_receive_is_read_by_the_worker_it_wakes") { return; }
+        let _turn = WAKE_TESTS.lock().unwrap();
+        let workers = TestWorkers::start_sleeping(2, &[1], &[0], Arc::new(|_, _, _| true), None);
+        set_global_scheduler(Arc::new(workers.handle()));
+        workers.wait_in_park(&[1]);
+        let (pid, entry) = new_entry(&workers.scheduler, record_received);
+        entry.lock_for_runtime().transition(ProcessState::Waiting(WaitReason::IoWait));
+        // The run stamp counts from this first reading, so it is never zero.
+        let _ = wake_now_ns();
+        crate::reactor::run_pass_signalling_receive(pid, &entry, || {}, || {
+            wait_for("the signalled receive never ran", || WAKE_RUN_NS.load(Ordering::SeqCst) != 0);
+        });
+        assert_eq!(SIGNALLED_RECEIVE.lock().unwrap().take(), Some((b"ping".to_vec(), 1)));
+    }
+
+    // Whether the process found `{error, timeout}` as its I/O result when it ran.
+    #[cfg(mio_supported)]
+    static EXPIRED_RECEIVE: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+
+    #[cfg(mio_supported)]
+    unsafe extern "C" fn record_timeout(ctx: *mut crate::process::ProcessContext, _: *const u64, _: u32) {
+        let result = ErlTerm((*ctx).result);
+        let timeout = result.is_tuple() && {
+            let ptr = result.as_boxed_ptr().expect("a tuple is boxed");
+            crate::term::BoxedHeader(*ptr).arity() == 2
+                && ErlTerm(*ptr.add(1)) == ErlTerm::atom(crate::atom_table::ATOM_ERROR)
+                && ErlTerm(*ptr.add(2)) == ErlTerm::atom(crate::atom_table::global_atom_table().intern("timeout"))
+        };
+        *EXPIRED_RECEIVE.lock().unwrap() = Some(timeout);
+        WAKE_RUN_NS.fetch_max(wake_now_ns(), Ordering::SeqCst);
+    }
+
+    // Goal: a due passive receive with nothing waiting is answered by the
+    // reactor's expiry: its process wakes and runs with `{error, timeout}`,
+    // and the prefix is back on the socket. The worker parks until a wake
+    // claims it, so only the expiry's answer can run the process.
+    #[test]
+    #[cfg(mio_supported)]
+    fn a_due_receive_with_nothing_waiting_times_out_with_its_prefix_back() {
+        if crate::socket::isolate_socket_test(
+            "scheduler::tests::a_due_receive_with_nothing_waiting_times_out_with_its_prefix_back") { return; }
+        let _turn = WAKE_TESTS.lock().unwrap();
+        let workers = TestWorkers::start(1, &[0], &[]);
+        set_global_scheduler(Arc::new(workers.handle()));
+        workers.wait_in_park(&[0]);
+        let (pid, entry) = new_entry(&workers.scheduler, record_timeout);
+        entry.lock_for_runtime().transition(ProcessState::Waiting(WaitReason::IoWait));
+        let _ = wake_now_ns();
+        crate::reactor::run_pass_expiring_receive(pid, &entry, || {
+            wait_for("the expired receive never ran", || WAKE_RUN_NS.load(Ordering::SeqCst) != 0);
+        });
+        assert_eq!(EXPIRED_RECEIVE.lock().unwrap().take(), Some(true));
+    }
+
+    // Goal: a trapped exit signal that wakes a parked passive receive leaves
+    // it waiting with no result, and the reactor's later readiness signal
+    // still completes it with the bytes.
+    #[test]
+    #[cfg(mio_supported)]
+    fn a_trapped_exit_leaves_a_parked_receive_waiting_for_readiness() {
+        if crate::socket::isolate_socket_test(
+            "scheduler::tests::a_trapped_exit_leaves_a_parked_receive_waiting_for_readiness") { return; }
+        let _turn = WAKE_TESTS.lock().unwrap();
+        let workers = TestWorkers::start(1, &[0], &[]);
+        set_global_scheduler(Arc::new(workers.handle()));
+        workers.wait_in_park(&[0]);
+        let (pid, entry) = new_entry(&workers.scheduler, record_received);
+        {
+            let mut proc = entry.lock_for_runtime();
+            proc.otp.trap_exit = true;
+            proc.transition(ProcessState::Waiting(WaitReason::IoWait));
+        }
+        let _ = wake_now_ns();
+        crate::reactor::run_pass_signalling_receive(pid, &entry, || {
+            // SAFETY: a null context sends the signal from outside any process.
+            unsafe {
+                crate::ffi::process::nera_rt_exit_2(
+                    std::ptr::null_mut(), ErlTerm::pid(pid).0, ErlTerm::atom(crate::atom_table::ATOM_NORMAL).0);
+            }
+            wait_for("the trapped exit never reached the mailbox", || {
+                entry.published_status() == ASTATUS_IO_WAIT && entry.lock_for_runtime().mailbox.len() == 1
+            });
+            let proc = entry.lock_for_runtime();
+            assert!(proc.otp.parked_recv.is_some(), "the receive still waits");
+            assert_eq!(proc.wait_reason(), Some(WaitReason::IoWait));
+            assert!(SIGNALLED_RECEIVE.lock().unwrap().is_none(), "the exit signal must not run the receive");
+        }, || {
+            wait_for("the signalled receive never ran", || WAKE_RUN_NS.load(Ordering::SeqCst) != 0);
+        });
+        assert_eq!(SIGNALLED_RECEIVE.lock().unwrap().take(), Some((b"ping".to_vec(), 0)));
+    }
+
+    // Goal: each signal counts as a finished receive, so a long run of them
+    // reaches the in-pass wake flush as reactor reads do.
+    #[test]
+    #[cfg(mio_supported)]
+    fn a_readiness_signal_counts_toward_the_in_pass_wake_flush() {
+        if crate::socket::isolate_socket_test(
+            "scheduler::tests::a_readiness_signal_counts_toward_the_in_pass_wake_flush") { return; }
+        let scheduler = Scheduler::new(1);
+        set_global_scheduler(Arc::new(monitor_test_handle(&scheduler, crate::reactor::detached_reactor())));
+        let (pid, entry) = new_entry(&scheduler, stamp_run);
+        crate::reactor::signal_counts_toward_the_wake_flush(pid, &entry);
+    }
+
+    // Goal: an answer the reactor gives a parked receive, a close say, also
+    // empties the socket's receive slot, so no later receive or count waits
+    // for it.
+    #[test]
+    #[cfg(mio_supported)]
+    fn a_reactor_answer_empties_the_receive_slot() {
+        if crate::socket::isolate_socket_test(
+            "scheduler::tests::a_reactor_answer_empties_the_receive_slot") { return; }
+        let scheduler = Scheduler::new(1);
+        set_global_scheduler(Arc::new(monitor_test_handle(&scheduler, crate::reactor::detached_reactor())));
+        let (pid, entry) = new_entry(&scheduler, stamp_run);
+        entry.lock_for_runtime().transition(ProcessState::Waiting(WaitReason::IoWait));
+        let _peer = park_receive_on(&entry);
+        let socket = entry.lock_for_runtime().otp.parked_recv.clone().expect("parked receive").entry;
+        assert!(socket.opts.lock().receive.is_some());
+        assert!(crate::io_pool::complete_io(pid, crate::process::IoResult::Closed));
+        assert!(socket.opts.lock().receive.is_none(), "the answer ended the receive in the slot");
+        assert!(entry.lock_for_runtime().otp.parked_recv.is_none());
+    }
+
     // Goal: a completion from the I/O pool or UDP path wakes a sleeper at once,
     // with no reactor flush.
     #[test]
@@ -4232,6 +4494,223 @@ mod tests {
         wait_for("the pool completion never ran", || WAKE_RUN_NS.load(Ordering::SeqCst) != 0);
         let delay = Duration::from_nanos(WAKE_RUN_NS.load(Ordering::SeqCst) - start);
         assert!(delay < LONG_PARK / 2, "pool completion ran {delay:?} after it finished");
+    }
+
+    // The socket the competing receives below use, the processes that have
+    // made their call, and each one's answer.
+    #[cfg(mio_supported)]
+    static CONTENDED_SOCKET: AtomicU64 = AtomicU64::new(0);
+    #[cfg(mio_supported)]
+    static CONTENDED_CALLED: std::sync::Mutex<Vec<ProcessId>> = std::sync::Mutex::new(Vec::new());
+    #[cfg(mio_supported)]
+    static CONTENDED_ANSWERS: std::sync::Mutex<Vec<(ProcessId, String)>> = std::sync::Mutex::new(Vec::new());
+
+    /// `gen_tcp:recv(Socket, 0, Timeout)`, `Timeout` its one argument. A
+    /// process suspended by its call runs this again when it is answered, as
+    /// an entry with no continuation does, and finds its answer in the result.
+    #[cfg(mio_supported)]
+    unsafe extern "C" fn contended_receive(ctx: *mut crate::process::ProcessContext, args: *const u64, _: u32) {
+        let pid = (*ctx).pid;
+        let called = {
+            let mut called = CONTENDED_CALLED.lock().unwrap();
+            let before = called.contains(&pid);
+            called.push(pid);
+            before
+        };
+        let result = if called {
+            ErlTerm((*ctx).result)
+        } else {
+            let result = ErlTerm(crate::ffi::nera_rt_gen_tcp_recv_3(
+                ctx, CONTENDED_SOCKET.load(Ordering::SeqCst), ErlTerm::small_int(0).0, *args));
+            if (*ctx).status == STATUS_IO_WAIT {
+                return;
+            }
+            result
+        };
+        let heap = &*(*ctx).heap_ptr;
+        let ptr = result.as_boxed_ptr().expect("a tuple answer");
+        let (tag, value) = (ErlTerm(*ptr.add(1)), ErlTerm(*ptr.add(2)));
+        let answer = if tag == ErlTerm::atom(crate::atom_table::ATOM_OK) {
+            String::from_utf8_lossy(value.borrow(heap).binary_bytes().expect("a binary")).into_owned()
+        } else {
+            crate::atom_table::global_atom_table().resolve(value.as_atom_id().expect("a reason")).unwrap()
+        };
+        CONTENDED_ANSWERS.lock().unwrap().push((pid, answer));
+    }
+
+    #[cfg(mio_supported)]
+    fn contended_answer(pid: ProcessId) -> Option<String> {
+        CONTENDED_ANSWERS.lock().unwrap().iter().find(|(of, _)| *of == pid).map(|(_, answer)| answer.clone())
+    }
+
+    /// `contended_receive` with its thread's receive clock an hour ahead, so
+    /// any finite deadline has passed when the call meets the slot.
+    #[cfg(mio_supported)]
+    unsafe extern "C" fn late_receive(ctx: *mut crate::process::ProcessContext, args: *const u64, arity: u32) {
+        crate::socket::passive_read::set_clock(Some(Instant::now() + Duration::from_secs(3600)));
+        contended_receive(ctx, args, arity);
+        crate::socket::passive_read::set_clock(None);
+    }
+
+    /// Start a process that calls `gen_tcp:recv` with `timeout`, and wake the
+    /// worker for it.
+    #[cfg(mio_supported)]
+    fn start_receive(workers: &TestWorkers, timeout: ErlTerm) -> (ProcessId, Arc<ProcessEntry>) {
+        start_receive_as(workers, contended_receive, timeout)
+    }
+
+    #[cfg(mio_supported)]
+    fn start_receive_as(
+        workers: &TestWorkers,
+        call: crate::process::ErlFn,
+        timeout: ErlTerm,
+    ) -> (ProcessId, Arc<ProcessEntry>) {
+        let scheduler = &workers.scheduler;
+        let pid = scheduler.next_pid();
+        let entry = Arc::new(ProcessEntry::new(Process::with_entry(pid, call, vec![timeout])));
+        scheduler.process_table.insert(pid, entry.clone());
+        scheduler.alive_count.fetch_add(1, Ordering::AcqRel);
+        scheduler.runnable_count.fetch_add(1, Ordering::AcqRel);
+        scheduler.injector.push(entry.clone());
+        wake_parked(&workers.parked, &workers.threads, 1);
+        (pid, entry)
+    }
+
+    // Goal: a receive that finds another one reading does not hold its
+    // worker. With one worker and the socket's slot deliberately held, a
+    // receive waiting for it is suspended and an unrelated process runs; a
+    // zero timeout, and a finite one whose deadline has passed, answer
+    // `{error, timeout}` at their call, leaving the waiting receive in its
+    // place; a newer finite receive
+    // takes the waiting one's place, which answers `{error, eintr}`, and
+    // answers `{error, timeout}` at its deadline while the slot is still
+    // held. The bytes that come after are the next receive's.
+    #[test]
+    #[cfg(mio_supported)]
+    fn a_receive_waiting_for_the_slot_leaves_its_worker_to_other_processes() {
+        if crate::socket::isolate_socket_test(
+            "scheduler::tests::a_receive_waiting_for_the_slot_leaves_its_worker_to_other_processes") { return; }
+        use std::io::Write;
+        let _turn = WAKE_TESTS.lock().unwrap();
+        let (reactor, reactor_thread) = crate::reactor::spawn_reactor();
+        let workers = TestWorkers::start(1, &[0], &[]);
+        set_global_scheduler(Arc::new(workers.handle()));
+        workers.wait_in_park(&[0]);
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let socket = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        CONTENDED_SOCKET.store(socket.to_term().0, Ordering::SeqCst);
+        let Some(crate::socket::passive_read::Turn::Read(held)) =
+            crate::socket::passive_read::claim(socket, ProcessId::new(0x7777), None) else { panic!("a free slot") };
+        let infinity = ErlTerm::atom(crate::atom_table::global_atom_table().intern("infinity"));
+
+        let (waiting, waiting_entry) = start_receive(&workers, infinity);
+        wait_for("the waiting receive was not suspended", || {
+            waiting_entry.published_status() == ASTATUS_IO_WAIT
+        });
+        // The run stamp counts from this first reading, so it is never zero.
+        let _ = wake_now_ns();
+        queue_process(&workers.scheduler, stamp_run);
+        wake_parked(&workers.parked, &workers.threads, 1);
+        wait_for("an unrelated process did not run while the receive waited",
+            || WAKE_RUN_NS.load(Ordering::SeqCst) != 0);
+        let (poll, _) = start_receive(&workers, ErlTerm::small_int(0));
+        wait_for("the zero timeout was not answered", || contended_answer(poll).is_some());
+        assert_eq!(contended_answer(poll).as_deref(), Some("timeout"));
+        assert_eq!(contended_answer(waiting), None, "the first receive still waits");
+
+        let (late, _) = start_receive_as(&workers, late_receive, ErlTerm::small_int(20));
+        wait_for("the call past its deadline was not answered", || contended_answer(late).is_some());
+        assert_eq!(contended_answer(late).as_deref(), Some("timeout"));
+        assert_eq!(CONTENDED_CALLED.lock().unwrap().iter().filter(|&&pid| pid == late).count(), 1,
+            "answered at its call, without suspending");
+        let socket_entry = crate::socket::get_entry(socket).unwrap();
+        assert!(matches!(&socket_entry.opts.lock().receive,
+            Some(crate::socket::passive_read::Slot::Reading { next: Some(next), .. }) if next.pid() == waiting),
+            "the first receive keeps its place");
+        assert_eq!(waiting_entry.published_status(), ASTATUS_IO_WAIT);
+
+        let (finite, _) = start_receive(&workers, ErlTerm::small_int(20));
+        wait_for("the replaced receive was not answered", || contended_answer(waiting).is_some());
+        assert_eq!(contended_answer(waiting).as_deref(), Some("eintr"));
+        wait_for("the finite receive was not answered at its deadline while the slot stayed held",
+            || contended_answer(finite).is_some());
+        assert_eq!(contended_answer(finite).as_deref(), Some("timeout"));
+        peer.write_all(b"late").unwrap();
+        drop(held);
+
+        let (next, _) = start_receive(&workers, infinity);
+        wait_for("the next receive was not answered", || contended_answer(next).is_some());
+        assert_eq!(contended_answer(next).as_deref(), Some("late"));
+        reactor.shutdown();
+        reactor_thread.join().unwrap();
+    }
+
+    #[cfg(mio_supported)]
+    static BUSY_RUNNING: AtomicBool = AtomicBool::new(false);
+    #[cfg(mio_supported)]
+    static BUSY_RELEASED: AtomicBool = AtomicBool::new(false);
+
+    /// Holds its worker until the test releases it.
+    #[cfg(mio_supported)]
+    unsafe extern "C" fn hold_worker(_: *mut crate::process::ProcessContext, _: *const u64, _: u32) {
+        BUSY_RUNNING.store(true, Ordering::SeqCst);
+        let deadline = Instant::now() + WAKE_DEADLINE;
+        while !BUSY_RELEASED.load(Ordering::SeqCst) && Instant::now() < deadline {
+            thread::yield_now();
+        }
+    }
+
+    // Goal: the handoff of the slot is not readiness. A finite receive that
+    // waited for the slot gets it before its deadline with nothing to read,
+    // and parks there without a wake; its one worker is busy until well after
+    // that deadline. The reactor answers it `{error, timeout}` at its
+    // deadline, before the peer sends bytes, which are the next receive's.
+    #[test]
+    #[cfg(mio_supported)]
+    fn a_receive_handed_an_empty_slot_answers_at_its_deadline_however_late_it_runs() {
+        if crate::socket::isolate_socket_test(
+            "scheduler::tests::a_receive_handed_an_empty_slot_answers_at_its_deadline_however_late_it_runs") { return; }
+        use std::io::Write;
+        let _turn = WAKE_TESTS.lock().unwrap();
+        let (reactor, reactor_thread) = crate::reactor::spawn_reactor();
+        let workers = TestWorkers::start(1, &[0], &[]);
+        set_global_scheduler(Arc::new(workers.handle()));
+        workers.wait_in_park(&[0]);
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let socket = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        CONTENDED_SOCKET.store(socket.to_term().0, Ordering::SeqCst);
+        let Some(crate::socket::passive_read::Turn::Read(held)) =
+            crate::socket::passive_read::claim(socket, ProcessId::new(0x7777), None) else { panic!("a free slot") };
+
+        let (finite, finite_entry) = start_receive(&workers, ErlTerm::small_int(300));
+        wait_for("the finite receive was not suspended", || finite_entry.published_status() == ASTATUS_IO_WAIT);
+        queue_process(&workers.scheduler, hold_worker);
+        wake_parked(&workers.parked, &workers.threads, 1);
+        wait_for("the worker was not taken", || BUSY_RUNNING.load(Ordering::SeqCst));
+        drop(held);
+        let socket_entry = crate::socket::get_entry(socket).unwrap();
+        assert!(matches!(&socket_entry.opts.lock().receive,
+            Some(crate::socket::passive_read::Slot::Parked(receive)) if receive.pid == finite),
+            "the receive took the turn before its deadline");
+        assert_eq!(finite_entry.published_status(), ASTATUS_IO_WAIT, "the handoff did not wake it");
+        wait_for("the deadline did not answer the receive while its worker was busy", || {
+            socket_entry.opts.lock().receive.is_none() && finite_entry.published_status() == ASTATUS_READY
+        });
+        peer.write_all(b"late").unwrap();
+        thread::sleep(Duration::from_millis(20));
+        assert_eq!(contended_answer(finite), None, "the worker is still busy");
+        BUSY_RELEASED.store(true, Ordering::SeqCst);
+        wait_for("the finite receive was not answered", || contended_answer(finite).is_some());
+        assert_eq!(contended_answer(finite).as_deref(), Some("timeout"));
+
+        let infinity = ErlTerm::atom(crate::atom_table::global_atom_table().intern("infinity"));
+        let (next, _) = start_receive(&workers, infinity);
+        wait_for("the next receive was not answered", || contended_answer(next).is_some());
+        assert_eq!(contended_answer(next).as_deref(), Some("late"));
+        reactor.shutdown();
+        reactor_thread.join().unwrap();
     }
 
     // Goal: one wake for two queued processes must reach both. The first

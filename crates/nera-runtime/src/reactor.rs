@@ -2,7 +2,9 @@
 //!
 //! Replaces the blocking I/O thread pool for TCP operations. A single
 //! reactor thread runs `mio::Poll`, dispatching readiness events to perform
-//! non-blocking I/O and wake suspended Erlang processes.
+//! non-blocking I/O and wake suspended Erlang processes. It accepts and sends
+//! for a parked process itself; a parked passive receive it only signals, and
+//! the worker it wakes reads (`socket::passive_read`).
 //!
 //! Live sockets are owned by the global registry (`socket.rs`). A removed
 //! socket stays alive until it is deregistered. Poll uses `SourceFd` to register
@@ -98,6 +100,18 @@ pub enum PendingOp {
         buf: Vec<u8>,
         deadline: Option<Instant>,
     },
+    /// A passive receive waiting for readiness only. The reactor signals and
+    /// queues the process; the resuming worker reads. The receive waits in
+    /// the socket's slot; see `socket::passive_read`.
+    RecvNotify {
+        pid: ProcessId,
+        stream_handle: crate::socket::SocketHandle,
+        deadline: Option<Instant>,
+        process: Arc<crate::process::ProcessEntry>,
+        /// The socket whose slot holds the receive, also after a close
+        /// removes its handle.
+        entry: Arc<crate::socket::SocketEntry>,
+    },
     /// Waiting to write remaining bytes.
     Send {
         pid: ProcessId,
@@ -111,7 +125,7 @@ pub enum PendingOp {
 impl PendingOp {
     fn deadline(&self) -> Option<Instant> {
         match self {
-            Self::Recv { deadline, .. } | Self::Send { deadline, .. } => *deadline,
+            Self::Recv { deadline, .. } | Self::Send { deadline, .. } | Self::RecvNotify { deadline, .. } => *deadline,
             Self::Accept { .. } => None,
         }
     }
@@ -121,6 +135,7 @@ impl PendingOp {
         match self {
             PendingOp::Accept { pid, .. } => *pid,
             PendingOp::Recv { pid, .. } => *pid,
+            PendingOp::RecvNotify { pid, .. } => *pid,
             PendingOp::Send { pid, .. } => *pid,
         }
     }
@@ -130,6 +145,7 @@ impl PendingOp {
         match self {
             PendingOp::Accept { listener_handle, .. } => *listener_handle,
             PendingOp::Recv { stream_handle, .. } => *stream_handle,
+            PendingOp::RecvNotify { stream_handle, .. } => *stream_handle,
             PendingOp::Send { stream_handle, .. } => *stream_handle,
         }
     }
@@ -138,7 +154,7 @@ impl PendingOp {
     fn interest(&self) -> Interest {
         match self {
             PendingOp::Accept { .. } => Interest::READABLE,
-            PendingOp::Recv { .. } => Interest::READABLE,
+            PendingOp::Recv { .. } | PendingOp::RecvNotify { .. } => Interest::READABLE,
             PendingOp::Send { .. } => Interest::WRITABLE,
         }
     }
@@ -182,6 +198,25 @@ pub enum ReactorCommand {
     /// to ensure reliable re-arm on the reactor's own poll.
     RearmActive {
         stream_handle: crate::socket::SocketHandle,
+    },
+    /// A worker-side passive receive on a counted socket ended; give the
+    /// count back the read registration the receive took over.
+    ResumeActive {
+        handle: crate::socket::SocketHandle,
+    },
+    /// A newer receive took the socket's slot from `pid`'s parked receive:
+    /// end its readiness wait and wake it, and its worker answers it.
+    Interrupt {
+        handle: crate::socket::SocketHandle,
+        pid: ProcessId,
+    },
+    /// The call waiting, suspended, for the socket's slot while another
+    /// receive reads changed: `deadline` is the new call's, or `None` when no
+    /// call with a deadline waits. At it, a call still waiting answers the
+    /// timeout. The socket is not kept open for it.
+    TurnDeadline {
+        handle: crate::socket::SocketHandle,
+        deadline: Option<(Instant, std::sync::Weak<crate::socket::SocketEntry>)>,
     },
 }
 
@@ -244,8 +279,11 @@ impl ReactorHandle {
     /// back-to-back wakes via the `wake_pending` flag so that N commands
     /// pushed between reactor drains cost at most one `waker.wake()` syscall.
     pub fn send_command(&self, cmd: ReactorCommand) {
+        // A queued `ResumeActive` may carry a socket's only read registration;
+        // the runtime must not see no I/O and stop before it is handled.
         let registration = if matches!(&cmd,
-            ReactorCommand::Register { .. } | ReactorCommand::RegisterActive { .. }) {
+            ReactorCommand::Register { .. } | ReactorCommand::RegisterActive { .. }
+                | ReactorCommand::ResumeActive { .. }) {
             self.pending_registrations.fetch_add(1, Ordering::AcqRel);
             Some(PendingRegistration(Arc::clone(&self.pending_registrations)))
         } else {
@@ -323,6 +361,42 @@ struct IoReactor {
     /// Processes this loop pass queued on the injector and has not yet woken
     /// workers for; see `flush_wakes`.
     pending_wakes: usize,
+
+    /// The deadline of the call waiting for each socket's slot.
+    turn_deadlines: TurnDeadlines,
+}
+
+/// One timer per socket, for the call waiting for its slot, as
+/// `ReactorCommand::TurnDeadline` reports it: a call that left the wait has
+/// none. Kept in deadline order for the poll bound and the expiry.
+#[derive(Default)]
+struct TurnDeadlines {
+    by_socket: HashMap<crate::socket::SocketHandle, Instant>,
+    due: std::collections::BTreeMap<(Instant, crate::socket::SocketHandle), std::sync::Weak<crate::socket::SocketEntry>>,
+}
+
+impl TurnDeadlines {
+    fn set(&mut self, handle: crate::socket::SocketHandle, deadline: Option<(Instant, std::sync::Weak<crate::socket::SocketEntry>)>) {
+        if let Some(old) = self.by_socket.remove(&handle) {
+            self.due.remove(&(old, handle));
+        }
+        if let Some((deadline, entry)) = deadline {
+            self.by_socket.insert(handle, deadline);
+            self.due.insert((deadline, handle), entry);
+        }
+    }
+
+    fn first(&self) -> Option<Instant> {
+        self.due.keys().next().map(|(deadline, _)| *deadline)
+    }
+
+    /// Remove the first timer due by `now`, and return its socket.
+    fn pop_due(&mut self, now: Instant) -> Option<std::sync::Weak<crate::socket::SocketEntry>> {
+        let first = self.due.first_entry().filter(|first| first.key().0 <= now)?;
+        let ((_, handle), entry) = first.remove_entry();
+        self.by_socket.remove(&handle);
+        Some(entry)
+    }
 }
 
 /// Commands handled, and processes completed, between two wake flushes inside
@@ -415,13 +489,11 @@ impl IoReactor {
                 return;
             }
 
-            self.expire_waits();
+            self.expire_waits(Instant::now());
             // Final flush of the pass, for what the last drain, events and
             // expiry queued; earlier flushes are listed on `flush_wakes`.
             self.flush_wakes();
-            let timeout = self.pending.values().filter_map(PendingOp::deadline)
-                .map(|deadline| deadline.saturating_duration_since(Instant::now()))
-                .fold(Duration::from_millis(100), Duration::min);
+            let timeout = self.poll_timeout(Instant::now());
 
             // About to block: publish wake_pending=false so the next worker
             // push triggers a fresh wake. Re-check the channel for racers
@@ -452,10 +524,18 @@ impl IoReactor {
         }
     }
 
-    /// A receive that expires keeps its prefix for the next read. A send that
-    /// expires stops writing; the peer may already have part of it.
-    fn expire_waits(&mut self) {
-        let now = Instant::now();
+    /// How long the poll may wait at `now`: until the first deadline.
+    fn poll_timeout(&self, now: Instant) -> Duration {
+        self.pending.values().filter_map(PendingOp::deadline)
+            .chain(self.turn_deadlines.first())
+            .map(|deadline| deadline.saturating_duration_since(now))
+            .fold(Duration::from_millis(100), Duration::min)
+    }
+
+    /// Answer the waits due by `now`. A receive that expires keeps its prefix
+    /// for the next read. A send that expires stops writing; the peer may
+    /// already have part of it.
+    fn expire_waits(&mut self, now: Instant) {
         let expired: Vec<Token> = self.pending.iter()
             .filter(|(_, op)| op.deadline().is_some_and(|deadline| deadline <= now))
             .map(|(token, _)| *token).collect();
@@ -466,12 +546,28 @@ impl IoReactor {
             let handle = op.socket_handle();
             let result = match op {
                 PendingOp::Recv { buf, .. } => crate::socket::tcp::timed_out(handle, &buf),
+                // The receive's slot decides: bytes already waiting are read
+                // as data at the deadline, else the answer is the timeout. A
+                // receive a newer one displaced is answered by its worker.
+                PendingOp::RecvNotify { process, entry, .. } => match crate::socket::passive_read::expire(handle, &entry, pid) {
+                    crate::socket::passive_read::Expiry::Ready | crate::socket::passive_read::Expiry::Gone => {
+                        self.signal_parked(handle, process);
+                        continue;
+                    }
+                    crate::socket::passive_read::Expiry::TimedOut => IoResult::Timeout,
+                },
                 PendingOp::Send { .. } => IoResult::Timeout,
                 PendingOp::Accept { .. } => unreachable!("accepts have no deadline"),
             };
             self.deregister_fd(handle);
             self.resume_active(handle);
             self.complete(pid, result);
+        }
+        while let Some(entry) = self.turn_deadlines.pop_due(now) {
+            let left = entry.upgrade().and_then(|entry| crate::socket::passive_read::expire_wait(&entry));
+            if left.is_some_and(crate::socket::passive_read::Left::wake) {
+                self.note_queued();
+            }
         }
     }
 
@@ -527,6 +623,19 @@ impl IoReactor {
                         }
                     }
                 }
+                ReactorCommand::ResumeActive { handle } => {
+                    // A newer parked operation keeps the registration; the
+                    // count then waits for it, as `handle_register_active` says.
+                    self.resume_active(handle);
+                }
+                ReactorCommand::Interrupt { handle, pid } => self.interrupt(handle, pid),
+                // A socket a close removed keeps no timer: its deregistration
+                // answers the call waiting, and the read ahead answers one that
+                // waits after it `{error, closed}` when its turn ends.
+                ReactorCommand::TurnDeadline { handle, deadline } => {
+                    let open = crate::socket::get_entry(handle).is_some();
+                    self.turn_deadlines.set(handle, deadline.filter(|_| open));
+                }
                 ReactorCommand::Shutdown => {
                     let c = reactor_counters();
                     if c.events > 0 || c.setopts_fastpath > 0 {
@@ -569,7 +678,7 @@ impl IoReactor {
         }
 
         let Some(fd) = crate::socket::get_raw_fd(handle) else {
-            self.complete(op.pid(), IoResult::Closed);
+            self.answer(op, IoResult::Closed);
             return;
         };
         let was_registered = self.handle_to_token.contains_key(&handle)
@@ -586,20 +695,46 @@ impl IoReactor {
                 handle,
                 IoResult::Err(io::Error::new(e.kind(), format!("reactor register: {}", e))),
             );
-            self.complete(op.pid(), result);
+            self.answer(op, result);
             return;
         }
 
         // Close removes the handle before the reactor deregisters the still-live descriptor.
         // If close won this race, keep the old waiter for that deregistration command.
         if was_registered && crate::socket::get_entry(handle).is_none() {
-            self.complete(op.pid(), IoResult::Closed);
+            self.answer(op, IoResult::Closed);
             return;
         }
+        let mut displaced_receive = false;
+        let mut woken = None;
+        let mut interrupted = None;
+        let mut prefix_back = false;
         if let Some(old_token) = self.handle_to_token.insert(handle, token) {
-            if old_token != token && self.pending.remove(&old_token).is_some() {
-                PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
-                self.accept_waiters.remove(handle);
+            if old_token != token {
+                if let Some(old) = self.pending.remove(&old_token) {
+                    PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
+                    self.accept_waiters.remove(handle);
+                    // The newer operation runs. A receive it replaced leaves
+                    // with its prefix back on the socket, as at its deadline,
+                    // and answers as interrupted; a replaced send's process
+                    // still waits.
+                    match old {
+                        // Replaced by a parked send, say, the receive still
+                        // holds the slot; one a newer receive displaced has
+                        // left it already.
+                        PendingOp::RecvNotify { pid, process, .. } => {
+                            crate::socket::passive_read::displace(handle, pid);
+                            displaced_receive = true;
+                            woken = Some(process);
+                        }
+                        PendingOp::Recv { pid, buf, .. } => {
+                            crate::socket::restore_recv_buffer(handle, &buf);
+                            prefix_back = !buf.is_empty();
+                            interrupted = Some(pid);
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
         if !counted_send {
@@ -609,9 +744,35 @@ impl IoReactor {
                 }
             }
         }
+        let notify = matches!(op, PendingOp::RecvNotify { .. });
         self.pending.insert(token, op);
         PENDING_COUNT.fetch_add(1, Ordering::Relaxed);
+        // A count the displaced receive held back now waits for this
+        // operation, or joins it when it is a send. It must see the operation
+        // parked, so this follows the insert.
+        if displaced_receive {
+            self.resume_active(handle);
+        }
+        // Its worker answers it; the descriptor's registration is this
+        // operation's now.
+        if let Some(process) = woken {
+            self.wake_parked(process);
+        }
+        // The answer also drops the process's hold on the socket, which a
+        // close then frees.
+        if let Some(pid) = interrupted {
+            self.complete(pid, IoResult::Interrupted);
+        }
 
+        // A readiness-only receive skips the eager read: an epoll or kqueue
+        // add reports a socket that is already readable. A prefix put back
+        // above waits in the socket's own buffer, which no add reports.
+        if notify {
+            if prefix_back {
+                self.handle_recv_notify(token);
+            }
+            return;
+        }
         // Eagerly attempt the I/O operation right after registration.
         // Data may have arrived between the worker's WouldBlock and this
         // registration, avoiding a full poll() round-trip.
@@ -628,6 +789,7 @@ impl IoReactor {
         match self.pending.get(&token) {
             Some(PendingOp::Accept { .. }) => self.handle_accept(token),
             Some(PendingOp::Recv { .. }) => self.handle_recv(token),
+            Some(PendingOp::RecvNotify { .. }) => self.handle_recv_notify(token),
             Some(PendingOp::Send { .. }) => self.handle_send(token),
             None => return false,
         }
@@ -636,12 +798,6 @@ impl IoReactor {
 
     fn deregister_handle(&mut self, handle: crate::socket::SocketHandle, entry: Arc<crate::socket::SocketEntry>) {
         let _ = self.poll.registry().deregister(&mut SourceFd(&entry.socket.raw_fd()));
-        let peer_reset = crate::socket::pending_peer_reset(&entry).map(|error| error.kind());
-        // Release the listener before waking any process that might rebind it.
-        drop(entry);
-
-        self.handle_to_token.remove(&handle);
-
         // Remove any pending ops for this handle.
         let to_remove: Vec<Token> = self
             .pending
@@ -649,10 +805,47 @@ impl IoReactor {
             .filter(|(_, op)| op.socket_handle() == handle)
             .map(|(tok, _)| *tok)
             .collect();
-        for tok in to_remove {
-            let op = self.pending.remove(&tok).expect("pending socket operation");
-            PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
-            self.complete(op.pid(), Self::close_result(&op, peer_reset));
+        // A passive receive is answered here only if it still holds the
+        // socket's slot; one a newer receive displaced first is woken instead.
+        let ops: Vec<(PendingOp, bool)> = to_remove
+            .into_iter()
+            .map(|token| {
+                let op = self.pending.remove(&token).expect("pending socket operation");
+                PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
+                let answered = match &op {
+                    PendingOp::RecvNotify { pid, entry, .. } => crate::socket::passive_read::settle(handle, entry, *pid),
+                    _ => true,
+                };
+                (op, answered)
+            })
+            .collect();
+        // Reading the pending error clears it. Only a receive answered here
+        // reports it; a receive already signalled or displaced reads it on its
+        // worker.
+        let receive_answered = ops.iter().any(|(op, answered)| {
+            *answered && matches!(op, PendingOp::Recv { .. } | PendingOp::RecvNotify { .. })
+        });
+        let peer_reset = if receive_answered {
+            crate::socket::pending_peer_reset(&entry).map(|error| error.kind())
+        } else {
+            None
+        };
+        // A call waiting for the slot behind a read has no registration here.
+        let left = crate::socket::passive_read::close_wait(&entry);
+        self.turn_deadlines.set(handle, None);
+        // Release the listener before waking any process that might rebind it.
+        drop(entry);
+
+        self.handle_to_token.remove(&handle);
+        if left.is_some_and(crate::socket::passive_read::Left::wake) {
+            self.note_queued();
+        }
+
+        for (op, answered) in ops {
+            match op {
+                PendingOp::RecvNotify { process, .. } if !answered => self.wake_parked(process),
+                op => self.complete(op.pid(), Self::close_result(&op, peer_reset)),
+            }
         }
 
         // Every queued acceptor must complete as well as the registered head.
@@ -672,7 +865,7 @@ impl IoReactor {
     /// Only a parked receive can still observe a peer reset; any other waiter was closed locally.
     fn close_result(op: &PendingOp, peer_reset: Option<io::ErrorKind>) -> IoResult {
         match (op, peer_reset) {
-            (PendingOp::Recv { .. }, Some(kind)) => IoResult::Err(io::Error::from(kind)),
+            (PendingOp::Recv { .. } | PendingOp::RecvNotify { .. }, Some(kind)) => IoResult::Err(io::Error::from(kind)),
             _ => IoResult::Closed,
         }
     }
@@ -910,10 +1103,69 @@ impl IoReactor {
             self.pending.insert(token, PendingOp::Recv { pid, stream_handle, kind, buf, deadline });
             return;
         }
-        if let Some(result) = crate::socket::try_receive(stream_handle, kind, &mut buf, deadline, false, ReadPath::Reactor) {
+        if let Some(result) = crate::socket::try_receive(stream_handle, kind, &mut buf, deadline, false, ReadPath::Resumed) {
             self.finish_stream_op(pid, stream_handle, result);
         } else {
             self.pending.insert(token, PendingOp::Recv { pid, stream_handle, kind, buf, deadline });
+        }
+    }
+
+    /// End the readiness wait of `pid`'s receive, which a newer receive
+    /// displaced from the socket's slot, and wake it to answer.
+    fn interrupt(&mut self, handle: crate::socket::SocketHandle, pid: ProcessId) {
+        // Not waiting here: it was signalled already, or a close or a newer
+        // operation ended its wait first.
+        let token = self.handle_to_token.get(&handle).copied().filter(|token| {
+            matches!(self.pending.get(token), Some(PendingOp::RecvNotify { pid: waiting, .. }) if *waiting == pid)
+        });
+        if let Some(token) = token {
+            self.handle_recv_notify(token);
+        }
+    }
+
+    /// Readable or broken. Release the registration, then signal; the worker
+    /// reads. No process lock, no read, no heap write here.
+    fn handle_recv_notify(&mut self, token: Token) {
+        let Some(PendingOp::RecvNotify { stream_handle, process, .. }) = self.pending.remove(&token) else { return };
+        PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
+        self.signal_parked(stream_handle, process);
+    }
+
+    /// The op is already out of `pending` and PENDING_COUNT. The receive still
+    /// holds the socket's slot, so `resume_active` does only the passive
+    /// cleanup here and a count waits until the receive ends.
+    ///
+    /// A signalled process counts as a finished receive for `note_queued`, so
+    /// the in-pass wake flushes cover it as they cover a reactor read.
+    fn signal_parked(&mut self, handle: crate::socket::SocketHandle, process: Arc<crate::process::ProcessEntry>) {
+        self.deregister_fd(handle);
+        self.resume_active(handle);
+        self.wake_parked(process);
+    }
+
+    /// Wake a process whose receive waits in a socket's slot, or waited
+    /// there: its worker reads, or answers a displaced receive.
+    fn wake_parked(&mut self, process: Arc<crate::process::ProcessEntry>) {
+        if crate::socket::passive_read::wake(&process) {
+            self.note_queued();
+        }
+    }
+
+    /// Answer an operation the reactor ends without its I/O, a close or a
+    /// failed registration. A passive receive is answered only while it holds
+    /// the socket's slot, and then a reset that reached the socket before a
+    /// close is its answer, as at deregistration; one a newer receive
+    /// displaced is woken, and its worker answers `{error, eintr}`.
+    fn answer(&mut self, op: PendingOp, result: IoResult) {
+        match op {
+            PendingOp::RecvNotify { pid, stream_handle, entry, process, .. } => {
+                if crate::socket::passive_read::settle(stream_handle, &entry, pid) {
+                    self.complete(pid, crate::socket::passive_read::closed_or_reset(stream_handle, &entry, result));
+                } else {
+                    self.wake_parked(process);
+                }
+            }
+            op => self.complete(op.pid(), result),
         }
     }
 
@@ -948,11 +1200,16 @@ impl IoReactor {
         // count wait; `resume_active` arms it when the operation leaves. The
         // mode is read now, not when the command was queued: a demotion that
         // landed since makes the command obsolete and it is dropped.
-        let legacy = crate::socket::with_entry_opts(stream_handle, |opts| {
-            matches!(opts.active, ActiveMode::Once | ActiveMode::Active)
+        let (legacy, receive) = crate::socket::with_entry_opts(stream_handle, |opts| {
+            (matches!(opts.active, ActiveMode::Once | ActiveMode::Active), opts.receive.is_some())
         })
-        .unwrap_or(false);
+        .unwrap_or((false, false));
         if !legacy {
+            // A worker-side passive receive holds the socket's slot from its
+            // park until it ends, also while no operation is parked here.
+            if receive {
+                return;
+            }
             if let Some(&parked) = self.handle_to_token.get(&stream_handle) {
                 let counted = crate::socket::with_entry_opts(stream_handle, |opts| opts.active == ActiveMode::Counted).unwrap_or(false);
                 if counted && matches!(self.pending.get(&parked), Some(PendingOp::Send { .. })) {
@@ -1211,6 +1468,7 @@ pub fn spawn_reactor() -> (ReactorHandle, JoinHandle<()>) {
                 active_regs: HashMap::new(),
                 active_handle_to_token: HashMap::new(),
                 pending_wakes: 0,
+                turn_deadlines: TurnDeadlines::default(),
             };
             reactor.run();
         })
@@ -1249,6 +1507,7 @@ impl LoopbackReceive {
             active_regs: HashMap::new(),
             active_handle_to_token: HashMap::new(),
             pending_wakes: 0,
+            turn_deadlines: TurnDeadlines::default(),
         };
         let listener = crate::socket::listen(std::net::Ipv4Addr::LOCALHOST, 0, crate::socket::DEFAULT_LISTEN_BACKLOG).unwrap();
         let port = crate::socket::local_port(listener).unwrap();
@@ -1342,6 +1601,122 @@ pub(crate) fn drain_backlog_finishing_receive(pid: ProcessId, observe: impl FnOn
     fixture.finish();
 }
 
+/// Park `process` as a passive receive on a fresh loopback socket and register
+/// it for readiness only, as `gen_tcp:recv` does when its first read finds
+/// nothing.
+#[cfg(test)]
+fn park_signalled_receive(fixture: &mut LoopbackReceive, pid: ProcessId, process: &Arc<crate::process::ProcessEntry>) -> Token {
+    crate::socket::passive_read::hold(&mut process.lock_for_runtime().otp, fixture.stream, crate::socket::passive_read::Receive::new(
+        pid, ReceiveKind::Available, Vec::new(), None,
+    ));
+    let token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
+    fixture.reactor.register_pending(token, PendingOp::RecvNotify {
+        pid, stream_handle: fixture.stream, deadline: None, process: Arc::clone(process),
+        entry: crate::socket::get_entry(fixture.stream).expect("accepted socket"),
+    });
+    assert!(fixture.reactor.pending.contains_key(&token), "the receive must wait for readiness first");
+    token
+}
+
+/// Test support for the scheduler's wake tests: one real reactor pass in which
+/// a worker-side passive receive is signalled, then the pass's flush.
+/// `parked` runs once the receive waits for readiness, before the peer sends;
+/// `ran` waits for the woken worker to read and run the process. The socket
+/// stays open until it returns.
+#[cfg(test)]
+pub(crate) fn run_pass_signalling_receive(
+    pid: ProcessId,
+    process: &Arc<crate::process::ProcessEntry>,
+    parked: impl FnOnce(),
+    ran: impl FnOnce(),
+) {
+    use std::io::Write;
+    let mut fixture = LoopbackReceive::new();
+    let token = park_signalled_receive(&mut fixture, pid, process);
+    parked();
+    fixture.client.write_all(b"ping").unwrap();
+    let stop = Arc::clone(&fixture.reactor.shutdown);
+    let mut polls = 0;
+    fixture.reactor.run_with_poll(|poll, events, timeout| {
+        polls += 1;
+        if polls == 1 {
+            poll.poll(events, Some(timeout))
+        } else {
+            stop.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    });
+    assert!(!fixture.reactor.pending.contains_key(&token), "the pass must signal the receive");
+    ran();
+    fixture.finish();
+}
+
+/// Test support for the scheduler's wake tests: one real reactor pass in which
+/// a due passive receive with nothing waiting expires. The receive holds an
+/// exact read's prefix, `ab`. `ran` waits for the woken worker to run the
+/// process; the prefix is then back on the socket.
+#[cfg(test)]
+pub(crate) fn run_pass_expiring_receive(pid: ProcessId, process: &Arc<crate::process::ProcessEntry>, ran: impl FnOnce()) {
+    let mut fixture = LoopbackReceive::new();
+    let deadline = Some(Instant::now());
+    crate::socket::passive_read::hold(&mut process.lock_for_runtime().otp, fixture.stream, crate::socket::passive_read::Receive::new(
+        pid, ReceiveKind::Exact(4), b"ab".to_vec(), deadline,
+    ));
+    let token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
+    fixture.reactor.register_pending(token, PendingOp::RecvNotify {
+        pid, stream_handle: fixture.stream, deadline, process: Arc::clone(process),
+        entry: crate::socket::get_entry(fixture.stream).expect("accepted socket"),
+    });
+    // The pass expires the receive and flushes its wake before its first poll.
+    let stop = Arc::clone(&fixture.reactor.shutdown);
+    fixture.reactor.run_with_poll(|_, _, _| {
+        stop.store(true, Ordering::SeqCst);
+        Ok(())
+    });
+    assert!(!fixture.reactor.pending.contains_key(&token), "the pass must expire the receive");
+    assert_eq!(PENDING_COUNT.load(Ordering::SeqCst), 0);
+    assert_eq!(process.io_ready.load(Ordering::SeqCst), 0, "the timeout is the answer, not a signal");
+    ran();
+    assert!(crate::socket::with_entry_opts(fixture.stream, |opts| opts.receive.is_none()).unwrap(), "the expiry ended the receive");
+    let mut buf = Vec::new();
+    assert!(matches!(crate::socket::try_receive(fixture.stream, ReceiveKind::Available, &mut buf, None, true, ReadPath::Inline),
+        Some(IoResult::OkBytes(b)) if b == b"ab"), "the prefix is back on the socket");
+    fixture.finish();
+}
+
+/// Test support for the scheduler's wake tests: a signal counts as a finished
+/// receive toward the in-pass wake flush. Needs a global scheduler.
+#[cfg(test)]
+pub(crate) fn signal_counts_toward_the_wake_flush(pid: ProcessId, process: &Arc<crate::process::ProcessEntry>) {
+    use std::io::Write;
+    let mut fixture = LoopbackReceive::new();
+    let signal_one = |fixture: &mut LoopbackReceive, queued: usize| {
+        process.lock_for_runtime().transition(crate::process::ProcessState::Waiting(crate::process::WaitReason::IoWait));
+        let token = park_signalled_receive(fixture, pid, process);
+        fixture.client.write_all(b"x").unwrap();
+        fixture.reactor.pending_wakes = queued;
+        let mut events = Events::with_capacity(16);
+        let give_up = Instant::now() + Duration::from_secs(3);
+        while fixture.reactor.pending.contains_key(&token) {
+            assert!(Instant::now() < give_up, "the readiness event never came");
+            fixture.reactor.poll.poll(&mut events, Some(Duration::from_millis(100))).unwrap();
+            for event in events.iter() {
+                fixture.reactor.handle_event_dir(event.token(), event.is_readable(), event.is_writable());
+            }
+        }
+        assert_eq!(process.published_status(), crate::process::ASTATUS_READY, "the signal must queue the process");
+        let after = fixture.reactor.pending_wakes;
+        // Consume the byte and the flag before the next park.
+        process.io_ready.store(0, Ordering::SeqCst);
+        let result = crate::socket::passive_read::resume(process, &mut process.lock_for_runtime().otp, pid);
+        assert!(matches!(result, Some(IoResult::OkBytes(_))));
+        after
+    };
+    assert_eq!(signal_one(&mut fixture, 0), 1, "a signal is a queued process the next flush wakes for");
+    assert_eq!(signal_one(&mut fixture, WAKE_FLUSH_INTERVAL - 1), 0, "the interval's last signal flushes");
+    fixture.finish();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1376,6 +1751,7 @@ mod tests {
             accept_waiters: AcceptWaiters::default(), active_regs: HashMap::new(),
             active_handle_to_token: HashMap::new(),
             pending_wakes: 0,
+            turn_deadlines: TurnDeadlines::default(),
         };
         assert!(!handle.has_pending());
         (handle, reactor)
@@ -1536,6 +1912,738 @@ mod tests {
         });
         assert!(observed_close);
         assert!(!handle.has_pending());
+    }
+
+    // ---- Readiness-only receives ----
+
+    fn notify_pair(name: &str) -> Option<(IoReactor, crate::socket::SocketHandle, std::net::TcpStream, Arc<crate::process::ProcessEntry>)> {
+        if crate::socket::isolate_socket_test(&format!("reactor::tests::{name}")) {
+            return None;
+        }
+        let (_handle, reactor) = active_registration_fixture();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let socket = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        let process = Arc::new(crate::process::ProcessEntry::new(crate::process::Process::new(ProcessId::new(9))));
+        process.lock_for_runtime().transition(crate::process::ProcessState::Waiting(crate::process::WaitReason::IoWait));
+        Some((reactor, socket, peer, process))
+    }
+
+    /// Park pid 9's receive in the socket's slot and register it for
+    /// readiness only, as `gen_tcp:recv` does.
+    fn park_receive(reactor: &mut IoReactor, socket: crate::socket::SocketHandle, process: &Arc<crate::process::ProcessEntry>,
+        kind: ReceiveKind, prefix: &[u8], deadline: Option<Instant>) -> Token {
+        crate::socket::passive_read::hold(&mut process.lock_for_runtime().otp, socket, crate::socket::passive_read::Receive::new(
+            ProcessId::new(9), kind, prefix.to_vec(), deadline,
+        ));
+        let token = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
+        reactor.register_pending(token, PendingOp::RecvNotify {
+            pid: ProcessId::new(9), stream_handle: socket, deadline, process: Arc::clone(process),
+            entry: crate::socket::get_entry(socket).unwrap(),
+        });
+        token
+    }
+
+    fn park_notify(reactor: &mut IoReactor, socket: crate::socket::SocketHandle, process: &Arc<crate::process::ProcessEntry>, deadline: Option<Instant>) -> Token {
+        park_receive(reactor, socket, process, ReceiveKind::Available, b"", deadline)
+    }
+
+    /// The signalled worker's pickup of pid 9's receive.
+    fn resume_receive(process: &Arc<crate::process::ProcessEntry>) -> Option<IoResult> {
+        crate::socket::passive_read::resume(process, &mut process.lock_for_runtime().otp, ProcessId::new(9))
+    }
+
+    fn slot_held(socket: crate::socket::SocketHandle) -> bool {
+        crate::socket::with_entry_opts(socket, |opts| opts.receive.is_some()).unwrap()
+    }
+
+    /// One poll and dispatch, as one pass of the loop does.
+    fn one_pass(reactor: &mut IoReactor) -> usize {
+        let mut events = Events::with_capacity(16);
+        reactor.poll.poll(&mut events, Some(Duration::from_millis(200))).unwrap();
+        let mut seen = 0;
+        for event in events.iter() {
+            if event.token() != WAKER_TOKEN {
+                seen += 1;
+                reactor.handle_event_dir(event.token(), event.is_readable(), event.is_writable());
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn notify_signals_data_that_arrives_after_the_park() {
+        let Some((mut reactor, socket, mut peer, process)) = notify_pair("notify_signals_data_that_arrives_after_the_park") else { return };
+        let token = park_notify(&mut reactor, socket, &process, None);
+        assert!(reactor.pending.contains_key(&token), "no eager read: the receive stays parked");
+        assert_eq!(one_pass(&mut reactor), 0, "nothing to read signals nothing");
+        assert_eq!(process.published_status(), crate::process::ASTATUS_IO_WAIT);
+        use std::io::Write;
+        peer.write_all(b"ping").unwrap();
+        assert_eq!(one_pass(&mut reactor), 1);
+        assert!(!reactor.pending.contains_key(&token));
+        assert!(!reactor.handle_to_token.contains_key(&socket), "the registration is released");
+        assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY);
+        assert_eq!(process.published_status(), crate::process::ASTATUS_READY);
+        // The reactor did not read: the bytes wait for the worker.
+        assert!(matches!(resume_receive(&process), Some(IoResult::OkBytes(b)) if b == b"ping"));
+        crate::socket::remove(socket);
+    }
+
+    #[test]
+    fn notify_signals_data_already_waiting_without_a_second_edge() {
+        let Some((mut reactor, socket, mut peer, process)) = notify_pair("notify_signals_data_already_waiting_without_a_second_edge") else { return };
+        use std::io::Write;
+        peer.write_all(b"early").unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        let token = park_notify(&mut reactor, socket, &process, None);
+        assert_eq!(one_pass(&mut reactor), 1, "the add reports a socket that is already readable");
+        assert!(!reactor.pending.contains_key(&token));
+        assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY);
+        crate::socket::remove(socket);
+    }
+
+    // Goal: bytes that reached the socket before a due receive's registration
+    // was polled are its data at the deadline, as the eager read gave them.
+    #[test]
+    fn bytes_waiting_when_a_due_receive_registers_are_its_data() {
+        let Some((mut reactor, socket, mut peer, process)) = notify_pair("bytes_waiting_when_a_due_receive_registers_are_its_data") else { return };
+        use std::io::Write;
+        peer.write_all(b"late").unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        let token = park_notify(&mut reactor, socket, &process, Some(Instant::now()));
+        reactor.expire_waits(Instant::now());
+        assert!(!reactor.pending.contains_key(&token));
+        assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY);
+        assert_eq!(process.published_status(), crate::process::ASTATUS_READY);
+        assert!(matches!(resume_receive(&process), Some(IoResult::OkBytes(b)) if b == b"late"));
+        crate::socket::remove(socket);
+    }
+
+    // Goal: a peer reset that reached a due receive before its registration
+    // was polled is the receive's answer: the expiry's probe leaves the reset
+    // for the worker's read.
+    #[test]
+    fn a_reset_waiting_when_a_due_receive_registers_is_its_answer() {
+        let Some((mut reactor, socket, peer, process)) = notify_pair("a_reset_waiting_when_a_due_receive_registers_is_its_answer") else { return };
+        crate::socket::passive_read::reset_by_peer(peer);
+        park_receive(&mut reactor, socket, &process, ReceiveKind::Exact(4), b"ab", Some(Instant::now()));
+        reactor.expire_waits(Instant::now());
+        assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY, "the reset makes the receive ready");
+        assert!(matches!(resume_receive(&process),
+            Some(IoResult::Err(e)) if e.kind() == io::ErrorKind::ConnectionReset));
+        crate::socket::remove(socket);
+    }
+
+    /// The bytes waiting in the socket's own buffer.
+    fn buffered(socket: crate::socket::SocketHandle) -> Vec<u8> {
+        crate::socket::with_entry_opts(socket, |opts| opts.recv_buffer.lock().iter().copied().collect()).unwrap()
+    }
+
+    // Goal: a receive the reactor reads, as `gen_tcp:recv` makes one for a
+    // call with no process entry, replaces the waiting receive's
+    // registration; the replaced receive leaves the slot and its prefix to
+    // the new one, its worker answers it, and a count it held back is armed
+    // when the new receive ends.
+    #[test]
+    fn a_receive_replacing_a_waiting_one_frees_its_slot_and_count() {
+        let Some((mut reactor, socket, mut peer, process)) = notify_pair("a_receive_replacing_a_waiting_one_frees_its_slot_and_count") else { return };
+        let first = park_receive(&mut reactor, socket, &process, ReceiveKind::Exact(4), b"ab", None);
+        count_three(socket);
+        reactor.handle_register_active(socket, ProcessId::new(9));
+        assert!(!reactor.active_handle_to_token.contains_key(&socket), "the count waits for the receive");
+        let second = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
+        reactor.register_pending(second, PendingOp::Recv {
+            pid: ProcessId::new(10), stream_handle: socket, kind: ReceiveKind::Exact(4), buf: Vec::new(), deadline: None,
+        });
+        assert!(!reactor.pending.contains_key(&first));
+        assert!(!slot_held(socket), "the replaced receive left the slot");
+        assert!(matches!(resume_receive(&process), Some(IoResult::Interrupted)), "its worker answers it");
+        assert!(matches!(reactor.pending.get(&second), Some(PendingOp::Recv { buf, .. }) if buf == b"ab"),
+            "the new receive took the prefix and waits for the rest");
+        assert!(!reactor.active_handle_to_token.contains_key(&socket), "the count waits for the new receive");
+        use std::io::Write;
+        peer.write_all(b"cd").unwrap();
+        assert_eq!(one_pass(&mut reactor), 1);
+        assert!(!reactor.pending.contains_key(&second));
+        assert!(reactor.active_handle_to_token.contains_key(&socket), "the ended receive gives the count its registration");
+        crate::socket::remove(socket);
+    }
+
+    // Goal: a newer receive's claim on the slot ends the readiness wait of the
+    // receive it displaced, whose worker then answers `{error, eintr}`; a
+    // late interrupt leaves the newer receive's own wait alone.
+    #[test]
+    fn an_interrupt_wakes_the_displaced_receive_to_answer() {
+        let Some((mut reactor, socket, _peer, process)) = notify_pair("an_interrupt_wakes_the_displaced_receive_to_answer") else { return };
+        let first = park_receive(&mut reactor, socket, &process, ReceiveKind::Exact(4), b"ab", None);
+        let newer = read_turn(socket, ProcessId::new(10));
+        assert_eq!(buffered(socket), b"ab", "the displaced prefix waits for the newer receive");
+        reactor.interrupt(socket, ProcessId::new(9));
+        assert!(!reactor.pending.contains_key(&first));
+        assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY);
+        assert!(matches!(resume_receive(&process), Some(IoResult::Interrupted)));
+        assert!(process.lock_for_runtime().otp.parked_recv.is_none());
+        assert!(slot_held(socket), "the newer receive keeps the slot");
+        drop(newer);
+        let other = Arc::new(crate::process::ProcessEntry::new(crate::process::Process::new(ProcessId::new(10))));
+        let mut otp = crate::process::OtpProcessState::default();
+        crate::socket::passive_read::hold(&mut otp, socket, crate::socket::passive_read::Receive::new(
+            ProcessId::new(10), ReceiveKind::Available, Vec::new(), None,
+        ));
+        let second = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
+        reactor.register_pending(second, PendingOp::RecvNotify {
+            pid: ProcessId::new(10), stream_handle: socket, deadline: None, process: Arc::clone(&other),
+            entry: crate::socket::get_entry(socket).unwrap(),
+        });
+        reactor.interrupt(socket, ProcessId::new(9));
+        assert!(reactor.pending.contains_key(&second), "the newer receive still waits");
+        crate::socket::remove(socket);
+    }
+
+    // Goal: the deadline of a receive a newer one displaced, reached before
+    // the interrupt, wakes it to answer `{error, eintr}`, not the timeout.
+    #[test]
+    fn a_displaced_receive_at_its_deadline_answers_eintr() {
+        let Some((mut reactor, socket, _peer, process)) = notify_pair("a_displaced_receive_at_its_deadline_answers_eintr") else { return };
+        let first = park_receive(&mut reactor, socket, &process, ReceiveKind::Exact(4), b"ab", Some(Instant::now()));
+        let newer = read_turn(socket, ProcessId::new(10));
+        reactor.expire_waits(Instant::now());
+        assert!(!reactor.pending.contains_key(&first));
+        assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY);
+        assert!(matches!(resume_receive(&process), Some(IoResult::Interrupted)));
+        assert_eq!(buffered(socket), b"ab", "the prefix waits for the newer receive");
+        drop(newer);
+        crate::socket::remove(socket);
+    }
+
+    // Goal: a send that parks while a receive waits for readiness takes the
+    // descriptor's registration; the receive leaves the slot with its prefix
+    // back on the socket, and a count it held back joins the parked send.
+    #[test]
+    fn a_send_replacing_a_waiting_receive_frees_its_slot_and_count() {
+        let Some((mut reactor, socket, _peer, process)) = notify_pair("a_send_replacing_a_waiting_receive_frees_its_slot_and_count") else { return };
+        let receive = park_receive(&mut reactor, socket, &process, ReceiveKind::Line, b"par", None);
+        count_three(socket);
+        reactor.handle_register_active(socket, ProcessId::new(9));
+        assert!(!reactor.active_handle_to_token.contains_key(&socket), "the count waits for the receive");
+        let send = Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
+        reactor.register_pending(send, PendingOp::Send {
+            pid: ProcessId::new(10), stream_handle: socket, buf: vec![7u8; 32 << 20], offset: 0, deadline: None,
+        });
+        assert!(reactor.pending.contains_key(&send), "the send must park");
+        assert!(!reactor.pending.contains_key(&receive));
+        assert!(!slot_held(socket), "the replaced receive left the slot");
+        assert_eq!(buffered(socket), b"par");
+        assert!(reactor.active_handle_to_token.contains_key(&socket), "the count joins the parked send");
+        assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY);
+        assert!(matches!(resume_receive(&process), Some(IoResult::Interrupted)), "its worker answers it");
+        crate::socket::remove(socket);
+    }
+
+    /// Claim the slot for pid's call, which reads now.
+    fn read_turn(socket: crate::socket::SocketHandle, pid: ProcessId) -> crate::socket::passive_read::Claim {
+        match crate::socket::passive_read::claim(socket, pid, None) {
+            Some(crate::socket::passive_read::Turn::Read(claim)) => claim,
+            _ => panic!("the slot was not free to read"),
+        }
+    }
+
+    /// Let the reactor's answers reach `process`, as the scheduler's process
+    /// table does. The test runs in a process of its own.
+    fn answers_reach(process: &Arc<crate::process::ProcessEntry>) {
+        let table = Arc::new(crate::scheduler::ProcessRegistry::default());
+        table.insert(ProcessId::new(9), Arc::clone(process));
+        crate::scheduler::set_global_scheduler(Arc::new(crate::scheduler::SchedulerHandle {
+            injector: Arc::new(crossbeam_deque::Injector::new()),
+            process_table: table,
+            next_pid: Arc::new(crate::process::ProcessIdAllocator::starting_at(11)),
+            runnable_count: Arc::new(std::sync::atomic::AtomicI64::new(0)),
+            alive_count: Arc::new(std::sync::atomic::AtomicI64::new(1)),
+            registered_names: Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new())),
+            timer_wheel: Arc::new(crate::timer::TimerWheel::new()),
+            worker_notify: Arc::new((parking_lot::Mutex::new(()), parking_lot::Condvar::new())),
+            io_pool: Arc::new(crate::io_pool::IoPool::new(1)),
+            reactor: detached_reactor(),
+            worker_inboxes: Arc::new(Vec::new()),
+            num_workers: 0,
+            worker_threads: Arc::new(Vec::new()),
+            dispatch_rr: std::sync::atomic::AtomicU32::new(0),
+            parked: Arc::new(crate::scheduler::ParkedWorkers::new(1)),
+        }));
+    }
+
+    /// The reason of the `{error, Reason}` the reactor stored for the process,
+    /// if it stored one.
+    fn error_answer(process: &crate::process::ProcessEntry) -> Option<String> {
+        let result = crate::term::ErlTerm(process.lock_for_runtime().context.result);
+        let ptr = result.as_boxed_ptr()?;
+        // SAFETY: a boxed result term on the process heap, read under its lock.
+        let (arity, tag, reason) = unsafe {
+            (crate::term::BoxedHeader(*ptr).arity(), crate::term::ErlTerm(*ptr.add(1)), crate::term::ErlTerm(*ptr.add(2)))
+        };
+        assert_eq!((arity, tag), (2, crate::term::ErlTerm::atom(crate::atom_table::ATOM_ERROR)));
+        crate::atom_table::global_atom_table().resolve(reason.as_atom_id()?)
+    }
+
+    fn slot_of(entry: &crate::socket::SocketEntry) -> bool {
+        entry.opts.lock().receive.is_some()
+    }
+
+    // Goal: a close that reaches a parked receive while it holds the slot is
+    // its answer, `closed`, and empties the slot; a later call finds the
+    // handle gone and claims nothing.
+    #[test]
+    fn a_close_answers_a_receive_that_holds_the_slot() {
+        let Some((mut reactor, socket, _peer, process)) = notify_pair("a_close_answers_a_receive_that_holds_the_slot") else { return };
+        answers_reach(&process);
+        let entry = crate::socket::get_entry(socket).unwrap();
+        park_receive(&mut reactor, socket, &process, ReceiveKind::Exact(4), b"ab", None);
+        assert!(crate::socket::remove_mio(socket, None));
+        assert!(crate::socket::passive_read::claim(socket, ProcessId::new(10), None).is_none());
+        reactor.deregister_handle(socket, Arc::clone(&entry));
+        assert_eq!(error_answer(&process).as_deref(), Some("closed"));
+        assert_eq!(process.io_ready.load(Ordering::SeqCst), 0, "answered, not woken to read");
+        assert!(!slot_of(&entry));
+        assert!(process.lock_for_runtime().otp.parked_recv.is_none());
+    }
+
+    // Goal: a peer reset that reached the socket before the close is the
+    // answer of the receive that holds the slot when the close arrives.
+    #[test]
+    fn a_close_answers_the_waiting_reset_of_a_receive_that_holds_the_slot() {
+        let Some((mut reactor, socket, peer, process)) =
+            notify_pair("a_close_answers_the_waiting_reset_of_a_receive_that_holds_the_slot") else { return };
+        answers_reach(&process);
+        let entry = crate::socket::get_entry(socket).unwrap();
+        park_receive(&mut reactor, socket, &process, ReceiveKind::Exact(4), b"ab", None);
+        crate::socket::passive_read::reset_by_peer(peer);
+        assert!(crate::socket::remove_mio(socket, None));
+        reactor.deregister_handle(socket, Arc::clone(&entry));
+        assert_eq!(error_answer(&process).as_deref(), Some("econnreset"));
+        assert!(!slot_of(&entry));
+    }
+
+    // Goal: a close that reaches the reactor after a newer receive displaced
+    // the parked one does not answer it: the displaced receive is woken, its
+    // worker answers `{error, eintr}`, and the peer's reset stays on the
+    // socket for the receive that holds the slot.
+    #[test]
+    fn a_close_after_a_displacement_wakes_the_displaced_receive() {
+        let Some((mut reactor, socket, peer, process)) =
+            notify_pair("a_close_after_a_displacement_wakes_the_displaced_receive") else { return };
+        answers_reach(&process);
+        let entry = crate::socket::get_entry(socket).unwrap();
+        park_receive(&mut reactor, socket, &process, ReceiveKind::Exact(4), b"ab", None);
+        let newer = read_turn(socket, ProcessId::new(10));
+        crate::socket::passive_read::reset_by_peer(peer);
+        assert!(crate::socket::remove_mio(socket, None));
+        reactor.deregister_handle(socket, Arc::clone(&entry));
+        assert_eq!(error_answer(&process), None, "the close did not answer it");
+        assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY);
+        assert!(matches!(resume_receive(&process), Some(IoResult::Interrupted)));
+        assert!(slot_of(&entry), "the newer receive keeps the slot");
+        assert_eq!(crate::socket::pending_peer_reset(&entry).map(|error| error.kind()),
+            Some(io::ErrorKind::ConnectionReset), "the reset was left for the newer receive");
+        drop(newer);
+    }
+
+    // Goal: a registration that finds its handle closed answers the receive
+    // only while it holds the slot; one a newer receive displaced first is
+    // woken to answer `{error, eintr}`.
+    #[test]
+    fn a_registration_after_a_close_answers_only_a_receive_that_holds_the_slot() {
+        let Some((mut reactor, socket, _peer, process)) =
+            notify_pair("a_registration_after_a_close_answers_only_a_receive_that_holds_the_slot") else { return };
+        answers_reach(&process);
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let held = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let _held_peer = listener.accept().unwrap();
+        let register = |reactor: &mut IoReactor, socket| {
+            let entry = crate::socket::get_entry(socket).unwrap();
+            crate::socket::passive_read::hold(&mut process.lock_for_runtime().otp, socket,
+                crate::socket::passive_read::Receive::new(ProcessId::new(9), ReceiveKind::Exact(4), b"ab".to_vec(), None));
+            let newer = (socket != held).then(|| read_turn(socket, ProcessId::new(10)));
+            assert!(crate::socket::remove_mio(socket, None));
+            reactor.register_pending(Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed)), PendingOp::RecvNotify {
+                pid: ProcessId::new(9), stream_handle: socket, deadline: None, process: Arc::clone(&process),
+                entry: Arc::clone(&entry),
+            });
+            (entry, newer)
+        };
+        let (_, newer) = register(&mut reactor, socket);
+        assert_eq!(error_answer(&process), None);
+        assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY);
+        assert!(matches!(resume_receive(&process), Some(IoResult::Interrupted)));
+        drop(newer);
+        process.io_ready.store(0, Ordering::SeqCst);
+        let (entry, _) = register(&mut reactor, held);
+        assert_eq!(error_answer(&process).as_deref(), Some("closed"));
+        assert_eq!(process.io_ready.load(Ordering::SeqCst), 0);
+        assert!(!slot_of(&entry));
+    }
+
+    // Goal: a peer reset that reached the socket before a close is the answer
+    // of a receive whose registration reaches the reactor after the close,
+    // while it holds the slot. A displaced receive whose registration comes
+    // first is woken to answer `{error, eintr}` and leaves the reset there.
+    #[test]
+    fn a_registration_after_a_close_answers_the_waiting_reset_of_the_receive_that_holds_the_slot() {
+        let Some((mut reactor, socket, peer, process)) = notify_pair(
+            "a_registration_after_a_close_answers_the_waiting_reset_of_the_receive_that_holds_the_slot") else { return };
+        answers_reach(&process);
+        let entry = crate::socket::get_entry(socket).unwrap();
+        crate::socket::passive_read::hold(&mut process.lock_for_runtime().otp, socket,
+            crate::socket::passive_read::Receive::new(ProcessId::new(9), ReceiveKind::Exact(4), b"ab".to_vec(), None));
+        crate::socket::passive_read::reset_by_peer(peer);
+        assert!(crate::socket::remove_mio(socket, None));
+        let displaced = Arc::new(crate::process::ProcessEntry::new(crate::process::Process::new(ProcessId::new(10))));
+        displaced.lock_for_runtime().transition(crate::process::ProcessState::Waiting(crate::process::WaitReason::IoWait));
+        for (pid, waiting) in [(ProcessId::new(10), &displaced), (ProcessId::new(9), &process)] {
+            reactor.register_pending(Token(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed)), PendingOp::RecvNotify {
+                pid, stream_handle: socket, deadline: None, process: Arc::clone(waiting), entry: Arc::clone(&entry),
+            });
+            if pid == ProcessId::new(10) {
+                assert_eq!(displaced.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY);
+                assert!(slot_of(&entry), "the receive that holds the slot keeps it");
+            }
+        }
+        assert_eq!(error_answer(&process).as_deref(), Some("econnreset"));
+        assert!(!slot_of(&entry));
+    }
+
+    /// Queue pid's call behind the read holding the socket's slot, as a call
+    /// that finds a receive reading does.
+    fn queue_call(socket: crate::socket::SocketHandle, process: &Arc<crate::process::ProcessEntry>, deadline: Option<Instant>) {
+        let pid = process.lock_for_runtime().id;
+        let mut guard = process.lock_for_runtime();
+        let waiter = crate::socket::passive_read::Waiter {
+            process, otp: &mut guard.otp, kind: ReceiveKind::Available, deadline,
+        };
+        assert!(matches!(crate::socket::passive_read::claim(socket, pid, Some(waiter)),
+            Some(crate::socket::passive_read::Turn::Queued)));
+    }
+
+    /// Queue the call as `queue_call` does, at `now` by the test's clock, so
+    /// that a short deadline does not pass before it waits.
+    fn queue_call_at(now: Instant, socket: crate::socket::SocketHandle,
+        process: &Arc<crate::process::ProcessEntry>, deadline: Option<Instant>) {
+        crate::socket::passive_read::set_clock(Some(now));
+        queue_call(socket, process, deadline);
+        crate::socket::passive_read::set_clock(None);
+    }
+
+    fn waiting_call(pid: u64) -> Arc<crate::process::ProcessEntry> {
+        let process = Arc::new(crate::process::ProcessEntry::new(crate::process::Process::new(ProcessId::new(pid))));
+        process.lock_for_runtime().transition(crate::process::ProcessState::Waiting(crate::process::WaitReason::IoWait));
+        process
+    }
+
+    fn reading_alone(entry: &crate::socket::SocketEntry, reader: ProcessId) -> bool {
+        matches!(entry.opts.lock().receive,
+            Some(crate::socket::passive_read::Slot::Reading { pid, next: None }) if pid == reader)
+    }
+
+    // Goal: the timer of a call waiting for the slot answers it at its
+    // deadline, not before: the call leaves the wait and is woken for the
+    // timeout while the turn ahead keeps the slot. A timer whose socket is
+    // gone, or whose call already left, does nothing. The call queues by the
+    // test's clock, and the reactor's clock is given.
+    #[test]
+    fn a_turn_deadline_answers_the_call_still_waiting() {
+        let Some((mut reactor, socket, _peer, process)) =
+            notify_pair("a_turn_deadline_answers_the_call_still_waiting") else { return };
+        answers_reach(&process);
+        let entry = crate::socket::get_entry(socket).unwrap();
+        let reading = read_turn(socket, ProcessId::new(10));
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(20);
+        queue_call_at(start, socket, &process, Some(deadline));
+        reactor.turn_deadlines.set(socket, Some((deadline, Arc::downgrade(&entry))));
+        let gone = crate::socket::SocketHandle::try_from_raw((1 << 32) | 123).unwrap();
+        reactor.turn_deadlines.set(gone, Some((start, std::sync::Weak::new())));
+        reactor.expire_waits(deadline - Duration::from_millis(1));
+        assert_eq!(process.io_ready.load(Ordering::SeqCst), 0, "before its deadline");
+        assert_eq!(reactor.turn_deadlines.due.len(), 1);
+        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+        reactor.expire_waits(Instant::now());
+        assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::TIMED_OUT);
+        assert!(reactor.turn_deadlines.due.is_empty());
+        let answer = crate::socket::passive_read::pick_up(&process, &mut process.lock_for_runtime().otp,
+            ProcessId::new(9), crate::socket::passive_read::TIMED_OUT);
+        assert!(matches!(answer, Some(IoResult::Timeout)));
+        assert!(reading_alone(&entry, ProcessId::new(10)));
+        process.io_ready.store(0, Ordering::SeqCst);
+        reactor.turn_deadlines.set(socket, Some((Instant::now(), Arc::downgrade(&entry))));
+        reactor.expire_waits(Instant::now());
+        assert_eq!(process.io_ready.load(Ordering::SeqCst), 0, "the call already left");
+        drop(reading);
+    }
+
+    // Goal: a close and the timer of a call waiting for the slot behind a
+    // read are ordered as the reactor handles them, as for a parked receive.
+    // A close queued before the deadline that the reactor drains only after
+    // it, ahead of the timer, answers `{error, closed}` and leaves the peer's
+    // reset for the read that holds the slot. A call whose timer answered it
+    // first keeps the timeout through a later close.
+    #[test]
+    fn a_close_answers_a_call_waiting_for_the_slot_unless_its_timer_came_first() {
+        if crate::socket::isolate_socket_test(
+            "reactor::tests::a_close_answers_a_call_waiting_for_the_slot_unless_its_timer_came_first") { return; }
+        let (handle, mut reactor) = active_registration_fixture();
+        assert!(GLOBAL_REACTOR.set(handle).is_ok(), "the calls' and the close's commands reach this reactor");
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let socket = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        let entry = crate::socket::get_entry(socket).unwrap();
+        let reading = read_turn(socket, ProcessId::new(10));
+        crate::socket::passive_read::reset_by_peer(peer);
+        let closed = waiting_call(9);
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(20);
+        queue_call_at(start, socket, &closed, Some(deadline));
+        reactor.drain_commands();
+        assert_eq!(reactor.turn_deadlines.due.len(), 1, "the call's timer");
+        assert!(crate::socket::remove_mio(socket, GLOBAL_REACTOR.get()));
+        std::thread::sleep(deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(10));
+        // The reactor's late pass, in its order: commands, then timers.
+        reactor.drain_commands();
+        assert!(reactor.turn_deadlines.due.is_empty(), "the close took its timer");
+        reactor.expire_waits(Instant::now());
+        assert_eq!(closed.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::CLOSED);
+        assert!(reading_alone(&entry, ProcessId::new(10)), "the read keeps the slot");
+        let answer = crate::socket::passive_read::pick_up(&closed, &mut closed.lock_for_runtime().otp,
+            ProcessId::new(9), closed.io_ready.swap(0, Ordering::SeqCst));
+        assert!(matches!(answer, Some(IoResult::Closed)));
+        assert_eq!(crate::socket::pending_peer_reset(&entry).map(|error| error.kind()),
+            Some(io::ErrorKind::ConnectionReset), "the reset was left for the read");
+        drop(reading);
+
+        let socket = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let _peer = listener.accept().unwrap();
+        let reading = read_turn(socket, ProcessId::new(10));
+        let late = waiting_call(11);
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(5);
+        queue_call_at(start, socket, &late, Some(deadline));
+        reactor.drain_commands();
+        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+        reactor.expire_waits(Instant::now());
+        assert_eq!(late.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::TIMED_OUT);
+        assert!(crate::socket::remove_mio(socket, GLOBAL_REACTOR.get()));
+        reactor.drain_commands();
+        assert_eq!(late.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::TIMED_OUT, "the close came after");
+        drop(reading);
+    }
+
+    // Goal: the reactor keeps one timer per socket, for the call that waits
+    // for its slot, from the commands of the calls themselves. Calls that
+    // queue and are replaced, again and again, with deadlines far off, leave
+    // the last one's timer only; an earlier, nearer deadline of a replaced
+    // call does not bound the poll; and once the waiting call takes the turn,
+    // or leaves by exit, no timer is left.
+    #[test]
+    fn turn_timers_follow_the_call_that_waits() {
+        if crate::socket::isolate_socket_test("reactor::tests::turn_timers_follow_the_call_that_waits") { return; }
+        let (handle, mut reactor) = active_registration_fixture();
+        assert!(GLOBAL_REACTOR.set(handle).is_ok(), "the calls' commands reach this reactor");
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let socket = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let _peer = listener.accept().unwrap();
+        let reading = read_turn(socket, ProcessId::new(10));
+        let now = Instant::now();
+        // Every call here queues and takes the turn before its deadline.
+        crate::socket::passive_read::set_clock(Some(now));
+        let far = now + Duration::from_secs(50 * 86_400);
+        for round in 0..1_000 {
+            queue_call(socket, &waiting_call(100 + round), Some(far + Duration::from_millis(round)));
+        }
+        reactor.drain_commands();
+        assert_eq!(reactor.turn_deadlines.due.len(), 1);
+        assert_eq!(reactor.turn_deadlines.first(), Some(far + Duration::from_millis(999)));
+
+        queue_call(socket, &waiting_call(20), Some(now + Duration::from_millis(20)));
+        let live = waiting_call(21);
+        queue_call(socket, &live, Some(now + Duration::from_secs(60)));
+        reactor.drain_commands();
+        assert_eq!(reactor.poll_timeout(now), Duration::from_millis(100), "the replaced call's deadline is gone");
+        queue_call(socket, &waiting_call(22), Some(now + Duration::from_millis(60)));
+        reactor.drain_commands();
+        assert_eq!(reactor.poll_timeout(now), Duration::from_millis(60));
+        queue_call(socket, &waiting_call(23), None);
+        reactor.drain_commands();
+        assert!(reactor.turn_deadlines.due.is_empty(), "a call with no deadline has no timer");
+
+        let exiting = waiting_call(24);
+        queue_call(socket, &exiting, Some(now + Duration::from_secs(60)));
+        reactor.drain_commands();
+        assert_eq!(reactor.turn_deadlines.due.len(), 1);
+        crate::socket::passive_read::abandon(exiting.lock_for_runtime().otp.parked_recv.take(), ProcessId::new(24));
+        reactor.drain_commands();
+        assert!(reactor.turn_deadlines.due.is_empty(), "the exit took its timer");
+
+        queue_call(socket, &waiting_call(25), Some(now + Duration::from_secs(60)));
+        reactor.drain_commands();
+        drop(reading);
+        reactor.drain_commands();
+        crate::socket::passive_read::set_clock(None);
+        assert!(matches!(crate::socket::get_entry(socket).unwrap().opts.lock().receive,
+            Some(crate::socket::passive_read::Slot::Parked(ref receive)) if receive.pid == ProcessId::new(25)));
+        assert!(reactor.turn_deadlines.due.is_empty(), "the call took the turn");
+        assert!(reactor.turn_deadlines.by_socket.is_empty());
+
+        assert!(crate::socket::remove_mio(socket, None));
+        GLOBAL_REACTOR.get().unwrap().send_command(ReactorCommand::TurnDeadline {
+            handle: socket, deadline: Some((Instant::now() + Duration::from_secs(60), std::sync::Weak::new())),
+        });
+        reactor.drain_commands();
+        assert!(reactor.turn_deadlines.due.is_empty(), "a closed socket keeps no timer");
+    }
+
+    // Goal: the deadline of a receive a newer one displaced, reached after a
+    // close removed the handle and before the close reached the reactor,
+    // wakes it to answer `{error, eintr}`, not the timeout.
+    #[test]
+    fn a_displaced_receive_expiring_after_a_close_answers_eintr() {
+        let Some((mut reactor, socket, _peer, process)) =
+            notify_pair("a_displaced_receive_expiring_after_a_close_answers_eintr") else { return };
+        answers_reach(&process);
+        park_receive(&mut reactor, socket, &process, ReceiveKind::Exact(4), b"ab", Some(Instant::now()));
+        let newer = read_turn(socket, ProcessId::new(10));
+        assert!(crate::socket::remove_mio(socket, None));
+        reactor.expire_waits(Instant::now());
+        assert_eq!(error_answer(&process), None, "the expiry did not answer it");
+        assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY);
+        assert!(matches!(resume_receive(&process), Some(IoResult::Interrupted)));
+        drop(newer);
+    }
+
+    /// Make the socket count `{active, 3}` for pid 9, as `setopts` does.
+    fn count_three(socket: crate::socket::SocketHandle) {
+        crate::socket::with_entry_opts(socket, |opts| {
+            opts.active = ActiveMode::Counted;
+            opts.active_count = 3;
+            opts.controlling_pid = ProcessId::new(9);
+        });
+    }
+
+    // Goal: a count armed by `setopts` between the signal and the worker's
+    // read waits, so the passive receive gets the bytes first.
+    #[test]
+    fn a_count_armed_after_the_signal_waits_for_the_worker_read() {
+        let Some((mut reactor, socket, mut peer, process)) = notify_pair("a_count_armed_after_the_signal_waits_for_the_worker_read") else { return };
+        park_notify(&mut reactor, socket, &process, None);
+        use std::io::Write;
+        peer.write_all(b"first").unwrap();
+        assert_eq!(one_pass(&mut reactor), 1);
+        count_three(socket);
+        reactor.handle_register_active(socket, ProcessId::new(9));
+        assert!(!reactor.active_handle_to_token.contains_key(&socket), "the count waits for the signalled receive");
+        assert!(matches!(resume_receive(&process), Some(IoResult::OkBytes(b)) if b == b"first"));
+        assert!(!slot_held(socket), "the ended receive gives the count its registration");
+        reactor.resume_active(socket);
+        assert!(reactor.active_handle_to_token.contains_key(&socket));
+        crate::socket::remove(socket);
+    }
+
+    // Goal: the signal's own passive cleanup does not arm a count that
+    // `setopts` made while the receive waited.
+    #[test]
+    fn a_count_made_while_the_receive_waits_is_not_armed_by_the_signal() {
+        let Some((mut reactor, socket, mut peer, process)) = notify_pair("a_count_made_while_the_receive_waits_is_not_armed_by_the_signal") else { return };
+        let token = park_notify(&mut reactor, socket, &process, None);
+        count_three(socket);
+        use std::io::Write;
+        peer.write_all(b"x").unwrap();
+        assert_eq!(one_pass(&mut reactor), 1);
+        assert!(!reactor.pending.contains_key(&token));
+        assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY);
+        assert!(!reactor.active_handle_to_token.contains_key(&socket), "the count is not armed at the signal");
+        assert!(matches!(resume_receive(&process), Some(IoResult::OkBytes(b)) if b == b"x"));
+        reactor.resume_active(socket);
+        assert!(reactor.active_handle_to_token.contains_key(&socket), "ResumeActive gives it back");
+        crate::socket::remove(socket);
+    }
+
+    // Goal: a receive parked ready at once on bytes in the socket's own buffer
+    // holds the slot too, though nothing is registered for it.
+    #[test]
+    fn a_receive_parked_on_buffered_bytes_keeps_the_count_waiting() {
+        let Some((mut reactor, socket, _peer, process)) = notify_pair("a_receive_parked_on_buffered_bytes_keeps_the_count_waiting") else { return };
+        crate::socket::restore_recv_buffer(socket, b"kept");
+        let mut otp = crate::process::OtpProcessState::default();
+        let receive = crate::socket::passive_read::Receive::new(ProcessId::new(9), ReceiveKind::Available, Vec::new(), None);
+        crate::socket::passive_read::start(&process, &mut otp, socket, receive);
+        assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY);
+        count_three(socket);
+        reactor.handle_register_active(socket, ProcessId::new(9));
+        assert!(!reactor.active_handle_to_token.contains_key(&socket), "the count waits for the buffered receive");
+        let result = crate::socket::passive_read::resume(&process, &mut otp, ProcessId::new(9));
+        assert!(matches!(result, Some(IoResult::OkBytes(b)) if b == b"kept"));
+        assert!(!slot_held(socket), "the ended receive released it");
+        reactor.handle_register_active(socket, ProcessId::new(9));
+        assert!(reactor.active_handle_to_token.contains_key(&socket));
+        crate::socket::remove(socket);
+    }
+
+    // Goal: an exited receiver's registration goes back to the count once the
+    // reactor's signal or cancel finds the process gone.
+    #[test]
+    fn notify_for_an_exited_process_gives_the_count_back_at_once() {
+        let Some((mut reactor, socket, mut peer, process)) = notify_pair("notify_for_an_exited_process_gives_the_count_back_at_once") else { return };
+        count_three(socket);
+        park_notify(&mut reactor, socket, &process, None);
+        let parked = {
+            let mut proc = process.lock_for_runtime();
+            proc.transition_exited();
+            proc.otp.parked_recv.take()
+        };
+        crate::socket::passive_read::abandon(parked, ProcessId::new(9));
+        use std::io::Write;
+        peer.write_all(b"x").unwrap();
+        assert_eq!(one_pass(&mut reactor), 1);
+        assert!(reactor.active_handle_to_token.contains_key(&socket));
+        crate::socket::remove(socket);
+    }
+
+    // Goal: a peer reset the reactor signalled is still the worker's answer
+    // when a close reaches the reactor before the worker reads.
+    #[test]
+    fn a_reset_signalled_before_a_close_is_reported_by_the_worker() {
+        let Some((mut reactor, socket, peer, process)) = notify_pair("a_reset_signalled_before_a_close_is_reported_by_the_worker") else { return };
+        let entry = crate::socket::get_entry(socket).unwrap();
+        park_notify(&mut reactor, socket, &process, None);
+        crate::socket::passive_read::reset_by_peer(peer);
+        assert_eq!(one_pass(&mut reactor), 1, "the reset signals the receive");
+        assert_eq!(process.io_ready.load(Ordering::SeqCst), crate::socket::passive_read::READY);
+        assert!(crate::socket::remove_mio(socket, None));
+        reactor.deregister_handle(socket, entry);
+        assert!(matches!(resume_receive(&process),
+            Some(IoResult::Err(e)) if e.kind() == io::ErrorKind::ConnectionReset));
+    }
+
+    // Goal: a queued `ResumeActive` keeps the runtime alive until the reactor
+    // has handled it, as a queued `RegisterActive` does.
+    #[test]
+    fn a_queued_resume_active_is_pending_until_handled() {
+        if isolate_active_registration("a_queued_resume_active_is_pending_until_handled") { return; }
+        let (handle, mut reactor) = active_registration_fixture();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let socket = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let (_peer, _) = listener.accept().unwrap();
+        count_three(socket);
+        handle.send_command(ReactorCommand::ResumeActive { handle: socket });
+        assert!(handle.has_pending(), "a queued re-arm must prevent termination");
+        let mut observed = false;
+        reactor.drain_commands_with(|r| {
+            assert!(r.active_regs.is_empty());
+            assert!(handle.has_pending(), "a dequeued re-arm must stay pending during processing");
+            observed = true;
+        });
+        assert!(observed);
+        assert_eq!(reactor.active_regs.len(), 1, "the count got its registration");
+        assert!(handle.has_pending(), "the live registration takes over");
+        crate::socket::remove(socket);
     }
 
     fn queue_active(handle: &ReactorHandle, socket: crate::socket::SocketHandle) {
@@ -1878,7 +2986,7 @@ mod tests {
             pid: ProcessId::new(1), stream_handle: socket, kind: ReceiveKind::Available, buf: Vec::new(), deadline: Some(Instant::now()),
         });
         assert!(reactor.pending.contains_key(&token));
-        reactor.expire_waits();
+        reactor.expire_waits(Instant::now());
         assert!(reactor.pending.is_empty());
         assert!(!reactor.handle_to_token.contains_key(&socket));
         reactor.register_pending(token, PendingOp::Recv {
@@ -1895,7 +3003,7 @@ mod tests {
         };
         assert_eq!(buf, b"ab");
         *deadline = Some(Instant::now());
-        reactor.expire_waits();
+        reactor.expire_waits(Instant::now());
         assert!(reactor.pending.is_empty());
         assert!(!reactor.handle_to_token.contains_key(&socket));
         assert_eq!(PENDING_COUNT.load(Ordering::Relaxed), 0);
@@ -2029,6 +3137,24 @@ mod tests {
         assert!(!other.has_pending(), "receiver shutdown must release undrained commands");
     }
 
+    // Goal: the poll waits no longer than the first deadline of a call
+    // waiting for a socket's slot, counted from when the bound is taken, so
+    // the timer runs at that deadline and not at the loop's longest wait,
+    // which applies while no deadline comes sooner.
+    #[test]
+    fn a_turn_deadline_bounds_the_poll() {
+        let (_handle, mut reactor) = active_registration_fixture();
+        let now = Instant::now();
+        let socket = crate::socket::SocketHandle::try_from_raw((1 << 32) | 7).unwrap();
+        reactor.turn_deadlines.set(socket, Some((now + Duration::from_millis(30), std::sync::Weak::new())));
+        assert_eq!(reactor.poll_timeout(now), Duration::from_millis(30));
+        assert_eq!(reactor.poll_timeout(now + Duration::from_millis(40)), Duration::ZERO);
+        reactor.turn_deadlines.set(socket, Some((now + Duration::from_secs(1), std::sync::Weak::new())));
+        assert_eq!(reactor.poll_timeout(now), Duration::from_millis(100));
+        reactor.turn_deadlines.set(socket, None);
+        assert_eq!(reactor.poll_timeout(now), Duration::from_millis(100));
+    }
+
     // NERA-42: neither a queued nor a wake-delivered Shutdown may poll again.
     #[test]
     fn shutdown_never_repolls() {
@@ -2083,6 +3209,7 @@ mod tests {
             active_regs: HashMap::new(),
             active_handle_to_token: HashMap::new(),
             pending_wakes: 0,
+            turn_deadlines: TurnDeadlines::default(),
         };
         let listener = crate::socket::listen(std::net::Ipv4Addr::LOCALHOST, 0, crate::socket::DEFAULT_LISTEN_BACKLOG).unwrap();
         let port = crate::socket::local_port(listener).unwrap();
@@ -2165,6 +3292,7 @@ mod tests {
                 active_regs: HashMap::new(),
                 active_handle_to_token: HashMap::new(),
                 pending_wakes: 0,
+                turn_deadlines: TurnDeadlines::default(),
             };
             for listener in 0..listeners {
                 let handle = crate::socket::SocketHandle::try_from_raw((1 << 32) | listener as u64).unwrap();

@@ -41,6 +41,8 @@ use std::net::{TcpListener, TcpStream};
 pub(crate) mod active_read;
 #[cfg(mio_supported)]
 pub(crate) mod mio_read;
+#[cfg(mio_supported)]
+pub(crate) mod passive_read;
 pub(crate) mod tcp;
 #[cfg(windows)]
 pub(crate) mod windows;
@@ -141,6 +143,12 @@ pub struct SocketOpts {
     pub line_buffer: Vec<u8>,
     /// Retained read prefixes are shared across option snapshots, not copied with them.
     pub recv_buffer: Arc<Mutex<VecDeque<u8>>>,
+    /// The passive receive reading or parked, the socket's one passive
+    /// receiver from its call to its answer, and a newer call waiting for it
+    /// to read. A count armed meanwhile neither registers nor reads; reads of
+    /// the `once` and `true` modes are not deferred. See `passive_read`.
+    #[cfg(mio_supported)]
+    pub(crate) receive: Option<passive_read::Slot>,
     /// The readiness thread reads this active socket for its owner. Set when
     /// `setopts` hands the socket to the thread, and cleared, under this lock,
     /// when the thread lets it go.
@@ -171,6 +179,8 @@ impl Default for SocketOpts {
             reactor_registered: false,
             line_buffer: Vec::new(),
             recv_buffer: Arc::default(),
+            #[cfg(mio_supported)]
+            receive: None,
             #[cfg(windows)]
             windows_watched: false,
             #[cfg(windows)]
@@ -739,9 +749,15 @@ pub fn shutdown_all() {
 
 /// Get a copy of the socket options for a handle, connected or not.
 pub fn get_opts(handle: SocketHandle) -> Option<SocketOpts> {
+    read_opts(handle, SocketOpts::clone)
+}
+
+/// Read a socket's options, connected or not, where they are: a copy would
+/// also copy the bytes of a receive parked in them.
+pub(crate) fn read_opts<R>(handle: SocketHandle, read: impl FnOnce(&SocketOpts) -> R) -> Option<R> {
     match get_entry(handle) {
-        Some(entry) => Some(entry.opts.lock().clone()),
-        None => REGISTRY.read().unconnected.get(&handle).map(|socket| socket.opts.clone()),
+        Some(entry) => Some(read(&entry.opts.lock())),
+        None => REGISTRY.read().unconnected.get(&handle).map(|socket| read(&socket.opts)),
     }
 }
 
@@ -1668,7 +1684,7 @@ mod tests {
 
     fn read_test_stream(handle: SocketHandle, length: usize) -> crate::process::IoResult {
         #[cfg(mio_supported)]
-        return tcp::read_raw(handle, length, &mut Vec::new(), None, false, tcp::ReadPath::Reactor, |bytes| recv_into(handle, bytes)).unwrap();
+        return tcp::read_raw(handle, length, &mut Vec::new(), None, false, tcp::ReadPath::Resumed, |bytes| recv_into(handle, bytes)).unwrap();
         #[cfg(windows)]
         receive_waiting(handle, tcp::ReceiveKind::new(length, PacketMode::Raw), None, false)
     }

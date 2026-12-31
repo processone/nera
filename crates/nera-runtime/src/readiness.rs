@@ -338,6 +338,7 @@ fn copy(result: &IoResult) -> IoResult {
         IoResult::Closed => IoResult::Closed,
         IoResult::Timeout => IoResult::Timeout,
         IoResult::MessageTooLarge => IoResult::MessageTooLarge,
+        IoResult::Interrupted => IoResult::Interrupted,
         IoResult::Err(error) => IoResult::Err(std::io::Error::new(error.kind(), error.to_string())),
     }
 }

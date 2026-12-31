@@ -89,7 +89,7 @@ const READS_PER_ATTEMPT: usize = 16;
 /// queued now. A receive started by a process (`Inline`) waits behind any
 /// receive already parked on the socket, and gives up at once when it only
 /// polls. The parked receive at the head of the socket's queue reads on the
-/// readiness thread (`Reactor`).
+/// readiness thread (`Resumed`).
 ///
 /// An `Inline` step that answers `None` has reserved its parked place and
 /// given its prefix back to the front of the socket's queue, both before it
@@ -211,7 +211,7 @@ impl ParkedReceive {
     /// One step on the readiness thread. A result owns or has given back every
     /// byte the receive read.
     pub(crate) fn attempt(&mut self, deadline: Option<Instant>) -> Option<IoResult> {
-        let result = step(&self.entry, self.handle, self.kind, &mut self.bytes, deadline, false, ReadPath::Reactor);
+        let result = step(&self.entry, self.handle, self.kind, &mut self.bytes, deadline, false, ReadPath::Resumed);
         if result.is_some() {
             self.bytes.clear();
         }
@@ -1194,7 +1194,7 @@ mod tests {
         let ends = |kind, failure: fn() -> io::Error| {
             let mut reads = 0;
             let mut bytes = Vec::new();
-            let result = tcp::receive(handle, kind, &mut bytes, None, false, ReadPath::Reactor, |chunk, _| {
+            let result = tcp::receive(handle, kind, &mut bytes, None, false, ReadPath::Resumed, |chunk, _| {
                 reads += 1;
                 zero_wait_read(if reads == 1 {
                     chunk[..4].copy_from_slice(b"STAT");
