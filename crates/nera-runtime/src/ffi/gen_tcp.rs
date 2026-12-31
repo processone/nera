@@ -240,9 +240,11 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv(
 /// gen_tcp:send(Sock, Data) -> ok | {error, Reason}
 ///
 /// Extracts bytes from the process heap first (the threads that finish a send
-/// can't access the heap), then writes what the socket takes at once. The
-/// rest waits for room with the Unix reactor or on the Windows readiness
-/// thread, neither of which holds a worker. A send still waiting for the peer
+/// can't access the heap), then writes what the socket takes at once, unless
+/// an earlier send on the socket is still parked: then all of it waits behind
+/// that send, so the peer gets each send whole and in order. The rest waits
+/// for room with the Unix reactor or on the Windows readiness thread, neither
+/// of which holds a worker. A send still waiting for the peer
 /// when the socket's `send_timeout` runs out, as counted from this call,
 /// returns `{error, timeout}`. A socket closed by
 /// `gen_tcp:close` or by the peer's end under `exit_on_close` answers
@@ -266,14 +268,13 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_send(
     };
 
     #[cfg(mio_supported)]
-    {
-        let mut offset = 0;
-        if let Some(result) = crate::socket::drive_send(handle, &bytes, &mut offset, crate::socket::tcp::WritePath::Inline) {
-            return direct_result(ctx, result);
-        }
+    match crate::socket::start_send(handle, bytes, |_, buf, offset, place| {
         submit_to_reactor_and_wait(ctx, crate::reactor::PendingOp::Send {
-            pid: context_pid(ctx), stream_handle: handle, buf: bytes, offset, deadline,
+            pid: context_pid(ctx), stream_handle: handle, buf, offset, deadline, place,
         })
+    }) {
+        crate::socket::SendStart::Done(result) => direct_result(ctx, result),
+        crate::socket::SendStart::Parked(waiting) => waiting,
     }
     #[cfg(windows)]
     match crate::socket::windows::send(handle, context_pid(ctx), bytes, deadline) {
