@@ -529,15 +529,47 @@ mode replies with the kernel error atom and closes the descriptor if
 `tcp_exit_on_close` fixture with a clean peer FIN: the socket kept `active`
 set to `once`, could still write, and did not repeat `tcp_closed` after either
 reactivation or a later passive close that left the socket unconnected.
+Reproduce the `tcp_exit_on_close_ok` marker on BEAM:
 
-On macOS 27.2.1 arm64 on 2026-12-31, Nera at `7aff6618` passed the locked
-Rust workspace suite (993 runtime unit tests passed, one ignored) and the
-Unix inline reason-atom test passed ten consecutive runs. The shared
-regressions supply the kernel timeout at the read boundary; they do not
-induce a network outage. The Unix inline test uses an actual loopback reset.
-`tcp_recv_timeout` separately checks that a receive's own deadline returns
-`timeout` and leaves the socket usable. Native Windows tests and the Winsock
-policy entry were not run for this macOS result.
+```sh
+(
+  set -e
+  beam_dir=$(mktemp -d)
+  trap 'rm -r "$beam_dir"' EXIT
+  erlc -o "$beam_dir" tests/tcp_exit_on_close.erl
+  erl -noshell -pa "$beam_dir" -eval 'ok = tcp_exit_on_close:test(), halt().'
+)
+```
+
+On macOS 27.2.1 arm64 on 2026-12-31 with Rust 1.100.0, Nera at `b7daaf45`
+passed the locked Rust workspace suite (993 runtime unit tests passed, one
+ignored) and the corrected `tcp_exit_on_close` fixture printed
+`tcp_exit_on_close_ok` in ten consecutive native runs. The production source
+and fixture were unmodified for those runs. `tcp_active_backend_policy:mio`
+printed `tcp_active_backend_policy_ok mio caller previous_owner whole_line`.
+
+```sh
+cargo build --release --locked -p nera-runtime
+cargo build --release --locked -p nera
+NERA_FMT_REQUIRE_OTP=1 cargo test --workspace --locked --no-fail-fast
+(
+  set -e
+  native_dir=$(mktemp -d)
+  trap 'rm -r "$native_dir"' EXIT
+  target/release/nera build tests/tcp_exit_on_close.erl -j 1 \
+    -o "$native_dir/tcp-exit-on-close" -e tcp_exit_on_close:test
+  for run in 1 2 3 4 5 6 7 8 9 10; do "$native_dir/tcp-exit-on-close"; done
+  target/release/nera build tests/tcp_active_backend_policy.erl -j 1 \
+    -o "$native_dir/tcp-active-mio" -e tcp_active_backend_policy:mio
+  "$native_dir/tcp-active-mio"
+)
+```
+
+The shared regressions supply the kernel timeout at the read boundary; they
+do not induce a network outage. The Unix inline test uses an actual loopback
+reset. `tcp_recv_timeout` separately checks that a receive's own deadline
+returns `timeout` and leaves the socket usable. The macOS run does not cover
+native Windows or the Winsock policy entry.
 The `winsock` entry of the [standalone backend policy check](tests/README.md#tcp-receive-timeout-regression)
 expects `{tcp_error, Socket, emsgsize}` for an oversized active line and
 checks that the following passive receive can still read the entire line.
