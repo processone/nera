@@ -106,7 +106,7 @@ impl Piece {
     }
 }
 
-fn field_name<'a>(field: &'a SqlField, postgres: bool) -> &'a str {
+fn field_name(field: &SqlField, postgres: bool) -> &str {
     if postgres && field.name == "family" {
         "\"family\""
     } else {
@@ -234,49 +234,6 @@ fn select(table: &str, fields: &[&SqlField]) -> Piece {
         Piece::text(&[" FROM ", table, " WHERE "]),
         Piece::join(conditions, " AND "),
     ])
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::parser::Parser;
-
-    #[test]
-    fn roster_upsert_backend_hashes_match_otp_29() {
-        let source =
-            "[\"!username=%(LUser)s\", \"!server_host=%(LServer)s\", \"version=%(Version)s\"].";
-        let mut parser = Parser::new(source);
-        let expression = parser.parse_single_expression().unwrap();
-        let fields = super::super::parse_fields(&expression, true).unwrap();
-        let fields: Vec<_> = fields.iter().collect();
-        assert_eq!(
-            pg905("roster_version", &fields).query.state().hash(),
-            Some(35157715)
-        );
-        assert_eq!(
-            pg901("roster_version", &fields).query.state().hash(),
-            Some(84645260)
-        );
-        assert_eq!(
-            select("roster_version", &fields).query.state().hash(),
-            Some(91586212)
-        );
-        assert_eq!(
-            insert("roster_version", &fields).query.state().hash(),
-            Some(85140566)
-        );
-        assert_eq!(
-            update("roster_version", &fields, false)
-                .query
-                .state()
-                .hash(),
-            Some(36798349)
-        );
-        assert_eq!(
-            mysql("roster_version", &fields).query.state().hash(),
-            Some(80039865)
-        );
-    }
 }
 
 impl super::Sql<'_> {
@@ -555,5 +512,48 @@ impl super::Sql<'_> {
             span,
         });
         Some(Expr::Fun(None, clauses, span))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::Parser;
+
+    #[test]
+    fn roster_upsert_backend_hashes_match_otp_29() {
+        let source =
+            "[\"!username=%(LUser)s\", \"!server_host=%(LServer)s\", \"version=%(Version)s\"].";
+        let mut parser = Parser::new(source);
+        let expression = parser.parse_single_expression().unwrap();
+        let fields = super::super::parse_fields(&expression, true).unwrap();
+        let fields: Vec<_> = fields.iter().collect();
+        assert_eq!(
+            pg905("roster_version", &fields).query.state().hash(),
+            Some(35157715)
+        );
+        assert_eq!(
+            pg901("roster_version", &fields).query.state().hash(),
+            Some(84645260)
+        );
+        assert_eq!(
+            select("roster_version", &fields).query.state().hash(),
+            Some(91586212)
+        );
+        assert_eq!(
+            insert("roster_version", &fields).query.state().hash(),
+            Some(85140566)
+        );
+        assert_eq!(
+            update("roster_version", &fields, false)
+                .query
+                .state()
+                .hash(),
+            Some(36798349)
+        );
+        assert_eq!(
+            mysql("roster_version", &fields).query.state().hash(),
+            Some(80039865)
+        );
     }
 }
