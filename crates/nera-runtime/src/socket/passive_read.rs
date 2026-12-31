@@ -673,10 +673,14 @@ fn queued(entry: &SocketEntry) -> usize {
 /// waiting behind them is its answer, as a read would report it; bytes that
 /// came later are left on the socket.
 fn end_or_error(handle: SocketHandle) -> std::io::Result<usize> {
-    let (_, stream) = super::get_stream_entry(handle)?;
+    let (entry, stream) = super::get_stream_entry(handle)?;
     loop {
         match stream.peek(&mut [0; 1]) {
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            // A reset a send consumed is this end of stream's answer, decided
+            // on the held entry before the parser's peer-end close, as in a
+            // read.
+            Ok(0) if entry.take_reset() => return Err(ErrorKind::ConnectionReset.into()),
             Ok(0) => return Ok(0),
             Ok(_) => return Err(ErrorKind::WouldBlock.into()),
             Err(error) => return Err(error),
@@ -1595,6 +1599,37 @@ mod tests {
             Progress::Done(IoResult::Closed)
         ));
         super::super::remove(socket);
+    }
+
+    // Goal (review of the parked-send change): a late receive that reaches the
+    // end of its stream behind a reset a send consumed answers the reset, on a
+    // line and an exact read, before any close; the next receive meets the end.
+    #[test]
+    fn a_late_receive_answers_a_consumed_reset_before_closing() {
+        for kind in [ReceiveKind::Line, ReceiveKind::Exact(10)] {
+            let Some((socket, mut peer)) = pair(
+                "socket::passive_read::tests::a_late_receive_answers_a_consumed_reset_before_closing",
+            ) else {
+                return;
+            };
+            let entry = entry(socket);
+            peer.write_all(b"tial").unwrap();
+            drop(peer);
+            settle();
+            entry.reset_written(true);
+            let mut parked = receive(kind, b"par", Some(Instant::now()));
+            assert!(matches!(
+                read_now(socket, &mut parked),
+                Progress::Done(IoResult::Err(ref e)) if e.kind() == ErrorKind::ConnectionReset
+            ));
+            assert!(super::super::get_entry(socket).is_some(), "the reset left the socket open");
+            let mut next = Vec::new();
+            assert!(matches!(
+                super::super::try_receive(socket, ReceiveKind::Available, &mut next, None, false, ReadPath::Inline),
+                Some(IoResult::Closed)
+            ));
+            assert!(super::super::get_entry(socket).is_none(), "the end of the stream closed it");
+        }
     }
 
     #[test]

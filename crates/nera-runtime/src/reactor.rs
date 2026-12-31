@@ -279,6 +279,15 @@ impl Descriptors {
     }
 }
 
+/// The process an active read's notification goes to: a count follows the
+/// live owner, the legacy modes keep the process that registered them.
+fn read_recipient(mode: ActiveMode, owner: Option<ProcessId>, registered: ProcessId) -> ProcessId {
+    match (mode, owner) {
+        (ActiveMode::Counted, Some(owner)) if owner.get() != 0 => owner,
+        _ => registered,
+    }
+}
+
 /// Persistent active-mode registration. Kept across events — NOT removed
 /// per readiness notification like `PendingOp`.
 struct ActiveReg {
@@ -1382,7 +1391,17 @@ impl IoReactor {
         })
         .flatten();
         match owner {
-            Some(owner) => self.handle_register_active(handle, owner),
+            Some(owner) => {
+                // `once` and `true` answer the process that registered them,
+                // which a change of owner since does not replace; only a count
+                // follows the owner.
+                let legacy = crate::socket::with_entry_opts(handle, |opts| matches!(opts.active, ActiveMode::Once | ActiveMode::Active)).unwrap_or(false);
+                let registered = legacy
+                    .then(|| self.active_handle_to_token.get(&handle).and_then(|token| self.active_regs.get(token)))
+                    .flatten()
+                    .map(|reg| reg.controlling_pid);
+                self.handle_register_active(handle, registered.unwrap_or(owner));
+            }
             // The count ended while the operation was parked: its preserved
             // token would make the next parked operation reregister a
             // descriptor that is no longer registered.
@@ -1404,9 +1423,9 @@ impl IoReactor {
         }
     }
 
-    /// Re-arm a count's read edge. While a send is parked the descriptor has one
-    /// registration, the send's, so the edge is re-armed there with both
-    /// interests; otherwise with the read interest alone, under the descriptor's one token. Another operation's
+    /// Re-arm a count's read edge on the descriptor's one registration: with
+    /// both interests while a send is parked, with the read interest alone
+    /// otherwise. Another operation's
     /// read-only registration already listens, and `resume_active` re-arms the
     /// count when it leaves. A registration the poll refuses ends the count's
     /// reads, as a failed first registration does.
@@ -1581,10 +1600,7 @@ impl IoReactor {
             };
             // A count follows the live owner across controlling_process/2; the
             // legacy modes keep the process that registered the socket.
-            let target = match (active_mode, crate::socket::live_owner(reg.stream_handle)) {
-                (ActiveMode::Counted, Some(owner)) if owner.get() != 0 => owner,
-                _ => reg.controlling_pid,
-            };
+            let target = read_recipient(active_mode, crate::socket::live_owner(reg.stream_handle), reg.controlling_pid);
             self.deliver_fragment(target, fragment);
             COUNTER_ACTIVE_READS_DONE.fetch_add(1, Ordering::Relaxed);
             return;
@@ -1740,8 +1756,8 @@ impl IoReactor {
         }
     }
 
-    /// Readable or broken. Release the registration, then signal; the worker
-    /// reads. No process lock, no read, no heap write here.
+    /// Readable or broken. The receive stops waiting here, then its process is
+    /// signalled; the worker reads. No process lock, no read, no heap write here.
     fn handle_recv_notify(&mut self, token: Token) {
         let Some(PendingOp::RecvNotify {
             stream_handle,
@@ -1762,9 +1778,10 @@ impl IoReactor {
     /// A signalled process counts as a finished receive for `note_queued`, so
     /// the in-pass wake flushes cover it as they cover a reactor read.
     ///
-    /// The receive leaves the registration as a finished one does: the first
-    /// send parked behind it, behind a send the receive replaced, takes it, or
-    /// that send would wait for an event nothing listens for.
+    /// The receive's wait ends but the descriptor's registration stays while
+    /// another wait needs it: the first send parked behind it becomes the
+    /// holder on that registration, or that send would wait for an event
+    /// nothing listens for.
     fn signal_parked(&mut self, handle: crate::socket::SocketHandle, token: Token, process: Arc<crate::process::ProcessEntry>) {
         // A receive beside a send leaves the registration with the send.
         if self.leave_beside(handle, token) {
@@ -4965,10 +4982,16 @@ mod tests {
         });
         reactor.handle_register_active(socket, ProcessId::new(1));
         let reader = reactor.active_handle_to_token.get(&socket).copied().expect("the legacy read attached");
+        // The socket's owner changes after the read registered, as
+        // `controlling_process/2` does; the read keeps its recipient.
+        crate::socket::with_entry_opts(socket, |opts| opts.controlling_pid = ProcessId::new(7));
         park_notify(&mut reactor, socket, &process, None);
         let drained = read_to_end(peer.try_clone().unwrap());
         serve_until(&mut reactor, "the send's end", |_| answer(ProcessId::new(10)).is_some());
         assert_eq!(reactor.active_handle_to_token.get(&socket), Some(&reader), "the receive's promotion kept the legacy read");
+        let registered = reactor.active_regs[&reader].controlling_pid;
+        assert_eq!(registered, ProcessId::new(1), "the promotion did not retarget the read to the new owner");
+        assert_eq!(read_recipient(ActiveMode::Once, Some(ProcessId::new(7)), registered), ProcessId::new(1));
         peer.write_all(b"ping").unwrap();
         serve_until(&mut reactor, "the legacy read's delivery", |r| r.active_regs[&reader].in_flight.load(Ordering::SeqCst));
         assert_eq!(process_ready(&process), crate::socket::passive_read::READY, "the receive heard it as well");
@@ -4997,16 +5020,25 @@ mod tests {
         }
         let survivor = ProcessId::new(500);
         start_send(&mut reactor, stalled, survivor, b"last".to_vec(), None);
-        start_send(&mut reactor, other, ProcessId::new(20), big_send(), None).expect("the other send parks");
+        start_send(&mut reactor, other, ProcessId::new(20), vec![7; 2 << 20], None).expect("the other send parks");
         let drained = read_to_end(other_peer.try_clone().unwrap());
-        for pid in 100..400 {
+        let examined = reactor.sends_behind.examined;
+        let mut finished_during = None;
+        for (cancelled, pid) in (100..400).enumerate() {
             reactor.cancel_for_pid(ProcessId::new(pid));
-            if pid % 50 == 0 {
-                one_pass(&mut reactor);
+            // The reactor keeps serving events between cancellations.
+            let mut events = Events::with_capacity(16);
+            reactor.poll.poll(&mut events, Some(Duration::from_millis(5))).unwrap();
+            for event in events.iter() {
+                reactor.handle_event_dir(event.token(), event.is_readable(), event.is_writable());
+            }
+            if finished_during.is_none() && answer(ProcessId::new(20)).is_some() {
+                finished_during = Some(cancelled);
             }
         }
-        serve_until(&mut reactor, "the other socket's send", |_| answer(ProcessId::new(20)).is_some());
+        assert!(finished_during.is_some_and(|at| at < 299), "the other socket's send finished only after the burst: {finished_during:?}");
         assert_eq!(answer(ProcessId::new(20)), Some(std::mem::discriminant(&IoResult::Ok)));
+        assert_eq!(reactor.sends_behind.examined - examined, 300, "each cancellation visited only its own queued send");
         let (_, queued) = reactor.sends_behind.pop(stalled).expect("the send behind the burst is still queued");
         assert_eq!(queued.pid(), survivor, "and it is the only one left");
         assert!(!reactor.sends_behind.any(stalled));
