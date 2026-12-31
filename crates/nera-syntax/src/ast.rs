@@ -214,6 +214,8 @@ pub enum Expr {
     If(Vec<IfClause>, Span),
     Receive(Vec<CaseClause>, Option<AfterClause>, Span),
     Call(CallTarget, Vec<Expr>, Span),
+    /// A remote qualifier without a call, retained for parse transforms.
+    Remote(Box<Expr>, Box<Expr>, Span),
     Send(Box<Expr>, Box<Expr>, OperationSpan),
     Block(Vec<Expr>, Span),
     /// A binary expression, e.g. `<<1, 2, X:16>>`.
@@ -312,6 +314,7 @@ impl Expr {
             | Expr::If(_, s)
             | Expr::Receive(_, _, s)
             | Expr::Call(_, _, s)
+            | Expr::Remote(_, _, s)
             | Expr::Block(_, s)
             | Expr::Map(_, s)
             | Expr::ListComp(_, _, s)

@@ -174,7 +174,7 @@ fn walk(rewrite: &mut impl Rewrite, expr: &mut Expr) {
             }
         }
         Expr::Tuple(exprs, _) | Expr::Block(exprs, _) => walk_body(rewrite, exprs),
-        Expr::Cons(left, right, _) | Expr::BinOp(_, left, right, _) | Expr::Send(left, right, _) => {
+        Expr::Cons(left, right, _) | Expr::BinOp(_, left, right, _) | Expr::Send(left, right, _) | Expr::Remote(left, right, _) => {
             walk(rewrite, left);
             walk(rewrite, right);
         }

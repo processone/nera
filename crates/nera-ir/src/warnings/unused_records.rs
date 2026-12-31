@@ -110,7 +110,7 @@ fn collect_record_refs_in_expr(expr: &ast::Expr, used: &mut HashSet<AtomId>) {
                 collect_record_refs_in_expr(e, used);
             }
         }
-        ast::Expr::Cons(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
             collect_record_refs_in_expr(h, used);
             collect_record_refs_in_expr(t, used);
         }

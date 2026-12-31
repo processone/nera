@@ -226,7 +226,7 @@ fn check_unreachable_in_expr(
                 check_unreachable_in_expr(e, scope, atom_names, warnings);
             }
         }
-        ast::Expr::Cons(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
             check_unreachable_in_expr(h, scope, atom_names, warnings);
             check_unreachable_in_expr(t, scope, atom_names, warnings);
         }

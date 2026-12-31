@@ -1536,16 +1536,21 @@ impl<'src> Parser<'src> {
             self.prepend_annotation(self.stacktrace_span(self.pos));
             self.advance();
             let function = self.parse_remote_function()?;
-            self.prepend_first_annotation();
-            self.expect(&Token::LParen)?;
-            let args = self.parse_expr_list()?;
-            self.expect_rparen_after_args()?;
-            let span = expr_span(&expr).merge(self.prev_span());
-            expr = Expr::Call(
-                CallTarget::Remote(Box::new(expr), Box::new(function)),
-                args,
-                span,
-            );
+            if self.check(&Token::LParen) {
+                self.prepend_first_annotation();
+                self.advance();
+                let args = self.parse_expr_list()?;
+                self.expect_rparen_after_args()?;
+                let span = expr_span(&expr).merge(self.prev_span());
+                expr = Expr::Call(
+                    CallTarget::Remote(Box::new(expr), Box::new(function)),
+                    args,
+                    span,
+                );
+            } else {
+                let span = expr_span(&expr).merge(expr_span(&function));
+                expr = Expr::Remote(Box::new(expr), Box::new(function), span);
+            }
         }
 
         // Postfix call: Expr(args...).
@@ -4410,6 +4415,19 @@ Example "name" \_test, 1.0.
     // ── Remote call ────────────────────────────────────────────
 
     #[test]
+    fn parse_bare_remote_in_transform_argument() {
+        let (module, parser) = parse_ok("-module(test). f() -> ast__mark_(error:badarg).");
+        let Expr::Call(CallTarget::Local(_, _), args, _) = &module.functions[0].clauses[0].body[0] else {
+            panic!("expected marker call");
+        };
+        let Expr::Remote(module, function, _) = &args[0] else {
+            panic!("expected remote expression");
+        };
+        assert!(matches!(module.as_ref(), Expr::Atom(id, _) if resolve(&parser, *id) == "error"));
+        assert!(matches!(function.as_ref(), Expr::Atom(id, _) if resolve(&parser, *id) == "badarg"));
+    }
+
+    #[test]
     fn parse_remote_call() {
         let src = r#"
             -module(test).
@@ -4584,7 +4602,6 @@ Example "name" \_test, 1.0.
             "m:(F)(",
             "(M):(F)(1",
             "m:F:G()",
-            "m:(F) + 1",
         ] {
             let src = format!("-module(test). f(M, F) -> {call}.");
             assert!(
@@ -4592,6 +4609,11 @@ Example "name" \_test, 1.0.
                 "accepted malformed call: {call}"
             );
         }
+        let (module, _) = parse_ok("-module(test). f(F) -> m:(F) + 1.");
+        assert!(matches!(
+            &module.functions[0].clauses[0].body[0],
+            Expr::BinOp(BinOp::Add, left, _, _) if matches!(left.as_ref(), Expr::Remote(_, _, _))
+        ));
     }
 
     // ── Send operator ──────────────────────────────────────────

@@ -175,7 +175,7 @@ fn check_expr(
                 check_expr(e, scope, atom_names, warnings);
             }
         }
-        ast::Expr::Cons(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
             check_expr(h, scope, atom_names, warnings);
             check_expr(t, scope, atom_names, warnings);
         }

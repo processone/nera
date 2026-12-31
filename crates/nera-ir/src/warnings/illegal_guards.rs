@@ -212,7 +212,7 @@ fn check_nested_guards(
                 check_nested_guards(e, context, diagnostics);
             }
         }
-        ast::Expr::Cons(hd, tl, _) => {
+        ast::Expr::Cons(hd, tl, _) | ast::Expr::Remote(hd, tl, _) => {
             check_nested_guards(hd, context, diagnostics);
             check_nested_guards(tl, context, diagnostics);
         }
@@ -494,6 +494,7 @@ fn validate_guard_expr(
         }
 
         // Everything else is illegal in guards.
+        ast::Expr::Remote(_, _, span) => emit_illegal_guard_expr(*span, diagnostics),
         ast::Expr::Match(_, _, span) => emit_illegal_guard_expr(span.expression, diagnostics),
         ast::Expr::Send(_, _, span) => emit_illegal_guard_expr(span.expression, diagnostics),
         ast::Expr::Case(_, _, span) => emit_illegal_guard_expr(*span, diagnostics),

@@ -218,7 +218,7 @@ fn walk(
 
         // -- Non-tail forms: all children are NOT in tail position --
 
-        ast::Expr::Cons(h, t, _)
+        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _)
         | ast::Expr::Send(h, t, _)
         | ast::Expr::BinOp(_, h, t, _) => {
             walk(h, false, ctx, w);
@@ -356,7 +356,7 @@ fn expr_has_self_call(expr: &ast::Expr, self_name: AtomId, self_arity: u32) -> b
                 || args.iter().any(|a| expr_has_self_call(a, self_name, self_arity))
         }
 
-        ast::Expr::Cons(h, t, _)
+        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _)
         | ast::Expr::Send(h, t, _)
         | ast::Expr::BinOp(_, h, t, _) => {
             expr_has_self_call(h, self_name, self_arity)

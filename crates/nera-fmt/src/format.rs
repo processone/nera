@@ -893,6 +893,11 @@ impl<'src> Formatter<'src> {
             Expr::Cons(head, tail, span) => {
                 self.format_list_expr(head, tail, span.end)
             }
+            Expr::Remote(module, function, _) => {
+                let module = self.format_remote_component(module, true);
+                let function = self.format_remote_component(function, false);
+                concat_all(vec![module, text(":"), function])
+            }
             Expr::BinOp(op, lhs, rhs, span) => {
                 if let Some((first, rest)) = Self::collect_binop_chain(expr) {
                     self.format_binop_chain(*op, first, &rest)

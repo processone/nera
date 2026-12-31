@@ -236,7 +236,7 @@ impl LaterUses {
             | ast::Expr::Atom(..) | ast::Expr::String(..) | ast::Expr::Nil(_)
             | ast::Expr::RecordIndex { .. } => {}
             ast::Expr::Tuple(exprs, _) | ast::Expr::Block(exprs, _) => self.body(exprs, live),
-            ast::Expr::Cons(left, right, _) | ast::Expr::Send(left, right, _)
+            ast::Expr::Cons(left, right, _) | ast::Expr::Remote(left, right, _) | ast::Expr::Send(left, right, _)
             | ast::Expr::BinOp(_, left, right, _) => {
                 self.expr(right, live);
                 self.expr(left, live);

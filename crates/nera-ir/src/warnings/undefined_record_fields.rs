@@ -169,7 +169,7 @@ fn check_expr(
                 check_expr(e, record_defs, atom_names, diagnostics);
             }
         }
-        ast::Expr::Cons(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
             check_expr(h, record_defs, atom_names, diagnostics);
             check_expr(t, record_defs, atom_names, diagnostics);
         }

@@ -198,7 +198,7 @@ fn check_shadowed_in_expr(
                 check_shadowed_in_expr(e, outer_scope, atom_names, warnings);
             }
         }
-        ast::Expr::Cons(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
             check_shadowed_in_expr(h, outer_scope, atom_names, warnings);
             check_shadowed_in_expr(t, outer_scope, atom_names, warnings);
         }

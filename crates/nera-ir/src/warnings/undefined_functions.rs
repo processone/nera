@@ -178,7 +178,7 @@ fn check_expr(
                 check_expr(e, defined, defined_arities, atom_names, reported, warn_clash, warnings);
             }
         }
-        ast::Expr::Cons(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
             check_expr(h, defined, defined_arities, atom_names, reported, warn_clash, warnings);
             check_expr(t, defined, defined_arities, atom_names, reported, warn_clash, warnings);
         }

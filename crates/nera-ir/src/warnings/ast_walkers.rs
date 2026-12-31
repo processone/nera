@@ -248,7 +248,7 @@ fn collect_refs(expr: &ast::Expr, refs: &mut HashSet<AtomId>, scoping: RefScopin
                 collect_refs(e, refs, scoping);
             }
         }
-        ast::Expr::Cons(h, t, _) | ast::Expr::Send(h, t, _) => {
+        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) => {
             collect_refs(h, refs, scoping);
             collect_refs(t, refs, scoping);
         }
