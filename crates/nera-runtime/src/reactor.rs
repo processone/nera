@@ -1212,10 +1212,15 @@ impl IoReactor {
     ///
     /// A signalled process counts as a finished receive for `note_queued`, so
     /// the in-pass wake flushes cover it as they cover a reactor read.
+    ///
+    /// The receive leaves the registration as a finished one does: the first
+    /// send parked behind it, behind a send the receive replaced, takes it, or
+    /// that send would wait for an event nothing listens for.
     fn signal_parked(&mut self, handle: crate::socket::SocketHandle, process: Arc<crate::process::ProcessEntry>) {
         self.deregister_fd(handle);
         self.resume_active(handle);
         self.wake_parked(process);
+        self.register_next_send(handle);
     }
 
     /// Wake a process whose receive waits in a socket's slot, or waited
@@ -3241,6 +3246,37 @@ mod tests {
 
         let bytes = std::mem::discriminant(&IoResult::OkBytes(Vec::new()));
         assert_eq!((answer(receiver), answer(later)), (Some(bytes), Some(std::mem::discriminant(&IoResult::Ok))));
+        assert!(received.ends_with(&tail), "the later send's bytes are not last and whole");
+    }
+
+    // The same for a passive receive, which the reactor only signals: the
+    // sends behind go out once the signal releases the registration.
+    #[test]
+    fn sends_behind_a_parked_one_go_out_after_a_passive_receive_is_signalled() {
+        if crate::socket::isolate_socket_test(
+            "reactor::tests::sends_behind_a_parked_one_go_out_after_a_passive_receive_is_signalled",
+        ) {
+            return;
+        }
+        use std::io::Write;
+        let (commands, mut reactor) = active_registration_fixture();
+        let (socket, mut peer) = send_pair();
+        let (first, later) = (ProcessId::new(41), ProcessId::new(42));
+        let tail = b"behind the receive ".repeat(64);
+        start_send(&mut reactor, socket, first, big_send(), None).expect("the first send parks");
+        start_send(&mut reactor, socket, later, tail.clone(), None).expect("the later send waits behind it");
+        let receiver = waiting_call(9);
+        park_notify(&mut reactor, socket, &receiver, None);
+        peer.write_all(b"ping").unwrap();
+        serve_until(&mut reactor, "the receive's signal",
+            |_| receiver.io_ready.load(Ordering::SeqCst) == crate::socket::passive_read::READY);
+        let drained = read_to_end(peer);
+        serve_until(&mut reactor, "the later send", |_| answer(later).is_some());
+        crate::socket::remove_mio(socket, Some(&commands));
+        reactor.drain_commands();
+        let received = drained.join().unwrap();
+
+        assert_eq!(answer(later), Some(std::mem::discriminant(&IoResult::Ok)));
         assert!(received.ends_with(&tail), "the later send's bytes are not last and whole");
     }
 
