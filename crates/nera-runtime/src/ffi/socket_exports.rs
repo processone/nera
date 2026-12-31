@@ -1,6 +1,7 @@
 use super::gen_tcp::{
-    nera_rt_gen_tcp_accept, nera_rt_gen_tcp_close, nera_rt_gen_tcp_connect, nera_rt_gen_tcp_listen,
-    nera_rt_gen_tcp_recv, nera_rt_gen_tcp_send, nera_rt_inet_port,
+    nera_rt_gen_tcp_accept, nera_rt_gen_tcp_close, nera_rt_gen_tcp_connect,
+    nera_rt_gen_tcp_controlling_process, nera_rt_gen_tcp_listen, nera_rt_gen_tcp_recv,
+    nera_rt_gen_tcp_recv_3, nera_rt_gen_tcp_send, nera_rt_inet_port, nera_rt_inet_setopts,
 };
 use super::inet_ops::{nera_rt_gen_tcp_shutdown, nera_rt_gen_tcp_unrecv};
 use crate::atom_table::global_atom_table;
@@ -23,10 +24,15 @@ fn lookup(module: Option<&str>, function: Option<&str>, arity: usize) -> Option<
         (Some("gen_tcp"), Some("accept"), 1) => Unary(nera_rt_gen_tcp_accept),
         (Some("gen_tcp"), Some("send"), 2) => Binary(nera_rt_gen_tcp_send),
         (Some("gen_tcp"), Some("recv"), 2) => Binary(nera_rt_gen_tcp_recv),
+        (Some("gen_tcp"), Some("recv"), 3) => Ternary(nera_rt_gen_tcp_recv_3),
+        (Some("gen_tcp"), Some("controlling_process"), 2) => {
+            Binary(nera_rt_gen_tcp_controlling_process)
+        }
         (Some("gen_tcp"), Some("unrecv"), 2) => Binary(nera_rt_gen_tcp_unrecv),
         (Some("gen_tcp"), Some("shutdown"), 2) => Binary(nera_rt_gen_tcp_shutdown),
         (Some("gen_tcp"), Some("close"), 1) => Unary(nera_rt_gen_tcp_close),
         (Some("inet"), Some("port"), 1) => Unary(nera_rt_inet_port),
+        (Some("inet"), Some("setopts"), 2) => Binary(nera_rt_inet_setopts),
         _ => return None,
     })
 }

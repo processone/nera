@@ -1,6 +1,6 @@
 %% EXPECT: tcp_dynamic_exports_ok
-%% NERA-887: each public TCP entry point must be callable with apply/3 and
-%% an external fun and appear in function_exported/3, as on BEAM.
+%% NERA-887: native TCP functions must appear in function_exported/3 as on BEAM.
+%% Those once missing from apply/3 must also work as external funs.
 -module(tcp_dynamic_exports).
 -export([test/0]).
 
@@ -28,21 +28,25 @@ test() ->
                 fun gen_tcp:shutdown/2,
                 fun close_all/1
             }),
-    lists:foreach(
-        fun ({Module, Function, Arity}) -> true = erlang:function_exported(Module, Function, Arity)
-        end,
-        [
+    lists:foreach(fun ({Module, Function, Arity}) ->
+            case erlang:function_exported(Module, Function, Arity) of
+                true -> ok;
+                false -> erlang:error({missing_export, Module, Function, Arity})
+            end
+        end, [
             {gen_tcp, listen, 2},
             {inet, port, 1},
             {gen_tcp, connect, 3},
             {gen_tcp, accept, 1},
             {gen_tcp, send, 2},
             {gen_tcp, recv, 2},
+            {gen_tcp, recv, 3},
+            {gen_tcp, controlling_process, 2},
             {gen_tcp, unrecv, 2},
             {gen_tcp, shutdown, 2},
-            {gen_tcp, close, 1}
-        ]
-    ),
+            {gen_tcp, close, 1},
+            {inet, setopts, 2}
+        ]),
     false = erlang:function_exported(gen_tcp, close, 2),
     false = erlang:function_exported(inet, port, 2),
     io:format("tcp_dynamic_exports_ok~n").
