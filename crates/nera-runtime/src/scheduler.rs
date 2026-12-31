@@ -4532,9 +4532,8 @@ mod tests {
         let sender = Arc::new(ProcessEntry::new(sender));
         scheduler.process_table.insert(sender_pid, sender.clone());
 
-        // Removing the idle poll left cross-worker messages waiting for the
-        // sender. Put worker 1 past its final injector check before the send
-        // so only a wake can make it run while worker 0 is in the call.
+        // Put worker 1 past its final injector check before the send so only
+        // a wake can make it run while worker 0 is still in the call.
         workers.wait_in_park(&[0, 1]);
         scheduler.alive_count.fetch_add(1, Ordering::AcqRel);
         scheduler.runnable_count.fetch_add(1, Ordering::AcqRel);
