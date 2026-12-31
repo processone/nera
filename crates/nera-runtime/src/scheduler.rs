@@ -336,9 +336,8 @@ impl SchedulerHandle {
     ///    worker — matches commit-3's fast-wake path for onecached
     ///    workloads with many concurrent ready procs.
     /// 4. **Worker caller, sender's inbox empty**: push to the global
-    ///    injector. For a process homed on a different worker, also
-    ///    wake one sleeper so progress does not depend on the sender
-    ///    ending its slice.
+    ///    injector and wake one sleeper so queued work need not wait
+    ///    for the sender to end its slice.
     pub fn dispatch_to_worker(&self, entry: Arc<ProcessEntry>) {
         // Guard: no workers or no inboxes (stale handle from tests).
         if self.num_workers == 0 || self.worker_inboxes.is_empty() {
@@ -392,12 +391,9 @@ impl SchedulerHandle {
                 }
             } else {
                 self.injector.push(entry);
-                // A sender can stay inside a native call without yielding.
-                // Wake a thief for a cross-worker handoff, but leave the
-                // unhomed spawn path free of a wake per new process.
-                if homed {
-                    self.wake_workers(1);
-                }
+                // This can add a wake per hop to short message chains, but
+                // the sender may stay in native code without yielding.
+                self.wake_workers(1);
             }
             return;
         }
@@ -1720,10 +1716,9 @@ fn worker_loop(
                 } else {
                     // Every runnable process can be on an awake worker, so a
                     // timed park would find nothing to take: sleep until woken.
-                    // Ready work from outside a worker and messages published
-                    // to the injector can wake a sleeper. A worker whose
-                    // process used its whole slice wakes one for work behind
-                    // it (`sleeper_needed`).
+                    // Ready work from outside a worker or published to the
+                    // injector can wake a sleeper. A worker whose process used
+                    // its whole slice wakes one for work behind it (`sleeper_needed`).
                     park_if_idle(&parked, worker_id, queues_empty, &park, None)
                 };
                 if !slept {
@@ -4436,6 +4431,39 @@ mod tests {
             });
         }
 
+        fn start_native_call_on_zero(
+            &self,
+            before_hold: impl FnOnce(&mut ProcessInner) + Send + 'static,
+        ) -> (std::sync::mpsc::Sender<()>, Arc<SchedulerHandle>) {
+            // Worker 1 must be past its final injector check before the
+            // publication, so only a wake reaches it while worker 0 runs.
+            self.wait_in_park(&[0, 1]);
+            let (release, native_call) = std::sync::mpsc::channel::<()>();
+            let handle = Arc::new(self.handle());
+            // A queued callback must not keep its own queues alive on failure.
+            let runtime = Arc::downgrade(&handle);
+            let mut before_hold = Some(before_hold);
+            let scheduler = &self.scheduler;
+            let pid = scheduler.next_pid();
+            let mut process = Process::new(pid);
+            process.rust_fn = Some(Box::new(move |inner| {
+                let handle = runtime.upgrade().expect("test owns the scheduler handle");
+                inner.context.runtime = Arc::as_ptr(&handle);
+                before_hold.take().unwrap()(inner);
+                // The observer drops its end to let the callback return,
+                // including when the observation times out.
+                let _ = native_call.recv();
+                inner.finish();
+            }));
+            let entry = Arc::new(ProcessEntry::new(process));
+            scheduler.process_table.insert(pid, entry.clone());
+            scheduler.alive_count.fetch_add(1, Ordering::AcqRel);
+            scheduler.runnable_count.fetch_add(1, Ordering::AcqRel);
+            scheduler.worker_inboxes[0].push(entry);
+            wake_parked(&self.parked, &self.threads, 1);
+            (release, handle)
+        }
+
         // A handle over this fixture's threads and parked mask, for code that
         // reaches the scheduler through the process-wide handle.
         fn handle(&self) -> SchedulerHandle {
@@ -4503,17 +4531,7 @@ mod tests {
         scheduler.alive_count.fetch_add(1, Ordering::AcqRel);
 
         let message = ErlTerm::atom(crate::atom_table::ATOM_OK);
-        let handle = Arc::new(workers.handle());
-        let (release, native_call) = channel::<()>();
-        // If setup fails, a queued sender must not keep its own queues alive.
-        let runtime = Arc::downgrade(&handle);
-        let sender_pid = scheduler.next_pid();
-        let mut sender = Process::new(sender_pid);
-        sender.rust_fn = Some(Box::new(move |inner| {
-            let handle = runtime
-                .upgrade()
-                .expect("scheduler handle lives through the send");
-            inner.context.runtime = Arc::as_ptr(&handle);
+        let release = workers.start_native_call_on_zero(move |inner| {
             // SAFETY: the callback owns this context, the handle lives through
             // the call, and both arguments are immediate terms.
             unsafe {
@@ -4524,21 +4542,7 @@ mod tests {
                 );
             }
             started.send(CURRENT_WORKER.with(|id| id.get())).unwrap();
-            // A native call cannot yield the slice. The observer releases
-            // this one by dropping the channel, including on failure.
-            let _ = native_call.recv();
-            inner.finish();
-        }));
-        let sender = Arc::new(ProcessEntry::new(sender));
-        scheduler.process_table.insert(sender_pid, sender.clone());
-
-        // Put worker 1 past its final injector check before the send so only
-        // a wake can make it run while worker 0 is still in the call.
-        workers.wait_in_park(&[0, 1]);
-        scheduler.alive_count.fetch_add(1, Ordering::AcqRel);
-        scheduler.runnable_count.fetch_add(1, Ordering::AcqRel);
-        scheduler.worker_inboxes[0].push(sender);
-        wake_parked(&workers.parked, &workers.threads, 1);
+        });
 
         let sender_worker = sent.recv_timeout(WAKE_DEADLINE).expect("sender never ran");
         let received = receipt.recv_timeout(WAKE_DEADLINE);
@@ -4549,6 +4553,58 @@ mod tests {
             (received, sender_worker, receiver_worker),
             (Some(message), 0, 1)
         );
+    }
+
+    #[test]
+    fn spawned_process_runs_before_parent_returns_from_native_call() {
+        unsafe extern "C" fn child_receive(
+            ctx: *mut crate::process::ProcessContext,
+            _: *const u64,
+            _: u32,
+        ) {
+            // SAFETY: the runtime passes the child's exclusive live context.
+            unsafe { (*ctx).status = STATUS_RECEIVE_WAIT };
+        }
+
+        let (spawned, child_pid) = std::sync::mpsc::channel();
+        let workers = TestWorkers::start_sleeping(
+            2,
+            &[0, 1],
+            &[],
+            Arc::new(|_, _, _| true),
+            FixturePark::UntilClaimed,
+        );
+        let release = workers.start_native_call_on_zero(move |inner| {
+            inner.context.heap_ptr = &mut inner.heap;
+            // SAFETY: this callback owns the context and heap. The closure has
+            // no captured terms and is copied by spawn before returning.
+            let child = unsafe {
+                let fun = crate::ffi::closure::nera_rt_alloc_closure(
+                    &mut inner.context,
+                    child_receive as *const () as u64,
+                    0,
+                    std::ptr::null(),
+                    0,
+                );
+                crate::ffi::process::nera_rt_spawn_closure(&mut inner.context, fun)
+            };
+            spawned.send(ErlTerm(child).as_pid_id()).unwrap();
+        });
+
+        let pid = child_pid
+            .recv_timeout(WAKE_DEADLINE)
+            .unwrap()
+            .expect("spawn returned no pid");
+        let child = workers
+            .scheduler
+            .get_process(pid)
+            .expect("child missing from process table");
+        wait_for(
+            "child did not reach its receive while the parent was in the call",
+            || child.published_status() == ASTATUS_WAITING,
+        );
+        assert_eq!(child.last_worker.load(Ordering::Relaxed), 1);
+        drop(release);
     }
 
     // Goal: a finished receive runs on a sleeping worker while worker 0 stays
