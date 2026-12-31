@@ -2038,7 +2038,7 @@ mod tests {
         peer.write_all(b"ab").unwrap();
         drop(peer);
         settle();
-        entry.reset_taken.store(true, Ordering::SeqCst);
+        entry.reset_written(true);
         let mut parked = receive(ReceiveKind::Available, b"", None);
         assert!(matches!(read(socket, &entry, &mut parked),
             Progress::Done(IoResult::OkBytes(bytes)) if bytes == b"ab"));
@@ -2060,7 +2060,7 @@ mod tests {
         let entry = entry(socket);
         drop(peer);
         settle();
-        entry.reset_taken.store(true, Ordering::SeqCst);
+        entry.reset_written(true);
         let mut parked = receive(ReceiveKind::Exact(4), b"ab", None);
         assert!(matches!(read(socket, &entry, &mut parked),
             Progress::Done(IoResult::Err(e)) if e.kind() == std::io::ErrorKind::ConnectionReset));
@@ -2068,6 +2068,29 @@ mod tests {
         assert!(matches!(read(socket, &entry, &mut parked),
             Progress::Done(IoResult::Closed)),
             "the reset is answered once");
+    }
+
+    // Goal (review of the parked-send change): a reader that reaches the end of
+    // stream while a send's write is in progress waits for the write's verdict,
+    // so a reset the write consumed is never missed.
+    #[test]
+    fn a_reader_at_the_end_waits_for_a_write_in_progress_to_publish_its_reset() {
+        let Some((socket, _peer)) = pair("socket::passive_read::tests::a_reader_at_the_end_waits_for_a_write_in_progress_to_publish_its_reset") else {
+            return;
+        };
+        let entry = entry(socket);
+        entry.reset_writing();
+        let reader = {
+            let entry = Arc::clone(&entry);
+            std::thread::spawn(move || entry.take_reset())
+        };
+        for _ in 0..2000 {
+            std::thread::yield_now();
+        }
+        assert!(!reader.is_finished(), "the reader answered before the write published");
+        entry.reset_written(true);
+        assert!(reader.join().unwrap(), "the reset the write consumed is the reader's");
+        assert!(!entry.take_reset(), "taken once");
     }
 
     #[test]

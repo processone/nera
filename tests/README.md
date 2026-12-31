@@ -118,7 +118,7 @@ The receive must get the peer's `ping` within two seconds while the send still
 waits, and once the peer reads, the first send must return `ok`. A second send
 must still be waiting 200 ms after it parks, and the peer must then read the
 first send's bytes and the second's, whole and in that order, before both
-return `ok`. With `{send_timeout, 500}` the send must return
+return `ok`. With `{send_timeout, 1500}` the send must return
 `{error, timeout}` while a receive beside it keeps waiting and then gets the
 peer's next bytes. The fixture runs unchanged on BEAM, where the writer sends
 twice in the first case because OTP queues a first large send. Like
