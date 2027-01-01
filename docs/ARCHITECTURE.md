@@ -104,7 +104,8 @@ Entry point defaults to `main:start` and can be overridden with `-e module:funct
 nera/
 ├── Cargo.toml                         # Workspace root
 ├── crates/
-│   ├── nera-syntax/                  # Lexer + Parser + AST + Preprocessor
+│   ├── nera-lexer/                   # Shared tokens, literal escapes and lexing
+│   ├── nera-syntax/                  # Parser + AST + Preprocessor
 │   ├── nera-ir/                      # AST → IR lowering + pattern compiler + warnings
 │   ├── nera-codegen/                 # IR → Cranelift → object files + linker
 │   ├── nera-runtime/                 # Embedded runtime: terms, scheduler, GC, I/O, ETS
@@ -119,7 +120,8 @@ nera/
 
 | Crate          | Purpose                                                                                           | Key Dependencies                                                                           |
 |----------------|---------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------|
-| `nera-syntax`  | Lexer + recursive descent parser with Pratt operator precedence + preprocessor                    | `logos`, `string-interner`                                                                 |
+| `nera-lexer`   | Shared Erlang tokens, literal escapes and lexing                                                | `logos`, `num-bigint`                                                                      |
+| `nera-syntax`  | Lexer + recursive descent parser with Pratt operator precedence + preprocessor                    | `nera-lexer`, `logos`, `string-interner`                                                   |
 | `nera-ir`      | AST-to-IR lowering, pattern match compilation (Maranget decision trees), static analysis warnings | `nera-syntax`                                                                              |
 | `nera-codegen` | Cranelift code generation (x86_64 + arm64), object emission, static linking                       | `cranelift-*` (v0.116), `nera-ir`, `nera-runtime`                                          |
 | `nera-runtime` | Lightweight Erlang runtime: tagged terms, scheduler, GC, BIFs, I/O reactor, ETS                   | `bumpalo`, `crossbeam-deque`, `crossbeam-queue`, `mio`, `parking_lot`, `tikv-jemallocator` |
@@ -127,12 +129,20 @@ nera/
 
 ### Crate Details
 
+#### nera-lexer
+
+```
+src/
+├── token.rs          # Shared token definitions
+├── escape.rs         # Literal escape handling
+└── lib.rs            # Shared lexer entry point
+```
+
 #### nera-syntax
 
 ```
 src/
 ├── lib.rs
-├── token.rs          # Token definitions
 ├── lexer.rs          # logos-based lexer
 ├── ast.rs            # AST node types (Expr, Pattern, Module, etc.)
 ├── parser.rs         # Recursive-descent parser with Pratt precedence
@@ -610,7 +620,7 @@ Builds a tarball containing `bin/nera` + `lib/` + `lib/nera/erlang/stdlib/`.
 ## Contributing
 
 - **Adding a BIF**: Add one entry to `nera-ir/src/bif_table.rs` — both IR lowering and codegen consume it automatically. Implement the FFI function in the appropriate `nera-runtime/src/ffi/*.rs` file.
-- **Adding syntax**: Extend `token.rs` + `parser.rs` + `ast.rs` in `nera-syntax`, add preprocessor support in `preproc.rs` if needed.
+- **Adding syntax**: Extend `nera-lexer/src/token.rs` and `parser.rs` + `ast.rs` in `nera-syntax`, add preprocessor support in `preproc.rs` if needed.
 - **Adding an IR instruction**: Extend `ir.rs` definitions, handle in `lower/*.rs`, translate in `func_translator/instructions.rs`.
 - **Adding a runtime feature**: Implement in appropriate runtime module, expose via `ffi/` C-ABI.
 - **Adding a stdlib module**: Create `.erl` file in `erlang/stdlib/`; it will be auto-discovered and compiled.

@@ -666,7 +666,7 @@ process dictionary under `rand_seed`.
 | select_delete/2      | ✅      | Match spec for conditional delete   |
 | select_replace/2     | 🔶      | Per-object atomic replacement with match-spec and contention limits |
 | fun2ms/1             | 🔶      | Compile-time rewrite for common forms |
-| setopts/2            | 🔶      | One heir or protection option; protection is not enforced |
+| setopts/2            | 🔶      | One heir option at a time; owner only |
 | tab2file/2, file2tab/1 | 🔶    | Default disk-log format; ETF subset |
 | tab2list/1           | ✅      |                                     |
 | info/1,2             | ✅      | `size`, `name`, `type`, `keypos`, `protection`, `owner`, `heir`; `memory` in info/2 |
@@ -694,8 +694,7 @@ undo an earlier one.
 A live configured ETS heir inherits ownership and contents before the old
 owner's exit signals, receiving `{'ETS-TRANSFER', Table, OldOwner, GiftData}`.
 The legacy `{heir, Pid}` option transfers without a notification. Dead or
-self heirs do not preserve a table on owner exit. `ets:setopts/2` changes one
-heir or protection setting at a time; access protection is not enforced.
+self heirs do not preserve a table on owner exit. `ets:setopts/2` changes one heir setting at a time; only the owner may call it.
 
 ### timer module
 
