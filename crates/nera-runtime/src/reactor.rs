@@ -4695,7 +4695,12 @@ mod tests {
     /// Resets the peer's end of the connection while data is queued, as a
     /// natural reset does: the socket then holds the bytes and a pending
     /// ECONNRESET.
-    fn reset_peer_after(mut peer: std::net::TcpStream, queued: &[u8]) {
+    ///
+    /// Returns once the kernel shows the reset on `socket`, so the reactor's
+    /// first wake-up sees the bytes and the error together. Had the bytes woken
+    /// it alone, a receive beside the send would answer and leave before the
+    /// write consumed the reset, and no receive would be left to keep it.
+    fn reset_peer_after(socket: crate::socket::SocketHandle, mut peer: std::net::TcpStream, queued: &[u8]) {
         use std::io::Write;
         peer.write_all(queued).unwrap();
         let linger = libc::linger { l_onoff: 1, l_linger: 0 };
@@ -4707,6 +4712,21 @@ mod tests {
         };
         assert_eq!(set, 0);
         drop(peer);
+        // Only Linux's write consumes the reset, and only there does poll
+        // report it the way the wait needs.
+        if cfg!(target_os = "linux") {
+            let fd = crate::socket::get_raw_fd(socket).expect("the socket is open");
+            let end = Instant::now() + Duration::from_secs(10);
+            loop {
+                let mut watched = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+                // SAFETY: one valid pollfd, and a count of one.
+                unsafe { libc::poll(&mut watched, 1, 20) };
+                if watched.revents & libc::POLLERR != 0 {
+                    break;
+                }
+                assert!(Instant::now() < end, "the kernel never showed the reset");
+            }
+        }
     }
 
     fn answered_with(pid: u64) -> Option<Answered> {
@@ -4756,7 +4776,7 @@ mod tests {
         let process = waiting_call(9);
         let send = start_send(&mut reactor, socket, ProcessId::new(10), big_send(), None).expect("the send parks");
         let receive = park_receive(&mut reactor, socket, &process, ReceiveKind::Available, b"", None);
-        reset_peer_after(peer, b"ab");
+        reset_peer_after(socket, peer, b"ab");
         serve_until(&mut reactor, "the send's answer", |r| !r.pending.contains_key(&send) && !r.pending.contains_key(&receive));
         assert_eq!(process_ready(&process), crate::socket::passive_read::READY);
         if cfg!(target_os = "linux") {
@@ -4790,7 +4810,7 @@ mod tests {
         reactor.register_pending(receive, PendingOp::Recv {
             pid: ProcessId::new(12), stream_handle: socket, kind: ReceiveKind::Available, buf: Vec::new(), deadline: None,
         });
-        reset_peer_after(peer, b"ab");
+        reset_peer_after(socket, peer, b"ab");
         serve_until(&mut reactor, "the send's answer", |r| !r.pending.contains_key(&send));
         let fallback = answered_with(12);
         assert_eq!(fallback, Some(Answered::Bytes(b"ab".to_vec())), "the fallback read answers the queued bytes");
@@ -5068,7 +5088,7 @@ mod tests {
         let process = waiting_call(9);
         let send = start_send(&mut reactor, socket, ProcessId::new(10), big_send(), None).expect("the send parks");
         let receive = park_receive(&mut reactor, socket, &process, ReceiveKind::Available, b"", None);
-        reset_peer_after(peer, b"ab");
+        reset_peer_after(socket, peer, b"ab");
         serve_until(&mut reactor, "the send's answer", |r| !r.pending.contains_key(&send) && !r.pending.contains_key(&receive));
         assert_eq!(process_ready(&process), crate::socket::passive_read::READY);
         if !reset_the_send(10) {
