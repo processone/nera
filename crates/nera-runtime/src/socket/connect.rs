@@ -268,9 +268,9 @@ fn connected(stream: &TcpStream) -> Option<io::Result<()>> {
     match stream.peer_addr() {
         Ok(_) => Some(Ok(())),
         Err(error) if error.kind() == io::ErrorKind::NotConnected || started(&error) => None,
-        // A reset can land between the two looks. macOS then answers
-        // getpeername with EINVAL, as the connection is gone, and the reset
-        // waits on the socket as its error.
+        // A refusal or a reset can land between the two looks. macOS then
+        // answers getpeername with EINVAL, as the connection is gone, and
+        // the refusal or reset waits on the socket as its error.
         Err(error) => Some(Err(stream.take_error().ok().flatten().unwrap_or(error))),
     }
 }
@@ -498,6 +498,43 @@ pub(crate) mod tests {
 
         answers.retain(|answer, _| !["connected", "reset", "deadline"].contains(&answer.as_str()));
         assert!(answers.is_empty(), "connects past the full queue failed otherwise: {answers:?}");
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn a_connect_refused_as_it_finishes_answers_the_refusal() {
+        const TEST: &str = "socket::connect::tests::a_connect_refused_as_it_finishes_answers_the_refusal";
+        if super::super::isolate_socket_test(TEST) {
+            return;
+        }
+        // tests/ssl_policy.erl connects to a loopback port nothing listens on
+        // and must get {error, econnrefused}; on macOS it sometimes got
+        // {error, einval}. A loopback refusal can land between the look at
+        // the connect's error and the look at its peer, as a reset can.
+        // Without the second look at the error, more than one parked connect
+        // in a hundred answered EINVAL, which a thousand connects almost
+        // always show.
+        start_waiting();
+        let addr = closed_port();
+        let mut answers = std::collections::BTreeMap::<String, usize>::new();
+        for n in 0..1000 {
+            let (opened, made) = reported();
+            let pid = ProcessId::new(71_000 + n);
+            if let Connecting::Pending(parked) = connect(pid, vec![addr], None, opened) {
+                park(pid, parked, None).unwrap();
+            }
+            let answer = match made.recv_timeout(Duration::from_secs(10)).expect("the connect's answer") {
+                Ok(handle) => {
+                    assert!(super::super::remove(handle));
+                    "connected".to_owned()
+                }
+                Err(error) => format!("{:?} ({:?})", error.kind(), error.raw_os_error()),
+            };
+            *answers.entry(answer).or_default() += 1;
+        }
+
+        let refused = format!("{:?} ({:?})", io::ErrorKind::ConnectionRefused, Some(libc::ECONNREFUSED));
+        assert_eq!(answers, [(refused, 1000)].into(), "refused connects answered otherwise");
     }
 
     /// Makes the system end `stream`'s connect after its first retry: Linux
