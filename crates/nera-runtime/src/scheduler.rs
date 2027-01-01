@@ -206,10 +206,10 @@ fn unpark_worker(threads: &[OnceLock<thread::Thread>], worker: usize) {
 /// queued, never more than have marked themselves parked.
 ///
 /// One is claimed, as any other single wake is, so a batch of one wakes
-/// exactly one worker, as `wake_parked` does. The rest are unparked and keep their bits until they
-/// leave their park: a wake that the first workers pass along the chain in
-/// `worker_loop` while these are still waking lands on one of them instead of
-/// on a worker still asleep. Claiming them all sent those passed-along wakes
+/// exactly one worker, as `wake_parked` does. The rest are unparked and keep
+/// their bits until they leave their park: a wake that the first workers pass
+/// along the chain in `worker_loop` while these are still waking lands on one
+/// of them instead of on a worker still asleep. Claiming them all sent those passed-along wakes
 /// to sleepers, which found the batch already taken: 16 processes on 1 ms
 /// receive timeouts took about 19 wakes a round on Linux, more context
 /// switches than waking every worker, and 16 passive receives the reactor
