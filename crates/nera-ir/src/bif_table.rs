@@ -250,6 +250,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "nera_internal", function: "list_to_pid", arity: 1, ffi_symbol: Some("nera_rt_list_to_pid"), param_names: None, spec: Some("-spec list_to_pid(String :: string()) -> pid().") },
     BifEntry { module: "nera_internal", function: "runtime_info", arity: 1, ffi_symbol: Some("nera_rt_runtime_info"), param_names: None, spec: Some("-spec runtime_info(Key :: atom()) -> integer().") },
     BifEntry { module: "nera_internal", function: "os_type", arity: 0, ffi_symbol: Some("nera_rt_os_type"), param_names: None, spec: Some("-spec os_type() -> {atom(), atom()}.") },
+    BifEntry { module: "nera_internal", function: "drive_cwd", arity: 1, ffi_symbol: Some("nera_rt_drive_cwd"), param_names: Some(&["Drive"]), spec: Some("-spec drive_cwd(Drive :: char()) -> string() | false.") },
     BifEntry { module: "nera_internal", function: "os_version", arity: 0, ffi_symbol: Some("nera_rt_os_version"), param_names: None, spec: Some("-spec os_version() -> {integer(), integer(), integer()}.") },
     BifEntry { module: "nera_internal", function: "os_getpid", arity: 0, ffi_symbol: Some("nera_rt_os_getpid"), param_names: None, spec: Some("-spec os_getpid() -> string().") },
     BifEntry { module: "nera_internal", function: "os_putenv", arity: 2, ffi_symbol: Some("nera_rt_os_putenv"), param_names: None, spec: Some("-spec os_putenv(Name :: iodata(), Value :: iodata()) -> true.") },

@@ -21,8 +21,9 @@ options() ->
     {error, {options, {verify, foo}}} = ssl:connect("127.0.0.1", Port, [{verify, foo}], 1000),
     {error, {options, {foo, {versions, [foo]}}}} =
         ssl:connect("127.0.0.1", Port, [{verify, verify_none}, {versions, [foo]}], 1000),
-    {error, {options, {cacertfile, "/nonexistent/ca.pem", {error, enoent}}}} =
-        ssl:connect("127.0.0.1", Port, [{cacertfile, "/nonexistent/ca.pem"}], 1000),
+    CaFile = filename:absname("/nonexistent/ca.pem"),
+    {error, {options, {cacertfile, CaFile, {error, enoent}}}} =
+        ssl:connect("127.0.0.1", Port, [{cacertfile, CaFile}], 1000),
     %% Windows retries a refused loopback connect for about 2 s before it
     %% answers, so the wait leaves room for that; elsewhere the refusal is at once.
     {error, econnrefused} = ssl:connect("127.0.0.1", closed_port(), [{verify, verify_none}], 10000),

@@ -152,10 +152,7 @@ pub unsafe extern "C" fn nera_rt_file_get_cwd(ctx: *mut ProcessContext) -> u64 {
     let ok = ErlTerm::atom(crate::atom_table::ATOM_OK);
     match std::env::current_dir() {
         Ok(dir) => {
-            let points: Vec<_> = otp_path_text(&dir)
-                .chars()
-                .map(|c| ErlTerm::small_int(c as i64))
-                .collect();
+            let points = path_points(&dir);
             with_ctx_heap(ctx, |heap| {
                 let chars = heap.alloc_list_from_slice(&points);
                 heap.alloc_tuple(&[ok, chars]).0
@@ -167,6 +164,32 @@ pub unsafe extern "C" fn nera_rt_file_get_cwd(ctx: *mut ProcessContext) -> u64 {
             with_ctx_heap(ctx, |heap| heap.alloc_tuple(&[error, reason]).0)
         }
     }
+}
+
+fn path_points(path: &std::path::Path) -> Vec<ErlTerm> {
+    otp_path_text(path)
+        .chars()
+        .map(|c| ErlTerm::small_int(c as i64))
+        .collect()
+}
+
+/// Resolve a Windows drive's working directory without changing the process CWD.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_drive_cwd(ctx: *mut ProcessContext, drive: u64) -> u64 {
+    if cfg!(windows) {
+        let drive = ErlTerm(drive)
+            .as_small_int()
+            .and_then(|n| u8::try_from(n).ok())
+            .filter(u8::is_ascii_alphabetic);
+        if let Some(drive) = drive {
+            // On Windows, absolute uses GetFullPathNameW, including its drive-relative lookup.
+            if let Ok(path) = std::path::absolute(format!("{}:.", char::from(drive))) {
+                let points = path_points(&path);
+                return with_ctx_heap(ctx, |heap| heap.alloc_list_from_slice(&points).0);
+            }
+        }
+    }
+    ErlTerm::atom(crate::atom_table::ATOM_FALSE).0
 }
 
 #[cfg(test)]
