@@ -793,8 +793,9 @@ impl SpawnMfaEntry {
     }
 }
 
-// Args must be a live term owned by the spawning caller.
-unsafe fn spawn_mfa_entry(mod_id: u32, fun_id: u32, args: ErlTerm) -> Option<SpawnMfaEntry> {
+// The elements of an MFA's argument list, or `None` when it is not a proper
+// list. Args must be a live term owned by the caller.
+unsafe fn mfa_arg_terms(args: ErlTerm) -> Option<Vec<ErlTerm>> {
     let mut arg_terms = Vec::new();
     let mut current = args;
     while let Some(ptr) = current.as_cons_ptr() {
@@ -803,9 +804,12 @@ unsafe fn spawn_mfa_entry(mod_id: u32, fun_id: u32, args: ErlTerm) -> Option<Spa
             current = (*ptr).tail;
         }
     }
-    if !current.is_nil() {
-        return None;
-    }
+    current.is_nil().then_some(arg_terms)
+}
+
+// Args must be a live term owned by the spawning caller.
+unsafe fn spawn_mfa_entry(mod_id: u32, fun_id: u32, args: ErlTerm) -> Option<SpawnMfaEntry> {
+    let arg_terms = unsafe { mfa_arg_terms(args) }?;
     Some(SpawnMfaEntry::new(mod_id, fun_id, arg_terms, |_| args))
 }
 
@@ -2736,8 +2740,9 @@ pub unsafe extern "C" fn nera_rt_exit_2(
 /// `erlang:hibernate(Module, Function, Args)` — shrink process to zero heap
 /// and suspend until a message arrives, then call `M:F(A)`.
 ///
-/// This is a BIF that never returns to the caller. It sets
-/// `STATUS_HIBERNATE` which the scheduler handles specially.
+/// Raises `badarg` in the caller when `Module` or `Function` is not an atom or
+/// `Args` is not a proper list. Otherwise it never returns to the caller: it
+/// sets `STATUS_HIBERNATE`, which the scheduler handles specially.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_hibernate(
     ctx: *mut ProcessContext,
@@ -2754,19 +2759,9 @@ pub unsafe extern "C" fn nera_rt_hibernate(
         None => return raise_badarg(ctx),
     };
 
-    // Collect args from the Erlang list
-    let mut arg_terms = Vec::new();
-    let mut current = ErlTerm(args);
-    while current.is_cons() {
-        if let Some(ptr) = current.as_cons_ptr() {
-            unsafe {
-                arg_terms.push(ErlTerm((*ptr).head.0));
-                current = (*ptr).tail;
-            }
-        } else {
-            break;
-        }
-    }
+    let Some(arg_terms) = (unsafe { mfa_arg_terms(ErlTerm(args)) }) else {
+        return raise_badarg(ctx);
+    };
 
     // Store MFA in thread-local for the scheduler to pick up.
     // This is safe because we're in the worker thread and the scheduler

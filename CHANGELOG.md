@@ -42,6 +42,10 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   one that does not exist, now exits with `undef`. Before, the wake ran
   private functions, and any other function, BIFs and native calls included,
   printed a "function not found" line and exited with `badarg`.
+- `erlang:hibernate/3` now raises `badarg` in the caller when its argument
+  list is not a list or has an improper tail, such as `[a | b]`, as on
+  OTP 29. It used to drop the tail, hibernate and wake with the elements
+  before it, or with no arguments for a term that is not a list.
 - On Linux and macOS, a connect to a listener's port after `gen_tcp:close/1`
   returns is now refused with `{error, econnrefused}`, as in OTP. The
   listener used to stay open until the runtime's socket thread closed it a
