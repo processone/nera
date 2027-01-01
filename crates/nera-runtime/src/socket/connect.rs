@@ -9,7 +9,7 @@
 //! whether a nonblocking connect has finished, and the place a connect parks
 //! differ by platform.
 
-use super::{Socket, SocketHandle, TcpStream};
+use super::{KernelOption, Socket, SocketHandle, TcpStream};
 use crate::process::{IoResult, ProcessId};
 use std::io;
 use std::net::SocketAddr;
@@ -34,13 +34,24 @@ pub(crate) enum Connecting {
     Pending(ParkedConnect),
 }
 
-/// Starts a connect to `targets` in order, as `gen_tcp:connect/4` does: each
-/// address is tried until one accepts, every one has failed, or `deadline`
-/// passes.
+#[cfg(test)]
 pub(crate) fn connect(
     pid: ProcessId,
     targets: Vec<SocketAddr>,
     deadline: Option<Instant>,
+    opened: Opened,
+) -> Connecting {
+    connect_with_tos(pid, targets, deadline, None, opened)
+}
+
+/// Starts a connect to `targets` in order, as `gen_tcp:connect/4` does: each
+/// address is tried until one accepts, every one has failed, or `deadline`
+/// passes.
+pub(crate) fn connect_with_tos(
+    pid: ProcessId,
+    targets: Vec<SocketAddr>,
+    deadline: Option<Instant>,
+    tos: Option<i64>,
     opened: Opened,
 ) -> Connecting {
     if deadline.is_some_and(|at| Instant::now() >= at) {
@@ -50,6 +61,7 @@ pub(crate) fn connect(
         pid,
         stream: None,
         targets: targets.into_iter(),
+        tos,
         last: io::Error::new(io::ErrorKind::InvalidInput, "no address to connect to"),
         opened: Some(opened),
     };
@@ -68,6 +80,7 @@ pub(crate) fn connect_after_lookup(
     addr: &str,
     port: u16,
     deadline: Option<Instant>,
+    tos: Option<i64>,
     opened: Opened,
 ) -> IoResult {
     use std::net::ToSocketAddrs;
@@ -78,7 +91,7 @@ pub(crate) fn connect_after_lookup(
         Ok(targets) => targets.collect(),
         Err(error) => return opened(Err(error)),
     };
-    let parked = match connect(pid, targets, deadline, opened) {
+    let parked = match connect_with_tos(pid, targets, deadline, tos, opened) {
         Connecting::Done(result) => return result,
         Connecting::Pending(parked) => parked,
     };
@@ -131,6 +144,7 @@ pub struct ParkedConnect {
     pid: ProcessId,
     stream: Option<Arc<TcpStream>>,
     targets: std::vec::IntoIter<SocketAddr>,
+    tos: Option<i64>,
     last: io::Error,
     opened: Option<Opened>,
 }
@@ -176,7 +190,7 @@ impl ParkedConnect {
     fn next(&mut self) -> Option<IoResult> {
         self.stream = None;
         while let Some(target) = self.targets.next() {
-            match start_connect(target) {
+            match start_connect(target, self.tos) {
                 Ok((stream, false)) => {
                     self.stream = Some(Arc::new(stream));
                     return None;
@@ -209,9 +223,12 @@ impl ParkedConnect {
 
 /// Starts a nonblocking connect to `target`: the stream, and whether it is
 /// connected already.
-fn start_connect(target: SocketAddr) -> io::Result<(TcpStream, bool)> {
+fn start_connect(target: SocketAddr, tos: Option<i64>) -> io::Result<(TcpStream, bool)> {
     use socket2::{Domain, Protocol, Type};
     let socket = socket2::Socket::new(Domain::for_address(target), Type::STREAM, Some(Protocol::TCP))?;
+    if let Some(tos) = tos {
+        super::apply_option(&socket, KernelOption::Tos, tos)?;
+    }
     socket.set_nonblocking(true)?;
     let connected = match socket.connect(&target.into()) {
         Ok(()) => true,

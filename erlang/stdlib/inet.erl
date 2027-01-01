@@ -51,8 +51,8 @@ getopts(Socket, Options) when is_list(Options) ->
 getopts(_Socket, _Options) ->
     {error, einval}.
 
-%% An option OTP leaves out answers omitted: read_packets, which it reports
-%% only for UDP, and one read from a descriptor that exit_on_close closed.
+%% OTP leaves out read_packets on TCP and any option the kernel cannot read,
+%% including when exit_on_close has discarded the descriptor.
 getopts(_Socket, [], Acc) -> {ok, lists:reverse(Acc)};
 getopts(Socket, [Option | Rest], Acc) when is_atom(Option) ->
     case getopt(Socket, Option) of

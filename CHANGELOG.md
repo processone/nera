@@ -22,6 +22,14 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   earlier send's rest, and a second send that had to wait took the first one's
   place, which then never returned. A send waiting behind another still ends at
   its `send_timeout`, when its process exits or when the socket is closed.
+- `inet:setopts/2` now rejects malformed values before applying the list and
+  raises `bad_generator` for a non-list or improper tail. The first occurrence
+  of a repeated setting wins. IPv4 listeners and clients apply
+  `tos` at creation, with the listener’s value inherited on accept.
+  `inet:getopts/2` also reads routing, broadcast, TTL and keepalive tuning
+  options where supported, and the stored TCP driver settings. After explicit
+  close, `inet:port/1` returns `{error, einval}` and `gen_tcp:shutdown/2` returns
+  `{error, closed}`.
 - TCP sockets answer more like OTP. On a socket `exit_on_close` left
   unconnected, only the first `gen_tcp:send/2` returns `{error, closed}` and
   later ones `{error, enotconn}`; `inet:peername/1`, `gen_tcp:shutdown/2` and

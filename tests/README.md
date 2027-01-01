@@ -118,6 +118,14 @@ after `send_timeout` changes to 600 ms must wait that long. It requires
 `tcp_send_timeout_ok`, runs on the Unix reactor and in the Windows smoke,
 and also runs unchanged on BEAM.
 
+`tcp_socket_options` checks option validation, first-wins `setopts/2` lists,
+option readback and calls after local close. It checks IPv4 TOS at
+`setopts/2`, listen, connect and accept, with the same assertions in Windows
+smoke: native OTP 29.1.3 on Windows 11 returned the same TOS values as on
+macOS. These are socket readbacks, not a check of packets on the wire. To
+report the TOS results on an OTP installation, compile the fixture with
+`erlc` and run `tcp_socket_options:tos_probe/0`.
+
 The [Windows smoke script](../scripts/test-windows-smoke.py) runs the
 [listed fixtures](../scripts/windows-tcp-fixtures.txt) with a native
 MSVC compiler: the TCP fixtures below and `platform_contracts`, which asserts

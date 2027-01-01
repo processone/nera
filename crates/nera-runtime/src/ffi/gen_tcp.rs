@@ -2,11 +2,13 @@
 
 #![allow(unused_unsafe)]
 
-use crate::socket::{ActiveMode, ActiveRequest, KernelOption, PacketMode};
+use super::helpers::*;
 use crate::atom_table::*;
 use crate::process::ProcessContext;
+use crate::socket::{
+    ActiveMode, ActiveRequest, KernelOption, PacketMode, ReadbackChanges, StoredOptions,
+};
 use crate::term::*;
-use super::helpers::*;
 use std::net::Ipv4Addr;
 
 /// Queue an active-mode message in a process's inbox, from any thread. The
@@ -80,8 +82,8 @@ fn recv_length(term: ErlTerm) -> Option<usize> {
 
 /// gen_tcp:listen(Port, Options) -> {ok, Handle} | {error, Reason}
 ///
-/// The accepted socket inherits the listener’s packet mode, `send_timeout`
-/// and `exit_on_close`. `{ip, Address}`
+/// The accepted socket inherits the listener's packet mode and stored
+/// driver options; the kernel supplies its inherited `tos`. `{ip, Address}`
 /// selects an IPv4 tuple, `loopback`, or `any` (the default). `{port, P}`
 /// overrides the port argument. `{backlog, N}`
 /// sets the kernel's listen queue; see [`listen_backlog`].
@@ -91,7 +93,7 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_listen(
     port_term: u64,
     opts_term: u64,
 ) -> u64 {
-    let opts = parse_socket_opts(ErlTerm(opts_term));
+    let opts = parse_socket_opts(ErlTerm(opts_term), false);
     // As in OTP, the last `{port, P}` option replaces the port argument. The
     // argument must still be an integer, but only the port that wins has to be
     // in the port range.
@@ -108,8 +110,16 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_listen(
     else {
         return raise_badarg(ctx);
     };
+    if opts.refused {
+        return raise_badarg(ctx);
+    }
     let opened = crate::socket::listen_with(ip, port, backlog, &opts.kernel);
-    let result = socket_opened(opened, context_pid(ctx), opts.packet, send_timeout, exit_on_close);
+    let stored = StoredOptions {
+        send_timeout,
+        exit_on_close,
+        readback: opts.readback,
+    };
+    let result = socket_opened(opened, context_pid(ctx), opts.packet, stored);
     direct_result(ctx, result)
 }
 
@@ -117,8 +127,7 @@ fn socket_opened(
     opened: std::io::Result<crate::socket::SocketHandle>,
     owner: crate::process::ProcessId,
     packet: Option<PacketMode>,
-    send_timeout: Option<Option<u64>>,
-    exit_on_close: Option<bool>,
+    stored: StoredOptions,
 ) -> crate::process::IoResult {
     opened.map_or_else(crate::process::IoResult::Err, |handle| {
         crate::socket::with_entry_opts(handle, |options| {
@@ -126,12 +135,7 @@ fn socket_opened(
             if let Some(packet) = packet {
                 options.packet = packet;
             }
-            if let Some(send_timeout) = send_timeout {
-                options.send_timeout = send_timeout;
-            }
-            if let Some(exit_on_close) = exit_on_close {
-                options.exit_on_close = exit_on_close;
-            }
+            stored.apply(options);
         });
         crate::process::IoResult::OkHandle(handle)
     })
@@ -360,62 +364,148 @@ struct SocketOptions {
     packet: Option<PacketMode>,
     bind_ip: Result<Ipv4Addr, ()>,
     backlog: Result<i32, ()>,
-    /// Kernel options in the order given; a later one overrides an earlier.
+    /// Kernel options in the order they will be applied.
     kernel: Vec<(KernelOption, i64)>,
-    /// The last `{send_timeout, T}`: `Some(Ok(None))` for `infinity`. Any
+    /// `Some(Ok(None))` for `infinity`. Any
     /// malformed one is kept as `Err`, even when a later one is valid.
     send_timeout: Option<Result<Option<u64>, ()>>,
-    /// The last `{exit_on_close, Bool}`, kept as `Err` like `send_timeout`
+    /// Kept as `Err` like `send_timeout`
     /// once one is not a boolean.
     exit_on_close: Option<Result<bool, ()>>,
-    /// The last `{tos, N}`. Only `setopts` sets it; `listen` and `connect`
-    /// leave the system's value.
-    tos: Option<i64>,
-    /// An element OTP's `inet:setopts/2` answers `{error, einval}` before it
-    /// changes anything: see [`setopts_takes`], or a `tos` that is not an
-    /// integer. Only `setopts` reads it.
+    readback: ReadbackChanges,
     refused: bool,
+    tail: ErlTerm,
 }
 
-/// Whether OTP's `inet:setopts/2` takes an element of this shape on an IPv4
-/// TCP socket: `binary` or `list`, `{raw, Protocol, Option, Value}`, or a pair
-/// whose name `prim_inet` encodes and the inet driver sets on a TCP socket on
-/// some system. Only the shape is checked, not the value. A name the driver
-/// sets on one system and refuses on another, such as `keepidle` (refused on
-/// macOS) or `netns` (taken on Linux only), is taken: Nera does not apply it.
-/// `tclass`, `recvtclass` and `ipv6_v6only` are IPv6 options an IPv4 socket
-/// refuses everywhere, and `pktoptions` and the `sctp_*` names have no TCP
-/// setting.
-fn setopts_takes(name: Option<&str>, arity: Option<u32>) -> bool {
-    match (name, arity) {
-        (Some("binary" | "list"), None) | (Some("raw"), Some(4)) => true,
-        (Some(name), Some(2)) => matches!(
-            name,
-            "active" | "packet" | "mode" | "header" | "buffer" | "deliver" | "packet_size"
-                | "read_packets" | "exit_on_close" | "send_timeout" | "send_timeout_close"
-                | "delay_send" | "high_watermark" | "low_watermark" | "high_msgq_watermark"
-                | "low_msgq_watermark" | "show_econnreset" | "line_delimiter" | "read_ahead"
-                | "non_block_send" | "debug" | "netns" | "reuseaddr" | "reuseport"
-                | "reuseport_lb" | "exclusiveaddruse" | "keepalive" | "dontroute" | "linger"
-                | "broadcast" | "sndbuf" | "recbuf" | "priority" | "tos" | "recvtos" | "ttl"
-                | "recvttl" | "nodelay" | "nopush" | "keepcnt" | "keepidle" | "keepintvl"
-                | "user_timeout" | "multicast_if" | "multicast_ttl" | "multicast_loop"
-                | "add_membership" | "drop_membership" | "bind_to_device"
-        ),
+/// Check the encoding before applying anything. Options Nera does not yet
+/// implement can still be accepted if they have the shape OTP encodes.
+unsafe fn setopts_takes(
+    name: Option<&str>,
+    element: ErlTerm,
+    arity: Option<u32>,
+    value: Option<ErlTerm>,
+    atom: Option<&str>,
+) -> bool {
+    match (name, arity, value) {
+        (Some("binary" | "list"), None, None) => true,
+        (Some("raw"), Some(4), _) => {
+            let [_, protocol, option, bytes] =
+                option_tuple(element).expect("checked raw tuple arity");
+            integer(protocol) && integer(option) && bytes.is_binary()
+        }
+        (Some(name), Some(2), Some(value)) => match name {
+            "active" => {
+                matches!(atom, Some("once" | "multi"))
+                    || boolean(value).is_some()
+                    || value
+                        .as_small_int()
+                        .is_some_and(|n| crate::socket::ACTIVE_COUNT_RANGE.contains(&n))
+            }
+            "packet" => {
+                matches!(value.as_small_int(), Some(0 | 1 | 2 | 4))
+                    || matches!(
+                        atom,
+                        Some(
+                            "raw"
+                                | "sunrm"
+                                | "asn1"
+                                | "cdr"
+                                | "fcgi"
+                                | "line"
+                                | "tpkt"
+                                | "http"
+                                | "httph"
+                                | "http_bin"
+                                | "httph_bin"
+                                | "ssl"
+                                | "ssl_tls"
+                        )
+                    )
+            }
+            "mode" => matches!(atom, Some("list" | "binary")),
+            "deliver" => matches!(atom, Some("port" | "term")),
+            "send_timeout" => send_timeout_value(value).is_ok(),
+            "exit_on_close" | "send_timeout_close" | "delay_send" | "show_econnreset"
+            | "read_ahead" | "non_block_send" | "debug" | "reuseaddr" | "reuseport"
+            | "reuseport_lb" | "exclusiveaddruse" | "keepalive" | "dontroute" | "broadcast"
+            | "recvtos" | "recvttl" | "nodelay" | "nopush" | "multicast_loop" => {
+                boolean(value).is_some()
+            }
+            "buffer" | "low_watermark" | "high_watermark" | "line_delimiter" | "sndbuf"
+            | "recbuf" | "priority" | "tos" | "ttl" | "keepcnt" | "keepidle" | "keepintvl"
+            | "multicast_ttl" => integer(value),
+            "high_msgq_watermark" | "low_msgq_watermark" => {
+                option_int32(value).is_some_and(|n| n > 0)
+            }
+            "header" | "packet_size" | "read_packets" | "user_timeout" => {
+                value.as_small_int().map_or_else(
+                    || {
+                        crate::bigint::term_to_bigint(value)
+                            .is_some_and(|n| n.sign() != num_bigint::Sign::Minus)
+                    },
+                    |n| n >= 0,
+                )
+            }
+            "linger" => option_tuple(value)
+                .is_some_and(|[on, seconds]| boolean(on).is_some() && integer(seconds)),
+            "netns" => {
+                value.is_binary()
+                    || term_to_string(value).is_some() && (value.is_cons() || value.is_nil())
+            }
+            "bind_to_device" => value.is_binary(),
+            "multicast_if" => integer(value) || ipv4_tuple(value).is_some(),
+            "add_membership" | "drop_membership" => multicast_membership(value),
+            _ => false,
+        },
         _ => false,
     }
 }
 
-/// `{tos, N}` takes any integer, of which OTP sets the low 32 bits.
-///
-/// # Safety
-/// `value` must be live and unmoved by GC.
-unsafe fn tos_value(value: ErlTerm) -> Option<i64> {
-    if let Some(tos) = value.as_small_int() {
-        return Some(tos);
+fn boolean(value: ErlTerm) -> Option<bool> {
+    match value.as_atom_id()? {
+        ATOM_TRUE => Some(true),
+        ATOM_FALSE => Some(false),
+        _ => None,
+    }
+}
+
+unsafe fn integer(value: ErlTerm) -> bool {
+    value.as_small_int().is_some() || value.is_bigint()
+}
+
+unsafe fn option_tuple<const N: usize>(value: ErlTerm) -> Option<[ErlTerm; N]> {
+    let p = value.as_boxed_ptr()?;
+    let header = BoxedHeader(*p);
+    (header.subtype() == BOXED_TUPLE && header.arity() == N as u64)
+        .then(|| std::array::from_fn(|i| ErlTerm(*p.add(i + 1))))
+}
+
+unsafe fn multicast_membership(value: ErlTerm) -> bool {
+    let interface = |term| {
+        term == ErlTerm::atom(global_atom_table().intern("any")) || ipv4_tuple(term).is_some()
+    };
+    if let Some([group, local, index]) = option_tuple(value) {
+        return ipv4_tuple(group).is_some() && interface(local) && integer(index);
+    }
+    let Some([group, local]) = option_tuple(value) else {
+        return false;
+    };
+    ipv4_tuple(group).is_some() && interface(local)
+        || integer(local)
+            && option_tuple::<8>(group).is_some_and(|octets| {
+                octets
+                    .into_iter()
+                    .all(|n| n.as_small_int().is_some_and(|n| u16::try_from(n).is_ok()))
+            })
+}
+
+/// Options encoded as a C int take the low 32 bits of any Erlang integer.
+unsafe fn option_int32(value: ErlTerm) -> Option<i32> {
+    if let Some(n) = value.as_small_int() {
+        return Some(n as i32);
     }
     let low = crate::bigint::term_to_bigint(value)? & num_bigint::BigInt::from(u32::MAX);
-    u32::try_from(&low).ok().map(i64::from)
+    u32::try_from(&low).ok().map(|n| n as i32)
 }
 
 /// `{send_timeout, T}` takes `infinity` or a non-negative integer of
@@ -451,13 +541,27 @@ pub(super) fn kernel_option_named(name: &str) -> Option<KernelOption> {
         "sndbuf" => KernelOption::SendBuffer,
         "recbuf" => KernelOption::RecvBuffer,
         "tos" => KernelOption::Tos,
+        #[cfg(unix)]
+        "reuseport" => KernelOption::ReusePort,
+        "dontroute" => KernelOption::DontRoute,
+        "broadcast" => KernelOption::Broadcast,
+        "ttl" => KernelOption::Ttl,
+        "keepcnt" => KernelOption::KeepCount,
+        "keepintvl" => KernelOption::KeepInterval,
         _ => return None,
     })
 }
 
 /// # Safety
 /// The input list and its elements must be live and unmoved by GC during the parse.
-unsafe fn parse_socket_opts(opts_term: ErlTerm) -> SocketOptions {
+unsafe fn parse_socket_opts(opts_term: ErlTerm, setting: bool) -> SocketOptions {
+    // Creation uses the last occurrence. The driver applies a setopts list
+    // right-to-left, so keep its first occurrence for each stored scalar.
+    fn save<T>(slot: &mut Option<T>, value: T, first_wins: bool) {
+        if !first_wins || slot.is_none() {
+            *slot = Some(value);
+        }
+    }
     let mut opts = SocketOptions {
         active: Vec::new(),
         port: None,
@@ -467,8 +571,9 @@ unsafe fn parse_socket_opts(opts_term: ErlTerm) -> SocketOptions {
         kernel: Vec::new(),
         send_timeout: None,
         exit_on_close: None,
-        tos: None,
+        readback: ReadbackChanges::default(),
         refused: false,
+        tail: ErlTerm::nil(),
     };
     let atoms = global_atom_table();
     let mut cursor = opts_term;
@@ -478,7 +583,7 @@ unsafe fn parse_socket_opts(opts_term: ErlTerm) -> SocketOptions {
         let (key, value, arity) = if let Some(tuple) = element.as_boxed_ptr() {
             let header = BoxedHeader(*tuple);
             if header.subtype() != BOXED_TUPLE || header.arity() == 0 {
-                opts.refused = true;
+                opts.refused |= setting;
                 continue;
             }
             let arity = header.arity() as u32;
@@ -487,7 +592,13 @@ unsafe fn parse_socket_opts(opts_term: ErlTerm) -> SocketOptions {
             (element, None, None)
         };
         let key = key.as_atom_id().and_then(|id| atoms.resolve(id));
-        opts.refused |= !setopts_takes(key.as_deref(), arity);
+        let atom = value
+            .and_then(|v| v.as_atom_id())
+            .and_then(|id| atoms.resolve(id));
+        if setting && !setopts_takes(key.as_deref(), element, arity, value, atom.as_deref()) {
+            opts.refused = true;
+            continue;
+        }
         if key.as_deref() == Some("ip") {
             // Even a later valid address must not hide a malformed bind option.
             opts.bind_ip = opts.bind_ip.and_then(|_| {
@@ -507,25 +618,14 @@ unsafe fn parse_socket_opts(opts_term: ErlTerm) -> SocketOptions {
         if key.as_deref() == Some("send_timeout") {
             let parsed = value.ok_or(()).and_then(send_timeout_value);
             if !matches!(opts.send_timeout, Some(Err(()))) {
-                opts.send_timeout = Some(parsed);
+                save(&mut opts.send_timeout, parsed, setting);
             }
             continue;
         }
         if key.as_deref() == Some("exit_on_close") {
-            let parsed = match value.and_then(|v| v.as_atom_id()).and_then(|id| atoms.resolve(id)).as_deref() {
-                Some("true") => Ok(true),
-                Some("false") => Ok(false),
-                _ => Err(()),
-            };
+            let parsed = value.and_then(boolean).ok_or(());
             if !matches!(opts.exit_on_close, Some(Err(()))) {
-                opts.exit_on_close = Some(parsed);
-            }
-            continue;
-        }
-        if key.as_deref() == Some("tos") {
-            match value.and_then(|value| tos_value(value)) {
-                Some(tos) => opts.tos = Some(tos),
-                None => opts.refused = true,
+                save(&mut opts.exit_on_close, parsed, setting);
             }
             continue;
         }
@@ -536,22 +636,46 @@ unsafe fn parse_socket_opts(opts_term: ErlTerm) -> SocketOptions {
             continue;
         }
         let Some(value) = value else { continue };
-        let atom = value.as_atom_id().and_then(|id| atoms.resolve(id));
         if let Some(option) = key.as_deref().and_then(kernel_option_named) {
-            let number = match atom.as_deref() {
-                Some("true") => Some(1),
-                Some("false") => Some(0),
-                _ => value.as_small_int(),
+            let number = if option.is_integer() {
+                option_int32(value).map(i64::from)
+            } else {
+                boolean(value)
+                    .map(i64::from)
+                    .or_else(|| (!setting).then(|| value.as_small_int()).flatten())
             };
             if let Some(number) = number {
                 opts.kernel.push((option, number));
+            } else if option == KernelOption::Tos {
+                opts.refused = true;
             }
             continue;
         }
         match (key.as_deref(), atom.as_deref(), value.as_small_int()) {
-            (Some("packet"), Some("line"), _) => opts.packet = Some(PacketMode::Line),
+            (Some("show_econnreset"), _, _) => {
+                if let Some(on) = boolean(value) {
+                    save(&mut opts.readback.show_econnreset, on, setting)
+                }
+            }
+            (Some("read_ahead"), _, _) => {
+                if let Some(on) = boolean(value) {
+                    save(&mut opts.readback.read_ahead, on, setting)
+                }
+            }
+            (Some("high_msgq_watermark"), _, _) => {
+                if let Some(high) = option_int32(value).filter(|n| *n > 0) {
+                    save(&mut opts.readback.high_msgq_watermark, high, setting)
+                }
+            }
+            #[cfg(windows)]
+            (Some("reuseport"), _, _) => {
+                if let Some(on) = boolean(value) {
+                    save(&mut opts.readback.reuseport, on, setting)
+                }
+            }
+            (Some("packet"), Some("line"), _) => save(&mut opts.packet, PacketMode::Line, setting),
             (Some("packet"), Some("raw"), _) | (Some("packet"), _, Some(0)) => {
-                opts.packet = Some(PacketMode::Raw);
+                save(&mut opts.packet, PacketMode::Raw, setting);
             }
             (Some("active"), Some("once"), _) => opts.active.push(ActiveMode::Once.into()),
             (Some("active"), Some("true"), _) => opts.active.push(ActiveMode::Active.into()),
@@ -567,6 +691,10 @@ unsafe fn parse_socket_opts(opts_term: ErlTerm) -> SocketOptions {
     if !cursor.is_nil() {
         // A dropped list tail can hide the intended bind address.
         opts.bind_ip = Err(());
+    }
+    opts.tail = cursor;
+    if setting {
+        opts.kernel.reverse();
     }
     opts
 }
@@ -627,11 +755,33 @@ unsafe fn connect_within(
         None => return raise_badarg(ctx),
     };
 
-    let SocketOptions { packet: packet_mode, kernel, send_timeout, exit_on_close, .. } = parse_socket_opts(ErlTerm(opts_term));
+    let SocketOptions {
+        packet: packet_mode,
+        mut kernel,
+        send_timeout,
+        exit_on_close,
+        readback,
+        refused,
+        ..
+    } = parse_socket_opts(ErlTerm(opts_term), false);
+    if refused {
+        return raise_badarg(ctx);
+    }
+    let tos = kernel
+        .iter()
+        .rev()
+        .find(|(option, _)| *option == KernelOption::Tos)
+        .map(|(_, value)| *value);
+    kernel.retain(|(option, _)| *option != KernelOption::Tos);
     let (Ok(send_timeout), Ok(exit_on_close)) = (send_timeout.transpose(), exit_on_close.transpose()) else {
         return raise_badarg(ctx);
     };
 
+    let stored = StoredOptions {
+        send_timeout,
+        exit_on_close,
+        readback,
+    };
     let opened = move |opened: std::io::Result<crate::socket::SocketHandle>| {
         let opened = opened.and_then(|handle| {
             crate::socket::set_kernel_options(handle, &kernel).inspect_err(|_| {
@@ -643,16 +793,22 @@ unsafe fn connect_within(
             Err(e) if e.kind() == std::io::ErrorKind::TimedOut && e.raw_os_error().is_none() => {
                 crate::process::IoResult::Value(crate::io_value::IoValue::error("timeout"))
             }
-            opened => socket_opened(opened, self_pid, packet_mode, send_timeout, exit_on_close),
+            opened => socket_opened(opened, self_pid, packet_mode, stored),
         }
     };
-    use crate::socket::connect::{connect, connect_after_lookup, park, Connecting};
+    use crate::socket::connect::{connect_after_lookup, connect_with_tos, park, Connecting};
     let Ok(ip) = addr_str.parse::<std::net::IpAddr>() else {
         return submit_io_and_wait(ctx, Box::new(move || {
-            connect_after_lookup(self_pid, &addr_str, port, deadline, Box::new(opened))
+            connect_after_lookup(self_pid, &addr_str, port, deadline, tos, Box::new(opened))
         }));
     };
-    let result = match connect(self_pid, vec![std::net::SocketAddr::new(ip, port)], deadline, Box::new(opened)) {
+    let result = match connect_with_tos(
+        self_pid,
+        vec![std::net::SocketAddr::new(ip, port)],
+        deadline,
+        tos,
+        Box::new(opened),
+    ) {
         Connecting::Done(result) => result,
         Connecting::Pending(parked) => match park(self_pid, parked, deadline) {
             Ok(()) => {
@@ -665,7 +821,7 @@ unsafe fn connect_within(
     direct_result(ctx, result)
 }
 
-/// inet:port(Socket) -> {ok, Port} | {error, badarg}
+/// inet:port(Socket) -> {ok, Port} | {error, Reason}
 ///
 /// Returns the local port number bound to the socket. A socket that
 /// `exit_on_close` left unconnected answers `{error, ebadf}`, as in OTP.
@@ -689,13 +845,7 @@ pub unsafe extern "C" fn nera_rt_inet_port(
                 heap.alloc_tuple(&[ok_atom, port_term]).0
             })
         }
-        None => {
-            with_ctx_heap(ctx, |heap| {
-                let error_atom = ErlTerm::atom(ATOM_ERROR);
-                let reason_atom = ErlTerm::atom(ATOM_BADARG);
-                heap.alloc_tuple(&[error_atom, reason_atom]).0
-            })
-        }
+        None => socket_error(ctx, ATOM_EINVAL),
     }
 }
 
@@ -918,11 +1068,11 @@ unsafe fn deliver_active_inline(
 }
 
 /// inet:setopts/2 — set socket options.
-/// Supports {active, once|true|false|N}, {packet, line|raw|0},
-/// {send_timeout, T}, {exit_on_close, Bool} and the kernel options of
-/// [`kernel_option_named`], `tos` included; an element OTP refuses is
-/// `{error, einval}` before anything changes, and the others OTP takes are
-/// accepted and ignored.
+/// The entire list is validated before application: malformed entries
+/// return `{error, einval}`, and a malformed list tail raises `bad_generator`.
+/// Kernel options recognized by [`kernel_option_named`] are applied in
+/// reverse order, like OTP's. Local driver options are kept for readback;
+/// other recognized and well-typed entries may be accepted without effect.
 /// Active reads deliver `{tcp, Socket, Data}` to the controlling process.
 /// `{active, N}` delivers N messages and then `{tcp_passive, Socket}`; see
 /// [`crate::socket::resolve_active`] for the counter rules.
@@ -935,17 +1085,43 @@ pub unsafe extern "C" fn nera_rt_inet_setopts(
     sock_term: u64,
     opts_term: u64,
 ) -> u64 {
+    let SocketOptions {
+        active,
+        packet,
+        kernel,
+        send_timeout,
+        exit_on_close,
+        readback,
+        refused,
+        tail,
+        ..
+    } = parse_socket_opts(ErlTerm(opts_term), true);
+    if !tail.is_nil() {
+        let reason = with_ctx_heap(ctx, |heap| {
+            let tag = ErlTerm::atom(global_atom_table().intern("bad_generator"));
+            heap.alloc_tuple(&[tag, tail]).0
+        });
+        return raise_error(ctx, reason);
+    }
     let Some(handle) = crate::socket::SocketHandle::from_term(ErlTerm(sock_term)) else {
         return ErlTerm::atom(ATOM_OK).0;
     };
-
-    let SocketOptions { active, packet, mut kernel, send_timeout, exit_on_close, tos, refused, .. } = parse_socket_opts(ErlTerm(opts_term));
     let (false, Ok(send_timeout), Ok(exit_on_close)) = (refused, send_timeout.transpose(), exit_on_close.transpose()) else {
         return socket_error(ctx, ATOM_EINVAL);
     };
 
+    let stored = StoredOptions {
+        send_timeout,
+        exit_on_close,
+        readback,
+    };
     let unconnected = crate::socket::set_unconnected_options(
-        handle, context_pid(ctx), &active, packet, send_timeout, exit_on_close, tos.is_some(),
+        handle,
+        context_pid(ctx),
+        &active,
+        packet,
+        &stored,
+        &kernel,
     );
     if let Some(changed) = unconnected {
         let Ok(change) = changed else { return socket_error(ctx, ATOM_EINVAL) };
@@ -957,7 +1133,6 @@ pub unsafe extern "C" fn nera_rt_inet_setopts(
         }
         return ErlTerm::atom(ATOM_OK).0;
     }
-    kernel.extend(tos.map(|tos| (KernelOption::Tos, tos)));
 
     #[cfg(windows)]
     let answer = {
@@ -977,14 +1152,7 @@ pub unsafe extern "C" fn nera_rt_inet_setopts(
     // Set last, so an option the socket refuses leaves these as they were.
     // A send already waiting keeps the deadline it started with.
     if answer == ErlTerm::atom(ATOM_OK).0 {
-        crate::socket::with_entry_opts(handle, |opts| {
-            if let Some(send_timeout) = send_timeout {
-                opts.send_timeout = send_timeout;
-            }
-            if let Some(exit_on_close) = exit_on_close {
-                opts.exit_on_close = exit_on_close;
-            }
-        });
+        crate::socket::with_entry_opts(handle, |opts| stored.apply(opts));
     }
     answer
 }
