@@ -747,8 +747,7 @@ impl IrBuilder {
     ) -> Result<VarId, LowerError> {
         let val = self.lower_expr(expr, false)?;
 
-        // Desugar record patterns before matching
-        let pattern = self.desugar_record_pattern(pattern)?;
+        let pattern = self.desugar_pattern(pattern)?;
 
         // For wildcard or a *fresh* variable, bind directly. If the variable
         // is already bound in scope, fall through to the pattern compiler so
@@ -845,8 +844,7 @@ impl IrBuilder {
             self.match_contexts = outer_match_contexts.clone();
             let body_block = self.fresh_block_with_id();
 
-            // Desugar record patterns in case clauses
-            let desugared_pat = self.desugar_record_pattern(&clause.pattern)?;
+            let desugared_pat = self.desugar_pattern(&clause.pattern)?;
 
             self.push_scope();
             self.start_block(body_block);
@@ -1151,7 +1149,7 @@ impl IrBuilder {
             self.match_contexts = outer_match_contexts.clone();
             let body_block = self.fresh_block_with_id();
 
-            let desugared_pat = self.desugar_record_pattern(&clause.pattern)?;
+            let desugared_pat = self.desugar_pattern(&clause.pattern)?;
 
             self.push_scope();
             self.start_block(body_block);
@@ -1794,8 +1792,7 @@ impl IrBuilder {
                 ast::MaybeExpr::CondMatch(pattern, rhs_expr, _cond_span) => {
                     let rhs_val = self.lower_expr(rhs_expr, false)?;
 
-                    // Desugar record patterns
-                    let desugared_pat = self.desugar_record_pattern(pattern)?;
+                    let desugared_pat = self.desugar_pattern(pattern)?;
 
                     // Collect outer bindings BEFORE pre_bind (so pattern vars aren't
                     // in the set — they'll be bound by the pattern match compiler)
@@ -1875,7 +1872,7 @@ impl IrBuilder {
             for clause in else_clauses {
                 self.match_contexts = outer_match_contexts.clone();
                 let body_block = self.fresh_block_with_id();
-                let desugared_pat = self.desugar_record_pattern(&clause.pattern)?;
+                let desugared_pat = self.desugar_pattern(&clause.pattern)?;
 
                 self.push_scope();
                 self.start_block(body_block);

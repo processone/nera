@@ -89,11 +89,10 @@ impl IrBuilder {
         for clause in clauses {
             let body_block = self.fresh_block_with_id();
             clause_body_blocks.push(body_block);
-            // Desugar record patterns in lambda clauses
             let desugared_patterns: Vec<_> = clause
                 .patterns
                 .iter()
-                .map(|p| self.desugar_record_pattern(p))
+                .map(|p| self.desugar_pattern(p))
                 .collect::<Result<_, _>>()?;
             match_clauses.push(pattern::MatchClause {
                 patterns: desugared_patterns,
@@ -135,11 +134,10 @@ impl IrBuilder {
             }
 
             // Pre-bind pattern variables (extracts tuple elements, etc.)
-            // Desugar record patterns before pre-binding.
             let desugared_patterns: Vec<_> = clause
                 .patterns
                 .iter()
-                .map(|p| self.desugar_record_pattern(p))
+                .map(|p| self.desugar_pattern(p))
                 .collect::<Result<_, _>>()?;
             self.with_pattern_inputs(self.collect_all_bindings(), |builder| {
                 for (pat, param) in desugared_patterns.iter().zip(user_params.iter()) {

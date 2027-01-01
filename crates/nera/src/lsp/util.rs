@@ -1,30 +1,10 @@
 use nera_syntax::ast;
+pub(crate) use nera_syntax::parser::pattern_span;
 use nera_syntax::span::Span;
 
 /// Extract the text at a span from the source.
 pub(crate) fn span_text(source: &str, span: Span) -> &str {
     &source[span.start..span.end.min(source.len())]
-}
-
-/// Extract the span from a pattern node.
-pub(crate) fn pattern_span(pat: &ast::Pattern) -> Span {
-    match pat {
-        ast::Pattern::Wildcard(s) => *s,
-        ast::Pattern::Variable(_, s) => *s,
-        ast::Pattern::Integer(_, s) | ast::Pattern::BigInteger(_, s) => *s,
-        ast::Pattern::Float(_, s) => *s,
-        ast::Pattern::Atom(_, s) => *s,
-        ast::Pattern::String(_, s) => *s,
-        ast::Pattern::Tuple(_, s) => *s,
-        ast::Pattern::Cons(_, _, s) => *s,
-        ast::Pattern::Nil(s) => *s,
-        ast::Pattern::Match(_, _, s) => *s,
-        ast::Pattern::Binary(_, s) => *s,
-        ast::Pattern::Map(_, s) => *s,
-        ast::Pattern::Record { span, .. } => *span,
-        ast::Pattern::Concat(_, _, s) => *s,
-        ast::Pattern::MacroCall { span, .. } => *span,
-    }
 }
 
 /// Check if a byte offset falls within a span.

@@ -1648,48 +1648,6 @@ fn compile_single_pattern_impl(
             }
         }
 
-        Pattern::Concat(lhs, rhs, _span) => {
-            // String prefix match: "prefix" ++ Rest
-            // Desugar to nested cons pattern with the RHS as the tail.
-            if let Pattern::String(s, sspan) = lhs.as_ref() {
-                let desugared = string_to_cons_pattern_with_tail(s, *sspan, *rhs.clone());
-                // Close current test_block (we'll reopen via recursive compile)
-                builder.close_current_block();
-
-                let next = compile_single_pattern(
-                    builder,
-                    scrutinee,
-                    &desugared,
-                    remaining_scrutinees,
-                    remaining_patterns,
-                    guard,
-                    body_block,
-                    fail_block,
-                    seen_vars,
-                    outer_bindings,
-                );
-
-                // Fix up test_block's terminator to jump to the desugared match
-                if let Some(block) = builder
-                    .current_blocks
-                    .iter_mut()
-                    .find(|b| b.id == test_block)
-                {
-                    block.terminator = Terminator::Jump(next, vec![]);
-                }
-            } else {
-                // LHS must be a string literal in pattern context
-                builder.close_current_block();
-                if let Some(block) = builder
-                    .current_blocks
-                    .iter_mut()
-                    .find(|b| b.id == test_block)
-                {
-                    block.terminator = Terminator::Jump(fail_block, vec![]);
-                }
-            }
-        }
-
         Pattern::Map(fields, _span) => {
             // Map pattern matching:
             // 1. TypeTest(IsMap) — verify it's a map
@@ -1846,8 +1804,8 @@ fn compile_single_pattern_impl(
             }
         }
 
-        Pattern::Record { .. } => {
-            panic!("Pattern::Record should have been desugared to Pattern::Tuple before reaching the pattern compiler");
+        Pattern::Record { .. } | Pattern::Concat(..) => {
+            unreachable!("record and prefix patterns are desugared before matching");
         }
 
         Pattern::MacroCall { .. } => unreachable!("MacroCall only in formatter path"),
@@ -1914,7 +1872,7 @@ pub(crate) fn expand_binary_pattern_strings(
 ///
 /// In Erlang, strings are simply lists of integers (Unicode code points),
 /// so pattern matching on `"hello"` is identical to matching on `[$h,$e,$l,$l,$o]`.
-fn string_to_cons_pattern_with_tail(
+pub(crate) fn string_to_cons_pattern_with_tail(
     s: &str,
     span: nera_syntax::span::Span,
     tail: Pattern,

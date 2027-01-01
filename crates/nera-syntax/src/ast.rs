@@ -157,10 +157,8 @@ pub enum Pattern {
         fields: Vec<RecordPatternField>,
         span: Span,
     },
-    /// String prefix match pattern: `"prefix" ++ Rest`.
-    /// LHS is a string literal, RHS is an arbitrary pattern (typically a variable).
-    /// Desugared to nested `Cons` cells in the pattern compiler.
-    Concat(Box<Pattern>, Box<Pattern>, Span),
+    /// List prefix match pattern, e.g. `[$a] ++ Rest` or `"prefix" ++ Rest`.
+    Concat(Box<Pattern>, Box<Pattern>, ConcatSpan),
     /// An unexpanded macro call in pattern position: `?NAME` or `?NAME(...)`.
     /// Only produced when parsing without preprocessor (e.g. formatter path).
     MacroCall {
@@ -185,6 +183,13 @@ pub enum MaybeExpr {
     Expr(Expr),
     /// A conditional match: `Pattern ?= Expr`.
     CondMatch(Pattern, Expr, Span),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ConcatSpan {
+    pub expression: Span,
+    /// Parse transforms can quote patterns that would otherwise be illegal.
+    pub invalid_prefix: Option<Span>,
 }
 
 /// Full diagnostic range and the source anchor for a runtime error.

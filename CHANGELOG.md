@@ -10,6 +10,10 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
 
 ### Changes since `v0.1.2-experimental`
 
+- List-prefix patterns such as `[$a] ++ Rest` now compile and bind the
+  remaining tail, as in OTP 29. Prefixes can be empty or contain integer and
+  character literals, and can end in a string. Before, a bracketed prefix
+  was rejected in a clause head and could never match in a match expression.
 - Inside the `?AST` markers of fast_xml's `fxml_gen_pt` parse transform, map
   patterns such as `#{name := N}` and string prefix patterns such as
   `"xmlns:" ++ Prefix` are now quoted as OTP 29 quotes them. Before, a marker

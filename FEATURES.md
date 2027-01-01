@@ -102,7 +102,7 @@ and known differences from BEAM.
 | Bound binary segment values   | ✅      | <<X:8, R/binary>> with X bound compares with =:= |
 | Guard expressions in patterns | ✅      |                               |
 | Bit-level patterns (<<X:3>>)  | ✅      | Sub-byte extraction           |
-| String prefix ("prefix" ++ R) | ✅      | Desugared to cons patterns    |
+| List prefix (`[$a] ++ R`)     | ✅      | Integer/character lists and strings; desugared to cons patterns |
 
 ## Binary Operations
 

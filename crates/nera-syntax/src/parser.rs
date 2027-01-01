@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 use string_interner::{DefaultStringInterner, DefaultSymbol, Symbol};
@@ -65,6 +66,7 @@ pub struct Parser<'src> {
     expansions: Option<std::borrow::Cow<'src, crate::preproc::ExpansionSpans>>,
     segments: Vec<crate::preproc::FileSegment>,
     tokens: Vec<(Token, Span)>,
+    integer_literal_spans: OnceCell<HashSet<Span>>,
     stacktrace_sites: Vec<(usize, Span)>,
     type_declaration_tokens: Vec<(std::ops::Range<usize>, bool)>,
     spec_declaration_tokens: Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>,
@@ -98,6 +100,7 @@ impl<'src> Parser<'src> {
             expansions: None,
             segments: Vec::new(),
             tokens,
+            integer_literal_spans: OnceCell::new(),
             stacktrace_sites: Vec::new(),
             annotation_walk: None,
             pos: 0,
@@ -127,6 +130,7 @@ impl<'src> Parser<'src> {
             expansions: None,
             segments: Vec::new(),
             tokens,
+            integer_literal_spans: OnceCell::new(),
             stacktrace_sites: Vec::new(),
             annotation_walk: None,
             pos: 0,
@@ -152,6 +156,7 @@ impl<'src> Parser<'src> {
             expansions: None,
             segments: Vec::new(),
             tokens,
+            integer_literal_spans: OnceCell::new(),
             stacktrace_sites: Vec::new(),
             annotation_walk: None,
             pos: 0,
@@ -2593,8 +2598,7 @@ impl<'src> Parser<'src> {
     }
 
     fn parse_pattern(&mut self) -> Result<Pattern, ParseError> {
-        let lhs = self.parse_pattern_primary()?;
-        let lhs = self.parse_pattern_arithmetic(lhs, 10)?;
+        let lhs = self.parse_pattern_concat()?;
 
         // Check for match pattern (alias): P1 = P2
         if self.eat(&Token::Equals) {
@@ -2604,6 +2608,61 @@ impl<'src> Parser<'src> {
         }
 
         Ok(lhs)
+    }
+
+    fn parse_pattern_concat(&mut self) -> Result<Pattern, ParseError> {
+        let start = self.current_span();
+        let lhs = self.parse_pattern_primary()?;
+        let lhs = self.parse_pattern_arithmetic(lhs, 10)?;
+        if !self.eat(&Token::PlusPlus) {
+            return Ok(lhs);
+        }
+        let rhs = self.parse_pattern_concat()?;
+        Ok(self.concat_pattern(lhs, rhs, start.merge(self.prev_span())))
+    }
+
+    fn concat_pattern(&self, prefix: Pattern, tail: Pattern, expression: Span) -> Pattern {
+        let mut current = &prefix;
+        let invalid_prefix = loop {
+            match current {
+                Pattern::String(..) | Pattern::Nil(..) | Pattern::MacroCall { .. } => break None,
+                Pattern::Cons(head, next, _) if self.is_integer_literal(head) => current = next,
+                Pattern::Cons(head, _, _) => break Some(pattern_span(head)),
+                other => break Some(pattern_span(other)),
+            }
+        };
+        Pattern::Concat(
+            Box::new(prefix),
+            Box::new(tail),
+            ConcatSpan {
+                expression,
+                invalid_prefix,
+            },
+        )
+    }
+
+    fn is_integer_literal(&self, pattern: &Pattern) -> bool {
+        let span = match pattern {
+            Pattern::Integer(_, span) | Pattern::BigInteger(_, span) => span,
+            Pattern::MacroCall { .. } => return true,
+            _ => return false,
+        };
+        // OTP excludes arithmetic (even unary signs) from prefix elements.
+        // Folded patterns and literal tokens otherwise have the same AST shape.
+        self.integer_literal_spans
+            .get_or_init(|| {
+                self.tokens
+                    .iter()
+                    .filter(|(token, _)| {
+                        matches!(
+                            token,
+                            Token::Integer(_) | Token::BigInteger(_) | Token::MacroFunctionArity
+                        )
+                    })
+                    .map(|(_, span)| *span)
+                    .collect()
+            })
+            .contains(span)
     }
 
     /// Fold a constant arithmetic expression in a pattern, such as the
@@ -2751,20 +2810,7 @@ impl<'src> Parser<'src> {
                     content.push_str(&self.string_token_value());
                     self.advance();
                 }
-                let str_span = span.merge(self.prev_span());
-                // Check for ++ (string prefix matching in patterns):
-                // "prefix" ++ Rest
-                if self.check(&Token::PlusPlus) {
-                    self.advance(); // consume ++
-                    let tail_pattern = self.parse_pattern()?;
-                    let full_span = span.merge(self.prev_span());
-                    return Ok(Pattern::Concat(
-                        Box::new(Pattern::String(content, str_span)),
-                        Box::new(tail_pattern),
-                        full_span,
-                    ));
-                }
-                Ok(Pattern::String(content, str_span))
+                Ok(Pattern::String(content, span.merge(self.prev_span())))
             }
             Token::Plus | Token::Minus => {
                 // Signed numeric literal pattern.
@@ -3095,11 +3141,7 @@ impl<'src> Parser<'src> {
             Expr::BinOp(BinOp::ListAppend, lhs, rhs, span) => {
                 let lhs_pat = self.expr_to_pattern(*lhs, err_span)?;
                 let rhs_pat = self.expr_to_pattern(*rhs, err_span)?;
-                Ok(Pattern::Concat(
-                    Box::new(lhs_pat),
-                    Box::new(rhs_pat),
-                    span.expression,
-                ))
+                Ok(self.concat_pattern(lhs_pat, rhs_pat, span.expression))
             }
             Expr::Match(lhs_pat, rhs_expr, span) => {
                 // Alias pattern appearing inside an outer pattern, e.g.
@@ -4438,8 +4480,8 @@ pub fn pattern_span(pat: &Pattern) -> Span {
         | Pattern::Nil(s)
         | Pattern::Match(_, _, s)
         | Pattern::Binary(_, s)
-        | Pattern::Map(_, s)
-        | Pattern::Concat(_, _, s) => *s,
+        | Pattern::Map(_, s) => *s,
+        Pattern::Concat(_, _, s) => s.expression,
         Pattern::Record { span, .. } | Pattern::MacroCall { span, .. } => *span,
     }
 }

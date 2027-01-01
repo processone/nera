@@ -2,9 +2,10 @@
 
 use super::{IrBuilder, LowerError, MatchContextInfo};
 use crate::ir::*;
-use crate::pattern::{checked_pattern_segment_bits, BINARY_PATTERN_SIZE_LIMIT};
+use crate::pattern::{
+    checked_pattern_segment_bits, string_to_cons_pattern_with_tail, BINARY_PATTERN_SIZE_LIMIT,
+};
 use nera_syntax::ast::{self, AtomId, Endianness, Signedness};
-use nera_syntax::span::Span;
 use std::collections::{HashMap, HashSet};
 
 /// Bindings and deferred tails from before a branch; see `enter_branch`.
@@ -452,20 +453,10 @@ impl IrBuilder {
                     }
                 }
             }
-            ast::Pattern::Record { .. } => {
-                // Record patterns should be desugared before reaching here.
-                // Desugar on the fly as a safety fallback. An undefined record
-                // binds nothing: callers report it when they desugar the
-                // pattern for the pattern compiler.
-                if let Ok(desugared) = self.desugar_record_pattern(pattern) {
-                    self.pre_bind_pattern_vars(&desugared, val, binary_bind_only);
-                }
-            }
-            ast::Pattern::Concat(lhs, rhs, _) => {
-                // String prefix match: "prefix" ++ Rest
-                // Desugar to nested Cons cells and pre-bind the resulting pattern.
-                if let ast::Pattern::String(s, span) = lhs.as_ref() {
-                    let desugared = Self::string_to_cons_pattern_with_tail(s, *span, rhs);
+            ast::Pattern::Record { .. } | ast::Pattern::Concat(..) => {
+                // Outer generator patterns may be bound again from the original
+                // AST after their desugared forms have already been checked.
+                if let Ok(desugared) = self.desugar_pattern(pattern) {
                     self.pre_bind_pattern_vars(&desugared, val, binary_bind_only);
                 }
             }
@@ -593,19 +584,9 @@ impl IrBuilder {
                 }
                 Ok(())
             }
-            ast::Pattern::Record { .. } => {
-                // Record patterns should be desugared before reaching here.
-                let desugared = self.desugar_record_pattern(pattern)?;
+            ast::Pattern::Record { .. } | ast::Pattern::Concat(..) => {
+                let desugared = self.desugar_pattern(pattern)?;
                 self.bind_pattern(&desugared, val)
-            }
-            ast::Pattern::Concat(lhs, rhs, _) => {
-                // String prefix match: "prefix" ++ Rest
-                if let ast::Pattern::String(s, span) = lhs.as_ref() {
-                    let desugared = Self::string_to_cons_pattern_with_tail(s, *span, rhs);
-                    self.bind_pattern(&desugared, val)
-                } else {
-                    Ok(())
-                }
             }
             // Literal patterns don't bind variables (matching is done elsewhere)
             ast::Pattern::Integer(_, _)
@@ -618,35 +599,9 @@ impl IrBuilder {
         }
     }
 
-    /// Desugar a string literal into nested `Pattern::Cons` cells with a
-    /// given tail pattern. Used for `"prefix" ++ Rest` pattern desugaring.
-    pub(super) fn string_to_cons_pattern_with_tail(
-        s: &str,
-        span: Span,
-        tail: &ast::Pattern,
-    ) -> ast::Pattern {
-        let mut result = tail.clone();
-        for ch in s.chars().rev() {
-            result = ast::Pattern::Cons(
-                Box::new(ast::Pattern::Integer(ch as i64, span)),
-                Box::new(result),
-                span,
-            );
-        }
-        result
-    }
-
-    /// Desugar `Pattern::Record` into `Pattern::Tuple` recursively.
-    ///
-    /// Unspecified fields use the `_ = Pattern` field, if any, or match anything.
-    /// The first element is the record tag atom.
-    ///
-    /// A record with no definition is an `UndefinedRecord` error located at
-    /// that record pattern, so the result never contains `Pattern::Record`.
-    pub(super) fn desugar_record_pattern(
-        &self,
-        pat: &ast::Pattern,
-    ) -> Result<ast::Pattern, LowerError> {
+    /// Expand record and `++` patterns before both matching and variable binding.
+    /// Unspecified record fields use the `_ = Pattern` field, if any.
+    pub(super) fn desugar_pattern(&self, pat: &ast::Pattern) -> Result<ast::Pattern, LowerError> {
         Ok(match pat {
             ast::Pattern::Record {
                 record_name,
@@ -669,7 +624,7 @@ impl IrBuilder {
 
                 for field_def in &rec_def.fields {
                     if let Some(sub_pat) = field_map.get(&field_def.name).copied().or(wildcard) {
-                        tuple_elems.push(self.desugar_record_pattern(sub_pat)?);
+                        tuple_elems.push(self.desugar_pattern(sub_pat)?);
                     } else {
                         tuple_elems.push(ast::Pattern::Wildcard(*span));
                     }
@@ -681,18 +636,18 @@ impl IrBuilder {
             ast::Pattern::Tuple(elems, span) => {
                 let desugared = elems
                     .iter()
-                    .map(|p| self.desugar_record_pattern(p))
+                    .map(|p| self.desugar_pattern(p))
                     .collect::<Result<Vec<_>, _>>()?;
                 ast::Pattern::Tuple(desugared, *span)
             }
             ast::Pattern::Cons(head, tail, span) => ast::Pattern::Cons(
-                Box::new(self.desugar_record_pattern(head)?),
-                Box::new(self.desugar_record_pattern(tail)?),
+                Box::new(self.desugar_pattern(head)?),
+                Box::new(self.desugar_pattern(tail)?),
                 *span,
             ),
             ast::Pattern::Match(p1, p2, span) => ast::Pattern::Match(
-                Box::new(self.desugar_record_pattern(p1)?),
-                Box::new(self.desugar_record_pattern(p2)?),
+                Box::new(self.desugar_pattern(p1)?),
+                Box::new(self.desugar_pattern(p2)?),
                 *span,
             ),
             ast::Pattern::Map(fields, span) => ast::Pattern::Map(
@@ -701,18 +656,42 @@ impl IrBuilder {
                     .map(|field| {
                         Ok(ast::MapPatternField {
                             key: field.key.clone(),
-                            value: self.desugar_record_pattern(&field.value)?,
+                            value: self.desugar_pattern(&field.value)?,
                             span: field.span,
                         })
                     })
                     .collect::<Result<Vec<_>, LowerError>>()?,
                 *span,
             ),
-            ast::Pattern::Concat(lhs, rhs, span) => ast::Pattern::Concat(
-                Box::new(self.desugar_record_pattern(lhs)?),
-                Box::new(self.desugar_record_pattern(rhs)?),
-                *span,
-            ),
+            ast::Pattern::Concat(prefix, tail, span) => {
+                if let Some(invalid) = span.invalid_prefix {
+                    return Err(LowerError::InvalidPattern(
+                        "illegal pattern".into(),
+                        Some(invalid),
+                    ));
+                }
+                let mut result = self.desugar_pattern(tail)?;
+                let mut cells = Vec::new();
+                let mut current = prefix.as_ref();
+                loop {
+                    match current {
+                        ast::Pattern::Cons(head, next, span) => {
+                            cells.push((head.as_ref(), *span));
+                            current = next;
+                        }
+                        ast::Pattern::Nil(_) => break,
+                        ast::Pattern::String(s, span) => {
+                            result = string_to_cons_pattern_with_tail(s, *span, result);
+                            break;
+                        }
+                        _ => unreachable!("unexpanded or invalid list prefix"),
+                    }
+                }
+                for (head, span) in cells.into_iter().rev() {
+                    result = ast::Pattern::Cons(Box::new(head.clone()), Box::new(result), span);
+                }
+                result
+            }
             // Binary segments cannot contain record values in valid Erlang patterns.
             // Other patterns are leaves (or formatter-only macros).
             _ => pat.clone(),
