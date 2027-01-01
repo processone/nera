@@ -267,12 +267,18 @@ impl<'a, 'tokens, 'source> Forms<'a, 'tokens, 'source> {
                 self.form("integer", vec![Expr::BigInteger(n.clone(), self.span)])
             }
             Expr::UnaryOp(UnaryOp::Pos, inner, _)
-                if matches!(**inner, Expr::Integer(..) | Expr::BigInteger(..)) =>
+                if matches!(
+                    **inner,
+                    Expr::Integer(..) | Expr::Char(..) | Expr::BigInteger(..)
+                ) =>
             {
                 self.expr(inner, depth, budget)?
             }
             Expr::UnaryOp(UnaryOp::Neg, inner, _)
-                if matches!(**inner, Expr::Integer(..) | Expr::BigInteger(..)) =>
+                if matches!(
+                    **inner,
+                    Expr::Integer(..) | Expr::Char(..) | Expr::BigInteger(..)
+                ) =>
             {
                 let integer = self.expr(inner, depth, budget)?;
                 let minus = self.atom("-");
@@ -628,6 +634,37 @@ fn is_builtin(name: &str, arity: usize) -> bool {
 mod tests {
     use super::*;
     use crate::lexer::Lexer;
+
+    #[test]
+    fn proper_type_forms_keep_negated_characters_as_integers() {
+        // PropEr already receives integer forms for character bounds in native types.
+        for (source, operand) in [("-($a).", 97), ("- -$a.", -97), ("-(+$z).", 122)] {
+            let mut parser = crate::parser::Parser::new(source);
+            let expr = parser.parse_single_expression().unwrap();
+            let mut atoms = parser.into_interner();
+            let mut forms = Forms::new(&[], &|_| "", &mut atoms, expr.span());
+            let Some(Expr::Tuple(op, _)) = forms.expression(&expr) else {
+                panic!("expected a negation type form for {source}");
+            };
+            let [Expr::Atom(tag, _), Expr::Integer(0, _), Expr::Atom(sign, _), Expr::Tuple(arg, _)] =
+                op.as_slice()
+            else {
+                panic!("expected an operator form for {source}: {op:?}");
+            };
+            let [Expr::Atom(kind, _), Expr::Integer(0, _), Expr::Integer(value, _)] =
+                arg.as_slice()
+            else {
+                panic!("expected an integer operand for {source}: {arg:?}");
+            };
+            let name =
+                |id: &AtomId| atoms.resolve(DefaultSymbol::try_from_usize(id.0 as usize).unwrap());
+            assert_eq!(
+                (name(tag), name(sign), name(kind), *value),
+                (Some("op"), Some("-"), Some("integer"), operand),
+                "{source}"
+            );
+        }
+    }
 
     #[test]
     fn unsupported_integer_type_is_not_read_as_its_literal_prefix() {
