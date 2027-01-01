@@ -548,6 +548,8 @@ pub unsafe extern "C" fn nera_rt_ets_whereis(ctx: *mut ProcessContext, name: u64
     crate::ets::ets_whereis(name).0
 }
 
+/// Transfer table ownership to a different live local process and send it
+/// `{'ETS-TRANSFER', Tab, FromPid, GiftData}`.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_ets_give_away(
     ctx: *mut ProcessContext,
@@ -556,15 +558,22 @@ pub unsafe extern "C" fn nera_rt_ets_give_away(
     gift_data_term: u64,
 ) -> u64 {
     let caller_pid = unsafe { (*ctx).pid };
-    let new_owner = match ErlTerm(pid_term).as_pid_id() {
-        Some(pid) => pid,
-        None => return raise_badarg(ctx),
-    };
-    let Some(handle) = crate::ets::ets_transfer(ErlTerm(table_term), caller_pid, new_owner) else {
+    let Some(new_owner) = ErlTerm(pid_term)
+        .as_pid_id()
+        .filter(|&pid| pid != caller_pid)
+    else {
         return raise_badarg(ctx);
     };
-    let ets_transfer_atom =
-        ErlTerm::atom(crate::atom_table::global_atom_table().intern("ETS-TRANSFER"));
+    let Some(handle) = with_sched_from_ctx(ctx, |scheduler| {
+        let recipient = scheduler?
+            .process_table
+            .get(&new_owner)
+            .map(|entry| entry.clone())?;
+        crate::ets::ets_transfer_to_live(ErlTerm(table_term), caller_pid, new_owner, &recipient)
+    }) else {
+        return raise_badarg(ctx);
+    };
+    let ets_transfer_atom = ErlTerm::atom(global_atom_table().intern("ETS-TRANSFER"));
     let from_pid = ErlTerm::pid(caller_pid);
     super::process::nera_rt_send_tuple(
         ctx,

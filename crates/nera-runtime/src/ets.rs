@@ -16,7 +16,7 @@
 //! their mapping even after the originating table is cleared or deleted.
 
 use crate::binary::BinaryData;
-use crate::process::{AtomicProcessId, ProcessId};
+use crate::process::{AtomicProcessId, ProcessEntry, ProcessId, ASTATUS_EXITED};
 use std::cell::Cell;
 use std::collections::{btree_map::Entry, BTreeMap, HashMap, HashSet};
 use std::sync::atomic::Ordering;
@@ -1324,20 +1324,33 @@ impl EtsRegistry {
         current_owner: ProcessId,
         new_owner: ProcessId,
     ) -> Option<ErlTerm> {
+        self.transfer_with_recipient(id_or_name, current_owner, new_owner, None)
+    }
+
+    fn transfer_with_recipient(
+        &self,
+        id_or_name: ErlTerm,
+        current_owner: ProcessId,
+        new_owner: ProcessId,
+        recipient: Option<&ProcessEntry>,
+    ) -> Option<ErlTerm> {
         let table_id = self.resolve_id(id_or_name)?;
-        // Keep deletion out, and serialize ownership changes through the
-        // owner-index lock before checking the current owner.
         let tables = self.tables.read().unwrap();
         let table = tables.get(&table_id)?;
         let mut pt = self.pid_to_tables.write().unwrap();
-        if table.owner.load(Ordering::Relaxed) != current_owner {
+
+        // Exit publishes Exited before taking the owner-index snapshot. If it
+        // races after this check, that snapshot must include the new table.
+        // Do not lock the recipient's execution state: the caller holds its
+        // own execution lock and the recipient might also be giving away a table.
+        if recipient.is_some_and(|entry| entry.published_status() == ASTATUS_EXITED) {
+            return None;
+        }
+        if table.owner() != current_owner {
             return None;
         }
 
-        // Update owner atomically
         table.owner.store(new_owner, Ordering::Relaxed);
-
-        // Update pid_to_tables
         if let Some(set) = pt.get_mut(&current_owner) {
             set.remove(&table_id);
             if set.is_empty() {
@@ -1557,12 +1570,22 @@ pub(crate) fn cleanup_tables_owned_by(
     registry().cleanup_tables_owned_by(pid, transfer);
 }
 
+/// The scheduler holds the heir's execution lock across its liveness check and transfer.
 pub(crate) fn ets_transfer(
     table_ref: ErlTerm,
     current_owner: ProcessId,
     new_owner: ProcessId,
 ) -> Option<ErlTerm> {
     registry().transfer(table_ref, current_owner, new_owner)
+}
+
+pub(crate) fn ets_transfer_to_live(
+    table_ref: ErlTerm,
+    current_owner: ProcessId,
+    new_owner: ProcessId,
+    recipient: &ProcessEntry,
+) -> Option<ErlTerm> {
+    registry().transfer_with_recipient(table_ref, current_owner, new_owner, Some(recipient))
 }
 
 /// Invalid table or object passed to an ETS insertion.
@@ -2989,6 +3012,34 @@ mod tests {
         ]);
         // SAFETY: both complete graphs are owned by target for this comparison.
         assert_eq!(unsafe { compare_terms(actual, expected) }, 0);
+    }
+
+    #[test]
+    fn give_away_rejects_an_exited_entry_before_cleanup() {
+        // OTP 29 refuses a dead recipient even while its process entry remains.
+        use crate::process::{Process, ProcessState};
+
+        let registry = EtsRegistry::new();
+        let owner = ProcessId::new(1);
+        let recipient = ProcessId::new(2);
+        let entry = ProcessEntry::new(Process::new(recipient));
+        entry.lock_for_runtime().transition(ProcessState::Exited);
+        let name = global_atom_table().intern("transfer_cache");
+        registry
+            .create_table(
+                (name, true),
+                TableType::Set,
+                1,
+                owner,
+                None,
+                TableProtection::Private,
+            )
+            .unwrap();
+        let handle = ErlTerm::atom(name);
+        assert!(registry
+            .transfer_with_recipient(handle, owner, recipient, Some(&entry))
+            .is_none());
+        assert_eq!(registry.get_table(handle).unwrap().owner(), owner);
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 use super::compare::exact_equal;
 use super::helpers::*;
-use crate::atom_table::global_atom_table;
+use crate::atom_table::{global_atom_table, LOCAL_NODE_NAME};
 use crate::entry::global_function_table;
 use crate::process::ProcessContext;
 use crate::term::*;
@@ -20,17 +20,14 @@ pub unsafe extern "C" fn nera_rt_get_self(ctx: *mut ProcessContext) -> u64 {
     ErlTerm::pid(pid).0
 }
 
-/// The local node's name: Nera runs as a local, non-distributed node.
-const LOCAL_NODE: &str = "nonode@nohost";
-
 /// True when `atom` names the local node. Looking it up never interns it:
 /// while nothing has interned the name, no term can hold it.
 pub(super) fn is_local_node(atom: u32) -> bool {
-    global_atom_table().lookup_by_name(LOCAL_NODE) == Some(atom)
+    global_atom_table().lookup_by_name(LOCAL_NODE_NAME) == Some(atom)
 }
 
 pub(super) fn local_node_atom() -> u32 {
-    global_atom_table().intern(LOCAL_NODE)
+    global_atom_table().intern(LOCAL_NODE_NAME)
 }
 
 /// erlang:node/0 — Nera runs as a local, non-distributed node.

@@ -287,7 +287,7 @@ Maintainers with OTP 29.0.4 installed can verify the catalogue with
 | floor/1             | ✅      | OTP 20+              |
 | phash2/1,2          | ✅      |                       |
 | term_to_binary/1    | ✅      | ETF v131 encoding     |
-| binary_to_term/1,2  | 🔶      | ETF subset; /2 supports `safe` and `used`; rejects non-finite floats |
+| binary_to_term/1,2  | 🔶      | ETF subset; /2 supports `safe` and `used`; rejects non-finite floats and PIDs from another node or with nonzero creation |
 | size/1              | ✅      | Deprecated but common |
 | raise/3             | ✅      | Re-raise with the first 8 supplied frames, preserving list-valued argument fields |
 | Operator functions  | ✅      | The 29 operators OTP 29 exports as functions, such as `erlang:'+'/1,2`, `'=:='/2`, `'++'/2` and `'!'/2`: direct, last, apply, variable module/function and fun reference calls; arithmetic, boolean and comparison ones in guards. Direct operator errors report the caller first; see [tail-call traces](#tail-call-traces) for dynamic calls. |
@@ -677,7 +677,7 @@ process dictionary under `rand_seed`.
 | whereis/1            | ✅      | Returns the integer table identifier for a registered name (BEAM returns a reference), or `undefined` when no table has that name |
 | update_counter/3     | ✅      | Atomic counter increment (set/ordered_set only) |
 | update_element/3     | ✅      | Update tuple element by position (set/ordered_set only) |
-| give_away/3          | ✅      | Transfer table ownership            |
+| give_away/3          | ✅      | Transfer table ownership to a different live local process; invalid recipients raise `badarg` without changing the owner |
 | member/2             | ✅      |                                     |
 | insert_new/2         | ✅      |                                     |
 | first/1              | ✅      |                                     |

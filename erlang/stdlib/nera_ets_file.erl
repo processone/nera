@@ -105,10 +105,13 @@ header(<<131, 105, Count:32, Rest/binary>>) -> header_fields(Count, Rest, []).
 header_fields(0, <<>>, Fields) -> Fields;
 header_fields(N, <<104, 2, Encoded/binary>>, Fields) when N > 0 ->
     {Key, ValueBytes} = decode_one(Encoded),
-    {Value, Tail} = case Key of
-        id -> {undefined, skip_reference(ValueBytes)};
-        _ -> decode_one(ValueBytes)
-    end,
+    %% Restoring a table does not restore its identifier, owner, or heir.
+    {Value, Tail} = case {Key, ValueBytes} of
+            {id, _} -> {undefined, skip_reference(ValueBytes)};
+            {Field, <<88, PidBytes/binary>>} when Field =:= owner; Field =:= heir ->
+                {undefined, skip_pid(PidBytes)};
+            _ -> decode_one(ValueBytes)
+        end,
     header_fields(N - 1, Tail, [{Key, Value} | Fields]).
 
 decode_one(Bytes) ->
@@ -117,8 +120,12 @@ decode_one(Bytes) ->
     <<_:Length/binary, Rest/binary>> = Bytes,
     {Value, Rest}.
 
-%% The table identifier is metadata, not an object to restore. Nera does not
-%% represent external references, so skip that one field without changing rows.
+skip_pid(Bytes) ->
+    {Node, AfterNode} = decode_one(Bytes),
+    true = is_atom(Node),
+    <<_Id:32, _Serial:32, _Creation:32, Tail/binary>> = AfterNode,
+    Tail.
+
 skip_reference(<<90, Count:16, Rest/binary>>) ->
     {_, AfterNode} = decode_one(Rest),
     Length = 4 + 4 * Count,
