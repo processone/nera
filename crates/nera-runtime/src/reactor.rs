@@ -1127,9 +1127,10 @@ impl IoReactor {
     /// `op` takes its descriptor's one registration.
     fn register_holder(&mut self, token: Token, op: PendingOp) {
         let handle = op.socket_handle();
-        // A send parked on a socket in an active mode keeps its reads: the one
+        // A send parked beside an armed active reader keeps its reads: the one
         // registration the descriptor has listens for both, and a read event
-        // is passed on to the active registration.
+        // is passed on to the reader. A reader that met the end is not armed
+        // even while the active option stays set, and a send never revives it.
         // A send that finds a receive holding the registration leaves the
         // receive waiting beside it.
         let beside_receive = matches!(op, PendingOp::Send { .. }) && self.sends_behind.beside(handle).is_some();

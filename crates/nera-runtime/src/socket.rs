@@ -1345,6 +1345,13 @@ fn recv_entry(
         }
         let buffered = drain_recv_buffer(&opts, dest, packet);
         if buffered == 0 && opts.active_read_ended {
+            drop(opts);
+            // The active reader met the end first, so a reset a send's write
+            // consumed is still this receive's answer, before the end.
+            #[cfg(mio_supported)]
+            if entry.take_reset() {
+                return Err(io::ErrorKind::ConnectionReset.into());
+            }
             return Ok(0);
         }
         // After a read shutdown the bytes already taken from the kernel are

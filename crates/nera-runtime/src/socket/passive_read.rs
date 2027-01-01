@@ -2136,6 +2136,31 @@ mod tests {
         }
     }
 
+    // Goal (review of the rebase onto main): an active reader that met the end
+    // first must not hide a reset a send's write consumed; the receive answers
+    // it before the end, whichever read path takes it.
+    #[test]
+    fn an_ended_active_reader_does_not_hide_a_consumed_reset() {
+        for path in [ReadPath::Inline, ReadPath::Resumed] {
+            for kind in [ReceiveKind::Available, ReceiveKind::Exact(2), ReceiveKind::Line] {
+                let Some((socket, _peer)) = pair("socket::passive_read::tests::an_ended_active_reader_does_not_hide_a_consumed_reset") else {
+                    return;
+                };
+                let entry = entry(socket);
+                entry.opts.lock().active_read_ended = true;
+                entry.reset_written(true);
+                let mut buf = Vec::new();
+                let reset = crate::socket::try_receive(socket, kind, &mut buf, None, false, path);
+                assert!(matches!(reset, Some(IoResult::Err(ref e)) if e.kind() == std::io::ErrorKind::ConnectionReset), "the reset comes before the end");
+                assert!(crate::socket::get_entry(socket).is_some(), "the reset leaves the socket open");
+                let end = crate::socket::try_receive(socket, kind, &mut buf, None, false, path);
+                assert!(matches!(end, Some(IoResult::Closed) | Some(IoResult::Err(_))), "the end of the stream follows");
+                assert!(crate::socket::get_entry(socket).is_none(), "and closes the socket");
+                crate::socket::remove(socket);
+            }
+        }
+    }
+
     // Goal (review of the parked-send change): a reader that reaches the end of
     // stream while a send's write is in progress waits for the write's verdict,
     // so a reset the write consumed is never missed.
