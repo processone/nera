@@ -3584,8 +3584,8 @@ fn formatting_no_edit_for_already_formatted() {
 }
 
 /// The requests an editor sends for an open module walked a list literal
-/// one cell per element, and overflowed the 2 MiB stack of the server's
-/// Tokio threads on a generated catalogue of a few thousand entries.
+/// one cell per element, and in a debug build overflowed the 2 MiB stack
+/// of the server's Tokio threads within a thousand entries.
 #[test]
 fn editor_requests_walk_a_long_list_literal_on_a_server_thread() {
     use tower_lsp::lsp_types::DocumentHighlightKind;
