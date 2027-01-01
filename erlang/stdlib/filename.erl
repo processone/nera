@@ -1,5 +1,4 @@
-%% Project-owned subset of filename for Unix path semantics. No OTP
-%% implementation is vendored.
+%% Project-owned subset of filename. No OTP implementation is vendored.
 -module(filename).
 -export([basename/1, extension/1, flatten/1]).
 -export([absname/1, basename/2, dirname/1, join/1, join/2, pathtype/1,
@@ -79,10 +78,32 @@ as_kind(Orig, L) when is_binary(Orig) -> list_to_binary(L);
 as_kind(_, L) -> L.
 
 pathtype(Name) ->
-    case as_list(Name) of
-        [$/ | _] -> absolute;
-        _ -> relative
+    Path = as_list(Name),
+    case os:type() of
+        {win32, _} ->
+            case windows_parts(Path) of
+                {[], _} -> relative;
+                {"/", _} -> volumerelative;
+                {[_, $:], _} -> volumerelative;
+                _ -> absolute
+            end;
+        _ -> unix_pathtype(Path)
     end.
+
+unix_pathtype([$/ | _]) -> absolute;
+unix_pathtype(_) -> relative.
+
+windows_parts(Path) ->
+    windows_root([case C of $\\ -> $/; _ -> C end || C <- Path]).
+
+windows_root([$/, $/ | Rest]) -> {"//", Rest};
+windows_root([$/ | Rest]) -> {"/", Rest};
+windows_root([Drive, $:, $/ | Rest]) -> {[lower_drive(Drive), $:, $/], Rest};
+windows_root([Drive, $: | Rest]) -> {[lower_drive(Drive), $:], Rest};
+windows_root(Path) -> {[], Path}.
+
+lower_drive(D) when D >= $A, D =< $Z -> D + $a - $A;
+lower_drive(D) -> D.
 
 %% split("/a//b/") -> ["/", "a", "b"]; the root is its own component.
 split(Name) ->
@@ -165,11 +186,55 @@ rootname(Name) ->
            end,
     as_kind(Name, lists:reverse(Stem ++ Dir)).
 
-%% A relative name is joined to the working directory.
 absname(Name) ->
-    case pathtype(Name) of
-        absolute -> join([Name]);
-        relative ->
-            {ok, Cwd} = file:get_cwd(),
-            join(Cwd, Name)
+    Path = as_list(Name),
+    case os:type() of
+        {win32, _} -> as_kind(Name, windows_absname(windows_parts(Path), Name));
+        _ ->
+            case unix_pathtype(Path) of
+                absolute -> join([Name]);
+                relative ->
+                    {ok, Cwd} = file:get_cwd(),
+                    join(Cwd, Name)
+            end
     end.
+
+windows_absname({[], Path}, Name) ->
+    windows_join(windows_cwd(Name), Path);
+windows_absname({"/", Path}, Name) ->
+    {Volume, _} = windows_parts(windows_cwd(Name)),
+    windows_path(Volume, join_components(components(Path)));
+windows_absname({[Drive, $:], Path}, Name) ->
+    Cwd = windows_cwd(Name),
+    Base = case Cwd of
+        [Drive, $: | _] -> Cwd;
+        _ ->
+            case nera_internal:drive_cwd(Drive) of
+                false -> [Drive, $:, $/];
+                Dir -> cwd_kind(Name, Dir)
+            end
+    end,
+    windows_join(Base, join_components(components(Path)));
+windows_absname({Root, Path}, _) ->
+    windows_path(Root, Path).
+
+windows_cwd(Name) ->
+    {ok, Cwd} = file:get_cwd(),
+    cwd_kind(Name, Cwd).
+
+%% Keep the path bytes intact; the current directory arrives as Unicode text.
+cwd_kind(Name, Cwd) when is_binary(Name) -> binary_to_list(unicode:characters_to_binary(Cwd));
+cwd_kind(_, Cwd) -> Cwd.
+
+windows_join(Base, Path) ->
+    {Root, Rest} = windows_parts(Base ++ [$/ | Path]),
+    windows_path(Root, Rest).
+
+windows_path(Root, Path) ->
+    Root ++ join_components(windows_components(split_slash(Path, [], []))).
+
+%% OTP keeps a final dot, but a dot followed by a separator is redundant.
+windows_components(["." | [_ | _] = Rest]) -> windows_components(Rest);
+windows_components([[] | Rest]) -> windows_components(Rest);
+windows_components([C | Rest]) -> [C | windows_components(Rest)];
+windows_components([]) -> [].

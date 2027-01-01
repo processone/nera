@@ -1,24 +1,36 @@
 %% EXPECT: ok
 %% filename split, join, dirname, basename, rootname, pathtype and absname match OTP 29.
-%% Expected values were recorded from Erlang/OTP 29 running the same expressions on
-%% Unix. OTP 29 on Windows gives the same answers outside unix_path_cases/0, and
-%% case 57 checks each system's own form of the current folder.
+%% Windows distinguishes volume-relative paths from absolute paths and resolves
+%% a leading slash against the current volume.
 -module(stdlib_filename_more).
 -export([test/0]).
 
 test() ->
-    Skip = case os:type() of {win32, _} -> unix_path_cases(); {unix, _} -> [] end,
-    Bad = [{N, run(F), Expected} || {N, F, Expected} <- cases(), not lists:member(N, Skip),
-                                    run(F) =/= Expected],
+    {PathType, Volume, Extra} = case os:type() of
+        {win32, _} ->
+            {ok, [Drive, $: | _] = Cwd} = file:get_cwd(),
+            {volumerelative, [Drive, $:], windows_cases(Drive, Cwd)};
+        {unix, _} -> {absolute, "", []}
+    end,
+    Bad = [{N, Actual, Expected} || {N, F, Expected} <- cases(PathType, Volume) ++ Extra,
+                                    Actual <- [run(F)], Actual =/= Expected],
     case Bad of
         [] -> io:format("ok~n");
         _ -> io:format("mismatches: ~p~n", [Bad]), erlang:error(mismatch)
     end.
 
-%% On Windows OTP calls a path without a drive letter volumerelative, and
-%% absname/1 gives it the drive of the current folder. Nera's filename follows
-%% Unix path rules only, so these cases run on Unix only.
-unix_path_cases() -> [49, 52, 53, 54, 55].
+windows_cases(Drive, Cwd) ->
+    Upper = Drive - $a + $A,
+    [{58, fun() -> filename:pathtype("\\root") end, {ok,volumerelative}},
+     {59, fun() -> filename:pathtype([Upper, $: | "relative"]) end, {ok,volumerelative}},
+     {60, fun() -> filename:pathtype(<<"D:\\dir">>) end, {ok,absolute}},
+     {61, fun() -> filename:pathtype("\\\\host\\share") end, {ok,absolute}},
+     {62, fun() -> filename:absname([Upper, $: | "dir\\file"]) end,
+          {ok,filename:join(Cwd, "dir/file")}},
+     {63, fun() -> filename:absname(<<"D:\\">>) end, {ok,<<"d:/">>}},
+     {64, fun() -> filename:absname("\\\\host\\share\\dir\\") end, {ok,"//host/share/dir"}},
+     {65, fun() -> filename:absname("\\root") end, {ok,[Drive, $: | "/root"]}}
+    ].
 
 %% OTP's Windows form of the current folder is a lower-case drive letter, a colon
 %% and a forward slash, as in "c:/Users".
@@ -36,7 +48,7 @@ tag(Class, Reason) when is_atom(Reason) -> {Class, Reason};
 tag(Class, {Tag, _}) when is_atom(Tag) -> {Class, Tag};
 tag(Class, _) -> Class.
 
-cases() ->
+cases(PathType, Volume) ->
     [{1, fun() -> filename:split("/usr/local/bin") end, {ok,["/","usr","local","bin"]}},
      {2, fun() -> filename:split("a/b/c") end, {ok,["a","b","c"]}},
      {3, fun() -> filename:split("a//b/") end, {ok,["a","b"]}},
@@ -85,13 +97,13 @@ cases() ->
      {46, fun() -> filename:rootname(".hidden") end, {ok,[]}},
      {47, fun() -> filename:rootname(<<"a.b">>) end, {ok,<<"a">>}},
      {48, fun() -> filename:rootname("/dir.d/file") end, {ok,"/dir.d/file"}},
-     {49, fun() -> filename:pathtype("/abs") end, {ok,absolute}},
+     {49, fun() -> filename:pathtype("/abs") end, {ok,PathType}},
      {50, fun() -> filename:pathtype("rel/x") end, {ok,relative}},
      {51, fun() -> filename:pathtype("") end, {ok,relative}},
-     {52, fun() -> filename:pathtype(<<"/x">>) end, {ok,absolute}},
-     {53, fun() -> filename:absname("/already/abs") end, {ok,"/already/abs"}},
-     {54, fun() -> filename:absname("/a//b/") end, {ok,"/a/b"}},
-     {55, fun() -> filename:absname(<<"/a/b">>) end, {ok,<<"/a/b">>}},
+     {52, fun() -> filename:pathtype(<<"/x">>) end, {ok,PathType}},
+     {53, fun() -> filename:absname("/already/abs") end, {ok,Volume ++ "/already/abs"}},
+     {54, fun() -> filename:absname("/a//b/") end, {ok,Volume ++ "/a/b"}},
+     {55, fun() -> filename:absname(<<"/a/b">>) end, {ok,list_to_binary(Volume ++ "/a/b")}},
      {56, fun() -> begin {ok, Cwd} = file:get_cwd(), filename:absname("x/y") =:= filename:join(Cwd, "x/y") end end, {ok,true}},
      {57, fun() -> begin {ok, Cwd} = file:get_cwd(), is_list(Cwd) andalso absolute_cwd(Cwd) end end, {ok,true}}
     ].

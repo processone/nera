@@ -10,6 +10,11 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
 
 ### Changes since `v0.1.2-experimental`
 
+- On Windows, `filename:pathtype/1` distinguishes volume-relative paths such
+  as `/dir` and `c:dir` from absolute paths such as `c:/dir`. `filename:absname/1`
+  supplies the current drive for paths such as `/dir` and normalizes Windows
+  paths to forward slashes and lowercase drive letters. Unix behavior is unchanged.
+
 - A call that reaches no function, through `apply/3`, `M:F(...)`, a remote
   fun or `spawn/3`, now raises `undef` with a stack trace that starts with
   the missing call, `{M, F, Args, []}`, as in OTP 29. The trace used to hold
