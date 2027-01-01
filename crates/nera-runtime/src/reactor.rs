@@ -5661,14 +5661,8 @@ mod tests {
         }
         let survivor = ProcessId::new(500);
         start_send(&mut reactor, stalled, survivor, b"last".to_vec(), None);
-        start_send(
-            &mut reactor,
-            other,
-            ProcessId::new(20),
-            vec![7; 2 << 20],
-            None,
-        )
-        .expect("the other send parks");
+        start_send(&mut reactor, other, ProcessId::new(20), big_send(), None)
+            .expect("the other send parks");
         let drained = read_to_end(other_peer.try_clone().unwrap());
         let mut finished_during = None;
         for (cancelled, pid) in (100..400).enumerate() {
@@ -5912,6 +5906,9 @@ mod tests {
         })
     }
 
+    /// Several times what one loopback write takes on a new connection, so a
+    /// send of it parks: about 170 KiB on macOS, but about 2.5 MiB on Linux,
+    /// whose send buffer may grow to 4 MiB.
     fn big_send() -> Vec<u8> {
         (0..32 << 20).map(|i| (i % 251) as u8).collect()
     }
