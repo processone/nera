@@ -77,7 +77,10 @@ unsafe fn from_term(term: ErlTerm, depth: usize) -> Option<Tlv> {
             return None;
         }
         let content = std::slice::from_raw_parts(bytes, bits / 8).to_vec();
-        return Some(Tlv { tag: tag as u32, value: Value::Primitive(content) });
+        return Some(Tlv {
+            tag: tag as u32,
+            value: Value::Primitive(content),
+        });
     }
     let mut children = Vec::new();
     let mut cursor = value;
@@ -89,7 +92,10 @@ unsafe fn from_term(term: ErlTerm, depth: usize) -> Option<Tlv> {
                 return None;
             }
             let raw = std::slice::from_raw_parts(bytes, bits / 8).to_vec();
-            children.push(Tlv { tag: 0, value: Value::Raw(raw) });
+            children.push(Tlv {
+                tag: 0,
+                value: Value::Raw(raw),
+            });
         } else {
             children.push(from_term(head, depth + 1)?);
         }
@@ -97,7 +103,10 @@ unsafe fn from_term(term: ErlTerm, depth: usize) -> Option<Tlv> {
     if !cursor.is_nil() {
         return None;
     }
-    Some(Tlv { tag: tag as u32, value: Value::Constructed(children) })
+    Some(Tlv {
+        tag: tag as u32,
+        value: Value::Constructed(children),
+    })
 }
 
 /// asn1rt_nif:encode_ber_tlv/1 — the encoding of a `{Tag, Value}` TLV.

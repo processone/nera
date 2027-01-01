@@ -80,7 +80,12 @@ fn check_underlines_unresolved_spawn_without_an_arity() {
 
     let output = plain_nera()
         .current_dir(project.path())
-        .args(["check", "a_dispatch_retry.erl", "dispatch.erl", "job_queue.erl"])
+        .args([
+            "check",
+            "a_dispatch_retry.erl",
+            "dispatch.erl",
+            "job_queue.erl",
+        ])
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -89,9 +94,15 @@ fn check_underlines_unresolved_spawn_without_an_arity() {
         .lines()
         .filter(|line| line.starts_with("error: function `job_queue:send_job`"))
         .collect();
-    assert_eq!(errors, ["error: function `job_queue:send_job` is not defined"], "{stderr}");
+    assert_eq!(
+        errors,
+        ["error: function `job_queue:send_job` is not defined"],
+        "{stderr}"
+    );
     assert!(
-        stderr.lines().any(|line| line.ends_with("dispatch.erl:5:5")),
+        stderr
+            .lines()
+            .any(|line| line.ends_with("dispatch.erl:5:5")),
         "{stderr}"
     );
     let underline = format!("  │     {}", "^".repeat(call.len()));

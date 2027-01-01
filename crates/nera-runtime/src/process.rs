@@ -45,17 +45,26 @@ impl ProcessId {
 
     #[inline]
     pub const fn new(value: u64) -> Self {
-        assert!(value <= Self::MAX, "process identifier exceeds its term domain");
+        assert!(
+            value <= Self::MAX,
+            "process identifier exceeds its term domain"
+        );
         Self(value)
     }
 
     #[inline]
     pub const fn try_new(value: u64) -> Option<Self> {
-        if value <= Self::MAX { Some(Self(value)) } else { None }
+        if value <= Self::MAX {
+            Some(Self(value))
+        } else {
+            None
+        }
     }
 
     #[inline]
-    pub const fn get(self) -> u64 { self.0 }
+    pub const fn get(self) -> u64 {
+        self.0
+    }
 
     /// # Safety
     /// value must fit ProcessId::MAX. Used after masking valid PID words or
@@ -73,7 +82,9 @@ impl TryFrom<u64> for ProcessId {
     }
 }
 impl From<ProcessId> for u64 {
-    fn from(value: ProcessId) -> u64 { value.get() }
+    fn from(value: ProcessId) -> u64 {
+        value.get()
+    }
 }
 impl std::fmt::Display for ProcessId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -96,11 +107,16 @@ impl AtomicProcessId {
     pub(crate) fn store(&self, value: ProcessId, order: std::sync::atomic::Ordering) {
         self.0.store(value.get(), order);
     }
-    pub(crate) fn compare_exchange(&self, current: ProcessId, new: ProcessId,
-        success: std::sync::atomic::Ordering, failure: std::sync::atomic::Ordering,
+    pub(crate) fn compare_exchange(
+        &self,
+        current: ProcessId,
+        new: ProcessId,
+        success: std::sync::atomic::Ordering,
+        failure: std::sync::atomic::Ordering,
     ) -> Result<ProcessId, ProcessId> {
         // SAFETY: all stored words satisfy the private invariant above.
-        self.0.compare_exchange(current.get(), new.get(), success, failure)
+        self.0
+            .compare_exchange(current.get(), new.get(), success, failure)
             .map(|v| unsafe { ProcessId::from_valid_raw(v) })
             .map_err(|v| unsafe { ProcessId::from_valid_raw(v) })
     }
@@ -138,25 +154,34 @@ impl ProcessIdAllocator {
     const BLOCK_SIZE: u64 = 64;
 
     pub(crate) fn new(workers: usize) -> Self {
-        Self { cursor: std::sync::atomic::AtomicU64::new(1), use_blocks: workers > 1 }
+        Self {
+            cursor: std::sync::atomic::AtomicU64::new(1),
+            use_blocks: workers > 1,
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn starting_at(value: u64) -> Self {
         assert!((1..=ProcessId::MAX + 1).contains(&value));
-        Self { cursor: std::sync::atomic::AtomicU64::new(value), use_blocks: true }
+        Self {
+            cursor: std::sync::atomic::AtomicU64::new(value),
+            use_blocks: true,
+        }
     }
 
     /// Reserve a disjoint range, truncating the last block before any overflow.
     fn reserve(&self) -> Option<(u64, u64)> {
         use std::sync::atomic::Ordering::Relaxed;
-        let start = self.cursor.try_update(Relaxed, Relaxed, |value| {
-            if value <= ProcessId::MAX {
-                Some(value + Self::BLOCK_SIZE.min(ProcessId::MAX + 1 - value))
-            } else {
-                None
-            }
-        }).ok()?;
+        let start = self
+            .cursor
+            .try_update(Relaxed, Relaxed, |value| {
+                if value <= ProcessId::MAX {
+                    Some(value + Self::BLOCK_SIZE.min(ProcessId::MAX + 1 - value))
+                } else {
+                    None
+                }
+            })
+            .ok()?;
         let end = start + Self::BLOCK_SIZE.min(ProcessId::MAX + 1 - start);
         Some((start, end))
     }
@@ -167,9 +192,16 @@ impl ProcessIdAllocator {
             // Single-worker schedulers avoid TLS overhead. External callers can
             // still race safely: this is the same bounded atomic allocator.
             use std::sync::atomic::Ordering::Relaxed;
-            let value = self.cursor.try_update(Relaxed, Relaxed, |value| {
-                if value <= ProcessId::MAX { Some(value + 1) } else { None }
-            }).ok()?;
+            let value = self
+                .cursor
+                .try_update(Relaxed, Relaxed, |value| {
+                    if value <= ProcessId::MAX {
+                        Some(value + 1)
+                    } else {
+                        None
+                    }
+                })
+                .ok()?;
             // SAFETY: the successful update proves the returned value fits.
             return Some(unsafe { ProcessId::from_valid_raw(value) });
         }
@@ -195,7 +227,8 @@ impl ProcessIdAllocator {
 
     #[inline]
     pub(crate) fn next(self: &Arc<Self>) -> ProcessId {
-        self.try_next().expect("process identifier domain exhausted")
+        self.try_next()
+            .expect("process identifier domain exhausted")
     }
 }
 
@@ -388,7 +421,9 @@ impl ProcessEntry {
     }
 
     pub(crate) fn monitored_by(&self) -> Vec<ProcessId> {
-        self.incoming_monitors.lock().as_ref()
+        self.incoming_monitors
+            .lock()
+            .as_ref()
             .map_or_else(Vec::new, |monitors| monitors.values().copied().collect())
     }
 
@@ -485,7 +520,12 @@ impl ProcessEntry {
     #[cfg(mio_supported)]
     pub(crate) fn try_wake_io_seqcst(&self) -> bool {
         self.atomic_status
-            .compare_exchange(ASTATUS_IO_WAIT, ASTATUS_READY, Ordering::SeqCst, Ordering::SeqCst)
+            .compare_exchange(
+                ASTATUS_IO_WAIT,
+                ASTATUS_READY,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
             .is_ok()
     }
 }
@@ -607,7 +647,10 @@ impl RuntimeProcessGuard<'_> {
     pub(crate) fn transition_exited(&mut self) -> bool {
         self.0.process.transition_to(ProcessState::Exited);
         matches!(
-            self.0.entry.atomic_status.swap(ASTATUS_EXITED, Ordering::AcqRel),
+            self.0
+                .entry
+                .atomic_status
+                .swap(ASTATUS_EXITED, Ordering::AcqRel),
             ASTATUS_READY | ASTATUS_RUNNING
         )
     }
@@ -641,16 +684,20 @@ impl RuntimeProcessGuard<'_> {
         drop(incoming);
         // A reciprocal exit may be closing the peer's incoming monitors.
         // Drop our incoming lock before touching any peer's monitor records.
-        self.0.process.otp.monitors_outgoing.retain(|reference, monitor| {
-            if monitor.alias {
-                if let Some(peer) = registry.get(&monitor.pid).map(|entry| entry.clone()) {
-                    peer.remove_incoming_monitor(*reference);
+        self.0
+            .process
+            .otp
+            .monitors_outgoing
+            .retain(|reference, monitor| {
+                if monitor.alias {
+                    if let Some(peer) = registry.get(&monitor.pid).map(|entry| entry.clone()) {
+                        peer.remove_incoming_monitor(*reference);
+                    }
+                    false
+                } else {
+                    true
                 }
-                false
-            } else {
-                true
-            }
-        });
+            });
         (was_runnable, monitors)
     }
 
@@ -672,7 +719,11 @@ fn drain_inbox_into(entry: &ProcessEntry, proc: &mut Process) {
 
 /// `drain_inbox_into` with the route a legacy read queues behind earlier
 /// messages by, so a test can stage the drain without a live scheduler.
-fn drain_inbox_with(entry: &ProcessEntry, proc: &mut Process, #[cfg(mio_supported)] to_inbox: InboxRoute) {
+fn drain_inbox_with(
+    entry: &ProcessEntry,
+    proc: &mut Process,
+    #[cfg(mio_supported)] to_inbox: InboxRoute,
+) {
     let Some(first) = entry.inbox.pop() else {
         return;
     };
@@ -735,7 +786,14 @@ pub(crate) fn expose_inbox_prefix_deferring_reads(
     heap: &mut ProcessHeap,
     mailbox: &mut Mailbox,
 ) {
-    expose_inbox_prefix_with(entry, pid, heap, mailbox, crate::ffi::deliver_fragment_for, true);
+    expose_inbox_prefix_with(
+        entry,
+        pid,
+        heap,
+        mailbox,
+        crate::ffi::deliver_fragment_for,
+        true,
+    );
 }
 
 /// `expose_inbox_prefix` with the route a legacy read queues behind earlier
@@ -757,7 +815,9 @@ fn expose_inbox_prefix_with(
     // cannot extend the prefix and receives its normal turn on the worker.
     entry.inbox.push(MessageFragment::InboxBoundary);
     let mut receiver = InboxReceiver {
-        heap, mailbox, exited: false,
+        heap,
+        mailbox,
+        exited: false,
         #[cfg(mio_supported)]
         pid,
         #[cfg(mio_supported)]
@@ -798,22 +858,36 @@ struct InboxReceiver<'a> {
 }
 
 #[cfg(mio_supported)]
-type InboxRoute = fn(&std::sync::Arc<crate::socket::SocketEntry>, crate::socket::SocketHandle, ProcessId, crate::socket::tcp::ActiveMessage<'_>);
+type InboxRoute = fn(
+    &std::sync::Arc<crate::socket::SocketEntry>,
+    crate::socket::SocketHandle,
+    ProcessId,
+    crate::socket::tcp::ActiveMessage<'_>,
+);
 
 impl InboxReceiver<'_> {
     #[inline]
     fn deliver(&mut self, entry: &ProcessEntry, fragment: MessageFragment) {
         match fragment {
-            MessageFragment::ActiveReadReady { stream_handle, in_flight } => {
+            MessageFragment::ActiveReadReady {
+                stream_handle,
+                in_flight,
+            } => {
                 if self.exited {
                     #[cfg(mio_supported)]
-                    crate::reactor::abandon_read(&MessageFragment::ActiveReadReady { stream_handle, in_flight });
+                    crate::reactor::abandon_read(&MessageFragment::ActiveReadReady {
+                        stream_handle,
+                        in_flight,
+                    });
                     #[cfg(windows)]
                     in_flight.store(false, Ordering::Release);
                 } else {
                     #[cfg(mio_supported)]
                     if let Some(deferred) = &mut self.deferred_reads {
-                        deferred.push(MessageFragment::ActiveReadReady { stream_handle, in_flight });
+                        deferred.push(MessageFragment::ActiveReadReady {
+                            stream_handle,
+                            in_flight,
+                        });
                         return;
                     }
                     handle_active_read_on_worker(self, stream_handle, &in_flight);
@@ -823,7 +897,10 @@ impl InboxReceiver<'_> {
                 self.mailbox.send(message.copy_to_heap(self.heap));
                 drop(queued);
             }
-            MessageFragment::ExitSignal { message, normal_self_exit } => {
+            MessageFragment::ExitSignal {
+                message,
+                normal_self_exit,
+            } => {
                 let msg = message.copy_to_heap(self.heap);
                 self.mailbox.send_exit_signal(msg, normal_self_exit);
                 entry.has_exit_signals.store(true, Ordering::Release);
@@ -849,7 +926,12 @@ fn publish_on_worker(
     stream_handle: crate::socket::SocketHandle,
     route: crate::socket::active_read::Route,
     message: crate::socket::tcp::ActiveMessage<'_>,
-    to_owner: impl FnOnce(&std::sync::Arc<crate::socket::SocketEntry>, crate::socket::SocketHandle, ProcessId, crate::socket::tcp::ActiveMessage<'_>),
+    to_owner: impl FnOnce(
+        &std::sync::Arc<crate::socket::SocketEntry>,
+        crate::socket::SocketHandle,
+        ProcessId,
+        crate::socket::tcp::ActiveMessage<'_>,
+    ),
 ) {
     if route.counted {
         to_owner(entry, stream_handle, route.owner, message);
@@ -899,7 +981,11 @@ pub(crate) fn run_worker_read_turn(
     stream_handle: crate::socket::SocketHandle,
     in_flight: &std::sync::atomic::AtomicBool,
     bounded: bool,
-    mut publish: impl FnMut(&std::sync::Arc<crate::socket::SocketEntry>, crate::socket::active_read::Route, crate::socket::tcp::ActiveMessage<'_>),
+    mut publish: impl FnMut(
+        &std::sync::Arc<crate::socket::SocketEntry>,
+        crate::socket::active_read::Route,
+        crate::socket::tcp::ActiveMessage<'_>,
+    ),
     rearm: impl FnOnce(),
 ) {
     use crate::socket::mio_read::{read_active, Delivery, ReadTurn};
@@ -915,7 +1001,11 @@ pub(crate) fn run_worker_read_turn(
     // goes: a count follows the live owner through its inbox, which keeps the
     // data behind anything already queued for it. The legacy modes answer the
     // process that registered them.
-    let settled = read_active(stream_handle, ReadTurn::Worker { bounded }, |route, message| publish(&entry, route, message));
+    let settled = read_active(
+        stream_handle,
+        ReadTurn::Worker { bounded },
+        |route, message| publish(&entry, route, message),
+    );
     drop(gate);
     if settled.delivery == Delivery::Unavailable {
         in_flight.store(false, Ordering::Release);
@@ -1038,8 +1128,7 @@ pub enum IoResult {
 }
 
 /// Long-lived OTP-oriented per-process state.
-#[derive(Debug, Clone)]
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 pub struct OtpProcessState {
     /// Current wait reason when status is `Waiting`.
     wait_reason: Option<WaitReason>,
@@ -1060,7 +1149,6 @@ pub struct OtpProcessState {
     #[cfg(mio_supported)]
     pub(crate) parked_recv: Option<crate::socket::passive_read::ParkedReceive>,
 }
-
 
 // ---------------------------------------------------------------------------
 // ProcessContext - the C-ABI context passed to compiled code
@@ -1173,8 +1261,8 @@ pub struct CompactFrame {
 /// makes the whole 80 KB resident per process. `alloc_zeroed` lets the system
 /// hand out zero pages that only become resident once a frame is written.
 fn zeroed_compact_stack() -> Vec<CompactFrame> {
-    let layout = std::alloc::Layout::array::<CompactFrame>(STACK_DEPTH_LIMIT)
-        .expect("compact stack layout");
+    let layout =
+        std::alloc::Layout::array::<CompactFrame>(STACK_DEPTH_LIMIT).expect("compact stack layout");
     // SAFETY: the layout has non-zero size; an all-zero CompactFrame is valid
     // (two u32 fields); the pointer comes from the global allocator with the
     // same layout Vec<CompactFrame> uses to free it, and len == capacity.
@@ -1794,7 +1882,9 @@ impl Process {
     /// Process::new(nera_runtime::process::ProcessId::new(1)).collect_garbage_full();
     /// ```
     pub unsafe fn collect_garbage_full(&mut self) {
-        unsafe { self.collect_garbage_full_or_idle(false); }
+        unsafe {
+            self.collect_garbage_full_or_idle(false);
+        }
     }
 
     /// Fulfil garbage_collect/0 only after compiled frames have saved their roots.
@@ -1804,7 +1894,9 @@ impl Process {
         if !std::mem::take(&mut self.context.full_gc_requested) {
             return false;
         }
-        unsafe { self.collect_garbage_full(); }
+        unsafe {
+            self.collect_garbage_full();
+        }
         true
     }
 
@@ -1812,15 +1904,20 @@ impl Process {
     /// # Safety
     /// Same exclusive-access and complete-root requirements as collect_garbage.
     pub(crate) unsafe fn collect_garbage_idle(&mut self, allow_shrink: bool) {
-        if allow_shrink && self.heap.should_shrink()
+        if allow_shrink
+            && self.heap.should_shrink()
             && unsafe { self.collect_garbage_full_or_idle(true) }
         {
             return;
         }
         if self.heap.young_binary_wait_pressure() && self.heap.small_old_generation() {
-            unsafe { self.collect_garbage_full(); }
+            unsafe {
+                self.collect_garbage_full();
+            }
         } else if self.heap.needs_gc() || self.heap.young_binary_wait_pressure() {
-            unsafe { self.collect_garbage(); }
+            unsafe {
+                self.collect_garbage();
+            }
         }
     }
 
@@ -1900,12 +1997,20 @@ impl Process {
     /// Preserve hibernate arguments independently of the heap being discarded.
     /// # Safety
     /// Every argument must reference a live, initialized graph owned by this process.
-    pub(crate) unsafe fn retain_hibernate_args(&mut self, module: u32, function: u32, args: Vec<ErlTerm>) {
-        let args = args.into_iter().map(|arg| {
-            // SAFETY: the caller holds exclusive process access; all argument
-            // graphs remain live and unmoving until their fragments own them.
-            unsafe { crate::message::MessageFragment::from_term(arg) }
-        }).collect();
+    pub(crate) unsafe fn retain_hibernate_args(
+        &mut self,
+        module: u32,
+        function: u32,
+        args: Vec<ErlTerm>,
+    ) {
+        let args = args
+            .into_iter()
+            .map(|arg| {
+                // SAFETY: the caller holds exclusive process access; all argument
+                // graphs remain live and unmoving until their fragments own them.
+                unsafe { crate::message::MessageFragment::from_term(arg) }
+            })
+            .collect();
         self.hibernate_mfa = Some((module, function, args));
     }
 
@@ -1934,8 +2039,14 @@ impl Process {
         self.exception_trace.clear();
         self.context = ProcessContext::new(self.id);
 
-        let has_heap_roots = self.mailbox.root_messages().any(|term| !term.is_immediate())
-            || self.dictionary.iter().any(|(key, value)| !key.is_immediate() || !value.is_immediate());
+        let has_heap_roots = self
+            .mailbox
+            .root_messages()
+            .any(|term| !term.is_immediate())
+            || self
+                .dictionary
+                .iter()
+                .any(|(key, value)| !key.is_immediate() || !value.is_immediate());
         if !has_heap_roots {
             // Empty or immediate-only state needs no copying collection.
             let max_heap_size = self.heap.max_heap_size_words();
@@ -1946,12 +2057,17 @@ impl Process {
         } else {
             // SAFETY: only persistent roots remain, and the caller guarantees
             // their validity and exclusive access through this collection.
-            unsafe { self.collect_garbage_full(); }
+            unsafe {
+                self.collect_garbage_full();
+            }
         }
     }
 
     /// Shared implementation: run GC on gathered roots, then scatter back.
-    #[expect(clippy::too_many_arguments, reason = "Explicit scheduler and GC state avoids changing runtime ownership and locking boundaries")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Explicit scheduler and GC state avoids changing runtime ownership and locking boundaries"
+    )]
     /// # Safety
     /// `roots` contains every retained valid graph; layout indexes identify its
     /// owning process fields. No competing heap access or object borrow is live.
@@ -1972,15 +2088,22 @@ impl Process {
     ) {
         // --- Copying collection (updates roots in-place) ---
         if force_major {
-            unsafe { self.heap.collect_full(roots); }
+            unsafe {
+                self.heap.collect_full(roots);
+            }
         } else {
-            unsafe { self.heap.collect(roots); }
+            unsafe {
+                self.heap.collect(roots);
+            }
         }
 
         // --- Scatter updated roots back to their sources ---
 
         self.context.result = roots[0].0;
-        let trace_args = self.exception_trace.iter_mut().filter_map(|frame| frame.args.as_mut());
+        let trace_args = self
+            .exception_trace
+            .iter_mut()
+            .filter_map(|frame| frame.args.as_mut());
         for (args, root) in trace_args.zip(&roots[1..initial_args_start]) {
             *args = *root;
         }
@@ -2019,7 +2142,8 @@ impl Process {
             // SAFETY: roots were gathered from the unchanged live mailbox slots;
             // the owning heap's collector updated them without creating sentinels.
             unsafe {
-                self.mailbox.scatter_roots(&roots[mailbox_start..mailbox_start + mailbox_len]);
+                self.mailbox
+                    .scatter_roots(&roots[mailbox_start..mailbox_start + mailbox_len]);
             }
         }
 
@@ -2238,7 +2362,10 @@ impl Process {
             // A continuation owns its arguments and saved variables. The
             // initial roots are needed only to retry a suspension without one.
             if !self.resume_continuations.is_empty()
-                || !matches!(self.context.status, STATUS_RECEIVE_WAIT | STATUS_YIELD | STATUS_IO_WAIT)
+                || !matches!(
+                    self.context.status,
+                    STATUS_RECEIVE_WAIT | STATUS_YIELD | STATUS_IO_WAIT
+                )
             {
                 self.retire_initial_entry();
             }
@@ -2345,7 +2472,9 @@ pub(crate) unsafe fn process_exit_signals(proc: &mut Process) -> Option<ErlTerm>
             // self-signal sent while trapping must not become a suicide
             // request merely because trapping is disabled before this scan.
             // SAFETY: this live slot belongs to the unchanged scan buffer.
-            unsafe { proc.mailbox.remove_scanned_slot(physical); }
+            unsafe {
+                proc.mailbox.remove_scanned_slot(physical);
+            }
             return Some(reason);
         }
 
@@ -2482,7 +2611,8 @@ impl Mailbox {
     /// that `scan_pos` remains valid.
     fn grow(&mut self, min_cap: u32) {
         // Validate capacity and byte layout before allocation or mailbox mutation.
-        let new_cap = min_cap.checked_next_power_of_two()
+        let new_cap = min_cap
+            .checked_next_power_of_two()
             .expect("mailbox capacity exceeds the u32 power-of-two domain")
             .max(FAST_MAILBOX_INITIAL_CAP);
         let new_layout = std::alloc::Layout::array::<u64>(new_cap as usize)
@@ -2559,7 +2689,11 @@ impl Mailbox {
                     return;
                 }
             }
-            self.grow(self.len.checked_add(1).expect("mailbox message count overflow"));
+            self.grow(
+                self.len
+                    .checked_add(1)
+                    .expect("mailbox message count overflow"),
+            );
         }
         let idx = self.physical_index(self.len);
         unsafe {
@@ -2571,7 +2705,8 @@ impl Mailbox {
     /// Append an exit/2 signal with provenance that ordinary sends cannot forge.
     fn send_exit_signal(&mut self, msg: ErlTerm, normal_self_exit: bool) {
         self.send(msg);
-        self.exit_signals.insert(self.physical_index(self.len - 1), normal_self_exit);
+        self.exit_signals
+            .insert(self.physical_index(self.len - 1), normal_self_exit);
         self.has_pending_exits = 1;
     }
 
@@ -2656,7 +2791,9 @@ impl Mailbox {
         let index = (0..self.len as usize).find(|&index| {
             let message = self.get(index);
             !message.is_tombstone()
-                && !self.exit_signals.contains_key(&self.physical_index(index as u32))
+                && !self
+                    .exit_signals
+                    .contains_key(&self.physical_index(index as u32))
                 && matches(message)
         })?;
         Some(self.remove_at(index))
@@ -2673,7 +2810,9 @@ impl Mailbox {
         debug_assert!(!ErlTerm(unsafe { *self.buf.add(physical) }).is_tombstone());
         self.take_exit_signal(physical);
         // SAFETY: caller establishes the writable slot; &mut self is exclusive.
-        unsafe { *self.buf.add(physical) = crate::term::TOMBSTONE_VALUE; }
+        unsafe {
+            *self.buf.add(physical) = crate::term::TOMBSTONE_VALUE;
+        }
         self.tombstone_count += 1;
         self.trim_head_tombstones();
     }
@@ -2684,8 +2823,10 @@ impl Mailbox {
     pub fn accept_last(&mut self) -> ErlTerm {
         assert!(self.scan_pos > 0, "accept_last: no message was scanned");
         let index = self.scan_pos - 1;
-        assert!(!self.exit_signals.contains_key(&self.physical_index(index)),
-            "accept_last: pending exit signal was not a receive candidate");
+        assert!(
+            !self.exit_signals.contains_key(&self.physical_index(index)),
+            "accept_last: pending exit signal was not a receive candidate"
+        );
         self.remove_at(index as usize)
     }
 
@@ -2758,7 +2899,11 @@ impl Mailbox {
     }
 
     fn root_messages(&self) -> MailboxIter<'_> {
-        MailboxIter { mailbox: self, pos: 0, visible_only: false }
+        MailboxIter {
+            mailbox: self,
+            pos: 0,
+            visible_only: false,
+        }
     }
 
     /// Gather all live messages into a Vec for GC root scanning.
@@ -2859,11 +3004,20 @@ mod tests {
 
     #[test]
     fn context_execution_status_domain_and_abi() {
-        let states = [ExecutionStatus::Ok, ExecutionStatus::Yield,
-            ExecutionStatus::ReceiveWait, ExecutionStatus::Exception,
-            ExecutionStatus::IoWait, ExecutionStatus::Hibernate, ExecutionStatus::TailCall];
+        let states = [
+            ExecutionStatus::Ok,
+            ExecutionStatus::Yield,
+            ExecutionStatus::ReceiveWait,
+            ExecutionStatus::Exception,
+            ExecutionStatus::IoWait,
+            ExecutionStatus::Hibernate,
+            ExecutionStatus::TailCall,
+        ];
         assert_eq!(std::mem::size_of::<ExecutionStatus>(), 4);
-        assert_eq!(std::mem::align_of::<ExecutionStatus>(), std::mem::align_of::<u32>());
+        assert_eq!(
+            std::mem::align_of::<ExecutionStatus>(),
+            std::mem::align_of::<u32>()
+        );
         assert_eq!(std::mem::size_of::<ProcessId>(), 8);
         assert_eq!(CTX_OFFSET_PID, 0);
         assert_eq!(CTX_OFFSET_STATUS, 16);
@@ -2874,10 +3028,16 @@ mod tests {
             assert_eq!(ExecutionStatus::try_from(raw), Ok(state));
             ctx.status = state;
             // SAFETY: read the initialized repr(u32) slot as its ABI word.
-            assert_eq!(unsafe { std::ptr::addr_of!(ctx.status).cast::<u32>().read() }, raw);
+            assert_eq!(
+                unsafe { std::ptr::addr_of!(ctx.status).cast::<u32>().read() },
+                raw
+            );
         }
         for raw in [7, 16, u32::MAX] {
-            assert_eq!(ExecutionStatus::try_from(raw), Err(InvalidExecutionStatus(raw)));
+            assert_eq!(
+                ExecutionStatus::try_from(raw),
+                Err(InvalidExecutionStatus(raw))
+            );
         }
     }
 
@@ -2889,14 +3049,25 @@ mod tests {
             use_blocks: false,
         });
         let values = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..8).map(|_| {
-                let ids = &ids;
-                scope.spawn(move || (0..256).filter_map(|_| ids.try_next()).collect::<Vec<_>>())
-            }).collect();
-            handles.into_iter().flat_map(|h| h.join().unwrap()).collect::<Vec<_>>()
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    let ids = &ids;
+                    scope.spawn(move || (0..256).filter_map(|_| ids.try_next()).collect::<Vec<_>>())
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap())
+                .collect::<Vec<_>>()
         });
         assert_eq!(values.len(), 128);
-        assert_eq!(values.into_iter().collect::<std::collections::HashSet<_>>().len(), 128);
+        assert_eq!(
+            values
+                .into_iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            128
+        );
         assert_eq!(ids.cursor.load(Relaxed), ProcessId::MAX + 1);
         assert_eq!(ids.try_next(), None);
         let fresh = Arc::new(ProcessIdAllocator::new(1));
@@ -2910,8 +3081,13 @@ mod tests {
         let ids = Arc::new(ProcessIdAllocator::new(2));
         let first = ids.try_next().unwrap();
         assert_eq!(first.get(), 1);
-        assert_eq!(ids.cursor.load(Relaxed), 65, "one allocation must reserve 64 identifiers");
-        let other = std::thread::scope(|scope| scope.spawn(|| ids.try_next().unwrap()).join().unwrap());
+        assert_eq!(
+            ids.cursor.load(Relaxed),
+            65,
+            "one allocation must reserve 64 identifiers"
+        );
+        let other =
+            std::thread::scope(|scope| scope.spawn(|| ids.try_next().unwrap()).join().unwrap());
         assert_eq!(other.get(), 65);
         assert_eq!(ids.try_next().unwrap().get(), 2);
     }
@@ -2921,20 +3097,29 @@ mod tests {
         let ids = Arc::new(ProcessIdAllocator::new(2));
         let barrier = std::sync::Barrier::new(8);
         let values = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..8).map(|_| {
-                let ids = &ids;
-                let barrier = &barrier;
-                scope.spawn(move || {
-                    barrier.wait();
-                    (0..1025).map(|_| ids.try_next().unwrap()).collect::<Vec<_>>()
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    let ids = &ids;
+                    let barrier = &barrier;
+                    scope.spawn(move || {
+                        barrier.wait();
+                        (0..1025)
+                            .map(|_| ids.try_next().unwrap())
+                            .collect::<Vec<_>>()
+                    })
                 })
-            }).collect();
-            handles.into_iter().flat_map(|h| h.join().unwrap()).collect::<Vec<_>>()
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap())
+                .collect::<Vec<_>>()
         });
         assert_eq!(values.len(), 8 * 1025);
         let unique: std::collections::HashSet<_> = values.into_iter().collect();
         assert_eq!(unique.len(), 8 * 1025);
-        assert!(unique.iter().all(|id| id.get() > 0 && id.get() <= ProcessId::MAX));
+        assert!(unique
+            .iter()
+            .all(|id| id.get() > 0 && id.get() <= ProcessId::MAX));
     }
 
     #[test]
@@ -2947,7 +3132,10 @@ mod tests {
         assert_eq!(second.next().get(), 65);
         let weak = Arc::downgrade(&second);
         drop(second);
-        assert!(weak.upgrade().is_none(), "TLS must not retain the allocator owner");
+        assert!(
+            weak.upgrade().is_none(),
+            "TLS must not retain the allocator owner"
+        );
         let replacement = Arc::new(ProcessIdAllocator::new(2));
         assert_eq!(replacement.next().get(), 1);
     }
@@ -2958,7 +3146,10 @@ mod tests {
         let ids = Arc::new(ProcessIdAllocator::starting_at(ProcessId::MAX - 1));
         assert_eq!(ids.next().get(), ProcessId::MAX - 1);
         assert_eq!(ids.cursor.load(Relaxed), ProcessId::MAX + 1);
-        assert_eq!(std::thread::scope(|s| s.spawn(|| ids.try_next()).join().unwrap()), None);
+        assert_eq!(
+            std::thread::scope(|s| s.spawn(|| ids.try_next()).join().unwrap()),
+            None
+        );
         assert_eq!(ids.next().get(), ProcessId::MAX);
         assert_eq!(ids.try_next(), None);
         assert_eq!(ids.cursor.load(Relaxed), ProcessId::MAX + 1);
@@ -2969,14 +3160,24 @@ mod tests {
         use std::sync::atomic::Ordering::Relaxed;
         let ids = Arc::new(ProcessIdAllocator::starting_at(ProcessId::MAX - 2));
         let mut values = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..8).map(|_| {
-                let ids = &ids;
-                scope.spawn(move || (0..8).filter_map(|_| ids.try_next()).collect::<Vec<_>>())
-            }).collect();
-            handles.into_iter().flat_map(|handle| handle.join().unwrap()).collect::<Vec<_>>()
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    let ids = &ids;
+                    scope.spawn(move || (0..8).filter_map(|_| ids.try_next()).collect::<Vec<_>>())
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|handle| handle.join().unwrap())
+                .collect::<Vec<_>>()
         });
         values.sort();
-        assert_eq!(values, (ProcessId::MAX - 2..=ProcessId::MAX).map(ProcessId::new).collect::<Vec<_>>());
+        assert_eq!(
+            values,
+            (ProcessId::MAX - 2..=ProcessId::MAX)
+                .map(ProcessId::new)
+                .collect::<Vec<_>>()
+        );
         assert_eq!(ids.cursor.load(Relaxed), ProcessId::MAX + 1);
         assert_eq!(ids.try_next(), None);
         assert!(std::panic::catch_unwind(|| ids.next()).is_err());
@@ -3100,9 +3301,11 @@ mod tests {
         let bytes = vec![42; 256];
         let binary = proc.heap.alloc_binary_auto(&bytes);
         let reason = proc.heap.alloc_tuple(&[binary, ErlTerm::small_int(7)]);
-        let signal =
-            proc.heap
-                .alloc_tuple(&[ErlTerm::atom(ATOM_EXIT_SIGNAL), ErlTerm::pid(crate::process::ProcessId::new(2)), reason]);
+        let signal = proc.heap.alloc_tuple(&[
+            ErlTerm::atom(ATOM_EXIT_SIGNAL),
+            ErlTerm::pid(crate::process::ProcessId::new(2)),
+            reason,
+        ]);
         proc.mailbox.send_exit_signal(signal, false);
         // SAFETY: all roots are immediate or initialized on this process heap,
         // held exclusively; the mailbox roots are updated by the collector.
@@ -3153,7 +3356,10 @@ mod tests {
             proc.context.status = STATUS_TAIL_CALL;
             proc.trampoline_dispatch();
             assert_eq!(proc.context.status, STATUS_EXCEPTION);
-            assert_eq!(proc.context.result, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0);
+            assert_eq!(
+                proc.context.result,
+                ErlTerm::atom(crate::atom_table::ATOM_BADARG).0
+            );
 
             // Leave no other owner of the argument graph in the process.
             proc.context.tail_call_arg1 = ErlTerm::nil().0;
@@ -3161,7 +3367,10 @@ mod tests {
             // graph, and no compiled execution or heap borrow is active.
             unsafe { collect(&mut proc) };
             let moved = proc.exception_trace[0].args.expect("pending BIF arguments");
-            assert_ne!(moved, args, "the first collection must update the argument root");
+            assert_ne!(
+                moved, args,
+                "the first collection must update the argument root"
+            );
 
             proc.context.heap_ptr = &raw mut proc.heap;
             proc.context.exception_trace_ptr = &raw mut proc.exception_trace;
@@ -3230,7 +3439,7 @@ mod tests {
             proc.mailbox.remove_at(3); // a tombstone between EXIT signals
             proc.mailbox.remove_at(0);
             proc.mailbox.remove_at(0); // head wraps during the next signal removal
-            // SAFETY: all mailbox terms are initialized on this live, unmoving heap.
+                                       // SAFETY: all mailbox terms are initialized on this live, unmoving heap.
             assert_eq!(
                 unsafe { process_exit_signals(&mut proc) },
                 Some(ErlTerm::atom(ATOM_KILLED))
@@ -3256,27 +3465,46 @@ mod tests {
         use crate::atom_table::{ATOM_EXIT_SIGNAL, ATOM_NORMAL};
         let mut proc = Process::new(ProcessId::new(1));
         let ordinary = proc.heap.alloc_tuple(&[
-            ErlTerm::atom(ATOM_EXIT_SIGNAL), ErlTerm::pid(proc.id), ErlTerm::atom(ATOM_NORMAL),
+            ErlTerm::atom(ATOM_EXIT_SIGNAL),
+            ErlTerm::pid(proc.id),
+            ErlTerm::atom(ATOM_NORMAL),
         ]);
         let signal = proc.heap.alloc_tuple(&[
-            ErlTerm::atom(ATOM_EXIT_SIGNAL), ErlTerm::pid(proc.id), ErlTerm::atom(ATOM_NORMAL),
+            ErlTerm::atom(ATOM_EXIT_SIGNAL),
+            ErlTerm::pid(proc.id),
+            ErlTerm::atom(ATOM_NORMAL),
         ]);
         // Start with a wrapped ring so growing moves the signal's physical slot.
-        for i in 0..16 { proc.mailbox.send(ErlTerm::small_int(i)); }
-        for _ in 0..14 { proc.mailbox.remove_at(0); }
+        for i in 0..16 {
+            proc.mailbox.send(ErlTerm::small_int(i));
+        }
+        for _ in 0..14 {
+            proc.mailbox.remove_at(0);
+        }
         proc.mailbox.send(ordinary);
-        for i in 0..10 { proc.mailbox.send(ErlTerm::small_int(i)); }
+        for i in 0..10 {
+            proc.mailbox.send(ErlTerm::small_int(i));
+        }
         proc.mailbox.send_exit_signal(signal, true);
-        for i in 0..64 { proc.mailbox.send(ErlTerm::small_int(i)); }
+        for i in 0..64 {
+            proc.mailbox.send(ErlTerm::small_int(i));
+        }
         // Remove the leading padding and leave tombstones before and after the
         // signal. Compaction must move its provenance with its message.
         proc.mailbox.remove_at(0);
         proc.mailbox.remove_at(0);
-        for i in 1..11 { proc.mailbox.remove_at(i); }
-        for i in 12..60 { proc.mailbox.remove_at(i); }
+        for i in 1..11 {
+            proc.mailbox.remove_at(i);
+        }
+        for i in 12..60 {
+            proc.mailbox.remove_at(i);
+        }
         proc.mailbox.reset_scan();
         // SAFETY: all terms are owned by this live, exclusively accessed heap.
-        assert_eq!(unsafe { process_exit_signals(&mut proc) }, Some(ErlTerm::atom(ATOM_NORMAL)));
+        assert_eq!(
+            unsafe { process_exit_signals(&mut proc) },
+            Some(ErlTerm::atom(ATOM_NORMAL))
+        );
         assert_eq!(proc.mailbox.messages().next(), Some(ordinary));
     }
 
@@ -3285,10 +3513,14 @@ mod tests {
         use crate::atom_table::{ATOM_BADARG, ATOM_EXIT_SIGNAL, ATOM_NORMAL};
         let mut proc = Process::new(ProcessId::new(1));
         let normal = proc.heap.alloc_tuple(&[
-            ErlTerm::atom(ATOM_EXIT_SIGNAL), ErlTerm::pid(proc.id), ErlTerm::atom(ATOM_NORMAL),
+            ErlTerm::atom(ATOM_EXIT_SIGNAL),
+            ErlTerm::pid(proc.id),
+            ErlTerm::atom(ATOM_NORMAL),
         ]);
         let other = proc.heap.alloc_tuple(&[
-            ErlTerm::atom(ATOM_EXIT_SIGNAL), ErlTerm::pid(ProcessId::new(2)), ErlTerm::atom(ATOM_BADARG),
+            ErlTerm::atom(ATOM_EXIT_SIGNAL),
+            ErlTerm::pid(ProcessId::new(2)),
+            ErlTerm::atom(ATOM_BADARG),
         ]);
         // The first self-normal was sent while trapping; a later suicide
         // request must not retroactively make that earlier signal fatal.
@@ -3296,8 +3528,14 @@ mod tests {
         proc.mailbox.send_exit_signal(other, false);
         proc.mailbox.send_exit_signal(normal, true);
         // SAFETY: every signal is initialized on this live, exclusively owned heap.
-        assert_eq!(unsafe { process_exit_signals(&mut proc) }, Some(ErlTerm::atom(ATOM_BADARG)));
-        assert_eq!(proc.mailbox.root_messages().collect::<Vec<_>>(), vec![normal]);
+        assert_eq!(
+            unsafe { process_exit_signals(&mut proc) },
+            Some(ErlTerm::atom(ATOM_BADARG))
+        );
+        assert_eq!(
+            proc.mailbox.root_messages().collect::<Vec<_>>(),
+            vec![normal]
+        );
     }
 
     #[test]
@@ -3308,14 +3546,22 @@ mod tests {
             let mut proc = entry.lock_for_runtime();
             let self_pid = ErlTerm::pid(proc.id);
             let ordinary = proc.heap.alloc_tuple(&[
-                ErlTerm::atom(ATOM_EXIT_SIGNAL), self_pid, ErlTerm::atom(ATOM_NORMAL),
+                ErlTerm::atom(ATOM_EXIT_SIGNAL),
+                self_pid,
+                ErlTerm::atom(ATOM_NORMAL),
             ]);
             let signal = proc.heap.alloc_tuple(&[
-                ErlTerm::atom(ATOM_EXIT_SIGNAL), self_pid, ErlTerm::atom(ATOM_KILL),
+                ErlTerm::atom(ATOM_EXIT_SIGNAL),
+                self_pid,
+                ErlTerm::atom(ATOM_KILL),
             ]);
             // SAFETY: both source graphs remain live and unmoving on this heap.
-            entry.inbox.push(unsafe { MessageFragment::from_term(ordinary) });
-            if single_first { proc.drain_inbox(); }
+            entry
+                .inbox
+                .push(unsafe { MessageFragment::from_term(ordinary) });
+            if single_first {
+                proc.drain_inbox();
+            }
             entry.inbox.push(MessageFragment::ExitSignal {
                 // SAFETY: this graph is still live on the locked source heap.
                 message: Box::new(unsafe { MessageFragment::from_term(signal) }),
@@ -3323,12 +3569,18 @@ mod tests {
             });
             proc.drain_inbox();
             // SAFETY: draining transferred both graphs into this locked process.
-            assert_eq!(unsafe { process_exit_signals(&mut proc) }, Some(ErlTerm::atom(ATOM_KILLED)));
+            assert_eq!(
+                unsafe { process_exit_signals(&mut proc) },
+                Some(ErlTerm::atom(ATOM_KILLED))
+            );
             let kept = proc.mailbox.messages().next().unwrap();
             // SAFETY: the original and delivered tuple are still owned and live.
-            assert_eq!(unsafe {
-                crate::ffi::compare::nera_rt_exact_eq(std::ptr::null_mut(), kept.0, ordinary.0)
-            }, ErlTerm::atom(ATOM_TRUE).0);
+            assert_eq!(
+                unsafe {
+                    crate::ffi::compare::nera_rt_exact_eq(std::ptr::null_mut(), kept.0, ordinary.0)
+                },
+                ErlTerm::atom(ATOM_TRUE).0
+            );
             assert_eq!(proc.mailbox.len(), 1);
         }
     }
@@ -3337,15 +3589,37 @@ mod tests {
     fn mailbox_rejects_overflowing_growth_without_mutation() {
         for active_scan in [false, true] {
             let mut mb = Mailbox::new();
-            for i in 0..8 { mb.send(ErlTerm::small_int(i)); }
+            for i in 0..8 {
+                mb.send(ErlTerm::small_int(i));
+            }
             mb.remove_at(4);
-            if active_scan { assert!(mb.try_match_next().is_some()); }
-            let original = (mb.buf, mb.capacity, mb.head, mb.len, mb.scan_pos, mb.tombstone_count);
+            if active_scan {
+                assert!(mb.try_match_next().is_some());
+            }
+            let original = (
+                mb.buf,
+                mb.capacity,
+                mb.head,
+                mb.len,
+                mb.scan_pos,
+                mb.tombstone_count,
+            );
             let messages: Vec<_> = mb.messages().collect();
             for request in [(1u32 << 31) + 1, u32::MAX] {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| mb.grow(request)));
+                let result =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| mb.grow(request)));
                 assert!(result.is_err(), "out-of-domain growth must be rejected");
-                assert_eq!((mb.buf, mb.capacity, mb.head, mb.len, mb.scan_pos, mb.tombstone_count), original);
+                assert_eq!(
+                    (
+                        mb.buf,
+                        mb.capacity,
+                        mb.head,
+                        mb.len,
+                        mb.scan_pos,
+                        mb.tombstone_count
+                    ),
+                    original
+                );
                 assert_eq!(mb.messages().collect::<Vec<_>>(), messages);
             }
             mb.send(ErlTerm::small_int(99));
@@ -3361,7 +3635,9 @@ mod tests {
         let live = std::sync::Arc::downgrade(&data);
         let binary = process.heap.alloc_refc_binary_from_arc(data, 0, 256);
         let key = process.heap.alloc_binary(b"heap dictionary key");
-        let list = process.heap.alloc_list_from_slice(&[ErlTerm::small_int(42), binary]);
+        let list = process
+            .heap
+            .alloc_list_from_slice(&[ErlTerm::small_int(42), binary]);
         let message = process.heap.alloc_tuple(&[binary, list]);
         process.mailbox.send(message);
         process.dictionary.push((key, message));
@@ -3378,19 +3654,34 @@ mod tests {
         unsafe { process.hibernate() };
         // Check ownership before reading term memory; the baseline fails here
         // without dereferencing any freed pointer.
-        assert!(live.upgrade().is_some(), "hibernation freed a live binary owner");
-        assert!(dead.upgrade().is_none(), "discarded execution roots survived");
+        assert!(
+            live.upgrade().is_some(),
+            "hibernation freed a live binary owner"
+        );
+        assert!(
+            dead.upgrade().is_none(),
+            "discarded execution roots survived"
+        );
         assert_eq!(process.heap.max_heap_size_words(), 100000);
         assert_eq!(process.heap.get_fullsweep_after(), 3);
         assert!(process.heap.bytes_allocated() > 0);
         let mailbox_term = process.mailbox.messages().next().unwrap();
-        assert_eq!(mailbox_term, process.dictionary[0].1, "shared graph was duplicated");
+        assert_eq!(
+            mailbox_term, process.dictionary[0].1,
+            "shared graph was duplicated"
+        );
         // SAFETY: hibernation retained these graphs on the process heap.
         unsafe {
-            assert_eq!(process.dictionary[0].0.borrow(&process.heap).binary_bytes(), Some(&b"heap dictionary key"[..]));
+            assert_eq!(
+                process.dictionary[0].0.borrow(&process.heap).binary_bytes(),
+                Some(&b"heap dictionary key"[..])
+            );
             let tuple = mailbox_term.as_boxed_ptr().unwrap();
             let retained_binary = ErlTerm::from_raw(*tuple.add(1));
-            assert_eq!(retained_binary.borrow(&process.heap).binary_bytes(), Some(&vec![7; 256][..]));
+            assert_eq!(
+                retained_binary.borrow(&process.heap).binary_bytes(),
+                Some(&vec![7; 256][..])
+            );
         }
         unsafe { process.collect_garbage_full() };
         assert!(live.upgrade().is_some());
@@ -3407,14 +3698,21 @@ mod tests {
         let term = ErlTerm::boxed(storage.as_ptr()).with_external_bit();
         let start = storage.as_ptr() as usize;
         let bytes = std::mem::size_of_val(storage.as_slice());
-        process.heap.retain_borrowed_heap(storage, start..start + bytes, bytes);
+        process
+            .heap
+            .retain_borrowed_heap(storage, start..start + bytes, bytes);
         process.dictionary.push((ErlTerm::small_int(1), term));
         // SAFETY: the initialized external graph is anchored by this heap.
-        unsafe { process.hibernate(); }
+        unsafe {
+            process.hibernate();
+        }
         assert!(owner.upgrade().is_some(), "external storage owner was lost");
         // SAFETY: hibernation preserved this immutable, initialized external graph.
         unsafe {
-            assert_eq!(*process.dictionary[0].1.as_boxed_ptr().unwrap().add(1), 42.0_f64.to_bits());
+            assert_eq!(
+                *process.dictionary[0].1.as_boxed_ptr().unwrap().add(1),
+                42.0_f64.to_bits()
+            );
             process.collect_garbage_full();
         }
         assert!(owner.upgrade().is_some());
@@ -3427,12 +3725,22 @@ mod tests {
         process.context.result = term.to_raw();
         process.initial_args.push(term);
         process.mailbox.send(ErlTerm::small_int(7));
-        process.dictionary.push((ErlTerm::small_int(1), ErlTerm::small_int(2)));
+        process
+            .dictionary
+            .push((ErlTerm::small_int(1), ErlTerm::small_int(2)));
         // SAFETY: retained roots are immediate; discarded execution roots are live.
-        unsafe { process.hibernate(); }
+        unsafe {
+            process.hibernate();
+        }
         assert_eq!(process.heap.bytes_allocated(), 0);
-        assert_eq!(process.mailbox.messages().collect::<Vec<_>>(), vec![ErlTerm::small_int(7)]);
-        assert_eq!(process.dictionary, vec![(ErlTerm::small_int(1), ErlTerm::small_int(2))]);
+        assert_eq!(
+            process.mailbox.messages().collect::<Vec<_>>(),
+            vec![ErlTerm::small_int(7)]
+        );
+        assert_eq!(
+            process.dictionary,
+            vec![(ErlTerm::small_int(1), ErlTerm::small_int(2))]
+        );
         assert!(process.initial_args.is_empty());
         assert_eq!(process.context.result, ErlTerm::nil().to_raw());
     }
@@ -3442,12 +3750,21 @@ mod tests {
         let mut process = Process::new(crate::process::ProcessId::new(1));
         let term = process.heap.alloc_binary(b"owned hibernate argument");
         // SAFETY: term was allocated on this process heap.
-        unsafe { process.retain_hibernate_args(0, 0, vec![term]); }
+        unsafe {
+            process.retain_hibernate_args(0, 0, vec![term]);
+        }
         unsafe { process.hibernate() };
         let (_, _, args) = process.hibernate_mfa.take().unwrap();
-        let copied = args.into_iter().next().unwrap().copy_to_heap(&mut process.heap);
+        let copied = args
+            .into_iter()
+            .next()
+            .unwrap()
+            .copy_to_heap(&mut process.heap);
         // SAFETY: the consumed fragment transferred/copied its storage to the heap.
-        assert_eq!(unsafe { copied.borrow(&process.heap) }.binary_bytes(), Some(&b"owned hibernate argument"[..]));
+        assert_eq!(
+            unsafe { copied.borrow(&process.heap) }.binary_bytes(),
+            Some(&b"owned hibernate argument"[..])
+        );
     }
 
     #[test]
@@ -3562,7 +3879,9 @@ mod tests {
         // Simulate GC updating roots
         roots[1] = ErlTerm::small_int(99);
         // SAFETY: gathered slots are unchanged; only valid immediate roots were updated.
-        unsafe { mb.scatter_roots(&roots); }
+        unsafe {
+            mb.scatter_roots(&roots);
+        }
         assert_eq!(mb.get(1).as_small_int(), Some(99));
     }
 
@@ -3742,7 +4061,9 @@ mod tests {
         // Simulate GC updating a root
         roots[1] = ErlTerm::small_int(99);
         // SAFETY: gathered slots are unchanged; only valid immediate roots were updated.
-        unsafe { mb.scatter_roots(&roots); }
+        unsafe {
+            mb.scatter_roots(&roots);
+        }
 
         // Verify: index 2 (value 30) was updated to 99
         mb.reset_scan();
@@ -3873,7 +4194,9 @@ mod tests {
         assert_eq!(p.receive_timeout_deadline_ms(), None);
 
         p.context.receive_timeout_deadline = 123;
-        p.transition_to(ProcessState::Waiting(WaitReason::Receive { timeout_deadline_ms: p.receive_timeout_deadline_ms() }));
+        p.transition_to(ProcessState::Waiting(WaitReason::Receive {
+            timeout_deadline_ms: p.receive_timeout_deadline_ms(),
+        }));
         assert_eq!(
             p.otp.wait_reason,
             Some(WaitReason::Receive {
@@ -3907,9 +4230,18 @@ mod tests {
         assert!(p.remove_link(crate::process::ProcessId::new(2)));
         assert!(!p.remove_link(crate::process::ProcessId::new(2)));
 
-        assert_eq!(p.add_outgoing_monitor(10, crate::process::ProcessId::new(3)), None);
-        assert_eq!(p.add_outgoing_monitor(10, crate::process::ProcessId::new(4)), Some(crate::process::ProcessId::new(3)));
-        assert_eq!(p.remove_outgoing_monitor(10), Some(crate::process::ProcessId::new(4)));
+        assert_eq!(
+            p.add_outgoing_monitor(10, crate::process::ProcessId::new(3)),
+            None
+        );
+        assert_eq!(
+            p.add_outgoing_monitor(10, crate::process::ProcessId::new(4)),
+            Some(crate::process::ProcessId::new(3))
+        );
+        assert_eq!(
+            p.remove_outgoing_monitor(10),
+            Some(crate::process::ProcessId::new(4))
+        );
         assert_eq!(p.remove_outgoing_monitor(10), None);
 
         assert!(p.add_owned_timer(99));
@@ -3929,7 +4261,9 @@ mod tests {
     #[test]
     fn process_run_slice_no_fn_exits() {
         let mut p = Process::new(crate::process::ProcessId::new(1));
-        unsafe { p.run_slice(); }
+        unsafe {
+            p.run_slice();
+        }
         assert_eq!(p.status, ProcessStatus::Exited);
     }
 
@@ -3940,7 +4274,9 @@ mod tests {
             inner.finish();
             inner.context.reductions -= 100;
         }));
-        unsafe { p.run_slice(); }
+        unsafe {
+            p.run_slice();
+        }
         assert_eq!(p.status, ProcessStatus::Exited);
         assert_eq!(p.reductions, REDUCTION_LIMIT - 100);
     }
@@ -3958,15 +4294,19 @@ mod tests {
             let entry = ProcessEntry::new(Process::new(ProcessId::new(1)));
             let ordinary: Vec<_> = (0..ordinary_count).map(ErlTerm::small_int).collect();
             for &msg in &ordinary {
-                entry.inbox.push(MessageFragment::Immediate(ImmediateTerm::new(msg)));
+                entry
+                    .inbox
+                    .push(MessageFragment::Immediate(ImmediateTerm::new(msg)));
             }
             entry.inbox.push(MessageFragment::ExitSignal {
                 message: Box::new(MessageFragment::SimpleTuple(vec![
                     FragmentElem::Immediate(ImmediateTerm::new(ErlTerm::atom(
-                        crate::atom_table::ATOM_EXIT_SIGNAL))),
+                        crate::atom_table::ATOM_EXIT_SIGNAL,
+                    ))),
                     FragmentElem::Immediate(ImmediateTerm::new(ErlTerm::pid(ProcessId::new(2)))),
                     FragmentElem::Immediate(ImmediateTerm::new(ErlTerm::atom(
-                        crate::atom_table::ATOM_BADARG))),
+                        crate::atom_table::ATOM_BADARG,
+                    ))),
                 ])),
                 normal_self_exit: false,
             });
@@ -3977,8 +4317,10 @@ mod tests {
             assert!(entry.has_exit_signals.swap(false, Ordering::Acquire));
             // SAFETY: the guard exclusively owns every copied mailbox term;
             // no collection or mutation intervenes before signal processing.
-            assert_eq!(unsafe { process_exit_signals(&mut proc) },
-                Some(ErlTerm::atom(crate::atom_table::ATOM_BADARG)));
+            assert_eq!(
+                unsafe { process_exit_signals(&mut proc) },
+                Some(ErlTerm::atom(crate::atom_table::ATOM_BADARG))
+            );
             assert_eq!(proc.mailbox.messages().collect::<Vec<_>>(), ordinary);
             assert!(entry.inbox.is_empty());
         }
@@ -4012,7 +4354,9 @@ mod tests {
         assert_eq!(second.inbox.len(), 1);
         assert!(second.try_lock_for_runtime().unwrap().mailbox.is_empty());
         drop(guard);
-        let mut guard = first.try_lock_for_runtime().expect("drop releases the original mutex");
+        let mut guard = first
+            .try_lock_for_runtime()
+            .expect("drop releases the original mutex");
         guard.transition(ProcessState::Exited);
         assert_eq!(first.published_status(), ASTATUS_EXITED);
         drop(guard);
@@ -4028,7 +4372,9 @@ mod tests {
     #[test]
     fn public_guard_observes_state_without_consuming_wake_ownership() {
         let entry = ProcessEntry::new(Process::new(crate::process::ProcessId::new(1)));
-        entry.lock_for_runtime().transition(ProcessState::Waiting(WaitReason::IoWait));
+        entry
+            .lock_for_runtime()
+            .transition(ProcessState::Waiting(WaitReason::IoWait));
         let guard = entry.lock();
         assert_eq!(guard.status(), ProcessStatus::Waiting);
         assert_eq!(guard.wait_reason(), Some(WaitReason::IoWait));
@@ -4103,7 +4449,10 @@ mod tests {
         drop(process);
         assert!(entry.try_wake_io());
         assert!(!entry.try_wake_io());
-        assert_eq!(entry.lock_for_runtime().context.result, ErlTerm::small_int(42).to_raw());
+        assert_eq!(
+            entry.lock_for_runtime().context.result,
+            ErlTerm::small_int(42).to_raw()
+        );
     }
 
     #[test]
@@ -4115,8 +4464,12 @@ mod tests {
             },
             WaitReason::IoWait,
         ] {
-            let entry = Arc::new(ProcessEntry::new(Process::new(crate::process::ProcessId::new(1))));
-            entry.lock_for_runtime().transition(ProcessState::Waiting(reason));
+            let entry = Arc::new(ProcessEntry::new(Process::new(
+                crate::process::ProcessId::new(1),
+            )));
+            entry
+                .lock_for_runtime()
+                .transition(ProcessState::Waiting(reason));
             let barrier = Arc::new(Barrier::new(8));
             let threads: Vec<_> = (0..8)
                 .map(|_| {
@@ -4249,37 +4602,56 @@ mod tests {
         let mut proc = Process::new(ProcessId::new(1));
         proc.otp.trap_exit = true;
         let kill = proc.heap.alloc_tuple(&[
-            ErlTerm::atom(ATOM_EXIT_SIGNAL), ErlTerm::pid(ProcessId::new(2)), ErlTerm::atom(ATOM_KILL),
+            ErlTerm::atom(ATOM_EXIT_SIGNAL),
+            ErlTerm::pid(ProcessId::new(2)),
+            ErlTerm::atom(ATOM_KILL),
         ]);
         // SAFETY: this fragment copies initialized terms from the live heap.
         let signal = unsafe { MessageFragment::from_term(kill) };
         let entry = ProcessEntry::new(proc);
         let reply = ErlTerm::atom(crate::atom_table::ATOM_OK);
-        entry.inbox.push(MessageFragment::ExitSignal { message: Box::new(signal), normal_self_exit: false });
-        entry.inbox.push(MessageFragment::Immediate(ImmediateTerm::new(reply)));
+        entry.inbox.push(MessageFragment::ExitSignal {
+            message: Box::new(signal),
+            normal_self_exit: false,
+        });
+        entry
+            .inbox
+            .push(MessageFragment::Immediate(ImmediateTerm::new(reply)));
         let mut guard = entry.lock_for_runtime();
         let proc = &mut *guard;
         expose_inbox_prefix(&entry, proc.id, &mut proc.heap, &mut proc.mailbox);
         assert_eq!(proc.mailbox.visible_len(), 1);
         assert_eq!(proc.mailbox.messages().collect::<Vec<_>>(), [reply]);
-        assert_eq!(proc.mailbox.try_match_next().map(|(_, term)| term), Some(reply));
+        assert_eq!(
+            proc.mailbox.try_match_next().map(|(_, term)| term),
+            Some(reply)
+        );
         assert!(entry.has_exit_signals.load(Ordering::Acquire));
         // SAFETY: the owner guard covers copied terms through signal processing.
-        assert_eq!(unsafe { process_exit_signals(proc) }, Some(ErlTerm::atom(ATOM_KILLED)));
+        assert_eq!(
+            unsafe { process_exit_signals(proc) },
+            Some(ErlTerm::atom(ATOM_KILLED))
+        );
     }
 
     #[test]
     fn local_alias_pending_exit_keeps_its_boxed_reason_through_hibernate() {
         use crate::atom_table::{ATOM_EXIT_SIGNAL, ATOM_OK};
         let mut proc = Process::new(ProcessId::new(1));
-        let reason = proc.heap.alloc_tuple(&[ErlTerm::atom(ATOM_OK), ErlTerm::small_int(53)]);
+        let reason = proc
+            .heap
+            .alloc_tuple(&[ErlTerm::atom(ATOM_OK), ErlTerm::small_int(53)]);
         let signal = proc.heap.alloc_tuple(&[
-            ErlTerm::atom(ATOM_EXIT_SIGNAL), ErlTerm::pid(ProcessId::new(2)), reason,
+            ErlTerm::atom(ATOM_EXIT_SIGNAL),
+            ErlTerm::pid(ProcessId::new(2)),
+            reason,
         ]);
         proc.mailbox.send_exit_signal(signal, false);
         assert_eq!(proc.mailbox.visible_len(), 0);
         // SAFETY: the exclusively owned heap contains the signal and its reason.
-        unsafe { proc.hibernate(); }
+        unsafe {
+            proc.hibernate();
+        }
         assert!(proc.heap.bytes_allocated() > 0);
         // SAFETY: hibernation retained the heap roots for occupied mailbox slots.
         let retained = unsafe { process_exit_signals(&mut proc) }.expect("fatal boxed reason");
@@ -4291,7 +4663,11 @@ mod tests {
     #[cfg(mio_supported)]
     fn local_alias_prefix_bounds_active_tcp_and_keeps_reply_order() {
         use crate::message::ImmediateTerm;
-        use std::{io::Write, net::{TcpListener, TcpStream}, time::{Duration, Instant}};
+        use std::{
+            io::Write,
+            net::{TcpListener, TcpStream},
+            time::{Duration, Instant},
+        };
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -4305,22 +4681,31 @@ mod tests {
             std::thread::yield_now();
         }
         let receiver = mio::net::TcpStream::from_std(receiver);
-        let handle = crate::socket::register(crate::socket::Socket::Stream(Arc::new(receiver))).unwrap();
+        let handle =
+            crate::socket::register(crate::socket::Socket::Stream(Arc::new(receiver))).unwrap();
         struct RegisteredSocket(crate::socket::SocketHandle);
         impl Drop for RegisteredSocket {
-            fn drop(&mut self) { crate::socket::remove(self.0); }
+            fn drop(&mut self) {
+                crate::socket::remove(self.0);
+            }
         }
         let _socket = RegisteredSocket(handle);
         crate::socket::set_active_local(handle, crate::socket::ActiveMode::Active);
-        crate::socket::with_entry_opts(handle, |opts| opts.packet = crate::socket::PacketMode::Line);
-        let entry = ProcessEntry::new(Process::new(ProcessId::new(1)));
-        let queue_read = || entry.inbox.push(MessageFragment::ActiveReadReady {
-            stream_handle: handle,
-            in_flight: Arc::new(AtomicBool::new(true)),
+        crate::socket::with_entry_opts(handle, |opts| {
+            opts.packet = crate::socket::PacketMode::Line
         });
+        let entry = ProcessEntry::new(Process::new(ProcessId::new(1)));
+        let queue_read = || {
+            entry.inbox.push(MessageFragment::ActiveReadReady {
+                stream_handle: handle,
+                in_flight: Arc::new(AtomicBool::new(true)),
+            })
+        };
         let reply = ErlTerm::atom(crate::atom_table::ATOM_OK);
         queue_read();
-        entry.inbox.push(MessageFragment::Immediate(ImmediateTerm::new(reply)));
+        entry
+            .inbox
+            .push(MessageFragment::Immediate(ImmediateTerm::new(reply)));
         let mut guard = entry.lock_for_runtime();
         let proc = &mut *guard;
         expose_inbox_prefix(&entry, proc.id, &mut proc.heap, &mut proc.mailbox);
@@ -4330,7 +4715,10 @@ mod tests {
         guard.drain_inbox();
         let messages: Vec<_> = guard.mailbox.messages().collect();
         assert_eq!(messages.len(), 3);
-        for (msg, line) in [(messages[0], b"first\n".as_slice()), (messages[2], b"second\n".as_slice())] {
+        for (msg, line) in [
+            (messages[0], b"first\n".as_slice()),
+            (messages[2], b"second\n".as_slice()),
+        ] {
             let ptr = msg.as_boxed_ptr().expect("TCP data tuple");
             // SAFETY: these are live tuples constructed on the guarded heap.
             let data = unsafe { ErlTerm(*ptr.add(3)).borrow(&guard.heap) };
@@ -4348,16 +4736,29 @@ mod tests {
 
         let entry = ProcessEntry::new(Process::new(ProcessId::new(1)));
         let reply = ErlTerm::atom(crate::atom_table::ATOM_OK);
-        entry.inbox.push(MessageFragment::Immediate(ImmediateTerm::new(reply)));
+        entry
+            .inbox
+            .push(MessageFragment::Immediate(ImmediateTerm::new(reply)));
         let (handle, socket, _peer) = socket_pair();
         let mut guard = entry.lock_for_runtime();
         let proc = &mut *guard;
-        let mut receiver = InboxReceiver { heap: &mut proc.heap, mailbox: &mut proc.mailbox, exited: false, pid: proc.id, bounded: false, to_inbox: queue_for_owner, deferred_reads: None };
+        let mut receiver = InboxReceiver {
+            heap: &mut proc.heap,
+            mailbox: &mut proc.mailbox,
+            exited: false,
+            pid: proc.id,
+            bounded: false,
+            to_inbox: queue_for_owner,
+            deferred_reads: None,
+        };
         publish_on_worker(
             &mut receiver,
             &socket,
             handle,
-            Route { owner: ProcessId::new(1), counted: true },
+            Route {
+                owner: ProcessId::new(1),
+                counted: true,
+            },
             ActiveMessage::Data(b"first\n"),
             |socket, handle, owner, message| {
                 let mut heap = crate::heap::FragmentHeap::new();
@@ -4367,7 +4768,10 @@ mod tests {
                 entry.inbox.push(socket.queue_for(owner, fragment));
             },
         );
-        assert!(guard.mailbox.is_empty(), "a counted message must wait in the inbox");
+        assert!(
+            guard.mailbox.is_empty(),
+            "a counted message must wait in the inbox"
+        );
         guard.drain_inbox();
         let messages: Vec<_> = guard.mailbox.messages().collect();
         assert_eq!(messages.len(), 2);
@@ -4398,9 +4802,14 @@ mod tests {
 
     /// A connected loopback socket in the registry, with its entry.
     #[cfg(mio_supported)]
-    fn socket_pair() -> (crate::socket::SocketHandle, Arc<crate::socket::SocketEntry>, std::net::TcpStream) {
+    fn socket_pair() -> (
+        crate::socket::SocketHandle,
+        Arc<crate::socket::SocketEntry>,
+        std::net::TcpStream,
+    ) {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let handle = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let handle =
+            crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
         let (peer, _) = listener.accept().unwrap();
         (handle, crate::socket::get_entry(handle).unwrap(), peer)
     }
@@ -4425,21 +4834,43 @@ mod tests {
         let entry = ProcessEntry::new(Process::new(ProcessId::new(1)));
         let counted = ErlTerm::atom(crate::atom_table::ATOM_OK);
         let unrelated = ErlTerm::small_int(7);
-        entry.inbox.push(MessageFragment::ActiveReadReady { stream_handle: socket, in_flight: Arc::new(AtomicBool::new(true)) });
-        entry.inbox.push(socket_entry.queue_for(ProcessId::new(1), MessageFragment::Immediate(ImmediateTerm::new(counted))));
-        entry.inbox.push(MessageFragment::Immediate(ImmediateTerm::new(unrelated)));
+        entry.inbox.push(MessageFragment::ActiveReadReady {
+            stream_handle: socket,
+            in_flight: Arc::new(AtomicBool::new(true)),
+        });
+        entry.inbox.push(socket_entry.queue_for(
+            ProcessId::new(1),
+            MessageFragment::Immediate(ImmediateTerm::new(counted)),
+        ));
+        entry
+            .inbox
+            .push(MessageFragment::Immediate(ImmediateTerm::new(unrelated)));
         let mut guard = entry.lock_for_runtime();
         let pass = |guard: &mut crate::process::RuntimeProcessGuard<'_>| {
             let proc = &mut **guard;
             if bounded {
-                expose_inbox_prefix_with(&entry, proc.id, &mut proc.heap, &mut proc.mailbox, queue_for_owner, false);
+                expose_inbox_prefix_with(
+                    &entry,
+                    proc.id,
+                    &mut proc.heap,
+                    &mut proc.mailbox,
+                    queue_for_owner,
+                    false,
+                );
             } else {
                 drain_inbox_with(&entry, proc, queue_for_owner);
             }
         };
         pass(&mut guard);
-        assert_eq!(guard.mailbox.messages().collect::<Vec<_>>(), [counted, unrelated], "the line must not be written ahead of the queued message");
-        assert!(QUEUED_FOR_OWNER.with(|q| q.borrow().len()) == 1, "the line waits in the inbox behind the counted message");
+        assert_eq!(
+            guard.mailbox.messages().collect::<Vec<_>>(),
+            [counted, unrelated],
+            "the line must not be written ahead of the queued message"
+        );
+        assert!(
+            QUEUED_FOR_OWNER.with(|q| q.borrow().len()) == 1,
+            "the line waits in the inbox behind the counted message"
+        );
         for fragment in QUEUED_FOR_OWNER.with(|queue| std::mem::take(&mut *queue.borrow_mut())) {
             entry.inbox.push(fragment);
         }
@@ -4450,7 +4881,10 @@ mod tests {
         // SAFETY: a live tuple on the guarded heap.
         let data = unsafe { ErlTerm(*ptr.add(3)).borrow(&guard.heap) };
         assert_eq!(data.binary_bytes(), Some(b"b\n".as_slice()));
-        assert!(!socket_entry.has_queued_for(ProcessId::new(1)), "receiving takes each message off the count");
+        assert!(
+            !socket_entry.has_queued_for(ProcessId::new(1)),
+            "receiving takes each message off the count"
+        );
     }
 
     #[test]
@@ -4493,7 +4927,11 @@ mod tests {
             entry.inbox.push(ready());
         });
         assert_eq!(released, 3);
-        assert_eq!(entry.inbox.len(), 3, "the notifications that arrived meanwhile stay queued");
+        assert_eq!(
+            entry.inbox.len(),
+            3,
+            "the notifications that arrived meanwhile stay queued"
+        );
     }
 
     /// A readiness notification an exiting process never ran gives its slot back.
@@ -4506,10 +4944,15 @@ mod tests {
             stream_handle: crate::socket::SocketHandle::try_from_raw((1 << 32) | 124).unwrap(),
             in_flight: Arc::clone(&in_flight),
         });
-        entry.inbox.push(MessageFragment::Immediate(crate::message::ImmediateTerm::new(ErlTerm::small_int(7))));
+        entry.inbox.push(MessageFragment::Immediate(
+            crate::message::ImmediateTerm::new(ErlTerm::small_int(7)),
+        ));
         entry.abandon_queued_reads();
         assert!(!in_flight.load(Ordering::SeqCst));
-        assert!(matches!(entry.inbox.pop(), Some(MessageFragment::Immediate(_))));
+        assert!(matches!(
+            entry.inbox.pop(),
+            Some(MessageFragment::Immediate(_))
+        ));
         assert!(entry.inbox.pop().is_none());
     }
 
@@ -4538,9 +4981,9 @@ mod tests {
         });
 
         // Also push a normal message so we verify those are still drained.
-        entry
-            .inbox
-            .push(MessageFragment::Immediate(crate::message::ImmediateTerm::new(ErlTerm::small_int(42))));
+        entry.inbox.push(MessageFragment::Immediate(
+            crate::message::ImmediateTerm::new(ErlTerm::small_int(42)),
+        ));
 
         let mut proc = entry.lock_for_runtime();
         proc.drain_inbox();
@@ -4567,15 +5010,21 @@ mod tests {
         proc.dictionary.push((ErlTerm::small_int(1), list));
         // The first idle boundary promotes; subsequent waits do not move the
         // same live list again. No clock-dependent timing assertion is needed.
-        unsafe { proc.collect_garbage_idle(true); }
+        unsafe {
+            proc.collect_garbage_idle(true);
+        }
         let pointer = proc.dictionary[0].1;
         for i in 0..10 {
             proc.context.result = ErlTerm::small_int(i).0;
-            unsafe { proc.collect_garbage_idle(true); }
+            unsafe {
+                proc.collect_garbage_idle(true);
+            }
             assert_eq!(proc.dictionary[0].1, pointer);
         }
         proc.dictionary.clear();
-        unsafe { proc.collect_garbage_idle(true); }
+        unsafe {
+            proc.collect_garbage_idle(true);
+        }
         assert_eq!(proc.heap.bytes_allocated(), 0);
     }
 
@@ -4591,7 +5040,11 @@ mod tests {
         const PROCESSES: usize = 2_000;
         // Reused (dirty) memory is where jemalloc's calloc used to memset the
         // whole array, so dirty the allocator before measuring.
-        drop((0..PROCESSES).map(|_| vec![1u8; 80_000]).collect::<Vec<_>>());
+        drop(
+            (0..PROCESSES)
+                .map(|_| vec![1u8; 80_000])
+                .collect::<Vec<_>>(),
+        );
         let before = resident_bytes();
         let mut procs: Vec<Process> = (0..PROCESSES)
             .map(|i| Process::new(ProcessId::new(i as u64 + 1)))
@@ -4602,7 +5055,10 @@ mod tests {
         }
         let added = resident_bytes().saturating_sub(before);
         // Touching every stack would add PROCESSES * 80,000 bytes (about 153 MiB).
-        assert!(added < 16 << 20, "2,000 idle processes added {added} resident bytes");
+        assert!(
+            added < 16 << 20,
+            "2,000 idle processes added {added} resident bytes"
+        );
         // A frame written at the deepest slot reads back, and the rest are zero.
         let last = &mut procs[0].compact_stack[STACK_DEPTH_LIMIT - 1];
         last.line = 7;
@@ -4623,7 +5079,9 @@ mod tests {
         }
         assert_eq!(proc.heap.refc_binary_count(), 16);
         assert!(!proc.heap.needs_gc());
-        unsafe { proc.collect_garbage_idle(true); }
+        unsafe {
+            proc.collect_garbage_idle(true);
+        }
         assert_eq!(proc.heap.refc_binary_count(), 0);
         assert!(weak.iter().all(|backing| backing.upgrade().is_none()));
     }
@@ -4636,7 +5094,9 @@ mod tests {
             list = proc.heap.alloc_cons(ErlTerm::small_int(65), list);
         }
         proc.dictionary.push((ErlTerm::small_int(1), list));
-        unsafe { proc.collect_garbage_idle(true); }
+        unsafe {
+            proc.collect_garbage_idle(true);
+        }
         assert!(proc.heap.should_shrink());
         let mut weak = Vec::new();
         for _ in 0..4 {
@@ -4645,7 +5105,9 @@ mod tests {
             proc.heap.alloc_refc_binary_from_arc(data, 0, 4096);
         }
         assert!(!proc.heap.needs_gc());
-        unsafe { proc.collect_garbage_idle(true); }
+        unsafe {
+            proc.collect_garbage_idle(true);
+        }
         assert!(weak.iter().all(|backing| backing.upgrade().is_none()));
     }
 
@@ -4663,7 +5125,9 @@ mod tests {
             }
             let (live, weak) = last.unwrap();
             proc.context.result = live.0;
-            unsafe { proc.collect_garbage_idle(false); }
+            unsafe {
+                proc.collect_garbage_idle(false);
+            }
             if let Some(old) = prior {
                 let old: std::sync::Weak<crate::binary::BinaryData> = old;
                 assert!(old.upgrade().is_none());
@@ -4684,15 +5148,18 @@ mod tests {
         let data = std::sync::Arc::new(crate::binary::BinaryData::new(vec![7; 4096]));
         let old = std::sync::Arc::downgrade(&data);
         proc.context.result = proc.heap.alloc_refc_binary_from_arc(data, 0, 4096).0;
-        unsafe { proc.collect_garbage_full(); }
+        unsafe {
+            proc.collect_garbage_full();
+        }
         assert!(!proc.heap.small_old_generation());
         proc.context.result = ErlTerm::nil().0;
         for _ in 0..4 {
             let data = std::sync::Arc::new(crate::binary::BinaryData::new(vec![8; 4096]));
             proc.heap.alloc_refc_binary_from_arc(data, 0, 4096);
         }
-        unsafe { proc.collect_garbage_idle(false); }
+        unsafe {
+            proc.collect_garbage_idle(false);
+        }
         assert!(old.upgrade().is_some());
     }
-
 }

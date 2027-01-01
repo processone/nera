@@ -1,6 +1,6 @@
 //! crypto:hash/2 and crypto:strong_rand_bytes/1, with OTP 29's results.
-use super::helpers::{flatten_iolist, raise_badarg, with_ctx_heap};
 use super::helpers::binary_data_bits;
+use super::helpers::{flatten_iolist, raise_badarg, with_ctx_heap};
 use crate::atom_table::{global_atom_table, ATOM_ERROR, ATOM_FALSE, ATOM_TRUE};
 use crate::process::ProcessContext;
 use crate::term::ErlTerm;
@@ -79,7 +79,10 @@ pub unsafe extern "C" fn nera_rt_crypto_native(
 ) -> u64 {
     use super::crypto_native::{run, Arg, Out};
     let atoms = global_atom_table();
-    let Some(op) = ErlTerm(op_term).as_atom_id().and_then(|id| atoms.resolve(id)) else {
+    let Some(op) = ErlTerm(op_term)
+        .as_atom_id()
+        .and_then(|id| atoms.resolve(id))
+    else {
         return raise_badarg(ctx);
     };
     let mut args = Vec::new();
@@ -133,7 +136,11 @@ mod tests {
     #[test]
     fn digests_match_published_vectors() {
         let hex = |k: &str| {
-            digest(k, b"abc").unwrap().iter().map(|b| format!("{b:02x}")).collect::<String>()
+            digest(k, b"abc")
+                .unwrap()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
         };
         assert_eq!(hex("md5"), "900150983cd24fb0d6963f7d28e17f72");
         assert_eq!(hex("sha"), "a9993e364706816aba3e25717850c26c9cd0d89d");

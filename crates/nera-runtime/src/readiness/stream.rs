@@ -37,7 +37,11 @@ fn writes(waiter: &Waiter) -> bool {
 
 /// Parks a receive its process could not finish at once. `Err` is the
 /// process's answer when the thread is unavailable.
-pub(crate) fn receive(pid: ProcessId, parked: ParkedReceive, deadline: Option<Instant>) -> Result<(), IoResult> {
+pub(crate) fn receive(
+    pid: ProcessId,
+    parked: ParkedReceive,
+    deadline: Option<Instant>,
+) -> Result<(), IoResult> {
     let source = Source::Tcp(parked.handle());
     park(source, pid, StreamOp::Receive(parked), deadline)
 }
@@ -48,7 +52,11 @@ pub(crate) fn accept(handle: SocketHandle, pid: ProcessId) -> Result<(), IoResul
 }
 
 /// Parks the rest of a send its socket could not take at once.
-pub(crate) fn send(pid: ProcessId, parked: ParkedSend, deadline: Option<Instant>) -> Result<(), IoResult> {
+pub(crate) fn send(
+    pid: ProcessId,
+    parked: ParkedSend,
+    deadline: Option<Instant>,
+) -> Result<(), IoResult> {
     let source = Source::Tcp(parked.handle());
     park(source, pid, StreamOp::Send(parked), deadline)
 }
@@ -56,12 +64,21 @@ pub(crate) fn send(pid: ProcessId, parked: ParkedSend, deadline: Option<Instant>
 static NEXT_CONNECT: AtomicU64 = AtomicU64::new(1);
 
 /// Parks a connect still in progress.
-pub(crate) fn connect(pid: ProcessId, parked: ParkedConnect, deadline: Option<Instant>) -> Result<(), IoResult> {
+pub(crate) fn connect(
+    pid: ProcessId,
+    parked: ParkedConnect,
+    deadline: Option<Instant>,
+) -> Result<(), IoResult> {
     let source = Source::Connect(NEXT_CONNECT.fetch_add(1, Ordering::Relaxed));
     park(source, pid, StreamOp::Connect(parked), deadline)
 }
 
-fn park(source: Source, pid: ProcessId, op: StreamOp, deadline: Option<Instant>) -> Result<(), IoResult> {
+fn park(
+    source: Source,
+    pid: ProcessId,
+    op: StreamOp,
+    deadline: Option<Instant>,
+) -> Result<(), IoResult> {
     let channel = super::channel().map_err(|()| failed())?;
     super::park(channel, source, pid, Op::Stream(op), deadline).map_err(|()| failed())
 }
@@ -71,12 +88,22 @@ fn park(source: Source, pid: ProcessId, op: StreamOp, deadline: Option<Instant>)
 /// thread could not be told.
 pub(crate) fn watch_active(handle: SocketHandle, deliver: Deliver) -> Result<(), ()> {
     let channel = super::channel()?;
-    super::notify(channel, super::Command::Active(Active { handle, deliver, again: false }))
+    super::notify(
+        channel,
+        super::Command::Active(Active {
+            handle,
+            deliver,
+            again: false,
+        }),
+    )
 }
 
 /// Answers the operations parked on a TCP socket that was closed.
 pub(crate) fn closed(handle: SocketHandle) {
-    super::close_source(super::CHANNEL.get().and_then(|c| c.as_ref().ok()), Source::Tcp(handle));
+    super::close_source(
+        super::CHANNEL.get().and_then(|c| c.as_ref().ok()),
+        Source::Tcp(handle),
+    );
 }
 
 /// Makes the thread look at its sockets again, for bytes queued in front of a
@@ -88,7 +115,9 @@ pub(crate) fn nudge() {
 }
 
 fn failed() -> IoResult {
-    IoResult::Err(std::io::Error::other("the socket readiness thread is unavailable"))
+    IoResult::Err(std::io::Error::other(
+        "the socket readiness thread is unavailable",
+    ))
 }
 
 /// What a stream operation the thread no longer holds answers as. It never
@@ -166,7 +195,9 @@ pub(super) fn serve(source: Source, probe: &Probe, waiters: &mut Vec<Waiter>) {
 /// Runs one side's operations in order until one cannot finish yet.
 fn serve_side(source: Source, waiters: &mut Vec<Waiter>, side_writes: bool) {
     for _ in 0..OPERATIONS_PER_TURN {
-        let Some(at) = waiters.iter().position(|w| writes(w) == side_writes) else { return };
+        let Some(at) = waiters.iter().position(|w| writes(w) == side_writes) else {
+            return;
+        };
         let head = &mut waiters[at];
         // A wait can be cancelled, or its process exit, during the poll that
         // follows the turn's sweep. Bytes or a connection taken for it would
@@ -178,17 +209,24 @@ fn serve_side(source: Source, waiters: &mut Vec<Waiter>, side_writes: bool) {
         // Serving earlier sockets takes time: an operation whose deadline
         // passed since the turn's deadline sweep ends as timed out rather
         // than reading bytes a later receive should get.
-        if head.deadline.is_some_and(|deadline| deadline <= Instant::now()) {
+        if head
+            .deadline
+            .is_some_and(|deadline| deadline <= Instant::now())
+        {
             super::end(source, waiters.remove(at), End::Timeout);
             continue;
         }
-        let Some(result) = attempt(source, head) else { return };
+        let Some(result) = attempt(source, head) else {
+            return;
+        };
         finish(waiters.remove(at), result);
     }
 }
 
 fn attempt(source: Source, waiter: &mut Waiter) -> Option<IoResult> {
-    let Op::Stream(op) = &mut waiter.op else { return None };
+    let Op::Stream(op) = &mut waiter.op else {
+        return None;
+    };
     match (op, source) {
         (StreamOp::Receive(parked), _) => parked.attempt(waiter.deadline),
         (StreamOp::Accept, Source::Tcp(handle)) => socket::accept_parked(handle, waiter.pid),
@@ -254,28 +292,42 @@ impl Actives {
     /// Adds the probe of every active socket to read this turn, and lets go
     /// of those that closed or left active mode.
     pub(super) fn probe(&mut self, probes: &mut Vec<(Source, Probe)>) {
-        self.0.retain(|handle, active| match socket::windows::active_look(*handle) {
-            Look::Ended => false,
-            Look::Held => true,
-            Look::Poll { entry, now } => {
-                let socket = Watched::Tcp(entry);
-                let now = now || active.again;
-                let probe = Probe { socket, want_read: true, want_write: false, can_read: false, can_write: false, now, recheck: false };
-                probes.push((Source::Tcp(*handle), probe));
-                true
-            }
-        });
+        self.0.retain(
+            |handle, active| match socket::windows::active_look(*handle) {
+                Look::Ended => false,
+                Look::Held => true,
+                Look::Poll { entry, now } => {
+                    let socket = Watched::Tcp(entry);
+                    let now = now || active.again;
+                    let probe = Probe {
+                        socket,
+                        want_read: true,
+                        want_write: false,
+                        can_read: false,
+                        can_write: false,
+                        now,
+                        recheck: false,
+                    };
+                    probes.push((Source::Tcp(*handle), probe));
+                    true
+                }
+            },
+        );
     }
 
     /// Reads the active sockets whose probes, the ones `probe` added, found
     /// something to read.
     pub(super) fn serve(&mut self, probes: &[(Source, Probe)]) {
         for (source, probe) in probes {
-            let Source::Tcp(handle) = source else { continue };
+            let Source::Tcp(handle) = source else {
+                continue;
+            };
             if !(probe.can_read || probe.now) {
                 continue;
             }
-            let Some(active) = self.0.get_mut(handle) else { continue };
+            let Some(active) = self.0.get_mut(handle) else {
+                continue;
+            };
             match socket::windows::active_turn(*handle, &active.deliver) {
                 Turn::Ended => {
                     self.0.remove(handle);
@@ -352,7 +404,8 @@ mod tests {
 
     #[test]
     fn a_cancelled_head_leaves_the_bytes_to_the_waiter_behind_it() {
-        const TEST: &str = "readiness::stream::tests::a_cancelled_head_leaves_the_bytes_to_the_waiter_behind_it";
+        const TEST: &str =
+            "readiness::stream::tests::a_cancelled_head_leaves_the_bytes_to_the_waiter_behind_it";
         if socket::isolate_socket_test(TEST) {
             return;
         }
@@ -366,12 +419,17 @@ mod tests {
         let (gone, live) = (ProcessId::new(69_995), ProcessId::new(69_994));
         let waiter = |pid, id| Waiter {
             pid,
-            op: Op::Stream(StreamOp::Receive(ParkedReceive::reserve(handle, ReceiveKind::Available))),
+            op: Op::Stream(StreamOp::Receive(ParkedReceive::reserve(
+                handle,
+                ReceiveKind::Available,
+            ))),
             deadline: None,
             id,
         };
         let live_id = super::super::NEXT_WAIT.fetch_add(2, std::sync::atomic::Ordering::Relaxed);
-        super::super::PARKED.lock().insert(live, (live_id, Source::Tcp(handle)));
+        super::super::PARKED
+            .lock()
+            .insert(live, (live_id, Source::Tcp(handle)));
         let mut waiters = vec![waiter(gone, live_id + 1), waiter(live, live_id)];
         peer.write_all(b"ping").unwrap();
         let until = Instant::now() + Duration::from_secs(2);
@@ -383,7 +441,10 @@ mod tests {
         let gone_answered = super::super::result(gone).is_some();
         assert!(socket::remove(handle));
 
-        assert!(matches!(&received, Some(IoResult::OkBytes(bytes)) if bytes == b"ping"), "{received:?}");
+        assert!(
+            matches!(&received, Some(IoResult::OkBytes(bytes)) if bytes == b"ping"),
+            "{received:?}"
+        );
         assert!(!gone_answered, "the cancelled wait was answered");
     }
 }

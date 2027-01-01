@@ -64,7 +64,13 @@ pub(super) fn append_line<'a>(
     let state = match limit {
         LineLimit::Reject if line.len() > MAX_LINE_BYTES => LineState::Oversized,
         #[cfg(mio_supported)]
-        LineLimit::Unbounded => if complete { LineState::Ready } else { LineState::Partial },
+        LineLimit::Unbounded => {
+            if complete {
+                LineState::Ready
+            } else {
+                LineState::Partial
+            }
+        }
         _ if complete => LineState::Ready,
         _ => LineState::Partial,
     };

@@ -168,7 +168,11 @@ pub(crate) fn zlib_open(owner: crate::process::ProcessId) -> crate::resource::Re
     let stream = Arc::new(ZStream::new());
     *stream.owner.lock().unwrap() = Some(owner);
     let resource = crate::resource::ResourceRef::from_immortal_arc(Arc::clone(&stream));
-    registry().map.write().unwrap().insert(resource.address(), stream);
+    registry()
+        .map
+        .write()
+        .unwrap()
+        .insert(resource.address(), stream);
     resource
 }
 
@@ -191,7 +195,10 @@ fn inflate_err(e: InflateError) -> ZError {
 
 impl ZStream {
     pub(crate) fn new() -> Self {
-        ZStream { state: Mutex::new(State::Uninit), owner: Mutex::new(None) }
+        ZStream {
+            state: Mutex::new(State::Uninit),
+            owner: Mutex::new(None),
+        }
     }
 
     /// Only the controlling process may use a stream.
@@ -260,10 +267,9 @@ impl ZStream {
         loop {
             let mut out = vec![0u8; DEFLATE_OUT_CHUNK];
             let (in0, out0) = (d.z.total_in(), d.z.total_out());
-            let status = d
-                .z
-                .compress(input, &mut out, flush.zlib())
-                .map_err(deflate_err)?;
+            let status =
+                d.z.compress(input, &mut out, flush.zlib())
+                    .map_err(deflate_err)?;
             let used = (d.z.total_in() - in0) as usize;
             let produced = (d.z.total_out() - out0) as usize;
             input = &input[used..];
@@ -304,7 +310,11 @@ impl ZStream {
         };
         let busy = d.dirty;
         *st = State::Uninit;
-        if busy { Err(ZError::DataError) } else { Ok(()) }
+        if busy {
+            Err(ZError::DataError)
+        } else {
+            Ok(())
+        }
     }
 
     /// Queue `data` and inflate at most one output chunk.
@@ -316,10 +326,9 @@ impl ZStream {
         i.pending.extend_from_slice(data);
         let mut out = vec![0u8; INFLATE_OUT_CHUNK];
         let (in0, out0) = (i.z.total_in(), i.z.total_out());
-        let status = i
-            .z
-            .decompress(&i.pending, &mut out, InflateFlush::NoFlush)
-            .map_err(inflate_err)?;
+        let status =
+            i.z.decompress(&i.pending, &mut out, InflateFlush::NoFlush)
+                .map_err(inflate_err)?;
         let used = (i.z.total_in() - in0) as usize;
         let produced = (i.z.total_out() - out0) as usize;
         i.pending.drain(..used);
@@ -378,7 +387,11 @@ impl ZStream {
         };
         let ended = i.ended;
         *st = State::Uninit;
-        if ended { Ok(()) } else { Err(ZError::DataError) }
+        if ended {
+            Ok(())
+        } else {
+            Err(ZError::DataError)
+        }
     }
 
     /// Release the compression state. A closed stream rejects further use.
@@ -397,7 +410,12 @@ mod tests {
     use super::*;
 
     fn params() -> DeflateParams {
-        DeflateParams { level: 9, window_bits: -15, mem_level: 8, strategy: Strategy::Default }
+        DeflateParams {
+            level: 9,
+            window_bits: -15,
+            mem_level: 8,
+            strategy: Strategy::Default,
+        }
     }
 
     #[test]
@@ -408,7 +426,11 @@ mod tests {
         d.deflate_init(params()).unwrap();
         let i = ZStream::new();
         i.inflate_init(-15).unwrap();
-        for msg in [&b"hello hello hello hello"[..], b"hello hello hello hello", b"another message"] {
+        for msg in [
+            &b"hello hello hello hello"[..],
+            b"hello hello hello hello",
+            b"another message",
+        ] {
             let packed: Vec<u8> = d.deflate(msg, Flush::Sync).unwrap().concat();
             assert!(packed.ends_with(&[0, 0, 0xff, 0xff]));
             let out: Vec<u8> = i.inflate(&packed).unwrap().concat();
@@ -448,7 +470,10 @@ mod tests {
     #[test]
     fn state_errors_match_otp() {
         let z = ZStream::new();
-        assert_eq!(z.deflate(b"x", Flush::Sync).unwrap_err(), ZError::NotInitialized);
+        assert_eq!(
+            z.deflate(b"x", Flush::Sync).unwrap_err(),
+            ZError::NotInitialized
+        );
         z.deflate_init(params()).unwrap();
         assert_eq!(z.deflate_init(params()), Err(ZError::AlreadyInitialized));
         assert_eq!(z.inflate_init(-15), Err(ZError::AlreadyInitialized));
@@ -463,7 +488,10 @@ mod tests {
         let z = ZStream::new();
         z.deflate_init(params()).unwrap();
         z.deflate(b"abc", Flush::Finish).unwrap();
-        assert_eq!(z.deflate(b"more", Flush::Sync).unwrap_err(), ZError::StreamError);
+        assert_eq!(
+            z.deflate(b"more", Flush::Sync).unwrap_err(),
+            ZError::StreamError
+        );
         z.deflate_reset().unwrap();
         assert!(!z.deflate(b"more", Flush::Sync).unwrap().is_empty());
     }
@@ -472,14 +500,23 @@ mod tests {
     fn garbage_input_is_data_error() {
         let z = ZStream::new();
         z.inflate_init(-15).unwrap();
-        assert_eq!(z.safe_inflate(b"garbage garbage").unwrap_err(), ZError::DataError);
+        assert_eq!(
+            z.safe_inflate(b"garbage garbage").unwrap_err(),
+            ZError::DataError
+        );
     }
 
     #[test]
     fn bad_parameters_use_otp_reasons() {
-        assert_eq!(DeflateParams::check_window_bits(99), Err(ZError::BadWindowBits));
+        assert_eq!(
+            DeflateParams::check_window_bits(99),
+            Err(ZError::BadWindowBits)
+        );
         assert_eq!(DeflateParams::check_mem_level(10), Err(ZError::BadMemLevel));
-        assert_eq!(DeflateParams::check_level(12), Err(ZError::BadCompressionLevel));
+        assert_eq!(
+            DeflateParams::check_level(12),
+            Err(ZError::BadCompressionLevel)
+        );
         assert_eq!(ZStream::new().inflate_init(99), Err(ZError::BadWindowBits));
     }
 }

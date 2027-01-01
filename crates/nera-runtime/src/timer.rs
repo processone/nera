@@ -110,7 +110,10 @@ impl TimerWheel {
         delivery: MessageDelivery,
         pid_destination: Option<&ProcessEntry>,
     ) {
-        if self.messages.register(id, current_time_ns(), delay, delivery, pid_destination) {
+        if self
+            .messages
+            .register(id, current_time_ns(), delay, delivery, pid_destination)
+        {
             // The timer thread may be sleeping past this new earliest deadline.
             self.waiter.wake();
         }
@@ -136,7 +139,10 @@ impl TimerWheel {
     /// Deliver every message timer now due, earliest first. `deliver`
     /// publishes one message and returns whether it woke the receiver;
     /// returns how many it woke. Called by the timer thread.
-    pub(crate) fn fire_due_message_timers(&self, deliver: impl FnMut(MessageDelivery) -> bool) -> usize {
+    pub(crate) fn fire_due_message_timers(
+        &self,
+        deliver: impl FnMut(MessageDelivery) -> bool,
+    ) -> usize {
         self.messages.fire_due(current_time_ns(), deliver)
     }
 
@@ -253,14 +259,19 @@ impl TimerWheel {
         self.wait_for_next_deadline_with(idle, shutdown, || {});
     }
 
-    fn wait_for_next_deadline_with(&self, idle: Duration, shutdown: &std::sync::atomic::AtomicBool,
-                                   before_wait: impl FnOnce()) {
+    fn wait_for_next_deadline_with(
+        &self,
+        idle: Duration,
+        shutdown: &std::sync::atomic::AtomicBool,
+        before_wait: impl FnOnce(),
+    ) {
         // insert() and notify() leave a pending wake: one that lands after
         // these reads ends the wait below at once instead of being lost.
         if shutdown.load(AtomicOrdering::SeqCst) {
             return;
         }
-        let receive = self.next_deadline()
+        let receive = self
+            .next_deadline()
             .map(|deadline| Duration::from_millis(deadline.saturating_sub(current_time_ms())));
         let message = self.messages.next_deadline_ns().map(|deadline| {
             let left = deadline.saturating_sub(current_time_ns());
@@ -324,8 +335,9 @@ mod tests {
         std::thread::scope(|scope| {
             let waiter = scope.spawn(|| {
                 barrier.wait();
-                wheel.wait_for_next_deadline_with(Duration::ZERO, &shutdown,
-                    || panic!("timer attempted a wait after shutdown notification"));
+                wheel.wait_for_next_deadline_with(Duration::ZERO, &shutdown, || {
+                    panic!("timer attempted a wait after shutdown notification")
+                });
             });
             shutdown.store(true, AtomicOrdering::SeqCst);
             wheel.notify();
@@ -353,7 +365,10 @@ mod tests {
             wheel.wait_for_next_deadline(IDLE, &shutdown);
             fired = wheel.pop_expired(current_time_ms());
         }
-        assert!(started.elapsed() < IDLE / 3, "timer wait ignored a pending deadline");
+        assert!(
+            started.elapsed() < IDLE / 3,
+            "timer wait ignored a pending deadline"
+        );
         assert_eq!(fired.len(), 1);
     }
 
@@ -362,8 +377,9 @@ mod tests {
         let wheel = TimerWheel::new();
         let shutdown = std::sync::atomic::AtomicBool::new(false);
         wheel.insert(current_time_ms(), ProcessId::new(1));
-        wheel.wait_for_next_deadline_with(Duration::from_secs(30), &shutdown,
-            || panic!("timer waited although a deadline was already due"));
+        wheel.wait_for_next_deadline_with(Duration::from_secs(30), &shutdown, || {
+            panic!("timer waited although a deadline was already due")
+        });
     }
 
     // A message timer registered while the timer thread computes its sleep
@@ -376,16 +392,30 @@ mod tests {
         let shutdown = std::sync::atomic::AtomicBool::new(false);
         let started = Instant::now();
         wheel.wait_for_next_deadline_with(IDLE, &shutdown, || {
-            wheel.register_message_timer(1, Duration::from_millis(5), message::test_delivery(1), None);
+            wheel.register_message_timer(
+                1,
+                Duration::from_millis(5),
+                message::test_delivery(1),
+                None,
+            );
         });
-        assert!(started.elapsed() < IDLE / 3, "timer wait missed a message timer");
+        assert!(
+            started.elapsed() < IDLE / 3,
+            "timer wait missed a message timer"
+        );
         let mut delivered = 0;
         while delivered == 0 && started.elapsed() < IDLE / 3 {
             wheel.wait_for_next_deadline(IDLE, &shutdown);
             delivered = wheel.fire_due_message_timers(|_| true);
         }
-        assert!(started.elapsed() >= Duration::from_millis(5), "message timer fired early");
-        assert!(started.elapsed() < IDLE / 3, "timer wait ignored a message deadline");
+        assert!(
+            started.elapsed() >= Duration::from_millis(5),
+            "message timer fired early"
+        );
+        assert!(
+            started.elapsed() < IDLE / 3,
+            "timer wait ignored a message deadline"
+        );
         assert_eq!(delivered, 1);
         assert!(!wheel.has_pending_timers());
     }
@@ -400,9 +430,15 @@ mod tests {
         timers.cancel_for_pid(pid);
         timers.remove_for_pid(pid);
         assert!(timers.pop_expired(u64::MAX).is_empty());
-        assert!(timers.has_pending_timers(), "receive cancellation must not cancel sends");
+        assert!(
+            timers.has_pending_timers(),
+            "receive cancellation must not cancel sends"
+        );
         assert_eq!(timers.fire_due_message_timers(|_| true), 1);
-        assert!(timers.has_pending_timers(), "each timer owns its pending slot");
+        assert!(
+            timers.has_pending_timers(),
+            "each timer owns its pending slot"
+        );
         assert!(timers.cancel_message_timer(2).is_some());
         assert!(!timers.has_pending_timers());
     }
@@ -429,11 +465,24 @@ mod tests {
             timers.insert(1, crate::process::ProcessId::new(pid));
         }
         done.store(true, AtomicOrdering::Release);
-        let mut fired: Vec<_> = consumer.join().unwrap().into_iter()
-            .map(|entry| entry.owner_pid).collect();
+        let mut fired: Vec<_> = consumer
+            .join()
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.owner_pid)
+            .collect();
         fired.sort_unstable();
-        assert_eq!(fired.len(), COUNT as usize, "expiration lost an inserted timer");
-        assert_eq!(fired, (1..=COUNT).map(crate::process::ProcessId::new).collect::<Vec<_>>());
+        assert_eq!(
+            fired.len(),
+            COUNT as usize,
+            "expiration lost an inserted timer"
+        );
+        assert_eq!(
+            fired,
+            (1..=COUNT)
+                .map(crate::process::ProcessId::new)
+                .collect::<Vec<_>>()
+        );
         assert!(!timers.has_pending_timers());
     }
 

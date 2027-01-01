@@ -13,13 +13,27 @@ fn analyze_and_lower(source: &str) -> Vec<String> {
     let mut module = result.module;
     parser.apply_parse_transforms(&mut module, &nera_ir::bif_table::is_auto_import);
     let names: HashMap<AtomId, String> = (0..2000)
-        .filter_map(|n| parser.resolve(AtomId(n)).map(|name| (AtomId(n), name.to_owned())))
+        .filter_map(|n| {
+            parser
+                .resolve(AtomId(n))
+                .map(|name| (AtomId(n), name.to_owned()))
+        })
         .collect();
     let id = |name: &str, fallback| {
-        names.iter().find(|(_, n)| n.as_str() == name).map_or(AtomId(fallback), |(id, _)| *id)
+        names
+            .iter()
+            .find(|(_, n)| n.as_str() == name)
+            .map_or(AtomId(fallback), |(id, _)| *id)
     };
-    IrBuilder::lower_module(&module, id("true", 9998), id("false", 9999), id("self", 9997), names.clone(), None)
-        .unwrap_or_else(|error| panic!("{source}: {error}"));
+    IrBuilder::lower_module(
+        &module,
+        id("true", 9998),
+        id("false", 9999),
+        id("self", 9997),
+        names.clone(),
+        None,
+    )
+    .unwrap_or_else(|error| panic!("{source}: {error}"));
     warnings::analyze_module(&module, &names, None)
         .into_iter()
         .filter(|d| d.severity == Severity::Error || d.code.as_deref() == Some("unused_record"))
@@ -42,9 +56,12 @@ fn record_forms_lower_in_bodies_guards_and_funs() {
 fn a_record_used_only_by_an_expanded_form_is_not_unused() {
     // erl_lint counts is_record(X, r) as a use of r; so must the analysis
     // that runs after the form is expanded.
-    let problems = analyze_and_lower("-module(p). -export([f/1]). -record(r, {a}). f(X) -> is_record(X, r).");
+    let problems =
+        analyze_and_lower("-module(p). -export([f/1]). -record(r, {a}). f(X) -> is_record(X, r).");
     assert!(problems.is_empty(), "{problems:?}");
-    let problems = analyze_and_lower("-module(p). -export([f/0]). -record(r, {a}). f() -> record_info(size, r).");
+    let problems = analyze_and_lower(
+        "-module(p). -export([f/0]). -record(r, {a}). f() -> record_info(size, r).",
+    );
     assert!(problems.is_empty(), "{problems:?}");
 }
 

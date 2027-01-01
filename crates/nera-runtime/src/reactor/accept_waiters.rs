@@ -151,7 +151,10 @@ mod tests {
             for pid in 0..32704 {
                 match path {
                     "cancel" => q.cancel(crate::process::ProcessId::new(pid)),
-                    "pop" => assert_eq!(q.pop(handle(pid)), Some(crate::process::ProcessId::new(pid))),
+                    "pop" => assert_eq!(
+                        q.pop(handle(pid)),
+                        Some(crate::process::ProcessId::new(pid))
+                    ),
                     _ => q.remove(handle(pid)),
                 }
             }
@@ -165,7 +168,10 @@ mod tests {
                 "{path}: listener index retained peak capacity"
             );
             for pid in 32704..32768 {
-                assert_eq!(q.pop(handle(pid)), Some(crate::process::ProcessId::new(pid)));
+                assert_eq!(
+                    q.pop(handle(pid)),
+                    Some(crate::process::ProcessId::new(pid))
+                );
             }
             assert!(q.is_empty());
             assert!(q.by_pid.capacity() <= 256);

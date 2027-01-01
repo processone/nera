@@ -343,7 +343,12 @@ pub enum LcQualifier {
     /// Binary generator: `<<Pattern>> <= Expr`.
     BinGenerator(Pattern, Box<Expr>, Span),
     /// Map generator (EEP 58): `KeyPattern := ValuePattern <- Expr`, or `<:-`.
-    MapGenerator { key: Pattern, value: Pattern, source: Box<Expr>, generator: ListGenerator },
+    MapGenerator {
+        key: Pattern,
+        value: Pattern,
+        source: Box<Expr>,
+        generator: ListGenerator,
+    },
     /// Filter: a boolean expression.
     Filter(Box<Expr>, Span),
 }

@@ -43,7 +43,10 @@ fn call_bodies_keep_their_parentheses() {
 
     // Leave an invalid call as written rather than silently fixing its syntax.
     let source = comprehension("id(1)");
-    assert_eq!(format_source(&source, &FormatConfig::default()).unwrap(), source);
+    assert_eq!(
+        format_source(&source, &FormatConfig::default()).unwrap(),
+        source
+    );
 }
 
 #[test]
@@ -69,7 +72,9 @@ fn bodies_otp_rejects_bare_get_parentheses() {
 
 #[test]
 fn bodies_valid_bare_keep_how_they_were_written() {
-    for body in ["1", "1.5", "$a", "a", "\"s\"", "[]", "[X]", "{X}", "fun id/1", "?M"] {
+    for body in [
+        "1", "1.5", "$a", "a", "\"s\"", "[]", "[X]", "{X}", "fun id/1", "?M",
+    ] {
         check(body, body);
         check(&format!("({body})"), &format!("({body})"));
     }
@@ -87,14 +92,20 @@ fn binary_and_variable_bodies_stay_bare() {
 fn a_parenthesis_in_a_leading_comment_is_not_a_parenthesis() {
     let source = format!("{HEADER}f(X) -> << % note (\n    1 || _ <- [a] >>.\n");
     let formatted = format_source(&source, &FormatConfig::default()).unwrap();
-    assert!(formatted.contains("1 ||") && !formatted.contains("(1)"), "{formatted}");
+    assert!(
+        formatted.contains("1 ||") && !formatted.contains("(1)"),
+        "{formatted}"
+    );
 }
 
 #[test]
 fn bare_non_call_bodies_otp_rejects_are_left_as_written() {
     for body in ["-1", "+1", "#{a => X}", "#r{a = X}", "#r.a"] {
         let source = comprehension(body);
-        assert_eq!(format_source(&source, &FormatConfig::default()).unwrap(), source);
+        assert_eq!(
+            format_source(&source, &FormatConfig::default()).unwrap(),
+            source
+        );
     }
 }
 
@@ -104,7 +115,10 @@ fn bare_non_call_bodies_otp_rejects_are_left_as_written() {
 fn a_body_written_as_a_segment_is_left_as_written() {
     for body in ["X:16", "X/binary", "erlang:error(boom)", "X, X"] {
         let source = comprehension(body);
-        assert_eq!(format_source(&source, &FormatConfig::default()).unwrap(), source);
+        assert_eq!(
+            format_source(&source, &FormatConfig::default()).unwrap(),
+            source
+        );
     }
 }
 
@@ -112,5 +126,8 @@ fn a_body_written_as_a_segment_is_left_as_written() {
 #[test]
 fn an_unused_macro_keeps_a_body_written_as_a_segment() {
     let source = "-module(t).\n-define(U(E), << E:8 || _ <- [a] >>).\n";
-    assert_eq!(format_source(source, &FormatConfig::default()).unwrap(), source);
+    assert_eq!(
+        format_source(source, &FormatConfig::default()).unwrap(),
+        source
+    );
 }

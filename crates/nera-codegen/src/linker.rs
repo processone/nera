@@ -93,7 +93,9 @@ impl Linker {
         // runtime file has a content-keyed name (libnera_runtime-<sha256>.a)
         // that doesn't match the `-l` search pattern (libnera_runtime.a).
         if let Some(ref runtime_lib) = self.runtime_lib {
-            let canonical = runtime_lib.canonicalize().unwrap_or_else(|_| runtime_lib.clone());
+            let canonical = runtime_lib
+                .canonicalize()
+                .unwrap_or_else(|_| runtime_lib.clone());
             eprintln!("Linking with runtime: {}", canonical.display());
             cmd.arg(&canonical);
         }
@@ -164,10 +166,7 @@ impl Linker {
             if !output.stdout.is_empty() {
                 eprintln!("Linker stdout: {}", String::from_utf8_lossy(&output.stdout));
             }
-            eprintln!(
-                "Linker stderr: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+            eprintln!("Linker stderr: {}", String::from_utf8_lossy(&output.stderr));
             return Err(LinkerError::LinkFailed(output.status));
         }
 
@@ -182,7 +181,11 @@ impl Linker {
     /// Prefers release builds over debug builds.
     pub fn find_runtime_lib() -> Option<PathBuf> {
         let msvc = is_msvc(&Triple::host());
-        let names: &[&str] = if msvc { &[MSVC_RUNTIME] } else { &[GNU_RUNTIME, MSVC_RUNTIME] };
+        let names: &[&str] = if msvc {
+            &[MSVC_RUNTIME]
+        } else {
+            &[GNU_RUNTIME, MSVC_RUNTIME]
+        };
         if let Ok(exe) = std::env::current_exe() {
             if let Some(exe_dir) = exe.parent() {
                 for name in names {
@@ -201,10 +204,14 @@ impl Linker {
 
         // Strategy 2: Look relative to the current working directory (workspace root).
         let name = if msvc { MSVC_RUNTIME } else { GNU_RUNTIME };
-        ["target/release", "target/debug", "../nera-runtime/target/release"]
-            .into_iter()
-            .map(|dir| PathBuf::from(dir).join(name))
-            .find(|path| if msvc { path.is_file() } else { path.exists() })
+        [
+            "target/release",
+            "target/debug",
+            "../nera-runtime/target/release",
+        ]
+        .into_iter()
+        .map(|dir| PathBuf::from(dir).join(name))
+        .find(|path| if msvc { path.is_file() } else { path.exists() })
     }
 
     /// Find the runtime library for a specific target triple.
@@ -228,7 +235,10 @@ impl Linker {
             // Check relative to executable
             if let Ok(exe) = std::env::current_exe() {
                 if let Some(exe_dir) = exe.parent() {
-                    let candidate = exe_dir.join(format!("../../target/{}/release/libnera_runtime.a", target_str));
+                    let candidate = exe_dir.join(format!(
+                        "../../target/{}/release/libnera_runtime.a",
+                        target_str
+                    ));
                     if candidate.exists() {
                         return Some(candidate);
                     }
@@ -321,7 +331,9 @@ mod tests {
         );
         let command = linker.build_command(Some("cl.exe".to_string()));
         assert_eq!(command.get_program(), "link.exe");
-        assert!(command.get_args().any(|arg| arg == "/OUT:sample output.exe"));
+        assert!(command
+            .get_args()
+            .any(|arg| arg == "/OUT:sample output.exe"));
     }
 
     // ---------------------------------------------------------------
@@ -333,8 +345,14 @@ mod tests {
     #[test]
     fn linker_retains_prefixed_allocator_configuration() {
         for (triple, expected) in [
-            ("x86_64-unknown-linux-gnu", "-Wl,--undefined=_rjem_malloc_conf"),
-            ("aarch64-unknown-linux-gnu", "-Wl,--undefined=_rjem_malloc_conf"),
+            (
+                "x86_64-unknown-linux-gnu",
+                "-Wl,--undefined=_rjem_malloc_conf",
+            ),
+            (
+                "aarch64-unknown-linux-gnu",
+                "-Wl,--undefined=_rjem_malloc_conf",
+            ),
             ("aarch64-apple-darwin", "-Wl,-u,__rjem_malloc_conf"),
         ] {
             let linker = Linker::new(PathBuf::from("out"), triple.parse().unwrap());
@@ -373,7 +391,10 @@ mod tests {
         linker.set_runtime_lib(runtime_path.clone());
 
         let cmd = linker.build_command(None);
-        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
 
         // Must contain the full path to the runtime library
         assert!(

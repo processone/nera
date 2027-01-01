@@ -53,7 +53,9 @@ use nera_syntax::ast::{self, AtomId};
 use nera_syntax::error::Diagnostic;
 
 // Re-export items used by `lower.rs` (via `crate::warnings::*` paths).
-pub(crate) use ast_walkers::{collect_pattern_bindings, collect_pattern_refs, collect_expr_refs, collect_guard_refs};
+pub(crate) use ast_walkers::{
+    collect_expr_refs, collect_guard_refs, collect_pattern_bindings, collect_pattern_refs,
+};
 pub(crate) use binary_segments::first_refused_segment_error;
 pub(crate) use illegal_guards::is_guard_expr;
 pub(crate) use unbound_vars::collect_exported_bindings;
@@ -101,9 +103,13 @@ pub fn analyze_module_with_source(
         for fun in &import.functions {
             if policy.auto_enabled(fun.name, fun.arity) {
                 let name = atom_names.get(&fun.name).map(String::as_str).unwrap_or("?");
-                warnings.push(Diagnostic::warning_at(
-                    format!("import overrides auto-imported BIF {name}/{}", fun.arity), fun.span,
-                ).with_code("bif_clash"));
+                warnings.push(
+                    Diagnostic::warning_at(
+                        format!("import overrides auto-imported BIF {name}/{}", fun.arity),
+                        fun.span,
+                    )
+                    .with_code("bif_clash"),
+                );
             }
         }
     }
@@ -173,11 +179,13 @@ fn check_module_name_mismatch(
         if span.start < span.end && span.end <= src.len() {
             let span_text = &src[span.start..span.end];
             // Strip quotes from quoted atoms
-            let span_name = if span_text.starts_with('\'') && span_text.ends_with('\'') && span_text.len() >= 2 {
-                &span_text[1..span_text.len() - 1]
-            } else {
-                span_text
-            };
+            let span_name =
+                if span_text.starts_with('\'') && span_text.ends_with('\'') && span_text.len() >= 2
+                {
+                    &span_text[1..span_text.len() - 1]
+                } else {
+                    span_text
+                };
             if module_name != span_name {
                 // Atom table disagrees with source — use source text instead.
                 // This handles stale-interner scenarios gracefully.

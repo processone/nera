@@ -199,15 +199,17 @@ impl ReferenceKind {
         if header & ((1 << BOXED_TAG_BITS) - 1) != BOXED_REFERENCE {
             return None;
         }
-        Some(match (header & REFERENCE_KIND_MASK) >> REFERENCE_KIND_SHIFT {
-            0 => ReferenceKind::Ordinary,
-            1 => ReferenceKind::Atomics,
-            2 => ReferenceKind::Counters,
-            3 => ReferenceKind::Zlib,
-            4 => ReferenceKind::Crypto,
-            5 => ReferenceKind::Tls,
-            _ => return None,
-        })
+        Some(
+            match (header & REFERENCE_KIND_MASK) >> REFERENCE_KIND_SHIFT {
+                0 => ReferenceKind::Ordinary,
+                1 => ReferenceKind::Atomics,
+                2 => ReferenceKind::Counters,
+                3 => ReferenceKind::Zlib,
+                4 => ReferenceKind::Crypto,
+                5 => ReferenceKind::Tls,
+                _ => return None,
+            },
+        )
     }
 }
 
@@ -272,7 +274,9 @@ impl BoxedHeader {
 
     #[inline]
     pub fn try_new(subtype: BoxedSubtype, arity: u64) -> Option<Self> {
-        if arity > u64::MAX >> BOXED_TAG_BITS { return None; }
+        if arity > u64::MAX >> BOXED_TAG_BITS {
+            return None;
+        }
         Some(BoxedHeader((arity << BOXED_TAG_BITS) | subtype as u64))
     }
 
@@ -282,12 +286,15 @@ impl BoxedHeader {
     /// not validate the payload or ensure its allocation fits the new arity.
     #[inline]
     pub fn with_arity(self, arity: u64) -> Self {
-        self.try_with_arity(arity).expect("boxed header arity exceeds its bit domain")
+        self.try_with_arity(arity)
+            .expect("boxed header arity exceeds its bit domain")
     }
 
     #[inline]
     pub fn try_with_arity(self, arity: u64) -> Option<Self> {
-        if arity > u64::MAX >> BOXED_TAG_BITS { return None; }
+        if arity > u64::MAX >> BOXED_TAG_BITS {
+            return None;
+        }
         Some(Self((arity << BOXED_TAG_BITS) | self.subtype()))
     }
 
@@ -1089,10 +1096,16 @@ mod tests {
         }
         for value in [ProcessId::MAX + 1, 1u64 << 61, u64::MAX] {
             assert_eq!(ProcessId::try_new(value), None);
-            assert_eq!(ProcessId::try_from(value), Err(crate::process::InvalidProcessId(value)));
+            assert_eq!(
+                ProcessId::try_from(value),
+                Err(crate::process::InvalidProcessId(value))
+            );
         }
         let marked = ErlTerm::from_raw(EXTERNAL_BIT | TAG_PID);
-        assert!(marked.as_pid_id().is_none(), "reserved bits must not forge a ProcessId");
+        assert!(
+            marked.as_pid_id().is_none(),
+            "reserved bits must not forge a ProcessId"
+        );
     }
 
     #[test]
@@ -1104,8 +1117,13 @@ mod tests {
 
     #[test]
     fn boxed_header_rejects_oversized_arity() {
-        let result = std::panic::catch_unwind(|| BoxedHeader::new(BoxedSubtype::HeapBinary, (u64::MAX >> BOXED_TAG_BITS) + 1));
-        assert!(result.is_err(), "oversized header arity must not silently truncate");
+        let result = std::panic::catch_unwind(|| {
+            BoxedHeader::new(BoxedSubtype::HeapBinary, (u64::MAX >> BOXED_TAG_BITS) + 1)
+        });
+        assert!(
+            result.is_err(),
+            "oversized header arity must not silently truncate"
+        );
     }
 
     #[test]
@@ -1125,8 +1143,7 @@ mod tests {
         let mut heap = ProcessHeap::new();
         let owner = std::sync::Arc::new(BinaryData::new((0..128).collect()));
         let term = heap.alloc_refc_binary_from_arc(std::sync::Arc::clone(&owner), 17, 80);
-        let empty =
-            heap.alloc_refc_binary_from_arc(owner, 128, 0);
+        let empty = heap.alloc_refc_binary_from_arc(owner, 128, 0);
         let mut roots = [term, empty];
         unsafe { heap.collect_full(&mut roots) };
         // SAFETY: these are the collector-updated roots owned by heap.
@@ -1184,7 +1201,10 @@ mod tests {
 
         let negative = ErlTerm::small_int(SMALL_INT_MIN);
         assert!(!negative.is_external());
-        assert_eq!(negative.strip_external_bit().as_small_int(), Some(SMALL_INT_MIN));
+        assert_eq!(
+            negative.strip_external_bit().as_small_int(),
+            Some(SMALL_INT_MIN)
+        );
         let positive = ErlTerm::small_int(1);
         assert_eq!(positive.with_external_bit(), positive);
     }
@@ -1246,16 +1266,28 @@ mod tests {
                 assert_eq!(boxed.unwrap().as_boxed_ptr(), Some(pointer.cast()));
                 assert_eq!(cons.unwrap().as_cons_ptr(), Some(pointer.cast()));
                 // SAFETY: the array base has 8-byte alignment; encoding only.
-                assert_eq!(boxed, Some(unsafe { ErlTerm::boxed_unchecked(pointer.cast()) }));
-                assert_eq!(cons, Some(unsafe { ErlTerm::cons_unchecked(pointer.cast()) }));
+                assert_eq!(
+                    boxed,
+                    Some(unsafe { ErlTerm::boxed_unchecked(pointer.cast()) })
+                );
+                assert_eq!(
+                    cons,
+                    Some(unsafe { ErlTerm::cons_unchecked(pointer.cast()) })
+                );
             } else {
                 assert_eq!(boxed, None);
                 assert_eq!(cons, None);
             }
         }
         // Encoding null does not authorize dereferencing it.
-        assert_eq!(ErlTerm::try_boxed(std::ptr::null()), Some(ErlTerm::boxed(std::ptr::null())));
-        assert_eq!(ErlTerm::try_cons(std::ptr::null()), Some(ErlTerm::cons(std::ptr::null())));
+        assert_eq!(
+            ErlTerm::try_boxed(std::ptr::null()),
+            Some(ErlTerm::boxed(std::ptr::null()))
+        );
+        assert_eq!(
+            ErlTerm::try_cons(std::ptr::null()),
+            Some(ErlTerm::cons(std::ptr::null()))
+        );
     }
 
     #[test]
@@ -1309,9 +1341,15 @@ mod tests {
     #[test]
     fn boxed_subtype_abi_and_checked_decoding() {
         let kinds = [
-            BoxedSubtype::Tuple, BoxedSubtype::Float, BoxedSubtype::BigInt,
-            BoxedSubtype::HeapBinary, BoxedSubtype::Closure, BoxedSubtype::Map,
-            BoxedSubtype::RefcBinary, BoxedSubtype::Reference, BoxedSubtype::MatchContext,
+            BoxedSubtype::Tuple,
+            BoxedSubtype::Float,
+            BoxedSubtype::BigInt,
+            BoxedSubtype::HeapBinary,
+            BoxedSubtype::Closure,
+            BoxedSubtype::Map,
+            BoxedSubtype::RefcBinary,
+            BoxedSubtype::Reference,
+            BoxedSubtype::MatchContext,
         ];
         assert_eq!(std::mem::size_of::<BoxedSubtype>(), 8);
         for (raw, kind) in (0u64..=8).zip(kinds) {
@@ -1381,7 +1419,10 @@ mod tests {
         assert_eq!(format!("{:?}", ErlTerm::small_int(42)), "SmallInt(42)");
         assert_eq!(format!("{:?}", ErlTerm::atom(0)), "Atom(0)");
         assert_eq!(format!("{:?}", ErlTerm::nil()), "Nil");
-        assert_eq!(format!("{:?}", ErlTerm::pid(crate::process::ProcessId::new(7))), "Pid(7)");
+        assert_eq!(
+            format!("{:?}", ErlTerm::pid(crate::process::ProcessId::new(7))),
+            "Pid(7)"
+        );
     }
 
     #[test]

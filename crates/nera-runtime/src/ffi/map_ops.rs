@@ -4,11 +4,11 @@
 
 use std::collections::{hash_map::Entry, HashMap};
 
-use crate::heap::{MapPairs, ProcessHeap};
+use super::helpers::*;
 use crate::atom_table::global_atom_table;
+use crate::heap::{MapPairs, ProcessHeap};
 use crate::process::ProcessContext;
 use crate::term::*;
-use super::helpers::*;
 
 /// Semantic term equality for map key comparison.
 /// Uses `compare_terms` for boxed values (binaries, tuples, etc.) so that
@@ -29,9 +29,7 @@ unsafe fn keys_equal(a: ErlTerm, b: ErlTerm) -> bool {
 /// Requires the context/heap invariants of `with_ctx_heap` and live input terms.
 unsafe fn raise_badkey(ctx: *mut ProcessContext, key: ErlTerm) -> u64 {
     let atom_id = global_atom_table().intern("badkey");
-    let reason = with_ctx_heap(ctx, |heap| {
-        heap.alloc_tuple(&[ErlTerm::atom(atom_id), key])
-    });
+    let reason = with_ctx_heap(ctx, |heap| heap.alloc_tuple(&[ErlTerm::atom(atom_id), key]));
     raise_error(ctx, reason.0)
 }
 
@@ -40,9 +38,7 @@ unsafe fn raise_badkey(ctx: *mut ProcessContext, key: ErlTerm) -> u64 {
 /// Requires the context/heap invariants of `with_ctx_heap` and live input terms.
 unsafe fn raise_badmap(ctx: *mut ProcessContext, map: ErlTerm) -> u64 {
     let atom_id = global_atom_table().intern("badmap");
-    let reason = with_ctx_heap(ctx, |heap| {
-        heap.alloc_tuple(&[ErlTerm::atom(atom_id), map])
-    });
+    let reason = with_ctx_heap(ctx, |heap| heap.alloc_tuple(&[ErlTerm::atom(atom_id), map]));
     raise_error(ctx, reason.0)
 }
 
@@ -73,11 +69,7 @@ pub unsafe extern "C" fn nera_rt_alloc_map(
 /// Performs linear scan of key-value pairs.
 /// Returns the value if found, or raises badkey (returns nil for now).
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_map_get(
-    ctx: *mut ProcessContext,
-    map: u64,
-    key: u64,
-) -> u64 {
+pub unsafe extern "C" fn nera_rt_map_get(ctx: *mut ProcessContext, map: u64, key: u64) -> u64 {
     let map_term = ErlTerm(map);
     let key_term = ErlTerm(key);
 
@@ -139,7 +131,11 @@ pub unsafe extern "C" fn nera_rt_map_put(
                     let mut pairs = Vec::with_capacity(npairs);
                     for i in 0..npairs {
                         let key = ErlTerm(*ptr.add(1 + i * 2));
-                        let value = if i == idx { value_term } else { ErlTerm(*ptr.add(1 + i * 2 + 1)) };
+                        let value = if i == idx {
+                            value_term
+                        } else {
+                            ErlTerm(*ptr.add(1 + i * 2 + 1))
+                        };
                         pairs.push([key, value]);
                     }
                     heap.alloc_map(MapPairs::new(&pairs)).0
@@ -147,7 +143,10 @@ pub unsafe extern "C" fn nera_rt_map_put(
                     // Add new key: copy all existing pairs + new pair
                     let mut pairs = Vec::with_capacity(npairs + 1);
                     for i in 0..npairs {
-                        pairs.push([ErlTerm(*ptr.add(1 + i * 2)), ErlTerm(*ptr.add(1 + i * 2 + 1))]);
+                        pairs.push([
+                            ErlTerm(*ptr.add(1 + i * 2)),
+                            ErlTerm(*ptr.add(1 + i * 2 + 1)),
+                        ]);
                     }
                     pairs.push([key_term, value_term]);
                     heap.alloc_map(MapPairs::new(&pairs)).0
@@ -197,7 +196,11 @@ pub unsafe extern "C" fn nera_rt_map_update_exact(
                     let mut pairs = Vec::with_capacity(npairs);
                     for i in 0..npairs {
                         let key = ErlTerm(*ptr.add(1 + i * 2));
-                        let value = if i == idx { value_term } else { ErlTerm(*ptr.add(1 + i * 2 + 1)) };
+                        let value = if i == idx {
+                            value_term
+                        } else {
+                            ErlTerm(*ptr.add(1 + i * 2 + 1))
+                        };
                         pairs.push([key, value]);
                     }
                     heap.alloc_map(MapPairs::new(&pairs)).0
@@ -232,11 +235,7 @@ pub unsafe extern "C" fn nera_rt_map_size(ctx: *mut ProcessContext, map: u64) ->
 /// Check if a key exists in a map (maps:is_key/2 and erlang:is_map_key/2).
 /// Returns atom 'true' or 'false', or raises {badmap, Map} for a non-map.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_map_is_key(
-    ctx: *mut ProcessContext,
-    key: u64,
-    map: u64,
-) -> u64 {
+pub unsafe extern "C" fn nera_rt_map_is_key(ctx: *mut ProcessContext, key: u64, map: u64) -> u64 {
     let map_term = ErlTerm(map);
     let key_term = ErlTerm(key);
 
@@ -263,11 +262,7 @@ pub unsafe extern "C" fn nera_rt_map_is_key(
 /// maps:find(Key, Map) -> {ok, Value} | error
 /// Returns `{ok, Value}` if key exists, or the atom `error` if not found.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_map_find(
-    ctx: *mut ProcessContext,
-    key: u64,
-    map: u64,
-) -> u64 {
+pub unsafe extern "C" fn nera_rt_map_find(ctx: *mut ProcessContext, key: u64, map: u64) -> u64 {
     let map_term = ErlTerm(map);
     let key_term = ErlTerm(key);
 
@@ -284,7 +279,9 @@ pub unsafe extern "C" fn nera_rt_map_find(
                     let value = ErlTerm(*ptr.add(1 + i * 2 + 1));
                     // Return {ok, Value}
                     let heap = &mut *(*ctx).heap_ptr;
-                    return heap.alloc_tuple(&[ErlTerm::atom(crate::atom_table::ATOM_OK), value]).0;
+                    return heap
+                        .alloc_tuple(&[ErlTerm::atom(crate::atom_table::ATOM_OK), value])
+                        .0;
                 }
             }
         }
@@ -298,11 +295,7 @@ pub unsafe extern "C" fn nera_rt_map_find(
 /// maps:remove(Key, Map) -> NewMap
 /// Returns a new map with the key removed (or the same map if key wasn't present).
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_map_remove(
-    ctx: *mut ProcessContext,
-    key: u64,
-    map: u64,
-) -> u64 {
+pub unsafe extern "C" fn nera_rt_map_remove(ctx: *mut ProcessContext, key: u64, map: u64) -> u64 {
     let map_term = ErlTerm(map);
     let key_term = ErlTerm(key);
 
@@ -334,7 +327,8 @@ pub unsafe extern "C" fn nera_rt_map_remove(
                     let new_npairs = npairs - 1;
                     let heap = &mut *(*ctx).heap_ptr;
                     let new_ptr = heap.alloc_words(1 + new_npairs * 2);
-                    *new_ptr = BoxedHeader::new(crate::term::BoxedSubtype::Map, new_npairs as u64).0;
+                    *new_ptr =
+                        BoxedHeader::new(crate::term::BoxedSubtype::Map, new_npairs as u64).0;
                     let mut dst = 0;
                     for i in 0..npairs {
                         if i != idx {
@@ -356,9 +350,7 @@ pub unsafe extern "C" fn nera_rt_map_remove(
 /// Returns an empty map.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_map_new(ctx: *mut ProcessContext) -> u64 {
-    with_ctx_heap(ctx, |heap| {
-        heap.alloc_map(MapPairs::new(&[])).0
-    })
+    with_ctx_heap(ctx, |heap| heap.alloc_map(MapPairs::new(&[])).0)
 }
 
 /// maps:get(Key, Map, Default) -> Value | Default
@@ -410,7 +402,10 @@ pub unsafe extern "C" fn nera_rt_map_keys(ctx: *mut ProcessContext, map: u64) ->
             let heap = &mut *(*ctx).heap_ptr;
             // Build list backwards from last pair to first — no reverse needed
             let mut list = ErlTerm::nil();
-            for i in super::compare::map_iteration_order(ptr, npairs).into_iter().rev() {
+            for i in super::compare::map_iteration_order(ptr, npairs)
+                .into_iter()
+                .rev()
+            {
                 let k = ErlTerm(*ptr.add(1 + i * 2));
                 list = heap.alloc_cons(k, list);
             }
@@ -437,7 +432,10 @@ pub unsafe extern "C" fn nera_rt_map_values(ctx: *mut ProcessContext, map: u64) 
             let heap = &mut *(*ctx).heap_ptr;
             // Build list backwards from last pair to first
             let mut list = ErlTerm::nil();
-            for i in super::compare::map_iteration_order(ptr, npairs).into_iter().rev() {
+            for i in super::compare::map_iteration_order(ptr, npairs)
+                .into_iter()
+                .rev()
+            {
                 let v = ErlTerm(*ptr.add(1 + i * 2 + 1));
                 list = heap.alloc_cons(v, list);
             }
@@ -464,7 +462,10 @@ pub unsafe extern "C" fn nera_rt_map_to_list(ctx: *mut ProcessContext, map: u64)
             let heap = &mut *(*ctx).heap_ptr;
             // Build list backwards from last pair to first
             let mut list = ErlTerm::nil();
-            for i in super::compare::map_iteration_order(ptr, npairs).into_iter().rev() {
+            for i in super::compare::map_iteration_order(ptr, npairs)
+                .into_iter()
+                .rev()
+            {
                 let k = ErlTerm(*ptr.add(1 + i * 2));
                 let v = ErlTerm(*ptr.add(1 + i * 2 + 1));
                 let tuple = heap.alloc_tuple(&[k, v]);
@@ -516,9 +517,7 @@ pub unsafe extern "C" fn nera_rt_map_from_list(ctx: *mut ProcessContext, list: u
     }
 
     // Build the map
-    with_ctx_heap(ctx, |heap| {
-        heap.alloc_map(MapPairs::new(&pairs)).0
-    })
+    with_ctx_heap(ctx, |heap| heap.alloc_map(MapPairs::new(&pairs)).0)
 }
 
 /// Finalize the default JSON object accumulator. This call does not yield:
@@ -595,7 +594,11 @@ unsafe fn json_key_bytes(heap: &ProcessHeap, key: ErlTerm) -> Option<&[u8]> {
 /// maps:from_keys([Key], Value) -> Map
 /// Creates a map from a list of keys, all set to the same value.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_map_from_keys(ctx: *mut ProcessContext, keys: u64, value: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_map_from_keys(
+    ctx: *mut ProcessContext,
+    keys: u64,
+    value: u64,
+) -> u64 {
     let keys_term = ErlTerm(keys);
     let value_term = ErlTerm(value);
 
@@ -622,11 +625,7 @@ pub unsafe extern "C" fn nera_rt_map_from_keys(ctx: *mut ProcessContext, keys: u
 /// maps:merge(Map1, Map2) -> Map3
 /// Merges two maps. Keys in Map2 override keys in Map1.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_map_merge(
-    ctx: *mut ProcessContext,
-    map1: u64,
-    map2: u64,
-) -> u64 {
+pub unsafe extern "C" fn nera_rt_map_merge(ctx: *mut ProcessContext, map1: u64, map2: u64) -> u64 {
     let map1_term = ErlTerm(map1);
     let map2_term = ErlTerm(map2);
 
@@ -695,11 +694,7 @@ pub unsafe extern "C" fn nera_rt_map_update(
 /// Removes a key from a map and returns the value and the new map.
 /// Returns atom `error` if the key is not present.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_map_take(
-    ctx: *mut ProcessContext,
-    map: u64,
-    key: u64,
-) -> u64 {
+pub unsafe extern "C" fn nera_rt_map_take(ctx: *mut ProcessContext, map: u64, key: u64) -> u64 {
     let map_term = ErlTerm(map);
     let key_term = ErlTerm(key);
 
@@ -732,7 +727,8 @@ pub unsafe extern "C" fn nera_rt_map_take(
                     let new_npairs = npairs - 1;
                     let heap = &mut *(*ctx).heap_ptr;
                     let new_ptr = heap.alloc_words(1 + new_npairs * 2);
-                    *new_ptr = BoxedHeader::new(crate::term::BoxedSubtype::Map, new_npairs as u64).0;
+                    *new_ptr =
+                        BoxedHeader::new(crate::term::BoxedSubtype::Map, new_npairs as u64).0;
                     let mut dst = 0;
                     for i in 0..npairs {
                         if i != idx {
@@ -932,7 +928,11 @@ mod tests {
     fn keys_equal_tuple_different_arity() {
         let mut heap = ProcessHeap::new();
         let t2 = heap.alloc_tuple(&[ErlTerm::small_int(1), ErlTerm::small_int(2)]);
-        let t3 = heap.alloc_tuple(&[ErlTerm::small_int(1), ErlTerm::small_int(2), ErlTerm::small_int(3)]);
+        let t3 = heap.alloc_tuple(&[
+            ErlTerm::small_int(1),
+            ErlTerm::small_int(2),
+            ErlTerm::small_int(3),
+        ]);
         // SAFETY: the test owns the live backing storage and uses current GC roots.
         assert!(!unsafe { keys_equal(t2, t3) });
     }
@@ -1014,4 +1014,3 @@ mod tests {
         assert!(!unsafe { keys_equal(b, t) });
     }
 }
-

@@ -53,24 +53,14 @@ fn main() {
         let mut entries: Vec<_> = fs::read_dir(&stdlib_dir)
             .expect("cannot read erlang/stdlib/")
             .filter_map(|e| e.ok())
-            .filter(|e| {
-                e.path()
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    == Some("erl")
-            })
+            .filter(|e| e.path().extension().and_then(|ext| ext.to_str()) == Some("erl"))
             .collect();
         entries.sort_by_key(|e| e.file_name());
 
         for entry in entries {
             let path = entry.path();
-            let abs_path = fs::canonicalize(&path)
-                .unwrap_or_else(|_| path.clone());
-            let mod_name = path
-                .file_stem()
-                .unwrap()
-                .to_string_lossy()
-                .to_string();
+            let abs_path = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            let mod_name = path.file_stem().unwrap().to_string_lossy().to_string();
 
             println!("cargo:rerun-if-changed={}", abs_path.display());
             modules.push((mod_name, abs_path.to_string_lossy().to_string()));
@@ -136,8 +126,7 @@ fn embed_runtime_library(out_dir: &str) {
                 raw.len(),
                 compressed.len()
             );
-            fs::write(&compressed_path, &compressed)
-                .expect("cannot write embedded_runtime.bin");
+            fs::write(&compressed_path, &compressed).expect("cannot write embedded_runtime.bin");
             true
         } else {
             false
@@ -173,7 +162,9 @@ fn embed_headers(workspace_root: &Path, out_dir: &str) {
     if let Ok(apps) = fs::read_dir(&erlang_dir) {
         for app in apps.flatten() {
             let include_dir = app.path().join("include");
-            let Ok(files) = fs::read_dir(&include_dir) else { continue };
+            let Ok(files) = fs::read_dir(&include_dir) else {
+                continue;
+            };
             for file in files.flatten() {
                 let path = file.path();
                 if path.extension().and_then(|e| e.to_str()) != Some("hrl") {

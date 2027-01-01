@@ -18,7 +18,12 @@ impl Comment {
     pub fn from_raw(text: String, span: Span, source: &str) -> Self {
         let level = text.bytes().take_while(|&b| b == b'%').count() as u8;
         let is_trailing = has_code_before(source, span.start);
-        Comment { text, span, is_trailing, level }
+        Comment {
+            text,
+            span,
+            is_trailing,
+            level,
+        }
     }
 }
 

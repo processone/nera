@@ -21,11 +21,8 @@ pub(super) fn check_unused_types(
     }
 
     // Collect exported type names.
-    let exported: std::collections::HashSet<AtomId> = module
-        .type_exports
-        .iter()
-        .map(|fa| fa.name)
-        .collect();
+    let exported: std::collections::HashSet<AtomId> =
+        module.type_exports.iter().map(|fa| fa.name).collect();
 
     for td in &module.type_defs {
         if exported.contains(&td.name) {
@@ -34,10 +31,7 @@ pub(super) fn check_unused_types(
         if module.type_refs.contains(&td.name) {
             continue;
         }
-        let name = atom_names
-            .get(&td.name)
-            .map(|s| s.as_str())
-            .unwrap_or("?");
+        let name = atom_names.get(&td.name).map(|s| s.as_str()).unwrap_or("?");
         warnings.push(
             Diagnostic::warning_at(
                 format!("type '{}/{}' is unused", name, td.arity),

@@ -57,16 +57,10 @@ pub(super) fn check_unused_records(
     // 2. Emit warnings for defined records that are never used.
     for rec in &module.records {
         if !used.contains(&rec.name) {
-            let name = atom_names
-                .get(&rec.name)
-                .map(|s| s.as_str())
-                .unwrap_or("?");
+            let name = atom_names.get(&rec.name).map(|s| s.as_str()).unwrap_or("?");
             warnings.push(
-                Diagnostic::warning_at(
-                    format!("record '{}' is unused", name),
-                    rec.name_span,
-                )
-                .with_code("unused_record"),
+                Diagnostic::warning_at(format!("record '{}' is unused", name), rec.name_span)
+                    .with_code("unused_record"),
             );
         }
     }
@@ -75,20 +69,31 @@ pub(super) fn check_unused_records(
 /// Collect record name references from an expression tree.
 fn collect_record_refs_in_expr(expr: &ast::Expr, used: &mut HashSet<AtomId>) {
     match expr {
-        ast::Expr::RecordCreate { record_name, fields, .. } => {
+        ast::Expr::RecordCreate {
+            record_name,
+            fields,
+            ..
+        } => {
             used.insert(*record_name);
             for f in fields {
                 collect_record_refs_in_expr(&f.value, used);
             }
         }
-        ast::Expr::RecordUpdate { base, record_name, fields, .. } => {
+        ast::Expr::RecordUpdate {
+            base,
+            record_name,
+            fields,
+            ..
+        } => {
             used.insert(*record_name);
             collect_record_refs_in_expr(base, used);
             for f in fields {
                 collect_record_refs_in_expr(&f.value, used);
             }
         }
-        ast::Expr::RecordAccess { base, record_name, .. } => {
+        ast::Expr::RecordAccess {
+            base, record_name, ..
+        } => {
             used.insert(*record_name);
             collect_record_refs_in_expr(base, used);
         }
@@ -110,11 +115,17 @@ fn collect_record_refs_in_expr(expr: &ast::Expr, used: &mut HashSet<AtomId>) {
                 collect_record_refs_in_expr(e, used);
             }
         }
-        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Cons(h, t, _)
+        | ast::Expr::Remote(h, t, _)
+        | ast::Expr::Send(h, t, _)
+        | ast::Expr::BinOp(_, h, t, _) => {
             collect_record_refs_in_expr(h, used);
             collect_record_refs_in_expr(t, used);
         }
-        ast::Expr::Match(_, e, _) | ast::Expr::UnaryOp(_, e, _) | ast::Expr::Throw(e, _) | ast::Expr::Catch(e, _) => {
+        ast::Expr::Match(_, e, _)
+        | ast::Expr::UnaryOp(_, e, _)
+        | ast::Expr::Throw(e, _)
+        | ast::Expr::Catch(e, _) => {
             collect_record_refs_in_expr(e, used);
         }
         ast::Expr::Case(scrutinee, clauses, _) => {
@@ -207,7 +218,8 @@ fn collect_record_refs_in_expr(expr: &ast::Expr, used: &mut HashSet<AtomId>) {
             for q in qualifiers {
                 match q {
                     ast::LcQualifier::MapGenerator { .. } => {}
-                    ast::LcQualifier::Generator(pat, e, _) | ast::LcQualifier::BinGenerator(pat, e, _) => {
+                    ast::LcQualifier::Generator(pat, e, _)
+                    | ast::LcQualifier::BinGenerator(pat, e, _) => {
                         collect_record_refs_in_pattern(pat, used);
                         collect_record_refs_in_expr(e, used);
                     }
@@ -238,7 +250,9 @@ fn collect_record_refs_in_expr(expr: &ast::Expr, used: &mut HashSet<AtomId>) {
                 collect_record_refs_in_expr(&f.value, used);
             }
         }
-        ast::Expr::Maybe { body, else_clauses, .. } => {
+        ast::Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             for item in body {
                 match item {
                     ast::MaybeExpr::Expr(e) => collect_record_refs_in_expr(e, used),
@@ -274,7 +288,11 @@ fn collect_record_refs_in_expr(expr: &ast::Expr, used: &mut HashSet<AtomId>) {
 /// Collect record name references from a pattern.
 fn collect_record_refs_in_pattern(pat: &ast::Pattern, used: &mut HashSet<AtomId>) {
     match pat {
-        ast::Pattern::Record { record_name, fields, .. } => {
+        ast::Pattern::Record {
+            record_name,
+            fields,
+            ..
+        } => {
             used.insert(*record_name);
             for field in fields {
                 collect_record_refs_in_pattern(&field.pattern, used);

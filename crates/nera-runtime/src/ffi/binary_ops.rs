@@ -2,25 +2,24 @@
 
 #![allow(unused_unsafe)]
 
-use crate::bigint::parse_integer_in_base;
-use crate::binary::BinaryData;
-use crate::binary::bit_copy::copy_bits;
-use crate::match_context::MatchContext;
-use crate::atom_table::global_atom_table;
-use crate::bif;
-use crate::heap::{clone_arc_from_raw, REFC_BINARY_THRESHOLD};
-use crate::process::ProcessContext;
-use crate::term::*;
 use super::convert::parse_float_text;
 use super::helpers::*;
+use crate::atom_table::global_atom_table;
+use crate::bif;
+use crate::bigint::parse_integer_in_base;
+use crate::binary::bit_copy::copy_bits;
+use crate::binary::BinaryData;
+use crate::heap::{clone_arc_from_raw, REFC_BINARY_THRESHOLD};
+use crate::match_context::MatchContext;
+use crate::process::ProcessContext;
+use crate::term::*;
 
 mod bit_window;
 mod copy;
 mod float_segment;
-pub use copy::nera_rt_binary_copy_2;
-use float_segment::{encode_half, decode_half};
 use bit_window::{BitReader, BitWriter};
-
+pub use copy::nera_rt_binary_copy_2;
+use float_segment::{decode_half, encode_half};
 
 /// Read the pattern of `binary:match/2` or `binary:split/2,3`: a nonempty
 /// binary, or a nonempty proper list of nonempty binaries. `None` is badarg.
@@ -32,11 +31,15 @@ use bit_window::{BitReader, BitWriter};
 unsafe fn search_patterns<'a>(pattern: ErlTerm) -> Option<Vec<&'a [u8]>> {
     let bytes = |term: ErlTerm| -> Option<&'a [u8]> {
         // A bitstring with a partial last byte is not a binary pattern.
-        if !unsafe { term.is_binary() } { return None; }
+        if !unsafe { term.is_binary() } {
+            return None;
+        }
         let (ptr, size) = unsafe { binary_data(term) }?;
         (size > 0).then(|| unsafe { std::slice::from_raw_parts(ptr, size) })
     };
-    if unsafe { pattern.is_binary() } { return Some(vec![bytes(pattern)?]); }
+    if unsafe { pattern.is_binary() } {
+        return Some(vec![bytes(pattern)?]);
+    }
     let mut patterns = Vec::new();
     let mut cursor = pattern;
     while let Some(cons) = cursor.as_cons_ptr() {
@@ -59,7 +62,11 @@ fn first_match(haystack: &[u8], patterns: &[&[u8]]) -> Option<(usize, usize)> {
     // Patterns are nonempty, so comparing first bytes skips most offsets.
     haystack.iter().enumerate().find_map(|(offset, &byte)| {
         let rest = &haystack[offset..];
-        patterns.iter().filter(|p| p[0] == byte && rest.starts_with(p)).map(|p| p.len()).max()
+        patterns
+            .iter()
+            .filter(|p| p[0] == byte && rest.starts_with(p))
+            .map(|p| p.len())
+            .max()
             .map(|length| (offset, length))
     })
 }
@@ -71,8 +78,12 @@ struct SegmentBits(usize);
 impl SegmentBits {
     fn new(size: i64, unit: usize) -> Result<Self, u32> {
         use crate::atom_table::{ATOM_BADARG, ATOM_SYSTEM_LIMIT};
-        if size < 0 { return Err(ATOM_BADARG); }
-        let bits = usize::try_from(size).ok().and_then(|n| n.checked_mul(unit))
+        if size < 0 {
+            return Err(ATOM_BADARG);
+        }
+        let bits = usize::try_from(size)
+            .ok()
+            .and_then(|n| n.checked_mul(unit))
             .filter(|&n| n as u64 <= SMALL_INT_MAX as u64)
             .ok_or(ATOM_SYSTEM_LIMIT)?;
         Ok(Self(bits))
@@ -82,7 +93,9 @@ impl SegmentBits {
 /// # Safety
 /// The input is a live initialized term graph, immutable and unmoved until return.
 unsafe fn segment_bits(size: ErlTerm, unit: usize) -> Result<SegmentBits, u32> {
-    if let Some(n) = size.as_small_int() { return SegmentBits::new(n, unit); }
+    if let Some(n) = size.as_small_int() {
+        return SegmentBits::new(n, unit);
+    }
     // Canonical positive bigints exceed this ABI's bit-count domain. Classify
     // them without truncating; other terms and negative integers are badarg.
     match unsafe { crate::bigint::term_to_bigint(size) } {
@@ -96,9 +109,14 @@ unsafe fn segment_bits(size: ErlTerm, unit: usize) -> Result<SegmentBits, u32> {
 /// Requires the context invariants of raise_error and a live, unmoved size term.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_binary_segment_size(
-    ctx: *mut ProcessContext, size: u64, unit: u64,
+    ctx: *mut ProcessContext,
+    size: u64,
+    unit: u64,
 ) -> u64 {
-    let Some(unit) = ErlTerm(unit).as_small_int().filter(|n| (1..=256).contains(n)) else {
+    let Some(unit) = ErlTerm(unit)
+        .as_small_int()
+        .filter(|n| (1..=256).contains(n))
+    else {
         return raise_badarg(ctx);
     };
     match segment_bits(ErlTerm(size), unit as usize) {
@@ -111,10 +129,23 @@ pub unsafe extern "C" fn nera_rt_binary_segment_size(
 /// # Safety
 /// Requires raise_badarg's context contract and a live initialized source graph.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_binary_source_size(ctx: *mut ProcessContext, source: u64, unit: u64) -> u64 {
-    let Some(unit) = ErlTerm(unit).as_small_int().filter(|n| (1..=256).contains(n)) else { return raise_badarg(ctx); };
-    let Some(bits) = ErlTerm(source).binary_bit_size() else { return raise_badarg(ctx); };
-    if !bits.is_multiple_of(unit as usize) { return raise_badarg(ctx); }
+pub unsafe extern "C" fn nera_rt_binary_source_size(
+    ctx: *mut ProcessContext,
+    source: u64,
+    unit: u64,
+) -> u64 {
+    let Some(unit) = ErlTerm(unit)
+        .as_small_int()
+        .filter(|n| (1..=256).contains(n))
+    else {
+        return raise_badarg(ctx);
+    };
+    let Some(bits) = ErlTerm(source).binary_bit_size() else {
+        return raise_badarg(ctx);
+    };
+    if !bits.is_multiple_of(unit as usize) {
+        return raise_badarg(ctx);
+    }
     ErlTerm::small_int(bits as i64).0
 }
 
@@ -130,14 +161,14 @@ pub unsafe extern "C" fn nera_rt_alloc_binary(ctx: *mut ProcessContext, bit_size
     let byte_size = bit_size.div_ceil(8);
     // Constructors first create a whole-byte descriptor, before patching the
     // exact bit length. Validate that rounded representation before allocating.
-    if byte_size > isize::MAX as usize
-        || byte_size as u64 > (u64::MAX >> BOXED_TAG_BITS) / 8 {
+    if byte_size > isize::MAX as usize || byte_size as u64 > (u64::MAX >> BOXED_TAG_BITS) / 8 {
         return raise_error(ctx, ErlTerm::atom(crate::atom_table::ATOM_SYSTEM_LIMIT).0);
     }
     with_ctx_heap(ctx, |heap| {
         if byte_size > REFC_BINARY_THRESHOLD {
             // Auto-promote large binaries to refc (matches BEAM behaviour).
-            let data: std::sync::Arc<BinaryData> = std::sync::Arc::new(BinaryData::new(vec![0u8; byte_size]));
+            let data: std::sync::Arc<BinaryData> =
+                std::sync::Arc::new(BinaryData::new(vec![0u8; byte_size]));
             let term = heap.alloc_refc_binary_from_arc(data, 0, byte_size);
             // Patch header to exact bit count (alloc_refc_binary_from_arc writes byte_size*8)
             if bit_size != byte_size * 8 {
@@ -150,7 +181,10 @@ pub unsafe extern "C" fn nera_rt_alloc_binary(ctx: *mut ProcessContext, bit_size
             // Patch header to exact bit count (alloc_binary_zeroed writes byte_size*8)
             if bit_size != byte_size * 8 {
                 let ptr = term.as_boxed_ptr().unwrap() as *mut u64;
-                unsafe { *ptr = BoxedHeader::new(crate::term::BoxedSubtype::HeapBinary, bit_size as u64).0; }
+                unsafe {
+                    *ptr =
+                        BoxedHeader::new(crate::term::BoxedSubtype::HeapBinary, bit_size as u64).0;
+                }
             }
             term.0
         }
@@ -179,22 +213,44 @@ pub unsafe extern "C" fn nera_rt_binary_put_integer(
     bit_size: u64,
     flags: u64,
 ) -> u64 {
-    let Some(bit_off) = nonnegative_offset(bit_offset_term) else { return raise_badarg(ctx); };
-    let Some(bits) = nonnegative_offset(bit_size) else { return raise_badarg(ctx); };
-    let Some((data_ptr, total)) = binary_data_bits(ErlTerm(bin)) else { return raise_badarg(ctx); };
-    if total.checked_sub(bit_off).is_none_or(|left| bits > left) { return raise_badarg(ctx); }
+    let Some(bit_off) = nonnegative_offset(bit_offset_term) else {
+        return raise_badarg(ctx);
+    };
+    let Some(bits) = nonnegative_offset(bit_size) else {
+        return raise_badarg(ctx);
+    };
+    let Some((data_ptr, total)) = binary_data_bits(ErlTerm(bin)) else {
+        return raise_badarg(ctx);
+    };
+    if total.checked_sub(bit_off).is_none_or(|left| bits > left) {
+        return raise_badarg(ctx);
+    }
     let endianness = ((flags >> 8) & 0xFF) as u8;
-    let endianness = if endianness == 2 { u8::from(cfg!(target_endian = "little")) } else { endianness };
+    let endianness = if endianness == 2 {
+        u8::from(cfg!(target_endian = "little"))
+    } else {
+        endianness
+    };
     let value = ErlTerm(value);
-    let val = if let Some(n) = value.as_small_int() { n } else {
+    let val = if let Some(n) = value.as_small_int() {
+        n
+    } else {
         // Own numeric bytes before exposing mutable destination storage.
-        let Some(big) = crate::bigint::term_to_bigint(value) else { return raise_badarg(ctx); };
-        let pad = if big.sign() == num_bigint::Sign::Minus { 0xff } else { 0 };
+        let Some(big) = crate::bigint::term_to_bigint(value) else {
+            return raise_badarg(ctx);
+        };
+        let pad = if big.sign() == num_bigint::Sign::Minus {
+            0xff
+        } else {
+            0
+        };
         let bytes = big.to_signed_bytes_le();
         write_big_integer_bits(data_ptr.cast_mut(), bit_off, &bytes, pad, bits, endianness);
         return ErlTerm::small_int(bits as i64).0;
     };
-    if bits == 0 { return ErlTerm::small_int(0).0; }
+    if bits == 0 {
+        return ErlTerm::small_int(0).0;
+    }
     let data_ptr = data_ptr.cast_mut();
     // Fast path: byte-aligned offset AND whole-byte size
     if bit_off.is_multiple_of(8) && bits.is_multiple_of(8) {
@@ -242,8 +298,14 @@ pub unsafe extern "C" fn nera_rt_binary_put_integer(
     if bits <= 64 {
         write_integer_bits(data_ptr, bit_off, val as u64, bits, endianness);
     } else {
-        write_big_integer_bits(data_ptr, bit_off, &val.to_le_bytes(),
-            if val < 0 { 0xff } else { 0 }, bits, endianness);
+        write_big_integer_bits(
+            data_ptr,
+            bit_off,
+            &val.to_le_bytes(),
+            if val < 0 { 0xff } else { 0 },
+            bits,
+            endianness,
+        );
     }
     ErlTerm::small_int(bits as i64).0
 }
@@ -251,7 +313,12 @@ pub unsafe extern "C" fn nera_rt_binary_put_integer(
 /// Write an owned two's-complement integer, respecting byte order and partial
 /// final bytes. The caller checks that all destination bits are in bounds.
 unsafe fn write_big_integer_bits(
-    data: *mut u8, offset: usize, bytes: &[u8], pad: u8, bits: usize, endian: u8,
+    data: *mut u8,
+    offset: usize,
+    bytes: &[u8],
+    pad: u8,
+    bits: usize,
+    endian: u8,
 ) {
     let little = endian == 1 || (endian == 2 && cfg!(target_endian = "little"));
     for wire_bit in 0..bits {
@@ -266,7 +333,9 @@ unsafe fn write_big_integer_bits(
         let target = offset + wire_bit;
         let ptr = unsafe { data.add(target / 8) };
         let mask = 1u8 << (7 - target % 8);
-        unsafe { *ptr = (*ptr & !mask) | (bit << (7 - target % 8)); }
+        unsafe {
+            *ptr = (*ptr & !mask) | (bit << (7 - target % 8));
+        }
     }
 }
 
@@ -290,10 +359,16 @@ unsafe fn write_integer_bits(
         let full = bit_count / 8;
         let partial = bit_count % 8;
         let mut wire = 0_u64;
-        for i in 0..full { wire = (wire << 8) | ((value >> (i * 8)) & 0xff); }
-        if partial != 0 { wire = (wire << partial) | ((value >> (full * 8)) & ((1 << partial) - 1)); }
+        for i in 0..full {
+            wire = (wire << 8) | ((value >> (i * 8)) & 0xff);
+        }
+        if partial != 0 {
+            wire = (wire << partial) | ((value >> (full * 8)) & ((1 << partial) - 1));
+        }
         wire
-    } else { value };
+    } else {
+        value
+    };
 
     // Write bit-by-bit into the destination, MSB first.
     // We process byte-by-byte for efficiency.
@@ -303,7 +378,11 @@ unsafe fn write_integer_bits(
     for byte_idx in first_byte..=last_byte {
         // Determine which bits of this byte we're writing
         let byte_bit_start = byte_idx * 8;
-        let write_start = if bit_offset > byte_bit_start { bit_offset } else { byte_bit_start };
+        let write_start = if bit_offset > byte_bit_start {
+            bit_offset
+        } else {
+            byte_bit_start
+        };
         let write_end = if bit_offset + bit_count < byte_bit_start + 8 {
             bit_offset + bit_count
         } else {
@@ -328,13 +407,20 @@ unsafe fn write_integer_bits(
 /// Only IEEE widths supported by Erlang float segments can reach byte access.
 #[derive(Clone, Copy)]
 #[repr(u8)]
-enum FloatWidth { Half = 16, Single = 32, Double = 64 }
+enum FloatWidth {
+    Half = 16,
+    Single = 32,
+    Double = 64,
+}
 
 impl FloatWidth {
     #[inline]
     fn from_term(term: ErlTerm) -> Option<Self> {
         match term.as_small_int()? {
-            16 => Some(Self::Half), 32 => Some(Self::Single), 64 => Some(Self::Double), _ => None,
+            16 => Some(Self::Half),
+            32 => Some(Self::Single),
+            64 => Some(Self::Double),
+            _ => None,
         }
     }
 }
@@ -344,8 +430,15 @@ impl FloatWidth {
 /// The context satisfies raise_error's contract; size is a live initialized,
 /// immutable term graph, unmoved until return. Unit is a tagged integer.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_float_segment_size(ctx: *mut ProcessContext, size: u64, unit: u64) -> u64 {
-    let Some(unit) = ErlTerm(unit).as_small_int().filter(|u| (1..=256).contains(u)) else {
+pub unsafe extern "C" fn nera_rt_float_segment_size(
+    ctx: *mut ProcessContext,
+    size: u64,
+    unit: u64,
+) -> u64 {
+    let Some(unit) = ErlTerm(unit)
+        .as_small_int()
+        .filter(|u| (1..=256).contains(u))
+    else {
         return raise_badarg(ctx);
     };
     let bits = match segment_bits(ErlTerm(size), unit as usize) {
@@ -368,34 +461,64 @@ pub unsafe extern "C" fn nera_rt_float_segment_size(ctx: *mut ProcessContext, si
 /// the numeric input is initialized, live and unmoved until conversion ends.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_binary_put_float(
-    ctx: *mut ProcessContext, bin: u64, offset: u64, value: u64, bit_size: u64, flags: u64,
+    ctx: *mut ProcessContext,
+    bin: u64,
+    offset: u64,
+    value: u64,
+    bit_size: u64,
+    flags: u64,
 ) -> u64 {
-    let Some(width) = FloatWidth::from_term(ErlTerm(bit_size)) else { return raise_badarg(ctx); };
+    let Some(width) = FloatWidth::from_term(ErlTerm(bit_size)) else {
+        return raise_badarg(ctx);
+    };
     let term = ErlTerm(value);
     let finite_f64 = || extract_numeric(term).filter(|f| f.is_finite());
-    let little = match (flags >> 8) & 0xFF { 0 => false, 1 => true, _ => cfg!(target_endian = "little") };
+    let little = match (flags >> 8) & 0xFF {
+        0 => false,
+        1 => true,
+        _ => cfg!(target_endian = "little"),
+    };
     match width {
         FloatWidth::Half => {
-            let Some(value) = finite_f64() else { return raise_badarg(ctx); };
+            let Some(value) = finite_f64() else {
+                return raise_badarg(ctx);
+            };
             let raw = encode_half(value);
-            let bytes = if little { raw.to_le_bytes() } else { raw.to_be_bytes() };
+            let bytes = if little {
+                raw.to_le_bytes()
+            } else {
+                raw.to_be_bytes()
+            };
             write_binary_bytes(ctx, bin, offset, &bytes)
         }
         FloatWidth::Single => {
             // BEAM rounds only its small integers straight to f32. Nera's
             // tagged integers have a wider range, so the tag alone isn't enough.
             const BEAM_SMALL_LIMIT: i64 = 1 << 59;
-            let single = term.as_small_int()
+            let single = term
+                .as_small_int()
                 .filter(|&n| (-BEAM_SMALL_LIMIT..BEAM_SMALL_LIMIT).contains(&n))
                 .map(|n| n as f32)
                 .or_else(|| finite_f64().map(|f| f as f32));
-            let Some(value) = single else { return raise_badarg(ctx); };
-            let bytes = if little { value.to_le_bytes() } else { value.to_be_bytes() };
+            let Some(value) = single else {
+                return raise_badarg(ctx);
+            };
+            let bytes = if little {
+                value.to_le_bytes()
+            } else {
+                value.to_be_bytes()
+            };
             write_binary_bytes(ctx, bin, offset, &bytes)
         }
         FloatWidth::Double => {
-            let Some(value) = finite_f64() else { return raise_badarg(ctx); };
-            let bytes = if little { value.to_le_bytes() } else { value.to_be_bytes() };
+            let Some(value) = finite_f64() else {
+                return raise_badarg(ctx);
+            };
+            let bytes = if little {
+                value.to_le_bytes()
+            } else {
+                value.to_be_bytes()
+            };
             write_binary_bytes(ctx, bin, offset, &bytes)
         }
     }
@@ -418,19 +541,35 @@ unsafe fn read_float(term: ErlTerm, offset: u64, size: u64, flags: u64) -> Optio
     // count covers the encoding and its carry byte inside the live backing.
     let bytes = std::slice::from_raw_parts(data.add(offset / 8), count);
     let reader = BitReader::new(bytes, shift)?;
-    let little = match (flags >> 8) & 0xFF { 0 => false, 1 => true, _ => cfg!(target_endian = "little") };
+    let little = match (flags >> 8) & 0xFF {
+        0 => false,
+        1 => true,
+        _ => cfg!(target_endian = "little"),
+    };
     let value = match width {
         FloatWidth::Half => {
             let bytes = reader.read::<2>()?;
-            decode_half(if little { u16::from_le_bytes(bytes) } else { u16::from_be_bytes(bytes) })?
+            decode_half(if little {
+                u16::from_le_bytes(bytes)
+            } else {
+                u16::from_be_bytes(bytes)
+            })?
         }
         FloatWidth::Single => {
             let bytes = reader.read::<4>()?;
-            if little { f32::from_le_bytes(bytes) as f64 } else { f32::from_be_bytes(bytes) as f64 }
+            if little {
+                f32::from_le_bytes(bytes) as f64
+            } else {
+                f32::from_be_bytes(bytes) as f64
+            }
         }
         FloatWidth::Double => {
             let bytes = reader.read::<8>()?;
-            if little { f64::from_le_bytes(bytes) } else { f64::from_be_bytes(bytes) }
+            if little {
+                f64::from_le_bytes(bytes)
+            } else {
+                f64::from_be_bytes(bytes)
+            }
         }
     };
     value.is_finite().then_some(value)
@@ -443,7 +582,11 @@ unsafe fn read_float(term: ErlTerm, offset: u64, size: u64, flags: u64) -> Optio
 /// storage satisfies read_float's contract and remains live until decoding ends.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_binary_get_float(
-    ctx: *mut ProcessContext, bin: u64, offset: u64, bit_size: u64, flags: u64,
+    ctx: *mut ProcessContext,
+    bin: u64,
+    offset: u64,
+    bit_size: u64,
+    flags: u64,
 ) -> u64 {
     match read_float(ErlTerm(bin), offset, bit_size, flags) {
         Some(value) => with_ctx_heap(ctx, |heap| heap.alloc_float(value).0),
@@ -466,11 +609,23 @@ pub unsafe extern "C" fn nera_rt_binary_put_binary(
     src: u64,
     bit_count_term: u64,
 ) -> u64 {
-    let Some(offset) = nonnegative_offset(bit_offset_term) else { return raise_badarg(ctx); };
-    let Some(count) = nonnegative_offset(bit_count_term) else { return raise_badarg(ctx); };
-    let (Some((target, destination_bits)), Some((input, source_bits))) =
-        (binary_data_bits(ErlTerm(dest)), binary_data_bits(ErlTerm(src))) else { return raise_badarg(ctx); };
-    if count > source_bits || destination_bits.checked_sub(offset).is_none_or(|left| count > left) {
+    let Some(offset) = nonnegative_offset(bit_offset_term) else {
+        return raise_badarg(ctx);
+    };
+    let Some(count) = nonnegative_offset(bit_count_term) else {
+        return raise_badarg(ctx);
+    };
+    let (Some((target, destination_bits)), Some((input, source_bits))) = (
+        binary_data_bits(ErlTerm(dest)),
+        binary_data_bits(ErlTerm(src)),
+    ) else {
+        return raise_badarg(ctx);
+    };
+    if count > source_bits
+        || destination_bits
+            .checked_sub(offset)
+            .is_none_or(|left| count > left)
+    {
         return raise_badarg(ctx);
     }
     copy_bits(target.cast_mut(), offset, input, 0, count);
@@ -498,12 +653,28 @@ pub unsafe extern "C" fn nera_rt_binary_get_integer(
     bit_size: u64,
     flags: u64,
 ) -> u64 {
-    let Some(width) = nonnegative_offset(bit_size) else { return ErlTerm::nil().0; };
-    let Some(relative) = nonnegative_offset(bit_offset_term) else { return ErlTerm::nil().0; };
-    let Some(window) = MatchContext::view(ErlTerm(bin)) else { return ErlTerm::nil().0; };
-    let Some(offset) = window.resolve(relative, width) else { return ErlTerm::nil().0; };
-    let Some((data, _)) = binary_data_bits(window.binary()) else { return ErlTerm::nil().0; };
-    nera_rt_binary_get_integer_raw(ctx, data as u64, ErlTerm::small_int(offset as i64).0, bit_size, flags)
+    let Some(width) = nonnegative_offset(bit_size) else {
+        return ErlTerm::nil().0;
+    };
+    let Some(relative) = nonnegative_offset(bit_offset_term) else {
+        return ErlTerm::nil().0;
+    };
+    let Some(window) = MatchContext::view(ErlTerm(bin)) else {
+        return ErlTerm::nil().0;
+    };
+    let Some(offset) = window.resolve(relative, width) else {
+        return ErlTerm::nil().0;
+    };
+    let Some((data, _)) = binary_data_bits(window.binary()) else {
+        return ErlTerm::nil().0;
+    };
+    nera_rt_binary_get_integer_raw(
+        ctx,
+        data as u64,
+        ErlTerm::small_int(offset as i64).0,
+        bit_size,
+        flags,
+    )
 }
 
 // The value has already been read before any allocation; binary input pointers
@@ -515,7 +686,9 @@ unsafe fn binary_integer_term(ctx: *mut ProcessContext, value: u64, signedness: 
     } else if value <= SMALL_INT_MAX as u64 {
         ErlTerm::small_int(value as i64).0
     } else {
-        with_ctx_heap(ctx, |heap| crate::bigint::bigint_to_term(heap, value.into()).0)
+        with_ctx_heap(ctx, |heap| {
+            crate::bigint::bigint_to_term(heap, value.into()).0
+        })
     }
 }
 
@@ -539,7 +712,11 @@ unsafe fn read_integer_bits(
 
     for byte_idx in first_byte..=last_byte {
         let byte_bit_start = byte_idx * 8;
-        let read_start = if bit_offset > byte_bit_start { bit_offset } else { byte_bit_start };
+        let read_start = if bit_offset > byte_bit_start {
+            bit_offset
+        } else {
+            byte_bit_start
+        };
         let read_end = if bit_offset + bit_count < byte_bit_start + 8 {
             bit_offset + bit_count
         } else {
@@ -564,9 +741,13 @@ unsafe fn read_integer_bits(
         for i in 0..full {
             value |= ((raw >> (bit_count - (i + 1) * 8)) & 0xff) << (i * 8);
         }
-        if partial != 0 { value |= (raw & ((1 << partial) - 1)) << (full * 8); }
+        if partial != 0 {
+            value |= (raw & ((1 << partial) - 1)) << (full * 8);
+        }
         value
-    } else { raw };
+    } else {
+        raw
+    };
 
     // Sign extension
     if signedness == 1 && bit_count < 64 {
@@ -625,11 +806,8 @@ pub unsafe extern "C" fn nera_rt_binary_get_binary(
                 // Large sub-binary: share the backing Arc.
                 let cloned_arc = clone_arc_from_raw(raw_arc_ptr);
                 return with_ctx_heap(ctx, |heap| {
-                    heap.alloc_refc_binary_from_arc(
-                        cloned_arc,
-                        parent_offset + offset,
-                        count,
-                    ).0
+                    heap.alloc_refc_binary_from_arc(cloned_arc, parent_offset + offset, count)
+                        .0
                 });
             }
             // Small sub-binary: copy bytes into a heap binary.
@@ -687,7 +865,8 @@ pub unsafe extern "C" fn nera_rt_bs_start_match(ctx: *mut ProcessContext, bin: u
         return 0;
     };
     (*ctx).result = ErlTerm::small_int(window.remaining() as i64).0;
-    binary_data(window.binary()).map_or(0, |(data, _)| data.add(window.offset() as usize / 8) as u64)
+    binary_data(window.binary())
+        .map_or(0, |(data, _)| data.add(window.offset() as usize / 8) as u64)
 }
 
 /// Start or reuse a validated matching context. No byte borrow crosses heap access.
@@ -705,7 +884,9 @@ pub unsafe extern "C" fn nera_rt_bs_start_match2(ctx: *mut ProcessContext, input
     let (data, _) = binary_data(window.binary()).unwrap();
     let result = if window.binary().0 == input {
         with_ctx_heap(ctx, |heap| heap.alloc_match_ctx(window)).0
-    } else { input };
+    } else {
+        input
+    };
     (*ctx).result = ErlTerm::small_int(window.remaining() as i64).0;
     (*ctx).result2 = result;
     data.add(window.offset() as usize / 8) as u64
@@ -729,12 +910,20 @@ pub unsafe extern "C" fn nera_rt_binary_get_integer_raw(
     bit_count_term: u64,
     flags: u64,
 ) -> u64 {
-    let Some(bit_off) = nonnegative_offset(bit_offset_term) else { return ErlTerm::nil().0; };
-    let Some(bit_count) = nonnegative_offset(bit_count_term) else { return ErlTerm::nil().0; };
+    let Some(bit_off) = nonnegative_offset(bit_offset_term) else {
+        return ErlTerm::nil().0;
+    };
+    let Some(bit_count) = nonnegative_offset(bit_count_term) else {
+        return ErlTerm::nil().0;
+    };
     let signedness = (flags & 0xFF) as u8;
     let endianness = ((flags >> 8) & 0xFF) as u8;
-    if base_ptr == 0 || bit_off.checked_add(bit_count).is_none() { return ErlTerm::nil().0; }
-    if bit_count == 0 { return ErlTerm::small_int(0).0; }
+    if base_ptr == 0 || bit_off.checked_add(bit_count).is_none() {
+        return ErlTerm::nil().0;
+    }
+    if bit_count == 0 {
+        return ErlTerm::small_int(0).0;
+    }
     if bit_count > 64 {
         return read_big_integer(ctx, base_ptr as *const u8, bit_off, bit_count, flags);
     }
@@ -789,7 +978,13 @@ pub unsafe extern "C" fn nera_rt_binary_get_integer_raw(
 /// # Safety
 /// `data` covers offset + bits initialized bits, live and immutable until the
 /// owned BigInt has been built. No byte borrow survives process heap access.
-unsafe fn read_big_integer(ctx: *mut ProcessContext, data: *const u8, offset: usize, bits: usize, flags: u64) -> u64 {
+unsafe fn read_big_integer(
+    ctx: *mut ProcessContext,
+    data: *const u8,
+    offset: usize,
+    bits: usize,
+    flags: u64,
+) -> u64 {
     let length = (offset % 8 + bits).div_ceil(8);
     let input = std::slice::from_raw_parts(data.add(offset / 8), length);
     let value = decode_big_integer(input, offset % 8, bits, flags);
@@ -803,22 +998,39 @@ fn decode_big_integer(input: &[u8], offset: usize, bits: usize, flags: u64) -> n
     let mut bytes = vec![0; bits.div_ceil(8)];
     let mut position = offset;
     for (i, byte) in bytes.iter_mut().enumerate() {
-        let count = if little { (bits - i * 8).min(8) }
-            else if i == 0 { (bits - 1) % 8 + 1 } else { 8 };
+        let count = if little {
+            (bits - i * 8).min(8)
+        } else if i == 0 {
+            (bits - 1) % 8 + 1
+        } else {
+            8
+        };
         // A chunk occupies one or two backing bytes. The slice bounds are
         // checked by ordinary Rust indexing and were established above.
         let first = input[position / 8] as u16;
         let shift = position % 8;
-        let next = if shift + count > 8 { input[position / 8 + 1] as u16 } else { 0 };
+        let next = if shift + count > 8 {
+            input[position / 8 + 1] as u16
+        } else {
+            0
+        };
         *byte = (((first << 8 | next) >> (16 - shift - count)) & ((1 << count) - 1)) as u8;
         position += count;
     }
-    let mut value = if little { num_bigint::BigInt::from_bytes_le(num_bigint::Sign::Plus, &bytes) }
-        else { num_bigint::BigInt::from_bytes_be(num_bigint::Sign::Plus, &bytes) };
+    let mut value = if little {
+        num_bigint::BigInt::from_bytes_le(num_bigint::Sign::Plus, &bytes)
+    } else {
+        num_bigint::BigInt::from_bytes_be(num_bigint::Sign::Plus, &bytes)
+    };
     if flags & 0xff == 1 {
-        let sign = if little { bytes[bytes.len() - 1] >> ((bits - 1) % 8) }
-            else { bytes[0] >> ((bits - 1) % 8) };
-        if sign & 1 != 0 { value -= num_bigint::BigInt::from(1) << bits; }
+        let sign = if little {
+            bytes[bytes.len() - 1] >> ((bits - 1) % 8)
+        } else {
+            bytes[0] >> ((bits - 1) % 8)
+        };
+        if sign & 1 != 0 {
+            value -= num_bigint::BigInt::from(1) << bits;
+        }
     }
     value
 }
@@ -848,14 +1060,22 @@ pub unsafe extern "C" fn nera_rt_bs_materialize(
     let Some(bit_count) = ErlTerm(bit_count_term).as_small_int().filter(|n| *n >= 0) else {
         return raise_error(ctx, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0);
     };
-    let Some(window) = MatchContext::view(term) else { return raise_badarg(ctx); };
+    let Some(window) = MatchContext::view(term) else {
+        return raise_badarg(ctx);
+    };
     let count = bit_count as usize;
-    let Some(offset) = window.resolve(relative_offset as usize, count) else { return raise_badarg(ctx); };
+    let Some(offset) = window.resolve(relative_offset as usize, count) else {
+        return raise_badarg(ctx);
+    };
     let binary = window.binary();
     if offset.is_multiple_of(8) && count.is_multiple_of(8) {
         // Preserve the existing zero-copy path for aligned refcounted binaries.
-        return nera_rt_binary_get_binary(ctx, binary.0,
-            ErlTerm::small_int(offset as i64).0, bit_count_term);
+        return nera_rt_binary_get_binary(
+            ctx,
+            binary.0,
+            ErlTerm::small_int(offset as i64).0,
+            bit_count_term,
+        );
     }
 
     let (data, _) = binary_data(binary).unwrap();
@@ -866,17 +1086,17 @@ pub unsafe extern "C" fn nera_rt_bs_materialize(
             // moving GC or reenter. No borrowed source slice spans this access.
             let result = heap.alloc_binary_zeroed(length);
             let target = result.as_boxed_ptr().unwrap().cast_mut();
-            copy_bits(target.add(1).cast::<u8>(),0,data,offset,count);
-            *target = BoxedHeader::new(BoxedSubtype::HeapBinary,count as u64).0;
+            copy_bits(target.add(1).cast::<u8>(), 0, data, offset, count);
+            *target = BoxedHeader::new(BoxedSubtype::HeapBinary, count as u64).0;
             result.0
         })
     } else {
         // This Vec becomes the final owner, rather than being copied again.
         // Zero initialization keeps the unused bits in its last byte clear.
-        let mut bytes = vec![0;length];
-        copy_bits(bytes.as_mut_ptr(),0,data,offset,count);
+        let mut bytes = vec![0; length];
+        copy_bits(bytes.as_mut_ptr(), 0, data, offset, count);
         let owner = std::sync::Arc::new(BinaryData::new(bytes));
-        let range = crate::binary::BinarySlice::new_bits(owner,0,count)
+        let range = crate::binary::BinarySlice::new_bits(owner, 0, count)
             .expect("materialized window fits its exact final buffer");
         with_ctx_heap(ctx, |heap| heap.alloc_binary_slice(range).0)
     }
@@ -893,9 +1113,7 @@ pub unsafe extern "C" fn nera_rt_integer_to_binary(ctx: *mut ProcessContext, ter
     } else {
         return raise_error(ctx, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0);
     };
-    with_ctx_heap(ctx, |heap| {
-        heap.alloc_binary_auto(s.as_bytes()).0
-    })
+    with_ctx_heap(ctx, |heap| heap.alloc_binary_auto(s.as_bytes()).0)
 }
 
 /// erlang:integer_to_binary/2 — convert integer to binary representation in given base.
@@ -932,9 +1150,7 @@ pub unsafe extern "C" fn nera_rt_integer_to_binary_2(
     };
     // Erlang uses uppercase hex digits (e.g. "FF" not "ff")
     let s = s.to_ascii_uppercase();
-    with_ctx_heap(ctx, |heap| {
-        heap.alloc_binary_auto(s.as_bytes()).0
-    })
+    with_ctx_heap(ctx, |heap| heap.alloc_binary_auto(s.as_bytes()).0)
 }
 
 /// Format a u128 in the given radix (2..36) as a String.
@@ -955,10 +1171,18 @@ pub(super) fn radix_fmt(mut val: u128, base: u32) -> String {
 
 /// erlang:binary_to_integer/2 — parse a binary with an explicit base.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_binary_to_integer_2(ctx: *mut ProcessContext, term: u64, base: u64) -> u64 {
-    let Some(base @ 2..=36) = ErlTerm(base).as_small_int() else { return raise_badarg(ctx); };
+pub unsafe extern "C" fn nera_rt_binary_to_integer_2(
+    ctx: *mut ProcessContext,
+    term: u64,
+    base: u64,
+) -> u64 {
+    let Some(base @ 2..=36) = ErlTerm(base).as_small_int() else {
+        return raise_badarg(ctx);
+    };
     let input = ErlTerm(term);
-    if !input.is_binary() { return raise_badarg(ctx); }
+    if !input.is_binary() {
+        return raise_badarg(ctx);
+    }
     let (pointer, length) = binary_data(input).unwrap();
     let bytes = std::slice::from_raw_parts(pointer, length);
     match parse_integer_in_base(bytes, base as u32) {
@@ -970,8 +1194,14 @@ pub unsafe extern "C" fn nera_rt_binary_to_integer_2(ctx: *mut ProcessContext, t
 /// erlang:list_to_integer/2 — parse a flat list of ASCII characters with an
 /// explicit base, with the same grammar as binary_to_integer/2.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_list_to_integer_2(ctx: *mut ProcessContext, term: u64, base: u64) -> u64 {
-    let Some(base @ 2..=36) = ErlTerm(base).as_small_int() else { return raise_badarg(ctx); };
+pub unsafe extern "C" fn nera_rt_list_to_integer_2(
+    ctx: *mut ProcessContext,
+    term: u64,
+    base: u64,
+) -> u64 {
+    let Some(base @ 2..=36) = ErlTerm(base).as_small_int() else {
+        return raise_badarg(ctx);
+    };
     let mut bytes = Vec::new();
     let mut cursor = ErlTerm(term);
     while let Some(ptr) = cursor.as_cons_ptr() {
@@ -981,7 +1211,9 @@ pub unsafe extern "C" fn nera_rt_list_to_integer_2(ctx: *mut ProcessContext, ter
         }
         cursor = (*ptr).tail;
     }
-    if !cursor.is_nil() { return raise_badarg(ctx); }
+    if !cursor.is_nil() {
+        return raise_badarg(ctx);
+    }
     match parse_integer_in_base(&bytes, base as u32) {
         Some(integer) => with_ctx_heap(ctx, |heap| crate::bigint::bigint_to_term(heap, integer).0),
         None => raise_badarg(ctx),
@@ -1029,12 +1261,16 @@ pub unsafe extern "C" fn nera_rt_list_to_binary(ctx: *mut ProcessContext, term: 
 /// # Safety
 /// The complete root graph must be live and initialized for the heap borrow.
 unsafe fn measure_iolist(
-    root: ErlTerm, heap: &crate::heap::ProcessHeap, limit: usize,
+    root: ErlTerm,
+    heap: &crate::heap::ProcessHeap,
+    limit: usize,
 ) -> Result<usize, u32> {
     let mut pending = vec![(root, false)];
     let mut total = 0usize;
     while let Some((term, allow_byte)) = pending.pop() {
-        if term.is_nil() { continue; }
+        if term.is_nil() {
+            continue;
+        }
         if let Some(ptr) = term.as_cons_ptr() {
             // No allocation or collection can move these cells while the
             // immutable heap borrow is held.
@@ -1051,7 +1287,9 @@ unsafe fn measure_iolist(
         } else {
             return Err(crate::atom_table::ATOM_BADARG);
         };
-        total = total.checked_add(size).filter(|n| *n <= limit)
+        total = total
+            .checked_add(size)
+            .filter(|n| *n <= limit)
             .ok_or(crate::atom_table::ATOM_SYSTEM_LIMIT)?;
     }
     Ok(total)
@@ -1060,10 +1298,14 @@ unsafe fn measure_iolist(
 /// erlang:iolist_size/1 — byte count of an iolist or binary.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_iolist_size(ctx: *mut ProcessContext, term: u64) -> u64 {
-    let size = unsafe { with_ctx_heap(ctx, |heap| measure_iolist(ErlTerm(term), heap, usize::MAX)) };
+    let size =
+        unsafe { with_ctx_heap(ctx, |heap| measure_iolist(ErlTerm(term), heap, usize::MAX)) };
     match size {
-        Ok(n) => unsafe { with_ctx_heap(ctx, |heap|
-            crate::bigint::bigint_to_term(heap, num_bigint::BigInt::from(n)).0) },
+        Ok(n) => unsafe {
+            with_ctx_heap(ctx, |heap| {
+                crate::bigint::bigint_to_term(heap, num_bigint::BigInt::from(n)).0
+            })
+        },
         Err(reason) => unsafe { raise_error(ctx, ErlTerm::atom(reason).0) },
     }
 }
@@ -1095,7 +1337,10 @@ impl PackedBits {
     /// # Safety
     /// Source covers count initialized bits, readable for this call.
     unsafe fn append(&mut self, source: *const u8, count: usize) -> Result<(), u32> {
-        let end = self.bits.checked_add(count).ok_or(crate::atom_table::ATOM_SYSTEM_LIMIT)?;
+        let end = self
+            .bits
+            .checked_add(count)
+            .ok_or(crate::atom_table::ATOM_SYSTEM_LIMIT)?;
         self.bytes.resize(end.div_ceil(8), 0);
         copy_bits(self.bytes.as_mut_ptr(), self.bits, source, 0, count);
         self.bits = end;
@@ -1117,9 +1362,13 @@ impl PackedBits {
         }
         self.bytes.shrink_to_fit();
         let bits = self.bits;
-        crate::binary::BinarySlice::new_bits(std::sync::Arc::new(BinaryData::new(self.bytes)), 0, bits)
-            .map(|slice| heap.alloc_binary_slice(slice))
-            .ok_or(crate::atom_table::ATOM_SYSTEM_LIMIT)
+        crate::binary::BinarySlice::new_bits(
+            std::sync::Arc::new(BinaryData::new(self.bytes)),
+            0,
+            bits,
+        )
+        .map(|slice| heap.alloc_binary_slice(slice))
+        .ok_or(crate::atom_table::ATOM_SYSTEM_LIMIT)
     }
 }
 
@@ -1184,17 +1433,21 @@ pub unsafe extern "C" fn nera_rt_list_to_bitstring(ctx: *mut ProcessContext, ter
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_bitstring_to_list(ctx: *mut ProcessContext, term: u64) -> u64 {
     let input = ErlTerm(term);
-    let Some(bits) = input.binary_bit_size() else { return raise_badarg(ctx); };
+    let Some(bits) = input.binary_bit_size() else {
+        return raise_badarg(ctx);
+    };
     let (data, _) = binary_data(input).unwrap();
     let bytes = std::slice::from_raw_parts(data, bits.div_ceil(8)).to_vec();
     with_ctx_heap(ctx, |heap| {
-        let mut elements: Vec<_> = bytes[..bits / 8].iter()
-            .map(|byte| ErlTerm::small_int(*byte as i64)).collect();
+        let mut elements: Vec<_> = bytes[..bits / 8]
+            .iter()
+            .map(|byte| ErlTerm::small_int(*byte as i64))
+            .collect();
         let remainder = bits % 8;
         if remainder != 0 {
             let tail = heap.alloc_binary(&[bytes[bits / 8] & (0xff << (8 - remainder))]);
-            *tail.as_boxed_ptr().unwrap().cast_mut() = BoxedHeader::new(
-                crate::term::BoxedSubtype::HeapBinary, remainder as u64).0;
+            *tail.as_boxed_ptr().unwrap().cast_mut() =
+                BoxedHeader::new(crate::term::BoxedSubtype::HeapBinary, remainder as u64).0;
             elements.push(tail);
         }
         heap.alloc_list_from_slice(&elements).0
@@ -1212,7 +1465,10 @@ pub unsafe extern "C" fn nera_rt_binary_to_list(ctx: *mut ProcessContext, term: 
     };
     let bytes = unsafe { std::slice::from_raw_parts(data, bits / 8) };
     with_ctx_heap(ctx, |heap| {
-        let elems: Vec<ErlTerm> = bytes.iter().map(|&b| ErlTerm::small_int(b as i64)).collect();
+        let elems: Vec<ErlTerm> = bytes
+            .iter()
+            .map(|&b| ErlTerm::small_int(b as i64))
+            .collect();
         heap.alloc_list_from_slice(&elems).0
     })
 }
@@ -1239,7 +1495,9 @@ unsafe fn atom_to_binary_with(
         None => return raise_error(ctx, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0),
     };
     match encoding {
-        AtomTextEncoding::Utf8 => with_ctx_heap(ctx, |heap| heap.alloc_binary_auto(name.as_bytes()).0),
+        AtomTextEncoding::Utf8 => {
+            with_ctx_heap(ctx, |heap| heap.alloc_binary_auto(name.as_bytes()).0)
+        }
         AtomTextEncoding::Latin1 => {
             let bytes: Result<Vec<u8>, _> = name.chars().map(|c| u8::try_from(c as u32)).collect();
             match bytes {
@@ -1457,7 +1715,9 @@ pub unsafe extern "C" fn nera_rt_binary_split_3(
     opts_term: u64,
 ) -> u64 {
     let subject = ErlTerm(subject_term);
-    if !unsafe { subject.is_binary() } { return raise_badarg(ctx); }
+    if !unsafe { subject.is_binary() } {
+        return raise_badarg(ctx);
+    }
     let (ptr, len) = unsafe { binary_data(subject).unwrap() };
     let subject_bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
     let Some(patterns) = (unsafe { search_patterns(ErlTerm(pattern_term)) }) else {
@@ -1467,27 +1727,50 @@ pub unsafe extern "C" fn nera_rt_binary_split_3(
     let (mut global, mut trim, mut trim_all) = (false, false, false);
     let mut scope = 0..len;
     let mut cursor = ErlTerm(opts_term);
-    if !cursor.is_nil() && !cursor.is_cons() { return raise_badarg(ctx); }
+    if !cursor.is_nil() && !cursor.is_cons() {
+        return raise_badarg(ctx);
+    }
     while let Some(ptr) = cursor.as_cons_ptr() {
         let option = unsafe { (*ptr).head };
         cursor = unsafe { (*ptr).tail };
-        let name = option.as_atom_id().and_then(|id| global_atom_table().resolve(id));
+        let name = option
+            .as_atom_id()
+            .and_then(|id| global_atom_table().resolve(id));
         match name.as_deref() {
             Some("global") => global = true,
             Some("trim") => trim = true,
             Some("trim_all") => trim_all = true,
             _ => {
-                let Some([key, range]) = (unsafe { pair_elements(option) }) else { return raise_badarg(ctx); };
-                let key = key.as_atom_id().and_then(|id| global_atom_table().resolve(id));
-                if key.as_deref() != Some("scope") { return raise_badarg(ctx); }
-                let Some([start, length]) = (unsafe { pair_elements(range) }) else { return raise_badarg(ctx); };
+                let Some([key, range]) = (unsafe { pair_elements(option) }) else {
+                    return raise_badarg(ctx);
+                };
+                let key = key
+                    .as_atom_id()
+                    .and_then(|id| global_atom_table().resolve(id));
+                if key.as_deref() != Some("scope") {
+                    return raise_badarg(ctx);
+                }
+                let Some([start, length]) = (unsafe { pair_elements(range) }) else {
+                    return raise_badarg(ctx);
+                };
                 let (Some(start), Some(length)) = (start.as_small_int(), length.as_small_int())
-                    else { return raise_badarg(ctx); };
-                let Some(end) = start.checked_add(length) else { return raise_badarg(ctx); };
-                let (low, high) = if length < 0 { (end, start) } else { (start, end) };
-                let (Ok(low), Ok(high)) = (usize::try_from(low), usize::try_from(high))
-                    else { return raise_badarg(ctx); };
-                if high > len { return raise_badarg(ctx); }
+                else {
+                    return raise_badarg(ctx);
+                };
+                let Some(end) = start.checked_add(length) else {
+                    return raise_badarg(ctx);
+                };
+                let (low, high) = if length < 0 {
+                    (end, start)
+                } else {
+                    (start, end)
+                };
+                let (Ok(low), Ok(high)) = (usize::try_from(low), usize::try_from(high)) else {
+                    return raise_badarg(ctx);
+                };
+                if high > len {
+                    return raise_badarg(ctx);
+                }
                 // Validate every scope, even one a later scope replaces.
                 scope = low..high;
             }
@@ -1500,7 +1783,9 @@ pub unsafe extern "C" fn nera_rt_binary_split_3(
     let mut parts: Vec<&[u8]> = Vec::new();
     let mut part_start = 0;
     let mut search_start = scope.start;
-    while let Some((offset, length)) = first_match(&subject_bytes[search_start..scope.end], &patterns) {
+    while let Some((offset, length)) =
+        first_match(&subject_bytes[search_start..scope.end], &patterns)
+    {
         let match_start = search_start + offset;
         parts.push(&subject_bytes[part_start..match_start]);
         part_start = match_start + length;
@@ -1627,9 +1912,13 @@ pub unsafe extern "C" fn nera_rt_binary_at(
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_binary_first(ctx: *mut ProcessContext, subject: u64) -> u64 {
     let subject = ErlTerm(subject);
-    if !subject.is_binary() { return raise_badarg(ctx); }
+    if !subject.is_binary() {
+        return raise_badarg(ctx);
+    }
     let (data, len) = binary_data(subject).unwrap();
-    if len == 0 { return raise_badarg(ctx); }
+    if len == 0 {
+        return raise_badarg(ctx);
+    }
     ErlTerm::small_int(*data as i64).0
 }
 
@@ -1637,28 +1926,39 @@ pub unsafe extern "C" fn nera_rt_binary_first(ctx: *mut ProcessContext, subject:
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_binary_last(ctx: *mut ProcessContext, subject: u64) -> u64 {
     let subject = ErlTerm(subject);
-    if !subject.is_binary() { return raise_badarg(ctx); }
+    if !subject.is_binary() {
+        return raise_badarg(ctx);
+    }
     let (data, len) = binary_data(subject).unwrap();
-    if len == 0 { return raise_badarg(ctx); }
+    if len == 0 {
+        return raise_badarg(ctx);
+    }
     ErlTerm::small_int(*data.add(len - 1) as i64).0
 }
 
 /// binary:longest_common_prefix/1 — byte count shared by every binary in a list.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_binary_longest_common_prefix(
-    ctx: *mut ProcessContext, subjects: u64,
+    ctx: *mut ProcessContext,
+    subjects: u64,
 ) -> u64 {
     let mut cursor = ErlTerm(subjects);
     let mut first: Option<&[u8]> = None;
     let mut common = 0;
     while let Some(cons) = cursor.as_cons_ptr() {
         let subject = unsafe { (*cons).head };
-        if !subject.is_binary() { return raise_badarg(ctx); }
+        if !subject.is_binary() {
+            return raise_badarg(ctx);
+        }
         let (ptr, len) = unsafe { binary_data(subject).unwrap() };
         // No allocation, suspension or moving GC while these slices are borrowed.
         let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
         if let Some(prefix) = first {
-            common = prefix[..common].iter().zip(bytes).take_while(|(a, b)| a == b).count();
+            common = prefix[..common]
+                .iter()
+                .zip(bytes)
+                .take_while(|(a, b)| a == b)
+                .count();
         } else {
             first = Some(bytes);
             common = len;
@@ -1666,7 +1966,9 @@ pub unsafe extern "C" fn nera_rt_binary_longest_common_prefix(
         // Validate the whole list even after the common prefix becomes empty.
         cursor = unsafe { (*cons).tail };
     }
-    if !cursor.is_nil() || first.is_none() { return raise_badarg(ctx); }
+    if !cursor.is_nil() || first.is_none() {
+        return raise_badarg(ctx);
+    }
     unsafe { integer_term(ctx, common as i64) }
 }
 
@@ -1674,7 +1976,9 @@ pub unsafe extern "C" fn nera_rt_binary_longest_common_prefix(
 /// Supports a binary or a nonempty proper list of nonempty binaries.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_binary_match(
-    ctx: *mut ProcessContext, subject: u64, pattern: u64,
+    ctx: *mut ProcessContext,
+    subject: u64,
+    pattern: u64,
 ) -> u64 {
     binary_match_in_scope(ctx, subject, pattern, None)
 }
@@ -1685,19 +1989,31 @@ pub unsafe extern "C" fn nera_rt_binary_match(
 /// options and a scope outside the subject raise badarg.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_binary_match_3(
-    ctx: *mut ProcessContext, subject: u64, pattern: u64, options: u64,
+    ctx: *mut ProcessContext,
+    subject: u64,
+    pattern: u64,
+    options: u64,
 ) -> u64 {
     let mut scope = None;
     let mut cursor = ErlTerm(options);
-    if !cursor.is_nil() && !cursor.is_cons() { return raise_badarg(ctx); }
+    if !cursor.is_nil() && !cursor.is_cons() {
+        return raise_badarg(ctx);
+    }
     while let Some(ptr) = cursor.as_cons_ptr() {
         let option = (*ptr).head;
         cursor = (*ptr).tail;
-        let Some([key, range]) = pair_elements(option) else { return raise_badarg(ctx); };
-        if key.as_atom_id() != global_atom_table().lookup_by_name("scope") { return raise_badarg(ctx); }
-        let Some([start, length]) = pair_elements(range) else { return raise_badarg(ctx); };
-        let (Some(start), Some(length)) = (start.as_small_int(), length.as_small_int())
-            else { return raise_badarg(ctx); };
+        let Some([key, range]) = pair_elements(option) else {
+            return raise_badarg(ctx);
+        };
+        if key.as_atom_id() != global_atom_table().lookup_by_name("scope") {
+            return raise_badarg(ctx);
+        }
+        let Some([start, length]) = pair_elements(range) else {
+            return raise_badarg(ctx);
+        };
+        let (Some(start), Some(length)) = (start.as_small_int(), length.as_small_int()) else {
+            return raise_badarg(ctx);
+        };
         scope = Some((start, length));
     }
     // BEAM ignores whatever follows the last cell of an improper option list.
@@ -1708,22 +2024,33 @@ pub unsafe extern "C" fn nera_rt_binary_match_3(
 unsafe fn pair_elements(term: ErlTerm) -> Option<[ErlTerm; 2]> {
     let ptr = term.as_boxed_ptr()?;
     let header = BoxedHeader(*ptr);
-    if header.subtype() != BOXED_TUPLE || header.arity() != 2 { return None; }
+    if header.subtype() != BOXED_TUPLE || header.arity() != 2 {
+        return None;
+    }
     Some([ErlTerm(*ptr.add(1)), ErlTerm(*ptr.add(2))])
 }
 
 unsafe fn binary_match_in_scope(
-    ctx: *mut ProcessContext, subject: u64, pattern: u64, scope: Option<(i64, i64)>,
+    ctx: *mut ProcessContext,
+    subject: u64,
+    pattern: u64,
+    scope: Option<(i64, i64)>,
 ) -> u64 {
     let subject = ErlTerm(subject);
-    if !subject.is_binary() { return raise_badarg(ctx); }
+    if !subject.is_binary() {
+        return raise_badarg(ctx);
+    }
     let (data, len) = binary_data(subject).unwrap();
     let whole = std::slice::from_raw_parts(data, len);
     let (base, bytes) = match scope {
         None => (0, whole),
         Some((start, length)) => {
             let end = start + length;
-            let (low, high) = if length < 0 { (end, start) } else { (start, end) };
+            let (low, high) = if length < 0 {
+                (end, start)
+            } else {
+                (start, end)
+            };
             if start < 0 || start as usize > len || low < 0 || high as usize > len {
                 return raise_badarg(ctx);
             }
@@ -1732,11 +2059,17 @@ unsafe fn binary_match_in_scope(
     };
     // Validate every pattern, even after a match or for an empty subject.
     // No Erlang heap allocation occurs while any binary pointer is borrowed.
-    let Some(patterns) = search_patterns(ErlTerm(pattern)) else { return raise_badarg(ctx) };
+    let Some(patterns) = search_patterns(ErlTerm(pattern)) else {
+        return raise_badarg(ctx);
+    };
     match first_match(bytes, &patterns) {
-        Some((offset, size)) => with_ctx_heap(ctx, |heap| heap.alloc_tuple(&[
-            ErlTerm::small_int((base + offset) as i64), ErlTerm::small_int(size as i64),
-        ]).0),
+        Some((offset, size)) => with_ctx_heap(ctx, |heap| {
+            heap.alloc_tuple(&[
+                ErlTerm::small_int((base + offset) as i64),
+                ErlTerm::small_int(size as i64),
+            ])
+            .0
+        }),
         None => ErlTerm::atom(global_atom_table().intern("nomatch")).0,
     }
 }
@@ -1763,7 +2096,9 @@ pub unsafe extern "C" fn nera_rt_binary_copy_1(ctx: *mut ProcessContext, subject
 #[inline]
 fn unicode_scalar(term: ErlTerm) -> Option<char> {
     let value = term.as_small_int()?;
-    if !(0..=char::MAX as i64).contains(&value) { return None; }
+    if !(0..=char::MAX as i64).contains(&value) {
+        return None;
+    }
     // Narrow only after validating the complete integer range.
     char::from_u32(value as u32)
 }
@@ -1781,10 +2116,17 @@ fn nonnegative_offset(term: u64) -> Option<usize> {
 #[inline(always)]
 unsafe fn write_binary_bytes(ctx: *mut ProcessContext, bin: u64, offset: u64, bytes: &[u8]) -> u64 {
     let term = ErlTerm(bin);
-    let Some(offset) = nonnegative_offset(offset) else { return raise_badarg(ctx); };
-    let Some((data, total)) = binary_data_bits(term) else { return raise_badarg(ctx); };
+    let Some(offset) = nonnegative_offset(offset) else {
+        return raise_badarg(ctx);
+    };
+    let Some((data, total)) = binary_data_bits(term) else {
+        return raise_badarg(ctx);
+    };
     // Reject against logical bits, not the rounded backing byte length.
-    if total.checked_sub(offset).is_none_or(|remaining| bytes.len() > remaining / 8) {
+    if total
+        .checked_sub(offset)
+        .is_none_or(|remaining| bytes.len() > remaining / 8)
+    {
         return raise_badarg(ctx);
     }
     let length = total.div_ceil(8);
@@ -1793,7 +2135,9 @@ unsafe fn write_binary_bytes(ctx: *mut ProcessContext, bin: u64, offset: u64, by
         let destination = std::slice::from_raw_parts_mut(data.cast_mut(), length);
         BitWriter::new(destination, total, offset).and_then(|mut writer| writer.write(bytes))
     };
-    if written.is_none() { return raise_badarg(ctx); }
+    if written.is_none() {
+        return raise_badarg(ctx);
+    }
     ErlTerm::small_int((bytes.len() * 8) as i64).0
 }
 
@@ -1802,11 +2146,21 @@ unsafe fn write_binary_bytes(ctx: *mut ProcessContext, bin: u64, offset: u64, by
 /// Requires write_binary_bytes's context and exclusive binary-access contract.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_binary_put_utf8(
-    ctx: *mut ProcessContext, bin: u64, bit_offset_term: u64, codepoint_term: u64,
+    ctx: *mut ProcessContext,
+    bin: u64,
+    bit_offset_term: u64,
+    codepoint_term: u64,
 ) -> u64 {
-    let Some(cp) = unicode_scalar(ErlTerm(codepoint_term)) else { return raise_badarg(ctx); };
+    let Some(cp) = unicode_scalar(ErlTerm(codepoint_term)) else {
+        return raise_badarg(ctx);
+    };
     let mut buffer = [0; 4];
-    write_binary_bytes(ctx, bin, bit_offset_term, cp.encode_utf8(&mut buffer).as_bytes())
+    write_binary_bytes(
+        ctx,
+        bin,
+        bit_offset_term,
+        cp.encode_utf8(&mut buffer).as_bytes(),
+    )
 }
 
 /// UTF-16/32 flags bits 8..16 select big (0), little (1) or native (2)
@@ -1821,20 +2175,43 @@ fn utf_little_endian(flags: u64) -> bool {
 /// Requires write_binary_bytes's context and exclusive binary-access contract.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_binary_put_utf16(
-    ctx: *mut ProcessContext, bin: u64, bit_offset_term: u64, codepoint_term: u64, flags: u64,
+    ctx: *mut ProcessContext,
+    bin: u64,
+    bit_offset_term: u64,
+    codepoint_term: u64,
+    flags: u64,
 ) -> u64 {
-    let Some(cp) = unicode_scalar(ErlTerm(codepoint_term)) else { return raise_badarg(ctx); };
+    let Some(cp) = unicode_scalar(ErlTerm(codepoint_term)) else {
+        return raise_badarg(ctx);
+    };
     let little = utf_little_endian(flags);
     if cp.len_utf16() == 1 {
         let unit = cp as u16;
-        let bytes = if little { unit.to_le_bytes() } else { unit.to_be_bytes() };
+        let bytes = if little {
+            unit.to_le_bytes()
+        } else {
+            unit.to_be_bytes()
+        };
         write_binary_bytes(ctx, bin, bit_offset_term, &bytes)
     } else {
         let mut units = [0; 2];
         cp.encode_utf16(&mut units);
-        let high = if little { units[0].to_le_bytes() } else { units[0].to_be_bytes() };
-        let low = if little { units[1].to_le_bytes() } else { units[1].to_be_bytes() };
-        write_binary_bytes(ctx, bin, bit_offset_term, &[high[0], high[1], low[0], low[1]])
+        let high = if little {
+            units[0].to_le_bytes()
+        } else {
+            units[0].to_be_bytes()
+        };
+        let low = if little {
+            units[1].to_le_bytes()
+        } else {
+            units[1].to_be_bytes()
+        };
+        write_binary_bytes(
+            ctx,
+            bin,
+            bit_offset_term,
+            &[high[0], high[1], low[0], low[1]],
+        )
     }
 }
 
@@ -1843,10 +2220,20 @@ pub unsafe extern "C" fn nera_rt_binary_put_utf16(
 /// Requires write_binary_bytes's context and exclusive binary-access contract.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_binary_put_utf32(
-    ctx: *mut ProcessContext, bin: u64, bit_offset_term: u64, codepoint_term: u64, flags: u64,
+    ctx: *mut ProcessContext,
+    bin: u64,
+    bit_offset_term: u64,
+    codepoint_term: u64,
+    flags: u64,
 ) -> u64 {
-    let Some(cp) = unicode_scalar(ErlTerm(codepoint_term)) else { return raise_badarg(ctx); };
-    let bytes = if utf_little_endian(flags) { (cp as u32).to_le_bytes() } else { (cp as u32).to_be_bytes() };
+    let Some(cp) = unicode_scalar(ErlTerm(codepoint_term)) else {
+        return raise_badarg(ctx);
+    };
+    let bytes = if utf_little_endian(flags) {
+        (cp as u32).to_le_bytes()
+    } else {
+        (cp as u32).to_be_bytes()
+    };
     write_binary_bytes(ctx, bin, bit_offset_term, &bytes)
 }
 
@@ -1858,18 +2245,28 @@ pub unsafe extern "C" fn nera_rt_binary_put_utf32(
 /// `ctx` is live, exclusive and disjoint from the bytes, and writable on success.
 #[inline(always)]
 unsafe fn get_utf(
-    ctx: *mut ProcessContext, base: u64, offset: u64, total: u64,
+    ctx: *mut ProcessContext,
+    base: u64,
+    offset: u64,
+    total: u64,
     decode: impl for<'a> FnOnce(BitReader<'a>) -> Option<(char, usize)>,
 ) -> u64 {
     let failure = ErlTerm::small_int(0).0;
-    let (Some(offset), Some(total)) = (nonnegative_offset(offset), nonnegative_offset(total)) else {
+    let (Some(offset), Some(total)) = (nonnegative_offset(offset), nonnegative_offset(total))
+    else {
         return failure;
     };
-    let Some(remaining) = total.checked_sub(offset) else { return failure; };
-    if base == 0 || remaining < 8 { return failure; }
+    let Some(remaining) = total.checked_sub(offset) else {
+        return failure;
+    };
+    if base == 0 || remaining < 8 {
+        return failure;
+    }
     let shift = (offset % 8) as u32;
     let length = remaining / 8 + usize::from(shift != 0);
-    if length > isize::MAX as usize { return failure; }
+    if length > isize::MAX as usize {
+        return failure;
+    }
     let result = {
         // SAFETY: offset <= total and this window contains only complete
         // logical bytes plus a carry byte. Both fit the caller's allocation.
@@ -1878,7 +2275,9 @@ unsafe fn get_utf(
         let bytes = std::slice::from_raw_parts(start, length);
         BitReader::new(bytes, shift).and_then(decode)
     };
-    let Some((cp, bits)) = result else { return failure; };
+    let Some((cp, bits)) = result else {
+        return failure;
+    };
     (*ctx).result = ErlTerm::small_int(cp as i64).0;
     ErlTerm::small_int(bits as i64).0
 }
@@ -1889,36 +2288,66 @@ fn decode_utf8(reader: BitReader<'_>) -> Option<(char, usize)> {
         0..=0x7F => return Some((first as char, 8)),
         0xC2..=0xDF => {
             let [_, b] = reader.read::<2>()?;
-            if b & 0xC0 != 0x80 { return None; }
+            if b & 0xC0 != 0x80 {
+                return None;
+            }
             (((first & 0x1F) as u32) << 6 | (b & 0x3F) as u32, 0x80, 16)
         }
         0xE0..=0xEF => {
             let [_, b, c] = reader.read::<3>()?;
-            if b & 0xC0 != 0x80 || c & 0xC0 != 0x80 { return None; }
-            (((first & 0xF) as u32) << 12 | ((b & 0x3F) as u32) << 6 | (c & 0x3F) as u32, 0x800, 24)
+            if b & 0xC0 != 0x80 || c & 0xC0 != 0x80 {
+                return None;
+            }
+            (
+                ((first & 0xF) as u32) << 12 | ((b & 0x3F) as u32) << 6 | (c & 0x3F) as u32,
+                0x800,
+                24,
+            )
         }
         0xF0..=0xF4 => {
             let [_, b, c, d] = reader.read::<4>()?;
-            if b & 0xC0 != 0x80 || c & 0xC0 != 0x80 || d & 0xC0 != 0x80 { return None; }
-            (((first & 7) as u32) << 18 | ((b & 0x3F) as u32) << 12
-                | ((c & 0x3F) as u32) << 6 | (d & 0x3F) as u32, 0x10000, 32)
+            if b & 0xC0 != 0x80 || c & 0xC0 != 0x80 || d & 0xC0 != 0x80 {
+                return None;
+            }
+            (
+                ((first & 7) as u32) << 18
+                    | ((b & 0x3F) as u32) << 12
+                    | ((c & 0x3F) as u32) << 6
+                    | (d & 0x3F) as u32,
+                0x10000,
+                32,
+            )
         }
         _ => return None,
     };
-    if cp < min { return None; }
+    if cp < min {
+        return None;
+    }
     Some((char::from_u32(cp)?, bits))
 }
 
 fn decode_utf16(reader: BitReader<'_>, little: bool) -> Option<(char, usize)> {
     let pair = reader.read::<2>()?;
-    let first = if little { u16::from_le_bytes(pair) } else { u16::from_be_bytes(pair) };
+    let first = if little {
+        u16::from_le_bytes(pair)
+    } else {
+        u16::from_be_bytes(pair)
+    };
     let cp = if (0xD800..=0xDBFF).contains(&first) {
         let [_, _, a, b] = reader.read::<4>()?;
-        let second = if little { u16::from_le_bytes([a, b]) } else { u16::from_be_bytes([a, b]) };
-        if !(0xDC00..=0xDFFF).contains(&second) { return None; }
+        let second = if little {
+            u16::from_le_bytes([a, b])
+        } else {
+            u16::from_be_bytes([a, b])
+        };
+        if !(0xDC00..=0xDFFF).contains(&second) {
+            return None;
+        }
         let cp = 0x10000 + (((first as u32 - 0xD800) << 10) | (second as u32 - 0xDC00));
         return Some((char::from_u32(cp)?, 32));
-    } else { first as u32 };
+    } else {
+        first as u32
+    };
     Some((char::from_u32(cp)?, 16))
 }
 
@@ -1927,7 +2356,10 @@ fn decode_utf16(reader: BitReader<'_>, little: bool) -> Option<(char, usize)> {
 /// Requires get_utf's backing-storage and context contract.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_bs_get_utf8(
-    ctx: *mut ProcessContext, base_ptr: u64, bit_offset_term: u64, total_bits_term: u64,
+    ctx: *mut ProcessContext,
+    base_ptr: u64,
+    bit_offset_term: u64,
+    total_bits_term: u64,
 ) -> u64 {
     get_utf(ctx, base_ptr, bit_offset_term, total_bits_term, decode_utf8)
 }
@@ -1937,10 +2369,15 @@ pub unsafe extern "C" fn nera_rt_bs_get_utf8(
 /// Requires get_utf's backing-storage and context contract.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_bs_get_utf16(
-    ctx: *mut ProcessContext, base_ptr: u64, bit_offset_term: u64, total_bits_term: u64, flags: u64,
+    ctx: *mut ProcessContext,
+    base_ptr: u64,
+    bit_offset_term: u64,
+    total_bits_term: u64,
+    flags: u64,
 ) -> u64 {
-    get_utf(ctx, base_ptr, bit_offset_term, total_bits_term,
-        |reader| decode_utf16(reader, utf_little_endian(flags)))
+    get_utf(ctx, base_ptr, bit_offset_term, total_bits_term, |reader| {
+        decode_utf16(reader, utf_little_endian(flags))
+    })
 }
 
 /// Decode UTF-32 at a bit offset. Zero means match failure; success sets ctx.result.
@@ -1948,11 +2385,19 @@ pub unsafe extern "C" fn nera_rt_bs_get_utf16(
 /// Requires get_utf's backing-storage and context contract.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_bs_get_utf32(
-    ctx: *mut ProcessContext, base_ptr: u64, bit_offset_term: u64, total_bits_term: u64, flags: u64,
+    ctx: *mut ProcessContext,
+    base_ptr: u64,
+    bit_offset_term: u64,
+    total_bits_term: u64,
+    flags: u64,
 ) -> u64 {
     get_utf(ctx, base_ptr, bit_offset_term, total_bits_term, |reader| {
         let bytes = reader.read::<4>()?;
-        let cp = if utf_little_endian(flags) { u32::from_le_bytes(bytes) } else { u32::from_be_bytes(bytes) };
+        let cp = if utf_little_endian(flags) {
+            u32::from_le_bytes(bytes)
+        } else {
+            u32::from_be_bytes(bytes)
+        };
         Some((char::from_u32(cp)?, 32))
     })
 }
@@ -1982,7 +2427,6 @@ pub unsafe extern "C" fn nera_rt_binary_resize(
     }
 }
 
-
 #[cfg(test)]
 mod integer_domain_tests {
     use super::*;
@@ -1993,14 +2437,20 @@ mod integer_domain_tests {
             for bit in 0..8 {
                 let dest = offset + i * 8 + bit;
                 let mask = 1 << (7 - dest % 8);
-                bytes[dest / 8] = (bytes[dest / 8] & !mask)
-                    | (((byte >> (7 - bit)) & 1) << (7 - dest % 8));
+                bytes[dest / 8] =
+                    (bytes[dest / 8] & !mask) | (((byte >> (7 - bit)) & 1) << (7 - dest % 8));
             }
         }
     }
 
-    unsafe fn put_unicode(ctx: *mut ProcessContext, bin: ErlTerm, offset: ErlTerm,
-                          cp: ErlTerm, kind: usize, endian: u64) -> u64 {
+    unsafe fn put_unicode(
+        ctx: *mut ProcessContext,
+        bin: ErlTerm,
+        offset: ErlTerm,
+        cp: ErlTerm,
+        kind: usize,
+        endian: u64,
+    ) -> u64 {
         match kind {
             8 => nera_rt_binary_put_utf8(ctx, bin.0, offset.0, cp.0),
             16 => nera_rt_binary_put_utf16(ctx, bin.0, offset.0, cp.0, endian << 8),
@@ -2008,8 +2458,14 @@ mod integer_domain_tests {
         }
     }
 
-    unsafe fn get_unicode(ctx: *mut ProcessContext, data: *const u8, offset: ErlTerm,
-                          total: ErlTerm, kind: usize, endian: u64) -> u64 {
+    unsafe fn get_unicode(
+        ctx: *mut ProcessContext,
+        data: *const u8,
+        offset: ErlTerm,
+        total: ErlTerm,
+        kind: usize,
+        endian: u64,
+    ) -> u64 {
         match kind {
             8 => nera_rt_bs_get_utf8(ctx, data as u64, offset.0, total.0),
             16 => nera_rt_bs_get_utf16(ctx, data as u64, offset.0, total.0, endian << 8),
@@ -2026,11 +2482,19 @@ mod integer_domain_tests {
         let big = crate::bigint::bigint_to_term(&mut heap, (1_u128 << 80).into());
         for kind in [8, 16, 32] {
             for value in [-1, 0xD800, 0xDFFF, 0x110000, 0x1_0000_0041, SMALL_INT_MAX]
-                .map(ErlTerm::small_int).into_iter().chain([float, big, ErlTerm::nil()]) {
+                .map(ErlTerm::small_int)
+                .into_iter()
+                .chain([float, big, ErlTerm::nil()])
+            {
                 ctx.result = ErlTerm::nil().0;
-                unsafe { put_unicode(&mut ctx, bin, ErlTerm::small_int(0), value, kind, 0); }
-                assert_eq!(ctx.result, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0,
-                           "kind={kind}, value={value:?}");
+                unsafe {
+                    put_unicode(&mut ctx, bin, ErlTerm::small_int(0), value, kind, 0);
+                }
+                assert_eq!(
+                    ctx.result,
+                    ErlTerm::atom(crate::atom_table::ATOM_BADARG).0,
+                    "kind={kind}, value={value:?}"
+                );
                 assert_eq!(unsafe { bin.binary_bytes_any().unwrap() }, &[0xA5; 8]);
             }
         }
@@ -2040,17 +2504,41 @@ mod integer_domain_tests {
     fn unicode_bit_windows_preserve_neighbors_and_decode_at_every_offset() {
         let mut heap = crate::heap::ProcessHeap::new();
         let mut ctx = ProcessContext::new(crate::process::ProcessId::new(1));
-        for cp in ['\0', 'A', '\u{7FF}', '\u{800}', '\u{D7FF}', '\u{E000}', '\u{FFFF}', '\u{10000}', '\u{10FFFF}'] {
+        for cp in [
+            '\0',
+            'A',
+            '\u{7FF}',
+            '\u{800}',
+            '\u{D7FF}',
+            '\u{E000}',
+            '\u{FFFF}',
+            '\u{10000}',
+            '\u{10FFFF}',
+        ] {
             for kind in [8, 16, 32] {
                 // NERA-104: native (2) is the target's byte order, as on BEAM.
                 for endian in 0..=2 {
                     let little = endian == 1 || (endian == 2 && cfg!(target_endian = "little"));
                     let encoded = match kind {
                         8 => cp.encode_utf8(&mut [0; 4]).as_bytes().to_vec(),
-                        16 => cp.encode_utf16(&mut [0; 2]).iter().flat_map(|n|
-                            if little { n.to_le_bytes() } else { n.to_be_bytes() }).collect(),
-                        _ => if little { (cp as u32).to_le_bytes().to_vec() }
-                             else { (cp as u32).to_be_bytes().to_vec() },
+                        16 => cp
+                            .encode_utf16(&mut [0; 2])
+                            .iter()
+                            .flat_map(|n| {
+                                if little {
+                                    n.to_le_bytes()
+                                } else {
+                                    n.to_be_bytes()
+                                }
+                            })
+                            .collect(),
+                        _ => {
+                            if little {
+                                (cp as u32).to_le_bytes().to_vec()
+                            } else {
+                                (cp as u32).to_be_bytes().to_vec()
+                            }
+                        }
                     };
                     for offset in 0..8 {
                         let mut expected = [0xA5; 8];
@@ -2060,19 +2548,42 @@ mod integer_domain_tests {
                         let bits = (encoded.len() * 8) as i64;
                         // SAFETY: heap and oracle storage stay live, exclusive and unmoved.
                         unsafe {
-                            let written = put_unicode(&mut ctx, bin, off,
-                                ErlTerm::small_int(cp as i64), kind, endian);
+                            let written = put_unicode(
+                                &mut ctx,
+                                bin,
+                                off,
+                                ErlTerm::small_int(cp as i64),
+                                kind,
+                                endian,
+                            );
                             assert_eq!(written, ErlTerm::small_int(bits).0);
-                            assert_eq!(bin.binary_bytes_any().unwrap(), &expected,
-                                       "kind={kind}, endian={endian}, offset={offset}, cp={cp:?}");
-                            let result = get_unicode(&mut ctx, expected.as_ptr(), off,
-                                ErlTerm::small_int(offset as i64 + bits), kind, endian);
+                            assert_eq!(
+                                bin.binary_bytes_any().unwrap(),
+                                &expected,
+                                "kind={kind}, endian={endian}, offset={offset}, cp={cp:?}"
+                            );
+                            let result = get_unicode(
+                                &mut ctx,
+                                expected.as_ptr(),
+                                off,
+                                ErlTerm::small_int(offset as i64 + bits),
+                                kind,
+                                endian,
+                            );
                             assert_eq!(result, written);
                             assert_eq!(ctx.result, ErlTerm::small_int(cp as i64).0);
                             for available in 0..bits {
-                                assert_eq!(get_unicode(&mut ctx, expected.as_ptr(), off,
-                                    ErlTerm::small_int(offset as i64 + available), kind, endian),
-                                    ErlTerm::small_int(0).0);
+                                assert_eq!(
+                                    get_unicode(
+                                        &mut ctx,
+                                        expected.as_ptr(),
+                                        off,
+                                        ErlTerm::small_int(offset as i64 + available),
+                                        kind,
+                                        endian
+                                    ),
+                                    ErlTerm::small_int(0).0
+                                );
                             }
                         }
                     }
@@ -2087,15 +2598,29 @@ mod integer_domain_tests {
         let mut ctx = ProcessContext::new(crate::process::ProcessId::new(1));
         let bin = heap.alloc_binary(&[0xA5; 4]);
         for kind in [8, 16, 32] {
-            for offset in [ErlTerm::small_int(-1), ErlTerm::small_int(SMALL_INT_MAX),
-                           ErlTerm::nil(), ErlTerm::small_int(33), ErlTerm::small_int(32)] {
+            for offset in [
+                ErlTerm::small_int(-1),
+                ErlTerm::small_int(SMALL_INT_MAX),
+                ErlTerm::nil(),
+                ErlTerm::small_int(33),
+                ErlTerm::small_int(32),
+            ] {
                 unsafe {
                     ctx.result = ErlTerm::nil().0;
                     put_unicode(&mut ctx, bin, offset, ErlTerm::small_int(65), kind, 0);
                     assert_eq!(ctx.result, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0);
                     assert_eq!(bin.binary_bytes_any().unwrap(), &[0xA5; 4]);
-                    assert_eq!(get_unicode(&mut ctx, [0u8; 4].as_ptr(), offset,
-                        ErlTerm::small_int(32), kind, 0), ErlTerm::small_int(0).0);
+                    assert_eq!(
+                        get_unicode(
+                            &mut ctx,
+                            [0u8; 4].as_ptr(),
+                            offset,
+                            ErlTerm::small_int(32),
+                            kind,
+                            0
+                        ),
+                        ErlTerm::small_int(0).0
+                    );
                 }
             }
         }
@@ -2103,8 +2628,12 @@ mod integer_domain_tests {
         unsafe {
             let bin = ErlTerm(nera_rt_alloc_binary(&mut ctx, ErlTerm::small_int(7).0));
             // null heap pointer uses the live thread-local heap; no collection occurs.
-            nera_rt_binary_put_utf8(&mut ctx, bin.0, ErlTerm::small_int(0).0,
-                                    ErlTerm::small_int(65).0);
+            nera_rt_binary_put_utf8(
+                &mut ctx,
+                bin.0,
+                ErlTerm::small_int(0).0,
+                ErlTerm::small_int(65).0,
+            );
             assert_eq!(ctx.result, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0);
             assert_eq!(bin.binary_bytes_any().unwrap(), &[0]);
         }
@@ -2114,12 +2643,20 @@ mod integer_domain_tests {
     fn unicode_decoders_reject_malformed_encodings_without_publishing_a_result() {
         let mut ctx = ProcessContext::new(crate::process::ProcessId::new(1));
         let cases: &[(usize, &[u8])] = &[
-            (8, &[0x80]), (8, &[0xC0, 0x80]), (8, &[0xC2, 0]),
-            (8, &[0xE0, 0x80, 0x80]), (8, &[0xED, 0xA0, 0x80]),
-            (8, &[0xF0, 0x80, 0x80, 0x80]), (8, &[0xF4, 0x90, 0x80, 0x80]),
-            (8, &[0xF5, 0x80, 0x80, 0x80]), (8, &[0xFF]),
-            (16, &[0xD8, 0]), (16, &[0xDC, 0]), (16, &[0xD8, 0, 0, 65]),
-            (32, &[0, 0, 0xD8, 0]), (32, &[0, 0x11, 0, 0]),
+            (8, &[0x80]),
+            (8, &[0xC0, 0x80]),
+            (8, &[0xC2, 0]),
+            (8, &[0xE0, 0x80, 0x80]),
+            (8, &[0xED, 0xA0, 0x80]),
+            (8, &[0xF0, 0x80, 0x80, 0x80]),
+            (8, &[0xF4, 0x90, 0x80, 0x80]),
+            (8, &[0xF5, 0x80, 0x80, 0x80]),
+            (8, &[0xFF]),
+            (16, &[0xD8, 0]),
+            (16, &[0xDC, 0]),
+            (16, &[0xD8, 0, 0, 65]),
+            (32, &[0, 0, 0xD8, 0]),
+            (32, &[0, 0x11, 0, 0]),
         ];
         for &(kind, bytes) in cases {
             for offset in 0..8 {
@@ -2129,10 +2666,17 @@ mod integer_domain_tests {
                 // SAFETY: this stack allocation contains every declared bit,
                 // remains immutable and live, and is disjoint from the context.
                 unsafe {
-                    assert_eq!(get_unicode(&mut ctx, data.as_ptr(),
-                        ErlTerm::small_int(offset as i64),
-                        ErlTerm::small_int((offset + bytes.len() * 8) as i64), kind, 0),
-                        ErlTerm::small_int(0).0);
+                    assert_eq!(
+                        get_unicode(
+                            &mut ctx,
+                            data.as_ptr(),
+                            ErlTerm::small_int(offset as i64),
+                            ErlTerm::small_int((offset + bytes.len() * 8) as i64),
+                            kind,
+                            0
+                        ),
+                        ErlTerm::small_int(0).0
+                    );
                 }
                 assert_eq!(ctx.result, ErlTerm::nil().0);
             }
@@ -2148,21 +2692,44 @@ mod integer_domain_tests {
         let one = heap.alloc_float(1.0);
         let before = heap.bytes_allocated();
         unsafe {
-            for value in [ErlTerm::nil(), ErlTerm::atom(crate::atom_table::ATOM_BADARG)] {
+            for value in [
+                ErlTerm::nil(),
+                ErlTerm::atom(crate::atom_table::ATOM_BADARG),
+            ] {
                 ctx.result = ErlTerm::nil().0;
-                nera_rt_binary_put_float(&mut ctx, bin.0, ErlTerm::small_int(0).0,
-                    value.0, ErlTerm::small_int(64).0, 0);
+                nera_rt_binary_put_float(
+                    &mut ctx,
+                    bin.0,
+                    ErlTerm::small_int(0).0,
+                    value.0,
+                    ErlTerm::small_int(64).0,
+                    0,
+                );
                 assert_eq!(ctx.result, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0);
                 assert_eq!(bin.binary_bytes_any().unwrap(), &[0xA5; 16]);
             }
             for bits in [-1, 0, 8, 24, 48, 65, SMALL_INT_MAX] {
                 ctx.result = ErlTerm::nil().0;
-                nera_rt_binary_put_float(&mut ctx, bin.0, ErlTerm::small_int(0).0,
-                    one.0, ErlTerm::small_int(bits).0, 0);
+                nera_rt_binary_put_float(
+                    &mut ctx,
+                    bin.0,
+                    ErlTerm::small_int(0).0,
+                    one.0,
+                    ErlTerm::small_int(bits).0,
+                    0,
+                );
                 assert_eq!(ctx.result, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0);
                 assert_eq!(bin.binary_bytes_any().unwrap(), &[0xA5; 16]);
-                assert_eq!(nera_rt_binary_get_float(&mut ctx, bin.0,
-                    ErlTerm::small_int(0).0, ErlTerm::small_int(bits).0, 0), ErlTerm::nil().0);
+                assert_eq!(
+                    nera_rt_binary_get_float(
+                        &mut ctx,
+                        bin.0,
+                        ErlTerm::small_int(0).0,
+                        ErlTerm::small_int(bits).0,
+                        0
+                    ),
+                    ErlTerm::nil().0
+                );
             }
         }
         assert_eq!(heap.bytes_allocated(), before);
@@ -2181,29 +2748,58 @@ mod integer_domain_tests {
                         16 => {
                             let raw: u16 = match value {
                                 v if v.to_bits() == (-0.0_f64).to_bits() => 0x8000,
-                                0.0 => 0, 1.0 => 0x3C00, -2.5 => 0xC100,
+                                0.0 => 0,
+                                1.0 => 0x3C00,
+                                -2.5 => 0xC100,
                                 _ => 0x7BFF,
                             };
-                            if little { raw.to_le_bytes().to_vec() } else { raw.to_be_bytes().to_vec() }
+                            if little {
+                                raw.to_le_bytes().to_vec()
+                            } else {
+                                raw.to_be_bytes().to_vec()
+                            }
                         }
-                        32 => if little { (value as f32).to_le_bytes().to_vec() }
-                              else { (value as f32).to_be_bytes().to_vec() },
-                        _ => if little { value.to_le_bytes().to_vec() } else { value.to_be_bytes().to_vec() },
+                        32 => {
+                            if little {
+                                (value as f32).to_le_bytes().to_vec()
+                            } else {
+                                (value as f32).to_be_bytes().to_vec()
+                            }
+                        }
+                        _ => {
+                            if little {
+                                value.to_le_bytes().to_vec()
+                            } else {
+                                value.to_be_bytes().to_vec()
+                            }
+                        }
                     };
                     for offset in 0..8 {
                         let mut expected = [0xA5; 16];
                         splice_bits(&mut expected, offset, &bytes);
                         let bin = heap.alloc_binary(&[0xA5; 16]);
                         unsafe {
-                            nera_rt_binary_put_float(&mut ctx, bin.0,
-                                ErlTerm::small_int(offset as i64).0, term.0,
-                                ErlTerm::small_int(bits).0, (little as u64) << 8);
-                            assert_eq!(bin.binary_bytes_any().unwrap(), &expected,
-                                "bits={bits}, offset={offset}, value={value}");
+                            nera_rt_binary_put_float(
+                                &mut ctx,
+                                bin.0,
+                                ErlTerm::small_int(offset as i64).0,
+                                term.0,
+                                ErlTerm::small_int(bits).0,
+                                (little as u64) << 8,
+                            );
+                            assert_eq!(
+                                bin.binary_bytes_any().unwrap(),
+                                &expected,
+                                "bits={bits}, offset={offset}, value={value}"
+                            );
                             let input = heap.alloc_binary(&expected);
-                            let decoded = ErlTerm(nera_rt_binary_get_float(&mut ctx, input.0,
-                                ErlTerm::small_int(offset as i64).0, ErlTerm::small_int(bits).0,
-                                (little as u64) << 8));
+                            let decoded = ErlTerm(nera_rt_binary_get_float(
+                                &mut ctx,
+                                input.0,
+                                ErlTerm::small_int(offset as i64).0,
+                                ErlTerm::small_int(bits).0,
+                                (little as u64) << 8,
+                            ));
                             assert_eq!(term_as_float(decoded).unwrap().to_bits(), value.to_bits());
                         }
                     }
@@ -2220,12 +2816,21 @@ mod integer_domain_tests {
         let binary = heap.alloc_binary(&[0; 16]);
         for width in [16, 32, 64] {
             for offset in 0..8 {
-                let cursor = heap.alloc_match_ctx(unsafe { MatchContext::new(binary, offset, offset + width - 1) }.unwrap());
+                let cursor = heap.alloc_match_ctx(
+                    unsafe { MatchContext::new(binary, offset, offset + width - 1) }.unwrap(),
+                );
                 let before = heap.bytes_allocated();
                 // SAFETY: initialized backing/context are live and immutable;
                 // the shortened logical window must fail before allocation.
-                let result = unsafe { nera_rt_binary_get_float(&mut ctx, cursor.0,
-                    ErlTerm::small_int(0).0, ErlTerm::small_int(width as i64).0, 0) };
+                let result = unsafe {
+                    nera_rt_binary_get_float(
+                        &mut ctx,
+                        cursor.0,
+                        ErlTerm::small_int(0).0,
+                        ErlTerm::small_int(width as i64).0,
+                        0,
+                    )
+                };
                 assert_eq!(result, ErlTerm::nil().0);
                 assert_eq!(heap.bytes_allocated(), before);
             }
@@ -2237,32 +2842,60 @@ mod integer_domain_tests {
         let mut heap = crate::heap::ProcessHeap::new();
         let mut ctx = ProcessContext::new(crate::process::ProcessId::new(1));
         ctx.heap_ptr = &mut heap;
-        for bytes in [&[0x7C,0][..], &[0x7E,0], &[0x7F,0x80,0,0],
-                      &[0x7F,0xC0,0,0], &[0x7F,0xF0,0,0,0,0,0,0],
-                      &[0x7F,0xF8,0,0,0,0,0,0]] {
+        for bytes in [
+            &[0x7C, 0][..],
+            &[0x7E, 0],
+            &[0x7F, 0x80, 0, 0],
+            &[0x7F, 0xC0, 0, 0],
+            &[0x7F, 0xF0, 0, 0, 0, 0, 0, 0],
+            &[0x7F, 0xF8, 0, 0, 0, 0, 0, 0],
+        ] {
             let bin = heap.alloc_binary(bytes);
             let before = heap.bytes_allocated();
             unsafe {
-                assert_eq!(nera_rt_binary_get_float(&mut ctx, bin.0,
-                    ErlTerm::small_int(0).0, ErlTerm::small_int((bytes.len()*8) as i64).0, 0),
-                    ErlTerm::nil().0);
+                assert_eq!(
+                    nera_rt_binary_get_float(
+                        &mut ctx,
+                        bin.0,
+                        ErlTerm::small_int(0).0,
+                        ErlTerm::small_int((bytes.len() * 8) as i64).0,
+                        0
+                    ),
+                    ErlTerm::nil().0
+                );
             }
             assert_eq!(heap.bytes_allocated(), before);
         }
         let one = heap.alloc_float(1.0);
-        for bits in [16,32,64] {
+        for bits in [16, 32, 64] {
             for offset in 0..8 {
                 unsafe {
-                    let bin = ErlTerm(nera_rt_alloc_binary(&mut ctx,
-                        ErlTerm::small_int(bits+offset-1).0));
+                    let bin = ErlTerm(nera_rt_alloc_binary(
+                        &mut ctx,
+                        ErlTerm::small_int(bits + offset - 1).0,
+                    ));
                     let before = heap.bytes_allocated();
                     ctx.result = ErlTerm::nil().0;
-                    nera_rt_binary_put_float(&mut ctx, bin.0, ErlTerm::small_int(offset).0,
-                        one.0, ErlTerm::small_int(bits).0, 0);
+                    nera_rt_binary_put_float(
+                        &mut ctx,
+                        bin.0,
+                        ErlTerm::small_int(offset).0,
+                        one.0,
+                        ErlTerm::small_int(bits).0,
+                        0,
+                    );
                     assert_eq!(ctx.result, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0);
-                    assert!(bin.binary_bytes_any().unwrap().iter().all(|b| *b==0));
-                    assert_eq!(nera_rt_binary_get_float(&mut ctx, bin.0,
-                        ErlTerm::small_int(offset).0, ErlTerm::small_int(bits).0, 0), ErlTerm::nil().0);
+                    assert!(bin.binary_bytes_any().unwrap().iter().all(|b| *b == 0));
+                    assert_eq!(
+                        nera_rt_binary_get_float(
+                            &mut ctx,
+                            bin.0,
+                            ErlTerm::small_int(offset).0,
+                            ErlTerm::small_int(bits).0,
+                            0
+                        ),
+                        ErlTerm::nil().0
+                    );
                     assert_eq!(heap.bytes_allocated(), before);
                 }
             }
@@ -2276,19 +2909,29 @@ mod integer_domain_tests {
         assert_eq!(SegmentBits::new(0, 256), Ok(SegmentBits(0)));
         assert_eq!(SegmentBits::new(3, 8), Ok(SegmentBits(24)));
         assert_eq!(SegmentBits::new(SMALL_INT_MAX, 256), Err(ATOM_SYSTEM_LIMIT));
-        assert_eq!(SegmentBits::new(SMALL_INT_MAX, 1),
-            usize::try_from(SMALL_INT_MAX).map(SegmentBits).map_err(|_| ATOM_SYSTEM_LIMIT));
+        assert_eq!(
+            SegmentBits::new(SMALL_INT_MAX, 1),
+            usize::try_from(SMALL_INT_MAX)
+                .map(SegmentBits)
+                .map_err(|_| ATOM_SYSTEM_LIMIT)
+        );
         let mut heap = crate::heap::ProcessHeap::new();
         let mut ctx = ProcessContext::new(crate::process::ProcessId::new(1));
         ctx.heap_ptr = &mut heap;
-        let positive_big = crate::bigint::bigint_to_term(&mut heap, (SMALL_INT_MAX as i128 + 1).into());
-        let negative_big = crate::bigint::bigint_to_term(&mut heap, (SMALL_INT_MIN as i128 - 1).into());
+        let positive_big =
+            crate::bigint::bigint_to_term(&mut heap, (SMALL_INT_MAX as i128 + 1).into());
+        let negative_big =
+            crate::bigint::bigint_to_term(&mut heap, (SMALL_INT_MIN as i128 - 1).into());
         let float = heap.alloc_float(1.5);
         let before = heap.bytes_allocated();
         // SAFETY: the context is exclusive, all graphs are live, no GC occurs.
         unsafe {
-            for (input, reason) in [(float, ATOM_BADARG), (ErlTerm::nil(), ATOM_BADARG),
-                (positive_big, ATOM_SYSTEM_LIMIT), (negative_big, ATOM_BADARG)] {
+            for (input, reason) in [
+                (float, ATOM_BADARG),
+                (ErlTerm::nil(), ATOM_BADARG),
+                (positive_big, ATOM_SYSTEM_LIMIT),
+                (negative_big, ATOM_BADARG),
+            ] {
                 assert_eq!(segment_bits(input, 1), Err(reason));
                 nera_rt_alloc_binary(&mut ctx, input.0);
                 assert_eq!(ctx.result, ErlTerm::atom(reason).0);
@@ -2296,7 +2939,9 @@ mod integer_domain_tests {
         }
         // Rounding the largest tagged bit count to bytes would overflow the
         // intermediate whole-byte descriptor; reject it without allocating.
-        unsafe { nera_rt_alloc_binary(&mut ctx, ErlTerm::small_int(SMALL_INT_MAX).0); }
+        unsafe {
+            nera_rt_alloc_binary(&mut ctx, ErlTerm::small_int(SMALL_INT_MAX).0);
+        }
         assert_eq!(ctx.result, ErlTerm::atom(ATOM_SYSTEM_LIMIT).0);
         assert_eq!(heap.bytes_allocated(), before);
     }
@@ -2304,7 +2949,10 @@ mod integer_domain_tests {
     #[test]
     fn boxed_binary_resize_preserves_subtype_and_rejects_growth() {
         let mut heap = crate::heap::ProcessHeap::new();
-        let binaries = [heap.alloc_binary(&[42; 16]), heap.alloc_binary_auto(&[42; 256])];
+        let binaries = [
+            heap.alloc_binary(&[42; 16]),
+            heap.alloc_binary_auto(&[42; 256]),
+        ];
         for binary in binaries {
             // SAFETY: the heap owns these initialized binary allocations throughout
             // the calls; resizing only shrinks their header, without allocation or GC.
@@ -2327,17 +2975,24 @@ mod integer_domain_tests {
         let mut heap = crate::heap::ProcessHeap::new();
         let mut ctx = ProcessContext::new(crate::process::ProcessId::new(1));
         ctx.heap_ptr = &mut heap;
-        let binary = heap.alloc_binary_auto(&[0xa5;256]);
+        let binary = heap.alloc_binary_auto(&[0xa5; 256]);
         let allocated = tikv_jemalloc_ctl::thread::allocatedp::read().unwrap();
         let before = allocated.get();
         for _ in 0..100 {
-            for bits in [0,13,128,2045] {
-                let result = unsafe { nera_rt_binary_put_binary(&mut ctx,binary.0,
-                    ErlTerm::small_int(3).0,binary.0,ErlTerm::small_int(bits).0) };
+            for bits in [0, 13, 128, 2045] {
+                let result = unsafe {
+                    nera_rt_binary_put_binary(
+                        &mut ctx,
+                        binary.0,
+                        ErlTerm::small_int(3).0,
+                        binary.0,
+                        ErlTerm::small_int(bits).0,
+                    )
+                };
                 std::hint::black_box(result);
             }
         }
-        assert_eq!(allocated.get(),before);
+        assert_eq!(allocated.get(), before);
     }
 
     #[test]
@@ -2350,8 +3005,14 @@ mod integer_domain_tests {
         let before = heap.bytes_allocated();
         // SAFETY: valid live input; requested bytes exceed the cursor window,
         // but remain within backing storage, so the old behavior fails safely.
-        let result = unsafe { nera_rt_bs_materialize(&mut ctx, cursor.0,
-            ErlTerm::small_int(0).0, ErlTerm::small_int(24).0) };
+        let result = unsafe {
+            nera_rt_bs_materialize(
+                &mut ctx,
+                cursor.0,
+                ErlTerm::small_int(0).0,
+                ErlTerm::small_int(24).0,
+            )
+        };
         assert_eq!(result, ErlTerm::nil().0);
         assert_eq!(ctx.result, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0);
         assert_eq!(heap.bytes_allocated(), before);
@@ -2365,18 +3026,44 @@ mod integer_domain_tests {
         let bin = heap.alloc_binary(&[0xa5; 2]);
         unsafe {
             for bits in [0, 8] {
-                assert_eq!(nera_rt_binary_put_integer(&mut ctx, bin.0,
-                    ErlTerm::small_int(0).0, ErlTerm::nil().0, ErlTerm::small_int(bits).0, 0), ErlTerm::nil().0);
+                assert_eq!(
+                    nera_rt_binary_put_integer(
+                        &mut ctx,
+                        bin.0,
+                        ErlTerm::small_int(0).0,
+                        ErlTerm::nil().0,
+                        ErlTerm::small_int(bits).0,
+                        0
+                    ),
+                    ErlTerm::nil().0
+                );
                 assert_eq!(ctx.result, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0);
                 assert_eq!(bin.binary_bytes_any().unwrap(), &[0xa5; 2]);
             }
             let short = ErlTerm(nera_rt_alloc_binary(&mut ctx, ErlTerm::small_int(7).0));
             let before = heap.bytes_allocated();
-            assert_eq!(nera_rt_binary_put_integer(&mut ctx, short.0, ErlTerm::small_int(0).0,
-                ErlTerm::small_int(255).0, ErlTerm::small_int(8).0, 0), ErlTerm::nil().0);
+            assert_eq!(
+                nera_rt_binary_put_integer(
+                    &mut ctx,
+                    short.0,
+                    ErlTerm::small_int(0).0,
+                    ErlTerm::small_int(255).0,
+                    ErlTerm::small_int(8).0,
+                    0
+                ),
+                ErlTerm::nil().0
+            );
             assert_eq!(short.binary_bytes_any().unwrap(), &[0]);
-            assert_eq!(nera_rt_binary_get_integer(&mut ctx, short.0, ErlTerm::small_int(0).0,
-                ErlTerm::small_int(8).0, 0), ErlTerm::nil().0);
+            assert_eq!(
+                nera_rt_binary_get_integer(
+                    &mut ctx,
+                    short.0,
+                    ErlTerm::small_int(0).0,
+                    ErlTerm::small_int(8).0,
+                    0
+                ),
+                ErlTerm::nil().0
+            );
             assert_eq!(heap.bytes_allocated(), before);
         }
     }
@@ -2390,8 +3077,16 @@ mod integer_domain_tests {
         let source = heap.alloc_binary(&[42]);
         unsafe {
             for (input, count) in [(ErlTerm::nil(), 0), (ErlTerm::nil(), 8), (source, 16)] {
-                assert_eq!(nera_rt_binary_put_binary(&mut ctx, bin.0, ErlTerm::small_int(0).0,
-                    input.0, ErlTerm::small_int(count).0), ErlTerm::nil().0);
+                assert_eq!(
+                    nera_rt_binary_put_binary(
+                        &mut ctx,
+                        bin.0,
+                        ErlTerm::small_int(0).0,
+                        input.0,
+                        ErlTerm::small_int(count).0
+                    ),
+                    ErlTerm::nil().0
+                );
                 assert_eq!(ctx.result, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0);
                 assert_eq!(bin.binary_bytes_any().unwrap(), &[0xa5; 2]);
             }
@@ -2417,7 +3112,9 @@ mod integer_domain_tests {
                         let value_bit = if little {
                             let start = wire / 8 * 8;
                             start + (bits - start).min(8) - 1 - wire % 8
-                        } else { bits - 1 - wire };
+                        } else {
+                            bits - 1 - wire
+                        };
                         unsigned |= BigInt::from(bit) << value_bit;
                     }
                     for signed in 0..=1 {
@@ -2426,11 +3123,18 @@ mod integer_domain_tests {
                             expected -= BigInt::from(1) << bits;
                         }
                         unsafe {
-                            let term = ErlTerm(nera_rt_binary_get_integer(&mut ctx, binary.0,
-                                ErlTerm::small_int(offset as i64).0, ErlTerm::small_int(bits as i64).0,
-                                signed | (endian << 8)));
-                            assert_eq!(crate::bigint::term_to_bigint(term), Some(expected),
-                                "bits={bits}, offset={offset}, endian={endian}, signed={signed}");
+                            let term = ErlTerm(nera_rt_binary_get_integer(
+                                &mut ctx,
+                                binary.0,
+                                ErlTerm::small_int(offset as i64).0,
+                                ErlTerm::small_int(bits as i64).0,
+                                signed | (endian << 8),
+                            ));
+                            assert_eq!(
+                                crate::bigint::term_to_bigint(term),
+                                Some(expected),
+                                "bits={bits}, offset={offset}, endian={endian}, signed={signed}"
+                            );
                         }
                     }
                 }
@@ -2522,22 +3226,42 @@ mod binary_sharing_tests {
         let parent = heap.alloc_refc_binary_from_arc(backing, 0, 256);
         // Only rooted terms are used after collection; raw bytes are read while live.
         unsafe {
-            let view = nera_rt_binary_part(&mut ctx, parent.0,
-                ErlTerm::small_int(10).0, ErlTerm::small_int(101).0);
-            let nested = ErlTerm(nera_rt_binary_part(&mut ctx, view,
-                ErlTerm::small_int(5).0, ErlTerm::small_int(65).0));
+            let view = nera_rt_binary_part(
+                &mut ctx,
+                parent.0,
+                ErlTerm::small_int(10).0,
+                ErlTerm::small_int(101).0,
+            );
+            let nested = ErlTerm(nera_rt_binary_part(
+                &mut ctx,
+                view,
+                ErlTerm::small_int(5).0,
+                ErlTerm::small_int(65).0,
+            ));
             let mut roots = [nested];
             unsafe { heap.collect_full(&mut roots) };
             assert!(weak.upgrade().is_some());
-            assert_eq!(ErlTerm(nera_rt_binary_referenced_byte_size(&mut ctx, roots[0].0)).as_small_int(), Some(256));
+            assert_eq!(
+                ErlTerm(nera_rt_binary_referenced_byte_size(&mut ctx, roots[0].0)).as_small_int(),
+                Some(256)
+            );
             let (ptr, len) = binary_data(roots[0]).unwrap();
-            assert_eq!(std::slice::from_raw_parts(ptr, len), &(15..80).collect::<Vec<u8>>());
+            assert_eq!(
+                std::slice::from_raw_parts(ptr, len),
+                &(15..80).collect::<Vec<u8>>()
+            );
             roots[0] = ErlTerm(nera_rt_binary_copy_1(&mut ctx, roots[0].0));
             unsafe { heap.collect_full(&mut roots) };
             assert!(weak.upgrade().is_none());
-            assert_eq!(ErlTerm(nera_rt_binary_referenced_byte_size(&mut ctx, roots[0].0)).as_small_int(), Some(65));
+            assert_eq!(
+                ErlTerm(nera_rt_binary_referenced_byte_size(&mut ctx, roots[0].0)).as_small_int(),
+                Some(65)
+            );
             let (ptr, len) = binary_data(roots[0]).unwrap();
-            assert_eq!(std::slice::from_raw_parts(ptr, len), &(15..80).collect::<Vec<u8>>());
+            assert_eq!(
+                std::slice::from_raw_parts(ptr, len),
+                &(15..80).collect::<Vec<u8>>()
+            );
         }
     }
 
@@ -2574,7 +3298,10 @@ mod last_match_tests {
         for byte in 0..=255 {
             let subject = heap.alloc_binary(&[0, byte]);
             unsafe {
-                assert_eq!(ErlTerm(nera_rt_binary_last(&mut ctx, subject.0)).as_small_int(), Some(byte as i64));
+                assert_eq!(
+                    ErlTerm(nera_rt_binary_last(&mut ctx, subject.0)).as_small_int(),
+                    Some(byte as i64)
+                );
             }
         }
         let subject = heap.alloc_binary(b"zabcd");
@@ -2602,7 +3329,9 @@ mod last_match_tests {
         let valid = heap.alloc_binary(b"a");
         let empty = heap.alloc_binary(b"");
         let patterns = heap.alloc_list_from_slice(&[valid, empty]);
-        unsafe { nera_rt_binary_match(&mut ctx, subject.0, patterns.0); }
+        unsafe {
+            nera_rt_binary_match(&mut ctx, subject.0, patterns.0);
+        }
         assert_eq!(ctx.status, crate::process::STATUS_EXCEPTION);
         assert_eq!(ctx.result, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0);
     }
@@ -2618,9 +3347,14 @@ mod iolist_size_tests {
         let binary = heap.alloc_binary_auto(&vec![7; 1024 * 1024]);
         let root = heap.alloc_list_from_slice(&vec![binary; 128]);
         // SAFETY: the graph is initialized and remains immutably borrowed.
-        assert_eq!(unsafe { measure_iolist(root, &heap, usize::MAX) }, Ok(128 * 1024 * 1024));
-        assert_eq!(unsafe { measure_iolist(root, &heap, 1024 * 1024) },
-                   Err(crate::atom_table::ATOM_SYSTEM_LIMIT));
+        assert_eq!(
+            unsafe { measure_iolist(root, &heap, usize::MAX) },
+            Ok(128 * 1024 * 1024)
+        );
+        assert_eq!(
+            unsafe { measure_iolist(root, &heap, 1024 * 1024) },
+            Err(crate::atom_table::ATOM_SYSTEM_LIMIT)
+        );
     }
 
     #[test]
@@ -2631,10 +3365,14 @@ mod iolist_size_tests {
         let invalid = heap.alloc_cons(ErlTerm::small_int(7), ErlTerm::small_int(8));
         // SAFETY: all reachable cells and the binary stay live in this heap.
         assert_eq!(unsafe { measure_iolist(valid, &heap, usize::MAX) }, Ok(3));
-        assert_eq!(unsafe { measure_iolist(invalid, &heap, usize::MAX) },
-                   Err(crate::atom_table::ATOM_BADARG));
-        assert_eq!(unsafe { measure_iolist(ErlTerm::small_int(7), &heap, usize::MAX) },
-                   Err(crate::atom_table::ATOM_BADARG));
+        assert_eq!(
+            unsafe { measure_iolist(invalid, &heap, usize::MAX) },
+            Err(crate::atom_table::ATOM_BADARG)
+        );
+        assert_eq!(
+            unsafe { measure_iolist(ErlTerm::small_int(7), &heap, usize::MAX) },
+            Err(crate::atom_table::ATOM_BADARG)
+        );
     }
 }
 
@@ -2658,8 +3396,11 @@ mod binary_list_domain_tests {
                     *ptr = BoxedHeader(*ptr).with_arity(bits as u64).0;
                     ctx.status = crate::process::STATUS_OK;
                     let output = nera_rt_binary_to_list(&mut ctx, input.0);
-                    assert_eq!(ctx.status, crate::process::STATUS_EXCEPTION,
-                        "accepted {bits}-bit input");
+                    assert_eq!(
+                        ctx.status,
+                        crate::process::STATUS_EXCEPTION,
+                        "accepted {bits}-bit input"
+                    );
                     assert_eq!(ctx.result, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0);
                     assert_eq!(output, ErlTerm::nil().0);
                 }
@@ -2676,7 +3417,7 @@ mod materialize_bits_tests {
     #[test]
     fn small_materializations_allocate_no_temporary_bytes() {
         let mut source = crate::heap::ProcessHeap::new();
-        let binary = source.alloc_binary(&[0xa5;32]);
+        let binary = source.alloc_binary(&[0xa5; 32]);
         let mut target = crate::heap::ProcessHeap::new_with_capacity(4096);
         let mut ctx = ProcessContext::new(crate::process::ProcessId::new(1));
         ctx.heap_ptr = &mut target;
@@ -2684,59 +3425,90 @@ mod materialize_bits_tests {
         let before = allocated.get();
         for _ in 0..100 {
             // SAFETY: source is live and the target has ample arena capacity.
-            let result = ErlTerm(unsafe { nera_rt_bs_materialize(&mut ctx,binary.0,
-                ErlTerm::small_int(3).0,ErlTerm::small_int(13).0) });
-            assert_eq!(unsafe { result.binary_bit_size() },Some(13));
-            assert_eq!(unsafe { result.binary_bytes_any() }.unwrap(),&[0x2d,0x28]);
+            let result = ErlTerm(unsafe {
+                nera_rt_bs_materialize(
+                    &mut ctx,
+                    binary.0,
+                    ErlTerm::small_int(3).0,
+                    ErlTerm::small_int(13).0,
+                )
+            });
+            assert_eq!(unsafe { result.binary_bit_size() }, Some(13));
+            assert_eq!(unsafe { result.binary_bytes_any() }.unwrap(), &[0x2d, 0x28]);
         }
-        assert_eq!(allocated.get()-before,0,"a small window must be filled in its final heap storage");
+        assert_eq!(
+            allocated.get() - before,
+            0,
+            "a small window must be filled in its final heap storage"
+        );
     }
 
     #[cfg(not(target_env = "msvc"))]
     #[test]
     fn large_materializations_allocate_only_final_bytes_and_metadata() {
         let mut source = crate::heap::ProcessHeap::new();
-        let binary = source.alloc_binary_auto(&[0xa5;2048]);
+        let binary = source.alloc_binary_auto(&[0xa5; 2048]);
         let mut target = crate::heap::ProcessHeap::new_with_capacity(4096);
-        target.alloc_binary_auto(&[0;65]); // Exclude the owner table’s first allocation from the measurement.
+        target.alloc_binary_auto(&[0; 65]); // Exclude the owner table’s first allocation from the measurement.
         let mut ctx = ProcessContext::new(crate::process::ProcessId::new(1));
         ctx.heap_ptr = &mut target;
         let allocated = tikv_jemalloc_ctl::thread::allocatedp::read().unwrap();
         let before = allocated.get();
         // 8191 significant bits need a 1 KiB final buffer. The budget permits
         // final storage and owner metadata, but excludes another 1 KiB buffer.
-        let result = ErlTerm(unsafe { nera_rt_bs_materialize(&mut ctx,binary.0,
-            ErlTerm::small_int(3).0,ErlTerm::small_int(8191).0) });
-        let bytes = allocated.get()-before;
-        assert_eq!(unsafe { result.binary_bit_size() },Some(8191));
-        assert!(bytes <= 1024+256,"allocated {bytes} bytes for a 1 KiB final buffer");
+        let result = ErlTerm(unsafe {
+            nera_rt_bs_materialize(
+                &mut ctx,
+                binary.0,
+                ErlTerm::small_int(3).0,
+                ErlTerm::small_int(8191).0,
+            )
+        });
+        let bytes = allocated.get() - before;
+        assert_eq!(unsafe { result.binary_bit_size() }, Some(8191));
+        assert!(
+            bytes <= 1024 + 256,
+            "allocated {bytes} bytes for a 1 KiB final buffer"
+        );
     }
 
     #[test]
     fn materialized_windows_outlive_the_source_and_moving_gc() {
-        for length in [16_usize,65,256] {
-            let bytes: Vec<u8> = (0..length).map(|i| (i*71+0xa5) as u8).collect();
+        for length in [16_usize, 65, 256] {
+            let bytes: Vec<u8> = (0..length).map(|i| (i * 71 + 0xa5) as u8).collect();
             for offset in 0..8 {
-                for count in [0,1,7,8,13,length*8-7] {
-                    let mut expected = vec![0;count.div_ceil(8)];
+                for count in [0, 1, 7, 8, 13, length * 8 - 7] {
+                    let mut expected = vec![0; count.div_ceil(8)];
                     for bit in 0..count {
-                        let pos = offset+bit;
-                        expected[bit/8] |= ((bytes[pos/8] >> (7-pos%8)) & 1) << (7-bit%8);
+                        let pos = offset + bit;
+                        expected[bit / 8] |=
+                            ((bytes[pos / 8] >> (7 - pos % 8)) & 1) << (7 - bit % 8);
                     }
                     let mut source = crate::heap::ProcessHeap::new();
                     let binary = source.alloc_binary_auto(&bytes);
-                    let window = unsafe { MatchContext::new(binary,offset as u64,(offset+count) as u64) }.unwrap();
+                    let window = unsafe {
+                        MatchContext::new(binary, offset as u64, (offset + count) as u64)
+                    }
+                    .unwrap();
                     let cursor = source.alloc_match_ctx(window);
                     let mut target = crate::heap::ProcessHeap::new();
                     let mut ctx = ProcessContext::new(crate::process::ProcessId::new(1));
                     ctx.heap_ptr = &mut target;
-                    let result = ErlTerm(unsafe { nera_rt_bs_materialize(&mut ctx,cursor.0,
-                        ErlTerm::small_int(0).0,ErlTerm::small_int(count as i64).0) });
+                    let result = ErlTerm(unsafe {
+                        nera_rt_bs_materialize(
+                            &mut ctx,
+                            cursor.0,
+                            ErlTerm::small_int(0).0,
+                            ErlTerm::small_int(count as i64).0,
+                        )
+                    });
                     drop(source);
                     let mut roots = [result];
-                    unsafe { target.collect_full(&mut roots); }
-                    assert_eq!(unsafe { roots[0].binary_bit_size() },Some(count));
-                    assert_eq!(unsafe { roots[0].binary_bytes_any() }.unwrap(),expected);
+                    unsafe {
+                        target.collect_full(&mut roots);
+                    }
+                    assert_eq!(unsafe { roots[0].binary_bit_size() }, Some(count));
+                    assert_eq!(unsafe { roots[0].binary_bytes_any() }.unwrap(), expected);
                 }
             }
         }
@@ -2752,25 +3524,33 @@ mod materialize_bits_tests {
             let binary = heap.alloc_binary_auto(&bytes);
             for offset in 0..8 {
                 for count in [1_usize, 7, 8, 13, 16, length * 8 - 7] {
-                    let expected: Vec<u8> = (0..count.div_ceil(8)).map(|byte| {
-                        let mut value = 0;
-                        for bit in 0..8 {
-                            let relative = byte * 8 + bit;
-                            if relative < count {
-                                let source = offset + relative;
-                                value |= ((bytes[source / 8] >> (7 - source % 8)) & 1) << (7 - bit);
+                    let expected: Vec<u8> = (0..count.div_ceil(8))
+                        .map(|byte| {
+                            let mut value = 0;
+                            for bit in 0..8 {
+                                let relative = byte * 8 + bit;
+                                if relative < count {
+                                    let source = offset + relative;
+                                    value |=
+                                        ((bytes[source / 8] >> (7 - source % 8)) & 1) << (7 - bit);
+                                }
                             }
-                        }
-                        value
-                    }).collect();
+                            value
+                        })
+                        .collect();
                     // SAFETY: source and cursor remain live in the owned heap;
                     // requested windows fit inside the source binary.
                     unsafe {
-                        let cursor = heap.alloc_match_ctx(MatchContext::new(binary, offset as u64, (length * 8) as u64).unwrap());
+                        let cursor = heap.alloc_match_ctx(
+                            MatchContext::new(binary, offset as u64, (length * 8) as u64).unwrap(),
+                        );
                         for (source, relative) in [(binary, offset), (cursor, 0)] {
-                            let result = ErlTerm(nera_rt_bs_materialize(&mut ctx, source.0,
+                            let result = ErlTerm(nera_rt_bs_materialize(
+                                &mut ctx,
+                                source.0,
                                 ErlTerm::small_int(relative as i64).0,
-                                ErlTerm::small_int(count as i64).0));
+                                ErlTerm::small_int(count as i64).0,
+                            ));
                             assert_eq!(result.binary_bit_size(), Some(count));
                             assert_eq!(result.binary_bytes_any().unwrap(), expected.as_slice());
                         }
@@ -2794,8 +3574,13 @@ mod bitstring_list_tests {
         let source = heap.alloc_binary(&[0xf8]);
         // SAFETY: both terms belong to this live heap; copy exactly five bits.
         unsafe {
-            nera_rt_binary_put_binary(&mut ctx, destination.0, ErlTerm::small_int(3).0,
-                source.0, ErlTerm::small_int(5).0);
+            nera_rt_binary_put_binary(
+                &mut ctx,
+                destination.0,
+                ErlTerm::small_int(3).0,
+                source.0,
+                ErlTerm::small_int(5).0,
+            );
             assert_eq!(destination.binary_bytes_any().unwrap(), &[0xbf]);
         }
     }
@@ -2822,7 +3607,13 @@ mod binary_integer_base_tests {
         ctx.heap_ptr = &mut heap;
         let input = heap.alloc_binary(b"ff");
         // SAFETY: the context and input allocation remain live during parsing.
-        let value = unsafe { ErlTerm(nera_rt_binary_to_integer_2(&mut ctx, input.0, ErlTerm::small_int(16).0)) };
+        let value = unsafe {
+            ErlTerm(nera_rt_binary_to_integer_2(
+                &mut ctx,
+                input.0,
+                ErlTerm::small_int(16).0,
+            ))
+        };
         assert_eq!(value.as_small_int(), Some(255));
     }
 }

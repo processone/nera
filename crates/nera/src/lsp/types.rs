@@ -110,12 +110,30 @@ pub(crate) struct ParseCacheEntry {
 
 #[derive(Debug)]
 pub(crate) enum CursorTarget {
-    LocalCall { name: String, arity: u32 },
-    RemoteCall { module: String, function: String, arity: u32 },
-    Variable { name: String },
-    RecordRef { name: String },
-    LocalFunRef { name: String, arity: u32 },
-    RemoteFunRef { module: String, function: String, arity: u32 },
+    LocalCall {
+        name: String,
+        arity: u32,
+    },
+    RemoteCall {
+        module: String,
+        function: String,
+        arity: u32,
+    },
+    Variable {
+        name: String,
+    },
+    RecordRef {
+        name: String,
+    },
+    LocalFunRef {
+        name: String,
+        arity: u32,
+    },
+    RemoteFunRef {
+        module: String,
+        function: String,
+        arity: u32,
+    },
 }
 
 /// A collected LSP diagnostic with its associated file URI.

@@ -5,7 +5,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::ir::{ArithmeticOp, EvaluationContext, FailureDestination, OperationId, BlockId, Instruction, IrFunction, IrModule, Terminator, VarId};
+use crate::ir::{
+    ArithmeticOp, BlockId, EvaluationContext, FailureDestination, Instruction, IrFunction,
+    IrModule, OperationId, Terminator, VarId,
+};
 
 mod operands;
 use operands::{binary_flags, instruction_operands, terminator_operands};
@@ -148,17 +151,24 @@ pub fn verify_function(function: &IrFunction) -> Vec<VerificationError> {
                 if !operation_ids.insert(site.id) {
                     report(location, ErrorKind::DuplicateOperation(site.id));
                 }
-                if matches!(site.context, EvaluationContext::Try | EvaluationContext::Guard)
-                    && site.failure == FailureDestination::Propagate {
+                if matches!(
+                    site.context,
+                    EvaluationContext::Try | EvaluationContext::Guard
+                ) && site.failure == FailureDestination::Propagate
+                {
                     report(location, ErrorKind::MissingFailureHandler);
                 }
                 if let FailureDestination::Block(target) = site.failure {
-                    if indices.contains_key(&target) && !failure_is_handled(function, &indices, target) {
+                    if indices.contains_key(&target)
+                        && !failure_is_handled(function, &indices, target)
+                    {
                         report(location, ErrorKind::UnsafeFailurePath);
                     }
                 }
             } else if match *inst {
-                Instruction::BinOp(_, op, a, b) | Instruction::BinOpAtLine(_, op, a, b, _) => ArithmeticOp::from_binary(op, a, b).is_some(),
+                Instruction::BinOp(_, op, a, b) | Instruction::BinOpAtLine(_, op, a, b, _) => {
+                    ArithmeticOp::from_binary(op, a, b).is_some()
+                }
                 Instruction::UnaryOp(_, op, a) => ArithmeticOp::from_unary(op, a).is_some(),
                 _ => false,
             } {
@@ -210,8 +220,8 @@ pub fn verify_function(function: &IrFunction) -> Vec<VerificationError> {
         }
     }
 
-    let incoming =
-        graph_valid.then(|| definite_assignment(function, &indices, &declared, &generated, &operands));
+    let incoming = graph_valid
+        .then(|| definite_assignment(function, &indices, &declared, &generated, &operands));
     for (index, block) in function.blocks.iter().enumerate() {
         let mut available = incoming.as_ref().and_then(|sets| sets[index].clone());
         let mut check_uses = |uses: &[VarId], location, available: &Option<HashSet<VarId>>| {
@@ -255,15 +265,22 @@ pub fn verify_function(function: &IrFunction) -> Vec<VerificationError> {
 /// A declared local failure must enter handling, not an ordinary body suffix.
 /// Until ClearException consumes the pending state, only exception accessors
 /// and empty landing-pad jumps are permitted. Cycles never consume a failure.
-fn failure_is_handled(function: &IrFunction, indices: &HashMap<BlockId, usize>, mut target: BlockId) -> bool {
+fn failure_is_handled(
+    function: &IrFunction,
+    indices: &HashMap<BlockId, usize>,
+    mut target: BlockId,
+) -> bool {
     let mut visited = HashSet::new();
     while visited.insert(target) {
-        let Some(&index) = indices.get(&target) else { return false; };
+        let Some(&index) = indices.get(&target) else {
+            return false;
+        };
         let block = &function.blocks[index];
         for inst in &block.instructions {
             match inst {
                 Instruction::ClearException => return true,
-                Instruction::GetExceptionClass(_) | Instruction::GetExceptionReason(_)
+                Instruction::GetExceptionClass(_)
+                | Instruction::GetExceptionReason(_)
                 | Instruction::GetExceptionStacktrace(_) => {}
                 _ => return false,
             }
@@ -303,7 +320,9 @@ fn definite_assignment(
     // A failure edge sees only definitions preceding the raising instruction,
     // never that instruction's result or the normal suffix of its block.
     for (index, block) in function.blocks.iter().enumerate() {
-        if !reachable[index] { continue; }
+        if !reachable[index] {
+            continue;
+        }
         for successor in block.terminator.successors() {
             predecessors[indices[&successor]].push((index, generated[index].clone()));
         }
@@ -334,7 +353,9 @@ fn definite_assignment(
                 universe.clone()
             };
             for (pred, prefix) in &predecessors[index] {
-                set.retain(|var| incoming[*pred].as_ref().unwrap().contains(var) || prefix.contains(var));
+                set.retain(|var| {
+                    incoming[*pred].as_ref().unwrap().contains(var) || prefix.contains(var)
+                });
             }
             if incoming[index].as_ref() != Some(&set) {
                 incoming[index] = Some(set);

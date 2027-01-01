@@ -12,11 +12,11 @@ mod list_comp;
 mod pattern_lower;
 mod record;
 
-use std::collections::HashMap;
+use crate::ir::*;
 use nera_syntax::ast::{self, AtomId};
 use nera_syntax::source_map::SourceMap;
 use nera_syntax::span::Span;
-use crate::ir::*;
+use std::collections::HashMap;
 
 // Preserve the original public paths for callers of individual passes.
 pub use crate::passes::{
@@ -246,7 +246,8 @@ impl IrBuilder {
         let mut next_atom_id = atom_names.keys().map(|id| id.0).max().unwrap_or(0) + 1;
         let mut synth_id = next_atom_id;
 
-        let erlang_atom_id = atom_names.iter()
+        let erlang_atom_id = atom_names
+            .iter()
             .find(|(_, name)| name.as_str() == "erlang")
             .map(|(id, _)| *id)
             .unwrap_or_else(|| {
@@ -255,7 +256,8 @@ impl IrBuilder {
                 synth_id += 1;
                 id
             });
-        let io_atom_id = atom_names.iter()
+        let io_atom_id = atom_names
+            .iter()
             .find(|(_, name)| name.as_str() == "io")
             .map(|(id, _)| *id)
             .unwrap_or_else(|| {
@@ -264,7 +266,8 @@ impl IrBuilder {
                 synth_id += 1;
                 id
             });
-        let maps_atom_id = atom_names.iter()
+        let maps_atom_id = atom_names
+            .iter()
             .find(|(_, name)| name.as_str() == "maps")
             .map(|(id, _)| *id)
             .unwrap_or_else(|| {
@@ -365,7 +368,13 @@ impl IrBuilder {
             return Err(LowerError::InvalidPattern(error.message, error.span));
         }
 
-        let mut builder = IrBuilder::new(module.name, true_atom_id, false_atom_id, self_atom_id, atom_names);
+        let mut builder = IrBuilder::new(
+            module.name,
+            true_atom_id,
+            false_atom_id,
+            self_atom_id,
+            atom_names,
+        );
         builder.source_map = source_map;
         builder.resolution = crate::resolution::ResolutionPolicy::new(module, &builder.atom_names);
 
@@ -376,28 +385,35 @@ impl IrBuilder {
 
         // First pass: register all function names for local call resolution
         for func in &module.functions {
-            let mangled = format!(
-                "{}__{}_{}",
-                module.name.0, func.name.0, func.arity
-            );
+            let mangled = format!("{}__{}_{}", module.name.0, func.name.0, func.arity);
             builder
                 .module_functions
                 .insert((func.name, func.arity), mangled);
-            let binary_args = (0..func.arity as usize).map(|index| {
-                !func.clauses.is_empty() && func.clauses.iter().all(|clause| {
-                    matches!(clause.patterns.get(index), Some(ast::Pattern::Binary(_, _)))
+            let binary_args = (0..func.arity as usize)
+                .map(|index| {
+                    !func.clauses.is_empty()
+                        && func.clauses.iter().all(|clause| {
+                            matches!(clause.patterns.get(index), Some(ast::Pattern::Binary(_, _)))
+                        })
                 })
-            }).collect();
-            builder.binary_match_args.insert((func.name, func.arity), binary_args);
+                .collect();
+            builder
+                .binary_match_args
+                .insert((func.name, func.arity), binary_args);
         }
 
         for import in &module.imports {
             for fun in &import.functions {
                 let key = (fun.name, fun.arity);
                 if builder.module_functions.contains_key(&key)
-                    || builder.imported_functions.contains_key(&key) {
+                    || builder.imported_functions.contains_key(&key)
+                {
                     return Err(LowerError::Unsupported(
-                        format!("conflicting import for {}/{}", builder.resolve_atom(fun.name).unwrap_or("?"), fun.arity),
+                        format!(
+                            "conflicting import for {}/{}",
+                            builder.resolve_atom(fun.name).unwrap_or("?"),
+                            fun.arity
+                        ),
                         Some(fun.span),
                     ));
                 }
@@ -421,8 +437,14 @@ impl IrBuilder {
         if module.export_all {
             // Export source definitions, not lifted lambdas or comprehension helpers.
             for func in &module.functions {
-                if !exports.iter().any(|export| export.name == func.name && export.arity == func.arity) {
-                    exports.push(IrExport { name: func.name, arity: func.arity });
+                if !exports
+                    .iter()
+                    .any(|export| export.name == func.name && export.arity == func.arity)
+                {
+                    exports.push(IrExport {
+                        name: func.name,
+                        arity: func.arity,
+                    });
                 }
             }
         }
@@ -468,7 +490,11 @@ impl IrBuilder {
         let fc_atom = self.atom_id_for("function_clause");
         let reason = self.emit_const(Literal::Atom(fc_atom));
         let exc_result = self.fresh_var();
-        self.emit(Instruction::RaiseException(exc_result, ExceptionClass::Error, reason));
+        self.emit(Instruction::RaiseException(
+            exc_result,
+            ExceptionClass::Error,
+            reason,
+        ));
         self.set_terminator(Terminator::Return(exc_result));
         self.close_current_block();
 
@@ -480,7 +506,9 @@ impl IrBuilder {
             clause_body_blocks.push(body_block);
 
             // Desugar record patterns in function head before pattern compilation
-            let desugared_patterns: Vec<_> = clause.patterns.iter()
+            let desugared_patterns: Vec<_> = clause
+                .patterns
+                .iter()
                 .map(|p| self.desugar_record_pattern(p))
                 .collect::<Result<_, _>>()?;
             match_clauses.push(MatchClause {
@@ -491,8 +519,7 @@ impl IrBuilder {
         }
 
         // Phase 2: Compile pattern matching (this binds variables in the pattern compiler)
-        let match_entry =
-            pattern::compile_match(self, &params, &match_clauses, fail_block);
+        let match_entry = pattern::compile_match(self, &params, &match_clauses, fail_block);
 
         // Phase 3: Now lower each clause body. Pattern variables are bound by
         // pre-binding them from the clause patterns before lowering the body.
@@ -508,7 +535,9 @@ impl IrBuilder {
             // instructions (ListHead, ListTail, TupleElement) end up in
             // the body block, not lost before it.
             // Desugar record patterns before pre-binding.
-            let desugared_patterns: Vec<_> = clause.patterns.iter()
+            let desugared_patterns: Vec<_> = clause
+                .patterns
+                .iter()
                 .map(|p| self.desugar_record_pattern(p))
                 .collect::<Result<_, _>>()?;
             for (pat, param) in desugared_patterns.iter().zip(params.iter()) {
@@ -632,7 +661,10 @@ impl IrBuilder {
     }
 
     fn emit_arithmetic(&mut self, result: VarId, operation: ArithmeticOp, line: u32) {
-        let failure = self.try_exception_targets.last().copied()
+        let failure = self
+            .try_exception_targets
+            .last()
+            .copied()
             .map_or(FailureDestination::Propagate, FailureDestination::Block);
         let context = match (self.evaluation_context, failure) {
             (EvaluationContext::Body, FailureDestination::Block(_)) => EvaluationContext::Try,
@@ -640,27 +672,40 @@ impl IrBuilder {
         };
         let id = OperationId(self.next_operation);
         self.next_operation += 1;
-        self.current_instructions.push(Instruction::Arithmetic(ArithmeticSite {
-            id, result: Some(result), operation, context, failure, line,
-        }));
+        self.current_instructions
+            .push(Instruction::Arithmetic(ArithmeticSite {
+                id,
+                result: Some(result),
+                operation,
+                context,
+                failure,
+                line,
+            }));
     }
 
     pub fn emit(&mut self, inst: Instruction) {
         if !self.try_exception_targets.is_empty() {
             let result = match &inst {
-                Instruction::Call(v, _, _) | Instruction::BinOp(v, _, _, _)
+                Instruction::Call(v, _, _)
+                | Instruction::BinOp(v, _, _, _)
                 | Instruction::BinOpAtLine(v, _, _, _, _)
-                | Instruction::UnaryOp(v, _, _) | Instruction::ListHead(v, _)
-                | Instruction::ListTail(v, _) | Instruction::MapGet(v, _, _)
-                | Instruction::MapPut(v, _, _, _) | Instruction::MapUpdateExact(v, _, _, _)
+                | Instruction::UnaryOp(v, _, _)
+                | Instruction::ListHead(v, _)
+                | Instruction::ListTail(v, _)
+                | Instruction::MapGet(v, _, _)
+                | Instruction::MapPut(v, _, _, _)
+                | Instruction::MapUpdateExact(v, _, _, _)
                 | Instruction::MakeBinary(v, _)
                 | Instruction::BinaryPutUtf8(v, _, _, _)
                 | Instruction::BinaryPutUtf16(v, _, _, _, _)
                 | Instruction::BinaryPutUtf32(v, _, _, _, _)
-                | Instruction::Send(v, _, _) | Instruction::Spawn(v, ..) => Some(*v),
+                | Instruction::Send(v, _, _)
+                | Instruction::Spawn(v, ..) => Some(*v),
                 _ => None,
             };
-            if let Some(result) = result { self.protected_values.push(result); }
+            if let Some(result) = result {
+                self.protected_values.push(result);
+            }
         }
         self.current_instructions.push(inst);
     }
@@ -724,8 +769,6 @@ impl IrBuilder {
     pub(super) fn resolve_atom(&self, id: AtomId) -> Option<&str> {
         self.atom_names.get(&id).map(|s| s.as_str())
     }
-
-
 }
 
 #[cfg(test)]

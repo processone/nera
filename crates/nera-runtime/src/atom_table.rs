@@ -42,33 +42,33 @@ pub const ATOM_EINVAL: u32 = 21;
 
 // OTP / link / monitor atoms
 pub const ATOM_EXIT_SIGNAL: u32 = 22; // "EXIT"
-pub const ATOM_DOWN: u32 = 23;        // "DOWN"
-pub const ATOM_PROCESS: u32 = 24;     // "process"
-pub const ATOM_KILL: u32 = 25;        // "kill"
-pub const ATOM_KILLED: u32 = 26;      // "killed"
-pub const ATOM_NOPROC: u32 = 27;      // "noproc"
-pub const ATOM_TRAP_EXIT: u32 = 28;   // "trap_exit"
+pub const ATOM_DOWN: u32 = 23; // "DOWN"
+pub const ATOM_PROCESS: u32 = 24; // "process"
+pub const ATOM_KILL: u32 = 25; // "kill"
+pub const ATOM_KILLED: u32 = 26; // "killed"
+pub const ATOM_NOPROC: u32 = 27; // "noproc"
+pub const ATOM_TRAP_EXIT: u32 = 28; // "trap_exit"
 
 // File I/O POSIX error atoms
-pub const ATOM_EEXIST: u32 = 29;      // "eexist"  — file already exists
-pub const ATOM_EISDIR: u32 = 30;      // "eisdir"  — is a directory
-pub const ATOM_ENOSPC: u32 = 31;      // "enospc"  — no space left on device
+pub const ATOM_EEXIST: u32 = 29; // "eexist"  — file already exists
+pub const ATOM_EISDIR: u32 = 30; // "eisdir"  — is a directory
+pub const ATOM_ENOSPC: u32 = 31; // "enospc"  — no space left on device
 pub const ATOM_MESSAGE_QUEUE_LEN: u32 = 32; // "message_queue_len"
 
 // Additional POSIX error atoms
-pub const ATOM_EMFILE: u32 = 33;      // "emfile"  — too many open files (per-process)
-pub const ATOM_ENFILE: u32 = 34;      // "enfile"  — too many open files (system-wide)
+pub const ATOM_EMFILE: u32 = 33; // "emfile"  — too many open files (per-process)
+pub const ATOM_ENFILE: u32 = 34; // "enfile"  — too many open files (system-wide)
 
 // Process management atoms
-pub const ATOM_FULLSWEEP_AFTER: u32 = 35;  // "fullsweep_after"
-pub const ATOM_MAX_HEAP_SIZE: u32 = 36;    // "max_heap_size"
-pub const ATOM_HIBERNATE: u32 = 37;        // "hibernate"
-pub const ATOM_MIN_HEAP_SIZE: u32 = 38;    // "min_heap_size"
-pub const ATOM_LINK: u32 = 39;             // "link"
-pub const ATOM_MONITOR_OPT: u32 = 40;      // "monitor"
+pub const ATOM_FULLSWEEP_AFTER: u32 = 35; // "fullsweep_after"
+pub const ATOM_MAX_HEAP_SIZE: u32 = 36; // "max_heap_size"
+pub const ATOM_HIBERNATE: u32 = 37; // "hibernate"
+pub const ATOM_MIN_HEAP_SIZE: u32 = 38; // "min_heap_size"
+pub const ATOM_LINK: u32 = 39; // "link"
+pub const ATOM_MONITOR_OPT: u32 = 40; // "monitor"
 pub const ATOM_INFINITY: u32 = 42;
 pub const ATOM_TIMEOUT_VALUE: u32 = 43;
-pub const ATOM_SYSTEM_LIMIT: u32 = 41;     // "system_limit"
+pub const ATOM_SYSTEM_LIMIT: u32 = 41; // "system_limit"
 
 // Stacktrace capture and materialization must also work at the atom limit.
 pub const ATOM_APPLY: u32 = 44;
@@ -134,7 +134,10 @@ const BUILTIN_MAP_KEY_RANK: [u8; BUILTIN_COUNT] = {
     let mut i = 0;
     while i < BEAM_BOOT_ORDER.len() {
         let id = BEAM_BOOT_ORDER[i] as usize;
-        assert!(rank[id] == UNRANKED, "an atom is listed twice in BEAM_BOOT_ORDER");
+        assert!(
+            rank[id] == UNRANKED,
+            "an atom is listed twice in BEAM_BOOT_ORDER"
+        );
         rank[id] = next;
         next += 1;
         i += 1;
@@ -185,7 +188,10 @@ impl AtomName {
         let mut prefix = [0u8; 8];
         let len = text.len().min(prefix.len());
         prefix[..len].copy_from_slice(&text.as_bytes()[..len]);
-        AtomName { order_key: u64::from_be_bytes(prefix), text: text.into() }
+        AtomName {
+            order_key: u64::from_be_bytes(prefix),
+            text: text.into(),
+        }
     }
 }
 
@@ -238,10 +244,7 @@ impl AtomTable {
     pub fn intern(&self, name: &str) -> u32 {
         match self.try_intern(name) {
             Some(id) => id,
-            None => panic!(
-                "system_limit: atom table full ({} atoms)",
-                ATOM_LIMIT
-            ),
+            None => panic!("system_limit: atom table full ({} atoms)", ATOM_LIMIT),
         }
     }
 
@@ -271,7 +274,10 @@ impl AtomTable {
         // Publish the name before the index can escape this lock.
         let block = self.names[count as usize / NAME_BLOCK_LEN]
             .get_or_init(|| (0..NAME_BLOCK_LEN).map(|_| OnceLock::new()).collect());
-        if block[count as usize % NAME_BLOCK_LEN].set(AtomName::new(name)).is_err() {
+        if block[count as usize % NAME_BLOCK_LEN]
+            .set(AtomName::new(name))
+            .is_err()
+        {
             unreachable!("atom index {count} was issued twice");
         }
         map.insert(name.to_owned(), count);
@@ -339,35 +345,35 @@ impl AtomTable {
             "badmatch",        // 8
             "function_clause", // 9
             // Network / POSIX error atoms (matching Erlang's inet reasons)
-            "closed",          // 10
-            "eacces",          // 11
-            "eaddrinuse",      // 12
-            "eaddrnotavail",   // 13
-            "econnrefused",    // 14
-            "econnreset",      // 15
-            "econnaborted",    // 16
-            "enotconn",        // 17
-            "epipe",           // 18
-            "etimedout",       // 19
-            "enoent",          // 20
-            "einval",          // 21
+            "closed",        // 10
+            "eacces",        // 11
+            "eaddrinuse",    // 12
+            "eaddrnotavail", // 13
+            "econnrefused",  // 14
+            "econnreset",    // 15
+            "econnaborted",  // 16
+            "enotconn",      // 17
+            "epipe",         // 18
+            "etimedout",     // 19
+            "enoent",        // 20
+            "einval",        // 21
             // OTP / link / monitor atoms
-            "EXIT",            // 22
-            "DOWN",            // 23
-            "process",         // 24
-            "kill",            // 25
-            "killed",          // 26
-            "noproc",          // 27
-            "trap_exit",       // 28
+            "EXIT",      // 22
+            "DOWN",      // 23
+            "process",   // 24
+            "kill",      // 25
+            "killed",    // 26
+            "noproc",    // 27
+            "trap_exit", // 28
             // File I/O POSIX error atoms
-            "eexist",          // 29
-            "eisdir",          // 30
-            "enospc",          // 31
+            "eexist", // 29
+            "eisdir", // 30
+            "enospc", // 31
             // process_info keys
             "message_queue_len", // 32
             // Additional POSIX error atoms
-            "emfile",          // 33
-            "enfile",          // 34
+            "emfile", // 33
+            "enfile", // 34
             // Process management atoms
             "fullsweep_after", // 35
             "max_heap_size",   // 36
@@ -491,7 +497,10 @@ mod tests {
         table.register_builtins();
         assert_eq!(table.resolve(ATOM_CLOSED), Some("closed".to_string()));
         assert_eq!(table.resolve(ATOM_EACCES), Some("eacces".to_string()));
-        assert_eq!(table.resolve(ATOM_EADDRINUSE), Some("eaddrinuse".to_string()));
+        assert_eq!(
+            table.resolve(ATOM_EADDRINUSE),
+            Some("eaddrinuse".to_string())
+        );
         assert_eq!(table.resolve(ATOM_EINVAL), Some("einval".to_string()));
     }
 
@@ -501,7 +510,11 @@ mod tests {
         // Fill the table to its limit.
         for i in 0..5 {
             let name = format!("atom_{}", i);
-            assert!(table.try_intern(&name).is_some(), "atom {} should succeed", i);
+            assert!(
+                table.try_intern(&name).is_some(),
+                "atom {} should succeed",
+                i
+            );
         }
         assert_eq!(table.count(), 5);
         // Next new atom should fail.
@@ -562,7 +575,14 @@ mod tests {
     fn compare_orders_by_name_not_creation() {
         let table = AtomTable::new();
         // Created last name first, as a module that mentions them so does.
-        let names = ["zebra", "mango", "apple", "last_event_id", "event_type", "data"];
+        let names = [
+            "zebra",
+            "mango",
+            "apple",
+            "last_event_id",
+            "event_type",
+            "data",
+        ];
         let mut ids: Vec<u32> = names.iter().map(|name| table.intern(name)).collect();
         ids.sort_by(|&a, &b| table.compare(a, b));
         let sorted: Vec<String> = ids.iter().map(|&id| table.resolve(id).unwrap()).collect();
@@ -579,9 +599,26 @@ mod tests {
     fn compare_matches_utf8_byte_order_past_the_order_key() {
         let table = AtomTable::new();
         let names = [
-            "abcdefgi", "abcdefgh_z", "abcdefgh_a", "abcdefgh_", "abcdefgh", "a\0", "a",
-            "", "Zebra", "_apple", "\u{1F600}", "\u{4E2D}", "\u{100}", "\u{FF}", "\u{E9}", "z",
-            "a\u{100}", "a\u{FF}", "a\u{E9}z", "a\u{E9}",
+            "abcdefgi",
+            "abcdefgh_z",
+            "abcdefgh_a",
+            "abcdefgh_",
+            "abcdefgh",
+            "a\0",
+            "a",
+            "",
+            "Zebra",
+            "_apple",
+            "\u{1F600}",
+            "\u{4E2D}",
+            "\u{100}",
+            "\u{FF}",
+            "\u{E9}",
+            "z",
+            "a\u{100}",
+            "a\u{FF}",
+            "a\u{E9}z",
+            "a\u{E9}",
         ];
         let ids: Vec<u32> = names.iter().map(|name| table.intern(name)).collect();
         for (&a, name_a) in ids.iter().zip(names) {

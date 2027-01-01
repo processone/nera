@@ -101,7 +101,10 @@ pub fn collect_semantic_tokens_with_bif_check(
 
     // Function definitions.
     for func in &module.functions {
-        let is_exported = module.exports.iter().any(|e| e.name == func.name && e.arity == func.arity);
+        let is_exported = module
+            .exports
+            .iter()
+            .any(|e| e.name == func.name && e.arity == func.arity);
         let is_deprecated = deprecated_set.contains(&(func.name, func.arity));
         let mut mods = TokenModifiers::DECLARATION.union(TokenModifiers::DEFINITION);
         if is_exported {
@@ -121,12 +124,34 @@ pub fn collect_semantic_tokens_with_bif_check(
             let empty_scope = HashSet::new();
             let mut clause_scope = HashSet::new();
             for pat in &clause.patterns {
-                collect_pattern(pat, &mut tokens, source, &empty_scope, &mut clause_scope, &deprecated_set, is_bif);
+                collect_pattern(
+                    pat,
+                    &mut tokens,
+                    source,
+                    &empty_scope,
+                    &mut clause_scope,
+                    &deprecated_set,
+                    is_bif,
+                );
             }
             if let Some(guard) = &clause.guard {
-                collect_guard(guard, &mut tokens, source, &mut clause_scope, &deprecated_set, is_bif);
+                collect_guard(
+                    guard,
+                    &mut tokens,
+                    source,
+                    &mut clause_scope,
+                    &deprecated_set,
+                    is_bif,
+                );
             }
-            collect_body(&clause.body, &mut tokens, source, &mut clause_scope, &deprecated_set, is_bif);
+            collect_body(
+                &clause.body,
+                &mut tokens,
+                source,
+                &mut clause_scope,
+                &deprecated_set,
+                is_bif,
+            );
         }
     }
 
@@ -161,7 +186,13 @@ fn var_use_modifiers(span: Span, source: &str) -> TokenModifiers {
 
 // ── Record definitions ─────────────────────────────────────────────────
 
-fn collect_record_def(rec: &ast::RecordDef, tokens: &mut Vec<SemanticToken>, source: &str, deprecated: &HashSet<(AtomId, u32)>, is_bif: &dyn Fn(&str, u32) -> bool) {
+fn collect_record_def(
+    rec: &ast::RecordDef,
+    tokens: &mut Vec<SemanticToken>,
+    source: &str,
+    deprecated: &HashSet<(AtomId, u32)>,
+    is_bif: &dyn Fn(&str, u32) -> bool,
+) {
     for field in &rec.fields {
         tokens.push(SemanticToken {
             span: field.name_span,
@@ -170,7 +201,14 @@ fn collect_record_def(rec: &ast::RecordDef, tokens: &mut Vec<SemanticToken>, sou
         });
         if let Some(default) = &field.default {
             // Record defaults are at module level — no variable scope.
-            collect_expr(default, tokens, source, &mut HashSet::new(), deprecated, is_bif);
+            collect_expr(
+                default,
+                tokens,
+                source,
+                &mut HashSet::new(),
+                deprecated,
+                is_bif,
+            );
         }
     }
 }
@@ -225,7 +263,15 @@ fn collect_pattern(
         }
         ast::Pattern::Binary(segments, _) => {
             for seg in segments {
-                collect_pattern(&seg.value, tokens, source, scope, new_bindings, deprecated, is_bif);
+                collect_pattern(
+                    &seg.value,
+                    tokens,
+                    source,
+                    scope,
+                    new_bindings,
+                    deprecated,
+                    is_bif,
+                );
                 if let Some(size) = &seg.size {
                     // Size expressions see scope ∪ new_bindings.
                     let mut size_scope = scope.clone();
@@ -239,8 +285,23 @@ fn collect_pattern(
                 // Map keys are expressions that see scope ∪ new_bindings.
                 let mut key_scope = scope.clone();
                 key_scope.extend(new_bindings.iter().copied());
-                collect_expr(&field.key, tokens, source, &mut key_scope, deprecated, is_bif);
-                collect_pattern(&field.value, tokens, source, scope, new_bindings, deprecated, is_bif);
+                collect_expr(
+                    &field.key,
+                    tokens,
+                    source,
+                    &mut key_scope,
+                    deprecated,
+                    is_bif,
+                );
+                collect_pattern(
+                    &field.value,
+                    tokens,
+                    source,
+                    scope,
+                    new_bindings,
+                    deprecated,
+                    is_bif,
+                );
             }
         }
         ast::Pattern::Record { fields, .. } => {
@@ -250,7 +311,15 @@ fn collect_pattern(
                     token_type: TokenType::Property,
                     modifiers: TokenModifiers::NONE,
                 });
-                collect_pattern(&field.pattern, tokens, source, scope, new_bindings, deprecated, is_bif);
+                collect_pattern(
+                    &field.pattern,
+                    tokens,
+                    source,
+                    scope,
+                    new_bindings,
+                    deprecated,
+                    is_bif,
+                );
             }
         }
         ast::Pattern::Concat(lhs, rhs, _) => {
@@ -309,20 +378,52 @@ fn collect_qualifiers(
 ) {
     for qual in qualifiers {
         match qual {
-            ast::LcQualifier::Generator(pat, expr, _) | ast::LcQualifier::BinGenerator(pat, expr, _) => {
+            ast::LcQualifier::Generator(pat, expr, _)
+            | ast::LcQualifier::BinGenerator(pat, expr, _) => {
                 collect_expr(expr, tokens, source, scope, deprecated, is_bif);
                 let mut new_bindings = HashSet::new();
-                collect_pattern(pat, tokens, source, scope, &mut new_bindings, deprecated, is_bif);
+                collect_pattern(
+                    pat,
+                    tokens,
+                    source,
+                    scope,
+                    &mut new_bindings,
+                    deprecated,
+                    is_bif,
+                );
                 scope.extend(new_bindings);
             }
-            ast::LcQualifier::MapGenerator { key, value, source: expr, .. } => {
+            ast::LcQualifier::MapGenerator {
+                key,
+                value,
+                source: expr,
+                ..
+            } => {
                 collect_expr(expr, tokens, source, scope, deprecated, is_bif);
                 let mut new_bindings = HashSet::new();
-                collect_pattern(key, tokens, source, scope, &mut new_bindings, deprecated, is_bif);
-                collect_pattern(value, tokens, source, scope, &mut new_bindings, deprecated, is_bif);
+                collect_pattern(
+                    key,
+                    tokens,
+                    source,
+                    scope,
+                    &mut new_bindings,
+                    deprecated,
+                    is_bif,
+                );
+                collect_pattern(
+                    value,
+                    tokens,
+                    source,
+                    scope,
+                    &mut new_bindings,
+                    deprecated,
+                    is_bif,
+                );
                 scope.extend(new_bindings);
             }
-            ast::LcQualifier::Filter(expr, _) => collect_expr(expr, tokens, source, scope, deprecated, is_bif),
+            ast::LcQualifier::Filter(expr, _) => {
+                collect_expr(expr, tokens, source, scope, deprecated, is_bif)
+            }
         }
     }
 }
@@ -424,7 +525,15 @@ fn collect_expr(
         ast::Expr::Match(pat, e, _) => {
             collect_expr(e, tokens, source, scope, deprecated, is_bif);
             let mut new_bindings = HashSet::new();
-            collect_pattern(pat, tokens, source, scope, &mut new_bindings, deprecated, is_bif);
+            collect_pattern(
+                pat,
+                tokens,
+                source,
+                scope,
+                &mut new_bindings,
+                deprecated,
+                is_bif,
+            );
             scope.extend(new_bindings);
         }
 
@@ -438,8 +547,22 @@ fn collect_expr(
         ast::Expr::If(clauses, _) => {
             for clause in clauses {
                 let mut clause_scope = scope.clone();
-                collect_guard(&clause.guard, tokens, source, &mut clause_scope, deprecated, is_bif);
-                collect_body(&clause.body, tokens, source, &mut clause_scope, deprecated, is_bif);
+                collect_guard(
+                    &clause.guard,
+                    tokens,
+                    source,
+                    &mut clause_scope,
+                    deprecated,
+                    is_bif,
+                );
+                collect_body(
+                    &clause.body,
+                    tokens,
+                    source,
+                    &mut clause_scope,
+                    deprecated,
+                    is_bif,
+                );
             }
         }
 
@@ -449,8 +572,22 @@ fn collect_expr(
             }
             if let Some(after_clause) = after {
                 let mut after_scope = scope.clone();
-                collect_expr(&after_clause.timeout, tokens, source, &mut after_scope, deprecated, is_bif);
-                collect_body(&after_clause.body, tokens, source, &mut after_scope, deprecated, is_bif);
+                collect_expr(
+                    &after_clause.timeout,
+                    tokens,
+                    source,
+                    &mut after_scope,
+                    deprecated,
+                    is_bif,
+                );
+                collect_body(
+                    &after_clause.body,
+                    tokens,
+                    source,
+                    &mut after_scope,
+                    deprecated,
+                    is_bif,
+                );
             }
         }
 
@@ -459,12 +596,27 @@ fn collect_expr(
                 let empty_scope = HashSet::new();
                 let mut clause_scope = HashSet::new();
                 for pat in &clause.patterns {
-                    collect_pattern(pat, tokens, source, &empty_scope, &mut clause_scope, deprecated, is_bif);
+                    collect_pattern(
+                        pat,
+                        tokens,
+                        source,
+                        &empty_scope,
+                        &mut clause_scope,
+                        deprecated,
+                        is_bif,
+                    );
                 }
                 if let Some(guard) = &clause.guard {
                     collect_guard(guard, tokens, source, &mut clause_scope, deprecated, is_bif);
                 }
-                collect_body(&clause.body, tokens, source, &mut clause_scope, deprecated, is_bif);
+                collect_body(
+                    &clause.body,
+                    tokens,
+                    source,
+                    &mut clause_scope,
+                    deprecated,
+                    is_bif,
+                );
             }
         }
 
@@ -520,15 +672,43 @@ fn collect_expr(
         ast::Expr::ListComp(template, qualifiers, _)
         | ast::Expr::BinComp(template, qualifiers, _) => {
             let mut lc_scope = scope.clone();
-            collect_qualifiers(qualifiers, tokens, source, &mut lc_scope, deprecated, is_bif);
+            collect_qualifiers(
+                qualifiers,
+                tokens,
+                source,
+                &mut lc_scope,
+                deprecated,
+                is_bif,
+            );
             collect_expr(template, tokens, source, &mut lc_scope, deprecated, is_bif);
         }
 
         ast::Expr::MapComp(field, qualifiers, _) => {
             let mut lc_scope = scope.clone();
-            collect_qualifiers(qualifiers, tokens, source, &mut lc_scope, deprecated, is_bif);
-            collect_expr(&field.key, tokens, source, &mut lc_scope, deprecated, is_bif);
-            collect_expr(&field.value, tokens, source, &mut lc_scope, deprecated, is_bif);
+            collect_qualifiers(
+                qualifiers,
+                tokens,
+                source,
+                &mut lc_scope,
+                deprecated,
+                is_bif,
+            );
+            collect_expr(
+                &field.key,
+                tokens,
+                source,
+                &mut lc_scope,
+                deprecated,
+                is_bif,
+            );
+            collect_expr(
+                &field.value,
+                tokens,
+                source,
+                &mut lc_scope,
+                deprecated,
+                is_bif,
+            );
         }
 
         ast::Expr::Try {
@@ -562,19 +742,49 @@ fn collect_expr(
                         });
                     }
                 }
-                collect_pattern(&catch_clause.pattern, tokens, source, &catch_scope, &mut catch_bindings, deprecated, is_bif);
+                collect_pattern(
+                    &catch_clause.pattern,
+                    tokens,
+                    source,
+                    &catch_scope,
+                    &mut catch_bindings,
+                    deprecated,
+                    is_bif,
+                );
                 if let Some(st) = &catch_clause.stacktrace {
-                    collect_pattern(st, tokens, source, &catch_scope, &mut catch_bindings, deprecated, is_bif);
+                    collect_pattern(
+                        st,
+                        tokens,
+                        source,
+                        &catch_scope,
+                        &mut catch_bindings,
+                        deprecated,
+                        is_bif,
+                    );
                 }
                 catch_scope.extend(catch_bindings);
                 if let Some(guard) = &catch_clause.guard {
                     collect_guard(guard, tokens, source, &mut catch_scope, deprecated, is_bif);
                 }
-                collect_body(&catch_clause.body, tokens, source, &mut catch_scope, deprecated, is_bif);
+                collect_body(
+                    &catch_clause.body,
+                    tokens,
+                    source,
+                    &mut catch_scope,
+                    deprecated,
+                    is_bif,
+                );
             }
             if let Some(after_exprs) = after_body {
                 let mut after_scope = scope.clone();
-                collect_body(after_exprs, tokens, source, &mut after_scope, deprecated, is_bif);
+                collect_body(
+                    after_exprs,
+                    tokens,
+                    source,
+                    &mut after_scope,
+                    deprecated,
+                    is_bif,
+                );
             }
         }
 
@@ -605,7 +815,11 @@ fn collect_expr(
             }
         }
 
-        ast::Expr::RecordAccess { base, field_name_span, .. } => {
+        ast::Expr::RecordAccess {
+            base,
+            field_name_span,
+            ..
+        } => {
             collect_expr(base, tokens, source, scope, deprecated, is_bif);
             tokens.push(SemanticToken {
                 span: *field_name_span,
@@ -614,7 +828,9 @@ fn collect_expr(
             });
         }
 
-        ast::Expr::RecordIndex { field_name_span, .. } => {
+        ast::Expr::RecordIndex {
+            field_name_span, ..
+        } => {
             tokens.push(SemanticToken {
                 span: *field_name_span,
                 token_type: TokenType::Property,
@@ -622,16 +838,28 @@ fn collect_expr(
             });
         }
 
-        ast::Expr::Maybe { body, else_clauses, .. } => {
+        ast::Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             let outer_scope = scope.clone();
             let mut maybe_scope = scope.clone();
             for maybe_expr in body {
                 match maybe_expr {
-                    ast::MaybeExpr::Expr(e) => collect_expr(e, tokens, source, &mut maybe_scope, deprecated, is_bif),
+                    ast::MaybeExpr::Expr(e) => {
+                        collect_expr(e, tokens, source, &mut maybe_scope, deprecated, is_bif)
+                    }
                     ast::MaybeExpr::CondMatch(pat, e, _) => {
                         collect_expr(e, tokens, source, &mut maybe_scope, deprecated, is_bif);
                         let mut new_bindings = HashSet::new();
-                        collect_pattern(pat, tokens, source, &maybe_scope, &mut new_bindings, deprecated, is_bif);
+                        collect_pattern(
+                            pat,
+                            tokens,
+                            source,
+                            &maybe_scope,
+                            &mut new_bindings,
+                            deprecated,
+                            is_bif,
+                        );
                         maybe_scope.extend(new_bindings);
                     }
                 }
@@ -664,13 +892,28 @@ fn collect_case_clause(
     is_bif: &dyn Fn(&str, u32) -> bool,
 ) {
     let mut new_bindings = HashSet::new();
-    collect_pattern(&clause.pattern, tokens, source, outer_scope, &mut new_bindings, deprecated, is_bif);
+    collect_pattern(
+        &clause.pattern,
+        tokens,
+        source,
+        outer_scope,
+        &mut new_bindings,
+        deprecated,
+        is_bif,
+    );
     let mut clause_scope = outer_scope.clone();
     clause_scope.extend(new_bindings);
     if let Some(guard) = &clause.guard {
         collect_guard(guard, tokens, source, &mut clause_scope, deprecated, is_bif);
     }
-    collect_body(&clause.body, tokens, source, &mut clause_scope, deprecated, is_bif);
+    collect_body(
+        &clause.body,
+        tokens,
+        source,
+        &mut clause_scope,
+        deprecated,
+        is_bif,
+    );
 }
 
 /// Walk a body (sequence of expressions) where match bindings accumulate.
@@ -794,7 +1037,10 @@ pub fn collect_type_tokens(source: &str) -> Vec<SemanticToken> {
                     let (name_start, name_end) = scan_identifier(bytes, i);
                     if name_end > name_start {
                         tokens.push(SemanticToken {
-                            span: Span { start: name_start, end: name_end },
+                            span: Span {
+                                start: name_start,
+                                end: name_end,
+                            },
                             token_type: TokenType::Function,
                             modifiers: TokenModifiers::NONE,
                         });
@@ -814,7 +1060,10 @@ pub fn collect_type_tokens(source: &str) -> Vec<SemanticToken> {
                     let (name_start, name_end) = scan_identifier(bytes, i);
                     if name_end > name_start {
                         tokens.push(SemanticToken {
-                            span: Span { start: name_start, end: name_end },
+                            span: Span {
+                                start: name_start,
+                                end: name_end,
+                            },
                             token_type: TokenType::Type,
                             modifiers: TokenModifiers::DEFINITION,
                         });
@@ -908,7 +1157,9 @@ fn scan_identifier(bytes: &[u8], pos: usize) -> (usize, usize) {
         }
         i += 1;
     }
-    if i >= len || (!bytes[i].is_ascii_lowercase() && !bytes[i].is_ascii_uppercase() && bytes[i] != b'_') {
+    if i >= len
+        || (!bytes[i].is_ascii_lowercase() && !bytes[i].is_ascii_uppercase() && bytes[i] != b'_')
+    {
         return (pos, pos);
     }
     let start = i;
@@ -1013,7 +1264,10 @@ fn tokenize_type_body(
                     // Type variable — but only if it's not just `_`
                     if id != "_" {
                         tokens.push(SemanticToken {
-                            span: Span { start: id_start, end: i },
+                            span: Span {
+                                start: id_start,
+                                end: i,
+                            },
                             token_type: TokenType::Variable,
                             modifiers: TokenModifiers::NONE,
                         });
@@ -1034,7 +1288,10 @@ fn tokenize_type_body(
                         // Remote type: module:type(
                         // Emit module as Namespace
                         tokens.push(SemanticToken {
-                            span: Span { start: id_start, end: i },
+                            span: Span {
+                                start: id_start,
+                                end: i,
+                            },
                             token_type: TokenType::Namespace,
                             modifiers: TokenModifiers::NONE,
                         });
@@ -1053,7 +1310,10 @@ fn tokenize_type_body(
                     } else if j < end && bytes[j] == b'(' {
                         // Type reference: name(
                         tokens.push(SemanticToken {
-                            span: Span { start: id_start, end: i },
+                            span: Span {
+                                start: id_start,
+                                end: i,
+                            },
                             token_type: TokenType::Type,
                             modifiers: TokenModifiers::NONE,
                         });
@@ -1254,7 +1514,10 @@ fn collect_type_refs_in_body(
                     refs.push(TypeReference {
                         name: id.to_string(),
                         module: None,
-                        span: Span { start: id_start, end: i },
+                        span: Span {
+                            start: id_start,
+                            end: i,
+                        },
                     });
                 }
             }
@@ -1290,9 +1553,7 @@ fn is_at_line_start(source: &str, offset: usize) -> bool {
 /// `-type`, `-opaque`, and `-callback` attributes via text-based scanning.
 pub fn collect_fallback_tokens(source: &str) -> Vec<SemanticToken> {
     // Lex all tokens, skipping errors.
-    let toks: Vec<(Token, Span)> = Lexer::new(source)
-        .filter_map(|r| r.ok())
-        .collect();
+    let toks: Vec<(Token, Span)> = Lexer::new(source).filter_map(|r| r.ok()).collect();
 
     let len = toks.len();
     let mut tokens = Vec::new();
@@ -1477,11 +1738,7 @@ pub fn collect_fallback_tokens(source: &str) -> Vec<SemanticToken> {
 fn is_attribute_keyword(tok: &Token) -> bool {
     matches!(
         tok,
-        Token::Atom
-            | Token::KwModule
-            | Token::KwExport
-            | Token::KwImport
-            | Token::KwIf
+        Token::Atom | Token::KwModule | Token::KwExport | Token::KwImport | Token::KwIf
     )
 }
 
@@ -1495,7 +1752,11 @@ mod tests {
     fn parse_and_collect(source: &str) -> Vec<SemanticToken> {
         let mut parser = Parser::new(source);
         let result = parser.parse_module();
-        assert!(result.errors.is_empty(), "parse errors: {:#?}", result.errors);
+        assert!(
+            result.errors.is_empty(),
+            "parse errors: {:#?}",
+            result.errors
+        );
         collect_semantic_tokens(&result.module, source)
     }
 
@@ -1507,13 +1768,23 @@ mod tests {
         // Expect: function name `foo` (Function+Declaration+Definition),
         //         variable `X` in pattern (Variable+Definition),
         //         variable `X` in body (Variable).
-        assert!(tokens.len() >= 3, "expected at least 3 tokens, got {}", tokens.len());
+        assert!(
+            tokens.len() >= 3,
+            "expected at least 3 tokens, got {}",
+            tokens.len()
+        );
 
-        let func_tok = tokens.iter().find(|t| t.token_type == TokenType::Function).unwrap();
+        let func_tok = tokens
+            .iter()
+            .find(|t| t.token_type == TokenType::Function)
+            .unwrap();
         assert_eq!(&src[func_tok.span.start..func_tok.span.end], "foo");
 
-        let var_defs: Vec<_> = tokens.iter()
-            .filter(|t| t.token_type == TokenType::Variable && t.modifiers == TokenModifiers::DEFINITION)
+        let var_defs: Vec<_> = tokens
+            .iter()
+            .filter(|t| {
+                t.token_type == TokenType::Variable && t.modifiers == TokenModifiers::DEFINITION
+            })
             .collect();
         assert!(!var_defs.is_empty());
         assert_eq!(&src[var_defs[0].span.start..var_defs[0].span.end], "X");
@@ -1524,13 +1795,18 @@ mod tests {
         let src = "-module(test).\nstart() -> io:format(\"hello\").\n";
         let tokens = parse_and_collect(src);
 
-        let ns_tokens: Vec<_> = tokens.iter()
+        let ns_tokens: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Namespace)
             .collect();
-        assert!(!ns_tokens.is_empty(), "expected namespace token for module name");
+        assert!(
+            !ns_tokens.is_empty(),
+            "expected namespace token for module name"
+        );
         assert_eq!(&src[ns_tokens[0].span.start..ns_tokens[0].span.end], "io");
 
-        let fn_tokens: Vec<_> = tokens.iter()
+        let fn_tokens: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Function)
             .collect();
         // Should have `start` (definition) and `format` (call).
@@ -1542,11 +1818,16 @@ mod tests {
         let src = "-module(test).\nbar() -> ok.\nfoo() -> bar().\n";
         let tokens = parse_and_collect(src);
 
-        let fn_tokens: Vec<_> = tokens.iter()
+        let fn_tokens: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Function)
             .collect();
         // bar (def), foo (def), bar (call)
-        assert!(fn_tokens.len() >= 3, "expected at least 3 function tokens, got {}", fn_tokens.len());
+        assert!(
+            fn_tokens.len() >= 3,
+            "expected at least 3 function tokens, got {}",
+            fn_tokens.len()
+        );
     }
 
     #[test]
@@ -1555,17 +1836,28 @@ mod tests {
         let tokens = parse_and_collect(src);
 
         // Variables in case patterns get `Definition` modifier.
-        let var_defs: Vec<_> = tokens.iter()
-            .filter(|t| t.token_type == TokenType::Variable && t.modifiers == TokenModifiers::DEFINITION)
+        let var_defs: Vec<_> = tokens
+            .iter()
+            .filter(|t| {
+                t.token_type == TokenType::Variable && t.modifiers == TokenModifiers::DEFINITION
+            })
             .collect();
-        let var_def_names: Vec<&str> = var_defs.iter()
+        let var_def_names: Vec<&str> = var_defs
+            .iter()
             .map(|t| &src[t.span.start..t.span.end])
             .collect();
-        assert!(var_def_names.contains(&"X"), "X should be a variable definition");
-        assert!(var_def_names.contains(&"Val"), "Val should be a variable definition in case pattern");
+        assert!(
+            var_def_names.contains(&"X"),
+            "X should be a variable definition"
+        );
+        assert!(
+            var_def_names.contains(&"Val"),
+            "Val should be a variable definition in case pattern"
+        );
 
         // Variable uses (X in `case X`, Val in body) get no modifier.
-        let var_uses: Vec<_> = tokens.iter()
+        let var_uses: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Variable && t.modifiers == TokenModifiers::NONE)
             .collect();
         assert!(var_uses.len() >= 2, "expected at least 2 variable uses");
@@ -1577,15 +1869,28 @@ mod tests {
         let tokens = parse_and_collect(src);
 
         // `Result` in match LHS and `X` in generator pattern are definitions.
-        let var_defs: Vec<_> = tokens.iter()
-            .filter(|t| t.token_type == TokenType::Variable && t.modifiers == TokenModifiers::DEFINITION)
+        let var_defs: Vec<_> = tokens
+            .iter()
+            .filter(|t| {
+                t.token_type == TokenType::Variable && t.modifiers == TokenModifiers::DEFINITION
+            })
             .collect();
-        let var_def_names: Vec<&str> = var_defs.iter()
+        let var_def_names: Vec<&str> = var_defs
+            .iter()
             .map(|t| &src[t.span.start..t.span.end])
             .collect();
-        assert!(var_def_names.contains(&"List"), "List should be a pattern definition");
-        assert!(var_def_names.contains(&"Result"), "Result should be a pattern definition (match LHS)");
-        assert!(var_def_names.contains(&"X"), "X should be a pattern definition (generator)");
+        assert!(
+            var_def_names.contains(&"List"),
+            "List should be a pattern definition"
+        );
+        assert!(
+            var_def_names.contains(&"Result"),
+            "Result should be a pattern definition (match LHS)"
+        );
+        assert!(
+            var_def_names.contains(&"X"),
+            "X should be a pattern definition (generator)"
+        );
     }
 
     #[test]
@@ -1594,21 +1899,36 @@ mod tests {
         let tokens = parse_and_collect(src);
 
         // Catch class variable, pattern variable, and stacktrace are all definitions.
-        let var_defs: Vec<_> = tokens.iter()
-            .filter(|t| t.token_type == TokenType::Variable && t.modifiers == TokenModifiers::DEFINITION)
+        let var_defs: Vec<_> = tokens
+            .iter()
+            .filter(|t| {
+                t.token_type == TokenType::Variable && t.modifiers == TokenModifiers::DEFINITION
+            })
             .collect();
-        let var_def_names: Vec<&str> = var_defs.iter()
+        let var_def_names: Vec<&str> = var_defs
+            .iter()
             .map(|t| &src[t.span.start..t.span.end])
             .collect();
-        assert!(var_def_names.contains(&"Class"), "Class should be a catch class definition");
-        assert!(var_def_names.contains(&"Reason"), "Reason should be a catch pattern definition");
-        assert!(var_def_names.contains(&"Stack"), "Stack should be a stacktrace definition");
+        assert!(
+            var_def_names.contains(&"Class"),
+            "Class should be a catch class definition"
+        );
+        assert!(
+            var_def_names.contains(&"Reason"),
+            "Reason should be a catch pattern definition"
+        );
+        assert!(
+            var_def_names.contains(&"Stack"),
+            "Stack should be a stacktrace definition"
+        );
 
         // The body references them as plain variable uses.
-        let var_uses: Vec<_> = tokens.iter()
+        let var_uses: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Variable && t.modifiers == TokenModifiers::NONE)
             .collect();
-        let var_use_names: Vec<&str> = var_uses.iter()
+        let var_use_names: Vec<&str> = var_uses
+            .iter()
             .map(|t| &src[t.span.start..t.span.end])
             .collect();
         assert!(var_use_names.contains(&"Class"));
@@ -1622,24 +1942,36 @@ mod tests {
         let tokens = parse_and_collect(src);
 
         // A and B in fun pattern are variable definitions.
-        let var_defs: Vec<_> = tokens.iter()
-            .filter(|t| t.token_type == TokenType::Variable && t.modifiers == TokenModifiers::DEFINITION)
+        let var_defs: Vec<_> = tokens
+            .iter()
+            .filter(|t| {
+                t.token_type == TokenType::Variable && t.modifiers == TokenModifiers::DEFINITION
+            })
             .collect();
-        let var_def_names: Vec<&str> = var_defs.iter()
+        let var_def_names: Vec<&str> = var_defs
+            .iter()
             .map(|t| &src[t.span.start..t.span.end])
             .collect();
         assert!(var_def_names.contains(&"A"));
         assert!(var_def_names.contains(&"B"));
-        assert!(var_def_names.contains(&"F"), "F should be a definition in match pattern");
+        assert!(
+            var_def_names.contains(&"F"),
+            "F should be a definition in match pattern"
+        );
 
         // F(1, 2) — F is a variable call, should appear as Variable use.
-        let var_uses: Vec<_> = tokens.iter()
+        let var_uses: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Variable && t.modifiers == TokenModifiers::NONE)
             .collect();
-        let var_use_names: Vec<&str> = var_uses.iter()
+        let var_use_names: Vec<&str> = var_uses
+            .iter()
             .map(|t| &src[t.span.start..t.span.end])
             .collect();
-        assert!(var_use_names.contains(&"F"), "F in F(1,2) should be a variable use");
+        assert!(
+            var_use_names.contains(&"F"),
+            "F in F(1,2) should be a variable use"
+        );
     }
 
     #[test]
@@ -1647,12 +1979,14 @@ mod tests {
         let src = "-module(test).\n-export([foo/1]).\nfoo(X) -> X.\nbar() -> ok.\n";
         let tokens = parse_and_collect(src);
 
-        let func_tokens: Vec<_> = tokens.iter()
+        let func_tokens: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Function)
             .collect();
 
         // `foo` is exported — should have DECLARATION | DEFINITION | EXPORTED.
-        let foo_tok = func_tokens.iter()
+        let foo_tok = func_tokens
+            .iter()
             .find(|t| &src[t.span.start..t.span.end] == "foo")
             .expect("expected token for foo");
         let expected_exported = TokenModifiers::DECLARATION
@@ -1664,7 +1998,8 @@ mod tests {
         );
 
         // `bar` is local — should have DECLARATION | DEFINITION only.
-        let bar_tok = func_tokens.iter()
+        let bar_tok = func_tokens
+            .iter()
             .find(|t| &src[t.span.start..t.span.end] == "bar")
             .expect("expected token for bar");
         let expected_local = TokenModifiers::DECLARATION.union(TokenModifiers::DEFINITION);
@@ -1680,29 +2015,35 @@ mod tests {
         let tokens = parse_and_collect(src);
 
         // _App and _Key in patterns should have DEFINITION | UNUSED.
-        let unused_defs: Vec<_> = tokens.iter()
+        let unused_defs: Vec<_> = tokens
+            .iter()
             .filter(|t| {
                 t.token_type == TokenType::Variable
                     && t.modifiers == TokenModifiers::DEFINITION.union(TokenModifiers::UNUSED)
             })
             .collect();
-        let names: Vec<&str> = unused_defs.iter()
+        let names: Vec<&str> = unused_defs
+            .iter()
             .map(|t| &src[t.span.start..t.span.end])
             .collect();
         assert!(names.contains(&"_App"), "_App should be marked unused");
         assert!(names.contains(&"_Key"), "_Key should be marked unused");
 
         // X should have plain DEFINITION (no UNUSED).
-        let normal_defs: Vec<_> = tokens.iter()
+        let normal_defs: Vec<_> = tokens
+            .iter()
             .filter(|t| {
-                t.token_type == TokenType::Variable
-                    && t.modifiers == TokenModifiers::DEFINITION
+                t.token_type == TokenType::Variable && t.modifiers == TokenModifiers::DEFINITION
             })
             .collect();
-        let normal_names: Vec<&str> = normal_defs.iter()
+        let normal_names: Vec<&str> = normal_defs
+            .iter()
             .map(|t| &src[t.span.start..t.span.end])
             .collect();
-        assert!(normal_names.contains(&"X"), "X should be a normal definition");
+        assert!(
+            normal_names.contains(&"X"),
+            "X should be a normal definition"
+        );
     }
 
     // ── Record field (property) tests ─────────────────────────────────────
@@ -1712,10 +2053,12 @@ mod tests {
         let src = "-module(test).\n-record(person, {name, age = 0}).\nfoo() -> ok.\n";
         let tokens = parse_and_collect(src);
 
-        let prop_tokens: Vec<_> = tokens.iter()
+        let prop_tokens: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Property)
             .collect();
-        let names: Vec<&str> = prop_tokens.iter()
+        let names: Vec<&str> = prop_tokens
+            .iter()
             .map(|t| &src[t.span.start..t.span.end])
             .collect();
         assert_eq!(names, vec!["name", "age"]);
@@ -1731,10 +2074,12 @@ mod tests {
         let src = "-module(test).\n-record(person, {name, age}).\nfoo() ->\n    R = #person{name = \"Alice\", age = 30},\n    R#person.name.\n";
         let tokens = parse_and_collect(src);
 
-        let prop_tokens: Vec<_> = tokens.iter()
+        let prop_tokens: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Property)
             .collect();
-        let names: Vec<&str> = prop_tokens.iter()
+        let names: Vec<&str> = prop_tokens
+            .iter()
             .map(|t| &src[t.span.start..t.span.end])
             .collect();
         // record def fields + create fields + access field
@@ -1746,10 +2091,12 @@ mod tests {
         let src = "-module(test).\n-record(person, {name, age}).\nfoo(#person{name = N}) -> N.\n";
         let tokens = parse_and_collect(src);
 
-        let prop_tokens: Vec<_> = tokens.iter()
+        let prop_tokens: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Property)
             .collect();
-        let names: Vec<&str> = prop_tokens.iter()
+        let names: Vec<&str> = prop_tokens
+            .iter()
             .map(|t| &src[t.span.start..t.span.end])
             .collect();
         // record def: name, age; pattern: name
@@ -1767,7 +2114,8 @@ mod tests {
         let src = "-module(?MODULE).\n-define(MY_MACRO, 42).\nfoo() -> ?MY_MACRO.\n";
         let tokens = collect_macro_tokens(src);
 
-        let names: Vec<&str> = tokens.iter()
+        let names: Vec<&str> = tokens
+            .iter()
             .map(|t| &src[t.span.start..t.span.end])
             .collect();
         assert_eq!(names, vec!["?MODULE", "?MY_MACRO"]);
@@ -1784,7 +2132,8 @@ mod tests {
         let src = "foo() ->\n    % ?COMMENTED_OUT\n    S = \"hello ?NOT_A_MACRO world\",\n    ?REAL_MACRO.\n";
         let tokens = collect_macro_tokens(src);
 
-        let names: Vec<&str> = tokens.iter()
+        let names: Vec<&str> = tokens
+            .iter()
             .map(|t| &src[t.span.start..t.span.end])
             .collect();
         assert_eq!(names, vec!["?REAL_MACRO"]);
@@ -1815,10 +2164,12 @@ mod tests {
         let src = "-module(test).\nfoo(X) ->\n    case bar() of\n        X -> matched\n    end.\nbar() -> ok.\n";
         let tokens = parse_and_collect(src);
 
-        let var_tokens: Vec<_> = tokens.iter()
+        let var_tokens: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Variable)
             .collect();
-        let var_info: Vec<(&str, TokenModifiers)> = var_tokens.iter()
+        let var_info: Vec<(&str, TokenModifiers)> = var_tokens
+            .iter()
             .map(|t| (&src[t.span.start..t.span.end], t.modifiers))
             .collect();
 
@@ -1834,10 +2185,12 @@ mod tests {
         let src = "-module(test).\nfoo() ->\n    X = 42,\n    case bar() of\n        X -> matched\n    end.\nbar() -> ok.\n";
         let tokens = parse_and_collect(src);
 
-        let var_tokens: Vec<_> = tokens.iter()
+        let var_tokens: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Variable)
             .collect();
-        let var_info: Vec<(&str, TokenModifiers)> = var_tokens.iter()
+        let var_info: Vec<(&str, TokenModifiers)> = var_tokens
+            .iter()
             .map(|t| (&src[t.span.start..t.span.end], t.modifiers))
             .collect();
 
@@ -1853,26 +2206,41 @@ mod tests {
         let src = "-module(test).\nfoo(X) ->\n    F = fun(X) -> X end,\n    F(X).\n";
         let tokens = parse_and_collect(src);
 
-        let var_tokens: Vec<_> = tokens.iter()
+        let var_tokens: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Variable)
             .collect();
-        let var_info: Vec<(&str, TokenModifiers)> = var_tokens.iter()
+        let var_info: Vec<(&str, TokenModifiers)> = var_tokens
+            .iter()
             .map(|t| (&src[t.span.start..t.span.end], t.modifiers))
             .collect();
 
         // Outer X (function param) — DEFINITION.
-        assert!(var_info.iter().any(|(n, m)| *n == "X" && *m == TokenModifiers::DEFINITION),
-            "outer X should be DEFINITION");
+        assert!(
+            var_info
+                .iter()
+                .any(|(n, m)| *n == "X" && *m == TokenModifiers::DEFINITION),
+            "outer X should be DEFINITION"
+        );
         // F in match LHS — DEFINITION.
-        assert!(var_info.iter().any(|(n, m)| *n == "F" && *m == TokenModifiers::DEFINITION),
-            "F should be DEFINITION");
+        assert!(
+            var_info
+                .iter()
+                .any(|(n, m)| *n == "F" && *m == TokenModifiers::DEFINITION),
+            "F should be DEFINITION"
+        );
 
         // Inner fun's X parameter — DEFINITION (fresh, not an equality check).
         // Count how many X variables have DEFINITION.
-        let x_defs: Vec<_> = var_info.iter()
+        let x_defs: Vec<_> = var_info
+            .iter()
             .filter(|(n, m)| *n == "X" && *m == TokenModifiers::DEFINITION)
             .collect();
-        assert_eq!(x_defs.len(), 2, "both outer X and inner fun's X should be DEFINITION");
+        assert_eq!(
+            x_defs.len(),
+            2,
+            "both outer X and inner fun's X should be DEFINITION"
+        );
     }
 
     #[test]
@@ -1881,10 +2249,12 @@ mod tests {
         let src = "-module(test).\nfoo({X, X}) -> X.\n";
         let tokens = parse_and_collect(src);
 
-        let var_tokens: Vec<_> = tokens.iter()
+        let var_tokens: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Variable)
             .collect();
-        let var_info: Vec<(&str, TokenModifiers)> = var_tokens.iter()
+        let var_info: Vec<(&str, TokenModifiers)> = var_tokens
+            .iter()
             .map(|t| (&src[t.span.start..t.span.end], t.modifiers))
             .collect();
 
@@ -1902,29 +2272,53 @@ mod tests {
         let src = "-module(test).\nfoo(List) ->\n    [{X, Y} || {X, Y} <- List, X > 0].\n";
         let tokens = parse_and_collect(src);
 
-        let var_tokens: Vec<_> = tokens.iter()
+        let var_tokens: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Variable)
             .collect();
-        let var_info: Vec<(&str, TokenModifiers)> = var_tokens.iter()
+        let var_info: Vec<(&str, TokenModifiers)> = var_tokens
+            .iter()
             .map(|t| (&src[t.span.start..t.span.end], t.modifiers))
             .collect();
 
         // List in function param — DEFINITION.
-        assert!(var_info.iter().any(|(n, m)| *n == "List" && *m == TokenModifiers::DEFINITION),
-            "List should be DEFINITION");
+        assert!(
+            var_info
+                .iter()
+                .any(|(n, m)| *n == "List" && *m == TokenModifiers::DEFINITION),
+            "List should be DEFINITION"
+        );
 
         // X and Y in generator pattern — DEFINITION (fresh in LC scope).
         // X and Y in template — NONE (uses).
         // X in filter — NONE (use).
         // List in generator source — NONE (use).
-        let x_defs = var_info.iter().filter(|(n, m)| *n == "X" && *m == TokenModifiers::DEFINITION).count();
-        let x_uses = var_info.iter().filter(|(n, m)| *n == "X" && *m == TokenModifiers::NONE).count();
-        assert_eq!(x_defs, 1, "X should have exactly 1 DEFINITION (generator pattern)");
+        let x_defs = var_info
+            .iter()
+            .filter(|(n, m)| *n == "X" && *m == TokenModifiers::DEFINITION)
+            .count();
+        let x_uses = var_info
+            .iter()
+            .filter(|(n, m)| *n == "X" && *m == TokenModifiers::NONE)
+            .count();
+        assert_eq!(
+            x_defs, 1,
+            "X should have exactly 1 DEFINITION (generator pattern)"
+        );
         assert_eq!(x_uses, 2, "X should have 2 uses (template + filter)");
 
-        let y_defs = var_info.iter().filter(|(n, m)| *n == "Y" && *m == TokenModifiers::DEFINITION).count();
-        let y_uses = var_info.iter().filter(|(n, m)| *n == "Y" && *m == TokenModifiers::NONE).count();
-        assert_eq!(y_defs, 1, "Y should have exactly 1 DEFINITION (generator pattern)");
+        let y_defs = var_info
+            .iter()
+            .filter(|(n, m)| *n == "Y" && *m == TokenModifiers::DEFINITION)
+            .count();
+        let y_uses = var_info
+            .iter()
+            .filter(|(n, m)| *n == "Y" && *m == TokenModifiers::NONE)
+            .count();
+        assert_eq!(
+            y_defs, 1,
+            "Y should have exactly 1 DEFINITION (generator pattern)"
+        );
         assert_eq!(y_uses, 1, "Y should have 1 use (template)");
     }
 
@@ -1933,7 +2327,11 @@ mod tests {
     fn parse_and_collect_with_bif(source: &str) -> Vec<SemanticToken> {
         let mut parser = Parser::new(source);
         let result = parser.parse_module();
-        assert!(result.errors.is_empty(), "parse errors: {:#?}", result.errors);
+        assert!(
+            result.errors.is_empty(),
+            "parse errors: {:#?}",
+            result.errors
+        );
         let module = result.module;
         // Simulate a BIF checker that recognizes a few common auto-imported BIFs.
         let fake_is_bif = |name: &str, arity: u32| -> bool {
@@ -1950,30 +2348,36 @@ mod tests {
         let src = "-module(test).\nfoo(Name) -> register(Name, self()).\n";
         let tokens = parse_and_collect_with_bif(src);
 
-        let fn_tokens: Vec<_> = tokens.iter()
+        let fn_tokens: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Function)
             .collect();
 
         // `register` call should have DEFAULT_LIBRARY modifier.
-        let register_tok = fn_tokens.iter()
+        let register_tok = fn_tokens
+            .iter()
             .find(|t| &src[t.span.start..t.span.end] == "register")
             .expect("expected token for register");
         assert_eq!(
-            register_tok.modifiers, TokenModifiers::DEFAULT_LIBRARY,
+            register_tok.modifiers,
+            TokenModifiers::DEFAULT_LIBRARY,
             "register should have DEFAULT_LIBRARY modifier"
         );
 
         // `self` call should have DEFAULT_LIBRARY modifier.
-        let self_tok = fn_tokens.iter()
+        let self_tok = fn_tokens
+            .iter()
             .find(|t| &src[t.span.start..t.span.end] == "self")
             .expect("expected token for self");
         assert_eq!(
-            self_tok.modifiers, TokenModifiers::DEFAULT_LIBRARY,
+            self_tok.modifiers,
+            TokenModifiers::DEFAULT_LIBRARY,
             "self should have DEFAULT_LIBRARY modifier"
         );
 
         // `foo` definition should NOT have DEFAULT_LIBRARY.
-        let foo_tok = fn_tokens.iter()
+        let foo_tok = fn_tokens
+            .iter()
             .find(|t| &src[t.span.start..t.span.end] == "foo")
             .expect("expected token for foo");
         assert!(
@@ -1987,12 +2391,14 @@ mod tests {
         let src = "-module(test).\nbar() -> ok.\nfoo() -> bar().\n";
         let tokens = parse_and_collect_with_bif(src);
 
-        let fn_tokens: Vec<_> = tokens.iter()
+        let fn_tokens: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Function)
             .collect();
 
         // `bar` call (not a BIF) should NOT have DEFAULT_LIBRARY.
-        let bar_calls: Vec<_> = fn_tokens.iter()
+        let bar_calls: Vec<_> = fn_tokens
+            .iter()
             .filter(|t| &src[t.span.start..t.span.end] == "bar")
             .collect();
         for bar_tok in &bar_calls {
@@ -2008,15 +2414,18 @@ mod tests {
         let src = "-module(test).\nfoo(X) when is_integer(X) -> X.\n";
         let tokens = parse_and_collect_with_bif(src);
 
-        let fn_tokens: Vec<_> = tokens.iter()
+        let fn_tokens: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Function)
             .collect();
 
-        let is_integer_tok = fn_tokens.iter()
+        let is_integer_tok = fn_tokens
+            .iter()
             .find(|t| &src[t.span.start..t.span.end] == "is_integer")
             .expect("expected token for is_integer");
         assert_eq!(
-            is_integer_tok.modifiers, TokenModifiers::DEFAULT_LIBRARY,
+            is_integer_tok.modifiers,
+            TokenModifiers::DEFAULT_LIBRARY,
             "is_integer in guard should have DEFAULT_LIBRARY modifier"
         );
     }
@@ -2041,25 +2450,35 @@ mod tests {
         let tokens = parse_and_collect(src);
 
         let decl_def = TokenModifiers::DECLARATION.union(TokenModifiers::DEFINITION);
-        let func_tokens: Vec<_> = tokens.iter()
-            .filter(|t| t.token_type == TokenType::Function
-                && t.modifiers.0 & decl_def.0 == decl_def.0)
+        let func_tokens: Vec<_> = tokens
+            .iter()
+            .filter(|t| {
+                t.token_type == TokenType::Function && t.modifiers.0 & decl_def.0 == decl_def.0
+            })
             .collect();
 
         // Should have 3 function name tokens, one per clause
-        assert_eq!(func_tokens.len(), 3,
+        assert_eq!(
+            func_tokens.len(),
+            3,
             "expected 3 function name tokens for 3 clauses, got {}",
-            func_tokens.len());
+            func_tokens.len()
+        );
 
         for tok in &func_tokens {
             assert_eq!(&src[tok.span.start..tok.span.end], "foo");
         }
 
         // Each should have a distinct span
-        let spans: std::collections::HashSet<_> = func_tokens.iter()
+        let spans: std::collections::HashSet<_> = func_tokens
+            .iter()
             .map(|t| (t.span.start, t.span.end))
             .collect();
-        assert_eq!(spans.len(), 3, "each clause name should have a distinct span");
+        assert_eq!(
+            spans.len(),
+            3,
+            "each clause name should have a distinct span"
+        );
     }
 
     // ── Type attribute scanner tests ─────────────────────────────────────
@@ -2070,20 +2489,29 @@ mod tests {
         let tokens = collect_type_tokens(src);
 
         // Function name: foo
-        let func_tokens: Vec<_> = tokens.iter()
+        let func_tokens: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Function)
             .collect();
         assert_eq!(func_tokens.len(), 1);
-        assert_eq!(&src[func_tokens[0].span.start..func_tokens[0].span.end], "foo");
+        assert_eq!(
+            &src[func_tokens[0].span.start..func_tokens[0].span.end],
+            "foo"
+        );
 
         // Type references: integer, list, atom
-        let type_tokens: Vec<_> = tokens.iter()
+        let type_tokens: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Type)
             .collect();
-        let type_names: Vec<&str> = type_tokens.iter()
+        let type_names: Vec<&str> = type_tokens
+            .iter()
             .map(|t| &src[t.span.start..t.span.end])
             .collect();
-        assert!(type_names.contains(&"integer"), "should have integer type ref");
+        assert!(
+            type_names.contains(&"integer"),
+            "should have integer type ref"
+        );
         assert!(type_names.contains(&"list"), "should have list type ref");
         assert!(type_names.contains(&"atom"), "should have atom type ref");
     }
@@ -2094,14 +2522,19 @@ mod tests {
         let tokens = collect_type_tokens(src);
 
         // Type variables: T, State (may appear multiple times)
-        let var_tokens: Vec<_> = tokens.iter()
+        let var_tokens: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Variable)
             .collect();
-        let var_names: Vec<&str> = var_tokens.iter()
+        let var_names: Vec<&str> = var_tokens
+            .iter()
             .map(|t| &src[t.span.start..t.span.end])
             .collect();
         assert!(var_names.contains(&"T"), "should have type variable T");
-        assert!(var_names.contains(&"State"), "should have type variable State");
+        assert!(
+            var_names.contains(&"State"),
+            "should have type variable State"
+        );
     }
 
     #[test]
@@ -2110,17 +2543,25 @@ mod tests {
         let tokens = collect_type_tokens(src);
 
         // Type name being defined: my_type with DEFINITION modifier
-        let type_defs: Vec<_> = tokens.iter()
-            .filter(|t| t.token_type == TokenType::Type && t.modifiers == TokenModifiers::DEFINITION)
+        let type_defs: Vec<_> = tokens
+            .iter()
+            .filter(|t| {
+                t.token_type == TokenType::Type && t.modifiers == TokenModifiers::DEFINITION
+            })
             .collect();
         assert_eq!(type_defs.len(), 1);
-        assert_eq!(&src[type_defs[0].span.start..type_defs[0].span.end], "my_type");
+        assert_eq!(
+            &src[type_defs[0].span.start..type_defs[0].span.end],
+            "my_type"
+        );
 
         // Type references: integer, atom
-        let type_refs: Vec<_> = tokens.iter()
+        let type_refs: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Type && t.modifiers == TokenModifiers::NONE)
             .collect();
-        let ref_names: Vec<&str> = type_refs.iter()
+        let ref_names: Vec<&str> = type_refs
+            .iter()
             .map(|t| &src[t.span.start..t.span.end])
             .collect();
         assert!(ref_names.contains(&"integer"));
@@ -2132,11 +2573,17 @@ mod tests {
         let src = "-module(test).\n-opaque my_opaque() :: {secret, integer()}.\n";
         let tokens = collect_type_tokens(src);
 
-        let type_defs: Vec<_> = tokens.iter()
-            .filter(|t| t.token_type == TokenType::Type && t.modifiers == TokenModifiers::DEFINITION)
+        let type_defs: Vec<_> = tokens
+            .iter()
+            .filter(|t| {
+                t.token_type == TokenType::Type && t.modifiers == TokenModifiers::DEFINITION
+            })
             .collect();
         assert_eq!(type_defs.len(), 1);
-        assert_eq!(&src[type_defs[0].span.start..type_defs[0].span.end], "my_opaque");
+        assert_eq!(
+            &src[type_defs[0].span.start..type_defs[0].span.end],
+            "my_opaque"
+        );
     }
 
     #[test]
@@ -2145,27 +2592,41 @@ mod tests {
         let tokens = collect_type_tokens(src);
 
         // Function name: init
-        let func_tokens: Vec<_> = tokens.iter()
+        let func_tokens: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Function)
             .collect();
         assert_eq!(func_tokens.len(), 1);
-        assert_eq!(&src[func_tokens[0].span.start..func_tokens[0].span.end], "init");
+        assert_eq!(
+            &src[func_tokens[0].span.start..func_tokens[0].span.end],
+            "init"
+        );
 
         // Type variables: Args, State
-        let var_tokens: Vec<_> = tokens.iter()
+        let var_tokens: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Variable)
             .collect();
-        let var_names: Vec<&str> = var_tokens.iter()
+        let var_names: Vec<&str> = var_tokens
+            .iter()
             .map(|t| &src[t.span.start..t.span.end])
             .collect();
-        assert!(var_names.contains(&"Args"), "should have type variable Args");
-        assert!(var_names.contains(&"State"), "should have type variable State");
+        assert!(
+            var_names.contains(&"Args"),
+            "should have type variable Args"
+        );
+        assert!(
+            var_names.contains(&"State"),
+            "should have type variable State"
+        );
 
         // Type refs: term (appears twice)
-        let type_refs: Vec<_> = tokens.iter()
+        let type_refs: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Type && t.modifiers == TokenModifiers::NONE)
             .collect();
-        let ref_names: Vec<&str> = type_refs.iter()
+        let ref_names: Vec<&str> = type_refs
+            .iter()
             .map(|t| &src[t.span.start..t.span.end])
             .collect();
         assert!(ref_names.contains(&"term"));
@@ -2177,21 +2638,30 @@ mod tests {
         let tokens = collect_type_tokens(src);
 
         // Namespace: sets
-        let ns_tokens: Vec<_> = tokens.iter()
+        let ns_tokens: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Namespace)
             .collect();
         assert_eq!(ns_tokens.len(), 1);
         assert_eq!(&src[ns_tokens[0].span.start..ns_tokens[0].span.end], "sets");
 
         // Type ref for remote type: set
-        let type_refs: Vec<_> = tokens.iter()
+        let type_refs: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Type && t.modifiers == TokenModifiers::NONE)
             .collect();
-        let ref_names: Vec<&str> = type_refs.iter()
+        let ref_names: Vec<&str> = type_refs
+            .iter()
             .map(|t| &src[t.span.start..t.span.end])
             .collect();
-        assert!(ref_names.contains(&"set"), "should have remote type ref 'set'");
-        assert!(ref_names.contains(&"integer"), "should have type ref 'integer'");
+        assert!(
+            ref_names.contains(&"set"),
+            "should have remote type ref 'set'"
+        );
+        assert!(
+            ref_names.contains(&"integer"),
+            "should have type ref 'integer'"
+        );
     }
 
     #[test]
@@ -2200,10 +2670,12 @@ mod tests {
         let tokens = collect_type_tokens(src);
 
         // Type variables: A, B, C
-        let var_tokens: Vec<_> = tokens.iter()
+        let var_tokens: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Variable)
             .collect();
-        let var_names: Vec<&str> = var_tokens.iter()
+        let var_names: Vec<&str> = var_tokens
+            .iter()
             .map(|t| &src[t.span.start..t.span.end])
             .collect();
         assert!(var_names.contains(&"A"), "should have variable A");
@@ -2218,11 +2690,18 @@ mod tests {
 
         // Should not have Macro or any token for ?MODULE (handled by macro scanner)
         // Should not have tokens for #my_record
-        let all_names: Vec<&str> = tokens.iter()
+        let all_names: Vec<&str> = tokens
+            .iter()
             .map(|t| &src[t.span.start..t.span.end])
             .collect();
-        assert!(!all_names.iter().any(|n| n.contains('?')), "should not emit macro tokens");
-        assert!(!all_names.iter().any(|n| n.contains('#')), "should not emit record tokens");
+        assert!(
+            !all_names.iter().any(|n| n.contains('?')),
+            "should not emit macro tokens"
+        );
+        assert!(
+            !all_names.iter().any(|n| n.contains('#')),
+            "should not emit record tokens"
+        );
     }
 
     #[test]
@@ -2231,17 +2710,25 @@ mod tests {
         let tokens = collect_type_tokens(src);
 
         // Type name: option with DEFINITION
-        let type_defs: Vec<_> = tokens.iter()
-            .filter(|t| t.token_type == TokenType::Type && t.modifiers == TokenModifiers::DEFINITION)
+        let type_defs: Vec<_> = tokens
+            .iter()
+            .filter(|t| {
+                t.token_type == TokenType::Type && t.modifiers == TokenModifiers::DEFINITION
+            })
             .collect();
         assert_eq!(type_defs.len(), 1);
-        assert_eq!(&src[type_defs[0].span.start..type_defs[0].span.end], "option");
+        assert_eq!(
+            &src[type_defs[0].span.start..type_defs[0].span.end],
+            "option"
+        );
 
         // Variable: T
-        let var_tokens: Vec<_> = tokens.iter()
+        let var_tokens: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Variable)
             .collect();
-        let var_names: Vec<&str> = var_tokens.iter()
+        let var_names: Vec<&str> = var_tokens
+            .iter()
             .map(|t| &src[t.span.start..t.span.end])
             .collect();
         assert!(var_names.contains(&"T"), "should have type variable T");
@@ -2281,14 +2768,21 @@ mod tests {
 
     #[test]
     fn type_refs_skips_variables_keywords_macros_records() {
-        let src = "-module(test).\n-spec foo(T, ?MACRO, #rec{}) -> ok when T :: term().\nfoo(X) -> ok.\n";
+        let src =
+            "-module(test).\n-spec foo(T, ?MACRO, #rec{}) -> ok when T :: term().\nfoo(X) -> ok.\n";
         let refs = collect_type_references(src);
 
         let names: Vec<&str> = refs.iter().map(|r| r.name.as_str()).collect();
         // Should find `term` but not T, MACRO, rec, ok (bare atom without parens)
         assert!(names.contains(&"term"), "should find term ref");
-        assert!(!names.iter().any(|n| n.starts_with('?')), "should skip macros");
-        assert!(!names.iter().any(|n| n.starts_with('#')), "should skip records");
+        assert!(
+            !names.iter().any(|n| n.starts_with('?')),
+            "should skip macros"
+        );
+        assert!(
+            !names.iter().any(|n| n.starts_with('#')),
+            "should skip records"
+        );
         // Variables (uppercase) should not appear
         assert!(!names.contains(&"T"), "should skip type variables");
     }
@@ -2320,7 +2814,10 @@ mod tests {
 
         let names: Vec<&str> = refs.iter().map(|r| r.name.as_str()).collect();
         assert!(names.contains(&"term"), "should find term ref in callback");
-        assert!(names.contains(&"state"), "should find state ref in callback");
+        assert!(
+            names.contains(&"state"),
+            "should find state ref in callback"
+        );
     }
 
     #[test]
@@ -2329,8 +2826,14 @@ mod tests {
         let refs = collect_type_references(src);
 
         let names: Vec<&str> = refs.iter().map(|r| r.name.as_str()).collect();
-        assert!(names.contains(&"integer"), "should find integer ref in opaque");
-        assert!(names.contains(&"custom_type"), "should find custom_type ref in opaque");
+        assert!(
+            names.contains(&"integer"),
+            "should find integer ref in opaque"
+        );
+        assert!(
+            names.contains(&"custom_type"),
+            "should find custom_type ref in opaque"
+        );
     }
 
     #[test]
@@ -2359,18 +2862,26 @@ mod tests {
         let src = "-module(test).\nfoo(X) -> X.\n";
         let tokens = collect_fallback_tokens(src);
 
-        let func_defs: Vec<_> = tokens.iter()
-            .filter(|t| t.token_type == TokenType::Function
-                && t.modifiers.0 & TokenModifiers::DECLARATION.0 != 0)
+        let func_defs: Vec<_> = tokens
+            .iter()
+            .filter(|t| {
+                t.token_type == TokenType::Function
+                    && t.modifiers.0 & TokenModifiers::DECLARATION.0 != 0
+            })
             .collect();
         assert_eq!(func_defs.len(), 1);
         assert_eq!(text_at(src, func_defs[0]), "foo");
 
         // Variables should be present
-        let vars: Vec<_> = tokens.iter()
+        let vars: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Variable)
             .collect();
-        assert!(vars.len() >= 2, "expected at least 2 variable tokens, got {}", vars.len());
+        assert!(
+            vars.len() >= 2,
+            "expected at least 2 variable tokens, got {}",
+            vars.len()
+        );
     }
 
     #[test]
@@ -2379,12 +2890,17 @@ mod tests {
         let tokens = collect_fallback_tokens(src);
 
         // bar should be a function call (not at line start)
-        let calls: Vec<_> = tokens.iter()
-            .filter(|t| t.token_type == TokenType::Function
-                && t.modifiers.0 == TokenModifiers::NONE.0)
+        let calls: Vec<_> = tokens
+            .iter()
+            .filter(|t| {
+                t.token_type == TokenType::Function && t.modifiers.0 == TokenModifiers::NONE.0
+            })
             .collect();
-        assert!(calls.iter().any(|t| text_at(src, t) == "bar"),
-            "expected local call `bar`, got: {:?}", calls.iter().map(|t| text_at(src, t)).collect::<Vec<_>>());
+        assert!(
+            calls.iter().any(|t| text_at(src, t) == "bar"),
+            "expected local call `bar`, got: {:?}",
+            calls.iter().map(|t| text_at(src, t)).collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -2392,17 +2908,23 @@ mod tests {
         let src = "-module(test).\nfoo() ->\n    io:format(\"hi\").\n";
         let tokens = collect_fallback_tokens(src);
 
-        let ns: Vec<_> = tokens.iter()
+        let ns: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Namespace)
             .collect();
-        assert!(ns.iter().any(|t| text_at(src, t) == "io"),
-            "expected namespace `io`");
+        assert!(
+            ns.iter().any(|t| text_at(src, t) == "io"),
+            "expected namespace `io`"
+        );
 
-        let funcs: Vec<_> = tokens.iter()
+        let funcs: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Function && t.modifiers.0 == 0)
             .collect();
-        assert!(funcs.iter().any(|t| text_at(src, t) == "format"),
-            "expected function `format`");
+        assert!(
+            funcs.iter().any(|t| text_at(src, t) == "format"),
+            "expected function `format`"
+        );
     }
 
     #[test]
@@ -2410,17 +2932,24 @@ mod tests {
         let src = "-module(test).\nfoo(_Unused, Used) -> Used.\n";
         let tokens = collect_fallback_tokens(src);
 
-        let unused: Vec<_> = tokens.iter()
-            .filter(|t| t.token_type == TokenType::Variable
-                && t.modifiers.0 & TokenModifiers::UNUSED.0 != 0)
+        let unused: Vec<_> = tokens
+            .iter()
+            .filter(|t| {
+                t.token_type == TokenType::Variable && t.modifiers.0 & TokenModifiers::UNUSED.0 != 0
+            })
             .collect();
-        assert!(unused.iter().any(|t| text_at(src, t) == "_Unused"),
-            "expected _Unused with UNUSED modifier");
+        assert!(
+            unused.iter().any(|t| text_at(src, t) == "_Unused"),
+            "expected _Unused with UNUSED modifier"
+        );
 
-        let used: Vec<_> = tokens.iter()
-            .filter(|t| t.token_type == TokenType::Variable
-                && t.modifiers.0 == TokenModifiers::NONE.0
-                && text_at(src, t) == "Used")
+        let used: Vec<_> = tokens
+            .iter()
+            .filter(|t| {
+                t.token_type == TokenType::Variable
+                    && t.modifiers.0 == TokenModifiers::NONE.0
+                    && text_at(src, t) == "Used"
+            })
             .collect();
         assert!(!used.is_empty(), "expected Used without UNUSED modifier");
     }
@@ -2430,11 +2959,14 @@ mod tests {
         let src = "-module(test).\nfoo() -> #my_record{field = 1}.\n";
         let tokens = collect_fallback_tokens(src);
 
-        let props: Vec<_> = tokens.iter()
+        let props: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Property)
             .collect();
-        assert!(props.iter().any(|t| text_at(src, t) == "my_record"),
-            "expected record name `my_record` as Property");
+        assert!(
+            props.iter().any(|t| text_at(src, t) == "my_record"),
+            "expected record name `my_record` as Property"
+        );
     }
 
     #[test]
@@ -2442,7 +2974,8 @@ mod tests {
         let src = "-module(test).\nfoo() -> fun bar/2.\n";
         let tokens = collect_fallback_tokens(src);
 
-        let funcs: Vec<_> = tokens.iter()
+        let funcs: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Function && text_at(src, t) == "bar")
             .collect();
         assert_eq!(funcs.len(), 1, "expected fun reference `bar`");
@@ -2453,10 +2986,18 @@ mod tests {
         let src = "-module(test).\nfoo() -> fun lists:map/2.\n";
         let tokens = collect_fallback_tokens(src);
 
-        assert!(tokens.iter().any(|t| t.token_type == TokenType::Namespace && text_at(src, t) == "lists"),
-            "expected namespace `lists`");
-        assert!(tokens.iter().any(|t| t.token_type == TokenType::Function && text_at(src, t) == "map"),
-            "expected function `map`");
+        assert!(
+            tokens
+                .iter()
+                .any(|t| t.token_type == TokenType::Namespace && text_at(src, t) == "lists"),
+            "expected namespace `lists`"
+        );
+        assert!(
+            tokens
+                .iter()
+                .any(|t| t.token_type == TokenType::Function && text_at(src, t) == "map"),
+            "expected function `map`"
+        );
     }
 
     #[test]
@@ -2466,11 +3007,19 @@ mod tests {
 
         // `test`, `foo` inside -module/-export should NOT produce tokens.
         // Only `foo` at line start (the function def) should appear.
-        let func_defs: Vec<_> = tokens.iter()
+        let func_defs: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Function)
             .collect();
-        assert_eq!(func_defs.len(), 1, "expected only one function token (the def), got: {:?}",
-            func_defs.iter().map(|t| text_at(src, t)).collect::<Vec<_>>());
+        assert_eq!(
+            func_defs.len(),
+            1,
+            "expected only one function token (the def), got: {:?}",
+            func_defs
+                .iter()
+                .map(|t| text_at(src, t))
+                .collect::<Vec<_>>()
+        );
         assert_eq!(text_at(src, func_defs[0]), "foo");
     }
 
@@ -2481,14 +3030,24 @@ mod tests {
         let tokens = collect_fallback_tokens(src);
 
         // Should still find the function def, variables, and the remote call
-        assert!(tokens.iter().any(|t| t.token_type == TokenType::Function
-            && t.modifiers.0 & TokenModifiers::DECLARATION.0 != 0
-            && text_at(src, t) == "foo"),
-            "expected function def `foo`");
-        assert!(tokens.iter().any(|t| t.token_type == TokenType::Namespace && text_at(src, t) == "io"),
-            "expected namespace `io`");
-        assert!(tokens.iter().any(|t| t.token_type == TokenType::Namespace && text_at(src, t) == "greeter"),
-            "expected namespace `greeter` even with incomplete code");
+        assert!(
+            tokens.iter().any(|t| t.token_type == TokenType::Function
+                && t.modifiers.0 & TokenModifiers::DECLARATION.0 != 0
+                && text_at(src, t) == "foo"),
+            "expected function def `foo`"
+        );
+        assert!(
+            tokens
+                .iter()
+                .any(|t| t.token_type == TokenType::Namespace && text_at(src, t) == "io"),
+            "expected namespace `io`"
+        );
+        assert!(
+            tokens
+                .iter()
+                .any(|t| t.token_type == TokenType::Namespace && text_at(src, t) == "greeter"),
+            "expected namespace `greeter` even with incomplete code"
+        );
     }
 
     // ── Fallback edge cases ─────────────────────────────────────────
@@ -2500,9 +3059,12 @@ mod tests {
         let src = "-module(test).\nfoo(1) -> one;\nfoo(2) -> two.\n";
         let tokens = collect_fallback_tokens(src);
 
-        let defs: Vec<_> = tokens.iter()
-            .filter(|t| t.token_type == TokenType::Function
-                && t.modifiers.0 & TokenModifiers::DECLARATION.0 != 0)
+        let defs: Vec<_> = tokens
+            .iter()
+            .filter(|t| {
+                t.token_type == TokenType::Function
+                    && t.modifiers.0 & TokenModifiers::DECLARATION.0 != 0
+            })
             .collect();
         assert_eq!(defs.len(), 2, "both clauses of foo should be function defs");
     }
@@ -2512,9 +3074,12 @@ mod tests {
         let src = "-module(test).\nfoo() -> ok.\nbar(X) -> X.\n";
         let tokens = collect_fallback_tokens(src);
 
-        let defs: Vec<_> = tokens.iter()
-            .filter(|t| t.token_type == TokenType::Function
-                && t.modifiers.0 & TokenModifiers::DECLARATION.0 != 0)
+        let defs: Vec<_> = tokens
+            .iter()
+            .filter(|t| {
+                t.token_type == TokenType::Function
+                    && t.modifiers.0 & TokenModifiers::DECLARATION.0 != 0
+            })
             .collect();
         let names: Vec<_> = defs.iter().map(|t| text_at(src, t)).collect();
         assert_eq!(names, vec!["foo", "bar"]);
@@ -2525,7 +3090,8 @@ mod tests {
         let src = "-module(test).\nfoo(X) ->\n    case X of\n        {ok, Y} -> Y;\n        error -> X\n    end.\n";
         let tokens = collect_fallback_tokens(src);
 
-        let vars: Vec<_> = tokens.iter()
+        let vars: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Variable)
             .map(|t| text_at(src, t))
             .collect();
@@ -2540,10 +3106,13 @@ mod tests {
         let tokens = collect_fallback_tokens(src);
 
         // 'weird-name' should be detected as a local call
-        let calls: Vec<_> = tokens.iter()
-            .filter(|t| t.token_type == TokenType::Function
-                && t.modifiers.0 == TokenModifiers::NONE.0
-                && text_at(src, t) == "'weird-name'")
+        let calls: Vec<_> = tokens
+            .iter()
+            .filter(|t| {
+                t.token_type == TokenType::Function
+                    && t.modifiers.0 == TokenModifiers::NONE.0
+                    && text_at(src, t) == "'weird-name'"
+            })
             .collect();
         assert_eq!(calls.len(), 1, "expected quoted atom call");
     }
@@ -2554,9 +3123,12 @@ mod tests {
         let src = "-module(test).\nfoo() -> #rec.field.\n";
         let tokens = collect_fallback_tokens(src);
 
-        assert!(tokens.iter().any(|t| t.token_type == TokenType::Property
-            && text_at(src, t) == "rec"),
-            "expected record name `rec`");
+        assert!(
+            tokens
+                .iter()
+                .any(|t| t.token_type == TokenType::Property && text_at(src, t) == "rec"),
+            "expected record name `rec`"
+        );
     }
 
     #[test]
@@ -2570,8 +3142,14 @@ mod tests {
         let src = "-module(test).\n-export([foo/0]).\n";
         let tokens = collect_fallback_tokens(src);
         // No regular code, should produce no tokens
-        assert!(tokens.is_empty(), "expected no fallback tokens from attributes only, got: {:?}",
-            tokens.iter().map(|t| (text_at(src, t), &t.token_type)).collect::<Vec<_>>());
+        assert!(
+            tokens.is_empty(),
+            "expected no fallback tokens from attributes only, got: {:?}",
+            tokens
+                .iter()
+                .map(|t| (text_at(src, t), &t.token_type))
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -2579,14 +3157,19 @@ mod tests {
         let src = "-module(test).\nfoo() ->\n    lists:map(fun bar/1, string:tokens(S, \",\")).\n";
         let tokens = collect_fallback_tokens(src);
 
-        let namespaces: Vec<_> = tokens.iter()
+        let namespaces: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Namespace)
             .map(|t| text_at(src, t))
             .collect();
         assert!(namespaces.contains(&"lists"), "expected namespace `lists`");
-        assert!(namespaces.contains(&"string"), "expected namespace `string`");
+        assert!(
+            namespaces.contains(&"string"),
+            "expected namespace `string`"
+        );
 
-        let funcs: Vec<_> = tokens.iter()
+        let funcs: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Function && t.modifiers.0 == 0)
             .map(|t| text_at(src, t))
             .collect();
@@ -2598,15 +3181,22 @@ mod tests {
     #[test]
     fn fallback_record_in_attribute_skipped() {
         // Records defined in attributes should not produce Property tokens.
-        let src = "-module(test).\n-record(person, {name, age}).\nfoo() -> #person{name = \"Alice\"}.\n";
+        let src =
+            "-module(test).\n-record(person, {name, age}).\nfoo() -> #person{name = \"Alice\"}.\n";
         let tokens = collect_fallback_tokens(src);
 
-        let props: Vec<_> = tokens.iter()
+        let props: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Property)
             .map(|t| text_at(src, t))
             .collect();
         // Only the #person in the body should appear, not the one in -record()
-        assert_eq!(props.len(), 1, "expected 1 property (body), got: {:?}", props);
+        assert_eq!(
+            props.len(),
+            1,
+            "expected 1 property (body), got: {:?}",
+            props
+        );
         assert_eq!(props[0], "person");
     }
 
@@ -2616,12 +3206,16 @@ mod tests {
         let src = "-module(test).\nfoo(_) -> ok.\n";
         let tokens = collect_fallback_tokens(src);
 
-        let wildcards: Vec<_> = tokens.iter()
+        let wildcards: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Variable && text_at(src, t) == "_")
             .collect();
         assert_eq!(wildcards.len(), 1);
-        assert_ne!(wildcards[0].modifiers.0 & TokenModifiers::UNUSED.0, 0,
-            "`_` should have UNUSED modifier");
+        assert_ne!(
+            wildcards[0].modifiers.0 & TokenModifiers::UNUSED.0,
+            0,
+            "`_` should have UNUSED modifier"
+        );
     }
 
     #[test]
@@ -2630,9 +3224,12 @@ mod tests {
         let src = "-module(test).\n-ifdef(DEBUG).\ndebug() -> ok.\n-endif.\nfoo() -> ok.\n";
         let tokens = collect_fallback_tokens(src);
 
-        let defs: Vec<_> = tokens.iter()
-            .filter(|t| t.token_type == TokenType::Function
-                && t.modifiers.0 & TokenModifiers::DECLARATION.0 != 0)
+        let defs: Vec<_> = tokens
+            .iter()
+            .filter(|t| {
+                t.token_type == TokenType::Function
+                    && t.modifiers.0 & TokenModifiers::DECLARATION.0 != 0
+            })
             .map(|t| text_at(src, t))
             .collect();
         // debug() is between -ifdef/-endif but not inside an attribute per se,
@@ -2648,8 +3245,12 @@ mod tests {
         let tokens = collect_fallback_tokens(src);
 
         for pair in tokens.windows(2) {
-            assert!(pair[0].span.start <= pair[1].span.start,
-                "tokens must be sorted: {} > {}", pair[0].span.start, pair[1].span.start);
+            assert!(
+                pair[0].span.start <= pair[1].span.start,
+                "tokens must be sorted: {} > {}",
+                pair[0].span.start,
+                pair[1].span.start
+            );
         }
     }
 
@@ -2661,9 +3262,13 @@ mod tests {
 
         // foo is not followed by / so it should not be a fun ref
         // It's just a bare atom — no token
-        let funcs: Vec<_> = tokens.iter()
+        let funcs: Vec<_> = tokens
+            .iter()
             .filter(|t| t.token_type == TokenType::Function && text_at(src, t) == "foo")
             .collect();
-        assert!(funcs.is_empty(), "bare `fun foo` without /arity should not produce a function token");
+        assert!(
+            funcs.is_empty(),
+            "bare `fun foo` without /arity should not produce a function token"
+        );
     }
 }

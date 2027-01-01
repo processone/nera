@@ -4,16 +4,16 @@
 //! replacing the regex-based problem matcher workflow. Runs a full
 //! project check on save and publishes diagnostics per file.
 
+mod check;
+mod cursor;
+mod diagnostics;
+mod handlers;
+mod references;
+mod semantic_tokens;
+mod source_map;
+mod type_infer;
 mod types;
 mod util;
-mod cursor;
-mod references;
-mod source_map;
-mod diagnostics;
-mod check;
-mod handlers;
-mod semantic_tokens;
-mod type_infer;
 
 #[cfg(test)]
 mod tests;
@@ -35,10 +35,10 @@ use string_interner::DefaultStringInterner;
 
 use crate::load_project_toml;
 
-use types::*;
-use diagnostics::{DiagnosticCache, DiagnosticMap};
 use check::find_project_root_from;
+use diagnostics::{DiagnosticCache, DiagnosticMap};
 use source_map::build_offset_map;
+use types::*;
 
 // ── Token type constants ────────────────────────────────────────────
 
@@ -101,18 +101,35 @@ impl ProjectIncludeCache {
     }
 
     fn discover(&self, root: &Path) -> Option<ProjectIncludes> {
-        let pending = self.0.lock().unwrap().entry(root.to_path_buf()).or_default().clone();
+        let pending = self
+            .0
+            .lock()
+            .unwrap()
+            .entry(root.to_path_buf())
+            .or_default()
+            .clone();
         let includes = pending.get_or_init(|| check::discover_project_includes(root));
         let mut projects = self.0.lock().unwrap();
         // Retry a failure on the next edit, without removing a newer full discovery.
-        if includes.is_none() && projects.get(root).is_some_and(|current| Arc::ptr_eq(current, &pending)) {
+        if includes.is_none()
+            && projects
+                .get(root)
+                .is_some_and(|current| Arc::ptr_eq(current, &pending))
+        {
             projects.remove(root);
         }
-        projects.get(root).and_then(|current| current.get()).unwrap_or(includes).clone()
+        projects
+            .get(root)
+            .and_then(|current| current.get())
+            .unwrap_or(includes)
+            .clone()
     }
 
     fn refresh(&self, root: PathBuf, includes: ProjectIncludes) {
-        self.0.lock().unwrap().insert(root, Arc::new(OnceLock::from(Some(includes))));
+        self.0
+            .lock()
+            .unwrap()
+            .insert(root, Arc::new(OnceLock::from(Some(includes))));
     }
 }
 
@@ -168,11 +185,15 @@ impl NeraBackend {
     }
 
     fn project_root_for(&self, file: Option<&Path>) -> Option<PathBuf> {
-        file.and_then(Path::parent).and_then(find_project_root_from).or_else(|| {
-            let workspace = self.root_path.lock().unwrap();
-            workspace.as_ref().filter(|root| file.is_none_or(|file| file.starts_with(root)))
-                .and_then(|root| find_project_root_from(root))
-        })
+        file.and_then(Path::parent)
+            .and_then(find_project_root_from)
+            .or_else(|| {
+                let workspace = self.root_path.lock().unwrap();
+                workspace
+                    .as_ref()
+                    .filter(|root| file.is_none_or(|file| file.starts_with(root)))
+                    .and_then(|root| find_project_root_from(root))
+            })
     }
 
     fn resolve_include_paths(file_path: &Path, project_root: Option<&Path>) -> Vec<PathBuf> {
@@ -252,13 +273,18 @@ impl NeraBackend {
 
         let project_root = self.project_root_for(Some(&file_path));
         // A file outside any project shares its folder's settings with its checks.
-        let includes = project_root.as_deref().or_else(|| file_path.parent())
+        let includes = project_root
+            .as_deref()
+            .or_else(|| file_path.parent())
             .and_then(|root| self.includes.get(root));
         let mut preproc = Preprocessor::new(source, &file_path);
         if let Some(includes) = includes {
             includes.configure(&mut preproc);
         } else {
-            preproc.set_include_paths(Self::resolve_include_paths(&file_path, project_root.as_deref()));
+            preproc.set_include_paths(Self::resolve_include_paths(
+                &file_path,
+                project_root.as_deref(),
+            ));
         }
 
         let preprocess_ok = match preproc.process(tokens) {
@@ -279,18 +305,21 @@ impl NeraBackend {
                     // Always cache the (possibly partial) module so IDE
                     // features work on the valid portions of the file.
                     let mut cache = self.doc_cache.lock().unwrap();
-                    cache.insert(uri.clone(), DocumentCache {
-                        module: result.module,
-                        source: combined,
-                        original_source: source.to_string(),
-                        source_map: sm,
-                        original_source_map: original_sm,
-                        offset_map,
-                        file_segments: segments,
-                        project_root: project_root.clone(),
-                        macro_locations: macro_locs,
-                        has_parse_errors: !no_errors,
-                    });
+                    cache.insert(
+                        uri.clone(),
+                        DocumentCache {
+                            module: result.module,
+                            source: combined,
+                            original_source: source.to_string(),
+                            source_map: sm,
+                            original_source_map: original_sm,
+                            offset_map,
+                            file_segments: segments,
+                            project_root: project_root.clone(),
+                            macro_locations: macro_locs,
+                            has_parse_errors: !no_errors,
+                        },
+                    );
                     no_errors
                 }
             }
@@ -307,28 +336,28 @@ impl NeraBackend {
             Ok(t) => t,
             Err(_) => return,
         };
-        let mut parser = Parser::with_tokens(
-            source,
-            fallback_tokens,
-            DefaultStringInterner::default(),
-        );
+        let mut parser =
+            Parser::with_tokens(source, fallback_tokens, DefaultStringInterner::default());
         let result = parser.parse_module();
         let has_errors = result.has_errors();
 
         let sm = SourceMap::new(source);
         let mut cache = self.doc_cache.lock().unwrap();
-        cache.insert(uri.clone(), DocumentCache {
-            module: result.module,
-            source: source.to_string(),
-            original_source: source.to_string(),
-            source_map: sm.clone(),
-            original_source_map: sm,
-            offset_map: vec![(0, source.len(), 0)],
-            file_segments: vec![],
-            project_root,
-            macro_locations: vec![],
-            has_parse_errors: has_errors,
-        });
+        cache.insert(
+            uri.clone(),
+            DocumentCache {
+                module: result.module,
+                source: source.to_string(),
+                original_source: source.to_string(),
+                source_map: sm.clone(),
+                original_source_map: sm,
+                offset_map: vec![(0, source.len(), 0)],
+                file_segments: vec![],
+                project_root,
+                macro_locations: vec![],
+                has_parse_errors: has_errors,
+            },
+        );
     }
 
     /// Run check and publish diagnostics.
@@ -360,20 +389,33 @@ impl NeraBackend {
                         let input = fp.clone();
                         let (open_source, generation) = {
                             let raw = self.raw_text.lock().unwrap();
-                            let open_source = file_uri.as_ref().filter(|uri| uri.path().ends_with(".erl"))
-                                .and_then(|uri| raw.get(uri)).cloned();
-                            let generation = open_source.as_ref().map(|_| self.change_gen.load(Ordering::SeqCst));
+                            let open_source = file_uri
+                                .as_ref()
+                                .filter(|uri| uri.path().ends_with(".erl"))
+                                .and_then(|uri| raw.get(uri))
+                                .cloned();
+                            let generation = open_source
+                                .as_ref()
+                                .map(|_| self.change_gen.load(Ordering::SeqCst));
                             (open_source, generation)
                         };
                         let revision = self.diag_cache.lock().unwrap().start_check();
                         let file = input.clone();
-                        let Ok(result) =
-                            tokio::task::spawn_blocking(move || check::check_single_file(&file, open_source)).await
-                        else { return };
+                        let Ok(result) = tokio::task::spawn_blocking(move || {
+                            check::check_single_file(&file, open_source)
+                        })
+                        .await
+                        else {
+                            return;
+                        };
                         let _publish = self.publish_lock.lock().await;
                         let folder = input.parent().map(Path::to_path_buf);
                         let updated = self.diag_cache.lock().unwrap().replace_full(
-                            input, result.diagnostics, result.checked, generation, revision,
+                            input,
+                            result.diagnostics,
+                            result.checked,
+                            generation,
+                            revision,
                         );
                         if let Some(updated) = updated {
                             if let Some((folder, includes)) = folder.zip(result.includes) {
@@ -414,9 +456,9 @@ impl NeraBackend {
             let checked_root = root.clone();
             let (open_sources, generation) = {
                 let raw = self.raw_text.lock().unwrap();
-                if pending_edit.as_ref().is_some_and(|(uri, gen)|
+                if pending_edit.as_ref().is_some_and(|(uri, gen)| {
                     !self.diag_cache.lock().unwrap().needs_quick_check(uri, *gen)
-                ) {
+                }) {
                     return;
                 }
                 (raw.clone(), self.change_gen.load(Ordering::SeqCst))
@@ -426,12 +468,18 @@ impl NeraBackend {
             let revision = self.diag_cache.lock().unwrap().start_check();
             let Ok(Some(result)) = tokio::task::spawn_blocking(move || {
                 check::check_project_sources(&checked_root, &cache, &interner, &open_sources)
-            }).await else {
+            })
+            .await
+            else {
                 return;
             };
             let _publish = self.publish_lock.lock().await;
             let updated = self.diag_cache.lock().unwrap().replace_project(
-                input.clone(), result.diagnostics, result.syntax_by_module, Some(generation), revision,
+                input.clone(),
+                result.diagnostics,
+                result.syntax_by_module,
+                Some(generation),
+                revision,
             );
             if let Some(updated) = updated {
                 *self.symbol_index.lock().unwrap() = result.index;
@@ -443,7 +491,13 @@ impl NeraBackend {
         }
     }
 
-    async fn run_quick_check(&self, uri: Url, source: String, generation: u64, root: Option<PathBuf>) {
+    async fn run_quick_check(
+        &self,
+        uri: Url,
+        source: String,
+        generation: u64,
+        root: Option<PathBuf>,
+    ) {
         let source: Arc<str> = source.into();
         loop {
             let revision = {
@@ -463,7 +517,11 @@ impl NeraBackend {
                     let path = file.to_file_path().ok();
                     includes.discover(project.as_deref().or_else(|| path.as_deref()?.parent())?)
                 })
-            }).await else { return };
+            })
+            .await
+            else {
+                return;
+            };
             let _publish = self.publish_lock.lock().await;
             let updated = {
                 let mut cache = self.diag_cache.lock().unwrap();

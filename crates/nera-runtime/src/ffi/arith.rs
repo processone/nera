@@ -2,10 +2,10 @@
 
 #![allow(unused_unsafe)]
 
+use super::helpers::*;
+use crate::atom_table::{ATOM_FALSE, ATOM_SYSTEM_LIMIT, ATOM_TRUE};
 use crate::process::ProcessContext;
 use crate::term::ErlTerm;
-use crate::atom_table::{ATOM_TRUE, ATOM_FALSE, ATOM_SYSTEM_LIMIT};
-use super::helpers::*;
 
 /// math:sqrt/1 — finite nonnegative numbers, coerced to an Erlang float.
 ///
@@ -58,7 +58,11 @@ unsafe fn math_argument(term: ErlTerm) -> Result<f64, bool> {
 }
 
 unsafe fn raise_math_argument(ctx: *mut ProcessContext, arithmetic: bool) -> u64 {
-    if arithmetic { raise_badarith(ctx) } else { raise_badarg(ctx) }
+    if arithmetic {
+        raise_badarith(ctx)
+    } else {
+        raise_badarg(ctx)
+    }
 }
 
 /// math:exp/1 — e raised to a number, as a float.
@@ -119,7 +123,11 @@ pub unsafe extern "C" fn nera_rt_math_log2(ctx: *mut ProcessContext, value: u64)
 /// The context must be live and exclusively accessible, with a valid process
 /// heap. Boxed input storage must remain live and unmoved for this call.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_math_pow(ctx: *mut ProcessContext, base: u64, exponent: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_math_pow(
+    ctx: *mut ProcessContext,
+    base: u64,
+    exponent: u64,
+) -> u64 {
     let (base, exponent) = (ErlTerm(base), ErlTerm(exponent));
     if !is_numeric(base) || !is_numeric(exponent) {
         return raise_badarg(ctx);
@@ -133,7 +141,7 @@ pub unsafe extern "C" fn nera_rt_math_pow(ctx: *mut ProcessContext, base: u64, e
 /// Arithmetic add: int+int -> int, float+float -> float, int+float / float+int -> float.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_add(ctx: *mut ProcessContext, a: u64, b: u64) -> u64 {
-    use crate::bigint::{term_to_bigint, bigint_to_term};
+    use crate::bigint::{bigint_to_term, term_to_bigint};
     let ta = ErlTerm(a);
     let tb = ErlTerm(b);
     // Fast path: both small ints with overflow check
@@ -162,7 +170,7 @@ pub unsafe extern "C" fn nera_rt_add(ctx: *mut ProcessContext, a: u64, b: u64) -
 /// Arithmetic subtract.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_sub(ctx: *mut ProcessContext, a: u64, b: u64) -> u64 {
-    use crate::bigint::{term_to_bigint, bigint_to_term};
+    use crate::bigint::{bigint_to_term, term_to_bigint};
     let ta = ErlTerm(a);
     let tb = ErlTerm(b);
     if let (Some(ai), Some(bi)) = (ta.as_small_int(), tb.as_small_int()) {
@@ -188,7 +196,7 @@ pub unsafe extern "C" fn nera_rt_sub(ctx: *mut ProcessContext, a: u64, b: u64) -
 /// Arithmetic multiply.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_mul(ctx: *mut ProcessContext, a: u64, b: u64) -> u64 {
-    use crate::bigint::{term_to_bigint, bigint_to_term};
+    use crate::bigint::{bigint_to_term, term_to_bigint};
     let ta = ErlTerm(a);
     let tb = ErlTerm(b);
     if let (Some(ai), Some(bi)) = (ta.as_small_int(), tb.as_small_int()) {
@@ -224,12 +232,14 @@ pub unsafe extern "C" fn nera_rt_fdiv(ctx: *mut ProcessContext, a: u64, b: u64) 
 /// Integer division (div operator). Always returns an integer.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_int_div(ctx: *mut ProcessContext, a: u64, b: u64) -> u64 {
-    use crate::bigint::{term_to_bigint, bigint_to_term};
+    use crate::bigint::{bigint_to_term, term_to_bigint};
     use num_traits::Zero;
     let ta = ErlTerm(a);
     let tb = ErlTerm(b);
     if let (Some(a_big), Some(b_big)) = (term_to_bigint(ta), term_to_bigint(tb)) {
-        if b_big.is_zero() { return raise_badarith(ctx); }
+        if b_big.is_zero() {
+            return raise_badarith(ctx);
+        }
         return with_ctx_heap(ctx, |heap| bigint_to_term(heap, a_big / b_big).0);
     }
     raise_badarith(ctx)
@@ -238,12 +248,14 @@ pub unsafe extern "C" fn nera_rt_int_div(ctx: *mut ProcessContext, a: u64, b: u6
 /// Integer remainder (rem operator). Always returns an integer.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_int_rem(ctx: *mut ProcessContext, a: u64, b: u64) -> u64 {
-    use crate::bigint::{term_to_bigint, bigint_to_term};
+    use crate::bigint::{bigint_to_term, term_to_bigint};
     use num_traits::Zero;
     let ta = ErlTerm(a);
     let tb = ErlTerm(b);
     if let (Some(a_big), Some(b_big)) = (term_to_bigint(ta), term_to_bigint(tb)) {
-        if b_big.is_zero() { return raise_badarith(ctx); }
+        if b_big.is_zero() {
+            return raise_badarith(ctx);
+        }
         return with_ctx_heap(ctx, |heap| bigint_to_term(heap, a_big % b_big).0);
     }
     raise_badarith(ctx)
@@ -266,7 +278,7 @@ pub unsafe extern "C" fn nera_rt_unary_plus(ctx: *mut ProcessContext, value: u64
 /// Unary negation. Works on ints and floats.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_negate(ctx: *mut ProcessContext, a: u64) -> u64 {
-    use crate::bigint::{term_to_bigint, bigint_to_term};
+    use crate::bigint::{bigint_to_term, term_to_bigint};
     let ta = ErlTerm(a);
     if let Some(big) = term_to_bigint(ta) {
         return with_ctx_heap(ctx, |heap| bigint_to_term(heap, -big).0);
@@ -280,7 +292,7 @@ pub unsafe extern "C" fn nera_rt_negate(ctx: *mut ProcessContext, a: u64) -> u64
 /// Bitwise AND. Works on small ints and bigints.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_band(ctx: *mut ProcessContext, a: u64, b: u64) -> u64 {
-    use crate::bigint::{term_to_bigint, bigint_to_term};
+    use crate::bigint::{bigint_to_term, term_to_bigint};
     let ta = ErlTerm(a);
     let tb = ErlTerm(b);
     if let (Some(a_big), Some(b_big)) = (term_to_bigint(ta), term_to_bigint(tb)) {
@@ -292,7 +304,7 @@ pub unsafe extern "C" fn nera_rt_band(ctx: *mut ProcessContext, a: u64, b: u64) 
 /// Bitwise OR. Works on small ints and bigints.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_bor(ctx: *mut ProcessContext, a: u64, b: u64) -> u64 {
-    use crate::bigint::{term_to_bigint, bigint_to_term};
+    use crate::bigint::{bigint_to_term, term_to_bigint};
     let ta = ErlTerm(a);
     let tb = ErlTerm(b);
     if let (Some(a_big), Some(b_big)) = (term_to_bigint(ta), term_to_bigint(tb)) {
@@ -304,7 +316,7 @@ pub unsafe extern "C" fn nera_rt_bor(ctx: *mut ProcessContext, a: u64, b: u64) -
 /// Bitwise XOR. Works on small ints and bigints.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_bxor(ctx: *mut ProcessContext, a: u64, b: u64) -> u64 {
-    use crate::bigint::{term_to_bigint, bigint_to_term};
+    use crate::bigint::{bigint_to_term, term_to_bigint};
     let ta = ErlTerm(a);
     let tb = ErlTerm(b);
     if let (Some(a_big), Some(b_big)) = (term_to_bigint(ta), term_to_bigint(tb)) {
@@ -325,7 +337,12 @@ pub unsafe extern "C" fn nera_rt_bsr(ctx: *mut ProcessContext, a: u64, b: u64) -
     shift_integer(ctx, ErlTerm(a), ErlTerm(b), true)
 }
 
-unsafe fn shift_integer(ctx: *mut ProcessContext, input: ErlTerm, count: ErlTerm, right: bool) -> u64 {
+unsafe fn shift_integer(
+    ctx: *mut ProcessContext,
+    input: ErlTerm,
+    count: ErlTerm,
+    right: bool,
+) -> u64 {
     use crate::bigint::{bigint_to_term, term_to_bigint};
     use num_bigint::Sign;
     use num_traits::ToPrimitive;
@@ -340,7 +357,10 @@ unsafe fn shift_integer(ctx: *mut ProcessContext, input: ErlTerm, count: ErlTerm
         (count < 0, count.unsigned_abs())
     } else if let Some(count) = term_to_bigint(count) {
         // Beyond u64, only the direction matters: the shift saturates or fails.
-        (count.sign() == Sign::Minus, count.magnitude().to_u64().unwrap_or(u64::MAX))
+        (
+            count.sign() == Sign::Minus,
+            count.magnitude().to_u64().unwrap_or(u64::MAX),
+        )
     } else {
         return raise_badarith(ctx);
     };
@@ -366,7 +386,7 @@ unsafe fn shift_integer(ctx: *mut ProcessContext, input: ErlTerm, count: ErlTerm
 /// Bitwise NOT. Works on small ints and bigints.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_bnot(ctx: *mut ProcessContext, a: u64) -> u64 {
-    use crate::bigint::{term_to_bigint, bigint_to_term};
+    use crate::bigint::{bigint_to_term, term_to_bigint};
     let ta = ErlTerm(a);
     if let Some(a_big) = term_to_bigint(ta) {
         // Erlang bnot X = -(X + 1)
@@ -456,4 +476,3 @@ pub unsafe extern "C" fn nera_rt_bool_xor(ctx: *mut ProcessContext, a: u64, b: u
     }
     raise_badarg(ctx)
 }
-

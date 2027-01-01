@@ -7,10 +7,10 @@
 //! deferred binary tail that no later code names stays deferred. The search
 //! for later uses errs towards exporting: see [`LaterUses`].
 
-use std::collections::{HashMap, HashSet};
-use nera_syntax::ast::{self, AtomId};
-use crate::ir::*;
 use super::{IrBuilder, MatchContextInfo};
+use crate::ir::*;
+use nera_syntax::ast::{self, AtomId};
+use std::collections::{HashMap, HashSet};
 
 /// What one branch had bound when it jumped to the join.
 pub(super) struct BranchExit {
@@ -28,13 +28,24 @@ impl IrBuilder {
     /// block is open, so the branch cannot reach the join.
     pub(super) fn branch_exit(&self, before: &HashMap<AtomId, VarId>) -> Option<BranchExit> {
         let block = self.current_block_id?;
-        let bindings: HashMap<AtomId, VarId> = self.collect_all_bindings().into_iter()
+        let bindings: HashMap<AtomId, VarId> = self
+            .collect_all_bindings()
+            .into_iter()
             .filter(|(name, _)| !before.contains_key(name))
             .collect();
-        let tails = bindings.values()
-            .filter_map(|var| self.match_contexts.get(var).map(|info| (*var, info.clone())))
+        let tails = bindings
+            .values()
+            .filter_map(|var| {
+                self.match_contexts
+                    .get(var)
+                    .map(|info| (*var, info.clone()))
+            })
             .collect();
-        Some(BranchExit { block, bindings, tails })
+        Some(BranchExit {
+            block,
+            bindings,
+            tails,
+        })
     }
 
     /// Bind, at the join, each name that every branch bound and that the code
@@ -43,8 +54,12 @@ impl IrBuilder {
     /// clause patterns are compiled, so the patterns do not compare against
     /// the exported names.
     pub(super) fn export_branch_bindings(&mut self, exits: &[BranchExit], node: &ast::Expr) {
-        let Some((first, rest)) = exits.split_first() else { return };
-        let mut shared: Vec<AtomId> = first.bindings.keys()
+        let Some((first, rest)) = exits.split_first() else {
+            return;
+        };
+        let mut shared: Vec<AtomId> = first
+            .bindings
+            .keys()
             .filter(|name| rest.iter().all(|exit| exit.bindings.contains_key(*name)))
             .copied()
             .collect();
@@ -62,8 +77,12 @@ impl IrBuilder {
                 let value = match exit.tails.get(&var) {
                     Some(info) => {
                         let value = self.fresh_var();
-                        copy.push(Instruction::BsMaterialize(value, info.match_ctx,
-                            info.bit_offset, info.remaining_bits));
+                        copy.push(Instruction::BsMaterialize(
+                            value,
+                            info.match_ctx,
+                            info.bit_offset,
+                            info.remaining_bits,
+                        ));
                         value
                     }
                     None => var,
@@ -77,7 +96,9 @@ impl IrBuilder {
 
     /// Append instructions to a closed block, before its terminator.
     fn append_to_block(&mut self, block_id: BlockId, instructions: Vec<Instruction>) {
-        let block = self.current_blocks.iter_mut()
+        let block = self
+            .current_blocks
+            .iter_mut()
             .find(|block| block.id == block_id)
             .expect("a branch exit block is closed before its join");
         block.instructions.extend(instructions);
@@ -232,17 +253,25 @@ impl LaterUses {
             ast::Expr::Variable(name, _) => {
                 live.insert(*name);
             }
-            ast::Expr::Integer(..) | ast::Expr::BigInteger(..) | ast::Expr::Float(..)
-            | ast::Expr::Atom(..) | ast::Expr::String(..) | ast::Expr::Nil(_)
+            ast::Expr::Integer(..)
+            | ast::Expr::BigInteger(..)
+            | ast::Expr::Float(..)
+            | ast::Expr::Atom(..)
+            | ast::Expr::String(..)
+            | ast::Expr::Nil(_)
             | ast::Expr::RecordIndex { .. } => {}
             ast::Expr::Tuple(exprs, _) | ast::Expr::Block(exprs, _) => self.body(exprs, live),
-            ast::Expr::Cons(left, right, _) | ast::Expr::Remote(left, right, _) | ast::Expr::Send(left, right, _)
+            ast::Expr::Cons(left, right, _)
+            | ast::Expr::Remote(left, right, _)
+            | ast::Expr::Send(left, right, _)
             | ast::Expr::BinOp(_, left, right, _) => {
                 self.expr(right, live);
                 self.expr(left, live);
             }
-            ast::Expr::UnaryOp(_, expr, _) | ast::Expr::Throw(expr, _)
-            | ast::Expr::Catch(expr, _) | ast::Expr::RecordAccess { base: expr, .. } => {
+            ast::Expr::UnaryOp(_, expr, _)
+            | ast::Expr::Throw(expr, _)
+            | ast::Expr::Catch(expr, _)
+            | ast::Expr::RecordAccess { base: expr, .. } => {
                 self.expr(expr, live);
             }
             // The pattern runs after the value, and may read its exports.
@@ -332,7 +361,13 @@ impl LaterUses {
             }
             // The body's names reach the `of` clauses; the catch clauses and
             // the after block do not see them.
-            ast::Expr::Try { body, of_clauses, catch_clauses, after_body, .. } => {
+            ast::Expr::Try {
+                body,
+                of_clauses,
+                catch_clauses,
+                after_body,
+                ..
+            } => {
                 let continuation = live.clone();
                 let mut handlers = continuation.clone();
                 self.catch_clauses(catch_clauses, &mut handlers);
@@ -369,7 +404,9 @@ impl LaterUses {
                 self.record_fields(fields, live);
             }
             // The `else` clauses do not see the body's names.
-            ast::Expr::Maybe { body, else_clauses, .. } => {
+            ast::Expr::Maybe {
+                body, else_clauses, ..
+            } => {
                 let mut otherwise = live.clone();
                 self.case_clauses(else_clauses, &mut otherwise);
                 for item in body.iter().rev() {
@@ -416,15 +453,20 @@ impl LaterUses {
                     live.insert(*name);
                 }
             },
-            ast::Pattern::Wildcard(_) | ast::Pattern::Integer(..) | ast::Pattern::BigInteger(..)
-            | ast::Pattern::Float(..) | ast::Pattern::Atom(..) | ast::Pattern::String(..)
+            ast::Pattern::Wildcard(_)
+            | ast::Pattern::Integer(..)
+            | ast::Pattern::BigInteger(..)
+            | ast::Pattern::Float(..)
+            | ast::Pattern::Atom(..)
+            | ast::Pattern::String(..)
             | ast::Pattern::Nil(_) => {}
             ast::Pattern::Tuple(patterns, _) => {
                 for pattern in patterns {
                     self.pattern_in(pattern, live, fresh.as_deref_mut());
                 }
             }
-            ast::Pattern::Cons(left, right, _) | ast::Pattern::Match(left, right, _)
+            ast::Pattern::Cons(left, right, _)
+            | ast::Pattern::Match(left, right, _)
             | ast::Pattern::Concat(left, right, _) => {
                 self.pattern_in(left, live, fresh.as_deref_mut());
                 self.pattern_in(right, live, fresh);

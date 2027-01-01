@@ -26,18 +26,28 @@ unsafe fn handle_arg(term: u64) -> Option<SocketHandle> {
 }
 
 unsafe fn atom_arg(term: u64) -> Option<String> {
-    ErlTerm(term).as_atom_id().and_then(|id| crate::atom_table::global_atom_table().resolve(id))
+    ErlTerm(term)
+        .as_atom_id()
+        .and_then(|id| crate::atom_table::global_atom_table().resolve(id))
 }
 
 fn address(addr: SocketAddr) -> io::Result<IoValue> {
     let IpAddr::V4(ip) = addr.ip() else {
         return Err(io::ErrorKind::Unsupported.into());
     };
-    Ok(IoValue::Tuple(vec![ip_value(ip), IoValue::Int(i64::from(addr.port()))]))
+    Ok(IoValue::Tuple(vec![
+        ip_value(ip),
+        IoValue::Int(i64::from(addr.port())),
+    ]))
 }
 
 fn ip_value(ip: Ipv4Addr) -> IoValue {
-    IoValue::Tuple(ip.octets().iter().map(|o| IoValue::Int(i64::from(*o))).collect())
+    IoValue::Tuple(
+        ip.octets()
+            .iter()
+            .map(|o| IoValue::Int(i64::from(*o)))
+            .collect(),
+    )
 }
 
 /// An unknown or closed socket is `einval`, as on BEAM.
@@ -49,15 +59,22 @@ fn answer(result: io::Result<IoValue>) -> IoValue {
 /// `enotconn` for a socket `exit_on_close` left unconnected, as OTP answers.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_inet_peername(ctx: *mut ProcessContext, sock: u64) -> u64 {
-    let Some(handle) = handle_arg(sock) else { return reply(ctx, IoValue::error("einval")) };
-    reply(ctx, answer(crate::socket::peer_addr(handle).and_then(address)))
+    let Some(handle) = handle_arg(sock) else {
+        return reply(ctx, IoValue::error("einval"));
+    };
+    reply(
+        ctx,
+        answer(crate::socket::peer_addr(handle).and_then(address)),
+    )
 }
 
 /// `nera_inet:sockname(Sock)` -> `{ok, {Ip, Port}} | {error, Posix}`; `ebadf`
 /// for a socket `exit_on_close` left unconnected, as OTP answers.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_inet_sockname(ctx: *mut ProcessContext, sock: u64) -> u64 {
-    let Some(handle) = handle_arg(sock) else { return reply(ctx, IoValue::error("einval")) };
+    let Some(handle) = handle_arg(sock) else {
+        return reply(ctx, IoValue::error("einval"));
+    };
     let local = crate::socket::local_addr(handle);
     if local.is_err() && crate::socket::is_unconnected(handle) {
         return reply(ctx, IoValue::error("ebadf"));
@@ -70,7 +87,11 @@ pub unsafe extern "C" fn nera_rt_inet_sockname(ctx: *mut ProcessContext, sock: u
 /// and `omitted` when the kernel cannot read the option, including after
 /// `exit_on_close` discards the descriptor but keeps the socket.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_inet_getopt(ctx: *mut ProcessContext, sock: u64, name: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_inet_getopt(
+    ctx: *mut ProcessContext,
+    sock: u64,
+    name: u64,
+) -> u64 {
     let (Some(handle), Some(name)) = (handle_arg(sock), atom_arg(name)) else {
         return reply(ctx, IoValue::error("einval"));
     };
@@ -101,16 +122,26 @@ pub unsafe extern "C" fn nera_rt_inet_getopt(ctx: *mut ProcessContext, sock: u64
             None => IoValue::atom("infinity"),
             Some(ms) => IoValue::Int(i64::try_from(ms).expect("parsed from a small integer")),
         }),
-        "exit_on_close" => crate::socket::read_opts(handle, |opts| boolean(i64::from(opts.exit_on_close))),
-        "show_econnreset" => crate::socket::read_opts(handle, |opts| boolean(i64::from(opts.readback.show_econnreset))),
-        "read_ahead" => crate::socket::read_opts(handle, |opts| boolean(i64::from(opts.readback.read_ahead))),
-        "high_msgq_watermark" => crate::socket::read_opts(handle, |opts| IoValue::Int(i64::from(opts.readback.high_msgq_watermark))),
+        "exit_on_close" => {
+            crate::socket::read_opts(handle, |opts| boolean(i64::from(opts.exit_on_close)))
+        }
+        "show_econnreset" => crate::socket::read_opts(handle, |opts| {
+            boolean(i64::from(opts.readback.show_econnreset))
+        }),
+        "read_ahead" => {
+            crate::socket::read_opts(handle, |opts| boolean(i64::from(opts.readback.read_ahead)))
+        }
+        "high_msgq_watermark" => crate::socket::read_opts(handle, |opts| {
+            IoValue::Int(i64::from(opts.readback.high_msgq_watermark))
+        }),
         #[cfg(windows)]
         "reuseport" => {
             crate::socket::read_opts(handle, |opts| boolean(i64::from(opts.readback.reuseport)))
         }
         "linger" => match kernel(crate::socket::KernelOption::Linger) {
-            Ok(read) => read.map(|(on, seconds)| IoValue::Tuple(vec![boolean(on), IoValue::Int(seconds)])),
+            Ok(read) => {
+                read.map(|(on, seconds)| IoValue::Tuple(vec![boolean(on), IoValue::Int(seconds)]))
+            }
             Err(()) => return reply(ctx, IoValue::atom("omitted")),
         },
         other => match kernel_option_named(other) {
@@ -127,7 +158,10 @@ pub unsafe extern "C" fn nera_rt_inet_getopt(ctx: *mut ProcessContext, sock: u64
             None => None,
         },
     };
-    reply(ctx, value.map_or_else(|| IoValue::error("einval"), IoValue::ok))
+    reply(
+        ctx,
+        value.map_or_else(|| IoValue::error("einval"), IoValue::ok),
+    )
 }
 
 /// `nera_inet:stat(Sock, Name)` -> `{ok, Count} | {error, einval}`. A socket
@@ -154,30 +188,51 @@ pub unsafe extern "C" fn nera_rt_inet_stat(ctx: *mut ProcessContext, sock: u64, 
 /// `{error, enotconn}` for a socket `exit_on_close` left unconnected, as OTP
 /// answers.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_gen_tcp_shutdown(ctx: *mut ProcessContext, sock: u64, how: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_gen_tcp_shutdown(
+    ctx: *mut ProcessContext,
+    sock: u64,
+    how: u64,
+) -> u64 {
     let how = match atom_arg(how).as_deref() {
         Some("read") => std::net::Shutdown::Read,
         Some("write") => std::net::Shutdown::Write,
         Some("read_write") => std::net::Shutdown::Both,
         _ => return raise_badarg(ctx),
     };
-    let Some(handle) = handle_arg(sock) else { return reply(ctx, IoValue::error("closed")) };
-    reply(ctx, match crate::socket::shutdown(handle, how) {
-        Ok(()) => IoValue::ok_atom(),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => IoValue::error("closed"),
-        Err(error) => IoValue::from_error(&error),
-    })
+    let Some(handle) = handle_arg(sock) else {
+        return reply(ctx, IoValue::error("closed"));
+    };
+    reply(
+        ctx,
+        match crate::socket::shutdown(handle, how) {
+            Ok(()) => IoValue::ok_atom(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => IoValue::error("closed"),
+            Err(error) => IoValue::from_error(&error),
+        },
+    )
 }
 
 /// `gen_tcp:unrecv(Sock, Data)` puts bytes back in front of the unread data;
 /// a socket `exit_on_close` left unconnected answers `{error, enotconn}`, as
 /// in OTP.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_gen_tcp_unrecv(ctx: *mut ProcessContext, sock: u64, data: u64) -> u64 {
-    let Some(bytes) = iodata_to_bytes(ErlTerm(data)) else { return raise_badarg(ctx) };
-    let Some(handle) = handle_arg(sock) else { return reply(ctx, IoValue::error("closed")) };
+pub unsafe extern "C" fn nera_rt_gen_tcp_unrecv(
+    ctx: *mut ProcessContext,
+    sock: u64,
+    data: u64,
+) -> u64 {
+    let Some(bytes) = iodata_to_bytes(ErlTerm(data)) else {
+        return raise_badarg(ctx);
+    };
+    let Some(handle) = handle_arg(sock) else {
+        return reply(ctx, IoValue::error("closed"));
+    };
     if crate::socket::get_entry(handle).is_none() {
-        let reason = if crate::socket::is_unconnected(handle) { "enotconn" } else { "closed" };
+        let reason = if crate::socket::is_unconnected(handle) {
+            "enotconn"
+        } else {
+            "closed"
+        };
         return reply(ctx, IoValue::error(reason));
     }
     crate::socket::restore_recv_buffer(handle, &bytes);
@@ -196,22 +251,36 @@ pub unsafe extern "C" fn nera_rt_inet_resolve(ctx: *mut ProcessContext, name: u6
 /// starting the system lookup. A lookup already running is not
 /// interrupted.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_inet_resolve_within(ctx: *mut ProcessContext, name: u64, deadline: u64) -> u64 {
-    let Some(ms) = ErlTerm(deadline).as_small_int().and_then(|ms| u64::try_from(ms).ok()) else {
+pub unsafe extern "C" fn nera_rt_inet_resolve_within(
+    ctx: *mut ProcessContext,
+    name: u64,
+    deadline: u64,
+) -> u64 {
+    let Some(ms) = ErlTerm(deadline)
+        .as_small_int()
+        .and_then(|ms| u64::try_from(ms).ok())
+    else {
         return raise_badarg(ctx);
     };
     resolve(ctx, name, Some(ms))
 }
 
 unsafe fn resolve(ctx: *mut ProcessContext, name: u64, deadline_ms: Option<u64>) -> u64 {
-    let Some(name) = term_to_string(ErlTerm(name)) else { return raise_badarg(ctx) };
+    let Some(name) = term_to_string(ErlTerm(name)) else {
+        return raise_badarg(ctx);
+    };
     submit_io_and_wait(ctx, lookup_job(name, deadline_ms))
 }
 
 /// The work a lookup queues: the deadline is turned into an instant only when
 /// a worker takes the request, so time spent queued counts against it.
 fn lookup_job(name: String, deadline_ms: Option<u64>) -> crate::io_pool::IoWork {
-    Box::new(move || lookup_ipv4(&name, deadline_ms.map(super::helpers::instant_at_monotonic_ms)))
+    Box::new(move || {
+        lookup_ipv4(
+            &name,
+            deadline_ms.map(super::helpers::instant_at_monotonic_ms),
+        )
+    })
 }
 
 /// The worker's lookup: an expired request is answered without starting the
@@ -231,7 +300,9 @@ fn lookup_ipv4(name: &str, deadline: Option<std::time::Instant>) -> IoResult {
         ips
     });
     IoResult::Value(match found {
-        Ok(ips) if !ips.is_empty() => IoValue::ok(IoValue::List(ips.into_iter().map(ip_value).collect())),
+        Ok(ips) if !ips.is_empty() => {
+            IoValue::ok(IoValue::List(ips.into_iter().map(ip_value).collect()))
+        }
         _ => IoValue::error("nxdomain"),
     })
 }
@@ -276,8 +347,12 @@ fn interface_addresses() -> IoValue {
     while !cursor.is_null() {
         let interface = unsafe { &*cursor };
         cursor = interface.ifa_next;
-        let (Some(addr), Some(mask)) = (v4(interface.ifa_addr), v4(interface.ifa_netmask)) else { continue };
-        let name = unsafe { std::ffi::CStr::from_ptr(interface.ifa_name) }.to_string_lossy().into_owned();
+        let (Some(addr), Some(mask)) = (v4(interface.ifa_addr), v4(interface.ifa_netmask)) else {
+            continue;
+        };
+        let name = unsafe { std::ffi::CStr::from_ptr(interface.ifa_name) }
+            .to_string_lossy()
+            .into_owned();
         let bits = interface.ifa_flags as libc::c_int;
         let flags = [
             (libc::IFF_UP, "up"),
@@ -291,7 +366,12 @@ fn interface_addresses() -> IoValue {
         .filter(|(bit, _)| bits & *bit != 0)
         .map(|(_, flag)| IoValue::atom(flag))
         .collect();
-        entries.push(IoValue::Tuple(vec![IoValue::Text(name), IoValue::List(flags), ip_value(addr), ip_value(mask)]));
+        entries.push(IoValue::Tuple(vec![
+            IoValue::Text(name),
+            IoValue::List(flags),
+            ip_value(addr),
+            ip_value(mask),
+        ]));
     }
     unsafe { libc::freeifaddrs(list) };
     IoValue::ok(IoValue::List(entries))
@@ -315,16 +395,26 @@ fn interface_addresses() -> IoValue {
 /// the system's service database (`/etc/services` on Unix) for `"tcp"` or
 /// `"udp"`. Windows has no lookup here: every name is `{error, service}`.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_inet_service(ctx: *mut ProcessContext, name: u64, protocol: u64) -> u64 {
-    let (Some(name), Some(protocol)) = (term_to_string(ErlTerm(name)), term_to_string(ErlTerm(protocol))) else {
+pub unsafe extern "C" fn nera_rt_inet_service(
+    ctx: *mut ProcessContext,
+    name: u64,
+    protocol: u64,
+) -> u64 {
+    let (Some(name), Some(protocol)) = (
+        term_to_string(ErlTerm(name)),
+        term_to_string(ErlTerm(protocol)),
+    ) else {
         return raise_badarg(ctx);
     };
-    submit_io_and_wait(ctx, Box::new(move || {
-        IoResult::Value(match service_port(&name, &protocol) {
-            Some(port) => IoValue::ok(IoValue::Int(i64::from(port))),
-            None => IoValue::error("service"),
-        })
-    }))
+    submit_io_and_wait(
+        ctx,
+        Box::new(move || {
+            IoResult::Value(match service_port(&name, &protocol) {
+                Some(port) => IoValue::ok(IoValue::Int(i64::from(port))),
+                None => IoValue::error("service"),
+            })
+        }),
+    )
 }
 
 #[cfg(unix)]
@@ -374,24 +464,36 @@ mod lookup_tests {
         let pool = IoPool::new(1);
         let (release, held) = channel::<()>();
         let (started_tx, started) = channel::<()>();
-        pool.submit(ProcessId::new(9201), Box::new(move || {
-            started_tx.send(()).unwrap();
-            held.recv().unwrap();
-            IoResult::Ok
-        }));
+        pool.submit(
+            ProcessId::new(9201),
+            Box::new(move || {
+                started_tx.send(()).unwrap();
+                held.recv().unwrap();
+                IoResult::Ok
+            }),
+        );
         started.recv().unwrap();
         let deadline_ms = now_ms() + budget.as_millis() as u64;
         let (answer_tx, answer) = channel();
         let job = lookup_job("localhost".to_owned(), Some(deadline_ms));
-        pool.submit(ProcessId::new(9202), Box::new(move || {
-            let result = job();
-            if let IoResult::Value(v) = &result {
-                answer_tx.send(v.clone()).unwrap();
-            }
-            result
-        }));
-        assert!(now_ms() < deadline_ms, "the request is queued with time left");
-        assert!(answer.try_recv().is_err(), "the only worker is busy, so the request is queued");
+        pool.submit(
+            ProcessId::new(9202),
+            Box::new(move || {
+                let result = job();
+                if let IoResult::Value(v) = &result {
+                    answer_tx.send(v.clone()).unwrap();
+                }
+                result
+            }),
+        );
+        assert!(
+            now_ms() < deadline_ms,
+            "the request is queued with time left"
+        );
+        assert!(
+            answer.try_recv().is_err(),
+            "the only worker is busy, so the request is queued"
+        );
         if expire {
             while now_ms() <= deadline_ms {
                 std::thread::sleep(Duration::from_millis(2));
@@ -407,19 +509,28 @@ mod lookup_tests {
     // while the only worker is busy, must not start the system lookup.
     #[test]
     fn deadline_that_passes_in_the_queue_answers_timeout() {
-        assert_eq!(queued_lookup(Duration::from_millis(300), true), IoValue::error("timeout"));
+        assert_eq!(
+            queued_lookup(Duration::from_millis(300), true),
+            IoValue::error("timeout")
+        );
     }
 
     #[test]
     fn deadline_with_time_left_after_the_queue_resolves_localhost() {
         let found = queued_lookup(Duration::from_secs(30), false);
-        assert_eq!(found, IoValue::ok(IoValue::List(vec![ip_value(Ipv4Addr::LOCALHOST)])));
+        assert_eq!(
+            found,
+            IoValue::ok(IoValue::List(vec![ip_value(Ipv4Addr::LOCALHOST)]))
+        );
     }
 
     #[test]
     fn expired_request_does_not_resolve() {
         let deadline = Instant::now();
         std::thread::sleep(Duration::from_millis(5));
-        assert_eq!(value(lookup_ipv4("localhost", Some(deadline))), IoValue::error("timeout"));
+        assert_eq!(
+            value(lookup_ipv4("localhost", Some(deadline))),
+            IoValue::error("timeout")
+        );
     }
 }

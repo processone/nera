@@ -55,7 +55,15 @@ impl Connects {
         deadline: Option<Instant>,
     ) -> Option<(ProcessId, IoResult)> {
         PENDING_COUNT.fetch_add(1, Ordering::Relaxed);
-        self.waiting.insert(token, Waiting { pid, parked, deadline, polled: None });
+        self.waiting.insert(
+            token,
+            Waiting {
+                pid,
+                parked,
+                deadline,
+                polled: None,
+            },
+        );
         self.serve(registry, token)
     }
 
@@ -66,7 +74,11 @@ impl Connects {
     /// Looks at the connect under `token`, once parked or when its stream is
     /// ready: it connected, failed and moved on to the next address, or is
     /// still in progress. A new stream is registered under the same token.
-    pub(super) fn serve(&mut self, registry: &Registry, token: Token) -> Option<(ProcessId, IoResult)> {
+    pub(super) fn serve(
+        &mut self,
+        registry: &Registry,
+        token: Token,
+    ) -> Option<(ProcessId, IoResult)> {
         let mut waiting = self.waiting.remove(&token)?;
         let result = waiting.parked.attempt();
         let current = match result {
@@ -80,7 +92,11 @@ impl Connects {
             if let Some(stream) = &current {
                 // Edge-triggered: a stream that connected or failed before
                 // this registration is reported by it.
-                if let Err(error) = registry.register(&mut SourceFd(&stream.as_raw_fd()), token, Interest::WRITABLE) {
+                if let Err(error) = registry.register(
+                    &mut SourceFd(&stream.as_raw_fd()),
+                    token,
+                    Interest::WRITABLE,
+                ) {
                     PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
                     return Some((waiting.pid, waiting.parked.end(error)));
                 }
@@ -100,7 +116,11 @@ impl Connects {
     }
 
     /// Ends the connects whose deadline is `now` or earlier, as timed out.
-    pub(super) fn expire(&mut self, registry: &Registry, now: Instant) -> Vec<(ProcessId, IoResult)> {
+    pub(super) fn expire(
+        &mut self,
+        registry: &Registry,
+        now: Instant,
+    ) -> Vec<(ProcessId, IoResult)> {
         let expired: Vec<Token> = self
             .waiting
             .iter()
@@ -120,8 +140,12 @@ impl Connects {
 
     /// Drops the connects of a process that exited, closing their streams.
     pub(super) fn cancel(&mut self, registry: &Registry, pid: ProcessId) {
-        let cancelled: Vec<Token> =
-            self.waiting.iter().filter(|(_, waiting)| waiting.pid == pid).map(|(token, _)| *token).collect();
+        let cancelled: Vec<Token> = self
+            .waiting
+            .iter()
+            .filter(|(_, waiting)| waiting.pid == pid)
+            .map(|(token, _)| *token)
+            .collect();
         for token in cancelled {
             let waiting = self.waiting.remove(&token).expect("cancelled connect");
             PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);

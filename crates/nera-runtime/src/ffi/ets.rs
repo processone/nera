@@ -2,15 +2,19 @@
 
 #![allow(unused_unsafe)]
 
+use super::helpers::*;
 use crate::atom_table::global_atom_table;
 use crate::process::ProcessContext;
 use crate::term::*;
-use super::helpers::*;
 
 /// ets:new/2 — create a new ETS table.
 /// Options: named_table, {keypos, N}, set, public, etc.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_ets_new(ctx: *mut ProcessContext, name_term: u64, opts_term: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_ets_new(
+    ctx: *mut ProcessContext,
+    name_term: u64,
+    opts_term: u64,
+) -> u64 {
     let name_atom = match ErlTerm(name_term).as_atom_id() {
         Some(id) => id,
         None => return raise_badarg(ctx),
@@ -40,13 +44,21 @@ pub unsafe extern "C" fn nera_rt_ets_new(ctx: *mut ProcessContext, name_term: u6
                     let arity = crate::term::BoxedHeader(*tptr).arity();
                     if arity > 0 {
                         let key = ErlTerm(*tptr.add(1));
-                        let name = key.as_atom_id().and_then(|id| global_atom_table().resolve(id));
+                        let name = key
+                            .as_atom_id()
+                            .and_then(|id| global_atom_table().resolve(id));
                         if name.as_deref() == Some("heir") {
                             if arity != 2 && arity != 3 {
                                 return raise_badarg(ctx);
                             }
                             let value = ErlTerm(*tptr.add(2));
-                            if arity == 2 && value.as_atom_id().and_then(|id| global_atom_table().resolve(id)).as_deref() == Some("none") {
+                            if arity == 2
+                                && value
+                                    .as_atom_id()
+                                    .and_then(|id| global_atom_table().resolve(id))
+                                    .as_deref()
+                                    == Some("none")
+                            {
                                 heir = None;
                             } else {
                                 let Some(pid) = value.as_pid_id() else {
@@ -56,9 +68,12 @@ pub unsafe extern "C" fn nera_rt_ets_new(ctx: *mut ProcessContext, name_term: u6
                                 // holds its own lock. Exit cleanup rechecks under
                                 // the heir's lock before committing a transfer.
                                 let alive = with_sched_from_ctx(ctx, |sched| {
-                                    sched.is_some_and(|sched| sched.process_table.get(&pid).is_some_and(|entry| {
-                                        entry.published_status() != crate::process::ASTATUS_EXITED
-                                    }))
+                                    sched.is_some_and(|sched| {
+                                        sched.process_table.get(&pid).is_some_and(|entry| {
+                                            entry.published_status()
+                                                != crate::process::ASTATUS_EXITED
+                                        })
+                                    })
                                 });
                                 heir = if alive {
                                     let gift = (arity == 3).then(|| ErlTerm(*tptr.add(3)));
@@ -84,7 +99,7 @@ pub unsafe extern "C" fn nera_rt_ets_new(ctx: *mut ProcessContext, name_term: u6
     let owner_pid = unsafe { (*ctx).pid };
     match crate::ets::ets_new_handle_with_heir(name_atom, &opts, owner_pid, heir) {
         Some(handle) => handle.0,
-        None => raise_badarg(ctx),  // duplicate named table
+        None => raise_badarg(ctx), // duplicate named table
     }
 }
 
@@ -92,7 +107,11 @@ pub unsafe extern "C" fn nera_rt_ets_new(ctx: *mut ProcessContext, name_term: u6
 /// Raises badarg if the table doesn't exist, an element is not a valid tuple,
 /// or the list is improper.  Matches BEAM semantics.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_ets_insert(ctx: *mut ProcessContext, table_term: u64, object_term: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_ets_insert(
+    ctx: *mut ProcessContext,
+    table_term: u64,
+    object_term: u64,
+) -> u64 {
     match crate::ets::ets_insert(ErlTerm(table_term), ErlTerm(object_term)) {
         Ok(_) => ErlTerm::atom(crate::atom_table::ATOM_TRUE).0,
         Err(crate::ets::InsertError) => raise_badarg(ctx),
@@ -101,7 +120,11 @@ pub unsafe extern "C" fn nera_rt_ets_insert(ctx: *mut ProcessContext, table_term
 
 /// ets:lookup/2 — look up tuples by key.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_ets_lookup(ctx: *mut ProcessContext, table_term: u64, key_term: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_ets_lookup(
+    ctx: *mut ProcessContext,
+    table_term: u64,
+    key_term: u64,
+) -> u64 {
     with_ctx_heap(ctx, |heap| {
         crate::ets::ets_lookup(ErlTerm(table_term), ErlTerm(key_term), heap).0
     })
@@ -109,28 +132,43 @@ pub unsafe extern "C" fn nera_rt_ets_lookup(ctx: *mut ProcessContext, table_term
 
 /// ets:delete/2 — delete a key from a table.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_ets_delete(_ctx: *mut ProcessContext, table_term: u64, key_term: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_ets_delete(
+    _ctx: *mut ProcessContext,
+    table_term: u64,
+    key_term: u64,
+) -> u64 {
     crate::ets::ets_delete(ErlTerm(table_term), ErlTerm(key_term));
     ErlTerm::atom(crate::atom_table::ATOM_TRUE).0
 }
 
 /// ets:delete/1 — delete an entire table and free all its data.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_ets_delete_table(_ctx: *mut ProcessContext, table_term: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_ets_delete_table(
+    _ctx: *mut ProcessContext,
+    table_term: u64,
+) -> u64 {
     crate::ets::ets_delete_table(ErlTerm(table_term));
     ErlTerm::atom(crate::atom_table::ATOM_TRUE).0
 }
 
 /// ets:delete_all_objects/1 — clear all objects from a table.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_ets_delete_all_objects(_ctx: *mut ProcessContext, table_term: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_ets_delete_all_objects(
+    _ctx: *mut ProcessContext,
+    table_term: u64,
+) -> u64 {
     crate::ets::ets_delete_all_objects(ErlTerm(table_term));
     ErlTerm::atom(crate::atom_table::ATOM_TRUE).0
 }
 
 /// ets:update_element/3 — update specific elements of a stored tuple.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_ets_update_element(ctx: *mut ProcessContext, table_term: u64, key_term: u64, update_term: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_ets_update_element(
+    ctx: *mut ProcessContext,
+    table_term: u64,
+    key_term: u64,
+    update_term: u64,
+) -> u64 {
     let update = ErlTerm(update_term);
     let mut updates = Vec::new();
 
@@ -182,7 +220,11 @@ pub unsafe extern "C" fn nera_rt_ets_update_element(ctx: *mut ProcessContext, ta
 
 /// ets:select_delete/2 — delete matching records.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_ets_select_delete(ctx: *mut ProcessContext, table_term: u64, match_spec_term: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_ets_select_delete(
+    ctx: *mut ProcessContext,
+    table_term: u64,
+    match_spec_term: u64,
+) -> u64 {
     match crate::ets::ets_select_delete(ErlTerm(table_term), ErlTerm(match_spec_term)) {
         Ok(count) => ErlTerm::small_int(count).0,
         Err(_) => raise_badarg(ctx),
@@ -191,7 +233,11 @@ pub unsafe extern "C" fn nera_rt_ets_select_delete(ctx: *mut ProcessContext, tab
 
 /// ets:member/2 — check if a key exists in the table.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_ets_member(_ctx: *mut ProcessContext, table_term: u64, key_term: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_ets_member(
+    _ctx: *mut ProcessContext,
+    table_term: u64,
+    key_term: u64,
+) -> u64 {
     if crate::ets::ets_member(ErlTerm(table_term), ErlTerm(key_term)) {
         ErlTerm::atom(crate::atom_table::ATOM_TRUE).0
     } else {
@@ -202,8 +248,17 @@ pub unsafe extern "C" fn nera_rt_ets_member(_ctx: *mut ProcessContext, table_ter
 /// ets:update_counter/3 — atomically update integer counter(s).
 /// Fast path: in-place read-modify-write, no deep-copy.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_ets_update_counter(ctx: *mut ProcessContext, table_term: u64, key_term: u64, update_op_term: u64) -> u64 {
-    match crate::ets::ets_update_counter(ErlTerm(table_term), ErlTerm(key_term), ErlTerm(update_op_term)) {
+pub unsafe extern "C" fn nera_rt_ets_update_counter(
+    ctx: *mut ProcessContext,
+    table_term: u64,
+    key_term: u64,
+    update_op_term: u64,
+) -> u64 {
+    match crate::ets::ets_update_counter(
+        ErlTerm(table_term),
+        ErlTerm(key_term),
+        ErlTerm(update_op_term),
+    ) {
         Ok(crate::ets::CounterResult::Single(term)) => term.0,
         Ok(crate::ets::CounterResult::Multi(values)) => {
             with_ctx_heap(ctx, |heap| {
@@ -215,9 +270,9 @@ pub unsafe extern "C" fn nera_rt_ets_update_counter(ctx: *mut ProcessContext, ta
                 list.0
             })
         }
-        Ok(crate::ets::CounterResult::BigSingle(value)) => with_ctx_heap(ctx, |heap| {
-            crate::bigint::bigint_to_term(heap, value).0
-        }),
+        Ok(crate::ets::CounterResult::BigSingle(value)) => {
+            with_ctx_heap(ctx, |heap| crate::bigint::bigint_to_term(heap, value).0)
+        }
         Ok(crate::ets::CounterResult::BigMulti(values)) => with_ctx_heap(ctx, |heap| {
             let mut list = ErlTerm::nil();
             for value in values.into_iter().rev() {
@@ -232,7 +287,11 @@ pub unsafe extern "C" fn nera_rt_ets_update_counter(ctx: *mut ProcessContext, ta
 
 /// ets:insert_new/2 — insert only if key does not exist.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_ets_insert_new(_ctx: *mut ProcessContext, table_term: u64, object_term: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_ets_insert_new(
+    _ctx: *mut ProcessContext,
+    table_term: u64,
+    object_term: u64,
+) -> u64 {
     if crate::ets::ets_insert_new(ErlTerm(table_term), ErlTerm(object_term)) {
         ErlTerm::atom(crate::atom_table::ATOM_TRUE).0
     } else {
@@ -241,16 +300,28 @@ pub unsafe extern "C" fn nera_rt_ets_insert_new(_ctx: *mut ProcessContext, table
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_ets_match(ctx: *mut ProcessContext, table: u64, pattern: u64) -> u64 {
-    match with_ctx_heap(ctx, |heap| crate::ets::match_rows(ErlTerm(table), ErlTerm(pattern), heap)) {
+pub unsafe extern "C" fn nera_rt_ets_match(
+    ctx: *mut ProcessContext,
+    table: u64,
+    pattern: u64,
+) -> u64 {
+    match with_ctx_heap(ctx, |heap| {
+        crate::ets::match_rows(ErlTerm(table), ErlTerm(pattern), heap)
+    }) {
         Ok(result) => result.0,
         Err(_) => raise_badarg(ctx),
     }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_ets_select(ctx: *mut ProcessContext, table: u64, spec: u64) -> u64 {
-    match with_ctx_heap(ctx, |heap| crate::ets::select_rows(ErlTerm(table), ErlTerm(spec), heap)) {
+pub unsafe extern "C" fn nera_rt_ets_select(
+    ctx: *mut ProcessContext,
+    table: u64,
+    spec: u64,
+) -> u64 {
+    match with_ctx_heap(ctx, |heap| {
+        crate::ets::select_rows(ErlTerm(table), ErlTerm(spec), heap)
+    }) {
         Ok(result) => result.0,
         Err(_) => raise_badarg(ctx),
     }
@@ -274,7 +345,11 @@ pub unsafe extern "C" fn nera_rt_ets_first(ctx: *mut ProcessContext, table_term:
 
 /// ets:next/2 — return the next key after a given key.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_ets_next(ctx: *mut ProcessContext, table_term: u64, prev_key_term: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_ets_next(
+    ctx: *mut ProcessContext,
+    table_term: u64,
+    prev_key_term: u64,
+) -> u64 {
     with_ctx_heap(ctx, |heap| {
         crate::ets::ets_next(ErlTerm(table_term), ErlTerm(prev_key_term), heap).0
     })
@@ -290,7 +365,11 @@ pub unsafe extern "C" fn nera_rt_ets_last(ctx: *mut ProcessContext, table_term: 
 
 /// ets:prev/2 — return the previous key before a given key.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_ets_prev(ctx: *mut ProcessContext, table_term: u64, next_key_term: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_ets_prev(
+    ctx: *mut ProcessContext,
+    table_term: u64,
+    next_key_term: u64,
+) -> u64 {
     with_ctx_heap(ctx, |heap| {
         crate::ets::ets_prev(ErlTerm(table_term), ErlTerm(next_key_term), heap).0
     })
@@ -306,7 +385,11 @@ pub unsafe extern "C" fn nera_rt_ets_info_1(ctx: *mut ProcessContext, table_term
 
 /// ets:info/2 — return a specific info item.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_ets_info_2(ctx: *mut ProcessContext, table_term: u64, item_term: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_ets_info_2(
+    ctx: *mut ProcessContext,
+    table_term: u64,
+    item_term: u64,
+) -> u64 {
     let item = ErlTerm(item_term);
     let item_name = if let Some(atom_id) = item.as_atom_id() {
         crate::atom_table::global_atom_table().resolve(atom_id)
@@ -322,7 +405,12 @@ pub unsafe extern "C" fn nera_rt_ets_info_2(ctx: *mut ProcessContext, table_term
 /// Returns `true` on success, `false` if table not found or caller is not the owner.
 /// Sends `{'ETS-TRANSFER', Tab, FromPid, GiftData}` to the new owner.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_ets_give_away(ctx: *mut ProcessContext, table_term: u64, pid_term: u64, gift_data_term: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_ets_give_away(
+    ctx: *mut ProcessContext,
+    table_term: u64,
+    pid_term: u64,
+    gift_data_term: u64,
+) -> u64 {
     let caller_pid = unsafe { (*ctx).pid };
     let new_owner = match ErlTerm(pid_term).as_pid_id() {
         Some(pid) => pid,
@@ -330,9 +418,8 @@ pub unsafe extern "C" fn nera_rt_ets_give_away(ctx: *mut ProcessContext, table_t
     };
     if crate::ets::ets_give_away(ErlTerm(table_term), caller_pid, new_owner) {
         // Send {'ETS-TRANSFER', Tab, FromPid, GiftData} to the new owner.
-        let ets_transfer_atom = ErlTerm::atom(
-            crate::atom_table::global_atom_table().intern("ETS-TRANSFER"),
-        );
+        let ets_transfer_atom =
+            ErlTerm::atom(crate::atom_table::global_atom_table().intern("ETS-TRANSFER"));
         let from_pid = ErlTerm::pid(caller_pid);
         super::process::nera_rt_send_tuple(
             ctx,
@@ -348,4 +435,3 @@ pub unsafe extern "C" fn nera_rt_ets_give_away(ctx: *mut ProcessContext, table_t
         ErlTerm::atom(crate::atom_table::ATOM_FALSE).0
     }
 }
-

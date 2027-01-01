@@ -49,45 +49,45 @@ pub static MALLOC_CONF: Option<&'static libc::c_char> = {
     Some(unsafe { &*profile.as_ptr() })
 };
 
-mod base64;
-mod diagnostic_stderr;
-mod io_format;
-mod float_format;
-mod native_work;
-mod phash2;
-pub mod term;
-pub mod binary;
-pub mod match_context;
 pub mod atom_table;
-pub mod heap;
-mod copy_stack;
-pub mod process;
-pub mod message;
-pub mod scheduler;
+pub mod atomics_module;
+mod base64;
 pub mod bif;
-pub mod ffi;
 pub mod bigint;
-pub mod timer;
-pub mod entry;
-pub mod socket;
+pub mod binary;
 #[cfg(test)]
 #[path = "../build_policy.rs"]
 mod build_policy;
+mod copy_stack;
+pub mod counters;
+mod diagnostic_stderr;
+pub mod entry;
+pub mod ets;
+pub mod ets_pool;
+pub mod ffi;
+pub(crate) mod file_handle;
+mod float_format;
+pub mod heap;
+mod io_format;
 pub mod io_pool;
 pub mod io_value;
-pub(crate) mod file_handle;
-pub(crate) mod udp_handle;
-#[cfg(any(unix, windows))]
-pub(crate) mod readiness;
+pub mod match_context;
+pub mod message;
+mod native_work;
+pub mod persistent_term;
+mod phash2;
+pub mod process;
 #[cfg(mio_supported)]
 pub mod reactor;
-pub mod ets_pool;
-pub mod ets;
-pub mod persistent_term;
-pub mod counters;
-pub mod atomics_module;
-pub mod zlib_module;
+#[cfg(any(unix, windows))]
+pub(crate) mod readiness;
+pub mod scheduler;
+pub mod socket;
+pub mod term;
+pub mod timer;
 mod tls;
+pub(crate) mod udp_handle;
+pub mod zlib_module;
 
 pub(crate) mod resource;
 

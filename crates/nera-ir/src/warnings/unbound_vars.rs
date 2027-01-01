@@ -46,7 +46,13 @@ pub(super) fn check_unbound_variables_fn(
         let mut scope = HashSet::new();
         // No argument in this head supplies another argument's key/size.
         for pat in &clause.patterns {
-            check_unbound_in_pattern_exprs(pat, &scope, Context::Expression, atom_names, diagnostics);
+            check_unbound_in_pattern_exprs(
+                pat,
+                &scope,
+                Context::Expression,
+                atom_names,
+                diagnostics,
+            );
         }
         for pat in &clause.patterns {
             collect_pattern_bindings(pat, &mut scope);
@@ -54,7 +60,13 @@ pub(super) fn check_unbound_variables_fn(
         if let Some(ref guard) = clause.guard {
             check_unbound_in_guard(guard, &scope, Context::Expression, atom_names, diagnostics);
         }
-        check_unbound_in_body(&clause.body, &mut scope, Context::Expression, atom_names, diagnostics);
+        check_unbound_in_body(
+            &clause.body,
+            &mut scope,
+            Context::Expression,
+            atom_names,
+            diagnostics,
+        );
     }
 }
 
@@ -68,7 +80,13 @@ pub(super) fn check_unbound_variables_records(
     for record in &module.records {
         for field in &record.fields {
             if let Some(default) = &field.default {
-                check_unbound_in_expr(default, &HashSet::new(), Context::RecordDefault, atom_names, diagnostics);
+                check_unbound_in_expr(
+                    default,
+                    &HashSet::new(),
+                    Context::RecordDefault,
+                    atom_names,
+                    diagnostics,
+                );
             }
         }
     }
@@ -143,7 +161,8 @@ fn collect_bindings(expr: &ast::Expr, scope: &mut HashSet<AtomId>, paths: Paths)
                 collect_bindings(expr, scope, paths);
             }
         }
-        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _)
+        ast::Expr::Cons(h, t, _)
+        | ast::Expr::Remote(h, t, _)
         | ast::Expr::Send(h, t, _)
         | ast::Expr::BinOp(_, h, t, _) => {
             collect_bindings(h, scope, paths);
@@ -203,7 +222,9 @@ fn collect_bindings(expr: &ast::Expr, scope: &mut HashSet<AtomId>, paths: Paths)
             merge_branch_bindings(branches, scope, paths);
         }
         ast::Expr::If(clauses, _) => {
-            let branches = clauses.iter().map(|c| branch_bindings(None, &c.body, paths));
+            let branches = clauses
+                .iter()
+                .map(|c| branch_bindings(None, &c.body, paths));
             merge_branch_bindings(branches, scope, paths);
         }
         ast::Expr::Receive(clauses, after, _) => {
@@ -233,7 +254,13 @@ fn collect_bindings(expr: &ast::Expr, scope: &mut HashSet<AtomId>, paths: Paths)
             }
             merge_branch_bindings(branches(paths), scope, paths);
         }
-        ast::Expr::Try { body, of_clauses, catch_clauses, after_body, .. } => {
+        ast::Expr::Try {
+            body,
+            of_clauses,
+            catch_clauses,
+            after_body,
+            ..
+        } => {
             if paths == Paths::Any {
                 for e in body.iter().chain(after_body.iter().flatten()) {
                     collect_bindings(e, scope, paths);
@@ -252,7 +279,9 @@ fn collect_bindings(expr: &ast::Expr, scope: &mut HashSet<AtomId>, paths: Paths)
                 }
             }
         }
-        ast::Expr::Maybe { body, else_clauses, .. } => {
+        ast::Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             if paths == Paths::Any {
                 for item in body {
                     match item {
@@ -360,7 +389,13 @@ fn check_unbound_in_expr(
                 // this head (including sibling arguments). The named fun's
                 // own name is already available, as it is in guards/bodies.
                 for pat in &clause.patterns {
-                    check_unbound_in_pattern_exprs(pat, &fun_scope, context, atom_names, diagnostics);
+                    check_unbound_in_pattern_exprs(
+                        pat,
+                        &fun_scope,
+                        context,
+                        atom_names,
+                        diagnostics,
+                    );
                 }
                 for pat in &clause.patterns {
                     collect_pattern_bindings(pat, &mut fun_scope);
@@ -368,7 +403,13 @@ fn check_unbound_in_expr(
                 if let Some(ref guard) = clause.guard {
                     check_unbound_in_guard(guard, &fun_scope, context, atom_names, diagnostics);
                 }
-                check_unbound_in_body(&clause.body, &mut fun_scope, context, atom_names, diagnostics);
+                check_unbound_in_body(
+                    &clause.body,
+                    &mut fun_scope,
+                    context,
+                    atom_names,
+                    diagnostics,
+                );
             }
         }
 
@@ -379,12 +420,24 @@ fn check_unbound_in_expr(
             collect_exported_bindings(scrutinee, &mut input_scope);
             for clause in clauses {
                 let mut clause_scope = input_scope.clone();
-                check_unbound_in_pattern_exprs(&clause.pattern, &input_scope, context, atom_names, diagnostics);
+                check_unbound_in_pattern_exprs(
+                    &clause.pattern,
+                    &input_scope,
+                    context,
+                    atom_names,
+                    diagnostics,
+                );
                 collect_pattern_bindings(&clause.pattern, &mut clause_scope);
                 if let Some(ref guard) = clause.guard {
                     check_unbound_in_guard(guard, &clause_scope, context, atom_names, diagnostics);
                 }
-                check_unbound_in_body(&clause.body, &mut clause_scope, context, atom_names, diagnostics);
+                check_unbound_in_body(
+                    &clause.body,
+                    &mut clause_scope,
+                    context,
+                    atom_names,
+                    diagnostics,
+                );
             }
         }
 
@@ -392,7 +445,13 @@ fn check_unbound_in_expr(
         ast::Expr::If(clauses, _) => {
             for clause in clauses {
                 check_unbound_in_guard(&clause.guard, scope, context, atom_names, diagnostics);
-                check_unbound_in_body(&clause.body, &mut scope.clone(), context, atom_names, diagnostics);
+                check_unbound_in_body(
+                    &clause.body,
+                    &mut scope.clone(),
+                    context,
+                    atom_names,
+                    diagnostics,
+                );
             }
         }
 
@@ -400,16 +459,34 @@ fn check_unbound_in_expr(
         ast::Expr::Receive(clauses, after, _) => {
             for clause in clauses {
                 let mut clause_scope = scope.clone();
-                check_unbound_in_pattern_exprs(&clause.pattern, scope, context, atom_names, diagnostics);
+                check_unbound_in_pattern_exprs(
+                    &clause.pattern,
+                    scope,
+                    context,
+                    atom_names,
+                    diagnostics,
+                );
                 collect_pattern_bindings(&clause.pattern, &mut clause_scope);
                 if let Some(ref guard) = clause.guard {
                     check_unbound_in_guard(guard, &clause_scope, context, atom_names, diagnostics);
                 }
-                check_unbound_in_body(&clause.body, &mut clause_scope, context, atom_names, diagnostics);
+                check_unbound_in_body(
+                    &clause.body,
+                    &mut clause_scope,
+                    context,
+                    atom_names,
+                    diagnostics,
+                );
             }
             if let Some(after) = after {
                 check_unbound_in_expr(&after.timeout, scope, context, atom_names, diagnostics);
-                check_unbound_in_body(&after.body, &mut scope.clone(), context, atom_names, diagnostics);
+                check_unbound_in_body(
+                    &after.body,
+                    &mut scope.clone(),
+                    context,
+                    atom_names,
+                    diagnostics,
+                );
             }
         }
 
@@ -426,19 +503,37 @@ fn check_unbound_in_expr(
             check_unbound_in_body(body, &mut try_scope, context, atom_names, diagnostics);
             for clause in of_clauses {
                 let mut clause_scope = try_scope.clone();
-                check_unbound_in_pattern_exprs(&clause.pattern, &try_scope, context, atom_names, diagnostics);
+                check_unbound_in_pattern_exprs(
+                    &clause.pattern,
+                    &try_scope,
+                    context,
+                    atom_names,
+                    diagnostics,
+                );
                 collect_pattern_bindings(&clause.pattern, &mut clause_scope);
                 if let Some(ref guard) = clause.guard {
                     check_unbound_in_guard(guard, &clause_scope, context, atom_names, diagnostics);
                 }
-                check_unbound_in_body(&clause.body, &mut clause_scope, context, atom_names, diagnostics);
+                check_unbound_in_body(
+                    &clause.body,
+                    &mut clause_scope,
+                    context,
+                    atom_names,
+                    diagnostics,
+                );
             }
             // Catch clauses get outer scope (not try body bindings).
             for clause in catch_clauses {
                 let mut clause_scope = scope.clone();
                 // Class, reason and stacktrace bindings are all siblings;
                 // none supplies an input to another pattern in this head.
-                check_unbound_in_pattern_exprs(&clause.pattern, scope, context, atom_names, diagnostics);
+                check_unbound_in_pattern_exprs(
+                    &clause.pattern,
+                    scope,
+                    context,
+                    atom_names,
+                    diagnostics,
+                );
                 if let Some(stk) = &clause.stacktrace {
                     check_unbound_in_pattern_exprs(stk, scope, context, atom_names, diagnostics);
                 }
@@ -460,7 +555,13 @@ fn check_unbound_in_expr(
                 if let Some(ref guard) = clause.guard {
                     check_unbound_in_guard(guard, &clause_scope, context, atom_names, diagnostics);
                 }
-                check_unbound_in_body(&clause.body, &mut clause_scope, context, atom_names, diagnostics);
+                check_unbound_in_body(
+                    &clause.body,
+                    &mut clause_scope,
+                    context,
+                    atom_names,
+                    diagnostics,
+                );
             }
             // After block gets outer scope.
             if let Some(after) = after_body {
@@ -480,14 +581,32 @@ fn check_unbound_in_expr(
                     | ast::LcQualifier::BinGenerator(pat, source_expr, _) => {
                         // Like erlc, generator sources and patterns allow local
                         // bindings; filters and the body keep the record context.
-                        check_unbound_in_expr(source_expr, &lc_scope, Context::Expression, atom_names, diagnostics);
+                        check_unbound_in_expr(
+                            source_expr,
+                            &lc_scope,
+                            Context::Expression,
+                            atom_names,
+                            diagnostics,
+                        );
                         // Inputs can come from outer/earlier generators, but
                         // not from the bindings this generator introduces.
-                        check_unbound_in_pattern_exprs(pat, &lc_scope, Context::Expression, atom_names, diagnostics);
+                        check_unbound_in_pattern_exprs(
+                            pat,
+                            &lc_scope,
+                            Context::Expression,
+                            atom_names,
+                            diagnostics,
+                        );
                         collect_pattern_bindings(pat, &mut lc_scope);
                     }
                     ast::LcQualifier::Filter(filter_expr, _) => {
-                        check_unbound_in_expr(filter_expr, &lc_scope, context, atom_names, diagnostics);
+                        check_unbound_in_expr(
+                            filter_expr,
+                            &lc_scope,
+                            context,
+                            atom_names,
+                            diagnostics,
+                        );
                         // Every completed filter supplies definite bindings
                         // to the remaining qualifiers and template.
                         collect_exported_bindings(filter_expr, &mut lc_scope);
@@ -498,7 +617,9 @@ fn check_unbound_in_expr(
         }
 
         // ── maybe ──
-        ast::Expr::Maybe { body, else_clauses, .. } => {
+        ast::Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             let mut maybe_scope = scope.clone();
             for item in body {
                 match item {
@@ -509,19 +630,37 @@ fn check_unbound_in_expr(
                     ast::MaybeExpr::CondMatch(pat, e, _) => {
                         check_unbound_in_expr(e, &maybe_scope, context, atom_names, diagnostics);
                         collect_exported_bindings(e, &mut maybe_scope);
-                        check_unbound_in_pattern_exprs(pat, &maybe_scope, context, atom_names, diagnostics);
+                        check_unbound_in_pattern_exprs(
+                            pat,
+                            &maybe_scope,
+                            context,
+                            atom_names,
+                            diagnostics,
+                        );
                         collect_pattern_bindings(pat, &mut maybe_scope);
                     }
                 }
             }
             for clause in else_clauses {
                 let mut clause_scope = scope.clone();
-                check_unbound_in_pattern_exprs(&clause.pattern, scope, context, atom_names, diagnostics);
+                check_unbound_in_pattern_exprs(
+                    &clause.pattern,
+                    scope,
+                    context,
+                    atom_names,
+                    diagnostics,
+                );
                 collect_pattern_bindings(&clause.pattern, &mut clause_scope);
                 if let Some(ref guard) = clause.guard {
                     check_unbound_in_guard(guard, &clause_scope, context, atom_names, diagnostics);
                 }
-                check_unbound_in_body(&clause.body, &mut clause_scope, context, atom_names, diagnostics);
+                check_unbound_in_body(
+                    &clause.body,
+                    &mut clause_scope,
+                    context,
+                    atom_names,
+                    diagnostics,
+                );
             }
         }
 
@@ -550,7 +689,10 @@ fn check_unbound_in_expr(
             collect_exported_bindings(lhs, &mut input_scope);
             check_unbound_in_expr(rhs, &input_scope, context, atom_names, diagnostics);
         }
-        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Cons(h, t, _)
+        | ast::Expr::Remote(h, t, _)
+        | ast::Expr::Send(h, t, _)
+        | ast::Expr::BinOp(_, h, t, _) => {
             check_unbound_in_expr(h, scope, context, atom_names, diagnostics);
             check_unbound_in_expr(t, scope, context, atom_names, diagnostics);
         }
@@ -707,12 +849,24 @@ fn check_unbound_in_pattern_exprs(
             for field in fields {
                 // Map pattern keys are expressions that can reference variables.
                 check_unbound_in_expr(&field.key, scope, context, atom_names, diagnostics);
-                check_unbound_in_pattern_exprs(&field.value, scope, context, atom_names, diagnostics);
+                check_unbound_in_pattern_exprs(
+                    &field.value,
+                    scope,
+                    context,
+                    atom_names,
+                    diagnostics,
+                );
             }
         }
         ast::Pattern::Record { fields, .. } => {
             for field in fields {
-                check_unbound_in_pattern_exprs(&field.pattern, scope, context, atom_names, diagnostics);
+                check_unbound_in_pattern_exprs(
+                    &field.pattern,
+                    scope,
+                    context,
+                    atom_names,
+                    diagnostics,
+                );
             }
         }
         ast::Pattern::Concat(lhs, rhs, _) => {

@@ -5,19 +5,21 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use cranelift_codegen::ir::{types, AbiParam, Function, InstBuilder, MemFlags, Signature, Value};
 use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::{types, AbiParam, Function, InstBuilder, MemFlags, Signature, Value};
 use cranelift_codegen::isa::{CallConv, TargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
-use target_lexicon::Triple;
 use std::path::PathBuf;
+use target_lexicon::Triple;
 
-use nera_ir::ir::{IrFunction, IrModule};
-use crate::func_translator::{FuncTranslator, ModuleContext, TranslateError, build_erlang_signature};
+use crate::func_translator::{
+    build_erlang_signature, FuncTranslator, ModuleContext, TranslateError,
+};
 use crate::term_layout::*;
+use nera_ir::ir::{IrFunction, IrModule};
 
 /// Error during compilation.
 #[derive(Debug, thiserror::Error)]
@@ -119,12 +121,8 @@ impl ModuleCompiler {
             reason: e.to_string(),
         };
 
-        flag_builder
-            .set("opt_level", "speed")
-            .map_err(isa_err)?;
-        flag_builder
-            .set("is_pic", "true")
-            .map_err(isa_err)?;
+        flag_builder.set("opt_level", "speed").map_err(isa_err)?;
+        flag_builder.set("is_pic", "true").map_err(isa_err)?;
         // Required for CallConv::Tail on x86_64
         flag_builder
             .set("preserve_frame_pointers", "true")
@@ -132,24 +130,28 @@ impl ModuleCompiler {
 
         if self.triple.operating_system == target_lexicon::OperatingSystem::Windows {
             // Touch each guard page before reserving a large Windows stack frame.
-            flag_builder.set("enable_probestack", "true").map_err(isa_err)?;
-            flag_builder.set("probestack_strategy", "inline").map_err(isa_err)?;
+            flag_builder
+                .set("enable_probestack", "true")
+                .map_err(isa_err)?;
+            flag_builder
+                .set("probestack_strategy", "inline")
+                .map_err(isa_err)?;
         }
 
         let mut isa_builder = if self.triple == Triple::host() {
             // Host target: use native builder for CPU feature detection (AVX, etc.)
-            cranelift_native::builder()
-                .map_err(|e| CompileError::IsaSetup {
-                    triple: self.triple.to_string(),
-                    reason: e.to_string(),
-                })?
+            cranelift_native::builder().map_err(|e| CompileError::IsaSetup {
+                triple: self.triple.to_string(),
+                reason: e.to_string(),
+            })?
         } else {
             // Cross target: use generic ISA lookup
-            cranelift_codegen::isa::lookup(self.triple.clone())
-                .map_err(|e| CompileError::IsaSetup {
+            cranelift_codegen::isa::lookup(self.triple.clone()).map_err(|e| {
+                CompileError::IsaSetup {
                     triple: self.triple.to_string(),
                     reason: format!("unsupported target: {}", e),
-                })?
+                }
+            })?
         };
 
         // Disable pointer authentication (PAC) for compiled Erlang functions.
@@ -202,11 +204,12 @@ impl ModuleCompiler {
         let mut object_module = ObjectModule::new(obj_builder);
 
         // Create module context with all function declarations
-        let module_name = self.resolve_atom(ir_module.name.0)
+        let module_name = self
+            .resolve_atom(ir_module.name.0)
             .unwrap_or("<unknown>")
             .to_string();
-        let mut mod_ctx = ModuleContext::new(&mut object_module, ir_module)
-            .map_err(|e| match e {
+        let mut mod_ctx =
+            ModuleContext::new(&mut object_module, ir_module).map_err(|e| match e {
                 TranslateError::Module(reason) => CompileError::Module(reason),
                 TranslateError::Codegen { reason, .. } => CompileError::FunctionCodegen {
                     func: module_name.clone(),
@@ -222,18 +225,20 @@ impl ModuleCompiler {
                 continue; // skip self — already declared as local exports
             }
             for func in &other_module.functions {
-                if !other_module.exports.iter().any(|export|
-                    export.name == func.name && export.arity == func.arity) {
+                if !other_module
+                    .exports
+                    .iter()
+                    .any(|export| export.name == func.name && export.arity == func.arity)
+                {
                     continue;
                 }
                 let sig = build_erlang_signature(func.arity);
                 let func_id = object_module
                     .declare_function(&func.mangled_name, Linkage::Import, &sig)
                     .map_err(|e| CompileError::Module(e.to_string()))?;
-                mod_ctx.cross_module_funcs.insert(
-                    (other_module.name.0, func.name.0, func.arity),
-                    func_id,
-                );
+                mod_ctx
+                    .cross_module_funcs
+                    .insert((other_module.name.0, func.name.0, func.arity), func_id);
             }
         }
 
@@ -243,10 +248,9 @@ impl ModuleCompiler {
             let mut idx: u32 = 0;
             for other_module in all_modules {
                 for func in &other_module.functions {
-                    mod_ctx.func_index_map.insert(
-                        (other_module.name.0, func.name.0, func.arity),
-                        idx,
-                    );
+                    mod_ctx
+                        .func_index_map
+                        .insert((other_module.name.0, func.name.0, func.arity), idx);
                     idx += 1;
                 }
             }
@@ -256,7 +260,11 @@ impl ModuleCompiler {
         // All compiled functions load runtime atom terms from this table.
         let max_atom_id = self.atom_table.keys().max().copied().unwrap_or(0);
         let table_size = ((max_atom_id + 1) as usize) * 8;
-        let atom_linkage = if generate_main { Linkage::Export } else { Linkage::Import };
+        let atom_linkage = if generate_main {
+            Linkage::Export
+        } else {
+            Linkage::Import
+        };
         let atom_table_data_id = object_module
             .declare_data("__nera_atom_table", atom_linkage, true, false)
             .map_err(|e| CompileError::Module(e.to_string()))?;
@@ -289,7 +297,8 @@ impl ModuleCompiler {
 
         for func in &ir_module.functions {
             let w_id = wrapper_ids.get(&func.mangled_name).copied();
-            let func_name = self.resolve_atom(func.name.0)
+            let func_name = self
+                .resolve_atom(func.name.0)
                 .unwrap_or(&func.mangled_name)
                 .to_string();
             translator
@@ -314,12 +323,7 @@ impl ModuleCompiler {
         // Define the wrapper function bodies.
         for func in &ir_module.functions {
             let wrapper_id = wrapper_ids[&func.mangled_name];
-            self.define_wrapper_function(
-                &mut object_module,
-                func,
-                &mod_ctx,
-                wrapper_id,
-            )?;
+            self.define_wrapper_function(&mut object_module, func, &mod_ctx, wrapper_id)?;
         }
 
         // Generate main() if requested
@@ -336,7 +340,8 @@ impl ModuleCompiler {
 
         // Emit the object file
         let product = object_module.finish();
-        let bytes = product.emit()
+        let bytes = product
+            .emit()
             .map_err(|e| CompileError::ObjectEmission(e.to_string()))?;
 
         Ok(bytes)
@@ -406,7 +411,9 @@ impl ModuleCompiler {
         let mut call_args = vec![ctx_val];
         for i in 0..ir_func.arity {
             let offset = (i as i32) * 8;
-            let arg = builder.ins().load(types::I64, MemFlags::trusted(), args_ptr, offset);
+            let arg = builder
+                .ins()
+                .load(types::I64, MemFlags::trusted(), args_ptr, offset);
             call_args.push(arg);
         }
 
@@ -418,18 +425,25 @@ impl ModuleCompiler {
         // When an exception occurs, the exception reason is already in
         // ctx.result (set by nera_rt_error/throw/exit). Writing the
         // function's return value would clobber it.
-        let status = builder.ins().load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFFSET_STATUS);
+        let status =
+            builder
+                .ins()
+                .load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFFSET_STATUS);
         let exception_code = builder.ins().iconst(types::I32, STATUS_EXCEPTION as i64);
         let is_exception = builder.ins().icmp(IntCC::Equal, status, exception_code);
 
         let store_block = builder.create_block();
         let done_block = builder.create_block();
 
-        builder.ins().brif(is_exception, done_block, &[], store_block, &[]);
+        builder
+            .ins()
+            .brif(is_exception, done_block, &[], store_block, &[]);
 
         builder.switch_to_block(store_block);
         builder.seal_block(store_block);
-        builder.ins().store(MemFlags::trusted(), result, ctx_val, CTX_OFFSET_RESULT);
+        builder
+            .ins()
+            .store(MemFlags::trusted(), result, ctx_val, CTX_OFFSET_RESULT);
         builder.ins().jump(done_block, &[]);
 
         builder.switch_to_block(done_block);
@@ -488,7 +502,11 @@ impl ModuleCompiler {
         intern_batch_sig.params.push(AbiParam::new(types::I64)); // out
         intern_batch_sig.params.push(AbiParam::new(types::I32)); // count
         let intern_batch_id = module
-            .declare_function("nera_rt_intern_atoms_batch", Linkage::Import, &intern_batch_sig)
+            .declare_function(
+                "nera_rt_intern_atoms_batch",
+                Linkage::Import,
+                &intern_batch_sig,
+            )
             .map_err(|e| CompileError::Module(e.to_string()))?;
 
         // nera_rt_register_functions_batch(mod_ids: *const u32, fun_ids: *const u32,
@@ -502,7 +520,11 @@ impl ModuleCompiler {
         reg_batch_sig.params.push(AbiParam::new(types::I64)); // exports
         reg_batch_sig.params.push(AbiParam::new(types::I32)); // count
         let reg_batch_id = module
-            .declare_function("nera_rt_register_functions_batch", Linkage::Import, &reg_batch_sig)
+            .declare_function(
+                "nera_rt_register_functions_batch",
+                Linkage::Import,
+                &reg_batch_sig,
+            )
             .map_err(|e| CompileError::Module(e.to_string()))?;
 
         // nera_runtime_start_mfa(mod_atom: u64, fun_atom: u64)
@@ -521,10 +543,16 @@ impl ModuleCompiler {
         set_info_sig.params.push(AbiParam::new(types::I64)); // arities
         set_info_sig.params.push(AbiParam::new(types::I32)); // count
         let set_info_id = module
-            .declare_function("nera_rt_set_func_info_table", Linkage::Import, &set_info_sig)
+            .declare_function(
+                "nera_rt_set_func_info_table",
+                Linkage::Import,
+                &set_info_sig,
+            )
             .map_err(|e| CompileError::Module(e.to_string()))?;
 
-        let mut atoms_sorted: Vec<(u32, String)> = self.atom_table.iter()
+        let mut atoms_sorted: Vec<(u32, String)> = self
+            .atom_table
+            .iter()
             .map(|(id, s)| (*id, s.clone()))
             .collect();
         atoms_sorted
@@ -552,7 +580,8 @@ impl ModuleCompiler {
         {
             let mut desc = cranelift_module::DataDescription::new();
             desc.define(concat_bytes.into_boxed_slice());
-            module.define_data(atom_strings_id, &desc)
+            module
+                .define_data(atom_strings_id, &desc)
                 .map_err(|e| CompileError::Module(e.to_string()))?;
         }
 
@@ -563,7 +592,8 @@ impl ModuleCompiler {
             let mut desc = cranelift_module::DataDescription::new();
             desc.define(offsets_data.into_boxed_slice());
             desc.set_align(4); // u32 elements
-            module.define_data(atom_offsets_id, &desc)
+            module
+                .define_data(atom_offsets_id, &desc)
                 .map_err(|e| CompileError::Module(e.to_string()))?;
         }
 
@@ -574,7 +604,8 @@ impl ModuleCompiler {
             let mut desc = cranelift_module::DataDescription::new();
             desc.define_zeroinit(atom_count * 8);
             desc.set_align(8); // u64 elements
-            module.define_data(atom_results_id, &desc)
+            module
+                .define_data(atom_results_id, &desc)
                 .map_err(|e| CompileError::Module(e.to_string()))?;
         }
 
@@ -600,7 +631,8 @@ impl ModuleCompiler {
 
         if matches!(
             self.triple.operating_system,
-            target_lexicon::OperatingSystem::Darwin(_) | target_lexicon::OperatingSystem::MacOSX { .. }
+            target_lexicon::OperatingSystem::Darwin(_)
+                | target_lexicon::OperatingSystem::MacOSX { .. }
         ) {
             // Darwin can deliver a broken-pipe signal to a different thread.
             // Set the disposition in the standalone executable, before the
@@ -637,7 +669,10 @@ impl ModuleCompiler {
         let results_ptr = builder.ins().global_value(types::I64, results_gv);
         let count_val = builder.ins().iconst(types::I32, atom_count as i64);
 
-        builder.ins().call(intern_batch_ref, &[strings_ptr, offsets_ptr, results_ptr, count_val]);
+        builder.ins().call(
+            intern_batch_ref,
+            &[strings_ptr, offsets_ptr, results_ptr, count_val],
+        );
 
         // Load results from the batch output and populate the global atom table
         let atom_table_gv = module.declare_data_in_func(atom_table_data_id, builder.func);
@@ -648,12 +683,20 @@ impl ModuleCompiler {
         for (i, (atom_id, _atom_str)) in atoms_sorted.iter().enumerate() {
             // Load the interned atom term from the results array
             let result_offset = (i as i32) * 8;
-            let atom_term = builder.ins().load(types::I64, MemFlags::trusted(), results_ptr, result_offset);
+            let atom_term =
+                builder
+                    .ins()
+                    .load(types::I64, MemFlags::trusted(), results_ptr, result_offset);
             runtime_atom_terms.insert(*atom_id, atom_term);
 
             // Store in the global atom table at offset = atom_id * 8
             let table_offset = (*atom_id as i32) * 8;
-            builder.ins().store(MemFlags::trusted(), atom_term, atom_table_base, table_offset);
+            builder.ins().store(
+                MemFlags::trusted(),
+                atom_term,
+                atom_table_base,
+                table_offset,
+            );
         }
 
         // 3. Batch-register ALL module functions (current + other modules)
@@ -695,8 +738,10 @@ impl ModuleCompiler {
                     fun_atom_id: func_ir.name.0,
                     arity: func_ir.arity,
                     wrapper_func_id: w_id,
-                    exported: other_module.exports.iter().any(|export|
-                        export.name == func_ir.name && export.arity == func_ir.arity),
+                    exported: other_module
+                        .exports
+                        .iter()
+                        .any(|export| export.name == func_ir.name && export.arity == func_ir.arity),
                 });
             }
         }
@@ -717,7 +762,8 @@ impl ModuleCompiler {
                 let mut desc = cranelift_module::DataDescription::new();
                 desc.define(exports_data.into_boxed_slice());
                 desc.set_align(4);
-                module.define_data(func_exports_id, &desc)
+                module
+                    .define_data(func_exports_id, &desc)
                     .map_err(|e| CompileError::Module(e.to_string()))?;
             }
 
@@ -734,7 +780,8 @@ impl ModuleCompiler {
                 let mut desc = cranelift_module::DataDescription::new();
                 desc.define(arities_data.into_boxed_slice());
                 desc.set_align(4); // u32 elements
-                module.define_data(func_arities_id, &desc)
+                module
+                    .define_data(func_arities_id, &desc)
                     .map_err(|e| CompileError::Module(e.to_string()))?;
             }
 
@@ -746,7 +793,8 @@ impl ModuleCompiler {
                 let mut desc = cranelift_module::DataDescription::new();
                 desc.define_zeroinit(func_count * 8);
                 desc.set_align(8); // u64 elements
-                module.define_data(func_mod_terms_id, &desc)
+                module
+                    .define_data(func_mod_terms_id, &desc)
                     .map_err(|e| CompileError::Module(e.to_string()))?;
             }
 
@@ -757,7 +805,8 @@ impl ModuleCompiler {
                 let mut desc = cranelift_module::DataDescription::new();
                 desc.define_zeroinit(func_count * 8);
                 desc.set_align(8); // u64 elements
-                module.define_data(func_fun_terms_id, &desc)
+                module
+                    .define_data(func_fun_terms_id, &desc)
                     .map_err(|e| CompileError::Module(e.to_string()))?;
             }
 
@@ -768,7 +817,8 @@ impl ModuleCompiler {
                 let mut desc = cranelift_module::DataDescription::new();
                 desc.define_zeroinit(func_count * 8);
                 desc.set_align(8); // function pointers
-                module.define_data(func_ptrs_id, &desc)
+                module
+                    .define_data(func_ptrs_id, &desc)
                     .map_err(|e| CompileError::Module(e.to_string()))?;
             }
 
@@ -796,26 +846,40 @@ impl ModuleCompiler {
                     .get(&entry.mod_atom_id)
                     .copied()
                     .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
-                builder.ins().store(MemFlags::trusted(), mod_atom_val, mod_terms_ptr, offset_8);
+                builder
+                    .ins()
+                    .store(MemFlags::trusted(), mod_atom_val, mod_terms_ptr, offset_8);
 
                 // Function atom term (runtime value from batch intern)
                 let fun_atom_val = runtime_atom_terms
                     .get(&entry.fun_atom_id)
                     .copied()
                     .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
-                builder.ins().store(MemFlags::trusted(), fun_atom_val, fun_terms_ptr, offset_8);
+                builder
+                    .ins()
+                    .store(MemFlags::trusted(), fun_atom_val, fun_terms_ptr, offset_8);
 
                 // Function pointer
                 let func_ref = module.declare_func_in_func(entry.wrapper_func_id, builder.func);
                 let func_addr = builder.ins().func_addr(types::I64, func_ref);
-                builder.ins().store(MemFlags::trusted(), func_addr, ptrs_ptr, offset_8);
+                builder
+                    .ins()
+                    .store(MemFlags::trusted(), func_addr, ptrs_ptr, offset_8);
             }
 
             let func_count_val = builder.ins().iconst(types::I32, func_count as i64);
 
-            builder.ins().call(reg_batch_ref, &[
-                mod_terms_ptr, fun_terms_ptr, arities_ptr, ptrs_ptr, exports_ptr, func_count_val,
-            ]);
+            builder.ins().call(
+                reg_batch_ref,
+                &[
+                    mod_terms_ptr,
+                    fun_terms_ptr,
+                    arities_ptr,
+                    ptrs_ptr,
+                    exports_ptr,
+                    func_count_val,
+                ],
+            );
 
             // 3b. Set up the global function info table for compact stack frame resolution.
             // Module and function IDs must use runtime atom IDs (not parser IDs),
@@ -827,7 +891,8 @@ impl ModuleCompiler {
                 let mut desc = cranelift_module::DataDescription::new();
                 desc.define_zeroinit(func_count * 4); // u32 per entry
                 desc.set_align(4);
-                module.define_data(fi_mods_id, &desc)
+                module
+                    .define_data(fi_mods_id, &desc)
                     .map_err(|e| CompileError::Module(e.to_string()))?;
             }
 
@@ -838,7 +903,8 @@ impl ModuleCompiler {
                 let mut desc = cranelift_module::DataDescription::new();
                 desc.define_zeroinit(func_count * 4); // u32 per entry
                 desc.set_align(4);
-                module.define_data(fi_funs_id, &desc)
+                module
+                    .define_data(fi_funs_id, &desc)
                     .map_err(|e| CompileError::Module(e.to_string()))?;
             }
 
@@ -859,7 +925,9 @@ impl ModuleCompiler {
                     .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
                 let mod_id_i64 = builder.ins().ushr_imm(mod_atom_val, 3);
                 let mod_id_i32 = builder.ins().ireduce(types::I32, mod_id_i64);
-                builder.ins().store(MemFlags::trusted(), mod_id_i32, fi_mods_ptr, offset_4);
+                builder
+                    .ins()
+                    .store(MemFlags::trusted(), mod_id_i32, fi_mods_ptr, offset_4);
 
                 // Function atom ID (runtime): extract from atom term via shift
                 let fun_atom_val = runtime_atom_terms
@@ -868,7 +936,9 @@ impl ModuleCompiler {
                     .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
                 let fun_id_i64 = builder.ins().ushr_imm(fun_atom_val, 3);
                 let fun_id_i32 = builder.ins().ireduce(types::I32, fun_id_i64);
-                builder.ins().store(MemFlags::trusted(), fun_id_i32, fi_funs_ptr, offset_4);
+                builder
+                    .ins()
+                    .store(MemFlags::trusted(), fun_id_i32, fi_funs_ptr, offset_4);
             }
 
             // Re-use the existing arities data section (compile-time constant, already correct)
@@ -877,9 +947,10 @@ impl ModuleCompiler {
 
             let set_info_ref = module.declare_func_in_func(set_info_id, builder.func);
             let fi_count_val = builder.ins().iconst(types::I32, func_count as i64);
-            builder.ins().call(set_info_ref, &[
-                fi_mods_ptr, fi_funs_ptr, fi_arities_ptr, fi_count_val,
-            ]);
+            builder.ins().call(
+                set_info_ref,
+                &[fi_mods_ptr, fi_funs_ptr, fi_arities_ptr, fi_count_val],
+            );
         }
 
         // 4. Start the scheduler with the entry function
@@ -892,10 +963,14 @@ impl ModuleCompiler {
 
             if let Some((mod_str, fun_str)) = entry_mod_fun {
                 // Look up atom IDs by name from the atom table
-                let mod_id = self.atom_table.iter()
+                let mod_id = self
+                    .atom_table
+                    .iter()
                     .find(|(_, s)| s.as_str() == mod_str)
                     .map(|(id, _)| *id);
-                let fun_id = self.atom_table.iter()
+                let fun_id = self
+                    .atom_table
+                    .iter()
                     .find(|(_, s)| s.as_str() == fun_str)
                     .map(|(id, _)| *id);
                 if mod_id.is_some() && fun_id.is_some() {
@@ -936,7 +1011,8 @@ impl ModuleCompiler {
         module
             .define_function(main_id, &mut ctx)
             .map_err(|e| CompileError::MainCodegen {
-                module: self.resolve_atom(ir_module.name.0)
+                module: self
+                    .resolve_atom(ir_module.name.0)
                     .unwrap_or("<unknown>")
                     .to_string(),
                 reason: e.to_string(),
@@ -975,35 +1051,44 @@ impl ModuleCompiler {
         let mut module = ObjectModule::new(obj_builder);
 
         // Helper closure: define a string + its length as exported data symbols
-        let mut define_string = |name: &str, len_name: &str, value: &str| -> Result<(), CompileError> {
-            // The string data
-            let data_id = module
-                .declare_data(name, Linkage::Export, false, false)
-                .map_err(|e| CompileError::Module(e.to_string()))?;
-            let mut desc = cranelift_module::DataDescription::new();
-            desc.define(value.as_bytes().to_vec().into_boxed_slice());
-            desc.set_align(1);
-            module
-                .define_data(data_id, &desc)
-                .map_err(|e| CompileError::Module(e.to_string()))?;
+        let mut define_string =
+            |name: &str, len_name: &str, value: &str| -> Result<(), CompileError> {
+                // The string data
+                let data_id = module
+                    .declare_data(name, Linkage::Export, false, false)
+                    .map_err(|e| CompileError::Module(e.to_string()))?;
+                let mut desc = cranelift_module::DataDescription::new();
+                desc.define(value.as_bytes().to_vec().into_boxed_slice());
+                desc.set_align(1);
+                module
+                    .define_data(data_id, &desc)
+                    .map_err(|e| CompileError::Module(e.to_string()))?;
 
-            // The length as a u32
-            let len_id = module
-                .declare_data(len_name, Linkage::Export, false, false)
-                .map_err(|e| CompileError::Module(e.to_string()))?;
-            let mut len_desc = cranelift_module::DataDescription::new();
-            let len_bytes = (value.len() as u32).to_ne_bytes();
-            len_desc.define(len_bytes.to_vec().into_boxed_slice());
-            len_desc.set_align(4);
-            module
-                .define_data(len_id, &len_desc)
-                .map_err(|e| CompileError::Module(e.to_string()))?;
+                // The length as a u32
+                let len_id = module
+                    .declare_data(len_name, Linkage::Export, false, false)
+                    .map_err(|e| CompileError::Module(e.to_string()))?;
+                let mut len_desc = cranelift_module::DataDescription::new();
+                let len_bytes = (value.len() as u32).to_ne_bytes();
+                len_desc.define(len_bytes.to_vec().into_boxed_slice());
+                len_desc.set_align(4);
+                module
+                    .define_data(len_id, &len_desc)
+                    .map_err(|e| CompileError::Module(e.to_string()))?;
 
-            Ok(())
-        };
+                Ok(())
+            };
 
-        define_string("__nera_compiler_version", "__nera_compiler_version_len", version)?;
-        define_string("__nera_compile_date", "__nera_compile_date_len", compile_date)?;
+        define_string(
+            "__nera_compiler_version",
+            "__nera_compiler_version_len",
+            version,
+        )?;
+        define_string(
+            "__nera_compile_date",
+            "__nera_compile_date_len",
+            compile_date,
+        )?;
 
         let product = module.finish();
         let bytes = product

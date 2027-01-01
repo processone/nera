@@ -207,7 +207,15 @@ pub fn render(width: usize, doc: &Doc) -> String {
     let mut out = String::new();
     let mut col: usize = 0;
     let mut comments = String::new();
-    render_subdoc(&mut out, &mut col, &mut comments, width, 0, Mode::Break, doc);
+    render_subdoc(
+        &mut out,
+        &mut col,
+        &mut comments,
+        width,
+        0,
+        Mode::Break,
+        doc,
+    );
     out.push_str(&comments);
 
     // Strip trailing whitespace from each line
@@ -272,7 +280,10 @@ fn render_subdoc(
                 stack.push((indent + extra, mode, inner));
             }
             Doc::Group(inner) => {
-                if fits(width as i32 - *col as i32, &[(indent, Mode::Flat, inner.as_ref())]) {
+                if fits(
+                    width as i32 - *col as i32,
+                    &[(indent, Mode::Flat, inner.as_ref())],
+                ) {
                     stack.push((indent, Mode::Flat, inner));
                 } else {
                     stack.push((indent, Mode::Break, inner));
@@ -311,7 +322,15 @@ fn render_subdoc(
                             let sep_mode = if fits_flat { Mode::Flat } else { Mode::Break };
                             render_subdoc(out, col, comments, width, indent, sep_mode, sep);
                         } else {
-                            render_subdoc(out, col, comments, width, indent, Mode::Break, &parts[idx]);
+                            render_subdoc(
+                                out,
+                                col,
+                                comments,
+                                width,
+                                indent,
+                                Mode::Break,
+                                &parts[idx],
+                            );
                         }
                         idx += 1;
                     }
@@ -469,12 +488,10 @@ fn fits(mut remaining: i32, stack: &[(i32, Mode, &Doc)]) -> bool {
                 // that ForceBreak content will break to a new line.
                 work.push((indent, Mode::Break, inner));
             }
-            Doc::IfBreak(break_doc, flat_doc) => {
-                match mode {
-                    Mode::Break => work.push((indent, mode, break_doc)),
-                    Mode::Flat => work.push((indent, mode, flat_doc)),
-                }
-            }
+            Doc::IfBreak(break_doc, flat_doc) => match mode {
+                Mode::Break => work.push((indent, mode, break_doc)),
+                Mode::Flat => work.push((indent, mode, flat_doc)),
+            },
             Doc::Fill(parts) => {
                 // When measuring flat, treat Fill parts as flat in sequence.
                 for part in parts.iter().rev() {
@@ -535,10 +552,10 @@ mod tests {
 
     #[test]
     fn if_break_flat() {
-        let doc = group(concat(text("("), concat(
-            if_break(text("BREAK"), text("")),
-            text(")")
-        )));
+        let doc = group(concat(
+            text("("),
+            concat(if_break(text("BREAK"), text("")), text(")")),
+        ));
         assert_eq!(render(80, &doc), "()");
     }
 
@@ -548,8 +565,8 @@ mod tests {
             text("("),
             concat(
                 if_break(hardline(), nil()),
-                concat(text("long_content_that_forces_break"), text(")"))
-            )
+                concat(text("long_content_that_forces_break"), text(")")),
+            ),
         );
         let doc = group(inner);
         // When group breaks, if_break selects the break_doc
@@ -608,7 +625,12 @@ mod tests {
         // Should be multi-line but not one-per-line.
         let line_count = out.lines().count();
         assert!(line_count > 1, "expected multi-line, got: {:?}", out);
-        assert!(line_count < 10, "expected fewer than 10 lines, got {} lines: {:?}", line_count, out);
+        assert!(
+            line_count < 10,
+            "expected fewer than 10 lines, got {} lines: {:?}",
+            line_count,
+            out
+        );
     }
 
     #[test]
@@ -636,7 +658,11 @@ mod tests {
             text("}"),
         ]));
         let out = render(20, &doc);
-        assert!(out.starts_with("{item_1"), "first item should be on bracket line, got: {:?}", out);
+        assert!(
+            out.starts_with("{item_1"),
+            "first item should be on bracket line, got: {:?}",
+            out
+        );
     }
 
     #[test]
@@ -644,10 +670,13 @@ mod tests {
         // Inner groups within fill should decide flat/break independently.
         let inner_big = group(concat_all(vec![
             text("["),
-            nest(1, fill_sep(
-                (1..=10).map(|i| text(format!("e{}", i))).collect(),
-                concat(text(","), line()),
-            )),
+            nest(
+                1,
+                fill_sep(
+                    (1..=10).map(|i| text(format!("e{}", i))).collect(),
+                    concat(text(","), line()),
+                ),
+            ),
             text("]"),
         ]));
         let items = vec![text("small"), inner_big, text("tail")];
@@ -668,7 +697,10 @@ mod tests {
         assert_eq!(render(80, &doc), "hello\nworld");
 
         // Indentation-only lines (empty nested content) should become empty lines
-        let doc = concat(text("a"), concat(hardline(), concat(text(""), concat(hardline(), text("b")))));
+        let doc = concat(
+            text("a"),
+            concat(hardline(), concat(text(""), concat(hardline(), text("b")))),
+        );
         assert_eq!(render(80, &doc), "a\n\nb");
     }
 }

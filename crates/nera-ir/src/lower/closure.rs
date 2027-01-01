@@ -1,10 +1,10 @@
 //! Closure and fun-ref lowering.
 
-use nera_syntax::ast::{self, AtomId};
-use crate::ir::*;
-use crate::pattern;
-use crate::passes::insert_backedge_yield_checks;
 use super::{IrBuilder, LowerError};
+use crate::ir::*;
+use crate::passes::insert_backedge_yield_checks;
+use crate::pattern;
+use nera_syntax::ast::{self, AtomId};
 
 impl IrBuilder {
     // ---- Anonymous function (lambda) lowering ----
@@ -90,7 +90,9 @@ impl IrBuilder {
             let body_block = self.fresh_block_with_id();
             clause_body_blocks.push(body_block);
             // Desugar record patterns in lambda clauses
-            let desugared_patterns: Vec<_> = clause.patterns.iter()
+            let desugared_patterns: Vec<_> = clause
+                .patterns
+                .iter()
                 .map(|p| self.desugar_record_pattern(p))
                 .collect::<Result<_, _>>()?;
             match_clauses.push(pattern::MatchClause {
@@ -122,9 +124,7 @@ impl IrBuilder {
             // For named funs, bind the fun name to a self-referencing closure
             if let Some(fun_name) = name {
                 let self_closure = self.fresh_var();
-                let self_env: Vec<VarId> = (0..env_count as usize)
-                    .map(|i| params[i])
-                    .collect();
+                let self_env: Vec<VarId> = (0..env_count as usize).map(|i| params[i]).collect();
                 self.emit(Instruction::MakeClosure(
                     self_closure,
                     lambda_mangled.clone(),
@@ -136,7 +136,9 @@ impl IrBuilder {
 
             // Pre-bind pattern variables (extracts tuple elements, etc.)
             // Desugar record patterns before pre-binding.
-            let desugared_patterns: Vec<_> = clause.patterns.iter()
+            let desugared_patterns: Vec<_> = clause
+                .patterns
+                .iter()
                 .map(|p| self.desugar_record_pattern(p))
                 .collect::<Result<_, _>>()?;
             self.with_pattern_inputs(self.collect_all_bindings(), |builder| {
@@ -209,13 +211,24 @@ impl IrBuilder {
                 let resolved = self.resolution.resolve(*name, *arity);
                 if matches!(resolved, crate::resolution::Resolution::Import(_)) {
                     return Err(LowerError::Unsupported(
-                        format!("creating a fun from imported name {}/{} is not allowed",
-                            self.resolve_atom(*name).unwrap_or("?"), arity),
+                        format!(
+                            "creating a fun from imported name {}/{} is not allowed",
+                            self.resolve_atom(*name).unwrap_or("?"),
+                            arity
+                        ),
                         None,
                     ));
                 }
-                if crate::resolution::ResolutionPolicy::is_compiler_form(resolved, *name, *arity, &self.atom_names) {
-                    return Err(LowerError::Unsupported("compiler-specific record test/info fun is not supported".into(), None));
+                if crate::resolution::ResolutionPolicy::is_compiler_form(
+                    resolved,
+                    *name,
+                    *arity,
+                    &self.atom_names,
+                ) {
+                    return Err(LowerError::Unsupported(
+                        "compiler-specific record test/info fun is not supported".into(),
+                        None,
+                    ));
                 }
                 if let Some(mangled) = self.module_functions.get(&(*name, *arity)).cloned() {
                     // Local function reference
@@ -252,9 +265,15 @@ impl IrBuilder {
             }
             ast::FunRefTarget::Remote(module, function, arity) => {
                 if crate::resolution::ResolutionPolicy::is_compiler_form(
-                    crate::resolution::Resolution::Import(*module), *function, *arity, &self.atom_names)
-                {
-                    return Err(LowerError::Unsupported("compiler-specific record test/info fun is not supported".into(), None));
+                    crate::resolution::Resolution::Import(*module),
+                    *function,
+                    *arity,
+                    &self.atom_names,
+                ) {
+                    return Err(LowerError::Unsupported(
+                        "compiler-specific record test/info fun is not supported".into(),
+                        None,
+                    ));
                 }
                 // Remote fun ref: fun M:F/A
                 // Creates a late-bound closure that dispatches via nera_rt_apply at call time
@@ -313,5 +332,4 @@ impl IrBuilder {
     ) {
         crate::warnings::collect_guard_refs(guard, refs);
     }
-
 }

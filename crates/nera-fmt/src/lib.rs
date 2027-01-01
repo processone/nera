@@ -1,5 +1,5 @@
-pub mod config;
 pub mod comment;
+pub mod config;
 pub mod doc;
 pub mod format;
 pub(crate) mod spec_format;

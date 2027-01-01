@@ -2,10 +2,10 @@
 
 #![allow(unused_unsafe)]
 
+use super::helpers::*;
 use crate::atom_table::{global_atom_table, ATOM_LINE};
 use crate::process::{ExceptionFrame, ProcessContext, StackFrame};
 use crate::term::ErlTerm;
-use super::helpers::*;
 
 /// Push one frame (module:function/arity) on the process call stack.
 #[no_mangle]
@@ -218,7 +218,9 @@ pub unsafe extern "C" fn nera_rt_get_exception_stacktrace(ctx: *mut ProcessConte
         for frame in frames.iter().rev() {
             let mod_atom = ErlTerm::atom(frame.module);
             let fun_atom = ErlTerm::atom(frame.function);
-            let arity_or_args = frame.args.unwrap_or_else(|| ErlTerm::small_int(frame.arity as i64));
+            let arity_or_args = frame
+                .args
+                .unwrap_or_else(|| ErlTerm::small_int(frame.arity as i64));
             let info = if let Some(line) = frame.line {
                 let line_tuple = heap.alloc_tuple(&[line_atom, ErlTerm::small_int(line as i64)]);
                 heap.alloc_cons(line_tuple, ErlTerm::nil())
@@ -363,12 +365,14 @@ unsafe fn extract_line_from_info(info: ErlTerm) -> Option<u32> {
             // Look for {line, N} tuple
             if let Some(ptr) = cell.head.as_boxed_ptr() {
                 let header = crate::term::BoxedHeader(*ptr);
-                if header.subtype() == crate::term::BOXED_TUPLE && header.arity() == 2
-                    && ErlTerm(*ptr.add(1)).as_atom_id() == Some(ATOM_LINE) {
-                        if let Some(n) = ErlTerm(*ptr.add(2)).as_small_int() {
-                            return Some(n as u32);
-                        }
+                if header.subtype() == crate::term::BOXED_TUPLE
+                    && header.arity() == 2
+                    && ErlTerm(*ptr.add(1)).as_atom_id() == Some(ATOM_LINE)
+                {
+                    if let Some(n) = ErlTerm(*ptr.add(2)).as_small_int() {
+                        return Some(n as u32);
                     }
+                }
             }
             cursor = cell.tail;
         }
@@ -434,7 +438,10 @@ mod tests {
                 assert_eq!(header.arity(), 4);
                 super::super::compare::exact_equal(ErlTerm(*ptr.add(3)), supplied)
             };
-            assert!(matches_expected, "the diagnostic arity must not replace the supplied list");
+            assert!(
+                matches_expected,
+                "the diagnostic arity must not replace the supplied list"
+            );
             assert_eq!(frames[0].arity, diagnostic_arity);
         }
     }
@@ -448,17 +455,23 @@ mod tests {
             Process::collect_garbage_full,
         ] {
             let mut proc = Process::new(ProcessId::new(1));
-            let header = proc.heap.alloc_tuple(&[atom("header"), ErlTerm::small_int(17)]);
-            let body = proc.heap.alloc_tuple(&[atom("body"), ErlTerm::small_int(42)]);
+            let header = proc
+                .heap
+                .alloc_tuple(&[atom("header"), ErlTerm::small_int(17)]);
+            let body = proc
+                .heap
+                .alloc_tuple(&[atom("body"), ErlTerm::small_int(42)]);
             let first_args = proc.heap.alloc_cons(header, ErlTerm::nil());
             let last_args = proc.heap.alloc_cons(body, ErlTerm::nil());
-            let first = proc.heap.alloc_tuple(&[atom("packet"), atom("decode"), first_args]);
-            let middle = proc.heap.alloc_tuple(&[
-                atom("packet"),
-                atom("route"),
-                ErlTerm::small_int(2),
-            ]);
-            let last = proc.heap.alloc_tuple(&[atom("erlang"), atom("hd"), last_args]);
+            let first = proc
+                .heap
+                .alloc_tuple(&[atom("packet"), atom("decode"), first_args]);
+            let middle =
+                proc.heap
+                    .alloc_tuple(&[atom("packet"), atom("route"), ErlTerm::small_int(2)]);
+            let last = proc
+                .heap
+                .alloc_tuple(&[atom("erlang"), atom("hd"), last_args]);
             let trace = proc.heap.alloc_cons(last, ErlTerm::nil());
             let trace = proc.heap.alloc_cons(middle, trace);
             let trace = proc.heap.alloc_cons(first, trace);
@@ -466,13 +479,23 @@ mod tests {
             proc.context.exception_trace_ptr = &raw mut proc.exception_trace;
             // SAFETY: the trace terms all belong to this exclusively owned heap.
             unsafe {
-                nera_rt_raise(&mut proc.context, atom("error").0, atom("badarg").0, trace.0);
+                nera_rt_raise(
+                    &mut proc.context,
+                    atom("error").0,
+                    atom("badarg").0,
+                    trace.0,
+                );
             }
             // SAFETY: no borrow is live and the pending trace owns the argument roots.
             unsafe { collect(&mut proc) };
             for (index, old) in [(0, first_args), (2, last_args)] {
-                let moved = proc.exception_trace[index].args.expect("retained frame arguments");
-                assert_ne!(moved, old, "frame {index} must point to the copied arguments");
+                let moved = proc.exception_trace[index]
+                    .args
+                    .expect("retained frame arguments");
+                assert_ne!(
+                    moved, old,
+                    "frame {index} must point to the copied arguments"
+                );
             }
             proc.context.heap_ptr = &raw mut proc.heap;
             proc.context.exception_trace_ptr = &raw mut proc.exception_trace;

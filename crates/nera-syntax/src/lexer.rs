@@ -82,7 +82,9 @@ impl<'src> Lexer<'src> {
 fn lex_error(error: LexError, span: Span) -> ParseError {
     match error {
         LexError::IllegalEscape => ParseError::IllegalCharacter { span },
-        LexError::Unrecognized => ParseError::LexerError { position: span.start },
+        LexError::Unrecognized => ParseError::LexerError {
+            position: span.start,
+        },
     }
 }
 
@@ -246,7 +248,11 @@ mod tests {
             ("1.0e309", f64::INFINITY),
         ] {
             let tokens = Lexer::lex_all(source).unwrap();
-            assert_eq!(tokens, vec![(Token::Float(expected), Span::new(0, source.len()))], "{source}");
+            assert_eq!(
+                tokens,
+                vec![(Token::Float(expected), Span::new(0, source.len()))],
+                "{source}"
+            );
         }
     }
 
@@ -264,10 +270,10 @@ mod tests {
         assert_eq!(
             kinds,
             vec![
-                Token::Integer(97),  // $a
-                Token::Integer(90),  // $Z
-                Token::Integer(48),  // $0
-                Token::Integer(64),  // $@
+                Token::Integer(97), // $a
+                Token::Integer(90), // $Z
+                Token::Integer(48), // $0
+                Token::Integer(64), // $@
             ]
         );
     }
@@ -279,11 +285,11 @@ mod tests {
         assert_eq!(
             kinds,
             vec![
-                Token::Integer(10),  // $\n
-                Token::Integer(9),   // $\t
-                Token::Integer(13),  // $\r
-                Token::Integer(92),  // $\\
-                Token::Integer(32),  // $\s
+                Token::Integer(10), // $\n
+                Token::Integer(9),  // $\t
+                Token::Integer(13), // $\r
+                Token::Integer(92), // $\\
+                Token::Integer(32), // $\s
             ]
         );
     }
@@ -292,7 +298,11 @@ mod tests {
     #[test]
     fn lex_no_break_space_as_whitespace() {
         let source = "a\u{a0}=\u{a0}1";
-        let kinds: Vec<_> = Lexer::lex_all(source).unwrap().into_iter().map(|(t, _)| t).collect();
+        let kinds: Vec<_> = Lexer::lex_all(source)
+            .unwrap()
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect();
         assert_eq!(kinds, vec![Token::Atom, Token::Equals, Token::Integer(1)]);
     }
 
@@ -302,13 +312,22 @@ mod tests {
             ("10_000", Token::Integer(10000)),
             ("1_6#F_F", Token::Integer(255)),
             ("2#1_0_1", Token::Integer(5)),
-            ("123_456_789_012_345_678_901", Token::BigInteger("123456789012345678901".into())),
+            (
+                "123_456_789_012_345_678_901",
+                Token::BigInteger("123456789012345678901".into()),
+            ),
             ("1_2.3_4e+0_3", Token::Float(12340.0)),
         ] {
             let expected = vec![(expected, Span::new(0, source.len()))];
             assert_eq!(Lexer::lex_all(source).unwrap(), expected);
-            assert_eq!(Lexer::new(source).collect::<Result<Vec<_>, _>>().unwrap(), expected);
-            assert_eq!(Lexer::lex_all_with_comments(source).unwrap().tokens, expected);
+            assert_eq!(
+                Lexer::new(source).collect::<Result<Vec<_>, _>>().unwrap(),
+                expected
+            );
+            assert_eq!(
+                Lexer::lex_all_with_comments(source).unwrap().tokens,
+                expected
+            );
         }
         for source in ["1__0", "1_", "16#_ff", "16#f__f", "1_.0", "1.0_e2"] {
             assert!(Lexer::lex_all(source).is_err(), "{source}");
@@ -318,26 +337,42 @@ mod tests {
     #[test]
     fn lex_large_integer_literals() {
         for source in ["99999999999999999999", "16#56BC75E2D630FFFFF"] {
-            assert_eq!(Lexer::lex_all(source).unwrap(),
-                vec![(Token::BigInteger("99999999999999999999".into()), Span::new(0, source.len()))]);
-            assert_eq!(Lexer::new(source).collect::<Result<Vec<_>, _>>().unwrap(),
-                Lexer::lex_all(source).unwrap());
-            assert_eq!(Lexer::lex_all_with_comments(source).unwrap().tokens,
-                Lexer::lex_all(source).unwrap());
+            assert_eq!(
+                Lexer::lex_all(source).unwrap(),
+                vec![(
+                    Token::BigInteger("99999999999999999999".into()),
+                    Span::new(0, source.len())
+                )]
+            );
+            assert_eq!(
+                Lexer::new(source).collect::<Result<Vec<_>, _>>().unwrap(),
+                Lexer::lex_all(source).unwrap()
+            );
+            assert_eq!(
+                Lexer::lex_all_with_comments(source).unwrap().tokens,
+                Lexer::lex_all(source).unwrap()
+            );
         }
     }
 
     #[test]
     fn lex_integer_boundaries_and_leading_zeroes() {
         for source in ["9223372036854775807", "16#7FFFFFFFFFFFFFFF"] {
-            assert_eq!(Lexer::lex_all(source).unwrap()[0].0, Token::Integer(i64::MAX));
+            assert_eq!(
+                Lexer::lex_all(source).unwrap()[0].0,
+                Token::Integer(i64::MAX)
+            );
         }
         for source in ["9223372036854775808", "16#8000000000000000"] {
-            assert_eq!(Lexer::lex_all(source).unwrap()[0].0,
-                Token::BigInteger("9223372036854775808".into()));
+            assert_eq!(
+                Lexer::lex_all(source).unwrap()[0].0,
+                Token::BigInteger("9223372036854775808".into())
+            );
         }
-        assert_eq!(Lexer::lex_all("000000000000000000000000000001").unwrap()[0].0,
-            Token::Integer(1));
+        assert_eq!(
+            Lexer::lex_all("000000000000000000000000000001").unwrap()[0].0,
+            Token::Integer(1)
+        );
         for source in ["1#123", "37#1", "2#102", "16#GG"] {
             assert!(Lexer::lex_all(source).is_err(), "{source}");
         }
@@ -345,10 +380,18 @@ mod tests {
 
     #[test]
     fn lex_char_escaped_ordinary_characters() {
-        for (source, value) in [(r"$\#", 35), (r"$\?", 63), (r"$\a", 97),
-            (r"$\8", 56), (r"$\9", 57), (r"$\é", 233)] {
-            assert_eq!(Lexer::lex_all(source).unwrap(),
-                vec![(Token::Integer(value), Span::new(0, source.len()))]);
+        for (source, value) in [
+            (r"$\#", 35),
+            (r"$\?", 63),
+            (r"$\a", 97),
+            (r"$\8", 56),
+            (r"$\9", 57),
+            (r"$\é", 233),
+        ] {
+            assert_eq!(
+                Lexer::lex_all(source).unwrap(),
+                vec![(Token::Integer(value), Span::new(0, source.len()))]
+            );
         }
     }
 
@@ -361,20 +404,32 @@ mod tests {
 
     #[test]
     fn lex_char_octal_escapes() {
-        for (source, value) in [(r"$\0", 0), (r"$\7", 7), (r"$\77", 63),
-            (r"$\013", 11), (r"$\014", 12), (r"$\377", 255), (r"$\777", 511)] {
-            assert_eq!(Lexer::lex_all(source).unwrap(),
-                vec![(Token::Integer(value), Span::new(0, source.len()))]);
+        for (source, value) in [
+            (r"$\0", 0),
+            (r"$\7", 7),
+            (r"$\77", 63),
+            (r"$\013", 11),
+            (r"$\014", 12),
+            (r"$\377", 255),
+            (r"$\777", 511),
+        ] {
+            assert_eq!(
+                Lexer::lex_all(source).unwrap(),
+                vec![(Token::Integer(value), Span::new(0, source.len()))]
+            );
         }
     }
 
     #[test]
     fn lex_char_octal_stops_at_three_digits_or_non_octal() {
         for (source, value, end, following) in [(r"$\1234", 83, 5, 4), (r"$\78", 7, 3, 8)] {
-            assert_eq!(Lexer::lex_all(source).unwrap(), vec![
-                (Token::Integer(value), Span::new(0, end)),
-                (Token::Integer(following), Span::new(end, source.len())),
-            ]);
+            assert_eq!(
+                Lexer::lex_all(source).unwrap(),
+                vec![
+                    (Token::Integer(value), Span::new(0, end)),
+                    (Token::Integer(following), Span::new(end, source.len())),
+                ]
+            );
         }
     }
 
@@ -382,32 +437,73 @@ mod tests {
     /// and newline escapes in character literals.
     #[test]
     fn lex_char_hex_control_and_delete_escapes() {
-        for (source, value) in [(r"$\x41", 65), (r"$\x{41}", 65), (r"$\x{3b1}", 945),
-            (r"$\x{10FFFF}", 0x10FFFF), (r"$\^A", 1), (r"$\^a", 1), (r"$\^@", 0), (r"$\^?", 127),
-            (r"$\^\", 28), (r"$\d", 127), (r"$\q", 113), ("$\\\n", 10), ("$\\\r", 13)] {
-            assert_eq!(Lexer::lex_all(source).unwrap(),
-                vec![(Token::Integer(value), Span::new(0, source.len()))], "{source}");
+        for (source, value) in [
+            (r"$\x41", 65),
+            (r"$\x{41}", 65),
+            (r"$\x{3b1}", 945),
+            (r"$\x{10FFFF}", 0x10FFFF),
+            (r"$\^A", 1),
+            (r"$\^a", 1),
+            (r"$\^@", 0),
+            (r"$\^?", 127),
+            (r"$\^\", 28),
+            (r"$\d", 127),
+            (r"$\q", 113),
+            ("$\\\n", 10),
+            ("$\\\r", 13),
+        ] {
+            assert_eq!(
+                Lexer::lex_all(source).unwrap(),
+                vec![(Token::Integer(value), Span::new(0, source.len()))],
+                "{source}"
+            );
         }
-        assert_eq!(Lexer::lex_all(r"$\x414").unwrap(), vec![
-            (Token::Integer(65), Span::new(0, 5)),
-            (Token::Integer(4), Span::new(5, 6)),
-        ]);
+        assert_eq!(
+            Lexer::lex_all(r"$\x414").unwrap(),
+            vec![
+                (Token::Integer(65), Span::new(0, 5)),
+                (Token::Integer(4), Span::new(5, 6)),
+            ]
+        );
     }
 
     /// OTP 29's scanner calls each of these escapes an illegal character.
     #[test]
     fn lex_illegal_escapes_are_illegal_characters() {
-        for source in [r#""\x4g""#, r#""\x{}""#, r"'\x{110000}'", r"'\^1'", r#""ok\^ ""#,
-            "\"\\^\n\"", "'\\^\n'", r"$\x{D800}", r"$\x{110000}", r"$\^1", r"$\^{"] {
+        for source in [
+            r#""\x4g""#,
+            r#""\x{}""#,
+            r"'\x{110000}'",
+            r"'\^1'",
+            r#""ok\^ ""#,
+            "\"\\^\n\"",
+            "'\\^\n'",
+            r"$\x{D800}",
+            r"$\x{110000}",
+            r"$\^1",
+            r"$\^{",
+        ] {
             let errors = Lexer::lex_all(source).unwrap_err();
-            let expected = ParseError::IllegalCharacter { span: Span::new(0, source.len()) };
-            assert_eq!(format!("{errors:?}"), format!("{:?}", [expected]), "{source}");
+            let expected = ParseError::IllegalCharacter {
+                span: Span::new(0, source.len()),
+            };
+            assert_eq!(
+                format!("{errors:?}"),
+                format!("{:?}", [expected]),
+                "{source}"
+            );
             assert_eq!(errors[0].to_string(), "illegal character");
         }
         for source in [r"$\x4g", r"$\x{4g}", r"$\x{}", r"$\x"] {
             let errors = Lexer::lex_all(source).unwrap_err();
-            let expected = ParseError::IllegalCharacter { span: Span::new(0, 3) };
-            assert_eq!(format!("{errors:?}"), format!("{:?}", [expected]), "{source}");
+            let expected = ParseError::IllegalCharacter {
+                span: Span::new(0, 3),
+            };
+            assert_eq!(
+                format!("{errors:?}"),
+                format!("{:?}", [expected]),
+                "{source}"
+            );
         }
     }
 
@@ -416,10 +512,13 @@ mod tests {
     #[test]
     fn lex_caret_backslash_ends_before_quote() {
         let source = r#""\^\" ok"#;
-        assert_eq!(Lexer::lex_all(source).unwrap(), vec![
-            (Token::String, Span::new(0, 5)),
-            (Token::Atom, Span::new(6, 8)),
-        ]);
+        assert_eq!(
+            Lexer::lex_all(source).unwrap(),
+            vec![
+                (Token::String, Span::new(0, 5)),
+                (Token::Atom, Span::new(6, 8)),
+            ]
+        );
     }
 
     #[test]
@@ -460,10 +559,10 @@ mod tests {
         assert_eq!(
             kinds,
             vec![
-                Token::Variable,  // _stack@2
-                Token::Variable,  // _@1
-                Token::Variable,  // _hex@1
-                Token::Variable,  // Rest@3
+                Token::Variable, // _stack@2
+                Token::Variable, // _@1
+                Token::Variable, // _hex@1
+                Token::Variable, // Rest@3
             ]
         );
     }

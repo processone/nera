@@ -149,7 +149,8 @@ fn kernel_overflow_uid() -> Option<u32> {
         .map(str::parse)
         .collect::<Result<_, _>>()
         .ok()?;
-    if fields.is_empty() || !fields.len().is_multiple_of(3) || fields == [0, 0, u64::from(u32::MAX)] {
+    if fields.is_empty() || !fields.len().is_multiple_of(3) || fields == [0, 0, u64::from(u32::MAX)]
+    {
         return None;
     }
     std::fs::read_to_string("/proc/sys/kernel/overflowuid")

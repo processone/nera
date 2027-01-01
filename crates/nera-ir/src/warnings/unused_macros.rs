@@ -48,7 +48,10 @@ mod tests {
     }
 
     fn unused_macro_warnings(warnings: &[Diagnostic]) -> Vec<&Diagnostic> {
-        warnings.iter().filter(|w| w.code.as_deref() == Some("unused_macro")).collect()
+        warnings
+            .iter()
+            .filter(|w| w.code.as_deref() == Some("unused_macro"))
+            .collect()
     }
 
     #[test]

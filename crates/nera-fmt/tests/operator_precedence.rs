@@ -96,7 +96,8 @@ fn preserves_computed_remote_targets() {
 // NERA-102 F2: the captain chose bare argument-less module macro targets.
 #[test]
 fn keeps_argumentless_module_macro_targets_bare() {
-    let source = "-module(macro_targets).\n\nf() -> ?MODULE:f().\n\ng() -> ?SERVER:call(request).\n";
+    let source =
+        "-module(macro_targets).\n\nf() -> ?MODULE:f().\n\ng() -> ?SERVER:call(request).\n";
     let formatted = format_source(source, &FormatConfig::default()).unwrap();
     assert_eq!(formatted, source);
     assert_eq!(

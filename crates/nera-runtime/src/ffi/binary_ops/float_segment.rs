@@ -5,7 +5,8 @@ fn round_even(value: u64, shift: u32) -> u16 {
     let quotient = value >> shift;
     let remainder = value & ((1_u64 << shift) - 1);
     let halfway = 1_u64 << (shift - 1);
-    (quotient + u64::from(remainder > halfway || (remainder == halfway && quotient & 1 != 0))) as u16
+    (quotient + u64::from(remainder > halfway || (remainder == halfway && quotient & 1 != 0)))
+        as u16
 }
 
 /// The caller supplies a finite Erlang numeric value. Narrowing may produce
@@ -14,8 +15,12 @@ pub(super) fn encode_half(value: f64) -> u16 {
     let raw = value.to_bits();
     let sign = ((raw >> 48) & 0x8000) as u16;
     let exponent = ((raw >> 52) & 0x7FF) as i32 - 1023;
-    if exponent > 15 { return sign | 0x7C00; }
-    if exponent < -25 { return sign; }
+    if exponent > 15 {
+        return sign | 0x7C00;
+    }
+    if exponent < -25 {
+        return sign;
+    }
     let significand = (raw & ((1_u64 << 52) - 1)) | (1_u64 << 52);
     if exponent < -14 {
         return sign | round_even(significand, (28 - exponent) as u32);
@@ -33,8 +38,9 @@ pub(super) fn decode_half(raw: u16) -> Option<f64> {
             let value = fraction as f64 / 16_777_216.0;
             Some(if sign == 0 { value } else { -value })
         }
-        _ => Some(f64::from_bits(sign | ((exponent as u64 + 1008) << 52)
-            | ((fraction as u64) << 42))),
+        _ => Some(f64::from_bits(
+            sign | ((exponent as u64 + 1008) << 52) | ((fraction as u64) << 42),
+        )),
     }
 }
 
@@ -59,7 +65,10 @@ mod tests {
         assert_eq!(encode_half(1.0004882812500002), 0x3C01);
         assert_eq!(encode_half(1.00146484375), 0x3C02);
         assert_eq!(encode_half(2_f64.powi(-25)), 0);
-        assert_eq!(encode_half(f64::from_bits(2_f64.powi(-25).to_bits() + 1)), 1);
+        assert_eq!(
+            encode_half(f64::from_bits(2_f64.powi(-25).to_bits() + 1)),
+            1
+        );
         assert_eq!(encode_half(65504.0), 0x7BFF);
         assert_eq!(encode_half(65520.0), 0x7C00);
         assert_eq!(encode_half(-1.0e100), 0xFC00);

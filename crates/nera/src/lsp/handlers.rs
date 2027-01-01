@@ -12,18 +12,20 @@ use nera_syntax::span::Span;
 
 use nera_syntax::semantic_tokens as sem;
 
-use super::{NeraBackend, publish_results};
-use super::{TOKEN_TYPES, TOKEN_MODIFIERS};
-use super::types::*;
-use super::util::*;
 use super::cursor::*;
 use super::references::*;
-use super::source_map::*;
 use super::semantic_tokens::encode_semantic_tokens;
+use super::source_map::*;
+use super::types::*;
+use super::util::*;
+use super::{publish_results, NeraBackend};
+use super::{TOKEN_MODIFIERS, TOKEN_TYPES};
 
 pub(super) fn spec_name_prefix(line: &str) -> Option<&str> {
     let line = line.trim_start();
-    let prefix = line.strip_prefix("-spec ").or_else(|| line.strip_prefix("-callback "))?;
+    let prefix = line
+        .strip_prefix("-spec ")
+        .or_else(|| line.strip_prefix("-callback "))?;
     (!prefix.contains("->") && !prefix.contains('(')).then_some(prefix)
 }
 
@@ -37,7 +39,10 @@ pub(super) fn bif_remote_completions(module: &str, prefix: &str) -> Vec<Completi
         .map(|bif| CompletionItem {
             label: format!("{}/{}", bif.function, bif.arity),
             kind: Some(CompletionItemKind::FUNCTION),
-            detail: Some(format!("{}:{}/{} (built-in)", bif.module, bif.function, bif.arity)),
+            detail: Some(format!(
+                "{}:{}/{} (built-in)",
+                bif.module, bif.function, bif.arity
+            )),
             insert_text: Some(if nera_syntax::token::atom_needs_quoting(bif.function) {
                 format!("'{}'", bif.function)
             } else {
@@ -85,11 +90,9 @@ impl LanguageServer for NeraBackend {
                     TextDocumentSyncOptions {
                         open_close: Some(true),
                         change: Some(TextDocumentSyncKind::FULL),
-                        save: Some(TextDocumentSyncSaveOptions::SaveOptions(
-                            SaveOptions {
-                                include_text: Some(false),
-                            },
-                        )),
+                        save: Some(TextDocumentSyncSaveOptions::SaveOptions(SaveOptions {
+                            include_text: Some(false),
+                        })),
                         ..Default::default()
                     },
                 )),
@@ -161,7 +164,10 @@ impl LanguageServer for NeraBackend {
         let updated = {
             let mut raw = self.raw_text.lock().unwrap();
             raw.insert(uri.clone(), text.clone());
-            self.diag_cache.lock().unwrap().set_buffer(uri.clone(), &text)
+            self.diag_cache
+                .lock()
+                .unwrap()
+                .set_buffer(uri.clone(), &text)
         };
         publish_results(&self.client, updated).await;
         drop(publication);
@@ -194,14 +200,21 @@ impl LanguageServer for NeraBackend {
             let quick_root = project_root.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(300)).await;
-                backend.run_quick_check(quick_uri, source, gen, quick_root).await;
+                backend
+                    .run_quick_check(quick_uri, source, gen, quick_root)
+                    .await;
             });
 
             let Some(root) = project_root else { return };
             let backend = self.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(1500)).await;
-                if backend.diag_cache.lock().unwrap().needs_quick_check(&uri, gen) {
+                if backend
+                    .diag_cache
+                    .lock()
+                    .unwrap()
+                    .needs_quick_check(&uri, gen)
+                {
                     backend.run_project_check(root, Some((uri, gen))).await;
                 }
             });
@@ -218,7 +231,11 @@ impl LanguageServer for NeraBackend {
         if let Some(path) = path.as_ref() {
             let publication = self.publish_lock.lock().await;
             if let Ok(source) = std::fs::read_to_string(path) {
-                let saved = self.diag_cache.lock().unwrap().save_header(uri.clone(), &source);
+                let saved = self
+                    .diag_cache
+                    .lock()
+                    .unwrap()
+                    .save_header(uri.clone(), &source);
                 publish_results(&self.client, saved.updated).await;
                 drop(publication);
                 has_owners = !saved.full.is_empty() || !saved.quick.is_empty();
@@ -232,12 +249,15 @@ impl LanguageServer for NeraBackend {
                 for owner in saved.quick {
                     let pending = {
                         let raw = self.raw_text.lock().unwrap();
-                        raw.get(&owner).cloned().zip(self.diag_cache.lock().unwrap().pending_edit(&owner))
+                        raw.get(&owner)
+                            .cloned()
+                            .zip(self.diag_cache.lock().unwrap().pending_edit(&owner))
                     };
                     if let Some((source, generation)) = pending {
                         let file = owner.to_file_path().ok();
                         let project = self.project_root_for(file.as_deref());
-                        self.run_quick_check(owner, source, generation, project).await;
+                        self.run_quick_check(owner, source, generation, project)
+                            .await;
                     }
                 }
             }
@@ -267,7 +287,10 @@ impl LanguageServer for NeraBackend {
             let _publish = self.publish_lock.lock().await;
             let (was_open, updated) = {
                 let mut raw = self.raw_text.lock().unwrap();
-                (raw.remove(&uri).is_some(), self.diag_cache.lock().unwrap().close_buffer(uri.clone()))
+                (
+                    raw.remove(&uri).is_some(),
+                    self.diag_cache.lock().unwrap().close_buffer(uri.clone()),
+                )
             };
             publish_results(&self.client, updated).await;
             was_open
@@ -379,7 +402,10 @@ impl LanguageServer for NeraBackend {
                     };
                     if let Some(raw_text) = raw {
                         let insert_line = find_line_after_module_attr(&raw_text);
-                        let insert_pos = Position { line: insert_line, character: 0 };
+                        let insert_pos = Position {
+                            line: insert_line,
+                            character: 0,
+                        };
                         let insert_range = Range::new(insert_pos, insert_pos);
                         let text = format!("-export([{}/{}]).\n", fname, arity);
                         let edit = TextEdit::new(insert_range, text);
@@ -405,7 +431,11 @@ impl LanguageServer for NeraBackend {
                 }
             }
 
-            if diag.code == Some(NumberOrString::String("missing_behaviour_callback".to_string())) {
+            if diag.code
+                == Some(NumberOrString::String(
+                    "missing_behaviour_callback".to_string(),
+                ))
+            {
                 if let Some((cb_name, cb_arity)) = extract_function_name_arity(&diag.message) {
                     let raw = {
                         let rt = self.raw_text.lock().unwrap();
@@ -413,9 +443,8 @@ impl LanguageServer for NeraBackend {
                     };
                     if let Some(raw_text) = raw {
                         // Build parameter list: _Arg1, _Arg2, ...
-                        let params: Vec<String> = (1..=cb_arity)
-                            .map(|i| format!("_Arg{}", i))
-                            .collect();
+                        let params: Vec<String> =
+                            (1..=cb_arity).map(|i| format!("_Arg{}", i)).collect();
                         let params_str = params.join(", ");
                         let stub = format!(
                             "\n{}({}) ->\n    erlang:error(not_implemented).\n",
@@ -423,7 +452,10 @@ impl LanguageServer for NeraBackend {
                         );
                         // Insert at the end of the file.
                         let line_count = raw_text.lines().count() as u32;
-                        let insert_pos = Position { line: line_count, character: 0 };
+                        let insert_pos = Position {
+                            line: line_count,
+                            character: 0,
+                        };
                         let insert_range = Range::new(insert_pos, insert_pos);
                         let edit = TextEdit::new(insert_range, stub);
                         let doc_edit = TextDocumentEdit {
@@ -475,20 +507,21 @@ impl LanguageServer for NeraBackend {
                     if let Ok(old_path) = file_uri.to_file_path() {
                         let new_path = old_path.with_file_name(format!("{}.erl", module_name));
                         if let Ok(new_uri) = Url::from_file_path(&new_path) {
-                            let rename_op = DocumentChangeOperation::Op(ResourceOp::Rename(
-                                RenameFile {
+                            let rename_op =
+                                DocumentChangeOperation::Op(ResourceOp::Rename(RenameFile {
                                     old_uri: file_uri.clone(),
                                     new_uri,
                                     options: None,
                                     annotation_id: None,
-                                },
-                            ));
+                                }));
                             actions.push(CodeActionOrCommand::CodeAction(CodeAction {
                                 title: format!("Rename file to {}.erl", module_name),
                                 kind: Some(CodeActionKind::QUICKFIX),
                                 diagnostics: Some(vec![diag.clone()]),
                                 edit: Some(WorkspaceEdit {
-                                    document_changes: Some(DocumentChanges::Operations(vec![rename_op])),
+                                    document_changes: Some(DocumentChanges::Operations(vec![
+                                        rename_op,
+                                    ])),
                                     ..Default::default()
                                 }),
                                 is_preferred: Some(false),
@@ -504,30 +537,26 @@ impl LanguageServer for NeraBackend {
         // If the cursor is inside a function that has no spec, offer to generate one.
         if let Some((module, source, offset_map)) = {
             let cache = self.doc_cache.lock().unwrap();
-            cache.get(&file_uri).map(|doc| (
-                doc.module.clone(),
-                doc.source.clone(),
-                doc.offset_map.clone(),
-            ))
+            cache.get(&file_uri).map(|doc| {
+                (
+                    doc.module.clone(),
+                    doc.source.clone(),
+                    doc.offset_map.clone(),
+                )
+            })
         } {
             // Use the selection range (cursor position) to find the function.
             let cursor_line = params.range.start.line;
             let sm = SourceMap::new(&source);
             for func in &module.functions {
-                let func_range = span_to_original_lsp_range(
-                    func.span,
-                    &sm,
-                    &sm,
-                    &offset_map,
-                );
-                if cursor_line >= func_range.start.line
-                    && cursor_line <= func_range.end.line
-                {
+                let func_range = span_to_original_lsp_range(func.span, &sm, &sm, &offset_map);
+                if cursor_line >= func_range.start.line && cursor_line <= func_range.end.line {
                     let fname = span_text(&source, func.name_span);
                     // Check if a spec already exists.
-                    let has_spec = module.specs.iter().any(|s| {
-                        span_text(&source, s.name_span) == fname && s.arity == func.arity
-                    });
+                    let has_spec = module
+                        .specs
+                        .iter()
+                        .any(|s| span_text(&source, s.name_span) == fname && s.arity == func.arity);
                     if !has_spec {
                         let (param_types, return_type) =
                             super::type_infer::infer_function_spec(func, &source);
@@ -584,13 +613,15 @@ impl LanguageServer for NeraBackend {
         // response.
         let cached = {
             let cache = self.doc_cache.lock().unwrap();
-            cache.get(&uri).map(|doc| (
-                doc.module.clone(),
-                doc.source.clone(),
-                doc.source_map.clone(),
-                doc.file_segments.clone(),
-                doc.macro_locations.clone(),
-            ))
+            cache.get(&uri).map(|doc| {
+                (
+                    doc.module.clone(),
+                    doc.source.clone(),
+                    doc.source_map.clone(),
+                    doc.file_segments.clone(),
+                    doc.macro_locations.clone(),
+                )
+            })
         };
 
         let Some((module, source, sm, file_segments, macro_locations)) = cached else {
@@ -608,7 +639,8 @@ impl LanguageServer for NeraBackend {
                 if span.start >= seg.start && span.start < seg.end {
                     // Check if this segment's filename matches the main file
                     if let Some(ref mf) = main_file {
-                        return !mf.ends_with(&seg.filename) && !seg.filename.ends_with(mf.rsplit('/').next().unwrap_or(""));
+                        return !mf.ends_with(&seg.filename)
+                            && !seg.filename.ends_with(mf.rsplit('/').next().unwrap_or(""));
                     }
                     return false;
                 }
@@ -620,12 +652,15 @@ impl LanguageServer for NeraBackend {
         let mut symbols: Vec<DocumentSymbol> = Vec::new();
 
         for func in &module.functions {
-            if is_from_include(func.span) { continue; }
+            if is_from_include(func.span) {
+                continue;
+            }
             let func_name = span_text(&source, func.name_span);
             let label = format!("{}/{}", func_name, func.arity);
-            let is_exported = module.exports.iter().any(|fa| {
-                fa.name == func.name && fa.arity == func.arity
-            });
+            let is_exported = module
+                .exports
+                .iter()
+                .any(|fa| fa.name == func.name && fa.arity == func.arity);
             let is_recursive = nera_ir::warnings::is_recursive(func);
             let detail = Some(match (is_exported, is_recursive) {
                 (true, true) => "exported, recursive".to_string(),
@@ -636,25 +671,32 @@ impl LanguageServer for NeraBackend {
 
             // Build children for function clauses (show parameters for all functions)
             #[allow(deprecated)]
-            let children: Vec<DocumentSymbol> = func.clauses.iter().enumerate().map(|(i, clause)| {
-                // Build clause label from patterns source text
-                let params = clause.patterns.iter()
-                    .map(|p| span_text(&source, pattern_span(p)))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let clause_label = format!("{}({})  [{}]", func_name, params, i + 1);
+            let children: Vec<DocumentSymbol> = func
+                .clauses
+                .iter()
+                .enumerate()
+                .map(|(i, clause)| {
+                    // Build clause label from patterns source text
+                    let params = clause
+                        .patterns
+                        .iter()
+                        .map(|p| span_text(&source, pattern_span(p)))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let clause_label = format!("{}({})  [{}]", func_name, params, i + 1);
 
-                DocumentSymbol {
-                    name: clause_label,
-                    detail: None,
-                    kind: SymbolKind::FUNCTION,
-                    tags: None,
-                    deprecated: Some(false),
-                    range: span_to_lsp_range(clause.span, &sm),
-                    selection_range: span_to_lsp_range(clause.name_span, &sm),
-                    children: None,
-                }
-            }).collect();
+                    DocumentSymbol {
+                        name: clause_label,
+                        detail: None,
+                        kind: SymbolKind::FUNCTION,
+                        tags: None,
+                        deprecated: Some(false),
+                        range: span_to_lsp_range(clause.span, &sm),
+                        selection_range: span_to_lsp_range(clause.name_span, &sm),
+                        children: None,
+                    }
+                })
+                .collect();
 
             #[allow(deprecated)]
             symbols.push(DocumentSymbol {
@@ -670,7 +712,9 @@ impl LanguageServer for NeraBackend {
         }
 
         for rec in &module.records {
-            if is_from_include(rec.span) { continue; }
+            if is_from_include(rec.span) {
+                continue;
+            }
             let rec_text = span_text(&source, rec.span);
             let end = rec_text
                 .find([',', ' ', '{', '(', ')'])
@@ -679,22 +723,26 @@ impl LanguageServer for NeraBackend {
 
             // Build children for record fields
             #[allow(deprecated)]
-            let children: Vec<DocumentSymbol> = rec.fields.iter().map(|f| {
-                let field_text = span_text(&source, f.span);
-                let name_end = field_text.find(['=', ' ']).unwrap_or(field_text.len());
-                let field_name = field_text[..name_end].trim().to_string();
+            let children: Vec<DocumentSymbol> = rec
+                .fields
+                .iter()
+                .map(|f| {
+                    let field_text = span_text(&source, f.span);
+                    let name_end = field_text.find(['=', ' ']).unwrap_or(field_text.len());
+                    let field_name = field_text[..name_end].trim().to_string();
 
-                DocumentSymbol {
-                    name: field_name,
-                    detail: None,
-                    kind: SymbolKind::FIELD,
-                    tags: None,
-                    deprecated: Some(false),
-                    range: span_to_lsp_range(f.span, &sm),
-                    selection_range: span_to_lsp_range(f.name_span, &sm),
-                    children: None,
-                }
-            }).collect();
+                    DocumentSymbol {
+                        name: field_name,
+                        detail: None,
+                        kind: SymbolKind::FIELD,
+                        tags: None,
+                        deprecated: Some(false),
+                        range: span_to_lsp_range(f.span, &sm),
+                        selection_range: span_to_lsp_range(f.name_span, &sm),
+                        children: None,
+                    }
+                })
+                .collect();
 
             #[allow(deprecated)]
             symbols.push(DocumentSymbol {
@@ -710,7 +758,9 @@ impl LanguageServer for NeraBackend {
         }
 
         for mac in &macro_locations {
-            if is_from_include(mac.combined_span) { continue; }
+            if is_from_include(mac.combined_span) {
+                continue;
+            }
             let name = match mac.arity {
                 Some(n) => format!("?{}/{}", mac.name, n),
                 None => format!("?{}", mac.name),
@@ -736,7 +786,17 @@ impl LanguageServer for NeraBackend {
         let uri = params.text_document_position_params.text_document.uri;
         let pos = params.text_document_position_params.position;
 
-        let (module, source, original_source, _source_map, original_source_map, offset_map, _file_segments, _project_root, macro_locations) = {
+        let (
+            module,
+            source,
+            original_source,
+            _source_map,
+            original_source_map,
+            offset_map,
+            _file_segments,
+            _project_root,
+            macro_locations,
+        ) = {
             let cache = self.doc_cache.lock().unwrap();
             let Some(doc) = cache.get(&uri) else {
                 return Ok(None);
@@ -762,7 +822,8 @@ impl LanguageServer for NeraBackend {
             match macro_name.as_str() {
                 "MODULE" => {
                     let mod_name = module.name_span;
-                    let resolved = if mod_name.start < mod_name.end && mod_name.end <= source.len() {
+                    let resolved = if mod_name.start < mod_name.end && mod_name.end <= source.len()
+                    {
                         &source[mod_name.start..mod_name.end]
                     } else {
                         "unknown"
@@ -781,7 +842,8 @@ impl LanguageServer for NeraBackend {
                 }
                 "MODULE_STRING" => {
                     let mod_name = module.name_span;
-                    let resolved = if mod_name.start < mod_name.end && mod_name.end <= source.len() {
+                    let resolved = if mod_name.start < mod_name.end && mod_name.end <= source.len()
+                    {
                         &source[mod_name.start..mod_name.end]
                     } else {
                         "unknown"
@@ -814,7 +876,8 @@ impl LanguageServer for NeraBackend {
                     }));
                 }
                 "FILE" => {
-                    let filename = uri.to_file_path()
+                    let filename = uri
+                        .to_file_path()
                         .ok()
                         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
                         .unwrap_or_else(|| "unknown".to_string());
@@ -884,7 +947,10 @@ impl LanguageServer for NeraBackend {
             }
             // User-defined macros
             if let Some(loc) = macro_locations.iter().find(|m| m.name == macro_name) {
-                let value = format!("```erlang\n?{}\n```\nMacro defined at offset {}", macro_name, loc.combined_span.start);
+                let value = format!(
+                    "```erlang\n?{}\n```\nMacro defined at offset {}",
+                    macro_name, loc.combined_span.start
+                );
                 return Ok(Some(Hover {
                     contents: HoverContents::Markup(MarkupContent {
                         kind: MarkupKind::Markdown,
@@ -914,12 +980,20 @@ impl LanguageServer for NeraBackend {
                             let line_idx = loc.range.start.line as usize;
                             if let Some(line) = src.lines().nth(line_idx) {
                                 // Find the full attribute line (may be on one line)
-                                found = Some(format!("```erlang\n{}\n```\n{}:{}/{}",
-                                    line.trim(), mod_name, type_ref.name, arity));
+                                found = Some(format!(
+                                    "```erlang\n{}\n```\n{}:{}/{}",
+                                    line.trim(),
+                                    mod_name,
+                                    type_ref.name,
+                                    arity
+                                ));
                             }
                         }
                         if found.is_none() {
-                            found = Some(format!("```erlang\n{}:{}/{}\n```", mod_name, type_ref.name, arity));
+                            found = Some(format!(
+                                "```erlang\n{}:{}/{}\n```",
+                                mod_name, type_ref.name, arity
+                            ));
                         }
                         break;
                     }
@@ -961,7 +1035,8 @@ impl LanguageServer for NeraBackend {
         };
 
         let hover_text = match target {
-            CursorTarget::LocalCall { ref name, arity } | CursorTarget::LocalFunRef { ref name, arity } => {
+            CursorTarget::LocalCall { ref name, arity }
+            | CursorTarget::LocalFunRef { ref name, arity } => {
                 // Find the function in the current module and show its clauses
                 let mut clauses_text = Vec::new();
                 for func in &module.functions {
@@ -981,7 +1056,10 @@ impl LanguageServer for NeraBackend {
                 let is_exported = module.functions.iter().any(|f| {
                     span_text(&source, f.name_span) == name.as_str()
                         && f.arity == arity
-                        && module.exports.iter().any(|e| e.arity == arity && e.name == f.name)
+                        && module
+                            .exports
+                            .iter()
+                            .any(|e| e.arity == arity && e.name == f.name)
                 });
                 // Look up matching -spec
                 let spec_line = module.specs.iter().find_map(|s| {
@@ -1001,18 +1079,38 @@ impl LanguageServer for NeraBackend {
                     });
                     if let Some(b) = bif {
                         let bif_spec = b.spec.map(|s| format!("{}\n\n", s)).unwrap_or_default();
-                        format!("```erlang\n{}{}:{}/{}\n```\nBuilt-in function (auto-imported)", bif_spec, b.module, b.function, b.arity)
+                        format!(
+                            "```erlang\n{}{}:{}/{}\n```\nBuilt-in function (auto-imported)",
+                            bif_spec, b.module, b.function, b.arity
+                        )
                     } else {
                         format!("```erlang\n{}/{}\n```\n (local)", name, arity)
                     }
                 } else {
-                    let export_tag = if is_exported { " (exported)" } else { " (local)" };
+                    let export_tag = if is_exported {
+                        " (exported)"
+                    } else {
+                        " (local)"
+                    };
                     let spec_section = spec_line.map(|s| format!("{}\n\n", s)).unwrap_or_default();
-                    format!("```erlang\n{}{}\n```\n{}", spec_section, clauses_text.join("\n"), export_tag)
+                    format!(
+                        "```erlang\n{}{}\n```\n{}",
+                        spec_section,
+                        clauses_text.join("\n"),
+                        export_tag
+                    )
                 }
             }
-            CursorTarget::RemoteCall { ref module, ref function, arity }
-            | CursorTarget::RemoteFunRef { ref module, ref function, arity } => {
+            CursorTarget::RemoteCall {
+                ref module,
+                ref function,
+                arity,
+            }
+            | CursorTarget::RemoteFunRef {
+                ref module,
+                ref function,
+                arity,
+            } => {
                 // Check BIF table first
                 let bif = nera_ir::bif_table::BIF_TABLE.iter().find(|b| {
                     b.module == module.as_str()
@@ -1020,9 +1118,16 @@ impl LanguageServer for NeraBackend {
                         && b.arity == arity
                 });
                 if let Some(b) = bif {
-                    let auto = if nera_ir::bif_table::is_auto_imported_entry(b) { " (auto-imported)" } else { "" };
+                    let auto = if nera_ir::bif_table::is_auto_imported_entry(b) {
+                        " (auto-imported)"
+                    } else {
+                        ""
+                    };
                     let bif_spec = b.spec.map(|s| format!("{}\n\n", s)).unwrap_or_default();
-                    format!("```erlang\n{}{}:{}/{}\n```\nBuilt-in function{}", bif_spec, b.module, b.function, b.arity, auto)
+                    format!(
+                        "```erlang\n{}{}:{}/{}\n```\nBuilt-in function{}",
+                        bif_spec, b.module, b.function, b.arity, auto
+                    )
                 } else {
                     // Look up spec from the target module in project cache
                     let remote_spec = {
@@ -1031,7 +1136,10 @@ impl LanguageServer for NeraBackend {
                             if cached.module_name == module.as_str() {
                                 cached.module.specs.iter().find_map(|s| {
                                     let sname = span_text(&cached.source, s.name_span);
-                                    if sname == function.as_str() && s.arity == arity && !s.is_callback {
+                                    if sname == function.as_str()
+                                        && s.arity == arity
+                                        && !s.is_callback
+                                    {
                                         Some(span_text(&cached.source, s.span).to_string())
                                     } else {
                                         None
@@ -1042,8 +1150,13 @@ impl LanguageServer for NeraBackend {
                             }
                         })
                     };
-                    let spec_section = remote_spec.map(|s| format!("{}\n\n", s)).unwrap_or_default();
-                    format!("```erlang\n{}{}:{}/{}\n```", spec_section, module, function, arity)
+                    let spec_section = remote_spec
+                        .map(|s| format!("{}\n\n", s))
+                        .unwrap_or_default();
+                    format!(
+                        "```erlang\n{}{}:{}/{}\n```",
+                        spec_section, module, function, arity
+                    )
                 }
             }
             CursorTarget::Variable { ref name } => {
@@ -1060,11 +1173,15 @@ impl LanguageServer for NeraBackend {
                         .unwrap_or(rec_text.len());
                     let rec_name = &rec_text[..end];
                     if rec_name == name.as_str() {
-                        let field_names: Vec<String> = rec.fields.iter().map(|f| {
-                            let ft = span_text(&source, f.span);
-                            let e = ft.find(['=', ' ']).unwrap_or(ft.len());
-                            ft[..e].trim().to_string()
-                        }).collect();
+                        let field_names: Vec<String> = rec
+                            .fields
+                            .iter()
+                            .map(|f| {
+                                let ft = span_text(&source, f.span);
+                                let e = ft.find(['=', ' ']).unwrap_or(ft.len());
+                                ft[..e].trim().to_string()
+                            })
+                            .collect();
                         fields_text = format!("{{{}}}", field_names.join(", "));
                         break;
                     }
@@ -1110,15 +1227,24 @@ impl LanguageServer for NeraBackend {
         // Get the current module name for cross-file reference searches.
         let cur_mod_name = {
             let text = span_text(&source, module.span);
-            let end = text.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(text.len());
+            let end = text
+                .find(|c: char| !c.is_alphanumeric() && c != '_')
+                .unwrap_or(text.len());
             text[..end].to_string()
         };
 
         // First check if the cursor is on a function definition name (name_span).
         // find_cursor_target only looks inside clauses, so it misses the definition site.
-        let target = if let Some(def_func) = module.functions.iter().find(|f| in_span(offset, f.name_span)) {
+        let target = if let Some(def_func) = module
+            .functions
+            .iter()
+            .find(|f| in_span(offset, f.name_span))
+        {
             let name = span_text(&source, def_func.name_span).to_string();
-            Some(CursorTarget::LocalCall { name, arity: def_func.arity })
+            Some(CursorTarget::LocalCall {
+                name,
+                arity: def_func.arity,
+            })
         } else {
             find_cursor_target(&module, offset, &source)
         };
@@ -1131,7 +1257,8 @@ impl LanguageServer for NeraBackend {
         let mut locations = Vec::new();
 
         match target {
-            CursorTarget::LocalCall { ref name, arity } | CursorTarget::LocalFunRef { ref name, arity } => {
+            CursorTarget::LocalCall { ref name, arity }
+            | CursorTarget::LocalFunRef { ref name, arity } => {
                 // Find all local call sites in the current module
                 let spans = find_local_call_spans(&module, &source, name, arity);
                 for span in spans {
@@ -1146,7 +1273,11 @@ impl LanguageServer for NeraBackend {
                     let project_modules = self.project_modules.lock().unwrap();
                     for cached in project_modules.iter() {
                         let spans = find_remote_call_spans(
-                            &cached.module, &cached.source, &cur_mod_name, name, arity,
+                            &cached.module,
+                            &cached.source,
+                            &cur_mod_name,
+                            name,
+                            arity,
                         );
                         for span in spans {
                             if let Ok(file_uri) = Url::from_file_path(&cached.file_path) {
@@ -1171,12 +1302,26 @@ impl LanguageServer for NeraBackend {
                     }
                 }
             }
-            CursorTarget::RemoteCall { module: ref target_mod, ref function, arity }
-            | CursorTarget::RemoteFunRef { module: ref target_mod, ref function, arity } => {
+            CursorTarget::RemoteCall {
+                module: ref target_mod,
+                ref function,
+                arity,
+            }
+            | CursorTarget::RemoteFunRef {
+                module: ref target_mod,
+                ref function,
+                arity,
+            } => {
                 // Search all cached modules for references to this remote call
                 let project_modules = self.project_modules.lock().unwrap();
                 for cached in project_modules.iter() {
-                    let spans = find_remote_call_spans(&cached.module, &cached.source, target_mod, function, arity);
+                    let spans = find_remote_call_spans(
+                        &cached.module,
+                        &cached.source,
+                        target_mod,
+                        function,
+                        arity,
+                    );
                     for span in spans {
                         if let Ok(file_uri) = Url::from_file_path(&cached.file_path) {
                             locations.push(Location {
@@ -1200,9 +1345,13 @@ impl LanguageServer for NeraBackend {
             CursorTarget::Variable { ref name } => {
                 // Find all variable occurrences in the enclosing clause
                 for func in &module.functions {
-                    if !in_span(offset, func.span) { continue; }
+                    if !in_span(offset, func.span) {
+                        continue;
+                    }
                     for clause in &func.clauses {
-                        if !in_span(offset, clause.span) { continue; }
+                        if !in_span(offset, clause.span) {
+                            continue;
+                        }
                         let spans = find_variable_spans_in_clause(clause, &source, name);
                         for span in spans {
                             locations.push(Location {
@@ -1220,7 +1369,9 @@ impl LanguageServer for NeraBackend {
                     // Record definitions
                     for rec in &cached.module.records {
                         let rec_text = span_text(&cached.source, rec.span);
-                        let end = rec_text.find([',', ' ', '{', '(', ')']).unwrap_or(rec_text.len());
+                        let end = rec_text
+                            .find([',', ' ', '{', '(', ')'])
+                            .unwrap_or(rec_text.len());
                         let rec_name = &rec_text[..end];
                         if rec_name == name.as_str() {
                             if let Ok(file_uri) = Url::from_file_path(&cached.file_path) {
@@ -1278,14 +1429,23 @@ impl LanguageServer for NeraBackend {
 
         let cur_mod_name = {
             let text = span_text(&source, module.span);
-            let end = text.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(text.len());
+            let end = text
+                .find(|c: char| !c.is_alphanumeric() && c != '_')
+                .unwrap_or(text.len());
             text[..end].to_string()
         };
 
         // First check if the cursor is on a function definition name.
-        let target = if let Some(def_func) = module.functions.iter().find(|f| in_span(offset, f.name_span)) {
+        let target = if let Some(def_func) = module
+            .functions
+            .iter()
+            .find(|f| in_span(offset, f.name_span))
+        {
             let name = span_text(&source, def_func.name_span).to_string();
-            Some(CursorTarget::LocalCall { name, arity: def_func.arity })
+            Some(CursorTarget::LocalCall {
+                name,
+                arity: def_func.arity,
+            })
         } else {
             find_cursor_target(&module, offset, &source)
         };
@@ -1298,7 +1458,8 @@ impl LanguageServer for NeraBackend {
         let mut highlights: Vec<DocumentHighlight> = Vec::new();
 
         match target {
-            CursorTarget::LocalCall { ref name, arity } | CursorTarget::LocalFunRef { ref name, arity } => {
+            CursorTarget::LocalCall { ref name, arity }
+            | CursorTarget::LocalFunRef { ref name, arity } => {
                 // Definition sites (each clause's name_span) → Write.
                 for func in &module.functions {
                     let func_name = span_text(&source, func.name_span);
@@ -1326,8 +1487,16 @@ impl LanguageServer for NeraBackend {
                     });
                 }
             }
-            CursorTarget::RemoteCall { module: ref target_mod, ref function, arity }
-            | CursorTarget::RemoteFunRef { module: ref target_mod, ref function, arity } => {
+            CursorTarget::RemoteCall {
+                module: ref target_mod,
+                ref function,
+                arity,
+            }
+            | CursorTarget::RemoteFunRef {
+                module: ref target_mod,
+                ref function,
+                arity,
+            } => {
                 // Remote refs in the current file → Read.
                 for span in find_remote_call_spans(&module, &source, target_mod, function, arity) {
                     highlights.push(DocumentHighlight {
@@ -1359,10 +1528,16 @@ impl LanguageServer for NeraBackend {
             CursorTarget::Variable { ref name } => {
                 // Find the enclosing clause and classify pattern vs expression occurrences.
                 for func in &module.functions {
-                    if !in_span(offset, func.span) { continue; }
+                    if !in_span(offset, func.span) {
+                        continue;
+                    }
                     for clause in &func.clauses {
-                        if !in_span(offset, clause.span) { continue; }
-                        for (span, kind) in find_variable_highlights_in_clause(clause, &source, name) {
+                        if !in_span(offset, clause.span) {
+                            continue;
+                        }
+                        for (span, kind) in
+                            find_variable_highlights_in_clause(clause, &source, name)
+                        {
                             highlights.push(DocumentHighlight {
                                 range: span_to_lsp_range(span, &source_map),
                                 kind: Some(kind),
@@ -1408,11 +1583,17 @@ impl LanguageServer for NeraBackend {
         let offset = map_original_to_combined(orig_offset, &offset_map);
 
         // Variable rename: cursor is on a variable occurrence inside a clause.
-        if let Some(CursorTarget::Variable { ref name }) = find_cursor_target(&module, offset, &source) {
+        if let Some(CursorTarget::Variable { ref name }) =
+            find_cursor_target(&module, offset, &source)
+        {
             for func in &module.functions {
-                if !in_span(offset, func.span) { continue; }
+                if !in_span(offset, func.span) {
+                    continue;
+                }
                 for clause in &func.clauses {
-                    if !in_span(offset, clause.span) { continue; }
+                    if !in_span(offset, clause.span) {
+                        continue;
+                    }
                     let spans = find_variable_spans_in_clause(clause, &source, name);
                     for span in spans {
                         if in_span(offset, span) {
@@ -1476,16 +1657,19 @@ impl LanguageServer for NeraBackend {
                 });
             }
             for func in &module.functions {
-                if !in_span(offset, func.span) { continue; }
+                if !in_span(offset, func.span) {
+                    continue;
+                }
                 for clause in &func.clauses {
-                    if !in_span(offset, clause.span) { continue; }
+                    if !in_span(offset, clause.span) {
+                        continue;
+                    }
                     let spans = find_variable_spans_in_clause(clause, &source, name);
                     let edits: Vec<TextEdit> = spans
                         .into_iter()
-                        .map(|span| TextEdit::new(
-                            span_to_lsp_range(span, &source_map),
-                            new_name.clone(),
-                        ))
+                        .map(|span| {
+                            TextEdit::new(span_to_lsp_range(span, &source_map), new_name.clone())
+                        })
                         .collect();
 
                     if edits.is_empty() {
@@ -1524,13 +1708,18 @@ impl LanguageServer for NeraBackend {
                 message: format!(
                     "Invalid function name '{}': must be a lowercase atom",
                     new_name
-                ).into(),
+                )
+                .into(),
                 data: None,
             });
         }
 
         let cur_mod_name = module_name_of(&module, &source);
-        let FunctionRenameTarget { owner_module, name: func_name, arity } = target;
+        let FunctionRenameTarget {
+            owner_module,
+            name: func_name,
+            arity,
+        } = target;
 
         let mut doc_edits: Vec<TextDocumentEdit> = Vec::new();
         let cur_file_path = uri.to_file_path().ok();
@@ -1558,20 +1747,33 @@ impl LanguageServer for NeraBackend {
             let project_modules = self.project_modules.lock().unwrap();
             for cached in project_modules.iter() {
                 let cached_mod_name = module_name_of(&cached.module, &cached.source);
-                if cached_mod_name != owner_module { continue; }
+                if cached_mod_name != owner_module {
+                    continue;
+                }
                 // Skip if this cached entry points at the currently-open file
                 // — its AST may be stale.
                 if let Some(ref cfp) = cur_file_path {
-                    if &cached.file_path == cfp { continue; }
+                    if &cached.file_path == cfp {
+                        continue;
+                    }
                 }
-                let Ok(file_uri) = Url::from_file_path(&cached.file_path) else { continue; };
+                let Ok(file_uri) = Url::from_file_path(&cached.file_path) else {
+                    continue;
+                };
                 let spans = collect_defining_module_spans(
-                    &cached.module, &cached.source, &func_name, arity,
+                    &cached.module,
+                    &cached.source,
+                    &func_name,
+                    arity,
                 );
-                if spans.is_empty() { continue; }
+                if spans.is_empty() {
+                    continue;
+                }
                 let edits = spans
                     .into_iter()
-                    .map(|s| TextEdit::new(span_to_lsp_range(s, &cached.source_map), new_name.clone()))
+                    .map(|s| {
+                        TextEdit::new(span_to_lsp_range(s, &cached.source_map), new_name.clone())
+                    })
                     .map(OneOf::Left)
                     .collect();
                 doc_edits.push(TextDocumentEdit {
@@ -1591,19 +1793,33 @@ impl LanguageServer for NeraBackend {
             for cached in project_modules.iter() {
                 // Skip the currently-open file (edited from fresh source).
                 if let Some(ref cfp) = cur_file_path {
-                    if &cached.file_path == cfp { continue; }
+                    if &cached.file_path == cfp {
+                        continue;
+                    }
                 }
                 // Skip the defining module (already handled above).
                 let cached_mod_name = module_name_of(&cached.module, &cached.source);
-                if cached_mod_name == owner_module { continue; }
+                if cached_mod_name == owner_module {
+                    continue;
+                }
                 let spans = find_remote_call_name_spans(
-                    &cached.module, &cached.source, &owner_module, &func_name, arity,
+                    &cached.module,
+                    &cached.source,
+                    &owner_module,
+                    &func_name,
+                    arity,
                 );
-                if spans.is_empty() { continue; }
-                let Ok(file_uri) = Url::from_file_path(&cached.file_path) else { continue; };
+                if spans.is_empty() {
+                    continue;
+                }
+                let Ok(file_uri) = Url::from_file_path(&cached.file_path) else {
+                    continue;
+                };
                 let edits = spans
                     .into_iter()
-                    .map(|s| TextEdit::new(span_to_lsp_range(s, &cached.source_map), new_name.clone()))
+                    .map(|s| {
+                        TextEdit::new(span_to_lsp_range(s, &cached.source_map), new_name.clone())
+                    })
                     .map(OneOf::Left)
                     .collect();
                 doc_edits.push(TextDocumentEdit {
@@ -1619,9 +1835,8 @@ impl LanguageServer for NeraBackend {
         // Remote references in the currently-open file, when the target
         // function is defined elsewhere.
         if owner_module != cur_mod_name {
-            let spans = find_remote_call_name_spans(
-                &module, &source, &owner_module, &func_name, arity,
-            );
+            let spans =
+                find_remote_call_name_spans(&module, &source, &owner_module, &func_name, arity);
             if !spans.is_empty() {
                 let edits = spans
                     .into_iter()
@@ -1672,17 +1887,22 @@ impl LanguageServer for NeraBackend {
         // variable scope and local function info).
         let cached = {
             let cache = self.doc_cache.lock().unwrap();
-            cache.get(&uri).map(|doc| (
-                doc.module.clone(),
-                doc.source.clone(),
-                doc.offset_map.clone(),
-            ))
+            cache.get(&uri).map(|doc| {
+                (
+                    doc.module.clone(),
+                    doc.source.clone(),
+                    doc.offset_map.clone(),
+                )
+            })
         };
 
         let mut items = Vec::new();
 
         // Determine completion context by looking at text before cursor
-        let line_start = current_text[..raw_offset].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let line_start = current_text[..raw_offset]
+            .rfind('\n')
+            .map(|i| i + 1)
+            .unwrap_or(0);
         let line_text = &current_text[line_start..raw_offset];
 
         // Check if we're inside a type attribute for type completions
@@ -1695,7 +1915,8 @@ impl LanguageServer for NeraBackend {
             for kw in &attr_keywords {
                 if let Some(pos) = before.rfind(kw) {
                     let abs_pos = search_start + pos;
-                    let is_line_start = abs_pos == 0 || current_text.as_bytes()[abs_pos - 1] == b'\n';
+                    let is_line_start =
+                        abs_pos == 0 || current_text.as_bytes()[abs_pos - 1] == b'\n';
                     if is_line_start {
                         // Check we haven't passed the terminating dot
                         let after = &current_text[abs_pos..raw_offset];
@@ -1706,7 +1927,10 @@ impl LanguageServer for NeraBackend {
                             match ch {
                                 '(' | '{' | '[' => depth += 1,
                                 ')' | '}' | ']' => depth -= 1,
-                                '.' if depth <= 0 => { past_dot = true; break; }
+                                '.' if depth <= 0 => {
+                                    past_dot = true;
+                                    break;
+                                }
                                 _ => {}
                             }
                         }
@@ -1728,9 +1952,10 @@ impl LanguageServer for NeraBackend {
                         continue;
                     }
                     // Skip functions that already have a spec.
-                    let has_spec = module.specs.iter().any(|s| {
-                        span_text(source, s.name_span) == fname && s.arity == func.arity
-                    });
+                    let has_spec = module
+                        .specs
+                        .iter()
+                        .any(|s| span_text(source, s.name_span) == fname && s.arity == func.arity);
                     if has_spec {
                         continue;
                     }
@@ -1762,7 +1987,8 @@ impl LanguageServer for NeraBackend {
         if let Some(colon_pos) = line_text.rfind(':') {
             let before_colon = line_text[..colon_pos].trim_start();
             // Extract module name (last word before colon)
-            let mod_name = before_colon.split(|c: char| !c.is_alphanumeric() && c != '_')
+            let mod_name = before_colon
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
                 .next_back()
                 .unwrap_or("");
             let after_colon = &line_text[colon_pos + 1..];
@@ -1790,7 +2016,10 @@ impl LanguageServer for NeraBackend {
                             items.push(CompletionItem {
                                 label: format!("{}/{}", key.type_name, key.arity),
                                 kind: Some(CompletionItemKind::TYPE_PARAMETER),
-                                detail: Some(format!("{}:{}/{}", key.module, key.type_name, key.arity)),
+                                detail: Some(format!(
+                                    "{}:{}/{}",
+                                    key.module, key.type_name, key.arity
+                                )),
                                 insert_text: Some(key.type_name.clone()),
                                 ..Default::default()
                             });
@@ -1863,7 +2092,9 @@ impl LanguageServer for NeraBackend {
             }
         }
         // Macro completion (after '?')
-        else if line_text.ends_with('?') || (line_text.contains('?') && !line_text.ends_with(',') && !line_text.ends_with(' ')) {
+        else if line_text.ends_with('?')
+            || (line_text.contains('?') && !line_text.ends_with(',') && !line_text.ends_with(' '))
+        {
             let prefix = if let Some(q_pos) = line_text.rfind('?') {
                 &line_text[q_pos + 1..]
             } else {
@@ -1910,7 +2141,8 @@ impl LanguageServer for NeraBackend {
         // General completion (bare identifier)
         else {
             // Extract the prefix being typed
-            let word_start = line_text.rfind(|c: char| !c.is_alphanumeric() && c != '_')
+            let word_start = line_text
+                .rfind(|c: char| !c.is_alphanumeric() && c != '_')
                 .map(|i| i + 1)
                 .unwrap_or(0);
             let prefix = &line_text[word_start..];
@@ -1921,9 +2153,13 @@ impl LanguageServer for NeraBackend {
                 if let Some((ref module, ref source, ref offset_map)) = cached {
                     let offset = map_original_to_combined(raw_offset, offset_map);
                     for func in &module.functions {
-                        if !in_span(offset, func.span) { continue; }
+                        if !in_span(offset, func.span) {
+                            continue;
+                        }
                         for clause in &func.clauses {
-                            if !in_span(offset, clause.span) { continue; }
+                            if !in_span(offset, clause.span) {
+                                continue;
+                            }
                             let mut bindings = Vec::new();
                             for pat in &clause.patterns {
                                 collect_pattern_bindings(pat, source, &mut bindings);
@@ -1953,7 +2189,11 @@ impl LanguageServer for NeraBackend {
                                 label: format!("{}/{}", fname, func.arity),
                                 kind: Some(CompletionItemKind::FUNCTION),
                                 insert_text: Some(fname.to_string()),
-                                detail: if module.exports.iter().any(|e| e.name == func.name && e.arity == func.arity) {
+                                detail: if module
+                                    .exports
+                                    .iter()
+                                    .any(|e| e.name == func.name && e.arity == func.arity)
+                                {
                                     Some("exported".to_string())
                                 } else {
                                     Some("local".to_string())
@@ -1965,7 +2205,9 @@ impl LanguageServer for NeraBackend {
                 }
                 // Complete auto-imported BIFs
                 for bif in nera_ir::bif_table::BIF_TABLE {
-                    if nera_ir::bif_table::is_auto_imported_entry(bif) && bif.function.starts_with(prefix) {
+                    if nera_ir::bif_table::is_auto_imported_entry(bif)
+                        && bif.function.starts_with(prefix)
+                    {
                         items.push(CompletionItem {
                             label: format!("{}/{}", bif.function, bif.arity),
                             kind: Some(CompletionItemKind::FUNCTION),
@@ -2061,16 +2303,16 @@ impl LanguageServer for NeraBackend {
         };
 
         let raw_sm = SourceMap::new(&current_text);
-        let raw_offset = raw_sm.position_to_offset(pos.line, pos.character)
+        let raw_offset = raw_sm
+            .position_to_offset(pos.line, pos.character)
             .min(current_text.len());
 
         // Read cached module for local function lookups
         let cached = {
             let cache = self.doc_cache.lock().unwrap();
-            cache.get(&uri).map(|doc| (
-                doc.module.clone(),
-                doc.source.clone(),
-            ))
+            cache
+                .get(&uri)
+                .map(|doc| (doc.module.clone(), doc.source.clone()))
         };
 
         // Scan backwards from cursor to find the enclosing function call
@@ -2158,7 +2400,12 @@ impl LanguageServer for NeraBackend {
                                     .map(|p| span_text(&cached.source, pattern_span(p)).to_string())
                                     .collect();
                                 signatures.push(SignatureInformation {
-                                    label: format!("{}:{}({})", mod_name, fun_name, clause_label.join(", ")),
+                                    label: format!(
+                                        "{}:{}({})",
+                                        mod_name,
+                                        fun_name,
+                                        clause_label.join(", ")
+                                    ),
                                     documentation: None,
                                     parameters: Some(params),
                                     active_parameter: None,
@@ -2325,12 +2572,14 @@ impl LanguageServer for NeraBackend {
 
         let cached = {
             let cache = self.doc_cache.lock().unwrap();
-            cache.get(&uri).map(|doc| (
-                doc.module.clone(),
-                doc.source.clone(),
-                doc.source_map.clone(),
-                doc.file_segments.clone(),
-            ))
+            cache.get(&uri).map(|doc| {
+                (
+                    doc.module.clone(),
+                    doc.source.clone(),
+                    doc.source_map.clone(),
+                    doc.file_segments.clone(),
+                )
+            })
         };
 
         let Some((module, source, sm, file_segments)) = cached else {
@@ -2340,7 +2589,9 @@ impl LanguageServer for NeraBackend {
         // Get the main file name for filtering includes
         let main_file = uri.to_file_path().ok().map(|p| p.display().to_string());
         let is_from_include = |span: Span| -> bool {
-            if file_segments.is_empty() { return false; }
+            if file_segments.is_empty() {
+                return false;
+            }
             for seg in &file_segments {
                 if span.start >= seg.start && span.start < seg.end {
                     if let Some(ref mf) = main_file {
@@ -2356,14 +2607,18 @@ impl LanguageServer for NeraBackend {
         // Get current module name for cross-file search
         let cur_mod_name = {
             let text = span_text(&source, module.span);
-            let end = text.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(text.len());
+            let end = text
+                .find(|c: char| !c.is_alphanumeric() && c != '_')
+                .unwrap_or(text.len());
             text[..end].to_string()
         };
 
         let mut lenses = Vec::new();
 
         for func in &module.functions {
-            if is_from_include(func.span) { continue; }
+            if is_from_include(func.span) {
+                continue;
+            }
 
             let func_name = span_text(&source, func.name_span).to_string();
 
@@ -2376,8 +2631,11 @@ impl LanguageServer for NeraBackend {
                 let project_modules = self.project_modules.lock().unwrap();
                 for cached_mod in project_modules.iter() {
                     let remote_refs = find_remote_call_spans(
-                        &cached_mod.module, &cached_mod.source,
-                        &cur_mod_name, &func_name, func.arity,
+                        &cached_mod.module,
+                        &cached_mod.source,
+                        &cur_mod_name,
+                        &func_name,
+                        func.arity,
                     );
                     ref_count += remote_refs.len();
                 }
@@ -2419,11 +2677,13 @@ impl LanguageServer for NeraBackend {
 
         let cached = {
             let cache = self.doc_cache.lock().unwrap();
-            cache.get(&uri).map(|doc| (
-                doc.module.clone(),
-                doc.source.clone(),
-                doc.source_map.clone(),
-            ))
+            cache.get(&uri).map(|doc| {
+                (
+                    doc.module.clone(),
+                    doc.source.clone(),
+                    doc.source_map.clone(),
+                )
+            })
         };
 
         let Some((module, source, sm)) = cached else {
@@ -2436,8 +2696,13 @@ impl LanguageServer for NeraBackend {
         for func in &module.functions {
             for clause in &func.clauses {
                 collect_inlay_hints_from_exprs(
-                    &clause.body, &module, &source, &sm, &self.project_modules,
-                    clause.span, &mut hints,
+                    &clause.body,
+                    &module,
+                    &source,
+                    &sm,
+                    &self.project_modules,
+                    clause.span,
+                    &mut hints,
                 );
             }
         }
@@ -2456,7 +2721,17 @@ impl LanguageServer for NeraBackend {
         let uri = params.text_document_position_params.text_document.uri;
         let pos = params.text_document_position_params.position;
 
-        let (module, source, original_source, source_map, original_source_map, offset_map, file_segments, project_root, macro_locations) = {
+        let (
+            module,
+            source,
+            original_source,
+            source_map,
+            original_source_map,
+            offset_map,
+            file_segments,
+            project_root,
+            macro_locations,
+        ) = {
             let cache = self.doc_cache.lock().unwrap();
             let Some(doc) = cache.get(&uri) else {
                 return Ok(None);
@@ -2481,12 +2756,18 @@ impl LanguageServer for NeraBackend {
         if let Some(include_path) = find_include_at_offset(&original_source, orig_offset) {
             // Try to resolve the include path to an actual file.
             // First check file_segments — the preprocessor already resolved it.
-            if let Some(seg) = file_segments.iter().find(|s| s.filename.ends_with(&include_path) || include_path.ends_with(&s.filename)) {
+            if let Some(seg) = file_segments.iter().find(|s| {
+                s.filename.ends_with(&include_path) || include_path.ends_with(&s.filename)
+            }) {
                 let resolved = if Path::new(&seg.filename).is_absolute() {
                     PathBuf::from(&seg.filename)
                 } else if let Some(ref root) = project_root {
                     let candidate = root.join(&seg.filename);
-                    if candidate.exists() { candidate } else { root.join(&include_path) }
+                    if candidate.exists() {
+                        candidate
+                    } else {
+                        root.join(&include_path)
+                    }
                 } else {
                     PathBuf::from(&seg.filename)
                 };
@@ -2518,8 +2799,13 @@ impl LanguageServer for NeraBackend {
         if let Some(macro_name) = find_macro_at_offset(&original_source, orig_offset) {
             if let Some(loc) = macro_locations.iter().find(|m| m.name == macro_name) {
                 if let Some((def_uri, range)) = resolve_span_to_location(
-                    loc.combined_span, &uri, &file_segments, &source_map,
-                    &original_source_map, &offset_map, project_root.as_deref(),
+                    loc.combined_span,
+                    &uri,
+                    &file_segments,
+                    &source_map,
+                    &original_source_map,
+                    &offset_map,
+                    project_root.as_deref(),
                 ) {
                     return Ok(Some(GotoDefinitionResponse::Scalar(Location {
                         uri: def_uri,
@@ -2531,13 +2817,19 @@ impl LanguageServer for NeraBackend {
 
         // Check if cursor is on a function name/arity in an -export([...]) attribute.
         // These are not part of the AST functions, so find_cursor_target won't find them.
-        if let Some((fun_name, arity)) = find_export_entry_at_offset(&original_source, orig_offset) {
+        if let Some((fun_name, arity)) = find_export_entry_at_offset(&original_source, orig_offset)
+        {
             for func in &module.functions {
                 let fname = span_text(&source, func.name_span);
                 if fname == fun_name && func.arity == arity {
                     if let Some((def_uri, range)) = resolve_span_to_location(
-                        func.name_span, &uri, &file_segments, &source_map,
-                        &original_source_map, &offset_map, project_root.as_deref(),
+                        func.name_span,
+                        &uri,
+                        &file_segments,
+                        &source_map,
+                        &original_source_map,
+                        &offset_map,
+                        project_root.as_deref(),
                     ) {
                         return Ok(Some(GotoDefinitionResponse::Scalar(Location {
                             uri: def_uri,
@@ -2574,8 +2866,13 @@ impl LanguageServer for NeraBackend {
                     let td_name = span_text(&source, td.name_span);
                     if td_name == type_ref.name {
                         if let Some((def_uri, range)) = resolve_span_to_location(
-                            td.name_span, &uri, &file_segments, &source_map,
-                            &original_source_map, &offset_map, project_root.as_deref(),
+                            td.name_span,
+                            &uri,
+                            &file_segments,
+                            &source_map,
+                            &original_source_map,
+                            &offset_map,
+                            project_root.as_deref(),
                         ) {
                             return Ok(Some(GotoDefinitionResponse::Scalar(Location {
                                 uri: def_uri,
@@ -2594,8 +2891,13 @@ impl LanguageServer for NeraBackend {
                             let fname = span_text(&source, func.name_span);
                             if fname == type_ref.name && func.arity == spec.arity {
                                 if let Some((def_uri, range)) = resolve_span_to_location(
-                                    func.name_span, &uri, &file_segments, &source_map,
-                                    &original_source_map, &offset_map, project_root.as_deref(),
+                                    func.name_span,
+                                    &uri,
+                                    &file_segments,
+                                    &source_map,
+                                    &original_source_map,
+                                    &offset_map,
+                                    project_root.as_deref(),
                                 ) {
                                     return Ok(Some(GotoDefinitionResponse::Scalar(Location {
                                         uri: def_uri,
@@ -2615,11 +2917,13 @@ impl LanguageServer for NeraBackend {
         // or clause level). find_cursor_target only looks inside clauses, so it misses
         // the definition site.
         let target = if let Some(def_func) = module.functions.iter().find(|f| {
-            in_span(offset, f.name_span)
-                || f.clauses.iter().any(|c| in_span(offset, c.name_span))
+            in_span(offset, f.name_span) || f.clauses.iter().any(|c| in_span(offset, c.name_span))
         }) {
             let name = span_text(&source, def_func.name_span).to_string();
-            Some(CursorTarget::LocalCall { name, arity: def_func.arity })
+            Some(CursorTarget::LocalCall {
+                name,
+                arity: def_func.arity,
+            })
         } else {
             find_cursor_target(&module, offset, &source)
         };
@@ -2636,8 +2940,13 @@ impl LanguageServer for NeraBackend {
                     let func_name = span_text(&source, func.name_span);
                     if func_name == name && func.arity == arity {
                         if let Some((def_uri, range)) = resolve_span_to_location(
-                            func.name_span, &uri, &file_segments, &source_map,
-                            &original_source_map, &offset_map, project_root.as_deref(),
+                            func.name_span,
+                            &uri,
+                            &file_segments,
+                            &source_map,
+                            &original_source_map,
+                            &offset_map,
+                            project_root.as_deref(),
                         ) {
                             return Ok(Some(GotoDefinitionResponse::Scalar(Location {
                                 uri: def_uri,
@@ -2650,8 +2959,16 @@ impl LanguageServer for NeraBackend {
                 Ok(None)
             }
 
-            CursorTarget::RemoteCall { module: mod_name, function, arity }
-            | CursorTarget::RemoteFunRef { module: mod_name, function, arity } => {
+            CursorTarget::RemoteCall {
+                module: mod_name,
+                function,
+                arity,
+            }
+            | CursorTarget::RemoteFunRef {
+                module: mod_name,
+                function,
+                arity,
+            } => {
                 let key = FunKey {
                     module: mod_name,
                     function,
@@ -2690,8 +3007,13 @@ impl LanguageServer for NeraBackend {
                         for (bind_name, bind_span) in &bindings {
                             if *bind_name == name {
                                 if let Some((def_uri, range)) = resolve_span_to_location(
-                                    *bind_span, &uri, &file_segments, &source_map,
-                                    &original_source_map, &offset_map, project_root.as_deref(),
+                                    *bind_span,
+                                    &uri,
+                                    &file_segments,
+                                    &source_map,
+                                    &original_source_map,
+                                    &offset_map,
+                                    project_root.as_deref(),
                                 ) {
                                     return Ok(Some(GotoDefinitionResponse::Scalar(Location {
                                         uri: def_uri,
@@ -2712,12 +3034,19 @@ impl LanguageServer for NeraBackend {
                     let rec_text = span_text(&source, rec.span);
                     // rec.span starts at the record name (e.g. "demo_state, {name, age})")
                     // Extract the name: text up to first comma, space, brace, or paren.
-                    let end = rec_text.find([',', ' ', '{', '(', ')']).unwrap_or(rec_text.len());
+                    let end = rec_text
+                        .find([',', ' ', '{', '(', ')'])
+                        .unwrap_or(rec_text.len());
                     let rec_name = &rec_text[..end];
                     if rec_name == name {
                         if let Some((def_uri, range)) = resolve_span_to_location(
-                            rec.span, &uri, &file_segments, &source_map,
-                            &original_source_map, &offset_map, project_root.as_deref(),
+                            rec.span,
+                            &uri,
+                            &file_segments,
+                            &source_map,
+                            &original_source_map,
+                            &offset_map,
+                            project_root.as_deref(),
                         ) {
                             return Ok(Some(GotoDefinitionResponse::Scalar(Location {
                                 uri: def_uri,
@@ -2740,7 +3069,6 @@ impl LanguageServer for NeraBackend {
                 }
                 Ok(None)
             }
-
         }
     }
 
@@ -2774,16 +3102,14 @@ impl LanguageServer for NeraBackend {
             .current
             .iter()
             .map(|(uri, diags)| {
-                WorkspaceDocumentDiagnosticReport::Full(
-                    WorkspaceFullDocumentDiagnosticReport {
-                        uri: uri.clone(),
-                        version: None,
-                        full_document_diagnostic_report: FullDocumentDiagnosticReport {
-                            result_id: None,
-                            items: diags.clone(),
-                        },
+                WorkspaceDocumentDiagnosticReport::Full(WorkspaceFullDocumentDiagnosticReport {
+                    uri: uri.clone(),
+                    version: None,
+                    full_document_diagnostic_report: FullDocumentDiagnosticReport {
+                        result_id: None,
+                        items: diags.clone(),
                     },
-                )
+                })
             })
             .collect();
         Ok(WorkspaceDiagnosticReportResult::Report(
@@ -2791,19 +3117,18 @@ impl LanguageServer for NeraBackend {
         ))
     }
 
-    async fn folding_range(
-        &self,
-        params: FoldingRangeParams,
-    ) -> Result<Option<Vec<FoldingRange>>> {
+    async fn folding_range(&self, params: FoldingRangeParams) -> Result<Option<Vec<FoldingRange>>> {
         let uri = params.text_document.uri;
         let cached = {
             let cache = self.doc_cache.lock().unwrap();
-            cache.get(&uri).map(|doc| (
-                doc.module.clone(),
-                doc.source_map.clone(),
-                doc.original_source.clone(),
-                doc.original_source_map.clone(),
-            ))
+            cache.get(&uri).map(|doc| {
+                (
+                    doc.module.clone(),
+                    doc.source_map.clone(),
+                    doc.original_source.clone(),
+                    doc.original_source_map.clone(),
+                )
+            })
         };
 
         let Some((module, sm, original_source, original_sm)) = cached else {
@@ -2856,13 +3181,13 @@ impl LanguageServer for NeraBackend {
         }
     }
 
-    async fn formatting(
-        &self,
-        params: DocumentFormattingParams,
-    ) -> Result<Option<Vec<TextEdit>>> {
+    async fn formatting(&self, params: DocumentFormattingParams) -> Result<Option<Vec<TextEdit>>> {
         let uri = params.text_document.uri;
         self.client
-            .log_message(MessageType::INFO, format!("formatting requested for {}", uri))
+            .log_message(
+                MessageType::INFO,
+                format!("formatting requested for {}", uri),
+            )
             .await;
 
         let source = {
@@ -2981,9 +3306,13 @@ pub(crate) fn collect_expr_folds(
     // Check if this expression itself is foldable
     let foldable = matches!(
         expr,
-        Expr::Case(..) | Expr::If(..) | Expr::Receive(..)
-        | Expr::Try { .. } | Expr::Block(..) | Expr::Fun(..)
-        | Expr::Maybe { .. }
+        Expr::Case(..)
+            | Expr::If(..)
+            | Expr::Receive(..)
+            | Expr::Try { .. }
+            | Expr::Block(..)
+            | Expr::Fun(..)
+            | Expr::Maybe { .. }
     );
 
     if foldable {
@@ -3042,7 +3371,13 @@ pub(crate) fn collect_expr_folds(
                 collect_expr_folds(e, sm, ranges);
             }
         }
-        Expr::Try { body, of_clauses, catch_clauses, after_body, .. } => {
+        Expr::Try {
+            body,
+            of_clauses,
+            catch_clauses,
+            after_body,
+            ..
+        } => {
             for e in body {
                 collect_expr_folds(e, sm, ranges);
             }
@@ -3062,11 +3397,15 @@ pub(crate) fn collect_expr_folds(
                 }
             }
         }
-        Expr::Maybe { body, else_clauses, .. } => {
+        Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             for item in body {
                 match item {
                     nera_syntax::ast::MaybeExpr::Expr(e) => collect_expr_folds(e, sm, ranges),
-                    nera_syntax::ast::MaybeExpr::CondMatch(_, e, _) => collect_expr_folds(e, sm, ranges),
+                    nera_syntax::ast::MaybeExpr::CondMatch(_, e, _) => {
+                        collect_expr_folds(e, sm, ranges)
+                    }
                 }
             }
             for clause in else_clauses {
@@ -3212,8 +3551,11 @@ fn find_attribute_end(source: &str, start: usize) -> Option<usize> {
                 // Skip string literal
                 i += 1;
                 while i < bytes.len() {
-                    if bytes[i] == b'\\' { i += escape_tail(bytes, i); }
-                    else if bytes[i] == b'"' { break; }
+                    if bytes[i] == b'\\' {
+                        i += escape_tail(bytes, i);
+                    } else if bytes[i] == b'"' {
+                        break;
+                    }
                     i += 1;
                 }
             }
@@ -3221,8 +3563,11 @@ fn find_attribute_end(source: &str, start: usize) -> Option<usize> {
                 // Skip quoted atom
                 i += 1;
                 while i < bytes.len() {
-                    if bytes[i] == b'\\' { i += escape_tail(bytes, i); }
-                    else if bytes[i] == b'\'' { break; }
+                    if bytes[i] == b'\\' {
+                        i += escape_tail(bytes, i);
+                    } else if bytes[i] == b'\'' {
+                        break;
+                    }
                     i += 1;
                 }
             }

@@ -9,28 +9,28 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use nera_codegen::compiler::ModuleCompiler;
+use nera_codegen::linker::Linker;
+use nera_ir::lower::IrBuilder;
+use nera_syntax::error::{emit_parse_errors, emit_parse_errors_multi, Diagnostic};
 use nera_syntax::lexer::Lexer;
 use nera_syntax::parser::Parser;
 use nera_syntax::preproc::Preprocessor;
 use nera_syntax::source_map::SourceMap;
 use nera_syntax::MultiSourceMap;
-use nera_syntax::error::{emit_parse_errors, emit_parse_errors_multi, Diagnostic};
-use nera_ir::lower::IrBuilder;
-use nera_codegen::compiler::ModuleCompiler;
-use nera_codegen::linker::Linker;
 use target_lexicon::Triple;
 
 mod app_registry;
 mod app_specs;
 mod cross_module_warnings;
 mod deps;
-mod lsp;
-mod otp;
-mod test_runner;
 mod eunit_runner;
+mod lsp;
 mod module_info;
+mod otp;
 mod proper_compat;
 mod runtime_cache;
+mod test_runner;
 mod test_storage;
 
 // ── Embedded stdlib ──────────────────────────────────────────────────
@@ -76,7 +76,8 @@ impl SourceInput {
 
     pub(crate) fn module_name(&self) -> String {
         match self {
-            SourceInput::File(p) => p.file_stem()
+            SourceInput::File(p) => p
+                .file_stem()
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_default(),
             SourceInput::Embedded { name, .. } => name.clone(),
@@ -411,8 +412,8 @@ pub(crate) fn find_project_toml(start_dir: Option<&Path>) -> Option<PathBuf> {
 pub(crate) fn load_project_toml(path: &Path) -> Result<NeraToml, Box<dyn std::error::Error>> {
     let contents = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
-    let config: NeraToml = toml::from_str(&contents)
-        .map_err(|e| format!("invalid {}: {}", path.display(), e))?;
+    let config: NeraToml =
+        toml::from_str(&contents).map_err(|e| format!("invalid {}: {}", path.display(), e))?;
     Ok(config)
 }
 
@@ -457,7 +458,10 @@ impl BuildOpts {
     /// When `project_root` is provided (e.g. from the LSP), `nera.toml` is
     /// searched from that directory instead of relying on CWD, and its
     /// `tests/` folder joins the build.
-    #[expect(clippy::too_many_arguments, reason = "Mirrors independently configurable CLI build options")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Mirrors independently configurable CLI build options"
+    )]
     pub(crate) fn resolve(
         files: Vec<PathBuf>,
         src_dirs: Vec<PathBuf>,
@@ -480,7 +484,8 @@ impl BuildOpts {
             load_project_toml(&p).ok().map(|cfg| (root, cfg))
         });
 
-        let has_explicit_sources = !files.is_empty() || !src_dirs.is_empty() || !deps_dirs.is_empty();
+        let has_explicit_sources =
+            !files.is_empty() || !src_dirs.is_empty() || !deps_dirs.is_empty();
 
         // Resolve src_dirs: CLI > nera.toml > convention ("src" if it exists)
         let src_dirs = if !src_dirs.is_empty() {
@@ -491,11 +496,19 @@ impl BuildOpts {
                     dirs.iter().map(|d| root.join(d)).collect()
                 } else {
                     let src = root.join("src");
-                    if src.is_dir() { vec![src] } else { vec![] }
+                    if src.is_dir() {
+                        vec![src]
+                    } else {
+                        vec![]
+                    }
                 }
             } else {
                 let src = project_root.unwrap_or(Path::new("")).join("src");
-                if src.is_dir() { vec![src] } else { vec![] }
+                if src.is_dir() {
+                    vec![src]
+                } else {
+                    vec![]
+                }
             }
         } else {
             vec![]
@@ -510,7 +523,12 @@ impl BuildOpts {
         } else {
             let root = project_root
                 .map(Path::to_path_buf)
-                .or_else(|| src_dirs.first().and_then(|d| d.parent()).map(Path::to_path_buf))
+                .or_else(|| {
+                    src_dirs
+                        .first()
+                        .and_then(|d| d.parent())
+                        .map(Path::to_path_buf)
+                })
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
             Some(root.join("tests"))
         };
@@ -519,14 +537,24 @@ impl BuildOpts {
         let mut include_paths = if !include_paths.is_empty() {
             include_paths
         } else {
-            let root = toml_cfg.as_ref().map(|(root, _)| root.as_path())
-                .or(project_root).unwrap_or(Path::new(""));
-            if let Some(dirs) = toml_cfg.as_ref().and_then(|(_, cfg)| cfg.project.include.as_ref()) {
+            let root = toml_cfg
+                .as_ref()
+                .map(|(root, _)| root.as_path())
+                .or(project_root)
+                .unwrap_or(Path::new(""));
+            if let Some(dirs) = toml_cfg
+                .as_ref()
+                .and_then(|(_, cfg)| cfg.project.include.as_ref())
+            {
                 dirs.iter().map(|dir| root.join(dir)).collect()
             } else {
                 let include = root.join("include");
                 // Editor checks need to notice the first header saved here.
-                if project_root.is_some() || include.is_dir() { vec![include] } else { vec![] }
+                if project_root.is_some() || include.is_dir() {
+                    vec![include]
+                } else {
+                    vec![]
+                }
             }
         };
 
@@ -560,10 +588,12 @@ impl BuildOpts {
         });
 
         // Parse --target triple
-        let target = target.map(|s| {
-            s.parse::<Triple>()
-                .map_err(|e| format!("invalid target triple '{}': {}", s, e))
-        }).transpose()?;
+        let target = target
+            .map(|s| {
+                s.parse::<Triple>()
+                    .map_err(|e| format!("invalid target triple '{}': {}", s, e))
+            })
+            .transpose()?;
 
         // Append .exe for Windows targets if not already present
         let output = if let Some(ref t) = target {
@@ -588,11 +618,14 @@ impl BuildOpts {
         }
 
         // Resolve OTP root from nera.toml [otp] section
-        let otp_root = toml_cfg.as_ref().and_then(|(root, cfg)| {
-            cfg.otp.as_ref()?.root.as_ref().map(|r| root.join(r))
-        });
+        let otp_root = toml_cfg
+            .as_ref()
+            .and_then(|(root, cfg)| cfg.otp.as_ref()?.root.as_ref().map(|r| root.join(r)));
 
-        let defines = toml_cfg.as_ref().map(|(_, cfg)| cfg.project.defines.clone()).unwrap_or_default();
+        let defines = toml_cfg
+            .as_ref()
+            .map(|(_, cfg)| cfg.project.defines.clone())
+            .unwrap_or_default();
 
         Ok(BuildOpts {
             files,
@@ -612,7 +645,9 @@ impl BuildOpts {
             verbose,
             otp_root,
             jobs: default_codegen_jobs(),
-            defer_undefined: toml_cfg.as_ref().is_some_and(|(_, cfg)| cfg.project.defer_undefined),
+            defer_undefined: toml_cfg
+                .as_ref()
+                .is_some_and(|(_, cfg)| cfg.project.defer_undefined),
         })
     }
 }
@@ -644,15 +679,39 @@ fn run_command() {
         Command::Init => deps::cmd_init(),
         Command::Deps { action } => cmd_deps(action),
         Command::Build {
-            files, src_dirs, include_paths, defines, deps_dirs,
-            output, entry, emit_ir, emit_obj, no_stdlib, no_warnings,
-            target, linker, verbose, jobs,
+            files,
+            src_dirs,
+            include_paths,
+            defines,
+            deps_dirs,
+            output,
+            entry,
+            emit_ir,
+            emit_obj,
+            no_stdlib,
+            no_warnings,
+            target,
+            linker,
+            verbose,
+            jobs,
         } => {
             let opts = BuildOpts::resolve(
-                files, src_dirs, include_paths, deps_dirs,
-                output, entry, emit_ir, emit_obj, no_stdlib, no_warnings,
-                target, linker, verbose, None,
-            ).map(|opts| opts.with_defines(defines));
+                files,
+                src_dirs,
+                include_paths,
+                deps_dirs,
+                output,
+                entry,
+                emit_ir,
+                emit_obj,
+                no_stdlib,
+                no_warnings,
+                target,
+                linker,
+                verbose,
+                None,
+            )
+            .map(|opts| opts.with_defines(defines));
             match opts {
                 Ok(mut opts) => {
                     if let Some(jobs) = jobs {
@@ -664,19 +723,57 @@ fn run_command() {
             }
         }
         Command::Check {
-            files, src_dirs, include_paths, defines, deps_dirs,
-            no_stdlib, no_warnings, verbose,
-        } => {
-            cmd_check(files, src_dirs, include_paths, defines, deps_dirs, no_stdlib, no_warnings, verbose)
-        }
-        Command::Fmt { files, check, width, indent, stdout } => {
-            cmd_fmt(files, check, width, indent, stdout)
-        }
+            files,
+            src_dirs,
+            include_paths,
+            defines,
+            deps_dirs,
+            no_stdlib,
+            no_warnings,
+            verbose,
+        } => cmd_check(
+            files,
+            src_dirs,
+            include_paths,
+            defines,
+            deps_dirs,
+            no_stdlib,
+            no_warnings,
+            verbose,
+        ),
+        Command::Fmt {
+            files,
+            check,
+            width,
+            indent,
+            stdout,
+        } => cmd_fmt(files, check, width, indent, stdout),
         Command::Lsp { transport } => cmd_lsp(&transport),
-        Command::Run { verbose, no_stdlib, no_warnings, args } => cmd_run(verbose, no_stdlib, no_warnings, &args),
-        Command::Test { patterns, list, verbose, no_stdlib, no_warnings, timeout, jobs, shard } => {
-            cmd_test(patterns, list, verbose, no_stdlib, no_warnings, timeout, jobs, shard)
-        }
+        Command::Run {
+            verbose,
+            no_stdlib,
+            no_warnings,
+            args,
+        } => cmd_run(verbose, no_stdlib, no_warnings, &args),
+        Command::Test {
+            patterns,
+            list,
+            verbose,
+            no_stdlib,
+            no_warnings,
+            timeout,
+            jobs,
+            shard,
+        } => cmd_test(
+            patterns,
+            list,
+            verbose,
+            no_stdlib,
+            no_warnings,
+            timeout,
+            jobs,
+            shard,
+        ),
         Command::Version => cmd_version(),
     };
 
@@ -692,7 +789,11 @@ fn run_command() {
 // ── nera version ─────────────────────────────────────────────────────
 
 fn cmd_version() -> Result<(), Box<dyn std::error::Error>> {
-    println!("nera {} (built {})", env!("CARGO_PKG_VERSION"), env!("NERA_BUILD_DATE"));
+    println!(
+        "nera {} (built {})",
+        env!("CARGO_PKG_VERSION"),
+        env!("NERA_BUILD_DATE")
+    );
     Ok(())
 }
 
@@ -709,7 +810,9 @@ fn compile_date(source_date_epoch: Option<&std::ffi::OsStr>) -> Result<String, S
             .to_str()
             .and_then(|text| text.trim().parse::<i64>().ok())
             .ok_or_else(|| {
-                format!("SOURCE_DATE_EPOCH must be a whole number of seconds since 1970, got {value:?}")
+                format!(
+                    "SOURCE_DATE_EPOCH must be a whole number of seconds since 1970, got {value:?}"
+                )
             })?,
         None => {
             use std::time::{SystemTime, UNIX_EPOCH};
@@ -746,7 +849,9 @@ fn cmd_new(name: &str) -> Result<(), Box<dyn std::error::Error>> {
         return Err("project name cannot be empty".into());
     }
     if !name.chars().next().unwrap().is_ascii_lowercase() {
-        return Err("project name must start with a lowercase letter (Erlang module convention)".into());
+        return Err(
+            "project name must start with a lowercase letter (Erlang module convention)".into(),
+        );
     }
     if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return Err("project name must contain only letters, digits, and underscores".into());
@@ -805,11 +910,17 @@ start() ->
             eprintln!("Created project '{}' with git repository", name);
         }
         Ok(_) => {
-            eprintln!("Created project '{}' (git init failed — is git installed?)", name);
+            eprintln!(
+                "Created project '{}' (git init failed — is git installed?)",
+                name
+            );
             return Err("git init failed".into());
         }
         Err(_) => {
-            eprintln!("Created project '{}' (git not found — install git to enable version control)", name);
+            eprintln!(
+                "Created project '{}' (git not found — install git to enable version control)",
+                name
+            );
             return Err("git is not installed".into());
         }
     }
@@ -835,9 +946,11 @@ fn cmd_deps(action: DepsAction) -> Result<(), Box<dyn std::error::Error>> {
             let deps = config.deps.unwrap_or_default();
             deps::cmd_deps_get(&deps, &project_root, verbose)
         }
-        DepsAction::Add { name, version, verbose } => {
-            deps::cmd_deps_add(&name, version.as_deref(), &project_root, verbose)
-        }
+        DepsAction::Add {
+            name,
+            version,
+            verbose,
+        } => deps::cmd_deps_add(&name, version.as_deref(), &project_root, verbose),
     }
 }
 
@@ -845,14 +958,21 @@ fn cmd_deps(action: DepsAction) -> Result<(), Box<dyn std::error::Error>> {
 
 fn cmd_lsp(transport: &str) -> Result<(), Box<dyn std::error::Error>> {
     if transport != "stdio" {
-        return Err(format!("unsupported transport '{}'; only 'stdio' is supported", transport).into());
+        return Err(format!(
+            "unsupported transport '{}'; only 'stdio' is supported",
+            transport
+        )
+        .into());
     }
     lsp::run_lsp()
 }
 
 // ── nera check ──────────────────────────────────────────────────────
 
-#[expect(clippy::too_many_arguments, reason = "Mirrors the independently configurable CLI options")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Mirrors the independently configurable CLI options"
+)]
 fn cmd_check(
     files: Vec<PathBuf>,
     src_dirs: Vec<PathBuf>,
@@ -864,13 +984,28 @@ fn cmd_check(
     verbose: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let opts = BuildOpts::resolve(
-        files, src_dirs, include_paths, deps_dirs,
-        None, None, false, false, no_stdlib, no_warnings,
-        None, None, verbose, None,
-    )?.with_defines(defines);
+        files,
+        src_dirs,
+        include_paths,
+        deps_dirs,
+        None,
+        None,
+        false,
+        false,
+        no_stdlib,
+        no_warnings,
+        None,
+        None,
+        verbose,
+        None,
+    )?
+    .with_defines(defines);
     let result = check(&opts)?;
     if result.warning_count > 0 {
-        eprintln!("All checks passed ({}).", make_summary(0, result.warning_count));
+        eprintln!(
+            "All checks passed ({}).",
+            make_summary(0, result.warning_count)
+        );
     } else {
         eprintln!("All checks passed.");
     }
@@ -1031,11 +1166,27 @@ fn cmd_build(opts: &BuildOpts) -> Result<(), Box<dyn std::error::Error>> {
 
 // ── nera run ─────────────────────────────────────────────────────────
 
-fn cmd_run(verbose: bool, no_stdlib: bool, no_warnings: bool, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+fn cmd_run(
+    verbose: bool,
+    no_stdlib: bool,
+    no_warnings: bool,
+    args: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
     let opts = BuildOpts::resolve(
-        vec![], vec![], vec![], vec![],
-        None, None, false, false, no_stdlib, no_warnings,
-        None, None, verbose, None,
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+        None,
+        None,
+        false,
+        false,
+        no_stdlib,
+        no_warnings,
+        None,
+        None,
+        verbose,
+        None,
     )?;
 
     compile(&opts)?;
@@ -1071,7 +1222,10 @@ fn cmd_run(verbose: bool, no_stdlib: bool, no_warnings: bool, args: &[String]) -
 
 // ── nera test ────────────────────────────────────────────────────────
 
-#[expect(clippy::too_many_arguments, reason = "Mirrors independently configurable CLI test options")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Mirrors independently configurable CLI test options"
+)]
 fn cmd_test(
     patterns: Vec<String>,
     list: bool,
@@ -1107,7 +1261,10 @@ pub(crate) fn glob_erl_files(dir: &Path) -> Result<Vec<PathBuf>, Box<dyn std::er
     Ok(result)
 }
 
-fn glob_erl_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+fn glob_erl_recursive(
+    dir: &Path,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), Box<dyn std::error::Error>> {
     for entry in std::fs::read_dir(dir)
         .map_err(|e| format!("cannot read directory {}: {}", dir.display(), e))?
     {
@@ -1143,7 +1300,10 @@ fn extract_embedded_runtime() -> Option<ExtractedRuntime> {
     let mut cache = match runtime_cache::RuntimeCache::new(&base) {
         Ok(cache) => cache,
         Err(err) => {
-            eprintln!("Warning: failed to create private embedded runtime cache: {}", err);
+            eprintln!(
+                "Warning: failed to create private embedded runtime cache: {}",
+                err
+            );
             return None;
         }
     };
@@ -1151,7 +1311,10 @@ fn extract_embedded_runtime() -> Option<ExtractedRuntime> {
 
     match std::fs::symlink_metadata(&path) {
         Ok(metadata) if runtime_cache::reusable_archive(&metadata) => {
-            return Some(ExtractedRuntime { path, _cache: cache });
+            return Some(ExtractedRuntime {
+                path,
+                _cache: cache,
+            });
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         _ => {
@@ -1160,7 +1323,10 @@ fn extract_embedded_runtime() -> Option<ExtractedRuntime> {
             cache = match cache.temporary() {
                 Ok(cache) => cache,
                 Err(err) => {
-                    eprintln!("Warning: failed to create private embedded runtime cache: {}", err);
+                    eprintln!(
+                        "Warning: failed to create private embedded runtime cache: {}",
+                        err
+                    );
                     return None;
                 }
             };
@@ -1170,20 +1336,32 @@ fn extract_embedded_runtime() -> Option<ExtractedRuntime> {
 
     // Each concurrent compiler gets its own owner-only staging file, on the
     // same filesystem as the cache. Never expose a partially written archive.
-    let mut staging = match tempfile::Builder::new().prefix("nera-runtime-").tempfile_in(&cache.path) {
+    let mut staging = match tempfile::Builder::new()
+        .prefix("nera-runtime-")
+        .tempfile_in(&cache.path)
+    {
         Ok(file) => file,
         Err(err) => {
-            eprintln!("Warning: failed to create embedded runtime temporary file: {}", err);
+            eprintln!(
+                "Warning: failed to create embedded runtime temporary file: {}",
+                err
+            );
             return None;
         }
     };
     let mut decoder = GzDecoder::new(compressed);
     if let Err(err) = std::io::copy(&mut decoder, &mut staging) {
-        eprintln!("Warning: failed to extract embedded runtime library: {}", err);
+        eprintln!(
+            "Warning: failed to extract embedded runtime library: {}",
+            err
+        );
         return None;
     }
     let path = publish_embedded_runtime(staging, path)?;
-    Some(ExtractedRuntime { path, _cache: cache })
+    Some(ExtractedRuntime {
+        path,
+        _cache: cache,
+    })
 }
 
 fn publish_embedded_runtime(staging: tempfile::NamedTempFile, path: PathBuf) -> Option<PathBuf> {
@@ -1195,7 +1373,11 @@ fn publish_embedded_runtime(staging: tempfile::NamedTempFile, path: PathBuf) -> 
         {
             return Some(path);
         }
-        eprintln!("Warning: failed to publish embedded runtime to {}: {}", path.display(), err);
+        eprintln!(
+            "Warning: failed to publish embedded runtime to {}: {}",
+            path.display(),
+            err
+        );
         return None;
     }
 
@@ -1208,17 +1390,28 @@ fn publish_embedded_runtime(staging: tempfile::NamedTempFile, path: PathBuf) -> 
 /// kept source, which also covers dynamic `apply(Mod, ...)` with a literal
 /// atom. Names built at run time or hidden in an `-include`d header are not
 /// seen, so programs that load stdlib modules that way must name them.
-fn prune_unreachable_stdlib(user_sources: &[SourceInput], stdlib: Vec<SourceInput>) -> Vec<SourceInput> {
+fn prune_unreachable_stdlib(
+    user_sources: &[SourceInput],
+    stdlib: Vec<SourceInput>,
+) -> Vec<SourceInput> {
     fn words(text: &str) -> impl Iterator<Item = &str> {
-        text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| !w.is_empty())
+        text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|w| !w.is_empty())
     }
     let texts: Vec<Option<String>> = stdlib.iter().map(|m| m.read_source().ok()).collect();
-    let index: HashMap<String, usize> = stdlib.iter().enumerate().map(|(i, m)| (m.module_name(), i)).collect();
+    let index: HashMap<String, usize> = stdlib
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (m.module_name(), i))
+        .collect();
     // A module such as 'PKIX1Explicit-2009' only appears in source as a quoted
     // atom, which `words` splits at the hyphen.
     let quoted: Vec<(String, usize)> = index
         .iter()
-        .filter(|(name, _)| name.chars().any(|c| !(c.is_ascii_alphanumeric() || c == '_')))
+        .filter(|(name, _)| {
+            name.chars()
+                .any(|c| !(c.is_ascii_alphanumeric() || c == '_'))
+        })
         .map(|(name, &i)| (format!("'{name}'"), i))
         .collect();
     let mut keep = vec![false; stdlib.len()];
@@ -1252,7 +1445,11 @@ fn prune_unreachable_stdlib(user_sources: &[SourceInput], stdlib: Vec<SourceInpu
             None => return stdlib,
         }
     }
-    stdlib.into_iter().zip(keep).filter_map(|(m, k)| k.then_some(m)).collect()
+    stdlib
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(m, k)| k.then_some(m))
+        .collect()
 }
 
 /// Find the stdlib directory containing built-in Erlang modules (e.g. lists.erl).
@@ -1293,7 +1490,9 @@ type DiscoveredFiles = (Vec<PathBuf>, Vec<PathBuf>, app_registry::AppRegistry);
 /// registry for `-include_lib` resolution.
 ///
 /// Returns `(erl_files, include_paths, app_registry)`.
-pub(crate) fn discover_files(opts: &BuildOpts) -> Result<DiscoveredFiles, Box<dyn std::error::Error>> {
+pub(crate) fn discover_files(
+    opts: &BuildOpts,
+) -> Result<DiscoveredFiles, Box<dyn std::error::Error>> {
     discover_project_inputs(opts, true)
 }
 
@@ -1301,7 +1500,11 @@ pub(crate) fn discover_project_inputs(
     opts: &BuildOpts,
     collect_sources: bool,
 ) -> Result<DiscoveredFiles, Box<dyn std::error::Error>> {
-    let mut erl_files = if collect_sources { opts.files.clone() } else { Vec::new() };
+    let mut erl_files = if collect_sources {
+        opts.files.clone()
+    } else {
+        Vec::new()
+    };
     let mut include_paths: Vec<PathBuf> = opts.include_paths.clone();
 
     // --src dirs: recursively find .erl files and add them as include paths
@@ -1326,7 +1529,11 @@ pub(crate) fn discover_project_inputs(
         if collect_sources {
             let found = glob_erl_files(tests_dir)?;
             if opts.verbose {
-                eprintln!("tests {}: found {} .erl files", tests_dir.display(), found.len());
+                eprintln!(
+                    "tests {}: found {} .erl files",
+                    tests_dir.display(),
+                    found.len()
+                );
             }
             erl_files.extend(found);
         }
@@ -1376,7 +1583,9 @@ pub(crate) fn discover_project_inputs(
     erl_files.dedup();
 
     if collect_sources && erl_files.is_empty() {
-        return Err("no .erl source files found (use positional args, --src, or --deps-dir)".into());
+        return Err(
+            "no .erl source files found (use positional args, --src, or --deps-dir)".into(),
+        );
     }
 
     // Build the application registry for -include_lib resolution.
@@ -1388,11 +1597,8 @@ pub(crate) fn discover_project_inputs(
             None => eprintln!("OTP root: not found (include_lib for OTP apps will fail)"),
         }
     }
-    let registry = app_registry::AppRegistry::build(
-        otp_root.as_deref(),
-        &opts.deps_dirs,
-        &opts.src_dirs,
-    );
+    let registry =
+        app_registry::AppRegistry::build(otp_root.as_deref(), &opts.deps_dirs, &opts.src_dirs);
     if opts.verbose {
         eprintln!("Application registry: {} apps", registry.len());
     }
@@ -1404,10 +1610,18 @@ pub(crate) fn discover_project_inputs(
 fn make_summary(errors: usize, warnings: usize) -> String {
     let mut parts = Vec::new();
     if errors > 0 {
-        parts.push(format!("{} error{}", errors, if errors == 1 { "" } else { "s" }));
+        parts.push(format!(
+            "{} error{}",
+            errors,
+            if errors == 1 { "" } else { "s" }
+        ));
     }
     if warnings > 0 {
-        parts.push(format!("{} warning{}", warnings, if warnings == 1 { "" } else { "s" }));
+        parts.push(format!(
+            "{} warning{}",
+            warnings,
+            if warnings == 1 { "" } else { "s" }
+        ));
     }
     if parts.is_empty() {
         return String::new();
@@ -1441,7 +1655,9 @@ fn unresolved_call_diagnostic(call: &nera_ir::validate::UnresolvedCall) -> Diagn
             Diagnostic::error(format!("unresolved function `{target}`"))
                 .with_label(format!("module `{module}` is not available"))
         }
-        UnresolvedKind::NotDefined => Diagnostic::error(format!("function `{target}` is not defined")),
+        UnresolvedKind::NotDefined => {
+            Diagnostic::error(format!("function `{target}` is not defined"))
+        }
         UnresolvedKind::NotExported => {
             let label = if call.arity().is_some() {
                 format!("add `{function}` to -export([...]) in module `{module}`")
@@ -1454,8 +1670,8 @@ fn unresolved_call_diagnostic(call: &nera_ir::validate::UnresolvedCall) -> Diagn
 }
 
 fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
-    use string_interner::{DefaultStringInterner, Symbol};
     use nera_syntax::ast::AtomId;
+    use string_interner::{DefaultStringInterner, Symbol};
 
     let mut total_warnings: usize = 0;
 
@@ -1465,9 +1681,7 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
     let otp_release = app_registry.otp_release();
 
     // Convert to SourceInput
-    let mut sources: Vec<SourceInput> = erl_files.into_iter()
-        .map(SourceInput::File)
-        .collect();
+    let mut sources: Vec<SourceInput> = erl_files.into_iter().map(SourceInput::File).collect();
 
     // Track whether we're using embedded stdlib (for warning suppression)
     let mut using_embedded_stdlib = false;
@@ -1477,19 +1691,23 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
     // for cross-module direct linking from user modules.
     if !opts.no_stdlib {
         // Collect module names already provided by user to avoid conflicts
-        let user_modules: std::collections::HashSet<String> = sources.iter()
-            .map(|s| s.module_name())
-            .collect();
+        let user_modules: std::collections::HashSet<String> =
+            sources.iter().map(|s| s.module_name()).collect();
 
         if let Some(stdlib_dir) = find_stdlib_dir() {
             // Filesystem stdlib takes priority (allows overrides)
             let stdlib_files = glob_erl_files(&stdlib_dir).unwrap_or_default();
             if opts.verbose {
-                eprintln!("stdlib {}: found {} modules", stdlib_dir.display(), stdlib_files.len());
+                eprintln!(
+                    "stdlib {}: found {} modules",
+                    stdlib_dir.display(),
+                    stdlib_files.len()
+                );
             }
             let mut to_prepend = Vec::new();
             for sf in stdlib_files {
-                let mod_name = sf.file_stem()
+                let mod_name = sf
+                    .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_default();
                 if user_modules.contains(&mod_name) {
@@ -1556,20 +1774,26 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
     let mut map_atom_ranks = HashMap::new();
 
     let mut type_server_source = if sources.iter().any(|s| s.module_name() == "proper_types") {
-        sources.iter().position(|s| s.module_name() == proper_compat::TYPE_SERVER)
+        sources
+            .iter()
+            .position(|s| s.module_name() == proper_compat::TYPE_SERVER)
             .map(|index| sources[index].read_source().map(|source| (index, source)))
             .transpose()?
     } else {
         None
     };
-    let proper_native_types = type_server_source.as_ref()
+    let proper_native_types = type_server_source
+        .as_ref()
         .is_some_and(|(_, source)| proper_compat::supports_type_server(source));
 
     // Phase 1: Parse all input files with a SHARED interner so that
     // atom IDs are globally unique across all modules.
     let mut shared_interner = DefaultStringInterner::default();
     let mut parsed_modules = Vec::new();
-    let mut module_macro_data: Vec<(Vec<nera_syntax::preproc::MacroLocation>, std::collections::HashSet<String>)> = Vec::new();
+    let mut module_macro_data: Vec<(
+        Vec<nera_syntax::preproc::MacroLocation>,
+        std::collections::HashSet<String>,
+    )> = Vec::new();
 
     for (index, input) in sources.iter().enumerate() {
         if opts.verbose {
@@ -1625,26 +1849,29 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
         }
 
         // Parse (with pre-lexed, preprocessed tokens)
-        let mut parser = Parser::with_preprocessed(&combined_source, processed_tokens, shared_interner);
+        let mut parser =
+            Parser::with_preprocessed(&combined_source, processed_tokens, shared_interner);
         let parse_result = parser.parse_module();
         if parse_result.has_errors() {
             let n = emit_parse_errors_multi(&parse_result.errors, &multi_source_map);
             return Err(make_summary(n, total_warnings).into());
         }
         let mut module = parse_result.module;
-        let type_forms = if proper_native_types {
-            Some(parser.apply_proper_native_transforms(&mut module, &nera_ir::bif_table::is_auto_import))
-        } else {
-            parser.apply_parse_transforms(&mut module, &nera_ir::bif_table::is_auto_import);
-            None
-        };
-        let is_type_server = proper_native_types && parser.resolve(module.name) == Some(proper_compat::TYPE_SERVER);
+        let type_forms =
+            if proper_native_types {
+                Some(parser.apply_proper_native_transforms(
+                    &mut module,
+                    &nera_ir::bif_table::is_auto_import,
+                ))
+            } else {
+                parser.apply_parse_transforms(&mut module, &nera_ir::bif_table::is_auto_import);
+                None
+            };
+        let is_type_server =
+            proper_native_types && parser.resolve(module.name) == Some(proper_compat::TYPE_SERVER);
 
         if opts.verbose {
-            eprintln!(
-                "  Parsed module with {} functions",
-                module.functions.len()
-            );
+            eprintln!("  Parsed module with {} functions", module.functions.len());
         }
 
         map_atom_ranks.extend(parser.take_map_atom_ranks());
@@ -1654,7 +1881,12 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
             proper_compat::adapt_type_server(&mut module, &mut shared_interner)?;
         }
         module_info::add_module_info(&mut module, &mut shared_interner, type_forms)?;
-        parsed_modules.push((input.display_path(), input.is_embedded(), module, multi_source_map));
+        parsed_modules.push((
+            input.display_path(),
+            input.is_embedded(),
+            module,
+            multi_source_map,
+        ));
         module_macro_data.push((macro_locs, used_macros));
     }
 
@@ -1681,7 +1913,11 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
         next_id
     });
     let false_id = false_atom_id.unwrap_or_else(|| {
-        let id = if true_atom_id.is_none() { next_id + 1 } else { next_id };
+        let id = if true_atom_id.is_none() {
+            next_id + 1
+        } else {
+            next_id
+        };
         atom_table.insert(id, "false".to_string());
         id
     });
@@ -1726,7 +1962,9 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
         std::collections::HashSet::new()
     } else {
         cmw::collect_global_record_usage(
-            &parsed_modules, &atom_names, stdlib_dir_canonical.as_deref(),
+            &parsed_modules,
+            &atom_names,
+            stdlib_dir_canonical.as_deref(),
         )
     };
     let mut all_deferred: Vec<cmw::DeferredRecordWarning> = Vec::new();
@@ -1744,15 +1982,21 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
     };
     let mut all_deferred_macros: Vec<cmw::DeferredMacroWarning> = Vec::new();
 
-    for (mod_idx, (display_path, is_embedded, module, multi_sm)) in parsed_modules.iter().enumerate() {
+    for (mod_idx, (display_path, is_embedded, module, multi_sm)) in
+        parsed_modules.iter().enumerate()
+    {
         // Semantic errors share the AST diagnostics pass with warnings.
         // --no-warnings must suppress warnings only, never permit invalid code.
-        let is_stdlib = cmw::is_stdlib_module(
-            display_path, *is_embedded, stdlib_dir_canonical.as_deref(),
-        );
+        let is_stdlib =
+            cmw::is_stdlib_module(display_path, *is_embedded, stdlib_dir_canonical.as_deref());
         if !is_stdlib {
             let result = cmw::analyze_module_warnings(
-                module, &atom_names, display_path, multi_sm, mod_idx, None,
+                module,
+                &atom_names,
+                display_path,
+                multi_sm,
+                mod_idx,
+                None,
             );
             for diagnostic in &result.immediate {
                 if !opts.no_warnings || diagnostic.severity == nera_syntax::error::Severity::Error {
@@ -1769,9 +2013,8 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
                 all_deferred.extend(result.deferred);
                 // Unused macro analysis.
                 let (macro_locs, used_macros) = &module_macro_data[mod_idx];
-                let (macro_immediate, macro_deferred) = cmw::analyze_module_macro_warnings(
-                    macro_locs, used_macros, multi_sm, mod_idx,
-                );
+                let (macro_immediate, macro_deferred) =
+                    cmw::analyze_module_macro_warnings(macro_locs, used_macros, multi_sm, mod_idx);
                 for w in &macro_immediate {
                     w.emit_multi(multi_sm);
                     total_warnings += 1;
@@ -1783,15 +2026,22 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
         // Build a simple SourceMap from the combined source for IR lowering
         // (SetLine instructions only need line numbers, not per-file tracking).
         let combined_sm = multi_sm.to_source_map(display_path);
-        let (ir_module, updated_atoms) = IrBuilder::lower_module(module, AtomId(true_id), AtomId(false_id), AtomId(self_id), atom_names.clone(), Some(combined_sm))
-            .map_err(|e| {
-                let diag = match e.span() {
-                    Some(span) => Diagnostic::error_at(e.to_string(), span),
-                    None => Diagnostic::error(format!("{}: {}", display_path, e)),
-                };
-                diag.emit_multi(multi_sm);
-                make_summary(1, total_warnings)
-            })?;
+        let (ir_module, updated_atoms) = IrBuilder::lower_module(
+            module,
+            AtomId(true_id),
+            AtomId(false_id),
+            AtomId(self_id),
+            atom_names.clone(),
+            Some(combined_sm),
+        )
+        .map_err(|e| {
+            let diag = match e.span() {
+                Some(span) => Diagnostic::error_at(e.to_string(), span),
+                None => Diagnostic::error(format!("{}: {}", display_path, e)),
+            };
+            diag.emit_multi(multi_sm);
+            make_summary(1, total_warnings)
+        })?;
 
         // Merge any new atoms created during lowering (e.g. case_clause, if_clause)
         for (id, name) in &updated_atoms {
@@ -1800,10 +2050,7 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
         }
 
         if opts.verbose {
-            eprintln!(
-                "  Lowered to {} IR functions",
-                ir_module.functions.len()
-            );
+            eprintln!("  Lowered to {} IR functions", ir_module.functions.len());
         }
 
         ir_modules.push(ir_module);
@@ -1817,7 +2064,9 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
             total_warnings += 1;
         }
         // Emit deferred .hrl unused_macro warnings for macros not used in any module.
-        for deferred in cmw::resolve_deferred_macro_warnings(&all_deferred_macros, &globally_used_macros) {
+        for deferred in
+            cmw::resolve_deferred_macro_warnings(&all_deferred_macros, &globally_used_macros)
+        {
             let (_, _, _, multi_sm) = &parsed_modules[deferred.module_idx];
             deferred.warning.emit_multi(multi_sm);
             total_warnings += 1;
@@ -1855,7 +2104,10 @@ fn check(opts: &BuildOpts) -> Result<CheckResult, Box<dyn std::error::Error>> {
                     }
                 }
                 // Fallback: no source context available
-                eprintln!("error: {} (in module {})", diagnostic.message, u.caller_module);
+                eprintln!(
+                    "error: {} (in module {})",
+                    diagnostic.message, u.caller_module
+                );
             }
             return Err(make_summary(unresolved.len(), total_warnings).into());
         }
@@ -1923,10 +2175,20 @@ fn generate_module_objects(
             let k = next.fetch_add(1, Ordering::Relaxed);
             let Some(&idx) = order.get(k) else { break };
             if verbose {
-                eprintln!("Compiling module {} to {}...", ir_modules[idx].name.0, paths[idx].display());
+                eprintln!(
+                    "Compiling module {} to {}...",
+                    ir_modules[idx].name.0,
+                    paths[idx].display()
+                );
             }
             let result = compiler
-                .compile_to_file(&ir_modules[idx], &paths[idx], idx == total - 1, all_modules, entry_mod_fun)
+                .compile_to_file(
+                    &ir_modules[idx],
+                    &paths[idx],
+                    idx == total - 1,
+                    all_modules,
+                    entry_mod_fun,
+                )
                 .map_err(|e| e.to_string());
             done.push((idx, result));
         }
@@ -1952,7 +2214,13 @@ fn generate_module_objects(
 }
 
 fn compile(opts: &BuildOpts) -> Result<(), Box<dyn std::error::Error>> {
-    let CheckResult { ir_modules, atom_table, map_atom_ranks, warning_count, .. } = check(opts)?;
+    let CheckResult {
+        ir_modules,
+        atom_table,
+        map_atom_ranks,
+        warning_count,
+        ..
+    } = check(opts)?;
 
     // Emit IR if requested
     if opts.emit_ir {
@@ -1994,10 +2262,7 @@ fn compile(opts: &BuildOpts) -> Result<(), Box<dyn std::error::Error>> {
     // Generate metadata object with compiler version and compilation date
     let meta_path = PathBuf::from("__nera_metadata.o");
     let compile_date = compile_date(std::env::var_os("SOURCE_DATE_EPOCH").as_deref())?;
-    let meta_bytes = compiler.generate_metadata_object(
-        env!("CARGO_PKG_VERSION"),
-        &compile_date,
-    )?;
+    let meta_bytes = compiler.generate_metadata_object(env!("CARGO_PKG_VERSION"), &compile_date)?;
     std::fs::write(&meta_path, meta_bytes)?;
     object_files.push(meta_path);
 
@@ -2030,15 +2295,21 @@ fn compile(opts: &BuildOpts) -> Result<(), Box<dyn std::error::Error>> {
             "runtime library not found for target '{}'.\n\
              Build it with: cargo build -p nera-runtime --target {} --release",
             target_triple, target_triple
-        ).into());
+        )
+        .into());
     } else if let Some(embedded) = extract_embedded_runtime() {
         embedded_runtime = embedded;
         if opts.verbose {
-            eprintln!("Using embedded runtime library: {}", embedded_runtime.path.display());
+            eprintln!(
+                "Using embedded runtime library: {}",
+                embedded_runtime.path.display()
+            );
         }
         linker.set_runtime_lib(embedded_runtime.path.clone());
     } else {
-        eprintln!("Warning: runtime library not found. Build with 'cargo build -p nera-runtime' first.");
+        eprintln!(
+            "Warning: runtime library not found. Build with 'cargo build -p nera-runtime' first."
+        );
     }
 
     linker.link()?;
@@ -2068,14 +2339,20 @@ mod tests {
     #[test]
     fn prune_keeps_modules_reachable_by_name_only() {
         use super::{prune_unreachable_stdlib, SourceInput};
-        let emb = |name: &str, source: &'static str| SourceInput::Embedded { name: name.to_string(), source };
+        let emb = |name: &str, source: &'static str| SourceInput::Embedded {
+            name: name.to_string(),
+            source,
+        };
         let user = [emb("app", "-module(app).\nrun() -> a:f().")];
         let stdlib = vec![
             emb("a", "-module(a).\nf() -> b:g()."),
             emb("b", "-module(b).\ng() -> ok."),
             emb("c", "-module(c).\nh() -> ok."),
         ];
-        let kept: Vec<String> = prune_unreachable_stdlib(&user, stdlib).iter().map(|m| m.module_name()).collect();
+        let kept: Vec<String> = prune_unreachable_stdlib(&user, stdlib)
+            .iter()
+            .map(|m| m.module_name())
+            .collect();
         assert_eq!(kept, vec!["a".to_string(), "b".to_string()]);
     }
 
@@ -2083,14 +2360,20 @@ mod tests {
     #[test]
     fn prune_follows_hyphenated_module_names_written_as_quoted_atoms() {
         use super::{prune_unreachable_stdlib, SourceInput};
-        let emb = |name: &str, source: &'static str| SourceInput::Embedded { name: name.to_string(), source };
+        let emb = |name: &str, source: &'static str| SourceInput::Embedded {
+            name: name.to_string(),
+            source,
+        };
         let user = [emb("app", "-module(app).\nrun() -> 'PKCS-1':decode(a, b).")];
         let stdlib = vec![
             emb("PKCS-1", "-module('PKCS-1').\nf() -> 'PKCS-3':g()."),
             emb("PKCS-3", "-module('PKCS-3').\ng() -> ok."),
             emb("PKCS-10", "-module('PKCS-10').\nh() -> ok."),
         ];
-        let kept: Vec<String> = prune_unreachable_stdlib(&user, stdlib).iter().map(|m| m.module_name()).collect();
+        let kept: Vec<String> = prune_unreachable_stdlib(&user, stdlib)
+            .iter()
+            .map(|m| m.module_name())
+            .collect();
         assert_eq!(kept, vec!["PKCS-1".to_string(), "PKCS-3".to_string()]);
     }
 
@@ -2118,7 +2401,11 @@ mod tests {
         for is_directory in [false, true] {
             let staging = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
             fs::remove_file(staging.path()).unwrap();
-            let path = dir.path().join(if is_directory { "directory.a" } else { "missing.a" });
+            let path = dir.path().join(if is_directory {
+                "directory.a"
+            } else {
+                "missing.a"
+            });
             if is_directory {
                 fs::create_dir(&path).unwrap();
             }
@@ -2155,21 +2442,23 @@ mod tests {
 
     #[test]
     fn test_config_rejects_unknown_framework() {
-        assert!(toml::from_str::<NeraToml>(r#"[project]
+        assert!(toml::from_str::<NeraToml>(
+            r#"[project]
 name = "demo"
 [test]
 framework = "typo"
 modules = ["demo_tests"]
-"#).is_err());
+"#
+        )
+        .is_err());
     }
 
     #[test]
     fn deferred_calls_require_explicit_project_option() {
         let strict: NeraToml = toml::from_str("[project]\nname = \"test\"\n").unwrap();
         assert!(!strict.project.defer_undefined);
-        let deferred: NeraToml = toml::from_str(
-            "[project]\nname = \"test\"\ndefer_undefined = true\n"
-        ).unwrap();
+        let deferred: NeraToml =
+            toml::from_str("[project]\nname = \"test\"\ndefer_undefined = true\n").unwrap();
         assert!(deferred.project.defer_undefined);
     }
 
@@ -2216,10 +2505,22 @@ include = ["inc", "extra/headers"]
         fs::write(root.join("src/foo.erl"), "-module(foo).").unwrap();
 
         let opts = BuildOpts::resolve(
-            vec![], vec![], vec![], vec![],
-            None, None, false, false, true, false,
-            None, None, false, Some(&root),
-        ).unwrap();
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            None,
+            None,
+            false,
+            false,
+            true,
+            false,
+            None,
+            None,
+            false,
+            Some(&root),
+        )
+        .unwrap();
 
         assert!(opts.include_paths.contains(&root.join("inc")));
         assert!(opts.include_paths.contains(&root.join("extra/headers")));
@@ -2238,10 +2539,22 @@ src = ["src"]
         fs::write(root.join("src/bar.erl"), "-module(bar).").unwrap();
 
         let opts = BuildOpts::resolve(
-            vec![], vec![], vec![], vec![],
-            None, None, false, false, true, false,
-            None, None, false, Some(&root),
-        ).unwrap();
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            None,
+            None,
+            false,
+            false,
+            true,
+            false,
+            None,
+            None,
+            false,
+            Some(&root),
+        )
+        .unwrap();
 
         assert!(opts.include_paths.contains(&root.join("include")));
     }
@@ -2263,17 +2576,31 @@ include = ["inc"]
         fs::create_dir_all(&cli_inc).unwrap();
 
         let opts = BuildOpts::resolve(
-            vec![], vec![], vec![cli_inc.clone()], vec![],
-            None, None, false, false, true, false,
-            None, None, false, Some(&root),
-        ).unwrap();
+            vec![],
+            vec![],
+            vec![cli_inc.clone()],
+            vec![],
+            None,
+            None,
+            false,
+            false,
+            true,
+            false,
+            None,
+            None,
+            false,
+            Some(&root),
+        )
+        .unwrap();
 
         // CLI include should be present, toml include should NOT
         assert!(opts.include_paths.contains(&cli_inc));
         assert!(!opts.include_paths.contains(&root.join("inc")));
         // src/ should always be present regardless of CLI override
-        assert!(opts.include_paths.contains(&root.join("src")),
-            "src/ should always be in include_paths even when CLI overrides include");
+        assert!(
+            opts.include_paths.contains(&root.join("src")),
+            "src/ should always be in include_paths even when CLI overrides include"
+        );
     }
 
     #[test]
@@ -2290,16 +2617,32 @@ include = ["inc"]
         fs::write(root.join("src/foo.erl"), "-module(foo).").unwrap();
 
         let opts = BuildOpts::resolve(
-            vec![], vec![], vec![], vec![],
-            None, None, false, false, true, false,
-            None, None, false, Some(&root),
-        ).unwrap();
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            None,
+            None,
+            false,
+            false,
+            true,
+            false,
+            None,
+            None,
+            false,
+            Some(&root),
+        )
+        .unwrap();
 
         // Both the explicit toml include AND src/ should be present
-        assert!(opts.include_paths.contains(&root.join("inc")),
-            "toml-specified include dir should be present");
-        assert!(opts.include_paths.contains(&root.join("src")),
-            "src/ should always be in include_paths even when toml overrides include");
+        assert!(
+            opts.include_paths.contains(&root.join("inc")),
+            "toml-specified include dir should be present"
+        );
+        assert!(
+            opts.include_paths.contains(&root.join("src")),
+            "src/ should always be in include_paths even when toml overrides include"
+        );
     }
 
     #[test]
@@ -2313,15 +2656,30 @@ include = ["inc"]
         let original_cwd = std::env::current_dir().unwrap();
         std::env::set_current_dir(&root).unwrap();
         let opts = BuildOpts::resolve(
-            vec![], vec![], vec![], vec![],
-            None, None, false, false, true, false,
-            None, None, false, Some(&root),
-        ).unwrap();
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            None,
+            None,
+            false,
+            false,
+            true,
+            false,
+            None,
+            None,
+            false,
+            Some(&root),
+        )
+        .unwrap();
         std::env::set_current_dir(&original_cwd).unwrap();
 
         // src/ should be in include_paths (added from src_dirs)
-        assert!(opts.include_paths.iter().any(|p| p.ends_with("src")),
-            "src/ should be in include_paths by convention, got: {:?}", opts.include_paths);
+        assert!(
+            opts.include_paths.iter().any(|p| p.ends_with("src")),
+            "src/ should be in include_paths by convention, got: {:?}",
+            opts.include_paths
+        );
     }
 
     // ── File type detection tests ──────────────────────────────────
@@ -2370,7 +2728,8 @@ include = ["inc"]
 
         let mut files = Vec::new();
         collect_erl_files(&src, &mut files);
-        let names: Vec<String> = files.iter()
+        let names: Vec<String> = files
+            .iter()
             .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
             .collect();
         assert!(names.contains(&"mymod.erl".to_string()));
@@ -2386,11 +2745,30 @@ include = ["inc"]
     fn check_uses_selected_otp_release() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        setup_project(root, Some("[project]\nname = \"otp_probe\"\nsrc = [\"src\"]\n[otp]\nroot = \"otp\"\n"), &["src", "otp/lib", "otp/releases"]);
+        setup_project(
+            root,
+            Some("[project]\nname = \"otp_probe\"\nsrc = [\"src\"]\n[otp]\nroot = \"otp\"\n"),
+            &["src", "otp/lib", "otp/releases"],
+        );
         fs::write(root.join("otp/releases/start_erl.data"), "15.0 27\n").unwrap();
         fs::write(root.join("src/otp_probe.erl"), "-module(otp_probe). -export([test/0]). -if(?OTP_RELEASE =:= 27). test() -> ok. -else. test() -> ?WRONG_OTP. -endif.").unwrap();
-        let opts = BuildOpts::resolve(vec![], vec![], vec![], vec![], None, None,
-            false, false, true, true, None, None, false, Some(root)).unwrap();
+        let opts = BuildOpts::resolve(
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            None,
+            None,
+            false,
+            false,
+            true,
+            true,
+            None,
+            None,
+            false,
+            Some(root),
+        )
+        .unwrap();
         assert!(check(&opts).is_ok());
     }
 
@@ -2404,23 +2782,48 @@ include = ["inc"]
         fs::write(root.join("tests/test_two.erl"), "-module(test_two).").unwrap();
 
         let opts = BuildOpts::resolve(
-            vec![], vec![root.join("src")], vec![], vec![],
-            None, None, false, false, true, false,
-            None, None, false, Some(&root),
-        ).unwrap();
+            vec![],
+            vec![root.join("src")],
+            vec![],
+            vec![],
+            None,
+            None,
+            false,
+            false,
+            true,
+            false,
+            None,
+            None,
+            false,
+            Some(&root),
+        )
+        .unwrap();
         let (erl_files, include_paths, _) = discover_files(&opts).unwrap();
 
-        let names: Vec<String> = erl_files.iter()
+        let names: Vec<String> = erl_files
+            .iter()
             .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
             .collect();
-        assert!(names.contains(&"test_one.erl".to_string()),
-            "should discover test files, got: {:?}", names);
-        assert!(names.contains(&"test_two.erl".to_string()),
-            "should discover test files, got: {:?}", names);
-        assert!(names.contains(&"main.erl".to_string()),
-            "should still have src files, got: {:?}", names);
-        assert!(include_paths.contains(&root.join("tests")),
-            "tests/ should be in include_paths, got: {:?}", include_paths);
+        assert!(
+            names.contains(&"test_one.erl".to_string()),
+            "should discover test files, got: {:?}",
+            names
+        );
+        assert!(
+            names.contains(&"test_two.erl".to_string()),
+            "should discover test files, got: {:?}",
+            names
+        );
+        assert!(
+            names.contains(&"main.erl".to_string()),
+            "should still have src files, got: {:?}",
+            names
+        );
+        assert!(
+            include_paths.contains(&root.join("tests")),
+            "tests/ should be in include_paths, got: {:?}",
+            include_paths
+        );
     }
 
     #[test]
@@ -2439,21 +2842,43 @@ include = ["include"]
         fs::write(root.join("include/app.hrl"), "-define(VER, 1).").unwrap();
 
         let opts = BuildOpts::resolve(
-            vec![], vec![], vec![], vec![],
-            None, None, false, false, true, false,
-            None, None, false, Some(&root),
-        ).unwrap();
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            None,
+            None,
+            false,
+            false,
+            true,
+            false,
+            None,
+            None,
+            false,
+            Some(&root),
+        )
+        .unwrap();
         let (erl_files, include_paths, _) = discover_files(&opts).unwrap();
 
-        let names: Vec<String> = erl_files.iter()
+        let names: Vec<String> = erl_files
+            .iter()
             .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
             .collect();
-        assert!(names.contains(&"app_test.erl".to_string()),
-            "should discover test files when nera.toml is present, got: {:?}", names);
-        assert!(include_paths.contains(&root.join("include")),
-            "toml include/ should be in include_paths, got: {:?}", include_paths);
-        assert!(include_paths.contains(&root.join("tests")),
-            "tests/ should be in include_paths, got: {:?}", include_paths);
+        assert!(
+            names.contains(&"app_test.erl".to_string()),
+            "should discover test files when nera.toml is present, got: {:?}",
+            names
+        );
+        assert!(
+            include_paths.contains(&root.join("include")),
+            "toml include/ should be in include_paths, got: {:?}",
+            include_paths
+        );
+        assert!(
+            include_paths.contains(&root.join("tests")),
+            "tests/ should be in include_paths, got: {:?}",
+            include_paths
+        );
     }
 
     #[test]
@@ -2464,14 +2889,29 @@ include = ["include"]
         fs::write(root.join("src/main.erl"), "-module(main).").unwrap();
 
         let opts = BuildOpts::resolve(
-            vec![], vec![root.join("src")], vec![], vec![],
-            None, None, false, false, true, false,
-            None, None, false, Some(&root),
-        ).unwrap();
+            vec![],
+            vec![root.join("src")],
+            vec![],
+            vec![],
+            None,
+            None,
+            false,
+            false,
+            true,
+            false,
+            None,
+            None,
+            false,
+            Some(&root),
+        )
+        .unwrap();
         let (erl_files, include_paths, _) = discover_files(&opts).unwrap();
 
         assert_eq!(erl_files.len(), 1);
-        assert!(!include_paths.iter().any(|p| p.ends_with("tests")),
-            "no tests/ dir means none in include_paths, got: {:?}", include_paths);
+        assert!(
+            !include_paths.iter().any(|p| p.ends_with("tests")),
+            "no tests/ dir means none in include_paths, got: {:?}",
+            include_paths
+        );
     }
 }

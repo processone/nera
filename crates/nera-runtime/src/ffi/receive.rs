@@ -2,10 +2,9 @@
 
 #![allow(unused_unsafe)]
 
-use std::cell::RefCell;
 use crate::process::{CompactFrame, ProcessContext, STATUS_RECEIVE_WAIT};
 use crate::term::{ErlTerm, NO_MESSAGE_VALUE};
-
+use std::cell::RefCell;
 
 // Thread-local storage for the resume continuation stack set by compiled code
 // before returning from a receive-wait. This avoids deadlocks: the worker
@@ -99,7 +98,8 @@ pub unsafe extern "C" fn nera_rt_receive_wait(ctx: *mut ProcessContext) -> u64 {
         // The compiled frames unwind on suspension, moving the cursor but
         // leaving the frames in the process's stack until its next slice.
         ctx.receive_stack_depth = (ctx.stack_cursor as usize)
-            .saturating_sub(ctx.stack_base as usize) / std::mem::size_of::<CompactFrame>();
+            .saturating_sub(ctx.stack_base as usize)
+            / std::mem::size_of::<CompactFrame>();
         ctx.status = STATUS_RECEIVE_WAIT;
     }
     ErlTerm::nil().0
@@ -140,14 +140,19 @@ impl ReceiveTimeout {
 /// ctx must be null or a live, exclusively accessed ProcessContext. This call
 /// must not race execution or GC.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_receive_set_timeout(ctx: *mut ProcessContext, timeout_term: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_receive_set_timeout(
+    ctx: *mut ProcessContext,
+    timeout_term: u64,
+) -> u64 {
     let Some(ctx) = (unsafe { ctx.as_mut() }) else {
         return ErlTerm::nil().0;
     };
     let timeout = ReceiveTimeout::from_term(ErlTerm(timeout_term));
     ctx.receive_timeout_invalid = timeout.is_none();
     ctx.receive_timeout_deadline = match timeout {
-        Some(after @ ReceiveTimeout::After(_)) => after.deadline_at(crate::timer::current_time_ms()),
+        Some(after @ ReceiveTimeout::After(_)) => {
+            after.deadline_at(crate::timer::current_time_ms())
+        }
         Some(ReceiveTimeout::Infinite) | None => 0,
     };
     ErlTerm::nil().0
@@ -164,12 +169,15 @@ pub unsafe extern "C" fn nera_rt_receive_set_timeout(ctx: *mut ProcessContext, t
 /// raise_error's trace invariants. This call must not race execution or GC.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_receive_check_timeout(ctx: *mut ProcessContext) -> u64 {
-    use crate::atom_table::{ATOM_TRUE, ATOM_FALSE};
+    use crate::atom_table::{ATOM_FALSE, ATOM_TRUE};
     if ctx.is_null() {
         return ErlTerm::atom(ATOM_FALSE).0;
     }
     if unsafe { std::mem::take(&mut (*ctx).receive_timeout_invalid) } {
-        return super::helpers::raise_error(ctx, ErlTerm::atom(crate::atom_table::ATOM_TIMEOUT_VALUE).0);
+        return super::helpers::raise_error(
+            ctx,
+            ErlTerm::atom(crate::atom_table::ATOM_TIMEOUT_VALUE).0,
+        );
     }
     let deadline = unsafe { (*ctx).receive_timeout_deadline };
     if deadline == 0 {
@@ -177,7 +185,9 @@ pub unsafe extern "C" fn nera_rt_receive_check_timeout(ctx: *mut ProcessContext)
     }
     let now = crate::timer::current_time_ms();
     if now >= deadline {
-        unsafe { (*ctx).receive_timeout_deadline = 0; }
+        unsafe {
+            (*ctx).receive_timeout_deadline = 0;
+        }
         ErlTerm::atom(ATOM_TRUE).0
     } else {
         ErlTerm::atom(ATOM_FALSE).0
@@ -208,10 +218,7 @@ pub unsafe extern "C" fn nera_rt_save_resume_vars(
 /// were stored in the continuation and made available via a thread-local
 /// by `run_slice()` before calling the resume function.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_load_resume_var(
-    _ctx: *mut ProcessContext,
-    index: u32,
-) -> u64 {
+pub unsafe extern "C" fn nera_rt_load_resume_var(_ctx: *mut ProcessContext, index: u32) -> u64 {
     crate::process::RESUME_SAVED_VARS.with(|cell| {
         let vars = cell.borrow();
         if (index as usize) < vars.len() {
@@ -248,9 +255,7 @@ pub unsafe extern "C" fn nera_rt_set_resume(
         .collect();
 
     // Pick up any saved variables that were set before this call
-    let saved_vars = PENDING_SAVED_VARS.with(|cell| {
-        std::mem::take(&mut *cell.borrow_mut())
-    });
+    let saved_vars = PENDING_SAVED_VARS.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
 
     RESUME_CONTINUATIONS.with(|cell| {
         cell.borrow_mut().push(crate::process::Continuation {
@@ -262,7 +267,6 @@ pub unsafe extern "C" fn nera_rt_set_resume(
     });
 }
 
-
 #[cfg(test)]
 mod timeout_tests {
     use super::*;
@@ -270,9 +274,15 @@ mod timeout_tests {
     #[test]
     fn timeout_domain_and_deadline_sentinel() {
         use crate::atom_table::{ATOM_INFINITY, ATOM_TIMEOUT_VALUE};
-        assert_eq!(ReceiveTimeout::from_term(ErlTerm::atom(ATOM_INFINITY)), Some(ReceiveTimeout::Infinite));
+        assert_eq!(
+            ReceiveTimeout::from_term(ErlTerm::atom(ATOM_INFINITY)),
+            Some(ReceiveTimeout::Infinite)
+        );
         for ms in [0, 1, u32::MAX] {
-            assert_eq!(ReceiveTimeout::from_term(ErlTerm::small_int(i64::from(ms))), Some(ReceiveTimeout::After(ms)));
+            assert_eq!(
+                ReceiveTimeout::from_term(ErlTerm::small_int(i64::from(ms))),
+                Some(ReceiveTimeout::After(ms))
+            );
         }
         for ms in [-1, i64::from(u32::MAX) + 1, crate::term::SMALL_INT_MAX] {
             assert_eq!(ReceiveTimeout::from_term(ErlTerm::small_int(ms)), None);
@@ -281,16 +291,23 @@ mod timeout_tests {
         assert_eq!(ReceiveTimeout::Infinite.deadline_at(100), 0);
         assert_eq!(ReceiveTimeout::After(0).deadline_at(0), 1);
         assert_eq!(ReceiveTimeout::After(50).deadline_at(100), 150);
-        assert_eq!(ReceiveTimeout::After(u32::MAX).deadline_at(u64::MAX), u64::MAX);
+        assert_eq!(
+            ReceiveTimeout::After(u32::MAX).deadline_at(u64::MAX),
+            u64::MAX
+        );
 
         // An invalid value raises nothing when the receive starts, only from
         // the timeout check that runs once the scan finds no match.
         let mut ctx = ProcessContext::new(crate::process::ProcessId::new(0));
         // SAFETY: ctx is exclusively owned; default trace pointers are null.
-        unsafe { nera_rt_receive_set_timeout(&mut ctx, ErlTerm::small_int(-1).0); }
+        unsafe {
+            nera_rt_receive_set_timeout(&mut ctx, ErlTerm::small_int(-1).0);
+        }
         assert_eq!(ctx.status, crate::process::STATUS_OK);
         // SAFETY: as above.
-        unsafe { nera_rt_receive_check_timeout(&mut ctx); }
+        unsafe {
+            nera_rt_receive_check_timeout(&mut ctx);
+        }
         assert_eq!(ctx.status, crate::process::STATUS_EXCEPTION);
         assert_eq!(ctx.result, ErlTerm::atom(ATOM_TIMEOUT_VALUE).0);
     }

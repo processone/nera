@@ -45,7 +45,10 @@ pub(crate) fn find_include_at_offset(source: &str, offset: usize) -> Option<Stri
         return None;
     }
     let line_start = source[..offset].rfind('\n').map(|i| i + 1).unwrap_or(0);
-    let line_end = source[offset..].find('\n').map(|i| offset + i).unwrap_or(source.len());
+    let line_end = source[offset..]
+        .find('\n')
+        .map(|i| offset + i)
+        .unwrap_or(source.len());
     let line = source[line_start..line_end].trim();
 
     // Match -include("path") or -include_lib("path")
@@ -76,7 +79,9 @@ pub(crate) fn find_export_entry_at_offset(source: &str, offset: usize) -> Option
     let before_text = &source[search_start..offset];
 
     // Find the last `-export` or `-export_type` before the cursor
-    let export_pos = before_text.rfind("-export(").or_else(|| before_text.rfind("-export ("));
+    let export_pos = before_text
+        .rfind("-export(")
+        .or_else(|| before_text.rfind("-export ("));
     export_pos?;
 
     // Verify we haven't passed the closing `]).` — i.e., we're still inside the export list
@@ -93,13 +98,19 @@ pub(crate) fn find_export_entry_at_offset(source: &str, offset: usize) -> Option
     // Find the start of the full name/arity token (scan backwards over
     // alphanumeric, `_`, `/`, and digits).
     let mut start = offset;
-    while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_' || bytes[start - 1] == b'/') {
+    while start > 0
+        && (bytes[start - 1].is_ascii_alphanumeric()
+            || bytes[start - 1] == b'_'
+            || bytes[start - 1] == b'/')
+    {
         start -= 1;
     }
 
     // Find the end of the token (scan forward)
     let mut end = offset;
-    while end < source.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || bytes[end] == b'/') {
+    while end < source.len()
+        && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || bytes[end] == b'/')
+    {
         end += 1;
     }
 
@@ -131,7 +142,9 @@ pub(crate) fn find_macro_at_offset(source: &str, offset: usize) -> Option<String
     // Scan backwards from offset to find it (the cursor could be on `?` or anywhere in the name).
     let mut q_pos = offset;
     // First, if we're in the middle of an identifier, scan back to find `?`
-    while q_pos > 0 && bytes[q_pos - 1].is_ascii_alphanumeric() || (q_pos > 0 && bytes[q_pos - 1] == b'_') {
+    while q_pos > 0 && bytes[q_pos - 1].is_ascii_alphanumeric()
+        || (q_pos > 0 && bytes[q_pos - 1] == b'_')
+    {
         q_pos -= 1;
     }
     if q_pos > 0 && bytes[q_pos - 1] == b'?' {
@@ -158,7 +171,9 @@ pub(crate) fn find_macro_at_offset(source: &str, offset: usize) -> Option<String
         return None;
     }
     let mut name_end = name_start + 1;
-    while name_end < source.len() && (bytes[name_end].is_ascii_alphanumeric() || bytes[name_end] == b'_') {
+    while name_end < source.len()
+        && (bytes[name_end].is_ascii_alphanumeric() || bytes[name_end] == b'_')
+    {
         name_end += 1;
     }
 
@@ -199,39 +214,61 @@ pub(crate) fn extract_funref_remote_names(text: &str) -> Option<(String, String)
 }
 
 /// Collect all variable bindings from a pattern, returning (name, span) pairs.
-pub(crate) fn collect_pattern_bindings(pat: &ast::Pattern, source: &str, bindings: &mut Vec<(String, Span)>) {
+pub(crate) fn collect_pattern_bindings(
+    pat: &ast::Pattern,
+    source: &str,
+    bindings: &mut Vec<(String, Span)>,
+) {
     match pat {
         ast::Pattern::Variable(_, span) => {
             bindings.push((span_text(source, *span).to_string(), *span));
         }
         ast::Pattern::Tuple(pats, _) => {
-            for p in pats { collect_pattern_bindings(p, source, bindings); }
+            for p in pats {
+                collect_pattern_bindings(p, source, bindings);
+            }
         }
-        ast::Pattern::Cons(h, t, _) | ast::Pattern::Match(h, t, _) | ast::Pattern::Concat(h, t, _) => {
+        ast::Pattern::Cons(h, t, _)
+        | ast::Pattern::Match(h, t, _)
+        | ast::Pattern::Concat(h, t, _) => {
             collect_pattern_bindings(h, source, bindings);
             collect_pattern_bindings(t, source, bindings);
         }
         ast::Pattern::Binary(segments, _) => {
-            for seg in segments { collect_pattern_bindings(&seg.value, source, bindings); }
+            for seg in segments {
+                collect_pattern_bindings(&seg.value, source, bindings);
+            }
         }
         ast::Pattern::Map(fields, _) => {
-            for field in fields { collect_pattern_bindings(&field.value, source, bindings); }
+            for field in fields {
+                collect_pattern_bindings(&field.value, source, bindings);
+            }
         }
         ast::Pattern::Record { fields, .. } => {
-            for field in fields { collect_pattern_bindings(&field.pattern, source, bindings); }
+            for field in fields {
+                collect_pattern_bindings(&field.pattern, source, bindings);
+            }
         }
         _ => {}
     }
 }
 
 /// Collect variable bindings from patterns in body expressions (match, case, etc.).
-pub(crate) fn collect_body_bindings(body: &[ast::Expr], source: &str, bindings: &mut Vec<(String, Span)>) {
+pub(crate) fn collect_body_bindings(
+    body: &[ast::Expr],
+    source: &str,
+    bindings: &mut Vec<(String, Span)>,
+) {
     for expr in body {
         collect_expr_bindings(expr, source, bindings);
     }
 }
 
-pub(crate) fn collect_expr_bindings(expr: &ast::Expr, source: &str, bindings: &mut Vec<(String, Span)>) {
+pub(crate) fn collect_expr_bindings(
+    expr: &ast::Expr,
+    source: &str,
+    bindings: &mut Vec<(String, Span)>,
+) {
     match expr {
         ast::Expr::Match(pat, e, _) => {
             collect_pattern_bindings(pat, source, bindings);
@@ -241,51 +278,84 @@ pub(crate) fn collect_expr_bindings(expr: &ast::Expr, source: &str, bindings: &m
             collect_expr_bindings(scrutinee, source, bindings);
             for clause in clauses {
                 collect_pattern_bindings(&clause.pattern, source, bindings);
-                for e in &clause.body { collect_expr_bindings(e, source, bindings); }
+                for e in &clause.body {
+                    collect_expr_bindings(e, source, bindings);
+                }
             }
         }
         ast::Expr::Receive(clauses, after, _) => {
             for clause in clauses {
                 collect_pattern_bindings(&clause.pattern, source, bindings);
-                for e in &clause.body { collect_expr_bindings(e, source, bindings); }
+                for e in &clause.body {
+                    collect_expr_bindings(e, source, bindings);
+                }
             }
             if let Some(after_clause) = after {
-                for e in &after_clause.body { collect_expr_bindings(e, source, bindings); }
+                for e in &after_clause.body {
+                    collect_expr_bindings(e, source, bindings);
+                }
             }
         }
         ast::Expr::Fun(_, clauses, _) => {
             for clause in clauses {
-                for pat in &clause.patterns { collect_pattern_bindings(pat, source, bindings); }
-                for e in &clause.body { collect_expr_bindings(e, source, bindings); }
+                for pat in &clause.patterns {
+                    collect_pattern_bindings(pat, source, bindings);
+                }
+                for e in &clause.body {
+                    collect_expr_bindings(e, source, bindings);
+                }
             }
         }
         ast::Expr::Block(exprs, _) => {
-            for e in exprs { collect_expr_bindings(e, source, bindings); }
+            for e in exprs {
+                collect_expr_bindings(e, source, bindings);
+            }
         }
-        ast::Expr::Try { body, of_clauses, catch_clauses, after_body, .. } => {
-            for e in body { collect_expr_bindings(e, source, bindings); }
+        ast::Expr::Try {
+            body,
+            of_clauses,
+            catch_clauses,
+            after_body,
+            ..
+        } => {
+            for e in body {
+                collect_expr_bindings(e, source, bindings);
+            }
             for clause in of_clauses {
                 collect_pattern_bindings(&clause.pattern, source, bindings);
-                for e in &clause.body { collect_expr_bindings(e, source, bindings); }
+                for e in &clause.body {
+                    collect_expr_bindings(e, source, bindings);
+                }
             }
             for clause in catch_clauses {
                 collect_pattern_bindings(&clause.pattern, source, bindings);
-                if let Some(st) = &clause.stacktrace { collect_pattern_bindings(st, source, bindings); }
-                for e in &clause.body { collect_expr_bindings(e, source, bindings); }
+                if let Some(st) = &clause.stacktrace {
+                    collect_pattern_bindings(st, source, bindings);
+                }
+                for e in &clause.body {
+                    collect_expr_bindings(e, source, bindings);
+                }
             }
-            if let Some(ab) = after_body { for e in ab { collect_expr_bindings(e, source, bindings); } }
+            if let Some(ab) = after_body {
+                for e in ab {
+                    collect_expr_bindings(e, source, bindings);
+                }
+            }
         }
         ast::Expr::ListComp(_, quals, _) | ast::Expr::BinComp(_, quals, _) => {
             for qual in quals {
                 match qual {
-                    ast::LcQualifier::Generator(pat, _, _) | ast::LcQualifier::BinGenerator(pat, _, _) => {
+                    ast::LcQualifier::Generator(pat, _, _)
+                    | ast::LcQualifier::BinGenerator(pat, _, _) => {
                         collect_pattern_bindings(pat, source, bindings);
                     }
                     _ => {}
                 }
             }
         }
-        ast::Expr::Maybe { body, else_clauses, .. } => {
+        ast::Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             for item in body {
                 match item {
                     ast::MaybeExpr::Expr(e) => collect_expr_bindings(e, source, bindings),
@@ -296,7 +366,9 @@ pub(crate) fn collect_expr_bindings(expr: &ast::Expr, source: &str, bindings: &m
             }
             for clause in else_clauses {
                 collect_pattern_bindings(&clause.pattern, source, bindings);
-                for e in &clause.body { collect_expr_bindings(e, source, bindings); }
+                for e in &clause.body {
+                    collect_expr_bindings(e, source, bindings);
+                }
             }
         }
         _ => {}
@@ -339,7 +411,9 @@ pub(crate) fn extract_function_name_arity(message: &str) -> Option<(&str, u32)> 
     let slash = token.find('/')?;
     let name = &token[..slash];
     let arity: u32 = token[slash + 1..].parse().ok()?;
-    if name.is_empty() { return None; }
+    if name.is_empty() {
+        return None;
+    }
     Some((name, arity))
 }
 
@@ -364,7 +438,11 @@ pub(crate) fn extract_mismatch_names(message: &str) -> Option<(&str, &str)> {
 /// character it takes whatever that is. OTP's scanner reads `"\^\"` as one
 /// string, so the backslash before its last quote does not escape it.
 pub(crate) fn escape_tail(bytes: &[u8], at: usize) -> usize {
-    if bytes.get(at + 1) == Some(&b'^') { 2 } else { 1 }
+    if bytes.get(at + 1) == Some(&b'^') {
+        2
+    } else {
+        1
+    }
 }
 
 /// A type reference found at the cursor position (text-based detection).
@@ -375,13 +453,42 @@ pub(crate) struct TypeRefAtCursor {
 
 /// Built-in Erlang types that don't need a definition.
 pub(crate) const BUILTIN_TYPES: &[&str] = &[
-    "integer", "float", "atom", "binary", "list", "tuple", "map", "pid",
-    "reference", "port", "term", "any", "none", "boolean", "string",
-    "iolist", "number", "byte", "char", "timeout", "mfa", "module", "node",
-    "pos_integer", "neg_integer", "non_neg_integer", "nonempty_list",
-    "iodata", "bitstring", "fun", "no_return", "maybe_improper_list",
-    "nonempty_improper_list", "nonempty_maybe_improper_list",
-    "nonempty_string", "nil",
+    "integer",
+    "float",
+    "atom",
+    "binary",
+    "list",
+    "tuple",
+    "map",
+    "pid",
+    "reference",
+    "port",
+    "term",
+    "any",
+    "none",
+    "boolean",
+    "string",
+    "iolist",
+    "number",
+    "byte",
+    "char",
+    "timeout",
+    "mfa",
+    "module",
+    "node",
+    "pos_integer",
+    "neg_integer",
+    "non_neg_integer",
+    "nonempty_list",
+    "iodata",
+    "bitstring",
+    "fun",
+    "no_return",
+    "maybe_improper_list",
+    "nonempty_improper_list",
+    "nonempty_maybe_improper_list",
+    "nonempty_string",
+    "nil",
 ];
 
 /// Detect a type reference at the given byte offset within a type attribute.
@@ -433,31 +540,51 @@ pub(crate) fn find_type_ref_at_offset(source: &str, offset: usize) -> Option<Typ
     while i < source.len() {
         match bytes[i] {
             b'%' => {
-                while i < source.len() && bytes[i] != b'\n' { i += 1; }
+                while i < source.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
             }
             b'"' => {
                 i += 1;
                 while i < source.len() {
-                    if bytes[i] == b'\\' { i += 1 + escape_tail(bytes, i); }
-                    else if bytes[i] == b'"' { i += 1; break; }
-                    else { i += 1; }
+                    if bytes[i] == b'\\' {
+                        i += 1 + escape_tail(bytes, i);
+                    } else if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
                 }
             }
             b'\'' => {
                 i += 1;
                 while i < source.len() {
-                    if bytes[i] == b'\\' { i += 1 + escape_tail(bytes, i); }
-                    else if bytes[i] == b'\'' { i += 1; break; }
-                    else { i += 1; }
+                    if bytes[i] == b'\\' {
+                        i += 1 + escape_tail(bytes, i);
+                    } else if bytes[i] == b'\'' {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
                 }
             }
-            b'(' | b'{' | b'[' => { depth += 1; i += 1; }
-            b')' | b'}' | b']' => { depth -= 1; i += 1; }
+            b'(' | b'{' | b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' | b'}' | b']' => {
+                depth -= 1;
+                i += 1;
+            }
             b'.' if depth <= 0 => {
                 attr_end = i + 1;
                 break;
             }
-            _ => { i += 1; }
+            _ => {
+                i += 1;
+            }
         }
     }
 
@@ -468,11 +595,14 @@ pub(crate) fn find_type_ref_at_offset(source: &str, offset: usize) -> Option<Typ
 
     // Find the identifier at/around the offset
     let mut id_start = offset;
-    while id_start > 0 && (bytes[id_start - 1].is_ascii_alphanumeric() || bytes[id_start - 1] == b'_') {
+    while id_start > 0
+        && (bytes[id_start - 1].is_ascii_alphanumeric() || bytes[id_start - 1] == b'_')
+    {
         id_start -= 1;
     }
     let mut id_end = offset;
-    while id_end < source.len() && (bytes[id_end].is_ascii_alphanumeric() || bytes[id_end] == b'_') {
+    while id_end < source.len() && (bytes[id_end].is_ascii_alphanumeric() || bytes[id_end] == b'_')
+    {
         id_end += 1;
     }
 
@@ -482,7 +612,12 @@ pub(crate) fn find_type_ref_at_offset(source: &str, offset: usize) -> Option<Typ
     let ident = &source[id_start..id_end];
 
     // Must start with a lowercase letter (type/function name, not variable)
-    if !ident.chars().next().map(|c| c.is_ascii_lowercase()).unwrap_or(false) {
+    if !ident
+        .chars()
+        .next()
+        .map(|c| c.is_ascii_lowercase())
+        .unwrap_or(false)
+    {
         return None;
     }
 
@@ -496,12 +631,19 @@ pub(crate) fn find_type_ref_at_offset(source: &str, offset: usize) -> Option<Typ
     let module = if id_start > 1 && bytes[id_start - 1] == b':' {
         let mod_end = id_start - 1;
         let mut mod_start = mod_end;
-        while mod_start > 0 && (bytes[mod_start - 1].is_ascii_alphanumeric() || bytes[mod_start - 1] == b'_') {
+        while mod_start > 0
+            && (bytes[mod_start - 1].is_ascii_alphanumeric() || bytes[mod_start - 1] == b'_')
+        {
             mod_start -= 1;
         }
         if mod_start < mod_end {
             let mod_name = &source[mod_start..mod_end];
-            if mod_name.chars().next().map(|c| c.is_ascii_lowercase()).unwrap_or(false) {
+            if mod_name
+                .chars()
+                .next()
+                .map(|c| c.is_ascii_lowercase())
+                .unwrap_or(false)
+            {
                 Some(mod_name.to_string())
             } else {
                 None

@@ -313,7 +313,9 @@ fn check_exported_in_subexprs(
             check_exported_in_subexprs(body_expr, &lc_scope, atom_names, diagnostics);
         }
 
-        ast::Expr::Maybe { body, else_clauses, .. } => {
+        ast::Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             let mut maybe_scope = scope.clone();
             for item in body {
                 match item {
@@ -349,7 +351,10 @@ fn check_exported_in_subexprs(
                 check_exported_in_subexprs(e, scope, atom_names, diagnostics);
             }
         }
-        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Cons(h, t, _)
+        | ast::Expr::Remote(h, t, _)
+        | ast::Expr::Send(h, t, _)
+        | ast::Expr::BinOp(_, h, t, _) => {
             check_exported_in_subexprs(h, scope, atom_names, diagnostics);
             check_exported_in_subexprs(t, scope, atom_names, diagnostics);
         }

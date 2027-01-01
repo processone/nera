@@ -4,8 +4,8 @@
 use super::active_read::{read_step, Outcome, ReadPolicy};
 use super::tcp::{self, ActiveMessage, LineLimit, ReadPath, ReceiveKind};
 use super::{
-    get_entry, publish_accepted,
-    ActiveMode, ActiveRequest, PacketMode, Socket, SocketEntry, SocketHandle, REGISTRY,
+    get_entry, publish_accepted, ActiveMode, ActiveRequest, PacketMode, Socket, SocketEntry,
+    SocketHandle, REGISTRY,
 };
 use crate::process::{IoResult, ProcessId};
 use std::io;
@@ -109,7 +109,11 @@ fn step(
     let inline = matches!(path, ReadPath::Inline);
     let reader = {
         let mut opts = entry.opts.lock();
-        let reader = if inline && opts.windows_parked > 0 { None } else { entry.windows_read.try_lock() };
+        let reader = if inline && opts.windows_parked > 0 {
+            None
+        } else {
+            entry.windows_read.try_lock()
+        };
         if reader.is_none() && inline && !poll_only {
             opts.windows_parked += 1;
         }
@@ -119,13 +123,21 @@ fn step(
         return poll_only.then(|| tcp::timed_out(handle, bytes));
     };
     let mut reads = 0;
-    let result = tcp::receive(handle, kind, bytes, deadline, poll_only, path, |chunk, packet| {
-        reads += 1;
-        if !inline && reads > READS_PER_ATTEMPT {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        super::recv_entry(entry, stream, chunk, packet)
-    });
+    let result = tcp::receive(
+        handle,
+        kind,
+        bytes,
+        deadline,
+        poll_only,
+        path,
+        |chunk, packet| {
+            reads += 1;
+            if !inline && reads > READS_PER_ATTEMPT {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            super::recv_entry(entry, stream, chunk, packet)
+        },
+    );
     // Release the read turn and read the watch under the option lock: the
     // readiness thread leaves an active socket alone while its read turn is
     // taken, so a watch that thread looked at before the release is nudged.
@@ -162,10 +174,23 @@ pub(crate) fn receive(
         return Some(IoResult::Closed);
     };
     let mut bytes = Vec::new();
-    if let Some(result) = step(&entry, handle, kind, &mut bytes, deadline, poll_only, ReadPath::Inline) {
+    if let Some(result) = step(
+        &entry,
+        handle,
+        kind,
+        &mut bytes,
+        deadline,
+        poll_only,
+        ReadPath::Inline,
+    ) {
         return Some(result);
     }
-    let parked = ParkedReceive { entry, handle, kind, bytes };
+    let parked = ParkedReceive {
+        entry,
+        handle,
+        kind,
+        bytes,
+    };
     crate::readiness::receive(pid, parked, deadline).err()
 }
 
@@ -188,7 +213,12 @@ impl ParkedReceive {
     pub(crate) fn reserve(handle: SocketHandle, kind: ReceiveKind) -> Self {
         let entry = get_entry(handle).expect("an open socket");
         entry.opts.lock().windows_parked += 1;
-        ParkedReceive { entry, handle, kind, bytes: Vec::new() }
+        ParkedReceive {
+            entry,
+            handle,
+            kind,
+            bytes: Vec::new(),
+        }
     }
 
     pub(crate) fn handle(&self) -> SocketHandle {
@@ -210,7 +240,15 @@ impl ParkedReceive {
     /// One step on the readiness thread. A result owns or has given back every
     /// byte the receive read.
     pub(crate) fn attempt(&mut self, deadline: Option<Instant>) -> Option<IoResult> {
-        let result = step(&self.entry, self.handle, self.kind, &mut self.bytes, deadline, false, ReadPath::Resumed);
+        let result = step(
+            &self.entry,
+            self.handle,
+            self.kind,
+            &mut self.bytes,
+            deadline,
+            false,
+            ReadPath::Resumed,
+        );
         if result.is_some() {
             self.bytes.clear();
         }
@@ -240,9 +278,20 @@ impl Drop for ParkedReceive {
 /// A send as `gen_tcp:send/2` starts it: written at once, or parked on the
 /// readiness thread (`None`) with what the socket could not take, until the
 /// socket takes it, its deadline passes or it closes.
-pub(crate) fn send(handle: SocketHandle, pid: ProcessId, bytes: Vec<u8>, deadline: Option<Instant>) -> Option<IoResult> {
+pub(crate) fn send(
+    handle: SocketHandle,
+    pid: ProcessId,
+    bytes: Vec<u8>,
+    deadline: Option<Instant>,
+) -> Option<IoResult> {
     let started = super::start_send(handle, bytes, |entry, bytes, offset, place| {
-        let parked = ParkedSend { entry, handle, bytes, offset, _place: place };
+        let parked = ParkedSend {
+            entry,
+            handle,
+            bytes,
+            offset,
+            _place: place,
+        };
         crate::readiness::send(pid, parked, deadline).err()
     });
     match started {
@@ -266,7 +315,13 @@ impl ParkedSend {
     #[cfg(test)]
     fn reserve(handle: SocketHandle, bytes: Vec<u8>) -> Self {
         let entry = get_entry(handle).expect("an open socket");
-        ParkedSend { entry, handle, bytes, offset: 0, _place: super::SendPlace::reserve(handle) }
+        ParkedSend {
+            entry,
+            handle,
+            bytes,
+            offset: 0,
+            _place: super::SendPlace::reserve(handle),
+        }
     }
 
     pub(crate) fn handle(&self) -> SocketHandle {
@@ -281,7 +336,9 @@ impl ParkedSend {
         };
         match super::resume_send(&self.entry, stream, &self.bytes, &mut self.offset) {
             // The close marks the socket before it shuts the stream down.
-            Some(IoResult::Err(_)) if self.entry.opts.lock().windows_closed => Some(IoResult::Closed),
+            Some(IoResult::Err(_)) if self.entry.opts.lock().windows_closed => {
+                Some(IoResult::Closed)
+            }
             result => result,
         }
     }
@@ -352,7 +409,9 @@ pub(crate) fn set_options(
     opts.active = ActiveMode::Passive;
     opts.active_count = 0;
     super::requeue_line_buffer(&mut opts);
-    Err(io::Error::other("the socket readiness thread is unavailable"))
+    Err(io::Error::other(
+        "the socket readiness thread is unavailable",
+    ))
 }
 
 /// How an active socket's messages reach their processes.
@@ -433,7 +492,11 @@ fn active_turn_reading(
     }
     // Never wait on the read lock while holding options. A passive receive
     // can own the read lock while it needs the option lock.
-    let reader = if opts.windows_parked > 0 { None } else { entry.windows_read.try_lock() };
+    let reader = if opts.windows_parked > 0 {
+        None
+    } else {
+        entry.windows_read.try_lock()
+    };
     let Some(reader) = reader else {
         return Turn::Wait;
     };
@@ -469,9 +532,10 @@ pub(crate) fn active_fail(handle: SocketHandle, deliver: &Deliver, error: &io::E
         return;
     }
     let failed = || {
-        error
-            .raw_os_error()
-            .map_or_else(|| io::Error::new(error.kind(), error.to_string()), io::Error::from_raw_os_error)
+        error.raw_os_error().map_or_else(
+            || io::Error::new(error.kind(), error.to_string()),
+            io::Error::from_raw_os_error,
+        )
     };
     let outcome = read_step(
         &mut opts,
@@ -491,7 +555,11 @@ fn end_turn(
     reader: parking_lot::MutexGuard<'_, ()>,
 ) -> Turn {
     if outcome.active && !outcome.ended {
-        return if outcome.more { Turn::Again } else { Turn::Wait };
+        return if outcome.more {
+            Turn::Again
+        } else {
+            Turn::Wait
+        };
     }
     opts.windows_watched = false;
     drop(reader);
@@ -534,7 +602,11 @@ fn read_chunk(
         WSARecv(socket, &buf, 1, std::ptr::null_mut(), &mut flags, op, None)
     });
     // A local close and a shut-down socket both end the stream for a reader.
-    if closed() || read.as_ref().is_err_and(|error| error.raw_os_error() == Some(WSAESHUTDOWN)) {
+    if closed()
+        || read
+            .as_ref()
+            .is_err_and(|error| error.raw_os_error() == Some(WSAESHUTDOWN))
+    {
         return Ok(0);
     }
     read
@@ -625,8 +697,8 @@ fn overlapped(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::tcp::WritePath;
+    use super::*;
     use std::cell::Cell;
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -639,13 +711,20 @@ mod tests {
     /// what the stream takes before the peer reads.
     fn pair() -> (SocketHandle, TcpStream) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let peer = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        let peer =
+            socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
         // Set before the connect, which fixes the window the peer may offer.
         peer.set_recv_buffer_size(256 * 1024).unwrap();
-        peer.connect(&listener.local_addr().unwrap().into()).unwrap();
+        peer.connect(&listener.local_addr().unwrap().into())
+            .unwrap();
         let (stream, _) = listener.accept().unwrap();
-        socket2::SockRef::from(&stream).set_send_buffer_size(256 * 1024).unwrap();
-        (super::super::register(Socket::Stream(Arc::new(stream))).unwrap(), peer.into())
+        socket2::SockRef::from(&stream)
+            .set_send_buffer_size(256 * 1024)
+            .unwrap();
+        (
+            super::super::register(Socket::Stream(Arc::new(stream))).unwrap(),
+            peer.into(),
+        )
     }
 
     /// Writes to the stream until it takes no more, as a sender whose peer
@@ -684,7 +763,8 @@ mod tests {
 
     #[test]
     fn parked_sends_go_out_whole_in_the_order_they_parked() {
-        const TEST: &str = "socket::windows::tests::parked_sends_go_out_whole_in_the_order_they_parked";
+        const TEST: &str =
+            "socket::windows::tests::parked_sends_go_out_whole_in_the_order_they_parked";
         if super::super::isolate_socket_test(TEST) {
             return;
         }
@@ -698,22 +778,38 @@ mod tests {
         let filled = fill(handle);
         let head: Vec<u8> = (0..8 << 20).map(|i| (i % 251) as u8).collect();
         let tail = b"the second send ".repeat(64);
-        assert!(send(handle, first, head.clone(), None).is_none(), "the first send did not park");
-        assert!(send(handle, second, tail.clone(), None).is_none(), "the second send did not park");
+        assert!(
+            send(handle, first, head.clone(), None).is_none(),
+            "the first send did not park"
+        );
+        assert!(
+            send(handle, second, tail.clone(), None).is_none(),
+            "the second send did not park"
+        );
         let waited = (answer(first).is_some(), answer(second).is_some());
         let mut received = vec![0; filled.len() + head.len() + tail.len()];
-        peer.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
         peer.read_exact(&mut received).unwrap();
-        until("both sends' answers", || answer(first).is_some() && answer(second).is_some());
+        until("both sends' answers", || {
+            answer(first).is_some() && answer(second).is_some()
+        });
         let answers = (answer(first), answer(second));
         assert!(super::super::remove(handle));
 
         let (before, sent) = received.split_at(filled.len());
-        assert_eq!(waited, (false, false), "a send was answered before the peer read");
+        assert_eq!(
+            waited,
+            (false, false),
+            "a send was answered before the peer read"
+        );
         assert!(before == filled, "the bytes written before the sends");
         assert!(sent[..head.len()] == head[..], "the first send's bytes");
         assert!(sent[head.len()..] == tail[..], "the second send's bytes");
-        assert!(matches!(answers, (Some(IoResult::Ok), Some(IoResult::Ok))), "{answers:?}");
+        assert!(
+            matches!(answers, (Some(IoResult::Ok), Some(IoResult::Ok))),
+            "{answers:?}"
+        );
     }
 
     #[test]
@@ -731,20 +827,31 @@ mod tests {
         let parked = ParkedSend::reserve(handle, b"parked".to_vec());
         let later = ProcessId::new(69_983);
         let started = send(handle, later, b"later".to_vec(), Some(Instant::now()));
-        assert!(started.is_none(), "the later send wrote ahead of the parked one: {started:?}");
+        assert!(
+            started.is_none(),
+            "the later send wrote ahead of the parked one: {started:?}"
+        );
         until("the later send's answer", || answer(later).is_some());
         peer.set_nonblocking(true).unwrap();
         let read = peer.read(&mut [0; 16]);
         drop(parked);
         assert!(super::super::remove(handle));
 
-        assert!(matches!(answer(later), Some(IoResult::Timeout)), "{:?}", answer(later));
-        assert!(read.is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock), "the peer received bytes");
+        assert!(
+            matches!(answer(later), Some(IoResult::Timeout)),
+            "{:?}",
+            answer(later)
+        );
+        assert!(
+            read.is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock),
+            "the peer received bytes"
+        );
     }
 
     #[test]
     fn a_parked_send_ends_at_its_deadline_or_when_its_socket_closes() {
-        const TEST: &str = "socket::windows::tests::a_parked_send_ends_at_its_deadline_or_when_its_socket_closes";
+        const TEST: &str =
+            "socket::windows::tests::a_parked_send_ends_at_its_deadline_or_when_its_socket_closes";
         if super::super::isolate_socket_test(TEST) {
             return;
         }
@@ -756,16 +863,33 @@ mod tests {
         let bulk = vec![7u8; 8 << 20];
         let (timed, closed) = (ProcessId::new(69_984), ProcessId::new(69_985));
         let deadline = Instant::now() + Duration::from_millis(200);
-        assert!(send(handle, timed, bulk.clone(), Some(deadline)).is_none(), "the timed send did not park");
+        assert!(
+            send(handle, timed, bulk.clone(), Some(deadline)).is_none(),
+            "the timed send did not park"
+        );
         until("the timed send's answer", || answer(timed).is_some());
         let timed_at = Instant::now();
-        assert!(send(handle, closed, bulk, None).is_none(), "the second send did not park");
+        assert!(
+            send(handle, closed, bulk, None).is_none(),
+            "the second send did not park"
+        );
         assert!(super::super::remove(handle));
         until("the closed send's answer", || answer(closed).is_some());
 
-        assert!(matches!(answer(timed), Some(IoResult::Timeout)), "{:?}", answer(timed));
-        assert!(timed_at >= deadline, "the send timed out before its deadline");
-        assert!(matches!(answer(closed), Some(IoResult::Closed)), "{:?}", answer(closed));
+        assert!(
+            matches!(answer(timed), Some(IoResult::Timeout)),
+            "{:?}",
+            answer(timed)
+        );
+        assert!(
+            timed_at >= deadline,
+            "the send timed out before its deadline"
+        );
+        assert!(
+            matches!(answer(closed), Some(IoResult::Closed)),
+            "{:?}",
+            answer(closed)
+        );
     }
 
     /// The threads this process runs now.
@@ -776,9 +900,16 @@ mod tests {
             CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
         };
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
-        assert!(snapshot != INVALID_HANDLE_VALUE, "thread snapshot: {}", io::Error::last_os_error());
+        assert!(
+            snapshot != INVALID_HANDLE_VALUE,
+            "thread snapshot: {}",
+            io::Error::last_os_error()
+        );
         let _snapshot_owner = unsafe { OwnedHandle::from_raw_handle(snapshot) };
-        let mut thread = THREADENTRY32 { dwSize: std::mem::size_of::<THREADENTRY32>() as u32, ..Default::default() };
+        let mut thread = THREADENTRY32 {
+            dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
+            ..Default::default()
+        };
         let mut count = 0;
         let mut more = unsafe { Thread32First(snapshot, &mut thread) } != 0;
         while more {
@@ -790,7 +921,8 @@ mod tests {
 
     #[test]
     fn windows_active_sockets_are_read_without_a_thread_each() {
-        const TEST: &str = "socket::windows::tests::windows_active_sockets_are_read_without_a_thread_each";
+        const TEST: &str =
+            "socket::windows::tests::windows_active_sockets_are_read_without_a_thread_each";
         if super::super::isolate_socket_test(TEST) {
             return;
         }
@@ -812,7 +944,15 @@ mod tests {
                         let _ = tx.send((handle, bytes.to_vec()));
                     }
                 };
-                set_options(handle, ProcessId::new(1), &[ActiveMode::Active.into()], None, &[], deliver).unwrap();
+                set_options(
+                    handle,
+                    ProcessId::new(1),
+                    &[ActiveMode::Active.into()],
+                    None,
+                    &[],
+                    deliver,
+                )
+                .unwrap();
                 (handle, peer)
             })
             .collect();
@@ -824,7 +964,9 @@ mod tests {
         let mut left: usize = sent.iter().map(String::len).sum();
         let end = Instant::now() + Duration::from_secs(5);
         while left > 0 {
-            let Ok((handle, bytes)) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) else {
+            let Ok((handle, bytes)) =
+                rx.recv_timeout(end.saturating_duration_since(Instant::now()))
+            else {
                 break;
             };
             left = left.saturating_sub(bytes.len());
@@ -840,13 +982,18 @@ mod tests {
             "{SOCKETS} active sockets took the process from {before} to {during} threads"
         );
         for ((handle, _), text) in sockets.iter().zip(&sent) {
-            assert_eq!(received.get(handle).map(Vec::as_slice), Some(text.as_bytes()), "{text}");
+            assert_eq!(
+                received.get(handle).map(Vec::as_slice),
+                Some(text.as_bytes()),
+                "{text}"
+            );
         }
     }
 
     #[test]
     fn an_active_socket_is_read_while_a_send_on_it_is_parked() {
-        const TEST: &str = "socket::windows::tests::an_active_socket_is_read_while_a_send_on_it_is_parked";
+        const TEST: &str =
+            "socket::windows::tests::an_active_socket_is_read_while_a_send_on_it_is_parked";
         if super::super::isolate_socket_test(TEST) {
             return;
         }
@@ -861,11 +1008,22 @@ mod tests {
                 let _ = tx.send(bytes.to_vec());
             }
         };
-        set_options(handle, ProcessId::new(69_989), &[ActiveMode::Active.into()], None, &[], deliver).unwrap();
+        set_options(
+            handle,
+            ProcessId::new(69_989),
+            &[ActiveMode::Active.into()],
+            None,
+            &[],
+            deliver,
+        )
+        .unwrap();
         let filled = fill(handle);
         let sender = ProcessId::new(69_990);
         let rest: Vec<u8> = (0..1 << 20).map(|i| (i % 239) as u8).collect();
-        assert!(send(handle, sender, rest.clone(), None).is_none(), "the send did not park");
+        assert!(
+            send(handle, sender, rest.clone(), None).is_none(),
+            "the send did not park"
+        );
         let text = b"sent while the send waits";
         peer.write_all(text).unwrap();
         let mut read = Vec::new();
@@ -878,7 +1036,8 @@ mod tests {
         }
         let waited = answer(sender).is_some();
         let mut received = vec![0; filled.len() + rest.len()];
-        peer.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
         peer.read_exact(&mut received).unwrap();
         until("the send's answer", || answer(sender).is_some());
         let answered = answer(sender);
@@ -911,7 +1070,9 @@ mod tests {
         // elements that follow it.
         unsafe {
             let arity = crate::term::BoxedHeader(*ptr).arity() as usize;
-            (1..=arity).map(|n| crate::term::ErlTerm(*ptr.add(n))).collect()
+            (1..=arity)
+                .map(|n| crate::term::ErlTerm(*ptr.add(n)))
+                .collect()
         }
     }
 
@@ -940,7 +1101,9 @@ mod tests {
         let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let deliver: Deliver = {
             let seen = Arc::clone(&seen);
-            Box::new(move |_: ProcessId, message: ActiveMessage<'_>| seen.lock().push(told(handle, message)))
+            Box::new(move |_: ProcessId, message: ActiveMessage<'_>| {
+                seen.lock().push(told(handle, message))
+            })
         };
         let turn = active_turn_reading(handle, &deliver, |_, _| {
             zero_wait_read(Err(io::Error::from_raw_os_error(WSAETIMEDOUT)))
@@ -954,9 +1117,15 @@ mod tests {
         let socket = handle.to_term();
         assert_eq!(
             *seen.lock(),
-            [vec![atom("tcp_error"), socket, atom("etimedout")], vec![atom("tcp_closed"), socket]],
+            [
+                vec![atom("tcp_error"), socket, atom("etimedout")],
+                vec![atom("tcp_closed"), socket]
+            ],
         );
-        assert!(matches!(turn, Turn::Ended), "the watch went on after the error");
+        assert!(
+            matches!(turn, Turn::Ended),
+            "the watch went on after the error"
+        );
         assert!(!open, "exit_on_close left the socket open");
     }
 

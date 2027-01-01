@@ -4,8 +4,8 @@
 //! patterns, guards and return expressions.  The inferred types are used
 //! by the LSP to generate `-spec` stubs and contextual completions.
 
-use nera_syntax::ast;
 use super::util::span_text;
+use nera_syntax::ast;
 
 // ---------------------------------------------------------------------------
 // Heuristic type representation
@@ -85,10 +85,7 @@ pub(crate) fn infer_function_spec(
         all_return_types.push(ret);
     }
 
-    let param_types: Vec<HeuristicType> = all_param_types
-        .into_iter()
-        .map(union_types)
-        .collect();
+    let param_types: Vec<HeuristicType> = all_param_types.into_iter().map(union_types).collect();
     let return_type = union_types(all_return_types);
 
     (param_types, return_type)
@@ -108,7 +105,7 @@ pub(crate) fn format_type(ty: &HeuristicType) -> String {
         HeuristicType::Boolean => "boolean()".into(),
         HeuristicType::Map => "map()".into(),
         HeuristicType::Term => "term()".into(),
-        HeuristicType::Record(name) => format!("#{}{{}}",  name),
+        HeuristicType::Record(name) => format!("#{}{{}}", name),
         HeuristicType::Tuple(elems) => {
             let inner: Vec<String> = elems.iter().map(format_type).collect();
             format!("{{{}}}", inner.join(", "))
@@ -173,8 +170,10 @@ fn infer_type_from_pattern(pat: &ast::Pattern, source: &str) -> HeuristicType {
         }
         ast::Pattern::String(_, _) => HeuristicType::StringType,
         ast::Pattern::Tuple(pats, _) => {
-            let elems: Vec<HeuristicType> =
-                pats.iter().map(|p| infer_type_from_pattern(p, source)).collect();
+            let elems: Vec<HeuristicType> = pats
+                .iter()
+                .map(|p| infer_type_from_pattern(p, source))
+                .collect();
             HeuristicType::Tuple(elems)
         }
         ast::Pattern::Cons(_, _, _) | ast::Pattern::Nil(_) => HeuristicType::List,
@@ -260,9 +259,7 @@ fn infer_type_from_expr(
                 HeuristicType::Term
             }
         }
-        ast::Expr::Match(_, rhs, _) => {
-            infer_type_from_expr(rhs, source, clause_patterns)
-        }
+        ast::Expr::Match(_, rhs, _) => infer_type_from_expr(rhs, source, clause_patterns),
         ast::Expr::RecordCreate { span, .. } => {
             let text = span_text(source, *span);
             let name = extract_record_name_from_text(text);
@@ -291,11 +288,7 @@ fn find_variable_type_in_patterns(
 }
 
 /// Recursively search a pattern tree for a variable binding.
-fn find_var_in_pattern(
-    var_name: &str,
-    pat: &ast::Pattern,
-    source: &str,
-) -> Option<HeuristicType> {
+fn find_var_in_pattern(var_name: &str, pat: &ast::Pattern, source: &str) -> Option<HeuristicType> {
     match pat {
         ast::Pattern::Variable(_, span) => {
             if span_text(source, *span) == var_name {
@@ -328,10 +321,8 @@ fn find_var_in_pattern(
             }
             None
         }
-        ast::Pattern::Cons(head, tail, _) => {
-            find_var_in_pattern(var_name, head, source)
-                .or_else(|| find_var_in_pattern(var_name, tail, source))
-        }
+        ast::Pattern::Cons(head, tail, _) => find_var_in_pattern(var_name, head, source)
+            .or_else(|| find_var_in_pattern(var_name, tail, source)),
         ast::Pattern::Record { fields, .. } => {
             for f in fields {
                 if let Some(ty) = find_var_in_pattern(var_name, &f.pattern, source) {
@@ -428,18 +419,19 @@ fn infer_call_return_type(target: &ast::CallTarget, source: &str) -> HeuristicTy
             let name = span_text(source, *span);
             match name {
                 "self" => HeuristicType::Pid,
-                "length" | "size" | "byte_size" | "bit_size" | "tuple_size"
-                | "map_size" => HeuristicType::Integer,
-                "is_atom" | "is_integer" | "is_float" | "is_list" | "is_binary"
-                | "is_pid" | "is_map" | "is_boolean" | "is_number"
-                | "is_tuple" | "is_function" | "is_reference" => HeuristicType::Boolean,
-                "atom_to_list" | "integer_to_list" | "float_to_list"
-                | "binary_to_list" | "pid_to_list" => HeuristicType::List,
+                "length" | "size" | "byte_size" | "bit_size" | "tuple_size" | "map_size" => {
+                    HeuristicType::Integer
+                }
+                "is_atom" | "is_integer" | "is_float" | "is_list" | "is_binary" | "is_pid"
+                | "is_map" | "is_boolean" | "is_number" | "is_tuple" | "is_function"
+                | "is_reference" => HeuristicType::Boolean,
+                "atom_to_list" | "integer_to_list" | "float_to_list" | "binary_to_list"
+                | "pid_to_list" => HeuristicType::List,
                 "list_to_atom" | "binary_to_existing_atom" => HeuristicType::Atom("atom()".into()),
                 "list_to_integer" => HeuristicType::Integer,
                 "list_to_float" | "binary_to_float" => HeuristicType::Float,
-                "list_to_binary" | "atom_to_binary" | "integer_to_binary"
-                | "float_to_binary" | "term_to_binary" => HeuristicType::Binary,
+                "list_to_binary" | "atom_to_binary" | "integer_to_binary" | "float_to_binary"
+                | "term_to_binary" => HeuristicType::Binary,
                 "abs" => HeuristicType::Number,
                 "hd" | "tl" => HeuristicType::Term,
                 _ => HeuristicType::Term,
@@ -481,8 +473,7 @@ pub(crate) fn union_types(types: Vec<HeuristicType>) -> HeuristicType {
     let has_false = seen.contains(&HeuristicType::Atom("false".into()));
     if has_true && has_false {
         seen.retain(|t| {
-            t != &HeuristicType::Atom("true".into())
-                && t != &HeuristicType::Atom("false".into())
+            t != &HeuristicType::Atom("true".into()) && t != &HeuristicType::Atom("false".into())
         });
         if !seen.contains(&HeuristicType::Boolean) {
             seen.push(HeuristicType::Boolean);
@@ -546,10 +537,7 @@ mod tests {
 
     #[test]
     fn format_type_tuple() {
-        let ty = HeuristicType::Tuple(vec![
-            HeuristicType::Atom("ok".into()),
-            HeuristicType::Term,
-        ]);
+        let ty = HeuristicType::Tuple(vec![HeuristicType::Atom("ok".into()), HeuristicType::Term]);
         assert_eq!(format_type(&ty), "{ok, term()}");
     }
 

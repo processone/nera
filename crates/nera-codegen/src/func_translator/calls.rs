@@ -2,18 +2,21 @@
 
 use std::collections::HashMap;
 
-use cranelift_codegen::ir::{types, InstBuilder, Value};
 use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::{types, InstBuilder, Value};
 use cranelift_frontend::{FunctionBuilder, Variable};
 use cranelift_module::Module;
 use cranelift_object::ObjectModule;
 
-use nera_ir::ir::{CallTarget, VarId};
+use super::{declare_runtime_func, FuncTranslator, ModuleContext, TranslateError};
 use crate::term_layout::*;
-use super::{ModuleContext, declare_runtime_func, FuncTranslator, TranslateError};
+use nera_ir::ir::{CallTarget, VarId};
 
 impl FuncTranslator {
-    #[expect(clippy::too_many_arguments, reason = "Explicit compiler state and continuation operands are kept aligned with the existing lowering interface")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Explicit compiler state and continuation operands are kept aligned with the existing lowering interface"
+    )]
     pub(super) fn emit_call(
         &mut self,
         module: &mut ObjectModule,
@@ -43,7 +46,9 @@ impl FuncTranslator {
 
             CallTarget::Remote(mod_atom, fun_atom) => {
                 // Route known BIFs to runtime FFI, or direct-link co-compiled modules
-                self.emit_remote_call(module, builder, mod_atom.0, fun_atom.0, ctx_val, arg_vals, mod_ctx)
+                self.emit_remote_call(
+                    module, builder, mod_atom.0, fun_atom.0, ctx_val, arg_vals, mod_ctx,
+                )
             }
 
             CallTarget::Bif(name) => {
@@ -62,7 +67,13 @@ impl FuncTranslator {
                 }
                 // BIFs map to runtime FFI functions
                 let ffi_name = format!("nera_rt_{}", name.strip_prefix("bif_").unwrap_or(name));
-                let fid = declare_runtime_func(module, &ffi_name, arg_vals.len(), &mut self.runtime_funcs, self.c_call_conv)?;
+                let fid = declare_runtime_func(
+                    module,
+                    &ffi_name,
+                    arg_vals.len(),
+                    &mut self.runtime_funcs,
+                    self.c_call_conv,
+                )?;
                 let func_ref = module.declare_func_in_func(fid, builder.func);
                 let mut call_args = vec![ctx_val];
                 call_args.extend_from_slice(arg_vals);
@@ -76,21 +87,32 @@ impl FuncTranslator {
                 let nargs_val = builder.ins().iconst(types::I64, nargs as i64);
 
                 if nargs > 0 {
-                    let slot = builder.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
-                        cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
-                        (nargs * 8) as u32,
-                        3,
-                    ));
+                    let slot =
+                        builder.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
+                            cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
+                            (nargs * 8) as u32,
+                            3,
+                        ));
                     for (i, arg) in arg_vals.iter().enumerate() {
                         builder.ins().stack_store(*arg, slot, (i * 8) as i32);
                     }
                     let args_ptr = builder.ins().stack_addr(types::I64, slot, 0);
-                    self.emit_ffi_call(module, builder, "nera_rt_call_closure", ctx_var,
-                        &[closure_val, args_ptr, nargs_val])
+                    self.emit_ffi_call(
+                        module,
+                        builder,
+                        "nera_rt_call_closure",
+                        ctx_var,
+                        &[closure_val, args_ptr, nargs_val],
+                    )
                 } else {
                     let null_ptr = builder.ins().iconst(types::I64, 0i64);
-                    self.emit_ffi_call(module, builder, "nera_rt_call_closure", ctx_var,
-                        &[closure_val, null_ptr, nargs_val])
+                    self.emit_ffi_call(
+                        module,
+                        builder,
+                        "nera_rt_call_closure",
+                        ctx_var,
+                        &[closure_val, null_ptr, nargs_val],
+                    )
                 }
             }
 
@@ -100,7 +122,13 @@ impl FuncTranslator {
                 let fun_val = builder.use_var(var_map[fun_var]);
 
                 // Build an Erlang list from the arguments (cons chain in reverse)
-                let cons_fid = declare_runtime_func(module, "nera_rt_alloc_cons", 2, &mut self.runtime_funcs, self.c_call_conv)?;
+                let cons_fid = declare_runtime_func(
+                    module,
+                    "nera_rt_alloc_cons",
+                    2,
+                    &mut self.runtime_funcs,
+                    self.c_call_conv,
+                )?;
                 let cons_ref = module.declare_func_in_func(cons_fid, builder.func);
 
                 let mut args_list = builder.ins().iconst(types::I64, NIL_VALUE as i64);
@@ -110,16 +138,27 @@ impl FuncTranslator {
                 }
 
                 // Call nera_rt_apply(ctx, mod_atom, fun_atom, args_list)
-                let apply_fid = declare_runtime_func(module, "nera_rt_apply", 3, &mut self.runtime_funcs, self.c_call_conv)?;
+                let apply_fid = declare_runtime_func(
+                    module,
+                    "nera_rt_apply",
+                    3,
+                    &mut self.runtime_funcs,
+                    self.c_call_conv,
+                )?;
                 let apply_ref = module.declare_func_in_func(apply_fid, builder.func);
-                let call = builder.ins().call(apply_ref, &[ctx_val, mod_val, fun_val, args_list]);
+                let call = builder
+                    .ins()
+                    .call(apply_ref, &[ctx_val, mod_val, fun_val, args_list]);
                 Ok(builder.inst_results(call)[0])
             }
         }
     }
 
     /// Emit a remote (module:function) call.
-    #[expect(clippy::too_many_arguments, reason = "Explicit compiler state and continuation operands are kept aligned with the existing lowering interface")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Explicit compiler state and continuation operands are kept aligned with the existing lowering interface"
+    )]
     pub(super) fn emit_remote_call(
         &mut self,
         module: &mut ObjectModule,
@@ -143,7 +182,6 @@ impl FuncTranslator {
             arity,
         );
 
-
         if let Some(name) = ffi_name {
             // Inline is_boolean: val == true_atom || val == false_atom
             if name == "nera_rt_is_boolean" && arg_vals.len() == 1 {
@@ -158,7 +196,13 @@ impl FuncTranslator {
                 return Ok(builder.ins().select(is_bool, result_true, result_false));
             }
 
-            let fid = declare_runtime_func(module, name, arity, &mut self.runtime_funcs, self.c_call_conv)?;
+            let fid = declare_runtime_func(
+                module,
+                name,
+                arity,
+                &mut self.runtime_funcs,
+                self.c_call_conv,
+            )?;
             let func_ref = module.declare_func_in_func(fid, builder.func);
             let mut call_args = vec![ctx_val];
             // Some FFI functions expect arguments in a different order than Erlang.
@@ -190,7 +234,11 @@ impl FuncTranslator {
             }
             let call = builder.ins().call(func_ref, &call_args);
             Ok(builder.inst_results(call)[0])
-        } else if let Some(&func_id) = mod_ctx.cross_module_funcs.get(&(mod_id, fun_id, arity as u32)) {
+        } else if let Some(&func_id) =
+            mod_ctx
+                .cross_module_funcs
+                .get(&(mod_id, fun_id, arity as u32))
+        {
             // Direct cross-module call (co-compiled module) — same ABI as local calls
             let func_ref = module.declare_func_in_func(func_id, builder.func);
             let mut call_args = vec![ctx_val];
@@ -200,7 +248,13 @@ impl FuncTranslator {
         } else {
             // Unknown remote call — dispatch via nera_rt_apply (runtime lookup)
             // Build an Erlang list from the arguments (in reverse, cons chain)
-            let cons_fid = declare_runtime_func(module, "nera_rt_alloc_cons", 2, &mut self.runtime_funcs, self.c_call_conv)?;
+            let cons_fid = declare_runtime_func(
+                module,
+                "nera_rt_alloc_cons",
+                2,
+                &mut self.runtime_funcs,
+                self.c_call_conv,
+            )?;
             let cons_ref = module.declare_func_in_func(cons_fid, builder.func);
 
             let mut args_list = builder.ins().iconst(types::I64, NIL_VALUE as i64);
@@ -214,9 +268,17 @@ impl FuncTranslator {
             let fun_val = self.load_atom_term(module, builder, fun_id)?;
 
             // Call nera_rt_apply(ctx, mod_atom, fun_atom, args_list)
-            let apply_fid = declare_runtime_func(module, "nera_rt_apply", 3, &mut self.runtime_funcs, self.c_call_conv)?;
+            let apply_fid = declare_runtime_func(
+                module,
+                "nera_rt_apply",
+                3,
+                &mut self.runtime_funcs,
+                self.c_call_conv,
+            )?;
             let apply_ref = module.declare_func_in_func(apply_fid, builder.func);
-            let call = builder.ins().call(apply_ref, &[ctx_val, mod_val, fun_val, args_list]);
+            let call = builder
+                .ins()
+                .call(apply_ref, &[ctx_val, mod_val, fun_val, args_list]);
             Ok(builder.inst_results(call)[0])
         }
     }

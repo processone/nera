@@ -66,11 +66,13 @@ impl IoValue {
                 heap.alloc_list_from_slice(&chars)
             }
             Self::Tuple(items) => {
-                let terms: Vec<ErlTerm> = items.into_iter().map(|item| item.into_term(heap)).collect();
+                let terms: Vec<ErlTerm> =
+                    items.into_iter().map(|item| item.into_term(heap)).collect();
                 heap.alloc_tuple(&terms)
             }
             Self::List(items) => {
-                let terms: Vec<ErlTerm> = items.into_iter().map(|item| item.into_term(heap)).collect();
+                let terms: Vec<ErlTerm> =
+                    items.into_iter().map(|item| item.into_term(heap)).collect();
                 heap.alloc_list_from_slice(&terms)
             }
             // A second delivery of the same completion finds the file gone.
@@ -169,9 +171,19 @@ mod tests {
 
     #[test]
     fn errno_names_follow_otp_posix_atoms() {
-        let cases: &[(i32, &str)] = &[(libc::ENOENT, "enoent"), (libc::ENOTDIR, "enotdir"), (libc::ENOTEMPTY, "eexist"), (libc::EEXIST, "eexist"), (libc::EISDIR, "eisdir"), (libc::EXDEV, "exdev")];
+        let cases: &[(i32, &str)] = &[
+            (libc::ENOENT, "enoent"),
+            (libc::ENOTDIR, "enotdir"),
+            (libc::ENOTEMPTY, "eexist"),
+            (libc::EEXIST, "eexist"),
+            (libc::EISDIR, "eisdir"),
+            (libc::EXDEV, "exdev"),
+        ];
         for (errno, name) in cases {
-            assert_eq!(posix_name(&std::io::Error::from_raw_os_error(*errno)), *name);
+            assert_eq!(
+                posix_name(&std::io::Error::from_raw_os_error(*errno)),
+                *name
+            );
         }
     }
 }

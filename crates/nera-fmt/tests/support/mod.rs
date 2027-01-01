@@ -40,7 +40,11 @@ pub fn tracked_erl_files() -> Vec<(String, String)> {
         })
         .collect();
     files.sort();
-    assert!(files.len() > 100, "expected the repository's .erl files, found {}", files.len());
+    assert!(
+        files.len() > 100,
+        "expected the repository's .erl files, found {}",
+        files.len()
+    );
     files
 }
 
@@ -95,7 +99,10 @@ fn normalized_plain(src: &str) -> Result<String, String> {
 fn a_index<T: std::fmt::Debug>(a: &T) -> usize {
     // AtomId's Debug is `AtomId(n)`.
     let s = format!("{a:?}");
-    s.trim_start_matches("AtomId(").trim_end_matches(')').parse().unwrap()
+    s.trim_start_matches("AtomId(")
+        .trim_end_matches(')')
+        .parse()
+        .unwrap()
 }
 
 fn resolve(interner: &DefaultStringInterner, n: usize) -> &str {
@@ -165,13 +172,17 @@ pub fn check_nera_as(src: &str, view: &dyn Fn(&str) -> String) -> Result<bool, (
         Err(_) => return Ok(false),
     };
     let out = format_source(src, &config).map_err(|e| (Fail::FormatError, e))?;
-    let after = normalized(&view(&out)).map_err(|e| (Fail::OutputUnparsable, format!("{out}\n{e}")))?;
+    let after =
+        normalized(&view(&out)).map_err(|e| (Fail::OutputUnparsable, format!("{out}\n{e}")))?;
     if before != after {
         return Err((Fail::MeaningChanged, out));
     }
     let again = format_source(&out, &config).map_err(|e| (Fail::FormatError, e))?;
     if again != out {
-        return Err((Fail::NotIdempotent, format!("{out}\n----second format----\n{again}")));
+        return Err((
+            Fail::NotIdempotent,
+            format!("{out}\n----second format----\n{again}"),
+        ));
     }
     Ok(true)
 }
@@ -287,7 +298,9 @@ pub fn expand_macro_d(src: &str) -> String {
 
 /// Run `f` on every item across the machine's cores, results in item order.
 pub fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).min(items.len().max(1));
+    let threads = std::thread::available_parallelism()
+        .map_or(2, |n| n.get())
+        .min(items.len().max(1));
     let next = std::sync::atomic::AtomicUsize::new(0);
     let mut slots: Vec<Option<R>> = (0..items.len()).map(|_| None).collect();
     let results = std::sync::Mutex::new(&mut slots);

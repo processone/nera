@@ -25,13 +25,23 @@ pub(super) fn check_non_tail_recursion_fn(
         .unwrap_or("?");
 
     for clause in &func.clauses {
-        check_body(&clause.body, true, func.name, func.arity, display, atom_names, warnings);
+        check_body(
+            &clause.body,
+            true,
+            func.name,
+            func.arity,
+            display,
+            atom_names,
+            warnings,
+        );
     }
 }
 
 /// Returns `true` if the function contains any direct self-recursive call.
 pub fn is_recursive(func: &ast::Function) -> bool {
-    func.clauses.iter().any(|c| body_has_self_call(&c.body, func.name, func.arity))
+    func.clauses
+        .iter()
+        .any(|c| body_has_self_call(&c.body, func.name, func.arity))
 }
 
 // ---------------------------------------------------------------------------
@@ -55,16 +65,16 @@ fn check_body(
     atom_names: &HashMap<AtomId, String>,
     warnings: &mut Vec<Diagnostic>,
 ) {
-    let ctx = Ctx { self_name, self_arity, display, atom_names };
+    let ctx = Ctx {
+        self_name,
+        self_arity,
+        display,
+        atom_names,
+    };
     check_body_ctx(body, is_tail, &ctx, warnings);
 }
 
-fn check_body_ctx(
-    body: &[ast::Expr],
-    is_tail: bool,
-    ctx: &Ctx,
-    warnings: &mut Vec<Diagnostic>,
-) {
+fn check_body_ctx(body: &[ast::Expr], is_tail: bool, ctx: &Ctx, warnings: &mut Vec<Diagnostic>) {
     if let Some((last, rest)) = body.split_last() {
         for expr in rest {
             walk(expr, false, ctx, warnings);
@@ -73,12 +83,7 @@ fn check_body_ctx(
     }
 }
 
-fn walk(
-    expr: &ast::Expr,
-    is_tail: bool,
-    ctx: &Ctx,
-    w: &mut Vec<Diagnostic>,
-) {
+fn walk(expr: &ast::Expr, is_tail: bool, ctx: &Ctx, w: &mut Vec<Diagnostic>) {
     match expr {
         // -- The crucial check: a local call matching self name/arity --
         ast::Expr::Call(ast::CallTarget::Local(name, _), args, span) => {
@@ -314,12 +319,7 @@ fn walk(
     }
 }
 
-fn walk_maybe_expr(
-    item: &ast::MaybeExpr,
-    is_tail: bool,
-    ctx: &Ctx,
-    w: &mut Vec<Diagnostic>,
-) {
+fn walk_maybe_expr(item: &ast::MaybeExpr, is_tail: bool, ctx: &Ctx, w: &mut Vec<Diagnostic>) {
     match item {
         ast::MaybeExpr::Expr(e) => walk(e, is_tail, ctx, w),
         // The rhs of `?=` is never in tail position (it feeds into the match)
@@ -332,7 +332,8 @@ fn walk_maybe_expr(
 // ---------------------------------------------------------------------------
 
 fn body_has_self_call(body: &[ast::Expr], self_name: AtomId, self_arity: u32) -> bool {
-    body.iter().any(|e| expr_has_self_call(e, self_name, self_arity))
+    body.iter()
+        .any(|e| expr_has_self_call(e, self_name, self_arity))
 }
 
 fn expr_has_self_call(expr: &ast::Expr, self_name: AtomId, self_arity: u32) -> bool {
@@ -341,22 +342,28 @@ fn expr_has_self_call(expr: &ast::Expr, self_name: AtomId, self_arity: u32) -> b
             if *name == self_name && args.len() as u32 == self_arity {
                 return true;
             }
-            args.iter().any(|a| expr_has_self_call(a, self_name, self_arity))
+            args.iter()
+                .any(|a| expr_has_self_call(a, self_name, self_arity))
         }
         ast::Expr::Call(ast::CallTarget::Remote(m, f), args, _) => {
             expr_has_self_call(m, self_name, self_arity)
                 || expr_has_self_call(f, self_name, self_arity)
-                || args.iter().any(|a| expr_has_self_call(a, self_name, self_arity))
+                || args
+                    .iter()
+                    .any(|a| expr_has_self_call(a, self_name, self_arity))
         }
-        ast::Expr::Call(ast::CallTarget::Variable(_, _), args, _) => {
-            args.iter().any(|a| expr_has_self_call(a, self_name, self_arity))
-        }
+        ast::Expr::Call(ast::CallTarget::Variable(_, _), args, _) => args
+            .iter()
+            .any(|a| expr_has_self_call(a, self_name, self_arity)),
         ast::Expr::Call(ast::CallTarget::Expr(callee), args, _) => {
             expr_has_self_call(callee, self_name, self_arity)
-                || args.iter().any(|a| expr_has_self_call(a, self_name, self_arity))
+                || args
+                    .iter()
+                    .any(|a| expr_has_self_call(a, self_name, self_arity))
         }
 
-        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _)
+        ast::Expr::Cons(h, t, _)
+        | ast::Expr::Remote(h, t, _)
         | ast::Expr::Send(h, t, _)
         | ast::Expr::BinOp(_, h, t, _) => {
             expr_has_self_call(h, self_name, self_arity)
@@ -366,45 +373,58 @@ fn expr_has_self_call(expr: &ast::Expr, self_name: AtomId, self_arity: u32) -> b
         ast::Expr::Match(_, e, _)
         | ast::Expr::UnaryOp(_, e, _)
         | ast::Expr::Throw(e, _)
-        | ast::Expr::Catch(e, _) => {
-            expr_has_self_call(e, self_name, self_arity)
-        }
+        | ast::Expr::Catch(e, _) => expr_has_self_call(e, self_name, self_arity),
 
-        ast::Expr::Tuple(exprs, _) | ast::Expr::Block(exprs, _) => {
-            exprs.iter().any(|e| expr_has_self_call(e, self_name, self_arity))
-        }
+        ast::Expr::Tuple(exprs, _) | ast::Expr::Block(exprs, _) => exprs
+            .iter()
+            .any(|e| expr_has_self_call(e, self_name, self_arity)),
 
         ast::Expr::Case(scrutinee, clauses, _) => {
             expr_has_self_call(scrutinee, self_name, self_arity)
-                || clauses.iter().any(|c| body_has_self_call(&c.body, self_name, self_arity))
+                || clauses
+                    .iter()
+                    .any(|c| body_has_self_call(&c.body, self_name, self_arity))
         }
 
-        ast::Expr::If(clauses, _) => {
-            clauses.iter().any(|c| body_has_self_call(&c.body, self_name, self_arity))
-        }
+        ast::Expr::If(clauses, _) => clauses
+            .iter()
+            .any(|c| body_has_self_call(&c.body, self_name, self_arity)),
 
         ast::Expr::Receive(clauses, after, _) => {
-            clauses.iter().any(|c| body_has_self_call(&c.body, self_name, self_arity))
+            clauses
+                .iter()
+                .any(|c| body_has_self_call(&c.body, self_name, self_arity))
                 || after.as_ref().is_some_and(|a| {
                     expr_has_self_call(&a.timeout, self_name, self_arity)
                         || body_has_self_call(&a.body, self_name, self_arity)
                 })
         }
 
-        ast::Expr::Try { body, of_clauses, catch_clauses, after_body, .. } => {
+        ast::Expr::Try {
+            body,
+            of_clauses,
+            catch_clauses,
+            after_body,
+            ..
+        } => {
             body_has_self_call(body, self_name, self_arity)
-                || of_clauses.iter().any(|c| body_has_self_call(&c.body, self_name, self_arity))
-                || catch_clauses.iter().any(|c| body_has_self_call(&c.body, self_name, self_arity))
-                || after_body.as_ref().is_some_and(|b| body_has_self_call(b, self_name, self_arity))
+                || of_clauses
+                    .iter()
+                    .any(|c| body_has_self_call(&c.body, self_name, self_arity))
+                || catch_clauses
+                    .iter()
+                    .any(|c| body_has_self_call(&c.body, self_name, self_arity))
+                || after_body
+                    .as_ref()
+                    .is_some_and(|b| body_has_self_call(b, self_name, self_arity))
         }
 
-        ast::Expr::Fun(_, clauses, _) => {
-            clauses.iter().any(|c| body_has_self_call(&c.body, self_name, self_arity))
-        }
+        ast::Expr::Fun(_, clauses, _) => clauses
+            .iter()
+            .any(|c| body_has_self_call(&c.body, self_name, self_arity)),
 
         ast::Expr::MapComp(..) => false,
-        ast::Expr::ListComp(body, qualifiers, _)
-        | ast::Expr::BinComp(body, qualifiers, _) => {
+        ast::Expr::ListComp(body, qualifiers, _) | ast::Expr::BinComp(body, qualifiers, _) => {
             expr_has_self_call(body, self_name, self_arity)
                 || qualifiers.iter().any(|q| match q {
                     ast::LcQualifier::MapGenerator { .. } => false,
@@ -416,19 +436,18 @@ fn expr_has_self_call(expr: &ast::Expr, self_name: AtomId, self_arity: u32) -> b
                 })
         }
 
-        ast::Expr::Binary(segments, _) => {
-            segments.iter().any(|seg| {
-                expr_has_self_call(&seg.value, self_name, self_arity)
-                    || seg.size.as_ref().is_some_and(|s| expr_has_self_call(s, self_name, self_arity))
-            })
-        }
+        ast::Expr::Binary(segments, _) => segments.iter().any(|seg| {
+            expr_has_self_call(&seg.value, self_name, self_arity)
+                || seg
+                    .size
+                    .as_ref()
+                    .is_some_and(|s| expr_has_self_call(s, self_name, self_arity))
+        }),
 
-        ast::Expr::Map(fields, _) => {
-            fields.iter().any(|f| {
-                expr_has_self_call(&f.key, self_name, self_arity)
-                    || expr_has_self_call(&f.value, self_name, self_arity)
-            })
-        }
+        ast::Expr::Map(fields, _) => fields.iter().any(|f| {
+            expr_has_self_call(&f.key, self_name, self_arity)
+                || expr_has_self_call(&f.value, self_name, self_arity)
+        }),
 
         ast::Expr::MapUpdate(base, fields, _) => {
             expr_has_self_call(base, self_name, self_arity)
@@ -438,24 +457,28 @@ fn expr_has_self_call(expr: &ast::Expr, self_name: AtomId, self_arity: u32) -> b
                 })
         }
 
-        ast::Expr::RecordCreate { fields, .. } => {
-            fields.iter().any(|f| expr_has_self_call(&f.value, self_name, self_arity))
-        }
+        ast::Expr::RecordCreate { fields, .. } => fields
+            .iter()
+            .any(|f| expr_has_self_call(&f.value, self_name, self_arity)),
 
         ast::Expr::RecordUpdate { base, fields, .. } => {
             expr_has_self_call(base, self_name, self_arity)
-                || fields.iter().any(|f| expr_has_self_call(&f.value, self_name, self_arity))
+                || fields
+                    .iter()
+                    .any(|f| expr_has_self_call(&f.value, self_name, self_arity))
         }
 
-        ast::Expr::RecordAccess { base, .. } => {
-            expr_has_self_call(base, self_name, self_arity)
-        }
+        ast::Expr::RecordAccess { base, .. } => expr_has_self_call(base, self_name, self_arity),
 
-        ast::Expr::Maybe { body, else_clauses, .. } => {
+        ast::Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             body.iter().any(|item| match item {
                 ast::MaybeExpr::Expr(e) => expr_has_self_call(e, self_name, self_arity),
                 ast::MaybeExpr::CondMatch(_, e, _) => expr_has_self_call(e, self_name, self_arity),
-            }) || else_clauses.iter().any(|c| body_has_self_call(&c.body, self_name, self_arity))
+            }) || else_clauses
+                .iter()
+                .any(|c| body_has_self_call(&c.body, self_name, self_arity))
         }
 
         // Leaf nodes
@@ -468,10 +491,9 @@ fn expr_has_self_call(expr: &ast::Expr, self_name: AtomId, self_arity: u32) -> b
         | ast::Expr::Nil(_)
         | ast::Expr::FunRef(_, _)
         | ast::Expr::RecordIndex { .. } => false,
-        ast::Expr::MacroCall { args, .. } => {
-            args.as_ref().is_some_and(|args| {
-                args.iter().any(|a| expr_has_self_call(a, self_name, self_arity))
-            })
-        }
+        ast::Expr::MacroCall { args, .. } => args.as_ref().is_some_and(|args| {
+            args.iter()
+                .any(|a| expr_has_self_call(a, self_name, self_arity))
+        }),
     }
 }

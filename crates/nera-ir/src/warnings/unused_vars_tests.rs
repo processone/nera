@@ -22,7 +22,10 @@ fn bound_catch_class_is_used_inside_fun() {
         .iter()
         .filter(|d| d.code.as_deref() == Some("unused_variable"))
         .collect();
-    assert!(unused.is_empty(), "unexpected unused variables: {unused:#?}");
+    assert!(
+        unused.is_empty(),
+        "unexpected unused variables: {unused:#?}"
+    );
 }
 
 #[test]

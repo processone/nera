@@ -5,34 +5,42 @@ use std::sync::Mutex;
 
 use tower_lsp::lsp_types::{self, DiagnosticSeverity, Range, Url};
 
+use nera_syntax::ast::AtomId;
 use nera_syntax::error::Diagnostic as NeraDiagnostic;
-use nera_syntax::semantic_tokens as sem;
 use nera_syntax::lexer::Lexer;
 use nera_syntax::parser::Parser;
 use nera_syntax::preproc::{FileSegment, Preprocessor};
+use nera_syntax::semantic_tokens as sem;
 use nera_syntax::MultiSourceMap;
-use nera_syntax::ast::AtomId;
 
 use nera_ir::{lower::IrBuilder, validate::UnresolvedKind};
 
 use string_interner::{DefaultStringInterner, Symbol};
 
 use crate::{
-    BuildOpts, SourceInput, discover_files, discover_project_inputs, find_stdlib_dir,
-    glob_erl_files, load_project_toml, EMBEDDED_STDLIB,
+    discover_files, discover_project_inputs, find_stdlib_dir, glob_erl_files, load_project_toml,
+    BuildOpts, SourceInput, EMBEDDED_STDLIB,
 };
 
-use super::types::{DefinitionLocation, FunKey, TypeKey, ProjectIndex, ParsedModuleCache, ParseCacheEntry};
-use super::util::span_text;
+use super::diagnostics::{
+    convert_diagnostic, ModuleDiagnostics, SourceDiagnostic, SourceDiagnostics,
+};
 use super::source_map::span_to_lsp_range;
-use super::diagnostics::{convert_diagnostic, ModuleDiagnostics, SourceDiagnostic, SourceDiagnostics};
+use super::types::{
+    DefinitionLocation, FunKey, ParseCacheEntry, ParsedModuleCache, ProjectIndex, TypeKey,
+};
+use super::util::span_text;
 use super::ProjectIncludes;
 
 #[cfg(test)]
 use super::diagnostics::DiagnosticMap;
 
 /// Compute a fast hash of a source string for cache comparison.
-fn hash_source(source: &str, segments: &[FileSegment], tokens: &nera_syntax::preproc::PreprocessedTokens) -> u64 {
+fn hash_source(
+    source: &str,
+    segments: &[FileSegment],
+    tokens: &nera_syntax::preproc::PreprocessedTokens,
+) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     source.hash(&mut hasher);
     for seg in segments {
@@ -60,8 +68,20 @@ fn project_options(root: &Path) -> Result<BuildOpts, Box<dyn std::error::Error>>
         load_project_toml(&config)?;
     }
     BuildOpts::resolve(
-        vec![], vec![], vec![], vec![], None, None, false, false, false, false,
-        None, None, false, Some(root),
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+        None,
+        None,
+        false,
+        false,
+        false,
+        false,
+        None,
+        None,
+        false,
+        Some(root),
     )
 }
 
@@ -86,7 +106,9 @@ pub(crate) fn check_for_lsp(
     parse_cache: &Mutex<HashMap<PathBuf, ParseCacheEntry>>,
     persistent_interner: &Mutex<DefaultStringInterner>,
 ) -> CheckResult {
-    let Some(result) = check_project_sources(root_path, parse_cache, persistent_interner, &HashMap::new()) else {
+    let Some(result) =
+        check_project_sources(root_path, parse_cache, persistent_interner, &HashMap::new())
+    else {
         return Default::default();
     };
     let mut diagnostics = result.diagnostics;
@@ -101,10 +123,25 @@ pub(crate) fn check_for_lsp(
     for (uri, items) in diagnostics.full_only {
         combined.entry(uri).or_default().extend(items);
     }
-    let diagnostics = combined.into_iter().map(|(uri, reports)| {
-        (uri, reports.into_iter().map(|report| report.diagnostic).collect())
-    }).collect();
-    (diagnostics, checked, result.index, result.modules, Some(result.registry))
+    let diagnostics = combined
+        .into_iter()
+        .map(|(uri, reports)| {
+            (
+                uri,
+                reports
+                    .into_iter()
+                    .map(|report| report.diagnostic)
+                    .collect(),
+            )
+        })
+        .collect();
+    (
+        diagnostics,
+        checked,
+        result.index,
+        result.modules,
+        Some(result.registry),
+    )
 }
 
 pub(crate) fn check_project_sources(
@@ -129,28 +166,31 @@ pub(crate) fn check_project_sources(
             return None;
         }
     };
-    eprintln!("LSP: discovered {} source files, {} include paths, {} apps", erl_files.len(), include_paths.len(), app_registry.len());
+    eprintln!(
+        "LSP: discovered {} source files, {} include paths, {} apps",
+        erl_files.len(),
+        include_paths.len(),
+        app_registry.len()
+    );
 
     let includes = ProjectIncludes::new(include_paths, &app_registry);
 
     // Convert to SourceInput
-    let mut sources: Vec<SourceInput> = erl_files.into_iter()
-        .map(SourceInput::File)
-        .collect();
+    let mut sources: Vec<SourceInput> = erl_files.into_iter().map(SourceInput::File).collect();
 
     let mut using_embedded_stdlib = false;
 
     // Auto-include stdlib
     if !opts.no_stdlib {
-        let user_modules: std::collections::HashSet<String> = sources.iter()
-            .map(|s| s.module_name())
-            .collect();
+        let user_modules: std::collections::HashSet<String> =
+            sources.iter().map(|s| s.module_name()).collect();
 
         if let Some(stdlib_dir) = find_stdlib_dir() {
             let stdlib_files = glob_erl_files(&stdlib_dir).unwrap_or_default();
             let mut to_prepend = Vec::new();
             for sf in stdlib_files {
-                let mod_name = sf.file_stem()
+                let mod_name = sf
+                    .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_default();
                 if !user_modules.contains(&mod_name) {
@@ -189,8 +229,12 @@ pub(crate) fn check_project_sources(
     // hundred interned atoms) and avoids blocking atom-name reads during the
     // parse loop.
     let mut shared_interner = persistent_interner.lock().unwrap().clone();
-    let mut parsed_modules: Vec<(String, bool, nera_syntax::ast::Module, MultiSourceMap)> = Vec::new();
-    let mut module_macro_data: Vec<(Vec<nera_syntax::preproc::MacroLocation>, std::collections::HashSet<String>)> = Vec::new();
+    let mut parsed_modules: Vec<(String, bool, nera_syntax::ast::Module, MultiSourceMap)> =
+        Vec::new();
+    let mut module_macro_data: Vec<(
+        Vec<nera_syntax::preproc::MacroLocation>,
+        std::collections::HashSet<String>,
+    )> = Vec::new();
     // Snapshot the parse cache so the mutex is not held during I/O + parsing.
     // We clone the cache, work on the local copy, then merge back.
     let mut local_cache: HashMap<PathBuf, ParseCacheEntry> = {
@@ -204,10 +248,16 @@ pub(crate) fn check_project_sources(
 
     for input in &sources {
         let abs_path = input.as_path().map(|p| {
-            if p.is_absolute() { p.to_path_buf() } else { root_path.join(p) }
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                root_path.join(p)
+            }
         });
 
-        let uri = abs_path.as_ref().and_then(|path| Url::from_file_path(path).ok());
+        let uri = abs_path
+            .as_ref()
+            .and_then(|path| Url::from_file_path(path).ok());
         let open_source = uri.as_ref().and_then(|uri| open_sources.get(uri));
         let diagnostics = match &uri {
             Some(uri) => syntax_by_module.entry(uri.clone()).or_default(),
@@ -219,16 +269,20 @@ pub(crate) fn check_project_sources(
                 // Report file read errors as diagnostics
                 if let Some(ref abs) = abs_path {
                     if let Ok(uri) = Url::from_file_path(abs) {
-                        diagnostics.reports.entry(uri).or_default().push(SourceDiagnostic {
-                            source_hash: None,
-                            diagnostic: lsp_types::Diagnostic {
-                                range: Range::default(),
-                                severity: Some(DiagnosticSeverity::ERROR),
-                                source: Some("nera".to_string()),
-                                message: e.to_string(),
-                                ..Default::default()
-                            },
-                        });
+                        diagnostics
+                            .reports
+                            .entry(uri)
+                            .or_default()
+                            .push(SourceDiagnostic {
+                                source_hash: None,
+                                diagnostic: lsp_types::Diagnostic {
+                                    range: Range::default(),
+                                    severity: Some(DiagnosticSeverity::ERROR),
+                                    source: Some("nera".to_string()),
+                                    message: e.to_string(),
+                                    ..Default::default()
+                                },
+                            });
                     }
                 }
                 continue;
@@ -236,7 +290,10 @@ pub(crate) fn check_project_sources(
         };
 
         if let Some(path) = abs_path.as_deref().filter(|_| open_source.is_none()) {
-            diagnostics.record_read(path, Some(nera_syntax::source_map::source_fingerprint(&source)));
+            diagnostics.record_read(
+                path,
+                Some(nera_syntax::source_map::source_fingerprint(&source)),
+            );
         }
 
         // Lex
@@ -288,7 +345,9 @@ pub(crate) fn check_project_sources(
         let source_hash = hash_source(&combined_source, &segments, &processed_tokens);
 
         // Cache key: absolute path (or synthetic path for embedded modules)
-        let cache_key = abs_path.clone().unwrap_or_else(|| PathBuf::from(input.display_path()));
+        let cache_key = abs_path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(input.display_path()));
         seen_paths.insert(cache_key.clone());
 
         // Check parse cache
@@ -306,10 +365,7 @@ pub(crate) fn check_project_sources(
                     entry.module.clone(),
                     entry.multi_source_map.clone(),
                 ));
-                module_macro_data.push((
-                    entry.macro_locations.clone(),
-                    entry.used_macros.clone(),
-                ));
+                module_macro_data.push((entry.macro_locations.clone(), entry.used_macros.clone()));
                 continue;
             }
         }
@@ -319,9 +375,13 @@ pub(crate) fn check_project_sources(
         let multi_source_map = MultiSourceMap::new(combined_source.clone(), segments);
         diagnostics.record_includes(&multi_source_map, root_path);
 
-        let mut parser = Parser::with_preprocessed(&combined_source, processed_tokens, shared_interner);
+        let mut parser =
+            Parser::with_preprocessed(&combined_source, processed_tokens, shared_interner);
         let mut parse_result = parser.parse_module();
-        parser.apply_parse_transforms(&mut parse_result.module, &nera_ir::bif_table::is_auto_import);
+        parser.apply_parse_transforms(
+            &mut parse_result.module,
+            &nera_ir::bif_table::is_auto_import,
+        );
 
         // Convert and report parse errors as diagnostics
         let mut parse_error_diags = Vec::new();
@@ -336,18 +396,26 @@ pub(crate) fn check_project_sources(
         shared_interner = parser.into_interner();
 
         // Store in cache
-        local_cache.insert(cache_key, ParseCacheEntry {
-            source_hash,
-            display_path: input.display_path(),
-            is_embedded: input.is_embedded(),
-            module: parse_result.module.clone(),
-            multi_source_map: multi_source_map.clone(),
-            parse_errors: parse_error_diags,
-            macro_locations: macro_locs.clone(),
-            used_macros: used_macros.clone(),
-        });
+        local_cache.insert(
+            cache_key,
+            ParseCacheEntry {
+                source_hash,
+                display_path: input.display_path(),
+                is_embedded: input.is_embedded(),
+                module: parse_result.module.clone(),
+                multi_source_map: multi_source_map.clone(),
+                parse_errors: parse_error_diags,
+                macro_locations: macro_locs.clone(),
+                used_macros: used_macros.clone(),
+            },
+        );
 
-        parsed_modules.push((input.display_path(), input.is_embedded(), parse_result.module, multi_source_map));
+        parsed_modules.push((
+            input.display_path(),
+            input.is_embedded(),
+            parse_result.module,
+            multi_source_map,
+        ));
         module_macro_data.push((macro_locs, used_macros));
     }
 
@@ -361,7 +429,10 @@ pub(crate) fn check_project_sources(
         *cache_guard = local_cache;
     }
 
-    eprintln!("LSP: parse cache: {} hits, {} misses", cache_hits, cache_misses);
+    eprintln!(
+        "LSP: parse cache: {} hits, {} misses",
+        cache_hits, cache_misses
+    );
 
     // Persist the interner for future checks.
     {
@@ -376,9 +447,13 @@ pub(crate) fn check_project_sources(
     let mut self_atom_id = None;
     for (sym, s) in shared_interner.into_iter() {
         let id = sym.to_usize() as u32;
-        if s == "true" { true_atom_id = Some(id); }
-        else if s == "false" { false_atom_id = Some(id); }
-        else if s == "self" { self_atom_id = Some(id); }
+        if s == "true" {
+            true_atom_id = Some(id);
+        } else if s == "false" {
+            false_atom_id = Some(id);
+        } else if s == "self" {
+            self_atom_id = Some(id);
+        }
         atom_table.entry(id).or_insert_with(|| s.to_string());
     }
 
@@ -388,7 +463,11 @@ pub(crate) fn check_project_sources(
         next_id
     });
     let false_id = false_atom_id.unwrap_or_else(|| {
-        let id = if true_atom_id.is_none() { next_id + 1 } else { next_id };
+        let id = if true_atom_id.is_none() {
+            next_id + 1
+        } else {
+            next_id
+        };
         atom_table.insert(id, "false".to_string());
         id
     });
@@ -430,7 +509,9 @@ pub(crate) fn check_project_sources(
 
     let mut ir_modules = Vec::new();
     let globally_used_records = cmw::collect_global_record_usage(
-        &parsed_modules, &atom_names, stdlib_dir_canonical.as_deref(),
+        &parsed_modules,
+        &atom_names,
+        stdlib_dir_canonical.as_deref(),
     );
     let mut all_deferred: Vec<cmw::DeferredRecordWarning> = Vec::new();
 
@@ -445,18 +526,23 @@ pub(crate) fn check_project_sources(
     };
     let mut all_deferred_macros: Vec<cmw::DeferredMacroWarning> = Vec::new();
 
-    for (mod_idx, (display_path, is_embedded, module, multi_sm)) in parsed_modules.iter().enumerate() {
+    for (mod_idx, (display_path, is_embedded, module, multi_sm)) in
+        parsed_modules.iter().enumerate()
+    {
         let reports = super::diagnostics::diagnostic_uri(display_path, root_path)
             .and_then(|uri| syntax_by_module.get_mut(&uri))
             .unwrap_or(&mut diagnostics);
-        let is_stdlib = cmw::is_stdlib_module(
-            display_path, *is_embedded, stdlib_dir_canonical.as_deref(),
-        );
+        let is_stdlib =
+            cmw::is_stdlib_module(display_path, *is_embedded, stdlib_dir_canonical.as_deref());
 
         if !is_stdlib {
             let combined_source = multi_sm.combined_source();
             let result = cmw::analyze_module_warnings(
-                module, &atom_names, display_path, multi_sm, mod_idx,
+                module,
+                &atom_names,
+                display_path,
+                multi_sm,
+                mod_idx,
                 Some(combined_source),
             );
             for w in &result.immediate {
@@ -468,9 +554,8 @@ pub(crate) fn check_project_sources(
 
             // Unused macro analysis.
             let (macro_locs, used_macros) = &module_macro_data[mod_idx];
-            let (macro_immediate, macro_deferred) = cmw::analyze_module_macro_warnings(
-                macro_locs, used_macros, multi_sm, mod_idx,
-            );
+            let (macro_immediate, macro_deferred) =
+                cmw::analyze_module_macro_warnings(macro_locs, used_macros, multi_sm, mod_idx);
             for w in &macro_immediate {
                 if let Some(fd) = convert_diagnostic(w, multi_sm, root_path) {
                     fd.record_into(&mut reports.full_only);
@@ -518,7 +603,9 @@ pub(crate) fn check_project_sources(
         }
     }
     // Emit deferred .hrl unused_macro warnings for macros not used in any module.
-    for deferred in cmw::resolve_deferred_macro_warnings(&all_deferred_macros, &globally_used_macros) {
+    for deferred in
+        cmw::resolve_deferred_macro_warnings(&all_deferred_macros, &globally_used_macros)
+    {
         let (_, _, _, multi_sm) = &parsed_modules[deferred.module_idx];
         if let Some(fd) = convert_diagnostic(&deferred.warning, multi_sm, root_path) {
             fd.record(&mut diagnostics);
@@ -539,7 +626,8 @@ pub(crate) fn check_project_sources(
                 .collect();
 
         for u in &unresolved {
-            if opts.defer_undefined && u.arity().is_none() && u.kind != UnresolvedKind::NotExported {
+            if opts.defer_undefined && u.arity().is_none() && u.kind != UnresolvedKind::NotExported
+            {
                 continue;
             }
             if let Some((ast_mod, multi_sm)) = module_sources.get(&u.caller_module) {
@@ -565,14 +653,18 @@ pub(crate) fn check_project_sources(
             root_path.join(display_path)
         };
 
-        project_index.modules.insert(module_name.clone(), file_path.clone());
+        project_index
+            .modules
+            .insert(module_name.clone(), file_path.clone());
 
         // Build a SourceMap for span→range conversion
         let sm = multi_sm.to_source_map(display_path);
 
         // Index functions
         for func in &module.functions {
-            let func_name = atom_names.get(&AtomId(func.name.0)).cloned()
+            let func_name = atom_names
+                .get(&AtomId(func.name.0))
+                .cloned()
                 .unwrap_or_else(|| {
                     let combined = multi_sm.combined_source();
                     span_text(combined, func.name_span).to_string()
@@ -591,7 +683,9 @@ pub(crate) fn check_project_sources(
 
         // Index records
         for rec in &module.records {
-            let rec_name = atom_names.get(&AtomId(rec.name.0)).cloned()
+            let rec_name = atom_names
+                .get(&AtomId(rec.name.0))
+                .cloned()
                 .unwrap_or_else(|| {
                     // Fallback: extract from source text at the span.
                     // rec.span starts at the record name (e.g. "demo_state, {fields})")
@@ -611,7 +705,9 @@ pub(crate) fn check_project_sources(
 
         // Index type definitions
         for td in &module.type_defs {
-            let type_name = atom_names.get(&AtomId(td.name.0)).cloned()
+            let type_name = atom_names
+                .get(&AtomId(td.name.0))
+                .cloned()
                 .unwrap_or_else(|| {
                     let combined = multi_sm.combined_source();
                     span_text(combined, td.name_span).to_string()
@@ -629,15 +725,17 @@ pub(crate) fn check_project_sources(
         }
 
         // Check for undefined type references (skip stdlib modules)
-        let is_stdlib_mod = *_is_embedded || stdlib_dir_canonical
-            .as_ref()
-            .map(|sd| {
-                PathBuf::from(display_path).canonicalize()
-                    .ok()
-                    .map(|cp| cp.starts_with(sd))
-                    .unwrap_or(false)
-            })
-            .unwrap_or(false);
+        let is_stdlib_mod = *_is_embedded
+            || stdlib_dir_canonical
+                .as_ref()
+                .map(|sd| {
+                    PathBuf::from(display_path)
+                        .canonicalize()
+                        .ok()
+                        .map(|cp| cp.starts_with(sd))
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false);
         if !is_stdlib_mod {
             let combined = multi_sm.combined_source();
             let type_refs = sem::collect_type_references(combined);
@@ -645,35 +743,41 @@ pub(crate) fn check_project_sources(
                 let resolved = match &type_ref.module {
                     Some(mod_name) => {
                         // Remote: check project_index.types for any arity
-                        (0..=20).any(|a| project_index.types.contains_key(&TypeKey {
-                            module: mod_name.clone(),
-                            type_name: type_ref.name.clone(),
-                            arity: a,
-                        }))
+                        (0..=20).any(|a| {
+                            project_index.types.contains_key(&TypeKey {
+                                module: mod_name.clone(),
+                                type_name: type_ref.name.clone(),
+                                arity: a,
+                            })
+                        })
                     }
                     None => {
                         // Local: check built-in types or module type_defs
                         super::util::BUILTIN_TYPES.contains(&&*type_ref.name)
-                        || module.type_defs.iter().any(|td| {
-                            let td_name = atom_names.get(&nera_syntax::ast::AtomId(td.name.0))
-                                .map(|s| s.as_str())
-                                .unwrap_or_else(|| span_text(combined, td.name_span));
-                            td_name == type_ref.name
-                        })
+                            || module.type_defs.iter().any(|td| {
+                                let td_name = atom_names
+                                    .get(&nera_syntax::ast::AtomId(td.name.0))
+                                    .map(|s| s.as_str())
+                                    .unwrap_or_else(|| span_text(combined, td.name_span));
+                                td_name == type_ref.name
+                            })
                     }
                 };
                 if !resolved {
                     let msg = match &type_ref.module {
-                        Some(mod_name) => format!("undefined type `{}:{}`", mod_name, type_ref.name),
+                        Some(mod_name) => {
+                            format!("undefined type `{}:{}`", mod_name, type_ref.name)
+                        }
                         None => format!("undefined type `{}`", type_ref.name),
                     };
-                    let diag = NeraDiagnostic::warning_at(&msg, type_ref.span)
-                        .with_code("undefined_type");
+                    let diag =
+                        NeraDiagnostic::warning_at(&msg, type_ref.span).with_code("undefined_type");
                     if let Some(fd) = convert_diagnostic(&diag, multi_sm, root_path) {
                         if type_ref.module.is_some() {
                             fd.record(&mut diagnostics);
                         } else {
-                            let reports = Url::from_file_path(&file_path).ok()
+                            let reports = Url::from_file_path(&file_path)
+                                .ok()
                                 .and_then(|uri| syntax_by_module.get_mut(&uri))
                                 .unwrap_or(&mut diagnostics);
                             fd.record_into(&mut reports.full_only);
@@ -729,15 +833,17 @@ pub(crate) fn check_single_file(file_path: &Path, open_source: Option<String>) -
     let abs_path = if file_path.is_absolute() {
         file_path.to_path_buf()
     } else {
-        std::env::current_dir()
-            .unwrap_or_default()
-            .join(file_path)
+        std::env::current_dir().unwrap_or_default().join(file_path)
     };
     // The folder stands in for a project root, so the file sees the selected
     // OTP installation's release and library headers, as `nera build` does.
     let includes = abs_path.parent().and_then(discover_project_includes);
     let (diagnostics, checked) = check_file_alone(&abs_path, open_source, includes.as_ref());
-    SingleFileCheck { diagnostics, checked, includes }
+    SingleFileCheck {
+        diagnostics,
+        checked,
+        includes,
+    }
 }
 
 fn check_file_alone(
@@ -758,22 +864,29 @@ fn check_file_alone(
     let source = match open_source.map_or_else(|| std::fs::read_to_string(abs_path), Ok) {
         Ok(s) => s,
         Err(e) => {
-            diagnostics.reports.entry(uri).or_default().push(SourceDiagnostic {
-                source_hash: None,
-                diagnostic: lsp_types::Diagnostic {
-                    range: Range::default(),
-                    severity: Some(DiagnosticSeverity::ERROR),
-                    source: Some("nera".to_string()),
-                    message: format!("cannot read file: {e}"),
-                    ..Default::default()
-                },
-            });
+            diagnostics
+                .reports
+                .entry(uri)
+                .or_default()
+                .push(SourceDiagnostic {
+                    source_hash: None,
+                    diagnostic: lsp_types::Diagnostic {
+                        range: Range::default(),
+                        severity: Some(DiagnosticSeverity::ERROR),
+                        source: Some("nera".to_string()),
+                        message: format!("cannot read file: {e}"),
+                        ..Default::default()
+                    },
+                });
             return (diagnostics, checked_uris);
         }
     };
 
     if using_disk {
-        diagnostics.record_read(abs_path, Some(nera_syntax::source_map::source_fingerprint(&source)));
+        diagnostics.record_read(
+            abs_path,
+            Some(nera_syntax::source_map::source_fingerprint(&source)),
+        );
     }
     let display_path = abs_path.to_string_lossy().to_string();
     let project_root = abs_path.parent().unwrap_or(Path::new("/"));
@@ -829,7 +942,10 @@ fn check_file_alone(
     let shared_interner = DefaultStringInterner::default();
     let mut parser = Parser::with_preprocessed(&combined_source, processed_tokens, shared_interner);
     let mut parse_result = parser.parse_module();
-    parser.apply_parse_transforms(&mut parse_result.module, &nera_ir::bif_table::is_auto_import);
+    parser.apply_parse_transforms(
+        &mut parse_result.module,
+        &nera_ir::bif_table::is_auto_import,
+    );
 
     // Report parse errors as diagnostics
     for err in &parse_result.errors {
@@ -849,7 +965,10 @@ fn check_file_alone(
         .collect();
 
     let warnings = nera_ir::warnings::analyze_module_with_source(
-        &module, &atom_names, Some(&display_path), Some(multi_source_map.combined_source()),
+        &module,
+        &atom_names,
+        Some(&display_path),
+        Some(multi_source_map.combined_source()),
     );
     for w in &warnings {
         // In single-file mode we have no cross-module context, so suppress
@@ -888,7 +1007,9 @@ pub(crate) fn check_single_file_from_source(
     let display_path = file_path.to_string_lossy().to_string();
 
     let discovered_root = file_path.parent().and_then(find_project_root_from);
-    let project_root = discovered_root.as_deref().unwrap_or_else(|| file_path.parent().unwrap_or(Path::new("/")));
+    let project_root = discovered_root
+        .as_deref()
+        .unwrap_or_else(|| file_path.parent().unwrap_or(Path::new("/")));
 
     let single_sm = || {
         MultiSourceMap::new(
@@ -1021,7 +1142,11 @@ mod tests {
         (result.diagnostics, result.checked)
     }
 
-    fn check_single_file_from_source(uri: &Url, source: &str, includes: Option<&ProjectIncludes>) -> SourceDiagnostics {
+    fn check_single_file_from_source(
+        uri: &Url,
+        source: &str,
+        includes: Option<&ProjectIncludes>,
+    ) -> SourceDiagnostics {
         super::check_single_file_from_source(uri, source, || {
             includes.cloned().or_else(|| {
                 let path = uri.to_file_path().ok()?;
@@ -1101,10 +1226,17 @@ mod tests {
         assert_eq!(items.len(), 1, "{items:?}");
         assert_eq!(items[0].severity, Some(DiagnosticSeverity::ERROR));
         assert_eq!(items[0].range.start.line, 3);
-        assert_eq!(items[0].message, "function `lists:has_suffix/2` is not defined");
+        assert_eq!(
+            items[0].message,
+            "function `lists:has_suffix/2` is not defined"
+        );
     }
 
-    fn diagnostics_for_dispatch(source: &str, defer: bool, header: Option<&str>) -> Vec<lsp_types::Diagnostic> {
+    fn diagnostics_for_dispatch(
+        source: &str,
+        defer: bool,
+        header: Option<&str>,
+    ) -> Vec<lsp_types::Diagnostic> {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         std::fs::create_dir(root.join("src")).unwrap();
@@ -1134,7 +1266,10 @@ prepare(Job) -> io:format("Delivering ~p~n", [Job]).
     }
 
     fn diagnostic_sites(diagnostics: &[lsp_types::Diagnostic]) -> Vec<(Range, &str)> {
-        let mut sites: Vec<_> = diagnostics.iter().map(|d| (d.range, d.message.as_str())).collect();
+        let mut sites: Vec<_> = diagnostics
+            .iter()
+            .map(|d| (d.range, d.message.as_str()))
+            .collect();
         sites.sort_unstable_by_key(|(range, _)| range.start);
         sites
     }
@@ -1171,15 +1306,30 @@ dynamic(Function, Args) -> spawn(job_queue, Function, Args).
 "#;
         let diagnostics = diagnostics_for_dispatch(source, false, None);
         let expected = [
-            ("spawn(job_queue, boot, [])", "function `job_queue:boot` is not defined"),
-            ("job_queue:send_job(Job)", "function `job_queue:send_job/1` is not defined"),
-            ("spawn(job_queue, send_job, Args)", "function `job_queue:send_job` is not defined"),
-            ("spawn(job_queue, subscribe, Args)", "function `job_queue:subscribe` is not defined"),
+            (
+                "spawn(job_queue, boot, [])",
+                "function `job_queue:boot` is not defined",
+            ),
+            (
+                "job_queue:send_job(Job)",
+                "function `job_queue:send_job/1` is not defined",
+            ),
+            (
+                "spawn(job_queue, send_job, Args)",
+                "function `job_queue:send_job` is not defined",
+            ),
+            (
+                "spawn(job_queue, subscribe, Args)",
+                "function `job_queue:subscribe` is not defined",
+            ),
             (
                 "spawn(job_queue, register_driver, Args)",
                 "function `job_queue:register_driver` is not defined",
             ),
-            ("spawn(job_queue, trace, Args)", "function `job_queue:trace` is not defined"),
+            (
+                "spawn(job_queue, trace, Args)",
+                "function `job_queue:trace` is not defined",
+            ),
         ];
         assert_eq!(
             diagnostic_sites(&diagnostics),
@@ -1231,13 +1381,29 @@ relay(Args) -> ?RELAY(?SHARED(job_queue, relay, Args)).
 boot(Args) -> ?BOOT(Args).
 valid(Args) -> ?SHARED(job_queue, deliver, Args).
 "#;
-        let diagnostics = diagnostics_for_dispatch(source, false, Some("-define(SHARED, 'spawn').\n"));
+        let diagnostics =
+            diagnostics_for_dispatch(source, false, Some("-define(SHARED, 'spawn').\n"));
         let expected = [
-            ("?LOCAL(job_queue, enqueue, Args)", "function `job_queue:enqueue` is not defined"),
-            ("?LOCAL(job_queue, retry, Args)", "function `job_queue:retry` is not defined"),
-            ("?SHARED(job_queue, forward, Args)", "function `job_queue:forward` is not defined"),
-            ("?LOCAL(job_queue, route, Args)", "function `job_queue:route` is not defined"),
-            ("?SHARED(job_queue, relay, Args)", "function `job_queue:relay` is not defined"),
+            (
+                "?LOCAL(job_queue, enqueue, Args)",
+                "function `job_queue:enqueue` is not defined",
+            ),
+            (
+                "?LOCAL(job_queue, retry, Args)",
+                "function `job_queue:retry` is not defined",
+            ),
+            (
+                "?SHARED(job_queue, forward, Args)",
+                "function `job_queue:forward` is not defined",
+            ),
+            (
+                "?LOCAL(job_queue, route, Args)",
+                "function `job_queue:route` is not defined",
+            ),
+            (
+                "?SHARED(job_queue, relay, Args)",
+                "function `job_queue:relay` is not defined",
+            ),
         ];
         assert_eq!(
             diagnostic_sites(&diagnostics),
@@ -1263,20 +1429,33 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
             "-module(service).\n-include(\"limits.hrl\").\n-export([timeout/0]).\ntimeout() -> ?MAX.\n",
         )
         .unwrap();
-        std::fs::write(&header, "%% Timeout in seconds.\n\n-define(MAX, {\"é🌐\", 1.0e309}).\n").unwrap();
+        std::fs::write(
+            &header,
+            "%% Timeout in seconds.\n\n-define(MAX, {\"é🌐\", 1.0e309}).\n",
+        )
+        .unwrap();
 
         let cache = Mutex::new(HashMap::new());
         let interner = Mutex::new(DefaultStringInterner::default());
         let (diagnostics, _, _, _, _) = check_for_lsp(root, &cache, &interner);
         let header_uri = Url::from_file_path(&header).unwrap();
-        let header_diags = diagnostics.get(&header_uri).expect("missing header diagnostic");
+        let header_diags = diagnostics
+            .get(&header_uri)
+            .expect("missing header diagnostic");
         assert_eq!(header_diags.len(), 1);
         assert!(header_diags[0].message.starts_with("illegal float"));
-        assert_eq!(header_diags[0].range, Range::new(
-            lsp_types::Position::new(2, 21), lsp_types::Position::new(2, 28),
-        ));
+        assert_eq!(
+            header_diags[0].range,
+            Range::new(
+                lsp_types::Position::new(2, 21),
+                lsp_types::Position::new(2, 28),
+            )
+        );
         let module_uri = Url::from_file_path(module).unwrap();
-        assert!(!diagnostics.get(&module_uri).into_iter().flatten()
+        assert!(!diagnostics
+            .get(&module_uri)
+            .into_iter()
+            .flatten()
             .any(|diag| diag.message.starts_with("illegal float")));
 
         std::fs::write(header, "%% Timeout in seconds.\n\n-define(MAX, 30.0).\n").unwrap();
@@ -1297,7 +1476,10 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         let source = "-module(service).\n-include(\"retries.hrl\").\n-export([retries/0]).\nretries() -> 3.\n";
         let diagnostics = check_single_file_from_source(&module_uri, source, None);
         let header = Url::from_file_path(tmp.path().join("retries.hrl")).unwrap();
-        assert!(diagnostics.reports[&header][0].diagnostic.message.starts_with("lexer error"));
+        assert!(diagnostics.reports[&header][0]
+            .diagnostic
+            .message
+            .starts_with("lexer error"));
         assert!(!diagnostics.reports.contains_key(&module_uri));
     }
 
@@ -1306,7 +1488,11 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         std::fs::create_dir(root.join("src")).unwrap();
-        std::fs::write(root.join("nera.toml"), "[project]\nname = \"service\"\nsrc = [\"src\"]\n").unwrap();
+        std::fs::write(
+            root.join("nera.toml"),
+            "[project]\nname = \"service\"\nsrc = [\"src\"]\n",
+        )
+        .unwrap();
         let module = root.join("src/service.erl");
         let header = root.join("src/record.hrl");
         std::fs::write(module, "-module(service).\n-include(\"record.hrl\").\n").unwrap();
@@ -1316,7 +1502,9 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         let (first, _, _, _, _) = check_for_lsp(root, &cache, &interner);
         let (second, _, _, _, _) = check_for_lsp(root, &cache, &interner);
         let uri = Url::from_file_path(header).unwrap();
-        assert!(first[&uri].iter().any(|diag| diag.message.contains("unexpected token")));
+        assert!(first[&uri]
+            .iter()
+            .any(|diag| diag.message.contains("unexpected token")));
         assert_eq!(second.get(&uri), first.get(&uri));
     }
 
@@ -1338,22 +1526,44 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         let mut cache = super::super::diagnostics::DiagnosticCache::default();
         for path in [&a, &b] {
             let (diagnostics, checked) = check_single_file(path, None);
-            cache.replace_full(path.clone(), diagnostics, checked, None, 0).unwrap();
+            cache
+                .replace_full(path.clone(), diagnostics, checked, None, 0)
+                .unwrap();
         }
         assert_eq!(cache.current[&header].len(), 1);
         let a_clean = "-module(a).\n";
-        cache.replace_quick(a_uri.clone(), check_single_file_from_source(&a_uri, a_clean, None), 0).unwrap();
+        cache
+            .replace_quick(
+                a_uri.clone(),
+                check_single_file_from_source(&a_uri, a_clean, None),
+                0,
+            )
+            .unwrap();
         assert_eq!(cache.current[&header].len(), 1);
         let b_clean = "-module(b).\n";
-        let updated = cache.replace_quick(b_uri.clone(), check_single_file_from_source(&b_uri, b_clean, None), 0).unwrap();
+        let updated = cache
+            .replace_quick(
+                b_uri.clone(),
+                check_single_file_from_source(&b_uri, b_clean, None),
+                0,
+            )
+            .unwrap();
         assert!(updated[&header].is_empty());
         assert!(!cache.current.contains_key(&header));
-        let updated = cache.replace_quick(a_uri.clone(), check_single_file_from_source(&a_uri, a_bad, None), 0).unwrap();
+        let updated = cache
+            .replace_quick(
+                a_uri.clone(),
+                check_single_file_from_source(&a_uri, a_bad, None),
+                0,
+            )
+            .unwrap();
         assert!(updated[&header][0].message.starts_with("illegal float"));
         std::fs::write(&a, a_clean).unwrap();
         let (diagnostics, checked) = check_single_file(&a, Some(a_clean.into()));
         cache.begin_edit(a_uri, 1);
-        let updated = cache.replace_full(a, diagnostics, checked, Some(1), 0).unwrap();
+        let updated = cache
+            .replace_full(a, diagnostics, checked, Some(1), 0)
+            .unwrap();
         assert!(updated[&header].is_empty());
         assert!(!cache.current.contains_key(&header));
     }
@@ -1363,7 +1573,11 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         std::fs::create_dir_all(root.join("src/nested")).unwrap();
-        std::fs::write(root.join("nera.toml"), "[project]\nname = \"service\"\nsrc = [\"src\"]\n").unwrap();
+        std::fs::write(
+            root.join("nera.toml"),
+            "[project]\nname = \"service\"\nsrc = [\"src\"]\n",
+        )
+        .unwrap();
         let header = root.join("src/limits.hrl");
         std::fs::write(&header, "-define(MAX, 1.0e309).\n").unwrap();
         let header_uri = Url::from_file_path(header).unwrap();
@@ -1379,22 +1593,57 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         let sources = HashMap::new();
         let result = check_project_sources(root, &parse_cache, &interner, &sources).unwrap();
         let mut cache = super::super::diagnostics::DiagnosticCache::default();
-        cache.replace_project(root.into(), result.diagnostics, result.syntax_by_module, Some(1), 0).unwrap();
+        cache
+            .replace_project(
+                root.into(),
+                result.diagnostics,
+                result.syntax_by_module,
+                Some(1),
+                0,
+            )
+            .unwrap();
         let quick = |uri, text| check_single_file_from_source(uri, text, None);
-        assert!(quick(&a_uri, a_includes).reports[&header_uri][0].diagnostic.message.starts_with("illegal float"));
+        assert!(quick(&a_uri, a_includes).reports[&header_uri][0]
+            .diagnostic
+            .message
+            .starts_with("illegal float"));
         cache.begin_edit(a_uri.clone(), 2);
-        cache.replace_quick(a_uri.clone(), quick(&a_uri, "-module(a).\n"), 0).unwrap();
-        assert!(cache.current[&header_uri][0].message.starts_with("illegal float"));
-        cache.replace_quick(b_uri.clone(), quick(&b_uri, "-module(b).\n"), 0).unwrap();
+        cache
+            .replace_quick(a_uri.clone(), quick(&a_uri, "-module(a).\n"), 0)
+            .unwrap();
+        assert!(cache.current[&header_uri][0]
+            .message
+            .starts_with("illegal float"));
+        cache
+            .replace_quick(b_uri.clone(), quick(&b_uri, "-module(b).\n"), 0)
+            .unwrap();
         assert!(!cache.current.contains_key(&header_uri));
 
         cache.begin_edit(header_uri.clone(), 3);
-        cache.replace_quick(header_uri.clone(), quick(&header_uri, "-define(MAX, 16#ZZ).\n"), 0).unwrap();
+        cache
+            .replace_quick(
+                header_uri.clone(),
+                quick(&header_uri, "-define(MAX, 16#ZZ).\n"),
+                0,
+            )
+            .unwrap();
         let snapshot = check_project_sources(root, &parse_cache, &interner, &sources).unwrap();
-        cache.replace_project(root.into(), snapshot.diagnostics, snapshot.syntax_by_module, Some(1), 0).unwrap();
+        cache
+            .replace_project(
+                root.into(),
+                snapshot.diagnostics,
+                snapshot.syntax_by_module,
+                Some(1),
+                0,
+            )
+            .unwrap();
         assert!(cache.needs_quick_check(&a_uri, 2));
-        assert!(!cache.current[&header_uri].iter().any(|diag| diag.message.starts_with("illegal float")));
-        assert!(cache.current[&header_uri].iter().any(|diag| diag.message.starts_with("lexer error")));
+        assert!(!cache.current[&header_uri]
+            .iter()
+            .any(|diag| diag.message.starts_with("illegal float")));
+        assert!(cache.current[&header_uri]
+            .iter()
+            .any(|diag| diag.message.starts_with("lexer error")));
         cache.close_buffer(header_uri.clone());
         assert!(!cache.current.contains_key(&header_uri));
     }
@@ -1407,19 +1656,36 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         let header = root.join("limits.hrl");
         let uri = Url::from_file_path(&header).unwrap();
         std::fs::write(&module, "-module(service).\n-include(\"limits.hrl\").\n").unwrap();
-        std::fs::write(&header, "%% Timeout in seconds.\n\n-define(MAX, 1.0e309).\n").unwrap();
+        std::fs::write(
+            &header,
+            "%% Timeout in seconds.\n\n-define(MAX, 1.0e309).\n",
+        )
+        .unwrap();
         let mut cache = super::super::diagnostics::DiagnosticCache::default();
         let (disk_reports, checked) = check_single_file(&module, None);
-        cache.replace_full(module.clone(), disk_reports, checked, None, 0).unwrap();
+        cache
+            .replace_full(module.clone(), disk_reports, checked, None, 0)
+            .unwrap();
 
         let unsaved = "-define(MAX, 16#ZZ).\n";
         assert!(cache.set_buffer(uri.clone(), unsaved)[&uri].is_empty());
-        let live = cache.replace_quick(uri.clone(), check_single_file_from_source(&uri, unsaved, None), 0).unwrap();
+        let live = cache
+            .replace_quick(
+                uri.clone(),
+                check_single_file_from_source(&uri, unsaved, None),
+                0,
+            )
+            .unwrap();
         assert_eq!(live[&uri].len(), 1);
         assert!(live[&uri][0].message.starts_with("lexer error"));
         assert_eq!(live[&uri][0].range.start, lsp_types::Position::new(0, 13));
         let (disk_reports, checked) = check_single_file(&module, None);
-        assert_eq!(cache.replace_full(module, disk_reports, checked, None, 0).unwrap()[&uri], live[&uri]);
+        assert_eq!(
+            cache
+                .replace_full(module, disk_reports, checked, None, 0)
+                .unwrap()[&uri],
+            live[&uri]
+        );
         let closed = cache.close_buffer(uri.clone());
         assert_eq!(closed[&uri].len(), 1);
         assert!(closed[&uri][0].message.starts_with("illegal float"));
@@ -1439,11 +1705,21 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         let unsaved = "-module(service).\n-include(\"limits.hrl\").\n";
         let mut cache = super::super::diagnostics::DiagnosticCache::default();
         cache.begin_edit(module_uri.clone(), 1);
-        cache.replace_quick(module_uri.clone(), check_single_file_from_source(&module_uri, unsaved, None), 0).unwrap();
+        cache
+            .replace_quick(
+                module_uri.clone(),
+                check_single_file_from_source(&module_uri, unsaved, None),
+                0,
+            )
+            .unwrap();
         let (reports, checked) = check_single_file(&module, None);
-        cache.replace_full(module, reports, checked, None, 0).unwrap();
+        cache
+            .replace_full(module, reports, checked, None, 0)
+            .unwrap();
         assert!(cache.needs_quick_check(&module_uri, 1));
-        assert!(cache.current[&header_uri][0].message.starts_with("illegal float"));
+        assert!(cache.current[&header_uri][0]
+            .message
+            .starts_with("illegal float"));
     }
 
     #[test]
@@ -1462,7 +1738,9 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         let recheck = |cache: &mut super::super::diagnostics::DiagnosticCache| {
             let revision = cache.start_check();
             let (reports, checked) = check_single_file(&module, None);
-            cache.replace_full(module.clone(), reports, checked, None, revision).unwrap()
+            cache
+                .replace_full(module.clone(), reports, checked, None, revision)
+                .unwrap()
         };
         let live = recheck(&mut cache);
         assert!(live[&inner_uri][0].message.starts_with("illegal float"));
@@ -1478,12 +1756,17 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         std::fs::write(&outer, restored).unwrap();
         let saved = cache.save_header(outer_uri, restored);
         assert_eq!(saved.full.as_slice(), std::slice::from_ref(&module));
-        assert!(recheck(&mut cache)[&inner_uri][0].message.starts_with("illegal float"));
+        assert!(recheck(&mut cache)[&inner_uri][0]
+            .message
+            .starts_with("illegal float"));
         cache.save_header(inner_uri.clone(), "-define(MAX, 1.0e309).\n");
         std::fs::write(&inner, "%% Generated timeout.\n-define(MAX, 16#ZZ).\n").unwrap();
         let updated = recheck(&mut cache);
         assert!(updated[&inner_uri][0].message.starts_with("lexer error"));
-        assert_eq!(updated[&inner_uri][0].range.start, lsp_types::Position::new(1, 13));
+        assert_eq!(
+            updated[&inner_uri][0].range.start,
+            lsp_types::Position::new(1, 13)
+        );
     }
 
     #[test]
@@ -1503,9 +1786,17 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         let fast = cache.start_check();
         let current = check_single_file_from_source(&module, source, None);
         cache.replace_quick(module.clone(), current, fast).unwrap();
-        assert!(cache.replace_quick(module, previous, slow).unwrap().is_empty());
-        assert!(cache.current[&header_uri][0].message.starts_with("lexer error"));
-        assert_eq!(cache.current[&header_uri][0].range.start, lsp_types::Position::new(1, 13));
+        assert!(cache
+            .replace_quick(module, previous, slow)
+            .unwrap()
+            .is_empty());
+        assert!(cache.current[&header_uri][0]
+            .message
+            .starts_with("lexer error"));
+        assert_eq!(
+            cache.current[&header_uri][0].range.start,
+            lsp_types::Position::new(1, 13)
+        );
     }
 
     #[test]
@@ -1515,7 +1806,11 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         let source = root.join("service.erl");
         let header = root.join("limits.hrl");
         let uri = Url::from_file_path(&header).unwrap();
-        std::fs::write(&source, "-module(service).\n-define(PORT, end).\n-include(\"limits.hrl\").\n").unwrap();
+        std::fs::write(
+            &source,
+            "-module(service).\n-define(PORT, end).\n-include(\"limits.hrl\").\n",
+        )
+        .unwrap();
         std::fs::write(&header, "-define(MAX, 30).\n").unwrap();
         let mut cache = super::super::diagnostics::DiagnosticCache::default();
         let revision = cache.start_check();
@@ -1523,10 +1818,14 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         let broken = "-if(?PORT).\n-endif.\n";
         std::fs::write(header, broken).unwrap();
         assert!(cache.save_header(uri.clone(), broken).full.is_empty());
-        assert!(cache.replace_full(source.clone(), reports, checked, None, revision).is_none());
+        assert!(cache
+            .replace_full(source.clone(), reports, checked, None, revision)
+            .is_none());
         let revision = cache.start_check();
         let (reports, checked) = check_single_file(&source, None);
-        let updated = cache.replace_full(source, reports, checked, None, revision).unwrap();
+        let updated = cache
+            .replace_full(source, reports, checked, None, revision)
+            .unwrap();
         assert!(updated[&uri][0].message.contains("unexpected token"));
     }
 
@@ -1541,20 +1840,44 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         let uri = Url::from_file_path(b.clone()).unwrap();
         let source = "-module(service).\n-include(\"limits.hrl\").\n";
         std::fs::write(&a, source).unwrap();
-        std::fs::write(&b, "-module(health).\n-export([ping/0]).\nping() -> ok.\ninternal() -> ok.\n").unwrap();
+        std::fs::write(
+            &b,
+            "-module(health).\n-export([ping/0]).\nping() -> ok.\ninternal() -> ok.\n",
+        )
+        .unwrap();
         std::fs::write(&header, "-define(MAX, 30).\n").unwrap();
         let mut cache = super::super::diagnostics::DiagnosticCache::default();
-        let result = check_project_sources(root, &Mutex::new(HashMap::new()),
-            &Mutex::new(DefaultStringInterner::default()), &HashMap::new()).unwrap();
+        let result = check_project_sources(
+            root,
+            &Mutex::new(HashMap::new()),
+            &Mutex::new(DefaultStringInterner::default()),
+            &HashMap::new(),
+        )
+        .unwrap();
         let revision = cache.start_check();
-        cache.replace_project(root.into(), result.diagnostics, result.syntax_by_module, None, revision).unwrap();
-        assert!(cache.current[&uri].iter().any(|report| report.message.contains("internal")));
+        cache
+            .replace_project(
+                root.into(),
+                result.diagnostics,
+                result.syntax_by_module,
+                None,
+                revision,
+            )
+            .unwrap();
+        assert!(cache.current[&uri]
+            .iter()
+            .any(|report| report.message.contains("internal")));
         std::fs::write(&header, "-define(MAX, 1.0e309).\n").unwrap();
         let revision = cache.start_check();
-        let reports = check_single_file_from_source(&Url::from_file_path(&a).unwrap(), source, None);
-        let updated = cache.replace_quick(Url::from_file_path(a).unwrap(), reports, revision).unwrap();
+        let reports =
+            check_single_file_from_source(&Url::from_file_path(&a).unwrap(), source, None);
+        let updated = cache
+            .replace_quick(Url::from_file_path(a).unwrap(), reports, revision)
+            .unwrap();
         assert!(!updated.contains_key(&uri));
-        assert!(cache.current[&uri].iter().any(|report| report.message.contains("internal")));
+        assert!(cache.current[&uri]
+            .iter()
+            .any(|report| report.message.contains("internal")));
     }
 
     #[test]
@@ -1592,14 +1915,25 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         let mut cache = super::super::diagnostics::DiagnosticCache::default();
         let recheck = |cache: &mut super::super::diagnostics::DiagnosticCache, open_sources: &_| {
             let revision = cache.start_check();
-            let result = check_project_sources(root, &parse_cache, &interner, open_sources).unwrap();
-            cache.replace_project(root.into(), result.diagnostics, result.syntax_by_module, None, revision).unwrap();
+            let result =
+                check_project_sources(root, &parse_cache, &interner, open_sources).unwrap();
+            cache
+                .replace_project(
+                    root.into(),
+                    result.diagnostics,
+                    result.syntax_by_module,
+                    None,
+                    revision,
+                )
+                .unwrap();
         };
         std::fs::write(&module, first).unwrap();
         cache.set_buffer(uri.clone(), first);
         cache.save_header(uri.clone(), first);
         recheck(&mut cache, &HashMap::from([(uri.clone(), first.into())]));
-        assert!(cache.current[&uri][0].message.contains("unknown:duration/0"));
+        assert!(cache.current[&uri][0]
+            .message
+            .contains("unknown:duration/0"));
         cache.close_buffer(uri.clone());
         std::fs::write(&module, external).unwrap();
         recheck(&mut cache, &HashMap::new());
@@ -1633,7 +1967,8 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         let header = root.join("include/limits.hrl");
         let header_uri = Url::from_file_path(&header).unwrap();
         let save_uri = Url::from_file_path(save_root.join("include/limits.hrl")).unwrap();
-        let module_text = "-module(service).\n-define(USE_LIMITS, true).\n-include(\"config/rules.hrl\").\n";
+        let module_text =
+            "-module(service).\n-define(USE_LIMITS, true).\n-include(\"config/rules.hrl\").\n";
         std::fs::create_dir(outer.parent().unwrap()).unwrap();
         std::fs::create_dir(header.parent().unwrap()).unwrap();
         std::fs::write(&module, module_text).unwrap();
@@ -1641,9 +1976,13 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         let mut cache = super::super::diagnostics::DiagnosticCache::default();
         let revision = cache.start_check();
         let (reports, checked) = check_single_file(&module, None);
-        cache.replace_full(module.clone(), reports, checked, None, revision).unwrap();
+        cache
+            .replace_full(module.clone(), reports, checked, None, revision)
+            .unwrap();
         let outer_uri = Url::from_file_path(&outer).unwrap();
-        assert!(cache.current[&outer_uri][0].message.contains("cannot read include file"));
+        assert!(cache.current[&outer_uri][0]
+            .message
+            .contains("cannot read include file"));
 
         let text = "-if(?USE_LIMITS).\n-define(MAX, 1.0e309).\n-endif.\n";
         std::fs::write(&header, text).unwrap();
@@ -1652,7 +1991,9 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         assert!(saved.updated[&outer_uri].is_empty());
         let (reports, checked) = check_single_file(&saved.full[0], None);
         let revision = cache.start_check();
-        cache.replace_full(module.clone(), reports, checked, None, revision).unwrap();
+        cache
+            .replace_full(module.clone(), reports, checked, None, revision)
+            .unwrap();
         assert!(!cache.current.contains_key(&module_uri));
         assert!(!cache.current.contains_key(&outer_uri));
         let report = &cache.current[&header_uri][0];
@@ -1662,7 +2003,9 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         cache.begin_edit(module_uri.clone(), 1);
         let revision = cache.start_check();
         let quick = || check_single_file_from_source(&module_uri, module_text, None);
-        cache.replace_quick(module_uri.clone(), quick(), revision).unwrap();
+        cache
+            .replace_quick(module_uri.clone(), quick(), revision)
+            .unwrap();
         let stale_quick = quick();
         let (stale_full, checked) = check_single_file(&module, None);
         let clean = "-define(MAX, 30.0).\n";
@@ -1672,8 +2015,12 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         assert_eq!(saved.quick, std::slice::from_ref(&module_uri));
         assert!(saved.updated[&header_uri].is_empty());
         assert!(!cache.current.contains_key(&header_uri));
-        assert!(cache.replace_quick(module_uri, stale_quick, revision).is_none());
-        assert!(cache.replace_full(module, stale_full, checked, None, revision).is_none());
+        assert!(cache
+            .replace_quick(module_uri, stale_quick, revision)
+            .is_none());
+        assert!(cache
+            .replace_full(module, stale_full, checked, None, revision)
+            .is_none());
     }
 
     #[cfg(unix)]
@@ -1704,16 +2051,21 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         std::fs::create_dir(header.parent().unwrap()).unwrap();
         std::fs::create_dir(generated.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink("../generated/limits.hrl", &header).unwrap();
-        let source = "-module(service).\n-define(USE_LIMITS, true).\n-include(\"config/rules.hrl\").\n";
+        let source =
+            "-module(service).\n-define(USE_LIMITS, true).\n-include(\"config/rules.hrl\").\n";
         std::fs::write(&module, source).unwrap();
         std::fs::write(&outer, "-include(\"../headers/limits.hrl\").\n").unwrap();
         let quick = || check_single_file_from_source(&uri, source, None);
         let mut cache = super::super::diagnostics::DiagnosticCache::default();
         let old = cache.start_check();
         let (reports, checked) = check_single_file(&module, None);
-        cache.replace_full(module.clone(), reports, checked, None, old).unwrap();
+        cache
+            .replace_full(module.clone(), reports, checked, None, old)
+            .unwrap();
         cache.replace_quick(uri.clone(), quick(), old).unwrap();
-        assert!(cache.current[&outer_uri][0].message.starts_with("cannot read include file"));
+        assert!(cache.current[&outer_uri][0]
+            .message
+            .starts_with("cannot read include file"));
         let stale_quick = quick();
         let (stale_full, checked) = check_single_file(&module, None);
 
@@ -1724,7 +2076,9 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         assert_eq!(saved.quick, std::slice::from_ref(&uri));
         assert!(saved.updated[&outer_uri].is_empty());
         assert!(cache.replace_quick(uri.clone(), stale_quick, old).is_none());
-        assert!(cache.replace_full(module, stale_full, checked, None, old).is_none());
+        assert!(cache
+            .replace_full(module, stale_full, checked, None, old)
+            .is_none());
         let revision = cache.start_check();
         let updated = cache.replace_quick(uri.clone(), quick(), revision).unwrap();
         let report = &updated[&header_uri][0];
@@ -1744,8 +2098,12 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         let mut cache = super::super::diagnostics::DiagnosticCache::default();
         let revision = cache.start_check();
         let (reports, checked) = check_single_file(&module, None);
-        cache.replace_full(module.clone(), reports, checked, None, revision).unwrap();
-        assert!(cache.current[&module_uri][0].message.starts_with("cannot read include file"));
+        cache
+            .replace_full(module.clone(), reports, checked, None, revision)
+            .unwrap();
+        assert!(cache.current[&module_uri][0]
+            .message
+            .starts_with("cannot read include file"));
         std::fs::create_dir(header.parent().unwrap()).unwrap();
         let text = "%% Timeout in seconds.\n-define(MAX, 1.0e309).\n";
         std::fs::write(header, text).unwrap();
@@ -1754,8 +2112,13 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         assert!(saved.updated[&module_uri].is_empty());
         let revision = cache.start_check();
         let (reports, checked) = check_single_file(&saved.full[0], None);
-        cache.replace_full(module, reports, checked, None, revision).unwrap();
-        assert_eq!(cache.current[&header_uri][0].range.start, lsp_types::Position::new(1, 13));
+        cache
+            .replace_full(module, reports, checked, None, revision)
+            .unwrap();
+        assert_eq!(
+            cache.current[&header_uri][0].range.start,
+            lsp_types::Position::new(1, 13)
+        );
     }
 
     #[test]
@@ -1775,8 +2138,12 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         cache.begin_edit(module_uri.clone(), 1);
         let revision = cache.start_check();
         let reports = check_single_file_from_source(&module_uri, source, None);
-        cache.replace_quick(module_uri.clone(), reports, revision).unwrap();
-        assert!(cache.current[&fallback_uri][0].message.starts_with("illegal float"));
+        cache
+            .replace_quick(module_uri.clone(), reports, revision)
+            .unwrap();
+        assert!(cache.current[&fallback_uri][0]
+            .message
+            .starts_with("illegal float"));
         let text = "%% Timeout in milliseconds.\n-define(MAX, 16#XYZ).\n";
         std::fs::write(preferred, text).unwrap();
         let saved = cache.save_header(preferred_uri.clone(), text);
@@ -1810,7 +2177,9 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         let revision = cache.start_check();
         let reports = check_single_file_from_source(&uri, source, Some(&includes));
         cache.replace_quick(uri.clone(), reports, revision).unwrap();
-        assert!(cache.current[&fallback_uri][0].message.starts_with("illegal float"));
+        assert!(cache.current[&fallback_uri][0]
+            .message
+            .starts_with("illegal float"));
         let text = "%% Timeout in milliseconds.\n-define(MAX, 16#XYZ).\n";
         std::fs::write(preferred, text).unwrap();
         let saved = cache.save_header(preferred_uri.clone(), text);
@@ -1836,11 +2205,22 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         let source = "-module(service).\n-include_lib(\"sample_app/include/limits.hrl\").\n";
         std::fs::create_dir(module.parent().unwrap()).unwrap();
         std::fs::create_dir_all(header.parent().unwrap()).unwrap();
-        std::fs::write(header, "%% Timeout in milliseconds.\n-define(MAX, 16#XYZ).\n").unwrap();
-        std::fs::write(&config, "[project]\nname = \"service\"\nname = \"duplicate\"\n").unwrap();
+        std::fs::write(
+            header,
+            "%% Timeout in milliseconds.\n-define(MAX, 16#XYZ).\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &config,
+            "[project]\nname = \"service\"\nname = \"duplicate\"\n",
+        )
+        .unwrap();
         let cache = super::super::ProjectIncludeCache::default();
         let first = super::check_single_file_from_source(&uri, source, || cache.discover(root));
-        assert!(first.reports[&uri][0].diagnostic.message.starts_with("cannot read include file"));
+        assert!(first.reports[&uri][0]
+            .diagnostic
+            .message
+            .starts_with("cannot read include file"));
 
         std::fs::write(config, "[project]\nname = \"service\"\n").unwrap();
         let edited = format!("{source}\n");
@@ -1857,11 +2237,16 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         let root = project.path();
         std::fs::write(root.join("nera.toml"), "[project]\nname = \"service\"\n").unwrap();
         let uri = Url::from_file_path(root.join("src/health.erl")).unwrap();
-        let source = "-module(health).\n%% No -include required for the liveness check.\nready() -> end.\n";
-        let result = super::check_single_file_from_source(&uri, source, || panic!("plain syntax requested project discovery"));
+        let source =
+            "-module(health).\n%% No -include required for the liveness check.\nready() -> end.\n";
+        let result = super::check_single_file_from_source(&uri, source, || {
+            panic!("plain syntax requested project discovery")
+        });
         assert_eq!(result.reports.len(), 1);
         let report = &result.reports[&uri][0].diagnostic;
-        assert!(report.message.starts_with("unexpected token: expected expression, found 'end'"));
+        assert!(report
+            .message
+            .starts_with("unexpected token: expected expression, found 'end'"));
         assert_eq!(report.range.start, lsp_types::Position::new(2, 11));
     }
 
@@ -1883,19 +2268,36 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
             std::fs::create_dir(header.parent().unwrap()).unwrap();
             std::fs::write(header, "-define(MAX, 1.0e309).\n").unwrap();
         }
-        std::fs::write(&config, "[project]\nname = \"service\"\ninclude = [\"first\"]\n").unwrap();
+        std::fs::write(
+            &config,
+            "[project]\nname = \"service\"\ninclude = [\"first\"]\n",
+        )
+        .unwrap();
         let cache = super::super::ProjectIncludeCache::default();
         let quick = |path: &Path| {
-            let result = super::check_single_file_from_source(&uri, source, || cache.discover(root));
+            let result =
+                super::check_single_file_from_source(&uri, source, || cache.discover(root));
             let target = Url::from_file_path(path).unwrap();
             assert_eq!(result.reports.len(), 1);
-            assert!(result.reports[&target][0].diagnostic.message.starts_with("illegal float"));
+            assert!(result.reports[&target][0]
+                .diagnostic
+                .message
+                .starts_with("illegal float"));
         };
         quick(&first);
-        std::fs::write(config, "[project]\nname = \"service\"\ninclude = [\"generated\"]\n").unwrap();
+        std::fs::write(
+            config,
+            "[project]\nname = \"service\"\ninclude = [\"generated\"]\n",
+        )
+        .unwrap();
         quick(&first);
-        let refreshed = check_project_sources(root, &Mutex::new(HashMap::new()),
-            &Mutex::new(DefaultStringInterner::default()), &HashMap::new()).unwrap();
+        let refreshed = check_project_sources(
+            root,
+            &Mutex::new(HashMap::new()),
+            &Mutex::new(DefaultStringInterner::default()),
+            &HashMap::new(),
+        )
+        .unwrap();
         cache.refresh(root.to_path_buf(), refreshed.includes);
         quick(&next);
     }
@@ -1917,10 +2319,15 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         let revision = cache.start_check();
         let reports = check_single_file_from_source(&uri, live, None);
         cache.replace_quick(uri.clone(), reports, revision).unwrap();
-        assert!(cache.current[&uri][0].message.starts_with("cannot read include file"));
+        assert!(cache.current[&uri][0]
+            .message
+            .starts_with("cannot read include file"));
         let text = "%% Timeout limit.\n-define(MAX, 16#XYZ).\n";
         std::fs::write(&header, text).unwrap();
-        assert_eq!(cache.save_header(header_uri.clone(), text).quick, std::slice::from_ref(&uri));
+        assert_eq!(
+            cache.save_header(header_uri.clone(), text).quick,
+            std::slice::from_ref(&uri)
+        );
         let revision = cache.start_check();
         let reports = check_single_file_from_source(&uri, live, None);
         cache.replace_quick(uri.clone(), reports, revision).unwrap();
@@ -1942,7 +2349,11 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         let interner = Mutex::new(DefaultStringInterner::default());
         let sources = HashMap::new();
         assert!(check_project_sources(root, &parse_cache, &interner, &sources).is_some());
-        std::fs::write(&config, "[project]\nname = \"service\"\nname = \"service_test\"\n").unwrap();
+        std::fs::write(
+            &config,
+            "[project]\nname = \"service\"\nname = \"service_test\"\n",
+        )
+        .unwrap();
         assert!(check_project_sources(root, &parse_cache, &interner, &sources).is_none());
     }
 
@@ -1956,37 +2367,52 @@ valid(Args) -> ?SHARED(job_queue, deliver, Args).
         std::fs::create_dir_all(&src_dir).unwrap();
 
         // Add nera.toml so paths resolve absolutely via project root
-        std::fs::write(root.join("nera.toml"), r#"
+        std::fs::write(
+            root.join("nera.toml"),
+            r#"
 [project]
 name = "test_cross_module"
 src = ["src"]
-"#).unwrap();
+"#,
+        )
+        .unwrap();
 
         // Header defines a record
-        std::fs::write(src_dir.join("defs.hrl"), r#"
+        std::fs::write(
+            src_dir.join("defs.hrl"),
+            r#"
 -record(my_rec, {field1, field2}).
-"#).unwrap();
+"#,
+        )
+        .unwrap();
 
         // Module A includes the header but does NOT use the record
-        std::fs::write(src_dir.join("mod_a.erl"), r#"
+        std::fs::write(
+            src_dir.join("mod_a.erl"),
+            r#"
 -module(mod_a).
 -include("defs.hrl").
 -export([hello/0]).
 hello() -> ok.
-"#).unwrap();
+"#,
+        )
+        .unwrap();
 
         // Module B includes the header and USES the record
-        std::fs::write(src_dir.join("mod_b.erl"), r#"
+        std::fs::write(
+            src_dir.join("mod_b.erl"),
+            r#"
 -module(mod_b).
 -include("defs.hrl").
 -export([make/0]).
 make() -> #my_rec{field1 = a, field2 = b}.
-"#).unwrap();
+"#,
+        )
+        .unwrap();
 
         let cache = std::sync::Mutex::new(HashMap::new());
         let interner = std::sync::Mutex::new(string_interner::DefaultStringInterner::default());
-        let (diagnostics, _checked, _index, _modules, _) =
-            check_for_lsp(&root, &cache, &interner);
+        let (diagnostics, _checked, _index, _modules, _) = check_for_lsp(&root, &cache, &interner);
 
         // There should be no unused_record warnings anywhere
         for (uri, diags) in &diagnostics {
@@ -2011,33 +2437,46 @@ make() -> #my_rec{field1 = a, field2 = b}.
         std::fs::create_dir_all(&src_dir).unwrap();
 
         // Add nera.toml so paths resolve absolutely via project root
-        std::fs::write(root.join("nera.toml"), r#"
+        std::fs::write(
+            root.join("nera.toml"),
+            r#"
 [project]
 name = "test_dead_rec"
 src = ["src"]
-"#).unwrap();
+"#,
+        )
+        .unwrap();
 
         // Header defines a record
-        std::fs::write(src_dir.join("defs.hrl"), r#"
+        std::fs::write(
+            src_dir.join("defs.hrl"),
+            r#"
 -record(dead_rec, {x}).
-"#).unwrap();
+"#,
+        )
+        .unwrap();
 
         // Module A includes the header but does NOT use the record
-        std::fs::write(src_dir.join("mod_a.erl"), r#"
+        std::fs::write(
+            src_dir.join("mod_a.erl"),
+            r#"
 -module(mod_a).
 -include("defs.hrl").
 -export([hello/0]).
 hello() -> ok.
-"#).unwrap();
+"#,
+        )
+        .unwrap();
 
         let cache = std::sync::Mutex::new(HashMap::new());
         let interner = std::sync::Mutex::new(string_interner::DefaultStringInterner::default());
-        let (diagnostics, _checked, _index, _modules, _) =
-            check_for_lsp(&root, &cache, &interner);
+        let (diagnostics, _checked, _index, _modules, _) = check_for_lsp(&root, &cache, &interner);
 
         // There should be an unused_record warning for dead_rec
         let has_unused_rec_warning = diagnostics.values().any(|diags| {
-            diags.iter().any(|d| d.message.contains("'dead_rec'") && d.message.contains("unused"))
+            diags
+                .iter()
+                .any(|d| d.message.contains("'dead_rec'") && d.message.contains("unused"))
         });
         assert!(
             has_unused_rec_warning,
@@ -2065,10 +2504,13 @@ hello() -> ok.
         let cache = Mutex::new(HashMap::new());
         let interner = Mutex::new(DefaultStringInterner::default());
         let (diagnostics, ..) = check_for_lsp(root, &cache, &interner);
-        let module_diags = diagnostics.get(&Url::from_file_path(&module).unwrap())
+        let module_diags = diagnostics
+            .get(&Url::from_file_path(&module).unwrap())
             .expect("no diagnostics for the module");
         assert!(
-            module_diags.iter().any(|d| d.message == "variable 'Unused' is unused" && d.range.start.line == 3),
+            module_diags
+                .iter()
+                .any(|d| d.message == "variable 'Unused' is unused" && d.range.start.line == 3),
             "missing the unused variable warning: {module_diags:?}",
         );
     }
@@ -2102,10 +2544,13 @@ hello() -> ok.
             .unwrap()
             .join()
             .unwrap();
-        let module_diags = diagnostics.get(&Url::from_file_path(&module).unwrap())
+        let module_diags = diagnostics
+            .get(&Url::from_file_path(&module).unwrap())
             .expect("no diagnostics for the module");
         assert!(
-            module_diags.iter().any(|d| d.message == "variable 'Unused' is unused" && d.range.start.line == 4098),
+            module_diags
+                .iter()
+                .any(|d| d.message == "variable 'Unused' is unused" && d.range.start.line == 4098),
             "missing the unused variable warning: {module_diags:?}",
         );
     }

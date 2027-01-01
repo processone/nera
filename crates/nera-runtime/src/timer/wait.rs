@@ -43,7 +43,14 @@ mod imp {
     }
 
     fn event(ident: usize, filter: i16, flags: u16, fflags: u32, data: isize) -> libc::kevent {
-        libc::kevent { ident, filter, flags, fflags, data, udata: std::ptr::null_mut() }
+        libc::kevent {
+            ident,
+            filter,
+            flags,
+            fflags,
+            data,
+            udata: std::ptr::null_mut(),
+        }
     }
 
     impl Waiter {
@@ -52,13 +59,24 @@ mod imp {
             // fresh descriptor that only this Waiter owns and closes.
             let kq = unsafe {
                 let fd = libc::kqueue();
-                assert!(fd >= 0, "failed to create the timer kqueue: {}", io::Error::last_os_error());
+                assert!(
+                    fd >= 0,
+                    "failed to create the timer kqueue: {}",
+                    io::Error::last_os_error()
+                );
                 libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
                 OwnedFd::from_raw_fd(fd)
             };
             let waiter = Waiter { kq };
             // EV_CLEAR: a trigger stays pending until one wait retrieves it.
-            waiter.change(event(WAKE, libc::EVFILT_USER, libc::EV_ADD | libc::EV_CLEAR, 0, 0))
+            waiter
+                .change(event(
+                    WAKE,
+                    libc::EVFILT_USER,
+                    libc::EV_ADD | libc::EV_CLEAR,
+                    0,
+                    0,
+                ))
                 .expect("failed to register the timer wake event");
             waiter
         }
@@ -66,9 +84,20 @@ mod imp {
         fn change(&self, change: libc::kevent) -> io::Result<()> {
             // SAFETY: one valid change, no event buffer, no timeout.
             let n = unsafe {
-                libc::kevent(self.kq.as_raw_fd(), &change, 1, std::ptr::null_mut(), 0, std::ptr::null())
+                libc::kevent(
+                    self.kq.as_raw_fd(),
+                    &change,
+                    1,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null(),
+                )
             };
-            if n < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+            if n < 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
         }
 
         pub(crate) fn wake(&self) {
@@ -83,18 +112,35 @@ mod imp {
             if precision == Precision::Exact {
                 fflags |= libc::NOTE_CRITICAL;
             }
-            let nanos = isize::try_from(timeout.as_nanos()).unwrap_or(isize::MAX).max(1);
+            let nanos = isize::try_from(timeout.as_nanos())
+                .unwrap_or(isize::MAX)
+                .max(1);
             // Re-adding the one-shot timer replaces one left armed by a wake.
-            let arm = event(DEADLINE, libc::EVFILT_TIMER, libc::EV_ADD | libc::EV_ONESHOT, fflags, nanos);
+            let arm = event(
+                DEADLINE,
+                libc::EVFILT_TIMER,
+                libc::EV_ADD | libc::EV_ONESHOT,
+                fflags,
+                nanos,
+            );
             let mut fired = [event(0, 0, 0, 0, 0); 2];
             // SAFETY: one valid change and a writable buffer of two events.
             let n = unsafe {
-                libc::kevent(self.kq.as_raw_fd(), &arm, 1, fired.as_mut_ptr(), 2, std::ptr::null())
+                libc::kevent(
+                    self.kq.as_raw_fd(),
+                    &arm,
+                    1,
+                    fired.as_mut_ptr(),
+                    2,
+                    std::ptr::null(),
+                )
             };
             let failed = if n < 0 {
                 io::Error::last_os_error().kind() != io::ErrorKind::Interrupted
             } else {
-                fired[..n as usize].iter().any(|e| e.flags & libc::EV_ERROR != 0)
+                fired[..n as usize]
+                    .iter()
+                    .any(|e| e.flags & libc::EV_ERROR != 0)
             };
             if failed {
                 // Not expected on supported macOS. Poll instead of spinning or
@@ -133,13 +179,21 @@ mod imp {
             // handle that only this Waiter owns and closes.
             let wake = unsafe {
                 let event = CreateEventW(std::ptr::null(), 0, 0, std::ptr::null());
-                assert!(!event.is_null(), "failed to create the timer wake event: {}", io::Error::last_os_error());
+                assert!(
+                    !event.is_null(),
+                    "failed to create the timer wake event: {}",
+                    io::Error::last_os_error()
+                );
                 OwnedHandle::from_raw_handle(event)
             };
             // SAFETY: as above. Windows before 1803 rejects the flag with null.
             let timer = unsafe {
-                let timer = CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(),
-                    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+                let timer = CreateWaitableTimerExW(
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                    TIMER_ALL_ACCESS,
+                );
                 (!timer.is_null()).then(|| OwnedHandle::from_raw_handle(timer))
             };
             Waiter { wake, timer }
@@ -169,12 +223,15 @@ mod imp {
                 if armed {
                     let handles = [wake, timer.as_raw_handle()];
                     // SAFETY: two valid handles that outlive the wait.
-                    if unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) } != WAIT_FAILED {
+                    if unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) }
+                        != WAIT_FAILED
+                    {
                         return;
                     }
                 }
             }
-            let millis = u32::try_from(timeout.as_nanos().div_ceil(1_000_000)).unwrap_or(INFINITE - 1);
+            let millis =
+                u32::try_from(timeout.as_nanos().div_ceil(1_000_000)).unwrap_or(INFINITE - 1);
             // SAFETY: a valid event handle.
             if unsafe { WaitForSingleObject(wake, millis) } == WAIT_FAILED {
                 // Not expected for a valid handle. Poll instead of spinning or
@@ -200,7 +257,10 @@ mod imp {
 
     impl Waiter {
         pub(crate) fn new() -> Self {
-            Waiter { woken: Mutex::new(false), changed: Condvar::new() }
+            Waiter {
+                woken: Mutex::new(false),
+                changed: Condvar::new(),
+            }
         }
 
         pub(crate) fn wake(&self) {
@@ -234,7 +294,10 @@ mod tests {
             waiter.wake();
             let started = Instant::now();
             waiter.wait(LONG, precision);
-            assert!(started.elapsed() < LONG / 3, "a wake sent before the wait was lost");
+            assert!(
+                started.elapsed() < LONG / 3,
+                "a wake sent before the wait was lost"
+            );
         }
     }
 
@@ -245,7 +308,10 @@ mod tests {
         waiter.wait(LONG, Precision::Relaxed);
         let started = Instant::now();
         waiter.wait(Duration::from_millis(20), Precision::Exact);
-        assert!(started.elapsed() >= Duration::from_millis(15), "an old wake ended a later wait");
+        assert!(
+            started.elapsed() >= Duration::from_millis(15),
+            "an old wake ended a later wait"
+        );
     }
 
     #[test]

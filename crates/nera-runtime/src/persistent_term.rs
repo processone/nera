@@ -19,8 +19,7 @@ use std::sync::{Mutex, OnceLock};
 use parking_lot::RwLock;
 
 use crate::ets::{
-    CompactHeap, TermKey,
-    count_heap_words, deep_copy_into_compact, deep_copy_into_heap,
+    count_heap_words, deep_copy_into_compact, deep_copy_into_heap, CompactHeap, TermKey,
 };
 use crate::ets_pool::EtsRegionPool;
 use crate::heap::ProcessHeap;
@@ -78,7 +77,9 @@ unsafe fn store_value(s: &PersistentTermStore, value: ErlTerm) -> StoredValue {
     let total_words = count_heap_words(value);
     let allocation = if total_words > 0 {
         Some(s.pool.lock().unwrap().alloc(total_words))
-    } else { None };
+    } else {
+        None
+    };
     let mut compact = CompactHeap::from_pool(allocation);
     let copied_value = deep_copy_into_compact(value, &mut compact);
 

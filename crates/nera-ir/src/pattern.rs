@@ -5,19 +5,20 @@
 //!
 //! Based on Maranget's "Compiling Pattern Matching to Good Decision Trees".
 
-use std::collections::{HashMap, HashSet};
-use nera_syntax::ast::{self, AtomId, BinSegment, BinSegmentKind, Endianness, Pattern, Signedness};
-#[allow(unused_imports)]
-use nera_syntax::ast::MapPatternField;
 use crate::ir::*;
 use crate::lower::{IrBuilder, MatchContextInfo};
+#[allow(unused_imports)]
+use nera_syntax::ast::MapPatternField;
+use nera_syntax::ast::{self, AtomId, BinSegment, BinSegmentKind, Endianness, Pattern, Signedness};
+use std::collections::{HashMap, HashSet};
 
 /// Exclusive binary-size ABI limit; also an impossible-size placeholder.
 pub(crate) const BINARY_PATTERN_SIZE_LIMIT: i64 = 1_i64 << 60;
 
 /// The same constant segment-size policy for matching and pre-binding.
 pub(crate) fn checked_pattern_segment_bits(size: i64, unit: i64) -> Option<i64> {
-    size.checked_mul(unit).filter(|bits| (0..BINARY_PATTERN_SIZE_LIMIT).contains(bits))
+    size.checked_mul(unit)
+        .filter(|bits| (0..BINARY_PATTERN_SIZE_LIMIT).contains(bits))
 }
 
 /// A test to perform on a scrutinee value.
@@ -105,9 +106,21 @@ pub(crate) fn compile_binary_generator(
     let outer_matching = std::mem::replace(&mut builder.matching, true);
     builder.push_scope();
     let entry = compile_single_pattern_impl(
-        builder, source, pattern, &[], &[], None, matched, done,
-        &mut HashSet::new(), &HashMap::new(),
-        Some(BinaryGenerator { head: head_tail.0, tail: head_tail.1, skip }),
+        builder,
+        source,
+        pattern,
+        &[],
+        &[],
+        None,
+        matched,
+        done,
+        &mut HashSet::new(),
+        &HashMap::new(),
+        Some(BinaryGenerator {
+            head: head_tail.0,
+            tail: head_tail.1,
+            skip,
+        }),
     );
     builder.pop_scope();
     builder.matching = outer_matching;
@@ -160,7 +173,14 @@ fn compile_match_impl(
             ));
 
             // If guard fails, try next clause
-            let rest = compile_match_impl(builder, scrutinees, &clauses[1..], fail_block, seen_vars, outer_bindings);
+            let rest = compile_match_impl(
+                builder,
+                scrutinees,
+                &clauses[1..],
+                fail_block,
+                seen_vars,
+                outer_bindings,
+            );
             builder.set_terminator(Terminator::Branch(cmp, clause.body_block, rest));
 
             guard_block
@@ -172,7 +192,15 @@ fn compile_match_impl(
         let scrutinee = scrutinees[0];
         let remaining_scrutinees = &scrutinees[1..];
 
-        compile_column(builder, scrutinee, remaining_scrutinees, clauses, fail_block, seen_vars, outer_bindings)
+        compile_column(
+            builder,
+            scrutinee,
+            remaining_scrutinees,
+            clauses,
+            fail_block,
+            seen_vars,
+            outer_bindings,
+        )
     }
 }
 
@@ -253,7 +281,10 @@ fn compile_column(
 }
 
 /// Compile a single pattern test, returning the block that starts the test.
-#[expect(clippy::too_many_arguments, reason = "Explicit compiler state and continuation operands are kept aligned with the existing lowering interface")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Explicit compiler state and continuation operands are kept aligned with the existing lowering interface"
+)]
 fn compile_single_pattern(
     builder: &mut IrBuilder,
     scrutinee: VarId,
@@ -267,12 +298,24 @@ fn compile_single_pattern(
     outer_bindings: &HashMap<AtomId, VarId>,
 ) -> BlockId {
     compile_single_pattern_impl(
-        builder, scrutinee, pattern, remaining_scrutinees, remaining_patterns,
-        guard, body_block, fail_block, seen_vars, outer_bindings, None,
+        builder,
+        scrutinee,
+        pattern,
+        remaining_scrutinees,
+        remaining_patterns,
+        guard,
+        body_block,
+        fail_block,
+        seen_vars,
+        outer_bindings,
+        None,
     )
 }
 
-#[expect(clippy::too_many_arguments, reason = "Explicit pattern continuations and optional binary-generator progress")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Explicit pattern continuations and optional binary-generator progress"
+)]
 fn compile_single_pattern_impl(
     builder: &mut IrBuilder,
     scrutinee: VarId,
@@ -315,9 +358,20 @@ fn compile_single_pattern_impl(
                     guard: guard.cloned(),
                     body_block,
                 }];
-                let next = compile_match_impl(builder, remaining_scrutinees, &next_clauses, fail_block, Some(seen_vars), outer_bindings);
+                let next = compile_match_impl(
+                    builder,
+                    remaining_scrutinees,
+                    &next_clauses,
+                    fail_block,
+                    Some(seen_vars),
+                    outer_bindings,
+                );
                 // Fix up test_block's terminator
-                if let Some(block) = builder.current_blocks.iter_mut().find(|b| b.id == test_block) {
+                if let Some(block) = builder
+                    .current_blocks
+                    .iter_mut()
+                    .find(|b| b.id == test_block)
+                {
                     block.terminator = Terminator::Jump(next, vec![]);
                 }
             }
@@ -330,22 +384,27 @@ fn compile_single_pattern_impl(
             let patch_block = if seen_vars.contains(name) || outer_bindings.contains_key(name) {
                 // Repeated variable within the same clause, or variable
                 // already bound in outer scope: emit equality check.
-                let existing_var = outer_bindings.get(name)
+                let existing_var = outer_bindings
+                    .get(name)
                     .copied()
                     .or_else(|| builder.lookup_var(*name))
                     .expect("bound pattern variable must be resolvable");
                 // A bound binary tail may still be a deferred slice rather
                 // than a term. Materialize it on this comparison path without
                 // consuming the definition needed by sibling clauses.
-                let existing_var = if let Some(info) = builder.match_contexts.get(&existing_var).cloned() {
-                    let materialized = builder.fresh_var();
-                    builder.emit(Instruction::BsMaterialize(
-                        materialized, info.match_ctx, info.bit_offset, info.remaining_bits,
-                    ));
-                    materialized
-                } else {
-                    existing_var
-                };
+                let existing_var =
+                    if let Some(info) = builder.match_contexts.get(&existing_var).cloned() {
+                        let materialized = builder.fresh_var();
+                        builder.emit(Instruction::BsMaterialize(
+                            materialized,
+                            info.match_ctx,
+                            info.bit_offset,
+                            info.remaining_bits,
+                        ));
+                        materialized
+                    } else {
+                        existing_var
+                    };
                 let cmp = builder.fresh_var();
                 builder.emit(Instruction::BinOp(
                     cmp,
@@ -388,9 +447,20 @@ fn compile_single_pattern_impl(
                     guard: guard.cloned(),
                     body_block,
                 }];
-                let next = compile_match_impl(builder, remaining_scrutinees, &next_clauses, fail_block, Some(seen_vars), outer_bindings);
+                let next = compile_match_impl(
+                    builder,
+                    remaining_scrutinees,
+                    &next_clauses,
+                    fail_block,
+                    Some(seen_vars),
+                    outer_bindings,
+                );
                 // Fix up the right block's terminator (continue_block or test_block)
-                if let Some(block) = builder.current_blocks.iter_mut().find(|b| b.id == patch_block) {
+                if let Some(block) = builder
+                    .current_blocks
+                    .iter_mut()
+                    .find(|b| b.id == patch_block)
+                {
                     block.terminator = Terminator::Jump(next, vec![]);
                 }
             }
@@ -399,7 +469,11 @@ fn compile_single_pattern_impl(
         Pattern::Integer(_, _) | Pattern::BigInteger(_, _) => {
             // Test: is_integer(scrutinee) && scrutinee == val
             let test_var = builder.fresh_var();
-            builder.emit(Instruction::TypeTest(test_var, TypeTestKind::IsInteger, scrutinee));
+            builder.emit(Instruction::TypeTest(
+                test_var,
+                TypeTestKind::IsInteger,
+                scrutinee,
+            ));
 
             let eq_block = builder.fresh_block_with_id();
             builder.set_terminator(Terminator::Branch(test_var, eq_block, fail_block));
@@ -447,8 +521,19 @@ fn compile_single_pattern_impl(
                     guard: guard.cloned(),
                     body_block,
                 }];
-                let next = compile_match_impl(builder, remaining_scrutinees, &next_clauses, fail_block, Some(seen_vars), outer_bindings);
-                if let Some(block) = builder.current_blocks.iter_mut().find(|b| b.id == cont_block) {
+                let next = compile_match_impl(
+                    builder,
+                    remaining_scrutinees,
+                    &next_clauses,
+                    fail_block,
+                    Some(seen_vars),
+                    outer_bindings,
+                );
+                if let Some(block) = builder
+                    .current_blocks
+                    .iter_mut()
+                    .find(|b| b.id == cont_block)
+                {
                     block.terminator = Terminator::Jump(next, vec![]);
                 }
             }
@@ -456,7 +541,11 @@ fn compile_single_pattern_impl(
 
         Pattern::Atom(atom_id, _) => {
             let test_var = builder.fresh_var();
-            builder.emit(Instruction::TypeTest(test_var, TypeTestKind::IsAtom, scrutinee));
+            builder.emit(Instruction::TypeTest(
+                test_var,
+                TypeTestKind::IsAtom,
+                scrutinee,
+            ));
 
             let eq_block = builder.fresh_block_with_id();
             builder.set_terminator(Terminator::Branch(test_var, eq_block, fail_block));
@@ -499,8 +588,19 @@ fn compile_single_pattern_impl(
                     guard: guard.cloned(),
                     body_block,
                 }];
-                let next = compile_match_impl(builder, remaining_scrutinees, &next_clauses, fail_block, Some(seen_vars), outer_bindings);
-                if let Some(block) = builder.current_blocks.iter_mut().find(|b| b.id == cont_block) {
+                let next = compile_match_impl(
+                    builder,
+                    remaining_scrutinees,
+                    &next_clauses,
+                    fail_block,
+                    Some(seen_vars),
+                    outer_bindings,
+                );
+                if let Some(block) = builder
+                    .current_blocks
+                    .iter_mut()
+                    .find(|b| b.id == cont_block)
+                {
                     block.terminator = Terminator::Jump(next, vec![]);
                 }
             }
@@ -545,8 +645,19 @@ fn compile_single_pattern_impl(
                     guard: guard.cloned(),
                     body_block,
                 }];
-                let next = compile_match_impl(builder, remaining_scrutinees, &next_clauses, fail_block, Some(seen_vars), outer_bindings);
-                if let Some(block) = builder.current_blocks.iter_mut().find(|b| b.id == cont_block) {
+                let next = compile_match_impl(
+                    builder,
+                    remaining_scrutinees,
+                    &next_clauses,
+                    fail_block,
+                    Some(seen_vars),
+                    outer_bindings,
+                );
+                if let Some(block) = builder
+                    .current_blocks
+                    .iter_mut()
+                    .find(|b| b.id == cont_block)
+                {
                     block.terminator = Terminator::Jump(next, vec![]);
                 }
             }
@@ -557,7 +668,11 @@ fn compile_single_pattern_impl(
 
             // Test: is_tuple(scrutinee)
             let is_tup = builder.fresh_var();
-            builder.emit(Instruction::TypeTest(is_tup, TypeTestKind::IsTuple, scrutinee));
+            builder.emit(Instruction::TypeTest(
+                is_tup,
+                TypeTestKind::IsTuple,
+                scrutinee,
+            ));
 
             let size_check_block = builder.fresh_block_with_id();
             builder.set_terminator(Terminator::Branch(is_tup, size_check_block, fail_block));
@@ -576,7 +691,11 @@ fn compile_single_pattern_impl(
             ));
 
             let destructure_block = builder.fresh_block_with_id();
-            builder.set_terminator(Terminator::Branch(size_match, destructure_block, fail_block));
+            builder.set_terminator(Terminator::Branch(
+                size_match,
+                destructure_block,
+                fail_block,
+            ));
 
             // Destructure: extract elements
             builder.start_block(destructure_block);
@@ -602,10 +721,21 @@ fn compile_single_pattern_impl(
                 guard: guard.cloned(),
                 body_block,
             }];
-            let next = compile_match_impl(builder, &all_scrutinees, &next_clauses, fail_block, Some(seen_vars), outer_bindings);
+            let next = compile_match_impl(
+                builder,
+                &all_scrutinees,
+                &next_clauses,
+                fail_block,
+                Some(seen_vars),
+                outer_bindings,
+            );
 
             // Fix up destructure_block's terminator to jump to the sub-match entry
-            if let Some(block) = builder.current_blocks.iter_mut().find(|b| b.id == destructure_block) {
+            if let Some(block) = builder
+                .current_blocks
+                .iter_mut()
+                .find(|b| b.id == destructure_block)
+            {
                 block.terminator = Terminator::Jump(next, vec![]);
             }
         }
@@ -613,7 +743,11 @@ fn compile_single_pattern_impl(
         Pattern::Cons(head_pat, tail_pat, _) => {
             // Test: is_cons(scrutinee) - check it's a list
             let is_cons = builder.fresh_var();
-            builder.emit(Instruction::TypeTest(is_cons, TypeTestKind::IsList, scrutinee));
+            builder.emit(Instruction::TypeTest(
+                is_cons,
+                TypeTestKind::IsList,
+                scrutinee,
+            ));
 
             let cons_check_block = builder.fresh_block_with_id();
             builder.set_terminator(Terminator::Branch(is_cons, cons_check_block, fail_block));
@@ -653,10 +787,21 @@ fn compile_single_pattern_impl(
                 guard: guard.cloned(),
                 body_block,
             }];
-            let next = compile_match_impl(builder, &all_scrutinees, &next_clauses, fail_block, Some(seen_vars), outer_bindings);
+            let next = compile_match_impl(
+                builder,
+                &all_scrutinees,
+                &next_clauses,
+                fail_block,
+                Some(seen_vars),
+                outer_bindings,
+            );
 
             // Fix up destructure_block's terminator
-            if let Some(block) = builder.current_blocks.iter_mut().find(|b| b.id == destructure_block) {
+            if let Some(block) = builder
+                .current_blocks
+                .iter_mut()
+                .find(|b| b.id == destructure_block)
+            {
                 block.terminator = Terminator::Jump(next, vec![]);
             }
         }
@@ -677,17 +822,32 @@ fn compile_single_pattern_impl(
                 guard: guard.cloned(),
                 body_block,
             }];
-            let next = compile_match_impl(builder, &all_scrutinees, &next_clauses, fail_block, Some(seen_vars), outer_bindings);
+            let next = compile_match_impl(
+                builder,
+                &all_scrutinees,
+                &next_clauses,
+                fail_block,
+                Some(seen_vars),
+                outer_bindings,
+            );
 
             // Fix up test_block's terminator
-            if let Some(block) = builder.current_blocks.iter_mut().find(|b| b.id == test_block) {
+            if let Some(block) = builder
+                .current_blocks
+                .iter_mut()
+                .find(|b| b.id == test_block)
+            {
                 block.terminator = Terminator::Jump(next, vec![]);
             }
         }
 
         Pattern::Float(val, _) => {
             let test_var = builder.fresh_var();
-            builder.emit(Instruction::TypeTest(test_var, TypeTestKind::IsFloat, scrutinee));
+            builder.emit(Instruction::TypeTest(
+                test_var,
+                TypeTestKind::IsFloat,
+                scrutinee,
+            ));
 
             let eq_block = builder.fresh_block_with_id();
             builder.set_terminator(Terminator::Branch(test_var, eq_block, fail_block));
@@ -721,7 +881,11 @@ fn compile_single_pattern_impl(
 
             // Step 1: Is this a binary/bitstring?
             let is_bin = builder.fresh_var();
-            builder.emit(Instruction::TypeTest(is_bin, TypeTestKind::IsBitstring, scrutinee));
+            builder.emit(Instruction::TypeTest(
+                is_bin,
+                TypeTestKind::IsBitstring,
+                scrutinee,
+            ));
 
             let size_check_block = builder.fresh_block_with_id();
             builder.set_terminator(Terminator::Branch(is_bin, size_check_block, fail_block));
@@ -732,7 +896,12 @@ fn compile_single_pattern_impl(
             let mc_var = builder.fresh_var();
             let mc_base_ptr = builder.fresh_var();
             let total_bits = builder.fresh_var();
-            builder.emit(Instruction::BsMatchStart2(mc_var, mc_base_ptr, total_bits, scrutinee));
+            builder.emit(Instruction::BsMatchStart2(
+                mc_var,
+                mc_base_ptr,
+                total_bits,
+                scrutinee,
+            ));
             let initial_bit_offset = builder.fresh_var();
             builder.emit(Instruction::BsMatchBitOffset(initial_bit_offset, scrutinee));
 
@@ -778,9 +947,14 @@ fn compile_single_pattern_impl(
                             },
                         };
                         if let Some(bits) = size.checked_mul(unit).filter(|n| *n >= 0) {
-                            if let Some(sum) = min_bits.checked_add(bits) { min_bits = sum; }
-                            else { has_dynamic_size = true; }
-                        } else { has_dynamic_size = true; }
+                            if let Some(sum) = min_bits.checked_add(bits) {
+                                min_bits = sum;
+                            } else {
+                                has_dynamic_size = true;
+                            }
+                        } else {
+                            has_dynamic_size = true;
+                        }
                     }
                 }
             }
@@ -788,7 +962,11 @@ fn compile_single_pattern_impl(
             // Check: total_bits >= min_bits (or == for exact match)
             let expected_bits = builder.emit_const(Literal::Integer(min_bits));
             let size_ok = builder.fresh_var();
-            if has_rest_segment || has_variable_utf || has_dynamic_size || binary_generator.is_some() {
+            if has_rest_segment
+                || has_variable_utf
+                || has_dynamic_size
+                || binary_generator.is_some()
+            {
                 // Prefix generators, rest segments and variable widths may leave bits over.
                 builder.emit(Instruction::BinOp(
                     size_ok,
@@ -827,16 +1005,23 @@ fn compile_single_pattern_impl(
                     _ => {
                         let size = match seg.size.as_deref() {
                             Some(ast::Expr::Integer(n, _)) => Some(*n),
-                            None => Some(if seg.type_spec.typ == BinSegmentKind::Float { 64 } else { 8 }),
+                            None => Some(if seg.type_spec.typ == BinSegmentKind::Float {
+                                64
+                            } else {
+                                8
+                            }),
                             _ => None,
                         };
                         size.and_then(|n| n.checked_mul(IrBuilder::effective_unit(&seg.type_spec)))
-                            .filter(|n| *n >= 0).unwrap_or(0)
+                            .filter(|n| *n >= 0)
+                            .unwrap_or(0)
                     }
                 };
                 // 2^60 exceeds the binary-size ABI. This cap always forces
                 // failure for an impossible tail, without overflowing the IR.
-                fixed_tail[index] = fixed_tail[index + 1].saturating_add(fixed).min(BINARY_PATTERN_SIZE_LIMIT);
+                fixed_tail[index] = fixed_tail[index + 1]
+                    .saturating_add(fixed)
+                    .min(BINARY_PATTERN_SIZE_LIMIT);
                 fixed_tail_fields[index] = fixed_tail_fields[index + 1] + usize::from(fixed != 0);
             }
             let mut fixed_fields_reserved = false;
@@ -895,26 +1080,40 @@ fn compile_single_pattern_impl(
                             let unit_var = builder.emit_const(Literal::Integer(unit));
                             let remainder = builder.fresh_var();
                             builder.emit(Instruction::BinOp(
-                                remainder, nera_syntax::ast::BinOp::Rem, remaining_bits, unit_var,
+                                remainder,
+                                nera_syntax::ast::BinOp::Rem,
+                                remaining_bits,
+                                unit_var,
                             ));
                             let zero = builder.emit_const(Literal::Integer(0));
                             let unit_ok = builder.fresh_var();
                             builder.emit(Instruction::BinOp(
-                                unit_ok, nera_syntax::ast::BinOp::ExactEq, remainder, zero,
+                                unit_ok,
+                                nera_syntax::ast::BinOp::ExactEq,
+                                remainder,
+                                zero,
                             ));
                             let continue_block = builder.fresh_block_with_id();
-                            builder.set_terminator(Terminator::Branch(unit_ok, continue_block, fail_block));
+                            builder.set_terminator(Terminator::Branch(
+                                unit_ok,
+                                continue_block,
+                                fail_block,
+                            ));
                             builder.start_block(continue_block);
                             extract_block = continue_block;
                         }
                         match &seg.value {
                             Pattern::Variable(name, _)
-                                if seen_vars.contains(name) || outer_bindings.contains_key(name) =>
+                                if seen_vars.contains(name)
+                                    || outer_bindings.contains_key(name) =>
                             {
                                 // A bound tail is compared as a whole sub-binary.
                                 let tail = builder.fresh_var();
                                 builder.emit(Instruction::BsMaterialize(
-                                    tail, scrutinee, bit_offset_var, remaining_bits,
+                                    tail,
+                                    scrutinee,
+                                    bit_offset_var,
+                                    remaining_bits,
                                 ));
                                 seg_scrutinees.push(tail);
                                 seg_patterns.push(seg.value.clone());
@@ -925,20 +1124,26 @@ fn compile_single_pattern_impl(
                                 seen_vars.insert(*name);
                                 let rest_var = builder.fresh_var();
                                 if let Some(existing) = builder.lookup_pattern_var(*name) {
-                                    builder.match_contexts.insert(existing, MatchContextInfo {
-                                        _base_ptr: mc_base_ptr,
-                                        bit_offset: bit_offset_var,
-                                        remaining_bits,
-                                        match_ctx: mc_var,
-                                    });
+                                    builder.match_contexts.insert(
+                                        existing,
+                                        MatchContextInfo {
+                                            _base_ptr: mc_base_ptr,
+                                            bit_offset: bit_offset_var,
+                                            remaining_bits,
+                                            match_ctx: mc_var,
+                                        },
+                                    );
                                 } else {
                                     builder.bind_var(*name, rest_var);
-                                    builder.match_contexts.insert(rest_var, MatchContextInfo {
-                                        _base_ptr: mc_base_ptr,
-                                        bit_offset: bit_offset_var,
-                                        remaining_bits,
-                                        match_ctx: mc_var,
-                                    });
+                                    builder.match_contexts.insert(
+                                        rest_var,
+                                        MatchContextInfo {
+                                            _base_ptr: mc_base_ptr,
+                                            bit_offset: bit_offset_var,
+                                            remaining_bits,
+                                            match_ctx: mc_var,
+                                        },
+                                    );
                                 }
                             }
                             _ => {}
@@ -954,26 +1159,48 @@ fn compile_single_pattern_impl(
                         // just like integer extraction. Include a reused cursor's
                         // intra-byte prefix in both the offset and window end.
                         let extraction_offset = builder.fresh_var();
-                        builder.emit_binop(extraction_offset,
-                            ast::BinOp::Add, bit_offset_var, initial_bit_offset);
+                        builder.emit_binop(
+                            extraction_offset,
+                            ast::BinOp::Add,
+                            bit_offset_var,
+                            initial_bit_offset,
+                        );
                         let extraction_end = builder.fresh_var();
-                        builder.emit_binop(extraction_end,
-                            ast::BinOp::Add, total_bits, initial_bit_offset);
+                        builder.emit_binop(
+                            extraction_end,
+                            ast::BinOp::Add,
+                            total_bits,
+                            initial_bit_offset,
+                        );
 
                         match seg.type_spec.typ {
                             BinSegmentKind::Utf8 => {
                                 builder.emit(Instruction::BsGetUtf8(
-                                    codepoint, bits_consumed, mc_base_ptr, extraction_offset, extraction_end,
+                                    codepoint,
+                                    bits_consumed,
+                                    mc_base_ptr,
+                                    extraction_offset,
+                                    extraction_end,
                                 ));
                             }
                             BinSegmentKind::Utf16 => {
                                 builder.emit(Instruction::BsGetUtf16(
-                                    codepoint, bits_consumed, mc_base_ptr, extraction_offset, extraction_end, flags,
+                                    codepoint,
+                                    bits_consumed,
+                                    mc_base_ptr,
+                                    extraction_offset,
+                                    extraction_end,
+                                    flags,
                                 ));
                             }
                             BinSegmentKind::Utf32 => {
                                 builder.emit(Instruction::BsGetUtf32(
-                                    codepoint, bits_consumed, mc_base_ptr, extraction_offset, extraction_end, flags,
+                                    codepoint,
+                                    bits_consumed,
+                                    mc_base_ptr,
+                                    extraction_offset,
+                                    extraction_end,
+                                    flags,
                                 ));
                             }
                             _ => unreachable!(),
@@ -989,7 +1216,11 @@ fn compile_single_pattern_impl(
                             zero,
                         ));
                         let continue_block = builder.fresh_block_with_id();
-                        builder.set_terminator(Terminator::Branch(is_zero, fail_block, continue_block));
+                        builder.set_terminator(Terminator::Branch(
+                            is_zero,
+                            fail_block,
+                            continue_block,
+                        ));
                         builder.start_block(continue_block);
                         // Update extract_block so post-loop terminator patching
                         // targets this block, not the one before the Branch.
@@ -999,14 +1230,17 @@ fn compile_single_pattern_impl(
                         // through to an equality sub-pattern.
                         match &seg.value {
                             Pattern::Variable(name, _)
-                                if !seen_vars.contains(name) && !outer_bindings.contains_key(name) =>
+                                if !seen_vars.contains(name)
+                                    && !outer_bindings.contains_key(name) =>
                             {
                                 bind_segment_value(builder, seen_vars, *name, codepoint);
                             }
                             Pattern::Wildcard(_) => {
                                 // Don't bind, just skip
                             }
-                            Pattern::Integer(_, _) | Pattern::BigInteger(_, _) | Pattern::Atom(_, _) => {
+                            Pattern::Integer(_, _)
+                            | Pattern::BigInteger(_, _)
+                            | Pattern::Atom(_, _) => {
                                 seg_scrutinees.push(codepoint);
                                 seg_patterns.push(seg.value.clone());
                             }
@@ -1031,7 +1265,10 @@ fn compile_single_pattern_impl(
                     _ => {
                         // Integer, float, or fixed-size binary segment
                         let is_float_seg = seg.type_spec.typ == BinSegmentKind::Float;
-                        let is_binary_seg = matches!(seg.type_spec.typ, BinSegmentKind::Binary | BinSegmentKind::Bitstring);
+                        let is_binary_seg = matches!(
+                            seg.type_spec.typ,
+                            BinSegmentKind::Binary | BinSegmentKind::Bitstring
+                        );
 
                         // Compute total bits for this segment: size * unit
                         let known_total_bits: Option<i64> = match &seg.size {
@@ -1042,11 +1279,13 @@ fn compile_single_pattern_impl(
                                     None
                                 }
                             }
-                            None => Some(match seg.type_spec.typ {
-                                BinSegmentKind::Integer => 8,
-                                BinSegmentKind::Float => 64,
-                                _ => 8,
-                            } * unit),
+                            None => Some(
+                                match seg.type_spec.typ {
+                                    BinSegmentKind::Integer => 8,
+                                    BinSegmentKind::Float => 64,
+                                    _ => 8,
+                                } * unit,
+                            ),
                         };
 
                         let seg_bit_count = match known_total_bits {
@@ -1059,12 +1298,21 @@ fn compile_single_pattern_impl(
                                 };
                                 let unit_var = builder.emit_const(Literal::Integer(unit));
                                 let checked = builder.fresh_var();
-                                builder.emit(Instruction::Call(checked,
-                                    CallTarget::Bif("binary_match_segment_size".to_string()), vec![size_var, unit_var]));
+                                builder.emit(Instruction::Call(
+                                    checked,
+                                    CallTarget::Bif("binary_match_segment_size".to_string()),
+                                    vec![size_var, unit_var],
+                                ));
                                 let failed = builder.fresh_var();
-                                builder.emit(Instruction::TypeTest(failed, TypeTestKind::IsNil, checked));
+                                builder.emit(Instruction::TypeTest(
+                                    failed,
+                                    TypeTestKind::IsNil,
+                                    checked,
+                                ));
                                 let success = builder.fresh_block_with_id();
-                                builder.set_terminator(Terminator::Branch(failed, fail_block, success));
+                                builder.set_terminator(Terminator::Branch(
+                                    failed, fail_block, success,
+                                ));
                                 builder.start_block(success);
                                 extract_block = success;
                                 checked
@@ -1072,7 +1320,9 @@ fn compile_single_pattern_impl(
                         };
 
                         // Runtime bounds check for dynamic-sized segments
-                        if known_total_bits.is_none() || (known_bit_offset.is_none() && !fixed_fields_reserved) {
+                        if known_total_bits.is_none()
+                            || (known_bit_offset.is_none() && !fixed_fields_reserved)
+                        {
                             let remaining = builder.fresh_var();
                             builder.emit_binop(
                                 remaining,
@@ -1084,12 +1334,19 @@ fn compile_single_pattern_impl(
                             // Reserve a tail only when it replaces multiple guards.
                             let reserve_tail = fixed_tail_fields[segment_index + 1] > 1;
                             let remaining = if reserve_tail {
-                                let tail = builder.emit_const(Literal::Integer(fixed_tail[segment_index + 1]));
+                                let tail = builder
+                                    .emit_const(Literal::Integer(fixed_tail[segment_index + 1]));
                                 let available = builder.fresh_var();
-                                builder.emit_binop(available,
-                                    nera_syntax::ast::BinOp::Sub, remaining, tail);
+                                builder.emit_binop(
+                                    available,
+                                    nera_syntax::ast::BinOp::Sub,
+                                    remaining,
+                                    tail,
+                                );
                                 available
-                            } else { remaining };
+                            } else {
+                                remaining
+                            };
                             let enough = builder.fresh_var();
                             builder.emit(Instruction::BinOp(
                                 enough,
@@ -1098,7 +1355,11 @@ fn compile_single_pattern_impl(
                                 seg_bit_count,
                             ));
                             let continue_block = builder.fresh_block_with_id();
-                            builder.set_terminator(Terminator::Branch(enough, continue_block, fail_block));
+                            builder.set_terminator(Terminator::Branch(
+                                enough,
+                                continue_block,
+                                fail_block,
+                            ));
                             builder.start_block(continue_block);
                             extract_block = continue_block;
                             fixed_fields_reserved = reserve_tail;
@@ -1121,7 +1382,11 @@ fn compile_single_pattern_impl(
                                 ));
                                 // The float reader returns nil on malformed or nonfinite input.
                                 let failed = builder.fresh_var();
-                                builder.emit(Instruction::TypeTest(failed, TypeTestKind::IsNil, extracted));
+                                builder.emit(Instruction::TypeTest(
+                                    failed,
+                                    TypeTestKind::IsNil,
+                                    extracted,
+                                ));
                                 if binary_generator.is_some() {
                                     // Nonfinite floats reject this element, not the
                                     // rest of the source. Finish consuming its other
@@ -1129,7 +1394,9 @@ fn compile_single_pattern_impl(
                                     generator_failures.push(failed);
                                 } else {
                                     let success = builder.fresh_block_with_id();
-                                    builder.set_terminator(Terminator::Branch(failed, fail_block, success));
+                                    builder.set_terminator(Terminator::Branch(
+                                        failed, fail_block, success,
+                                    ));
                                     builder.start_block(success);
                                     extract_block = success;
                                 }
@@ -1147,8 +1414,12 @@ fn compile_single_pattern_impl(
                                 // The raw base starts at the containing byte; logical
                                 // offsets and remaining sizes exclude the prefix bits.
                                 let extraction_offset = builder.fresh_var();
-                                builder.emit_binop(extraction_offset,
-                                    nera_syntax::ast::BinOp::Add, bit_offset_var, initial_bit_offset);
+                                builder.emit_binop(
+                                    extraction_offset,
+                                    nera_syntax::ast::BinOp::Add,
+                                    bit_offset_var,
+                                    initial_bit_offset,
+                                );
                                 builder.emit(Instruction::BsGetIntegerInline(
                                     extracted,
                                     mc_base_ptr,
@@ -1162,14 +1433,17 @@ fn compile_single_pattern_impl(
                             // falls through to an equality sub-pattern.
                             match &seg.value {
                                 Pattern::Variable(name, _)
-                                    if !seen_vars.contains(name) && !outer_bindings.contains_key(name) =>
+                                    if !seen_vars.contains(name)
+                                        && !outer_bindings.contains_key(name) =>
                                 {
                                     bind_segment_value(builder, seen_vars, *name, extracted);
                                 }
                                 Pattern::Wildcard(_) => {
                                     // Don't bind, just skip
                                 }
-                                Pattern::Integer(_, _) | Pattern::BigInteger(_, _) | Pattern::Atom(_, _) => {
+                                Pattern::Integer(_, _)
+                                | Pattern::BigInteger(_, _)
+                                | Pattern::Atom(_, _) => {
                                     seg_scrutinees.push(extracted);
                                     seg_patterns.push(seg.value.clone());
                                 }
@@ -1181,7 +1455,8 @@ fn compile_single_pattern_impl(
                         }
 
                         // Advance BIT offset using compile-time folding when possible
-                        let constant_offset = known_bit_offset.zip(known_total_bits)
+                        let constant_offset = known_bit_offset
+                            .zip(known_total_bits)
                             .and_then(|(off, bits)| off.checked_add(bits));
                         if let Some(new_off) = constant_offset {
                             bit_offset_var = builder.emit_const(Literal::Integer(new_off));
@@ -1205,13 +1480,23 @@ fn compile_single_pattern_impl(
             // The initial size check is only a minimum for dynamic sizes and
             // variable-width UTF. Without a rest segment, the match must also
             // consume the entire input before any guard or continuation runs.
-            if binary_generator.is_none() && !has_rest_segment && (has_dynamic_size || has_variable_utf) {
+            if binary_generator.is_none()
+                && !has_rest_segment
+                && (has_dynamic_size || has_variable_utf)
+            {
                 let consumed_all = builder.fresh_var();
                 builder.emit(Instruction::BinOp(
-                    consumed_all, nera_syntax::ast::BinOp::ExactEq, bit_offset_var, total_bits,
+                    consumed_all,
+                    nera_syntax::ast::BinOp::ExactEq,
+                    bit_offset_var,
+                    total_bits,
                 ));
                 let complete_block = builder.fresh_block_with_id();
-                builder.set_terminator(Terminator::Branch(consumed_all, complete_block, fail_block));
+                builder.set_terminator(Terminator::Branch(
+                    consumed_all,
+                    complete_block,
+                    fail_block,
+                ));
                 builder.start_block(complete_block);
                 extract_block = complete_block;
             }
@@ -1224,7 +1509,10 @@ fn compile_single_pattern_impl(
                 if let Some(head) = generator.head {
                     let zero = builder.emit_const(Literal::Integer(0));
                     builder.emit(Instruction::BsMaterialize(
-                        head, scrutinee, zero, bit_offset_var,
+                        head,
+                        scrutinee,
+                        zero,
+                        bit_offset_var,
                     ));
                 }
                 builder.emit(Instruction::BsMatchCtxAdvance(mc_var, bit_offset_var));
@@ -1263,11 +1551,19 @@ fn compile_single_pattern_impl(
                             true_atom,
                         ));
                         builder.set_terminator(Terminator::Branch(gcmp, body_block, fail_block));
-                        if let Some(block) = builder.current_blocks.iter_mut().find(|b| b.id == extract_block) {
+                        if let Some(block) = builder
+                            .current_blocks
+                            .iter_mut()
+                            .find(|b| b.id == extract_block)
+                        {
                             block.terminator = Terminator::Jump(guard_block, vec![]);
                         }
                     } else {
-                        if let Some(block) = builder.current_blocks.iter_mut().find(|b| b.id == extract_block) {
+                        if let Some(block) = builder
+                            .current_blocks
+                            .iter_mut()
+                            .find(|b| b.id == extract_block)
+                        {
                             block.terminator = Terminator::Jump(body_block, vec![]);
                         }
                     }
@@ -1278,8 +1574,19 @@ fn compile_single_pattern_impl(
                         guard: guard.cloned(),
                         body_block,
                     }];
-                    let next = compile_match_impl(builder, remaining_scrutinees, &next_clauses, fail_block, Some(seen_vars), outer_bindings);
-                    if let Some(block) = builder.current_blocks.iter_mut().find(|b| b.id == extract_block) {
+                    let next = compile_match_impl(
+                        builder,
+                        remaining_scrutinees,
+                        &next_clauses,
+                        fail_block,
+                        Some(seen_vars),
+                        outer_bindings,
+                    );
+                    if let Some(block) = builder
+                        .current_blocks
+                        .iter_mut()
+                        .find(|b| b.id == extract_block)
+                    {
                         block.terminator = Terminator::Jump(next, vec![]);
                     }
                 }
@@ -1293,8 +1600,19 @@ fn compile_single_pattern_impl(
                     guard: guard.cloned(),
                     body_block,
                 }];
-                let next = compile_match_impl(builder, &seg_scrutinees, &next_clauses, fail_block, Some(seen_vars), outer_bindings);
-                if let Some(block) = builder.current_blocks.iter_mut().find(|b| b.id == extract_block) {
+                let next = compile_match_impl(
+                    builder,
+                    &seg_scrutinees,
+                    &next_clauses,
+                    fail_block,
+                    Some(seen_vars),
+                    outer_bindings,
+                );
+                if let Some(block) = builder
+                    .current_blocks
+                    .iter_mut()
+                    .find(|b| b.id == extract_block)
+                {
                     block.terminator = Terminator::Jump(next, vec![]);
                 }
             }
@@ -1321,7 +1639,11 @@ fn compile_single_pattern_impl(
             );
 
             // Fix up test_block's terminator to jump to the desugared match
-            if let Some(block) = builder.current_blocks.iter_mut().find(|b| b.id == test_block) {
+            if let Some(block) = builder
+                .current_blocks
+                .iter_mut()
+                .find(|b| b.id == test_block)
+            {
                 block.terminator = Terminator::Jump(next, vec![]);
             }
         }
@@ -1348,13 +1670,21 @@ fn compile_single_pattern_impl(
                 );
 
                 // Fix up test_block's terminator to jump to the desugared match
-                if let Some(block) = builder.current_blocks.iter_mut().find(|b| b.id == test_block) {
+                if let Some(block) = builder
+                    .current_blocks
+                    .iter_mut()
+                    .find(|b| b.id == test_block)
+                {
                     block.terminator = Terminator::Jump(next, vec![]);
                 }
             } else {
                 // LHS must be a string literal in pattern context
                 builder.close_current_block();
-                if let Some(block) = builder.current_blocks.iter_mut().find(|b| b.id == test_block) {
+                if let Some(block) = builder
+                    .current_blocks
+                    .iter_mut()
+                    .find(|b| b.id == test_block)
+                {
                     block.terminator = Terminator::Jump(fail_block, vec![]);
                 }
             }
@@ -1373,7 +1703,11 @@ fn compile_single_pattern_impl(
 
             // Step 1: Is this a map?
             let is_map = builder.fresh_var();
-            builder.emit(Instruction::TypeTest(is_map, TypeTestKind::IsMap, scrutinee));
+            builder.emit(Instruction::TypeTest(
+                is_map,
+                TypeTestKind::IsMap,
+                scrutinee,
+            ));
 
             let mut extract_block = builder.fresh_block_with_id();
             builder.set_terminator(Terminator::Branch(is_map, extract_block, fail_block));
@@ -1391,8 +1725,11 @@ fn compile_single_pattern_impl(
                 // A missing key rejects this pattern; maps:get itself raises badkey.
                 let is_key = builder.atom_id_for("is_key");
                 let present = builder.fresh_var();
-                builder.emit(Instruction::Call(present,
-                    CallTarget::Remote(builder.maps_atom_id, is_key), vec![key_var, scrutinee]));
+                builder.emit(Instruction::Call(
+                    present,
+                    CallTarget::Remote(builder.maps_atom_id, is_key),
+                    vec![key_var, scrutinee],
+                ));
                 let value_block = builder.fresh_block_with_id();
                 builder.set_terminator(Terminator::Branch(present, value_block, fail_block));
                 builder.close_current_block();
@@ -1443,11 +1780,19 @@ fn compile_single_pattern_impl(
                             true_atom,
                         ));
                         builder.set_terminator(Terminator::Branch(gcmp, body_block, fail_block));
-                        if let Some(block) = builder.current_blocks.iter_mut().find(|b| b.id == extract_block) {
+                        if let Some(block) = builder
+                            .current_blocks
+                            .iter_mut()
+                            .find(|b| b.id == extract_block)
+                        {
                             block.terminator = Terminator::Jump(guard_block, vec![]);
                         }
                     } else {
-                        if let Some(block) = builder.current_blocks.iter_mut().find(|b| b.id == extract_block) {
+                        if let Some(block) = builder
+                            .current_blocks
+                            .iter_mut()
+                            .find(|b| b.id == extract_block)
+                        {
                             block.terminator = Terminator::Jump(body_block, vec![]);
                         }
                     }
@@ -1457,8 +1802,19 @@ fn compile_single_pattern_impl(
                         guard: guard.cloned(),
                         body_block,
                     }];
-                    let next = compile_match_impl(builder, remaining_scrutinees, &next_clauses, fail_block, Some(seen_vars), outer_bindings);
-                    if let Some(block) = builder.current_blocks.iter_mut().find(|b| b.id == extract_block) {
+                    let next = compile_match_impl(
+                        builder,
+                        remaining_scrutinees,
+                        &next_clauses,
+                        fail_block,
+                        Some(seen_vars),
+                        outer_bindings,
+                    );
+                    if let Some(block) = builder
+                        .current_blocks
+                        .iter_mut()
+                        .find(|b| b.id == extract_block)
+                    {
                         block.terminator = Terminator::Jump(next, vec![]);
                     }
                 }
@@ -1472,8 +1828,19 @@ fn compile_single_pattern_impl(
                     guard: guard.cloned(),
                     body_block,
                 }];
-                let next = compile_match_impl(builder, &sub_scrutinees, &next_clauses, fail_block, Some(seen_vars), outer_bindings);
-                if let Some(block) = builder.current_blocks.iter_mut().find(|b| b.id == extract_block) {
+                let next = compile_match_impl(
+                    builder,
+                    &sub_scrutinees,
+                    &next_clauses,
+                    fail_block,
+                    Some(seen_vars),
+                    outer_bindings,
+                );
+                if let Some(block) = builder
+                    .current_blocks
+                    .iter_mut()
+                    .find(|b| b.id == extract_block)
+                {
                     block.terminator = Terminator::Jump(next, vec![]);
                 }
             }
@@ -1517,19 +1884,26 @@ fn bind_segment_value(
 /// segments compare decoded codepoints. Lowering has already refused a
 /// string with a size or a non-UTF type (OTP's typed_literal_string), so
 /// every segment here is a default 8-bit or UTF one and needs no size.
-pub(crate) fn expand_binary_pattern_strings(segments: &[BinSegment<Pattern>]) -> Vec<BinSegment<Pattern>> {
-    segments.iter().flat_map(|seg| {
-        if let Pattern::String(ref s, ref span) = seg.value {
-            s.chars().map(|ch| BinSegment {
-                value: Pattern::Integer(ch as i64, *span),
-                size: None,
-                type_spec: seg.type_spec.clone(),
-                span: *span,
-            }).collect::<Vec<_>>()
-        } else {
-            vec![seg.clone()]
-        }
-    }).collect()
+pub(crate) fn expand_binary_pattern_strings(
+    segments: &[BinSegment<Pattern>],
+) -> Vec<BinSegment<Pattern>> {
+    segments
+        .iter()
+        .flat_map(|seg| {
+            if let Pattern::String(ref s, ref span) = seg.value {
+                s.chars()
+                    .map(|ch| BinSegment {
+                        value: Pattern::Integer(ch as i64, *span),
+                        size: None,
+                        type_spec: seg.type_spec.clone(),
+                        span: *span,
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                vec![seg.clone()]
+            }
+        })
+        .collect()
 }
 
 /// Desugar a string literal into a nested Cons pattern of integer character codes,
@@ -1540,7 +1914,11 @@ pub(crate) fn expand_binary_pattern_strings(segments: &[BinSegment<Pattern>]) ->
 ///
 /// In Erlang, strings are simply lists of integers (Unicode code points),
 /// so pattern matching on `"hello"` is identical to matching on `[$h,$e,$l,$l,$o]`.
-fn string_to_cons_pattern_with_tail(s: &str, span: nera_syntax::span::Span, tail: Pattern) -> Pattern {
+fn string_to_cons_pattern_with_tail(
+    s: &str,
+    span: nera_syntax::span::Span,
+    tail: Pattern,
+) -> Pattern {
     let mut result = tail;
     // Build from right to left: last char wraps tail, then each preceding char wraps the rest
     for ch in s.chars().rev() {

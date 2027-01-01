@@ -2,15 +2,19 @@
 
 #![allow(unused_unsafe)]
 
+use super::helpers::*;
 use crate::bif;
 use crate::process::ProcessContext;
 use crate::term::*;
-use super::helpers::*;
 
 /// io:format/2 - formatted output.
 /// fmt_term is an ErlTerm list (string), args_term is an ErlTerm list.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_io_format(ctx: *mut ProcessContext, fmt_term: u64, args_term: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_io_format(
+    ctx: *mut ProcessContext,
+    fmt_term: u64,
+    args_term: u64,
+) -> u64 {
     let result = with_ctx_heap(ctx, |heap| {
         bif::bif_io_format_2(heap, &[ErlTerm(fmt_term), ErlTerm(args_term)])
     });
@@ -23,7 +27,11 @@ pub unsafe extern "C" fn nera_rt_io_format(ctx: *mut ProcessContext, fmt_term: u
 /// io_lib:format/2 — format a string and return it as an iolist (binary).
 /// Unlike io:format/2 which prints to stdout, this returns the formatted string.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_io_lib_format(ctx: *mut ProcessContext, fmt_term: u64, args_term: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_io_lib_format(
+    ctx: *mut ProcessContext,
+    fmt_term: u64,
+    args_term: u64,
+) -> u64 {
     let output = match crate::io_format::format_output(ErlTerm(fmt_term), ErlTerm(args_term)) {
         Ok(output) => output,
         Err(()) => return raise_badarg(ctx),
@@ -31,7 +39,10 @@ pub unsafe extern "C" fn nera_rt_io_lib_format(ctx: *mut ProcessContext, fmt_ter
 
     // Return as a list of character codes (standard iolist representation)
     with_ctx_heap(ctx, |heap| {
-        let codepoints: Vec<ErlTerm> = output.chars().map(|c| ErlTerm::small_int(c as i64)).collect();
+        let codepoints: Vec<ErlTerm> = output
+            .chars()
+            .map(|c| ErlTerm::small_int(c as i64))
+            .collect();
         heap.alloc_list_from_slice(&codepoints).0
     })
 }
@@ -39,9 +50,7 @@ pub unsafe extern "C" fn nera_rt_io_lib_format(ctx: *mut ProcessContext, fmt_ter
 /// io:format/1 - simple output.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_io_format_1(ctx: *mut ProcessContext, fmt_term: u64) -> u64 {
-    let result = with_ctx_heap(ctx, |heap| {
-        bif::bif_io_format_1(heap, &[ErlTerm(fmt_term)])
-    });
+    let result = with_ctx_heap(ctx, |heap| bif::bif_io_format_1(heap, &[ErlTerm(fmt_term)]));
     match result {
         Ok(val) => val.0,
         Err(_) => raise_badarg(ctx),
@@ -59,7 +68,9 @@ pub unsafe extern "C" fn nera_rt_format_crash_term(ctx: *mut ProcessContext, ter
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_io_put_chars(ctx: *mut ProcessContext, chars: u64) -> u64 {
     let converted = super::unicode::nera_rt_unicode_characters_to_binary(ctx, chars);
-    let Some((ptr, len)) = binary_data(ErlTerm(converted)) else { return raise_badarg(ctx); };
+    let Some((ptr, len)) = binary_data(ErlTerm(converted)) else {
+        return raise_badarg(ctx);
+    };
     let bytes = std::slice::from_raw_parts(ptr, len);
     if crate::io_format::write_stdout(bytes).is_err() {
         return raise_badarg(ctx);
@@ -72,7 +83,9 @@ pub unsafe extern "C" fn nera_rt_io_put_chars(ctx: *mut ProcessContext, chars: u
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_write_stderr(ctx: *mut ProcessContext, chars: u64) -> u64 {
     let converted = super::unicode::nera_rt_unicode_characters_to_binary(ctx, chars);
-    let Some((ptr, len)) = binary_data(ErlTerm(converted)) else { return raise_badarg(ctx); };
+    let Some((ptr, len)) = binary_data(ErlTerm(converted)) else {
+        return raise_badarg(ctx);
+    };
     let bytes = std::slice::from_raw_parts(ptr, len);
     crate::diagnostic_stderr::write_diagnostic(|stderr| {
         use std::io::Write;

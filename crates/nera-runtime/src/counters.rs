@@ -70,7 +70,11 @@ pub(crate) fn counters_new(size: usize) -> crate::resource::ResourceRef<CounterA
     // Leak an Arc reference — the raw pointer stored in Erlang terms keeps it alive.
     let resource = crate::resource::ResourceRef::from_immortal_arc(Arc::clone(&array));
     // Retain the existing registry ownership.
-    registry().map.write().unwrap().insert(resource.address(), array);
+    registry()
+        .map
+        .write()
+        .unwrap()
+        .insert(resource.address(), array);
     resource
 }
 

@@ -10,7 +10,10 @@ use nera_syntax::ast::{self, AtomId, Pattern};
 use nera_syntax::span::Span;
 
 /// Collect all variable bindings from a pattern, preserving source spans.
-pub(super) fn collect_pattern_bindings_with_spans(pat: &ast::Pattern, bound: &mut Vec<(AtomId, Span)>) {
+pub(super) fn collect_pattern_bindings_with_spans(
+    pat: &ast::Pattern,
+    bound: &mut Vec<(AtomId, Span)>,
+) {
     match pat {
         ast::Pattern::Variable(id, span) => {
             bound.push((*id, *span));
@@ -65,10 +68,7 @@ pub(super) fn collect_pattern_bindings_with_spans(pat: &ast::Pattern, bound: &mu
 }
 
 /// Collect all variable bindings from a pattern (AtomId only, no spans).
-pub(crate) fn collect_pattern_bindings(
-    pat: &ast::Pattern,
-    bound: &mut HashSet<AtomId>,
-) {
+pub(crate) fn collect_pattern_bindings(pat: &ast::Pattern, bound: &mut HashSet<AtomId>) {
     match pat {
         ast::Pattern::Variable(id, _) => {
             bound.insert(*id);
@@ -204,10 +204,7 @@ fn collect_pattern_refs_in_scope(
 }
 
 /// Collect all variable references in an expression.
-pub(crate) fn collect_expr_refs(
-    expr: &ast::Expr,
-    refs: &mut HashSet<AtomId>,
-) {
+pub(crate) fn collect_expr_refs(expr: &ast::Expr, refs: &mut HashSet<AtomId>) {
     collect_refs(expr, refs, RefScoping::Flat);
 }
 
@@ -456,7 +453,9 @@ fn collect_refs(expr: &ast::Expr, refs: &mut HashSet<AtomId>, scoping: RefScopin
             collect_refs(f, refs, scoping);
             collect_refs(a, refs, scoping);
         }
-        ast::Expr::Maybe { body, else_clauses, .. } => {
+        ast::Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             for item in body {
                 match item {
                     ast::MaybeExpr::Expr(e) => collect_refs(e, refs, scoping),
@@ -545,10 +544,7 @@ pub(super) fn collect_comprehension_refs(
 }
 
 /// Collect variable references in a guard.
-pub(crate) fn collect_guard_refs(
-    guard: &ast::Guard,
-    refs: &mut HashSet<AtomId>,
-) {
+pub(crate) fn collect_guard_refs(guard: &ast::Guard, refs: &mut HashSet<AtomId>) {
     match guard {
         ast::Guard::Test(e) => collect_expr_refs(e, refs),
         ast::Guard::Conjunction(exprs) => {

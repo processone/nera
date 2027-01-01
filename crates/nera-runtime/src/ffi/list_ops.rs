@@ -2,12 +2,12 @@
 
 #![allow(unused_unsafe)]
 
+use super::compare::{compare_terms, exact_equal};
+use super::helpers::*;
 use crate::atom_table::global_atom_table;
 use crate::bif;
 use crate::process::ProcessContext;
 use crate::term::*;
-use super::helpers::*;
-use super::compare::{compare_terms, exact_equal};
 
 /// Get the head of a cons cell.
 #[no_mangle]
@@ -32,9 +32,7 @@ pub unsafe extern "C" fn nera_rt_list_tail(ctx: *mut ProcessContext, list: u64) 
 /// erlang:length/1
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_length(ctx: *mut ProcessContext, list: u64) -> u64 {
-    let result = with_ctx_heap(ctx, |heap| {
-        bif::bif_length(heap, &[ErlTerm(list)])
-    });
+    let result = with_ctx_heap(ctx, |heap| bif::bif_length(heap, &[ErlTerm(list)]));
     match result {
         Ok(val) => val.0,
         Err(_) => raise_badarg(ctx),
@@ -65,7 +63,11 @@ pub unsafe extern "C" fn nera_rt_tl(ctx: *mut ProcessContext, list: u64) -> u64 
 /// Copies all elements of `left` and appends `right` at the end.
 /// The left operand must be proper; the right operand may be any tail.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_list_append(ctx: *mut ProcessContext, left: u64, right: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_list_append(
+    ctx: *mut ProcessContext,
+    left: u64,
+    right: u64,
+) -> u64 {
     with_ctx_heap(ctx, |heap| {
         let left_term = ErlTerm(left);
         let right_term = ErlTerm(right);
@@ -80,7 +82,9 @@ pub unsafe extern "C" fn nera_rt_list_append(ctx: *mut ProcessContext, left: u64
                 cursor = cell.tail;
             }
         }
-        if !cursor.is_nil() { return raise_badarg(ctx); }
+        if !cursor.is_nil() {
+            return raise_badarg(ctx);
+        }
         // The right operand may be an improper tail.
         if elems.is_empty() {
             return right_term.0;
@@ -104,11 +108,15 @@ unsafe fn flat_tuple_fingerprint(term: ErlTerm) -> Option<u64> {
     let ptr = term.as_boxed_ptr()?;
     let header = BoxedHeader(*ptr);
     // Bound preparation work; wide tuples retain the existing comparison path.
-    if header.subtype() != BOXED_TUPLE || !(1..=8).contains(&header.arity()) { return None; }
+    if header.subtype() != BOXED_TUPLE || !(1..=8).contains(&header.arity()) {
+        return None;
+    }
     let mut hash = header.arity();
     for i in 1..=header.arity() as usize {
         let field = ErlTerm(*ptr.add(i));
-        if !field.is_immediate() { return None; }
+        if !field.is_immediate() {
+            return None;
+        }
         hash = hash.rotate_left(7) ^ field.to_raw();
     }
     Some(hash)
@@ -121,21 +129,36 @@ impl FilteredCandidates {
     /// # Safety
     /// All candidate graphs stay live, initialized, immutable and unmoved.
     unsafe fn new(terms: Vec<ErlTerm>) -> Self {
-        Self(terms.into_iter().map(|term| (flat_tuple_fingerprint(term), term)).collect())
+        Self(
+            terms
+                .into_iter()
+                .map(|term| (flat_tuple_fingerprint(term), term))
+                .collect(),
+        )
     }
 
     /// # Safety
     /// All graphs stay live, initialized, immutable and unmoved; no GC/callbacks.
     #[inline]
     unsafe fn take(&mut self, value: ErlTerm) -> bool {
-        if self.0.is_empty() { return false; }
+        if self.0.is_empty() {
+            return false;
+        }
         let pos = if let Some(hash) = flat_tuple_fingerprint(value) {
-            self.0.iter().position(|&(filter, term)|
-                filter.is_none_or(|candidate| candidate == hash) && exact_equal(term, value))
+            self.0.iter().position(|&(filter, term)| {
+                filter.is_none_or(|candidate| candidate == hash) && exact_equal(term, value)
+            })
         } else {
-            self.0.iter().position(|&(_, term)| exact_equal(term, value))
+            self.0
+                .iter()
+                .position(|&(_, term)| exact_equal(term, value))
         };
-        if let Some(pos) = pos { self.0.remove(pos); true } else { false }
+        if let Some(pos) = pos {
+            self.0.remove(pos);
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -146,21 +169,32 @@ impl FilteredCandidates {
 /// The callback must not mutate graph storage, collect or invoke Erlang code.
 #[inline]
 unsafe fn subtract_tail(
-    mut cursor: ErlTerm, result: &mut Vec<ErlTerm>, mut take: impl FnMut(ErlTerm) -> bool,
+    mut cursor: ErlTerm,
+    result: &mut Vec<ErlTerm>,
+    mut take: impl FnMut(ErlTerm) -> bool,
 ) -> Result<(), ()> {
     while let Some(cell) = cursor.as_cons_ptr() {
         let cell = &*cell;
-        if !take(cell.head) { result.push(cell.head); }
+        if !take(cell.head) {
+            result.push(cell.head);
+        }
         cursor = cell.tail;
     }
-    if cursor.is_nil() { Ok(()) } else { Err(()) }
+    if cursor.is_nil() {
+        Ok(())
+    } else {
+        Err(())
+    }
 }
 
 /// Validate list spines and return surviving terms before borrowing a heap.
 /// # Safety
 /// Both graphs must remain live, initialized, immutable and unmoved throughout
 /// this call and until the returned scalar terms have been consumed by the caller.
-unsafe fn subtract_list_elements(mut left: ErlTerm, mut right: ErlTerm) -> Result<Vec<ErlTerm>, ()> {
+unsafe fn subtract_list_elements(
+    mut left: ErlTerm,
+    mut right: ErlTerm,
+) -> Result<Vec<ErlTerm>, ()> {
     let mut terms = Vec::new();
     let mut immediate_only = true;
     while let Some(cell) = right.as_cons_ptr() {
@@ -169,14 +203,18 @@ unsafe fn subtract_list_elements(mut left: ErlTerm, mut right: ErlTerm) -> Resul
         terms.push(cell.head);
         right = cell.tail;
     }
-    if !right.is_nil() { return Err(()); }
+    if !right.is_nil() {
+        return Err(());
+    }
     let mut result = Vec::new();
     if immediate_only {
         subtract_tail(left, &mut result, |value| {
             if let Some(pos) = terms.iter().position(|&term| term == value) {
                 terms.remove(pos);
                 true
-            } else { false }
+            } else {
+                false
+            }
         })?;
         return Ok(result);
     }
@@ -188,11 +226,20 @@ unsafe fn subtract_list_elements(mut left: ErlTerm, mut right: ErlTerm) -> Resul
         let cell = &*left.as_cons_ptr().unwrap();
         let pos = terms.iter().position(|&term| exact_equal(term, cell.head));
         comparisons = comparisons.saturating_add(pos.map_or(terms.len(), |i| i + 1));
-        if let Some(pos) = pos { terms.remove(pos); } else { result.push(cell.head); }
+        if let Some(pos) = pos {
+            terms.remove(pos);
+        } else {
+            result.push(cell.head);
+        }
         left = cell.tail;
     }
-    if left.is_cons() && terms.len() >= 8 && comparisons >= 64
-        && terms.iter().any(|&term| flat_tuple_fingerprint(term).is_some()) {
+    if left.is_cons()
+        && terms.len() >= 8
+        && comparisons >= 64
+        && terms
+            .iter()
+            .any(|&term| flat_tuple_fingerprint(term).is_some())
+    {
         let mut filtered = FilteredCandidates::new(terms);
         subtract_tail(left, &mut result, |value| filtered.take(value))?;
     } else {
@@ -200,7 +247,9 @@ unsafe fn subtract_list_elements(mut left: ErlTerm, mut right: ErlTerm) -> Resul
             if let Some(pos) = terms.iter().position(|&term| exact_equal(term, value)) {
                 terms.remove(pos);
                 true
-            } else { false }
+            } else {
+                false
+            }
         })?;
     }
     Ok(result)
@@ -208,7 +257,11 @@ unsafe fn subtract_list_elements(mut left: ErlTerm, mut right: ErlTerm) -> Resul
 
 /// List subtract (--) operator. Remove one occurrence for each right element.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_list_subtract(ctx: *mut ProcessContext, left: u64, right: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_list_subtract(
+    ctx: *mut ProcessContext,
+    left: u64,
+    right: u64,
+) -> u64 {
     let result = match subtract_list_elements(ErlTerm(left), ErlTerm(right)) {
         Ok(result) => result,
         Err(()) => return raise_badarg(ctx),
@@ -226,7 +279,11 @@ pub unsafe extern "C" fn nera_rt_lists_reverse(ctx: *mut ProcessContext, list: u
 /// `lists:reverse(List, Tail)` returns the elements of List in reverse order,
 /// with Tail appended at the end.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_lists_reverse_2(ctx: *mut ProcessContext, list: u64, tail: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_lists_reverse_2(
+    ctx: *mut ProcessContext,
+    list: u64,
+    tail: u64,
+) -> u64 {
     with_ctx_heap(ctx, |heap| {
         let mut cursor = ErlTerm(list);
         let mut acc = ErlTerm(tail);
@@ -249,8 +306,12 @@ pub unsafe extern "C" fn nera_rt_lists_reverse_2(ctx: *mut ProcessContext, list:
 /// Returns `true` at the first match, `false` at the end of a proper list;
 /// raises `badarg` if a non-list or improper tail is reached before a match.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_lists_member(ctx: *mut ProcessContext, elem: u64, list: u64) -> u64 {
-    use crate::atom_table::{ATOM_TRUE, ATOM_FALSE};
+pub unsafe extern "C" fn nera_rt_lists_member(
+    ctx: *mut ProcessContext,
+    elem: u64,
+    list: u64,
+) -> u64 {
+    use crate::atom_table::{ATOM_FALSE, ATOM_TRUE};
     let elem_term = ErlTerm(elem);
     let mut cursor = ErlTerm(list);
     while cursor.is_cons() {
@@ -262,7 +323,11 @@ pub unsafe extern "C" fn nera_rt_lists_member(ctx: *mut ProcessContext, elem: u6
             cursor = cell.tail;
         }
     }
-    if cursor.is_nil() { ErlTerm::atom(ATOM_FALSE).0 } else { raise_badarg(ctx) }
+    if cursor.is_nil() {
+        ErlTerm::atom(ATOM_FALSE).0
+    } else {
+        raise_badarg(ctx)
+    }
 }
 
 /// Largest position `lists:keyfind/3` and its siblings accept. OTP raises
@@ -295,14 +360,20 @@ unsafe fn key_search(key: ErlTerm, n: ErlTerm, list: ErlTerm) -> Result<Option<E
         let cell = &*cell;
         if let Some(ptr) = cell.head.as_boxed_ptr() {
             let header = BoxedHeader(*ptr);
-            if header.subtype() == BOXED_TUPLE && (header.arity() as usize) >= pos
-                && compare_terms(ErlTerm(*ptr.add(pos)), key) == 0 {
+            if header.subtype() == BOXED_TUPLE
+                && (header.arity() as usize) >= pos
+                && compare_terms(ErlTerm(*ptr.add(pos)), key) == 0
+            {
                 return Ok(Some(cell.head));
             }
         }
         cursor = cell.tail;
     }
-    if cursor.is_nil() { Ok(None) } else { Err(()) }
+    if cursor.is_nil() {
+        Ok(None)
+    } else {
+        Err(())
+    }
 }
 
 /// lists:keyfind/3 — search a list of tuples for a key at position N.
@@ -335,7 +406,7 @@ pub unsafe extern "C" fn nera_rt_lists_keymember(
     n: u64,
     list: u64,
 ) -> u64 {
-    use crate::atom_table::{ATOM_TRUE, ATOM_FALSE};
+    use crate::atom_table::{ATOM_FALSE, ATOM_TRUE};
     match key_search(ErlTerm(key), ErlTerm(n), ErlTerm(list)) {
         Ok(Some(_)) => ErlTerm::atom(ATOM_TRUE).0,
         Ok(None) => ErlTerm::atom(ATOM_FALSE).0,
@@ -466,7 +537,6 @@ pub unsafe extern "C" fn nera_rt_element(ctx: *mut ProcessContext, index: u64, t
     }
 }
 
-
 #[cfg(test)]
 mod member_tests {
     use super::*;
@@ -519,13 +589,21 @@ mod member_tests {
         for _ in 0..16 {
             // SAFETY: graphs are live, immutable and uncollected; proper lists need no error context.
             unsafe {
-                assert_eq!(nera_rt_lists_member(std::ptr::null_mut(), get.0, list.0),
-                    super::super::compare::bool_to_term(true));
-                assert_eq!(nera_rt_lists_member(std::ptr::null_mut(), patch.0, list.0),
-                    super::super::compare::bool_to_term(false));
+                assert_eq!(
+                    nera_rt_lists_member(std::ptr::null_mut(), get.0, list.0),
+                    super::super::compare::bool_to_term(true)
+                );
+                assert_eq!(
+                    nera_rt_lists_member(std::ptr::null_mut(), patch.0, list.0),
+                    super::super::compare::bool_to_term(false)
+                );
             }
         }
-        assert_eq!(allocated.get() - before, 0, "flat strings need no comparison work buffer");
+        assert_eq!(
+            allocated.get() - before,
+            0,
+            "flat strings need no comparison work buffer"
+        );
     }
 }
 
@@ -544,8 +622,12 @@ mod subtraction_tests {
         unsafe {
             assert_eq!(flat_tuple_fingerprint(a), flat_tuple_fingerprint(b));
             let mut candidates = FilteredCandidates::new(vec![a; 8]);
-            for _ in 0..16 { assert!(!candidates.take(b)); }
-            for _ in 0..8 { assert!(candidates.take(a)); }
+            for _ in 0..16 {
+                assert!(!candidates.take(b));
+            }
+            for _ in 0..8 {
+                assert!(candidates.take(a));
+            }
             assert!(!candidates.take(a));
         }
     }

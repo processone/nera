@@ -1,10 +1,10 @@
 //! Exception handling lowering: try/catch, throw, error.
 
-use nera_syntax::ast::{self, BinOp};
-use nera_syntax::span::Span;
+use super::{IrBuilder, LowerError};
 use crate::ir::*;
 use crate::pattern;
-use super::{IrBuilder, LowerError};
+use nera_syntax::ast::{self, BinOp};
+use nera_syntax::span::Span;
 
 impl IrBuilder {
     /// Collect variable references in a pattern (e.g. in Match(pat, expr)).
@@ -56,7 +56,11 @@ impl IrBuilder {
 
     /// Lower `throw(Reason)` to IR. `span` is the throw call's: the captured
     /// top frame names its line, as an ordinary call's frame does.
-    pub(super) fn lower_throw(&mut self, reason_expr: &ast::Expr, span: Span) -> Result<VarId, LowerError> {
+    pub(super) fn lower_throw(
+        &mut self,
+        reason_expr: &ast::Expr,
+        span: Span,
+    ) -> Result<VarId, LowerError> {
         let reason = self.lower_expr(reason_expr, false)?;
         // After the reason, whose own calls record their lines first.
         self.emit_set_line(span);
@@ -198,7 +202,11 @@ impl IrBuilder {
         // An exception the after body left pending replaces the held one.
         let after_failed = self.fresh_var();
         self.emit(Instruction::CheckException(after_failed));
-        self.set_terminator(Terminator::Branch(after_failed, pending_block, raise_check_block));
+        self.set_terminator(Terminator::Branch(
+            after_failed,
+            pending_block,
+            raise_check_block,
+        ));
         self.close_current_block();
 
         self.start_block(pending_block);
@@ -269,7 +277,12 @@ impl IrBuilder {
         self.emit(Instruction::CheckException(exc_check));
         let true_val = self.emit_const(Literal::Atom(self.true_atom_id));
         let is_exc = self.fresh_var();
-        self.emit(Instruction::BinOp(is_exc, BinOp::ExactEq, exc_check, true_val));
+        self.emit(Instruction::BinOp(
+            is_exc,
+            BinOp::ExactEq,
+            exc_check,
+            true_val,
+        ));
         self.set_terminator(Terminator::Branch(is_exc, catch_block, normal_block));
         self.close_current_block();
 
@@ -317,14 +330,25 @@ impl IrBuilder {
             let tc_atom = self.atom_id_for("try_clause");
             let reason_atom = self.emit_const(Literal::Atom(tc_atom));
             let reason = self.fresh_var();
-            self.emit(Instruction::MakeTuple(reason, vec![reason_atom, body_result]));
+            self.emit(Instruction::MakeTuple(
+                reason,
+                vec![reason_atom, body_result],
+            ));
             let exc_result = self.fresh_var();
-            self.emit(Instruction::RaiseException(exc_result, ExceptionClass::Error, reason));
+            self.emit(Instruction::RaiseException(
+                exc_result,
+                ExceptionClass::Error,
+                reason,
+            ));
             self.set_raise_terminator(exc_result);
             self.close_current_block();
 
             let match_entry = pattern::compile_match_with_outer_bindings(
-                self, &[body_result], &match_clauses, fail_block, &outer_bindings,
+                self,
+                &[body_result],
+                &match_clauses,
+                fail_block,
+                &outer_bindings,
             );
             self.patch_block_terminator(of_dispatch_block, Terminator::Jump(match_entry, vec![]));
         }
@@ -353,9 +377,8 @@ impl IrBuilder {
         if let Some(scope) = self.scopes.last_mut() {
             *scope = catch_bindings;
         }
-        let catch_result = self.lower_catch_clauses(
-            catch_clauses, exc_class, exc_reason, exc_stacktrace,
-        )?;
+        let catch_result =
+            self.lower_catch_clauses(catch_clauses, exc_class, exc_reason, exc_stacktrace)?;
         // Write catch result to shared var
         self.emit(Instruction::Move(try_result, catch_result));
         self.set_terminator(Terminator::Jump(merge_block, vec![]));
@@ -439,8 +462,12 @@ impl IrBuilder {
             // Class and reason share a pattern scope. This also compares an
             // outer class variable, or a class name repeated in the reason.
             let class_pattern = match &clause.class {
-                ast::CatchClass::Throw => ast::Pattern::Atom(self.atom_id_for("throw"), clause.span),
-                ast::CatchClass::Error => ast::Pattern::Atom(self.atom_id_for("error"), clause.span),
+                ast::CatchClass::Throw => {
+                    ast::Pattern::Atom(self.atom_id_for("throw"), clause.span)
+                }
+                ast::CatchClass::Error => {
+                    ast::Pattern::Atom(self.atom_id_for("error"), clause.span)
+                }
                 ast::CatchClass::Exit => ast::Pattern::Atom(self.atom_id_for("exit"), clause.span),
                 ast::CatchClass::OtherAtom(id, span) => ast::Pattern::Atom(*id, *span),
                 ast::CatchClass::Variable(name, span) => {
@@ -462,7 +489,10 @@ impl IrBuilder {
             // Even a bare reason variable needs matching when already bound;
             // it cannot take the former always-matching catch fast path.
             let match_entry = pattern::compile_match_with_outer_bindings(
-                self, &[exc_class_var, exc_reason_var], &[match_clause], fail_target,
+                self,
+                &[exc_class_var, exc_reason_var],
+                &[match_clause],
+                fail_target,
                 &outer_bindings,
             );
             self.patch_block_terminator(clause_entries[i], Terminator::Jump(match_entry, vec![]));
@@ -491,5 +521,4 @@ impl IrBuilder {
         self.start_block(merge_block);
         Ok(catch_result)
     }
-
 }

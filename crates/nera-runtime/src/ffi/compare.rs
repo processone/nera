@@ -2,12 +2,12 @@
 
 #![allow(unused_unsafe)]
 
+use super::helpers::*;
 use crate::process::ProcessContext;
 use crate::term::*;
-use super::helpers::*;
 
 pub(crate) fn bool_to_term(val: bool) -> u64 {
-    use crate::atom_table::{ATOM_TRUE, ATOM_FALSE};
+    use crate::atom_table::{ATOM_FALSE, ATOM_TRUE};
     ErlTerm::atom(if val { ATOM_TRUE } else { ATOM_FALSE }).0
 }
 
@@ -27,7 +27,11 @@ pub(crate) unsafe fn compare_numeric(a: ErlTerm, b: ErlTerm) -> std::cmp::Orderi
         (Some(a), Some(b)) => {
             // Erlang numeric equality treats signed zeros equally. For raw Rust
             // NaN inputs, retain a deterministic order consistent with mixed cases.
-            if a == b { Ordering::Equal } else { a.total_cmp(&b) }
+            if a == b {
+                Ordering::Equal
+            } else {
+                a.total_cmp(&b)
+            }
         }
         (None, Some(float)) => compare_integer_float(a, float),
         (Some(float), None) => compare_integer_float(b, float).reverse(),
@@ -45,16 +49,28 @@ fn compare_i64_float(integer: i64, float: f64) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     // Bounds and special values are handled before Rust's saturating cast.
     if float.is_nan() {
-        return if float.is_sign_negative() { Ordering::Greater } else { Ordering::Less };
+        return if float.is_sign_negative() {
+            Ordering::Greater
+        } else {
+            Ordering::Less
+        };
     }
-    if float >= 9223372036854775808.0 { return Ordering::Less; }
-    if float < -9223372036854775808.0 { return Ordering::Greater; }
+    if float >= 9223372036854775808.0 {
+        return Ordering::Less;
+    }
+    if float < -9223372036854775808.0 {
+        return Ordering::Greater;
+    }
     match integer.cmp(&(float as i64)) {
         Ordering::Equal => {
             let fraction = float.fract();
-            if fraction > 0.0 { Ordering::Less }
-            else if fraction < 0.0 { Ordering::Greater }
-            else { Ordering::Equal }
+            if fraction > 0.0 {
+                Ordering::Less
+            } else if fraction < 0.0 {
+                Ordering::Greater
+            } else {
+                Ordering::Equal
+            }
         }
         order => order,
     }
@@ -73,20 +89,36 @@ unsafe fn compare_integer_float(integer: ErlTerm, float: f64) -> std::cmp::Order
         return compare_i64_float(integer, float);
     }
     if float.is_nan() {
-        return if float.is_sign_negative() { Ordering::Greater } else { Ordering::Less };
+        return if float.is_sign_negative() {
+            Ordering::Greater
+        } else {
+            Ordering::Less
+        };
     }
     if float.is_infinite() {
-        return if float.is_sign_negative() { Ordering::Greater } else { Ordering::Less };
+        return if float.is_sign_negative() {
+            Ordering::Greater
+        } else {
+            Ordering::Less
+        };
     }
     let negative = integer.sign() == num_bigint::Sign::Minus;
     if negative != float.is_sign_negative() || float == 0.0 {
-        return if negative { Ordering::Less } else { Ordering::Greater };
+        return if negative {
+            Ordering::Less
+        } else {
+            Ordering::Greater
+        };
     }
     // Disjoint magnitudes can be ordered without allocating a float integer.
     let float_bits = ((float.to_bits() >> 52) & 0x7ff) as i32 - 1023 + 1;
     let magnitude = integer.bits().cmp(&(float_bits.max(0) as u64));
     if magnitude != Ordering::Equal {
-        return if negative { magnitude.reverse() } else { magnitude };
+        return if negative {
+            magnitude.reverse()
+        } else {
+            magnitude
+        };
     }
     // Here the finite float has magnitude >= 2^63 and no fractional bits.
     // Its exact integer is a 53-bit mantissa shifted left. Compare its virtual
@@ -101,7 +133,9 @@ unsafe fn compare_integer_float(integer: ErlTerm, float: f64) -> std::cmp::Order
             mantissa << offset
         } else if index == low_word + 1 && offset != 0 {
             mantissa >> (64 - offset)
-        } else { 0 };
+        } else {
+            0
+        };
         let order = digit.cmp(&expected);
         if order != Ordering::Equal {
             return if negative { order.reverse() } else { order };
@@ -117,7 +151,9 @@ unsafe fn compare_integer_float(integer: ErlTerm, float: f64) -> std::cmp::Order
 /// for this call. Binary backing bytes must not be concurrently mutated.
 unsafe fn term_order_rank(t: ErlTerm) -> u8 {
     use crate::term::*;
-    if is_numeric(t) { return 0; } // number
+    if is_numeric(t) {
+        return 0;
+    } // number
     match t.tag() {
         TAG_ATOM => 1,
         TAG_PID => 5,
@@ -134,7 +170,9 @@ unsafe fn term_order_rank(t: ErlTerm) -> u8 {
                     subtype if is_binary_subtype(subtype) => 10,
                     _ => 11,
                 }
-            } else { 11 }
+            } else {
+                11
+            }
         }
         _ => 11,
     }
@@ -180,7 +218,13 @@ pub(crate) unsafe fn map_iteration_order(ptr: *const u64, npairs: usize) -> Vec<
 
 enum CompareWork {
     Terms(ErlTerm, ErlTerm, bool),
-    BoxedFields { a: ErlTerm, b: ErlTerm, next: usize, end: usize, exact: bool },
+    BoxedFields {
+        a: ErlTerm,
+        b: ErlTerm,
+        next: usize,
+        end: usize,
+        exact: bool,
+    },
     MapFields(Box<MapComparison>),
 }
 
@@ -200,11 +244,23 @@ pub(crate) unsafe fn compare_terms_mode(a: ErlTerm, b: ErlTerm, exact: bool) -> 
     loop {
         let (a, b, exact) = match current {
             CompareWork::Terms(a, b, exact) => (a, b, exact),
-            CompareWork::BoxedFields { a, b, next, end, exact } => {
+            CompareWork::BoxedFields {
+                a,
+                b,
+                next,
+                end,
+                exact,
+            } => {
                 let pa = a.as_boxed_ptr().unwrap();
                 let pb = b.as_boxed_ptr().unwrap();
                 if next + 1 < end {
-                    pending.push(CompareWork::BoxedFields { a, b, next: next + 1, end, exact });
+                    pending.push(CompareWork::BoxedFields {
+                        a,
+                        b,
+                        next: next + 1,
+                        end,
+                        exact,
+                    });
                 }
                 (ErlTerm(*pa.add(next)), ErlTerm(*pb.add(next)), exact)
             }
@@ -225,8 +281,12 @@ pub(crate) unsafe fn compare_terms_mode(a: ErlTerm, b: ErlTerm, exact: bool) -> 
             }
         };
         let result = compare_terms_step(a, b, exact, &mut pending);
-        if result != 0 { return result; }
-        let Some(next) = pending.pop() else { return 0; };
+        if result != 0 {
+            return result;
+        }
+        let Some(next) = pending.pop() else {
+            return 0;
+        };
         current = next;
     }
 }
@@ -234,13 +294,17 @@ pub(crate) unsafe fn compare_terms_mode(a: ErlTerm, b: ErlTerm, exact: bool) -> 
 // Equal structural prefixes save one indexed continuation per container,
 // not every remaining field. Wide tuples still stop at the first mismatch.
 unsafe fn compare_terms_step(
-    a: ErlTerm, b: ErlTerm, exact: bool,
+    a: ErlTerm,
+    b: ErlTerm,
+    exact: bool,
     pending: &mut Vec<CompareWork>,
 ) -> i64 {
     use crate::term::*;
 
     // Fast path: identical raw values
-    if a.0 == b.0 { return 0; }
+    if a.0 == b.0 {
+        return 0;
+    }
     // Distinct atoms order by name, as on BEAM, never by creation order.
     if let (Some(a), Some(b)) = (a.as_atom_id(), b.as_atom_id()) {
         return crate::atom_table::global_atom_table().compare(a, b) as i64;
@@ -263,8 +327,12 @@ unsafe fn compare_terms_step(
         }
         return compare_numeric(a, b) as i64;
     }
-    if a_num { return -1; }  // number < non-number
-    if b_num { return 1; }   // non-number > number
+    if a_num {
+        return -1;
+    } // number < non-number
+    if b_num {
+        return 1;
+    } // non-number > number
 
     // Same-type structural comparison
     // Cons cells: compare heads before tails
@@ -285,12 +353,24 @@ unsafe fn compare_terms_step(
                 if ha.subtype() == BOXED_TUPLE && hb.subtype() == BOXED_TUPLE {
                     let aa = ha.arity();
                     let ab = hb.arity();
-                    if aa != ab { return if aa < ab { -1 } else { 1 }; }
+                    if aa != ab {
+                        return if aa < ab { -1 } else { 1 };
+                    }
                     if aa > 0 {
                         if aa > 1 {
-                            pending.push(CompareWork::BoxedFields { a, b, next: 2, end: aa as usize + 1, exact });
+                            pending.push(CompareWork::BoxedFields {
+                                a,
+                                b,
+                                next: 2,
+                                end: aa as usize + 1,
+                                exact,
+                            });
                         }
-                        pending.push(CompareWork::Terms(ErlTerm(*pa.add(1)), ErlTerm(*pb.add(1)), exact));
+                        pending.push(CompareWork::Terms(
+                            ErlTerm(*pa.add(1)),
+                            ErlTerm(*pb.add(1)),
+                            exact,
+                        ));
                     }
                     return 0;
                 }
@@ -304,11 +384,17 @@ unsafe fn compare_terms_step(
                         (ha.arity(), hb.arity()), // environment sizes
                     ] {
                         let order = left.cmp(&right);
-                        if !order.is_eq() { return order as i64; }
+                        if !order.is_eq() {
+                            return order as i64;
+                        }
                     }
                     if ha.arity() > 0 {
                         pending.push(CompareWork::BoxedFields {
-                            a, b, next: 3, end: 3 + ha.arity() as usize, exact,
+                            a,
+                            b,
+                            next: 3,
+                            end: 3 + ha.arity() as usize,
+                            exact,
                         });
                     }
                     return 0;
@@ -318,18 +404,14 @@ unsafe fn compare_terms_step(
                 if ha.subtype() == BOXED_MAP && hb.subtype() == BOXED_MAP {
                     let na = ha.arity() as usize;
                     let nb = hb.arity() as usize;
-                    if na != nb { return if na < nb { -1 } else { 1 }; }
+                    if na != nb {
+                        return if na < nb { -1 } else { 1 };
+                    }
                     let mut ka: Vec<(ErlTerm, ErlTerm)> = (0..na)
-                        .map(|i| (
-                            ErlTerm(*pa.add(1 + i * 2)),
-                            ErlTerm(*pa.add(1 + i * 2 + 1)),
-                        ))
+                        .map(|i| (ErlTerm(*pa.add(1 + i * 2)), ErlTerm(*pa.add(1 + i * 2 + 1))))
                         .collect();
                     let mut kb: Vec<(ErlTerm, ErlTerm)> = (0..nb)
-                        .map(|i| (
-                            ErlTerm(*pb.add(1 + i * 2)),
-                            ErlTerm(*pb.add(1 + i * 2 + 1)),
-                        ))
+                        .map(|i| (ErlTerm(*pb.add(1 + i * 2)), ErlTerm(*pb.add(1 + i * 2 + 1))))
                         .collect();
                     ka.sort_by(|x, y| match compare_terms_mode(x.0, y.0, true) {
                         r if r < 0 => std::cmp::Ordering::Less,
@@ -343,7 +425,10 @@ unsafe fn compare_terms_step(
                     });
                     if na > 0 {
                         pending.push(CompareWork::MapFields(Box::new(MapComparison {
-                            a: ka, b: kb, next: 0, exact,
+                            a: ka,
+                            b: kb,
+                            next: 0,
+                            exact,
                         })));
                     }
                     return 0;
@@ -355,7 +440,13 @@ unsafe fn compare_terms_step(
                     }
                     let id_a = *pa.add(REFERENCE_ID_WORD_INDEX);
                     let id_b = *pb.add(REFERENCE_ID_WORD_INDEX);
-                    return if id_a < id_b { -1 } else if id_a > id_b { 1 } else { 0 };
+                    return if id_a < id_b {
+                        -1
+                    } else if id_a > id_b {
+                        1
+                    } else {
+                        0
+                    };
                 }
                 // Binaries: compare byte-by-byte when inline bytes are available,
                 // otherwise compare descriptor fields deterministically.
@@ -366,7 +457,9 @@ unsafe fn compare_terms_step(
                     let byte_len_b = bits_b.div_ceil(8);
                     let ta = ErlTerm::boxed_unchecked(pa);
                     let tb = ErlTerm::boxed_unchecked(pb);
-                    if let (Some((data_a, _)), Some((data_b, _))) = (binary_data(ta), binary_data(tb)) {
+                    if let (Some((data_a, _)), Some((data_b, _))) =
+                        (binary_data(ta), binary_data(tb))
+                    {
                         // Compare full bytes first
                         let full_bytes_a = bits_a / 8;
                         let full_bytes_b = bits_b / 8;
@@ -374,7 +467,9 @@ unsafe fn compare_terms_step(
                         for i in 0..min_full {
                             let ba = *data_a.add(i);
                             let bb = *data_b.add(i);
-                            if ba != bb { return if ba < bb { -1 } else { 1 }; }
+                            if ba != bb {
+                                return if ba < bb { -1 } else { 1 };
+                            }
                         }
                         // If one has more full bytes than the other's total,
                         // compare the extra full byte against the partial trailing bits
@@ -387,12 +482,26 @@ unsafe fn compare_terms_step(
                                 let mask = 0xFFu8 << (8 - min_trail);
                                 let ba = *data_a.add(full_bytes_a) & mask;
                                 let bb = *data_b.add(full_bytes_b) & mask;
-                                if ba != bb { return if ba < bb { -1 } else { 1 }; }
+                                if ba != bb {
+                                    return if ba < bb { -1 } else { 1 };
+                                }
                             }
-                            return if bits_a < bits_b { -1 } else if bits_a > bits_b { 1 } else { 0 };
+                            return if bits_a < bits_b {
+                                -1
+                            } else if bits_a > bits_b {
+                                1
+                            } else {
+                                0
+                            };
                         }
                         // Different number of full bytes — the shorter one ran out
-                        return if bits_a < bits_b { -1 } else if bits_a > bits_b { 1 } else { 0 };
+                        return if bits_a < bits_b {
+                            -1
+                        } else if bits_a > bits_b {
+                            1
+                        } else {
+                            0
+                        };
                     }
                     if byte_len_a != byte_len_b {
                         return if byte_len_a < byte_len_b { -1 } else { 1 };
@@ -422,11 +531,17 @@ unsafe fn compare_terms_step(
     // Different types: compare by term ordering rank
     let ra = term_order_rank(a);
     let rb = term_order_rank(b);
-    if ra != rb { return if ra < rb { -1 } else { 1 }; }
+    if ra != rb {
+        return if ra < rb { -1 } else { 1 };
+    }
 
     // Same type, non-structural: compare raw tagged values (pids).
     // Atoms were ordered by name above.
-    if a.0 < b.0 { -1 } else { 1 }
+    if a.0 < b.0 {
+        -1
+    } else {
+        1
+    }
 }
 
 /// Compare two terms. Returns an ErlTerm: true atom if a < b, false otherwise.
@@ -490,12 +605,20 @@ pub unsafe extern "C" fn nera_rt_exact_neq(_ctx: *mut ProcessContext, a: u64, b:
 pub(super) unsafe fn exact_equal(mut a: ErlTerm, mut b: ErlTerm) -> bool {
     // Flat lists, including strings, need no heap-allocated work buffer.
     loop {
-        if a == b { return true; }
-        if a.is_immediate() && b.is_immediate() { return false; }
-        let (Some(ap), Some(bp)) = (a.as_cons_ptr(), b.as_cons_ptr()) else { break; };
+        if a == b {
+            return true;
+        }
+        if a.is_immediate() && b.is_immediate() {
+            return false;
+        }
+        let (Some(ap), Some(bp)) = (a.as_cons_ptr(), b.as_cons_ptr()) else {
+            break;
+        };
         let (av, bv) = ((*ap).head, (*bp).head);
         if av != bv {
-            if av.is_immediate() && bv.is_immediate() { return false; }
+            if av.is_immediate() && bv.is_immediate() {
+                return false;
+            }
             break; // Nested heads retain the iterative structural comparison.
         }
         a = (*ap).tail;
@@ -507,12 +630,18 @@ pub(super) unsafe fn exact_equal(mut a: ErlTerm, mut b: ErlTerm) -> bool {
         let ah = BoxedHeader(*ap);
         let bh = BoxedHeader(*bp);
         if ah.subtype() == BOXED_TUPLE && bh.subtype() == BOXED_TUPLE {
-            if ah.arity() != bh.arity() { return false; }
+            if ah.arity() != bh.arity() {
+                return false;
+            }
             for i in 1..=ah.arity() as usize {
                 let av = ErlTerm(*ap.add(i));
                 let bv = ErlTerm(*bp.add(i));
-                if av == bv { continue; }
-                if av.is_immediate() && bv.is_immediate() { return false; }
+                if av == bv {
+                    continue;
+                }
+                if av.is_immediate() && bv.is_immediate() {
+                    return false;
+                }
                 return exact_equal_slow(a, b);
             }
             return true;
@@ -523,16 +652,27 @@ pub(super) unsafe fn exact_equal(mut a: ErlTerm, mut b: ErlTerm) -> bool {
 
 /// The input graph contract is the same as exact_equal's.
 unsafe fn exact_equal_slow(a: ErlTerm, b: ErlTerm) -> bool {
-    if a == b { return true; }
-    if a.is_immediate() && b.is_immediate() { return false; }
+    if a == b {
+        return true;
+    }
+    if a.is_immediate() && b.is_immediate() {
+        return false;
+    }
     // Start on the stack; flat tuples of immediate values need no work buffer.
     let mut pending = Vec::new();
     let mut first = Some((a, b));
     while let Some((a, b)) = first.take().or_else(|| pending.pop()) {
-        if a == b { continue; }
+        if a == b {
+            continue;
+        }
         match (term_as_float(a), term_as_float(b)) {
             // OTP 27+ exact equality distinguishes positive and negative zero.
-            (Some(a), Some(b)) => { if a.to_bits() != b.to_bits() { return false; } continue; }
+            (Some(a), Some(b)) => {
+                if a.to_bits() != b.to_bits() {
+                    return false;
+                }
+                continue;
+            }
             (Some(_), None) | (None, Some(_)) => return false,
             _ => {}
         }
@@ -545,12 +685,18 @@ unsafe fn exact_equal_slow(a: ErlTerm, b: ErlTerm) -> bool {
             let ah = BoxedHeader(*a_ptr);
             let bh = BoxedHeader(*b_ptr);
             if ah.subtype() == BOXED_TUPLE && bh.subtype() == BOXED_TUPLE {
-                if ah.arity() != bh.arity() { return false; }
+                if ah.arity() != bh.arity() {
+                    return false;
+                }
                 for i in 1..=ah.arity() as usize {
                     let a = ErlTerm(*a_ptr.add(i));
                     let b = ErlTerm(*b_ptr.add(i));
-                    if a == b { continue; }
-                    if a.is_immediate() && b.is_immediate() { return false; }
+                    if a == b {
+                        continue;
+                    }
+                    if a.is_immediate() && b.is_immediate() {
+                        return false;
+                    }
                     pending.push((a, b));
                 }
                 continue;
@@ -571,22 +717,32 @@ unsafe fn exact_equal_slow(a: ErlTerm, b: ErlTerm) -> bool {
             }
             if ah.subtype() == BOXED_MAP && bh.subtype() == BOXED_MAP {
                 let count = ah.arity() as usize;
-                if count != bh.arity() as usize { return false; }
+                if count != bh.arity() as usize {
+                    return false;
+                }
                 // Maps may have different insertion orders. Match exact keys
                 // before comparing values, without conflating 1 and 1.0.
                 for i in 0..count {
                     let key = ErlTerm(*a_ptr.add(1 + i * 2));
-                    let Some(j) = (0..count).find(|&j| exact_equal(key, ErlTerm(*b_ptr.add(1 + j * 2)))) else { return false; };
-                    pending.push((ErlTerm(*a_ptr.add(2 + i * 2)), ErlTerm(*b_ptr.add(2 + j * 2))));
+                    let Some(j) =
+                        (0..count).find(|&j| exact_equal(key, ErlTerm(*b_ptr.add(1 + j * 2))))
+                    else {
+                        return false;
+                    };
+                    pending.push((
+                        ErlTerm(*a_ptr.add(2 + i * 2)),
+                        ErlTerm(*b_ptr.add(2 + j * 2)),
+                    ));
                 }
                 continue;
             }
         }
-        if compare_terms(a, b) != 0 { return false; }
+        if compare_terms(a, b) != 0 {
+            return false;
+        }
     }
     true
 }
-
 
 #[cfg(test)]
 mod numeric_order_tests {
@@ -604,7 +760,11 @@ mod numeric_order_tests {
             (BigInt::from(0), -0.0, Equal),
             (BigInt::from(-3), -3.5, Greater),
             (BigInt::from(-4), -3.5, Less),
-            (BigInt::from(-(1i64 << 53) - 1), -((1u64 << 53) as f64), Less),
+            (
+                BigInt::from(-(1i64 << 53) - 1),
+                -((1u64 << 53) as f64),
+                Less,
+            ),
             (BigInt::from(i64::MAX), 9223372036854775808.0, Less),
             (BigInt::from(i64::MIN), -9223372036854775808.0, Equal),
             (BigInt::from(i64::MIN) - 1, -9223372036854775808.0, Less),
@@ -638,7 +798,8 @@ mod numeric_order_tests {
         for exponent in [63u64, 64, 65, 100, 115, 116, 127, 128, 255, 511, 1023] {
             for fraction in [0, 1, 0x123456789abcd, (1u64 << 52) - 1] {
                 for negative in [false, true] {
-                    let bits = ((exponent + 1023) << 52) | fraction
+                    let bits = ((exponent + 1023) << 52)
+                        | fraction
                         | if negative { 1u64 << 63 } else { 0 };
                     let value = f64::from_bits(bits);
                     let exact = BigInt::from_f64(value).unwrap();
@@ -669,10 +830,16 @@ mod numeric_order_tests {
             heap.alloc_float(f64::NEG_INFINITY),
             ErlTerm::small_int(-((1 << 53) + 1)),
             heap.alloc_float(-((1u64 << 53) as f64)),
-            heap.alloc_float(-0.0), ErlTerm::small_int(0), heap.alloc_float(0.0),
-            ErlTerm::small_int(1 << 53), heap.alloc_float((1u64 << 53) as f64),
-            ErlTerm::small_int((1 << 53) + 1), big, heap.alloc_float(2f64.powi(100)),
-            bigger, heap.alloc_float(f64::INFINITY),
+            heap.alloc_float(-0.0),
+            ErlTerm::small_int(0),
+            heap.alloc_float(0.0),
+            ErlTerm::small_int(1 << 53),
+            heap.alloc_float((1u64 << 53) as f64),
+            ErlTerm::small_int((1 << 53) + 1),
+            big,
+            heap.alloc_float(2f64.powi(100)),
+            bigger,
+            heap.alloc_float(f64::INFINITY),
             heap.alloc_float(f64::NAN),
         ];
         // SAFETY: all numeric storage remains live and immutable.
@@ -681,7 +848,9 @@ mod numeric_order_tests {
                 for (j, &b) in values.iter().enumerate() {
                     let order = compare_numeric(a, b);
                     assert_eq!(order, compare_numeric(b, a).reverse());
-                    if i <= j { assert!(!order.is_gt()); }
+                    if i <= j {
+                        assert!(!order.is_gt());
+                    }
                     for &c in &values {
                         if order.is_le() && compare_numeric(b, c).is_le() {
                             assert!(compare_numeric(a, c).is_le());

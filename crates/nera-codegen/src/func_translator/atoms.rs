@@ -5,8 +5,8 @@ use cranelift_frontend::FunctionBuilder;
 use cranelift_module::Module;
 use cranelift_object::ObjectModule;
 
-use crate::term_layout::*;
 use super::{FuncTranslator, TranslateError};
+use crate::term_layout::*;
 
 impl FuncTranslator {
     pub(super) fn resolve_atom(&self, id: u32) -> Option<&str> {
@@ -25,11 +25,15 @@ impl FuncTranslator {
             let gv = module.declare_data_in_func(data_id, builder.func);
             let base = builder.ins().global_value(types::I64, gv);
             let offset = (parser_atom_id as i32) * 8;
-            let val = builder.ins().load(types::I64, MemFlags::trusted(), base, offset);
+            let val = builder
+                .ins()
+                .load(types::I64, MemFlags::trusted(), base, offset);
             Ok(val)
         } else {
             // Fallback: inline encoding (only works if atom IDs match runtime)
-            Ok(builder.ins().iconst(types::I64, encode_atom(parser_atom_id) as i64))
+            Ok(builder
+                .ins()
+                .iconst(types::I64, encode_atom(parser_atom_id) as i64))
         }
     }
 

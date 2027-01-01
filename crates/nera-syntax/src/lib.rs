@@ -1,15 +1,15 @@
-pub mod token;
+pub mod ast;
+pub mod error;
 pub mod escape;
 pub mod lexer;
-pub mod ast;
-pub mod parser;
 mod parse_transform;
-mod type_forms;
+pub mod parser;
 pub mod preproc;
-pub mod span;
-pub mod error;
-pub mod source_map;
 pub mod semantic_tokens;
+pub mod source_map;
+pub mod span;
+pub mod token;
+mod type_forms;
 
 // Re-export key types for convenience.
 pub use preproc::FileSegment;

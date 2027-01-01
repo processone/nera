@@ -33,17 +33,27 @@ impl AnnotatedTokens {
 
     fn append(&mut self, other: Self) {
         let offset = self.tokens.len();
-        self.sites.extend(other.sites.into_iter().map(|(index, span)| (index + offset, span)));
+        self.sites.extend(
+            other
+                .sites
+                .into_iter()
+                .map(|(index, span)| (index + offset, span)),
+        );
         self.tokens.extend(other.tokens);
     }
 
     fn one(token: Token, syntax: Span, site: Span) -> Self {
-        Self { tokens: vec![(token, syntax)], sites: vec![(0, site)] }
+        Self {
+            tokens: vec![(token, syntax)],
+            sites: vec![(0, site)],
+        }
     }
 }
 
 pub(crate) fn stacktrace_site(sites: &[(usize, Span)], index: usize) -> Option<Span> {
-    let position = sites.binary_search_by_key(&index, |(token, _)| *token).ok()?;
+    let position = sites
+        .binary_search_by_key(&index, |(token, _)| *token)
+        .ok()?;
     Some(sites[position].1)
 }
 
@@ -67,7 +77,6 @@ impl PreprocessedTokens {
         std::hash::Hash::hash(&self.segments, state);
     }
 }
-
 
 /// Location of a `-define(NAME, ...)` macro definition, tracked for go-to-definition.
 /// The `combined_span` is in terms of the combined source so it can be resolved
@@ -134,31 +143,44 @@ struct CondState {
 pub type IncludeLibResolver = dyn Fn(&str) -> Option<PathBuf>;
 
 // Constant guards needed by version-dependent dependency headers.
-fn eval_condition(expr: &crate::ast::Expr, names: &HashMap<crate::ast::AtomId, String>) -> Option<bool> {
+fn eval_condition(
+    expr: &crate::ast::Expr,
+    names: &HashMap<crate::ast::AtomId, String>,
+) -> Option<bool> {
     use crate::ast::{BinOp, Expr, UnaryOp};
     match expr {
         Expr::Atom(id, _) => match names.get(id)?.as_str() {
-            "true" => Some(true), "false" => Some(false), _ => None,
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
         },
         Expr::UnaryOp(UnaryOp::Not, inner, _) => Some(!eval_condition(inner, names)?),
         Expr::BinOp(op, a, b, _) => {
             match op {
-                BinOp::Andalso => return Some(eval_condition(a, names)? && eval_condition(b, names)?),
-                BinOp::Orelse => return Some(eval_condition(a, names)? || eval_condition(b, names)?),
+                BinOp::Andalso => {
+                    return Some(eval_condition(a, names)? && eval_condition(b, names)?)
+                }
+                BinOp::Orelse => {
+                    return Some(eval_condition(a, names)? || eval_condition(b, names)?)
+                }
                 BinOp::And => return Some(eval_condition(a, names)? & eval_condition(b, names)?),
                 BinOp::Or => return Some(eval_condition(a, names)? | eval_condition(b, names)?),
                 BinOp::Xor => return Some(eval_condition(a, names)? ^ eval_condition(b, names)?),
                 _ => {}
             }
-            let (Expr::Integer(a, _), Expr::Integer(b, _)) = (&**a, &**b) else { return None; };
+            let (Expr::Integer(a, _), Expr::Integer(b, _)) = (&**a, &**b) else {
+                return None;
+            };
             Some(match op {
                 BinOp::Eq | BinOp::ExactEq => a == b,
                 BinOp::NotEq | BinOp::ExactNotEq => a != b,
-                BinOp::Lt => a < b, BinOp::LtEq => a <= b,
-                BinOp::Gt => a > b, BinOp::GtEq => a >= b,
+                BinOp::Lt => a < b,
+                BinOp::LtEq => a <= b,
+                BinOp::Gt => a > b,
+                BinOp::GtEq => a >= b,
                 _ => return None,
             })
-        },
+        }
         _ => None,
     }
 }
@@ -181,13 +203,20 @@ struct ExpansionSpan {
 
 impl ExpansionSpans {
     pub(crate) fn origin(&self, span: Span) -> Span {
-        let index = self.tokens.partition_point(|entry| entry.token.end < span.start);
-        self.tokens.get(index).filter(|entry| entry.token.start <= span.start)
+        let index = self
+            .tokens
+            .partition_point(|entry| entry.token.end < span.start);
+        self.tokens
+            .get(index)
+            .filter(|entry| entry.token.start <= span.start)
             .map_or(span, |entry| entry.origin)
     }
 
     pub(crate) fn spelling(&self, span: Span) -> Option<Span> {
-        let index = self.tokens.binary_search_by_key(&span.start, |entry| entry.token.start).ok()?;
+        let index = self
+            .tokens
+            .binary_search_by_key(&span.start, |entry| entry.token.start)
+            .ok()?;
         self.tokens[index].spelling
     }
 
@@ -204,14 +233,18 @@ impl ExpansionSpans {
 
     fn append(&mut self, child: Self, offset: usize) {
         let shift = |span: Span| Span::new(span.start + offset, span.end + offset);
-        self.tokens.extend(child.tokens.into_iter().map(|entry| ExpansionSpan {
-            token: shift(entry.token),
-            origin: shift(entry.origin),
-            spelling: entry.spelling.map(shift),
-        }));
-        self.call_aliases.extend(child.call_aliases.into_iter().map(|(open, invocation)| {
-            (open + offset, shift(invocation))
-        }));
+        self.tokens
+            .extend(child.tokens.into_iter().map(|entry| ExpansionSpan {
+                token: shift(entry.token),
+                origin: shift(entry.origin),
+                spelling: entry.spelling.map(shift),
+            }));
+        self.call_aliases.extend(
+            child
+                .call_aliases
+                .into_iter()
+                .map(|(open, invocation)| (open + offset, shift(invocation))),
+        );
     }
 }
 
@@ -319,8 +352,13 @@ impl<'src> Preprocessor<'src> {
         for define in defines {
             let (name, value) = define.split_once('=').unwrap_or((define, "true"));
             let name = name.trim();
-            let valid = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '@');
+            let valid = name
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '@');
             if !valid {
                 return Err(format!("invalid macro name in -D {define}"));
             }
@@ -331,22 +369,28 @@ impl<'src> Preprocessor<'src> {
             }
             // Every depth differs from usize::MAX, so each use copies the
             // value's text into the combined source its spans point into.
-            self.macros.insert((name.to_string(), None), MacroDef::Object {
-                body: tokens,
-                source: Rc::from(value),
-                source_depth: usize::MAX,
-            });
+            self.macros.insert(
+                (name.to_string(), None),
+                MacroDef::Object {
+                    body: tokens,
+                    source: Rc::from(value),
+                    source_depth: usize::MAX,
+                },
+            );
         }
         Ok(())
     }
 
     /// Supply the release of the selected external OTP installation.
     pub fn set_otp_release(&mut self, release: u32) {
-        self.macros.insert(("OTP_RELEASE".into(), None), MacroDef::Object {
-            body: vec![(Token::Integer(release.into()), Span { start: 0, end: 0 })],
-            source: Rc::from(""),
-            source_depth: self.include_depth,
-        });
+        self.macros.insert(
+            ("OTP_RELEASE".into(), None),
+            MacroDef::Object {
+                body: vec![(Token::Integer(release.into()), Span { start: 0, end: 0 })],
+                source: Rc::from(""),
+                source_depth: self.include_depth,
+            },
+        );
     }
 
     /// Set additional directories to search for `-include` files.
@@ -376,7 +420,10 @@ impl<'src> Preprocessor<'src> {
     pub fn needs_project_inputs(&self, tokens: &[(Token, Span)]) -> bool {
         tokens.windows(2).any(|pair| {
             pair[0].0 == Token::Minus
-                && matches!(self.token_text(&pair[1]).as_deref(), Some("include" | "include_lib"))
+                && matches!(
+                    self.token_text(&pair[1]).as_deref(),
+                    Some("include" | "include_lib")
+                )
         }) || tokens.iter().any(|(token, span)| {
             // The name can also arrive as a conditional or a macro argument, without a `?`.
             *token == Token::Variable && &self.source[span.start..span.end] == "OTP_RELEASE"
@@ -403,23 +450,43 @@ impl<'src> Preprocessor<'src> {
 
     /// Return the combined source, file segments, macro definition locations,
     /// and the set of macro names that were actually referenced.
-    pub fn take_all(self) -> (String, Vec<FileSegment>, Vec<MacroLocation>, HashSet<String>) {
-        (self.combined_source, self.segments, self.macro_locations, self.used_macros)
+    pub fn take_all(
+        self,
+    ) -> (
+        String,
+        Vec<FileSegment>,
+        Vec<MacroLocation>,
+        HashSet<String>,
+    ) {
+        (
+            self.combined_source,
+            self.segments,
+            self.macro_locations,
+            self.used_macros,
+        )
     }
 
     /// Process a token stream, expanding macros and handling directives.
     ///
     /// Returns the processed token stream ready for the parser. Both token
     /// and error spans refer to the combined source, including on failure.
-    pub fn process(&mut self, tokens: Vec<(Token, Span)>) -> Result<PreprocessedTokens, Vec<ParseError>> {
+    pub fn process(
+        &mut self,
+        tokens: Vec<(Token, Span)>,
+    ) -> Result<PreprocessedTokens, Vec<ParseError>> {
         let AnnotatedTokens { tokens, sites } = self.preprocess(tokens)?;
         Ok(PreprocessedTokens {
-            tokens, expansions: std::mem::take(&mut self.expansions), stacktrace_sites: sites,
+            tokens,
+            expansions: std::mem::take(&mut self.expansions),
+            stacktrace_sites: sites,
             segments: self.segments.clone(),
         })
     }
 
-    fn preprocess(&mut self, tokens: Vec<(Token, Span)>) -> Result<AnnotatedTokens, Vec<ParseError>> {
+    fn preprocess(
+        &mut self,
+        tokens: Vec<(Token, Span)>,
+    ) -> Result<AnnotatedTokens, Vec<ParseError>> {
         let mut output = AnnotatedTokens::default();
         let mut errors = Vec::new();
         let mut pos = 0;
@@ -452,16 +519,14 @@ impl<'src> Preprocessor<'src> {
                             }
                         }
                     }
-                    Some("undef") => {
-                        match self.parse_undef(&tokens, &mut pos) {
-                            Ok(()) => continue,
-                            Err(e) => {
-                                errors.push(e);
-                                self.skip_to_dot(&tokens, &mut pos);
-                                continue;
-                            }
+                    Some("undef") => match self.parse_undef(&tokens, &mut pos) {
+                        Ok(()) => continue,
+                        Err(e) => {
+                            errors.push(e);
+                            self.skip_to_dot(&tokens, &mut pos);
+                            continue;
                         }
-                    }
+                    },
                     Some("elif") => {
                         if let Err(e) = self.parse_elif(&tokens, &mut pos) {
                             errors.push(e);
@@ -476,46 +541,38 @@ impl<'src> Preprocessor<'src> {
                         }
                         continue;
                     }
-                    Some("ifdef") => {
-                        match self.parse_ifdef(&tokens, &mut pos, false) {
-                            Ok(()) => continue,
-                            Err(e) => {
-                                errors.push(e);
-                                self.skip_to_dot(&tokens, &mut pos);
-                                continue;
-                            }
+                    Some("ifdef") => match self.parse_ifdef(&tokens, &mut pos, false) {
+                        Ok(()) => continue,
+                        Err(e) => {
+                            errors.push(e);
+                            self.skip_to_dot(&tokens, &mut pos);
+                            continue;
                         }
-                    }
-                    Some("ifndef") => {
-                        match self.parse_ifdef(&tokens, &mut pos, true) {
-                            Ok(()) => continue,
-                            Err(e) => {
-                                errors.push(e);
-                                self.skip_to_dot(&tokens, &mut pos);
-                                continue;
-                            }
+                    },
+                    Some("ifndef") => match self.parse_ifdef(&tokens, &mut pos, true) {
+                        Ok(()) => continue,
+                        Err(e) => {
+                            errors.push(e);
+                            self.skip_to_dot(&tokens, &mut pos);
+                            continue;
                         }
-                    }
-                    Some("else") => {
-                        match self.parse_else(&tokens, &mut pos) {
-                            Ok(()) => continue,
-                            Err(e) => {
-                                errors.push(e);
-                                self.skip_to_dot(&tokens, &mut pos);
-                                continue;
-                            }
+                    },
+                    Some("else") => match self.parse_else(&tokens, &mut pos) {
+                        Ok(()) => continue,
+                        Err(e) => {
+                            errors.push(e);
+                            self.skip_to_dot(&tokens, &mut pos);
+                            continue;
                         }
-                    }
-                    Some("endif") => {
-                        match self.parse_endif(&tokens, &mut pos) {
-                            Ok(()) => continue,
-                            Err(e) => {
-                                errors.push(e);
-                                self.skip_to_dot(&tokens, &mut pos);
-                                continue;
-                            }
+                    },
+                    Some("endif") => match self.parse_endif(&tokens, &mut pos) {
+                        Ok(()) => continue,
+                        Err(e) => {
+                            errors.push(e);
+                            self.skip_to_dot(&tokens, &mut pos);
+                            continue;
                         }
-                    }
+                    },
                     Some("include") => {
                         if self.is_active() {
                             match self.parse_include(&tokens, &mut pos) {
@@ -651,7 +708,10 @@ impl<'src> Preprocessor<'src> {
                 .map(crate::escape::unescape),
             Token::KwModule => Some("module".to_string()),
             Token::KwExport => Some("export".to_string()),
-            _ => source.get(span.start..span.end).filter(|text| !text.is_empty()).map(str::to_owned),
+            _ => source
+                .get(span.start..span.end)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned),
         }
     }
 
@@ -708,7 +768,11 @@ impl<'src> Preprocessor<'src> {
             return;
         }
         if let Some(name) = self.token_text(&tokens[i]) {
-            let name = if tokens[i].0 == Token::QuotedAtom { crate::escape::unescape(&name) } else { name };
+            let name = if tokens[i].0 == Token::QuotedAtom {
+                crate::escape::unescape(&name)
+            } else {
+                name
+            };
             let name_span = tokens[i].1;
             self.module_name = Some((name, name_span, self.include_depth));
         }
@@ -741,16 +805,18 @@ impl<'src> Preprocessor<'src> {
 
         // Read macro name
         if *pos >= tokens.len() {
-            return Err(ParseError::UnexpectedEof { position: tokens.last().map(|t| t.1.end).unwrap_or(0) });
+            return Err(ParseError::UnexpectedEof {
+                position: tokens.last().map(|t| t.1.end).unwrap_or(0),
+            });
         }
-        let macro_name = self
-            .macro_name_text(&tokens[*pos])
-            .ok_or_else(|| ParseError::UnexpectedToken {
-                expected: "macro name (atom or variable)".into(),
-                found: self.current_desc(tokens, *pos),
-                span: tokens[*pos].1,
-                hint: None,
-            })?;
+        let macro_name =
+            self.macro_name_text(&tokens[*pos])
+                .ok_or_else(|| ParseError::UnexpectedToken {
+                    expected: "macro name (atom or variable)".into(),
+                    found: self.current_desc(tokens, *pos),
+                    span: tokens[*pos].1,
+                    hint: None,
+                })?;
         *pos += 1;
 
         // Check if function-like: next token is '(' immediately (no comma)
@@ -789,20 +855,33 @@ impl<'src> Preprocessor<'src> {
 
             // Read body tokens until ')' '.' with proper nesting
             let body = self.read_macro_body(tokens, pos)?;
-            MacroDef::Function { params, body, source: Rc::from(self.source), source_depth: self.include_depth }
+            MacroDef::Function {
+                params,
+                body,
+                source: Rc::from(self.source),
+                source_depth: self.include_depth,
+            }
         } else if *pos < tokens.len() && tokens[*pos].0 == Token::Comma {
             // Object-like macro with body: -define(NAME, Body).
             *pos += 1; // skip ','
             let body = self.read_macro_body(tokens, pos)?;
-            MacroDef::Object { body, source: Rc::from(self.source), source_depth: self.include_depth }
+            MacroDef::Object {
+                body,
+                source: Rc::from(self.source),
+                source_depth: self.include_depth,
+            }
         } else if *pos < tokens.len() && tokens[*pos].0 == Token::RParen {
             // Object-like macro with no body: -define(NAME).
             *pos += 1; // skip ')'
-            // Expect '.'
+                       // Expect '.'
             if *pos < tokens.len() && tokens[*pos].0 == Token::Dot {
                 *pos += 1; // skip '.'
             }
-            MacroDef::Object { body: Vec::new(), source: Rc::from(self.source), source_depth: self.include_depth }
+            MacroDef::Object {
+                body: Vec::new(),
+                source: Rc::from(self.source),
+                source_depth: self.include_depth,
+            }
         } else {
             return Err(ParseError::UnexpectedToken {
                 expected: "',' or '(' or ')' after macro name".into(),
@@ -817,7 +896,11 @@ impl<'src> Preprocessor<'src> {
             // Track the location of this macro definition for go-to-definition.
             // The span covers from the `-` of `-define` to the end of the last
             // consumed token (the `.` after `)`).
-            let end_offset = if *pos > 0 { tokens[*pos - 1].1.end } else { start_span.end };
+            let end_offset = if *pos > 0 {
+                tokens[*pos - 1].1.end
+            } else {
+                start_span.end
+            };
             let arity = match &macro_def {
                 MacroDef::Function { params, .. } => Some(params.len() as u32),
                 MacroDef::Object { .. } => None,
@@ -827,7 +910,8 @@ impl<'src> Preprocessor<'src> {
                 arity,
                 combined_span: Span::new(start_span.start, end_offset),
             });
-            self.macros.insert((macro_name, arity.map(|n| n as usize)), macro_def);
+            self.macros
+                .insert((macro_name, arity.map(|n| n as usize)), macro_def);
         }
         Ok(())
     }
@@ -847,7 +931,7 @@ impl<'src> Preprocessor<'src> {
             if *tok == Token::RParen && paren_depth == 0 {
                 // This closes the -define(...)
                 *pos += 1; // skip ')'
-                // Expect '.'
+                           // Expect '.'
                 if *pos < tokens.len() && tokens[*pos].0 == Token::Dot {
                     *pos += 1; // skip '.'
                 }
@@ -864,15 +948,13 @@ impl<'src> Preprocessor<'src> {
             *pos += 1;
         }
 
-        Err(ParseError::UnexpectedEof { position: tokens.last().map(|t| t.1.start).unwrap_or(0) })
+        Err(ParseError::UnexpectedEof {
+            position: tokens.last().map(|t| t.1.start).unwrap_or(0),
+        })
     }
 
     /// Parse `-undef(NAME).`
-    fn parse_undef(
-        &mut self,
-        tokens: &[(Token, Span)],
-        pos: &mut usize,
-    ) -> Result<(), ParseError> {
+    fn parse_undef(&mut self, tokens: &[(Token, Span)], pos: &mut usize) -> Result<(), ParseError> {
         let start_span = tokens[*pos].1;
         *pos += 1; // skip '-'
         *pos += 1; // skip 'undef'
@@ -890,16 +972,18 @@ impl<'src> Preprocessor<'src> {
 
         // Read macro name
         if *pos >= tokens.len() {
-            return Err(ParseError::UnexpectedEof { position: tokens.last().map(|t| t.1.end).unwrap_or(0) });
+            return Err(ParseError::UnexpectedEof {
+                position: tokens.last().map(|t| t.1.end).unwrap_or(0),
+            });
         }
-        let macro_name = self
-            .macro_name_text(&tokens[*pos])
-            .ok_or_else(|| ParseError::UnexpectedToken {
-                expected: "macro name".into(),
-                found: self.current_desc(tokens, *pos),
-                span: tokens[*pos].1,
-                hint: None,
-            })?;
+        let macro_name =
+            self.macro_name_text(&tokens[*pos])
+                .ok_or_else(|| ParseError::UnexpectedToken {
+                    expected: "macro name".into(),
+                    found: self.current_desc(tokens, *pos),
+                    span: tokens[*pos].1,
+                    hint: None,
+                })?;
         *pos += 1;
 
         // Expect ')' '.'
@@ -929,8 +1013,10 @@ impl<'src> Preprocessor<'src> {
         let parent_active = self.is_active();
         let active = self.eval_if_condition(tokens, pos, parent_active)?;
         self.cond_stack.push(CondState {
-            active: parent_active && active, seen_else: false,
-            if_was_true: active, open_span: start,
+            active: parent_active && active,
+            seen_else: false,
+            if_was_true: active,
+            open_span: start,
         });
         Ok(())
     }
@@ -941,15 +1027,21 @@ impl<'src> Preprocessor<'src> {
     fn parse_elif(&mut self, tokens: &[(Token, Span)], pos: &mut usize) -> Result<(), ParseError> {
         let start = tokens[*pos].1;
         let Some(cond) = self.cond_stack.last() else {
-            return Err(ParseError::UnexpectedDirective { directive: "elif".into(), span: start });
+            return Err(ParseError::UnexpectedDirective {
+                directive: "elif".into(),
+                span: start,
+            });
         };
         if cond.seen_else {
             return Err(ParseError::UnexpectedDirective {
-                directive: "elif (after else)".into(), span: start,
+                directive: "elif (after else)".into(),
+                span: start,
             });
         }
         let earlier_taken = cond.if_was_true;
-        let parent_active = self.cond_stack[..self.cond_stack.len() - 1].iter().all(|c| c.active);
+        let parent_active = self.cond_stack[..self.cond_stack.len() - 1]
+            .iter()
+            .all(|c| c.active);
         let active = self.eval_if_condition(tokens, pos, parent_active && !earlier_taken)?;
         let cond = self.cond_stack.last_mut().unwrap();
         cond.active = parent_active && !earlier_taken && active;
@@ -960,35 +1052,48 @@ impl<'src> Preprocessor<'src> {
     /// Consume `-if(...).` or `-elif(...).` at `pos` and evaluate it when
     /// `evaluate` holds; a skipped condition is consumed unread.
     fn eval_if_condition(
-        &mut self, tokens: &[(Token, Span)], pos: &mut usize, evaluate: bool,
+        &mut self,
+        tokens: &[(Token, Span)],
+        pos: &mut usize,
+        evaluate: bool,
     ) -> Result<bool, ParseError> {
         let start = tokens[*pos].1;
         *pos += 2;
         let begin = *pos;
         self.skip_to_dot(tokens, pos);
         let end = *pos;
-        if !evaluate { return Ok(false); }
+        if !evaluate {
+            return Ok(false);
+        }
         let mut expanded = Vec::new();
         let mut i = begin;
         while i < end {
             if tokens[i].0 == Token::Question {
                 let mut errors = Vec::new();
-                expanded.extend(self.expand_source_macro(tokens, &mut i, &mut errors)?.tokens);
-                if let Some(error) = errors.into_iter().next() { return Err(error); }
+                expanded.extend(
+                    self.expand_source_macro(tokens, &mut i, &mut errors)?
+                        .tokens,
+                );
+                if let Some(error) = errors.into_iter().next() {
+                    return Err(error);
+                }
             } else {
                 expanded.push(tokens[i].clone());
                 i += 1;
             }
         }
-        let mut parser = crate::parser::Parser::with_tokens(
-            &self.combined_source, expanded, Default::default())
-            .with_expansion_spans(&self.expansions);
-        let expr = parser.parse_condition()
+        let mut parser =
+            crate::parser::Parser::with_tokens(&self.combined_source, expanded, Default::default())
+                .with_expansion_spans(&self.expansions);
+        let expr = parser
+            .parse_condition()
             .map_err(|error| self.expansions.map_error(error))?;
         let names = parser.atom_names();
         eval_condition(&expr, &names).ok_or(ParseError::UnexpectedToken {
             expected: "supported constant boolean expression in -if".into(),
-            found: "unsupported conditional expression".into(), span: start, hint: None,
+            found: "unsupported conditional expression".into(),
+            span: start,
+            hint: None,
         })
     }
 
@@ -1016,16 +1121,18 @@ impl<'src> Preprocessor<'src> {
 
         // Read macro name
         if *pos >= tokens.len() {
-            return Err(ParseError::UnexpectedEof { position: tokens.last().map(|t| t.1.end).unwrap_or(0) });
+            return Err(ParseError::UnexpectedEof {
+                position: tokens.last().map(|t| t.1.end).unwrap_or(0),
+            });
         }
-        let macro_name = self
-            .macro_name_text(&tokens[*pos])
-            .ok_or_else(|| ParseError::UnexpectedToken {
-                expected: "macro name".into(),
-                found: self.current_desc(tokens, *pos),
-                span: tokens[*pos].1,
-                hint: None,
-            })?;
+        let macro_name =
+            self.macro_name_text(&tokens[*pos])
+                .ok_or_else(|| ParseError::UnexpectedToken {
+                    expected: "macro name".into(),
+                    found: self.current_desc(tokens, *pos),
+                    span: tokens[*pos].1,
+                    hint: None,
+                })?;
         *pos += 1;
 
         // Expect ')' '.'
@@ -1062,11 +1169,7 @@ impl<'src> Preprocessor<'src> {
     }
 
     /// Parse `-else.`
-    fn parse_else(
-        &mut self,
-        tokens: &[(Token, Span)],
-        pos: &mut usize,
-    ) -> Result<(), ParseError> {
+    fn parse_else(&mut self, tokens: &[(Token, Span)], pos: &mut usize) -> Result<(), ParseError> {
         let start_span = tokens[*pos].1;
         *pos += 1; // skip '-'
         *pos += 1; // skip 'else'
@@ -1076,10 +1179,13 @@ impl<'src> Preprocessor<'src> {
             *pos += 1;
         }
 
-        let cond = self.cond_stack.last_mut().ok_or(ParseError::UnexpectedDirective {
-            directive: "else".into(),
-            span: start_span,
-        })?;
+        let cond = self
+            .cond_stack
+            .last_mut()
+            .ok_or(ParseError::UnexpectedDirective {
+                directive: "else".into(),
+                span: start_span,
+            })?;
 
         if cond.seen_else {
             return Err(ParseError::UnexpectedDirective {
@@ -1107,11 +1213,7 @@ impl<'src> Preprocessor<'src> {
     }
 
     /// Parse `-endif.`
-    fn parse_endif(
-        &mut self,
-        tokens: &[(Token, Span)],
-        pos: &mut usize,
-    ) -> Result<(), ParseError> {
+    fn parse_endif(&mut self, tokens: &[(Token, Span)], pos: &mut usize) -> Result<(), ParseError> {
         let start_span = tokens[*pos].1;
         *pos += 1; // skip '-'
         *pos += 1; // skip 'endif'
@@ -1245,7 +1347,9 @@ impl<'src> Preprocessor<'src> {
                 .into_iter()
                 .next()
                 .map(|mut error| {
-                    error.map_span(|span| Span::new(span.start + span_offset, span.end + span_offset));
+                    error.map_span(|span| {
+                        Span::new(span.start + span_offset, span.end + span_offset)
+                    });
                     error
                 })
                 .unwrap_or_else(|| ParseError::IncludeError {
@@ -1272,15 +1376,26 @@ impl<'src> Preprocessor<'src> {
         let mut combined = None;
         for def in child.macros.values_mut() {
             let (body, source, source_depth) = match def {
-                MacroDef::Object { body, source, source_depth }
-                | MacroDef::Function { body, source, source_depth, .. } => (body, source, source_depth),
+                MacroDef::Object {
+                    body,
+                    source,
+                    source_depth,
+                }
+                | MacroDef::Function {
+                    body,
+                    source,
+                    source_depth,
+                    ..
+                } => (body, source, source_depth),
             };
             if *source_depth == child.include_depth {
                 for (_, span) in body {
                     span.start += span_offset;
                     span.end += span_offset;
                 }
-                *source = Rc::clone(combined.get_or_insert_with(|| Rc::from(self.combined_source.as_str())));
+                *source = Rc::clone(
+                    combined.get_or_insert_with(|| Rc::from(self.combined_source.as_str())),
+                );
                 *source_depth = self.include_depth;
             }
         }
@@ -1291,8 +1406,12 @@ impl<'src> Preprocessor<'src> {
             span.start += span_offset;
             span.end += span_offset;
         };
-        for (_, span) in adjusted.tokens.iter_mut() { shift(span); }
-        for (_, span) in adjusted.sites.iter_mut() { shift(span); }
+        for (_, span) in adjusted.tokens.iter_mut() {
+            shift(span);
+        }
+        for (_, span) in adjusted.sites.iter_mut() {
+            shift(span);
+        }
         Ok(adjusted)
     }
 
@@ -1301,7 +1420,8 @@ impl<'src> Preprocessor<'src> {
         let parent = self.file_path.parent().unwrap_or(Path::new("."));
         // erlc under rebar3 searches the including file's directory, then the
         // application's own include folder, then the -I paths.
-        let app_include = self.app_include
+        let app_include = self
+            .app_include
             .get_or_insert_with(|| own_app_include(&self.file_path))
             .clone()
             .filter(|_| !path.is_absolute());
@@ -1324,10 +1444,18 @@ impl<'src> Preprocessor<'src> {
         pos: &mut usize,
     ) -> Result<AnnotatedTokens, ParseError> {
         let (path, span) = self.parse_include_path(tokens, pos, "include")?;
-        let resolved = self.find_include(&path).ok_or_else(|| ParseError::IncludeError {
-            path: self.file_path.parent().unwrap_or(Path::new(".")).join(path).display().to_string(),
-            span,
-        })?;
+        let resolved = self
+            .find_include(&path)
+            .ok_or_else(|| ParseError::IncludeError {
+                path: self
+                    .file_path
+                    .parent()
+                    .unwrap_or(Path::new("."))
+                    .join(path)
+                    .display()
+                    .to_string(),
+                span,
+            })?;
         self.process_included_file(&resolved, span)
     }
 
@@ -1337,7 +1465,10 @@ impl<'src> Preprocessor<'src> {
         pos: &mut usize,
     ) -> Result<AnnotatedTokens, ParseError> {
         let (path, span) = self.parse_include_path(tokens, pos, "include_lib")?;
-        let library = self.include_lib_resolver.as_ref().and_then(|resolve| resolve(&path));
+        let library = self
+            .include_lib_resolver
+            .as_ref()
+            .and_then(|resolve| resolve(&path));
         if let Some(resolved) = library.as_ref().filter(|path| path.is_file()) {
             return self.process_included_file(resolved, span);
         }
@@ -1378,13 +1509,21 @@ impl<'src> Preprocessor<'src> {
         let start = self.combined_source.len();
         self.combined_source.push_str(text);
         let span = Span::new(start, self.combined_source.len());
-        self.expansions.tokens.push(ExpansionSpan { token: span, origin: invocation, spelling });
+        self.expansions.tokens.push(ExpansionSpan {
+            token: span,
+            origin: invocation,
+            spelling,
+        });
         span
     }
 
     fn copy_foreign_tokens(&mut self, body: &mut [(Token, Span)], source: &str, invocation: Span) {
         for (_, span) in body {
-            *span = self.append_expansion(source.get(span.start..span.end).unwrap_or(""), invocation, None);
+            *span = self.append_expansion(
+                source.get(span.start..span.end).unwrap_or(""),
+                invocation,
+                None,
+            );
         }
     }
 
@@ -1402,9 +1541,8 @@ impl<'src> Preprocessor<'src> {
         if outermost {
             self.expansion_site = Some(self.expansions.origin(tokens[*pos].1).start);
         }
-        let expanded = self.expand_macro_tokens(
-            tokens, pos, errors, substituted_name, source_tokens, sites,
-        );
+        let expanded =
+            self.expand_macro_tokens(tokens, pos, errors, substituted_name, source_tokens, sites);
         if outermost {
             self.expansion_site = None;
         }
@@ -1419,10 +1557,14 @@ impl<'src> Preprocessor<'src> {
             // assembled out of macro body tokens or separate arguments.
             let invocation = &tokens[start..=*pos];
             let question = invocation[0].1.start;
-            let written = source_tokens.binary_search_by_key(&question, |(_, span)| span.start)
-                .ok().and_then(|index| source_tokens.get(index..index + invocation.len()));
+            let written = source_tokens
+                .binary_search_by_key(&question, |(_, span)| span.start)
+                .ok()
+                .and_then(|index| source_tokens.get(index..index + invocation.len()));
             if written.is_some_and(|written| written == invocation) {
-                self.expansions.call_aliases.insert(open.start, Span::new(question, self.source.len()));
+                self.expansions
+                    .call_aliases
+                    .insert(open.start, Span::new(question, self.source.len()));
             }
         }
         Ok(expanded)
@@ -1445,12 +1587,14 @@ impl<'src> Preprocessor<'src> {
         *pos += 1; // skip '?'
 
         if *pos >= tokens.len() {
-            return Err(ParseError::UnexpectedEof { position: tokens.last().map(|t| t.1.end).unwrap_or(0) });
+            return Err(ParseError::UnexpectedEof {
+                position: tokens.last().map(|t| t.1.end).unwrap_or(0),
+            });
         }
 
         let name_span = tokens[*pos].1;
-        let stacktrace_origin = stacktrace_site(sites, *pos)
-            .unwrap_or_else(|| self.expansions.origin(name_span));
+        let stacktrace_origin =
+            stacktrace_site(sites, *pos).unwrap_or_else(|| self.expansions.origin(name_span));
         let macro_name = Self::macro_name_text_in(&tokens[*pos], &self.combined_source)
             .ok_or_else(|| ParseError::UnexpectedToken {
                 expected: "macro name after '?'".into(),
@@ -1463,12 +1607,16 @@ impl<'src> Preprocessor<'src> {
         let combined_span = question_span.merge(name_span);
         let question_origin = self.expansions.origin(question_span);
         let name_origin = self.expansions.origin(name_span);
-        let error_span = substituted_name.map(|span| self.expansions.origin(span)).unwrap_or_else(|| match (question_origin != question_span, name_origin != name_span) {
-            // In a substituted macro name, prefer the actual argument to the copied punctuation.
-            (true, false) => name_origin,
-            (false, true) => question_origin,
-            _ => question_origin.merge(name_origin),
-        });
+        let error_span = substituted_name
+            .map(|span| self.expansions.origin(span))
+            .unwrap_or_else(|| {
+                match (question_origin != question_span, name_origin != name_span) {
+                    // In a substituted macro name, prefer the actual argument to the copied punctuation.
+                    (true, false) => name_origin,
+                    (false, true) => question_origin,
+                    _ => question_origin.merge(name_origin),
+                }
+            });
 
         // Decode built-ins from the original spelling before attaching a diagnostic origin.
         let builtin = |this: &mut Self, token, span: Span| {
@@ -1503,10 +1651,19 @@ impl<'src> Preprocessor<'src> {
                     // Borrow the declaration's spelling where it reads the same,
                     // so diagnostics point at the -module attribute; a bare
                     // spelling may sit inside the declaration's quotes.
-                    let declared = if depth == self.include_depth { self.combined_source.get(mod_span.start..mod_span.end) } else { None };
+                    let declared = if depth == self.include_depth {
+                        self.combined_source.get(mod_span.start..mod_span.end)
+                    } else {
+                        None
+                    };
                     let borrowed = match declared {
                         Some(text) if text == spelling => Some(mod_span),
-                        Some(text) if text.strip_prefix('\'').and_then(|text| text.strip_suffix('\'')) == Some(spelling.as_str()) => {
+                        Some(text)
+                            if text
+                                .strip_prefix('\'')
+                                .and_then(|text| text.strip_suffix('\''))
+                                == Some(spelling.as_str()) =>
+                        {
                             Some(Span::new(mod_span.start + 1, mod_span.end - 1))
                         }
                         _ => None,
@@ -1556,18 +1713,24 @@ impl<'src> Preprocessor<'src> {
         } else {
             None
         };
-        let macro_def = self.macros.get(&(macro_name.clone(), arity)).cloned().ok_or_else(|| {
-            ParseError::UndefinedMacro {
+        let macro_def = self
+            .macros
+            .get(&(macro_name.clone(), arity))
+            .cloned()
+            .ok_or_else(|| ParseError::UndefinedMacro {
                 name: macro_name.clone(),
                 span: error_span,
-            }
-        })?;
+            })?;
 
         // Track that this macro was referenced (for unused-macro detection).
         self.used_macros.insert(macro_name.clone());
 
         match macro_def {
-            MacroDef::Object { mut body, source, source_depth } => {
+            MacroDef::Object {
+                mut body,
+                source,
+                source_depth,
+            } => {
                 if source_depth != self.include_depth {
                     self.copy_foreign_tokens(&mut body, &source, name_span);
                 }
@@ -1578,17 +1741,28 @@ impl<'src> Preprocessor<'src> {
                     });
                 }
                 self.expansion_depth += 1;
-                let sites = (0..body.len()).map(|index| (index, stacktrace_origin)).collect();
-                let body = AnnotatedTokens { tokens: body, sites };
+                let sites = (0..body.len())
+                    .map(|index| (index, stacktrace_origin))
+                    .collect();
+                let body = AnnotatedTokens {
+                    tokens: body,
+                    sites,
+                };
                 let expanded = self.expand_nested_tokens(&body, &[], errors, source_tokens)?;
                 self.expansion_depth -= 1;
                 Ok(expanded)
             }
-            MacroDef::Function { params, mut body, source, source_depth } => {
+            MacroDef::Function {
+                params,
+                mut body,
+                source,
+                source_depth,
+            } => {
                 if source_depth != self.include_depth {
                     self.copy_foreign_tokens(&mut body, &source, name_span);
                 }
-                let (substituted, origins) = self.substitute_params(&body, &params, &args, name_span, stacktrace_origin);
+                let (substituted, origins) =
+                    self.substitute_params(&body, &params, &args, name_span, stacktrace_origin);
 
                 if self.expansion_depth >= MAX_EXPANSION_DEPTH {
                     return Err(ParseError::MacroRecursion {
@@ -1597,7 +1771,8 @@ impl<'src> Preprocessor<'src> {
                     });
                 }
                 self.expansion_depth += 1;
-                let expanded = self.expand_nested_tokens(&substituted, &origins, errors, source_tokens)?;
+                let expanded =
+                    self.expand_nested_tokens(&substituted, &origins, errors, source_tokens)?;
                 self.expansion_depth -= 1;
                 Ok(expanded)
             }
@@ -1637,25 +1812,38 @@ impl<'src> Preprocessor<'src> {
             match tok {
                 Token::LParen | Token::LBrace | Token::LBracket | Token::BinOpen => depth += 1,
                 Token::RParen | Token::RBrace | Token::RBracket | Token::BinClose => depth -= 1,
-                Token::KwBegin | Token::KwCase | Token::KwIf | Token::KwReceive
-                    | Token::KwTry | Token::KwMaybe => block_depth += 1,
+                Token::KwBegin
+                | Token::KwCase
+                | Token::KwIf
+                | Token::KwReceive
+                | Token::KwTry
+                | Token::KwMaybe => block_depth += 1,
                 // Function references have no `end`; anonymous and named funs do.
-                Token::KwFun if matches!(tokens.get(*pos + 1).map(|t| &t.0), Some(Token::LParen))
-                    || (matches!(tokens.get(*pos + 1).map(|t| &t.0),
-                            Some(Token::Variable | Token::Atom | Token::QuotedAtom))
-                        && matches!(tokens.get(*pos + 2).map(|t| &t.0), Some(Token::LParen))) => {
+                Token::KwFun
+                    if matches!(tokens.get(*pos + 1).map(|t| &t.0), Some(Token::LParen))
+                        || (matches!(
+                            tokens.get(*pos + 1).map(|t| &t.0),
+                            Some(Token::Variable | Token::Atom | Token::QuotedAtom)
+                        ) && matches!(
+                            tokens.get(*pos + 2).map(|t| &t.0),
+                            Some(Token::LParen)
+                        )) =>
+                {
                     block_depth += 1;
                 }
                 Token::KwEnd if block_depth > 0 => block_depth -= 1,
                 _ => {}
             }
 
-            let site = stacktrace_site(sites, *pos).unwrap_or_else(|| self.expansions.origin(tokens[*pos].1));
+            let site = stacktrace_site(sites, *pos)
+                .unwrap_or_else(|| self.expansions.origin(tokens[*pos].1));
             current_arg.push(tokens[*pos].clone(), Some(site));
             *pos += 1;
         }
 
-        Err(ParseError::UnexpectedEof { position: tokens.last().map(|t| t.1.end).unwrap_or(0) })
+        Err(ParseError::UnexpectedEof {
+            position: tokens.last().map(|t| t.1.end).unwrap_or(0),
+        })
     }
 
     fn file_macro_value(&self) -> String {
@@ -1663,7 +1851,9 @@ impl<'src> Preprocessor<'src> {
         // erlc shortens paths under its working directory without resolving
         // symlinks or `..`. Keep this spelling separate from include lookup.
         let relative = if path.is_absolute() {
-            std::env::current_dir().ok().and_then(|cwd| path.strip_prefix(cwd).ok())
+            std::env::current_dir()
+                .ok()
+                .and_then(|cwd| path.strip_prefix(cwd).ok())
         } else {
             None
         };
@@ -1680,27 +1870,44 @@ impl<'src> Preprocessor<'src> {
     }
 
     fn quote_text(text: &str, delimiter: char) -> String {
-        format!("{delimiter}{}{delimiter}", crate::escape::escape_literal(text, Some(delimiter)))
+        format!(
+            "{delimiter}{}{delimiter}",
+            crate::escape::escape_literal(text, Some(delimiter))
+        )
     }
 
     fn stringify_token(token: &Token, raw: &str) -> String {
         match token {
             Token::Integer(value) if raw.starts_with('$') => {
                 let c = char::from_u32(*value as u32).unwrap();
-                if c == ' ' { return "$\\s".into(); }
+                if c == ' ' {
+                    return "$\\s".into();
+                }
                 format!("${}", crate::escape::escape_literal(&c.to_string(), None))
             }
             Token::Integer(value) => value.to_string(),
             Token::BigInteger(value) => value.clone(),
             Token::Float(value) => {
-                if !value.is_finite() { return raw.to_string(); }
+                if !value.is_finite() {
+                    return raw.to_string();
+                }
                 let mut fixed = value.to_string();
-                if !fixed.contains('.') { fixed.push_str(".0"); }
+                if !fixed.contains('.') {
+                    fixed.push_str(".0");
+                }
                 let scientific = format!("{value:e}");
                 let (mantissa, exponent) = scientific.split_once('e').unwrap();
-                let scientific = format!("{}{}e{}", mantissa,
-                    if mantissa.contains('.') { "" } else { ".0" }, exponent);
-                if value.abs() >= 9_007_199_254_740_992.0 || scientific.len() < fixed.len() { scientific } else { fixed }
+                let scientific = format!(
+                    "{}{}e{}",
+                    mantissa,
+                    if mantissa.contains('.') { "" } else { ".0" },
+                    exponent
+                );
+                if value.abs() >= 9_007_199_254_740_992.0 || scientific.len() < fixed.len() {
+                    scientific
+                } else {
+                    fixed
+                }
             }
             Token::String | Token::QuotedAtom => {
                 let text = crate::escape::unescape(&raw[1..raw.len() - 1]);
@@ -1735,11 +1942,16 @@ impl<'src> Preprocessor<'src> {
                 let span = body[pos + 2].1;
                 if let Some(name) = self.combined_source.get(span.start..span.end) {
                     if let Some(index) = params.iter().position(|p| p == name) {
-                        let text = args[index].tokens.iter().map(|(token, span)| {
-                            let raw = self.combined_source.get(span.start..span.end)
-                                .unwrap_or("");
-                            Self::stringify_token(token, raw)
-                        }).collect::<Vec<_>>().join(" ");
+                        let text = args[index]
+                            .tokens
+                            .iter()
+                            .map(|(token, span)| {
+                                let raw =
+                                    self.combined_source.get(span.start..span.end).unwrap_or("");
+                                Self::stringify_token(token, raw)
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" ");
                         let quoted = Self::quote_text(&text, '"');
                         let span = self.append_expansion(&quoted, invocation, None);
                         result.push((Token::String, span), Some(site));
@@ -1759,7 +1971,12 @@ impl<'src> Preprocessor<'src> {
                             origins.push((result.tokens.len() - 1, *name_span));
                         }
                         let offset = result.tokens.len();
-                        result.sites.extend(argument.sites.iter().map(|(index, span)| (index + offset, *span)));
+                        result.sites.extend(
+                            argument
+                                .sites
+                                .iter()
+                                .map(|(index, span)| (index + offset, *span)),
+                        );
                         result.tokens.extend(argument.tokens.iter().cloned());
                         // OTP annotates subsequent body tokens with the last
                         // argument token, not necessarily the invocation line.
@@ -1790,9 +2007,18 @@ impl<'src> Preprocessor<'src> {
 
         while pos < tokens.len() {
             if tokens[pos].0 == Token::Question {
-                let origin = origins.binary_search_by_key(&pos, |(token, _)| *token)
-                    .ok().map(|index| origins[index].1);
-                match self.expand_macro(tokens, &mut pos, errors, origin, source_tokens, &body.sites) {
+                let origin = origins
+                    .binary_search_by_key(&pos, |(token, _)| *token)
+                    .ok()
+                    .map(|index| origins[index].1);
+                match self.expand_macro(
+                    tokens,
+                    &mut pos,
+                    errors,
+                    origin,
+                    source_tokens,
+                    &body.sites,
+                ) {
                     Ok(expanded) => {
                         output.append(expanded);
                         continue;
@@ -1838,7 +2064,9 @@ impl<'src> Preprocessor<'src> {
         pos: &mut usize,
     ) -> Result<String, ParseError> {
         if *pos >= tokens.len() {
-            return Err(ParseError::UnexpectedEof { position: tokens.last().map(|t| t.1.end).unwrap_or(0) });
+            return Err(ParseError::UnexpectedEof {
+                position: tokens.last().map(|t| t.1.end).unwrap_or(0),
+            });
         }
         let (ref tok, ref span) = tokens[*pos];
         match tok {
@@ -1911,7 +2139,12 @@ mod tests {
     #[test]
     fn illegal_float_only_in_active_code() {
         let digits_309 = format!("1{}.0", "0".repeat(309));
-        for literal in ["1.0e309", "1.7976931348623159e308", "9.9e99999999999", &digits_309] {
+        for literal in [
+            "1.0e309",
+            "1.7976931348623159e308",
+            "9.9e99999999999",
+            &digits_309,
+        ] {
             for (prefix, suffix) in [
                 ("f() -> ", "."),
                 ("-define(BIG, ", ").\nf() -> ok."),
@@ -1921,10 +2154,13 @@ mod tests {
                 let start = prefix.len();
                 let expected = Span::new(start, start + literal.len());
                 let errors = preprocess(&source).unwrap_err();
-                let floats: Vec<Span> = errors.iter().filter_map(|error| match error {
-                    ParseError::InvalidFloat { span } => Some(*span),
-                    _ => None,
-                }).collect();
+                let floats: Vec<Span> = errors
+                    .iter()
+                    .filter_map(|error| match error {
+                        ParseError::InvalidFloat { span } => Some(*span),
+                        _ => None,
+                    })
+                    .collect();
                 assert_eq!(floats, vec![expected], "{source}: {errors:?}");
             }
         }
@@ -1933,17 +2169,24 @@ mod tests {
                        -define(D, 1).\n-ifdef(D).\nf() -> ok.\n-else.\nbig() -> 1.0e309.\n-endif.\n\
                        -ifdef(UNDEF).\n-ifdef(D).\nbig() -> 1.0e309.\n-endif.\n-define(BIG, 1.0e309).\n-endif.\n";
         let tokens = preprocess(skipped).unwrap();
-        assert_eq!(token_kinds(&tokens), token_kinds(&Lexer::lex_all("f() -> ok.").unwrap()));
+        assert_eq!(
+            token_kinds(&tokens),
+            token_kinds(&Lexer::lex_all("f() -> ok.").unwrap())
+        );
     }
 
     #[test]
     fn macro_args_keep_begin_block_commas() {
         let source = "-define(PAIR(A, B), {A, B}). test() -> ?PAIR(begin X = 1, X + 1 end, 3).";
         let result = preprocess(source);
-        assert!(result.is_ok(), "block commas must not change macro arity: {result:?}");
-        assert_eq!(token_kinds(&result.unwrap()), token_kinds(&Lexer::lex_all(
-            "test() -> {begin X = 1, X + 1 end, 3}."
-        ).unwrap()));
+        assert!(
+            result.is_ok(),
+            "block commas must not change macro arity: {result:?}"
+        );
+        assert_eq!(
+            token_kinds(&result.unwrap()),
+            token_kinds(&Lexer::lex_all("test() -> {begin X = 1, X + 1 end, 3}.").unwrap())
+        );
     }
 
     #[test]
@@ -1983,18 +2226,32 @@ mod tests {
 
     #[test]
     fn constant_conditionals_and_invalid_conditions() {
-        for condition in ["true", "2 >= 1", "(1 < 2) andalso not false", "false orelse true"] {
-            let source = format!("-if({condition}). test() -> selected. -else. test() -> ?MISSING. -endif.");
+        for condition in [
+            "true",
+            "2 >= 1",
+            "(1 < 2) andalso not false",
+            "false orelse true",
+        ] {
+            let source =
+                format!("-if({condition}). test() -> selected. -else. test() -> ?MISSING. -endif.");
             assert!(preprocess(&source).is_ok(), "{condition}");
         }
         for condition in ["false", "2 < 1", "true andalso false"] {
-            let source = format!("-if({condition}). test() -> ?MISSING. -else. test() -> selected. -endif.");
+            let source =
+                format!("-if({condition}). test() -> ?MISSING. -else. test() -> selected. -endif.");
             assert!(preprocess(&source).is_ok(), "{condition}");
         }
-        assert!(preprocess("-if(false). -if(?MISSING > 0). test() -> ?NO. -endif. -else. test() -> ok. -endif.").is_ok());
-        for source in ["-if(true, false). test() -> ok. -endif.",
-            "-if true. test() -> ok. -endif.", "-if(erlang:self()). test() -> ok. -endif.",
-            "-if(1). test() -> ok. -endif.", "-if(?MISSING >= 25). test() -> ok. -endif."] {
+        assert!(preprocess(
+            "-if(false). -if(?MISSING > 0). test() -> ?NO. -endif. -else. test() -> ok. -endif."
+        )
+        .is_ok());
+        for source in [
+            "-if(true, false). test() -> ok. -endif.",
+            "-if true. test() -> ok. -endif.",
+            "-if(erlang:self()). test() -> ok. -endif.",
+            "-if(1). test() -> ok. -endif.",
+            "-if(?MISSING >= 25). test() -> ok. -endif.",
+        ] {
             assert!(preprocess(source).is_err(), "{source}");
         }
     }
@@ -2004,7 +2261,11 @@ mod tests {
         // OTP 29 epp semantics: later -elif conditions are not evaluated once
         // a branch was taken, so they may use undefined macros.
         let tokens = |source: &str| -> Vec<Token> {
-            preprocess(source).unwrap().into_iter().map(|(t, _)| t).collect()
+            preprocess(source)
+                .unwrap()
+                .into_iter()
+                .map(|(t, _)| t)
+                .collect()
         };
         let pick = |source: &str, n: i64| tokens(source).contains(&Token::Integer(n));
         let chain = "-if(false). t() -> 1. -elif(true). t() -> 2. -elif(?MISSING > 0). t() -> 3. -else. t() -> 4. -endif.";
@@ -2023,16 +2284,23 @@ mod tests {
     #[test]
     fn otp_release_selects_header_branches() {
         let dir = include_fixture_dir();
-        std::fs::write(dir.path().join("version.hrl"),
-            "-if(?OTP_RELEASE >= 25). -define(PEER, modern). -else. -define(PEER, legacy). -endif.").unwrap();
+        std::fs::write(
+            dir.path().join("version.hrl"),
+            "-if(?OTP_RELEASE >= 25). -define(PEER, modern). -else. -define(PEER, legacy). -endif.",
+        )
+        .unwrap();
         let source = "-include(\"version.hrl\"). test() -> {?OTP_RELEASE, ?PEER}.";
         for (release, expected) in [(24, "legacy"), (29, "modern")] {
             let mut pp = Preprocessor::new(source, &dir.path().join("probe.erl"));
             pp.set_otp_release(release);
             let tokens = pp.process(Lexer::lex_all(source).unwrap()).unwrap().tokens;
             let combined = pp.take_combined_source();
-            assert!(tokens.iter().any(|(t, _)| *t == Token::Integer(release.into())));
-            assert!(tokens.iter().any(|(t, span)| *t == Token::Atom && &combined[span.start..span.end] == expected));
+            assert!(tokens
+                .iter()
+                .any(|(t, _)| *t == Token::Integer(release.into())));
+            assert!(tokens
+                .iter()
+                .any(|(t, span)| *t == Token::Atom && &combined[span.start..span.end] == expected));
         }
     }
 
@@ -2043,7 +2311,11 @@ mod tests {
         let kinds = token_kinds(&tokens);
         // ?LINE on line 2 should produce an integer
         let has_integer = kinds.iter().any(|t| matches!(t, Token::Integer(2)));
-        assert!(has_integer, "Expected integer 2 for ?LINE, got: {:?}", kinds);
+        assert!(
+            has_integer,
+            "Expected integer 2 for ?LINE, got: {:?}",
+            kinds
+        );
     }
 
     #[test]
@@ -2052,7 +2324,13 @@ mod tests {
         let src = "-module(test).\n-define(HERE, ?LINE).\n-define(NEST, {?HERE, ?LINE}).\n\nf() -> ?HERE.\ng() -> ?NEST.\n";
         let ints: Vec<i64> = token_kinds(&preprocess(src).unwrap())
             .into_iter()
-            .filter_map(|t| if let Token::Integer(n) = t { Some(n) } else { None })
+            .filter_map(|t| {
+                if let Token::Integer(n) = t {
+                    Some(n)
+                } else {
+                    None
+                }
+            })
             .collect();
         assert_eq!(ints, vec![5, 6, 6]);
     }
@@ -2101,12 +2379,12 @@ mod tests {
         let src = "-define(FOO, 1).\n-ifdef(FOO).\nyes() -> ok.\n-else.\nno() -> ok.\n-endif.\n";
         let tokens = preprocess(src).unwrap();
         // Should contain 'yes' but not 'no'
-        let has_yes = tokens.iter().any(|(t, s)| {
-            matches!(t, Token::Atom) && &src[s.start..s.end] == "yes"
-        });
-        let has_no = tokens.iter().any(|(t, s)| {
-            matches!(t, Token::Atom) && &src[s.start..s.end] == "no"
-        });
+        let has_yes = tokens
+            .iter()
+            .any(|(t, s)| matches!(t, Token::Atom) && &src[s.start..s.end] == "yes");
+        let has_no = tokens
+            .iter()
+            .any(|(t, s)| matches!(t, Token::Atom) && &src[s.start..s.end] == "no");
         assert!(has_yes, "Expected 'yes' to be present");
         assert!(!has_no, "Expected 'no' to be absent");
     }
@@ -2141,12 +2419,12 @@ outer() -> ok.
 -endif.
 ";
         let tokens = preprocess(src).unwrap();
-        let has_inner = tokens.iter().any(|(t, s)| {
-            matches!(t, Token::Atom) && &src[s.start..s.end] == "inner"
-        });
-        let has_outer = tokens.iter().any(|(t, s)| {
-            matches!(t, Token::Atom) && &src[s.start..s.end] == "outer"
-        });
+        let has_inner = tokens
+            .iter()
+            .any(|(t, s)| matches!(t, Token::Atom) && &src[s.start..s.end] == "inner");
+        let has_outer = tokens
+            .iter()
+            .any(|(t, s)| matches!(t, Token::Atom) && &src[s.start..s.end] == "outer");
         assert!(!has_inner, "inner should be absent (B not defined)");
         assert!(has_outer, "outer should be present (A defined)");
     }
@@ -2164,12 +2442,12 @@ b() -> ok.
 -endif.
 ";
         let tokens = preprocess(src).unwrap();
-        let has_a = tokens.iter().any(|(t, s)| {
-            matches!(t, Token::Atom) && &src[s.start..s.end] == "a"
-        });
-        let has_b = tokens.iter().any(|(t, s)| {
-            matches!(t, Token::Atom) && &src[s.start..s.end] == "b"
-        });
+        let has_a = tokens
+            .iter()
+            .any(|(t, s)| matches!(t, Token::Atom) && &src[s.start..s.end] == "a");
+        let has_b = tokens
+            .iter()
+            .any(|(t, s)| matches!(t, Token::Atom) && &src[s.start..s.end] == "b");
         assert!(has_a, "a should be present");
         assert!(!has_b, "b should be absent after -undef");
     }
@@ -2180,7 +2458,9 @@ b() -> ok.
         let result = preprocess(src);
         assert!(result.is_err());
         let errs = result.unwrap_err();
-        assert!(errs.iter().any(|e| matches!(e, ParseError::UndefinedMacro { .. })));
+        assert!(errs
+            .iter()
+            .any(|e| matches!(e, ParseError::UndefinedMacro { .. })));
     }
 
     #[test]
@@ -2189,7 +2469,9 @@ b() -> ok.
         let result = preprocess(src);
         assert!(result.is_err());
         let errs = result.unwrap_err();
-        assert!(errs.iter().any(|e| matches!(e, ParseError::UnclosedConditional { .. })));
+        assert!(errs
+            .iter()
+            .any(|e| matches!(e, ParseError::UnclosedConditional { .. })));
     }
 
     #[test]
@@ -2198,7 +2480,9 @@ b() -> ok.
         let result = preprocess(src);
         assert!(result.is_err());
         let errs = result.unwrap_err();
-        assert!(errs.iter().any(|e| matches!(e, ParseError::UnexpectedDirective { .. })));
+        assert!(errs
+            .iter()
+            .any(|e| matches!(e, ParseError::UnexpectedDirective { .. })));
     }
 
     #[test]
@@ -2227,7 +2511,8 @@ b() -> ok.
 
     #[test]
     fn test_cross_file_object_macro_with_atom() {
-        let (tokens, source) = preprocess_with_header("-define(HOST, localhost).", "host() -> ?HOST.");
+        let (tokens, source) =
+            preprocess_with_header("-define(HOST, localhost).", "host() -> ?HOST.");
         assert!(tokens.iter().any(|(token, span)| {
             *token == Token::Atom && source.get(span.start..span.end) == Some("localhost")
         }));
@@ -2235,9 +2520,15 @@ b() -> ok.
 
     #[test]
     fn test_cross_file_function_macro_with_atoms() {
-        let (tokens, source) = preprocess_with_header("-define(LOG(Msg), io:format(Msg)).", "start() -> ?LOG(hello).");
-        let names: Vec<_> = tokens.iter().filter(|(token, _)| *token == Token::Atom)
-            .map(|(_, span)| &source[span.start..span.end]).collect();
+        let (tokens, source) = preprocess_with_header(
+            "-define(LOG(Msg), io:format(Msg)).",
+            "start() -> ?LOG(hello).",
+        );
+        let names: Vec<_> = tokens
+            .iter()
+            .filter(|(token, _)| *token == Token::Atom)
+            .map(|(_, span)| &source[span.start..span.end])
+            .collect();
         assert!(names.ends_with(&["io", "format", "hello"]));
     }
 
@@ -2276,17 +2567,36 @@ b() -> ok.
         // Each substituted built-in reserves one byte. ?FILE and
         // ?MODULE_STRING also spell their literals after a separating space.
         let literals = " \"src/example.erl\" \"example\"".len();
-        assert!(expanded.len() <= source.len() + 5 + literals, "expanded source has {} bytes", expanded.len());
-        let mut parser = crate::parser::Parser::with_preprocessed(&expanded, tokens, Default::default());
+        assert!(
+            expanded.len() <= source.len() + 5 + literals,
+            "expanded source has {} bytes",
+            expanded.len()
+        );
+        let mut parser =
+            crate::parser::Parser::with_preprocessed(&expanded, tokens, Default::default());
         let parsed = parser.parse_module();
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         let functions = &parsed.module.functions;
-        let Expr::Tuple(values, _) = &functions[0].clauses[0].body[0] else { panic!("expected the line tuple") };
-        assert!(matches!(values.as_slice(), [Expr::Integer(2, _), Expr::Integer(2, _), Expr::Integer(2, _)]));
+        let Expr::Tuple(values, _) = &functions[0].clauses[0].body[0] else {
+            panic!("expected the line tuple")
+        };
+        assert!(matches!(
+            values.as_slice(),
+            [
+                Expr::Integer(2, _),
+                Expr::Integer(2, _),
+                Expr::Integer(2, _)
+            ]
+        ));
         // erlc spells an absolute path under the working directory relative to it.
         let file = &functions[1].clauses[0].body[0];
-        assert!(matches!(file, Expr::String(value, _) if value == "src/example.erl"), "{file:?}");
-        assert!(matches!(&functions[2].clauses[0].body[0], Expr::String(value, _) if value == "example"));
+        assert!(
+            matches!(file, Expr::String(value, _) if value == "src/example.erl"),
+            "{file:?}"
+        );
+        assert!(
+            matches!(&functions[2].clauses[0].body[0], Expr::String(value, _) if value == "example")
+        );
     }
 
     #[test]
@@ -2298,11 +2608,15 @@ b() -> ok.
         let mut preproc = Preprocessor::new(source, &path);
         let tokens = preproc.process(Lexer::lex_all(source).unwrap()).unwrap();
         let expanded = preproc.take_combined_source();
-        let mut parser = crate::parser::Parser::with_preprocessed(&expanded, tokens, Default::default());
+        let mut parser =
+            crate::parser::Parser::with_preprocessed(&expanded, tokens, Default::default());
         let parsed = parser.parse_module();
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         let body = &parsed.module.functions[0].clauses[0].body[0];
-        assert!(matches!(body, Expr::String(value, _) if value == "qA\"b"), "{body:?}");
+        assert!(
+            matches!(body, Expr::String(value, _) if value == "qA\"b"),
+            "{body:?}"
+        );
     }
 
     #[test]
@@ -2313,18 +2627,23 @@ b() -> ok.
         let dir = include_fixture_dir();
         std::fs::write(dir.path().join("name.hrl"), "included() -> ?MODULE.\n").unwrap();
         for (declared, expected) in [("'qm'", "qm"), ("'q\\x41\"b'", "qA\"b")] {
-            let source = format!("-module({declared}).\n-include(\"name.hrl\").\nname() -> ?MODULE.\n");
+            let source =
+                format!("-module({declared}).\n-include(\"name.hrl\").\nname() -> ?MODULE.\n");
             let path = dir.path().join("example.erl");
             let mut preproc = Preprocessor::new(&source, &path);
             let tokens = preproc.process(Lexer::lex_all(&source).unwrap()).unwrap();
             let expanded = preproc.take_combined_source();
-            let mut parser = crate::parser::Parser::with_preprocessed(&expanded, tokens, Default::default());
+            let mut parser =
+                crate::parser::Parser::with_preprocessed(&expanded, tokens, Default::default());
             let parsed = parser.parse_module();
             assert!(parsed.errors.is_empty(), "{declared}: {:?}", parsed.errors);
             assert_eq!(parsed.module.functions.len(), 2, "{declared}");
             for function in &parsed.module.functions {
                 let body = &function.clauses[0].body[0];
-                assert!(matches!(body, Expr::Atom(id, _) if parser.resolve(*id) == Some(expected)), "{declared}: {body:?}");
+                assert!(
+                    matches!(body, Expr::Atom(id, _) if parser.resolve(*id) == Some(expected)),
+                    "{declared}: {body:?}"
+                );
             }
         }
     }
@@ -2332,8 +2651,10 @@ b() -> ok.
     #[test]
     fn stringify_from_nested_header_keeps_caller_text() {
         let (tokens, source) = preprocess_with_include_files(
-            &[("outer.hrl", "-include(\"inner.hrl\")."),
-              ("inner.hrl", "-define(S(X), ??X). -define(WRAP(X), ?S(X)).")],
+            &[
+                ("outer.hrl", "-include(\"inner.hrl\")."),
+                ("inner.hrl", "-define(S(X), ??X). -define(WRAP(X), ?S(X))."),
+            ],
             "probe.erl",
             "-module(probe). -include(\"outer.hrl\"). test() -> ?WRAP({hello, 16#ff}).",
         );
@@ -2350,7 +2671,10 @@ b() -> ok.
         assert!(result.is_ok(), "stringification failed: {result:?}");
         let tokens = result.unwrap().tokens;
         let (_, span) = tokens.iter().find(|(t, _)| *t == Token::String).unwrap();
-        assert_eq!(&pp.combined_source[span.start..span.end], "\"missing ( 255 ) + Value\"");
+        assert_eq!(
+            &pp.combined_source[span.start..span.end],
+            "\"missing ( 255 ) + Value\""
+        );
     }
 
     #[test]
@@ -2388,17 +2712,24 @@ result() -> {?SELECTED, ?AFTER_UNDEF}.";
 
     #[test]
     fn macros_with_distinct_arities_coexist() {
-        let result = preprocess("-define(M(X), X). -define(M(X,Y), {X,Y}). test() -> {?M(1), ?M(2,3)}.");
+        let result =
+            preprocess("-define(M(X), X). -define(M(X,Y), {X,Y}). test() -> {?M(1), ?M(2,3)}.");
         assert!(result.is_ok(), "overloaded macros failed: {result:?}");
         let kinds = token_kinds(&result.unwrap());
-        for value in [1, 2, 3] { assert!(kinds.contains(&Token::Integer(value))); }
+        for value in [1, 2, 3] {
+            assert!(kinds.contains(&Token::Integer(value)));
+        }
     }
 
     #[test]
     fn nested_include_lib_keeps_application_resolver() {
         let dir = include_fixture_dir();
         let root = dir.path().to_path_buf();
-        std::fs::write(root.join("outer.hrl"), "-include_lib(\"stdlib/include/assert.hrl\").").unwrap();
+        std::fs::write(
+            root.join("outer.hrl"),
+            "-include_lib(\"stdlib/include/assert.hrl\").",
+        )
+        .unwrap();
         std::fs::write(root.join("inner.hrl"), "-define(VALUE, 42).").unwrap();
         let source = "-module(probe). -include_lib(\"eunit/include/eunit.hrl\"). test() -> ?VALUE.";
         let mut pp = Preprocessor::new(source, &root.join("probe.erl"));
@@ -2418,7 +2749,8 @@ result() -> {?SELECTED, ?AFTER_UNDEF}.";
         // include file's source text. When the parser used them against the
         // main source, it got wrong text. The combined_source mechanism fixes
         // this by adjusting spans so all tokens index into a single buffer.
-        let main_src = "-module(test_inc).\n-include(\"test_inc.hrl\").\n-export([test/0]).\ntest() -> ok.\n";
+        let main_src =
+            "-module(test_inc).\n-include(\"test_inc.hrl\").\n-export([test/0]).\ntest() -> ok.\n";
         let (processed, combined) = preprocess_with_include_files(
             &[("test_inc.hrl", "-record(from_hrl, {x, y}).\n")],
             "test_inc.erl",
@@ -2430,7 +2762,10 @@ result() -> {?SELECTED, ?AFTER_UNDEF}.";
             assert!(
                 span.end <= combined.len(),
                 "Token {:?} span ({}, {}) exceeds combined source len {}",
-                tok, span.start, span.end, combined.len()
+                tok,
+                span.start,
+                span.end,
+                combined.len()
             );
             // For Atom tokens, the text should be resolvable
             if *tok == Token::Atom {
@@ -2438,7 +2773,8 @@ result() -> {?SELECTED, ?AFTER_UNDEF}.";
                 assert!(
                     !text.is_empty(),
                     "Atom token has empty text at span ({}, {})",
-                    span.start, span.end
+                    span.start,
+                    span.end
                 );
             }
         }
@@ -2477,7 +2813,10 @@ result() -> {?SELECTED, ?AFTER_UNDEF}.";
             assert!(
                 span.end <= combined.len(),
                 "Token {:?} span ({}, {}) exceeds combined source len {}",
-                tok, span.start, span.end, combined.len()
+                tok,
+                span.start,
+                span.end,
+                combined.len()
             );
             if span.start < span.end {
                 let text = &combined[span.start..span.end];
@@ -2498,11 +2837,8 @@ result() -> {?SELECTED, ?AFTER_UNDEF}.";
         let hrl = "-define(CRITICAL_MSG(Format, Args),\n    error_logger:error_msg(\"CRITICAL:~n\"++Format, Args)).";
         let main = "-module(test_mod).\n-include(\"test.hrl\").\ntest() -> ?CRITICAL_MSG(\"hello ~p\", [42]).";
 
-        let (tokens, combined) = preprocess_with_include_files(
-            &[("test.hrl", hrl)],
-            "test_mod.erl",
-            main,
-        );
+        let (tokens, combined) =
+            preprocess_with_include_files(&[("test.hrl", hrl)], "test_mod.erl", main);
 
         let atom_texts = assert_spans_valid(&tokens, &combined);
 
@@ -2510,11 +2846,13 @@ result() -> {?SELECTED, ?AFTER_UNDEF}.";
         // as properly resolved atoms (not garbled text).
         assert!(
             atom_texts.contains(&"error_logger".to_string()),
-            "Expected 'error_logger' atom from include macro, got atoms: {:?}", atom_texts
+            "Expected 'error_logger' atom from include macro, got atoms: {:?}",
+            atom_texts
         );
         assert!(
             atom_texts.contains(&"error_msg".to_string()),
-            "Expected 'error_msg' atom from include macro, got atoms: {:?}", atom_texts
+            "Expected 'error_msg' atom from include macro, got atoms: {:?}",
+            atom_texts
         );
     }
 
@@ -2524,17 +2862,15 @@ result() -> {?SELECTED, ?AFTER_UNDEF}.";
         let hrl = "-define(DEFAULT_PORT, 8080).";
         let main = "-module(test_mod).\n-include(\"test.hrl\").\ntest() -> ?DEFAULT_PORT.";
 
-        let (tokens, combined) = preprocess_with_include_files(
-            &[("test.hrl", hrl)],
-            "test_mod.erl",
-            main,
-        );
+        let (tokens, combined) =
+            preprocess_with_include_files(&[("test.hrl", hrl)], "test_mod.erl", main);
 
         assert_spans_valid(&tokens, &combined);
         let kinds = token_kinds(&tokens);
         assert!(
             kinds.contains(&Token::Integer(8080)),
-            "Expected 8080 from include object macro, got: {:?}", kinds
+            "Expected 8080 from include object macro, got: {:?}",
+            kinds
         );
     }
 
@@ -2545,21 +2881,20 @@ result() -> {?SELECTED, ?AFTER_UNDEF}.";
         let hrl = "-define(LOG(Msg), io:format(Msg)).";
         let main = "-module(test_mod).\n-include(\"test.hrl\").\ntest() -> ?LOG(\"hello\").";
 
-        let (tokens, combined) = preprocess_with_include_files(
-            &[("test.hrl", hrl)],
-            "test_mod.erl",
-            main,
-        );
+        let (tokens, combined) =
+            preprocess_with_include_files(&[("test.hrl", hrl)], "test_mod.erl", main);
 
         let atom_texts = assert_spans_valid(&tokens, &combined);
 
         assert!(
             atom_texts.contains(&"io".to_string()),
-            "Expected 'io' atom from include macro body, got atoms: {:?}", atom_texts
+            "Expected 'io' atom from include macro body, got atoms: {:?}",
+            atom_texts
         );
         assert!(
             atom_texts.contains(&"format".to_string()),
-            "Expected 'format' atom from include macro body, got atoms: {:?}", atom_texts
+            "Expected 'format' atom from include macro body, got atoms: {:?}",
+            atom_texts
         );
     }
 
@@ -2570,17 +2905,15 @@ result() -> {?SELECTED, ?AFTER_UNDEF}.";
         let hrl = "-define(PORT, 8080).\n-define(ADDR, {localhost, ?PORT}).";
         let main = "-module(test_mod).\n-include(\"test.hrl\").\ntest() -> ?ADDR.";
 
-        let (tokens, combined) = preprocess_with_include_files(
-            &[("test.hrl", hrl)],
-            "test_mod.erl",
-            main,
-        );
+        let (tokens, combined) =
+            preprocess_with_include_files(&[("test.hrl", hrl)], "test_mod.erl", main);
 
         assert_spans_valid(&tokens, &combined);
         let kinds = token_kinds(&tokens);
         assert!(
             kinds.contains(&Token::Integer(8080)),
-            "Expected 8080 from nested macro in include, got: {:?}", kinds
+            "Expected 8080 from nested macro in include, got: {:?}",
+            kinds
         );
     }
 
@@ -2588,24 +2921,24 @@ result() -> {?SELECTED, ?AFTER_UNDEF}.";
     fn test_include_macro_with_ifdef() {
         // Include file uses -ifdef to conditionally define a macro.
         let hrl = "-define(DEBUG_MODE, true).\n-ifdef(DEBUG_MODE).\n-define(DEBUG(Format, Args), error_logger:info_msg(\"D:\"++Format, Args)).\n-else.\n-define(DEBUG(F,A),[]).\n-endif.";
-        let main = "-module(test_mod).\n-include(\"test.hrl\").\ntest() -> ?DEBUG(\"test ~p\", [1]).";
+        let main =
+            "-module(test_mod).\n-include(\"test.hrl\").\ntest() -> ?DEBUG(\"test ~p\", [1]).";
 
-        let (tokens, combined) = preprocess_with_include_files(
-            &[("test.hrl", hrl)],
-            "test_mod.erl",
-            main,
-        );
+        let (tokens, combined) =
+            preprocess_with_include_files(&[("test.hrl", hrl)], "test_mod.erl", main);
 
         let atom_texts = assert_spans_valid(&tokens, &combined);
 
         // The DEBUG branch should be active, producing error_logger:info_msg
         assert!(
             atom_texts.contains(&"error_logger".to_string()),
-            "Expected 'error_logger' from ifdef-guarded macro, got atoms: {:?}", atom_texts
+            "Expected 'error_logger' from ifdef-guarded macro, got atoms: {:?}",
+            atom_texts
         );
         assert!(
             atom_texts.contains(&"info_msg".to_string()),
-            "Expected 'info_msg' from ifdef-guarded macro, got atoms: {:?}", atom_texts
+            "Expected 'info_msg' from ifdef-guarded macro, got atoms: {:?}",
+            atom_texts
         );
     }
 
@@ -2614,13 +2947,11 @@ result() -> {?SELECTED, ?AFTER_UNDEF}.";
         // Multiple expansions of the same include-defined macro in one file.
         // All expansions should produce valid spans.
         let hrl = "-define(LOG(Msg), io:format(Msg)).";
-        let main = "-module(test_mod).\n-include(\"test.hrl\").\ntest() -> ?LOG(\"a\"), ?LOG(\"b\").";
+        let main =
+            "-module(test_mod).\n-include(\"test.hrl\").\ntest() -> ?LOG(\"a\"), ?LOG(\"b\").";
 
-        let (tokens, combined) = preprocess_with_include_files(
-            &[("test.hrl", hrl)],
-            "test_mod.erl",
-            main,
-        );
+        let (tokens, combined) =
+            preprocess_with_include_files(&[("test.hrl", hrl)], "test_mod.erl", main);
 
         let atom_texts = assert_spans_valid(&tokens, &combined);
 
@@ -2629,11 +2960,15 @@ result() -> {?SELECTED, ?AFTER_UNDEF}.";
         let format_count = atom_texts.iter().filter(|s| *s == "format").count();
         assert!(
             io_count >= 2,
-            "Expected 'io' at least 2 times, got {} in {:?}", io_count, atom_texts
+            "Expected 'io' at least 2 times, got {} in {:?}",
+            io_count,
+            atom_texts
         );
         assert!(
             format_count >= 2,
-            "Expected 'format' at least 2 times, got {} in {:?}", format_count, atom_texts
+            "Expected 'format' at least 2 times, got {} in {:?}",
+            format_count,
+            atom_texts
         );
     }
 
@@ -2644,26 +2979,26 @@ result() -> {?SELECTED, ?AFTER_UNDEF}.";
         let hrl = "-define(REMOTE_FUN, lists:reverse).";
         let main = "-module(test_mod).\n-include(\"test.hrl\").\n-define(LOCAL, 42).\ntest() -> {?REMOTE_FUN, ?LOCAL}.";
 
-        let (tokens, combined) = preprocess_with_include_files(
-            &[("test.hrl", hrl)],
-            "test_mod.erl",
-            main,
-        );
+        let (tokens, combined) =
+            preprocess_with_include_files(&[("test.hrl", hrl)], "test_mod.erl", main);
 
         let atom_texts = assert_spans_valid(&tokens, &combined);
         let kinds = token_kinds(&tokens);
 
         assert!(
             atom_texts.contains(&"lists".to_string()),
-            "Expected 'lists' from include macro, got atoms: {:?}", atom_texts
+            "Expected 'lists' from include macro, got atoms: {:?}",
+            atom_texts
         );
         assert!(
             atom_texts.contains(&"reverse".to_string()),
-            "Expected 'reverse' from include macro, got atoms: {:?}", atom_texts
+            "Expected 'reverse' from include macro, got atoms: {:?}",
+            atom_texts
         );
         assert!(
             kinds.contains(&Token::Integer(42)),
-            "Expected 42 from local macro, got: {:?}", kinds
+            "Expected 42 from local macro, got: {:?}",
+            kinds
         );
     }
 
@@ -2704,7 +3039,11 @@ result() -> {?SELECTED, ?AFTER_UNDEF}.";
         let (_, locs) = preprocess_with_locations(src);
         assert_eq!(locs.len(), 1);
         assert_eq!(locs[0].name, "NOW");
-        assert_eq!(locs[0].arity, Some(0), "zero-arg function macro should have arity Some(0)");
+        assert_eq!(
+            locs[0].arity,
+            Some(0),
+            "zero-arg function macro should have arity Some(0)"
+        );
     }
 
     // ── Used macro tracking tests ─────────────────────────────────
@@ -2742,7 +3081,8 @@ result() -> {?SELECTED, ?AFTER_UNDEF}.";
 
     #[test]
     fn used_macros_ifndef_counts_as_reference() {
-        let src = "-define(PROD).\n-ifndef(PROD).\nstart() -> debug.\n-else.\nstart() -> prod.\n-endif.";
+        let src =
+            "-define(PROD).\n-ifndef(PROD).\nstart() -> debug.\n-else.\nstart() -> prod.\n-endif.";
         let used = preprocess_used_macros(src);
         assert!(used.contains("PROD"), "-ifndef should count as a reference");
     }
@@ -2751,6 +3091,9 @@ result() -> {?SELECTED, ?AFTER_UNDEF}.";
     fn used_macros_function_macro_tracked() {
         let src = "-define(ADD(X, Y), X + Y).\nstart() -> ?ADD(1, 2).";
         let used = preprocess_used_macros(src);
-        assert!(used.contains("ADD"), "function-like macro should be tracked");
+        assert!(
+            used.contains("ADD"),
+            "function-like macro should be tracked"
+        );
     }
 }

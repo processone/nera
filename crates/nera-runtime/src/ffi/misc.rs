@@ -2,13 +2,13 @@
 
 #![allow(unused_unsafe)]
 
-use std::sync::atomic::Ordering;
+use super::compare::exact_equal;
+use super::helpers::*;
 use crate::atom_table::global_atom_table;
 use crate::entry::global_function_table;
 use crate::process::ProcessContext;
 use crate::term::*;
-use super::helpers::*;
-use super::compare::exact_equal;
+use std::sync::atomic::Ordering;
 
 /// erlang:self/0 - get current process PID.
 #[no_mangle]
@@ -85,7 +85,7 @@ pub unsafe extern "C" fn nera_rt_register_function(
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_intern_atoms_batch(
     strings_base: *const u8,
-    offsets: *const u32,  // pairs: [offset0, len0, offset1, len1, ...]
+    offsets: *const u32, // pairs: [offset0, len0, offset1, len1, ...]
     out: *mut u64,
     count: u32,
 ) {
@@ -121,12 +121,19 @@ pub unsafe extern "C" fn nera_rt_register_functions_batch(
     let ft = global_function_table();
     let mut table = ft.table.write(); // single write lock for all registrations
     for i in 0..count as usize {
-        let mod_id = ErlTerm(unsafe { *mod_terms.add(i) }).as_atom_id().unwrap_or(0);
-        let fun_id = ErlTerm(unsafe { *fun_terms.add(i) }).as_atom_id().unwrap_or(0);
+        let mod_id = ErlTerm(unsafe { *mod_terms.add(i) })
+            .as_atom_id()
+            .unwrap_or(0);
+        let fun_id = ErlTerm(unsafe { *fun_terms.add(i) })
+            .as_atom_id()
+            .unwrap_or(0);
         let arity = unsafe { *arities.add(i) };
         let func = unsafe { *func_ptrs.add(i) };
         let exported = unsafe { *exports.add(i) } != 0;
-        table.insert((mod_id, fun_id, arity), crate::entry::RegisteredFunction { func, exported });
+        table.insert(
+            (mod_id, fun_id, arity),
+            crate::entry::RegisteredFunction { func, exported },
+        );
     }
 }
 
@@ -192,11 +199,11 @@ pub unsafe extern "C" fn nera_rt_monotonic_time_1(ctx: *mut ProcessContext, unit
         let atom_table = global_atom_table();
         if let Some(name) = atom_table.resolve(atom_id) {
             let value = match name.as_str() {
-                "nanosecond"  => nanos,
+                "nanosecond" => nanos,
                 "microsecond" => nanos / 1_000,
                 "millisecond" => nanos / 1_000_000,
-                "second"      => nanos / 1_000_000_000,
-                "native"      => nanos,
+                "second" => nanos / 1_000_000_000,
+                "native" => nanos,
                 _ => return raise_badarg(ctx),
             };
             return integer_term(ctx, value);
@@ -211,22 +218,40 @@ pub unsafe extern "C" fn nera_rt_os_getenv(ctx: *mut ProcessContext, name: u64) 
     let mut pending = vec![(ErlTerm(name), true)];
     let mut key = String::new();
     while let Some((term, list_required)) = pending.pop() {
-        if term.is_nil() { continue; }
+        if term.is_nil() {
+            continue;
+        }
         if term.is_cons() {
             let cell = &*term.as_cons_ptr().unwrap();
             pending.push((cell.tail, true));
             pending.push((cell.head, false));
             continue;
         }
-        if list_required { return raise_badarg(ctx); }
-        let Some(character) = term.as_small_int()
-            .and_then(|n| u32::try_from(n).ok()).and_then(char::from_u32) else { return raise_badarg(ctx); };
-        if character == '\0' || character == '=' { return raise_badarg(ctx); }
+        if list_required {
+            return raise_badarg(ctx);
+        }
+        let Some(character) = term
+            .as_small_int()
+            .and_then(|n| u32::try_from(n).ok())
+            .and_then(char::from_u32)
+        else {
+            return raise_badarg(ctx);
+        };
+        if character == '\0' || character == '=' {
+            return raise_badarg(ctx);
+        }
         key.push(character);
     }
-    let Some(value) = std::env::var_os(key) else { return ErlTerm::atom(crate::atom_table::ATOM_FALSE).0; };
-    let Some(value) = value.to_str() else { return raise_badarg(ctx); };
-    let characters: Vec<_> = value.chars().map(|ch| ErlTerm::small_int(ch as i64)).collect();
+    let Some(value) = std::env::var_os(key) else {
+        return ErlTerm::atom(crate::atom_table::ATOM_FALSE).0;
+    };
+    let Some(value) = value.to_str() else {
+        return raise_badarg(ctx);
+    };
+    let characters: Vec<_> = value
+        .chars()
+        .map(|ch| ErlTerm::small_int(ch as i64))
+        .collect();
     with_ctx_heap(ctx, |heap| heap.alloc_list_from_slice(&characters).0)
 }
 
@@ -234,11 +259,16 @@ pub unsafe extern "C" fn nera_rt_os_getenv(ctx: *mut ProcessContext, name: u64) 
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_unique_integer(ctx: *mut ProcessContext) -> u64 {
     static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
-    match NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |value| value.checked_add(1)) {
+    match NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+        value.checked_add(1)
+    }) {
         // try_update returns the counter before the increment; the first value
         // handed out is 1 so that [positive] holds without a second counter.
         Ok(previous) => integer_term(ctx, previous + 1),
-        Err(_) => raise_error(ctx, ErlTerm::atom(global_atom_table().intern("system_limit")).0),
+        Err(_) => raise_error(
+            ctx,
+            ErlTerm::atom(global_atom_table().intern("system_limit")).0,
+        ),
     }
 }
 
@@ -268,10 +298,15 @@ pub unsafe extern "C" fn nera_rt_put(ctx: *mut ProcessContext, key: u64, value: 
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_get_all(ctx: *mut ProcessContext) -> u64 {
     let dict_ptr = (*ctx).dict_ptr;
-    if dict_ptr.is_null() { return ErlTerm::nil().0; }
+    if dict_ptr.is_null() {
+        return ErlTerm::nil().0;
+    }
     let entries = (&*dict_ptr).clone();
     with_ctx_heap(ctx, |heap| {
-        let pairs: Vec<_> = entries.iter().map(|(key, value)| heap.alloc_tuple(&[*key, *value])).collect();
+        let pairs: Vec<_> = entries
+            .iter()
+            .map(|(key, value)| heap.alloc_tuple(&[*key, *value]))
+            .collect();
         heap.alloc_list_from_slice(&pairs).0
     })
 }
@@ -335,7 +370,8 @@ pub unsafe extern "C" fn nera_rt_get_keys_1(ctx: *mut ProcessContext, value: u64
         return ErlTerm::nil().0;
     }
     let value = ErlTerm(value);
-    let keys: Vec<ErlTerm> = unsafe { &*dict_ptr }.iter()
+    let keys: Vec<ErlTerm> = unsafe { &*dict_ptr }
+        .iter()
         .filter(|(_, stored)| unsafe { exact_equal(*stored, value) })
         .map(|(key, _)| *key)
         .collect();
@@ -378,9 +414,15 @@ pub unsafe extern "C" fn nera_rt_memory_stats(ctx: *mut ProcessContext) -> u64 {
 
         with_ctx_heap(ctx, |heap| {
             let pairs = [
-                (ErlTerm::atom(a_allocated), ErlTerm::small_int(allocated as i64)),
+                (
+                    ErlTerm::atom(a_allocated),
+                    ErlTerm::small_int(allocated as i64),
+                ),
                 (ErlTerm::atom(a_active), ErlTerm::small_int(active as i64)),
-                (ErlTerm::atom(a_resident), ErlTerm::small_int(resident as i64)),
+                (
+                    ErlTerm::atom(a_resident),
+                    ErlTerm::small_int(resident as i64),
+                ),
                 (ErlTerm::atom(a_mapped), ErlTerm::small_int(mapped as i64)),
             ];
             let mut tuples = Vec::new();
@@ -432,18 +474,25 @@ pub unsafe extern "C" fn nera_rt_nera_compile_date(ctx: *mut ProcessContext) -> 
     with_ctx_heap(ctx, |heap| heap.alloc_binary_auto(bytes).0)
 }
 
-
 /// Wall-clock elapsed time and time since the preceding statistics call, in ms.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_statistics(ctx: *mut ProcessContext, item: u64) -> u64 {
-    let key = ErlTerm(item).as_atom_id().and_then(|id| global_atom_table().resolve(id));
-    if key.as_deref() != Some("wall_clock") { return raise_badarg(ctx); }
+    let key = ErlTerm(item)
+        .as_atom_id()
+        .and_then(|id| global_atom_table().resolve(id));
+    if key.as_deref() != Some("wall_clock") {
+        return raise_badarg(ctx);
+    }
     static LAST_CALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let total = crate::entry::runtime_start_instant().elapsed().as_millis() as u64;
     let previous = LAST_CALL.fetch_max(total, Ordering::AcqRel);
-    with_ctx_heap(ctx, |heap| heap.alloc_tuple(&[
-        ErlTerm::small_int(total as i64), ErlTerm::small_int(total.saturating_sub(previous) as i64)
-    ]).0)
+    with_ctx_heap(ctx, |heap| {
+        heap.alloc_tuple(&[
+            ErlTerm::small_int(total as i64),
+            ErlTerm::small_int(total.saturating_sub(previous) as i64),
+        ])
+        .0
+    })
 }
 
 #[cfg(test)]
@@ -467,7 +516,10 @@ mod dictionary_tests {
         let mut ctx = ProcessContext::new(ProcessId::new(1));
         // SAFETY: ctx is valid; the first counter values are immediate integers.
         unsafe {
-            assert_ne!(nera_rt_unique_integer(&mut ctx), nera_rt_unique_integer(&mut ctx));
+            assert_ne!(
+                nera_rt_unique_integer(&mut ctx),
+                nera_rt_unique_integer(&mut ctx)
+            );
         }
     }
 

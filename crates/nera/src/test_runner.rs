@@ -39,7 +39,12 @@ pub fn parse_shard(text: &str) -> Result<(usize, usize), String> {
 /// round-robin so that each lands in exactly one part and neighbouring (often
 /// similarly slow) tests spread across parts.
 fn select_shard<T>(items: Vec<T>, (k, n): (usize, usize)) -> Vec<T> {
-    items.into_iter().enumerate().filter(|(i, _)| i % n == k - 1).map(|(_, t)| t).collect()
+    items
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| i % n == k - 1)
+        .map(|(_, t)| t)
+        .collect()
 }
 
 /// Run the test suite. Returns `Ok(())` on success, `Err("")` if any test failed.
@@ -52,8 +57,8 @@ pub fn run_tests(opts: &TestOpts) -> Result<(), Box<dyn std::error::Error>> {
     }
     let c = Colors::detect();
     let test_dir = find_test_dir()?;
-    let nera_bin = std::env::current_exe()
-        .map_err(|e| format!("cannot determine nera binary path: {}", e))?;
+    let nera_bin =
+        std::env::current_exe().map_err(|e| format!("cannot determine nera binary path: {}", e))?;
 
     // Resolve project include paths so that -include() in test modules works.
     let include_paths = resolve_test_include_paths(&test_dir);
@@ -120,7 +125,12 @@ pub fn run_tests(opts: &TestOpts) -> Result<(), Box<dyn std::error::Error>> {
                 let test = { work.lock().unwrap().next() };
                 let Some(test) = test else { break };
                 let result = run_single_test(
-                    &test, &nera_bin, &include_paths, no_stdlib, no_warnings, timeout,
+                    &test,
+                    &nera_bin,
+                    &include_paths,
+                    no_stdlib,
+                    no_warnings,
+                    timeout,
                 );
                 if tx.send(result).is_err() {
                     break;
@@ -147,8 +157,13 @@ pub fn run_tests(opts: &TestOpts) -> Result<(), Box<dyn std::error::Error>> {
                 passed += 1;
                 println!(
                     "  {}PASS{}  {:<40} {}{:>6}  {}{}",
-                    c.green, c.reset, result.name,
-                    c.dim, format_duration(result.duration), counter, c.reset,
+                    c.green,
+                    c.reset,
+                    result.name,
+                    c.dim,
+                    format_duration(result.duration),
+                    counter,
+                    c.reset,
                 );
             }
             TestOutcome::Fail { reason, detail } => {
@@ -159,8 +174,13 @@ pub fn run_tests(opts: &TestOpts) -> Result<(), Box<dyn std::error::Error>> {
                 failures.push((result.name.clone(), reason.clone(), detail.clone()));
                 println!(
                     "  {}FAIL{}  {:<40} {}{:>6}  {}{}",
-                    c.red, c.reset, result.name,
-                    c.dim, format_duration(result.duration), counter, c.reset,
+                    c.red,
+                    c.reset,
+                    result.name,
+                    c.dim,
+                    format_duration(result.duration),
+                    counter,
+                    c.reset,
                 );
             }
             TestOutcome::Skip { reason } => {
@@ -367,11 +387,7 @@ fn discover_tests(test_dir: &Path) -> Result<Vec<TestDescriptor>, Box<dyn std::e
         if path.extension().and_then(|e| e.to_str()) != Some("erl") {
             continue;
         }
-        let name = path
-            .file_stem()
-            .unwrap()
-            .to_string_lossy()
-            .to_string();
+        let name = path.file_stem().unwrap().to_string_lossy().to_string();
         // Skip helper modules (prefixed with _)
         if name.starts_with('_') {
             continue;
@@ -424,8 +440,10 @@ fn discover_tests(test_dir: &Path) -> Result<Vec<TestDescriptor>, Box<dyn std::e
                 let Some((count, text)) = parsed else {
                     return Err(format!(
                         "{}:{}: EXPECT_STDERR_COUNT needs a count and text",
-                        path.display(), i + 1
-                    ).into());
+                        path.display(),
+                        i + 1
+                    )
+                    .into());
                 };
                 expected_stderr.push(StderrExpectation {
                     text: text.to_owned(),
@@ -522,22 +540,23 @@ fn run_single_test(
     // and output capture. Its guard also cleans up every early error return.
     let test_tmp = match crate::test_storage::new() {
         Ok(directory) => directory,
-        Err(error) => return TestResult {
-            name: test.name.clone(),
-            outcome: TestOutcome::Fail {
-                reason: "cannot create private test directory".to_string(),
-                detail: Some(error.to_string()),
-            },
-            duration: start.elapsed(),
-        },
+        Err(error) => {
+            return TestResult {
+                name: test.name.clone(),
+                outcome: TestOutcome::Fail {
+                    reason: "cannot create private test directory".to_string(),
+                    detail: Some(error.to_string()),
+                },
+                duration: start.elapsed(),
+            }
+        }
     };
 
     let binary = test_tmp.path().join(&test.name);
     let entry = format!("{}:test", test.name);
 
     // Make source paths absolute (CWD will be the per-test tmp dir)
-    let abs_test_path = std::fs::canonicalize(&test.path)
-        .unwrap_or_else(|_| test.path.clone());
+    let abs_test_path = std::fs::canonicalize(&test.path).unwrap_or_else(|_| test.path.clone());
     let abs_extra: Vec<PathBuf> = test
         .extra_modules
         .iter()
@@ -845,7 +864,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let compiler = tmp.path().join("compiler");
         // Exercise the real compile/execute/kill/report path with a tiny fixture.
-        fs::write(&compiler, r#"#!/bin/sh
+        fs::write(
+            &compiler,
+            r#"#!/bin/sh
 printf '%s' "$PWD" > "$0.cwd"
 while [ "$1" != "-o" ]; do shift; done
 shift
@@ -856,7 +877,9 @@ echo 'reactor diagnostic: pending read' >&2
 exec sleep 30
 PROGRAM
 chmod +x "$1"
-"#).unwrap();
+"#,
+        )
+        .unwrap();
         fs::set_permissions(&compiler, fs::Permissions::from_mode(0o755)).unwrap();
         let source = tmp.path().join("timeout_probe.erl");
         fs::write(&source, "").unwrap();
@@ -872,13 +895,19 @@ chmod +x "$1"
         };
         let result = run_single_test(&test, &compiler, &[], false, false, 1);
         let directory = fs::read_to_string(compiler.with_extension("cwd")).unwrap();
-        assert!(!Path::new(&directory).exists(), "leaked timed-out executable");
+        assert!(
+            !Path::new(&directory).exists(),
+            "leaked timed-out executable"
+        );
         match result.outcome {
             TestOutcome::Fail { reason, detail } => {
                 assert_eq!(reason, "timeout after 1s");
                 let detail = detail.expect("timeout must retain diagnostics");
                 assert!(detail.contains("TCP phase: waiting for close"), "{detail}");
-                assert!(detail.contains("reactor diagnostic: pending read"), "{detail}");
+                assert!(
+                    detail.contains("reactor diagnostic: pending read"),
+                    "{detail}"
+                );
             }
             _ => panic!("fixture must time out"),
         }
@@ -895,13 +924,28 @@ chmod +x "$1"
         for (compile, program, expected_error, expected_output, passes) in [
             ("exit 0", "echo complete", None, Some("complete"), true),
             ("echo deliberate >&2; exit 1", "", None, None, false),
-            ("echo deliberate >&2; exit 1", "", Some("deliberate"), None, true),
-            ("echo deliberate >&2; exit 1", "", Some("different"), None, false),
+            (
+                "echo deliberate >&2; exit 1",
+                "",
+                Some("deliberate"),
+                None,
+                true,
+            ),
+            (
+                "echo deliberate >&2; exit 1",
+                "",
+                Some("different"),
+                None,
+                false,
+            ),
             ("exit 0", "echo complete", Some("deliberate"), None, false),
             ("exit 0", "exit 1", None, None, false),
             ("exit 0", "echo wrong", None, Some("complete"), false),
         ] {
-            fs::write(&compiler, format!(r#"#!/bin/sh
+            fs::write(
+                &compiler,
+                format!(
+                    r#"#!/bin/sh
 printf '%s' "$PWD" > "$0.cwd"
 while [ "$1" != "-o" ]; do shift; done
 shift
@@ -911,7 +955,10 @@ cat > "$1" <<'PROGRAM'
 PROGRAM
 chmod +x "$1"
 {compile}
-"#)).unwrap();
+"#
+                ),
+            )
+            .unwrap();
             fs::set_permissions(&compiler, fs::Permissions::from_mode(0o700)).unwrap();
             let test = TestDescriptor {
                 name: "probe".into(),
@@ -926,7 +973,10 @@ chmod +x "$1"
             let result = run_single_test(&test, &compiler, &[], false, false, 1);
             assert_eq!(matches!(result.outcome, TestOutcome::Pass), passes);
             let directory = fs::read_to_string(compiler.with_extension("cwd")).unwrap();
-            assert!(!Path::new(&directory).exists(), "leaked {compile}: {program}");
+            assert!(
+                !Path::new(&directory).exists(),
+                "leaked {compile}: {program}"
+            );
         }
     }
 
@@ -950,12 +1000,21 @@ chmod +x "$1"
         setup_project(&root, None, &["src", "include", "tests"]);
 
         let paths = resolve_test_include_paths(&root.join("tests"));
-        assert!(paths.contains(&root.join("include")),
-            "should discover include/ by convention, got: {:?}", paths);
-        assert!(paths.contains(&root.join("src")),
-            "should discover src/, got: {:?}", paths);
-        assert!(paths.contains(&root.join("tests")),
-            "should include tests/ itself, got: {:?}", paths);
+        assert!(
+            paths.contains(&root.join("include")),
+            "should discover include/ by convention, got: {:?}",
+            paths
+        );
+        assert!(
+            paths.contains(&root.join("src")),
+            "should discover src/, got: {:?}",
+            paths
+        );
+        assert!(
+            paths.contains(&root.join("tests")),
+            "should include tests/ itself, got: {:?}",
+            paths
+        );
     }
 
     #[test]
@@ -965,8 +1024,11 @@ chmod +x "$1"
         setup_project(&root, None, &["src", "tests"]);
 
         let paths = resolve_test_include_paths(&root.join("tests"));
-        assert!(!paths.iter().any(|p| p.ends_with("include")),
-            "should not invent include/ when it doesn't exist, got: {:?}", paths);
+        assert!(
+            !paths.iter().any(|p| p.ends_with("include")),
+            "should not invent include/ when it doesn't exist, got: {:?}",
+            paths
+        );
         assert!(paths.contains(&root.join("src")));
         assert!(paths.contains(&root.join("tests")));
     }
@@ -981,17 +1043,30 @@ name = "myapp"
 src = ["src"]
 include = ["headers", "proto/include"]
 "#;
-        setup_project(&root, Some(toml), &["src", "include", "headers", "proto/include", "tests"]);
+        setup_project(
+            &root,
+            Some(toml),
+            &["src", "include", "headers", "proto/include", "tests"],
+        );
 
         let paths = resolve_test_include_paths(&root.join("tests"));
         // nera.toml-specified dirs should be present
-        assert!(paths.contains(&root.join("headers")),
-            "should use nera.toml include dirs, got: {:?}", paths);
-        assert!(paths.contains(&root.join("proto/include")),
-            "should use nera.toml include dirs, got: {:?}", paths);
+        assert!(
+            paths.contains(&root.join("headers")),
+            "should use nera.toml include dirs, got: {:?}",
+            paths
+        );
+        assert!(
+            paths.contains(&root.join("proto/include")),
+            "should use nera.toml include dirs, got: {:?}",
+            paths
+        );
         // Convention include/ should NOT be present when toml specifies includes
-        assert!(!paths.contains(&root.join("include")),
-            "should not fall back to convention include/ when toml specifies include, got: {:?}", paths);
+        assert!(
+            !paths.contains(&root.join("include")),
+            "should not fall back to convention include/ when toml specifies include, got: {:?}",
+            paths
+        );
         // src/ and tests/ should always be present
         assert!(paths.contains(&root.join("src")));
         assert!(paths.contains(&root.join("tests")));
@@ -1010,8 +1085,11 @@ src = ["src"]
 
         let paths = resolve_test_include_paths(&root.join("tests"));
         // No include field in toml → falls back to convention include/
-        assert!(paths.contains(&root.join("include")),
-            "should fall back to convention include/ when toml has no include field, got: {:?}", paths);
+        assert!(
+            paths.contains(&root.join("include")),
+            "should fall back to convention include/ when toml has no include field, got: {:?}",
+            paths
+        );
         assert!(paths.contains(&root.join("src")));
         assert!(paths.contains(&root.join("tests")));
     }
@@ -1030,10 +1108,16 @@ include = ["exists", "ghost"]
         setup_project(&root, Some(toml), &["src", "exists", "tests"]);
 
         let paths = resolve_test_include_paths(&root.join("tests"));
-        assert!(paths.contains(&root.join("exists")),
-            "should include directories that exist, got: {:?}", paths);
-        assert!(!paths.iter().any(|p| p.ends_with("ghost")),
-            "should skip directories that don't exist, got: {:?}", paths);
+        assert!(
+            paths.contains(&root.join("exists")),
+            "should include directories that exist, got: {:?}",
+            paths
+        );
+        assert!(
+            !paths.iter().any(|p| p.ends_with("ghost")),
+            "should skip directories that don't exist, got: {:?}",
+            paths
+        );
     }
 
     // ── glob_match tests ────────────────────────────────────────

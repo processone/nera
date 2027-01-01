@@ -12,39 +12,32 @@ mod instructions;
 mod liveness;
 mod resume;
 mod signatures;
+#[cfg(test)]
+mod slot_tests;
 mod terminators;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod slot_tests;
 
 use std::collections::{HashMap, HashSet};
 
-use cranelift_codegen::ir::{
-    types, AbiParam, Function, InstBuilder, MemFlags, Signature, Value,
-};
 use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::{types, AbiParam, Function, InstBuilder, MemFlags, Signature, Value};
 use cranelift_codegen::isa::CallConv;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataId, FuncId, Linkage, Module};
 use cranelift_object::ObjectModule;
 
-use nera_ir::ir::{
-    BlockId, CallTarget, IrFunction, IrModule, Instruction, VarId,
-};
 use crate::term_layout::*;
+use nera_ir::ir::{BlockId, CallTarget, Instruction, IrFunction, IrModule, VarId};
 
-pub use signatures::build_erlang_signature;
-use signatures::{
-    declare_runtime_func, declare_runtime_func_void,
-    declare_tuple_element,
-};
 use liveness::{
     block_local_variables, collect_instruction_defs, collect_terminator_uses,
     compute_suspend_points, SuspendPoint,
 };
 #[cfg(test)]
 use liveness::{collect_instruction_uses, terminator_successors};
+pub use signatures::build_erlang_signature;
+use signatures::{declare_runtime_func, declare_runtime_func_void, declare_tuple_element};
 
 /// Error during function translation.
 #[derive(Debug)]
@@ -74,10 +67,7 @@ pub struct ModuleContext {
 
 impl ModuleContext {
     /// Build context for an IR module, declaring all functions upfront.
-    pub fn new(
-        module: &mut ObjectModule,
-        ir_module: &IrModule,
-    ) -> Result<Self, TranslateError> {
+    pub fn new(module: &mut ObjectModule, ir_module: &IrModule) -> Result<Self, TranslateError> {
         let mut func_ids = HashMap::new();
         let mut module_funcs = HashMap::new();
 
@@ -95,7 +85,11 @@ impl ModuleContext {
             func_ids,
             module_funcs,
             module_name_id: ir_module.name.0,
-            exports: ir_module.exports.iter().map(|export| (export.name.0, export.arity)).collect(),
+            exports: ir_module
+                .exports
+                .iter()
+                .map(|export| (export.name.0, export.arity))
+                .collect(),
             cross_module_funcs: HashMap::new(),
             func_index_map: HashMap::new(),
         })
@@ -193,32 +187,30 @@ impl FuncTranslator {
 
     /// Store reds_var to ctx.reductions (sync register → memory).
     /// Called before calls to other Erlang functions, returns, and yields.
-    pub(super) fn sync_reds_to_ctx(
-        &self,
-        builder: &mut FunctionBuilder,
-        ctx_var: Variable,
-    ) {
+    pub(super) fn sync_reds_to_ctx(&self, builder: &mut FunctionBuilder, ctx_var: Variable) {
         if let Some(rv) = self.reds_var {
             let reds = builder.use_var(rv);
             let ctx_val = builder.use_var(ctx_var);
-            builder.ins().store(MemFlags::trusted(), reds, ctx_val, CTX_OFFSET_REDUCTIONS);
+            builder
+                .ins()
+                .store(MemFlags::trusted(), reds, ctx_val, CTX_OFFSET_REDUCTIONS);
         }
     }
 
     /// Load ctx.reductions into reds_var (sync memory → register).
     /// Called after calls return and at function/resume entry.
-    pub(super) fn reload_reds_from_ctx(
-        &self,
-        builder: &mut FunctionBuilder,
-        ctx_var: Variable,
-    ) {
+    pub(super) fn reload_reds_from_ctx(&self, builder: &mut FunctionBuilder, ctx_var: Variable) {
         if let Some(rv) = self.reds_var {
             let ctx_val = builder.use_var(ctx_var);
-            let reds = builder.ins().load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFFSET_REDUCTIONS);
+            let reds = builder.ins().load(
+                types::I64,
+                MemFlags::trusted(),
+                ctx_val,
+                CTX_OFFSET_REDUCTIONS,
+            );
             builder.def_var(rv, reds);
         }
     }
-
 
     /// Set the C calling convention for the target platform.
     pub fn set_c_call_conv(&mut self, call_conv: CallConv) {
@@ -267,7 +259,9 @@ impl FuncTranslator {
         self.current_suspend_points = suspend_info.clone();
 
         // Build quick lookup: (block_id, inst_idx) -> suspend point index
-        self.current_suspend_map = suspend_info.iter().enumerate()
+        self.current_suspend_map = suspend_info
+            .iter()
+            .enumerate()
             .map(|(i, (sp, _))| ((sp.block_id, sp.inst_idx), i))
             .collect();
 
@@ -312,9 +306,11 @@ impl FuncTranslator {
         }
 
         let declare_var = |var_id: VarId,
-                               var_map: &mut HashMap<VarId, Variable>,
-                               builder: &mut FunctionBuilder| {
-            var_map.entry(var_id).or_insert_with(|| builder.declare_var(types::I64));
+                           var_map: &mut HashMap<VarId, Variable>,
+                           builder: &mut FunctionBuilder| {
+            var_map
+                .entry(var_id)
+                .or_insert_with(|| builder.declare_var(types::I64));
         };
 
         self.current_blocks = block_map.clone();
@@ -368,30 +364,30 @@ impl FuncTranslator {
         }
 
         // Push the current function on the process call stack.
-        let func_index = mod_ctx.func_index_map
+        let func_index = mod_ctx
+            .func_index_map
             .get(&(mod_ctx.module_name_id, ir_func.name.0, ir_func.arity))
             .copied()
             .unwrap_or(0);
-        self.emit_stack_push(
-            module,
-            &mut builder,
-            ctx_var,
-            func_index,
-        )?;
+        self.emit_stack_push(module, &mut builder, ctx_var, func_index)?;
 
         // Find ALL blocks containing receive_peek calls, with their instruction
         // indices. Each receive point gets a unique 1-based index so the resume
         // mechanism can dispatch to the correct one.
-        let receive_infos: Vec<(BlockId, usize)> = ir_func.blocks.iter().filter_map(|b| {
-            for (idx, inst) in b.instructions.iter().enumerate() {
-                if let Instruction::Call(_, CallTarget::Bif(name), _) = inst {
-                    if name == "receive_peek" {
-                        return Some((b.id, idx));
+        let receive_infos: Vec<(BlockId, usize)> = ir_func
+            .blocks
+            .iter()
+            .filter_map(|b| {
+                for (idx, inst) in b.instructions.iter().enumerate() {
+                    if let Instruction::Call(_, CallTarget::Bif(name), _) = inst {
+                        if name == "receive_peek" {
+                            return Some((b.id, idx));
+                        }
                     }
                 }
-            }
-            None
-        }).collect();
+                None
+            })
+            .collect();
 
         // Find call-site suspend points (local non-tail calls).
         // These get resume indices AFTER the receive points.
@@ -403,33 +399,51 @@ impl FuncTranslator {
         // try/catch handler will check and handle them via CheckException.
         // Pure local calls are kept in call_site_infos for correct block splitting,
         // but they get a simplified status check (exception-only, no save/resume).
-        let call_site_infos: Vec<(BlockId, usize, VarId, bool)> = ir_func.blocks.iter().flat_map(|b| {
-            b.instructions.iter().enumerate().filter_map(move |(idx, inst)| {
-                if let Instruction::Call(result, target, _) = inst {
-                    match target {
-                        CallTarget::Local(_) | CallTarget::Remote(_, _) | CallTarget::Closure(_) | CallTarget::Apply(_, _) => {
-                            let is_try_protected = ir_func.protected_values.contains(result);
-                            Some((b.id, idx, *result, is_try_protected))
+        let call_site_infos: Vec<(BlockId, usize, VarId, bool)> = ir_func
+            .blocks
+            .iter()
+            .flat_map(|b| {
+                b.instructions
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(idx, inst)| {
+                        if let Instruction::Call(result, target, _) = inst {
+                            match target {
+                                CallTarget::Local(_)
+                                | CallTarget::Remote(_, _)
+                                | CallTarget::Closure(_)
+                                | CallTarget::Apply(_, _) => {
+                                    let is_try_protected =
+                                        ir_func.protected_values.contains(result);
+                                    Some((b.id, idx, *result, is_try_protected))
+                                }
+                                _ => None,
+                            }
+                        } else {
+                            None
                         }
-                        _ => None,
-                    }
-                } else {
-                    None
-                }
+                    })
             })
-        }).collect();
+            .collect();
 
         // Find yield check points (back-edge instrumentation).
         // These get resume indices AFTER receive + call-site points.
-        let yield_check_infos: Vec<(BlockId, usize)> = ir_func.blocks.iter().flat_map(|b| {
-            b.instructions.iter().enumerate().filter_map(move |(idx, inst)| {
-                if matches!(inst, Instruction::YieldCheck) {
-                    Some((b.id, idx))
-                } else {
-                    None
-                }
+        let yield_check_infos: Vec<(BlockId, usize)> = ir_func
+            .blocks
+            .iter()
+            .flat_map(|b| {
+                b.instructions
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(idx, inst)| {
+                        if matches!(inst, Instruction::YieldCheck) {
+                            Some((b.id, idx))
+                        } else {
+                            None
+                        }
+                    })
             })
-        }).collect();
+            .collect();
 
         let num_receive_points = receive_infos.len();
         let num_call_sites = call_site_infos.len();
@@ -464,7 +478,8 @@ impl FuncTranslator {
         self.current_call_result_vars = call_site_infos.iter().map(|(_, _, v, _)| *v).collect();
 
         // Map from call-site index to is_try_protected flag
-        let call_site_try_protected: Vec<bool> = call_site_infos.iter().map(|(_, _, _, tp)| *tp).collect();
+        let call_site_try_protected: Vec<bool> =
+            call_site_infos.iter().map(|(_, _, _, tp)| *tp).collect();
 
         // Lexically protected operations defer exception handling to their try.
         self.last_branch_predicate = None;
@@ -529,12 +544,19 @@ impl FuncTranslator {
             let resume_dispatch = builder.create_block();
             builder.set_cold_block(resume_dispatch);
             let is_resume = builder.ins().icmp(IntCC::NotEqual, resume_flag, zero);
-            builder.ins().brif(is_resume, resume_dispatch, &[], loop_block, &[]);
+            builder
+                .ins()
+                .brif(is_resume, resume_dispatch, &[], loop_block, &[]);
 
             // Cold resume dispatch: clear the flag, then branch to the right resume block.
             builder.switch_to_block(resume_dispatch);
             let ctx_val2 = builder.use_var(ctx_var);
-            builder.ins().store(MemFlags::trusted(), zero, ctx_val2, CTX_OFFSET_RESUME_RECEIVE);
+            builder.ins().store(
+                MemFlags::trusted(),
+                zero,
+                ctx_val2,
+                CTX_OFFSET_RESUME_RECEIVE,
+            );
 
             if total_resume_points == 1 {
                 // Single suspend point: jump directly.
@@ -609,11 +631,15 @@ impl FuncTranslator {
                     if !call_site_try_protected[call_idx] {
                         let ctx = builder.use_var(ctx_var);
                         let status = builder.ins().load(
-                            types::I32, MemFlags::trusted(), ctx, CTX_OFFSET_STATUS,
+                            types::I32,
+                            MemFlags::trusted(),
+                            ctx,
+                            CTX_OFFSET_STATUS,
                         );
-                        let exceptional = builder.ins().icmp_imm(
-                            IntCC::Equal, status, STATUS_EXCEPTION as i64,
-                        );
+                        let exceptional =
+                            builder
+                                .ins()
+                                .icmp_imm(IntCC::Equal, status, STATUS_EXCEPTION as i64);
                         let unwind = builder.create_block();
                         let success = builder.create_block();
                         builder.set_cold_block(unwind);
@@ -673,14 +699,7 @@ impl FuncTranslator {
         self.current_ir_block_id = Some(entry_ir_block.id);
         for (inst_idx, inst) in entry_ir_block.instructions.iter().enumerate() {
             self.current_inst_idx = inst_idx;
-            self.translate_instruction(
-                module,
-                &mut builder,
-                inst,
-                &var_map,
-                ctx_var,
-                mod_ctx,
-            )?;
+            self.translate_instruction(module, &mut builder, inst, &var_map, ctx_var, mod_ctx)?;
             // After a local call, check if we need to emit a status check
             // and branch to a continuation block.
             if let Some(&cs_idx) = call_site_map.get(&(entry_ir_block.id, inst_idx)) {

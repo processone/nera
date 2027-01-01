@@ -5,9 +5,7 @@ use crate::atom_table::{global_atom_table, ATOM_OK};
 use crate::process::ProcessContext;
 use crate::resource::ResourceRef;
 use crate::term::*;
-use crate::zlib_module::{
-    zlib_open, DeflateParams, Flush, InflateStep, ZError, ZStream,
-};
+use crate::zlib_module::{zlib_open, DeflateParams, Flush, InflateStep, ZError, ZStream};
 use zlib_rs::Strategy;
 
 fn atom_name(term: ErlTerm) -> Option<String> {
@@ -130,12 +128,15 @@ unsafe fn deflate_init(
             ErlTerm(window_bits),
             ZError::BadWindowBits,
         )?)?;
-        let mem_level = DeflateParams::check_mem_level(parse_int(
-            ErlTerm(mem_level),
-            ZError::BadMemLevel,
-        )?)?;
+        let mem_level =
+            DeflateParams::check_mem_level(parse_int(ErlTerm(mem_level), ZError::BadMemLevel)?)?;
         let strategy = parse_strategy(ErlTerm(strategy))?;
-        Ok(DeflateParams { level, window_bits, mem_level, strategy })
+        Ok(DeflateParams {
+            level,
+            window_bits,
+            mem_level,
+            strategy,
+        })
     })();
     match params {
         Ok(p) => with_stream(ctx, z, |s| s.deflate_init(p)),
@@ -188,7 +189,11 @@ unsafe fn deflate_with(ctx: *mut ProcessContext, z: u64, data: u64, flush: Flush
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_zlib_deflate_2(ctx: *mut ProcessContext, z: u64, data: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_zlib_deflate_2(
+    ctx: *mut ProcessContext,
+    z: u64,
+    data: u64,
+) -> u64 {
     deflate_with(ctx, z, data, Flush::None)
 }
 
@@ -268,7 +273,11 @@ pub unsafe extern "C" fn nera_rt_zlib_safe_inflate(
                 InflateStep::Continue(c) => ("continue", c),
                 InflateStep::Finished(c) => ("finished", c),
             };
-            let chunks = if chunk.is_empty() { Vec::new() } else { vec![chunk] };
+            let chunks = if chunk.is_empty() {
+                Vec::new()
+            } else {
+                vec![chunk]
+            };
             let list = chunks_term(ctx, &chunks);
             let tag = ErlTerm::atom(global_atom_table().intern(tag));
             with_ctx_heap(ctx, |heap| heap.alloc_tuple(&[tag, list]).0)

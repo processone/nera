@@ -53,7 +53,10 @@ pub(super) fn check_unused_functions(
         {
             continue;
         }
-        let func_name = atom_names.get(&func.name).map(String::as_str).unwrap_or("?");
+        let func_name = atom_names
+            .get(&func.name)
+            .map(String::as_str)
+            .unwrap_or("?");
         warnings.push(
             Diagnostic::warning_at(
                 format!("function '{}/{}' is unused", func_name, func.arity),
@@ -94,11 +97,17 @@ fn collect_calls_in_expr(expr: &ast::Expr, calls: &mut HashSet<(AtomId, u32)>) {
                 collect_calls_in_expr(e, calls);
             }
         }
-        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Cons(h, t, _)
+        | ast::Expr::Remote(h, t, _)
+        | ast::Expr::Send(h, t, _)
+        | ast::Expr::BinOp(_, h, t, _) => {
             collect_calls_in_expr(h, calls);
             collect_calls_in_expr(t, calls);
         }
-        ast::Expr::Match(_, e, _) | ast::Expr::UnaryOp(_, e, _) | ast::Expr::Throw(e, _) | ast::Expr::Catch(e, _) => {
+        ast::Expr::Match(_, e, _)
+        | ast::Expr::UnaryOp(_, e, _)
+        | ast::Expr::Throw(e, _)
+        | ast::Expr::Catch(e, _) => {
             collect_calls_in_expr(e, calls);
         }
         ast::Expr::Case(scrutinee, clauses, _) => {
@@ -227,7 +236,9 @@ fn collect_calls_in_expr(expr: &ast::Expr, calls: &mut HashSet<(AtomId, u32)>) {
         ast::Expr::RecordAccess { base, .. } => {
             collect_calls_in_expr(base, calls);
         }
-        ast::Expr::Maybe { body, else_clauses, .. } => {
+        ast::Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             for item in body {
                 match item {
                     ast::MaybeExpr::Expr(e) => collect_calls_in_expr(e, calls),

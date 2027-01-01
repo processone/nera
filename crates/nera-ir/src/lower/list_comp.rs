@@ -1,11 +1,11 @@
 //! Shared list and binary comprehension lowering.
 
-use std::collections::{HashMap, HashSet};
-use nera_syntax::ast::{self, AtomId, BinOp};
-use crate::ir::*;
-use crate::pattern::{self, MatchClause};
-use crate::passes::insert_backedge_yield_checks;
 use super::{IrBuilder, LowerError};
+use crate::ir::*;
+use crate::passes::insert_backedge_yield_checks;
+use crate::pattern::{self, MatchClause};
+use nera_syntax::ast::{self, AtomId, BinOp};
+use std::collections::{HashMap, HashSet};
 
 /// A generator's pattern, its source and its filters. Sources and filters
 /// are the comprehension's own expressions: branch exports find them by
@@ -56,12 +56,17 @@ impl IrBuilder {
         qualifiers: &[ast::LcQualifier],
         finalize_as_binary: bool,
     ) -> Result<VarId, LowerError> {
-        let leading_filters = qualifiers.iter()
-            .take_while(|q| matches!(q, ast::LcQualifier::Filter(..))).count();
+        let leading_filters = qualifiers
+            .iter()
+            .take_while(|q| matches!(q, ast::LcQualifier::Filter(..)))
+            .count();
         if leading_filters > 0 {
             return self.in_local_scope(|builder| {
                 builder.lower_leading_comprehension_filters(
-                    body_expr, qualifiers, leading_filters, finalize_as_binary,
+                    body_expr,
+                    qualifiers,
+                    leading_filters,
+                    finalize_as_binary,
                 )
             });
         }
@@ -108,7 +113,17 @@ impl IrBuilder {
                 self.next_block = 0;
                 self.scopes = vec![HashMap::new()];
             }
-            self.build_lc_helper(k, n, &groups, &helpers, &captured_vars, body_expr, finalize_as_binary, &kinds, &mut filter_bindings)?;
+            self.build_lc_helper(
+                k,
+                n,
+                &groups,
+                &helpers,
+                &captured_vars,
+                body_expr,
+                finalize_as_binary,
+                &kinds,
+                &mut filter_bindings,
+            )?;
         }
 
         self.restore_state(saved);
@@ -155,7 +170,11 @@ impl IrBuilder {
         }
 
         let value = if leading_filters < qualifiers.len() {
-            self.lower_comprehension(body_expr, &qualifiers[leading_filters..], finalize_as_binary)?
+            self.lower_comprehension(
+                body_expr,
+                &qualifiers[leading_filters..],
+                finalize_as_binary,
+            )?
         } else {
             let element = self.lower_comprehension_body(body_expr, finalize_as_binary)?;
             if finalize_as_binary {
@@ -176,7 +195,9 @@ impl IrBuilder {
         let empty = if finalize_as_binary {
             let bits = self.fresh_var();
             self.emit(Instruction::Call(
-                bits, CallTarget::Bif("list_to_bitstring".to_string()), vec![empty],
+                bits,
+                CallTarget::Bif("list_to_bitstring".to_string()),
+                vec![empty],
             ));
             bits
         } else {
@@ -197,9 +218,17 @@ impl IrBuilder {
     /// return a boolean; another value raises `error({bad_filter, Value})`,
     /// as on BEAM.
     fn lower_comprehension_filter(
-        &mut self, filter: &ast::Expr, next: BlockId, skip: BlockId,
+        &mut self,
+        filter: &ast::Expr,
+        next: BlockId,
+        skip: BlockId,
     ) -> Result<(), LowerError> {
-        if crate::warnings::is_guard_expr(filter, &self.atom_names, &self.resolution, &self.record_defs) {
+        if crate::warnings::is_guard_expr(
+            filter,
+            &self.atom_names,
+            &self.resolution,
+            &self.record_defs,
+        ) {
             let condition = self.lower_guard_expr(filter);
             self.set_terminator(Terminator::Branch(condition, next, skip));
             self.close_current_block();
@@ -221,7 +250,12 @@ impl IrBuilder {
         self.start_block(not_true_block);
         let false_atom = self.emit_const(Literal::Atom(self.false_atom_id));
         let is_false = self.fresh_var();
-        self.emit(Instruction::BinOp(is_false, BinOp::ExactEq, value, false_atom));
+        self.emit(Instruction::BinOp(
+            is_false,
+            BinOp::ExactEq,
+            value,
+            false_atom,
+        ));
         let bad_block = self.fresh_block_with_id();
         self.set_terminator(Terminator::Branch(is_false, skip, bad_block));
         self.close_current_block();
@@ -232,7 +266,11 @@ impl IrBuilder {
         let reason = self.fresh_var();
         self.emit(Instruction::MakeTuple(reason, vec![tag, value]));
         let raised = self.fresh_var();
-        self.emit(Instruction::RaiseException(raised, ExceptionClass::Error, reason));
+        self.emit(Instruction::RaiseException(
+            raised,
+            ExceptionClass::Error,
+            reason,
+        ));
         self.set_raise_terminator(raised);
         self.close_current_block();
         Ok(())
@@ -308,19 +346,27 @@ impl IrBuilder {
         let mut reads = HashSet::new();
         self.collect_expr_refs(body, &mut reads);
         referenced.extend(reads.difference(&bound).copied());
-        let mut names: Vec<_> = referenced.into_iter()
-            .filter(|name| self.lookup_var(*name).is_some()).collect();
+        let mut names: Vec<_> = referenced
+            .into_iter()
+            .filter(|name| self.lookup_var(*name).is_some())
+            .collect();
         names.sort_by_key(|name| name.0);
-        names.into_iter().map(|name| {
-            let var = self.lookup_var(name).expect("capture exists");
-            (name, self.materialize_bound_variable(name, var))
-        }).collect()
+        names
+            .into_iter()
+            .map(|name| {
+                let var = self.lookup_var(name).expect("capture exists");
+                (name, self.materialize_bound_variable(name, var))
+            })
+            .collect()
     }
 
     /// Generator value bindings are fresh; keys and sizes still read the
     /// inputs before this generator. Repeated value names remain comparisons.
     fn bind_generator_pattern(
-        &mut self, pattern: &ast::Pattern, element: VarId, binary_bind_only: bool,
+        &mut self,
+        pattern: &ast::Pattern,
+        element: VarId,
+        binary_bind_only: bool,
     ) {
         self.with_pattern_inputs(self.collect_all_bindings(), |builder| {
             builder.pre_bind_pattern_vars(pattern, element, binary_bind_only);
@@ -332,7 +378,9 @@ impl IrBuilder {
     /// bitstring raises badarg at this iteration, after its own side effects
     /// and before later iterations run. Binary bodies need no check.
     fn lower_comprehension_body(
-        &mut self, body_expr: &ast::Expr, finalize_as_binary: bool,
+        &mut self,
+        body_expr: &ast::Expr,
+        finalize_as_binary: bool,
     ) -> Result<VarId, LowerError> {
         let elem = self.lower_expr(body_expr, false)?;
         if !finalize_as_binary
@@ -341,7 +389,11 @@ impl IrBuilder {
             return Ok(elem);
         }
         let is_bits = self.fresh_var();
-        self.emit(Instruction::TypeTest(is_bits, TypeTestKind::IsBitstring, elem));
+        self.emit(Instruction::TypeTest(
+            is_bits,
+            TypeTestKind::IsBitstring,
+            elem,
+        ));
         let append_block = self.fresh_block_with_id();
         let invalid_block = self.fresh_block_with_id();
         self.set_terminator(Terminator::Branch(is_bits, append_block, invalid_block));
@@ -352,7 +404,11 @@ impl IrBuilder {
         let badarg = self.atom_id_for("badarg");
         let badarg = self.emit_const(Literal::Atom(badarg));
         let raised = self.fresh_var();
-        self.emit(Instruction::RaiseException(raised, ExceptionClass::Error, badarg));
+        self.emit(Instruction::RaiseException(
+            raised,
+            ExceptionClass::Error,
+            badarg,
+        ));
         self.set_raise_terminator(raised);
         self.close_current_block();
         self.start_block(append_block);
@@ -367,7 +423,10 @@ impl IrBuilder {
     /// The accumulator collects elements in reverse order. When the outermost
     /// helper (k==0) reaches the nil case, it reverses the accumulator via
     /// `lists:reverse/1`.
-    #[expect(clippy::too_many_arguments, reason = "Explicit compiler state and continuation operands are kept aligned with the existing lowering interface")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Explicit compiler state and continuation operands are kept aligned with the existing lowering interface"
+    )]
     fn build_lc_helper(
         &mut self,
         k: usize,
@@ -409,14 +468,19 @@ impl IrBuilder {
 
         // Preserve one slot per binding layer, even if a later generator
         // shadows the same name. Resuming an outer helper needs its old value.
-        let filter_params: Vec<Vec<(AtomId, VarId)>> = filter_bindings.iter()
+        let filter_params: Vec<Vec<(AtomId, VarId)>> = filter_bindings
+            .iter()
             .map(|names| names.iter().map(|name| (*name, self.fresh_var())).collect())
             .collect();
-        let carried_filters: Vec<VarId> = filter_params.iter().flatten()
-            .map(|(_, var)| *var).collect();
-        let helper_arity = 2 + 2 * k as u32 + env_params.len() as u32
-            + carried_filters.len() as u32;
-        self.module_functions.insert((helper_name_id, helper_arity), helper_mangled.clone());
+        let carried_filters: Vec<VarId> = filter_params
+            .iter()
+            .flatten()
+            .map(|(_, var)| *var)
+            .collect();
+        let helper_arity =
+            2 + 2 * k as u32 + env_params.len() as u32 + carried_filters.len() as u32;
+        self.module_functions
+            .insert((helper_name_id, helper_arity), helper_mangled.clone());
         let mut new_filter_names = Vec::new();
 
         // ── Nil block ──
@@ -604,15 +668,21 @@ impl IrBuilder {
                 for filter in filters {
                     crate::warnings::collect_exported_bindings(filter, &mut definite);
                 }
-                new_filter_names = definite.into_iter()
-                    .filter(|name| !before_filters.contains_key(name)
-                        && self.lookup_var(*name).is_some()).collect();
+                new_filter_names = definite
+                    .into_iter()
+                    .filter(|name| {
+                        !before_filters.contains_key(name) && self.lookup_var(*name).is_some()
+                    })
+                    .collect();
                 new_filter_names.sort_by_key(|name| name.0);
                 // Materialize deferred tails before passing them to a helper.
-                let new_filter_values: Vec<VarId> = new_filter_names.iter().map(|name| {
-                    let var = self.lookup_var(*name).expect("filter binding exists");
-                    self.materialize_bound_variable(*name, var)
-                }).collect();
+                let new_filter_values: Vec<VarId> = new_filter_names
+                    .iter()
+                    .map(|name| {
+                        let var = self.lookup_var(*name).expect("filter binding exists");
+                        self.materialize_bound_variable(*name, var)
+                    })
+                    .collect();
                 let next_iter = self.lower_expr(groups[k + 1].1, false)?;
 
                 let mut inner_args = vec![next_iter, acc_param];
@@ -649,11 +719,11 @@ impl IrBuilder {
         if kind == GeneratorKind::List(ast::ListGeneratorMode::Strict) {
             self.finish_generator_error("badmatch", head_var);
         } else {
-            let skip_args = build_self_args(
-                &tail_params, &head_params, &env_params, tail_var, acc_param,
-            );
+            let skip_args =
+                build_self_args(&tail_params, &head_params, &env_params, tail_var, acc_param);
             self.set_terminator(Terminator::TailCall(
-                CallTarget::Local(helper_name_id), skip_args,
+                CallTarget::Local(helper_name_id),
+                skip_args,
             ));
         }
         self.close_current_block();
@@ -667,9 +737,13 @@ impl IrBuilder {
         let match_entry = self.with_pattern_inputs(generator_inputs, |builder| {
             if binary {
                 pattern::compile_binary_generator(
-                    builder, iter_param, &generator_pattern,
+                    builder,
+                    iter_param,
+                    &generator_pattern,
                     ((k + 1 < n).then_some(head_var), tail_var),
-                    matched_block, mismatch_block, nil_block,
+                    matched_block,
+                    mismatch_block,
+                    nil_block,
                 )
             } else {
                 let clause = MatchClause {
@@ -691,21 +765,32 @@ impl IrBuilder {
         let invalid_block = self.fresh_block_with_id();
         if binary {
             let is_bits = self.fresh_var();
-            self.emit(Instruction::TypeTest(is_bits, TypeTestKind::IsBitstring, iter_param));
+            self.emit(Instruction::TypeTest(
+                is_bits,
+                TypeTestKind::IsBitstring,
+                iter_param,
+            ));
             self.set_terminator(Terminator::Branch(is_bits, cons_block, invalid_block));
         } else {
             let not_nil_block = self.fresh_block_with_id();
             let nil_const = self.emit_const(Literal::Nil);
             let not_nil = self.fresh_var();
             self.emit(Instruction::BinOp(
-                not_nil, BinOp::ExactNotEq, iter_param, nil_const,
+                not_nil,
+                BinOp::ExactNotEq,
+                iter_param,
+                nil_const,
             ));
             self.set_terminator(Terminator::Branch(not_nil, not_nil_block, nil_block));
             self.close_current_block();
             // Past [], a list is a cons cell.
             self.start_block(not_nil_block);
             let is_cons = self.fresh_var();
-            self.emit(Instruction::TypeTest(is_cons, TypeTestKind::IsList, iter_param));
+            self.emit(Instruction::TypeTest(
+                is_cons,
+                TypeTestKind::IsList,
+                iter_param,
+            ));
             self.set_terminator(Terminator::Branch(is_cons, cons_block, invalid_block));
         }
         self.close_current_block();
@@ -745,8 +830,11 @@ impl IrBuilder {
         let reason = self.fresh_var();
         self.emit(Instruction::MakeTuple(reason, vec![tag, value]));
         let result = self.fresh_var();
-        self.emit(Instruction::RaiseException(result, ExceptionClass::Error, reason));
+        self.emit(Instruction::RaiseException(
+            result,
+            ExceptionClass::Error,
+            reason,
+        ));
         self.set_terminator(Terminator::Return(result));
     }
-
 }

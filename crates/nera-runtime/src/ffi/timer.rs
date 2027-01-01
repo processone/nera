@@ -2,14 +2,20 @@
 
 #![allow(unused_unsafe)]
 
+use super::helpers::*;
+use super::misc::nera_rt_make_ref;
 use crate::atom_table::global_atom_table;
 use crate::process::ProcessContext;
 use crate::term::*;
-use super::helpers::*;
-use super::misc::nera_rt_make_ref;
 
 /// Both APIs return a reference; an already dead pid gets no timer entry.
-unsafe fn message_timer(ctx: *mut ProcessContext, time_term: u64, dest_term: u64, msg_term: u64, timeout_tuple: bool) -> u64 {
+unsafe fn message_timer(
+    ctx: *mut ProcessContext,
+    time_term: u64,
+    dest_term: u64,
+    msg_term: u64,
+    timeout_tuple: bool,
+) -> u64 {
     let time_ms = match ErlTerm(time_term).as_small_int() {
         Some(t) if t >= 0 => t as u64,
         _ => return raise_badarg(ctx),
@@ -32,17 +38,26 @@ unsafe fn message_timer(ctx: *mut ProcessContext, time_term: u64, dest_term: u64
         let Some(sched) = scheduler else { return };
         let pid_destination = if addressed_by_pid {
             // Return a ref even for a dead pid, but do not queue its message.
-            let Some(entry) = sched.process_table.get(&dest_pid).map(|entry| entry.clone()) else {
+            let Some(entry) = sched
+                .process_table
+                .get(&dest_pid)
+                .map(|entry| entry.clone())
+            else {
                 return;
             };
             Some(entry)
         } else {
             None
         };
-        let id = *ErlTerm(reference).as_boxed_ptr().unwrap().add(REFERENCE_ID_WORD_INDEX);
+        let id = *ErlTerm(reference)
+            .as_boxed_ptr()
+            .unwrap()
+            .add(REFERENCE_ID_WORD_INDEX);
         let message = if timeout_tuple {
             let timeout = ErlTerm::atom(global_atom_table().intern("timeout"));
-            with_ctx_heap(ctx, |heap| heap.alloc_tuple(&[timeout, ErlTerm(reference), ErlTerm(msg_term)]))
+            with_ctx_heap(ctx, |heap| {
+                heap.alloc_tuple(&[timeout, ErlTerm(reference), ErlTerm(msg_term)])
+            })
         } else {
             ErlTerm(msg_term)
         };
@@ -62,13 +77,23 @@ unsafe fn message_timer(ctx: *mut ProcessContext, time_term: u64, dest_term: u64
 
 /// erlang:send_after/3 — send Msg to Pid after Time milliseconds.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_send_after(ctx: *mut ProcessContext, time_term: u64, dest_term: u64, msg_term: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_send_after(
+    ctx: *mut ProcessContext,
+    time_term: u64,
+    dest_term: u64,
+    msg_term: u64,
+) -> u64 {
     message_timer(ctx, time_term, dest_term, msg_term, false)
 }
 
 /// erlang:start_timer/3 — send {timeout, Ref, Msg} to Pid after Time ms.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_start_timer(ctx: *mut ProcessContext, time_term: u64, dest_term: u64, msg_term: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_start_timer(
+    ctx: *mut ProcessContext,
+    time_term: u64,
+    dest_term: u64,
+    msg_term: u64,
+) -> u64 {
     message_timer(ctx, time_term, dest_term, msg_term, true)
 }
 
@@ -81,12 +106,19 @@ pub unsafe extern "C" fn nera_rt_read_timer(ctx: *mut ProcessContext, ref_term: 
     }
     // Resource references have a different payload domain, never a timer ID.
     let remaining = if *reference.as_boxed_ptr().unwrap() == ReferenceKind::Ordinary.header().0 {
-        let id = *reference.as_boxed_ptr().unwrap().add(REFERENCE_ID_WORD_INDEX);
-        with_sched_from_ctx(ctx, |scheduler| scheduler.and_then(|s| s.timer_wheel.read_message_timer(id)))
+        let id = *reference
+            .as_boxed_ptr()
+            .unwrap()
+            .add(REFERENCE_ID_WORD_INDEX);
+        with_sched_from_ctx(ctx, |scheduler| {
+            scheduler.and_then(|s| s.timer_wheel.read_message_timer(id))
+        })
     } else {
         None
     };
-    remaining.map_or(ErlTerm::atom(crate::atom_table::ATOM_FALSE).0, |ms| integer_term(ctx, ms as i64))
+    remaining.map_or(ErlTerm::atom(crate::atom_table::ATOM_FALSE).0, |ms| {
+        integer_term(ctx, ms as i64)
+    })
 }
 
 /// erlang:cancel_timer/1 — synchronous cancellation with remaining-time info.
@@ -97,7 +129,11 @@ pub unsafe extern "C" fn nera_rt_cancel_timer(ctx: *mut ProcessContext, ref_term
 
 /// erlang:cancel_timer/2 — cancel with async/info boolean options.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_cancel_timer_2(ctx: *mut ProcessContext, ref_term: u64, opts_term: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_cancel_timer_2(
+    ctx: *mut ProcessContext,
+    ref_term: u64,
+    opts_term: u64,
+) -> u64 {
     let reference = ErlTerm(ref_term);
     if !reference.is_reference() {
         return raise_badarg(ctx);
@@ -120,7 +156,11 @@ pub unsafe extern "C" fn nera_rt_cancel_timer_2(ctx: *mut ProcessContext, ref_te
         } else {
             return raise_badarg(ctx);
         };
-        match pair[0].as_atom_id().and_then(|id| global_atom_table().resolve(id)).as_deref() {
+        match pair[0]
+            .as_atom_id()
+            .and_then(|id| global_atom_table().resolve(id))
+            .as_deref()
+        {
             Some("async") => asynchronous = value,
             Some("info") => info = value,
             _ => return raise_badarg(ctx),
@@ -132,21 +172,33 @@ pub unsafe extern "C" fn nera_rt_cancel_timer_2(ctx: *mut ProcessContext, ref_te
     }
     // Resource references have a different payload domain, never a timer ID.
     let remaining = if *reference.as_boxed_ptr().unwrap() == ReferenceKind::Ordinary.header().0 {
-        let id = *reference.as_boxed_ptr().unwrap().add(REFERENCE_ID_WORD_INDEX);
-        with_sched_from_ctx(ctx, |scheduler| scheduler.and_then(|s| s.timer_wheel.cancel_message_timer(id)))
+        let id = *reference
+            .as_boxed_ptr()
+            .unwrap()
+            .add(REFERENCE_ID_WORD_INDEX);
+        with_sched_from_ctx(ctx, |scheduler| {
+            scheduler.and_then(|s| s.timer_wheel.cancel_message_timer(id))
+        })
     } else {
         None
     };
-    let result = remaining.map_or(ErlTerm::atom(crate::atom_table::ATOM_FALSE).0,
-                                  |ms| integer_term(ctx, ms as i64));
+    let result = remaining.map_or(ErlTerm::atom(crate::atom_table::ATOM_FALSE).0, |ms| {
+        integer_term(ctx, ms as i64)
+    });
     if asynchronous && info && !ctx.is_null() {
         // Cancellation may complete immediately; only the information is sent
         // as a message, just as async=true permits on BEAM.
         let tag = ErlTerm::atom(global_atom_table().intern("cancel_timer"));
-        let message = with_ctx_heap(ctx, |heap| heap.alloc_tuple(&[tag, reference, ErlTerm(result)]));
+        let message = with_ctx_heap(ctx, |heap| {
+            heap.alloc_tuple(&[tag, reference, ErlTerm(result)])
+        });
         super::process::nera_rt_send_message(ctx, ErlTerm::pid((*ctx).pid).0, message.0);
     }
-    if asynchronous || !info { ErlTerm::atom(crate::atom_table::ATOM_OK).0 } else { result }
+    if asynchronous || !info {
+        ErlTerm::atom(crate::atom_table::ATOM_OK).0
+    } else {
+        result
+    }
 }
 
 /// erlang:system_time/1 — returns wall-clock time in the specified unit.
@@ -162,11 +214,11 @@ pub unsafe extern "C" fn nera_rt_system_time_1(ctx: *mut ProcessContext, unit_te
         let atom_table = global_atom_table();
         if let Some(name) = atom_table.resolve(atom_id) {
             let value = match name.as_str() {
-                "nanosecond"  => nanos,
+                "nanosecond" => nanos,
                 "microsecond" => nanos / 1_000,
                 "millisecond" => nanos / 1_000_000,
-                "second"      => nanos / 1_000_000_000,
-                "native"      => nanos,
+                "second" => nanos / 1_000_000_000,
+                "native" => nanos,
                 _ => return ErlTerm::small_int(0).0,
             };
             return integer_term(ctx, value);
@@ -279,7 +331,10 @@ fn local_utc_offset(seconds: i64) -> Option<i64> {
 /// nera_internal:local_utc_offset/1 — the local timezone's offset from UTC in
 /// seconds at a Unix time, so `logger_formatter` can print local timestamps.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_local_utc_offset(ctx: *mut ProcessContext, seconds_term: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_local_utc_offset(
+    ctx: *mut ProcessContext,
+    seconds_term: u64,
+) -> u64 {
     let Some(seconds) = ErlTerm(seconds_term).as_small_int() else {
         return raise_badarg(ctx);
     };
@@ -325,7 +380,10 @@ mod utc_tests {
             Some(0)
         );
         // Windows SystemTime represents whole 100-nanosecond ticks.
-        assert_eq!(unix_seconds(UNIX_EPOCH - Duration::from_nanos(100)), Some(-1));
+        assert_eq!(
+            unix_seconds(UNIX_EPOCH - Duration::from_nanos(100)),
+            Some(-1)
+        );
         assert_eq!(unix_seconds(UNIX_EPOCH - Duration::from_secs(1)), Some(-1));
         assert_eq!(
             unix_seconds(UNIX_EPOCH - Duration::from_millis(1001)),

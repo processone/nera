@@ -8,8 +8,8 @@ use tower_lsp::lsp_types::{
 use codespan_reporting::files::Files;
 
 use nera_syntax::error::{Diagnostic as NeraDiagnostic, Severity as NeraSeverity};
-use nera_syntax::MultiSourceMap;
 use nera_syntax::source_map::source_fingerprint;
+use nera_syntax::MultiSourceMap;
 
 use super::types::FileDiagnostic;
 
@@ -50,12 +50,16 @@ impl SourceDiagnostics {
     }
 
     pub(crate) fn record_cross_module_paths(&mut self) {
-        self.cross_module_paths = self.reports.keys().filter_map(|uri| {
-            let path = uri.to_file_path().ok()?;
-            let resolved = resolve_disk_path(&path).unwrap_or_else(|| path.clone());
-            let location = link_location(&path);
-            Some((uri.clone(), CrossModulePath { resolved, location }))
-        }).collect();
+        self.cross_module_paths = self
+            .reports
+            .keys()
+            .filter_map(|uri| {
+                let path = uri.to_file_path().ok()?;
+                let resolved = resolve_disk_path(&path).unwrap_or_else(|| path.clone());
+                let location = link_location(&path);
+                Some((uri.clone(), CrossModulePath { resolved, location }))
+            })
+            .collect();
     }
 
     pub(crate) fn record_read(&mut self, path: &Path, fingerprint: Option<u64>) {
@@ -64,7 +68,9 @@ impl SourceDiagnostics {
 
     pub(crate) fn record_includes(&mut self, map: &MultiSourceMap, root: &Path) {
         for id in 1..map.segment_count() {
-            if let Some((filename, hash)) = map.segment_filename(id).zip(map.segment_fingerprint(id)) {
+            if let Some((filename, hash)) =
+                map.segment_filename(id).zip(map.segment_fingerprint(id))
+            {
                 self.record_read(&root.join(filename), Some(hash));
             }
         }
@@ -105,9 +111,11 @@ struct Snapshot {
 
 impl Snapshot {
     fn uris(&self) -> impl Iterator<Item = &Url> {
-        self.general.reports
-            .keys()
-            .chain(self.syntax.values().flat_map(|reports| reports.reports.keys().chain(reports.full_only.keys())))
+        self.general.reports.keys().chain(
+            self.syntax
+                .values()
+                .flat_map(|reports| reports.reports.keys().chain(reports.full_only.keys())),
+        )
     }
 }
 
@@ -150,19 +158,34 @@ impl DiagnosticCache {
     pub(crate) fn save_header(&mut self, uri: Url, source: &str) -> SavedHeaderCheck {
         let path = uri.to_file_path().expect("save_header requires a file URL");
         let reads: Vec<_> = read_records(&path, Some(source_fingerprint(source))).collect();
-        let affected = |reports: &SourceDiagnostics| reads.iter().any(|(key, _)| reports.reads.contains_key(key));
-        let full = self.by_input.iter()
-            .filter(|(_, snapshot)| snapshot.syntax.iter().any(|(input, reports)| input != &uri && affected(reports)))
+        let affected = |reports: &SourceDiagnostics| {
+            reads.iter().any(|(key, _)| reports.reads.contains_key(key))
+        };
+        let full = self
+            .by_input
+            .iter()
+            .filter(|(_, snapshot)| {
+                snapshot
+                    .syntax
+                    .iter()
+                    .any(|(input, reports)| input != &uri && affected(reports))
+            })
             .map(|(input, _)| input.clone())
             .collect();
-        let quick = self.quick.iter()
+        let quick = self
+            .quick
+            .iter()
             .filter(|(input, reports)| *input != &uri && affected(reports))
             .map(|(input, _)| input.clone())
             .collect();
         let revision = self.start_check();
         let mut refresh = HashSet::from([uri]);
         self.observe_reads(revision, reads, &mut refresh);
-        SavedHeaderCheck { full, quick, updated: self.refresh(refresh) }
+        SavedHeaderCheck {
+            full,
+            quick,
+            updated: self.refresh(refresh),
+        }
     }
 
     fn observe_reads(
@@ -185,33 +208,53 @@ impl DiagnosticCache {
         }
         if !changed.is_empty() {
             // Changing an outer header can invalidate a report addressed to an inner header.
-            let full = self.by_input.values().flat_map(|snapshot| snapshot.syntax.values());
+            let full = self
+                .by_input
+                .values()
+                .flat_map(|snapshot| snapshot.syntax.values());
             for reports in full.chain(self.quick.values()) {
                 if changed.iter().any(|key| reports.reads.contains_key(key)) {
-                    refresh.extend(reports.reports.keys().chain(reports.full_only.keys()).cloned());
+                    refresh.extend(
+                        reports
+                            .reports
+                            .keys()
+                            .chain(reports.full_only.keys())
+                            .cloned(),
+                    );
                 }
             }
             for snapshot in self.by_input.values() {
-                refresh.extend(snapshot.general.cross_module_paths.iter()
-                    .filter(|(uri, path)| changed.contains(&ReadKey::Editor((*uri).clone()))
-                        || changed.contains(&ReadKey::Resolved(path.resolved.clone()))
-                        || path.location.as_ref().is_some_and(|location| {
-                            changed.contains(&ReadKey::Location(location.clone()))
-                        }))
-                    .map(|(uri, _)| uri.clone()));
+                refresh.extend(
+                    snapshot
+                        .general
+                        .cross_module_paths
+                        .iter()
+                        .filter(|(uri, path)| {
+                            changed.contains(&ReadKey::Editor((*uri).clone()))
+                                || changed.contains(&ReadKey::Resolved(path.resolved.clone()))
+                                || path.location.as_ref().is_some_and(|location| {
+                                    changed.contains(&ReadKey::Location(location.clone()))
+                                })
+                        })
+                        .map(|(uri, _)| uri.clone()),
+                );
             }
         }
     }
 
     fn superseded(&self, reports: &SourceDiagnostics, revision: u64) -> bool {
         reports.reads.iter().any(|(key, read)| {
-            self.disk_reads.get(key).is_some_and(|(newer, latest)| *newer > revision && latest != read)
+            self.disk_reads
+                .get(key)
+                .is_some_and(|(newer, latest)| *newer > revision && latest != read)
         })
     }
 
     fn reads_are_current(&self, reports: &SourceDiagnostics) -> bool {
         reports.reads.iter().all(|(key, read)| {
-            self.disk_reads.get(key).is_none_or(|(_, latest)| latest == read)
+            self.disk_reads
+                .get(key)
+                .is_none_or(|(_, latest)| latest == read)
         })
     }
 
@@ -235,18 +278,34 @@ impl DiagnosticCache {
         generation: Option<u64>,
         revision: u64,
     ) -> Option<DiagnosticMap> {
-        if syntax.values().any(|reports| self.superseded(reports, revision)) {
+        if syntax
+            .values()
+            .any(|reports| self.superseded(reports, revision))
+        {
             return None;
         }
         let snapshot = Snapshot { general, syntax };
         let mut refresh: HashSet<_> = snapshot.uris().cloned().collect();
-        self.observe_reads(revision, snapshot.syntax.values().flat_map(|reports| {
-            reports.reads.iter().map(|(key, read)| (key.clone(), read.clone()))
-        }), &mut refresh);
+        self.observe_reads(
+            revision,
+            snapshot.syntax.values().flat_map(|reports| {
+                reports
+                    .reads
+                    .iter()
+                    .map(|(key, read)| (key.clone(), read.clone()))
+            }),
+            &mut refresh,
+        );
         // Only a module actually read by this snapshot supersedes its quick
         // diagnostics. Included headers were read from disk, not their buffers.
         for (uri, reports) in &snapshot.syntax {
-            if self.reads_are_current(reports) && self.edits.get(uri).zip(generation).is_some_and(|(edit, generation)| *edit <= generation) {
+            if self.reads_are_current(reports)
+                && self
+                    .edits
+                    .get(uri)
+                    .zip(generation)
+                    .is_some_and(|(edit, generation)| *edit <= generation)
+            {
                 self.edits.remove(uri);
                 if let Some(previous) = self.quick.remove(uri) {
                     refresh.extend(previous.reports.into_keys());
@@ -274,7 +333,13 @@ impl DiagnosticCache {
             .map(|uri| (uri, diagnostics))
             .into_iter()
             .collect();
-        self.replace_project(input, SourceDiagnostics::new(), syntax, generation, revision)
+        self.replace_project(
+            input,
+            SourceDiagnostics::new(),
+            syntax,
+            generation,
+            revision,
+        )
     }
 
     pub(crate) fn replace_quick(
@@ -283,14 +348,25 @@ impl DiagnosticCache {
         mut diagnostics: SourceDiagnostics,
         revision: u64,
     ) -> Option<DiagnosticMap> {
-        if self.quick.get(&input).is_some_and(|last| last.revision > revision) {
+        if self
+            .quick
+            .get(&input)
+            .is_some_and(|last| last.revision > revision)
+        {
             return Some(DiagnosticMap::new());
         }
         if self.superseded(&diagnostics, revision) {
             return None;
         }
         let mut refresh: HashSet<_> = diagnostics.reports.keys().cloned().collect();
-        self.observe_reads(revision, diagnostics.reads.iter().map(|(key, read)| (key.clone(), read.clone())), &mut refresh);
+        self.observe_reads(
+            revision,
+            diagnostics
+                .reads
+                .iter()
+                .map(|(key, read)| (key.clone(), read.clone())),
+            &mut refresh,
+        );
         diagnostics.revision = revision;
         refresh.insert(input.clone());
         for snapshot in self.by_input.values() {
@@ -322,33 +398,54 @@ impl DiagnosticCache {
     fn refresh(&mut self, uris: HashSet<Url>) -> DiagnosticMap {
         let mut updated: DiagnosticMap = uris.into_iter().map(|uri| (uri, Vec::new())).collect();
         let full = self.by_input.values().flat_map(|snapshot| {
-            std::iter::once((&snapshot.general, true)).chain(snapshot.syntax.iter().map(|(input, reports)| {
-                (reports, !self.quick.contains_key(input))
-            }))
+            std::iter::once((&snapshot.general, true)).chain(
+                snapshot
+                    .syntax
+                    .iter()
+                    .map(|(input, reports)| (reports, !self.quick.contains_key(input))),
+            )
         });
-        for (reports, show_syntax) in full.chain(self.quick.values().map(|reports| (reports, true))) {
-            if (reports.reports.is_empty() && reports.full_only.is_empty()) || !self.reads_are_current(reports) {
+        for (reports, show_syntax) in full.chain(self.quick.values().map(|reports| (reports, true)))
+        {
+            if (reports.reports.is_empty() && reports.full_only.is_empty())
+                || !self.reads_are_current(reports)
+            {
                 continue;
             }
-            let syntax = show_syntax.then_some(&reports.reports).into_iter().flatten();
+            let syntax = show_syntax
+                .then_some(&reports.reports)
+                .into_iter()
+                .flatten();
             for (uri, diagnostics) in syntax.chain(&reports.full_only) {
-                let Some(items) = updated.get_mut(uri) else { continue };
+                let Some(items) = updated.get_mut(uri) else {
+                    continue;
+                };
                 let visible_hash = self.open_sources.get(uri).copied().map(Some).or_else(|| {
                     // Cross-module diagnostics retain their project scope, but not stale ranges.
                     let path = reports.cross_module_paths.get(uri)?;
-                    let retargeted = |key: ReadKey| self.disk_reads.get(&key).is_some_and(|(_, read)| {
-                        read.target.as_ref() != Some(&path.resolved)
-                    });
-                    if retargeted(ReadKey::Editor(uri.clone())) || path.location.as_ref().is_some_and(|location| {
-                        retargeted(ReadKey::Location(location.clone()))
-                    }) {
+                    let retargeted = |key: ReadKey| {
+                        self.disk_reads
+                            .get(&key)
+                            .is_some_and(|(_, read)| read.target.as_ref() != Some(&path.resolved))
+                    };
+                    if retargeted(ReadKey::Editor(uri.clone()))
+                        || path
+                            .location
+                            .as_ref()
+                            .is_some_and(|location| retargeted(ReadKey::Location(location.clone())))
+                    {
                         return Some(None);
                     }
-                    self.disk_reads.get(&ReadKey::Resolved(path.resolved.clone())).map(|(_, read)| read.fingerprint)
+                    self.disk_reads
+                        .get(&ReadKey::Resolved(path.resolved.clone()))
+                        .map(|(_, read)| read.fingerprint)
                 });
                 for report in diagnostics {
                     // A range mapped against another revision cannot underline the open text.
-                    if visible_hash.zip(report.source_hash).is_some_and(|(visible, reported)| visible != Some(reported)) {
+                    if visible_hash
+                        .zip(report.source_hash)
+                        .is_some_and(|(visible, reported)| visible != Some(reported))
+                    {
                         continue;
                     }
                     if !items.contains(&report.diagnostic) {
@@ -407,25 +504,42 @@ fn editor_uri(path: &Path, resolved: Option<&Path>) -> Option<Url> {
     Url::from_file_path(path).ok()
 }
 
-fn read_records(path: &Path, fingerprint: Option<u64>) -> impl Iterator<Item = (ReadKey, DiskRead)> {
+fn read_records(
+    path: &Path,
+    fingerprint: Option<u64>,
+) -> impl Iterator<Item = (ReadKey, DiskRead)> {
     let resolved = resolve_disk_path(path);
     let uri = editor_uri(path, resolved.as_deref());
     let target = resolved.unwrap_or_else(|| path.to_path_buf());
-    let binding = DiskRead { fingerprint, target: Some(target.clone()) };
+    let binding = DiskRead {
+        fingerprint,
+        target: Some(target.clone()),
+    };
     [
         uri.map(|uri| (ReadKey::Editor(uri), binding.clone())),
         link_location(path).map(|location| (ReadKey::Location(location), binding)),
-        Some((ReadKey::Resolved(target), DiskRead { fingerprint, target: None })),
-    ].into_iter().flatten()
+        Some((
+            ReadKey::Resolved(target),
+            DiskRead {
+                fingerprint,
+                target: None,
+            },
+        )),
+    ]
+    .into_iter()
+    .flatten()
 }
 
 fn has_parent_component(path: &Path) -> bool {
-    path.components().any(|part| part == std::path::Component::ParentDir)
+    path.components()
+        .any(|part| part == std::path::Component::ParentDir)
 }
 
 pub(crate) fn diagnostic_uri(filename: &str, project_root: &Path) -> Option<Url> {
     let path = project_root.join(filename);
-    let resolved = has_parent_component(&path).then(|| resolve_disk_path(&path)).flatten();
+    let resolved = has_parent_component(&path)
+        .then(|| resolve_disk_path(&path))
+        .flatten();
     editor_uri(&path, resolved.as_deref())
 }
 

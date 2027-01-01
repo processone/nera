@@ -19,11 +19,8 @@ pub(super) fn check_undefined_record_fields(
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     // Build a lookup from record name → definition.
-    let record_defs: HashMap<AtomId, &ast::RecordDef> = module
-        .records
-        .iter()
-        .map(|r| (r.name, r))
-        .collect();
+    let record_defs: HashMap<AtomId, &ast::RecordDef> =
+        module.records.iter().map(|r| (r.name, r)).collect();
 
     if record_defs.is_empty() {
         return;
@@ -96,11 +93,13 @@ fn check_fields(
             check_field(rec_def, name, span, atom_names, diagnostics);
         } else {
             let quoted_underscore = fields.clone().any(|(name, _)| {
-                name.and_then(|id| atom_names.get(&id)).is_some_and(|s| s == "_")
+                name.and_then(|id| atom_names.get(&id))
+                    .is_some_and(|s| s == "_")
             });
-            let omitted_field = rec_def.fields.iter().any(|def| {
-                !fields.clone().any(|(name, _)| name == Some(def.name))
-            });
+            let omitted_field = rec_def
+                .fields
+                .iter()
+                .any(|def| !fields.clone().any(|(name, _)| name == Some(def.name)));
             if quoted_underscore {
                 diagnostics.push(
                     Diagnostic::error_at("'_' cannot be used with the record wildcard", span)
@@ -125,33 +124,75 @@ fn check_expr(
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     match expr {
-        ast::Expr::RecordCreate { record_name, fields, .. } => {
+        ast::Expr::RecordCreate {
+            record_name,
+            fields,
+            ..
+        } => {
             if let Some(rec_def) = record_defs.get(record_name) {
-                check_fields(rec_def, fields.iter().map(|f| (f.field_name, f.field_name_span)), atom_names, diagnostics);
+                check_fields(
+                    rec_def,
+                    fields.iter().map(|f| (f.field_name, f.field_name_span)),
+                    atom_names,
+                    diagnostics,
+                );
             }
             // Recurse into field value expressions.
             for f in fields {
                 check_expr(&f.value, record_defs, atom_names, diagnostics);
             }
         }
-        ast::Expr::RecordUpdate { base, record_name, fields, .. } => {
+        ast::Expr::RecordUpdate {
+            base,
+            record_name,
+            fields,
+            ..
+        } => {
             if let Some(rec_def) = record_defs.get(record_name) {
-                check_fields(rec_def, fields.iter().map(|f| (f.field_name, f.field_name_span)), atom_names, diagnostics);
+                check_fields(
+                    rec_def,
+                    fields.iter().map(|f| (f.field_name, f.field_name_span)),
+                    atom_names,
+                    diagnostics,
+                );
             }
             check_expr(base, record_defs, atom_names, diagnostics);
             for f in fields {
                 check_expr(&f.value, record_defs, atom_names, diagnostics);
             }
         }
-        ast::Expr::RecordAccess { base, record_name, field_name, field_name_span, .. } => {
+        ast::Expr::RecordAccess {
+            base,
+            record_name,
+            field_name,
+            field_name_span,
+            ..
+        } => {
             if let Some(rec_def) = record_defs.get(record_name) {
-                check_field(rec_def, *field_name, *field_name_span, atom_names, diagnostics);
+                check_field(
+                    rec_def,
+                    *field_name,
+                    *field_name_span,
+                    atom_names,
+                    diagnostics,
+                );
             }
             check_expr(base, record_defs, atom_names, diagnostics);
         }
-        ast::Expr::RecordIndex { record_name, field_name, field_name_span, .. } => {
+        ast::Expr::RecordIndex {
+            record_name,
+            field_name,
+            field_name_span,
+            ..
+        } => {
             if let Some(rec_def) = record_defs.get(record_name) {
-                check_field(rec_def, *field_name, *field_name_span, atom_names, diagnostics);
+                check_field(
+                    rec_def,
+                    *field_name,
+                    *field_name_span,
+                    atom_names,
+                    diagnostics,
+                );
             }
         }
         // Recurse into sub-expressions.
@@ -169,12 +210,17 @@ fn check_expr(
                 check_expr(e, record_defs, atom_names, diagnostics);
             }
         }
-        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Cons(h, t, _)
+        | ast::Expr::Remote(h, t, _)
+        | ast::Expr::Send(h, t, _)
+        | ast::Expr::BinOp(_, h, t, _) => {
             check_expr(h, record_defs, atom_names, diagnostics);
             check_expr(t, record_defs, atom_names, diagnostics);
         }
-        ast::Expr::Match(_, e, _) | ast::Expr::UnaryOp(_, e, _)
-        | ast::Expr::Throw(e, _) | ast::Expr::Catch(e, _) => {
+        ast::Expr::Match(_, e, _)
+        | ast::Expr::UnaryOp(_, e, _)
+        | ast::Expr::Throw(e, _)
+        | ast::Expr::Catch(e, _) => {
             check_expr(e, record_defs, atom_names, diagnostics);
         }
         ast::Expr::Case(scrutinee, clauses, _) => {
@@ -214,7 +260,13 @@ fn check_expr(
                 }
             }
         }
-        ast::Expr::Try { body, of_clauses, catch_clauses, after_body, .. } => {
+        ast::Expr::Try {
+            body,
+            of_clauses,
+            catch_clauses,
+            after_body,
+            ..
+        } => {
             for e in body {
                 check_expr(e, record_defs, atom_names, diagnostics);
             }
@@ -261,7 +313,8 @@ fn check_expr(
             for q in qualifiers {
                 match q {
                     ast::LcQualifier::MapGenerator { .. } => {}
-                    ast::LcQualifier::Generator(pat, e, _) | ast::LcQualifier::BinGenerator(pat, e, _) => {
+                    ast::LcQualifier::Generator(pat, e, _)
+                    | ast::LcQualifier::BinGenerator(pat, e, _) => {
                         check_pattern(pat, record_defs, atom_names, diagnostics);
                         check_expr(e, record_defs, atom_names, diagnostics);
                     }
@@ -292,7 +345,9 @@ fn check_expr(
                 check_expr(&f.value, record_defs, atom_names, diagnostics);
             }
         }
-        ast::Expr::Maybe { body, else_clauses, .. } => {
+        ast::Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             for item in body {
                 match item {
                     ast::MaybeExpr::Expr(e) => check_expr(e, record_defs, atom_names, diagnostics),
@@ -336,9 +391,18 @@ fn check_pattern(
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     match pat {
-        ast::Pattern::Record { record_name, fields, .. } => {
+        ast::Pattern::Record {
+            record_name,
+            fields,
+            ..
+        } => {
             if let Some(rec_def) = record_defs.get(record_name) {
-                check_fields(rec_def, fields.iter().map(|f| (f.field_name, f.field_name_span)), atom_names, diagnostics);
+                check_fields(
+                    rec_def,
+                    fields.iter().map(|f| (f.field_name, f.field_name_span)),
+                    atom_names,
+                    diagnostics,
+                );
             }
             for f in fields {
                 check_pattern(&f.pattern, record_defs, atom_names, diagnostics);

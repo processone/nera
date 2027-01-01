@@ -9,8 +9,8 @@
 //! Unsupported literal float widths warn, but do not prevent compilation.
 
 use nera_syntax::ast::{self, BinSegmentKind, BinSpecifier};
-use nera_syntax::span::Span;
 use nera_syntax::error::Diagnostic;
+use nera_syntax::span::Span;
 
 /// OTP's messages for an unsized binary or bitstring field that is not the
 /// last one of a pattern, and for one ending a `<=` generator pattern.
@@ -24,10 +24,7 @@ const TYPED_LITERAL_STRING: &str =
     "a literal string in a binary pattern must not have a type or a size";
 
 /// Check all binary segments in a function for invalid type specifiers.
-pub(super) fn check_binary_segments_fn(
-    func: &ast::Function,
-    diagnostics: &mut Vec<Diagnostic>,
-) {
+pub(super) fn check_binary_segments_fn(func: &ast::Function, diagnostics: &mut Vec<Diagnostic>) {
     for clause in &func.clauses {
         check_fun_clause(clause, diagnostics);
     }
@@ -129,8 +126,10 @@ fn check_pattern(pat: &ast::Pattern, diagnostics: &mut Vec<Diagnostic>) {
             }
             // Unsized binary segment must be last.
             for (i, seg) in segments.iter().enumerate() {
-                if matches!(seg.type_spec.typ, BinSegmentKind::Binary | BinSegmentKind::Bitstring)
-                    && seg.size.is_none()
+                if matches!(
+                    seg.type_spec.typ,
+                    BinSegmentKind::Binary | BinSegmentKind::Bitstring
+                ) && seg.size.is_none()
                     && specifier_conflict(&seg.type_spec).is_none()
                     && !is_typed_literal_string(seg)
                     && i < segments.len() - 1
@@ -320,15 +319,22 @@ fn check_expr(expr: &ast::Expr, diagnostics: &mut Vec<Diagnostic>) {
                         // earlier unsized field already got check_pattern's
                         // "only allowed at the end" error, so each field
                         // reports once.
-                        if let ast::LcQualifier::BinGenerator(ast::Pattern::Binary(segments, _), _, _) = q {
+                        if let ast::LcQualifier::BinGenerator(
+                            ast::Pattern::Binary(segments, _),
+                            _,
+                            _,
+                        ) = q
+                        {
                             if let Some(seg) = segments.last().filter(|seg| {
-                                matches!(seg.type_spec.typ, BinSegmentKind::Binary | BinSegmentKind::Bitstring)
-                                    && seg.size.is_none()
+                                matches!(
+                                    seg.type_spec.typ,
+                                    BinSegmentKind::Binary | BinSegmentKind::Bitstring
+                                ) && seg.size.is_none()
                             }) {
-                                diagnostics.push(Diagnostic::error_at(
-                                    UNSIZED_GENERATOR_FIELD,
-                                    seg.span,
-                                ).with_code("invalid_binary_segment"));
+                                diagnostics.push(
+                                    Diagnostic::error_at(UNSIZED_GENERATOR_FIELD, seg.span)
+                                        .with_code("invalid_binary_segment"),
+                                );
                             }
                         }
                         check_expr(e, diagnostics);
@@ -369,7 +375,9 @@ fn check_expr(expr: &ast::Expr, diagnostics: &mut Vec<Diagnostic>) {
         ast::Expr::RecordAccess { base, .. } => {
             check_expr(base, diagnostics);
         }
-        ast::Expr::Maybe { body, else_clauses, .. } => {
+        ast::Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             for item in body {
                 match item {
                     ast::MaybeExpr::Expr(e) => check_expr(e, diagnostics),
@@ -414,8 +422,15 @@ fn check_expr(expr: &ast::Expr, diagnostics: &mut Vec<Diagnostic>) {
 fn is_typed_literal_string(seg: &ast::BinSegment<ast::Pattern>) -> bool {
     matches!(seg.value, ast::Pattern::String(..))
         && (seg.size.is_some()
-            || (seg.type_spec.explicit && !seg.type_spec.specifiers.iter().any(|s| matches!(s,
-                BinSpecifier::Type(BinSegmentKind::Utf8 | BinSegmentKind::Utf16 | BinSegmentKind::Utf32)))))
+            || (seg.type_spec.explicit
+                && !seg.type_spec.specifiers.iter().any(|s| {
+                    matches!(
+                        s,
+                        BinSpecifier::Type(
+                            BinSegmentKind::Utf8 | BinSegmentKind::Utf16 | BinSegmentKind::Utf32
+                        )
+                    )
+                })))
 }
 
 /// OTP merges written declarations left to right, before defaults, and
@@ -482,9 +497,8 @@ fn validate_segment(
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     if let Some(message) = specifier_conflict(type_spec) {
-        diagnostics.push(
-            Diagnostic::error_at(message, span).with_code("conflicting_binary_specifiers"),
-        );
+        diagnostics
+            .push(Diagnostic::error_at(message, span).with_code("conflicting_binary_specifiers"));
         return;
     }
     match type_spec.typ {

@@ -24,8 +24,8 @@ use nera_syntax::error::Diagnostic;
 use nera_syntax::span::Span;
 
 use super::ast_walkers::{
-    collect_comprehension_refs, collect_enclosing_refs, collect_guard_refs, collect_pattern_bindings,
-    collect_pattern_refs,
+    collect_comprehension_refs, collect_enclosing_refs, collect_guard_refs,
+    collect_pattern_bindings, collect_pattern_refs,
 };
 use super::unbound_vars::{collect_exported_bindings, collect_possible_bindings};
 
@@ -192,7 +192,8 @@ fn collect_unsafe_from_expr(
             }
             unsafe_vars
         }
-        ast::Expr::Cons(lhs, rhs, _) | ast::Expr::Remote(lhs, rhs, _)
+        ast::Expr::Cons(lhs, rhs, _)
+        | ast::Expr::Remote(lhs, rhs, _)
         | ast::Expr::Send(lhs, rhs, _)
         | ast::Expr::BinOp(_, lhs, rhs, _) => {
             let mut unsafe_vars = collect_unsafe_from_expr(lhs, scope);
@@ -520,7 +521,9 @@ fn check_unsafe_in_subexprs(
             check_unsafe_in_subexprs(body_expr, &lc_scope, atom_names, diagnostics);
         }
 
-        ast::Expr::Maybe { body, else_clauses, .. } => {
+        ast::Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             let mut maybe_scope = scope.clone();
             for (i, item) in body.iter().enumerate() {
                 let expr = match item {
@@ -607,7 +610,10 @@ fn check_unsafe_in_subexprs(
             collect_exported_bindings(lhs, &mut input_scope);
             check_unsafe_in_subexprs(rhs, &input_scope, atom_names, diagnostics);
         }
-        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Cons(h, t, _)
+        | ast::Expr::Remote(h, t, _)
+        | ast::Expr::Send(h, t, _)
+        | ast::Expr::BinOp(_, h, t, _) => {
             check_unsafe_in_subexprs(h, scope, atom_names, diagnostics);
             check_unsafe_in_subexprs(t, scope, atom_names, diagnostics);
         }

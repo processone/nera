@@ -60,15 +60,21 @@ unsafe impl Send for EtsAllocation {}
 
 impl EtsAllocation {
     #[inline]
-    pub fn len_words(&self) -> usize { self.len_words }
+    pub fn len_words(&self) -> usize {
+        self.len_words
+    }
 
     #[inline]
-    pub fn as_ptr(&self) -> *const u64 { self.words.as_ptr() }
+    pub fn as_ptr(&self) -> *const u64 {
+        self.words.as_ptr()
+    }
 
     /// Pointer to uninitialized reserved words. Dereferencing is unsafe;
     /// no access may outlive this owner or exceed len_words().
     #[inline]
-    pub fn as_mut_ptr(&mut self) -> *mut u64 { self.words.as_ptr() }
+    pub fn as_mut_ptr(&mut self) -> *mut u64 {
+        self.words.as_ptr()
+    }
 }
 
 /// The cursor belongs to the pool, not to the shared mapping owner.
@@ -275,7 +281,10 @@ mod tests {
         let mut first = pool.alloc(3);
         let mut second = pool.alloc(5);
         let empty = pool.alloc(0);
-        assert_eq!((first.len_words(), second.len_words(), empty.len_words()), (3, 5, 0));
+        assert_eq!(
+            (first.len_words(), second.len_words(), empty.len_words()),
+            (3, 5, 0)
+        );
         let a = first.as_mut_ptr();
         let b = second.as_mut_ptr();
         // SAFETY: both reservations are live, exclusive and within one mapping.
@@ -287,7 +296,9 @@ mod tests {
         pool.clear();
         drop(pool);
         // SAFETY: the two allocation handles independently retain their ranges.
-        unsafe { assert_eq!((*a.add(2), *b), (42, 99)); }
+        unsafe {
+            assert_eq!((*a.add(2), *b), (42, 99));
+        }
     }
 
     #[test]
@@ -418,7 +429,7 @@ mod tests {
 
         // One more alloc should trigger a new region
         let mut allocation = pool.alloc(words_per_alloc);
-            let wp = allocation.as_mut_ptr();
+        let wp = allocation.as_mut_ptr();
         assert!(!wp.is_null());
         assert_eq!(pool.region_count(), 2);
     }

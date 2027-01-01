@@ -2,12 +2,11 @@
 
 #![allow(unused_unsafe)]
 
+use super::helpers::*;
 use crate::atom_table::global_atom_table;
 use crate::bif;
 use crate::process::ProcessContext;
 use crate::term::ErlTerm;
-use super::helpers::*;
-
 
 /// Type check BIFs
 #[no_mangle]
@@ -79,7 +78,11 @@ pub unsafe extern "C" fn nera_rt_is_function(_ctx: *mut ProcessContext, term: u6
 
 /// erlang:is_function/2 — returns true if term is a closure with the given arity.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_is_function2(_ctx: *mut ProcessContext, term: u64, arity: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_is_function2(
+    _ctx: *mut ProcessContext,
+    term: u64,
+    arity: u64,
+) -> u64 {
     let t = ErlTerm(term);
     if !t.is_closure() {
         return ErlTerm::atom(3).0; // false
@@ -133,9 +136,7 @@ pub unsafe extern "C" fn nera_rt_is_boolean(_ctx: *mut ProcessContext, term: u64
 /// erlang:abs/1 -- absolute value of integer or float.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_abs(ctx: *mut ProcessContext, term: u64) -> u64 {
-    let result = with_ctx_heap(ctx, |heap| {
-        bif::bif_abs(heap, &[ErlTerm(term)])
-    });
+    let result = with_ctx_heap(ctx, |heap| bif::bif_abs(heap, &[ErlTerm(term)]));
     match result {
         Ok(val) => val.0,
         Err(_) => raise_badarg(ctx),
@@ -145,9 +146,7 @@ pub unsafe extern "C" fn nera_rt_abs(ctx: *mut ProcessContext, term: u64) -> u64
 /// erlang:round/1 -- round a number to the nearest integer.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_round(ctx: *mut ProcessContext, term: u64) -> u64 {
-    let result = with_ctx_heap(ctx, |heap| {
-        bif::bif_round(heap, &[ErlTerm(term)])
-    });
+    let result = with_ctx_heap(ctx, |heap| bif::bif_round(heap, &[ErlTerm(term)]));
     match result {
         Ok(val) => val.0,
         Err(_) => raise_badarg(ctx),
@@ -157,9 +156,7 @@ pub unsafe extern "C" fn nera_rt_round(ctx: *mut ProcessContext, term: u64) -> u
 /// erlang:trunc/1 -- truncate a number towards zero.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_trunc(ctx: *mut ProcessContext, term: u64) -> u64 {
-    let result = with_ctx_heap(ctx, |heap| {
-        bif::bif_trunc(heap, &[ErlTerm(term)])
-    });
+    let result = with_ctx_heap(ctx, |heap| bif::bif_trunc(heap, &[ErlTerm(term)]));
     match result {
         Ok(val) => val.0,
         Err(_) => raise_badarg(ctx),
@@ -169,9 +166,7 @@ pub unsafe extern "C" fn nera_rt_trunc(ctx: *mut ProcessContext, term: u64) -> u
 /// erlang:phash2/1 -- portable hash of an Erlang term.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_phash2(ctx: *mut ProcessContext, term: u64) -> u64 {
-    let result = with_ctx_heap(ctx, |heap| {
-        bif::bif_phash2(heap, &[ErlTerm(term)])
-    });
+    let result = with_ctx_heap(ctx, |heap| bif::bif_phash2(heap, &[ErlTerm(term)]));
     match result {
         Ok(val) => val.0,
         Err(_) => raise_badarg(ctx),
@@ -193,9 +188,7 @@ pub unsafe extern "C" fn nera_rt_phash2_2(ctx: *mut ProcessContext, term: u64, r
 /// erlang:size/1 -- tuple_size for tuples, byte_size for binaries.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_size(ctx: *mut ProcessContext, term: u64) -> u64 {
-    let result = with_ctx_heap(ctx, |heap| {
-        bif::bif_size(heap, &[ErlTerm(term)])
-    });
+    let result = with_ctx_heap(ctx, |heap| bif::bif_size(heap, &[ErlTerm(term)]));
     match result {
         Ok(val) => val.0,
         Err(_) => raise_badarg(ctx),
@@ -205,9 +198,7 @@ pub unsafe extern "C" fn nera_rt_size(ctx: *mut ProcessContext, term: u64) -> u6
 /// erlang:ceil/1 -- smallest integer not less than the argument.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_ceil(ctx: *mut ProcessContext, term: u64) -> u64 {
-    let result = with_ctx_heap(ctx, |heap| {
-        bif::bif_ceil(heap, &[ErlTerm(term)])
-    });
+    let result = with_ctx_heap(ctx, |heap| bif::bif_ceil(heap, &[ErlTerm(term)]));
     match result {
         Ok(val) => val.0,
         Err(_) => raise_badarg(ctx),
@@ -217,9 +208,7 @@ pub unsafe extern "C" fn nera_rt_ceil(ctx: *mut ProcessContext, term: u64) -> u6
 /// erlang:floor/1 -- largest integer not greater than the argument.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_floor(ctx: *mut ProcessContext, term: u64) -> u64 {
-    let result = with_ctx_heap(ctx, |heap| {
-        bif::bif_floor(heap, &[ErlTerm(term)])
-    });
+    let result = with_ctx_heap(ctx, |heap| bif::bif_floor(heap, &[ErlTerm(term)]));
     match result {
         Ok(val) => val.0,
         Err(_) => raise_badarg(ctx),
@@ -229,9 +218,7 @@ pub unsafe extern "C" fn nera_rt_floor(ctx: *mut ProcessContext, term: u64) -> u
 /// erlang:float/1 -- convert a number to float.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_float(ctx: *mut ProcessContext, term: u64) -> u64 {
-    let result = with_ctx_heap(ctx, |heap| {
-        bif::bif_float(heap, &[ErlTerm(term)])
-    });
+    let result = with_ctx_heap(ctx, |heap| bif::bif_float(heap, &[ErlTerm(term)]));
     match result {
         Ok(val) => val.0,
         Err(_) => raise_badarg(ctx),
@@ -241,9 +228,7 @@ pub unsafe extern "C" fn nera_rt_float(ctx: *mut ProcessContext, term: u64) -> u
 /// erlang:max/2 -- return the larger of two terms.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_max(ctx: *mut ProcessContext, a: u64, b: u64) -> u64 {
-    let result = with_ctx_heap(ctx, |heap| {
-        bif::bif_max(heap, &[ErlTerm(a), ErlTerm(b)])
-    });
+    let result = with_ctx_heap(ctx, |heap| bif::bif_max(heap, &[ErlTerm(a), ErlTerm(b)]));
     match result {
         Ok(val) => val.0,
         Err(_) => raise_badarg(ctx),
@@ -253,9 +238,7 @@ pub unsafe extern "C" fn nera_rt_max(ctx: *mut ProcessContext, a: u64, b: u64) -
 /// erlang:min/2 -- return the smaller of two terms.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_min(ctx: *mut ProcessContext, a: u64, b: u64) -> u64 {
-    let result = with_ctx_heap(ctx, |heap| {
-        bif::bif_min(heap, &[ErlTerm(a), ErlTerm(b)])
-    });
+    let result = with_ctx_heap(ctx, |heap| bif::bif_min(heap, &[ErlTerm(a), ErlTerm(b)]));
     match result {
         Ok(val) => val.0,
         Err(_) => raise_badarg(ctx),
@@ -265,9 +248,7 @@ pub unsafe extern "C" fn nera_rt_min(ctx: *mut ProcessContext, a: u64, b: u64) -
 /// erlang:term_to_binary/1 -- serialize a term to External Term Format.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_term_to_binary(ctx: *mut ProcessContext, term: u64) -> u64 {
-    let result = with_ctx_heap(ctx, |heap| {
-        bif::bif_term_to_binary(heap, &[ErlTerm(term)])
-    });
+    let result = with_ctx_heap(ctx, |heap| bif::bif_term_to_binary(heap, &[ErlTerm(term)]));
     match result {
         Ok(val) => val.0,
         Err(_) => raise_badarg(ctx),
@@ -277,12 +258,9 @@ pub unsafe extern "C" fn nera_rt_term_to_binary(ctx: *mut ProcessContext, term: 
 /// erlang:binary_to_term/1 -- deserialize a term from External Term Format.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_binary_to_term(ctx: *mut ProcessContext, bin: u64) -> u64 {
-    let result = with_ctx_heap(ctx, |heap| {
-        bif::bif_binary_to_term(heap, &[ErlTerm(bin)])
-    });
+    let result = with_ctx_heap(ctx, |heap| bif::bif_binary_to_term(heap, &[ErlTerm(bin)]));
     match result {
         Ok(val) => val.0,
         Err(_) => raise_badarg(ctx),
     }
 }
-

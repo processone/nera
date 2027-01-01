@@ -28,13 +28,16 @@ pub(super) fn check_unreachable_clauses_fn(
     let mut seen_catch_all = false;
     for clause in &func.clauses {
         if seen_catch_all {
-            warnings.push(Diagnostic::warning_at(
-                format!(
-                    "this clause in '{}/{}' cannot be reached",
-                    func_name, func.arity
-                ),
-                clause.span,
-            ).with_code("unreachable_clause"));
+            warnings.push(
+                Diagnostic::warning_at(
+                    format!(
+                        "this clause in '{}/{}' cannot be reached",
+                        func_name, func.arity
+                    ),
+                    clause.span,
+                )
+                .with_code("unreachable_clause"),
+            );
         }
         if clause.guard.is_none() && is_patterns_catch_all(&clause.patterns) {
             seen_catch_all = true;
@@ -96,10 +99,13 @@ fn check_unreachable_in_expr(
             let mut seen_catch_all = false;
             for clause in clauses {
                 if seen_catch_all {
-                    warnings.push(Diagnostic::warning_at(
-                        "this clause in 'case' cannot be reached".to_string(),
-                        clause.span,
-                    ).with_code("unreachable_clause"));
+                    warnings.push(
+                        Diagnostic::warning_at(
+                            "this clause in 'case' cannot be reached".to_string(),
+                            clause.span,
+                        )
+                        .with_code("unreachable_clause"),
+                    );
                 }
                 if clause.guard.is_none() && is_catch_all(&clause.pattern, &input) {
                     seen_catch_all = true;
@@ -112,15 +118,24 @@ fn check_unreachable_in_expr(
             let mut seen_catch_all = false;
             for clause in clauses {
                 if seen_catch_all {
-                    warnings.push(Diagnostic::warning_at(
-                        "this clause in 'receive' cannot be reached".to_string(),
-                        clause.span,
-                    ).with_code("unreachable_clause"));
+                    warnings.push(
+                        Diagnostic::warning_at(
+                            "this clause in 'receive' cannot be reached".to_string(),
+                            clause.span,
+                        )
+                        .with_code("unreachable_clause"),
+                    );
                 }
                 if clause.guard.is_none() && is_catch_all(&clause.pattern, scope) {
                     seen_catch_all = true;
                 }
-                check_clause_body(Some(&clause.pattern), &clause.body, scope, atom_names, warnings);
+                check_clause_body(
+                    Some(&clause.pattern),
+                    &clause.body,
+                    scope,
+                    atom_names,
+                    warnings,
+                );
             }
             if let Some(after) = after {
                 // As in erlc, the after body does not see the timeout's
@@ -141,10 +156,13 @@ fn check_unreachable_in_expr(
             let mut seen_catch_all = false;
             for clause in of_clauses {
                 if seen_catch_all {
-                    warnings.push(Diagnostic::warning_at(
-                        "this clause in 'try...of' cannot be reached".to_string(),
-                        clause.span,
-                    ).with_code("unreachable_clause"));
+                    warnings.push(
+                        Diagnostic::warning_at(
+                            "this clause in 'try...of' cannot be reached".to_string(),
+                            clause.span,
+                        )
+                        .with_code("unreachable_clause"),
+                    );
                 }
                 if clause.guard.is_none() && is_catch_all(&clause.pattern, &try_scope) {
                     seen_catch_all = true;
@@ -161,10 +179,13 @@ fn check_unreachable_in_expr(
                 if caught.contains(&Classes::Every)
                     || (classes != Classes::Bound && caught.contains(&classes))
                 {
-                    warnings.push(Diagnostic::warning_at(
-                        "this clause in 'catch' cannot be reached".to_string(),
-                        clause.span,
-                    ).with_code("unreachable_clause"));
+                    warnings.push(
+                        Diagnostic::warning_at(
+                            "this clause in 'catch' cannot be reached".to_string(),
+                            clause.span,
+                        )
+                        .with_code("unreachable_clause"),
+                    );
                 }
                 // Class and reason form one pattern, so a reason repeating
                 // the class name (`C:C`) compares against it.
@@ -197,10 +218,13 @@ fn check_unreachable_in_expr(
             let mut seen_catch_all = false;
             for clause in clauses {
                 if seen_catch_all {
-                    warnings.push(Diagnostic::warning_at(
-                        "this clause in 'fun' cannot be reached".to_string(),
-                        clause.span,
-                    ).with_code("unreachable_clause"));
+                    warnings.push(
+                        Diagnostic::warning_at(
+                            "this clause in 'fun' cannot be reached".to_string(),
+                            clause.span,
+                        )
+                        .with_code("unreachable_clause"),
+                    );
                 }
                 if clause.guard.is_none() && is_patterns_catch_all(&clause.patterns) {
                     seen_catch_all = true;
@@ -226,11 +250,17 @@ fn check_unreachable_in_expr(
                 check_unreachable_in_expr(e, scope, atom_names, warnings);
             }
         }
-        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Cons(h, t, _)
+        | ast::Expr::Remote(h, t, _)
+        | ast::Expr::Send(h, t, _)
+        | ast::Expr::BinOp(_, h, t, _) => {
             check_unreachable_in_expr(h, scope, atom_names, warnings);
             check_unreachable_in_expr(t, scope, atom_names, warnings);
         }
-        ast::Expr::Match(_, e, _) | ast::Expr::UnaryOp(_, e, _) | ast::Expr::Throw(e, _) | ast::Expr::Catch(e, _) => {
+        ast::Expr::Match(_, e, _)
+        | ast::Expr::UnaryOp(_, e, _)
+        | ast::Expr::Throw(e, _)
+        | ast::Expr::Catch(e, _) => {
             check_unreachable_in_expr(e, scope, atom_names, warnings);
         }
         ast::Expr::Call(target, args, _) => {
@@ -297,7 +327,9 @@ fn check_unreachable_in_expr(
                 check_unreachable_in_expr(&f.value, scope, atom_names, warnings);
             }
         }
-        ast::Expr::Maybe { body, else_clauses, .. } => {
+        ast::Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             let mut maybe_scope = scope.clone();
             for item in body {
                 match item {
@@ -313,7 +345,13 @@ fn check_unreachable_in_expr(
                 }
             }
             for clause in else_clauses {
-                check_clause_body(Some(&clause.pattern), &clause.body, scope, atom_names, warnings);
+                check_clause_body(
+                    Some(&clause.pattern),
+                    &clause.body,
+                    scope,
+                    atom_names,
+                    warnings,
+                );
             }
         }
         // Leaf nodes
