@@ -2154,7 +2154,14 @@ mod tests {
                 assert!(matches!(reset, Some(IoResult::Err(ref e)) if e.kind() == std::io::ErrorKind::ConnectionReset), "the reset comes before the end");
                 assert!(crate::socket::get_entry(socket).is_some(), "the reset leaves the socket open");
                 let end = crate::socket::try_receive(socket, kind, &mut buf, None, false, path);
-                assert!(matches!(end, Some(IoResult::Closed) | Some(IoResult::Err(_))), "the end of the stream follows");
+                // An exact receive resumed by a worker reports the short end as
+                // `UnexpectedEof`; every other path answers the closed end.
+                let exact_resumed = matches!(kind, ReceiveKind::Exact(_)) && !matches!(path, ReadPath::Inline);
+                if exact_resumed {
+                    assert!(matches!(end, Some(IoResult::Err(ref e)) if e.kind() == std::io::ErrorKind::UnexpectedEof), "the short end follows");
+                } else {
+                    assert!(matches!(end, Some(IoResult::Closed)), "the closed end follows");
+                }
                 assert!(crate::socket::get_entry(socket).is_none(), "and closes the socket");
                 crate::socket::remove(socket);
             }

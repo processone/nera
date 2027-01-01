@@ -1568,12 +1568,12 @@ impl IoReactor {
             let active_mode = mode.unwrap_or(ActiveMode::Passive);
 
             if active_mode == ActiveMode::Passive {
-                // Socket went passive — lazy deregister.  The registration
-                // stays in active_regs but won't fire again until re-armed
-                // (EV_CLEAR consumed the edge).  When the process calls
-                // setopts, either the fastpath reads data directly or
-                // RegisterActive re-registers the fd (EV_ADD re-checks
-                // the buffer).
+                // Socket went passive, or its reader met the end — lazy
+                // deregister.  The registration stays in active_regs but won't
+                // fire again until re-armed (EV_CLEAR consumed the edge).  After
+                // a demotion, setopts either reads data directly or
+                // RegisterActive re-registers the fd (EV_ADD re-checks the
+                // buffer); an ended reader stays stopped and is never re-armed.
                 return;
             }
 
