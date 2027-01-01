@@ -2902,8 +2902,9 @@ mod tests {
             crate::socket::DEFAULT_LISTEN_BACKLOG,
         )
         .unwrap();
-        let address = crate::socket::listener_local_addr(listener).unwrap();
         let in_flight = crate::socket::get_entry(listener).unwrap();
+        let descriptor = in_flight.socket.raw_fd();
+        let open = || unsafe { libc::fcntl(descriptor, libc::F_GETFD) } != -1;
 
         // The canary closes from both its server and its worker's cleanup.
         let start = std::sync::Barrier::new(2);
@@ -2919,12 +2920,43 @@ mod tests {
         assert_ne!(first, second);
         assert_eq!(reactor.cmd_rx.len(), 1);
         drop(in_flight);
+        assert!(open(), "the descriptor closed before its deregistration");
+        reactor.drain_commands();
+        assert!(!open(), "the deregistration kept the descriptor");
+    }
+
+    // Goal: a connect to a listener's port after `gen_tcp:close/1` returned is
+    // refused, as in OTP, though the reactor has yet to deregister the
+    // descriptor. The listener used to stay open until then: a connect in
+    // between completed in its queue and was reset when the reactor closed
+    // it, so tcp_parked_send_connect's connect to a port it had just closed
+    // answered econnreset on Linux CI.
+    #[test]
+    fn a_connect_after_a_listener_closes_is_refused_before_the_reactor_deregisters_it() {
+        if isolate_active_registration(
+            "a_connect_after_a_listener_closes_is_refused_before_the_reactor_deregisters_it",
+        ) {
+            return;
+        }
+        let (handle, mut reactor) = active_registration_fixture();
+        let listener = crate::socket::listen(
+            std::net::Ipv4Addr::LOCALHOST,
+            0,
+            crate::socket::DEFAULT_LISTEN_BACKLOG,
+        )
+        .unwrap();
+        let address = crate::socket::listener_local_addr(listener).unwrap();
+
+        assert!(crate::socket::remove_mio(listener, Some(&handle)));
+        assert_eq!(reactor.cmd_rx.len(), 1, "the deregistration is queued");
+        let connect = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(5));
+
         assert_eq!(
-            std::net::TcpListener::bind(address).unwrap_err().kind(),
-            io::ErrorKind::AddrInUse
+            connect.map_err(|error| error.kind()).err(),
+            Some(io::ErrorKind::ConnectionRefused),
+            "a connect to {address} after its listener closed"
         );
         reactor.drain_commands();
-        assert!(std::net::TcpListener::bind(address).is_ok());
     }
 
     // NERA-695: seeds 36, 773 and 1852 of the lifecycle fuzz stop the service right after a

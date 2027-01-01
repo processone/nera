@@ -10,6 +10,12 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
 
 ### Changes since `v0.1.2-experimental`
 
+- On Linux and macOS, a connect to a listener's port after `gen_tcp:close/1`
+  returns is now refused with `{error, econnrefused}`, as in OTP. The
+  listener used to stay open until the runtime's socket thread closed it a
+  moment later, so a connect in between was taken into its queue and then
+  reset: it answered `{error, econnreset}`, or connected and then read the
+  reset.
 - List-prefix patterns such as `[$a] ++ Rest` now compile and bind the
   remaining tail, as in OTP 29. Prefixes can be empty or contain integer and
   character literals, and can end in a string. Before, a bracketed prefix

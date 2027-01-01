@@ -939,11 +939,39 @@ fn close_mio(
 ) -> bool {
     close_entry(handle, unconnected, |entry| {
         shutdown_stream(&entry);
+        stop_listening(&entry);
         // Keep the descriptor alive until poll no longer uses it.
         if let Some(reactor) = reactor {
             reactor.send_command(crate::reactor::ReactorCommand::Deregister { handle, entry });
         }
     })
+}
+
+/// Closes a listener's socket before `gen_tcp:close/1` returns, as OTP does,
+/// so a connect to its port is refused. Its descriptor waits for the reactor,
+/// which may still use the number; a listener left open until then would take
+/// such a connect into its queue, and the reactor's close would reset it. A
+/// socket that listens nowhere takes the number instead, and the reactor
+/// closes that. If none can be opened, the listener waits for the reactor.
+#[cfg(mio_supported)]
+fn stop_listening(entry: &SocketEntry) {
+    use std::os::unix::io::AsRawFd;
+    let Socket::Listener(listener) = &entry.socket else {
+        return;
+    };
+    let Ok(placeholder) = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)
+    else {
+        return;
+    };
+    // dup2 closes the listener and hands its number over in one step, so no
+    // other open can take the number in between. The copy loses close-on-exec.
+    let fd = listener.as_raw_fd();
+    while unsafe { libc::dup2(placeholder.as_raw_fd(), fd) } == -1 {
+        if io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            return;
+        }
+    }
+    unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
 }
 
 /// Remove all sockets owned by the given process. Called on process exit
@@ -1583,13 +1611,26 @@ pub(crate) fn accept_if_open(listener_handle: SocketHandle) -> io::Result<Option
     let Some(entry) = get_entry(listener_handle) else {
         return Ok(None);
     };
+    accept_from(&entry, listener_handle)
+}
+
+/// As [`accept_if_open`], on the entry it found for `listener_handle`.
+#[cfg(not(windows))]
+fn accept_from(
+    entry: &SocketEntry,
+    listener_handle: SocketHandle,
+) -> io::Result<Option<SocketHandle>> {
     let Socket::Listener(listener) = &entry.socket else {
         return Err(io::Error::new(io::ErrorKind::NotFound, "not a listener"));
     };
-
-    let accepted = listener.accept();
-    let (stream, _) = accepted?;
-    publish_accepted(&entry, stream, listener_handle)
+    let (stream, _) = match listener.accept() {
+        Ok(accepted) => accepted,
+        // A close since the entry was found put a socket that listens nowhere
+        // in the listener's place; see `stop_listening`.
+        Err(_) if get_entry(listener_handle).is_none() => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    publish_accepted(entry, stream, listener_handle)
 }
 
 fn publish_accepted(
@@ -2118,6 +2159,29 @@ mod tests {
     }
 
     use super::*;
+
+    // Goal: an accept that found its listener before another process closed
+    // it answers closed, as OTP's does, not the error of the socket that
+    // listens nowhere, which the close leaves in the listener's place.
+    #[cfg(mio_supported)]
+    #[test]
+    fn an_accept_overtaken_by_its_listeners_close_answers_closed() {
+        if isolate_socket_test(
+            "socket::tests::an_accept_overtaken_by_its_listeners_close_answers_closed",
+        ) {
+            return;
+        }
+        let listener = listen(std::net::Ipv4Addr::LOCALHOST, 0, DEFAULT_LISTEN_BACKLOG).unwrap();
+        let in_flight = get_entry(listener).unwrap();
+
+        assert!(remove_mio(listener, None));
+        let accepted = accept_from(&in_flight, listener);
+
+        assert!(
+            matches!(accepted, Ok(None)),
+            "the accept answered {accepted:?}"
+        );
+    }
 
     #[test]
     #[should_panic(expected = "did not pass exactly one test")]
