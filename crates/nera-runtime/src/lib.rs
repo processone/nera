@@ -77,7 +77,7 @@ mod native_work;
 pub mod persistent_term;
 mod phash2;
 pub mod process;
-#[cfg(mio_supported)]
+#[cfg(reactor_supported)]
 pub mod reactor;
 #[cfg(any(unix, windows))]
 pub(crate) mod readiness;

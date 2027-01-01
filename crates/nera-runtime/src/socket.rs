@@ -374,7 +374,7 @@ pub(crate) struct Traffic {
 }
 
 impl SocketEntry {
-    fn new(socket: Socket) -> Arc<Self> {
+    pub(crate) fn new(socket: Socket) -> Arc<Self> {
         Self::with_packet(socket, PacketMode::Raw)
     }
 
@@ -709,9 +709,9 @@ static REGISTRY: RwLock<Registry> = RwLock::new(Registry::new());
 /// Shutdown can wake a parked operation with an error before its close finishes, and the
 /// handle is already removed by then. A peer reset is not such an error: it reached the
 /// socket first, and BEAM reports it as `econnreset` even when the local close follows
-/// at once. Every Unix receive path's error normalization goes through here; the Windows
-/// backend reports a removed handle as `NotFound` and never maps errors to `closed`.
-#[cfg(not(windows))]
+/// at once. Every Unix receive path's error normalization goes through here, and a wait the
+/// Windows reactor cannot arm; the readiness thread's own reads report a removed handle as
+/// `NotFound` and never map errors to `closed`.
 pub(crate) fn report_local_close(
     handle: SocketHandle,
     result: crate::process::IoResult,
@@ -840,15 +840,7 @@ pub fn remove(handle: SocketHandle) -> bool {
 /// `unconnected` keeps the socket's options under its handle; see
 /// [`close_at_peer_end`].
 fn close(handle: SocketHandle, unconnected: bool) -> bool {
-    #[cfg(mio_supported)]
-    return close_mio(handle, crate::reactor::global_reactor(), unconnected);
-
-    #[cfg(windows)]
-    close_entry(handle, unconnected, |entry| {
-        windows::on_close(&entry);
-        shutdown_stream(&entry);
-        crate::readiness::stream_closed(handle);
-    })
+    close_on_reactor(handle, crate::reactor::global_reactor(), unconnected)
 }
 
 /// A passive read saw the peer's end: under `exit_on_close` the socket closes
@@ -923,23 +915,29 @@ fn shutdown_stream(entry: &SocketEntry) {
     }
 }
 
-#[cfg(all(mio_supported, test))]
-pub(crate) fn remove_mio(
+#[cfg(all(reactor_supported, test))]
+pub(crate) fn remove_on_reactor(
     handle: SocketHandle,
     reactor: Option<&crate::reactor::ReactorHandle>,
 ) -> bool {
-    close_mio(handle, reactor, false)
+    close_on_reactor(handle, reactor, false)
 }
 
-#[cfg(mio_supported)]
-fn close_mio(
+fn close_on_reactor(
     handle: SocketHandle,
     reactor: Option<&crate::reactor::ReactorHandle>,
     unconnected: bool,
 ) -> bool {
     close_entry(handle, unconnected, |entry| {
+        #[cfg(windows)]
+        windows::on_close(&entry);
         shutdown_stream(&entry);
+        // Windows has no handle swap like dup2: its listener closes when the
+        // reactor drops it after the deregister.
+        #[cfg(mio_supported)]
         stop_listening(&entry);
+        #[cfg(windows)]
+        crate::readiness::stream_closed(handle);
         // Keep the descriptor alive until poll no longer uses it.
         if let Some(reactor) = reactor {
             reactor.send_command(crate::reactor::ReactorCommand::Deregister { handle, entry });
@@ -1284,7 +1282,6 @@ pub(crate) fn ensure_owner(
 }
 
 /// The process that owns a socket now, whatever it was when a read was queued.
-#[cfg(mio_supported)]
 pub(crate) fn live_owner(handle: SocketHandle) -> Option<crate::process::ProcessId> {
     with_entry_opts(handle, |opts| opts.controlling_pid)
 }
@@ -1325,7 +1322,6 @@ pub(crate) fn requeue_line_buffer(opts: &mut SocketOpts) {
     }
 }
 
-#[cfg(mio_supported)]
 pub(crate) fn has_recv_buffer(handle: SocketHandle) -> bool {
     with_entry_opts(handle, |opts| !opts.recv_buffer.lock().is_empty()).unwrap_or(false)
 }
@@ -1582,7 +1578,8 @@ pub(crate) fn send_on(
 
 // ---------------------------------------------------------------------------
 // Accepts and passive receives: what a process tries first, and the steps
-// the Unix reactor and the Windows readiness thread run for those that park
+// the reactor (accepts) and the Unix reactor or Windows readiness thread
+// (passive receives) run for those that park
 // ---------------------------------------------------------------------------
 
 /// Takes a connection that is already waiting: `WouldBlock` when none is,
@@ -1685,8 +1682,7 @@ pub(crate) fn accepted_outcome(
 /// One attempt at an accept that parked, for its process `pid`: `None` while
 /// no connection is queued, and while `pid` has exited and its exit has yet
 /// to cancel the accept, so a connection is not taken for a process that is
-/// gone. The Unix reactor and the Windows readiness thread both serve a
-/// listener's parked accepts in order with it.
+/// gone. The reactor serves a listener's parked accepts in order with it.
 #[cfg(any(mio_supported, windows))]
 pub(crate) fn accept_parked(
     listener: SocketHandle,
@@ -1740,8 +1736,8 @@ pub(crate) fn get_stream_entry(
     }
 }
 
-/// Get the raw file descriptor for a socket handle (for reactor poll registration).
-#[cfg(mio_supported)]
+/// The raw file descriptor of a socket handle, for tests that poll it directly.
+#[cfg(all(test, mio_supported))]
 pub(crate) fn get_raw_fd(handle: SocketHandle) -> Option<std::os::unix::io::RawFd> {
     use std::os::unix::io::AsRawFd;
     let entry = get_entry(handle)?;

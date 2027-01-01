@@ -919,7 +919,7 @@ mod reference_kind_tests {
             timer_wheel: Arc::new(crate::timer::TimerWheel::new()),
             worker_notify: Arc::new((parking_lot::Mutex::new(()), parking_lot::Condvar::new())),
             io_pool: Arc::new(crate::io_pool::IoPool::new(1)),
-            #[cfg(mio_supported)]
+            #[cfg(reactor_supported)]
             reactor: crate::reactor::detached_reactor(),
             worker_inboxes: Arc::new(Vec::new()),
             num_workers: 0,
@@ -3146,7 +3146,7 @@ mod delivery_timer_tests {
     // `receive ... after`, whose timer the cancel removed, so it never timed out.
     #[test]
     fn delivery_leaves_the_receive_timer_to_the_worker() {
-        #[cfg(mio_supported)]
+        #[cfg(reactor_supported)]
         let (reactor, reactor_thread) = crate::reactor::spawn_reactor();
         let owner = Arc::new(SchedulerHandle {
             injector: Arc::new(crossbeam_deque::Injector::new()),
@@ -3158,7 +3158,7 @@ mod delivery_timer_tests {
             timer_wheel: Arc::new(crate::timer::TimerWheel::new()),
             worker_notify: Arc::new((parking_lot::Mutex::new(()), parking_lot::Condvar::new())),
             io_pool: Arc::new(crate::io_pool::IoPool::new(1)),
-            #[cfg(mio_supported)]
+            #[cfg(reactor_supported)]
             reactor: reactor.clone(),
             worker_inboxes: Arc::new(Vec::new()),
             num_workers: 0,
@@ -3194,7 +3194,7 @@ mod delivery_timer_tests {
             owner.timer_wheel.has_pending_for(receiver),
             "the worker that runs the receiver cancels its timer, not the sender"
         );
-        #[cfg(mio_supported)]
+        #[cfg(reactor_supported)]
         {
             reactor.shutdown();
             reactor_thread.join().unwrap();
@@ -3216,7 +3216,7 @@ mod delivery_order_tests {
     // took the direct path into the mailbox. The first one left the inbox
     // only on the receiver's next run, behind the second.
     fn received_after_two_sends(send: impl Fn(&mut ProcessContext, ProcessId, i64)) -> Vec<i64> {
-        #[cfg(mio_supported)]
+        #[cfg(reactor_supported)]
         let (reactor, reactor_thread) = crate::reactor::spawn_reactor();
         let owner = Arc::new(SchedulerHandle {
             injector: Arc::new(crossbeam_deque::Injector::new()),
@@ -3228,7 +3228,7 @@ mod delivery_order_tests {
             timer_wheel: Arc::new(crate::timer::TimerWheel::new()),
             worker_notify: Arc::new((parking_lot::Mutex::new(()), parking_lot::Condvar::new())),
             io_pool: Arc::new(crate::io_pool::IoPool::new(1)),
-            #[cfg(mio_supported)]
+            #[cfg(reactor_supported)]
             reactor: reactor.clone(),
             worker_inboxes: Arc::new(Vec::new()),
             num_workers: 0,
@@ -3274,7 +3274,7 @@ mod delivery_order_tests {
             })
             .collect();
         drop(proc);
-        #[cfg(mio_supported)]
+        #[cfg(reactor_supported)]
         {
             reactor.shutdown();
             reactor_thread.join().unwrap();

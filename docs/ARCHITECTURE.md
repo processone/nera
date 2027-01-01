@@ -232,9 +232,9 @@ src/
 │   ├── connect.rs    # Shared TCP connect: nonblocking start, fail-over to the next address, deadline
 │   ├── mio_read.rs   # Unix inline and worker active reads
 │   └── windows.rs    # Winsock reads and sends, overlapped I/O, and active reads on the readiness thread
-├── readiness.rs      # Readiness thread for idle UDP waits, and Windows TCP accepts, passive receives, sends, connects and active reads
+├── readiness.rs      # Readiness thread for idle UDP waits, and Windows TCP passive receives, sends, connects and active reads
 ├── io_pool.rs        # Lazy-started pool for blocking I/O (file I/O and name lookups)
-├── reactor.rs        # mio event-driven reactor (epoll/kqueue)
+├── reactor.rs        # mio event-driven reactor (epoll/kqueue; the completion port on Windows, parked accepts only)
 ├── reactor/
 │   ├── accept_waiters.rs # Ordered accept requests, cancelled by process
 │   ├── connects.rs   # TCP connects the reactor holds until they answer or their deadline passes
@@ -392,7 +392,7 @@ The IR lowering emits a scan loop: fail_block calls `receive_next`, updates the 
 
 ### I/O Architecture
 
-**mio reactor** (`reactor.rs`): Event-driven I/O using mio (epoll/kqueue/poll). Gated behind `#[cfg(mio_supported)]`, which `build.rs` sets for every Unix target; Windows uses Winsock, the readiness thread and the I/O pool instead, and any other target stops the build.
+**mio reactor** (`reactor.rs`): Event-driven I/O using mio (epoll/kqueue/poll). Built and started with the scheduler on every Unix and Windows target (`#[cfg(reactor_supported)]`; any other target stops the build). Unix (`#[cfg(mio_supported)]`) keeps its sockets in Mio's types and runs every TCP wait on it. Windows keeps Winsock sockets in the registry and parks only TCP accepts on the reactor, through `reactor/source.rs`, which lends each socket to the poll with one borrowed `mio::net` view that never closes it and arms the wait again after each event; its passive receives, sends, connects, active reads and UDP stay on the readiness thread and the I/O pool.
 
 - Single `nera-reactor` thread runs `mio::Poll`, dispatches readiness events
 - The processes a pass finished (receives, accepts, sends and connects, and their timeouts and closes) are woken together after it, and every `WAKE_FLUSH_INTERVAL` completions or commands within it, as a timer batch is: one sleeping worker per process, one of them claimed, so a wake a woken worker passes along the chain lands on a worker already waking instead of on a further sleeper. Claiming a worker per process cost 16 passive receives made ready together 1.76 context switches each on macOS instead of 1.44, and 1.72 instead of 1.31 on Linux

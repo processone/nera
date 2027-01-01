@@ -98,8 +98,10 @@ bash scripts/test-cross.sh target/release/nera x86_64-pc-windows-msvc
 
 Cross-linking Windows executables from macOS or Linux and the MinGW toolchain
 are not validated. The MSVC build uses the system allocator. A Windows TCP
-accept, passive read, send or connect that has to wait parks on the one
-readiness thread `gen_udp` also uses (`WSAPoll`) and holds no worker;
+accept that has to wait parks on the same `mio` reactor as on Unix, which polls
+the listener through a completion port and holds no worker. A passive read,
+send or connect that has to wait parks on the one readiness thread `gen_udp`
+also uses (`WSAPoll`) and holds no worker;
 `tcp_idle_passive` keeps 1,000 idle passive connections open and still serves
 new clients, and `tcp_parked_send_connect` serves them while sixteen sends
 wait for peers that do not read and eight connects wait for an answer. The
