@@ -29,9 +29,9 @@ test() ->
 open_output(Path) ->
     case os:type() of
         {win32, _} ->
-            Command = os:find_executable("cmd"),
+            Command = os:find_executable("sort"),
             open_port({spawn_executable, Command},
-                      [binary, {args, ["/C", "more > " ++ Path]}]);
+                      [binary, {args, ["/O", Path]}]);
         _ ->
             open_port({spawn, "cat > " ++ Path}, [binary])
     end.
