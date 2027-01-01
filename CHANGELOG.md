@@ -110,6 +110,17 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   context switches, in the same wall time. Timeouts that fire together for
   several processes wake their workers together, so those processes still run
   in parallel.
+- Socket calls that the Unix socket reactor finishes in the same pass, such
+  as passive `gen_tcp:recv/2,3` calls, accepts, sends and connects, and their
+  timeouts and closes, wake their scheduler workers as such timeouts do: a
+  wake that the first woken worker passes on for work it left lands on a
+  worker already waking instead of on a further sleeper. On a 36-core Mac, 16
+  processes each receiving one byte from its own socket, 500 times over, took
+  61 ms instead of 66 ms, with 1.44 context switches and 26 µs of processor
+  time per receive instead of 1.76 and 33 µs. On Linux, under WSL2 with 16
+  processors, the same receives took 1.31 context switches and 75 µs each
+  instead of 1.72 and 87 µs, in the same wall time. Active-mode sockets and
+  Windows sockets wake their workers as before.
 - The thread that waits on sockets for `gen_udp` goes back to sleep once it
   has taken in a burst of waits, cancels and closes. Each one used to send it
   a wake signal, and it read at most 16 a turn, so a burst left a backlog that

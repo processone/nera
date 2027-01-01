@@ -58,8 +58,9 @@ thread_local! {
 /// worker. An idle worker sleeps until woken unless a runnable process may be
 /// queued out of its sight, so this wake is how it takes new work. `claim`
 /// clears the bit, so two claims never pick the same worker. The extra wakes
-/// of a timer batch do not claim and leave the bit set, so a later claim can
-/// pick a worker they already woke; see `wake_parked_batch`.
+/// of a batch, from the timer thread or the reactor, do not claim and leave
+/// the bit set, so a later claim can pick a worker they already woke; see
+/// `wake_parked_batch`.
 pub(crate) struct ParkedWorkers {
     words: Vec<AtomicU64>,
     /// Idle workers in a timed park, polling to steal. While one polls, a
@@ -175,26 +176,47 @@ pub(crate) fn wake_parked(
     std::sync::atomic::fence(Ordering::SeqCst);
     for _ in 0..count.min(threads.len()) {
         let Some(worker) = parked.claim() else { return };
-        if let Some(thread) = threads.get(worker).and_then(|t| t.get()) {
-            thread.unpark();
-        }
+        unpark_worker(threads, worker);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// While a test records (`unparks_of`), the workers this thread's wakes
+    /// unparked, in order. An unpark leaves nothing a test can read on the
+    /// thread it wakes, and a batch's unclaimed wakes leave the parked mask as
+    /// it was, so tests that count wakes read this. Off otherwise, so the
+    /// worker, timer and reactor threads of other tests keep no record.
+    static UNPARKED: std::cell::RefCell<Option<Vec<usize>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn unpark_worker(threads: &[OnceLock<thread::Thread>], worker: usize) {
+    if let Some(thread) = threads.get(worker).and_then(|t| t.get()) {
+        #[cfg(test)]
+        UNPARKED.with(|unparked| {
+            if let Some(unparked) = unparked.borrow_mut().as_mut() {
+                unparked.push(worker);
+            }
+        });
+        thread.unpark();
     }
 }
 
 /// Wake one parked worker per process in a batch of `count` the caller has
 /// queued, never more than have marked themselves parked.
 ///
-/// One is claimed, as any other single wake is, so a single firing wakes
-/// exactly one worker. The rest are unparked and keep their bits until they
-/// leave their park: a wake that the first workers pass along the chain in
-/// `worker_loop` while these are still waking lands on one of them instead of
-/// on a worker still asleep. Claiming them all sent those passed-along wakes
+/// One is claimed, as any other single wake is, so a batch of one wakes
+/// exactly one worker, as `wake_parked` does. The rest are unparked and keep
+/// their bits until they leave their park: a wake that the first workers pass
+/// along the chain in `worker_loop` while these are still waking lands on one
+/// of them instead of on a worker still asleep. Claiming them all sent those passed-along wakes
 /// to sleepers, which found the batch already taken: 16 processes on 1 ms
 /// receive timeouts took about 19 wakes a round on Linux, more context
-/// switches than waking every worker. A reactor or I/O wake in the same window
-/// also lands on a worker that is already waking; that worker still rechecks
-/// the queues, so the work waits for it instead of for a fresh one, and is
-/// never lost.
+/// switches than waking every worker, and 16 passive receives the reactor
+/// made ready together took 1.76 context switches each on macOS instead of
+/// 1.44. A wake from elsewhere in the same window also lands on a worker that
+/// is already waking; that worker still rechecks the queues, so the work waits
+/// for it instead of for a fresh one, and is never lost.
 pub(crate) fn wake_parked_batch(
     parked: &ParkedWorkers,
     threads: &[OnceLock<thread::Thread>],
@@ -206,9 +228,7 @@ pub(crate) fn wake_parked_batch(
     // Its fence also orders the caller's pushes before `marked` reads the bits.
     wake_parked(parked, threads, 1);
     for worker in parked.marked().take(count - 1) {
-        if let Some(thread) = threads.get(worker).and_then(|t| t.get()) {
-            thread.unpark();
-        }
+        unpark_worker(threads, worker);
     }
 }
 
@@ -331,10 +351,10 @@ pub struct SchedulerHandle {
 }
 
 impl SchedulerHandle {
-    /// Unpark up to `count` sleeping workers to take work already queued on
-    /// the injector.
+    /// Unpark a sleeping worker for each of `count` processes already queued
+    /// on the injector, as a timer batch does; see `wake_parked_batch`.
     pub(crate) fn wake_workers(&self, count: usize) {
-        wake_parked(&self.parked, &self.worker_threads, count);
+        wake_parked_batch(&self.parked, &self.worker_threads, count);
     }
 
     /// Allocate a unique encodable PID, failing closed on domain exhaustion.
@@ -5050,7 +5070,7 @@ mod tests {
                                         thread::park_timeout(limit)
                                     }
                                     // park may return spuriously; a wake that
-                                    // claims this worker clears the bit. A timer
+                                    // claims this worker clears the bit. A
                                     // batch's unclaimed wakes leave it set, so
                                     // these modes do not see them.
                                     (FixturePark::UntilClaimed, _)
@@ -6129,6 +6149,56 @@ mod tests {
         );
     }
 
+    // Two timed receives and one `send_after` message, all due at 1 ms.
+    fn queue_timer_batch_of_three(scheduler: &Scheduler) {
+        for _ in 0..2 {
+            let (_, entry) = running_process(scheduler);
+            assert!(!publish_wait(
+                entry.lock_for_runtime(),
+                &entry,
+                timed_wait(1),
+                &scheduler.timer_wheel,
+                &scheduler.runnable_count
+            ));
+        }
+        let (pid, entry) = running_process(scheduler);
+        assert!(!publish_wait(
+            entry.lock_for_runtime(),
+            &entry,
+            ProcessState::Waiting(WaitReason::Receive {
+                timeout_deadline_ms: None
+            }),
+            &scheduler.timer_wheel,
+            &scheduler.runnable_count
+        ));
+        scheduler.timer_wheel.register_message_timer(
+            1,
+            Duration::ZERO,
+            crate::timer::MessageDelivery {
+                dest: pid,
+                message: crate::message::MessageFragment::Immediate(
+                    crate::message::ImmediateTerm::new(ErlTerm::atom(crate::atom_table::ATOM_OK)),
+                ),
+            },
+            Some(&entry),
+        );
+    }
+
+    fn unparks_of(wake: impl FnOnce()) -> Vec<usize> {
+        UNPARKED.with(|unparked| *unparked.borrow_mut() = Some(Vec::new()));
+        wake();
+        UNPARKED
+            .with(|unparked| unparked.borrow_mut().take())
+            .expect("the record was on")
+    }
+
+    fn distinct(workers: &[usize]) -> Vec<usize> {
+        let mut distinct = workers.to_vec();
+        distinct.sort_unstable();
+        distinct.dedup();
+        distinct
+    }
+
     // Goal: a timer batch that queues several processes wakes a sleeper for
     // each of them at once. Waking one and leaving the rest to the worker
     // chain made 16 processes on back-to-back 1 ms receive timeouts run 6%
@@ -6169,37 +6239,7 @@ mod tests {
             marked.recv().unwrap();
         }
 
-        for _ in 0..2 {
-            let (_, entry) = running_process(&scheduler);
-            assert!(!publish_wait(
-                entry.lock_for_runtime(),
-                &entry,
-                timed_wait(1),
-                &scheduler.timer_wheel,
-                &scheduler.runnable_count
-            ));
-        }
-        let (pid, entry) = running_process(&scheduler);
-        assert!(!publish_wait(
-            entry.lock_for_runtime(),
-            &entry,
-            ProcessState::Waiting(WaitReason::Receive {
-                timeout_deadline_ms: None
-            }),
-            &scheduler.timer_wheel,
-            &scheduler.runnable_count
-        ));
-        scheduler.timer_wheel.register_message_timer(
-            1,
-            Duration::ZERO,
-            crate::timer::MessageDelivery {
-                dest: pid,
-                message: crate::message::MessageFragment::Immediate(
-                    crate::message::ImmediateTerm::new(ErlTerm::atom(crate::atom_table::ATOM_OK)),
-                ),
-            },
-            Some(&entry),
-        );
+        queue_timer_batch_of_three(&scheduler);
 
         fire_due_timers(
             1,
@@ -6232,6 +6272,87 @@ mod tests {
         assert!(
             count >= 3,
             "a batch of three woke {count} of {WORKERS} sleepers"
+        );
+    }
+
+    // Goal: a timer batch wakes no more workers than it queued processes; each
+    // extra wake is a context switch for a worker that finds nothing to take.
+    // Most of a batch's wakes do not claim, so a woken worker cannot tell one
+    // from a spurious return of its park: the count is of the unparks the
+    // batch made. A batch of three comes due while four workers are marked
+    // parked.
+    #[test]
+    fn timer_batch_wakes_no_more_workers_than_it_queued() {
+        const WORKERS: usize = 4;
+        let scheduler = Scheduler::new(WORKERS);
+        let parked = ParkedWorkers::new(WORKERS);
+        // Finished threads: unparking one records the wake and does nothing else.
+        let threads: Vec<OnceLock<thread::Thread>> = (0..WORKERS)
+            .map(|_| {
+                let finished = thread::spawn(|| {});
+                let handle = finished.thread().clone();
+                finished.join().unwrap();
+                OnceLock::from(handle)
+            })
+            .collect();
+        for id in 0..WORKERS {
+            parked.mark(id);
+        }
+
+        queue_timer_batch_of_three(&scheduler);
+
+        let unparked = unparks_of(|| {
+            fire_due_timers(
+                1,
+                &scheduler.timer_wheel,
+                &scheduler.process_table,
+                &scheduler.injector,
+                &scheduler.runnable_count,
+                &parked,
+                &threads,
+            )
+        });
+
+        assert_eq!(
+            scheduler.runnable_count.load(Ordering::Acquire),
+            3,
+            "the batch did not queue all three"
+        );
+        assert!(
+            distinct(&unparked).len() <= 3,
+            "a batch of three unparked workers {unparked:?} of {WORKERS} parked"
+        );
+    }
+
+    // Goal: a wake for several processes queued at once, as the reactor's flush
+    // after a pass gives, unparks one worker per process and leaves the wake
+    // that the first worker passes along the chain in `worker_loop` to a worker
+    // it already woke. Claiming a worker per process sent that chain wake to a
+    // further sleeper, which found the work already taken, at a context switch
+    // each. Four registered threads are marked parked; the flush's two wakes
+    // and the chain's one are read from the unparks they made.
+    #[test]
+    fn a_wake_for_several_processes_leaves_the_chain_wake_to_a_worker_it_woke() {
+        const WORKERS: usize = 4;
+        let ids: Vec<usize> = (0..WORKERS).collect();
+        let workers = TestWorkers::start(WORKERS, &[], &ids);
+        for &id in &ids {
+            workers.parked.mark(id);
+        }
+
+        let flushed = unparks_of(|| workers.handle().wake_workers(2));
+        let chained = unparks_of(|| wake_parked(&workers.parked, &workers.threads, 1));
+
+        assert_eq!(
+            distinct(&flushed).len(),
+            2,
+            "a wake for two unparked workers {flushed:?} of {WORKERS} parked"
+        );
+        assert_eq!(chained.len(), 1, "the chain's wake found no parked worker");
+        assert!(
+            flushed.contains(&chained[0]),
+            "the chain woke worker {} after a wake for two unparked {flushed:?}",
+            chained[0]
         );
     }
 
