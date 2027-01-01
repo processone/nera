@@ -2041,7 +2041,12 @@ fn etf_decode(heap: &mut ProcessHeap, data: &[u8], pos: usize) -> Result<(ErlTer
     etf_decode_with_options(heap, data, pos, false)
 }
 
-fn etf_decode_with_options(heap: &mut ProcessHeap, data: &[u8], pos: usize, safe: bool) -> Result<(ErlTerm, usize), ()> {
+fn etf_decode_with_options(
+    heap: &mut ProcessHeap,
+    data: &[u8],
+    pos: usize,
+    safe: bool,
+) -> Result<(ErlTerm, usize), ()> {
     if pos >= data.len() {
         return Err(());
     }
@@ -2088,16 +2093,32 @@ fn etf_decode_with_options(heap: &mut ProcessHeap, data: &[u8], pos: usize, safe
 
         ATOM_EXT | SMALL_ATOM_EXT => {
             let (len, pos) = if tag == ATOM_EXT {
-                if pos + 2 > data.len() { return Err(()); }
-                (u16::from_be_bytes([data[pos], data[pos + 1]]) as usize, pos + 2)
+                if pos + 2 > data.len() {
+                    return Err(());
+                }
+                (
+                    u16::from_be_bytes([data[pos], data[pos + 1]]) as usize,
+                    pos + 2,
+                )
             } else {
-                if pos >= data.len() { return Err(()); }
+                if pos >= data.len() {
+                    return Err(());
+                }
                 (data[pos] as usize, pos + 1)
             };
-            if pos + len > data.len() { return Err(()); }
-            let name: String = data[pos..pos + len].iter().map(|&byte| char::from(byte)).collect();
+            if pos + len > data.len() {
+                return Err(());
+            }
+            let name: String = data[pos..pos + len]
+                .iter()
+                .map(|&byte| char::from(byte))
+                .collect();
             let table = global_atom_table();
-            let id = if safe { table.lookup_by_name(&name).ok_or(())? } else { table.intern(&name) };
+            let id = if safe {
+                table.lookup_by_name(&name).ok_or(())?
+            } else {
+                table.intern(&name)
+            };
             Ok((ErlTerm::atom(id), pos + len))
         }
 
@@ -2112,7 +2133,11 @@ fn etf_decode_with_options(heap: &mut ProcessHeap, data: &[u8], pos: usize, safe
             }
             let name = std::str::from_utf8(&data[pos..pos + len]).map_err(|_| ())?;
             let table = global_atom_table();
-            let id = if safe { table.lookup_by_name(name).ok_or(())? } else { table.intern(name) };
+            let id = if safe {
+                table.lookup_by_name(name).ok_or(())?
+            } else {
+                table.intern(name)
+            };
             Ok((ErlTerm::atom(id), pos + len))
         }
 
@@ -2127,7 +2152,11 @@ fn etf_decode_with_options(heap: &mut ProcessHeap, data: &[u8], pos: usize, safe
             }
             let name = std::str::from_utf8(&data[pos..pos + len]).map_err(|_| ())?;
             let table = global_atom_table();
-            let id = if safe { table.lookup_by_name(name).ok_or(())? } else { table.intern(name) };
+            let id = if safe {
+                table.lookup_by_name(name).ok_or(())?
+            } else {
+                table.intern(name)
+            };
             Ok((ErlTerm::atom(id), pos + len))
         }
 
@@ -2303,16 +2332,27 @@ fn etf_decode_with_options(heap: &mut ProcessHeap, data: &[u8], pos: usize, safe
         PORT_EXT | NEW_PORT_EXT | V4_PORT_EXT => {
             let (node, pos) = etf_decode_with_options(heap, data, pos, safe)?;
             let local_node = global_atom_table().intern("nonode@nohost");
-            if node.as_atom_id() != Some(local_node) { return Err(()); }
+            if node.as_atom_id() != Some(local_node) {
+                return Err(());
+            }
             let id_bytes = if tag == V4_PORT_EXT { 8 } else { 4 };
             let creation_bytes = if tag == PORT_EXT { 1 } else { 4 };
-            if pos + id_bytes + creation_bytes > data.len() { return Err(()); }
-            if data[pos + id_bytes..pos + id_bytes + creation_bytes].iter().any(|byte| *byte != 0) {
+            if pos + id_bytes + creation_bytes > data.len() {
+                return Err(());
+            }
+            if data[pos + id_bytes..pos + id_bytes + creation_bytes]
+                .iter()
+                .any(|byte| *byte != 0)
+            {
                 return Err(());
             }
             let mut id = 0u64;
-            for byte in &data[pos..pos + id_bytes] { id = (id << 8) | u64::from(*byte); }
-            if id > i64::MAX as u64 >> 3 { return Err(()); }
+            for byte in &data[pos..pos + id_bytes] {
+                id = (id << 8) | u64::from(*byte);
+            }
+            if id > i64::MAX as u64 >> 3 {
+                return Err(());
+            }
             Ok((ErlTerm::port(id), pos + id_bytes + creation_bytes))
         }
 
@@ -2389,7 +2429,10 @@ pub unsafe fn bif_binary_to_term(
 /// Decode an external term with OTP's safe and used options.
 /// # Safety
 /// Input terms must remain live, immutable and unmoved for the call.
-pub unsafe fn bif_binary_to_term_options(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<ErlTerm, ErlTerm> {
+pub unsafe fn bif_binary_to_term_options(
+    heap: &mut ProcessHeap,
+    args: &[ErlTerm],
+) -> Result<ErlTerm, ErlTerm> {
     let badarg = ErlTerm::atom(ATOM_BADARG);
     if args.len() != 2 {
         return Err(badarg);
@@ -2399,7 +2442,9 @@ pub unsafe fn bif_binary_to_term_options(heap: &mut ProcessHeap, args: &[ErlTerm
     let mut options = args[1];
     while let Some(cell) = options.as_cons_ptr() {
         let option = unsafe { (*cell).head };
-        let name = option.as_atom_id().and_then(|id| global_atom_table().resolve(id));
+        let name = option
+            .as_atom_id()
+            .and_then(|id| global_atom_table().resolve(id));
         match name.as_deref() {
             Some("safe") => safe = true,
             Some("used") => used = true,

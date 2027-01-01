@@ -80,6 +80,7 @@ mod os_cacerts_ops;
 mod persistent_term;
 pub(crate) mod process;
 mod receive;
+mod scan;
 mod string_ops;
 mod timer;
 mod tls_ops;
@@ -87,7 +88,6 @@ mod tuple_ops;
 mod type_check;
 pub(crate) mod unicode;
 mod zlib;
-mod scan;
 #[cfg(mio_supported)]
 pub(crate) use gen_tcp::deliver_fragment_for;
 #[cfg(all(test, mio_supported))]

@@ -622,7 +622,10 @@ mod tests {
                 .read()
         };
         drop(heap);
-        assert!(weak.upgrade().is_some(), "the stored key retains its handle");
+        assert!(
+            weak.upgrade().is_some(),
+            "the stored key retains its handle"
+        );
 
         let mut later = crate::heap::ProcessHeap::new();
         let (fresh, _weak) = handle(&mut later);
@@ -644,7 +647,10 @@ mod tests {
             let old = ErlTerm::boxed_unchecked(words);
             assert!(crate::persistent_term::persistent_term_erase(old));
         }
-        assert!(weak.upgrade().is_none(), "erasing the key releases its handle");
+        assert!(
+            weak.upgrade().is_none(),
+            "erasing the key releases its handle"
+        );
     }
 
     #[test]

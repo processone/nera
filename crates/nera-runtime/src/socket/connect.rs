@@ -568,7 +568,8 @@ pub(crate) mod tests {
     #[cfg(target_vendor = "apple")]
     #[test]
     fn a_connect_refused_as_it_finishes_answers_the_refusal() {
-        const TEST: &str = "socket::connect::tests::a_connect_refused_as_it_finishes_answers_the_refusal";
+        const TEST: &str =
+            "socket::connect::tests::a_connect_refused_as_it_finishes_answers_the_refusal";
         if super::super::isolate_socket_test(TEST) {
             return;
         }
@@ -588,7 +589,10 @@ pub(crate) mod tests {
             if let Connecting::Pending(parked) = connect(pid, vec![addr], None, opened) {
                 park(pid, parked, None).unwrap();
             }
-            let answer = match made.recv_timeout(Duration::from_secs(10)).expect("the connect's answer") {
+            let answer = match made
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the connect's answer")
+            {
                 Ok(handle) => {
                     assert!(super::super::remove(handle));
                     "connected".to_owned()
@@ -598,8 +602,16 @@ pub(crate) mod tests {
             *answers.entry(answer).or_default() += 1;
         }
 
-        let refused = format!("{:?} ({:?})", io::ErrorKind::ConnectionRefused, Some(libc::ECONNREFUSED));
-        assert_eq!(answers, [(refused, 1000)].into(), "refused connects answered otherwise");
+        let refused = format!(
+            "{:?} ({:?})",
+            io::ErrorKind::ConnectionRefused,
+            Some(libc::ECONNREFUSED)
+        );
+        assert_eq!(
+            answers,
+            [(refused, 1000)].into(),
+            "refused connects answered otherwise"
+        );
     }
 
     /// Makes the system end `stream`'s connect after its first retry: Linux

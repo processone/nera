@@ -601,7 +601,10 @@ impl ErlTerm {
     /// Immediates: small integers, atoms, pids, ports, nil.
     #[inline]
     pub fn is_immediate(&self) -> bool {
-        matches!(self.tag(), TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_PORT | TAG_NIL)
+        matches!(
+            self.tag(),
+            TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_PORT | TAG_NIL
+        )
     }
 
     /// True if this term is a mailbox tombstone sentinel.

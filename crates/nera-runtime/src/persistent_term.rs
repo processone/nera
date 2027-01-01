@@ -108,10 +108,13 @@ pub(crate) unsafe fn persistent_term_put(key: ErlTerm, value: ErlTerm) {
     } else {
         let term_key = TermKey::from_term(key);
         let stored_key = store_value(s, key);
-        s.complex.write().insert(term_key, StoredEntry {
-            key: stored_key,
-            value: stored,
-        });
+        s.complex.write().insert(
+            term_key,
+            StoredEntry {
+                key: stored_key,
+                value: stored,
+            },
+        );
     }
 }
 

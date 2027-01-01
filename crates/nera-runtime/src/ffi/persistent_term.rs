@@ -21,7 +21,9 @@ pub unsafe extern "C" fn nera_rt_persistent_term_put(
 
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_persistent_term_get_all(ctx: *mut ProcessContext) -> u64 {
-    with_ctx_heap(ctx, |heap| crate::persistent_term::persistent_term_get_all(heap).0)
+    with_ctx_heap(ctx, |heap| {
+        crate::persistent_term::persistent_term_get_all(heap).0
+    })
 }
 
 /// persistent_term:get/1 — retrieve a value by key; badarg if missing.

@@ -34,7 +34,8 @@ use crate::timer::TimerWheel;
 // ---------------------------------------------------------------------------
 
 static GLOBAL_SCHEDULER: OnceLock<Arc<SchedulerHandle>> = OnceLock::new();
-static INITIAL_PROCESS: OnceLock<(Arc<crate::process::AtomicProcessId>, Arc<AtomicBool>)> = OnceLock::new();
+static INITIAL_PROCESS: OnceLock<(Arc<crate::process::AtomicProcessId>, Arc<AtomicBool>)> =
+    OnceLock::new();
 
 pub(crate) fn reset_initial_process(pid: ProcessId) {
     if let Some((initial, crashed)) = INITIAL_PROCESS.get() {

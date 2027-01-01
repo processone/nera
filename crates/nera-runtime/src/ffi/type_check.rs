@@ -40,7 +40,8 @@ pub unsafe extern "C" fn nera_rt_is_port(_ctx: *mut ProcessContext, term: u64) -
         crate::atom_table::ATOM_TRUE
     } else {
         crate::atom_table::ATOM_FALSE
-    }).0
+    })
+    .0
 }
 
 /// Check if a term is a byte-aligned binary (or match context — transparent to Erlang).
@@ -275,7 +276,11 @@ pub unsafe extern "C" fn nera_rt_binary_to_term(ctx: *mut ProcessContext, bin: u
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_binary_to_term_2(ctx: *mut ProcessContext, bin: u64, options: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_binary_to_term_2(
+    ctx: *mut ProcessContext,
+    bin: u64,
+    options: u64,
+) -> u64 {
     let result = with_ctx_heap(ctx, |heap| {
         bif::bif_binary_to_term_options(heap, &[ErlTerm(bin), ErlTerm(options)])
     });
@@ -284,4 +289,3 @@ pub unsafe extern "C" fn nera_rt_binary_to_term_2(ctx: *mut ProcessContext, bin:
         Err(_) => raise_badarg(ctx),
     }
 }
-
