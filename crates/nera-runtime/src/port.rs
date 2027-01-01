@@ -58,7 +58,10 @@ impl PortChild {
     }
 
     pub(crate) fn kill(&self) -> io::Result<()> {
-        self.child.kill()
+        match self.child.kill() {
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput => Ok(()),
+            result => result,
+        }
     }
 }
 
@@ -126,11 +129,6 @@ impl PortEntry {
         }
         ports().lock().unwrap().remove(&self.id);
         self.input.lock().unwrap().take();
-        match self.child.kill() {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::InvalidInput => {}
-            Err(error) => return Err(error),
-        }
         deliver_exit(self);
         Ok(true)
     }
@@ -296,6 +294,7 @@ pub(crate) fn spawn(
             }
         })
     {
+        port.child.kill()?;
         port.close()?;
         port.child.wait()?;
         return Err(error);
@@ -309,6 +308,9 @@ pub(crate) fn spawn(
                 match stdout.read(&mut bytes) {
                     Ok(0) => break,
                     Ok(count) => {
+                        if !reader.active.load(Ordering::Acquire) {
+                            break;
+                        }
                         reader
                             .input_bytes
                             .fetch_add(count as u64, Ordering::Relaxed);
@@ -319,6 +321,7 @@ pub(crate) fn spawn(
                         if reader.active.load(Ordering::Acquire) {
                             eprintln!("failed to read from a process port: {error}");
                         }
+                        drop(stdout);
                         match reader.close() {
                             Ok(_) => {
                                 if let Err(wait_error) = reader.child.wait() {
@@ -333,6 +336,7 @@ pub(crate) fn spawn(
                     }
                 }
             }
+            drop(stdout);
             let status = reader.child.wait();
             if reader.active.swap(false, Ordering::AcqRel) {
                 ports().lock().unwrap().remove(&reader.id);
@@ -357,6 +361,7 @@ pub(crate) fn spawn(
             }
         })
     {
+        port.child.kill()?;
         port.close()?;
         port.child.wait()?;
         return Err(error);

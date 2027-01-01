@@ -269,7 +269,10 @@ platform and scope.
   `eof`, packet and line framing, are rejected. Port commands queue in memory
   without OTP's busy-port backpressure. `port_info/2` reports an approximation
   for memory use, and TCP sockets and files are not included in `ports/0`.
-  Port terms in the external term format are limited to the local node. The
+  Closing a port drains queued input and lets its child finish, but the output
+  pipe remains open until the child next writes or closes it; a program relying
+  on an immediate broken pipe can behave differently from OTP. Port terms in
+  the external term format are limited to the local node. The
   port message protocol (`Port ! {Owner, {command, Data}}` and close messages)
   is not supported; use `port_command/2` and `port_close/1`.
 - **Sockets:** `gen_tcp:listen/2` accepts an IPv4 tuple, `loopback`, or `any`
