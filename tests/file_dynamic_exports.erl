@@ -2,21 +2,15 @@
 %% EXPECT: file_dynamic_exports_ok
 %% NERA-905: the native file:read_file/1, write_file/2, list_dir/1 and
 %% get_cwd/0 must work through erlang:apply/3 and external funs, and appear
-%% in function_exported/3, as on BEAM. This module also runs under erlc and erl.
+%% in function_exported/3, as on BEAM. spawn/3, spawn_link/3, spawn_monitor/3
+%% and spawn_opt/4 must start them too, as apply/3 does. This module also runs
+%% under erlc and erl.
 -module(file_dynamic_exports).
 -export([test/0]).
 
 test() ->
-    ok = exercise("file_dynamic_apply", {
-            fun (F, D) -> call(file, write_file, [F, D])
-            end,
-            fun (F) -> call(file, read_file, [F])
-            end,
-            fun (D) -> call(file, list_dir, [D])
-            end,
-            fun () -> call(file, get_cwd, [])
-            end
-        }),
+    ok = exercise("file_dynamic_apply", applied(fun call/3)),
+    ok = exercise("file_dynamic_nontail", applied(fun call_then_return/3)),
     ok =
         exercise("file_dynamic_fun", {
             fun file:write_file/2,
@@ -24,6 +18,7 @@ test() ->
             fun file:list_dir/1,
             fun file:get_cwd/0
         }),
+    ok = spawned("file_dynamic_spawn"),
     lists:foreach(fun ({Module, Function, Arity}) ->
             case erlang:function_exported(Module, Function, Arity) of
                 true -> ok;
@@ -34,7 +29,19 @@ test() ->
     false = erlang:function_exported(file, list_dir, 2),
     io:format("file_dynamic_exports_ok~n").
 
+applied(Call) -> {fun (F, D) -> Call(file, write_file, [F, D])
+        end, fun (F) -> Call(file, read_file, [F])
+        end, fun (D) -> Call(file, list_dir, [D])
+        end, fun () -> Call(file, get_cwd, [])
+        end}.
+
 call(Module, Function, Args) -> erlang:apply(Module, Function, Args).
+
+%% The result is used after apply/3 returns, so this is not a tail call: the
+%% caller must resume with the value of a native call that waited on I/O.
+call_then_return(Module, Function, Args) ->
+    {result, Result} = {result, erlang:apply(Module, Function, Args)},
+    Result.
 
 exercise(Dir, {Write, Read, List, GetCwd}) ->
     ok = file:make_dir(Dir),
@@ -54,3 +61,63 @@ exercise(Dir, {Write, Read, List, GetCwd}) ->
     ok = file:delete(Notes),
     ok = file:delete(Config),
     ok = file:del_dir(Dir).
+
+%% Each child runs the native call and exits normally. A child that reran a
+%% call woken from an I/O wait would never exit.
+spawned(Dir) ->
+    ok = file:make_dir(Dir),
+    Old = process_flag(trap_exit, true),
+    try
+        Files =
+            [{Kind, filename:join(Dir, atom_to_list(Kind) ++ ".txt")} ||
+                Kind <- [spawn, spawn_link, spawn_monitor, spawn_opt]],
+        lists:foreach(fun ({Kind, File}) ->
+            Data = ["started by ", atom_to_list(Kind), "\n"],
+            ok = exit_reason(Kind, file, write_file, [File, Data]),
+            {ok, Written} = file:read_file(File),
+            Written = iolist_to_binary(Data),
+            ok = exit_reason(Kind, file, read_file, [File]),
+            ok = exit_reason(Kind, file, read_file, [filename:join(Dir, "missing.txt")]),
+            ok = exit_reason(Kind, file, list_dir, [Dir]),
+            ok = exit_reason(Kind, file, get_cwd, [])
+        end, Files),
+        lists:foreach(fun ({_, File}) -> ok = file:delete(File)
+        end, Files),
+        ok = file:del_dir(Dir)
+    after
+        process_flag(trap_exit, Old)
+    end.
+
+%% A child started by plain spawn/3 can exit before the monitor is set, so
+%% noproc also counts as a normal exit there; its effects are checked instead.
+exit_reason(spawn, Module, Function, Args) ->
+    Pid = spawn(Module, Function, Args),
+    case down(Pid, monitor(process, Pid)) of
+        normal -> ok;
+        noproc -> ok;
+        Reason -> {spawn, Reason}
+    end;
+exit_reason(spawn_link, Module, Function, Args) ->
+    Pid = spawn_link(Module, Function, Args),
+    receive
+        {'EXIT', Pid, normal} -> ok;
+        {'EXIT', Pid, Reason} -> {spawn_link, Reason}
+    after
+        5000 -> error({no_exit, spawn_link, Function})
+    end;
+exit_reason(spawn_monitor, Module, Function, Args) ->
+    {Pid, Ref} = spawn_monitor(Module, Function, Args),
+    normal_down(spawn_monitor, down(Pid, Ref));
+exit_reason(spawn_opt, Module, Function, Args) ->
+    {Pid, Ref} = spawn_opt(Module, Function, Args, [monitor]),
+    normal_down(spawn_opt, down(Pid, Ref)).
+
+normal_down(_, normal) -> ok;
+normal_down(Kind, Reason) -> {Kind, Reason}.
+
+down(Pid, Ref) ->
+    receive
+        {'DOWN', Ref, process, Pid, Reason} -> Reason
+    after
+        5000 -> error({no_down, Pid})
+    end.

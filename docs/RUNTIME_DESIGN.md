@@ -710,7 +710,9 @@ Compiled functions are registered at startup in a global `FunctionTable`:
 
 The generated `main()` calls `nera_rt_register_function()` for each exported
 function before starting the scheduler. `spawn/3` uses this table to look up
-the entry function for a new process.
+the entry function for a new process when the function is exported; anything
+else, such as a BIF or a native call like `file:write_file/2`, runs through
+`apply/3` in the new process.
 
 ### 11.2 C-ABI Bridge
 

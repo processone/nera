@@ -30,6 +30,13 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   holding one of these patterns stayed an unquoted `ast__mark_/1` call. An
   empty tuple `{}` or map `#{}` in a marker now keeps the plain form OTP gives
   it instead of becoming a syntax tree record.
+- `spawn/3`, `spawn_link/3`, `spawn_monitor/3` and `spawn_opt/4` now start
+  the functions `erlang:apply/3` reaches, such as `file:write_file/2` and
+  `gen_tcp:accept/1`, where they raised `badarg` in the caller. A function the
+  module does not export now exits with `undef` in the new process, as on
+  BEAM, instead of running, and `spawn(file, read_file, [Name])` runs the
+  native `file:read_file/1` rather than the file module's private helper of
+  the same name.
 - `erlang:apply/3`, external funs and `erlang:function_exported/3` now reach
   `file:read_file/1`, `write_file/2`, `list_dir/1` and `get_cwd/0`. Code such
   as `lists:map(fun file:read_file/1, Paths)` now reads the files instead of

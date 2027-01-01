@@ -182,8 +182,11 @@ connections and bounded timeouts.
 It checks accepted line framing, timeout, active delivery, and cleanup when
 an owner exits. `tcp_dynamic_exports` checks `erlang:function_exported/3`
 for every native `gen_tcp` and `inet` function. It uses `erlang:apply/3` and
-external funs to call the ones that used to raise `undef`. Its loopback peers
-verify that `lists:foreach(fun gen_tcp:close/1, Sockets)` closes both connections. Run
+external funs to call the ones that used to raise `undef`, through both a
+tail and a non-tail `apply/3` call. Its loopback peers
+verify that `lists:foreach(fun gen_tcp:close/1, Sockets)` closes both connections.
+It also starts `gen_tcp:accept/1` and `gen_tcp:send/2` with `spawn_monitor/3`:
+the acceptor exits normally once a client connects. Run
 `nera test tcp_dynamic_exports` natively or
 `scripts/compare-beam-trace.sh tcp_dynamic_exports` to check the same fixture
 on BEAM as well.
@@ -799,7 +802,7 @@ Both engines must complete with `monitor_registered_name_ok`.
 | `xmod_bidir.erl`    | Bidirectional cross-module calls | ~4         |
 | `xmod_multi.erl`    | Multi-module linking             | ~4         |
 | `dynamic_apply.erl` | apply/3, fun M:F/A               | ~8         |
-| `apply_export_visibility.erl` | Unexported callbacks raise `error:undef` through apply/3, variable module/function calls, tail calls and remote funs; exported overloads, local private calls, local funs, their metadata and `export_all` callbacks still work; static calls, a static tail call, static remote funs and `spawn/3` reach functions only `export_all` exports, with or without an `-export` list; helpers `_apply_export_all.erl` and `_apply_export_all_only.erl`; same fixture on native and BEAM | Completion checked |
+| `apply_export_visibility.erl` | Unexported callbacks raise `error:undef` through apply/3, variable module/function calls, tail calls and remote funs; exported overloads, local private calls, local funs, their metadata and `export_all` callbacks still work; `spawn_link/3`, `spawn_monitor/3` and `spawn_opt/4` of an unexported callback exit with `undef` in the child; static calls, a static tail call, static remote funs and `spawn/3` reach functions only `export_all` exports, with or without an `-export` list; helpers `_apply_export_all.erl` and `_apply_export_all_only.erl`; same fixture on native and BEAM | Completion checked |
 | `apply_improper_args.erl` | apply/3 and apply/2 raise `error:badarg` without calling the function when Args is not a list or has an improper tail: built-in, compiled and unknown functions, error/2, computed names, tail calls, nested apply, remote funs, `fun erlang:apply/2,3`, wrong-arity funs, non-funs and spawned processes; proper lists still call the function; also run on BEAM | Table-driven |
 
 ### IO & Formatting
@@ -817,7 +820,7 @@ Both engines must complete with `monitor_registered_name_ok`.
 | `io_format_atom_quoting.erl` | Atoms quoted as OTP writes them under ~w, ~p, ~W and ~P: uppercase, empty and punctuated names, reserved words, escapes, Latin-1 letters, characters above 255 with and without ~t, nesting, field widths; io:format output matches; also run on BEAM | 36 |
 | `io_concurrent.erl` | Concurrent io:format from processes | ~4         |
 | `file_io.erl`       | file:read_file/1, file:write_file/2 | ~6         |
-| `file_dynamic_exports.erl` | `file:read_file/1`, `write_file/2`, `list_dir/1` and `get_cwd/0` through `erlang:apply/3` and external funs, and `erlang:function_exported/3` for each; also run on BEAM from an empty directory, since it creates and removes two directories in its working directory | 2 call paths, 6 export checks |
+| `file_dynamic_exports.erl` | `file:read_file/1`, `write_file/2`, `list_dir/1` and `get_cwd/0` through tail and non-tail `erlang:apply/3` calls, external funs, and as the function `spawn/3`, `spawn_link/3`, `spawn_monitor/3` and `spawn_opt/4` start; `erlang:function_exported/3` for each; also run on BEAM from an empty directory, since it creates and removes four directories in its working directory | 4 call paths, 4 spawn calls, 6 export checks |
 
 Run the printable binary regression after rebuilding the native runtime and compiler:
 

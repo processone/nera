@@ -705,11 +705,13 @@ pub unsafe extern "C" fn nera_rt_send_tuple(
     )
 }
 
-// Keep the compiled-entry fast path. erlang BIFs have no ErlFn in the
-// function table, so they need an entry that dispatches inside the child.
+// Keep the compiled-entry fast path for exported definitions. Everything else
+// (BIFs, native-only exports such as file:write_file/2, and functions that do
+// not exist) dispatches through apply/3 inside the child, so spawn reaches
+// exactly what apply/3 reaches and fails in the child with undef otherwise.
 enum SpawnMfaEntry {
     Compiled(crate::process::ErlFn, Vec<ErlTerm>),
-    Bif {
+    Apply {
         module: ErlTerm,
         function: ErlTerm,
         args: ErlTerm,
@@ -718,28 +720,32 @@ enum SpawnMfaEntry {
 
 impl SpawnMfaEntry {
     // The spawning caller must keep every source argument live until copied.
-    unsafe fn into_process(self, pid: crate::process::ProcessId) -> Process {
+    // The child's heap must already be the one it keeps, such as spawn_opt's
+    // min_heap_size heap.
+    unsafe fn init(self, process: &mut Process) {
         match self {
-            Self::Compiled(func, args) => {
-                let mut process = Process::new(pid);
-                unsafe {
-                    init_spawn_mfa(&mut process, func, args);
-                }
-                process
-            }
-            Self::Bif {
+            Self::Compiled(func, args) => unsafe {
+                init_spawn_mfa(process, func, args);
+            },
+            Self::Apply {
                 module,
                 function,
                 args,
             } => {
-                let mut process = Process::new(pid);
                 // The caller can collect or exit before the child dispatches.
                 let args = unsafe { deep_copy_term(args, &mut process.heap) };
-                process.initial_fn = Some(spawn_bif_entry);
+                process.initial_fn = Some(spawn_apply_entry);
                 process.initial_args = vec![module, function, args];
-                process
             }
         }
+    }
+
+    unsafe fn into_process(self, pid: crate::process::ProcessId) -> Process {
+        let mut process = Process::new(pid);
+        unsafe {
+            self.init(&mut process);
+        }
+        process
     }
 }
 
@@ -771,33 +777,46 @@ unsafe fn spawn_mfa_entry(mod_id: u32, fun_id: u32, args: ErlTerm) -> Option<Spa
         return None;
     }
     let arity = arg_terms.len() as u32;
-    if let Some(func) = global_function_table().lookup(mod_id, fun_id, arity) {
-        Some(SpawnMfaEntry::Compiled(func, arg_terms))
-    } else if global_atom_table().resolve(mod_id).as_deref() == Some("erlang") {
-        Some(SpawnMfaEntry::Bif {
-            module: ErlTerm::atom(mod_id),
-            function: ErlTerm::atom(fun_id),
-            args,
-        })
-    } else {
-        None
-    }
+    // spawn/3 is an external call, like apply/3: private definitions, such as
+    // the read_file/1 helper in the file module, are out of its reach.
+    Some(
+        match global_function_table().lookup_exported(mod_id, fun_id, arity) {
+            Some(func) => SpawnMfaEntry::Compiled(func, arg_terms),
+            None => SpawnMfaEntry::Apply {
+                module: ErlTerm::atom(mod_id),
+                function: ErlTerm::atom(fun_id),
+                args,
+            },
+        },
+    )
 }
 
-unsafe extern "C" fn spawn_bif_entry(ctx: *mut ProcessContext, args: *const u64, arity: u32) {
+unsafe extern "C" fn spawn_apply_entry(ctx: *mut ProcessContext, args: *const u64, arity: u32) {
     debug_assert_eq!(arity, 3);
     let result = unsafe { super::apply::nera_rt_apply(ctx, *args, *args.add(1), *args.add(2)) };
-    // Raising BIFs leave their own reason in result; suspension also owns
-    // the context until its continuation resumes. Do not replace either.
-    if unsafe { (*ctx).status } == crate::process::STATUS_OK {
-        unsafe {
+    match unsafe { (*ctx).status } {
+        crate::process::STATUS_OK => unsafe {
             (*ctx).result = result;
-        }
+        },
+        // A raising call leaves its own reason in result.
+        crate::process::STATUS_EXCEPTION => {}
+        // Compiled code and cooperative BIFs push their own continuation
+        // before they suspend. A native call waiting on I/O, such as
+        // file:write_file/2 or gen_tcp:accept/1, pushes none: it is woken
+        // with its value already in result. Without a continuation the
+        // scheduler would rerun this entry and repeat the call.
+        _ if !super::receive::has_pending_resumes() => unsafe {
+            super::receive::nera_rt_set_resume(ctx, spawn_apply_resumed, std::ptr::null(), 0, 0);
+        },
+        _ => {}
     }
 }
 
+// The woken call's value is already in result; the child ends with it.
+unsafe extern "C" fn spawn_apply_resumed(_: *mut ProcessContext, _: *const u64, _: u32) {}
+
 #[cfg(test)]
-mod spawn_bif_tests {
+mod spawn_apply_tests {
     use super::*;
     use crate::process::{ProcessId, STATUS_EXCEPTION};
 
@@ -817,7 +836,7 @@ mod spawn_bif_tests {
         child.context.heap_ptr = &mut child.heap;
         let raw_args: Vec<u64> = child.initial_args.iter().map(|t| t.to_raw()).collect();
         unsafe {
-            spawn_bif_entry(&mut child.context, raw_args.as_ptr(), raw_args.len() as u32);
+            spawn_apply_entry(&mut child.context, raw_args.as_ptr(), raw_args.len() as u32);
         }
         assert_eq!(child.context.status, STATUS_EXCEPTION);
         assert_eq!(child.context.exception_class, 1);
@@ -1006,7 +1025,8 @@ mod spawn_mfa_tests {
 }
 
 /// Spawn a new process running the given module:function/arity.
-/// Compiled functions use the global table; erlang BIFs dispatch in the child.
+/// Exported compiled functions start directly; anything else dispatches
+/// through apply/3 in the child.
 /// Returns the new process's PID as a tagged PID term.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_spawn(
@@ -2863,34 +2883,9 @@ pub unsafe extern "C" fn nera_rt_spawn_opt(
         None => return raise_badarg(ctx),
     };
 
-    // Count args
-    let mut arity = 0u32;
-    let mut current = ErlTerm(args);
-    while current.is_cons() {
-        arity += 1;
-        if let Some(ptr) = current.as_cons_ptr() {
-            current = unsafe { (*ptr).tail };
-        } else {
-            break;
-        }
-    }
-
-    // Look up the function
-    let func = match global_function_table().lookup(mod_id, fun_id, arity) {
-        Some(f) => f,
-        None => {
-            eprintln!(
-                "spawn_opt: function not found: {}:{}/{}",
-                global_atom_table()
-                    .resolve(mod_id)
-                    .unwrap_or_else(|| "?".to_string()),
-                global_atom_table()
-                    .resolve(fun_id)
-                    .unwrap_or_else(|| "?".to_string()),
-                arity
-            );
-            return raise_badarg(ctx);
-        }
+    let entry = match spawn_mfa_entry(mod_id, fun_id, ErlTerm(args)) {
+        Some(entry) => entry,
+        None => return raise_badarg(ctx),
     };
 
     with_sched_from_ctx(
@@ -2903,20 +2898,6 @@ pub unsafe extern "C" fn nera_rt_spawn_opt(
             };
 
             let self_pid = unsafe { (*ctx).pid };
-
-            // Collect args from the list
-            let mut arg_terms = Vec::new();
-            let mut current = ErlTerm(args);
-            while current.is_cons() {
-                if let Some(ptr) = current.as_cons_ptr() {
-                    unsafe {
-                        arg_terms.push(ErlTerm((*ptr).head.0));
-                        current = (*ptr).tail;
-                    }
-                } else {
-                    break;
-                }
-            }
 
             // Parse options early so min_heap_size is available for process creation
             let Ok(opts) = parse_spawn_opts(ErlTerm(opts_term)) else {
@@ -2942,7 +2923,7 @@ pub unsafe extern "C" fn nera_rt_spawn_opt(
                 process.heap.set_max_heap_size(n);
             }
             unsafe {
-                init_spawn_mfa(&mut process, func, arg_terms);
+                entry.init(&mut process);
             }
 
             // Link
