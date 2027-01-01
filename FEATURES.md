@@ -462,7 +462,7 @@ functions as compiled Erlang in `erlang/stdlib/maps.erl`.
 | inet_db:add_ns/1, gethostname/0, res_option/1 | ✅ | Settings only; lookups use the system resolver |
 | inet_res:getbyname/2,3 | ✅ | The timeout of `getbyname/3` bounds the caller's wait as for `gethostbyname/3`, and is checked (`badarg`) for every type. Type `a` only, through the system resolver (BEAM asks DNS and skips `/etc/hosts`) |
 | inet_res:nnslookup/5 | ⚠️ | `{error, enotsup}`: Nera has no DNS client |
-| net:getaddrinfo/2 | ✅ | IPv4 stream and datagram results. A numeric service serves both protocols; a name is looked up per protocol in the system's service list and gives only the protocols it has. Named services are not resolved on Windows (`{error, service}`) |
+| net:getaddrinfo/2 | ✅ | IPv4 only. A numeric or omitted service gives one `any`/`ip` result per address on Windows, and `dgram`/`udp` and `stream`/`tcp` results elsewhere. A name is looked up per protocol in the system's service list and gives only the protocols it has. Named services are not resolved on Windows (`{error, service}`) |
 | zlib:compress/1, gzip/1 | ✅ | |
 
 Socket handles are plain integers (GC-safe). Blocking I/O operations are
