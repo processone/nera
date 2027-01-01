@@ -19,11 +19,7 @@ file2tab(File) -> nera_ets_file:read(File).
 
 all() -> nera_internal:ets_all().
 
-whereis(Name) when is_atom(Name) ->
-    case ets:info(Name, name) of
-        undefined -> undefined;
-        _ -> Name
-    end;
+whereis(Name) when is_atom(Name) -> nera_internal:ets_whereis(Name);
 whereis(_) -> erlang:error(badarg).
 
 lookup_element(Table, Key, Pos) when is_integer(Pos), Pos >= 1 ->
@@ -56,16 +52,9 @@ candidates(Table, Pattern) ->
             Key = element(Pos, Pattern),
             case nera_ms:is_bound(Key) of
                 true -> ets:lookup(Table, Key);
-                false -> snapshot(Table)
+                false -> ets:tab2list(Table)
             end;
-        false -> snapshot(Table)
-    end.
-
-%% tab2list/1 of a deleted table is empty; select and match raise badarg.
-snapshot(Table) ->
-    case ets:info(Table, type) of
-        undefined -> erlang:error(badarg);
-        _ -> ets:tab2list(Table)
+        false -> ets:tab2list(Table)
     end.
 
 %% The native engine takes flat heads without guards and raises badarg for
@@ -81,7 +70,7 @@ select(Table, Spec) ->
     try nera_internal:ets_select_flat(Table, Spec)
     catch error:badarg ->
         ok = nera_ms:validate(Spec),
-        nera_ms:run(Spec, snapshot(Table))
+        nera_ms:run(Spec, ets:tab2list(Table))
     end.
 
 select_delete(Table, Spec) ->
@@ -89,7 +78,7 @@ select_delete(Table, Spec) ->
     catch error:badarg ->
         true = nera_internal:ets_access(Table, write),
         ok = nera_ms:validate(Spec),
-        Deleted = [O || O <- snapshot(Table), nera_ms:run_one(Spec, O) =:= {ok, true}],
+        Deleted = [O || O <- ets:tab2list(Table), nera_ms:run_one(Spec, O) =:= {ok, true}],
         lists:foreach(fun(O) -> ets:delete_object(Table, O) end, Deleted),
         length(Deleted)
     end.

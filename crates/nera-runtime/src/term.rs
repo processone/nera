@@ -166,7 +166,7 @@ pub const REFC_BINARY_OFFSET_WORD_INDEX: usize = 2;
 pub const REFC_BINARY_TOTAL_WORDS: usize = 3;
 
 /// Distinct reference payload domains; all remain Erlang reference terms.
-/// Resource kinds reuse header metadata without changing the two-word layout.
+/// Kinds reuse header metadata without changing the two-word layout.
 ///
 /// Header layout of a reference: bits 0-3 are the boxed subtype, bits 4-6 the
 /// kind below ([`REFERENCE_KIND_MASK`]) and bits 7 and up are immutable
@@ -182,6 +182,7 @@ pub(crate) enum ReferenceKind {
     Zlib = 3,
     Crypto = 4,
     Tls = 5,
+    Ets = 6,
 }
 
 pub(crate) const REFERENCE_KIND_SHIFT: u32 = BOXED_TAG_BITS;
@@ -209,6 +210,7 @@ impl ReferenceKind {
                 3 => ReferenceKind::Zlib,
                 4 => ReferenceKind::Crypto,
                 5 => ReferenceKind::Tls,
+                6 => ReferenceKind::Ets,
                 _ => return None,
             },
         )

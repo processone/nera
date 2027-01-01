@@ -27,7 +27,10 @@ use crate::copy_stack::{copy_graph, SlotCopier, SlotStack, WorkStack};
 use crate::ets_pool::{EtsAllocation, EtsRegionPool};
 use crate::ffi::compare::{compare_terms, compare_terms_mode};
 use crate::heap::{is_plain_immediate, ProcessHeap};
-use crate::term::{BoxedHeader, ErlTerm, BOXED_CLOSURE, BOXED_TUPLE};
+use crate::term::{
+    BoxedHeader, ErlTerm, ReferenceKind, BOXED_CLOSURE, BOXED_TUPLE, REFERENCE_ID_WORD_INDEX,
+    REFERENCE_TOTAL_WORDS,
+};
 
 mod query;
 pub(crate) use query::{match_rows, select_rows};
@@ -1310,27 +1313,30 @@ impl EtsRegistry {
         }
     }
 
-    /// Transfer ownership of a table to a new process.
     fn give_away(
         &self,
         id_or_name: ErlTerm,
         current_owner: ProcessId,
         new_owner: ProcessId,
     ) -> bool {
-        let Some(table_id) = self.resolve_id(id_or_name) else {
-            return false;
-        };
+        self.transfer(id_or_name, current_owner, new_owner)
+            .is_some()
+    }
+
+    fn transfer(
+        &self,
+        id_or_name: ErlTerm,
+        current_owner: ProcessId,
+        new_owner: ProcessId,
+    ) -> Option<ErlTerm> {
+        let table_id = self.resolve_id(id_or_name)?;
         // Keep deletion out, and serialize ownership changes through the
         // owner-index lock before checking the current owner.
         let tables = self.tables.read().unwrap();
-        let Some(table) = tables.get(&table_id) else {
-            return false;
-        };
+        let table = tables.get(&table_id)?;
         let mut pt = self.pid_to_tables.write().unwrap();
-
-        // Verify caller is current owner
         if table.owner.load(Ordering::Relaxed) != current_owner {
-            return false;
+            return None;
         }
 
         // Update owner atomically
@@ -1344,7 +1350,12 @@ impl EtsRegistry {
             }
         }
         pt.entry(new_owner).or_default().insert(table_id);
-        true
+        // The notification uses the registered name even if the caller used a reference.
+        Some(if table.named {
+            ErlTerm::atom(table.name)
+        } else {
+            ErlTerm::small_int(table_id as i64)
+        })
     }
 
     fn set_heir(
@@ -1406,7 +1417,7 @@ pub enum Access {
     Write,
 }
 
-/// The table's protection refuses the calling process this access.
+/// The table is absent or its protection refuses the calling process this access.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AccessDenied;
 
@@ -1426,27 +1437,26 @@ impl TableRef for ErlTerm {
     }
 }
 
-/// A table a process may use as it asked, or no table at all.
-pub struct CheckedTable(Option<(TableId, Arc<EtsTable>)>);
+pub struct CheckedTable(TableId, Arc<EtsTable>);
 
 impl TableRef for CheckedTable {
     fn resolve(self) -> Option<(TableId, Arc<EtsTable>)> {
-        self.0
+        Some((self.0, self.1))
     }
 }
 
-/// Resolve `table_ref` for a call from `caller`. A reference that names no
-/// table passes, so each operation keeps its own answer for a missing table.
 pub fn check_access(
     table_ref: ErlTerm,
     caller: ProcessId,
     access: Access,
 ) -> Result<CheckedTable, AccessDenied> {
-    let resolved = registry().get_table_with_id(table_ref);
-    match &resolved {
-        Some((_, table)) if !table.allows(caller, access) => Err(AccessDenied),
-        _ => Ok(CheckedTable(resolved)),
+    let (id, table) = registry()
+        .get_table_with_id(table_ref)
+        .ok_or(AccessDenied)?;
+    if !table.allows(caller, access) {
+        return Err(AccessDenied);
     }
+    Ok(CheckedTable(id, table))
 }
 
 /// Create a new ETS table owned by `owner_pid`.  Returns `Some(table_id)`
@@ -1524,6 +1534,19 @@ fn new_table(
     Some((id, is_named))
 }
 
+pub(crate) fn ets_whereis(name: u32, heap: &mut ProcessHeap) -> ErlTerm {
+    let Some((id, _)) = registry().get_table_with_id(ErlTerm::atom(name)) else {
+        return ErlTerm::atom(ATOM_UNDEFINED);
+    };
+    let descriptor = heap.alloc_words(REFERENCE_TOTAL_WORDS);
+    // Store only the ID: retaining a reference must not retain a deleted table.
+    unsafe {
+        descriptor.write(ReferenceKind::Ets.header().0);
+        descriptor.add(REFERENCE_ID_WORD_INDEX).write(id);
+        ErlTerm::boxed_unchecked(descriptor)
+    }
+}
+
 /// The handles `ets:all/0` lists: the name of a `named_table`, otherwise the table ID.
 pub fn ets_all_handles() -> Vec<ErlTerm> {
     let mut tables: Vec<(TableId, Option<u32>)> = registry()
@@ -1563,6 +1586,14 @@ pub(crate) fn cleanup_tables_owned_by(
 /// Returns true on success, false if table not found or caller is not the owner.
 pub fn ets_give_away(table_ref: ErlTerm, current_owner: ProcessId, new_owner: ProcessId) -> bool {
     registry().give_away(table_ref, current_owner, new_owner)
+}
+
+pub(crate) fn ets_transfer(
+    table_ref: ErlTerm,
+    current_owner: ProcessId,
+    new_owner: ProcessId,
+) -> Option<ErlTerm> {
+    registry().transfer(table_ref, current_owner, new_owner)
 }
 
 /// Invalid table or object passed to an ETS insertion.

@@ -185,13 +185,14 @@ impl<T: ReferenceResource> ResourceRef<T> {
 mod kind_tests {
     use crate::term::{ReferenceKind as K, REFERENCE_FLAGS_SHIFT, REFERENCE_KIND_MASK};
 
-    const KINDS: [K; 6] = [
+    const KINDS: [K; 7] = [
         K::Ordinary,
         K::Atomics,
         K::Counters,
         K::Zlib,
         K::Crypto,
         K::Tls,
+        K::Ets,
     ];
 
     /// Every kind round-trips through its header and fits the kind field, so
