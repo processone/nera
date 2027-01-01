@@ -299,8 +299,8 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
 - ETS operations raise `badarg` on a missing or deleted table rather than
   returning an empty result or reporting success; `ets:info/1,2` still return
   `undefined`. `ets:give_away/3` raises `badarg` for non-owners. `ets:whereis/1`
-  returns a reference to the current named table, not the name itself. The
-  reference cannot resolve to a replacement table registered under that name.
+  returns the current table’s integer identifier, not the name itself. The
+  identifier cannot resolve to a replacement table registered under that name.
 
 ### Also included in `v0.1.2-experimental`
 

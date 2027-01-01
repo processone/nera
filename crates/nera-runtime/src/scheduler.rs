@@ -1003,7 +1003,7 @@ fn propagate_exit_signals(
 
     unregister_dead_process(dead_pid, registered_names);
     crate::port::cleanup_owner(dead_pid);
-    crate::ets::cleanup_tables_owned_by(dead_pid, |id, table, heir| {
+    crate::ets::cleanup_tables_owned_by(dead_pid, |id, _, heir| {
         let Some(entry) = process_table.get(&heir.pid).map(|entry| entry.clone()) else {
             return false;
         };
@@ -1014,16 +1014,12 @@ fn propagate_exit_signals(
         if proc.status() == ProcessStatus::Exited {
             return false;
         }
-        let handle = if table.named {
-            ErlTerm::atom(table.name)
-        } else {
-            ErlTerm::small_int(id as i64)
-        };
-        let notification = heir.notification(handle, dead_pid);
-        if !crate::ets::ets_give_away(ErlTerm::small_int(id as i64), dead_pid, heir.pid) {
+        let Some(handle) =
+            crate::ets::ets_transfer(ErlTerm::small_int(id as i64), dead_pid, heir.pid)
+        else {
             return false;
-        }
-        if let Some(notification) = notification {
+        };
+        if let Some(notification) = heir.notification(handle, dead_pid) {
             entry.inbox.push(notification);
             drop(proc);
             // As for an ordinary message, the receiving worker cancels its

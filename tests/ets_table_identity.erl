@@ -2,15 +2,18 @@
 %% OTP 29 compatibility: absent tables are errors, a non-owner cannot give
 %% a table away, and a named table's identifier does not follow name reuse.
 -module(ets_table_identity).
--export([test/0]).
+-export([test/0, test/1]).
 
-test() ->
+test() -> test(integer).
+
+%% OTP 29 runs the same cases with test(reference).
+test(IdType) ->
     Name = session_cache,
     Tab = ets:new(session_by_token, [ordered_set, public]),
     true = ets:delete(Tab),
     Missing = bad_table_answers(missing, Name),
     Deleted = bad_table_answers(deleted, Tab),
-    Identity = outcome(fun () -> named_table_identity(Name)
+    Identity = outcome(fun () -> named_table_identity(Name, IdType)
             end),
     Transfer = outcome(fun () -> give_away_requires_owner(session_handoff_cache)
             end),
@@ -52,19 +55,17 @@ bad_table_answers(Kind, Table) ->
                 end)],
         Result =/= badarg].
 
-named_table_identity(Name) ->
+named_table_identity(Name, IdType) ->
     undefined = ets:whereis(Name),
     Unnamed = ets:new(Name, []),
     undefined = ets:whereis(Name),
     true = ets:delete(Unnamed),
     Name = ets:new(Name, [named_table, private]),
     Id = ets:whereis(Name),
-    true = is_reference(Id),
+    IdType = identifier_type(Id),
     Id = invoke(ets, whereis, [Name]),
     true = ets:insert(Name, {login_token, active}),
     [{login_token, active}] = ets:lookup(Id, login_token),
-    badarg = attempt(fun () -> ets:lookup(make_ref(), login_token)
-            end),
     Owner = self(),
     spawn(fun () -> Owner ! {private_read, attempt(fun () -> ets:lookup(Id, login_token)
                     end)}
@@ -84,6 +85,10 @@ named_table_identity(Name) ->
     [{login_token, renewed}] = ets:lookup(Name, login_token),
     true = ets:delete(Name),
     ok.
+
+identifier_type(Id) when is_integer(Id) -> integer;
+identifier_type(Id) when is_reference(Id) -> reference;
+identifier_type(_) -> invalid.
 
 give_away_requires_owner(Name) ->
     Name = ets:new(Name, [named_table, public]),

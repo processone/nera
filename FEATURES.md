@@ -674,7 +674,7 @@ process dictionary under `rand_seed`.
 | tab2file/2, file2tab/1 | 🔶    | Default disk-log format; ETF subset |
 | tab2list/1           | ✅      |                                     |
 | info/1,2             | ✅      | `size`, `name`, `type`, `keypos`, `protection`, `owner`, `heir`; `memory` in info/2 |
-| whereis/1            | ✅      | Returns a table reference for a registered name, or `undefined` when no table has that name |
+| whereis/1            | ✅      | Returns the integer table identifier for a registered name (BEAM returns a reference), or `undefined` when no table has that name |
 | update_counter/3     | ✅      | Atomic counter increment (set/ordered_set only) |
 | update_element/3     | ✅      | Update tuple element by position (set/ordered_set only) |
 | give_away/3          | ✅      | Transfer table ownership            |
@@ -694,7 +694,7 @@ Another process may read a `protected` table, the default, and read or write a
 `public` one. Refused operations, including `ets:give_away/3` by a non-owner,
 raise `badarg`. Operations on a missing or deleted table also raise `badarg`,
 except that `ets:info/1,2` and `ets:whereis/1` return `undefined` for missing
-tables. A reference from `ets:whereis/1` never points to a replacement table.
+tables. An identifier from `ets:whereis/1` never points to a replacement table.
 `ets:info/1,2` answer any process, and `ets:all/0` lists every table. As in
 OTP, the last `private` or `public` option decides, and `protected` does not
 undo an earlier one.

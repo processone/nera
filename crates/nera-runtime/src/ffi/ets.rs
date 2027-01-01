@@ -8,18 +8,6 @@ use crate::ets::{Access, CheckedTable};
 use crate::process::ProcessContext;
 use crate::term::*;
 
-/// # Safety
-/// Boxed storage reachable from `table` must be live and unmoved for this read.
-unsafe fn table_handle(table: u64) -> ErlTerm {
-    let term = ErlTerm(table);
-    if let Some(descriptor) = term.as_boxed_ptr() {
-        if descriptor.read() == ReferenceKind::Ets.header().0 {
-            return ErlTerm::small_int(descriptor.add(REFERENCE_ID_WORD_INDEX).read() as i64);
-        }
-    }
-    term
-}
-
 /// Run `op` on the table `table_term` names when the calling process may use
 /// it with this access; otherwise raise badarg, as OTP does.
 unsafe fn with_table(
@@ -28,7 +16,7 @@ unsafe fn with_table(
     access: Access,
     op: impl FnOnce(CheckedTable) -> u64,
 ) -> u64 {
-    match crate::ets::check_access(table_handle(table_term), (*ctx).pid, access) {
+    match crate::ets::check_access(ErlTerm(table_term), (*ctx).pid, access) {
         Ok(table) => op(table),
         Err(crate::ets::AccessDenied) => raise_badarg(ctx),
     }
@@ -529,8 +517,9 @@ pub unsafe extern "C" fn nera_rt_ets_prev(
 /// ets:info/1 — return table info as proplist.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_ets_info_1(ctx: *mut ProcessContext, table_term: u64) -> u64 {
-    let table = table_handle(table_term);
-    with_ctx_heap(ctx, |heap| crate::ets::ets_info(table, None, heap).0)
+    with_ctx_heap(ctx, |heap| {
+        crate::ets::ets_info(ErlTerm(table_term), None, heap).0
+    })
 }
 
 /// ets:info/2 — return a specific info item.
@@ -546,9 +535,8 @@ pub unsafe extern "C" fn nera_rt_ets_info_2(
     } else {
         None
     };
-    let table = table_handle(table_term);
     with_ctx_heap(ctx, |heap| {
-        crate::ets::ets_info(table, item_name.as_deref(), heap).0
+        crate::ets::ets_info(ErlTerm(table_term), item_name.as_deref(), heap).0
     })
 }
 
@@ -557,7 +545,7 @@ pub unsafe extern "C" fn nera_rt_ets_whereis(ctx: *mut ProcessContext, name: u64
     let Some(name) = ErlTerm(name).as_atom_id() else {
         return raise_badarg(ctx);
     };
-    with_ctx_heap(ctx, |heap| crate::ets::ets_whereis(name, heap).0)
+    crate::ets::ets_whereis(name).0
 }
 
 #[no_mangle]
@@ -572,8 +560,7 @@ pub unsafe extern "C" fn nera_rt_ets_give_away(
         Some(pid) => pid,
         None => return raise_badarg(ctx),
     };
-    let Some(handle) = crate::ets::ets_transfer(table_handle(table_term), caller_pid, new_owner)
-    else {
+    let Some(handle) = crate::ets::ets_transfer(ErlTerm(table_term), caller_pid, new_owner) else {
         return raise_badarg(ctx);
     };
     let ets_transfer_atom =
