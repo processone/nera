@@ -10,6 +10,13 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
 
 ### Changes since `v0.1.2-experimental`
 
+- `inet:getifaddrs/0` lists what OTP 29 lists on Linux, macOS and Windows:
+  IPv6 addresses and their netmasks beside the IPv4 ones, broadcast and
+  point-to-point peer addresses, and hardware addresses, in OTP's order. It
+  used to list IPv4 addresses and netmasks only. On Linux and macOS an
+  interface that is up is now also `running`, as OTP reports it. On Windows
+  the addresses come from `GetAdaptersAddresses`, each with the netmask of
+  the shortest prefix holding it, as in OTP.
 - On Linux and macOS, a connect to a listener's port after `gen_tcp:close/1`
   returns is now refused with `{error, econnrefused}`, as in OTP. The
   listener used to stay open until the runtime's socket thread closed it a

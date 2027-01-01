@@ -36,7 +36,6 @@ DEFERRED = {
 PARTIAL = {
     "file:consult/1": "literal terms only; no expressions",
     "file:open/2": "every handle is raw; the sync and compressed modes are rejected",
-    "inet:getifaddrs/0": "IPv4 addresses on Unix only; {error, enotsup} elsewhere",
     "inet:getstat/1": "recv_max, recv_dvi, send_max and send_pend are always 0",
     "inet:getstat/2": "recv_max, recv_dvi, send_max and send_pend are always 0",
     "inet_res:getbyname/2": "address records only, through the system resolver",

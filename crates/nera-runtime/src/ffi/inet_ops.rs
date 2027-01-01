@@ -8,7 +8,7 @@
 #![allow(unused_unsafe)]
 
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 
 use super::gen_tcp::{kernel_option_named, term_to_string};
 use super::helpers::*;
@@ -329,11 +329,105 @@ fn host_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| "localhost".to_owned())
 }
 
-/// `nera_inet:ifaddrs()` -> `{ok, [{Name, Flags, Addr, Netmask}]} | {error, Posix}`
-/// listing IPv4 interface addresses; flags are a list of atoms.
+/// `nera_inet:ifaddrs()` -> `{ok, [{Name, Flags, Opts}]} | {error, Posix}`,
+/// one entry per address the system lists, in its order: flags are a list of
+/// atoms and `Opts` OTP's `addr`, `netmask`, `broadaddr`, `dstaddr` and
+/// `hwaddr` options. `inet:getifaddrs/0` groups the entries by name.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_inet_ifaddrs(ctx: *mut ProcessContext) -> u64 {
     reply(ctx, interface_addresses())
+}
+
+/// The interface flags OTP reports, in the order it lists them.
+#[derive(Clone, Copy)]
+struct InterfaceFlags {
+    up: bool,
+    broadcast: bool,
+    loopback: bool,
+    pointtopoint: bool,
+    running: bool,
+    multicast: bool,
+}
+
+impl InterfaceFlags {
+    fn into_value(self) -> IoValue {
+        let flags = [
+            (self.up, "up"),
+            (self.broadcast, "broadcast"),
+            (self.loopback, "loopback"),
+            (self.pointtopoint, "pointtopoint"),
+            (self.running, "running"),
+            (self.multicast, "multicast"),
+        ];
+        IoValue::List(
+            flags
+                .into_iter()
+                .filter(|(set, _)| *set)
+                .map(|(_, flag)| IoValue::atom(flag))
+                .collect(),
+        )
+    }
+}
+
+/// One option of an interface entry, as OTP names it.
+#[derive(Debug, PartialEq)]
+enum InterfaceOption {
+    Addr(IpAddr),
+    Netmask(IpAddr),
+    Broadaddr(IpAddr),
+    /// Windows lists no peer address.
+    #[cfg(unix)]
+    Dstaddr(IpAddr),
+    Hwaddr(Vec<u8>),
+}
+
+impl InterfaceOption {
+    fn into_value(self) -> IoValue {
+        let (option, value) = match self {
+            Self::Addr(ip) => ("addr", ip_address(ip)),
+            Self::Netmask(ip) => ("netmask", ip_address(ip)),
+            Self::Broadaddr(ip) => ("broadaddr", ip_address(ip)),
+            #[cfg(unix)]
+            Self::Dstaddr(ip) => ("dstaddr", ip_address(ip)),
+            Self::Hwaddr(bytes) => (
+                "hwaddr",
+                IoValue::List(
+                    bytes
+                        .into_iter()
+                        .map(|b| IoValue::Int(i64::from(b)))
+                        .collect(),
+                ),
+            ),
+        };
+        IoValue::Tuple(vec![IoValue::atom(option), value])
+    }
+}
+
+/// OTP's IPv4 tuple of four bytes or IPv6 tuple of eight 16-bit words.
+fn ip_address(ip: IpAddr) -> IoValue {
+    match ip {
+        IpAddr::V4(ip) => ip_value(ip),
+        IpAddr::V6(ip) => IoValue::Tuple(
+            ip.segments()
+                .iter()
+                .map(|word| IoValue::Int(i64::from(*word)))
+                .collect(),
+        ),
+    }
+}
+
+/// One `{Name, Flags, Opts}` entry.
+fn interface_entry(name: String, flags: InterfaceFlags, options: Vec<InterfaceOption>) -> IoValue {
+    IoValue::Tuple(vec![
+        IoValue::Text(name),
+        flags.into_value(),
+        IoValue::List(
+            options
+                .into_iter()
+                .map(InterfaceOption::into_value)
+                .collect(),
+        ),
+    ])
 }
 
 #[cfg(unix)]
@@ -347,131 +441,457 @@ fn interface_addresses() -> IoValue {
     while !cursor.is_null() {
         let interface = unsafe { &*cursor };
         cursor = interface.ifa_next;
-        let (Some(addr), Some(mask)) = (v4(interface.ifa_addr), v4(interface.ifa_netmask)) else {
-            continue;
-        };
+        // OTP reads each byte of the name as one character.
         let name = unsafe { std::ffi::CStr::from_ptr(interface.ifa_name) }
-            .to_string_lossy()
-            .into_owned();
+            .to_bytes()
+            .iter()
+            .map(|b| char::from(*b))
+            .collect();
         let bits = interface.ifa_flags as libc::c_int;
-        let flags = [
-            libc::IFF_UP,
-            libc::IFF_BROADCAST,
-            libc::IFF_LOOPBACK,
-            libc::IFF_POINTOPOINT,
-            libc::IFF_RUNNING,
-            libc::IFF_MULTICAST,
-        ]
-        .map(|bit| bits & bit != 0);
-        entries.push(interface_entry(name, flags, addr, mask));
+        let set = |bit: libc::c_int| bits & bit != 0;
+        let flags = InterfaceFlags {
+            up: set(libc::IFF_UP),
+            broadcast: set(libc::IFF_BROADCAST),
+            loopback: set(libc::IFF_LOOPBACK),
+            pointtopoint: set(libc::IFF_POINTOPOINT),
+            // OTP reports an interface that is up as running, whatever IFF_RUNNING says.
+            running: set(libc::IFF_UP),
+            multicast: set(libc::IFF_MULTICAST),
+        };
+        let options = unsafe { unix_options(interface, flags) };
+        entries.push(interface_entry(name, flags, options));
     }
     unsafe { libc::freeifaddrs(list) };
     IoValue::ok(IoValue::List(entries))
 }
 
+/// What OTP lists for one getifaddrs entry: an IP entry's address, netmask and
+/// peer or broadcast address, or a link entry's hardware address when it is
+/// longer than one byte.
 #[cfg(unix)]
-fn v4(address: *const libc::sockaddr) -> Option<Ipv4Addr> {
-    if address.is_null() || unsafe { (*address).sa_family } as libc::c_int != libc::AF_INET {
+unsafe fn unix_options(interface: &libc::ifaddrs, flags: InterfaceFlags) -> Vec<InterfaceOption> {
+    let addr = interface.ifa_addr;
+    if addr.is_null() {
+        return Vec::new();
+    }
+    let family = unsafe { (*addr).sa_family } as libc::c_int;
+    if family != libc::AF_INET && family != libc::AF_INET6 {
+        return match unsafe { link_address(addr) } {
+            Some(bytes) if bytes.len() > 1 => vec![InterfaceOption::Hwaddr(bytes)],
+            _ => Vec::new(),
+        };
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let peer = interface.ifa_ifu;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let peer = interface.ifa_dstaddr;
+    let mut options: Vec<InterfaceOption> = unsafe { socket_ip(addr) }
+        .map(InterfaceOption::Addr)
+        .into_iter()
+        .collect();
+    options.extend(unsafe { socket_ip(interface.ifa_netmask) }.map(InterfaceOption::Netmask));
+    if flags.pointtopoint && !peer.is_null() {
+        options.extend(unsafe { socket_ip(peer) }.map(InterfaceOption::Dstaddr));
+    } else if flags.broadcast && !peer.is_null() {
+        options.extend(unsafe { socket_ip(peer) }.map(InterfaceOption::Broadaddr));
+    }
+    options
+}
+
+/// The address `address` holds, read as OTP reads it: IPv4 for the IPv4
+/// family and for none, which some netmasks carry, IPv6 for IPv6.
+#[cfg(unix)]
+unsafe fn socket_ip(address: *const libc::sockaddr) -> Option<IpAddr> {
+    if address.is_null() {
         return None;
     }
-    let inet = unsafe { &*(address as *const libc::sockaddr_in) };
-    Some(Ipv4Addr::from(u32::from_be(inet.sin_addr.s_addr)))
+    match unsafe { (*address).sa_family } as libc::c_int {
+        libc::AF_INET | libc::AF_UNSPEC => {
+            let inet = address.cast::<libc::sockaddr_in>();
+            let ip = unsafe { (&raw const (*inet).sin_addr).read_unaligned() };
+            Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(ip.s_addr))))
+        }
+        libc::AF_INET6 => {
+            let inet6 = address.cast::<libc::sockaddr_in6>();
+            let ip = unsafe { (&raw const (*inet6).sin6_addr).read_unaligned() };
+            Some(IpAddr::V6(Ipv6Addr::from(ip.s6_addr)))
+        }
+        _ => None,
+    }
 }
 
-/// One `{Name, Flags, Addr, Netmask}` entry. `flags` says whether the interface
-/// is up, broadcast, loopback, pointtopoint, running and multicast, the order
-/// OTP lists them in.
-fn interface_entry(name: String, flags: [bool; 6], addr: Ipv4Addr, mask: Ipv4Addr) -> IoValue {
-    const NAMES: [&str; 6] = [
-        "up",
-        "broadcast",
-        "loopback",
-        "pointtopoint",
-        "running",
-        "multicast",
-    ];
-    let flags = NAMES
-        .iter()
-        .zip(flags)
-        .filter(|(_, set)| *set)
-        .map(|(flag, _)| IoValue::atom(flag))
-        .collect();
-    IoValue::Tuple(vec![
-        IoValue::Text(name),
-        IoValue::List(flags),
-        ip_value(addr),
-        ip_value(mask),
-    ])
+/// A Linux link entry's hardware address. As in OTP, `sll_halen` bytes are
+/// read: the C library's entry has room past the declared eight.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+unsafe fn link_address(address: *const libc::sockaddr) -> Option<Vec<u8>> {
+    if unsafe { (*address).sa_family } as libc::c_int != libc::AF_PACKET {
+        return None;
+    }
+    let link = address.cast::<libc::sockaddr_ll>();
+    let length = usize::from(unsafe { (*link).sll_halen });
+    let bytes =
+        unsafe { std::slice::from_raw_parts((&raw const (*link).sll_addr).cast::<u8>(), length) };
+    Some(bytes.to_vec())
 }
 
-/// Windows keeps no Unix interface flags. As in OTP's Windows driver, names
-/// and flags come from GetIfEntry: broadcast and multicast from an Ethernet
-/// type, up from the administrative status and running and pointtopoint from
-/// the operational one.
+/// A BSD link entry's hardware address, which follows the interface name in
+/// `sdl_data` and can run past its declared twelve bytes.
+#[cfg(any(
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "netbsd",
+    target_os = "openbsd"
+))]
+unsafe fn link_address(address: *const libc::sockaddr) -> Option<Vec<u8>> {
+    if unsafe { (*address).sa_family } as libc::c_int != libc::AF_LINK {
+        return None;
+    }
+    let link = address.cast::<libc::sockaddr_dl>();
+    let (name, length) = unsafe { (usize::from((*link).sdl_nlen), usize::from((*link).sdl_alen)) };
+    let start = unsafe { (&raw const (*link).sdl_data).cast::<u8>().add(name) };
+    Some(unsafe { std::slice::from_raw_parts(start, length) }.to_vec())
+}
+
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    ))
+))]
+unsafe fn link_address(_address: *const libc::sockaddr) -> Option<Vec<u8>> {
+    None
+}
+
+/// What OTP's Windows driver lists after a unicast address: the netmask of the
+/// shortest adapter prefix holding the address and, on a broadcast interface,
+/// the IPv4 broadcast address of that prefix. An address no prefix holds gets
+/// a /128 netmask for IPv6 and, for IPv4, the length OTP's class test gives.
+#[cfg(any(windows, test))]
+fn prefix_options(
+    addr: IpAddr,
+    prefixes: &[(IpAddr, u32)],
+    broadcast: bool,
+) -> Vec<InterfaceOption> {
+    let mut shortest: Option<(IpAddr, u32)> = None;
+    for &(prefix, length) in prefixes {
+        if prefix_holds(prefix, length, addr) && shortest.is_none_or(|(_, best)| length < best) {
+            shortest = Some((prefix, length));
+        }
+    }
+    match addr {
+        IpAddr::V4(ip) => {
+            let (base, length) = match shortest {
+                Some((IpAddr::V4(prefix), length)) => (prefix, length),
+                _ => (ip, class_length(ip)),
+            };
+            let mask = ipv4_mask(length);
+            let mut options = vec![InterfaceOption::Netmask(IpAddr::V4(mask.into()))];
+            if broadcast {
+                let broadcast = u32::from(base) | !mask;
+                options.push(InterfaceOption::Broadaddr(IpAddr::V4(broadcast.into())));
+            }
+            options
+        }
+        IpAddr::V6(_) => {
+            let length = shortest.map_or(128, |(_, length)| length);
+            vec![InterfaceOption::Netmask(IpAddr::V6(
+                ipv6_mask(length).into(),
+            ))]
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn prefix_holds(prefix: IpAddr, length: u32, addr: IpAddr) -> bool {
+    match (prefix, addr) {
+        (IpAddr::V4(prefix), IpAddr::V4(addr)) => {
+            let mask = ipv4_mask(length);
+            u32::from(prefix) & mask == u32::from(addr) & mask
+        }
+        (IpAddr::V6(prefix), IpAddr::V6(addr)) => {
+            let mask = ipv6_mask(length);
+            u128::from(prefix) & mask == u128::from(addr) & mask
+        }
+        _ => false,
+    }
+}
+
+/// Shifts as OTP's C does on x86, by the length's complement modulo 32, so a
+/// zero length gives a full mask.
+#[cfg(any(windows, test))]
+fn ipv4_mask(length: u32) -> u32 {
+    u32::MAX.wrapping_shl(32u32.wrapping_sub(length))
+}
+
+#[cfg(any(windows, test))]
+fn ipv6_mask(length: u32) -> u128 {
+    u128::MAX.checked_shl(128 - length.min(128)).unwrap_or(0)
+}
+
+/// OTP tests bits 23, 22 and 21, in the second byte, where address classes
+/// are told apart by the top bits of the first.
+#[cfg(any(windows, test))]
+fn class_length(ip: Ipv4Addr) -> u32 {
+    let bits = u32::from(ip);
+    if bits & 0x0080_0000 == 0 {
+        8
+    } else if bits & 0x0040_0000 == 0 {
+        16
+    } else if bits & 0x0020_0000 == 0 {
+        24
+    } else {
+        32
+    }
+}
+
 #[cfg(windows)]
-fn interface_addresses() -> IoValue {
-    use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
+use windows_interfaces::interface_addresses;
+
+/// Windows keeps no Unix interface flags or link entries. As in OTP's Windows
+/// driver, each adapter GetAdaptersAddresses lists is one entry with its
+/// unicast addresses and hardware address, named and flagged from GetIfEntry:
+/// broadcast from an Ethernet type, multicast from an Ethernet type the
+/// adapter does not mark as without multicast, up from the administrative
+/// status and running and pointtopoint from the operational one. When
+/// GetAdaptersAddresses fails, GetIpAddrTable's IPv4 addresses stand in.
+#[cfg(windows)]
+mod windows_interfaces {
+    use super::{
+        interface_entry, prefix_options, InterfaceFlags, InterfaceOption, IoValue, IpAddr,
+        Ipv4Addr, Ipv6Addr,
+    };
+    use windows_sys::Win32::Foundation::{
+        ERROR_BUFFER_OVERFLOW, ERROR_INSUFFICIENT_BUFFER, NO_ERROR,
+    };
     use windows_sys::Win32::NetworkManagement::IpHelper::{
-        GetIfEntry, GetIpAddrTable, IF_OPER_STATUS_CONNECTED, IF_OPER_STATUS_CONNECTING,
-        IF_OPER_STATUS_OPERATIONAL, IF_TYPE_ETHERNET_CSMACD, IF_TYPE_SOFTWARE_LOOPBACK, MIB_IFROW,
+        GetAdaptersAddresses, GetIfEntry, GetInterfaceInfo, GetIpAddrTable,
+        GAA_FLAG_INCLUDE_PREFIX, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+        GAA_FLAG_SKIP_FRIENDLY_NAME, GAA_FLAG_SKIP_MULTICAST, IF_OPER_STATUS_CONNECTED,
+        IF_OPER_STATUS_CONNECTING, IF_OPER_STATUS_OPERATIONAL, IF_TYPE_ETHERNET_CSMACD,
+        IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH, IP_ADAPTER_INDEX_MAP,
+        IP_ADAPTER_NO_MULTICAST, IP_ADAPTER_PREFIX_XP, IP_INTERFACE_INFO, MIB_IFROW,
         MIB_IPADDRTABLE,
     };
-    // u32 words keep the table's alignment; the size asked for can grow between calls.
-    let mut table: Vec<u32> = vec![0; 1];
-    loop {
-        let mut size = (table.len() * 4) as u32;
-        let status = unsafe { GetIpAddrTable(table.as_mut_ptr().cast(), &mut size, 0) };
-        match status {
-            NO_ERROR => break,
-            ERROR_INSUFFICIENT_BUFFER => table = vec![0; (size as usize).div_ceil(4)],
-            code => return IoValue::from_error(&io::Error::from_raw_os_error(code as i32)),
-        }
+    use windows_sys::Win32::Networking::WinSock::{
+        AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6,
+    };
+
+    /// OTP answers an empty list when neither table can be read.
+    pub(super) fn interface_addresses() -> IoValue {
+        let flags = GAA_FLAG_INCLUDE_PREFIX
+            | GAA_FLAG_SKIP_ANYCAST
+            | GAA_FLAG_SKIP_DNS_SERVER
+            | GAA_FLAG_SKIP_FRIENDLY_NAME
+            | GAA_FLAG_SKIP_MULTICAST;
+        let adapters = ip_helper_table(ERROR_BUFFER_OVERFLOW, |buffer, size| unsafe {
+            GetAdaptersAddresses(
+                u32::from(AF_UNSPEC),
+                flags,
+                std::ptr::null(),
+                buffer.cast(),
+                size,
+            )
+        });
+        let entries = if let Some(adapters) = adapters {
+            unsafe { adapter_entries(adapters.as_ptr().cast()) }
+        } else if let Some(table) =
+            ip_helper_table(ERROR_INSUFFICIENT_BUFFER, |buffer, size| unsafe {
+                GetIpAddrTable(buffer.cast(), size, 0)
+            })
+        {
+            unsafe { address_table_entries(table.as_ptr().cast()) }
+        } else {
+            Vec::new()
+        };
+        IoValue::ok(IoValue::List(entries))
     }
-    let table = unsafe { &*table.as_ptr().cast::<MIB_IPADDRTABLE>() };
-    let rows =
-        unsafe { std::slice::from_raw_parts(table.table.as_ptr(), table.dwNumEntries as usize) };
-    let mut entries = Vec::new();
-    for row in rows {
-        let mut interface = MIB_IFROW {
-            dwIndex: row.dwIndex,
+
+    /// Calls `fill` until the table fits, at most 17 times as OTP does, since
+    /// the size asked for can grow between calls. u64 words keep the alignment
+    /// the tables need.
+    fn ip_helper_table(
+        too_small: u32,
+        mut fill: impl FnMut(*mut u64, &mut u32) -> u32,
+    ) -> Option<Vec<u64>> {
+        let mut size: u32 = 16 * 1024;
+        for _ in 0..17 {
+            let mut table = vec![0u64; (size as usize).div_ceil(8).max(1)];
+            size = (table.len() * 8) as u32;
+            match fill(table.as_mut_ptr(), &mut size) {
+                NO_ERROR => return Some(table),
+                status if status == too_small => {}
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    unsafe fn adapter_entries(mut adapter: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<IoValue> {
+        let mut entries = Vec::new();
+        while let Some(current) = unsafe { adapter.as_ref() } {
+            adapter = current.Next;
+            let ipv4_index = unsafe { current.Anonymous1.Anonymous.IfIndex };
+            let multicast = unsafe { current.Anonymous2.Flags } & IP_ADAPTER_NO_MULTICAST == 0;
+            let prefixes = unsafe { adapter_prefixes(current.FirstPrefix) };
+            // OTP lists the adapter again under its IPv6 index when that differs.
+            let ipv6_index = Some(current.Ipv6IfIndex).filter(|index| *index != ipv4_index);
+            for index in [Some(ipv4_index), ipv6_index]
+                .into_iter()
+                .flatten()
+                .filter(|index| *index != 0)
+            {
+                // OTP stops listing at an interface GetIfEntry cannot read.
+                let Some(row) = interface_row(index) else {
+                    return entries;
+                };
+                let flags = row_flags(&row, multicast);
+                let mut options = Vec::new();
+                let mut unicast = current.FirstUnicastAddress;
+                while let Some(address) = unsafe { unicast.as_ref() } {
+                    unicast = address.Next;
+                    if let Some(ip) = unsafe { socket_ip(address.Address.lpSockaddr) } {
+                        options.push(InterfaceOption::Addr(ip));
+                        options.extend(prefix_options(ip, &prefixes, flags.broadcast));
+                    }
+                }
+                options.extend(hardware_address(&row));
+                entries.push(interface_entry(row_name(&row), flags, options));
+            }
+        }
+        entries
+    }
+
+    unsafe fn adapter_prefixes(mut prefix: *const IP_ADAPTER_PREFIX_XP) -> Vec<(IpAddr, u32)> {
+        let mut prefixes = Vec::new();
+        while let Some(current) = unsafe { prefix.as_ref() } {
+            prefix = current.Next;
+            if let Some(ip) = unsafe { socket_ip(current.Address.lpSockaddr) } {
+                prefixes.push((ip, current.PrefixLength));
+            }
+        }
+        prefixes
+    }
+
+    /// OTP's fallback: each IPv4 address with its netmask and, on a broadcast
+    /// interface, a broadcast address made from both.
+    unsafe fn address_table_entries(table: *const MIB_IPADDRTABLE) -> Vec<IoValue> {
+        let rows = unsafe {
+            std::slice::from_raw_parts((*table).table.as_ptr(), (*table).dwNumEntries as usize)
+        };
+        let mut entries = Vec::new();
+        for row in rows.iter().filter(|row| row.dwIndex != 0) {
+            let Some(interface) = interface_row(row.dwIndex) else {
+                break;
+            };
+            let flags = row_flags(&interface, true);
+            let addr = u32::from_be(row.dwAddr);
+            let mask = u32::from_be(row.dwMask);
+            let mut options = vec![
+                InterfaceOption::Addr(IpAddr::V4(addr.into())),
+                InterfaceOption::Netmask(IpAddr::V4(mask.into())),
+            ];
+            if flags.broadcast {
+                options.push(InterfaceOption::Broadaddr(IpAddr::V4(
+                    (addr | !mask).into(),
+                )));
+            }
+            options.extend(hardware_address(&interface));
+            entries.push(interface_entry(row_name(&interface), flags, options));
+        }
+        entries
+    }
+
+    fn interface_row(index: u32) -> Option<MIB_IFROW> {
+        let mut row = MIB_IFROW {
+            dwIndex: index,
             ..Default::default()
         };
-        if unsafe { GetIfEntry(&mut interface) } != NO_ERROR {
-            continue;
-        }
-        let end = interface
-            .wszName
-            .iter()
-            .position(|c| *c == 0)
-            .unwrap_or(interface.wszName.len());
-        let name = if end > 0 {
-            String::from_utf16_lossy(&interface.wszName[..end])
-        } else {
-            let description =
-                &interface.bDescr[..(interface.dwDescrLen as usize).min(interface.bDescr.len())];
-            let description = String::from_utf8_lossy(description);
-            format!(
-                "{}: {}",
-                interface.dwIndex,
-                description.trim_end_matches('\0')
-            )
-        };
-        let ethernet = interface.dwType == IF_TYPE_ETHERNET_CSMACD;
-        let up = interface.dwAdminStatus != 0;
-        let status = interface.dwOperStatus;
-        let flags = [
-            up,
-            ethernet,
-            interface.dwType == IF_TYPE_SOFTWARE_LOOPBACK,
-            up && (status == IF_OPER_STATUS_CONNECTING || status == IF_OPER_STATUS_CONNECTED),
-            up && (status == IF_OPER_STATUS_CONNECTED || status == IF_OPER_STATUS_OPERATIONAL),
-            ethernet,
-        ];
-        let addr = Ipv4Addr::from(u32::from_be(row.dwAddr));
-        let mask = Ipv4Addr::from(u32::from_be(row.dwMask));
-        entries.push(interface_entry(name, flags, addr, mask));
+        (unsafe { GetIfEntry(&mut row) } == NO_ERROR).then_some(row)
     }
-    IoValue::ok(IoValue::List(entries))
+
+    fn row_flags(row: &MIB_IFROW, multicast: bool) -> InterfaceFlags {
+        let ethernet = row.dwType == IF_TYPE_ETHERNET_CSMACD;
+        let up = row.dwAdminStatus != 0;
+        let status = row.dwOperStatus;
+        InterfaceFlags {
+            up,
+            broadcast: ethernet,
+            loopback: row.dwType == IF_TYPE_SOFTWARE_LOOPBACK,
+            pointtopoint: up
+                && (status == IF_OPER_STATUS_CONNECTING || status == IF_OPER_STATUS_CONNECTED),
+            running: up
+                && (status == IF_OPER_STATUS_CONNECTED || status == IF_OPER_STATUS_OPERATIONAL),
+            multicast: ethernet && multicast,
+        }
+    }
+
+    fn hardware_address(row: &MIB_IFROW) -> Option<InterfaceOption> {
+        let length = (row.dwPhysAddrLen as usize).min(row.bPhysAddr.len());
+        (length > 0).then(|| InterfaceOption::Hwaddr(row.bPhysAddr[..length].to_vec()))
+    }
+
+    /// The name GetIfEntry gives, else the one GetInterfaceInfo gives the
+    /// index, else `Index: Description` with each description byte read as
+    /// one character, as OTP names it.
+    fn row_name(row: &MIB_IFROW) -> String {
+        if let Some(name) = wide_name(&row.wszName).or_else(|| index_map_name(row.dwIndex)) {
+            return name;
+        }
+        let length = (row.dwDescrLen as usize).min(row.bDescr.len());
+        let description: String = row.bDescr[..length]
+            .iter()
+            .take_while(|b| **b != 0)
+            .map(|b| char::from(*b))
+            .collect();
+        format!("{}: {}", row.dwIndex, description)
+    }
+
+    fn wide_name(name: &[u16]) -> Option<String> {
+        let end = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+        (end > 0).then(|| String::from_utf16_lossy(&name[..end]))
+    }
+
+    fn index_map_name(index: u32) -> Option<String> {
+        let table = ip_helper_table(ERROR_INSUFFICIENT_BUFFER, |buffer, size| unsafe {
+            GetInterfaceInfo(buffer.cast(), size)
+        })?;
+        let info = table.as_ptr().cast::<IP_INTERFACE_INFO>();
+        let count = usize::try_from(unsafe { (*info).NumAdapters }).unwrap_or(0);
+        let adapters: &[IP_ADAPTER_INDEX_MAP] =
+            unsafe { std::slice::from_raw_parts((*info).Adapter.as_ptr(), count) };
+        adapters
+            .iter()
+            .find(|adapter| adapter.Index == index)
+            .and_then(|adapter| wide_name(&adapter.Name))
+    }
+
+    unsafe fn socket_ip(address: *const SOCKADDR) -> Option<IpAddr> {
+        if address.is_null() {
+            return None;
+        }
+        match unsafe { (*address).sa_family } {
+            AF_INET => {
+                let inet = address.cast::<SOCKADDR_IN>();
+                let ip = unsafe { (&raw const (*inet).sin_addr).read_unaligned() };
+                Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(unsafe {
+                    ip.S_un.S_addr
+                }))))
+            }
+            AF_INET6 => {
+                let inet6 = address.cast::<SOCKADDR_IN6>();
+                let ip = unsafe { (&raw const (*inet6).sin6_addr).read_unaligned() };
+                Some(IpAddr::V6(Ipv6Addr::from(unsafe { ip.u.Byte })))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// `nera_inet:service(Name, Protocol)` -> `{ok, Port} | {error, service}` from
@@ -614,6 +1034,45 @@ mod lookup_tests {
         assert_eq!(
             value(lookup_ipv4("localhost", Some(deadline))),
             IoValue::error("timeout")
+        );
+    }
+}
+
+#[cfg(test)]
+mod interface_tests {
+    use super::InterfaceOption::{Broadaddr, Netmask};
+    use super::*;
+
+    fn ip(text: &str) -> IpAddr {
+        text.parse().unwrap()
+    }
+
+    // OTP's Windows driver takes the netmask, and on a broadcast interface the
+    // broadcast address, from the shortest prefix holding the address.
+    #[test]
+    fn windows_netmask_comes_from_the_shortest_prefix_holding_the_address() {
+        let prefixes = [
+            (ip("192.168.1.10"), 32),
+            (ip("192.168.1.0"), 24),
+            (ip("10.0.0.0"), 8),
+            (ip("fe80::1"), 128),
+            (ip("fe80::"), 64),
+        ];
+        assert_eq!(
+            prefix_options(ip("192.168.1.10"), &prefixes, true),
+            vec![Netmask(ip("255.255.255.0")), Broadaddr(ip("192.168.1.255"))]
+        );
+        assert_eq!(
+            prefix_options(ip("fe80::1"), &prefixes, true),
+            vec![Netmask(ip("ffff:ffff:ffff:ffff::"))]
+        );
+        assert_eq!(
+            prefix_options(ip("192.168.0.1"), &[], true),
+            vec![Netmask(ip("255.255.0.0")), Broadaddr(ip("192.168.255.255"))]
+        );
+        assert_eq!(
+            prefix_options(ip("2001:db8::1"), &[], false),
+            vec![Netmask(ip("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"))]
         );
     }
 }
