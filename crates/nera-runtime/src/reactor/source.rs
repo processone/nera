@@ -375,5 +375,50 @@ mod windows {
                 "the socket still reads after its view was dropped"
             );
         }
+
+        // Intent: NERA-864's plan - Nera's own read_now and its deadline
+        // cancellation work on a socket while its borrowed view stays
+        // registered, and the view reports and re-arms afterwards.
+        #[test]
+        fn production_read_and_pending_cancel_coexist_with_a_registered_view() {
+            let mut poll = Poll::new().unwrap();
+            let (mut client, entry) = pair();
+            let Socket::Stream(stream) = &entry.socket else {
+                unreachable!()
+            };
+            let mut sources = Sources::default();
+            let token = Token(9);
+            sources
+                .register(poll.registry(), &entry, token, Interest::READABLE)
+                .unwrap();
+
+            client.write_all(b"hello").unwrap();
+            assert!(readable(&mut poll, token, Duration::from_secs(5)));
+            let mut chunk = [0u8; 16];
+            let read = crate::socket::windows::read_now(stream, &mut chunk).unwrap();
+            assert_eq!(&chunk[..read], b"hello");
+            sources.rearm(poll.registry(), &entry).unwrap();
+
+            // Nothing is queued, so the read is pending when its deadline
+            // passes; the probe runs only on that branch, before CancelIoEx.
+            let pending = std::rc::Rc::new(std::cell::Cell::new(false));
+            let seen = std::rc::Rc::clone(&pending);
+            let cancelled = crate::socket::windows::read_until_cancelled(
+                stream,
+                Instant::now() + Duration::from_millis(50),
+                &mut chunk,
+                move || seen.set(true),
+            );
+            assert!(pending.get(), "the read was never pending at its deadline");
+            assert_eq!(cancelled.unwrap_err().kind(), io::ErrorKind::TimedOut);
+
+            // The same view still reports, and the cancelled read took nothing.
+            sources.rearm(poll.registry(), &entry).unwrap();
+            client.write_all(b"again").unwrap();
+            assert!(readable(&mut poll, token, Duration::from_secs(5)));
+            let read = crate::socket::windows::read_now(stream, &mut chunk).unwrap();
+            assert_eq!(&chunk[..read], b"again");
+            sources.deregister(poll.registry(), &entry).unwrap();
+        }
     }
 }
