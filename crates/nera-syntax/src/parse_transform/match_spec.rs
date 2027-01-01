@@ -3,11 +3,18 @@ use std::collections::HashMap;
 use string_interner::DefaultStringInterner;
 
 use super::{intern, resolve, walk, walk_module, Rewrite};
-use crate::ast::{AtomId, BinOp, CallTarget, Expr, FunctionClause, Guard, MapField, MapFieldOp, Module, Pattern, RecordDef, UnaryOp};
+use crate::ast::{
+    AtomId, BinOp, CallTarget, Expr, FunctionClause, Guard, MapField, MapFieldOp, Module, Pattern,
+    RecordDef, UnaryOp,
+};
 use crate::span::Span;
 
 pub(super) fn apply(module: &mut Module, interner: &mut DefaultStringInterner) {
-    let records = module.records.iter().map(|record| (record.name, record.clone())).collect();
+    let records = module
+        .records
+        .iter()
+        .map(|record| (record.name, record.clone()))
+        .collect();
     let mut transform = MatchSpec { interner, records };
     walk_module(&mut transform, module);
 }
@@ -33,13 +40,24 @@ impl Rewrite for BoundVariable<'_> {
 
 impl Rewrite for MatchSpec<'_> {
     fn rewrite(&mut self, expr: &mut Expr) -> bool {
-        let Expr::Call(CallTarget::Remote(module, function), args, span) = expr else { return false };
-        let (Expr::Atom(module, _), Expr::Atom(function, _)) = (module.as_ref(), function.as_ref()) else { return false };
-        if resolve(self.interner, *module) != Some("ets") || resolve(self.interner, *function) != Some("fun2ms") {
+        let Expr::Call(CallTarget::Remote(module, function), args, span) = expr else {
+            return false;
+        };
+        let (Expr::Atom(module, _), Expr::Atom(function, _)) = (module.as_ref(), function.as_ref())
+        else {
+            return false;
+        };
+        if resolve(self.interner, *module) != Some("ets")
+            || resolve(self.interner, *function) != Some("fun2ms")
+        {
             return false;
         }
-        let [Expr::Fun(None, clauses, _)] = args.as_slice() else { return false };
-        let Some(result) = self.transform_fun(clauses, *span) else { return false };
+        let [Expr::Fun(None, clauses, _)] = args.as_slice() else {
+            return false;
+        };
+        let Some(result) = self.transform_fun(clauses, *span) else {
+            return false;
+        };
         *expr = result;
         true
     }
@@ -58,7 +76,11 @@ impl MatchSpec<'_> {
 
     /// Quote a list's heads in order, then its tail, without a stack frame
     /// per element.
-    fn cells<T>(list: &T, split: impl Fn(&T) -> Option<(&T, &T, Span)>, mut quote: impl FnMut(&T) -> Option<Expr>) -> Option<Expr> {
+    fn cells<T>(
+        list: &T,
+        split: impl Fn(&T) -> Option<(&T, &T, Span)>,
+        mut quote: impl FnMut(&T) -> Option<Expr>,
+    ) -> Option<Expr> {
         let mut heads = Vec::new();
         let mut rest = list;
         while let Some((head, tail, span)) = split(rest) {
@@ -66,7 +88,9 @@ impl MatchSpec<'_> {
             rest = tail;
         }
         let tail = quote(rest)?;
-        Some(heads.into_iter().rev().fold(tail, |tail, (head, span)| Expr::Cons(head.into(), tail.into(), span)))
+        Some(heads.into_iter().rev().fold(tail, |tail, (head, span)| {
+            Expr::Cons(head.into(), tail.into(), span)
+        }))
     }
 
     fn expr_cell(expr: &Expr) -> Option<(&Expr, &Expr, Span)> {
@@ -84,8 +108,17 @@ impl MatchSpec<'_> {
     fn transform_fun(&mut self, clauses: &[FunctionClause], span: Span) -> Option<Expr> {
         let mut result = Vec::new();
         for clause in clauses {
-            let [head] = clause.patterns.as_slice() else { return None };
-            if !matches!(head, Pattern::Tuple(..) | Pattern::Record { .. } | Pattern::Variable(..) | Pattern::Wildcard(..) | Pattern::Match(..)) {
+            let [head] = clause.patterns.as_slice() else {
+                return None;
+            };
+            if !matches!(
+                head,
+                Pattern::Tuple(..)
+                    | Pattern::Record { .. }
+                    | Pattern::Variable(..)
+                    | Pattern::Wildcard(..)
+                    | Pattern::Match(..)
+            ) {
                 return None;
             }
             let mut vars = HashMap::new();
@@ -94,15 +127,31 @@ impl MatchSpec<'_> {
                 None => vec![vec![]],
                 Some(guard) => self.guards(guard, &vars)?,
             };
-            let body = clause.body.iter().map(|expr| self.expression(expr, &vars)).collect::<Option<Vec<_>>>()?;
+            let body = clause
+                .body
+                .iter()
+                .map(|expr| self.expression(expr, &vars))
+                .collect::<Option<Vec<_>>>()?;
             for tests in guards {
-                result.push(Expr::Tuple(vec![head.clone(), Self::list(tests, span), Self::list(body.clone(), span)], span));
+                result.push(Expr::Tuple(
+                    vec![
+                        head.clone(),
+                        Self::list(tests, span),
+                        Self::list(body.clone(), span),
+                    ],
+                    span,
+                ));
             }
         }
         Some(Self::list(result, span))
     }
 
-    fn pattern(&mut self, pattern: &Pattern, vars: &mut HashMap<AtomId, AtomId>, whole: bool) -> Option<Expr> {
+    fn pattern(
+        &mut self,
+        pattern: &Pattern,
+        vars: &mut HashMap<AtomId, AtomId>,
+        whole: bool,
+    ) -> Option<Expr> {
         Some(match pattern {
             Pattern::Wildcard(span) => self.atom("_", *span),
             Pattern::Variable(name, span) => self.head_variable(*name, *span, vars),
@@ -112,14 +161,23 @@ impl MatchSpec<'_> {
             Pattern::Float(n, span) => Expr::Float(*n, *span),
             Pattern::Atom(atom, span) => {
                 let name = resolve(self.interner, *atom)?;
-                if name.strip_prefix('$').is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())) {
+                if name
+                    .strip_prefix('$')
+                    .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                {
                     return None;
                 }
                 Expr::Atom(*atom, *span)
-            },
+            }
             Pattern::String(text, span) => Expr::String(text.clone(), *span),
             Pattern::Nil(span) => Expr::Nil(*span),
-            Pattern::Tuple(items, span) => Expr::Tuple(items.iter().map(|p| self.pattern(p, vars, false)).collect::<Option<Vec<_>>>()?, *span),
+            Pattern::Tuple(items, span) => Expr::Tuple(
+                items
+                    .iter()
+                    .map(|p| self.pattern(p, vars, false))
+                    .collect::<Option<Vec<_>>>()?,
+                *span,
+            ),
             Pattern::Cons(..) => Self::cells(
                 pattern,
                 |pattern| match pattern {
@@ -130,7 +188,9 @@ impl MatchSpec<'_> {
             )?,
             Pattern::Match(left, right, _) if whole => {
                 let (name, inner) = match (left.as_ref(), right.as_ref()) {
-                    (Pattern::Variable(name, _), inner) | (inner, Pattern::Variable(name, _)) => (*name, inner),
+                    (Pattern::Variable(name, _), inner) | (inner, Pattern::Variable(name, _)) => {
+                        (*name, inner)
+                    }
                     _ => return None,
                 };
                 let whole_atom = intern(self.interner, "$_");
@@ -141,17 +201,26 @@ impl MatchSpec<'_> {
                 let mut out = Vec::new();
                 for field in fields {
                     out.push(MapField {
-                        key: self.head_key(&field.key, vars)?, value: self.pattern(&field.value, vars, false)?,
-                        op: MapFieldOp::Assoc, op_span: field.span, span: field.span,
+                        key: self.head_key(&field.key, vars)?,
+                        value: self.pattern(&field.value, vars, false)?,
+                        op: MapFieldOp::Assoc,
+                        op_span: field.span,
+                        span: field.span,
                     });
                 }
                 Expr::Map(out, *span)
             }
-            Pattern::Record { record_name, fields, span } => {
+            Pattern::Record {
+                record_name,
+                fields,
+                span,
+            } => {
                 let record = self.records.get(record_name)?.clone();
                 let mut values = vec![Expr::Atom(*record_name, *span)];
                 for field in &record.fields {
-                    let pattern = fields.iter().find(|f| f.field_name == Some(field.name))
+                    let pattern = fields
+                        .iter()
+                        .find(|f| f.field_name == Some(field.name))
                         .or_else(|| fields.iter().find(|f| f.field_name.is_none()));
                     values.push(match pattern {
                         Some(pattern) => self.pattern(&pattern.pattern, vars, false)?,
@@ -164,11 +233,20 @@ impl MatchSpec<'_> {
         })
     }
 
-    fn head_variable(&mut self, name: AtomId, span: Span, vars: &mut HashMap<AtomId, AtomId>) -> Expr {
+    fn head_variable(
+        &mut self,
+        name: AtomId,
+        span: Span,
+        vars: &mut HashMap<AtomId, AtomId>,
+    ) -> Expr {
         let var = match vars.get(&name) {
             Some(var) => *var,
             None => {
-                let next = vars.values().filter(|v| resolve(self.interner, **v) != Some("$_")).count() + 1;
+                let next = vars
+                    .values()
+                    .filter(|v| resolve(self.interner, **v) != Some("$_"))
+                    .count()
+                    + 1;
                 let var = intern(self.interner, &format!("${next}"));
                 vars.insert(name, var);
                 var
@@ -180,7 +258,13 @@ impl MatchSpec<'_> {
     fn head_key(&mut self, key: &Expr, vars: &mut HashMap<AtomId, AtomId>) -> Option<Expr> {
         Some(match key {
             Expr::Variable(name, span) => self.head_variable(*name, *span, vars),
-            Expr::Tuple(fields, span) => Expr::Tuple(fields.iter().map(|field| self.head_key(field, vars)).collect::<Option<Vec<_>>>()?, *span),
+            Expr::Tuple(fields, span) => Expr::Tuple(
+                fields
+                    .iter()
+                    .map(|field| self.head_key(field, vars))
+                    .collect::<Option<Vec<_>>>()?,
+                *span,
+            ),
             Expr::Cons(..) => Self::cells(key, Self::expr_cell, |item| self.head_key(item, vars))?,
             Expr::Integer(..)
             | Expr::Char(..)
@@ -196,10 +280,15 @@ impl MatchSpec<'_> {
     fn guards(&mut self, guard: &Guard, vars: &HashMap<AtomId, AtomId>) -> Option<Vec<Vec<Expr>>> {
         match guard {
             Guard::Test(expr) => Some(vec![vec![self.expression(expr, vars)?]]),
-            Guard::Conjunction(exprs) => Some(vec![exprs.iter().map(|e| self.expression(e, vars)).collect::<Option<Vec<_>>>()?]),
+            Guard::Conjunction(exprs) => Some(vec![exprs
+                .iter()
+                .map(|e| self.expression(e, vars))
+                .collect::<Option<Vec<_>>>()?]),
             Guard::Disjunction(guards) => {
                 let mut clauses = Vec::new();
-                for guard in guards { clauses.extend(self.guards(guard, vars)?); }
+                for guard in guards {
+                    clauses.extend(self.guards(guard, vars)?);
+                }
                 Some(clauses)
             }
         }
@@ -213,9 +302,16 @@ impl MatchSpec<'_> {
             },
             Expr::Atom(atom, span) => {
                 let name = resolve(self.interner, *atom)?;
-                let special = name == "$_" || name == "$$" ||
-                    name.strip_prefix('$').is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
-                if special { self.constant(expr.clone(), *span) } else { expr.clone() }
+                let special = name == "$_"
+                    || name == "$$"
+                    || name
+                        .strip_prefix('$')
+                        .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
+                if special {
+                    self.constant(expr.clone(), *span)
+                } else {
+                    expr.clone()
+                }
             }
             Expr::Integer(..)
             | Expr::Char(..)
@@ -227,58 +323,139 @@ impl MatchSpec<'_> {
                 let mut value = expr.clone();
                 let mut detector = BoundVariable { vars, found: false };
                 walk(&mut detector, &mut value);
-                if detector.found { return None; }
+                if detector.found {
+                    return None;
+                }
                 value
             }
             Expr::Tuple(items, span) => {
-                let inner = Expr::Tuple(items.iter().map(|item| self.expression(item, vars)).collect::<Option<Vec<_>>>()?, *span);
+                let inner = Expr::Tuple(
+                    items
+                        .iter()
+                        .map(|item| self.expression(item, vars))
+                        .collect::<Option<Vec<_>>>()?,
+                    *span,
+                );
                 Expr::Tuple(vec![inner], *span)
             }
-            Expr::Cons(..) => Self::cells(expr, Self::expr_cell, |item| self.expression(item, vars))?,
+            Expr::Cons(..) => {
+                Self::cells(expr, Self::expr_cell, |item| self.expression(item, vars))?
+            }
             Expr::Map(fields, span) => {
                 let mut out = Vec::new();
                 for field in fields {
-                    out.push(MapField { key: self.expression(&field.key, vars)?, value: self.expression(&field.value, vars)?, ..field.clone() });
+                    out.push(MapField {
+                        key: self.expression(&field.key, vars)?,
+                        value: self.expression(&field.value, vars)?,
+                        ..field.clone()
+                    });
                 }
                 Expr::Map(out, *span)
             }
             Expr::BinOp(op, left, right, span) => {
                 let name = match op {
-                    BinOp::Add => "+", BinOp::Sub => "-", BinOp::Mul => "*", BinOp::Div => "/",
-                    BinOp::IntDiv => "div", BinOp::Rem => "rem", BinOp::Eq => "==", BinOp::ExactEq => "=:=",
-                    BinOp::NotEq => "/=", BinOp::ExactNotEq => "=/=", BinOp::Lt => "<", BinOp::Gt => ">",
-                    BinOp::LtEq => "=<", BinOp::GtEq => ">=", BinOp::And => "and", BinOp::Or => "or",
-                    BinOp::Xor => "xor", BinOp::Andalso => "andalso", BinOp::Orelse => "orelse",
-                    BinOp::Band => "band", BinOp::Bor => "bor", BinOp::Bxor => "bxor", BinOp::Bsl => "bsl", BinOp::Bsr => "bsr",
+                    BinOp::Add => "+",
+                    BinOp::Sub => "-",
+                    BinOp::Mul => "*",
+                    BinOp::Div => "/",
+                    BinOp::IntDiv => "div",
+                    BinOp::Rem => "rem",
+                    BinOp::Eq => "==",
+                    BinOp::ExactEq => "=:=",
+                    BinOp::NotEq => "/=",
+                    BinOp::ExactNotEq => "=/=",
+                    BinOp::Lt => "<",
+                    BinOp::Gt => ">",
+                    BinOp::LtEq => "=<",
+                    BinOp::GtEq => ">=",
+                    BinOp::And => "and",
+                    BinOp::Or => "or",
+                    BinOp::Xor => "xor",
+                    BinOp::Andalso => "andalso",
+                    BinOp::Orelse => "orelse",
+                    BinOp::Band => "band",
+                    BinOp::Bor => "bor",
+                    BinOp::Bxor => "bxor",
+                    BinOp::Bsl => "bsl",
+                    BinOp::Bsr => "bsr",
                     BinOp::ListAppend | BinOp::ListSubtract => return None,
                 };
                 let tag = self.atom(name, span.expression);
-                Expr::Tuple(vec![tag, self.expression(left, vars)?, self.expression(right, vars)?], span.expression)
+                Expr::Tuple(
+                    vec![
+                        tag,
+                        self.expression(left, vars)?,
+                        self.expression(right, vars)?,
+                    ],
+                    span.expression,
+                )
             }
             Expr::UnaryOp(op, inner, span) => {
-                let name = match op { UnaryOp::Pos => "+", UnaryOp::Neg => "-", UnaryOp::Not => "not", UnaryOp::Bnot => "bnot" };
+                let name = match op {
+                    UnaryOp::Pos => "+",
+                    UnaryOp::Neg => "-",
+                    UnaryOp::Not => "not",
+                    UnaryOp::Bnot => "bnot",
+                };
                 let tag = self.atom(name, span.expression);
                 Expr::Tuple(vec![tag, self.expression(inner, vars)?], span.expression)
             }
             Expr::Call(target, args, span) => {
                 let name = match target {
                     CallTarget::Local(name, _) => *name,
-                    CallTarget::Remote(module, function) => match (module.as_ref(), function.as_ref()) {
-                        (Expr::Atom(module, _), Expr::Atom(function, _)) if resolve(self.interner, *module) == Some("erlang") => *function,
-                        _ => return None,
-                    },
+                    CallTarget::Remote(module, function) => {
+                        match (module.as_ref(), function.as_ref()) {
+                            (Expr::Atom(module, _), Expr::Atom(function, _))
+                                if resolve(self.interner, *module) == Some("erlang") =>
+                            {
+                                *function
+                            }
+                            _ => return None,
+                        }
+                    }
                     _ => return None,
                 };
-                let allowed = matches!((resolve(self.interner, name)?, args.len()),
-                    ("is_atom" | "is_float" | "is_integer" | "is_list" | "is_number" | "is_pid" |
-                     "is_port" | "is_reference" | "is_tuple" | "is_map" | "is_binary" | "is_function" |
-                     "abs" | "hd" | "tl" | "length" | "size" | "bit_size" | "byte_size" | "map_size" |
-                     "float" | "trunc" | "round" | "node", 1) |
-                    ("is_map_key" | "element" | "map_get" | "max" | "min" | "binary_part", 2) |
-                    ("binary_part", 3) | ("self" | "node" | "is_seq_trace" | "get_tcw", 0));
-                if !allowed { return None; }
+                let allowed = matches!(
+                    (resolve(self.interner, name)?, args.len()),
+                    (
+                        "is_atom"
+                            | "is_float"
+                            | "is_integer"
+                            | "is_list"
+                            | "is_number"
+                            | "is_pid"
+                            | "is_port"
+                            | "is_reference"
+                            | "is_tuple"
+                            | "is_map"
+                            | "is_binary"
+                            | "is_function"
+                            | "abs"
+                            | "hd"
+                            | "tl"
+                            | "length"
+                            | "size"
+                            | "bit_size"
+                            | "byte_size"
+                            | "map_size"
+                            | "float"
+                            | "trunc"
+                            | "round"
+                            | "node",
+                        1
+                    ) | (
+                        "is_map_key" | "element" | "map_get" | "max" | "min" | "binary_part",
+                        2
+                    ) | ("binary_part", 3)
+                        | ("self" | "node" | "is_seq_trace" | "get_tcw", 0)
+                );
+                if !allowed {
+                    return None;
+                }
                 let mut fields = vec![Expr::Atom(name, *span)];
-                for arg in args { fields.push(self.expression(arg, vars)?); }
+                for arg in args {
+                    fields.push(self.expression(arg, vars)?);
+                }
                 Expr::Tuple(fields, *span)
             }
             _ => return None,
