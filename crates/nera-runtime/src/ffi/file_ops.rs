@@ -25,8 +25,14 @@ pub(crate) const OPEN_APPEND: i64 = 4;
 pub(crate) const OPEN_EXCLUSIVE: i64 = 8;
 pub(crate) const OPEN_TRUNCATE: i64 = 16;
 
-unsafe fn run(ctx: *mut ProcessContext, work: impl FnOnce() -> io::Result<IoValue> + Send + 'static) -> u64 {
-    submit_io_and_wait(ctx, Box::new(move || IoResult::Value(IoValue::from_result(work()))))
+unsafe fn run(
+    ctx: *mut ProcessContext,
+    work: impl FnOnce() -> io::Result<IoValue> + Send + 'static,
+) -> u64 {
+    submit_io_and_wait(
+        ctx,
+        Box::new(move || IoResult::Value(IoValue::from_result(work()))),
+    )
 }
 
 unsafe fn int_arg(term: u64) -> Option<i64> {
@@ -51,8 +57,14 @@ fn is_a_directory() -> io::Error {
 
 /// A raw file belongs to the process that opened it; any other caller finds
 /// no such file (`einval`). OTP rejects a non-owner too, with another error.
-fn with_file<R>(handle: u64, caller: ProcessId, f: impl FnOnce(&mut File) -> io::Result<R>) -> io::Result<R> {
-    let open = file_handle::get(handle).filter(|open| open.owner == caller).ok_or_else(bad_fd)?;
+fn with_file<R>(
+    handle: u64,
+    caller: ProcessId,
+    f: impl FnOnce(&mut File) -> io::Result<R>,
+) -> io::Result<R> {
+    let open = file_handle::get(handle)
+        .filter(|open| open.owner == caller)
+        .ok_or_else(bad_fd)?;
     let mut file = open.file.lock();
     f(&mut file)
 }
@@ -109,7 +121,8 @@ fn read_at_most(file: &File, count: usize, at: u64) -> io::Result<Vec<u8>> {
     while data.len() < count {
         let step = (count - data.len()).min(READ_STEP);
         let start = data.len();
-        data.try_reserve(step).map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+        data.try_reserve(step)
+            .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
         data.resize(start + step, 0);
         let n = read_at(file, &mut data[start..], at + start as u64)?;
         data.truncate(start + n);
@@ -151,31 +164,52 @@ pub unsafe extern "C" fn nera_rt_file_open(ctx: *mut ProcessContext, path: u64, 
         if file.metadata()?.is_dir() {
             return Err(is_a_directory());
         }
-        Ok(IoValue::Opened(file_handle::Unpublished::new(file, owner, flags & OPEN_APPEND != 0)))
+        Ok(IoValue::Opened(file_handle::Unpublished::new(
+            file,
+            owner,
+            flags & OPEN_APPEND != 0,
+        )))
     })
 }
 
 /// `nera_file:close(Handle)` -> `ok | {error, einval}`
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_file_close(ctx: *mut ProcessContext, handle: u64) -> u64 {
-    let Some(handle) = handle_arg(handle) else { return raise_badarg(ctx) };
+    let Some(handle) = handle_arg(handle) else {
+        return raise_badarg(ctx);
+    };
     let closed = file_handle::close(handle, (*ctx).pid);
     with_ctx_heap(ctx, |heap| {
-        let value = if closed { IoValue::ok_atom() } else { IoValue::error("einval") };
+        let value = if closed {
+            IoValue::ok_atom()
+        } else {
+            IoValue::error("einval")
+        };
         value.into_term(heap).0
     })
 }
 
 /// `nera_file:read(Handle, Count)` -> `{ok, Binary} | eof | {error, Posix}`
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_file_read(ctx: *mut ProcessContext, handle: u64, count: u64) -> u64 {
-    let (Some(handle), Some(count)) = (handle_arg(handle), int_arg(count).and_then(|n| usize::try_from(n).ok())) else {
+pub unsafe extern "C" fn nera_rt_file_read(
+    ctx: *mut ProcessContext,
+    handle: u64,
+    count: u64,
+) -> u64 {
+    let (Some(handle), Some(count)) = (
+        handle_arg(handle),
+        int_arg(count).and_then(|n| usize::try_from(n).ok()),
+    ) else {
         return raise_badarg(ctx);
     };
     let caller = (*ctx).pid;
     run(ctx, move || {
         let data = with_file(handle, caller, |file| read_up_to(file, count))?;
-        Ok(if data.is_empty() && count > 0 { IoValue::atom("eof") } else { bytes(data) })
+        Ok(if data.is_empty() && count > 0 {
+            IoValue::atom("eof")
+        } else {
+            bytes(data)
+        })
     })
 }
 
@@ -185,7 +219,9 @@ pub unsafe extern "C" fn nera_rt_file_read(ctx: *mut ProcessContext, handle: u64
 /// newline, so the file needs no read-ahead state.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_file_read_line(ctx: *mut ProcessContext, handle: u64) -> u64 {
-    let Some(handle) = handle_arg(handle) else { return raise_badarg(ctx) };
+    let Some(handle) = handle_arg(handle) else {
+        return raise_badarg(ctx);
+    };
     let caller = (*ctx).pid;
     run(ctx, move || {
         let line = with_file(handle, caller, |file| {
@@ -209,13 +245,22 @@ pub unsafe extern "C" fn nera_rt_file_read_line(ctx: *mut ProcessContext, handle
                 }
             }
         })?;
-        Ok(if line.is_empty() { IoValue::atom("eof") } else { bytes(line) })
+        Ok(if line.is_empty() {
+            IoValue::atom("eof")
+        } else {
+            bytes(line)
+        })
     })
 }
 
 /// `nera_file:pread(Handle, Position, Count)` -> as `read`, leaving the position alone.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_file_pread(ctx: *mut ProcessContext, handle: u64, position: u64, count: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_file_pread(
+    ctx: *mut ProcessContext,
+    handle: u64,
+    position: u64,
+    count: u64,
+) -> u64 {
     let (Some(handle), Some(position), Some(count)) = (
         handle_arg(handle),
         int_arg(position).and_then(|n| u64::try_from(n).ok()),
@@ -228,13 +273,21 @@ pub unsafe extern "C" fn nera_rt_file_pread(ctx: *mut ProcessContext, handle: u6
         let data = with_file(handle, caller, |file| {
             positional(file, |file| read_at_most(file, count, position))
         })?;
-        Ok(if data.is_empty() && count > 0 { IoValue::atom("eof") } else { bytes(data) })
+        Ok(if data.is_empty() && count > 0 {
+            IoValue::atom("eof")
+        } else {
+            bytes(data)
+        })
     })
 }
 
 /// `nera_file:write(Handle, Data)` -> `ok | {error, Posix}`
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_file_write(ctx: *mut ProcessContext, handle: u64, data: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_file_write(
+    ctx: *mut ProcessContext,
+    handle: u64,
+    data: u64,
+) -> u64 {
     let (Some(handle), Some(data)) = (handle_arg(handle), iodata_to_bytes(ErlTerm(data))) else {
         return raise_badarg(ctx);
     };
@@ -247,7 +300,12 @@ pub unsafe extern "C" fn nera_rt_file_write(ctx: *mut ProcessContext, handle: u6
 
 /// `nera_file:pwrite(Handle, Position, Data)` -> `ok | {error, Posix}`
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_file_pwrite(ctx: *mut ProcessContext, handle: u64, position: u64, data: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_file_pwrite(
+    ctx: *mut ProcessContext,
+    handle: u64,
+    position: u64,
+    data: u64,
+) -> u64 {
     let (Some(handle), Some(position), Some(data)) = (
         handle_arg(handle),
         int_arg(position).and_then(|n| u64::try_from(n).ok()),
@@ -266,7 +324,9 @@ pub unsafe extern "C" fn nera_rt_file_pwrite(ctx: *mut ProcessContext, handle: u
         with_file(handle, caller, |file| {
             let mut done = 0;
             while done < data.len() {
-                match positional(file, |file| write_at(file, &data[done..], position + done as u64))? {
+                match positional(file, |file| {
+                    write_at(file, &data[done..], position + done as u64)
+                })? {
                     0 => return Err(io::ErrorKind::WriteZero.into()),
                     n => done += n,
                 }
@@ -280,14 +340,23 @@ pub unsafe extern "C" fn nera_rt_file_pwrite(ctx: *mut ProcessContext, handle: u
 /// `nera_file:position(Handle, Whence, Offset)` -> `{ok, NewPosition} | {error, Posix}`
 /// with Whence 0 = start, 1 = current and 2 = end.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_file_position(ctx: *mut ProcessContext, handle: u64, whence: u64, offset: u64) -> u64 {
-    let (Some(handle), Some(whence), Some(offset)) = (handle_arg(handle), int_arg(whence), int_arg(offset)) else {
+pub unsafe extern "C" fn nera_rt_file_position(
+    ctx: *mut ProcessContext,
+    handle: u64,
+    whence: u64,
+    offset: u64,
+) -> u64 {
+    let (Some(handle), Some(whence), Some(offset)) =
+        (handle_arg(handle), int_arg(whence), int_arg(offset))
+    else {
         return raise_badarg(ctx);
     };
     let caller = (*ctx).pid;
     run(ctx, move || {
         let target = match whence {
-            0 => SeekFrom::Start(u64::try_from(offset).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?),
+            0 => SeekFrom::Start(
+                u64::try_from(offset).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?,
+            ),
             1 => SeekFrom::Current(offset),
             _ => SeekFrom::End(offset),
         };
@@ -299,7 +368,9 @@ pub unsafe extern "C" fn nera_rt_file_position(ctx: *mut ProcessContext, handle:
 /// `nera_file:truncate(Handle)` cuts the file at the current position.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_file_truncate(ctx: *mut ProcessContext, handle: u64) -> u64 {
-    let Some(handle) = handle_arg(handle) else { return raise_badarg(ctx) };
+    let Some(handle) = handle_arg(handle) else {
+        return raise_badarg(ctx);
+    };
     let caller = (*ctx).pid;
     run(ctx, move || {
         with_file(handle, caller, |file| {
@@ -312,12 +383,24 @@ pub unsafe extern "C" fn nera_rt_file_truncate(ctx: *mut ProcessContext, handle:
 
 /// `nera_file:sync(Handle, DataOnly)` flushes to disk.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_file_sync(ctx: *mut ProcessContext, handle: u64, data_only: u64) -> u64 {
-    let Some(handle) = handle_arg(handle) else { return raise_badarg(ctx) };
+pub unsafe extern "C" fn nera_rt_file_sync(
+    ctx: *mut ProcessContext,
+    handle: u64,
+    data_only: u64,
+) -> u64 {
+    let Some(handle) = handle_arg(handle) else {
+        return raise_badarg(ctx);
+    };
     let data_only = ErlTerm(data_only) == ErlTerm::atom(crate::atom_table::ATOM_TRUE);
     let caller = (*ctx).pid;
     run(ctx, move || {
-        with_file(handle, caller, |file| if data_only { file.sync_data() } else { file.sync_all() })?;
+        with_file(handle, caller, |file| {
+            if data_only {
+                file.sync_data()
+            } else {
+                file.sync_all()
+            }
+        })?;
         Ok(IoValue::ok_atom())
     })
 }
@@ -355,8 +438,21 @@ fn raw_fields(meta: &Metadata) -> [i64; 8] {
 #[cfg(not(unix))]
 fn raw_fields(meta: &Metadata) -> [i64; 8] {
     let kind = if meta.is_dir() { 0o040000 } else { 0o100000 };
-    let permissions = if meta.permissions().readonly() { 0o444 } else { 0o666 };
-    [kind | permissions, 1, 0, 0, 0, 0, 0, seconds(meta.created())]
+    let permissions = if meta.permissions().readonly() {
+        0o444
+    } else {
+        0o666
+    };
+    [
+        kind | permissions,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        seconds(meta.created()),
+    ]
 }
 
 /// The caller's access to the path, from the system's own check.
@@ -364,7 +460,9 @@ fn access(path: &Path, meta: &Metadata) -> &'static str {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
-        let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return "none" };
+        let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+            return "none";
+        };
         // SAFETY: c_path is a valid NUL-terminated string for the call.
         let can = |mode| unsafe { libc::access(c_path.as_ptr(), mode) } == 0;
         let _ = meta;
@@ -378,7 +476,11 @@ fn access(path: &Path, meta: &Metadata) -> &'static str {
     #[cfg(not(unix))]
     {
         let _ = path;
-        if meta.permissions().readonly() { "read" } else { "read_write" }
+        if meta.permissions().readonly() {
+            "read"
+        } else {
+            "read_write"
+        }
     }
 }
 
@@ -427,11 +529,21 @@ fn info_value(path: &Path, meta: &Metadata) -> IoValue {
 
 /// `nera_file:stat(Path, FollowLinks)` -> `{ok, InfoTuple} | {error, Posix}`
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_file_stat(ctx: *mut ProcessContext, path: u64, follow: u64) -> u64 {
-    let Some(path) = term_to_filename(ErlTerm(path)) else { return raise_badarg(ctx) };
+pub unsafe extern "C" fn nera_rt_file_stat(
+    ctx: *mut ProcessContext,
+    path: u64,
+    follow: u64,
+) -> u64 {
+    let Some(path) = term_to_filename(ErlTerm(path)) else {
+        return raise_badarg(ctx);
+    };
     let follow = ErlTerm(follow) == ErlTerm::atom(crate::atom_table::ATOM_TRUE);
     run(ctx, move || {
-        let meta = if follow { std::fs::metadata(&path)? } else { std::fs::symlink_metadata(&path)? };
+        let meta = if follow {
+            std::fs::metadata(&path)?
+        } else {
+            std::fs::symlink_metadata(&path)?
+        };
         Ok(IoValue::ok(info_value(Path::new(&path), &meta)))
     })
 }
@@ -439,14 +551,23 @@ pub unsafe extern "C" fn nera_rt_file_stat(ctx: *mut ProcessContext, path: u64, 
 /// `nera_file:set_info(Path, Mode, Atime, Mtime)`; each of the three is an
 /// integer or `undefined` to leave it as it is. Times are POSIX seconds.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_file_set_info(ctx: *mut ProcessContext, path: u64, mode: u64, atime: u64, mtime: u64) -> u64 {
-    let Some(path) = term_to_filename(ErlTerm(path)) else { return raise_badarg(ctx) };
+pub unsafe extern "C" fn nera_rt_file_set_info(
+    ctx: *mut ProcessContext,
+    path: u64,
+    mode: u64,
+    atime: u64,
+    mtime: u64,
+) -> u64 {
+    let Some(path) = term_to_filename(ErlTerm(path)) else {
+        return raise_badarg(ctx);
+    };
     let optional = |term: u64| match ErlTerm(term).as_small_int() {
         Some(n) => Ok(Some(n)),
         None if ErlTerm(term) == ErlTerm::atom(global_atom_table_intern("undefined")) => Ok(None),
         None => Err(()),
     };
-    let (Ok(mode), Ok(atime), Ok(mtime)) = (optional(mode), optional(atime), optional(mtime)) else {
+    let (Ok(mode), Ok(atime), Ok(mtime)) = (optional(mode), optional(atime), optional(mtime))
+    else {
         return raise_badarg(ctx);
     };
     run(ctx, move || {
@@ -468,13 +589,23 @@ fn set_times(path: &str, atime: Option<i64>, mtime: Option<i64>) -> io::Result<(
     let c_path = std::ffi::CString::new(Path::new(path).as_os_str().as_bytes())
         .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     let spec = |secs: Option<i64>| match secs {
-        Some(secs) => libc::timespec { tv_sec: secs as libc::time_t, tv_nsec: 0 },
-        None => libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT },
+        Some(secs) => libc::timespec {
+            tv_sec: secs as libc::time_t,
+            tv_nsec: 0,
+        },
+        None => libc::timespec {
+            tv_sec: 0,
+            tv_nsec: libc::UTIME_OMIT,
+        },
     };
     let times = [spec(atime), spec(mtime)];
     // SAFETY: c_path is NUL-terminated and times holds the two timespecs the call reads.
     let status = unsafe { libc::utimensat(libc::AT_FDCWD, c_path.as_ptr(), times.as_ptr(), 0) };
-    if status == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 /// FILE_WRITE_ATTRIBUTES alone, with backup semantics so a directory opens too.
@@ -505,7 +636,10 @@ fn global_atom_table_intern(name: &str) -> u32 {
 #[cfg(unix)]
 fn set_mode(path: &str, mode: i64) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode((mode & 0o7777) as u32))
+    std::fs::set_permissions(
+        path,
+        std::fs::Permissions::from_mode((mode & 0o7777) as u32),
+    )
 }
 
 #[cfg(not(unix))]
@@ -517,12 +651,23 @@ fn set_mode(path: &str, mode: i64) -> io::Result<()> {
 
 /// `nera_file:set_owner(Path, Uid, Gid)`; `undefined` leaves one as it is.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_file_set_owner(ctx: *mut ProcessContext, path: u64, uid: u64, gid: u64) -> u64 {
-    let Some(path) = term_to_filename(ErlTerm(path)) else { return raise_badarg(ctx) };
+pub unsafe extern "C" fn nera_rt_file_set_owner(
+    ctx: *mut ProcessContext,
+    path: u64,
+    uid: u64,
+    gid: u64,
+) -> u64 {
+    let Some(path) = term_to_filename(ErlTerm(path)) else {
+        return raise_badarg(ctx);
+    };
     // `undefined` leaves an id alone; any other value must be a usable id, and
     // u32::MAX is chown's own "unchanged" marker.
     let id = |term: u64| match ErlTerm(term).as_small_int() {
-        Some(n) => u32::try_from(n).ok().filter(|id| *id != u32::MAX).map(Some).ok_or(()),
+        Some(n) => u32::try_from(n)
+            .ok()
+            .filter(|id| *id != u32::MAX)
+            .map(Some)
+            .ok_or(()),
         None if ErlTerm(term) == ErlTerm::atom(global_atom_table_intern("undefined")) => Ok(None),
         None => Err(()),
     };
@@ -542,8 +687,18 @@ fn set_owner(path: &str, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
         .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     // A u32::MAX id tells chown to leave that id unchanged.
     // SAFETY: c_path is a valid NUL-terminated string for the call.
-    let status = unsafe { libc::chown(c_path.as_ptr(), uid.unwrap_or(u32::MAX), gid.unwrap_or(u32::MAX)) };
-    if status == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    let status = unsafe {
+        libc::chown(
+            c_path.as_ptr(),
+            uid.unwrap_or(u32::MAX),
+            gid.unwrap_or(u32::MAX),
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 #[cfg(not(unix))]
@@ -554,17 +709,28 @@ fn set_owner(_path: &str, _uid: Option<u32>, _gid: Option<u32>) -> io::Result<()
 /// `nera_file:read_link(Path)` -> `{ok, Target} | {error, Posix}`
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_file_read_link(ctx: *mut ProcessContext, path: u64) -> u64 {
-    let Some(path) = term_to_filename(ErlTerm(path)) else { return raise_badarg(ctx) };
+    let Some(path) = term_to_filename(ErlTerm(path)) else {
+        return raise_badarg(ctx);
+    };
     run(ctx, move || {
         let target = std::fs::read_link(&path)?;
-        Ok(IoValue::ok(IoValue::Text(target.to_string_lossy().into_owned())))
+        Ok(IoValue::ok(IoValue::Text(
+            target.to_string_lossy().into_owned(),
+        )))
     })
 }
 
 /// `nera_file:make_symlink(Target, Link)`
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_file_make_symlink(ctx: *mut ProcessContext, target: u64, link: u64) -> u64 {
-    let (Some(target), Some(link)) = (term_to_filename(ErlTerm(target)), term_to_filename(ErlTerm(link))) else {
+pub unsafe extern "C" fn nera_rt_file_make_symlink(
+    ctx: *mut ProcessContext,
+    target: u64,
+    link: u64,
+) -> u64 {
+    let (Some(target), Some(link)) = (
+        term_to_filename(ErlTerm(target)),
+        term_to_filename(ErlTerm(link)),
+    ) else {
         return raise_badarg(ctx);
     };
     run(ctx, move || {
@@ -589,7 +755,9 @@ fn make_symlink(target: &str, link: &str) -> io::Result<()> {
 
 /// One-path operations that share a shape: delete, make_dir, del_dir, set_cwd.
 unsafe fn path_op(ctx: *mut ProcessContext, path: u64, op: fn(&str) -> io::Result<()>) -> u64 {
-    let Some(path) = term_to_filename(ErlTerm(path)) else { return raise_badarg(ctx) };
+    let Some(path) = term_to_filename(ErlTerm(path)) else {
+        return raise_badarg(ctx);
+    };
     run(ctx, move || {
         op(&path)?;
         Ok(IoValue::ok_atom())
@@ -619,7 +787,10 @@ pub unsafe extern "C" fn nera_rt_file_set_cwd(ctx: *mut ProcessContext, path: u6
 /// `nera_file:rename(From, To)`
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_file_rename(ctx: *mut ProcessContext, from: u64, to: u64) -> u64 {
-    let (Some(from), Some(to)) = (term_to_filename(ErlTerm(from)), term_to_filename(ErlTerm(to))) else {
+    let (Some(from), Some(to)) = (
+        term_to_filename(ErlTerm(from)),
+        term_to_filename(ErlTerm(to)),
+    ) else {
         return raise_badarg(ctx);
     };
     run(ctx, move || {
@@ -633,7 +804,9 @@ pub unsafe extern "C" fn nera_rt_file_rename(ctx: *mut ProcessContext, from: u64
 /// reports 0, which reads local times as universal.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_file_local_offset(ctx: *mut ProcessContext, posix: u64) -> u64 {
-    let Some(posix) = int_arg(posix) else { return raise_badarg(ctx) };
+    let Some(posix) = int_arg(posix) else {
+        return raise_badarg(ctx);
+    };
     integer_term(ctx, local_offset(posix))
 }
 
@@ -665,7 +838,8 @@ mod tests {
     /// region differs from a read of the right one.
     fn patterned_file(len: usize) -> File {
         let mut file = tempfile::tempfile().unwrap();
-        file.write_all(&(0..len).map(|i| (i % 251) as u8).collect::<Vec<_>>()).unwrap();
+        file.write_all(&(0..len).map(|i| (i % 251) as u8).collect::<Vec<_>>())
+            .unwrap();
         file
     }
 
@@ -678,7 +852,10 @@ mod tests {
     #[test]
     fn oversized_count_reads_only_the_file() {
         let file = patterned_file(10);
-        assert_eq!(read_at_most(&file, usize::MAX / 2, 4).unwrap(), pattern(4, 10));
+        assert_eq!(
+            read_at_most(&file, usize::MAX / 2, 4).unwrap(),
+            pattern(4, 10)
+        );
         assert!(read_at_most(&file, usize::MAX / 2, 100).unwrap().is_empty());
     }
 
@@ -686,6 +863,9 @@ mod tests {
     #[test]
     fn reads_across_steps() {
         let file = patterned_file(READ_STEP + 5);
-        assert_eq!(read_at_most(&file, READ_STEP + 100, 1).unwrap(), pattern(1, READ_STEP + 5));
+        assert_eq!(
+            read_at_most(&file, READ_STEP + 100, 1).unwrap(),
+            pattern(1, READ_STEP + 5)
+        );
     }
 }

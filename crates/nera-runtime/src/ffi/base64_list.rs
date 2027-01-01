@@ -281,7 +281,9 @@ mod tests {
         p.context.status = STATUS_OK;
         // SAFETY: the context and argument storage are live and exclusively
         // accessible here; no heap borrow crosses this reentry boundary.
-        unsafe { (cont.func)(&mut p.context, args.as_ptr(), args.len() as u32); }
+        unsafe {
+            (cont.func)(&mut p.context, args.as_ptr(), args.len() as u32);
+        }
         assert_eq!(p.context.status, STATUS_OK);
         assert_eq!(p.context.reductions, 3999);
         assert!(p.context.base64_list_decode.is_none());

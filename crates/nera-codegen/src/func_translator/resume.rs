@@ -34,15 +34,15 @@
 
 use std::collections::HashMap;
 
-use cranelift_codegen::ir::{types, AbiParam, InstBuilder, MemFlags, Signature};
 use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::{types, AbiParam, InstBuilder, MemFlags, Signature};
 use cranelift_frontend::{FunctionBuilder, Variable};
 use cranelift_module::{Linkage, Module};
 use cranelift_object::ObjectModule;
 
-use nera_ir::ir::VarId;
-use crate::term_layout::*;
 use super::{FuncTranslator, TranslateError};
+use crate::term_layout::*;
+use nera_ir::ir::VarId;
 
 impl FuncTranslator {
     pub(super) fn emit_set_resume(
@@ -94,11 +94,12 @@ impl FuncTranslator {
 
             let ctx_val_save = builder.use_var(ctx_var);
             let nvars = live_vars.len();
-            let vars_slot = builder.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
-                cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
-                (nvars * 8) as u32,
-                3, // align to 8 bytes
-            ));
+            let vars_slot =
+                builder.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
+                    cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
+                    (nvars * 8) as u32,
+                    3, // align to 8 bytes
+                ));
             for (i, var_id) in live_vars.iter().enumerate() {
                 if let Some(var) = var_map.get(var_id) {
                     let val = builder.use_var(*var);
@@ -107,7 +108,9 @@ impl FuncTranslator {
             }
             let vars_addr = builder.ins().stack_addr(types::I64, vars_slot, 0);
             let nvars_val = builder.ins().iconst(types::I32, nvars as i64);
-            builder.ins().call(save_vars_ref, &[ctx_val_save, vars_addr, nvars_val]);
+            builder
+                .ins()
+                .call(save_vars_ref, &[ctx_val_save, vars_addr, nvars_val]);
         }
 
         // Declare set_resume: (ctx: i64, func: i64, args: i64, nargs: i32, recv_idx: i32)
@@ -139,13 +142,18 @@ impl FuncTranslator {
         let ctx_val = builder.use_var(ctx_var);
         let param_vars = self.current_param_vars.clone();
         let nargs = param_vars.len();
-        let recv_idx_val = builder.ins().iconst(types::I32, self.current_receive_index as i64);
+        let recv_idx_val = builder
+            .ins()
+            .iconst(types::I32, self.current_receive_index as i64);
 
         if nargs == 0 {
             // No args: pass null pointer and 0
             let null_ptr = builder.ins().iconst(types::I64, 0);
             let nargs_val = builder.ins().iconst(types::I32, 0);
-            builder.ins().call(set_resume_ref, &[ctx_val, wrapper_addr, null_ptr, nargs_val, recv_idx_val]);
+            builder.ins().call(
+                set_resume_ref,
+                &[ctx_val, wrapper_addr, null_ptr, nargs_val, recv_idx_val],
+            );
         } else {
             // Create a stack slot for the parameter values
             let slot = builder.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
@@ -163,7 +171,10 @@ impl FuncTranslator {
 
             let slot_addr = builder.ins().stack_addr(types::I64, slot, 0);
             let nargs_val = builder.ins().iconst(types::I32, nargs as i64);
-            builder.ins().call(set_resume_ref, &[ctx_val, wrapper_addr, slot_addr, nargs_val, recv_idx_val]);
+            builder.ins().call(
+                set_resume_ref,
+                &[ctx_val, wrapper_addr, slot_addr, nargs_val, recv_idx_val],
+            );
         }
 
         Ok(())
@@ -178,7 +189,10 @@ impl FuncTranslator {
     /// `cs_idx` is the 0-based call-site index.
     /// `num_recv_points` is the number of receive points (call-site resume
     /// indices are offset by this amount).
-    #[expect(clippy::too_many_arguments, reason = "Explicit compiler state and continuation operands are kept aligned with the existing lowering interface")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Explicit compiler state and continuation operands are kept aligned with the existing lowering interface"
+    )]
     pub(super) fn emit_call_site_status_check(
         &mut self,
         module: &mut ObjectModule,
@@ -200,17 +214,17 @@ impl FuncTranslator {
             } else {
                 // No wrapper — can't set up a resume. Still check for exceptions.
                 let ctx_val = builder.use_var(ctx_var);
-                let status = builder.ins().load(
-                    types::I32,
-                    MemFlags::trusted(),
-                    ctx_val,
-                    CTX_OFFSET_STATUS,
-                );
+                let status =
+                    builder
+                        .ins()
+                        .load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFFSET_STATUS);
                 let ok_const = builder.ins().iconst(types::I32, STATUS_OK as i64);
                 let is_ok = builder.ins().icmp(IntCC::Equal, status, ok_const);
                 let exc_block = builder.create_block();
                 builder.set_cold_block(exc_block);
-                builder.ins().brif(is_ok, call_cont_blocks[cs_idx], &[], exc_block, &[]);
+                builder
+                    .ins()
+                    .brif(is_ok, call_cont_blocks[cs_idx], &[], exc_block, &[]);
 
                 // Exception block: return nil (exception info is in ctx)
                 builder.switch_to_block(exc_block);
@@ -227,17 +241,17 @@ impl FuncTranslator {
             // so both OK and EXCEPTION continue to the call_cont block.
             // Only suspend statuses (YIELD, RECEIVE_WAIT, IO_WAIT) bail out.
             let ctx_val = builder.use_var(ctx_var);
-            let status = builder.ins().load(
-                types::I32,
-                MemFlags::trusted(),
-                ctx_val,
-                CTX_OFFSET_STATUS,
-            );
+            let status =
+                builder
+                    .ins()
+                    .load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFFSET_STATUS);
             let ok_const = builder.ins().iconst(types::I32, STATUS_OK as i64);
             let is_ok = builder.ins().icmp(IntCC::Equal, status, ok_const);
             let check_exc_block = builder.create_block();
 
-            builder.ins().brif(is_ok, call_cont_blocks[cs_idx], &[], check_exc_block, &[]);
+            builder
+                .ins()
+                .brif(is_ok, call_cont_blocks[cs_idx], &[], check_exc_block, &[]);
 
             // Exception also continues (CheckException will catch it)
             builder.switch_to_block(check_exc_block);
@@ -245,7 +259,9 @@ impl FuncTranslator {
             let is_exc = builder.ins().icmp(IntCC::Equal, status, exc_const);
             let bailout_block = builder.create_block();
             builder.set_cold_block(bailout_block);
-            builder.ins().brif(is_exc, call_cont_blocks[cs_idx], &[], bailout_block, &[]);
+            builder
+                .ins()
+                .brif(is_exc, call_cont_blocks[cs_idx], &[], bailout_block, &[]);
 
             // Bail-out block: save state and return (yield/receive_wait/io_wait)
             builder.switch_to_block(bailout_block);
@@ -262,30 +278,32 @@ impl FuncTranslator {
 
         // Check ctx.status: OK → continue, EXCEPTION → exc, else → bailout
         let ctx_val = builder.use_var(ctx_var);
-        let status = builder.ins().load(
-            types::I32,
-            MemFlags::trusted(),
-            ctx_val,
-            CTX_OFFSET_STATUS,
-        );
+        let status =
+            builder
+                .ins()
+                .load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFFSET_STATUS);
 
         // First check: status == OK → continue normally
         let ok_const = builder.ins().iconst(types::I32, STATUS_OK as i64);
         let is_ok = builder.ins().icmp(IntCC::Equal, status, ok_const);
         let not_ok_block = builder.create_block();
-        builder.ins().brif(is_ok, call_cont_blocks[cs_idx], &[], not_ok_block, &[]);
+        builder
+            .ins()
+            .brif(is_ok, call_cont_blocks[cs_idx], &[], not_ok_block, &[]);
 
         // === Not OK: distinguish exception from everything else ===
         builder.switch_to_block(not_ok_block);
         let exc_const = builder.ins().iconst(types::I32, STATUS_EXCEPTION as i64);
         let is_exc = builder.ins().icmp(IntCC::Equal, status, exc_const);
 
-        let bailout_block = builder.create_block();   // yield/receive_wait/io_wait handler
+        let bailout_block = builder.create_block(); // yield/receive_wait/io_wait handler
         builder.set_cold_block(bailout_block);
-        let exc_block = builder.create_block();        // exception handler
+        let exc_block = builder.create_block(); // exception handler
         builder.set_cold_block(exc_block);
 
-        builder.ins().brif(is_exc, exc_block, &[], bailout_block, &[]);
+        builder
+            .ins()
+            .brif(is_exc, exc_block, &[], bailout_block, &[]);
 
         // === Bail-out block (yield/receive_wait/io_wait): save state and return ===
         builder.switch_to_block(bailout_block);
@@ -321,7 +339,10 @@ impl FuncTranslator {
     ///
     /// `yc_idx` is the 0-based yield-check index.
     /// `num_recv_points` + `num_call_sites` are used to compute the resume index.
-    #[expect(clippy::too_many_arguments, reason = "Explicit compiler state and continuation operands are kept aligned with the existing lowering interface")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Explicit compiler state and continuation operands are kept aligned with the existing lowering interface"
+    )]
     pub(super) fn emit_yield_check_status(
         &mut self,
         module: &mut ObjectModule,
@@ -353,11 +374,19 @@ impl FuncTranslator {
         let new_reds = builder.ins().isub(reds, cost);
         builder.def_var(reds_v, new_reds);
         let zero = builder.ins().iconst(types::I64, 0);
-        let exhausted = builder.ins().icmp(IntCC::SignedLessThanOrEqual, new_reds, zero);
+        let exhausted = builder
+            .ins()
+            .icmp(IntCC::SignedLessThanOrEqual, new_reds, zero);
 
         let yield_block = builder.create_block();
         builder.set_cold_block(yield_block);
-        builder.ins().brif(exhausted, yield_block, &[], yield_check_cont_blocks[yc_idx], &[]);
+        builder.ins().brif(
+            exhausted,
+            yield_block,
+            &[],
+            yield_check_cont_blocks[yc_idx],
+            &[],
+        );
 
         // --- Yield block: write reds_var back, set STATUS_YIELD, save continuation, return ---
         builder.switch_to_block(yield_block);

@@ -35,7 +35,11 @@ fn a_body_written_as_a_segment_is_a_syntax_error() {
         let [ParseError::UnexpectedToken { span, hint, .. }] = result.errors.as_slice() else {
             panic!("{body} should be one syntax error, got {:?}", result.errors);
         };
-        assert_eq!(&source[span.start..span.end], body, "the error should mark the body");
+        assert_eq!(
+            &source[span.start..span.end],
+            body,
+            "the error should mark the body"
+        );
         assert!(hint.is_some(), "{body} should say how to write it");
     }
 }
@@ -66,10 +70,21 @@ fn otp_requires_parentheses_around_non_primary_bodies() {
 #[test]
 fn a_body_of_one_expression_keeps_its_value() {
     for (body, is_expected) in [
-        ("X", (|e| matches!(e, Expr::Variable(..))) as fn(&Expr) -> bool),
-        ("<<X:16>>", |e| matches!(e, Expr::Binary(segments, _) if segments[0].size.is_some())),
-        ("<<X, 1>>", |e| matches!(e, Expr::Binary(segments, _) if segments.len() == 2)),
-        ("<< <<Y>> || Y <- [X] >>", |e| matches!(e, Expr::BinComp(..))),
+        (
+            "X",
+            (|e| matches!(e, Expr::Variable(..))) as fn(&Expr) -> bool,
+        ),
+        (
+            "<<X:16>>",
+            |e| matches!(e, Expr::Binary(segments, _) if segments[0].size.is_some()),
+        ),
+        (
+            "<<X, 1>>",
+            |e| matches!(e, Expr::Binary(segments, _) if segments.len() == 2),
+        ),
+        ("<< <<Y>> || Y <- [X] >>", |e| {
+            matches!(e, Expr::BinComp(..))
+        }),
         ("(erlang:error(boom))", |e| matches!(e, Expr::Call(..))),
     ] {
         let (_, result) = parse(body);

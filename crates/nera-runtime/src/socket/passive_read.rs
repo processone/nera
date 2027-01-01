@@ -304,7 +304,11 @@ pub(crate) struct Waiter<'a> {
 /// is suspended; otherwise it is `Busy`, and a call that waited keeps its
 /// place. Nothing here blocks the caller's thread. `None` for a handle a close
 /// removed.
-pub(crate) fn claim(handle: SocketHandle, pid: ProcessId, waiter: Option<Waiter<'_>>) -> Option<Turn> {
+pub(crate) fn claim(
+    handle: SocketHandle,
+    pid: ProcessId,
+    waiter: Option<Waiter<'_>>,
+) -> Option<Turn> {
     let entry = super::get_entry(handle)?;
     let mut opts = entry.opts.lock();
     if let Some(Slot::Reading { next, .. }) = &mut opts.receive {
@@ -340,7 +344,10 @@ pub(crate) fn claim(handle: SocketHandle, pid: ProcessId, waiter: Option<Waiter<
     // Its readiness wait reached the reactor before this command: `park`
     // registers under the option lock the claim took after it.
     if let (Some(displaced), Some(reactor)) = (displaced, crate::reactor::global_reactor()) {
-        reactor.send_command(crate::reactor::ReactorCommand::Interrupt { handle, pid: displaced });
+        reactor.send_command(crate::reactor::ReactorCommand::Interrupt {
+            handle,
+            pid: displaced,
+        });
     }
     Some(Turn::Read(Claim {
         handle,
@@ -425,7 +432,8 @@ fn take_next(
     handle: SocketHandle,
     pid: ProcessId,
 ) -> (Option<Waiting>, Option<Left>) {
-    if !matches!(&opts.receive, Some(Slot::Reading { pid: reading, next: Some(_) }) if *reading == pid) {
+    if !matches!(&opts.receive, Some(Slot::Reading { pid: reading, next: Some(_) }) if *reading == pid)
+    {
         return (None, None);
     }
     let registry = parking_lot::MutexGuard::unlocked(opts, || {
@@ -669,7 +677,11 @@ fn end_or_error(handle: SocketHandle) -> std::io::Result<usize> {
 /// A close that removed the handle before or during the read: a reset that
 /// reached the socket first still wins, as on the reactor's close path. Only
 /// the receive that holds the slot may ask: reading the reset clears it.
-pub(crate) fn closed_or_reset(handle: SocketHandle, entry: &SocketEntry, result: IoResult) -> IoResult {
+pub(crate) fn closed_or_reset(
+    handle: SocketHandle,
+    entry: &SocketEntry,
+    result: IoResult,
+) -> IoResult {
     match result {
         IoResult::Closed if super::get_entry(handle).is_none() => {
             super::pending_peer_reset(entry).map_or(IoResult::Closed, IoResult::Err)
@@ -752,7 +764,14 @@ pub(crate) fn resume(
             Some(IoResult::Interrupted)
         }
         (progress, None) => {
-            park(&entry, &mut opts, process, handle, receive, matches!(progress, Progress::Yield));
+            park(
+                &entry,
+                &mut opts,
+                process,
+                handle,
+                receive,
+                matches!(progress, Progress::Yield),
+            );
             None
         }
     };
@@ -945,7 +964,9 @@ fn end(
             opts.active == ActiveMode::Counted
         }
         Some(Slot::Reading { next, .. })
-            if next.as_ref().is_some_and(|waiting| waiting.receive.pid == pid) =>
+            if next
+                .as_ref()
+                .is_some_and(|waiting| waiting.receive.pid == pid) =>
         {
             replace_waiting(next, handle, None);
             false
@@ -1043,7 +1064,9 @@ mod tests {
     /// leaves none.
     fn left_error(entry: &SocketEntry) -> Option<std::io::ErrorKind> {
         match &entry.socket {
-            super::super::Socket::Stream(stream) => stream.take_error().unwrap().map(|error| error.kind()),
+            super::super::Socket::Stream(stream) => {
+                stream.take_error().unwrap().map(|error| error.kind())
+            }
             super::super::Socket::Listener(_) => None,
         }
     }
@@ -1051,8 +1074,11 @@ mod tests {
     /// How the kernel records a peer's reset that reaches a socket which has
     /// read the peer's end and not yet closed: Linux's `tcp_reset` records a
     /// reset in CLOSE_WAIT as EPIPE, where BSD and macOS record ECONNRESET.
-    const RESET_AFTER_THE_END: std::io::ErrorKind =
-        if cfg!(target_os = "linux") { std::io::ErrorKind::BrokenPipe } else { std::io::ErrorKind::ConnectionReset };
+    const RESET_AFTER_THE_END: std::io::ErrorKind = if cfg!(target_os = "linux") {
+        std::io::ErrorKind::BrokenPipe
+    } else {
+        std::io::ErrorKind::ConnectionReset
+    };
 
     fn read_now(handle: SocketHandle, receive: &mut Receive) -> Progress {
         read(handle, &entry(handle), receive)
@@ -1068,7 +1094,10 @@ mod tests {
         let entry = entry(handle);
         let give_up = Instant::now() + Duration::from_secs(10);
         while queued(&entry) < bytes {
-            assert!(Instant::now() < give_up, "{bytes} bytes never reached the socket");
+            assert!(
+                Instant::now() < give_up,
+                "{bytes} bytes never reached the socket"
+            );
             std::thread::sleep(Duration::from_millis(1));
         }
     }
@@ -1305,11 +1334,17 @@ mod tests {
             receive(ReceiveKind::Available, b"", Some(Instant::now())),
         );
         let socket_entry = entry(socket);
-        assert_eq!(expire(socket, &socket_entry, ProcessId::new(8)), Expiry::Gone);
+        assert_eq!(
+            expire(socket, &socket_entry, ProcessId::new(8)),
+            Expiry::Gone
+        );
         assert!(slot(socket).is_some(), "the owner's receive stays");
         super::super::remove(socket);
         assert_eq!(expire(socket, &socket_entry, PID), Expiry::TimedOut);
-        assert!(socket_entry.opts.lock().receive.is_none(), "the timeout took the receive out");
+        assert!(
+            socket_entry.opts.lock().receive.is_none(),
+            "the timeout took the receive out"
+        );
     }
 
     // Goal: a receive a newer one displaced is woken, not timed out, by its
@@ -1332,7 +1367,10 @@ mod tests {
         let newer = read_turn(socket, ProcessId::new(8));
         super::super::remove(socket);
         assert_eq!(expire(socket, &socket_entry, PID), Expiry::Gone);
-        assert!(matches!(resume(&process, &mut otp, PID), Some(IoResult::Interrupted)));
+        assert!(matches!(
+            resume(&process, &mut otp, PID),
+            Some(IoResult::Interrupted)
+        ));
         drop(newer);
     }
 
@@ -1617,7 +1655,9 @@ mod tests {
             peer.shutdown(std::net::Shutdown::Write).unwrap();
             settle();
             AFTER_SOURCE_READ.with(|hooks| {
-                hooks.borrow_mut().push_back(Box::new(move || reset_by_peer(peer)));
+                hooks
+                    .borrow_mut()
+                    .push_back(Box::new(move || reset_by_peer(peer)));
             });
             let mut parked = receive(kind, prefix, None);
             let progress = read(socket, &entry, &mut parked);
@@ -1625,7 +1665,10 @@ mod tests {
                 matches!(progress, Progress::Done(IoResult::Closed)),
                 "kind {index} answered {progress:?}"
             );
-            assert!(super::super::get_entry(socket).is_none(), "the end closed the socket");
+            assert!(
+                super::super::get_entry(socket).is_none(),
+                "the end closed the socket"
+            );
             assert_eq!(
                 left_error(&entry),
                 Some(RESET_AFTER_THE_END),
@@ -1653,25 +1696,44 @@ mod tests {
         let entry = entry(socket);
         let reading = read_turn(socket, PID);
         let (other, mut other_otp) = process_with(ProcessId::new(8));
-        queue(socket, &other, &mut other_otp, ReceiveKind::Available, Some(deadline));
+        queue(
+            socket,
+            &other,
+            &mut other_otp,
+            ReceiveKind::Available,
+            Some(deadline),
+        );
         peer.shutdown(std::net::Shutdown::Write).unwrap();
         settle();
         // The call's read met the end; the peer's reset comes before the end
         // closes the socket.
-        let answer = first_read_pausing_at_the_end(socket, ReceiveKind::Available, || reset_by_peer(peer));
+        let answer =
+            first_read_pausing_at_the_end(socket, ReceiveKind::Available, || reset_by_peer(peer));
         assert!(matches!(answer, Some(IoResult::Closed)));
         set_clock(Some(deadline));
         drop(reading);
         set_clock(None);
-        assert!(matches!(pick(&other, &mut other_otp), Some(IoResult::Closed)), "after the call's turn");
+        assert!(
+            matches!(pick(&other, &mut other_otp), Some(IoResult::Closed)),
+            "after the call's turn"
+        );
         assert!(other_otp.parked_recv.is_none());
         assert!(entry.opts.lock().receive.is_none());
-        assert_eq!(left_error(&entry), Some(RESET_AFTER_THE_END), "after the call's turn, the reset was left unread");
+        assert_eq!(
+            left_error(&entry),
+            Some(RESET_AFTER_THE_END),
+            "after the call's turn, the reset was left unread"
+        );
 
         let (socket, peer) = connected();
         let entry = super::super::get_entry(socket).unwrap();
         let (process, mut otp) = process();
-        start_on(&process, &mut otp, socket, receive(ReceiveKind::Available, b"", None));
+        start_on(
+            &process,
+            &mut otp,
+            socket,
+            receive(ReceiveKind::Available, b"", None),
+        );
         peer.shutdown(std::net::Shutdown::Write).unwrap();
         settle();
         let (other, other_otp) = process_with(ProcessId::new(8));
@@ -1681,18 +1743,34 @@ mod tests {
             // The worker's read met the end; a call comes before the turn
             // ends, then the peer's reset.
             hooks.borrow_mut().push_back(Box::new(move || {
-                queue(socket, &waiting, &mut waiting_otp.borrow_mut(), ReceiveKind::Available, Some(deadline));
+                queue(
+                    socket,
+                    &waiting,
+                    &mut waiting_otp.borrow_mut(),
+                    ReceiveKind::Available,
+                    Some(deadline),
+                );
                 reset_by_peer(peer);
                 set_clock(Some(deadline));
             }));
         });
-        assert!(matches!(resume(&process, &mut otp, PID), Some(IoResult::Closed)));
+        assert!(matches!(
+            resume(&process, &mut otp, PID),
+            Some(IoResult::Closed)
+        ));
         set_clock(None);
         let mut other_otp = other_otp.borrow_mut();
-        assert!(matches!(pick(&other, &mut other_otp), Some(IoResult::Closed)), "after a worker's turn");
+        assert!(
+            matches!(pick(&other, &mut other_otp), Some(IoResult::Closed)),
+            "after a worker's turn"
+        );
         assert!(other_otp.parked_recv.is_none());
         assert!(entry.opts.lock().receive.is_none());
-        assert_eq!(left_error(&entry), Some(RESET_AFTER_THE_END), "after a worker's turn, the reset was left unread");
+        assert_eq!(
+            left_error(&entry),
+            Some(RESET_AFTER_THE_END),
+            "after a worker's turn, the reset was left unread"
+        );
     }
 
     // Goal: the owner's close during a turn that does not finish answers the
@@ -1710,12 +1788,13 @@ mod tests {
         }
         // The reactor's answer at a registration that finds the handle gone.
         let reactor_answer = |socket, entry: &SocketEntry| {
-            assert!(super::settle(socket, entry, PID), "the parked receive holds the slot");
+            assert!(
+                super::settle(socket, entry, PID),
+                "the parked receive holds the slot"
+            );
             closed_or_reset(socket, entry, IoResult::Closed)
         };
-        let is_reset = |result: &IoResult| {
-            matches!(result, IoResult::Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset)
-        };
+        let is_reset = |result: &IoResult| matches!(result, IoResult::Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset);
 
         let (socket, peer) = connected();
         let entry = entry(socket);
@@ -1729,19 +1808,38 @@ mod tests {
         reset_by_peer(peer);
         super::super::remove(socket);
         assert!(
-            first.park(&process, &mut otp, Receive::new(PID, ReceiveKind::Exact(4), bytes, None)).is_none(),
+            first
+                .park(
+                    &process,
+                    &mut otp,
+                    Receive::new(PID, ReceiveKind::Exact(4), bytes, None)
+                )
+                .is_none(),
             "the call's turn parks"
         );
-        assert!(matches!(pick(&other, &mut other_otp), Some(IoResult::Closed)), "after the call's turn");
+        assert!(
+            matches!(pick(&other, &mut other_otp), Some(IoResult::Closed)),
+            "after the call's turn"
+        );
         assert!(other_otp.parked_recv.is_none());
-        assert!(matches!(&entry.opts.lock().receive, Some(Slot::Parked(receive)) if receive.pid == PID && receive.bytes == b"ab"));
+        assert!(
+            matches!(&entry.opts.lock().receive, Some(Slot::Parked(receive)) if receive.pid == PID && receive.bytes == b"ab")
+        );
         let answer = reactor_answer(socket, &entry);
-        assert!(is_reset(&answer), "after the call's turn, the parked receive answered {answer:?}");
+        assert!(
+            is_reset(&answer),
+            "after the call's turn, the parked receive answered {answer:?}"
+        );
 
         let (socket, mut peer) = connected();
         let entry = super::super::get_entry(socket).unwrap();
         let (process, mut otp) = process_with(PID);
-        start_on(&process, &mut otp, socket, receive(ReceiveKind::Exact(4), b"", None));
+        start_on(
+            &process,
+            &mut otp,
+            socket,
+            receive(ReceiveKind::Exact(4), b"", None),
+        );
         peer.write_all(b"ab").unwrap();
         settle();
         let (other, other_otp) = process_with(ProcessId::new(8));
@@ -1753,19 +1851,36 @@ mod tests {
             // The worker's second read found nothing more; a call comes, the
             // peer resets and the owner closes before the turn ends.
             hooks.push_back(Box::new(move || {
-                queue(socket, &waiting, &mut waiting_otp.borrow_mut(), ReceiveKind::Available, None);
+                queue(
+                    socket,
+                    &waiting,
+                    &mut waiting_otp.borrow_mut(),
+                    ReceiveKind::Available,
+                    None,
+                );
                 reset_by_peer(peer);
                 super::super::remove(socket);
             }));
         });
-        assert!(resume(&process, &mut otp, PID).is_none(), "the worker's turn parks");
+        assert!(
+            resume(&process, &mut otp, PID).is_none(),
+            "the worker's turn parks"
+        );
         assert!(otp.parked_recv.is_some());
         let mut other_otp = other_otp.borrow_mut();
-        assert!(matches!(pick(&other, &mut other_otp), Some(IoResult::Closed)), "after a worker's turn");
+        assert!(
+            matches!(pick(&other, &mut other_otp), Some(IoResult::Closed)),
+            "after a worker's turn"
+        );
         assert!(other_otp.parked_recv.is_none());
-        assert!(matches!(&entry.opts.lock().receive, Some(Slot::Parked(receive)) if receive.pid == PID && receive.bytes == b"ab"));
+        assert!(
+            matches!(&entry.opts.lock().receive, Some(Slot::Parked(receive)) if receive.pid == PID && receive.bytes == b"ab")
+        );
         let answer = reactor_answer(socket, &entry);
-        assert!(is_reset(&answer), "after a worker's turn, the parked receive answered {answer:?}");
+        assert!(
+            is_reset(&answer),
+            "after a worker's turn, the parked receive answered {answer:?}"
+        );
     }
 
     // Goal: a close that comes while a turn's end looks its handle up waits
@@ -1781,7 +1896,8 @@ mod tests {
         ) {
             return;
         }
-        type Closer = std::rc::Rc<std::cell::RefCell<Option<(std::thread::JoinHandle<Option<Slot>>, bool)>>>;
+        type Closer =
+            std::rc::Rc<std::cell::RefCell<Option<(std::thread::JoinHandle<Option<Slot>>, bool)>>>;
         // At the turn's lookup, close the socket from another thread. The
         // close cannot finish there, so the wait always runs out; one that
         // could would finish at once. Keeps whether it finished there, and
@@ -1806,7 +1922,10 @@ mod tests {
         }
         let waiting_pid = ProcessId::new(8);
         let check = |closer: Closer, turn: &str| {
-            let (thread, in_lookup) = closer.borrow_mut().take().expect("the turn looked its handle up");
+            let (thread, in_lookup) = closer
+                .borrow_mut()
+                .take()
+                .expect("the turn looked its handle up");
             let seen = thread.join().unwrap();
             assert!(!in_lookup, "{turn}: the close finished during the lookup");
             assert!(
@@ -1825,14 +1944,26 @@ mod tests {
         let (other, mut other_otp) = process_with(waiting_pid);
         queue(socket, &other, &mut other_otp, ReceiveKind::Available, None);
         let closer = close_at_lookup(socket, Arc::clone(&entry));
-        let answer = first.park(&process, &mut otp, Receive::new(PID, ReceiveKind::Exact(4), bytes, None));
-        assert!(matches!(answer, Some(IoResult::Interrupted)), "the call's turn answered {answer:?}");
+        let answer = first.park(
+            &process,
+            &mut otp,
+            Receive::new(PID, ReceiveKind::Exact(4), bytes, None),
+        );
+        assert!(
+            matches!(answer, Some(IoResult::Interrupted)),
+            "the call's turn answered {answer:?}"
+        );
         check(closer, "after the call's turn");
 
         let (socket, mut peer) = connected();
         let entry = super::super::get_entry(socket).unwrap();
         let (process, mut otp) = process_with(PID);
-        start_on(&process, &mut otp, socket, receive(ReceiveKind::Exact(4), b"", None));
+        start_on(
+            &process,
+            &mut otp,
+            socket,
+            receive(ReceiveKind::Exact(4), b"", None),
+        );
         peer.write_all(b"ab").unwrap();
         settle();
         let (other, other_otp) = process_with(waiting_pid);
@@ -1843,12 +1974,21 @@ mod tests {
             hooks.push_back(Box::new(|| {}));
             // The worker's second read found nothing more; a call comes.
             hooks.push_back(Box::new(move || {
-                queue(socket, &waiting, &mut waiting_otp.borrow_mut(), ReceiveKind::Available, None);
+                queue(
+                    socket,
+                    &waiting,
+                    &mut waiting_otp.borrow_mut(),
+                    ReceiveKind::Available,
+                    None,
+                );
             }));
         });
         let closer = close_at_lookup(socket, Arc::clone(&entry));
         let answer = resume(&process, &mut otp, PID);
-        assert!(matches!(answer, Some(IoResult::Interrupted)), "the worker's turn answered {answer:?}");
+        assert!(
+            matches!(answer, Some(IoResult::Interrupted)),
+            "the worker's turn answered {answer:?}"
+        );
         check(closer, "after a worker's turn");
     }
 
@@ -1902,32 +2042,47 @@ mod tests {
     }
 
     fn buffered(handle: SocketHandle) -> Vec<u8> {
-        super::super::with_entry_opts(handle, |opts| opts.recv_buffer.lock().iter().copied().collect())
-            .unwrap()
+        super::super::with_entry_opts(handle, |opts| {
+            opts.recv_buffer.lock().iter().copied().collect()
+        })
+        .unwrap()
     }
 
     /// A receive's call: its first read, at once.
     fn first_read(handle: SocketHandle, kind: ReceiveKind) -> (Option<IoResult>, Vec<u8>) {
         let mut bytes = Vec::new();
-        let result = super::super::try_receive(handle, kind, &mut bytes, None, false, ReadPath::Inline);
+        let result =
+            super::super::try_receive(handle, kind, &mut bytes, None, false, ReadPath::Inline);
         (result, bytes)
     }
 
     /// A call's own read, the one `try_receive` makes, that runs `at_end`
     /// once its source read meets the peer's end and before the end closes
     /// the socket: `try_receive` has no point between the two.
-    fn first_read_pausing_at_the_end(handle: SocketHandle, kind: ReceiveKind, at_end: impl FnOnce()) -> Option<IoResult> {
+    fn first_read_pausing_at_the_end(
+        handle: SocketHandle,
+        kind: ReceiveKind,
+        at_end: impl FnOnce(),
+    ) -> Option<IoResult> {
         let mut at_end = Some(at_end);
         let mut bytes = Vec::new();
-        super::super::tcp::receive(handle, kind, &mut bytes, None, false, ReadPath::Inline, |chunk, packet| {
-            let read = super::super::recv_into_with_packet(handle, chunk, packet);
-            if matches!(read, Ok(0)) {
-                if let Some(at_end) = at_end.take() {
-                    at_end()
+        super::super::tcp::receive(
+            handle,
+            kind,
+            &mut bytes,
+            None,
+            false,
+            ReadPath::Inline,
+            |chunk, packet| {
+                let read = super::super::recv_into_with_packet(handle, chunk, packet);
+                if matches!(read, Ok(0)) {
+                    if let Some(at_end) = at_end.take() {
+                        at_end()
+                    }
                 }
-            }
-            read
-        })
+                read
+            },
+        )
     }
 
     /// Claim the slot for a call that reads now.
@@ -1948,8 +2103,16 @@ mod tests {
         deadline: Option<Instant>,
     ) {
         let pid = process.lock_for_runtime().id;
-        let waiter = Waiter { process, otp, kind, deadline };
-        assert!(matches!(claim(socket, pid, Some(waiter)), Some(Turn::Queued)));
+        let waiter = Waiter {
+            process,
+            otp,
+            kind,
+            deadline,
+        };
+        assert!(matches!(
+            claim(socket, pid, Some(waiter)),
+            Some(Turn::Queued)
+        ));
     }
 
     fn woken(process: &ProcessEntry) -> bool {
@@ -1960,7 +2123,12 @@ mod tests {
     /// scheduler takes it.
     fn pick(process: &Arc<ProcessEntry>, otp: &mut OtpProcessState) -> Option<IoResult> {
         let pid = process.lock_for_runtime().id;
-        pick_up(process, otp, pid, process.io_ready.swap(0, Ordering::SeqCst))
+        pick_up(
+            process,
+            otp,
+            pid,
+            process.io_ready.swap(0, Ordering::SeqCst),
+        )
     }
 
     // Goal: a newer receive takes the slot from a parked one, as the newer
@@ -1991,15 +2159,25 @@ mod tests {
         let (result, bytes) = first_read(socket, ReceiveKind::Exact(4));
         assert!(result.is_none());
         assert_eq!(bytes, b"ab");
-        assert!(claim.park(&other, &mut other_otp, Receive::new(newer, ReceiveKind::Exact(4), bytes, None)).is_none());
+        assert!(claim
+            .park(
+                &other,
+                &mut other_otp,
+                Receive::new(newer, ReceiveKind::Exact(4), bytes, None)
+            )
+            .is_none());
         assert!(matches!(
             resume(&process, &mut otp, PID),
             Some(IoResult::Interrupted)
         ));
         assert!(otp.parked_recv.is_none());
-        assert!(matches!(resume(&other, &mut other_otp, newer), Some(IoResult::OkBytes(b)) if b == b"abcd"));
+        assert!(
+            matches!(resume(&other, &mut other_otp, newer), Some(IoResult::OkBytes(b)) if b == b"abcd")
+        );
         assert!(slot(socket).is_none());
-        assert!(matches!(first_read(socket, ReceiveKind::Available).0, Some(IoResult::OkBytes(b)) if b == b"ef"));
+        assert!(
+            matches!(first_read(socket, ReceiveKind::Available).0, Some(IoResult::OkBytes(b)) if b == b"ef")
+        );
         super::super::remove(socket);
     }
 
@@ -2037,10 +2215,23 @@ mod tests {
             resume(&process, &mut otp, PID),
             Some(IoResult::Interrupted)
         ));
-        assert!(buffered(socket).is_empty(), "the displaced receive read nothing");
-        assert!(claim.park(&other, &mut other_otp, Receive::new(newer, ReceiveKind::Exact(4), bytes, None)).is_none());
-        assert!(matches!(resume(&other, &mut other_otp, newer), Some(IoResult::OkBytes(b)) if b == b"abcd"));
-        assert!(matches!(first_read(socket, ReceiveKind::Available).0, Some(IoResult::OkBytes(b)) if b == b"ef"));
+        assert!(
+            buffered(socket).is_empty(),
+            "the displaced receive read nothing"
+        );
+        assert!(claim
+            .park(
+                &other,
+                &mut other_otp,
+                Receive::new(newer, ReceiveKind::Exact(4), bytes, None)
+            )
+            .is_none());
+        assert!(
+            matches!(resume(&other, &mut other_otp, newer), Some(IoResult::OkBytes(b)) if b == b"abcd")
+        );
+        assert!(
+            matches!(first_read(socket, ReceiveKind::Available).0, Some(IoResult::OkBytes(b)) if b == b"ef")
+        );
         super::super::remove(socket);
     }
 
@@ -2073,22 +2264,45 @@ mod tests {
         AFTER_SOURCE_READ.with(|hooks| {
             // The worker's first read took "ab"; the newer calls come now.
             hooks.borrow_mut().push_back(Box::new(move || {
-                assert!(matches!(claim(socket, newer, None), Some(Turn::Busy)), "a zero timeout does not wait");
-                queue(socket, &waiting, &mut waiting_otp.borrow_mut(), ReceiveKind::Exact(4), None);
-                assert!(waiting_otp.borrow().parked_recv.is_some(), "the caller is suspended on the socket");
+                assert!(
+                    matches!(claim(socket, newer, None), Some(Turn::Busy)),
+                    "a zero timeout does not wait"
+                );
+                queue(
+                    socket,
+                    &waiting,
+                    &mut waiting_otp.borrow_mut(),
+                    ReceiveKind::Exact(4),
+                    None,
+                );
+                assert!(
+                    waiting_otp.borrow().parked_recv.is_some(),
+                    "the caller is suspended on the socket"
+                );
                 assert!(!woken(&waiting));
             }));
         });
-        assert!(matches!(resume(&process, &mut otp, PID), Some(IoResult::Interrupted)));
+        assert!(matches!(
+            resume(&process, &mut otp, PID),
+            Some(IoResult::Interrupted)
+        ));
         assert!(otp.parked_recv.is_none());
-        assert_eq!(buffered(socket), b"ab", "the unfinished receive's bytes, and nothing else, lead the buffer");
+        assert_eq!(
+            buffered(socket),
+            b"ab",
+            "the unfinished receive's bytes, and nothing else, lead the buffer"
+        );
         assert!(matches!(slot(socket), Some(Slot::Parked(receive)) if receive.pid == newer));
         assert!(woken(&other), "the end of the turn wakes the waiting call");
         peer.write_all(b"cdef").unwrap();
         settle();
         let mut other_otp = other_otp.borrow_mut();
-        assert!(matches!(resume(&other, &mut other_otp, newer), Some(IoResult::OkBytes(b)) if b == b"abcd"));
-        assert!(matches!(first_read(socket, ReceiveKind::Available).0, Some(IoResult::OkBytes(b)) if b == b"ef"));
+        assert!(
+            matches!(resume(&other, &mut other_otp, newer), Some(IoResult::OkBytes(b)) if b == b"abcd")
+        );
+        assert!(
+            matches!(first_read(socket, ReceiveKind::Available).0, Some(IoResult::OkBytes(b)) if b == b"ef")
+        );
         super::super::remove(socket);
     }
 
@@ -2098,9 +2312,9 @@ mod tests {
     // reactor's signal, and a pickup before it reads nothing.
     #[test]
     fn a_turn_that_answers_hands_the_slot_to_the_waiting_call() {
-        let Some((socket, mut peer)) =
-            pair("socket::passive_read::tests::a_turn_that_answers_hands_the_slot_to_the_waiting_call")
-        else {
+        let Some((socket, mut peer)) = pair(
+            "socket::passive_read::tests::a_turn_that_answers_hands_the_slot_to_the_waiting_call",
+        ) else {
             return;
         };
         let (process, mut otp) = process();
@@ -2121,17 +2335,27 @@ mod tests {
             // The worker's first read took "ab"; the next call comes, and
             // "cd" ends this turn's receive.
             hooks.borrow_mut().push_back(Box::new(move || {
-                queue(socket, &waiting, &mut waiting_otp.borrow_mut(), ReceiveKind::Available, None);
+                queue(
+                    socket,
+                    &waiting,
+                    &mut waiting_otp.borrow_mut(),
+                    ReceiveKind::Available,
+                    None,
+                );
                 tail.write_all(b"cdef").unwrap();
                 settle();
             }));
         });
-        assert!(matches!(resume(&process, &mut otp, PID), Some(IoResult::OkBytes(b)) if b == b"abcd"));
+        assert!(
+            matches!(resume(&process, &mut otp, PID), Some(IoResult::OkBytes(b)) if b == b"abcd")
+        );
         assert!(matches!(slot(socket), Some(Slot::Parked(receive)) if receive.pid == newer));
         assert!(!woken(&other), "waits for the reactor's signal");
         let mut other_otp = other_otp.borrow_mut();
         assert!(pick(&other, &mut other_otp).is_none());
-        assert!(matches!(resume(&other, &mut other_otp, newer), Some(IoResult::OkBytes(b)) if b == b"ef"));
+        assert!(
+            matches!(resume(&other, &mut other_otp, newer), Some(IoResult::OkBytes(b)) if b == b"ef")
+        );
         assert!(slot(socket).is_none());
         super::super::remove(socket);
     }
@@ -2143,9 +2367,9 @@ mod tests {
     // slot to the one waiting, which parks for readiness on an empty socket.
     #[test]
     fn a_calls_own_read_hands_the_slot_to_the_call_that_waited() {
-        let Some((socket, _peer)) =
-            pair("socket::passive_read::tests::a_calls_own_read_hands_the_slot_to_the_call_that_waited")
-        else {
+        let Some((socket, _peer)) = pair(
+            "socket::passive_read::tests::a_calls_own_read_hands_the_slot_to_the_call_that_waited",
+        ) else {
             return;
         };
         super::super::restore_recv_buffer(socket, b"ab");
@@ -2156,11 +2380,17 @@ mod tests {
         let newer = ProcessId::new(8);
         let (other, mut other_otp) = process_with(newer);
         queue(socket, &other, &mut other_otp, ReceiveKind::Exact(2), None);
-        let answer = first.park(&process, &mut otp, Receive::new(PID, ReceiveKind::Exact(4), bytes, None));
+        let answer = first.park(
+            &process,
+            &mut otp,
+            Receive::new(PID, ReceiveKind::Exact(4), bytes, None),
+        );
         assert!(matches!(answer, Some(IoResult::Interrupted)));
         assert!(otp.parked_recv.is_none());
         assert!(woken(&other));
-        assert!(matches!(resume(&other, &mut other_otp, newer), Some(IoResult::OkBytes(b)) if b == b"ab"));
+        assert!(
+            matches!(resume(&other, &mut other_otp, newer), Some(IoResult::OkBytes(b)) if b == b"ab")
+        );
         let answered = read_turn(socket, PID);
         let (other, mut other_otp) = process_with(newer);
         queue(socket, &other, &mut other_otp, ReceiveKind::Available, None);
@@ -2183,7 +2413,13 @@ mod tests {
         super::super::restore_recv_buffer(socket, b"xy");
         let reading = read_turn(socket, PID);
         let (second, mut second_otp) = process_with(ProcessId::new(8));
-        queue(socket, &second, &mut second_otp, ReceiveKind::Available, None);
+        queue(
+            socket,
+            &second,
+            &mut second_otp,
+            ReceiveKind::Available,
+            None,
+        );
         let (third, mut third_otp) = process_with(ProcessId::new(9));
         queue(socket, &third, &mut third_otp, ReceiveKind::Available, None);
         assert!(woken(&second));
@@ -2196,7 +2432,9 @@ mod tests {
         assert_eq!(buffered(socket), b"xy", "the replaced call read nothing");
         drop(reading);
         assert!(woken(&third));
-        assert!(matches!(resume(&third, &mut third_otp, ProcessId::new(9)), Some(IoResult::OkBytes(b)) if b == b"xy"));
+        assert!(
+            matches!(resume(&third, &mut third_otp, ProcessId::new(9)), Some(IoResult::OkBytes(b)) if b == b"xy")
+        );
         super::super::remove(socket);
     }
 
@@ -2208,40 +2446,66 @@ mod tests {
     // The test's clock reaches each call's deadline after it queued.
     #[test]
     fn a_call_past_its_deadline_while_waiting_reads_nothing() {
-        let Some((socket, peer)) =
-            pair("socket::passive_read::tests::a_call_past_its_deadline_while_waiting_reads_nothing")
-        else {
+        let Some((socket, peer)) = pair(
+            "socket::passive_read::tests::a_call_past_its_deadline_while_waiting_reads_nothing",
+        ) else {
             return;
         };
         let reading = read_turn(socket, PID);
         let newer = ProcessId::new(8);
         let (other, mut other_otp) = process_with(newer);
         let deadline = Instant::now() + Duration::from_secs(3600);
-        queue(socket, &other, &mut other_otp, ReceiveKind::Available, Some(deadline));
+        queue(
+            socket,
+            &other,
+            &mut other_otp,
+            ReceiveKind::Available,
+            Some(deadline),
+        );
         set_clock(Some(deadline));
         let mut late = peer.try_clone().unwrap();
         late.write_all(b"late").unwrap();
         settle();
         drop(reading);
-        assert!(slot(socket).is_none(), "the turn's end answered it and left the slot free");
+        assert!(
+            slot(socket).is_none(),
+            "the turn's end answered it and left the slot free"
+        );
         let claimed = read_turn(socket, PID);
-        assert!(matches!(pick(&other, &mut other_otp), Some(IoResult::Timeout)));
+        assert!(matches!(
+            pick(&other, &mut other_otp),
+            Some(IoResult::Timeout)
+        ));
         assert!(other_otp.parked_recv.is_none());
         drop(claimed);
-        assert!(matches!(first_read(socket, ReceiveKind::Available).0, Some(IoResult::OkBytes(b)) if b == b"late"));
+        assert!(
+            matches!(first_read(socket, ReceiveKind::Available).0, Some(IoResult::OkBytes(b)) if b == b"late")
+        );
 
         let reading = read_turn(socket, PID);
         let (other, mut other_otp) = process_with(newer);
         set_clock(None);
         let deadline = Instant::now() + Duration::from_secs(3600);
-        queue(socket, &other, &mut other_otp, ReceiveKind::Available, Some(deadline));
+        queue(
+            socket,
+            &other,
+            &mut other_otp,
+            ReceiveKind::Available,
+            Some(deadline),
+        );
         set_clock(Some(deadline));
         drop(peer);
         drop(late);
         settle();
         drop(reading);
-        assert!(matches!(pick(&other, &mut other_otp), Some(IoResult::Timeout)));
-        assert!(matches!(first_read(socket, ReceiveKind::Available).0, Some(IoResult::Closed)));
+        assert!(matches!(
+            pick(&other, &mut other_otp),
+            Some(IoResult::Timeout)
+        ));
+        assert!(matches!(
+            first_read(socket, ReceiveKind::Available).0,
+            Some(IoResult::Closed)
+        ));
 
         // The end closed the socket, under the default exit_on_close.
         let (socket, _peer) = connected();
@@ -2249,14 +2513,32 @@ mod tests {
         let (other, mut other_otp) = process_with(newer);
         set_clock(None);
         let deadline = Instant::now() + Duration::from_secs(3600);
-        queue(socket, &other, &mut other_otp, ReceiveKind::Available, Some(deadline));
+        queue(
+            socket,
+            &other,
+            &mut other_otp,
+            ReceiveKind::Available,
+            Some(deadline),
+        );
         set_clock(Some(deadline));
         let (on_time, mut on_time_otp) = process_with(ProcessId::new(9));
-        queue(socket, &on_time, &mut on_time_otp, ReceiveKind::Available, None);
+        queue(
+            socket,
+            &on_time,
+            &mut on_time_otp,
+            ReceiveKind::Available,
+            None,
+        );
         let (third, mut third_otp) = process_with(ProcessId::new(10));
         queue(socket, &third, &mut third_otp, ReceiveKind::Available, None);
-        assert!(matches!(pick(&other, &mut other_otp), Some(IoResult::Timeout)));
-        assert!(matches!(pick(&on_time, &mut on_time_otp), Some(IoResult::Interrupted)));
+        assert!(matches!(
+            pick(&other, &mut other_otp),
+            Some(IoResult::Timeout)
+        ));
+        assert!(matches!(
+            pick(&on_time, &mut on_time_otp),
+            Some(IoResult::Interrupted)
+        ));
         set_clock(None);
         drop(reading);
         super::super::remove(socket);
@@ -2278,7 +2560,13 @@ mod tests {
         let start = Instant::now();
         let deadline = start + Duration::from_millis(5);
         set_clock(Some(start));
-        queue(socket, &other, &mut other_otp, ReceiveKind::Available, Some(deadline));
+        queue(
+            socket,
+            &other,
+            &mut other_otp,
+            ReceiveKind::Available,
+            Some(deadline),
+        );
         BEFORE_WAKE.with(|hook| {
             hook.set(Some(|| {
                 set_clock(None);
@@ -2289,7 +2577,10 @@ mod tests {
         queue(socket, &newer, &mut newer_otp, ReceiveKind::Available, None);
         assert!(BEFORE_WAKE.with(|hook| hook.take()).is_none());
         assert!(reached(Some(deadline)), "the wake came after the deadline");
-        assert!(matches!(pick(&other, &mut other_otp), Some(IoResult::Interrupted)));
+        assert!(matches!(
+            pick(&other, &mut other_otp),
+            Some(IoResult::Interrupted)
+        ));
         drop(reading);
         super::super::remove(socket);
     }
@@ -2309,7 +2600,13 @@ mod tests {
         let reading = read_turn(socket, PID);
         let waiting_pid = ProcessId::new(8);
         let (waiting, mut waiting_otp) = process_with(waiting_pid);
-        queue(socket, &waiting, &mut waiting_otp, ReceiveKind::Available, Some(Instant::now() + Duration::from_secs(3600)));
+        queue(
+            socket,
+            &waiting,
+            &mut waiting_otp,
+            ReceiveKind::Available,
+            Some(Instant::now() + Duration::from_secs(3600)),
+        );
         let late_pid = ProcessId::new(9);
         let (late, mut late_otp) = process_with(late_pid);
         let waiter = Waiter {
@@ -2318,13 +2615,23 @@ mod tests {
             kind: ReceiveKind::Available,
             deadline: Some(Instant::now()),
         };
-        assert!(matches!(claim(socket, late_pid, Some(waiter)), Some(Turn::Busy)), "it cannot wait");
+        assert!(
+            matches!(claim(socket, late_pid, Some(waiter)), Some(Turn::Busy)),
+            "it cannot wait"
+        );
         assert!(late_otp.parked_recv.is_none());
         assert!(!woken(&waiting), "the call waiting keeps its place");
-        assert!(matches!(slot(socket), Some(Slot::Reading { next: Some(next), .. }) if next.receive.pid == waiting_pid));
+        assert!(
+            matches!(slot(socket), Some(Slot::Reading { next: Some(next), .. }) if next.receive.pid == waiting_pid)
+        );
         drop(reading);
-        assert!(woken(&waiting), "it takes the turn, with the bytes in the buffer");
-        assert!(matches!(resume(&waiting, &mut waiting_otp, waiting_pid), Some(IoResult::OkBytes(b)) if b == b"xy"));
+        assert!(
+            woken(&waiting),
+            "it takes the turn, with the bytes in the buffer"
+        );
+        assert!(
+            matches!(resume(&waiting, &mut waiting_otp, waiting_pid), Some(IoResult::OkBytes(b)) if b == b"xy")
+        );
         super::super::remove(socket);
     }
 
@@ -2341,7 +2648,12 @@ mod tests {
             return;
         };
         let (process, mut otp) = process();
-        start_on(&process, &mut otp, socket, receive(ReceiveKind::Exact(4), b"", None));
+        start_on(
+            &process,
+            &mut otp,
+            socket,
+            receive(ReceiveKind::Exact(4), b"", None),
+        );
         peer.write_all(b"ab").unwrap();
         settle();
         let newer = ProcessId::new(8);
@@ -2351,19 +2663,32 @@ mod tests {
         AFTER_SOURCE_READ.with(|hooks| {
             hooks.borrow_mut().push_back(Box::new(move || {
                 let deadline = Instant::now() + Duration::from_secs(3600);
-                queue(socket, &waiting, &mut waiting_otp.borrow_mut(), ReceiveKind::Available, Some(deadline));
+                queue(
+                    socket,
+                    &waiting,
+                    &mut waiting_otp.borrow_mut(),
+                    ReceiveKind::Available,
+                    Some(deadline),
+                );
                 set_clock(Some(deadline));
             }));
         });
         assert!(resume(&process, &mut otp, PID).is_none(), "the turn parks");
         set_clock(None);
         assert!(otp.parked_recv.is_some());
-        assert!(matches!(slot(socket), Some(Slot::Parked(receive)) if receive.pid == PID && receive.bytes == b"ab"));
+        assert!(
+            matches!(slot(socket), Some(Slot::Parked(receive)) if receive.pid == PID && receive.bytes == b"ab")
+        );
         assert!(buffered(socket).is_empty());
-        assert!(matches!(pick(&other, &mut other_otp.borrow_mut()), Some(IoResult::Timeout)));
+        assert!(matches!(
+            pick(&other, &mut other_otp.borrow_mut()),
+            Some(IoResult::Timeout)
+        ));
         peer.write_all(b"cd").unwrap();
         settle();
-        assert!(matches!(resume(&process, &mut otp, PID), Some(IoResult::OkBytes(b)) if b == b"abcd"));
+        assert!(
+            matches!(resume(&process, &mut otp, PID), Some(IoResult::OkBytes(b)) if b == b"abcd")
+        );
         super::super::remove(socket);
     }
 
@@ -2384,15 +2709,34 @@ mod tests {
         assert!(result.is_none());
         let (other, mut other_otp) = process_with(ProcessId::new(8));
         let deadline = Instant::now() + Duration::from_secs(3600);
-        queue(socket, &other, &mut other_otp, ReceiveKind::Available, Some(deadline));
+        queue(
+            socket,
+            &other,
+            &mut other_otp,
+            ReceiveKind::Available,
+            Some(deadline),
+        );
         set_clock(Some(deadline));
-        assert!(first.park(&process, &mut otp, Receive::new(PID, ReceiveKind::Exact(4), bytes, None)).is_none());
+        assert!(first
+            .park(
+                &process,
+                &mut otp,
+                Receive::new(PID, ReceiveKind::Exact(4), bytes, None)
+            )
+            .is_none());
         set_clock(None);
-        assert!(matches!(slot(socket), Some(Slot::Parked(receive)) if receive.pid == PID && receive.bytes == b"ab"));
-        assert!(matches!(pick(&other, &mut other_otp), Some(IoResult::Timeout)));
+        assert!(
+            matches!(slot(socket), Some(Slot::Parked(receive)) if receive.pid == PID && receive.bytes == b"ab")
+        );
+        assert!(matches!(
+            pick(&other, &mut other_otp),
+            Some(IoResult::Timeout)
+        ));
         peer.write_all(b"cd").unwrap();
         settle();
-        assert!(matches!(resume(&process, &mut otp, PID), Some(IoResult::OkBytes(b)) if b == b"abcd"));
+        assert!(
+            matches!(resume(&process, &mut otp, PID), Some(IoResult::OkBytes(b)) if b == b"abcd")
+        );
         super::super::remove(socket);
     }
 
@@ -2413,7 +2757,13 @@ mod tests {
         assert!(expire_wait(&entry).is_none(), "no call waits");
         let (other, mut other_otp) = process_with(ProcessId::new(8));
         let deadline = Instant::now() + Duration::from_secs(3600);
-        queue(socket, &other, &mut other_otp, ReceiveKind::Available, Some(deadline));
+        queue(
+            socket,
+            &other,
+            &mut other_otp,
+            ReceiveKind::Available,
+            Some(deadline),
+        );
         set_clock(Some(deadline - Duration::from_millis(1)));
         assert!(expire_wait(&entry).is_none(), "before its deadline");
         set_clock(Some(deadline));
@@ -2421,10 +2771,19 @@ mod tests {
         set_clock(None);
         waiting.wake();
         assert!(matches!(slot(socket), Some(Slot::Reading { pid, next: None }) if pid == PID));
-        assert!(matches!(pick(&other, &mut other_otp), Some(IoResult::Timeout)));
+        assert!(matches!(
+            pick(&other, &mut other_otp),
+            Some(IoResult::Timeout)
+        ));
         assert!(expire_wait(&entry).is_none(), "the call already left");
         let (process, mut otp) = process();
-        assert!(reading.park(&process, &mut otp, receive(ReceiveKind::Available, b"", None)).is_none());
+        assert!(reading
+            .park(
+                &process,
+                &mut otp,
+                receive(ReceiveKind::Available, b"", None)
+            )
+            .is_none());
         assert!(matches!(slot(socket), Some(Slot::Parked(receive)) if receive.pid == PID));
         super::super::remove(socket);
     }
@@ -2452,12 +2811,23 @@ mod tests {
         let (waiting, waiting_otp) = (Arc::clone(&other), std::rc::Rc::clone(&other_otp));
         AFTER_SOURCE_READ.with(|hooks| {
             hooks.borrow_mut().push_back(Box::new(move || {
-                queue(socket, &waiting, &mut waiting_otp.borrow_mut(), ReceiveKind::Line, None);
+                queue(
+                    socket,
+                    &waiting,
+                    &mut waiting_otp.borrow_mut(),
+                    ReceiveKind::Line,
+                    None,
+                );
                 abandon(waiting_otp.borrow_mut().parked_recv.take(), newer);
             }));
         });
-        assert!(resume(&process, &mut otp, PID).is_none(), "no line yet: it parks");
-        assert!(matches!(slot(socket), Some(Slot::Parked(receive)) if receive.pid == PID && receive.bytes == b"par"));
+        assert!(
+            resume(&process, &mut otp, PID).is_none(),
+            "no line yet: it parks"
+        );
+        assert!(
+            matches!(slot(socket), Some(Slot::Parked(receive)) if receive.pid == PID && receive.bytes == b"par")
+        );
         assert!(!woken(&other));
         super::super::remove(socket);
     }

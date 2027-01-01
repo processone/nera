@@ -27,8 +27,8 @@ use crate::atom_table::{global_atom_table, ATOM_BADARG, ATOM_FALSE, ATOM_OK, ATO
 use crate::bigint::{bigint_to_term, parse_integer_in_base, term_to_bigint};
 use crate::heap::{MapPairs, ProcessHeap};
 use crate::term::{
-    BoxedHeader, ErlTerm, BOXED_BIGINT, BOXED_BINARY, BOXED_CLOSURE, BOXED_FLOAT,
-    BOXED_MAP, BOXED_REFC_BINARY, BOXED_REFERENCE, BOXED_TUPLE,
+    BoxedHeader, ErlTerm, BOXED_BIGINT, BOXED_BINARY, BOXED_CLOSURE, BOXED_FLOAT, BOXED_MAP,
+    BOXED_REFC_BINARY, BOXED_REFERENCE, BOXED_TUPLE,
 };
 
 // ---------------------------------------------------------------------------
@@ -41,7 +41,10 @@ use crate::term::{
 /// # Safety
 /// All input terms and reachable objects must remain live and unmoved by GC
 /// for this call. Binary backing bytes must not be concurrently mutated.
-pub unsafe fn bif_io_format_1(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<ErlTerm, ErlTerm> {
+pub unsafe fn bif_io_format_1(
+    heap: &mut ProcessHeap,
+    args: &[ErlTerm],
+) -> Result<ErlTerm, ErlTerm> {
     if args.len() != 1 {
         return Err(ErlTerm::atom(ATOM_BADARG));
     }
@@ -55,7 +58,10 @@ pub unsafe fn bif_io_format_1(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Resul
 /// # Safety
 /// All input terms and reachable objects must remain live and unmoved by GC
 /// for this call. Binary backing bytes must not be concurrently mutated.
-pub unsafe fn bif_io_format_2(_heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<ErlTerm, ErlTerm> {
+pub unsafe fn bif_io_format_2(
+    _heap: &mut ProcessHeap,
+    args: &[ErlTerm],
+) -> Result<ErlTerm, ErlTerm> {
     if args.len() != 2 {
         return Err(ErlTerm::atom(ATOM_BADARG));
     }
@@ -300,7 +306,10 @@ pub unsafe fn bif_phash2(_heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<Er
 /// Every reachable input object must have the runtime layout and remain live,
 /// immutable and unmoved throughout this call, including externally owned
 /// storage. No moving GC or reentrant mutation may occur during graph access.
-pub unsafe fn bif_phash2_range(_heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<ErlTerm, ErlTerm> {
+pub unsafe fn bif_phash2_range(
+    _heap: &mut ProcessHeap,
+    args: &[ErlTerm],
+) -> Result<ErlTerm, ErlTerm> {
     if args.len() != 2 {
         return Err(ErlTerm::atom(ATOM_BADARG));
     }
@@ -334,7 +343,10 @@ pub unsafe fn bif_abs(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<ErlTer
             return Ok(ErlTerm::small_int(result));
         }
         // abs(SMALL_INT_MIN) overflows small int range
-        return Ok(crate::bigint::bigint_to_term(heap, num_bigint::BigInt::from(result)));
+        return Ok(crate::bigint::bigint_to_term(
+            heap,
+            num_bigint::BigInt::from(result),
+        ));
     }
 
     // Bigint
@@ -606,7 +618,11 @@ pub unsafe fn bif_min(_heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<ErlTe
 unsafe fn compare_and_pick(a: ErlTerm, b: ErlTerm, pick_max: bool) -> ErlTerm {
     let order = crate::ffi::compare::compare_terms(a, b);
     let pick_a = if pick_max { order >= 0 } else { order <= 0 };
-    if pick_a { a } else { b }
+    if pick_a {
+        a
+    } else {
+        b
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -648,7 +664,10 @@ pub unsafe fn bif_element(_heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<E
 /// Every reachable input object must have the runtime layout and remain live,
 /// immutable and unmoved throughout this call, including externally owned
 /// storage. No moving GC or reentrant mutation may occur during graph access.
-pub unsafe fn bif_tuple_size(_heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<ErlTerm, ErlTerm> {
+pub unsafe fn bif_tuple_size(
+    _heap: &mut ProcessHeap,
+    args: &[ErlTerm],
+) -> Result<ErlTerm, ErlTerm> {
     if args.len() != 1 {
         return Err(ErlTerm::atom(ATOM_BADARG));
     }
@@ -692,7 +711,10 @@ pub fn bif_atom_to_list(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<ErlT
 /// Every reachable input object must have the runtime layout and remain live,
 /// immutable and unmoved throughout this call, including externally owned
 /// storage. No moving GC or reentrant mutation may occur during graph access.
-pub unsafe fn bif_list_to_atom(_heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<ErlTerm, ErlTerm> {
+pub unsafe fn bif_list_to_atom(
+    _heap: &mut ProcessHeap,
+    args: &[ErlTerm],
+) -> Result<ErlTerm, ErlTerm> {
     if args.len() != 1 {
         return Err(ErlTerm::atom(ATOM_BADARG));
     }
@@ -708,7 +730,10 @@ pub unsafe fn bif_list_to_atom(_heap: &mut ProcessHeap, args: &[ErlTerm]) -> Res
 /// # Safety
 /// Arguments must reference live storage with the runtime layout, unmoved and immutable
 /// throughout the call. No moving GC may run while these raw terms are used.
-pub unsafe fn bif_integer_to_list(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<ErlTerm, ErlTerm> {
+pub unsafe fn bif_integer_to_list(
+    heap: &mut ProcessHeap,
+    args: &[ErlTerm],
+) -> Result<ErlTerm, ErlTerm> {
     if args.len() != 1 {
         return Err(ErlTerm::atom(ATOM_BADARG));
     }
@@ -732,7 +757,10 @@ pub unsafe fn bif_integer_to_list(heap: &mut ProcessHeap, args: &[ErlTerm]) -> R
 /// Every reachable input object must have the runtime layout and remain live,
 /// immutable and unmoved throughout this call, including externally owned
 /// storage. No moving GC or reentrant mutation may occur during graph access.
-pub unsafe fn bif_list_to_integer(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<ErlTerm, ErlTerm> {
+pub unsafe fn bif_list_to_integer(
+    heap: &mut ProcessHeap,
+    args: &[ErlTerm],
+) -> Result<ErlTerm, ErlTerm> {
     if args.len() != 1 {
         return Err(ErlTerm::atom(ATOM_BADARG));
     }
@@ -771,7 +799,10 @@ pub(crate) unsafe fn float_conversion_text(
 /// `erlang:float_to_list/1,2` -- convert float to list of codepoints.
 /// # Safety
 /// As for [`float_conversion_text`].
-pub unsafe fn bif_float_to_list(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<ErlTerm, ErlTerm> {
+pub unsafe fn bif_float_to_list(
+    heap: &mut ProcessHeap,
+    args: &[ErlTerm],
+) -> Result<ErlTerm, ErlTerm> {
     let (term, options) = match args {
         [term] => (*term, ErlTerm::nil()),
         [term, options] => (*term, *options),
@@ -787,7 +818,10 @@ pub unsafe fn bif_float_to_list(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Res
 /// Every reachable input object must have the runtime layout and remain live,
 /// immutable and unmoved throughout this call, including externally owned
 /// storage. No moving GC or reentrant mutation may occur during graph access.
-pub unsafe fn bif_list_to_tuple(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<ErlTerm, ErlTerm> {
+pub unsafe fn bif_list_to_tuple(
+    heap: &mut ProcessHeap,
+    args: &[ErlTerm],
+) -> Result<ErlTerm, ErlTerm> {
     if args.len() != 1 {
         return Err(ErlTerm::atom(ATOM_BADARG));
     }
@@ -811,7 +845,10 @@ pub unsafe fn bif_list_to_tuple(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Res
 /// Every reachable input object must have the runtime layout and remain live,
 /// immutable and unmoved throughout this call, including externally owned
 /// storage. No moving GC or reentrant mutation may occur during graph access.
-pub unsafe fn bif_tuple_to_list(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<ErlTerm, ErlTerm> {
+pub unsafe fn bif_tuple_to_list(
+    heap: &mut ProcessHeap,
+    args: &[ErlTerm],
+) -> Result<ErlTerm, ErlTerm> {
     if args.len() != 1 {
         return Err(ErlTerm::atom(ATOM_BADARG));
     }
@@ -891,7 +928,10 @@ pub fn bif_make_tuple_2(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<ErlT
 /// Every reachable input object must have the runtime layout and remain live,
 /// immutable and unmoved throughout this call, including externally owned
 /// storage. No moving GC or reentrant mutation may occur during graph access.
-pub unsafe fn bif_make_tuple_3(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<ErlTerm, ErlTerm> {
+pub unsafe fn bif_make_tuple_3(
+    heap: &mut ProcessHeap,
+    args: &[ErlTerm],
+) -> Result<ErlTerm, ErlTerm> {
     if args.len() != 3 {
         return Err(ErlTerm::atom(ATOM_BADARG));
     }
@@ -940,7 +980,10 @@ pub unsafe fn bif_make_tuple_3(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Resu
 /// Every reachable input object must have the runtime layout and remain live,
 /// immutable and unmoved throughout this call, including externally owned
 /// storage. No moving GC or reentrant mutation may occur during graph access.
-pub unsafe fn bif_append_element(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<ErlTerm, ErlTerm> {
+pub unsafe fn bif_append_element(
+    heap: &mut ProcessHeap,
+    args: &[ErlTerm],
+) -> Result<ErlTerm, ErlTerm> {
     if args.len() != 2 {
         return Err(ErlTerm::atom(ATOM_BADARG));
     }
@@ -1036,9 +1079,12 @@ pub unsafe fn term_to_string(term: ErlTerm) -> Result<String, ()> {
     while cursor.is_cons() {
         unsafe {
             let cell = &*cursor.as_cons_ptr().unwrap();
-            let ch = cell.head.as_small_int()
+            let ch = cell
+                .head
+                .as_small_int()
                 .and_then(|cp| u32::try_from(cp).ok())
-                .and_then(char::from_u32).ok_or(())?;
+                .and_then(char::from_u32)
+                .ok_or(())?;
             s.push(ch);
             cursor = cell.tail;
         }
@@ -1156,9 +1202,7 @@ fn atom_needs_quotes(name: &str) -> bool {
     };
     let mut chars = name.chars();
     match chars.next() {
-        Some(first) if lower(first) => {
-            !chars.all(name_char) || RESERVED_WORDS.contains(&name)
-        }
+        Some(first) if lower(first) => !chars.all(name_char) || RESERVED_WORDS.contains(&name),
         _ => true,
     }
 }
@@ -1327,8 +1371,7 @@ unsafe fn format_list(term: ErlTerm, style: TermStyle) -> String {
 /// `ptr` points to a live closure with `captures` environment words.
 unsafe fn external_fun_names(ptr: *const u64, captures: usize) -> Option<(ErlTerm, ErlTerm)> {
     // A null entry pointer marks an external fun with two captured names.
-    (captures == 2 && *ptr.add(1) == 0)
-        .then(|| (ErlTerm(*ptr.add(3)), ErlTerm(*ptr.add(4))))
+    (captures == 2 && *ptr.add(1) == 0).then(|| (ErlTerm(*ptr.add(3)), ErlTerm(*ptr.add(4))))
 }
 
 /// Format a boxed term: tuple, float, or generic.
@@ -1383,7 +1426,8 @@ unsafe fn format_boxed(term: ErlTerm, style: TermStyle) -> String {
                 let fun_arity = *ptr.add(2);
                 if let Some((module, name)) = external_fun_names(ptr, arity) {
                     let atoms = global_atom_table();
-                    let resolve = |term: ErlTerm| term.as_atom_id().and_then(|id| atoms.resolve(id));
+                    let resolve =
+                        |term: ErlTerm| term.as_atom_id().and_then(|id| atoms.resolve(id));
                     if let (Some(module), Some(name)) = (resolve(module), resolve(name)) {
                         let module = write_atom(&module, style.unicode);
                         let name = write_atom(&name, style.unicode);
@@ -1392,12 +1436,10 @@ unsafe fn format_boxed(term: ErlTerm, style: TermStyle) -> String {
                 }
                 format!("#Fun</{fun_arity}>")
             }
-            BOXED_BIGINT => {
-                match term_to_bigint(term) {
-                    Some(val) => val.to_string(),
-                    None => format!("#bigint<limbs={}>", arity),
-                }
-            }
+            BOXED_BIGINT => match term_to_bigint(term) {
+                Some(val) => val.to_string(),
+                None => format!("#bigint<limbs={}>", arity),
+            },
             BOXED_REFERENCE => {
                 let id = *ptr.add(1);
                 format!("#Ref<0.0.0.{}>", id)
@@ -1446,14 +1488,27 @@ pub(crate) const CRASH_FIELD_TRUNCATED: &str = "<truncated>";
 /// # Safety
 /// Source graphs obey the enclosing BIF live, immutable, unmoved input contract.
 pub(crate) unsafe fn format_crash_term(term: ErlTerm, pretty: bool) -> String {
-    let mut budget = CrashFormatBudget { bytes: CRASH_FIELD_BYTES, work: CRASH_FIELD_WORK };
+    let mut budget = CrashFormatBudget {
+        bytes: CRASH_FIELD_BYTES,
+        work: CRASH_FIELD_WORK,
+    };
     if budget.check(term, CRASH_FORMAT_DEPTH, 1).is_none() {
         return CRASH_FIELD_TRUNCATED.to_owned();
     }
-    let text = format_term_limited(term, CRASH_FORMAT_DEPTH, LimitedStyle {
-        pretty, unicode: true, list_strings: pretty,
-    });
-    if text.len() <= CRASH_FIELD_BYTES { text } else { CRASH_FIELD_TRUNCATED.to_owned() }
+    let text = format_term_limited(
+        term,
+        CRASH_FORMAT_DEPTH,
+        LimitedStyle {
+            pretty,
+            unicode: true,
+            list_strings: pretty,
+        },
+    );
+    if text.len() <= CRASH_FIELD_BYTES {
+        text
+    } else {
+        CRASH_FIELD_TRUNCATED.to_owned()
+    }
 }
 
 struct AtomByteCount(usize);
@@ -1519,21 +1574,36 @@ impl CrashFormatBudget {
                 self.spend(arity.saturating_mul(6).saturating_add(3), weight)?;
                 // Flat maps sort keys for display. Comparing a compound key
                 // can also sort nested maps and read their values to order them.
-                let sorts_keys = arity > 1 && (arity <= crate::ffi::compare::FLATMAP_MAX_KEYS || weight > 1);
-                let key_weight = if sorts_keys { weight.saturating_mul(arity.saturating_mul(arity)) } else { weight };
+                let sorts_keys =
+                    arity > 1 && (arity <= crate::ffi::compare::FLATMAP_MAX_KEYS || weight > 1);
+                let key_weight = if sorts_keys {
+                    weight.saturating_mul(arity.saturating_mul(arity))
+                } else {
+                    weight
+                };
                 for i in 0..arity {
                     let key = ErlTerm(*ptr.add(1 + 2 * i));
-                    let key_weight = if key.is_atom() && weight == 1 { weight } else { key_weight };
+                    let key_weight = if key.is_atom() && weight == 1 {
+                        weight
+                    } else {
+                        key_weight
+                    };
                     self.check(key, depth - 1, key_weight)?;
                     self.check(ErlTerm(*ptr.add(2 + 2 * i)), depth - 1, weight)?;
                 }
             }
             BOXED_BINARY | BOXED_REFC_BINARY => {
                 let len = arity.div_ceil(8);
-                self.spend(len.saturating_mul(4).saturating_add(8), weight.saturating_mul(len.saturating_add(1)))?;
+                self.spend(
+                    len.saturating_mul(4).saturating_add(8),
+                    weight.saturating_mul(len.saturating_add(1)),
+                )?;
             }
             BOXED_BIGINT => {
-                self.spend(arity.saturating_mul(21).saturating_add(3), weight.saturating_mul(arity.saturating_add(1)))?;
+                self.spend(
+                    arity.saturating_mul(21).saturating_add(3),
+                    weight.saturating_mul(arity.saturating_add(1)),
+                )?;
             }
             BOXED_CLOSURE => {
                 self.spend(32, weight)?;
@@ -1822,9 +1892,9 @@ unsafe fn etf_encode_next(term: ErlTerm, buf: &mut Vec<u8>, pending: &mut Vec<Er
 
         // Check if all elements are bytes (0..255 small ints) for STRING_EXT
         if cursor.is_nil() && !elements.is_empty() && elements.len() <= 65535 {
-            let all_bytes = elements.iter().all(|e| {
-                matches!(e.as_small_int(), Some(v) if (0..=255).contains(&v))
-            });
+            let all_bytes = elements
+                .iter()
+                .all(|e| matches!(e.as_small_int(), Some(v) if (0..=255).contains(&v)));
             if all_bytes {
                 buf.push(STRING_EXT);
                 buf.extend_from_slice(&(elements.len() as u16).to_be_bytes());
@@ -1877,7 +1947,10 @@ unsafe fn etf_encode_next(term: ErlTerm, buf: &mut Vec<u8>, pending: &mut Vec<Er
                     let npairs = header.arity() as usize;
                     buf.push(MAP_EXT);
                     buf.extend_from_slice(&(npairs as u32).to_be_bytes());
-                    for i in crate::ffi::compare::map_iteration_order(ptr, npairs).into_iter().rev() {
+                    for i in crate::ffi::compare::map_iteration_order(ptr, npairs)
+                        .into_iter()
+                        .rev()
+                    {
                         let key = ErlTerm(*ptr.add(1 + i * 2));
                         let val = ErlTerm(*ptr.add(2 + i * 2));
                         pending.push(val);
@@ -1952,59 +2025,83 @@ fn etf_decode(heap: &mut ProcessHeap, data: &[u8], pos: usize) -> Result<(ErlTer
 
     match tag {
         SMALL_INTEGER_EXT => {
-            if pos >= data.len() { return Err(()); }
+            if pos >= data.len() {
+                return Err(());
+            }
             Ok((ErlTerm::small_int(data[pos] as i64), pos + 1))
         }
 
         INTEGER_EXT => {
-            if pos + 4 > data.len() { return Err(()); }
-            let val = i32::from_be_bytes([data[pos], data[pos+1], data[pos+2], data[pos+3]]);
+            if pos + 4 > data.len() {
+                return Err(());
+            }
+            let val = i32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]);
             Ok((ErlTerm::small_int(val as i64), pos + 4))
         }
 
         NEW_FLOAT_EXT => {
-            if pos + 8 > data.len() { return Err(()); }
+            if pos + 8 > data.len() {
+                return Err(());
+            }
             let bits = u64::from_be_bytes([
-                data[pos], data[pos+1], data[pos+2], data[pos+3],
-                data[pos+4], data[pos+5], data[pos+6], data[pos+7],
+                data[pos],
+                data[pos + 1],
+                data[pos + 2],
+                data[pos + 3],
+                data[pos + 4],
+                data[pos + 5],
+                data[pos + 6],
+                data[pos + 7],
             ]);
             let val = f64::from_bits(bits);
             // Infinity and NaN are not Erlang floats; BEAM rejects them.
-            if !val.is_finite() { return Err(()); }
+            if !val.is_finite() {
+                return Err(());
+            }
             Ok((heap.alloc_float(val), pos + 8))
         }
 
         SMALL_ATOM_UTF8_EXT => {
-            if pos >= data.len() { return Err(()); }
+            if pos >= data.len() {
+                return Err(());
+            }
             let len = data[pos] as usize;
             let pos = pos + 1;
-            if pos + len > data.len() { return Err(()); }
-            let name = std::str::from_utf8(&data[pos..pos+len]).map_err(|_| ())?;
+            if pos + len > data.len() {
+                return Err(());
+            }
+            let name = std::str::from_utf8(&data[pos..pos + len]).map_err(|_| ())?;
             let table = global_atom_table();
             let id = table.intern(name);
             Ok((ErlTerm::atom(id), pos + len))
         }
 
         ATOM_UTF8_EXT => {
-            if pos + 2 > data.len() { return Err(()); }
-            let len = u16::from_be_bytes([data[pos], data[pos+1]]) as usize;
+            if pos + 2 > data.len() {
+                return Err(());
+            }
+            let len = u16::from_be_bytes([data[pos], data[pos + 1]]) as usize;
             let pos = pos + 2;
-            if pos + len > data.len() { return Err(()); }
-            let name = std::str::from_utf8(&data[pos..pos+len]).map_err(|_| ())?;
+            if pos + len > data.len() {
+                return Err(());
+            }
+            let name = std::str::from_utf8(&data[pos..pos + len]).map_err(|_| ())?;
             let table = global_atom_table();
             let id = table.intern(name);
             Ok((ErlTerm::atom(id), pos + len))
         }
 
-        NIL_EXT => {
-            Ok((ErlTerm::nil(), pos))
-        }
+        NIL_EXT => Ok((ErlTerm::nil(), pos)),
 
         STRING_EXT => {
-            if pos + 2 > data.len() { return Err(()); }
-            let len = u16::from_be_bytes([data[pos], data[pos+1]]) as usize;
+            if pos + 2 > data.len() {
+                return Err(());
+            }
+            let len = u16::from_be_bytes([data[pos], data[pos + 1]]) as usize;
             let pos = pos + 2;
-            if pos + len > data.len() { return Err(()); }
+            if pos + len > data.len() {
+                return Err(());
+            }
             // Build list of integers from the bytes
             let mut list = ErlTerm::nil();
             for i in (0..len).rev() {
@@ -2014,12 +2111,17 @@ fn etf_decode(heap: &mut ProcessHeap, data: &[u8], pos: usize) -> Result<(ErlTer
         }
 
         LIST_EXT => {
-            if pos + 4 > data.len() { return Err(()); }
-            let count = u32::from_be_bytes([data[pos], data[pos+1], data[pos+2], data[pos+3]]) as usize;
+            if pos + 4 > data.len() {
+                return Err(());
+            }
+            let count = u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]])
+                as usize;
             let mut pos = pos + 4;
             // Every element needs at least a tag byte, plus one for the tail.
             // Check before reserving memory from the untrusted count.
-            if count >= data.len() - pos { return Err(()); }
+            if count >= data.len() - pos {
+                return Err(());
+            }
             let mut elements = Vec::with_capacity(count);
             for _ in 0..count {
                 let (elem, new_pos) = etf_decode(heap, data, pos)?;
@@ -2037,11 +2139,15 @@ fn etf_decode(heap: &mut ProcessHeap, data: &[u8], pos: usize) -> Result<(ErlTer
         }
 
         SMALL_TUPLE_EXT => {
-            if pos >= data.len() { return Err(()); }
+            if pos >= data.len() {
+                return Err(());
+            }
             let arity = data[pos] as usize;
             let mut pos = pos + 1;
             // NIL_EXT is a valid one-byte element; do not assume two bytes.
-            if arity > data.len() - pos { return Err(()); }
+            if arity > data.len() - pos {
+                return Err(());
+            }
             let mut elements = Vec::with_capacity(arity);
             for _ in 0..arity {
                 let (elem, new_pos) = etf_decode(heap, data, pos)?;
@@ -2052,11 +2158,16 @@ fn etf_decode(heap: &mut ProcessHeap, data: &[u8], pos: usize) -> Result<(ErlTer
         }
 
         LARGE_TUPLE_EXT => {
-            if pos + 4 > data.len() { return Err(()); }
-            let arity = u32::from_be_bytes([data[pos], data[pos+1], data[pos+2], data[pos+3]]) as usize;
+            if pos + 4 > data.len() {
+                return Err(());
+            }
+            let arity = u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]])
+                as usize;
             let mut pos = pos + 4;
             // NIL_EXT is a valid one-byte element; do not assume two bytes.
-            if arity > data.len() - pos { return Err(()); }
+            if arity > data.len() - pos {
+                return Err(());
+            }
             let mut elements = Vec::with_capacity(arity);
             for _ in 0..arity {
                 let (elem, new_pos) = etf_decode(heap, data, pos)?;
@@ -2067,20 +2178,31 @@ fn etf_decode(heap: &mut ProcessHeap, data: &[u8], pos: usize) -> Result<(ErlTer
         }
 
         BINARY_EXT => {
-            if pos + 4 > data.len() { return Err(()); }
-            let len = u32::from_be_bytes([data[pos], data[pos+1], data[pos+2], data[pos+3]]) as usize;
+            if pos + 4 > data.len() {
+                return Err(());
+            }
+            let len = u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]])
+                as usize;
             let pos = pos + 4;
-            if pos + len > data.len() { return Err(()); }
-            Ok((heap.alloc_binary(&data[pos..pos+len]), pos + len))
+            if pos + len > data.len() {
+                return Err(());
+            }
+            Ok((heap.alloc_binary(&data[pos..pos + len]), pos + len))
         }
 
         MAP_EXT => {
-            if pos + 4 > data.len() { return Err(()); }
-            let npairs = u32::from_be_bytes([data[pos], data[pos+1], data[pos+2], data[pos+3]]) as usize;
+            if pos + 4 > data.len() {
+                return Err(());
+            }
+            let npairs =
+                u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]])
+                    as usize;
             let mut pos = pos + 4;
             // A key and a value each need at least one tag byte. Division
             // avoids overflowing while validating the untrusted pair count.
-            if npairs > (data.len() - pos) / 2 { return Err(()); }
+            if npairs > (data.len() - pos) / 2 {
+                return Err(());
+            }
             let mut pairs = Vec::with_capacity(npairs);
             for _ in 0..npairs {
                 let (key, new_pos) = etf_decode(heap, data, pos)?;
@@ -2092,13 +2214,17 @@ fn etf_decode(heap: &mut ProcessHeap, data: &[u8], pos: usize) -> Result<(ErlTer
         }
 
         SMALL_BIG_EXT => {
-            if pos >= data.len() { return Err(()); }
+            if pos >= data.len() {
+                return Err(());
+            }
             let n = data[pos] as usize;
             let pos = pos + 1;
-            if pos + 1 + n > data.len() { return Err(()); }
+            if pos + 1 + n > data.len() {
+                return Err(());
+            }
             let sign_byte = data[pos];
             let pos = pos + 1;
-            let bytes = &data[pos..pos+n];
+            let bytes = &data[pos..pos + n];
             let sign = if sign_byte == 1 {
                 num_bigint::Sign::Minus
             } else if bytes.iter().all(|&b| b == 0) {
@@ -2111,13 +2237,18 @@ fn etf_decode(heap: &mut ProcessHeap, data: &[u8], pos: usize) -> Result<(ErlTer
         }
 
         LARGE_BIG_EXT => {
-            if pos + 4 > data.len() { return Err(()); }
-            let n = u32::from_be_bytes([data[pos], data[pos+1], data[pos+2], data[pos+3]]) as usize;
+            if pos + 4 > data.len() {
+                return Err(());
+            }
+            let n = u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]])
+                as usize;
             let pos = pos + 4;
-            if pos + 1 + n > data.len() { return Err(()); }
+            if pos + 1 + n > data.len() {
+                return Err(());
+            }
             let sign_byte = data[pos];
             let pos = pos + 1;
-            let bytes = &data[pos..pos+n];
+            let bytes = &data[pos..pos + n];
             let sign = if sign_byte == 1 {
                 num_bigint::Sign::Minus
             } else if bytes.iter().all(|&b| b == 0) {
@@ -2132,16 +2263,19 @@ fn etf_decode(heap: &mut ProcessHeap, data: &[u8], pos: usize) -> Result<(ErlTer
         NEW_PID_EXT => {
             // Decode node atom
             let (_node, pos) = etf_decode(heap, data, pos)?;
-            if pos + 12 > data.len() { return Err(()); }
-            let id = u32::from_be_bytes([data[pos], data[pos+1], data[pos+2], data[pos+3]]);
-            let serial = u32::from_be_bytes([data[pos+4], data[pos+5], data[pos+6], data[pos+7]]);
+            if pos + 12 > data.len() {
+                return Err(());
+            }
+            let id = u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]);
+            let serial =
+                u32::from_be_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]]);
             let raw_id = (id as u64) | ((serial as u64) << 32);
             let pid = crate::process::ProcessId::try_new(raw_id).ok_or(())?;
             // Creation is ignored for this local-node representation.
             Ok((ErlTerm::pid(pid), pos + 12))
         }
 
-        _ => Err(()) // Unknown tag
+        _ => Err(()), // Unknown tag
     }
 }
 
@@ -2150,7 +2284,10 @@ fn etf_decode(heap: &mut ProcessHeap, data: &[u8], pos: usize) -> Result<(ErlTer
 /// Every reachable input object must have the runtime layout and remain live,
 /// immutable and unmoved throughout this call, including externally owned
 /// storage. No moving GC or reentrant mutation may occur during graph access.
-pub unsafe fn bif_term_to_binary(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<ErlTerm, ErlTerm> {
+pub unsafe fn bif_term_to_binary(
+    heap: &mut ProcessHeap,
+    args: &[ErlTerm],
+) -> Result<ErlTerm, ErlTerm> {
     if args.len() != 1 {
         return Err(ErlTerm::atom(ATOM_BADARG));
     }
@@ -2165,7 +2302,10 @@ pub unsafe fn bif_term_to_binary(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Re
 /// Every reachable input object must have the runtime layout and remain live,
 /// immutable and unmoved throughout this call, including externally owned
 /// storage. No moving GC or reentrant mutation may occur during graph access.
-pub unsafe fn bif_binary_to_term(heap: &mut ProcessHeap, args: &[ErlTerm]) -> Result<ErlTerm, ErlTerm> {
+pub unsafe fn bif_binary_to_term(
+    heap: &mut ProcessHeap,
+    args: &[ErlTerm],
+) -> Result<ErlTerm, ErlTerm> {
     if args.len() != 1 {
         return Err(ErlTerm::atom(ATOM_BADARG));
     }
@@ -2218,9 +2358,8 @@ mod tests {
         ctx.heap_ptr = &mut heap;
         // SAFETY: this test owns the context and heap, and the fun remains live and unmoved.
         unsafe {
-            let fun = crate::ffi::closure::nera_rt_alloc_remote_fun_ref(
-                &mut ctx, module.0, name.0, 1,
-            );
+            let fun =
+                crate::ffi::closure::nera_rt_alloc_remote_fun_ref(&mut ctx, module.0, name.0, 1);
             assert_eq!(
                 format_term_as(ErlTerm(fun), false),
                 "fun 'Elixir.Enum':reverse/1"
@@ -2238,14 +2377,19 @@ mod tests {
         ctx.heap_ptr = &mut heap;
         // SAFETY: this test owns the context and heap and keeps the fun live.
         unsafe {
-            let fun = crate::ffi::closure::nera_rt_alloc_remote_fun_ref(&mut ctx, module.0, name.0, 1);
-            let mut budget = CrashFormatBudget { bytes: 40, work: CRASH_FIELD_WORK };
+            let fun =
+                crate::ffi::closure::nera_rt_alloc_remote_fun_ref(&mut ctx, module.0, name.0, 1);
+            let mut budget = CrashFormatBudget {
+                bytes: 40,
+                work: CRASH_FIELD_WORK,
+            };
             // The crash cap must reject the named reference before rendering it.
             assert!(budget.check(ErlTerm(fun), CRASH_FORMAT_DEPTH, 1).is_none());
 
             let row = heap.alloc_tuple(&[ErlTerm(fun); 20]);
             let subscriptions = heap.alloc_tuple(&[row; 3]);
-            let endpoint = r"fun 'Customer.\'Subscription\\Registry':refresh_after_cluster_rebalance/1";
+            let endpoint =
+                r"fun 'Customer.\'Subscription\\Registry':refresh_after_cluster_rebalance/1";
             let row_text = format!("{{{}}}", [endpoint; 20].join(","));
             let expected = format!("{{{row_text},{row_text},{row_text}}}");
             // Names and their escapes count, but an in-budget report must keep them.
@@ -2261,7 +2405,10 @@ mod tests {
 
     #[test]
     fn format_term_pid() {
-        assert_eq!(unsafe { format_term(ErlTerm::pid(crate::process::ProcessId::new(42))) }, "<0.42.0>");
+        assert_eq!(
+            unsafe { format_term(ErlTerm::pid(crate::process::ProcessId::new(42))) },
+            "<0.42.0>"
+        );
     }
 
     #[test]
@@ -2302,17 +2449,31 @@ mod tests {
     #[test]
     fn term_to_string_checks_full_unicode_scalar_before_narrowing() {
         let mut heap = ProcessHeap::new();
-        let valid = [0,0x7f,0x80,0xd7ff,0xe000,0x10ffff];
+        let valid = [0, 0x7f, 0x80, 0xd7ff, 0xe000, 0x10ffff];
         let terms: Vec<_> = valid.iter().map(|&cp| ErlTerm::small_int(cp)).collect();
         let list = heap.alloc_list_from_slice(&terms);
-        let expected: String = valid.iter().map(|&cp| char::from_u32(cp as u32).unwrap()).collect();
+        let expected: String = valid
+            .iter()
+            .map(|&cp| char::from_u32(cp as u32).unwrap())
+            .collect();
         // SAFETY: all source cells remain in this live heap; no GC/reentry.
-        assert_eq!(unsafe { term_to_string(list) },Ok(expected));
-        for cp in [-1,0xd800,0xdfff,0x110000,0x1_0000_0041,0x1_0010_ffff,
-                   0x100_0000_0041,crate::term::SMALL_INT_MAX] {
+        assert_eq!(unsafe { term_to_string(list) }, Ok(expected));
+        for cp in [
+            -1,
+            0xd800,
+            0xdfff,
+            0x110000,
+            0x1_0000_0041,
+            0x1_0010_ffff,
+            0x100_0000_0041,
+            crate::term::SMALL_INT_MAX,
+        ] {
             let list = heap.alloc_list_from_slice(&[ErlTerm::small_int(cp)]);
-            assert_eq!(unsafe { term_to_string(list) },Err(()),"accepted {cp:#x}");
-            assert_eq!(unsafe { bif_list_to_atom(&mut heap,&[list]) },Err(ErlTerm::atom(ATOM_BADARG)));
+            assert_eq!(unsafe { term_to_string(list) }, Err(()), "accepted {cp:#x}");
+            assert_eq!(
+                unsafe { bif_list_to_atom(&mut heap, &[list]) },
+                Err(ErlTerm::atom(ATOM_BADARG))
+            );
         }
     }
 
@@ -2320,10 +2481,7 @@ mod tests {
     fn term_to_string_basic() {
         let mut heap = ProcessHeap::new();
         // "Hi" = [72, 105]
-        let list = heap.alloc_list_from_slice(&[
-            ErlTerm::small_int(72),
-            ErlTerm::small_int(105),
-        ]);
+        let list = heap.alloc_list_from_slice(&[ErlTerm::small_int(72), ErlTerm::small_int(105)]);
         assert_eq!(unsafe { term_to_string(list) }, Ok("Hi".to_string()));
     }
 
@@ -2366,11 +2524,13 @@ mod tests {
     #[test]
     fn bif_hd_tl() {
         let mut heap = ProcessHeap::new();
-        let list = heap.alloc_list_from_slice(&[
-            ErlTerm::small_int(10),
-            ErlTerm::small_int(20),
-        ]);
-        assert_eq!(unsafe { bif_hd(&mut heap, &[list]) }.unwrap().as_small_int(), Some(10));
+        let list = heap.alloc_list_from_slice(&[ErlTerm::small_int(10), ErlTerm::small_int(20)]);
+        assert_eq!(
+            unsafe { bif_hd(&mut heap, &[list]) }
+                .unwrap()
+                .as_small_int(),
+            Some(10)
+        );
         let tail = unsafe { bif_tl(&mut heap, &[list]) }.unwrap();
         assert!(tail.is_cons());
     }
@@ -2402,10 +2562,7 @@ mod tests {
             bif_is_atom(&[ErlTerm::small_int(1)]).as_atom_id(),
             Some(ATOM_FALSE)
         );
-        assert_eq!(
-            bif_is_list(&[ErlTerm::nil()]).as_atom_id(),
-            Some(ATOM_TRUE)
-        );
+        assert_eq!(bif_is_list(&[ErlTerm::nil()]).as_atom_id(), Some(ATOM_TRUE));
         assert_eq!(
             bif_is_list(&[ErlTerm::small_int(1)]).as_atom_id(),
             Some(ATOM_FALSE)
@@ -2424,7 +2581,10 @@ mod tests {
     fn bif_is_tuple_check() {
         let mut heap = ProcessHeap::new();
         let tuple = heap.alloc_tuple(&[ErlTerm::small_int(1)]);
-        assert_eq!(unsafe { bif_is_tuple(&[tuple]) }.as_atom_id(), Some(ATOM_TRUE));
+        assert_eq!(
+            unsafe { bif_is_tuple(&[tuple]) }.as_atom_id(),
+            Some(ATOM_TRUE)
+        );
         assert_eq!(
             unsafe { bif_is_tuple(&[ErlTerm::nil()]) }.as_atom_id(),
             Some(ATOM_FALSE)
@@ -2467,7 +2627,9 @@ mod tests {
         let mut heap = ProcessHeap::new();
         let tuple = heap.alloc_tuple(&[ErlTerm::small_int(1), ErlTerm::small_int(2)]);
         assert_eq!(
-            unsafe { bif_tuple_size(&mut heap, &[tuple]) }.unwrap().as_small_int(),
+            unsafe { bif_tuple_size(&mut heap, &[tuple]) }
+                .unwrap()
+                .as_small_int(),
             Some(2)
         );
     }
@@ -2483,7 +2645,10 @@ mod tests {
         let mut heap = ProcessHeap::new();
         let bin = heap.alloc_binary(&[1, 2, 3]);
         // SAFETY: the test owns the live backing storage and uses current GC roots.
-        assert_eq!(unsafe { bif_is_binary(&[bin]) }.as_atom_id(), Some(ATOM_TRUE));
+        assert_eq!(
+            unsafe { bif_is_binary(&[bin]) }.as_atom_id(),
+            Some(ATOM_TRUE)
+        );
         assert_eq!(
             // SAFETY: the test owns the live backing storage and uses current GC roots.
             unsafe { bif_is_binary(&[ErlTerm::nil()]) }.as_atom_id(),
@@ -2502,14 +2667,18 @@ mod tests {
         let bin = heap.alloc_binary(&[1, 2, 3, 4, 5]);
         assert_eq!(
             // SAFETY: the test owns the live backing storage and uses current GC roots.
-            unsafe { bif_byte_size(&mut heap, &[bin]) }.unwrap().as_small_int(),
+            unsafe { bif_byte_size(&mut heap, &[bin]) }
+                .unwrap()
+                .as_small_int(),
             Some(5)
         );
         // Empty binary
         let empty = heap.alloc_binary(&[]);
         assert_eq!(
             // SAFETY: the test owns the live backing storage and uses current GC roots.
-            unsafe { bif_byte_size(&mut heap, &[empty]) }.unwrap().as_small_int(),
+            unsafe { bif_byte_size(&mut heap, &[empty]) }
+                .unwrap()
+                .as_small_int(),
             Some(0)
         );
         // Not a binary
@@ -2569,7 +2738,10 @@ mod tests {
     #[test]
     fn bif_is_map_check() {
         let mut heap = ProcessHeap::new();
-        let map = heap.alloc_map(MapPairs::from_flat(&[ErlTerm::small_int(1), ErlTerm::small_int(2)]).expect("complete key/value pairs"));
+        let map = heap.alloc_map(
+            MapPairs::from_flat(&[ErlTerm::small_int(1), ErlTerm::small_int(2)])
+                .expect("complete key/value pairs"),
+        );
         // SAFETY: the test owns the live backing storage and uses current GC roots.
         assert_eq!(unsafe { bif_is_map(&[map]) }.as_atom_id(), Some(ATOM_TRUE));
         assert_eq!(
@@ -2587,14 +2759,19 @@ mod tests {
     #[test]
     fn bif_map_size_check() {
         let mut heap = ProcessHeap::new();
-        let map = heap.alloc_map(MapPairs::from_flat(&[
-            ErlTerm::small_int(1),
-            ErlTerm::small_int(10),
-            ErlTerm::small_int(2),
-            ErlTerm::small_int(20),
-        ]).expect("complete key/value pairs"));
+        let map = heap.alloc_map(
+            MapPairs::from_flat(&[
+                ErlTerm::small_int(1),
+                ErlTerm::small_int(10),
+                ErlTerm::small_int(2),
+                ErlTerm::small_int(20),
+            ])
+            .expect("complete key/value pairs"),
+        );
         assert_eq!(
-            unsafe { bif_map_size(&mut heap, &[map]) }.unwrap().as_small_int(),
+            unsafe { bif_map_size(&mut heap, &[map]) }
+                .unwrap()
+                .as_small_int(),
             Some(2)
         );
 
@@ -2614,10 +2791,10 @@ mod tests {
     #[test]
     fn format_term_map() {
         let mut heap = ProcessHeap::new();
-        let map = heap.alloc_map(MapPairs::from_flat(&[
-            ErlTerm::small_int(1),
-            ErlTerm::small_int(10),
-        ]).expect("complete key/value pairs"));
+        let map = heap.alloc_map(
+            MapPairs::from_flat(&[ErlTerm::small_int(1), ErlTerm::small_int(10)])
+                .expect("complete key/value pairs"),
+        );
         assert_eq!(unsafe { format_term(map) }, "#{1 => 10}");
 
         let empty_map = heap.alloc_map(MapPairs::new(&[]));
@@ -2885,7 +3062,14 @@ mod tests {
         let three_float = heap.alloc_float(3.0);
         let pick = |heap: &mut ProcessHeap, max: bool, a: ErlTerm, b: ErlTerm| {
             let args = [a, b];
-            unsafe { if max { bif_max(heap, &args) } else { bif_min(heap, &args) } }.unwrap()
+            unsafe {
+                if max {
+                    bif_max(heap, &args)
+                } else {
+                    bif_min(heap, &args)
+                }
+            }
+            .unwrap()
         };
         assert_eq!(pick(&mut heap, true, three, two_and_half), three);
         assert_eq!(pick(&mut heap, true, two_and_half, three), three);
@@ -2919,10 +3103,7 @@ mod tests {
     fn bif_list_to_atom_ok() {
         let mut heap = ProcessHeap::new();
         // "hi" = [104, 105]
-        let list = heap.alloc_list_from_slice(&[
-            ErlTerm::small_int(104),
-            ErlTerm::small_int(105),
-        ]);
+        let list = heap.alloc_list_from_slice(&[ErlTerm::small_int(104), ErlTerm::small_int(105)]);
         let result = unsafe { bif_list_to_atom(&mut heap, &[list]) }.unwrap();
         assert!(result.is_atom());
         let table = global_atom_table();
@@ -2973,10 +3154,7 @@ mod tests {
     fn bif_list_to_integer_negative() {
         let mut heap = ProcessHeap::new();
         // "-5" = [45, 53]
-        let list = heap.alloc_list_from_slice(&[
-            ErlTerm::small_int(45),
-            ErlTerm::small_int(53),
-        ]);
+        let list = heap.alloc_list_from_slice(&[ErlTerm::small_int(45), ErlTerm::small_int(53)]);
         let result = unsafe { bif_list_to_integer(&mut heap, &[list]) }.unwrap();
         assert_eq!(result.as_small_int(), Some(-5));
     }
@@ -3015,10 +3193,7 @@ mod tests {
     #[test]
     fn bif_tuple_to_list_ok() {
         let mut heap = ProcessHeap::new();
-        let tuple = heap.alloc_tuple(&[
-            ErlTerm::small_int(10),
-            ErlTerm::small_int(20),
-        ]);
+        let tuple = heap.alloc_tuple(&[ErlTerm::small_int(10), ErlTerm::small_int(20)]);
         let result = unsafe { bif_tuple_to_list(&mut heap, &[tuple]) }.unwrap();
         assert_eq!(unsafe { format_term(result) }, "[10,20]");
     }
@@ -3037,10 +3212,12 @@ mod tests {
             ErlTerm::small_int(2),
             ErlTerm::small_int(3),
         ]);
-        let result = unsafe { bif_setelement(
-            &mut heap,
-            &[ErlTerm::small_int(2), tuple, ErlTerm::small_int(99)],
-        ) }
+        let result = unsafe {
+            bif_setelement(
+                &mut heap,
+                &[ErlTerm::small_int(2), tuple, ErlTerm::small_int(99)],
+            )
+        }
         .unwrap();
         assert_eq!(unsafe { format_term(result) }, "{1,99,3}");
     }
@@ -3050,16 +3227,20 @@ mod tests {
         let mut heap = ProcessHeap::new();
         let tuple = heap.alloc_tuple(&[ErlTerm::small_int(1)]);
         // Index 0 is invalid (1-indexed)
-        assert!(unsafe { bif_setelement(
-            &mut heap,
-            &[ErlTerm::small_int(0), tuple, ErlTerm::small_int(99)]
-        ) }
+        assert!(unsafe {
+            bif_setelement(
+                &mut heap,
+                &[ErlTerm::small_int(0), tuple, ErlTerm::small_int(99)],
+            )
+        }
         .is_err());
         // Index 2 out of range for 1-element tuple
-        assert!(unsafe { bif_setelement(
-            &mut heap,
-            &[ErlTerm::small_int(2), tuple, ErlTerm::small_int(99)]
-        ) }
+        assert!(unsafe {
+            bif_setelement(
+                &mut heap,
+                &[ErlTerm::small_int(2), tuple, ErlTerm::small_int(99)],
+            )
+        }
         .is_err());
     }
 
@@ -3155,13 +3336,26 @@ mod tests {
     fn bif_ceil_float() {
         let mut heap = ProcessHeap::new();
         let f = heap.alloc_float(3.2);
-        assert_eq!(unsafe { bif_ceil(&mut heap, &[f]) }.unwrap().as_small_int(), Some(4));
+        assert_eq!(
+            unsafe { bif_ceil(&mut heap, &[f]) }.unwrap().as_small_int(),
+            Some(4)
+        );
 
         let f2 = heap.alloc_float(-2.9);
-        assert_eq!(unsafe { bif_ceil(&mut heap, &[f2]) }.unwrap().as_small_int(), Some(-2));
+        assert_eq!(
+            unsafe { bif_ceil(&mut heap, &[f2]) }
+                .unwrap()
+                .as_small_int(),
+            Some(-2)
+        );
 
         let f3 = heap.alloc_float(5.0);
-        assert_eq!(unsafe { bif_ceil(&mut heap, &[f3]) }.unwrap().as_small_int(), Some(5));
+        assert_eq!(
+            unsafe { bif_ceil(&mut heap, &[f3]) }
+                .unwrap()
+                .as_small_int(),
+            Some(5)
+        );
     }
 
     #[test]
@@ -3194,13 +3388,28 @@ mod tests {
     fn bif_floor_float() {
         let mut heap = ProcessHeap::new();
         let f = heap.alloc_float(3.7);
-        assert_eq!(unsafe { bif_floor(&mut heap, &[f]) }.unwrap().as_small_int(), Some(3));
+        assert_eq!(
+            unsafe { bif_floor(&mut heap, &[f]) }
+                .unwrap()
+                .as_small_int(),
+            Some(3)
+        );
 
         let f2 = heap.alloc_float(-2.1);
-        assert_eq!(unsafe { bif_floor(&mut heap, &[f2]) }.unwrap().as_small_int(), Some(-3));
+        assert_eq!(
+            unsafe { bif_floor(&mut heap, &[f2]) }
+                .unwrap()
+                .as_small_int(),
+            Some(-3)
+        );
 
         let f3 = heap.alloc_float(5.0);
-        assert_eq!(unsafe { bif_floor(&mut heap, &[f3]) }.unwrap().as_small_int(), Some(5));
+        assert_eq!(
+            unsafe { bif_floor(&mut heap, &[f3]) }
+                .unwrap()
+                .as_small_int(),
+            Some(5)
+        );
     }
 
     #[test]
@@ -3217,7 +3426,12 @@ mod tests {
         let mut heap = ProcessHeap::new();
         let tuple = heap.alloc_tuple(&[ErlTerm::small_int(1), ErlTerm::small_int(2)]);
         // SAFETY: the test owns the live backing storage and uses current GC roots.
-        assert_eq!(unsafe { bif_size(&mut heap, &[tuple]) }.unwrap().as_small_int(), Some(2));
+        assert_eq!(
+            unsafe { bif_size(&mut heap, &[tuple]) }
+                .unwrap()
+                .as_small_int(),
+            Some(2)
+        );
     }
 
     #[test]
@@ -3225,7 +3439,12 @@ mod tests {
         let mut heap = ProcessHeap::new();
         let bin = heap.alloc_binary(&[1, 2, 3, 4, 5]);
         // SAFETY: the test owns the live backing storage and uses current GC roots.
-        assert_eq!(unsafe { bif_size(&mut heap, &[bin]) }.unwrap().as_small_int(), Some(5));
+        assert_eq!(
+            unsafe { bif_size(&mut heap, &[bin]) }
+                .unwrap()
+                .as_small_int(),
+            Some(5)
+        );
     }
 
     #[test]
@@ -3254,7 +3473,10 @@ mod tests {
     fn bif_phash2_range_check() {
         let mut heap = ProcessHeap::new();
         let term = ErlTerm::small_int(42);
-        let h = unsafe { bif_phash2(&mut heap, &[term]) }.unwrap().as_small_int().unwrap();
+        let h = unsafe { bif_phash2(&mut heap, &[term]) }
+            .unwrap()
+            .as_small_int()
+            .unwrap();
         // Must be in 0..(2^27 - 1)
         assert!((0..(1 << 27)).contains(&h));
     }
@@ -3263,7 +3485,10 @@ mod tests {
     fn bif_phash2_atom() {
         let mut heap = ProcessHeap::new();
         let a = ErlTerm::atom(0);
-        let h = unsafe { bif_phash2(&mut heap, &[a]) }.unwrap().as_small_int().unwrap();
+        let h = unsafe { bif_phash2(&mut heap, &[a]) }
+            .unwrap()
+            .as_small_int()
+            .unwrap();
         assert!((0..(1 << 27)).contains(&h));
     }
 
@@ -3272,7 +3497,10 @@ mod tests {
         let mut heap = ProcessHeap::new();
         let term = ErlTerm::small_int(100);
         let range = ErlTerm::small_int(10);
-        let h = unsafe { bif_phash2_range(&mut heap, &[term, range]) }.unwrap().as_small_int().unwrap();
+        let h = unsafe { bif_phash2_range(&mut heap, &[term, range]) }
+            .unwrap()
+            .as_small_int()
+            .unwrap();
         assert!((0..10).contains(&h));
     }
 
@@ -3292,11 +3520,17 @@ mod tests {
     fn bif_phash2_compound() {
         let mut heap = ProcessHeap::new();
         let tuple = heap.alloc_tuple(&[ErlTerm::small_int(1), ErlTerm::small_int(2)]);
-        let h = unsafe { bif_phash2(&mut heap, &[tuple]) }.unwrap().as_small_int().unwrap();
+        let h = unsafe { bif_phash2(&mut heap, &[tuple]) }
+            .unwrap()
+            .as_small_int()
+            .unwrap();
         assert!((0..(1 << 27)).contains(&h));
 
         let list = heap.alloc_list_from_slice(&[ErlTerm::small_int(1), ErlTerm::small_int(2)]);
-        let h2 = unsafe { bif_phash2(&mut heap, &[list]) }.unwrap().as_small_int().unwrap();
+        let h2 = unsafe { bif_phash2(&mut heap, &[list]) }
+            .unwrap()
+            .as_small_int()
+            .unwrap();
         assert!((0..(1 << 27)).contains(&h2));
     }
 
@@ -3316,9 +3550,18 @@ mod tests {
         let arc = Arc::new(BinaryData::new(backing));
         let refc_bin = heap.alloc_refc_binary_from_arc(arc, 0, 10);
 
-        let h1 = unsafe { bif_phash2(&mut heap, &[heap_bin]) }.unwrap().as_small_int().unwrap();
-        let h2 = unsafe { bif_phash2(&mut heap, &[refc_bin]) }.unwrap().as_small_int().unwrap();
-        assert_eq!(h1, h2, "same-content heap and refc binaries must hash identically");
+        let h1 = unsafe { bif_phash2(&mut heap, &[heap_bin]) }
+            .unwrap()
+            .as_small_int()
+            .unwrap();
+        let h2 = unsafe { bif_phash2(&mut heap, &[refc_bin]) }
+            .unwrap()
+            .as_small_int()
+            .unwrap();
+        assert_eq!(
+            h1, h2,
+            "same-content heap and refc binaries must hash identically"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -3491,7 +3734,10 @@ mod tests {
         let bin = unsafe { bif_term_to_binary(&mut heap, &[term]) }.unwrap();
         let decoded = unsafe { bif_binary_to_term(&mut heap, &[bin]) }.unwrap();
         assert!(decoded.is_pid());
-        assert_eq!(decoded.as_pid_id(), Some(crate::process::ProcessId::new(42)));
+        assert_eq!(
+            decoded.as_pid_id(),
+            Some(crate::process::ProcessId::new(42))
+        );
     }
 
     #[test]
@@ -3796,7 +4042,7 @@ mod tests {
         unsafe {
             let bytes = bin.binary_bytes_any().unwrap();
             assert_eq!(bytes[1], 119); // SMALL_ATOM_UTF8_EXT
-            assert_eq!(bytes[2], 0);   // length 0
+            assert_eq!(bytes[2], 0); // length 0
         }
         let decoded = unsafe { bif_binary_to_term(&mut heap, &[bin]) }.unwrap();
         assert_eq!(decoded.as_atom_id(), Some(id));
@@ -3821,10 +4067,7 @@ mod tests {
     fn etf_list_with_non_byte_uses_list_ext() {
         let mut heap = ProcessHeap::new();
         // A list containing 256 (not a byte) must use LIST_EXT, not STRING_EXT
-        let term = heap.alloc_list_from_slice(&[
-            ErlTerm::small_int(256),
-            ErlTerm::small_int(1),
-        ]);
+        let term = heap.alloc_list_from_slice(&[ErlTerm::small_int(256), ErlTerm::small_int(1)]);
         let bin = unsafe { bif_term_to_binary(&mut heap, &[term]) }.unwrap();
         unsafe {
             let bytes = bin.binary_bytes_any().unwrap();
@@ -3915,8 +4158,12 @@ mod tests {
             assert!(cursor.is_cons(), "expected cons at position {}", i);
             unsafe {
                 let cell = &*cursor.as_cons_ptr().unwrap();
-                assert_eq!(cell.head.as_small_int(), Some(i * 3),
-                    "mismatch at position {}", i);
+                assert_eq!(
+                    cell.head.as_small_int(),
+                    Some(i * 3),
+                    "mismatch at position {}",
+                    i
+                );
                 cursor = cell.tail;
             }
         }
@@ -3932,9 +4179,12 @@ mod tests {
         let mut heap = ProcessHeap::new();
         let table = crate::atom_table::global_atom_table();
         let pairs = [
-            ErlTerm::atom(table.intern("a")), ErlTerm::small_int(1),
-            ErlTerm::atom(table.intern("b")), ErlTerm::small_int(2),
-            ErlTerm::atom(table.intern("c")), ErlTerm::small_int(3),
+            ErlTerm::atom(table.intern("a")),
+            ErlTerm::small_int(1),
+            ErlTerm::atom(table.intern("b")),
+            ErlTerm::small_int(2),
+            ErlTerm::atom(table.intern("c")),
+            ErlTerm::small_int(3),
         ];
         let term = heap.alloc_map(MapPairs::from_flat(&pairs).expect("complete key/value pairs"));
         let bin = unsafe { bif_term_to_binary(&mut heap, &[term]) }.unwrap();
@@ -3945,7 +4195,7 @@ mod tests {
             let ptr = decoded.as_boxed_ptr().unwrap();
             let hdr = BoxedHeader(*ptr);
             assert_eq!(hdr.arity(), 3); // 3 pairs
-            // Verify each pair
+                                        // Verify each pair
             for i in 0..3 {
                 let k = ErlTerm(*ptr.add(1 + i * 2));
                 let v = ErlTerm(*ptr.add(2 + i * 2));
@@ -3961,10 +4211,7 @@ mod tests {
         let table = crate::atom_table::global_atom_table();
         // Map with a nested tuple as value: #{key => {1, 2}}
         let inner_tuple = heap.alloc_tuple(&[ErlTerm::small_int(1), ErlTerm::small_int(2)]);
-        let pairs = [
-            ErlTerm::atom(table.intern("key")),
-            inner_tuple,
-        ];
+        let pairs = [ErlTerm::atom(table.intern("key")), inner_tuple];
         let term = heap.alloc_map(MapPairs::from_flat(&pairs).expect("complete key/value pairs"));
         let bin = unsafe { bif_term_to_binary(&mut heap, &[term]) }.unwrap();
         let decoded = unsafe { bif_binary_to_term(&mut heap, &[bin]) }.unwrap();
@@ -4037,7 +4284,10 @@ mod tests {
     fn etf_term_to_binary_wrong_arity() {
         let mut heap = ProcessHeap::new();
         assert!(unsafe { bif_term_to_binary(&mut heap, &[]) }.is_err());
-        assert!(unsafe { bif_term_to_binary(&mut heap, &[ErlTerm::small_int(1), ErlTerm::small_int(2)]) }.is_err());
+        assert!(unsafe {
+            bif_term_to_binary(&mut heap, &[ErlTerm::small_int(1), ErlTerm::small_int(2)])
+        }
+        .is_err());
     }
 
     #[test]
@@ -4109,7 +4359,10 @@ mod tests {
             let before = allocated.get();
             assert!(etf_decode(&mut heap, input, 0).is_err());
             let bytes = allocated.get() - before;
-            assert_eq!(bytes, 0, "reserved memory for impossible ETF container {input:?}");
+            assert_eq!(
+                bytes, 0,
+                "reserved memory for impossible ETF container {input:?}"
+            );
         }
     }
 
@@ -4124,7 +4377,10 @@ mod tests {
             &[108, 0, 0, 0, 1, 106][..],
             &[116, 0, 0, 0, 1, 106][..],
         ] {
-            assert!(etf_decode(&mut heap, input, 0).is_err(), "accepted {input:?}");
+            assert!(
+                etf_decode(&mut heap, input, 0).is_err(),
+                "accepted {input:?}"
+            );
         }
     }
 
@@ -4132,9 +4388,12 @@ mod tests {
     fn etf_container_bounds_allow_one_byte_terms_and_empty_containers() {
         let mut heap = ProcessHeap::new();
         for input in [
-            &[104, 0][..], &[105, 0, 0, 0, 0][..],
-            &[108, 0, 0, 0, 0, 106][..], &[116, 0, 0, 0, 0][..],
-            &[104, 1, 106][..], &[105, 0, 0, 0, 1, 106][..],
+            &[104, 0][..],
+            &[105, 0, 0, 0, 0][..],
+            &[108, 0, 0, 0, 0, 106][..],
+            &[116, 0, 0, 0, 0][..],
+            &[104, 1, 106][..],
+            &[105, 0, 0, 0, 1, 106][..],
             &[108, 0, 0, 0, 1, 106, 106][..],
             &[116, 0, 0, 0, 1, 106, 106][..],
         ] {
@@ -4233,16 +4492,11 @@ mod tests {
             ErlTerm::small_int(3),
         ]);
         let binary = heap.alloc_binary(b"data");
-        let map = heap.alloc_map(MapPairs::from_flat(&[
-            ErlTerm::atom(table.intern("a")),
-            ErlTerm::atom(ATOM_TRUE),
-        ]).expect("complete key/value pairs"));
-        let term = heap.alloc_tuple(&[
-            ErlTerm::atom(table.intern("hello")),
-            list,
-            binary,
-            map,
-        ]);
+        let map = heap.alloc_map(
+            MapPairs::from_flat(&[ErlTerm::atom(table.intern("a")), ErlTerm::atom(ATOM_TRUE)])
+                .expect("complete key/value pairs"),
+        );
+        let term = heap.alloc_tuple(&[ErlTerm::atom(table.intern("hello")), list, binary, map]);
 
         let bin1 = unsafe { bif_term_to_binary(&mut heap, &[term]) }.unwrap();
         let decoded = unsafe { bif_binary_to_term(&mut heap, &[bin1]) }.unwrap();
@@ -4303,7 +4557,10 @@ mod tests {
         let term = ErlTerm::pid(ProcessId::new(1));
         let bin = unsafe { bif_term_to_binary(&mut heap, &[term]) }.unwrap();
         // SAFETY: the binary remains owned by this heap while its bytes are copied.
-        let mut bytes = unsafe { bin.borrow(&heap) }.binary_bytes().unwrap().to_vec();
+        let mut bytes = unsafe { bin.borrow(&heap) }
+            .binary_bytes()
+            .unwrap()
+            .to_vec();
         let serial = bytes.len() - 8;
         bytes[serial] = 0x10; // PID bit 60 would occupy the external marker.
         let malformed = heap.alloc_binary(&bytes);
@@ -4327,7 +4584,10 @@ mod tests {
         let bin = unsafe { bif_term_to_binary(&mut heap, &[term]) }.unwrap();
         let decoded = unsafe { bif_binary_to_term(&mut heap, &[bin]) }.unwrap();
         assert!(decoded.is_pid());
-        assert_eq!(decoded.as_pid_id(), Some(crate::process::ProcessId::new(0xFFFF)));
+        assert_eq!(
+            decoded.as_pid_id(),
+            Some(crate::process::ProcessId::new(0xFFFF))
+        );
     }
 
     // -----------------------------------------------------------------------

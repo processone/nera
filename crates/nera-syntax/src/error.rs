@@ -1,9 +1,9 @@
 use codespan_reporting::diagnostic::{self as cs_diag, Label};
 use codespan_reporting::term;
-use codespan_reporting::term::termcolor::{ColorChoice, StandardStream, NoColor};
+use codespan_reporting::term::termcolor::{ColorChoice, NoColor, StandardStream};
 
+use crate::source_map::{MultiSourceMap, SourceMap};
 use crate::span::Span;
-use crate::source_map::{SourceMap, MultiSourceMap};
 use thiserror::Error;
 
 /// Errors that can occur during parsing.
@@ -77,12 +77,8 @@ impl ParseError {
             ParseError::InvalidFloat { span } => Some(*span),
             ParseError::IllegalCharacter { span } => Some(*span),
             ParseError::InvalidBinaryUnit { span, .. } => Some(*span),
-            ParseError::LexerError { position } => {
-                Some(Span::new(*position, *position + 1))
-            }
-            ParseError::UnexpectedEof { position } => {
-                Some(Span::new(*position, *position))
-            }
+            ParseError::LexerError { position } => Some(Span::new(*position, *position + 1)),
+            ParseError::UnexpectedEof { position } => Some(Span::new(*position, *position)),
             ParseError::UndefinedMacro { span, .. } => Some(*span),
             ParseError::UnclosedConditional { span } => Some(*span),
             ParseError::UnexpectedDirective { span, .. } => Some(*span),
@@ -157,8 +153,7 @@ impl std::fmt::Display for Severity {
 ///
 /// Combines an error message with file location and source snippet.
 /// This is the primary type used for user-facing error output.
-#[derive(Debug)]
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Diagnostic {
     pub severity: Severity,
     pub message: String,
@@ -297,11 +292,8 @@ impl Diagnostic {
             let file_id = source_map.file_id_for_offset(span.start);
             let seg_start = source_map.segment_start(file_id);
             let label_text = self.label.as_deref().unwrap_or("");
-            let label = Label::primary(
-                file_id,
-                (span.start - seg_start)..(span.end - seg_start),
-            )
-            .with_message(label_text);
+            let label = Label::primary(file_id, (span.start - seg_start)..(span.end - seg_start))
+                .with_message(label_text);
             diag = diag.with_labels(vec![label]);
         }
 
@@ -456,7 +448,10 @@ mod tests {
         let diag = Diagnostic::error_at("unexpected token", Span::new(4, 5))
             .with_hint("missing comma between arguments?");
         let rendered = diag.render(&sm);
-        assert!(rendered.contains("hint: missing comma between arguments?"),
-            "rendered output should contain hint note, got:\n{}", rendered);
+        assert!(
+            rendered.contains("hint: missing comma between arguments?"),
+            "rendered output should contain hint note, got:\n{}",
+            rendered
+        );
     }
 }

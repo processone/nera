@@ -8,7 +8,9 @@
 //! between the read and its publication, so a demotion never leaves a message
 //! behind that it did not see, and an ownership transfer is ordered with them.
 
-use super::tcp::{append_line, line_capacity, message_too_large, ActiveMessage, LineLimit, LineState};
+use super::tcp::{
+    append_line, line_capacity, message_too_large, ActiveMessage, LineLimit, LineState,
+};
 #[cfg(any(mio_supported, test))]
 use super::ActiveMode;
 use super::{drain_recv_buffer, requeue_line_buffer, settle_delivery, PacketMode, SocketOpts};
@@ -88,9 +90,17 @@ pub(crate) fn read_step(
         let line = opts.packet == PacketMode::Line;
         let reset_is_close = !policy.inline || !line;
         let bounded = line && !policy.lines.is_unbounded();
-        let amount = if bounded { line_capacity(opts.line_buffer.len(), chunk.len()) } else { chunk.len() };
+        let amount = if bounded {
+            line_capacity(opts.line_buffer.len(), chunk.len())
+        } else {
+            chunk.len()
+        };
         let buffered = drain_recv_buffer(opts, &mut chunk[..amount], opts.packet);
-        let read = if buffered > 0 { Ok(Some(buffered)) } else { source(&mut chunk[..amount]) };
+        let read = if buffered > 0 {
+            Ok(Some(buffered))
+        } else {
+            source(&mut chunk[..amount])
+        };
         match read {
             Ok(None) => break,
             Ok(Some(0)) => {
@@ -180,11 +190,20 @@ mod tests {
     }
 
     fn style() -> ReadPolicy {
-        ReadPolicy { lines: LineLimit::Reject, inline: false, stop_on_partial: false }
+        ReadPolicy {
+            lines: LineLimit::Reject,
+            inline: false,
+            stop_on_partial: false,
+        }
     }
 
     fn counted(count: u16, packet: PacketMode) -> SocketOpts {
-        SocketOpts { active: ActiveMode::Counted, active_count: count, packet, ..SocketOpts::default() }
+        SocketOpts {
+            active: ActiveMode::Counted,
+            active_count: count,
+            packet,
+            ..SocketOpts::default()
+        }
     }
 
     /// Run the step over `chunks`, as a nonblocking source would hand them out.
@@ -204,7 +223,9 @@ mod tests {
             },
             |route, message| {
                 let seen_message = match message {
-                    ActiveMessage::Data(bytes) => Seen::Data(String::from_utf8(bytes.to_vec()).unwrap()),
+                    ActiveMessage::Data(bytes) => {
+                        Seen::Data(String::from_utf8(bytes.to_vec()).unwrap())
+                    }
                     ActiveMessage::Closed => Seen::Closed,
                     ActiveMessage::Passive => Seen::Passive,
                     ActiveMessage::Error(..) => unreachable!("no read error in this run"),
@@ -227,7 +248,10 @@ mod tests {
         assert!(!outcome.active);
         assert_eq!(opts.active, ActiveMode::Passive);
         // The third line stays for the passive receive that follows.
-        assert_eq!(opts.recv_buffer.lock().iter().copied().collect::<Vec<_>>(), b"c\n");
+        assert_eq!(
+            opts.recv_buffer.lock().iter().copied().collect::<Vec<_>>(),
+            b"c\n"
+        );
     }
 
     #[test]
@@ -238,10 +262,14 @@ mod tests {
         assert!(outcome.active);
         assert_eq!(opts.line_buffer, b"ab");
         // {active, -3} from this count: the partial line leads the next read.
-        let state = resolve_active(opts.active, opts.active_count, &[ActiveRequest::Count(-3)]).unwrap();
+        let state =
+            resolve_active(opts.active, opts.active_count, &[ActiveRequest::Count(-3)]).unwrap();
         update_options(&mut opts, None, Some(state), false);
         assert!(opts.line_buffer.is_empty());
-        assert_eq!(opts.recv_buffer.lock().iter().copied().collect::<Vec<_>>(), b"ab");
+        assert_eq!(
+            opts.recv_buffer.lock().iter().copied().collect::<Vec<_>>(),
+            b"ab"
+        );
     }
 
     #[test]
@@ -267,18 +295,34 @@ mod tests {
     /// answers a send with `{error, closed}`.
     #[test]
     fn the_end_the_owner_is_told_of_closes_the_socket_only_under_exit_on_close() {
-        let ends: [fn() -> Read; 2] = [|| Ok(Some(0)), || Err(io::ErrorKind::ConnectionReset.into())];
+        let ends: [fn() -> Read; 2] = [
+            || Ok(Some(0)),
+            || Err(io::ErrorKind::ConnectionReset.into()),
+        ];
         for end in ends {
             for exit_on_close in [true, false] {
-                let mut opts = SocketOpts { active: ActiveMode::Active, exit_on_close, ..SocketOpts::default() };
+                let mut opts = SocketOpts {
+                    active: ActiveMode::Active,
+                    exit_on_close,
+                    ..SocketOpts::default()
+                };
                 let mut told = 0;
-                let outcome = read_step(&mut opts, u32::MAX, style(), |_| end(), |_, message| {
-                    assert!(matches!(message, ActiveMessage::Closed));
-                    told += 1;
-                });
+                let outcome = read_step(
+                    &mut opts,
+                    u32::MAX,
+                    style(),
+                    |_| end(),
+                    |_, message| {
+                        assert!(matches!(message, ActiveMessage::Closed));
+                        told += 1;
+                    },
+                );
                 assert_eq!(told, 1, "the owner is told tcp_closed once");
                 assert!(outcome.ended && !outcome.active);
-                assert_eq!((outcome.close, opts.closing), (exit_on_close, exit_on_close));
+                assert_eq!(
+                    (outcome.close, opts.closing),
+                    (exit_on_close, exit_on_close)
+                );
             }
         }
     }
@@ -355,7 +399,16 @@ mod tests {
     fn a_passive_socket_never_calls_its_source() {
         let mut opts = SocketOpts::default();
         let mut calls = 0;
-        let outcome = read_step(&mut opts, u32::MAX, style(), |_| { calls += 1; Ok(Some(1)) }, |_, _| panic!("passive publishes nothing"));
+        let outcome = read_step(
+            &mut opts,
+            u32::MAX,
+            style(),
+            |_| {
+                calls += 1;
+                Ok(Some(1))
+            },
+            |_, _| panic!("passive publishes nothing"),
+        );
         assert_eq!(calls, 0);
         assert!(!outcome.active && !outcome.more);
     }
@@ -364,13 +417,20 @@ mod tests {
     #[test]
     fn an_endless_unterminated_line_stops_at_the_read_bound_and_charges_nothing() {
         let mut opts = counted(2, PacketMode::Line);
-        let policy = ReadPolicy { lines: LineLimit::Unbounded, ..style() };
+        let policy = ReadPolicy {
+            lines: LineLimit::Unbounded,
+            ..style()
+        };
         let mut calls = 0;
         let outcome = read_step(
             &mut opts,
             u32::MAX,
             policy,
-            |buf| { calls += 1; buf[..4].copy_from_slice(b"abcd"); Ok(Some(4)) },
+            |buf| {
+                calls += 1;
+                buf[..4].copy_from_slice(b"abcd");
+                Ok(Some(4))
+            },
             |_, _| panic!("an unterminated line is not a message"),
         );
         assert_eq!(calls, MAX_READS);
@@ -384,23 +444,43 @@ mod tests {
             &mut opts,
             u32::MAX,
             policy,
-            |buf| match pending.take() { Some(c) => { buf[..c.len()].copy_from_slice(c); Ok(Some(c.len())) } None => Ok(None) },
-            |_, m| if let ActiveMessage::Data(b) = m { seen.push(b.len()) },
+            |buf| match pending.take() {
+                Some(c) => {
+                    buf[..c.len()].copy_from_slice(c);
+                    Ok(Some(c.len()))
+                }
+                None => Ok(None),
+            },
+            |_, m| {
+                if let ActiveMessage::Data(b) = m {
+                    seen.push(b.len())
+                }
+            },
         );
         assert_eq!(seen, [4 * MAX_READS as usize + 1]);
     }
 
     #[test]
     fn an_inline_legacy_read_stops_at_the_first_partial_line_and_keeps_it() {
-        let mut opts = SocketOpts { active: ActiveMode::Active, packet: PacketMode::Line, ..SocketOpts::default() };
+        let mut opts = SocketOpts {
+            active: ActiveMode::Active,
+            packet: PacketMode::Line,
+            ..SocketOpts::default()
+        };
         let mut chunks = VecDeque::from([b"ab".as_slice(), b"c\n".as_slice()]);
-        let policy = ReadPolicy { stop_on_partial: true, ..style() };
+        let policy = ReadPolicy {
+            stop_on_partial: true,
+            ..style()
+        };
         let outcome = read_step(
             &mut opts,
             1,
             policy,
             |buf| match chunks.pop_front() {
-                Some(c) => { buf[..c.len()].copy_from_slice(c); Ok(Some(c.len())) }
+                Some(c) => {
+                    buf[..c.len()].copy_from_slice(c);
+                    Ok(Some(c.len()))
+                }
                 None => Ok(None),
             },
             |_, _| panic!("a partial line is not a message"),

@@ -77,8 +77,9 @@ pub enum ArithmeticOp {
 impl ArithmeticOp {
     pub fn operands(self) -> Vec<VarId> {
         match self {
-            Self::Add(a, b) | Self::Subtract(a, b) | Self::Multiply(a, b)
-            | Self::Divide(a, b) => vec![a, b],
+            Self::Add(a, b) | Self::Subtract(a, b) | Self::Multiply(a, b) | Self::Divide(a, b) => {
+                vec![a, b]
+            }
             Self::Negate(a) | Self::BitNot(a) | Self::Not(a) => vec![a],
         }
     }
@@ -130,8 +131,10 @@ impl BasicBlock {
         let mut successors = self.terminator.successors();
         for inst in &self.instructions {
             if let Instruction::Arithmetic(ArithmeticSite {
-                failure: FailureDestination::Block(target), ..
-            }) = inst {
+                failure: FailureDestination::Block(target),
+                ..
+            }) = inst
+            {
                 if !successors.contains(target) {
                     successors.push(*target);
                 }
@@ -471,9 +474,16 @@ impl Terminator {
                 succs
             }
             Terminator::TailCall(_, _) => vec![],
-            Terminator::Receive { clauses, timeout, wait_block, .. } => {
-                let mut succs: Vec<BlockId> =
-                    clauses.iter().flat_map(|c| vec![c.match_block, c.body_block]).collect();
+            Terminator::Receive {
+                clauses,
+                timeout,
+                wait_block,
+                ..
+            } => {
+                let mut succs: Vec<BlockId> = clauses
+                    .iter()
+                    .flat_map(|c| vec![c.match_block, c.body_block])
+                    .collect();
                 if let Some((_, b)) = timeout {
                     succs.push(*b);
                 }
@@ -535,7 +545,10 @@ mod tests {
             ],
             default: BlockId(99),
         };
-        assert_eq!(t.successors(), vec![BlockId(10), BlockId(20), BlockId(30), BlockId(99)]);
+        assert_eq!(
+            t.successors(),
+            vec![BlockId(10), BlockId(20), BlockId(30), BlockId(99)]
+        );
     }
 
     #[test]
@@ -562,18 +575,19 @@ mod tests {
     #[test]
     fn successors_receive_with_timeout() {
         let t = Terminator::Receive {
-            clauses: vec![
-                ReceiveClause {
-                    match_block: BlockId(1),
-                    body_block: BlockId(2),
-                    binding: VarId(0),
-                },
-            ],
+            clauses: vec![ReceiveClause {
+                match_block: BlockId(1),
+                body_block: BlockId(2),
+                binding: VarId(0),
+            }],
             timeout: Some((VarId(1), BlockId(10))),
             wait_block: BlockId(99),
         };
         let succs = t.successors();
-        assert_eq!(succs, vec![BlockId(1), BlockId(2), BlockId(10), BlockId(99)]);
+        assert_eq!(
+            succs,
+            vec![BlockId(1), BlockId(2), BlockId(10), BlockId(99)]
+        );
     }
 
     #[test]
@@ -595,7 +609,10 @@ mod tests {
             wait_block: BlockId(50),
         };
         let succs = t.successors();
-        assert_eq!(succs, vec![BlockId(5), BlockId(6), BlockId(7), BlockId(8), BlockId(50)]);
+        assert_eq!(
+            succs,
+            vec![BlockId(5), BlockId(6), BlockId(7), BlockId(8), BlockId(50)]
+        );
     }
 
     // ---------------------------------------------------------------
@@ -655,16 +672,12 @@ mod tests {
             name: AtomId(1),
             arity: 2,
             mangled_name: "test_fn_2".to_string(),
-            blocks: vec![
-                BasicBlock {
-                    id: BlockId(0),
-                    params: vec![VarId(0), VarId(1)],
-                    instructions: vec![
-                        Instruction::Const(VarId(2), Literal::Integer(42)),
-                    ],
-                    terminator: Terminator::Return(VarId(2)),
-                },
-            ],
+            blocks: vec![BasicBlock {
+                id: BlockId(0),
+                params: vec![VarId(0), VarId(1)],
+                instructions: vec![Instruction::Const(VarId(2), Literal::Integer(42))],
+                terminator: Terminator::Return(VarId(2)),
+            }],
             protected_values: Vec::new(),
             entry_block: BlockId(0),
             params: vec![VarId(0), VarId(1)],
@@ -682,8 +695,14 @@ mod tests {
             name: AtomId(0),
             functions: vec![],
             exports: vec![
-                IrExport { name: AtomId(1), arity: 0 },
-                IrExport { name: AtomId(2), arity: 2 },
+                IrExport {
+                    name: AtomId(1),
+                    arity: 0,
+                },
+                IrExport {
+                    name: AtomId(2),
+                    arity: 2,
+                },
             ],
         };
         assert_eq!(m.exports.len(), 2);
@@ -740,9 +759,18 @@ mod tests {
 
     #[test]
     fn bin_flags_equality() {
-        let a = BinFlags { signedness: 0, endianness: 0 };
-        let b = BinFlags { signedness: 0, endianness: 0 };
-        let c = BinFlags { signedness: 1, endianness: 0 };
+        let a = BinFlags {
+            signedness: 0,
+            endianness: 0,
+        };
+        let b = BinFlags {
+            signedness: 0,
+            endianness: 0,
+        };
+        let c = BinFlags {
+            signedness: 1,
+            endianness: 0,
+        };
         assert_eq!(a, b);
         assert_ne!(a, c);
     }

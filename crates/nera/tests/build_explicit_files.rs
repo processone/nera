@@ -69,7 +69,11 @@ fn explicit_files_leave_the_current_folders_tests_out() {
             source.display(),
             cwd.display()
         );
-        assert!(cwd.join("greeting.o").is_file(), "greeting.o missing in {}", cwd.display());
+        assert!(
+            cwd.join("greeting.o").is_file(),
+            "greeting.o missing in {}",
+            cwd.display()
+        );
         assert!(
             !cwd.join("greeting_cookie_tests.o").exists(),
             "tests/ of {} was compiled into the build:\n{stderr}",

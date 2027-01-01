@@ -19,9 +19,9 @@ use std::sync::Arc;
 use crate::term::{
     bigint_total_words, BoxedHeader, ConsCell, ErlTerm, BOXED_BIGINT, BOXED_BINARY, BOXED_CLOSURE,
     BOXED_FLOAT, BOXED_MAP, BOXED_MATCH_CTX, BOXED_REFC_BINARY, BOXED_REFERENCE, BOXED_TUPLE,
-    MATCH_CTX_TOTAL_WORDS, REFC_BINARY_OFFSET_WORD_INDEX, REFC_BINARY_PTR_WORD_INDEX,
-    REFC_BINARY_TOTAL_WORDS, REFERENCE_TOTAL_WORDS, TAG_ATOM,
-    TAG_BOXED, TAG_CONS, TAG_MASK, TAG_NIL, TAG_PID, TAG_SMALL_INT, EXTERNAL_BIT,
+    EXTERNAL_BIT, MATCH_CTX_TOTAL_WORDS, REFC_BINARY_OFFSET_WORD_INDEX, REFC_BINARY_PTR_WORD_INDEX,
+    REFC_BINARY_TOTAL_WORDS, REFERENCE_TOTAL_WORDS, TAG_ATOM, TAG_BOXED, TAG_CONS, TAG_MASK,
+    TAG_NIL, TAG_PID, TAG_SMALL_INT,
 };
 
 /// Default young-gen GC threshold: 2 KiB.
@@ -322,12 +322,16 @@ pub(crate) struct FragmentHeap {
 impl FragmentHeap {
     #[inline(always)]
     pub(crate) fn new() -> Self {
-        Self { heap: ProcessHeap::new() }
+        Self {
+            heap: ProcessHeap::new(),
+        }
     }
 
     #[inline(always)]
     pub(crate) fn new_with_capacity(words: usize) -> Self {
-        Self { heap: ProcessHeap::new_with_capacity(words) }
+        Self {
+            heap: ProcessHeap::new_with_capacity(words),
+        }
     }
 
     #[inline(always)]
@@ -489,7 +493,8 @@ impl ProcessHeap {
         let limit = unsafe { ptr.add(words) };
         // Grow for next refill (double up to cap)
         if self.inline_chunk_words < INLINE_CHUNK_MAX_WORDS {
-            self.inline_chunk_words = std::cmp::min(self.inline_chunk_words * 2, INLINE_CHUNK_MAX_WORDS);
+            self.inline_chunk_words =
+                std::cmp::min(self.inline_chunk_words * 2, INLINE_CHUNK_MAX_WORDS);
         }
         (ptr, limit)
     }
@@ -527,7 +532,8 @@ impl ProcessHeap {
         let ptr = self.alloc_words(MATCH_CTX_TOTAL_WORDS);
         // SAFETY: repr(C) descriptor has u64 alignment and exactly four words.
         unsafe {
-            ptr.cast::<crate::match_context::MatchContext>().write(context);
+            ptr.cast::<crate::match_context::MatchContext>()
+                .write(context);
             ErlTerm::boxed_unchecked(ptr)
         }
     }
@@ -547,13 +553,16 @@ impl ProcessHeap {
     /// Validate the header and padded allocation size before touching the heap.
     #[inline(always)]
     fn binary_layout(byte_len: usize) -> (BoxedHeader, usize, usize) {
-        let max_header_bytes = ((u64::MAX >> crate::term::BOXED_TAG_BITS) / 8)
-            .min(usize::MAX as u64) as usize;
+        let max_header_bytes =
+            ((u64::MAX >> crate::term::BOXED_TAG_BITS) / 8).min(usize::MAX as u64) as usize;
         // Leave one aligned word for the header. This limit guarantees that
         // rounding, word addition and byte multiplication all fit usize and
         // Layout's isize bound, including on 32-bit targets.
         let max_layout_bytes = ((isize::MAX as usize) / 8 - 1) * 8;
-        assert!(byte_len <= max_header_bytes.min(max_layout_bytes), "binary size exceeds header or allocation capacity");
+        assert!(
+            byte_len <= max_header_bytes.min(max_layout_bytes),
+            "binary size exceeds header or allocation capacity"
+        );
         let header = BoxedHeader::new(crate::term::BoxedSubtype::HeapBinary, (byte_len as u64) * 8);
         let data_words = byte_len.div_ceil(8);
         let words = data_words + 1;
@@ -692,7 +701,8 @@ impl ProcessHeap {
                 if self.old_refc_ptrs.contains(&address) {
                     self.old_binary_bytes += owner.backing.len();
                 } else {
-                    self.young_binary_bytes = self.young_binary_bytes.saturating_add(owner.backing.len());
+                    self.young_binary_bytes =
+                        self.young_binary_bytes.saturating_add(owner.backing.len());
                 }
                 slot.insert(owner);
             }
@@ -711,7 +721,11 @@ impl ProcessHeap {
         bytes: usize,
     ) {
         if let Entry::Vacant(entry) = self.borrowed_heaps.entry(range.start) {
-            entry.insert(BorrowedHeap { end: range.end, bytes, _owner: owner });
+            entry.insert(BorrowedHeap {
+                end: range.end,
+                bytes,
+                _owner: owner,
+            });
             self.borrowed_heap_bytes = self.borrowed_heap_bytes.saturating_add(bytes);
         }
     }
@@ -776,7 +790,9 @@ impl ProcessHeap {
             self.retain_resource(id, owner);
         }
         if self.refc_binaries.is_empty() && self.old_refc_ptrs.is_empty() {
-            self.young_binary_bytes = self.young_binary_bytes.saturating_add(fragment.young_binary_bytes);
+            self.young_binary_bytes = self
+                .young_binary_bytes
+                .saturating_add(fragment.young_binary_bytes);
             self.refc_binaries = fragment.refc_binaries;
         } else {
             for owner in fragment.refc_binaries.into_values() {
@@ -850,7 +866,8 @@ impl ProcessHeap {
 
     fn has_borrowed_heap_pressure(&self) -> bool {
         self.borrowed_heap_bytes >= self.borrowed_heap_threshold
-            && (self.borrowed_heaps.len() != 1 || self.borrowed_heap_bytes > self.single_snapshot_headroom)
+            && (self.borrowed_heaps.len() != 1
+                || self.borrowed_heap_bytes > self.single_snapshot_headroom)
     }
 
     /// Owned old-generation backing bytes reached the threshold: initially
@@ -898,16 +915,19 @@ impl ProcessHeap {
     }
 
     fn pointer_roots(roots: &[ErlTerm]) -> Vec<u64> {
-        let mut pointers: Vec<_> = roots.iter()
+        let mut pointers: Vec<_> = roots
+            .iter()
             .filter(|term| term.is_cons() || term.is_boxed())
-            .map(|term| term.0).collect();
+            .map(|term| term.0)
+            .collect();
         pointers.sort_unstable();
         pointers.dedup();
         pointers
     }
 
     fn same_full_roots(&self, roots: &[ErlTerm]) -> bool {
-        self.last_full_roots.as_ref()
+        self.last_full_roots
+            .as_ref()
             .is_some_and(|previous| *previous == Self::pointer_roots(roots))
     }
 
@@ -975,7 +995,8 @@ impl ProcessHeap {
             YoungGen::new(0), // temporary placeholder
         );
 
-        let mut copier = GcCopier::new_minor_with_hint(&old_young, &mut self.old, self.young_bytes_allocated);
+        let mut copier =
+            GcCopier::new_minor_with_hint(&old_young, &mut self.old, self.young_bytes_allocated);
 
         // Copy roots — old-gen terms are returned as-is.
         for root in roots.iter_mut() {
@@ -1045,7 +1066,8 @@ impl ProcessHeap {
 
     /// Major GC: copy all live data (young + old) into a fresh Bump.
     fn collect_major(&mut self, roots: &mut [ErlTerm]) {
-        let mut copier = GcCopier::new_major_with_hint(self.young_bytes_allocated + self.old_bytes_allocated);
+        let mut copier =
+            GcCopier::new_major_with_hint(self.young_bytes_allocated + self.old_bytes_allocated);
         for root in roots.iter_mut() {
             *root = copier.copy_term(*root);
         }
@@ -1070,7 +1092,8 @@ impl ProcessHeap {
 
         // Adaptive thresholds.
         self.gc_threshold = std::cmp::max(bytes_copied.saturating_mul(2), DEFAULT_GC_THRESHOLD);
-        self.old_gc_threshold = std::cmp::max(bytes_copied.saturating_mul(2), DEFAULT_OLD_GC_THRESHOLD);
+        self.old_gc_threshold =
+            std::cmp::max(bytes_copied.saturating_mul(2), DEFAULT_OLD_GC_THRESHOLD);
         self.remember_full_roots(roots);
 
         // Reset inline chunk sizing.
@@ -1078,7 +1101,8 @@ impl ProcessHeap {
 
         // Sweep refc binaries, binary vheap, borrowed heaps.
         self.sweep_refc_binaries(&live_refc_ptrs);
-        self.resources.retain(|id, _| live_resource_ids.contains(id));
+        self.resources
+            .retain(|id, _| live_resource_ids.contains(id));
         if !self.borrowed_heaps.is_empty() {
             // A handle read zero-copy from an ETS snapshot has no process owner.
             for &id in &live_resource_ids {
@@ -1105,7 +1129,11 @@ impl ProcessHeap {
             }
         }
         self.old_refc_ptrs = live_refc_ptrs;
-        self.old_binary_bytes = self.refc_binaries.values().map(|owner| owner.backing.len()).sum();
+        self.old_binary_bytes = self
+            .refc_binaries
+            .values()
+            .map(|owner| owner.backing.len())
+            .sum();
         self.old_binary_threshold = std::cmp::max(
             self.old_binary_bytes.saturating_mul(2),
             DEFAULT_OLD_BINARY_THRESHOLD,
@@ -1125,8 +1153,8 @@ impl ProcessHeap {
         } else {
             0
         };
-        self.borrowed_heap_threshold = DEFAULT_BORROWED_HEAP_THRESHOLD
-            .max(self.borrowed_heap_bytes.saturating_mul(2));
+        self.borrowed_heap_threshold =
+            DEFAULT_BORROWED_HEAP_THRESHOLD.max(self.borrowed_heap_bytes.saturating_mul(2));
     }
 
     /// Sweep stale refc binaries: retain only those whose raw pointer was
@@ -1159,8 +1187,12 @@ impl ProcessHeap {
         }
         let mut live = HashSet::new();
         for &ptr in external_ptrs {
-            let Some((&start, _)) = self.borrowed_heaps.range(..=ptr).next_back()
-                .filter(|(_, heap)| ptr < heap.end) else {
+            let Some((&start, _)) = self
+                .borrowed_heaps
+                .range(..=ptr)
+                .next_back()
+                .filter(|(_, heap)| ptr < heap.end)
+            else {
                 // Without a matching range we cannot prove any owner is dead.
                 return;
             };
@@ -1446,7 +1478,8 @@ impl<'a> GcCopier<'a> {
         // External terms point into borrowed ETS heaps — preserve as-is.
         if term.is_external() {
             if !self.is_minor() {
-                self.live_external_ptrs.insert((term.0 & !(TAG_MASK | EXTERNAL_BIT)) as usize);
+                self.live_external_ptrs
+                    .insert((term.0 & !(TAG_MASK | EXTERNAL_BIT)) as usize);
             }
             return term;
         }
@@ -1483,7 +1516,9 @@ impl<'a> GcCopier<'a> {
                         let total_words = 1 + arity;
                         let new_ptr = self.alloc_words(total_words);
                         self.forwarding.insert(old_ptr, new_ptr as usize);
-                        unsafe { *new_ptr = header.0; }
+                        unsafe {
+                            *new_ptr = header.0;
+                        }
                         // SAFETY: elements follow the header in both objects.
                         let (dst, src) = unsafe { (new_ptr.add(1), old_header_ptr.add(1)) };
                         self.push_pending(dst, src, arity);
@@ -1514,7 +1549,11 @@ impl<'a> GcCopier<'a> {
                         let new_ptr = self.alloc_words(REFERENCE_TOTAL_WORDS);
                         self.forwarding.insert(old_ptr, new_ptr as usize);
                         unsafe {
-                            std::ptr::copy_nonoverlapping(old_header_ptr, new_ptr, REFERENCE_TOTAL_WORDS);
+                            std::ptr::copy_nonoverlapping(
+                                old_header_ptr,
+                                new_ptr,
+                                REFERENCE_TOTAL_WORDS,
+                            );
                             self.mark_live_resource(old_header_ptr);
                         }
                         // SAFETY: the allocation reserves u64-aligned words (and ConsCell alignment is 8).
@@ -1525,7 +1564,9 @@ impl<'a> GcCopier<'a> {
                         let total_words = 1 + total_elems;
                         let new_ptr = self.alloc_words(total_words);
                         self.forwarding.insert(old_ptr, new_ptr as usize);
-                        unsafe { *new_ptr = header.0; }
+                        unsafe {
+                            *new_ptr = header.0;
+                        }
                         // SAFETY: keys and values follow the header in both objects.
                         let (dst, src) = unsafe { (new_ptr.add(1), old_header_ptr.add(1)) };
                         self.push_pending(dst, src, total_elems);
@@ -1569,7 +1610,8 @@ impl<'a> GcCopier<'a> {
                         unsafe {
                             std::ptr::copy_nonoverlapping(old_header_ptr, new_ptr, total_words);
                         }
-                        let raw_arc_ptr = unsafe { *old_header_ptr.add(REFC_BINARY_PTR_WORD_INDEX) };
+                        let raw_arc_ptr =
+                            unsafe { *old_header_ptr.add(REFC_BINARY_PTR_WORD_INDEX) };
                         self.live_refc_ptrs.insert(raw_arc_ptr);
                         // SAFETY: the allocation reserves u64-aligned words (and ConsCell alignment is 8).
                         unsafe { ErlTerm::boxed_unchecked(new_ptr as *const u64) }
@@ -1580,7 +1622,9 @@ impl<'a> GcCopier<'a> {
                         unsafe {
                             let context = crate::match_context::MatchContext::view(term).unwrap();
                             let binary = self.copy_term(context.binary());
-                            new_ptr.cast::<crate::match_context::MatchContext>().write(context.relocated(binary));
+                            new_ptr
+                                .cast::<crate::match_context::MatchContext>()
+                                .write(context.relocated(binary));
                             ErlTerm::boxed_unchecked(new_ptr)
                         }
                     }
@@ -1608,11 +1652,11 @@ impl<'a> GcCopier<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use crate::term::{
         BoxedHeader, BIGINT_FIRST_LIMB_WORD_INDEX, BIGINT_SIGN_NEGATIVE, BIGINT_SIGN_WORD_INDEX,
         BOXED_BIGINT, BOXED_TUPLE,
     };
+    use std::sync::Arc;
 
     #[test]
     fn fragment_adoption_moves_storage_and_binary_owners_without_copying() {
@@ -1623,13 +1667,19 @@ mod tests {
         let graph = source.alloc_tuple(&[binary, binary]);
         let mut roots = [graph];
         // SAFETY: complete, current roots owned by the exclusively accessed heap.
-        unsafe { source.collect_full(&mut roots); }
+        unsafe {
+            source.collect_full(&mut roots);
+        }
         let mut fragment = FragmentHeap::new_with_capacity(1);
         // SAFETY: the updated source graph belongs to the still-live source heap.
         let copied = fragment.copy_term(unsafe { roots[0].borrow(&source) });
         let address = copied.as_boxed_ptr().unwrap();
         drop(source);
-        assert_eq!(weak.strong_count(), 1, "fragment must own one binary reference");
+        assert_eq!(
+            weak.strong_count(),
+            1,
+            "fragment must own one binary reference"
+        );
         let mut target = ProcessHeap::new();
         let existing = target.alloc_float(42.0);
         let before = target.bytes_allocated();
@@ -1642,11 +1692,17 @@ mod tests {
             let first = ErlTerm(*address.add(1));
             let second = ErlTerm(*address.add(2));
             assert_eq!(first, second, "source sharing was lost");
-            assert_eq!(first.borrow(&target).binary_bytes(), Some(&vec![7; 256][..]));
+            assert_eq!(
+                first.borrow(&target).binary_bytes(),
+                Some(&vec![7; 256][..])
+            );
             let mut roots = [copied, existing];
             target.collect_full(&mut roots);
             let binary = ErlTerm(*roots[0].as_boxed_ptr().unwrap().add(1));
-            assert_eq!(binary.borrow(&target).binary_bytes(), Some(&vec![7; 256][..]));
+            assert_eq!(
+                binary.borrow(&target).binary_bytes(),
+                Some(&vec![7; 256][..])
+            );
         }
         assert_eq!(weak.strong_count(), 1);
         drop(target);
@@ -1674,7 +1730,11 @@ mod tests {
         // SAFETY: the sender owns the complete message during the copy.
         let message = fragment.copy_term(unsafe { message.borrow(&sender) });
         drop(sender);
-        assert_eq!(weak.strong_count(), 2, "one owner in each of fragment and receiver");
+        assert_eq!(
+            weak.strong_count(),
+            2,
+            "one owner in each of fragment and receiver"
+        );
         assert_eq!(distinct_weak.strong_count(), 1);
 
         receiver.adopt_fragment(fragment);
@@ -1691,10 +1751,16 @@ mod tests {
             let tuple = roots[0].as_boxed_ptr().unwrap();
             let first = ErlTerm(*tuple.add(1));
             let last = ErlTerm(*tuple.add(1800));
-            assert_eq!(first.borrow(&receiver).binary_bytes(), Some(&bytes[90..190]));
+            assert_eq!(
+                first.borrow(&receiver).binary_bytes(),
+                Some(&bytes[90..190])
+            );
             assert_eq!(last.borrow(&receiver).binary_bytes(), Some(&bytes[..100]));
             receiver.collect_full(&mut roots[1..]);
-            assert_eq!(roots[1].borrow(&receiver).binary_bytes(), Some(&bytes[10..110]));
+            assert_eq!(
+                roots[1].borrow(&receiver).binary_bytes(),
+                Some(&bytes[10..110])
+            );
         }
         assert_eq!(distinct_weak.strong_count(), 0);
         assert_eq!(weak.strong_count(), 1);
@@ -1715,7 +1781,10 @@ mod tests {
         // SAFETY: all allocations were created in the consumed fragment heap.
         unsafe {
             let binary = ErlTerm(*root.as_boxed_ptr().unwrap().add(1));
-            assert_eq!(binary.borrow(&target).binary_bytes(), Some(&vec![9; 256][..]));
+            assert_eq!(
+                binary.borrow(&target).binary_bytes(),
+                Some(&vec![9; 256][..])
+            );
             target.collect_full(&mut [root]);
         }
     }
@@ -1725,7 +1794,11 @@ mod tests {
         let mut fragment = FragmentHeap::new();
         let root = fragment.alloc_binary_auto(&[7; 5000]);
         let address = *fragment.heap.refc_binaries.keys().next().unwrap();
-        assert_eq!(fragment.heap.refc_binaries.len(), 1, "5000 bytes must be a refc binary");
+        assert_eq!(
+            fragment.heap.refc_binaries.len(),
+            1,
+            "5000 bytes must be a refc binary"
+        );
         let _ = root;
         let mut target = ProcessHeap::new();
         // A minor GC marked this backing old while only an ETS snapshot owned it.
@@ -1751,11 +1824,16 @@ mod tests {
         assert!(std::alloc::Layout::array::<u64>(words).is_ok());
         requests.push(max + 1);
         for size in requests {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| heap.alloc_binary_zeroed(size)));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                heap.alloc_binary_zeroed(size)
+            }));
             assert!(result.is_err());
             assert_eq!(heap.bytes_allocated(), before);
             // SAFETY: the rejected allocation cannot invalidate the live root.
-            assert_eq!(unsafe { root.borrow(&heap) }.binary_bytes(), Some(&b"retained"[..]));
+            assert_eq!(
+                unsafe { root.borrow(&heap) }.binary_bytes(),
+                Some(&b"retained"[..])
+            );
         }
         let (header, words, padded) = ProcessHeap::binary_layout(9);
         assert_eq!((header.arity(), words, padded), (72, 3, 16));
@@ -1769,10 +1847,14 @@ mod tests {
         let bytes = heap.bytes_allocated();
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             heap.alloc_words(usize::MAX);
-        })).is_err());
+        }))
+        .is_err());
         assert_eq!(heap.bytes_allocated(), bytes);
         // SAFETY: failed reservation did not collect or invalidate the cons.
-        assert_eq!(unsafe { (*term.as_cons_ptr().unwrap()).head }.as_small_int(), Some(7));
+        assert_eq!(
+            unsafe { (*term.as_cons_ptr().unwrap()).head }.as_small_int(),
+            Some(7)
+        );
         heap.set_max_heap_size(usize::MAX / 8 + 1);
         assert!(!heap.exceeds_max_heap_size());
     }
@@ -1792,7 +1874,8 @@ mod tests {
         let mut copier = GcCopier::new_major_with_hint(0);
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             copier.alloc_words(usize::MAX / 8 + 1);
-        })).is_err());
+        }))
+        .is_err());
         assert_eq!(copier.bytes_copied, 0);
     }
 
@@ -2241,7 +2324,10 @@ mod tests {
         let inner_list =
             heap.alloc_list_from_slice(&[ErlTerm::small_int(10), ErlTerm::small_int(20)]);
         // Map with a list value: #{42 => [10, 20]}
-        let map = heap.alloc_map(MapPairs::from_flat(&[ErlTerm::small_int(42), inner_list]).expect("complete key/value pairs"));
+        let map = heap.alloc_map(
+            MapPairs::from_flat(&[ErlTerm::small_int(42), inner_list])
+                .expect("complete key/value pairs"),
+        );
 
         // Allocate garbage
         for _ in 0..50 {
@@ -2448,13 +2534,14 @@ mod tests {
         let bin = heap.alloc_binary(&[0xA0]); // high bits
         unsafe {
             let ptr = bin.as_boxed_ptr().unwrap() as *mut u64;
-            *ptr = BoxedHeader::new(crate::term::BoxedSubtype::HeapBinary, 3).0; // 3 bits
+            *ptr = BoxedHeader::new(crate::term::BoxedSubtype::HeapBinary, 3).0;
+            // 3 bits
         }
         // SAFETY: the test owns the live backing storage and uses current GC roots.
         unsafe {
             assert_eq!(bin.binary_bit_size(), Some(3));
             assert_eq!(bin.binary_size(), Some(1)); // ceil(3/8) = 1
-            assert!(!bin.is_binary());   // not byte-aligned
+            assert!(!bin.is_binary()); // not byte-aligned
             assert!(bin.is_bitstring()); // is a bitstring
         }
     }
@@ -2465,7 +2552,8 @@ mod tests {
         let bin = heap.alloc_binary(&[0xA0]);
         unsafe {
             let ptr = bin.as_boxed_ptr().unwrap() as *mut u64;
-            *ptr = BoxedHeader::new(crate::term::BoxedSubtype::HeapBinary, 3).0; // 3 bits
+            *ptr = BoxedHeader::new(crate::term::BoxedSubtype::HeapBinary, 3).0;
+            // 3 bits
         }
         let mut roots = [bin];
         unsafe { heap.collect(&mut roots) };
@@ -2544,8 +2632,16 @@ mod tests {
             let mut roots = [heap.alloc_binary_auto(&payload)];
             unsafe { heap.collect(&mut roots) };
         }
-        let retained: usize = heap.refc_binaries.values().map(|owner| owner.backing.len()).sum();
-        assert!(retained <= 1024 * 1024, "{} refc binaries, {retained} bytes retained", heap.refc_binaries.len());
+        let retained: usize = heap
+            .refc_binaries
+            .values()
+            .map(|owner| owner.backing.len())
+            .sum();
+        assert!(
+            retained <= 1024 * 1024,
+            "{} refc binaries, {retained} bytes retained",
+            heap.refc_binaries.len()
+        );
     }
 
     #[test]
@@ -2589,9 +2685,12 @@ mod tests {
         }
 
         // But binary_vheap_size should exceed the binary vheap threshold.
-        assert!(heap.binary_vheap_size >= DEFAULT_BINARY_VHEAP_THRESHOLD,
+        assert!(
+            heap.binary_vheap_size >= DEFAULT_BINARY_VHEAP_THRESHOLD,
             "binary_vheap_size ({}) should be >= threshold ({})",
-            heap.binary_vheap_size, DEFAULT_BINARY_VHEAP_THRESHOLD);
+            heap.binary_vheap_size,
+            DEFAULT_BINARY_VHEAP_THRESHOLD
+        );
         assert!(heap.needs_gc());
 
         // After GC with only last_term as root, needs_gc() should be false
@@ -2628,9 +2727,12 @@ mod tests {
         let expected_vheap = count * REFC_BINARY_VHEAP_OVERHEAD;
         assert_eq!(heap.binary_vheap_size, expected_vheap);
         // Threshold should have grown to at least 2× the live size.
-        assert!(heap.binary_vheap_threshold >= expected_vheap * 2,
+        assert!(
+            heap.binary_vheap_threshold >= expected_vheap * 2,
             "threshold ({}) should be >= 2 * live size ({})",
-            heap.binary_vheap_threshold, expected_vheap * 2);
+            heap.binary_vheap_threshold,
+            expected_vheap * 2
+        );
         // The minor GC promoted 6.7 MB of backings, so a major GC is due;
         // after it the old-binary limit follows the survivors.
         assert!(heap.needs_gc());
@@ -2679,7 +2781,11 @@ mod tests {
         let slice = heap.alloc_refc_binary_from_arc(shared.clone(), 10, 160);
         heap.alloc_refc_binary_from_arc(equal_but_distinct, 10, 160);
         let mut roots = [heap.alloc_tuple(&[slice])];
-        assert_eq!(distinct_weak.strong_count(), 1, "equal bytes are not shared identity");
+        assert_eq!(
+            distinct_weak.strong_count(),
+            1,
+            "equal bytes are not shared identity"
+        );
 
         // Isolate binary pressure from the young word limit.
         heap.gc_threshold = usize::MAX;
@@ -2714,7 +2820,7 @@ mod tests {
         assert_eq!(shared_weak.strong_count(), 1);
         assert_eq!(heap.binary_vheap_size, 80);
         assert_eq!(heap.binary_vheap_threshold, 1_572_320); // (3,276 + 6,551) × 160.
-        // SAFETY: the relocated tuple and its backing are both owned by the heap.
+                                                            // SAFETY: the relocated tuple and its backing are both owned by the heap.
         unsafe {
             let slice = ErlTerm(*roots[0].as_boxed_ptr().unwrap().add(1));
             assert_eq!(slice.borrow(&heap).binary_bytes(), Some(&bytes[10..170]));
@@ -2866,10 +2972,16 @@ mod tests {
 
             for _ in 0..3 {
                 heap.collect_minor(&mut roots);
-                assert!(owner.upgrade().is_some(), "minor GC dropped live ETS storage");
+                assert!(
+                    owner.upgrade().is_some(),
+                    "minor GC dropped live ETS storage"
+                );
             }
             heap.collect_major(&mut roots);
-            assert!(owner.upgrade().is_some(), "major GC dropped live ETS storage");
+            assert!(
+                owner.upgrade().is_some(),
+                "major GC dropped live ETS storage"
+            );
             heap.collect_major(&mut roots[1..]);
             assert!(owner.upgrade().is_none(), "major GC kept dead ETS storage");
         }
@@ -2895,9 +3007,12 @@ mod tests {
         heap.collect_major(&mut roots);
 
         // Old gen should be smaller (2 garbage tuples collected).
-        assert!(heap.old_bytes_allocated < old_before_major,
+        assert!(
+            heap.old_bytes_allocated < old_before_major,
             "old_bytes after major ({}) should be < before ({})",
-            heap.old_bytes_allocated, old_before_major);
+            heap.old_bytes_allocated,
+            old_before_major
+        );
         assert_eq!(heap.minor_gc_count, 0);
         assert_eq!(heap.young_bytes_allocated, 0);
 
@@ -2921,8 +3036,11 @@ mod tests {
             let mut r = [t];
             heap.collect_minor(&mut r);
         }
-        assert!(heap.old_bytes_allocated >= 128,
-            "old_bytes ({}) should be >= 128", heap.old_bytes_allocated);
+        assert!(
+            heap.old_bytes_allocated >= 128,
+            "old_bytes ({}) should be >= 128",
+            heap.old_bytes_allocated
+        );
         assert!(heap.needs_major_gc());
 
         let keep = heap.alloc_cons(ErlTerm::small_int(1), ErlTerm::nil());
@@ -2965,7 +3083,8 @@ mod tests {
         let backing = Arc::new(BinaryData::new((0..200).collect()));
         let weak = Arc::downgrade(&backing);
         let binary = heap.alloc_refc_binary_from_arc(backing, 50, 100);
-        let descriptor = unsafe { crate::match_context::MatchContext::new(binary, 8, 800) }.unwrap();
+        let descriptor =
+            unsafe { crate::match_context::MatchContext::new(binary, 8, 800) }.unwrap();
         let context = heap.alloc_match_ctx(descriptor);
         let mut roots = [context];
         heap.collect_minor(&mut roots); // Promote context and its binary.
@@ -2973,7 +3092,10 @@ mod tests {
         assert!(weak.upgrade().is_some(), "live binary backing was freed");
         unsafe {
             let binary = ErlTerm(*roots[0].as_boxed_ptr().unwrap().add(1));
-            assert_eq!(binary.refc_binary_bytes().unwrap(), &(50..150).collect::<Vec<u8>>());
+            assert_eq!(
+                binary.refc_binary_bytes().unwrap(),
+                &(50..150).collect::<Vec<u8>>()
+            );
         }
     }
 
@@ -2986,7 +3108,9 @@ mod tests {
         let second = heap.alloc_refc_binary_from_arc(backing, 100, 90);
         let pair = heap.alloc_tuple(&[first, second]);
         let list = heap.alloc_cons(pair, ErlTerm::nil());
-        let map = heap.alloc_map(MapPairs::from_flat(&[ErlTerm::small_int(1), list]).expect("complete key/value pairs"));
+        let map = heap.alloc_map(
+            MapPairs::from_flat(&[ErlTerm::small_int(1), list]).expect("complete key/value pairs"),
+        );
         let mut roots = [map];
         heap.collect_minor(&mut roots);
 
@@ -3032,10 +3156,17 @@ mod tests {
 
         /// Walk both terms to the bottom; return their depth, their shared
         /// chunk and the two terms found `mark` levels down.
-        unsafe fn walk(heap: &ProcessHeap, roots: &[ErlTerm; 2], mark: usize) -> (usize, ErlTerm, [ErlTerm; 2]) {
+        unsafe fn walk(
+            heap: &ProcessHeap,
+            roots: &[ErlTerm; 2],
+            mark: usize,
+        ) -> (usize, ErlTerm, [ErlTerm; 2]) {
             let outer = unsafe { &*roots[0].as_cons_ptr().unwrap() };
             let chunk = unsafe { (*outer.tail.as_cons_ptr().unwrap()).head };
-            assert_eq!(unsafe { chunk.borrow(heap) }.binary_bytes(), Some(&b"chunk"[..]));
+            assert_eq!(
+                unsafe { chunk.borrow(heap) }.binary_bytes(),
+                Some(&b"chunk"[..])
+            );
             let (mut list, mut tuple, mut depth) = (roots[0], roots[1], 0);
             let mut marked = [ErlTerm::nil(); 2];
             while !list.is_nil() {
@@ -3044,10 +3175,18 @@ mod tests {
                 }
                 let cell = unsafe { &*list.as_cons_ptr().expect("level is a list") };
                 let rest = unsafe { &*cell.tail.as_cons_ptr().expect("level has a chunk") };
-                assert_eq!((rest.head, rest.tail), (chunk, ErlTerm::nil()), "list level {depth}");
+                assert_eq!(
+                    (rest.head, rest.tail),
+                    (chunk, ErlTerm::nil()),
+                    "list level {depth}"
+                );
                 let words = tuple.as_boxed_ptr().expect("level is a tuple");
                 assert_eq!(unsafe { BoxedHeader(*words) }.subtype(), BOXED_TUPLE);
-                assert_eq!(unsafe { ErlTerm(*words.add(2)) }, chunk, "tuple level {depth}");
+                assert_eq!(
+                    unsafe { ErlTerm(*words.add(2)) },
+                    chunk,
+                    "tuple level {depth}"
+                );
                 (list, tuple) = (cell.head, unsafe { ErlTerm(*words.add(1)) });
                 depth += 1;
             }
@@ -3060,7 +3199,7 @@ mod tests {
         let mut roots = [ErlTerm::nil(), ErlTerm::nil()];
         nest(&mut heap, &mut roots, chunk, HALF);
         heap.collect_minor(&mut roots); // Promote the inner half.
-        // SAFETY: roots were just updated by the collection over this heap.
+                                        // SAFETY: roots were just updated by the collection over this heap.
         let (depth, chunk, _) = unsafe { walk(&heap, &roots, 0) };
         assert_eq!(depth, HALF);
         let promoted = roots;
@@ -3073,7 +3212,10 @@ mod tests {
         unsafe {
             let (depth, _, inner) = walk(&heap, &roots, HALF);
             assert_eq!(depth, 2 * HALF);
-            assert_eq!(inner, promoted, "the minor collection copied promoted levels");
+            assert_eq!(
+                inner, promoted,
+                "the minor collection copied promoted levels"
+            );
             heap.collect_full(&mut roots);
             assert_eq!(walk(&heap, &roots, 0).0, 2 * HALF);
         }
@@ -3126,9 +3268,11 @@ mod tests {
         heap.collect_minor(&mut roots);
 
         // The shrink heuristic should have lowered old_gc_threshold.
-        assert!(heap.old_gc_threshold <= inflated_old + 16, // promoted_bytes was tiny
+        assert!(
+            heap.old_gc_threshold <= inflated_old + 16, // promoted_bytes was tiny
             "old_gc_threshold ({}) should have been lowered to trigger major GC",
-            heap.old_gc_threshold);
+            heap.old_gc_threshold
+        );
         // Next needs_gc should want a major GC.
         assert!(heap.needs_major_gc());
     }
@@ -3140,11 +3284,19 @@ mod tests {
             list = heap.alloc_cons(ErlTerm::small_int(65), list);
         }
         let mut roots = [list];
-        unsafe { heap.collect(&mut roots); }
+        unsafe {
+            heap.collect(&mut roots);
+        }
         assert_eq!(heap.minor_gc_count, 1);
         assert_eq!(heap.old_bytes_allocated, 300_000 * 16);
-        assert!(!heap.needs_gc(), "freshly traced live promotion must not trigger a second GC");
-        assert!(!heap.should_collect_idle(&roots), "the same live graph needs no idle full sweep");
+        assert!(
+            !heap.needs_gc(),
+            "freshly traced live promotion must not trigger a second GC"
+        );
+        assert!(
+            !heap.should_collect_idle(&roots),
+            "the same live graph needs no idle full sweep"
+        );
     }
 
     #[test]
@@ -3158,7 +3310,9 @@ mod tests {
         let weak = Arc::downgrade(&backing);
         let binary = heap.alloc_refc_binary_from_arc(backing, 0, 200);
         let mut roots = [list, binary, ErlTerm::small_int(1)];
-        unsafe { heap.collect_full(&mut roots); }
+        unsafe {
+            heap.collect_full(&mut roots);
+        }
         // Changing counters and allocating unreachable young data does not
         // change the old live graph. Ignore order and duplicate roots too.
         roots[2] = ErlTerm::small_int(2);
@@ -3167,7 +3321,9 @@ mod tests {
         assert!(weak.upgrade().is_some());
         // No allocation is required for old data to become garbage.
         assert!(heap.should_collect_idle(&[]));
-        unsafe { heap.collect_full(&mut []); }
+        unsafe {
+            heap.collect_full(&mut []);
+        }
         assert_eq!(heap.bytes_allocated(), 0);
         assert!(weak.upgrade().is_none());
     }
@@ -3180,7 +3336,9 @@ mod tests {
             list = heap.alloc_cons(ErlTerm::small_int(65), list);
         }
         let mut roots = [list];
-        unsafe { heap.collect_full(&mut roots); }
+        unsafe {
+            heap.collect_full(&mut roots);
+        }
         assert!(!heap.should_collect_idle(&roots));
         heap.set_max_heap_size(1);
         assert!(heap.should_collect_idle(&roots));
@@ -3197,13 +3355,19 @@ mod tests {
             heap.alloc_binary_auto(&[0; 100]);
         }
         assert!(heap.should_collect_idle(&roots));
-        unsafe { heap.collect_full(&mut roots); }
+        unsafe {
+            heap.collect_full(&mut roots);
+        }
         assert_eq!(heap.refc_binary_count(), 0);
         let before = roots[0];
-        unsafe { heap.collect_full(&mut roots); }
+        unsafe {
+            heap.collect_full(&mut roots);
+        }
         assert_ne!(roots[0], before, "explicit full collection must always run");
         heap.set_fullsweep_after(0);
-        unsafe { heap.collect(&mut roots); }
+        unsafe {
+            heap.collect(&mut roots);
+        }
         assert_eq!(heap.minor_gc_count, 0);
     }
 
@@ -3215,12 +3379,19 @@ mod tests {
             list = heap.alloc_cons(ErlTerm::small_int(65), list);
         }
         let mut roots = [list, ErlTerm::nil()];
-        unsafe { heap.collect_full(&mut roots); }
+        unsafe {
+            heap.collect_full(&mut roots);
+        }
         roots[1] = heap.alloc_cons(ErlTerm::small_int(66), ErlTerm::nil());
         heap.collect_minor(&mut roots);
         roots[1] = ErlTerm::nil();
-        assert!(heap.should_collect_idle(&roots), "newly promoted garbage must be reclaimable");
-        unsafe { heap.collect_full(&mut roots); }
+        assert!(
+            heap.should_collect_idle(&roots),
+            "newly promoted garbage must be reclaimable"
+        );
+        unsafe {
+            heap.collect_full(&mut roots);
+        }
         assert_eq!(heap.bytes_allocated(), 300_000 * 16);
         assert!(!heap.should_collect_idle(&roots));
     }
@@ -3230,12 +3401,19 @@ mod tests {
         let mut heap = ProcessHeap::new();
         let small = heap.alloc_cons(ErlTerm::small_int(1), ErlTerm::nil());
         let mut roots = [small, ErlTerm::nil()];
-        unsafe { heap.collect(&mut roots); }
+        unsafe {
+            heap.collect(&mut roots);
+        }
         for _ in 0..300_000 {
             roots[1] = heap.alloc_cons(ErlTerm::small_int(65), roots[1]);
         }
-        unsafe { heap.collect(&mut roots); }
-        assert!(!heap.needs_gc(), "a large live promotion needs headroom even with an existing old generation");
+        unsafe {
+            heap.collect(&mut roots);
+        }
+        assert!(
+            !heap.needs_gc(),
+            "a large live promotion needs headroom even with an existing old generation"
+        );
         // Unlike the empty-old case, old garbage has not been traced, so idle
         // shrinking must still be allowed to perform a complete collection.
         assert!(heap.should_collect_idle(&roots));
@@ -3256,10 +3434,18 @@ mod tests {
         heap.alloc_refc_binary_from_arc(Arc::new(BinaryData::new(vec![3; 4096])), 0, 4096);
         assert!(heap.young_binary_wait_pressure());
         let mut roots = [live];
-        unsafe { heap.collect(&mut roots); }
+        unsafe {
+            heap.collect(&mut roots);
+        }
         assert!(!heap.young_binary_wait_pressure());
         assert_eq!(heap.refc_binary_count(), 1);
-        assert_eq!(unsafe { roots[0].borrow(&heap) }.binary_bytes().unwrap().len(), 4096);
+        assert_eq!(
+            unsafe { roots[0].borrow(&heap) }
+                .binary_bytes()
+                .unwrap()
+                .len(),
+            4096
+        );
     }
 
     #[test]
@@ -3268,9 +3454,10 @@ mod tests {
         let data = Arc::new(BinaryData::new(vec![7; 16 * 1024]));
         let live = heap.alloc_refc_binary_from_arc(data.clone(), 0, data.len());
         let mut roots = [live];
-        unsafe { heap.collect(&mut roots); }
+        unsafe {
+            heap.collect(&mut roots);
+        }
         heap.alloc_refc_binary_from_arc(data, 0, 4096);
         assert!(!heap.young_binary_wait_pressure());
     }
-
 }

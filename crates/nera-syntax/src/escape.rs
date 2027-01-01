@@ -17,14 +17,21 @@ pub(crate) fn decode_escape(rest: &str) -> Option<(char, usize)> {
     let first = rest.chars().next()?;
     let code = match first {
         '0'..='7' => {
-            let len = bytes.iter().take(3).take_while(|b| (b'0'..=b'7').contains(b)).count();
+            let len = bytes
+                .iter()
+                .take(3)
+                .take_while(|b| (b'0'..=b'7').contains(b))
+                .count();
             // Three octal digits reach at most 511, below the surrogates, so
             // every such value is a character.
             let value = u32::from_str_radix(&rest[..len], 8).ok()?;
             return char::from_u32(value).map(|c| (c, len));
         }
         'x' if bytes.get(1) == Some(&b'{') => {
-            let digits = bytes[2..].iter().take_while(|b| b.is_ascii_hexdigit()).count();
+            let digits = bytes[2..]
+                .iter()
+                .take_while(|b| b.is_ascii_hexdigit())
+                .count();
             if digits == 0 || bytes.get(2 + digits) != Some(&b'}') {
                 return None;
             }
@@ -33,7 +40,9 @@ pub(crate) fn decode_escape(rest: &str) -> Option<(char, usize)> {
             return Some((c, digits + 3));
         }
         'x' => {
-            let digits = rest.get(1..3).filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()))?;
+            let digits = rest
+                .get(1..3)
+                .filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()))?;
             let value = u8::from_str_radix(digits, 16).ok()?;
             return Some((char::from(value), 3));
         }
@@ -107,8 +116,13 @@ pub fn unescape(text: &str) -> String {
 pub fn triple_quoted(token: &str) -> String {
     let quotes = token.len() - token.trim_start_matches('"').len();
     let body = &token[quotes..token.len() - quotes];
-    let Some((_, body)) = body.split_once('\n') else { return String::new() };
-    let mut lines: Vec<&str> = body.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
+    let Some((_, body)) = body.split_once('\n') else {
+        return String::new();
+    };
+    let mut lines: Vec<&str> = body
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect();
     let closing = lines.pop().unwrap_or("");
     let indent_len = closing.len() - closing.trim_start_matches([' ', '\t']).len();
     let indent = &closing[..indent_len];
@@ -210,9 +224,23 @@ mod tests {
     #[test]
     fn rejects_what_erl_scan_rejects() {
         for text in [
-            r"\x4g", r"\x4", r"\x", r"\xg", r"\x{}", r"\x{g}", r"\x{41", r"\x{110000}",
-            r"\x{D800}", r"\x{FFFE}", r"\x{FFFF}", r"\x{FFFFFFFFFFFFFFFFFFFF}", r"\^1", r"\^ ",
-            r"\^é", r"\^{", r"\^`",
+            r"\x4g",
+            r"\x4",
+            r"\x",
+            r"\xg",
+            r"\x{}",
+            r"\x{g}",
+            r"\x{41",
+            r"\x{110000}",
+            r"\x{D800}",
+            r"\x{FFFE}",
+            r"\x{FFFF}",
+            r"\x{FFFFFFFFFFFFFFFFFFFF}",
+            r"\^1",
+            r"\^ ",
+            r"\^é",
+            r"\^{",
+            r"\^`",
         ] {
             assert!(!escapes_are_legal(text), "{text}");
         }

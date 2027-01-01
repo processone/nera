@@ -15,7 +15,7 @@ use nera_syntax::ast::{self, AtomId};
 use nera_syntax::span::Span;
 
 use crate::bif_table;
-use crate::ir::{CallTarget, IrModule, Instruction, Terminator};
+use crate::ir::{CallTarget, Instruction, IrModule, Terminator};
 
 /// Why a call could not be resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,7 +84,9 @@ struct RemoteTargets {
 impl RemoteTargets {
     fn missing_kind(&self, module_id: u32, module_name: &str) -> UnresolvedKind {
         if self.modules.contains(&module_id)
-            || bif_table::BIF_TABLE.iter().any(|entry| entry.module == module_name)
+            || bif_table::BIF_TABLE
+                .iter()
+                .any(|entry| entry.module == module_name)
         {
             UnresolvedKind::NotDefined
         } else {
@@ -106,10 +108,14 @@ pub fn check_unresolved_calls(
     for module in modules {
         targets.modules.insert(module.name.0);
         for func in &module.functions {
-            targets.defined.insert((module.name.0, func.name.0, func.arity));
+            targets
+                .defined
+                .insert((module.name.0, func.name.0, func.arity));
         }
         for exp in &module.exports {
-            targets.exported.insert((module.name.0, exp.name.0, exp.arity));
+            targets
+                .exported
+                .insert((module.name.0, exp.name.0, exp.arity));
         }
     }
 
@@ -176,7 +182,9 @@ pub fn check_unresolved_calls(
                 }
                 // Also check terminators (TailCall can carry Remote targets)
                 {
-                    if let Terminator::TailCall(CallTarget::Remote(mod_id, fun_id), args) = &block.terminator {
+                    if let Terminator::TailCall(CallTarget::Remote(mod_id, fun_id), args) =
+                        &block.terminator
+                    {
                         let arity = args.len() as u32;
                         if mod_id.0 != module.name.0 {
                             check_target(
@@ -295,8 +303,16 @@ fn check_spawn_target(
         return;
     }
 
-    let kind = if targets.defined.iter().any(|(m, f, _)| *m == mod_id && *f == fun_id) {
-        if targets.exported.iter().any(|(m, f, _)| *m == mod_id && *f == fun_id) {
+    let kind = if targets
+        .defined
+        .iter()
+        .any(|(m, f, _)| *m == mod_id && *f == fun_id)
+    {
+        if targets
+            .exported
+            .iter()
+            .any(|(m, f, _)| *m == mod_id && *f == fun_id)
+        {
             return;
         }
         UnresolvedKind::NotExported
@@ -327,11 +343,23 @@ fn find_call_site(
 ) -> Option<Span> {
     for func in &module.functions {
         for clause in &func.clauses {
-            if let Some(span) = find_in_exprs(&clause.body, atom_names, target_module, target_function, target_arity) {
+            if let Some(span) = find_in_exprs(
+                &clause.body,
+                atom_names,
+                target_module,
+                target_function,
+                target_arity,
+            ) {
                 return Some(span);
             }
             if let Some(guard) = &clause.guard {
-                if let Some(span) = find_in_guard(guard, atom_names, target_module, target_function, target_arity) {
+                if let Some(span) = find_in_guard(
+                    guard,
+                    atom_names,
+                    target_module,
+                    target_function,
+                    target_arity,
+                ) {
                     return Some(span);
                 }
             }
@@ -401,10 +429,8 @@ fn find_in_expr(
         }
         ast::Expr::UnaryOp(_, operand, _) => find_in_expr(operand, atoms, tm, tf, ta),
         ast::Expr::Match(_, rhs, _) => find_in_expr(rhs, atoms, tm, tf, ta),
-        ast::Expr::Case(scrutinee, clauses, _) => {
-            find_in_expr(scrutinee, atoms, tm, tf, ta)
-                .or_else(|| find_in_case_clauses(clauses, atoms, tm, tf, ta))
-        }
+        ast::Expr::Case(scrutinee, clauses, _) => find_in_expr(scrutinee, atoms, tm, tf, ta)
+            .or_else(|| find_in_case_clauses(clauses, atoms, tm, tf, ta)),
         ast::Expr::If(clauses, _) => {
             for c in clauses {
                 if let Some(s) = find_in_guard(&c.guard, atoms, tm, tf, ta) {
@@ -416,14 +442,13 @@ fn find_in_expr(
             }
             None
         }
-        ast::Expr::Receive(clauses, after, _) => {
-            find_in_case_clauses(clauses, atoms, tm, tf, ta).or_else(|| {
+        ast::Expr::Receive(clauses, after, _) => find_in_case_clauses(clauses, atoms, tm, tf, ta)
+            .or_else(|| {
                 after.as_ref().and_then(|a| {
                     find_in_expr(&a.timeout, atoms, tm, tf, ta)
                         .or_else(|| find_in_exprs(&a.body, atoms, tm, tf, ta))
                 })
-            })
-        }
+            }),
         ast::Expr::Send(lhs, rhs, _) => {
             find_in_expr(lhs, atoms, tm, tf, ta).or_else(|| find_in_expr(rhs, atoms, tm, tf, ta))
         }
@@ -487,19 +512,27 @@ fn find_in_expr(
             }
             None
         }
-        ast::Expr::Try { body, of_clauses, catch_clauses, after_body, .. } => {
-            find_in_exprs(body, atoms, tm, tf, ta)
-                .or_else(|| find_in_case_clauses(of_clauses, atoms, tm, tf, ta))
-                .or_else(|| {
-                    for c in catch_clauses {
-                        if let Some(s) = find_in_exprs(&c.body, atoms, tm, tf, ta) {
-                            return Some(s);
-                        }
+        ast::Expr::Try {
+            body,
+            of_clauses,
+            catch_clauses,
+            after_body,
+            ..
+        } => find_in_exprs(body, atoms, tm, tf, ta)
+            .or_else(|| find_in_case_clauses(of_clauses, atoms, tm, tf, ta))
+            .or_else(|| {
+                for c in catch_clauses {
+                    if let Some(s) = find_in_exprs(&c.body, atoms, tm, tf, ta) {
+                        return Some(s);
                     }
-                    None
-                })
-                .or_else(|| after_body.as_ref().and_then(|b| find_in_exprs(b, atoms, tm, tf, ta)))
-        }
+                }
+                None
+            })
+            .or_else(|| {
+                after_body
+                    .as_ref()
+                    .and_then(|b| find_in_exprs(b, atoms, tm, tf, ta))
+            }),
         ast::Expr::Throw(inner, _) | ast::Expr::Catch(inner, _) => {
             find_in_expr(inner, atoms, tm, tf, ta)
         }
@@ -523,7 +556,9 @@ fn find_in_expr(
             None
         }
         ast::Expr::RecordAccess { base, .. } => find_in_expr(base, atoms, tm, tf, ta),
-        ast::Expr::Maybe { body, else_clauses, .. } => {
+        ast::Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             for item in body {
                 let result = match item {
                     ast::MaybeExpr::Expr(e) => find_in_expr(e, atoms, tm, tf, ta),
@@ -681,18 +716,17 @@ mod tests {
         let mod_b = make_exported_module(1, 3, 1, vec![]);
 
         let result = check_unresolved_calls(&[mod_a, mod_b], &atoms);
-        assert!(result.is_empty(), "expected no unresolved calls, got: {:?}", result);
+        assert!(
+            result.is_empty(),
+            "expected no unresolved calls, got: {:?}",
+            result
+        );
     }
 
     #[test]
     fn test_call_to_missing_module_is_unresolved() {
         // Module A calls missing:bar/2 → error.
-        let atoms = atom_map(&[
-            (0, "mod_a"),
-            (1, "test"),
-            (2, "missing"),
-            (3, "bar"),
-        ]);
+        let atoms = atom_map(&[(0, "mod_a"), (1, "test"), (2, "missing"), (3, "bar")]);
 
         let mod_a = make_module(
             0,
@@ -729,7 +763,11 @@ mod tests {
         );
 
         let result = check_unresolved_calls(&[mod_a], &atoms);
-        assert!(result.is_empty(), "BIF call should resolve, got: {:?}", result);
+        assert!(
+            result.is_empty(),
+            "BIF call should resolve, got: {:?}",
+            result
+        );
     }
 
     #[test]
@@ -749,7 +787,11 @@ mod tests {
         );
 
         let result = check_unresolved_calls(&[mod_a], &atoms);
-        assert!(result.is_empty(), "BIF without FFI should still resolve, got: {:?}", result);
+        assert!(
+            result.is_empty(),
+            "BIF without FFI should still resolve, got: {:?}",
+            result
+        );
     }
 
     #[test]
@@ -796,7 +838,11 @@ mod tests {
         let mod_b = make_exported_module(2, 3, 0, vec![]);
 
         let result = check_unresolved_calls(&[mod_a, mod_b], &atoms);
-        assert!(result.is_empty(), "spawn to exported function should resolve, got: {:?}", result);
+        assert!(
+            result.is_empty(),
+            "spawn to exported function should resolve, got: {:?}",
+            result
+        );
     }
 
     #[test]

@@ -24,20 +24,22 @@ pub enum LexError {
 /// matched by their dedicated token variant rather than the `Atom` regex.
 #[derive(Logos, Debug, Clone, PartialEq)]
 #[logos(error = LexError)]
-#[logos(skip r"[ \t\r\n\f\u{00A0}]+")]       // skip whitespace
+#[logos(skip r"[ \t\r\n\f\u{00A0}]+")] // skip whitespace
 pub enum Token {
     // ── Comments ─────────────────────────────────────────────
     /// Line comment starting with one or more `%` characters.
     #[regex(r"%[^\n]*", allow_greedy = true)]
     Comment,
     // ── Literals ──────────────────────────────────────────────
-
     /// Integer literal, e.g. `42`, `0`, `-3` (negation handled in parser).
     /// Also handles character literals (`$a`, `$\n`) and base-N integers (`16#FF`).
     // Each alternative spans exactly one escape sequence: ordinary, octal,
     // two hexadecimal digits, braced hexadecimal or control. `parse_char_escape`
     // decodes it or rejects it as OTP does (`$\x{110000}`, `$\^1`).
-    #[regex(r"\$\\([^0-7x^]|[0-7]{1,3}|x[0-9a-fA-F]{2}|x\{[0-9a-fA-F]+\}|\^.)", parse_char_escape)]
+    #[regex(
+        r"\$\\([^0-7x^]|[0-7]{1,3}|x[0-9a-fA-F]{2}|x\{[0-9a-fA-F]+\}|\^.)",
+        parse_char_escape
+    )]
     // A `$\x` or `$\^` that no escape above completes, such as `$\x4g`.
     #[regex(r"\$\\[x^]", illegal_char_escape)]
     #[regex(r"\$(?:[^\\\s]|[ \t])", parse_char_literal)]
@@ -84,7 +86,6 @@ pub enum Token {
 
     // ── Keywords ──────────────────────────────────────────────
     // Literal token matches take priority over the Atom regex below.
-
     #[token("module")]
     KwModule,
     #[token("export")]
@@ -163,7 +164,6 @@ pub enum Token {
     Atom,
 
     // ── Operators (multi-char before single-char) ─────────────
-
     #[token("<<")]
     BinOpen,
     #[token(">>")]
@@ -216,7 +216,6 @@ pub enum Token {
     Gt,
 
     // ── Punctuation ───────────────────────────────────────────
-
     #[token("(")]
     LParen,
     #[token(")")]
@@ -255,7 +254,6 @@ pub enum Token {
     // ── Preprocessor-generated placeholders ──────────────────
     // These are never produced by the lexer — only by the preprocessor
     // when expanding ?FUNCTION_NAME and ?FUNCTION_ARITY.
-
     /// Placeholder for ?FUNCTION_NAME macro (resolved by the parser).
     MacroFunctionName,
 
@@ -297,17 +295,22 @@ fn legal_escapes(lex: &mut logos::Lexer<'_, Token>) -> Result<(), LexError> {
 /// Separators are legal only between two digits of the same numeric component.
 fn valid_separators(text: &str, radix: u32) -> bool {
     let bytes = text.as_bytes();
-    bytes.iter().enumerate().all(|(i, &byte)| byte != b'_' ||
-        (i > 0 && i + 1 < bytes.len()
-            && (bytes[i - 1] as char).is_digit(radix)
-            && (bytes[i + 1] as char).is_digit(radix)))
+    bytes.iter().enumerate().all(|(i, &byte)| {
+        byte != b'_'
+            || (i > 0
+                && i + 1 < bytes.len()
+                && (bytes[i - 1] as char).is_digit(radix)
+                && (bytes[i + 1] as char).is_digit(radix))
+    })
 }
 
 /// Parse a float literal, rounding to the nearest float. A literal beyond the
 /// float range reads as infinity; see [`crate::lexer::illegal_floats`].
 fn parse_float(lex: &mut logos::Lexer<'_, Token>) -> Option<f64> {
     let raw = lex.slice();
-    if !valid_separators(raw, 10) { return None; }
+    if !valid_separators(raw, 10) {
+        return None;
+    }
     raw.replace('_', "").parse().ok()
 }
 
@@ -315,12 +318,16 @@ fn parse_float(lex: &mut logos::Lexer<'_, Token>) -> Option<f64> {
 fn parse_number(lex: &mut logos::Lexer<'_, Token>) -> Option<IntegerValue> {
     let raw = lex.slice();
     let (base, digits) = if let Some((base, digits)) = raw.split_once('#') {
-        if !valid_separators(base, 10) { return None; }
+        if !valid_separators(base, 10) {
+            return None;
+        }
         (base.replace('_', "").parse::<u32>().ok()?, digits)
     } else {
         (10, raw)
     };
-    if !(2..=36).contains(&base) || !valid_separators(digits, base) { return None; }
+    if !(2..=36).contains(&base) || !valid_separators(digits, base) {
+        return None;
+    }
     let digits = digits.replace('_', "");
     if let Ok(n) = i64::from_str_radix(&digits, base) {
         return Some(IntegerValue::Small(n));
@@ -437,11 +444,38 @@ pub fn atom_needs_quoting(text: &str) -> bool {
     let mut chars = text.chars();
     let identifier = chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '@');
-    let reserved = matches!(text, "after" | "begin" | "case" | "try"
-        | "cond" | "catch" | "andalso" | "orelse" | "end" | "fun" | "if"
-        | "let" | "of" | "receive" | "when" | "bnot" | "not" | "div"
-        | "rem" | "band" | "and" | "bor" | "bxor" | "bsl" | "bsr"
-        | "or" | "xor" | "maybe" | "else");
+    let reserved = matches!(
+        text,
+        "after"
+            | "begin"
+            | "case"
+            | "try"
+            | "cond"
+            | "catch"
+            | "andalso"
+            | "orelse"
+            | "end"
+            | "fun"
+            | "if"
+            | "let"
+            | "of"
+            | "receive"
+            | "when"
+            | "bnot"
+            | "not"
+            | "div"
+            | "rem"
+            | "band"
+            | "and"
+            | "bor"
+            | "bxor"
+            | "bsl"
+            | "bsr"
+            | "or"
+            | "xor"
+            | "maybe"
+            | "else"
+    );
     !identifier || reserved
 }
 
@@ -461,7 +495,11 @@ fn scan_triple_string(lex: &mut logos::Lexer<'_, Token>) -> Result<(), LexError>
     let delimiter = "\"".repeat(extra + 3);
     let after_quotes = &rest[extra..];
     let first_break = after_quotes.find('\n').ok_or(LexError::Unrecognized)?;
-    if !after_quotes[..first_break].trim_end_matches('\r').chars().all(|c| c == ' ' || c == '\t') {
+    if !after_quotes[..first_break]
+        .trim_end_matches('\r')
+        .chars()
+        .all(|c| c == ' ' || c == '\t')
+    {
         return Err(LexError::Unrecognized);
     }
     let mut line_start = first_break + 1;

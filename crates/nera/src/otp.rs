@@ -42,7 +42,9 @@ pub fn find_otp_root(explicit: Option<&Path>) -> Option<PathBuf> {
     }
 
     // 4. Well-known platform paths
-    well_known_otp_paths().into_iter().find(|candidate| candidate.join("lib").is_dir())
+    well_known_otp_paths()
+        .into_iter()
+        .find(|candidate| candidate.join("lib").is_dir())
 }
 
 /// Read the active release from the selected installation, never from another erl on PATH.
@@ -197,7 +199,12 @@ mod tests {
         assert_eq!(otp_release(root.path()), None);
         std::fs::create_dir(root.path().join("releases")).unwrap();
         let data = root.path().join("releases/start_erl.data");
-        for (text, expected) in [("17.0.5 29\n", Some(29)), ("14.2 26.2.1\n", Some(26)), ("bad", None), ("17.0 latest", None)] {
+        for (text, expected) in [
+            ("17.0.5 29\n", Some(29)),
+            ("14.2 26.2.1\n", Some(26)),
+            ("bad", None),
+            ("17.0 latest", None),
+        ] {
             std::fs::write(&data, text).unwrap();
             assert_eq!(otp_release(root.path()), expected);
         }

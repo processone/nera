@@ -22,10 +22,7 @@ pub(super) fn check_duplicate_records(
     for rec in &module.records {
         // Check for duplicate record name.
         if let Some(_first_span) = seen_records.get(&rec.name) {
-            let rec_name = atom_names
-                .get(&rec.name)
-                .map(|s| s.as_str())
-                .unwrap_or("?");
+            let rec_name = atom_names.get(&rec.name).map(|s| s.as_str()).unwrap_or("?");
             diagnostics.push(
                 Diagnostic::error_at(
                     format!("record '{}' already defined", rec_name),
@@ -42,10 +39,7 @@ pub(super) fn check_duplicate_records(
         let mut seen_fields: HashMap<AtomId, Span> = HashMap::new();
         for field in &rec.fields {
             if let Some(_first_span) = seen_fields.get(&field.name) {
-                let rec_name = atom_names
-                    .get(&rec.name)
-                    .map(|s| s.as_str())
-                    .unwrap_or("?");
+                let rec_name = atom_names.get(&rec.name).map(|s| s.as_str()).unwrap_or("?");
                 let field_name = atom_names
                     .get(&field.name)
                     .map(|s| s.as_str())

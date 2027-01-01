@@ -1,10 +1,10 @@
 //! Expression lowering: the main lower_expr dispatcher and sub-expression handlers.
 
-use nera_syntax::ast::{self, BinOp, BinSegmentKind};
-use nera_syntax::{lexer::Lexer, span::Span, token::Token};
+use super::{IrBuilder, LowerError};
 use crate::ir::*;
 use crate::pattern::{self, MatchClause};
-use super::{IrBuilder, LowerError};
+use nera_syntax::ast::{self, BinOp, BinSegmentKind};
+use nera_syntax::{lexer::Lexer, span::Span, token::Token};
 
 impl IrBuilder {
     /// Resolve a deferred binding before it escapes through a value or capture.
@@ -18,11 +18,17 @@ impl IrBuilder {
         };
         if let Some(info) = info {
             let value = self.fresh_var();
-            self.emit(Instruction::BsMaterialize(value, info.match_ctx,
-                info.bit_offset, info.remaining_bits));
+            self.emit(Instruction::BsMaterialize(
+                value,
+                info.match_ctx,
+                info.bit_offset,
+                info.remaining_bits,
+            ));
             self.bind_var(name, value);
             value
-        } else { var_id }
+        } else {
+            var_id
+        }
     }
 
     fn written_spawn_span(&self, name: Span, call: Span) -> Option<Span> {
@@ -30,7 +36,11 @@ impl IrBuilder {
             // The parser can anchor a name-only alias at the written question
             // mark. Other disjoint expansion ranges are not safe to underline.
             if call.start != name.start {
-                return source.source().get(call.start..call.end)?.starts_with('?').then_some(call);
+                return source
+                    .source()
+                    .get(call.start..call.end)?
+                    .starts_with('?')
+                    .then_some(call);
             }
             let after_name = source.source().get(name.end..call.end)?;
             if !matches!(Lexer::new(after_name).next(), Some(Ok((Token::LParen, _)))) {
@@ -41,11 +51,7 @@ impl IrBuilder {
     }
 
     /// Lower a single expression to IR, returning the VarId holding the result.
-    pub fn lower_expr(
-        &mut self,
-        expr: &ast::Expr,
-        is_tail: bool,
-    ) -> Result<VarId, LowerError> {
+    pub fn lower_expr(&mut self, expr: &ast::Expr, is_tail: bool) -> Result<VarId, LowerError> {
         match expr {
             ast::Expr::Integer(val, _) => Ok(self.emit_const(Literal::Integer(*val))),
             ast::Expr::BigInteger(val, _) => Ok(self.emit_const(Literal::BigInteger(val.clone()))),
@@ -55,7 +61,8 @@ impl IrBuilder {
             ast::Expr::Atom(id, _) => Ok(self.emit_const(Literal::Atom(*id))),
 
             ast::Expr::Remote(_, _, span) => Err(LowerError::Unsupported(
-                "bare remote expression outside a parse transform".into(), Some(span.expression),
+                "bare remote expression outside a parse transform".into(),
+                Some(span.expression),
             )),
 
             ast::Expr::Nil(_) => Ok(self.emit_const(Literal::Nil)),
@@ -73,13 +80,14 @@ impl IrBuilder {
             }
 
             ast::Expr::Variable(name, span) => {
-                let var_id = self.lookup_var(*name)
-                    .ok_or_else(|| {
-                        let var_name = self.atom_names.get(name)
-                            .cloned()
-                            .unwrap_or_else(|| format!("{:?}", name));
-                        LowerError::UndefinedVariable(var_name, Some(*span))
-                    })?;
+                let var_id = self.lookup_var(*name).ok_or_else(|| {
+                    let var_name = self
+                        .atom_names
+                        .get(name)
+                        .cloned()
+                        .unwrap_or_else(|| format!("{:?}", name));
+                    LowerError::UndefinedVariable(var_name, Some(*span))
+                })?;
                 Ok(self.materialize_bound_variable(*name, var_id))
             }
 
@@ -137,8 +145,17 @@ impl IrBuilder {
                             self.start_block(check_block);
                             let false_val = self.emit_const(Literal::Atom(self.false_atom_id));
                             let is_false = self.fresh_var();
-                            self.emit(Instruction::BinOp(is_false, BinOp::ExactEq, lhs_var, false_val));
-                            self.set_terminator(Terminator::Branch(is_false, on_false, badarg_block));
+                            self.emit(Instruction::BinOp(
+                                is_false,
+                                BinOp::ExactEq,
+                                lhs_var,
+                                false_val,
+                            ));
+                            self.set_terminator(Terminator::Branch(
+                                is_false,
+                                on_false,
+                                badarg_block,
+                            ));
                             self.close_current_block();
 
                             self.start_block(badarg_block);
@@ -148,7 +165,11 @@ impl IrBuilder {
                             let reason = self.fresh_var();
                             self.emit(Instruction::MakeTuple(reason, vec![badarg, lhs_var]));
                             let exc_result = self.fresh_var();
-                            self.emit(Instruction::RaiseException(exc_result, ExceptionClass::Error, reason));
+                            self.emit(Instruction::RaiseException(
+                                exc_result,
+                                ExceptionClass::Error,
+                                reason,
+                            ));
                             self.set_raise_terminator(exc_result);
                             self.close_current_block();
                         }
@@ -176,10 +197,18 @@ impl IrBuilder {
                         let rhs_var = self.lower_expr(rhs, false)?;
                         let result = self.fresh_var();
                         if let Some(operation) = ArithmeticOp::from_binary(*op, lhs_var, rhs_var) {
-                            self.emit_arithmetic(result, operation, self.operation_line(span.anchor));
+                            self.emit_arithmetic(
+                                result,
+                                operation,
+                                self.operation_line(span.anchor),
+                            );
                         } else {
                             let may_raise = Self::binop_may_raise(*op);
-                            let line = if may_raise { self.operation_line(span.anchor) } else { 0 };
+                            let line = if may_raise {
+                                self.operation_line(span.anchor)
+                            } else {
+                                0
+                            };
                             let inst = if line != 0 {
                                 Instruction::BinOpAtLine(result, *op, lhs_var, rhs_var, line)
                             } else {
@@ -208,30 +237,46 @@ impl IrBuilder {
                 Ok(result)
             }
 
-            ast::Expr::Match(pattern, expr, span) => self.lower_expr_match(pattern, expr, span.anchor),
+            ast::Expr::Match(pattern, expr, span) => {
+                self.lower_expr_match(pattern, expr, span.anchor)
+            }
 
             ast::Expr::Call(target, args, _) => {
                 let arity = args.len() as u32;
                 let (resolved, function) = match target {
-                    ast::CallTarget::Local(name, _) => (self.resolution.resolve(*name, arity), Some(*name)),
+                    ast::CallTarget::Local(name, _) => {
+                        (self.resolution.resolve(*name, arity), Some(*name))
+                    }
                     ast::CallTarget::Remote(m, f) => match (m.as_ref(), f.as_ref()) {
-                        (ast::Expr::Atom(module, _), ast::Expr::Atom(name, _)) =>
-                            (crate::resolution::Resolution::Import(*module), Some(*name)),
+                        (ast::Expr::Atom(module, _), ast::Expr::Atom(name, _)) => {
+                            (crate::resolution::Resolution::Import(*module), Some(*name))
+                        }
                         _ => (crate::resolution::Resolution::Undefined, None),
                     },
                     _ => (crate::resolution::Resolution::Undefined, None),
                 };
-                let compiler_form = function.is_some_and(|name|
-                    crate::resolution::ResolutionPolicy::is_compiler_form(resolved, name, arity, &self.atom_names));
+                let compiler_form = function.is_some_and(|name| {
+                    crate::resolution::ResolutionPolicy::is_compiler_form(
+                        resolved,
+                        name,
+                        arity,
+                        &self.atom_names,
+                    )
+                });
                 if compiler_form {
-                    return Err(LowerError::Unsupported("compiler-specific record test/info form is not supported".into(), Some(expr.span())));
+                    return Err(LowerError::Unsupported(
+                        "compiler-specific record test/info form is not supported".into(),
+                        Some(expr.span()),
+                    ));
                 }
 
                 // Preserve exception lowering, but only after resolving the name.
                 if let ast::CallTarget::Local(name, _) = target {
-                    if args.len() == 1 && self.resolve_atom(*name) == Some("throw")
+                    if args.len() == 1
+                        && self.resolve_atom(*name) == Some("throw")
                         && (resolved == crate::resolution::Resolution::AutoImport
-                            || resolved == crate::resolution::Resolution::Import(self.erlang_atom_id))
+                            || resolved
+                                == crate::resolution::Resolution::Import(self.erlang_atom_id))
                     {
                         return self.lower_throw(&args[0], expr.span());
                     }
@@ -249,14 +294,25 @@ impl IrBuilder {
                             // and /binary-unit:N tails whose unit is not byte-sized.
                             if let ast::Expr::Variable(arg_name, _) = &args[0] {
                                 if let Some(arg_var) = self.lookup_var(*arg_name) {
-                                    let mc_remaining = self.match_contexts.get(&arg_var).map(|c| c.remaining_bits);
+                                    let mc_remaining =
+                                        self.match_contexts.get(&arg_var).map(|c| c.remaining_bits);
                                     if let Some(remaining_bits) = mc_remaining {
                                         let seven = self.emit_const(Literal::Integer(7));
                                         let rounded_bits = self.fresh_var();
-                                        self.emit_binop(rounded_bits, BinOp::Add, remaining_bits, seven);
+                                        self.emit_binop(
+                                            rounded_bits,
+                                            BinOp::Add,
+                                            remaining_bits,
+                                            seven,
+                                        );
                                         let eight = self.emit_const(Literal::Integer(8));
                                         let result = self.fresh_var();
-                                        self.emit(Instruction::BinOp(result, BinOp::IntDiv, rounded_bits, eight));
+                                        self.emit(Instruction::BinOp(
+                                            result,
+                                            BinOp::IntDiv,
+                                            rounded_bits,
+                                            eight,
+                                        ));
                                         return Ok(result);
                                     }
                                 }
@@ -267,7 +323,8 @@ impl IrBuilder {
                             // → return remaining_bits directly (already in bits).
                             if let ast::Expr::Variable(arg_name, _) = &args[0] {
                                 if let Some(arg_var) = self.lookup_var(*arg_name) {
-                                    let mc_remaining = self.match_contexts.get(&arg_var).map(|c| c.remaining_bits);
+                                    let mc_remaining =
+                                        self.match_contexts.get(&arg_var).map(|c| c.remaining_bits);
                                     if let Some(remaining_bits) = mc_remaining {
                                         return Ok(remaining_bits);
                                     }
@@ -281,8 +338,12 @@ impl IrBuilder {
                 // before the arguments. Preserve their effects and first error.
                 let ir_target = match target {
                     ast::CallTarget::Local(name, _) => match resolved {
-                        crate::resolution::Resolution::Import(module) => CallTarget::Remote(module, *name),
-                        crate::resolution::Resolution::AutoImport => CallTarget::Remote(self.erlang_atom_id, *name),
+                        crate::resolution::Resolution::Import(module) => {
+                            CallTarget::Remote(module, *name)
+                        }
+                        crate::resolution::Resolution::AutoImport => {
+                            CallTarget::Remote(self.erlang_atom_id, *name)
+                        }
                         _ => CallTarget::Local(*name),
                     },
                     ast::CallTarget::Remote(module_expr, fun_expr) => {
@@ -300,13 +361,14 @@ impl IrBuilder {
                         }
                     }
                     ast::CallTarget::Variable(var_name, _) => {
-                        let closure_var = self.lookup_var(*var_name)
-                            .ok_or_else(|| {
-                                let name = self.atom_names.get(var_name)
-                                    .cloned()
-                                    .unwrap_or_else(|| format!("{:?}", var_name));
-                                LowerError::UndefinedVariable(name, Some(expr.span()))
-                            })?;
+                        let closure_var = self.lookup_var(*var_name).ok_or_else(|| {
+                            let name = self
+                                .atom_names
+                                .get(var_name)
+                                .cloned()
+                                .unwrap_or_else(|| format!("{:?}", var_name));
+                            LowerError::UndefinedVariable(name, Some(expr.span()))
+                        })?;
                         CallTarget::Closure(closure_var)
                     }
                     ast::CallTarget::Expr(callee) => {
@@ -326,8 +388,10 @@ impl IrBuilder {
                         let mut refs = std::collections::HashSet::new();
                         self.collect_expr_refs(arg, &mut refs);
                         for name in refs {
-                            if let Some(info) = self.lookup_var(name)
-                                .and_then(|id| self.match_contexts.get(&id)) {
+                            if let Some(info) = self
+                                .lookup_var(name)
+                                .and_then(|id| self.match_contexts.get(&id))
+                            {
                                 *context_uses.entry(info.match_ctx).or_insert(0_usize) += 1;
                             }
                         }
@@ -341,17 +405,21 @@ impl IrBuilder {
                     // clause. A variable fallback, BIF or opaque callee can expose
                     // the internal cursor as an Erlang value instead of a binary.
                     let accepts_match_context = match target {
-                        ast::CallTarget::Local(name, _) => self.binary_match_args
+                        ast::CallTarget::Local(name, _) => self
+                            .binary_match_args
                             .get(&(*name, args.len() as u32))
                             .and_then(|positions| positions.get(index))
-                            .copied().unwrap_or(false),
+                            .copied()
+                            .unwrap_or(false),
                         _ => false,
                     };
                     if is_tail && accepts_match_context {
                         if let ast::Expr::Variable(var_name, _) = arg {
                             if let Some(var_id) = self.lookup_var(*var_name) {
-                                let exclusive = self.match_contexts.get(&var_id)
-                                    .is_some_and(|info| context_uses.get(&info.match_ctx) == Some(&1));
+                                let exclusive =
+                                    self.match_contexts.get(&var_id).is_some_and(|info| {
+                                        context_uses.get(&info.match_ctx) == Some(&1)
+                                    });
                                 if exclusive {
                                     let ctx_info = self.match_contexts.remove(&var_id).unwrap();
                                     self.emit(Instruction::BsMatchCtxAdvance(
@@ -374,8 +442,10 @@ impl IrBuilder {
                         if args.len() == 3 {
                             let fn_name = self.atom_names.get(name).map(|s| s.as_str());
                             if fn_name == Some("spawn") {
-                                if let (ast::Expr::Atom(mod_atom, _), ast::Expr::Atom(fun_atom, _)) =
-                                    (&args[0], &args[1])
+                                if let (
+                                    ast::Expr::Atom(mod_atom, _),
+                                    ast::Expr::Atom(fun_atom, _),
+                                ) = (&args[0], &args[1])
                                 {
                                     let result = self.fresh_var();
                                     let span = self.written_spawn_span(*name_span, expr.span());
@@ -436,9 +506,11 @@ impl IrBuilder {
                 self.lower_expr_case(expr, scrutinee_expr, clauses, is_tail)
             }
 
-            ast::Expr::Maybe { body, else_clauses, span } => {
-                self.lower_maybe(body, else_clauses, *span, is_tail)
-            }
+            ast::Expr::Maybe {
+                body,
+                else_clauses,
+                span,
+            } => self.lower_maybe(body, else_clauses, *span, is_tail),
 
             ast::Expr::If(clauses, _) => self.lower_expr_if(expr, clauses, is_tail),
 
@@ -460,7 +532,8 @@ impl IrBuilder {
                     key_val_vars.push((k, v));
                 }
                 let result = self.fresh_var();
-                let flat: Vec<VarId> = key_val_vars.iter()
+                let flat: Vec<VarId> = key_val_vars
+                    .iter()
                     .flat_map(|(k, v)| vec![*k, *v])
                     .collect();
                 self.emit(Instruction::MakeMap(result, flat));
@@ -530,7 +603,10 @@ impl IrBuilder {
             }
 
             // ── List Comprehension ──
-            ast::Expr::MapComp(..) => Err(LowerError::Unsupported("map comprehension reached lowering unexpanded".into(), Some(expr.span()))),
+            ast::Expr::MapComp(..) => Err(LowerError::Unsupported(
+                "map comprehension reached lowering unexpanded".into(),
+                Some(expr.span()),
+            )),
             ast::Expr::ListComp(body_expr, qualifiers, _span) => {
                 self.lower_comprehension(body_expr, qualifiers, false)
             }
@@ -541,14 +617,16 @@ impl IrBuilder {
             }
 
             // ── Try/Catch ──
-            ast::Expr::Try { body, of_clauses, catch_clauses, after_body, .. } => {
-                self.lower_try(body, of_clauses, catch_clauses, after_body)
-            }
+            ast::Expr::Try {
+                body,
+                of_clauses,
+                catch_clauses,
+                after_body,
+                ..
+            } => self.lower_try(body, of_clauses, catch_clauses, after_body),
 
             // ── Throw ──
-            ast::Expr::Throw(reason_expr, span) => {
-                self.lower_throw(reason_expr, *span)
-            }
+            ast::Expr::Throw(reason_expr, span) => self.lower_throw(reason_expr, *span),
 
             // ── Catch (unary) ──
             // Desugar: catch Expr →
@@ -580,10 +658,7 @@ impl IrBuilder {
                         pattern: val_pat(),
                         stacktrace: None,
                         guard: None,
-                        body: vec![ast::Expr::Tuple(vec![
-                            exit_atom(),
-                            val_var(),
-                        ], s)],
+                        body: vec![ast::Expr::Tuple(vec![exit_atom(), val_var()], s)],
                         span: s,
                     },
                     ast::CatchClause {
@@ -591,41 +666,60 @@ impl IrBuilder {
                         pattern: val_pat(),
                         stacktrace: Some(ast::Pattern::Variable(stack_id, s)),
                         guard: None,
-                        body: vec![ast::Expr::Tuple(vec![
-                            exit_atom(),
-                            ast::Expr::Tuple(vec![val_var(), ast::Expr::Variable(stack_id, s)], s),
-                        ], s)],
+                        body: vec![ast::Expr::Tuple(
+                            vec![
+                                exit_atom(),
+                                ast::Expr::Tuple(
+                                    vec![val_var(), ast::Expr::Variable(stack_id, s)],
+                                    s,
+                                ),
+                            ],
+                            s,
+                        )],
                         span: s,
                     },
                 ];
 
                 // The operand itself, not a copy: branch exports find it by address.
-                self.lower_try(std::slice::from_ref(operand.as_ref()), &[], &catch_clauses, &None)
+                self.lower_try(
+                    std::slice::from_ref(operand.as_ref()),
+                    &[],
+                    &catch_clauses,
+                    &None,
+                )
             }
 
             // ── Anonymous fun ──
-            ast::Expr::Fun(name, clauses, _span) => {
-                self.lower_expr_fun(*name, clauses)
-            }
+            ast::Expr::Fun(name, clauses, _span) => self.lower_expr_fun(*name, clauses),
 
             // ── Function reference ──
-            ast::Expr::FunRef(target, _span) => {
-                self.lower_expr_funref(target)
-            }
+            ast::Expr::FunRef(target, _span) => self.lower_expr_funref(target),
 
             // ── Record expressions ──
-            ast::Expr::RecordCreate { record_name, fields, span } => {
-                self.lower_record_create(*record_name, fields, *span)
-            }
-            ast::Expr::RecordAccess { base, record_name, field_name, span, .. } => {
-                self.lower_record_access(base, *record_name, *field_name, *span)
-            }
-            ast::Expr::RecordIndex { record_name, field_name, span, .. } => {
-                self.lower_record_index(*record_name, *field_name, *span)
-            }
-            ast::Expr::RecordUpdate { base, record_name, fields, span } => {
-                self.lower_record_update(base, *record_name, fields, *span)
-            }
+            ast::Expr::RecordCreate {
+                record_name,
+                fields,
+                span,
+            } => self.lower_record_create(*record_name, fields, *span),
+            ast::Expr::RecordAccess {
+                base,
+                record_name,
+                field_name,
+                span,
+                ..
+            } => self.lower_record_access(base, *record_name, *field_name, *span),
+            ast::Expr::RecordIndex {
+                record_name,
+                field_name,
+                span,
+                ..
+            } => self.lower_record_index(*record_name, *field_name, *span),
+            ast::Expr::RecordUpdate {
+                base,
+                record_name,
+                fields,
+                span,
+            } => self.lower_record_update(base, *record_name, fields, *span),
             ast::Expr::MacroCall { .. } => unreachable!("MacroCall only in formatter path"),
         }
     }
@@ -692,11 +786,21 @@ impl IrBuilder {
         let reason_tuple = self.fresh_var();
         self.emit(Instruction::MakeTuple(reason_tuple, vec![reason_atom, val]));
         let exc_result = self.fresh_var();
-        self.emit(Instruction::RaiseException(exc_result, ExceptionClass::Error, reason_tuple));
+        self.emit(Instruction::RaiseException(
+            exc_result,
+            ExceptionClass::Error,
+            reason_tuple,
+        ));
         self.set_raise_terminator(exc_result);
         self.close_current_block();
 
-        let match_entry = pattern::compile_match_with_outer_bindings(self, &[val], &[match_clause], fail_block, &outer_bindings);
+        let match_entry = pattern::compile_match_with_outer_bindings(
+            self,
+            &[val],
+            &[match_clause],
+            fail_block,
+            &outer_bindings,
+        );
         self.patch_block_terminator(dispatch_block, Terminator::Jump(match_entry, vec![]));
 
         self.start_block(cont_block);
@@ -765,12 +869,22 @@ impl IrBuilder {
         let reason = self.fresh_var();
         self.emit(Instruction::MakeTuple(reason, vec![reason_atom, scrutinee]));
         let exc_result = self.fresh_var();
-        self.emit(Instruction::RaiseException(exc_result, ExceptionClass::Error, reason));
+        self.emit(Instruction::RaiseException(
+            exc_result,
+            ExceptionClass::Error,
+            reason,
+        ));
         self.set_raise_terminator(exc_result);
         self.close_current_block();
 
         let outer_bindings = self.collect_all_bindings();
-        let match_entry = pattern::compile_match_with_outer_bindings(self, &[scrutinee], &match_clauses, fail_block, &outer_bindings);
+        let match_entry = pattern::compile_match_with_outer_bindings(
+            self,
+            &[scrutinee],
+            &match_clauses,
+            fail_block,
+            &outer_bindings,
+        );
         self.patch_block_terminator(case_dispatch_block, Terminator::Jump(match_entry, vec![]));
 
         if !is_tail {
@@ -799,7 +913,12 @@ impl IrBuilder {
             let guard_val = self.lower_guard(&clause.guard);
             let true_atom = self.emit_const(Literal::Atom(self.true_atom_id));
             let cmp = self.fresh_var();
-            self.emit(Instruction::BinOp(cmp, BinOp::ExactEq, guard_val, true_atom));
+            self.emit(Instruction::BinOp(
+                cmp,
+                BinOp::ExactEq,
+                guard_val,
+                true_atom,
+            ));
 
             let then_block = self.fresh_block_with_id();
             let else_block = if i + 1 < clauses.len() {
@@ -839,7 +958,11 @@ impl IrBuilder {
         let ic_atom = self.atom_id_for("if_clause");
         let reason = self.emit_const(Literal::Atom(ic_atom));
         let exc_result = self.fresh_var();
-        self.emit(Instruction::RaiseException(exc_result, ExceptionClass::Error, reason));
+        self.emit(Instruction::RaiseException(
+            exc_result,
+            ExceptionClass::Error,
+            reason,
+        ));
         self.set_raise_terminator(exc_result);
         self.close_current_block();
 
@@ -1073,13 +1196,23 @@ impl IrBuilder {
         ));
         // If exhausted → empty_block (wait or timeout).
         // If not → loop back to match_trampoline for another round.
-        self.set_terminator(Terminator::Branch(found_next, match_trampoline, empty_block));
+        self.set_terminator(Terminator::Branch(
+            found_next,
+            match_trampoline,
+            empty_block,
+        ));
         self.close_current_block();
 
         // Compile the pattern match decision tree (Maranget algorithm).
         // The fail_block is the target when no clause matches the current message.
         let outer_bindings = self.collect_all_bindings();
-        let match_entry = pattern::compile_match_with_outer_bindings(self, &[msg_var], &match_clauses, fail_block, &outer_bindings);
+        let match_entry = pattern::compile_match_with_outer_bindings(
+            self,
+            &[msg_var],
+            &match_clauses,
+            fail_block,
+            &outer_bindings,
+        );
 
         // match_trampoline: jump to the decision tree entry.
         // Entered from both the initial peek nil-check and the fail_block loop-back.
@@ -1114,8 +1247,16 @@ impl IrBuilder {
     /// before a segment check can replace it with badarg.
     fn lower_construction_operand(&mut self, expr: &ast::Expr) -> Result<VarId, LowerError> {
         let var = self.lower_expr(expr, false)?;
-        if !matches!(expr, ast::Expr::Integer(..) | ast::Expr::BigInteger(..) | ast::Expr::Float(..)
-            | ast::Expr::Atom(..) | ast::Expr::String(..) | ast::Expr::Nil(..) | ast::Expr::Variable(..)) {
+        if !matches!(
+            expr,
+            ast::Expr::Integer(..)
+                | ast::Expr::BigInteger(..)
+                | ast::Expr::Float(..)
+                | ast::Expr::Atom(..)
+                | ast::Expr::String(..)
+                | ast::Expr::Nil(..)
+                | ast::Expr::Variable(..)
+        ) {
             self.branch_on_pending_exception();
         }
         Ok(var)
@@ -1138,12 +1279,19 @@ impl IrBuilder {
         // for "", which writes nothing. A UTF segment takes no size.
         let mut operands: Vec<(Vec<VarId>, Option<VarId>)> = Vec::with_capacity(segments.len());
         for seg in segments {
-            if seg.type_spec.unit.is_some_and(|unit| !(1..=256).contains(&unit)) {
+            if seg
+                .type_spec
+                .unit
+                .is_some_and(|unit| !(1..=256).contains(&unit))
+            {
                 return Err(LowerError::Unsupported(
-                    "binary segment unit must be in 1..=256".into(), Some(seg.value.span())));
+                    "binary segment unit must be in 1..=256".into(),
+                    Some(seg.value.span()),
+                ));
             }
             let values: Vec<VarId> = match &seg.value {
-                ast::Expr::String(s, _) => s.chars()
+                ast::Expr::String(s, _) => s
+                    .chars()
                     .map(|ch| self.emit_const(Literal::Integer(ch as i64)))
                     .collect(),
                 value => vec![self.lower_construction_operand(value)?],
@@ -1165,7 +1313,15 @@ impl IrBuilder {
         // Phase 1b: check each segment and compute its total_bits.
         // Each entry: (val, total_bits_var, total_bits_const, flags, is_binary_seg, is_float_seg, utf_kind)
         // All sizes are in BITS. For UTF segments, total_bits is WORST-CASE (32 bits).
-        type SegInfo = (VarId, VarId, Option<i64>, BinFlags, bool, bool, Option<BinSegmentKind>);
+        type SegInfo = (
+            VarId,
+            VarId,
+            Option<i64>,
+            BinFlags,
+            bool,
+            bool,
+            Option<BinSegmentKind>,
+        );
         let mut seg_info: Vec<SegInfo> = Vec::new();
         let mut has_variable_utf = false;
 
@@ -1174,7 +1330,10 @@ impl IrBuilder {
                 seg.type_spec.typ,
                 BinSegmentKind::Utf8 | BinSegmentKind::Utf16 | BinSegmentKind::Utf32
             );
-            let is_binary_seg = matches!(seg.type_spec.typ, BinSegmentKind::Binary | BinSegmentKind::Bitstring);
+            let is_binary_seg = matches!(
+                seg.type_spec.typ,
+                BinSegmentKind::Binary | BinSegmentKind::Bitstring
+            );
             let is_float_seg = seg.type_spec.typ == BinSegmentKind::Float;
             let unit = Self::effective_unit(&seg.type_spec);
 
@@ -1187,7 +1346,11 @@ impl IrBuilder {
                 };
                 let source_unit = self.emit_const(Literal::Integer(unit));
                 let checked = self.fresh_var();
-                self.emit(Instruction::Call(checked, CallTarget::Bif("binary_source_size".to_string()), vec![codepoint, source_unit]));
+                self.emit(Instruction::Call(
+                    checked,
+                    CallTarget::Bif("binary_source_size".to_string()),
+                    vec![codepoint, source_unit],
+                ));
                 self.branch_on_pending_exception();
                 continue;
             }
@@ -1198,16 +1361,27 @@ impl IrBuilder {
                 let flags = self.ast_type_spec_to_bin_flags(&seg.type_spec);
                 let worst_case_bits: i64 = match seg.type_spec.typ {
                     BinSegmentKind::Utf8 => 32,  // 1-4 bytes
-                    BinSegmentKind::Utf16 => 32,  // 2-4 bytes (surrogate pair)
-                    BinSegmentKind::Utf32 => 32,  // always 4 bytes
+                    BinSegmentKind::Utf16 => 32, // 2-4 bytes (surrogate pair)
+                    BinSegmentKind::Utf32 => 32, // always 4 bytes
                     _ => unreachable!(),
                 };
-                if matches!(seg.type_spec.typ, BinSegmentKind::Utf8 | BinSegmentKind::Utf16) {
+                if matches!(
+                    seg.type_spec.typ,
+                    BinSegmentKind::Utf8 | BinSegmentKind::Utf16
+                ) {
                     has_variable_utf = true;
                 }
                 let bits_var = self.emit_const(Literal::Integer(worst_case_bits));
                 for val_var in values {
-                    seg_info.push((val_var, bits_var, Some(worst_case_bits), flags, false, false, Some(seg.type_spec.typ)));
+                    seg_info.push((
+                        val_var,
+                        bits_var,
+                        Some(worst_case_bits),
+                        flags,
+                        false,
+                        false,
+                        Some(seg.type_spec.typ),
+                    ));
                 }
                 continue;
             }
@@ -1219,7 +1393,11 @@ impl IrBuilder {
                 for val_var in values {
                     let sz = self.fresh_var();
                     let source_unit = self.emit_const(Literal::Integer(unit));
-                    self.emit(Instruction::Call(sz, CallTarget::Bif("binary_source_size".to_string()), vec![val_var, source_unit]));
+                    self.emit(Instruction::Call(
+                        sz,
+                        CallTarget::Bif("binary_source_size".to_string()),
+                        vec![val_var, source_unit],
+                    ));
                     self.branch_on_pending_exception();
                     seg_info.push((val_var, sz, None, flags, true, false, None));
                 }
@@ -1245,29 +1423,45 @@ impl IrBuilder {
                     Some(ast::Expr::Integer(n, _)) => Some(*n),
                     _ => None,
                 });
-                let known_bits = known_size.filter(|&n| n >= 0)
+                let known_bits = known_size
+                    .filter(|&n| n >= 0)
                     .and_then(|n| n.checked_mul(unit))
                     .filter(|&n| n < (1_i64 << 60));
-                let (total_bits_var, total_bits_const) = if is_float_seg && !known_bits.is_some_and(|n| matches!(n, 16 | 32 | 64)) {
-                    let unit_var = self.emit_const(Literal::Integer(unit));
-                    let checked = self.fresh_var();
-                    self.emit(Instruction::Call(checked,
-                        CallTarget::Bif("float_segment_size".to_string()), vec![size_var, unit_var]));
-                    self.branch_on_pending_exception();
-                    (checked, None)
-                } else if let Some(bits) = known_bits {
-                    (self.emit_const(Literal::Integer(bits)), Some(bits))
-                } else {
-                    let unit_var = self.emit_const(Literal::Integer(unit));
-                    let product = self.fresh_var();
-                    self.emit(Instruction::Call(product,
-                        CallTarget::Bif("binary_segment_size".to_string()), vec![size_var, unit_var]));
-                    self.branch_on_pending_exception();
-                    (product, None)
-                };
+                let (total_bits_var, total_bits_const) =
+                    if is_float_seg && !known_bits.is_some_and(|n| matches!(n, 16 | 32 | 64)) {
+                        let unit_var = self.emit_const(Literal::Integer(unit));
+                        let checked = self.fresh_var();
+                        self.emit(Instruction::Call(
+                            checked,
+                            CallTarget::Bif("float_segment_size".to_string()),
+                            vec![size_var, unit_var],
+                        ));
+                        self.branch_on_pending_exception();
+                        (checked, None)
+                    } else if let Some(bits) = known_bits {
+                        (self.emit_const(Literal::Integer(bits)), Some(bits))
+                    } else {
+                        let unit_var = self.emit_const(Literal::Integer(unit));
+                        let product = self.fresh_var();
+                        self.emit(Instruction::Call(
+                            product,
+                            CallTarget::Bif("binary_segment_size".to_string()),
+                            vec![size_var, unit_var],
+                        ));
+                        self.branch_on_pending_exception();
+                        (product, None)
+                    };
                 let flags = self.ast_type_spec_to_bin_flags(&seg.type_spec);
                 for val_var in values {
-                    seg_info.push((val_var, total_bits_var, total_bits_const, flags, is_binary_seg, is_float_seg, None));
+                    seg_info.push((
+                        val_var,
+                        total_bits_var,
+                        total_bits_const,
+                        flags,
+                        is_binary_seg,
+                        is_float_seg,
+                        None,
+                    ));
                 }
             }
         }
@@ -1276,16 +1470,22 @@ impl IrBuilder {
         let has_runtime_sizes = seg_info.iter().any(|si| si.2.is_none());
 
         let constant_total = if !has_runtime_sizes {
-            seg_info.iter().try_fold(0_i64, |sum, si| sum.checked_add(si.2.unwrap()))
+            seg_info
+                .iter()
+                .try_fold(0_i64, |sum, si| sum.checked_add(si.2.unwrap()))
                 .filter(|&n| n < (1_i64 << 60))
-        } else { None };
+        } else {
+            None
+        };
         let total_bits_var = if let Some(total_bits) = constant_total {
             self.emit_const(Literal::Integer(total_bits))
         } else {
             // Validated segment sizes are integers. Seed with the first size
             // instead of emitting a redundant checked addition to zero.
             let mut sizes = seg_info.iter();
-            let mut sum = sizes.next().map(|si| si.1)
+            let mut sum = sizes
+                .next()
+                .map(|si| si.1)
                 .unwrap_or_else(|| self.emit_const(Literal::Integer(0)));
             for si in sizes {
                 let new_sum = self.fresh_var();
@@ -1302,19 +1502,38 @@ impl IrBuilder {
 
         // Phase 4: put each segment — bit_offset accumulator
         let mut bit_offset_var = self.emit_const(Literal::Integer(0));
-        for (index, (val_var, bits_var, _, flags, is_bin, is_float, utf_kind)) in seg_info.iter().enumerate() {
+        for (index, (val_var, bits_var, _, flags, is_bin, is_float, utf_kind)) in
+            seg_info.iter().enumerate()
+        {
             if let Some(kind) = utf_kind {
                 // UTF segment: emit Put instruction that returns bits_written
                 let bits_written = self.fresh_var();
                 match kind {
                     BinSegmentKind::Utf8 => {
-                        self.emit(Instruction::BinaryPutUtf8(bits_written, bin_var, bit_offset_var, *val_var));
+                        self.emit(Instruction::BinaryPutUtf8(
+                            bits_written,
+                            bin_var,
+                            bit_offset_var,
+                            *val_var,
+                        ));
                     }
                     BinSegmentKind::Utf16 => {
-                        self.emit(Instruction::BinaryPutUtf16(bits_written, bin_var, bit_offset_var, *val_var, *flags));
+                        self.emit(Instruction::BinaryPutUtf16(
+                            bits_written,
+                            bin_var,
+                            bit_offset_var,
+                            *val_var,
+                            *flags,
+                        ));
                     }
                     BinSegmentKind::Utf32 => {
-                        self.emit(Instruction::BinaryPutUtf32(bits_written, bin_var, bit_offset_var, *val_var, *flags));
+                        self.emit(Instruction::BinaryPutUtf32(
+                            bits_written,
+                            bin_var,
+                            bit_offset_var,
+                            *val_var,
+                            *flags,
+                        ));
                     }
                     _ => unreachable!(),
                 }
@@ -1324,7 +1543,12 @@ impl IrBuilder {
                 self.emit_binop(new_offset, BinOp::Add, bit_offset_var, bits_written);
                 bit_offset_var = new_offset;
             } else if *is_bin {
-                self.emit(Instruction::BinaryPutBinary(bin_var, bit_offset_var, *val_var, *bits_var));
+                self.emit(Instruction::BinaryPutBinary(
+                    bin_var,
+                    bit_offset_var,
+                    *val_var,
+                    *bits_var,
+                ));
                 self.branch_on_pending_exception();
                 if index == 0 {
                     bit_offset_var = *bits_var;
@@ -1334,7 +1558,13 @@ impl IrBuilder {
                     bit_offset_var = new_offset;
                 }
             } else if *is_float {
-                self.emit(Instruction::BinaryPutFloat(bin_var, bit_offset_var, *val_var, *bits_var, *flags));
+                self.emit(Instruction::BinaryPutFloat(
+                    bin_var,
+                    bit_offset_var,
+                    *val_var,
+                    *bits_var,
+                    *flags,
+                ));
                 self.branch_on_pending_exception();
                 if index == 0 {
                     bit_offset_var = *bits_var;
@@ -1344,7 +1574,13 @@ impl IrBuilder {
                     bit_offset_var = new_offset;
                 }
             } else {
-                self.emit(Instruction::BinaryPutInteger(bin_var, bit_offset_var, *val_var, *bits_var, *flags));
+                self.emit(Instruction::BinaryPutInteger(
+                    bin_var,
+                    bit_offset_var,
+                    *val_var,
+                    *bits_var,
+                    *flags,
+                ));
                 self.branch_on_pending_exception();
                 if index == 0 {
                     bit_offset_var = *bits_var;
@@ -1370,21 +1606,14 @@ impl IrBuilder {
     /// must be caught and treated as guard failure (false).
     pub fn lower_guard(&mut self, guard: &ast::Guard) -> VarId {
         match guard {
-            ast::Guard::Test(expr) => {
-                self.lower_guard_expr(expr)
-            }
+            ast::Guard::Test(expr) => self.lower_guard_expr(expr),
             ast::Guard::Conjunction(exprs) => {
                 // All must be true
                 let mut result = self.emit_const(Literal::Atom(self.true_atom_id)); // true
                 for expr in exprs {
                     let val = self.lower_guard_expr(expr);
                     let and_result = self.fresh_var();
-                    self.emit(Instruction::BinOp(
-                        and_result,
-                        BinOp::Andalso,
-                        result,
-                        val,
-                    ));
+                    self.emit(Instruction::BinOp(and_result, BinOp::Andalso, result, val));
                     result = and_result;
                 }
                 result
@@ -1395,12 +1624,7 @@ impl IrBuilder {
                 for guard in guards {
                     let val = self.lower_guard(guard);
                     let or_result = self.fresh_var();
-                    self.emit(Instruction::BinOp(
-                        or_result,
-                        BinOp::Orelse,
-                        result,
-                        val,
-                    ));
+                    self.emit(Instruction::BinOp(or_result, BinOp::Orelse, result, val));
                     result = or_result;
                 }
                 result
@@ -1416,9 +1640,9 @@ impl IrBuilder {
         // Simple literals, variables, and comparisons can't fail at runtime,
         // so we skip the try-catch overhead for those.
         if !Self::guard_expr_may_throw(expr) {
-            return self.lower_expr(expr, false).unwrap_or_else(|_| {
-                self.emit_const(Literal::Atom(self.false_atom_id))
-            });
+            return self
+                .lower_expr(expr, false)
+                .unwrap_or_else(|_| self.emit_const(Literal::Atom(self.false_atom_id)));
         }
 
         // Wrap in a mini try-catch: if the expression raises an exception,
@@ -1440,9 +1664,9 @@ impl IrBuilder {
         // Lower the guard expression
         let previous_context = self.evaluation_context;
         self.evaluation_context = EvaluationContext::Guard;
-        let expr_val = self.lower_expr(expr, false).unwrap_or_else(|_| {
-            self.emit_const(Literal::Atom(self.false_atom_id))
-        });
+        let expr_val = self
+            .lower_expr(expr, false)
+            .unwrap_or_else(|_| self.emit_const(Literal::Atom(self.false_atom_id)));
 
         self.evaluation_context = previous_context;
         self.try_exception_targets.pop();
@@ -1452,7 +1676,12 @@ impl IrBuilder {
         self.emit(Instruction::CheckException(exc_check));
         let true_val = self.emit_const(Literal::Atom(self.true_atom_id));
         let is_exc = self.fresh_var();
-        self.emit(Instruction::BinOp(is_exc, BinOp::ExactEq, exc_check, true_val));
+        self.emit(Instruction::BinOp(
+            is_exc,
+            BinOp::ExactEq,
+            exc_check,
+            true_val,
+        ));
         self.set_terminator(Terminator::Branch(is_exc, catch_block, normal_block));
         self.close_current_block();
 
@@ -1498,13 +1727,18 @@ impl IrBuilder {
         is_tail: bool,
     ) -> Result<VarId, LowerError> {
         // If there are no ?= items, treat as a simple scoped block
-        let has_cond_match = body.iter().any(|item| matches!(item, ast::MaybeExpr::CondMatch(..)));
+        let has_cond_match = body
+            .iter()
+            .any(|item| matches!(item, ast::MaybeExpr::CondMatch(..)));
         if !has_cond_match {
             return self.in_local_scope(|builder| {
-                let exprs: Vec<&ast::Expr> = body.iter().map(|item| match item {
-                    ast::MaybeExpr::Expr(e) => e,
-                    _ => unreachable!(),
-                }).collect();
+                let exprs: Vec<&ast::Expr> = body
+                    .iter()
+                    .map(|item| match item {
+                        ast::MaybeExpr::Expr(e) => e,
+                        _ => unreachable!(),
+                    })
+                    .collect();
                 let mut result = builder.emit_const(Literal::Atom(builder.true_atom_id)); // placeholder
                 for (i, expr) in exprs.iter().enumerate() {
                     let is_last_expr = i == exprs.len() - 1;
@@ -1661,9 +1895,16 @@ impl IrBuilder {
             let ec_atom = self.atom_id_for("else_clause");
             let reason_atom = self.emit_const(Literal::Atom(ec_atom));
             let reason_tuple = self.fresh_var();
-            self.emit(Instruction::MakeTuple(reason_tuple, vec![reason_atom, else_scrutinee]));
+            self.emit(Instruction::MakeTuple(
+                reason_tuple,
+                vec![reason_atom, else_scrutinee],
+            ));
             let exc_result = self.fresh_var();
-            self.emit(Instruction::RaiseException(exc_result, ExceptionClass::Error, reason_tuple));
+            self.emit(Instruction::RaiseException(
+                exc_result,
+                ExceptionClass::Error,
+                reason_tuple,
+            ));
             self.set_raise_terminator(exc_result);
             self.close_current_block();
 
@@ -1701,9 +1942,17 @@ impl IrBuilder {
     pub(super) fn expr_is_boolean(expr: &ast::Expr) -> bool {
         match expr {
             ast::Expr::BinOp(op, _, right, _) => match op {
-                BinOp::Eq | BinOp::ExactEq | BinOp::NotEq | BinOp::ExactNotEq
-                | BinOp::Lt | BinOp::Gt | BinOp::LtEq | BinOp::GtEq
-                | BinOp::And | BinOp::Or | BinOp::Xor => true,
+                BinOp::Eq
+                | BinOp::ExactEq
+                | BinOp::NotEq
+                | BinOp::ExactNotEq
+                | BinOp::Lt
+                | BinOp::Gt
+                | BinOp::LtEq
+                | BinOp::GtEq
+                | BinOp::And
+                | BinOp::Or
+                | BinOp::Xor => true,
                 BinOp::Andalso | BinOp::Orelse => Self::expr_is_boolean(right),
                 _ => false,
             },
@@ -1718,13 +1967,23 @@ impl IrBuilder {
             ast::Expr::BinOp(op, left, right, _) => {
                 match op {
                     // A left side that may not be a boolean raises badarg.
-                    BinOp::Andalso | BinOp::Orelse => !Self::expr_is_boolean(left)
-                        || Self::guard_expr_may_throw(left)
-                        || Self::guard_expr_may_throw(right),
+                    BinOp::Andalso | BinOp::Orelse => {
+                        !Self::expr_is_boolean(left)
+                            || Self::guard_expr_may_throw(left)
+                            || Self::guard_expr_may_throw(right)
+                    }
                     // Arithmetic can throw (badarith)
-                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div
-                    | BinOp::IntDiv | BinOp::Rem | BinOp::Band | BinOp::Bor
-                    | BinOp::Bxor | BinOp::Bsl | BinOp::Bsr => true,
+                    BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Div
+                    | BinOp::IntDiv
+                    | BinOp::Rem
+                    | BinOp::Band
+                    | BinOp::Bor
+                    | BinOp::Bxor
+                    | BinOp::Bsl
+                    | BinOp::Bsr => true,
                     // Boolean ops can throw (badarg) on non-boolean operands
                     BinOp::And | BinOp::Or | BinOp::Xor => true,
                     // Comparisons are safe but operands might throw
@@ -1733,20 +1992,27 @@ impl IrBuilder {
             }
             ast::Expr::UnaryOp(op, _operand, _) => match op {
                 // Unary operators can throw (badarg/badarith) on invalid operand types.
-                ast::UnaryOp::Not | ast::UnaryOp::Pos | ast::UnaryOp::Neg | ast::UnaryOp::Bnot => true,
+                ast::UnaryOp::Not | ast::UnaryOp::Pos | ast::UnaryOp::Neg | ast::UnaryOp::Bnot => {
+                    true
+                }
             },
             // Function calls can throw
             ast::Expr::Call(_, _, _) => true,
             // Literals, variables, type tests are safe
-            ast::Expr::Atom(_, _) | ast::Expr::Integer(_, _) | ast::Expr::BigInteger(_, _)
+            ast::Expr::Atom(_, _)
+            | ast::Expr::Integer(_, _)
+            | ast::Expr::BigInteger(_, _)
             | ast::Expr::Float(_, _)
-            | ast::Expr::String(_, _) | ast::Expr::Variable(_, _) | ast::Expr::Nil(_) => false,
+            | ast::Expr::String(_, _)
+            | ast::Expr::Variable(_, _)
+            | ast::Expr::Nil(_) => false,
             // Tuple/list construction is safe but elements might throw
             ast::Expr::Tuple(elems, _) => elems.iter().any(Self::guard_expr_may_throw),
-            ast::Expr::Cons(h, t, _) => Self::guard_expr_may_throw(h) || Self::guard_expr_may_throw(t),
+            ast::Expr::Cons(h, t, _) => {
+                Self::guard_expr_may_throw(h) || Self::guard_expr_may_throw(t)
+            }
             // Default: assume it might throw
             _ => true,
         }
     }
-
 }

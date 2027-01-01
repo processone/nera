@@ -52,18 +52,26 @@ impl FunctionTable {
     pub fn register(&self, module: u32, function: u32, arity: u32, func: ErlFn) {
         self.table.write().insert(
             (module, function, arity),
-            RegisteredFunction { func, exported: true },
+            RegisteredFunction {
+                func,
+                exported: true,
+            },
         );
     }
 
     /// Look up an internal definition by MFA triple, regardless of visibility.
     pub fn lookup(&self, module: u32, function: u32, arity: u32) -> Option<ErlFn> {
-        self.table.read().get(&(module, function, arity)).map(|entry| entry.func)
+        self.table
+            .read()
+            .get(&(module, function, arity))
+            .map(|entry| entry.func)
     }
 
     /// External calls may only enter the module's exported definitions.
     pub fn lookup_exported(&self, module: u32, function: u32, arity: u32) -> Option<ErlFn> {
-        self.table.read().get(&(module, function, arity))
+        self.table
+            .read()
+            .get(&(module, function, arity))
             .filter(|entry| entry.exported)
             .map(|entry| entry.func)
     }
@@ -126,9 +134,7 @@ pub extern "C" fn nera_runtime_init() {
 /// # Safety
 /// The entry function and all functions it schedules must obey the compiled
 /// runtime ABI and preserve valid process-owned roots throughout execution.
-pub unsafe extern "C" fn nera_runtime_start(
-    entry_fn: ErlFn,
-) {
+pub unsafe extern "C" fn nera_runtime_start(entry_fn: ErlFn) {
     #[cfg(any(unix, windows))]
     crate::readiness::prepare();
     let _ = global_atom_table();
@@ -159,10 +165,7 @@ pub unsafe extern "C" fn nera_runtime_start(
 /// # Safety
 /// Registered functions and all scheduled callbacks must obey the compiled
 /// runtime ABI and preserve valid process-owned roots throughout execution.
-pub unsafe extern "C" fn nera_runtime_start_mfa(
-    mod_atom: u64,
-    fun_atom: u64,
-) {
+pub unsafe extern "C" fn nera_runtime_start_mfa(mod_atom: u64, fun_atom: u64) {
     use crate::term::ErlTerm;
 
     #[cfg(any(unix, windows))]
@@ -178,8 +181,12 @@ pub unsafe extern "C" fn nera_runtime_start_mfa(
         None => {
             eprintln!(
                 "nera: entry function {}:{}/0 not found",
-                global_atom_table().resolve(mod_id).unwrap_or_else(|| "?".to_string()),
-                global_atom_table().resolve(fun_id).unwrap_or_else(|| "?".to_string()),
+                global_atom_table()
+                    .resolve(mod_id)
+                    .unwrap_or_else(|| "?".to_string()),
+                global_atom_table()
+                    .resolve(fun_id)
+                    .unwrap_or_else(|| "?".to_string()),
             );
             std::process::exit(1);
         }
@@ -210,7 +217,12 @@ mod tests {
 
     #[test]
     fn function_table_register_and_lookup() {
-        extern "C" fn dummy(_ctx: *mut crate::process::ProcessContext, _args: *const u64, _nargs: u32) {}
+        extern "C" fn dummy(
+            _ctx: *mut crate::process::ProcessContext,
+            _args: *const u64,
+            _nargs: u32,
+        ) {
+        }
 
         let ft = FunctionTable::new();
         let mod_id = global_atom_table().intern("my_mod");

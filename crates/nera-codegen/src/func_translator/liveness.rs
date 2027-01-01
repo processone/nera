@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use nera_ir::ir::{BlockId, CallTarget, IrFunction, Instruction, Terminator, VarId};
+use nera_ir::ir::{BlockId, CallTarget, Instruction, IrFunction, Terminator, VarId};
 
 // ---------------------------------------------------------------------------
 // Liveness analysis for variables across suspend points (receive & calls)
@@ -14,11 +14,8 @@ pub(super) fn block_local_variables(ir_func: &IrFunction) -> Vec<Vec<VarId>> {
     if ir_func.blocks.len() < 2 {
         return Vec::new();
     }
-    let mut owners: HashMap<VarId, Option<usize>> = ir_func
-        .params
-        .iter()
-        .map(|var| (*var, None))
-        .collect();
+    let mut owners: HashMap<VarId, Option<usize>> =
+        ir_func.params.iter().map(|var| (*var, None)).collect();
     let mut operands = HashSet::new();
     let mut defined = HashSet::new();
     for (index, block) in ir_func.blocks.iter().enumerate() {
@@ -98,30 +95,31 @@ pub(super) fn compute_suspend_points(
     for b in &ir_func.blocks {
         for (idx, inst) in b.instructions.iter().enumerate() {
             match inst {
-                Instruction::Call(result, target, _) => {
-                    match target {
-                        CallTarget::Bif(name) if name == "receive_peek" => {
-                            receive_points.push(SuspendPoint {
-                                block_id: b.id,
-                                inst_idx: idx,
-                                result_var: *result,
-                                is_receive: true,
-                            });
-                        }
-                        CallTarget::Local(_) | CallTarget::Remote(_, _) | CallTarget::Apply(_, _) | CallTarget::Closure(_) => {
-                            if exclude_call_sites.contains(&(b.id, idx)) {
-                                continue;
-                            }
-                            local_call_points.push(SuspendPoint {
-                                block_id: b.id,
-                                inst_idx: idx,
-                                result_var: *result,
-                                is_receive: false,
-                            });
-                        }
-                        _ => {}
+                Instruction::Call(result, target, _) => match target {
+                    CallTarget::Bif(name) if name == "receive_peek" => {
+                        receive_points.push(SuspendPoint {
+                            block_id: b.id,
+                            inst_idx: idx,
+                            result_var: *result,
+                            is_receive: true,
+                        });
                     }
-                }
+                    CallTarget::Local(_)
+                    | CallTarget::Remote(_, _)
+                    | CallTarget::Apply(_, _)
+                    | CallTarget::Closure(_) => {
+                        if exclude_call_sites.contains(&(b.id, idx)) {
+                            continue;
+                        }
+                        local_call_points.push(SuspendPoint {
+                            block_id: b.id,
+                            inst_idx: idx,
+                            result_var: *result,
+                            is_receive: false,
+                        });
+                    }
+                    _ => {}
+                },
                 Instruction::YieldCheck => {
                     yield_check_points.push(SuspendPoint {
                         block_id: b.id,
@@ -146,10 +144,8 @@ pub(super) fn compute_suspend_points(
     }
 
     // Step 2: Build CFG
-    let block_by_id: HashMap<BlockId, &nera_ir::ir::BasicBlock> = ir_func.blocks
-        .iter()
-        .map(|b| (b.id, b))
-        .collect();
+    let block_by_id: HashMap<BlockId, &nera_ir::ir::BasicBlock> =
+        ir_func.blocks.iter().map(|b| (b.id, b)).collect();
 
     let mut successors: HashMap<BlockId, Vec<BlockId>> = HashMap::new();
     for block in &ir_func.blocks {
@@ -198,7 +194,11 @@ pub(super) fn compute_suspend_points(
         let block = block_by_id[&sp.block_id];
         // For local calls, "after" means from the instruction AFTER the call
         // (inst_idx+1). For receives, it's from the receive_peek itself onward.
-        let after_start = if sp.is_receive { sp.inst_idx } else { sp.inst_idx + 1 };
+        let after_start = if sp.is_receive {
+            sp.inst_idx
+        } else {
+            sp.inst_idx + 1
+        };
         for inst in &block.instructions[after_start..] {
             collect_instruction_uses(inst, &mut uses_after);
         }
@@ -344,103 +344,204 @@ pub(super) fn collect_instruction_uses(inst: &Instruction, uses: &mut HashSet<Va
     match inst {
         Instruction::Arithmetic(site) => uses.extend(site.operation.operands()),
         Instruction::Const(_, _) => {}
-        Instruction::BinOp(_, _, a, b) | Instruction::BinOpAtLine(_, _, a, b, _) => { uses.insert(*a); uses.insert(*b); }
-        Instruction::UnaryOp(_, _, a) => { uses.insert(*a); }
-        Instruction::MakeTuple(_, args) => { for a in args { uses.insert(*a); } }
-        Instruction::MakeCons(_, h, t) => { uses.insert(*h); uses.insert(*t); }
-        Instruction::TupleElement(_, t, _) => { uses.insert(*t); }
-        Instruction::ListHead(_, l) => { uses.insert(*l); }
-        Instruction::ListTail(_, l) => { uses.insert(*l); }
+        Instruction::BinOp(_, _, a, b) | Instruction::BinOpAtLine(_, _, a, b, _) => {
+            uses.insert(*a);
+            uses.insert(*b);
+        }
+        Instruction::UnaryOp(_, _, a) => {
+            uses.insert(*a);
+        }
+        Instruction::MakeTuple(_, args) => {
+            for a in args {
+                uses.insert(*a);
+            }
+        }
+        Instruction::MakeCons(_, h, t) => {
+            uses.insert(*h);
+            uses.insert(*t);
+        }
+        Instruction::TupleElement(_, t, _) => {
+            uses.insert(*t);
+        }
+        Instruction::ListHead(_, l) => {
+            uses.insert(*l);
+        }
+        Instruction::ListTail(_, l) => {
+            uses.insert(*l);
+        }
         Instruction::Call(_, target, args) => {
-            for a in args { uses.insert(*a); }
+            for a in args {
+                uses.insert(*a);
+            }
             // Also track VarIds embedded in the CallTarget itself
             match target {
-                CallTarget::Closure(var_id) => { uses.insert(*var_id); }
-                CallTarget::Apply(mod_var, fun_var) => { uses.insert(*mod_var); uses.insert(*fun_var); }
+                CallTarget::Closure(var_id) => {
+                    uses.insert(*var_id);
+                }
+                CallTarget::Apply(mod_var, fun_var) => {
+                    uses.insert(*mod_var);
+                    uses.insert(*fun_var);
+                }
                 _ => {}
             }
         }
         Instruction::GetSelf(_) => {}
-        Instruction::Spawn(_, _, _, args, _) => { for a in args { uses.insert(*a); } }
-        Instruction::Send(_, pid, msg) => { uses.insert(*pid); uses.insert(*msg); }
+        Instruction::Spawn(_, _, _, args, _) => {
+            for a in args {
+                uses.insert(*a);
+            }
+        }
+        Instruction::Send(_, pid, msg) => {
+            uses.insert(*pid);
+            uses.insert(*msg);
+        }
         Instruction::SendDirect(_, pid, elems) => {
             uses.insert(*pid);
-            for e in elems { uses.insert(*e); }
+            for e in elems {
+                uses.insert(*e);
+            }
         }
-        Instruction::TypeTest(_, _, val) => { uses.insert(*val); }
-        Instruction::Move(_, src) => { uses.insert(*src); }
-        Instruction::TupleSize(_, t) => { uses.insert(*t); }
-        Instruction::MakeBinary(_, size) => { uses.insert(*size); }
+        Instruction::TypeTest(_, _, val) => {
+            uses.insert(*val);
+        }
+        Instruction::Move(_, src) => {
+            uses.insert(*src);
+        }
+        Instruction::TupleSize(_, t) => {
+            uses.insert(*t);
+        }
+        Instruction::MakeBinary(_, size) => {
+            uses.insert(*size);
+        }
         Instruction::BinaryPutInteger(bin, off, val, size, _) => {
-            uses.insert(*bin); uses.insert(*off); uses.insert(*val); uses.insert(*size);
+            uses.insert(*bin);
+            uses.insert(*off);
+            uses.insert(*val);
+            uses.insert(*size);
         }
         Instruction::BinaryPutFloat(bin, off, val, size, _) => {
-            uses.insert(*bin); uses.insert(*off); uses.insert(*val); uses.insert(*size);
+            uses.insert(*bin);
+            uses.insert(*off);
+            uses.insert(*val);
+            uses.insert(*size);
         }
         Instruction::BinaryPutBinary(dest, off, src, count) => {
-            uses.insert(*dest); uses.insert(*off); uses.insert(*src); uses.insert(*count);
+            uses.insert(*dest);
+            uses.insert(*off);
+            uses.insert(*src);
+            uses.insert(*count);
         }
         Instruction::BinaryGetInteger(_, bin, off, size, _) => {
-            uses.insert(*bin); uses.insert(*off); uses.insert(*size);
+            uses.insert(*bin);
+            uses.insert(*off);
+            uses.insert(*size);
         }
         Instruction::BinaryGetFloat(_, bin, off, size, _) => {
-            uses.insert(*bin); uses.insert(*off); uses.insert(*size);
+            uses.insert(*bin);
+            uses.insert(*off);
+            uses.insert(*size);
         }
         Instruction::BinaryGetBinary(_, bin, off, size) => {
-            uses.insert(*bin); uses.insert(*off); uses.insert(*size);
+            uses.insert(*bin);
+            uses.insert(*off);
+            uses.insert(*size);
         }
-        Instruction::BsMatchBitOffset(_, bin) | Instruction::BinarySize(_, bin) => { uses.insert(*bin); }
-        Instruction::BsStartMatch(_, _, bin) => { uses.insert(*bin); }
-        Instruction::BsMatchStart2(_, _, _, input) => { uses.insert(*input); }
+        Instruction::BsMatchBitOffset(_, bin) | Instruction::BinarySize(_, bin) => {
+            uses.insert(*bin);
+        }
+        Instruction::BsStartMatch(_, _, bin) => {
+            uses.insert(*bin);
+        }
+        Instruction::BsMatchStart2(_, _, _, input) => {
+            uses.insert(*input);
+        }
         Instruction::BsMatchCtxAdvance(match_ctx, bit_offset) => {
             uses.insert(*match_ctx);
             uses.insert(*bit_offset);
         }
         Instruction::BsGetIntegerInline(_, base, off, count, _) => {
-            uses.insert(*base); uses.insert(*off); uses.insert(*count);
+            uses.insert(*base);
+            uses.insert(*off);
+            uses.insert(*count);
         }
         Instruction::BsMaterialize(_, orig, off, count) => {
-            uses.insert(*orig); uses.insert(*off); uses.insert(*count);
+            uses.insert(*orig);
+            uses.insert(*off);
+            uses.insert(*count);
         }
-        Instruction::MakeMap(_, pairs) => { for p in pairs { uses.insert(*p); } }
-        Instruction::MapGet(_, map, key) => { uses.insert(*map); uses.insert(*key); }
-        Instruction::MapPut(_, map, key, val) => { uses.insert(*map); uses.insert(*key); uses.insert(*val); }
-        Instruction::MapUpdateExact(_, map, key, val) => { uses.insert(*map); uses.insert(*key); uses.insert(*val); }
+        Instruction::MakeMap(_, pairs) => {
+            for p in pairs {
+                uses.insert(*p);
+            }
+        }
+        Instruction::MapGet(_, map, key) => {
+            uses.insert(*map);
+            uses.insert(*key);
+        }
+        Instruction::MapPut(_, map, key, val) => {
+            uses.insert(*map);
+            uses.insert(*key);
+            uses.insert(*val);
+        }
+        Instruction::MapUpdateExact(_, map, key, val) => {
+            uses.insert(*map);
+            uses.insert(*key);
+            uses.insert(*val);
+        }
         Instruction::CheckReductions => {}
         Instruction::YieldCheck => {}
-        Instruction::RaiseException(_, _, reason) => { uses.insert(*reason); }
+        Instruction::RaiseException(_, _, reason) => {
+            uses.insert(*reason);
+        }
         Instruction::GetExceptionClass(_) => {}
         Instruction::GetExceptionReason(_) => {}
         Instruction::GetExceptionStacktrace(_) => {}
         Instruction::ClearException => {}
         Instruction::CheckException(_) => {}
         Instruction::MakeClosure(_, _, _, env_vars) => {
-            for ev in env_vars { uses.insert(*ev); }
+            for ev in env_vars {
+                uses.insert(*ev);
+            }
         }
         Instruction::MakeRemoteFunRef(_, _, _, _) => {}
         Instruction::MakeDynamicRemoteFunRef(_, m, f, a) => {
-            uses.insert(*m); uses.insert(*f); uses.insert(*a);
+            uses.insert(*m);
+            uses.insert(*f);
+            uses.insert(*a);
         }
         Instruction::BinaryPutUtf8(_, bin, off, cp) => {
-            uses.insert(*bin); uses.insert(*off); uses.insert(*cp);
+            uses.insert(*bin);
+            uses.insert(*off);
+            uses.insert(*cp);
         }
         Instruction::BinaryPutUtf16(_, bin, off, cp, _) => {
-            uses.insert(*bin); uses.insert(*off); uses.insert(*cp);
+            uses.insert(*bin);
+            uses.insert(*off);
+            uses.insert(*cp);
         }
         Instruction::BinaryPutUtf32(_, bin, off, cp, _) => {
-            uses.insert(*bin); uses.insert(*off); uses.insert(*cp);
+            uses.insert(*bin);
+            uses.insert(*off);
+            uses.insert(*cp);
         }
         Instruction::BsGetUtf8(_, _, base, off, total) => {
-            uses.insert(*base); uses.insert(*off); uses.insert(*total);
+            uses.insert(*base);
+            uses.insert(*off);
+            uses.insert(*total);
         }
         Instruction::BsGetUtf16(_, _, base, off, total, _) => {
-            uses.insert(*base); uses.insert(*off); uses.insert(*total);
+            uses.insert(*base);
+            uses.insert(*off);
+            uses.insert(*total);
         }
         Instruction::BsGetUtf32(_, _, base, off, total, _) => {
-            uses.insert(*base); uses.insert(*off); uses.insert(*total);
+            uses.insert(*base);
+            uses.insert(*off);
+            uses.insert(*total);
         }
         Instruction::BinaryResize(bin, size) => {
-            uses.insert(*bin); uses.insert(*size);
+            uses.insert(*bin);
+            uses.insert(*size);
         }
         Instruction::SetLine(_) => {}
     }
@@ -449,21 +550,44 @@ pub(super) fn collect_instruction_uses(inst: &Instruction, uses: &mut HashSet<Va
 /// Collect VarIds used (read) by a terminator.
 pub(super) fn collect_terminator_uses(term: &Terminator, uses: &mut HashSet<VarId>) {
     match term {
-        Terminator::Return(v) => { uses.insert(*v); }
-        Terminator::Jump(_, args) => { for a in args { uses.insert(*a); } }
-        Terminator::Branch(v, _, _) => { uses.insert(*v); }
-        Terminator::Switch { scrutinee, .. } => { uses.insert(*scrutinee); }
+        Terminator::Return(v) => {
+            uses.insert(*v);
+        }
+        Terminator::Jump(_, args) => {
+            for a in args {
+                uses.insert(*a);
+            }
+        }
+        Terminator::Branch(v, _, _) => {
+            uses.insert(*v);
+        }
+        Terminator::Switch { scrutinee, .. } => {
+            uses.insert(*scrutinee);
+        }
         Terminator::TailCall(target, args) => {
-            for a in args { uses.insert(*a); }
+            for a in args {
+                uses.insert(*a);
+            }
             match target {
-                CallTarget::Closure(var_id) => { uses.insert(*var_id); }
-                CallTarget::Apply(mod_var, fun_var) => { uses.insert(*mod_var); uses.insert(*fun_var); }
+                CallTarget::Closure(var_id) => {
+                    uses.insert(*var_id);
+                }
+                CallTarget::Apply(mod_var, fun_var) => {
+                    uses.insert(*mod_var);
+                    uses.insert(*fun_var);
+                }
                 _ => {}
             }
         }
-        Terminator::Receive { clauses, timeout, .. } => {
-            for c in clauses { uses.insert(c.binding); }
-            if let Some((t, _)) = timeout { uses.insert(*t); }
+        Terminator::Receive {
+            clauses, timeout, ..
+        } => {
+            for c in clauses {
+                uses.insert(c.binding);
+            }
+            if let Some((t, _)) = timeout {
+                uses.insert(*t);
+            }
         }
         Terminator::Unreachable => {}
     }

@@ -174,10 +174,7 @@ impl SourceMap {
             let gutter_width = line_num.len();
 
             // The source line
-            output.push_str(&format!(
-                " {} | {}\n",
-                line_num, line_text
-            ));
+            output.push_str(&format!(" {} | {}\n", line_num, line_text));
 
             // The caret line
             let padding = " ".repeat(gutter_width + 3); // " N | " prefix
@@ -271,10 +268,7 @@ pub struct MultiSourceMap {
 impl MultiSourceMap {
     /// Build a `MultiSourceMap` from the combined source and file segments
     /// produced by the preprocessor.
-    pub fn new(
-        combined_source: String,
-        segments: Vec<crate::preproc::FileSegment>,
-    ) -> Self {
+    pub fn new(combined_source: String, segments: Vec<crate::preproc::FileSegment>) -> Self {
         let multi_segments = segments
             .into_iter()
             .map(|seg| {
@@ -313,7 +307,11 @@ impl MultiSourceMap {
     pub fn segment_fingerprint(&self, id: usize) -> Option<u64> {
         let segment = self.segments.get(id)?;
         let source = files::Files::source(self, id).ok()?;
-        Some(*segment.fingerprint.get_or_init(|| source_fingerprint(source)))
+        Some(
+            *segment
+                .fingerprint
+                .get_or_init(|| source_fingerprint(source)),
+        )
     }
 
     /// Return the start byte offset of the given segment in the combined source.
@@ -367,7 +365,10 @@ impl<'a> files::Files<'a> for MultiSourceMap {
     fn source(&'a self, id: usize) -> Result<Self::Source, files::Error> {
         self.segments
             .get(id)
-            .map(|seg| &self.combined_source[seg.start_offset..seg.end_offset.min(self.combined_source.len())])
+            .map(|seg| {
+                &self.combined_source
+                    [seg.start_offset..seg.end_offset.min(self.combined_source.len())]
+            })
             .ok_or(files::Error::FileMissing)
     }
 

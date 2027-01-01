@@ -37,7 +37,11 @@ struct AnnotationWalk {
 
 impl AnnotationWalk {
     fn new(site: Span) -> Self {
-        Self { head: site, earliest: site, stopped: false }
+        Self {
+            head: site,
+            earliest: site,
+            stopped: false,
+        }
     }
 
     fn append(&mut self, next: Self) {
@@ -174,7 +178,10 @@ impl<'src> Parser<'src> {
         parser
     }
 
-    pub(crate) fn with_expansion_spans(mut self, expansions: &'src crate::preproc::ExpansionSpans) -> Self {
+    pub(crate) fn with_expansion_spans(
+        mut self,
+        expansions: &'src crate::preproc::ExpansionSpans,
+    ) -> Self {
         self.expansions = Some(std::borrow::Cow::Borrowed(expansions));
         self
     }
@@ -307,16 +314,30 @@ impl<'src> Parser<'src> {
         // module sees them: EUnit's eunit_autoexport and the export part of
         // PropEr's proper_transformer. Body rewrites wait for
         // `apply_parse_transforms`.
-        let declared = |name: &str| flags.parse_transforms.iter().any(|&t| self.resolve(t) == Some(name));
+        let declared = |name: &str| {
+            flags
+                .parse_transforms
+                .iter()
+                .any(|&t| self.resolve(t) == Some(name))
+        };
         let eunit_autoexport = declared("eunit_autoexport");
         let proper_transformer = declared("proper_transformer");
         for function in &functions {
             let name = self.resolve(function.name).unwrap_or("");
-            let exported = (eunit_autoexport && (name.ends_with("_test") || name.ends_with("_test_")))
+            let exported = (eunit_autoexport
+                && (name.ends_with("_test") || name.ends_with("_test_")))
                 || (proper_transformer && name.starts_with("prop_"));
-            if function.arity == 0 && exported
-                && !exports.iter().any(|f| f.name == function.name && f.arity == 0) {
-                exports.push(FunArity { name: function.name, arity: 0, span: function.name_span });
+            if function.arity == 0
+                && exported
+                && !exports
+                    .iter()
+                    .any(|f| f.name == function.name && f.arity == 0)
+            {
+                exports.push(FunArity {
+                    name: function.name,
+                    arity: 0,
+                    span: function.name_span,
+                });
             }
         }
 
@@ -372,7 +393,12 @@ impl<'src> Parser<'src> {
                 expanded_record_forms: HashSet::new(),
                 span: Span::new(start, end),
             },
-            errors: self.errors.iter().cloned().map(|error| self.map_error(error)).collect(),
+            errors: self
+                .errors
+                .iter()
+                .cloned()
+                .map(|error| self.map_error(error))
+                .collect(),
         }
     }
 
@@ -386,11 +412,23 @@ impl<'src> Parser<'src> {
     /// lowering. `parse_module` leaves bodies as written because the
     /// formatter and editor highlighting read them. `is_auto_import` is OTP's
     /// `erl_internal:bif/2`, which lives with the lowering tables.
-    pub fn apply_parse_transforms(&mut self, module: &mut Module, is_auto_import: &dyn Fn(&str, u32) -> bool) {
+    pub fn apply_parse_transforms(
+        &mut self,
+        module: &mut Module,
+        is_auto_import: &dyn Fn(&str, u32) -> bool,
+    ) {
         let (source, tokens, expansions) = (self.source, &self.tokens, self.expansions.as_deref());
         let written = |name: Span| written_call(source, expansions, tokens, name);
         let location = |span| transform_location(source, &self.segments, expansions, span);
-        crate::parse_transform::apply(module, &mut self.interner, &written, source, &location, is_auto_import, false);
+        crate::parse_transform::apply(
+            module,
+            &mut self.interner,
+            &written,
+            source,
+            &location,
+            is_auto_import,
+            false,
+        );
     }
 
     /// Transform a native compilation unit containing PropEr's type server.
@@ -403,7 +441,15 @@ impl<'src> Parser<'src> {
         let (source, tokens, expansions) = (self.source, &self.tokens, self.expansions.as_deref());
         let written = |name| written_call(source, expansions, tokens, name);
         let location = |span| transform_location(source, &self.segments, expansions, span);
-        crate::parse_transform::apply(module, &mut self.interner, &written, source, &location, is_auto_import, true);
+        crate::parse_transform::apply(
+            module,
+            &mut self.interner,
+            &written,
+            source,
+            &location,
+            is_auto_import,
+            true,
+        );
 
         let spelling = |span: Span| {
             let span = expansions.and_then(|m| m.spelling(span)).unwrap_or(span);
@@ -411,23 +457,42 @@ impl<'src> Parser<'src> {
         };
         let mut declarations = Vec::new();
         for (def, (range, wrapped)) in module.type_defs.iter().zip(&self.type_declaration_tokens) {
-            let forms = crate::type_forms::Forms::new(&tokens[range.clone()], &spelling, &mut self.interner, def.span);
+            let forms = crate::type_forms::Forms::new(
+                &tokens[range.clone()],
+                &spelling,
+                &mut self.interner,
+                def.span,
+            );
             declarations.extend(forms.declaration(def.name, def.is_opaque, *wrapped));
         }
         let has_exported_opaque = module.type_defs.iter().any(|def| {
-            def.is_opaque && module.type_exports.iter().any(|ty| ty.name == def.name && ty.arity == def.arity)
+            def.is_opaque
+                && module
+                    .type_exports
+                    .iter()
+                    .any(|ty| ty.name == def.name && ty.arity == def.arity)
         });
         if has_exported_opaque {
-            for (spec, (range, first_range)) in module.specs.iter().zip(&self.spec_declaration_tokens) {
-                let exported = module.export_all || module.exports.iter().any(|export| {
-                    export.name == spec.func_name && export.arity == spec.arity
-                });
+            for (spec, (range, first_range)) in
+                module.specs.iter().zip(&self.spec_declaration_tokens)
+            {
+                let exported = module.export_all
+                    || module
+                        .exports
+                        .iter()
+                        .any(|export| export.name == spec.func_name && export.arity == spec.arity);
                 if exported && !spec.is_callback {
                     let forms = crate::type_forms::Forms::new(
-                        &tokens[range.clone()], &spelling, &mut self.interner, spec.span,
+                        &tokens[range.clone()],
+                        &spelling,
+                        &mut self.interner,
+                        spec.span,
                     );
                     declarations.push(forms.spec(
-                        spec.func_name, spec.arity, module.name, &tokens[first_range.clone()],
+                        spec.func_name,
+                        spec.arity,
+                        module.name,
+                        &tokens[first_range.clone()],
                     ));
                 }
             }
@@ -435,9 +500,21 @@ impl<'src> Parser<'src> {
         let span = module.name_span;
         let mut forms = crate::type_forms::Forms::new(&[], &spelling, &mut self.interner, span);
         if !module.type_exports.is_empty() {
-            let exports = forms.list(module.type_exports.iter().map(|export| {
-                Expr::Tuple(vec![Expr::Atom(export.name, span), Expr::Integer(i64::from(export.arity), span)], span)
-            }).collect());
+            let exports = forms.list(
+                module
+                    .type_exports
+                    .iter()
+                    .map(|export| {
+                        Expr::Tuple(
+                            vec![
+                                Expr::Atom(export.name, span),
+                                Expr::Integer(i64::from(export.arity), span),
+                            ],
+                            span,
+                        )
+                    })
+                    .collect(),
+            );
             let tag = forms.atom("export_type");
             declarations.push(forms.form("attribute", vec![tag, exports]));
         }
@@ -465,7 +542,9 @@ fn written_call(
     let mut depth = 0usize;
     let mut previous_end = None;
     for (token, span) in &tokens[first..] {
-        let spelling = expansions.and_then(|expansions| expansions.spelling(*span)).unwrap_or(*span);
+        let spelling = expansions
+            .and_then(|expansions| expansions.spelling(*span))
+            .unwrap_or(*span);
         if previous_end.is_some_and(|end| end != spelling.start) {
             text.push(' ');
         }
@@ -577,12 +656,15 @@ impl<'src> Parser<'src> {
             self.expect(&Token::RParen)?;
             let end = self.prev_span();
             self.expect(&Token::Dot)?;
-            Ok(Attr::Record(RecordDef {
-                name: record_name,
-                name_span,
-                fields,
-                span: name_span.merge(end),
-            }, field_type_refs))
+            Ok(Attr::Record(
+                RecordDef {
+                    name: record_name,
+                    name_span,
+                    fields,
+                    span: name_span.merge(end),
+                },
+                field_type_refs,
+            ))
         } else if self.check(&Token::KwImport) {
             self.advance();
             self.expect(&Token::LParen)?;
@@ -600,7 +682,8 @@ impl<'src> Parser<'src> {
             self.expect(&Token::RParen)?;
             self.expect(&Token::Dot)?;
             Ok(Attr::Import(ImportDecl { module, functions }))
-        } else if self.check(&Token::Atom) && matches!(self.slice_at(self.pos), "spec" | "callback") {
+        } else if self.check(&Token::Atom) && matches!(self.slice_at(self.pos), "spec" | "callback")
+        {
             let is_callback = self.slice_at(self.pos) == "callback";
             let attr_start = self.tokens[self.pos - 1].1; // the '-' token
             self.advance(); // consume 'spec'/'callback'
@@ -671,7 +754,10 @@ impl<'src> Parser<'src> {
                     }
                     Token::Dot if depth == 0 => {
                         let dot_end = self.current_span().end;
-                        if self.tokens.get(self.pos + 1).is_some_and(|(_, span)| span.start == dot_end)
+                        if self
+                            .tokens
+                            .get(self.pos + 1)
+                            .is_some_and(|(_, span)| span.start == dot_end)
                         {
                             self.advance();
                             continue;
@@ -695,13 +781,16 @@ impl<'src> Parser<'src> {
                 range_start..first_clause_end.unwrap_or(spec_end),
             ));
             let attr_end = self.prev_span();
-            Ok(Attr::Spec(SpecDef {
-                func_name,
-                name_span,
-                arity,
-                is_callback,
-                span: attr_start.merge(attr_end),
-            }, collected_type_refs))
+            Ok(Attr::Spec(
+                SpecDef {
+                    func_name,
+                    name_span,
+                    arity,
+                    is_callback,
+                    span: attr_start.merge(attr_end),
+                },
+                collected_type_refs,
+            ))
         } else if self.check(&Token::Atom) && matches!(self.slice_at(self.pos), "type" | "opaque") {
             let is_opaque = self.slice_at(self.pos) == "opaque";
             let attr_start = self.tokens[self.pos - 1].1; // the '-' token
@@ -776,22 +865,29 @@ impl<'src> Parser<'src> {
                 }
             }
             let attr_end = self.prev_span();
-            let declaration_end = if self.tokens.get(self.pos - 1).is_some_and(|(tok, _)| *tok == Token::Dot) {
+            let declaration_end = if self
+                .tokens
+                .get(self.pos - 1)
+                .is_some_and(|(tok, _)| *tok == Token::Dot)
+            {
                 self.pos - 1
             } else {
                 self.pos
             };
-            self.type_declaration_tokens.push((declaration_start..declaration_end, parenthesized));
-            Ok(Attr::TypeDef(TypeDef {
-                name,
-                name_span,
-                arity,
-                is_opaque,
-                span: attr_start.merge(attr_end),
-            }, collected_type_refs))
+            self.type_declaration_tokens
+                .push((declaration_start..declaration_end, parenthesized));
+            Ok(Attr::TypeDef(
+                TypeDef {
+                    name,
+                    name_span,
+                    arity,
+                    is_opaque,
+                    span: attr_start.merge(attr_end),
+                },
+                collected_type_refs,
+            ))
         } else if self.check(&Token::Atom)
-            && (self.slice_at(self.pos) == "behaviour"
-                || self.slice_at(self.pos) == "behavior")
+            && (self.slice_at(self.pos) == "behaviour" || self.slice_at(self.pos) == "behavior")
         {
             self.advance(); // consume 'behaviour'/'behavior'
             self.expect(&Token::LParen)?;
@@ -875,12 +971,17 @@ impl<'src> Parser<'src> {
             if !self.check(&Token::RBracket) {
                 loop {
                     self.parse_compile_option(suppression, flags)?;
-                    if !self.eat(&Token::Comma) { break; }
+                    if !self.eat(&Token::Comma) {
+                        break;
+                    }
                 }
             }
             self.expect(&Token::RBracket)?;
         } else if self.check(&Token::LBrace)
-            && self.tokens.get(self.pos + 1).is_some_and(|(token, _)| matches!(token, Token::Atom | Token::QuotedAtom))
+            && self
+                .tokens
+                .get(self.pos + 1)
+                .is_some_and(|(token, _)| matches!(token, Token::Atom | Token::QuotedAtom))
             && self.slice_at(self.pos + 1).trim_matches('\'') == "no_auto_import"
         {
             self.advance(); // {
@@ -900,8 +1001,11 @@ impl<'src> Parser<'src> {
             // only a `{parse_transform, Module}` tuple is read.
             if let Some(t) = self.tokens.get(self.pos..self.pos + 5) {
                 let atom = |token: &Token| matches!(token, Token::Atom | Token::QuotedAtom);
-                if t[0].0 == Token::LBrace && atom(&t[1].0) && t[2].0 == Token::Comma
-                    && atom(&t[3].0) && t[4].0 == Token::RBrace
+                if t[0].0 == Token::LBrace
+                    && atom(&t[1].0)
+                    && t[2].0 == Token::Comma
+                    && atom(&t[3].0)
+                    && t[4].0 == Token::RBrace
                     && self.slice_at(self.pos + 1).trim_matches('\'') == "parse_transform"
                 {
                     let transform = self.slice_at(self.pos + 3).trim_matches('\'').to_owned();
@@ -918,9 +1022,13 @@ impl<'src> Parser<'src> {
         let mut depth = 0u32;
         while !self.at_end() {
             match self.tokens[self.pos].0 {
-                Token::Comma | Token::RParen | Token::RBracket | Token::RBrace if depth == 0 => break,
+                Token::Comma | Token::RParen | Token::RBracket | Token::RBrace if depth == 0 => {
+                    break
+                }
                 Token::LParen | Token::LBracket | Token::LBrace | Token::BinOpen => depth += 1,
-                Token::RParen | Token::RBracket | Token::RBrace | Token::BinClose => depth = depth.saturating_sub(1),
+                Token::RParen | Token::RBracket | Token::RBrace | Token::BinClose => {
+                    depth = depth.saturating_sub(1)
+                }
                 _ => {}
             }
             self.advance();
@@ -933,7 +1041,9 @@ impl<'src> Parser<'src> {
             if !self.check(&Token::RBracket) {
                 loop {
                     self.parse_no_auto_functions(functions)?;
-                    if !self.eat(&Token::Comma) { break; }
+                    if !self.eat(&Token::Comma) {
+                        break;
+                    }
                 }
             }
             self.expect(&Token::RBracket)?;
@@ -947,12 +1057,18 @@ impl<'src> Parser<'src> {
                 let name = self.expect_atom_name()?;
                 self.expect(if tuple { &Token::Comma } else { &Token::Slash })?;
                 let arity = self.expect_integer()?;
-                if tuple { self.expect(&Token::RBrace)?; }
+                if tuple {
+                    self.expect(&Token::RBrace)?;
+                }
                 Ok((name, arity))
             })();
             if let Ok((name, arity)) = signature {
                 if let Ok(arity) = u32::try_from(arity) {
-                    functions.push(FunArity { name, arity, span: start_span.merge(self.prev_span()) });
+                    functions.push(FunArity {
+                        name,
+                        arity,
+                        span: start_span.merge(self.prev_span()),
+                    });
                 }
             } else {
                 self.pos = start_pos;
@@ -1312,7 +1428,9 @@ impl<'src> Parser<'src> {
     /// Parses a single expression, an optional trailing dot, then the end of
     /// the input: OTP reads exactly one term from these files.
     pub fn parse_term(&mut self) -> Result<Expr, ParseError> {
-        let expr = self.parse_expr_bp(0).map_err(|error| self.map_error(error))?;
+        let expr = self
+            .parse_expr_bp(0)
+            .map_err(|error| self.map_error(error))?;
         // Consume optional trailing dot (`.app` files end with `Term.`)
         self.eat(&Token::Dot);
         if !self.at_end() {
@@ -1338,7 +1456,8 @@ impl<'src> Parser<'src> {
             return Err(ParseError::UnexpectedToken {
                 expected: "end of expression".into(),
                 found: "trailing tokens".into(),
-                span: expr.span(), hint: None,
+                span: expr.span(),
+                hint: None,
             });
         }
         Ok(expr)
@@ -1354,7 +1473,8 @@ impl<'src> Parser<'src> {
             return Err(ParseError::UnexpectedToken {
                 expected: "end of conditional directive".into(),
                 found: "trailing tokens".into(),
-                span: expr.span(), hint: None,
+                span: expr.span(),
+                hint: None,
             });
         }
         Ok(expr)
@@ -1439,7 +1559,8 @@ impl<'src> Parser<'src> {
             let operator = self.stacktrace_span(self.pos);
             self.advance();
 
-            let (rhs, rhs_walk) = self.collect_annotations(|parser| parser.parse_expr_bp(right_bp))?;
+            let (rhs, rhs_walk) =
+                self.collect_annotations(|parser| parser.parse_expr_bp(right_bp))?;
             let span = expr_span(&lhs).merge(expr_span(&rhs));
             let anchor = match op_info.kind {
                 InfixKind::Match => lhs_walk.map_or_else(
@@ -1448,12 +1569,13 @@ impl<'src> Parser<'src> {
                 ),
                 _ => operator,
             };
-            let infix = OperationSpan { expression: span, anchor };
+            let infix = OperationSpan {
+                expression: span,
+                anchor,
+            };
 
             lhs = match op_info.kind {
-                InfixKind::BinOp(op) => {
-                    Expr::BinOp(op, Box::new(lhs), Box::new(rhs), infix)
-                }
+                InfixKind::BinOp(op) => Expr::BinOp(op, Box::new(lhs), Box::new(rhs), infix),
                 InfixKind::Send => Expr::Send(Box::new(lhs), Box::new(rhs), infix),
                 InfixKind::Match => {
                     let pat = self.expr_to_pattern(lhs, op_span)?;
@@ -1482,7 +1604,13 @@ impl<'src> Parser<'src> {
             self.advance();
             let operand = self.parse_expr_bp(14)?;
             let span = span_start.merge(self.prev_span());
-            return Ok(unary_plus_expr(operand, OperationSpan { expression: span, anchor }));
+            return Ok(unary_plus_expr(
+                operand,
+                OperationSpan {
+                    expression: span,
+                    anchor,
+                },
+            ));
         }
         if self.check(&Token::Minus) {
             let span_start = self.current_span();
@@ -1515,7 +1643,14 @@ impl<'src> Parser<'src> {
             }
             let operand = self.parse_expr_bp(14)?; // high bp for unary
             let span = span_start.merge(expr_span(&operand));
-            return Ok(Expr::UnaryOp(UnaryOp::Neg, Box::new(operand), OperationSpan { expression: span, anchor }));
+            return Ok(Expr::UnaryOp(
+                UnaryOp::Neg,
+                Box::new(operand),
+                OperationSpan {
+                    expression: span,
+                    anchor,
+                },
+            ));
         }
         if self.check(&Token::KwNot) {
             let span_start = self.current_span();
@@ -1524,7 +1659,14 @@ impl<'src> Parser<'src> {
             self.advance();
             let operand = self.parse_expr_bp(14)?;
             let span = span_start.merge(expr_span(&operand));
-            return Ok(Expr::UnaryOp(UnaryOp::Not, Box::new(operand), OperationSpan { expression: span, anchor }));
+            return Ok(Expr::UnaryOp(
+                UnaryOp::Not,
+                Box::new(operand),
+                OperationSpan {
+                    expression: span,
+                    anchor,
+                },
+            ));
         }
         if self.check(&Token::KwBnot) {
             let span_start = self.current_span();
@@ -1533,7 +1675,14 @@ impl<'src> Parser<'src> {
             self.advance();
             let operand = self.parse_expr_bp(14)?;
             let span = span_start.merge(expr_span(&operand));
-            return Ok(Expr::UnaryOp(UnaryOp::Bnot, Box::new(operand), OperationSpan { expression: span, anchor }));
+            return Ok(Expr::UnaryOp(
+                UnaryOp::Bnot,
+                Box::new(operand),
+                OperationSpan {
+                    expression: span,
+                    anchor,
+                },
+            ));
         }
         // `catch Expr` — unary prefix with very low precedence.
         // catch captures everything to its right (lower than = and !).
@@ -1570,7 +1719,14 @@ impl<'src> Parser<'src> {
                 );
             } else {
                 let span = expr_span(&expr).merge(expr_span(&function));
-                expr = Expr::Remote(Box::new(expr), Box::new(function), OperationSpan { expression: span, anchor });
+                expr = Expr::Remote(
+                    Box::new(expr),
+                    Box::new(function),
+                    OperationSpan {
+                        expression: span,
+                        anchor,
+                    },
+                );
             }
         }
 
@@ -1602,7 +1758,8 @@ impl<'src> Parser<'src> {
                 self.expect(&Token::RBrace)?;
                 let end = self.prev_span();
                 let expression = expr_span(&expr).merge(end);
-                expr = Expr::MapUpdate(Box::new(expr), fields, OperationSpan { expression, anchor });
+                expr =
+                    Expr::MapUpdate(Box::new(expr), fields, OperationSpan { expression, anchor });
             } else if *next_tok == Token::Atom
                 || *next_tok == Token::QuotedAtom
                 || self.is_keyword_atom(next_tok)
@@ -1671,7 +1828,9 @@ impl<'src> Parser<'src> {
 
     fn parse_primary(&mut self) -> Result<Expr, ParseError> {
         if self.at_end() {
-            return Err(ParseError::UnexpectedEof { position: self.current_span().start });
+            return Err(ParseError::UnexpectedEof {
+                position: self.current_span().start,
+            });
         }
 
         if self.stacktrace_sites.is_empty() {
@@ -1762,7 +1921,9 @@ impl<'src> Parser<'src> {
                     let args = self.parse_expr_list()?;
                     self.expect_rparen_after_args()?;
                     let end = self.prev_span();
-                    let call_span = self.expansions.as_deref()
+                    let call_span = self
+                        .expansions
+                        .as_deref()
                         .and_then(|expansions| expansions.alias_call_span(open, end))
                         .unwrap_or(span.merge(end));
                     return Ok(Expr::Call(
@@ -1826,11 +1987,7 @@ impl<'src> Parser<'src> {
                     let qualifiers = self.parse_lc_qualifiers()?;
                     self.expect(&Token::RBracket)?;
                     let end = self.prev_span();
-                    return Ok(Expr::ListComp(
-                        Box::new(first),
-                        qualifiers,
-                        span.merge(end),
-                    ));
+                    return Ok(Expr::ListComp(Box::new(first), qualifiers, span.merge(end)));
                 }
                 let list = self.parse_list_tail(first, span)?;
                 Ok(list)
@@ -1857,7 +2014,13 @@ impl<'src> Parser<'src> {
                 }
                 self.expect(&Token::BinClose)?;
                 let end = self.prev_span();
-                Ok(Expr::Binary(segments, OperationSpan { expression: span.merge(end), anchor }))
+                Ok(Expr::Binary(
+                    segments,
+                    OperationSpan {
+                        expression: span.merge(end),
+                        anchor,
+                    },
+                ))
             }
 
             // ── Map / record expression: #{K => V} or #name{...} or #name.field ──
@@ -1868,11 +2031,18 @@ impl<'src> Parser<'src> {
                     self.advance(); // consume {
                     let mut fields = self.parse_map_fields_expr()?;
                     // Map comprehension (EEP 58): #{K => V || Qualifiers}
-                    if fields.len() == 1 && fields[0].op == MapFieldOp::Assoc && self.eat(&Token::DoublePipe) {
+                    if fields.len() == 1
+                        && fields[0].op == MapFieldOp::Assoc
+                        && self.eat(&Token::DoublePipe)
+                    {
                         let qualifiers = self.parse_lc_qualifiers()?;
                         self.expect(&Token::RBrace)?;
                         let end = self.prev_span();
-                        return Ok(Expr::MapComp(Box::new(fields.remove(0)), qualifiers, span.merge(end)));
+                        return Ok(Expr::MapComp(
+                            Box::new(fields.remove(0)),
+                            qualifiers,
+                            span.merge(end),
+                        ));
                     }
                     self.expect(&Token::RBrace)?;
                     let end = self.prev_span();
@@ -1938,11 +2108,7 @@ impl<'src> Parser<'src> {
                 let clauses = self.parse_case_clauses()?;
                 self.expect_end_or_hint_semicolon("case")?;
                 let end = self.prev_span();
-                Ok(Expr::Case(
-                    Box::new(scrutinee),
-                    clauses,
-                    span.merge(end),
-                ))
+                Ok(Expr::Case(Box::new(scrutinee), clauses, span.merge(end)))
             }
 
             // ── if ──
@@ -2018,7 +2184,10 @@ impl<'src> Parser<'src> {
             Token::KwBegin => {
                 self.advance();
                 let body = self.parse_body()?;
-                self.expect_or(&Token::KwEnd, "did you forget 'end' to close this 'begin' block?")?;
+                self.expect_or(
+                    &Token::KwEnd,
+                    "did you forget 'end' to close this 'begin' block?",
+                )?;
                 let end = self.prev_span();
                 Ok(Expr::Block(body, span.merge(end)))
             }
@@ -2027,11 +2196,13 @@ impl<'src> Parser<'src> {
             Token::KwMaybe => {
                 // Look ahead: if next token can start an expression, parse as maybe block.
                 // Otherwise treat as the atom 'maybe'.
-                if self.pos + 1 < self.tokens.len() && {
-                    let next = &self.tokens[self.pos + 1].0;
-                    // Check if the token after 'maybe' can start a maybe body expression
-                    matches!(next,
-                        Token::Integer(_) | Token::BigInteger(_) | Token::Float(_) | Token::Atom | Token::QuotedAtom
+                if self.pos + 1 < self.tokens.len()
+                    && {
+                        let next = &self.tokens[self.pos + 1].0;
+                        // Check if the token after 'maybe' can start a maybe body expression
+                        matches!(
+                            next,
+                            Token::Integer(_) | Token::BigInteger(_) | Token::Float(_) | Token::Atom | Token::QuotedAtom
                         | Token::Variable | Token::String | Token::TripleString | Token::KwTrue | Token::KwFalse
                         | Token::KwCase | Token::KwIf | Token::KwReceive | Token::KwNot
                         | Token::KwBnot | Token::KwCatch | Token::KwFun | Token::KwModule
@@ -2040,8 +2211,10 @@ impl<'src> Parser<'src> {
                         | Token::BinOpen | Token::Hash | Token::Minus | Token::Plus
                         | Token::MacroFunctionName | Token::MacroFunctionArity
                         // An unexpanded macro, as the formatter parses it.
-                        | Token::Question)
-                } {
+                        | Token::Question
+                        )
+                    }
+                {
                     self.advance();
                     let body = self.parse_maybe_body()?;
                     let else_clauses = if self.eat(&Token::KwElse) {
@@ -2065,7 +2238,11 @@ impl<'src> Parser<'src> {
                         let args = self.parse_expr_list()?;
                         self.expect_rparen_after_args()?;
                         let end = self.prev_span();
-                        return Ok(Expr::Call(CallTarget::Local(id, span), args, span.merge(end)));
+                        return Ok(Expr::Call(
+                            CallTarget::Local(id, span),
+                            args,
+                            span.merge(end),
+                        ));
                     }
                     Ok(Expr::Atom(id, span))
                 }
@@ -2079,8 +2256,7 @@ impl<'src> Parser<'src> {
 
             // ── Non-reserved keyword atoms used as regular atoms in expressions ──
             // Includes nera attribute keywords and contextual keywords (maybe, else).
-            Token::KwModule | Token::KwExport | Token::KwImport
-            | Token::KwElse => {
+            Token::KwModule | Token::KwExport | Token::KwImport | Token::KwElse => {
                 let text = self.slice_at(self.pos).to_owned();
                 let id = self.intern(&text);
                 self.advance();
@@ -2197,14 +2373,17 @@ impl<'src> Parser<'src> {
             let bin_saved = self.pos;
             self.advance(); // consume <<
             if let Ok(segments) = self.parse_bin_segments_pattern() {
-                if self.eat(&Token::BinClose)
-                    && self.eat(&Token::BinLArrow) {
-                        // Binary generator: <<Pattern>> <= Expr
-                        let pat = Pattern::Binary(segments, start.merge(self.prev_span()));
-                        let expr = self.parse_expr()?;
-                        let end = self.prev_span();
-                        return Ok(LcQualifier::BinGenerator(pat, Box::new(expr), start.merge(end)));
-                    }
+                if self.eat(&Token::BinClose) && self.eat(&Token::BinLArrow) {
+                    // Binary generator: <<Pattern>> <= Expr
+                    let pat = Pattern::Binary(segments, start.merge(self.prev_span()));
+                    let expr = self.parse_expr()?;
+                    let end = self.prev_span();
+                    return Ok(LcQualifier::BinGenerator(
+                        pat,
+                        Box::new(expr),
+                        start.merge(end),
+                    ));
+                }
             }
             // Not a binary generator — backtrack
             self.pos = bin_saved;
@@ -2232,7 +2411,10 @@ impl<'src> Parser<'src> {
                     key: pattern,
                     value,
                     source: Box::new(source),
-                    generator: ListGenerator { mode, span: start.merge(end) },
+                    generator: ListGenerator {
+                        mode,
+                        span: start.merge(end),
+                    },
                 });
             }
             let mode = if self.eat(&Token::LArrow) {
@@ -2248,7 +2430,10 @@ impl<'src> Parser<'src> {
                 return Ok(LcQualifier::Generator(
                     pattern,
                     Box::new(expr),
-                    ListGenerator { mode, span: start.merge(end) },
+                    ListGenerator {
+                        mode,
+                        span: start.merge(end),
+                    },
                 ));
             }
         }
@@ -2279,7 +2464,7 @@ impl<'src> Parser<'src> {
         matches!(
             self.tokens[self.pos].0,
             Token::Integer(_)
-            | Token::BigInteger(_)
+                | Token::BigInteger(_)
                 | Token::Float(_)
                 | Token::Atom
                 | Token::QuotedAtom
@@ -2425,12 +2610,32 @@ impl<'src> Parser<'src> {
     /// `(1 bsl ?SHIFT)` a macro leaves in a clause head (OTP's array.erl).
     /// `lhs` is its first operand. `/` is left alone: after a number it
     /// introduces a segment type in `<<1/integer>>`.
-    fn parse_pattern_arithmetic(&mut self, mut lhs: Pattern, min_bp: u8) -> Result<Pattern, ParseError> {
+    fn parse_pattern_arithmetic(
+        &mut self,
+        mut lhs: Pattern,
+        min_bp: u8,
+    ) -> Result<Pattern, ParseError> {
         while let Some((info, right_bp)) = self.peek_infix_op() {
-            let InfixKind::BinOp(op) = info.kind else { break };
-            let arithmetic = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::IntDiv | BinOp::Rem
-                | BinOp::Band | BinOp::Bor | BinOp::Bxor | BinOp::Bsl | BinOp::Bsr);
-            if !arithmetic || info.left_bp < min_bp || !matches!(lhs, Pattern::Integer(..) | Pattern::Float(..)) {
+            let InfixKind::BinOp(op) = info.kind else {
+                break;
+            };
+            let arithmetic = matches!(
+                op,
+                BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::IntDiv
+                    | BinOp::Rem
+                    | BinOp::Band
+                    | BinOp::Bor
+                    | BinOp::Bxor
+                    | BinOp::Bsl
+                    | BinOp::Bsr
+            );
+            if !arithmetic
+                || info.left_bp < min_bp
+                || !matches!(lhs, Pattern::Integer(..) | Pattern::Float(..))
+            {
                 break;
             }
             let op_span = self.current_span();
@@ -2438,20 +2643,23 @@ impl<'src> Parser<'src> {
             let rhs = self.parse_pattern_primary()?;
             let rhs = self.parse_pattern_arithmetic(rhs, right_bp)?;
             let span = pattern_span(&lhs).merge(pattern_span(&rhs));
-            lhs = fold_pattern_arithmetic(op, &lhs, &rhs, span)
-                .ok_or_else(|| ParseError::UnexpectedToken {
+            lhs = fold_pattern_arithmetic(op, &lhs, &rhs, span).ok_or_else(|| {
+                ParseError::UnexpectedToken {
                     expected: "constant expression of numbers in pattern".into(),
                     found: "operands that do not evaluate".into(),
                     span: op_span,
                     hint: None,
-                })?;
+                }
+            })?;
         }
         Ok(lhs)
     }
 
     fn parse_pattern_primary(&mut self) -> Result<Pattern, ParseError> {
         if self.at_end() {
-            return Err(ParseError::UnexpectedEof { position: self.current_span().start });
+            return Err(ParseError::UnexpectedEof {
+                position: self.current_span().start,
+            });
         }
 
         let tok = self.tokens[self.pos].0.clone();
@@ -2566,9 +2774,16 @@ impl<'src> Parser<'src> {
                     let n = *n;
                     let int_span = *int_span;
                     self.advance();
-                    Ok(Pattern::Integer(if negative { -n } else { n }, span.merge(int_span)))
+                    Ok(Pattern::Integer(
+                        if negative { -n } else { n },
+                        span.merge(int_span),
+                    ))
                 } else if let Some((Token::BigInteger(value), int_span)) = self.peek_token() {
-                    let value = if negative { format!("-{value}") } else { value.clone() };
+                    let value = if negative {
+                        format!("-{value}")
+                    } else {
+                        value.clone()
+                    };
                     let span = span.merge(*int_span);
                     self.advance();
                     Ok(match value.parse::<i64>() {
@@ -2579,7 +2794,10 @@ impl<'src> Parser<'src> {
                     let f = *f;
                     let f_span = *f_span;
                     self.advance();
-                    Ok(Pattern::Float(if negative { -f } else { f }, span.merge(f_span)))
+                    Ok(Pattern::Float(
+                        if negative { -f } else { f },
+                        span.merge(f_span),
+                    ))
                 } else {
                     Err(ParseError::UnexpectedToken {
                         expected: format!("number after {} in pattern", tok.description()),
@@ -2752,8 +2970,10 @@ impl<'src> Parser<'src> {
     /// OTP 25+, are contextual keywords (only reserved at expression-start position
     /// for `maybe...end` blocks).
     fn is_keyword_atom(&self, tok: &Token) -> bool {
-        matches!(tok, Token::KwModule | Token::KwExport | Token::KwImport
-                    | Token::KwMaybe | Token::KwElse)
+        matches!(
+            tok,
+            Token::KwModule | Token::KwExport | Token::KwImport | Token::KwMaybe | Token::KwElse
+        )
     }
 
     /// Check if a token is an Erlang reserved keyword.
@@ -2849,7 +3069,11 @@ impl<'src> Parser<'src> {
                     .collect();
                 Ok(Pattern::Map(pat_fields?, span))
             }
-            Expr::RecordCreate { record_name, fields, span } => {
+            Expr::RecordCreate {
+                record_name,
+                fields,
+                span,
+            } => {
                 let pat_fields: Result<Vec<_>, _> = fields
                     .into_iter()
                     .map(|field| {
@@ -2862,12 +3086,20 @@ impl<'src> Parser<'src> {
                         })
                     })
                     .collect();
-                Ok(Pattern::Record { record_name, fields: pat_fields?, span })
+                Ok(Pattern::Record {
+                    record_name,
+                    fields: pat_fields?,
+                    span,
+                })
             }
             Expr::BinOp(BinOp::ListAppend, lhs, rhs, span) => {
                 let lhs_pat = self.expr_to_pattern(*lhs, err_span)?;
                 let rhs_pat = self.expr_to_pattern(*rhs, err_span)?;
-                Ok(Pattern::Concat(Box::new(lhs_pat), Box::new(rhs_pat), span.expression))
+                Ok(Pattern::Concat(
+                    Box::new(lhs_pat),
+                    Box::new(rhs_pat),
+                    span.expression,
+                ))
             }
             Expr::Match(lhs_pat, rhs_expr, span) => {
                 // Alias pattern appearing inside an outer pattern, e.g.
@@ -2973,7 +3205,12 @@ impl<'src> Parser<'src> {
             BinSegmentType::default()
         };
         let end = self.prev_span();
-        Ok(BinSegment { value, size, type_spec, span: start.merge(end) })
+        Ok(BinSegment {
+            value,
+            size,
+            type_spec,
+            span: start.merge(end),
+        })
     }
 
     fn parse_bin_value(&mut self) -> Result<Expr, ParseError> {
@@ -2985,7 +3222,13 @@ impl<'src> Parser<'src> {
             // not to unary expression parsing (which also reads remote calls).
             let operand = self.parse_primary()?;
             let span = start.merge(self.prev_span());
-            unary_plus_expr(operand, OperationSpan { expression: span, anchor: self.stacktrace_span(start_token) })
+            unary_plus_expr(
+                operand,
+                OperationSpan {
+                    expression: span,
+                    anchor: self.stacktrace_span(start_token),
+                },
+            )
         } else if self.check(&Token::Minus) {
             self.record_annotation(self.stacktrace_span(self.pos));
             let neg_start = self.current_span();
@@ -3064,7 +3307,10 @@ impl<'src> Parser<'src> {
     /// Parse written type specifiers without diagnosing semantic conflicts.
     fn parse_type_specifiers(&mut self) -> Result<BinSegmentType, ParseError> {
         let start = self.current_span();
-        let mut spec = BinSegmentType { explicit: true, ..BinSegmentType::default() };
+        let mut spec = BinSegmentType {
+            explicit: true,
+            ..BinSegmentType::default()
+        };
         let mut sign = None;
         let mut endian = None;
         let mut alias_kind = None;
@@ -3072,8 +3318,8 @@ impl<'src> Parser<'src> {
             let name = self.expect_atom_name()?;
             let name_str = self.resolve(name).unwrap_or("").to_string();
             let written = match name_str.as_str() {
-                "integer" | "float" | "binary" | "bytes" | "bitstring" | "bits"
-                | "utf8" | "utf16" | "utf32" => {
+                "integer" | "float" | "binary" | "bytes" | "bitstring" | "bits" | "utf8"
+                | "utf16" | "utf32" => {
                     let kind = match name_str.as_str() {
                         "integer" => BinSegmentKind::Integer,
                         "float" => BinSegmentKind::Float,
@@ -3088,10 +3334,18 @@ impl<'src> Parser<'src> {
                         alias_kind = Some(kind);
                     }
                     spec.typ = kind;
-                    if name_str == "bytes" { BinSpecifier::Bytes } else { BinSpecifier::Type(kind) }
+                    if name_str == "bytes" {
+                        BinSpecifier::Bytes
+                    } else {
+                        BinSpecifier::Type(kind)
+                    }
                 }
                 "signed" | "unsigned" => {
-                    let value = if name_str == "signed" { Signedness::Signed } else { Signedness::Unsigned };
+                    let value = if name_str == "signed" {
+                        Signedness::Signed
+                    } else {
+                        Signedness::Unsigned
+                    };
                     sign = Some(value);
                     BinSpecifier::Signedness(value)
                 }
@@ -3168,8 +3422,10 @@ impl<'src> Parser<'src> {
         // `import`, `export`, `module`, `maybe` and `else` are atoms outside
         // their directive or expression position, as in `fun import/2`.
         if self.tokens.get(self.pos).is_some_and(|(t, _)| {
-            matches!(t, Token::Atom | Token::QuotedAtom | Token::KwThrow | Token::KwTrue | Token::KwFalse)
-                || self.is_keyword_atom(t)
+            matches!(
+                t,
+                Token::Atom | Token::QuotedAtom | Token::KwThrow | Token::KwTrue | Token::KwFalse
+            ) || self.is_keyword_atom(t)
         }) {
             let save_pos = self.pos;
             let first_id = self.expect_atom_name()?;
@@ -3379,7 +3635,9 @@ impl<'src> Parser<'src> {
     /// Expect an atom or variable name for a named fun clause header.
     fn expect_fun_clause_name(&mut self) -> Result<AtomId, ParseError> {
         if self.at_end() {
-            return Err(ParseError::UnexpectedEof { position: self.current_span().start });
+            return Err(ParseError::UnexpectedEof {
+                position: self.current_span().start,
+            });
         }
         match &self.tokens[self.pos].0 {
             Token::Variable | Token::Atom => {
@@ -3588,7 +3846,10 @@ impl<'src> Parser<'src> {
             let mut by_name = new_keys.clone();
             by_name.sort_unstable_by_key(|&id| self.resolve(AtomId(id)));
             self.map_atom_ranks.extend(
-                by_name.into_iter().zip(new_keys).filter(|(id, rank)| id != rank),
+                by_name
+                    .into_iter()
+                    .zip(new_keys)
+                    .filter(|(id, rank)| id != rank),
             );
         }
         Ok(fields)
@@ -3833,7 +4094,9 @@ impl<'src> Parser<'src> {
         if self.eat(expected) {
             Ok(())
         } else if self.at_end() {
-            Err(ParseError::UnexpectedEof { position: self.current_span().start })
+            Err(ParseError::UnexpectedEof {
+                position: self.current_span().start,
+            })
         } else {
             Err(ParseError::UnexpectedToken {
                 expected: expected.description().into(),
@@ -3854,12 +4117,20 @@ impl<'src> Parser<'src> {
             return Ok(());
         }
         if self.at_end() {
-            return Err(ParseError::UnexpectedEof { position: self.current_span().start });
+            return Err(ParseError::UnexpectedEof {
+                position: self.current_span().start,
+            });
         }
         let hint = if self.is_pattern_start() {
-            format!("missing ';' between clauses in this '{}' expression?", block_keyword)
+            format!(
+                "missing ';' between clauses in this '{}' expression?",
+                block_keyword
+            )
         } else {
-            format!("did you forget 'end' to close this '{}' expression?", block_keyword)
+            format!(
+                "did you forget 'end' to close this '{}' expression?",
+                block_keyword
+            )
         };
         Err(ParseError::UnexpectedToken {
             expected: "'end'".into(),
@@ -3873,7 +4144,9 @@ impl<'src> Parser<'src> {
         if self.eat(expected) {
             Ok(())
         } else if self.at_end() {
-            Err(ParseError::UnexpectedEof { position: self.current_span().start })
+            Err(ParseError::UnexpectedEof {
+                position: self.current_span().start,
+            })
         } else {
             Err(ParseError::UnexpectedToken {
                 expected: expected.description().into(),
@@ -3891,7 +4164,9 @@ impl<'src> Parser<'src> {
             return Ok(());
         }
         if self.at_end() {
-            return Err(ParseError::UnexpectedEof { position: self.current_span().start });
+            return Err(ParseError::UnexpectedEof {
+                position: self.current_span().start,
+            });
         }
         let hint = if self.is_expr_start() {
             Some("missing comma between arguments?".into())
@@ -3943,7 +4218,11 @@ impl<'src> Parser<'src> {
     /// Get the source slice for the token at the given position.
     fn slice_at(&self, pos: usize) -> &str {
         let span = self.tokens[pos].1;
-        let spelling = self.expansions.as_deref().and_then(|expansions| expansions.spelling(span)).unwrap_or(span);
+        let spelling = self
+            .expansions
+            .as_deref()
+            .and_then(|expansions| expansions.spelling(span))
+            .unwrap_or(span);
         &self.source[spelling.start..spelling.end]
     }
 
@@ -3951,7 +4230,9 @@ impl<'src> Parser<'src> {
     /// atom name). Returns the interned `AtomId`.
     fn expect_atom_name(&mut self) -> Result<AtomId, ParseError> {
         if self.at_end() {
-            return Err(ParseError::UnexpectedEof { position: self.current_span().start });
+            return Err(ParseError::UnexpectedEof {
+                position: self.current_span().start,
+            });
         }
         match &self.tokens[self.pos].0 {
             Token::Atom => {
@@ -3993,7 +4274,9 @@ impl<'src> Parser<'src> {
     /// names like `ERROR_MSG`), quoted atoms, and keywords.
     fn expect_macro_name(&mut self) -> Result<AtomId, ParseError> {
         if self.at_end() {
-            return Err(ParseError::UnexpectedEof { position: self.current_span().start });
+            return Err(ParseError::UnexpectedEof {
+                position: self.current_span().start,
+            });
         }
         match &self.tokens[self.pos].0 {
             Token::Atom | Token::Variable => {
@@ -4031,24 +4314,21 @@ impl<'src> Parser<'src> {
         if self.at_end() {
             return false;
         }
-        matches!(
-            self.tokens[self.pos].0,
-            Token::Atom | Token::QuotedAtom
-        ) || self.is_keyword_atom(&self.tokens[self.pos].0)
+        matches!(self.tokens[self.pos].0, Token::Atom | Token::QuotedAtom)
+            || self.is_keyword_atom(&self.tokens[self.pos].0)
             || self.is_callable_keyword(&self.tokens[self.pos].0)
     }
 
     /// Keywords that might appear as function names.
     fn is_callable_keyword(&self, tok: &Token) -> bool {
-        matches!(
-            tok,
-            Token::KwTrue | Token::KwFalse | Token::KwThrow
-        )
+        matches!(tok, Token::KwTrue | Token::KwFalse | Token::KwThrow)
     }
 
     fn expect_integer(&mut self) -> Result<i64, ParseError> {
         if self.at_end() {
-            return Err(ParseError::UnexpectedEof { position: self.current_span().start });
+            return Err(ParseError::UnexpectedEof {
+                position: self.current_span().start,
+            });
         }
         if let Token::Integer(n) = self.tokens[self.pos].0 {
             self.advance();
@@ -4119,7 +4399,9 @@ fn transform_location(
 ) -> (usize, usize) {
     let span = expansions.map_or(span, |map| map.origin(span));
     let offset = span.start.min(source.len());
-    let start = segments.iter().find(|segment| segment.start <= offset && offset < segment.end)
+    let start = segments
+        .iter()
+        .find(|segment| segment.start <= offset && offset < segment.end)
         .map_or(0, |segment| segment.start);
     let prefix = &source[start..offset];
     let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
@@ -4158,8 +4440,7 @@ pub fn pattern_span(pat: &Pattern) -> Span {
         | Pattern::Binary(_, s)
         | Pattern::Map(_, s)
         | Pattern::Concat(_, _, s) => *s,
-        Pattern::Record { span, .. }
-        | Pattern::MacroCall { span, .. } => *span,
+        Pattern::Record { span, .. } | Pattern::MacroCall { span, .. } => *span,
     }
 }
 
@@ -4181,7 +4462,9 @@ fn fold_pattern_arithmetic(op: BinOp, lhs: &Pattern, rhs: &Pattern, span: Span) 
                 BinOp::Band => a & b,
                 BinOp::Bor => a | b,
                 BinOp::Bxor => a ^ b,
-                BinOp::Bsl => a.checked_shl(u32::try_from(*b).ok()?).filter(|v| v >> *b == *a)?,
+                BinOp::Bsl => a
+                    .checked_shl(u32::try_from(*b).ok()?)
+                    .filter(|v| v >> *b == *a)?,
                 BinOp::Bsr => a >> u32::try_from(*b).ok()?.min(63),
                 _ => return None,
             };
@@ -4210,11 +4493,15 @@ fn fold_pattern_arithmetic(op: BinOp, lhs: &Pattern, rhs: &Pattern, span: Span) 
 mod tests {
     #[test]
     fn parenthesized_type_attribute_from_otp() {
-        let mut parser = Parser::new("-module(probe). -type(chars() :: [char() | any()]). f() -> ok.");
+        let mut parser =
+            Parser::new("-module(probe). -type(chars() :: [char() | any()]). f() -> ok.");
         let result = parser.parse_module();
         assert!(!result.has_errors(), "{:?}", result.errors);
         assert_eq!(result.module.type_defs.len(), 1);
-        assert_eq!(parser.resolve(result.module.type_defs[0].name), Some("chars"));
+        assert_eq!(
+            parser.resolve(result.module.type_defs[0].name),
+            Some("chars")
+        );
     }
 
     #[test]
@@ -4228,15 +4515,20 @@ mod tests {
         let mut parser = Parser::new("-module(probe). f() -> erlang:throw(boom).");
         let result = parser.parse_module();
         assert!(!result.has_errors(), "{:?}", result.errors);
-        assert!(matches!(result.module.functions[0].clauses[0].body[0], Expr::Call(CallTarget::Remote(_, _), _, _)));
+        assert!(matches!(
+            result.module.functions[0].clauses[0].body[0],
+            Expr::Call(CallTarget::Remote(_, _), _, _)
+        ));
     }
 
     #[test]
     fn otp_documentation_binary_sigil_is_ignored() {
-        let mut parser = Parser::new(r#"-module(doc_sigil).
+        let mut parser = Parser::new(
+            r#"-module(doc_sigil).
 -doc #{since => ~"OTP 29.0"}.
 f() -> ok.
-"#);
+"#,
+        );
         let result = parser.parse_module();
         assert!(result.errors.is_empty(), "{:?}", result.errors);
         assert_eq!(result.module.functions.len(), 1);
@@ -4258,8 +4550,16 @@ Example "name" \_test, 1.0.
         let mut parser = Parser::new("-module(probe). -compile({parse_transform,eunit_autoexport}). -export([pass_test/0]). pass_test() -> ok. values_test_() -> []. helper() -> ok. other_test(X) -> X.");
         let result = parser.parse_module();
         assert!(!result.has_errors());
-        let exports: Vec<_> = result.module.exports.iter().map(|f| (parser.atom_names()[&f.name].clone(), f.arity)).collect();
-        assert_eq!(exports, vec![("pass_test".into(), 0), ("values_test_".into(), 0)]);
+        let exports: Vec<_> = result
+            .module
+            .exports
+            .iter()
+            .map(|f| (parser.atom_names()[&f.name].clone(), f.arity))
+            .collect();
+        assert_eq!(
+            exports,
+            vec![("pass_test".into(), 0), ("values_test_".into(), 0)]
+        );
     }
 
     /// PropEr's proper.hrl applies proper_transformer, which exports every
@@ -4269,8 +4569,16 @@ Example "name" \_test, 1.0.
         let mut parser = Parser::new("-module(probe). -compile({parse_transform,proper_transformer}). -export([prop_listed/0]). prop_listed() -> true. prop_found() -> true. prop_with_arg(X) -> X. helper() -> ok. other_prop() -> ok.");
         let result = parser.parse_module();
         assert!(!result.has_errors());
-        let exports: Vec<_> = result.module.exports.iter().map(|f| (parser.atom_names()[&f.name].clone(), f.arity)).collect();
-        assert_eq!(exports, vec![("prop_listed".into(), 0), ("prop_found".into(), 0)]);
+        let exports: Vec<_> = result
+            .module
+            .exports
+            .iter()
+            .map(|f| (parser.atom_names()[&f.name].clone(), f.arity))
+            .collect();
+        assert_eq!(
+            exports,
+            vec![("prop_listed".into(), 0), ("prop_found".into(), 0)]
+        );
     }
 
     use super::*;
@@ -4436,7 +4744,9 @@ Example "name" \_test, 1.0.
         match &body[0] {
             Expr::Match(pat, expr, _) => {
                 assert!(matches!(pat.as_ref(), Pattern::Variable(_, _)));
-                assert!(matches!(expr.as_ref(), Expr::Call(CallTarget::Local(_, _), args, _) if args.is_empty()));
+                assert!(
+                    matches!(expr.as_ref(), Expr::Call(CallTarget::Local(_, _), args, _) if args.is_empty())
+                );
             }
             other => panic!("expected Match, got {:?}", other),
         }
@@ -4454,14 +4764,17 @@ Example "name" \_test, 1.0.
     #[test]
     fn parse_bare_remote_in_transform_argument() {
         let (module, parser) = parse_ok("-module(test). f() -> ast__mark_(error:badarg).");
-        let Expr::Call(CallTarget::Local(_, _), args, _) = &module.functions[0].clauses[0].body[0] else {
+        let Expr::Call(CallTarget::Local(_, _), args, _) = &module.functions[0].clauses[0].body[0]
+        else {
             panic!("expected marker call");
         };
         let Expr::Remote(module, function, _) = &args[0] else {
             panic!("expected remote expression");
         };
         assert!(matches!(module.as_ref(), Expr::Atom(id, _) if resolve(&parser, *id) == "error"));
-        assert!(matches!(function.as_ref(), Expr::Atom(id, _) if resolve(&parser, *id) == "badarg"));
+        assert!(
+            matches!(function.as_ref(), Expr::Atom(id, _) if resolve(&parser, *id) == "badarg")
+        );
     }
 
     #[test]
@@ -4627,19 +4940,11 @@ Example "name" \_test, 1.0.
             panic!("expected binary")
         };
         assert_eq!(segments.len(), 3);
-        assert!(
-            segments
-                .iter()
-                .all(|s| matches!(s.value, Expr::Variable(_, _)) && s.size.is_some())
-        );
+        assert!(segments
+            .iter()
+            .all(|s| matches!(s.value, Expr::Variable(_, _)) && s.size.is_some()));
 
-        for call in [
-            "m:()",
-            "(M):()",
-            "m:(F)(",
-            "(M):(F)(1",
-            "m:F:G()",
-        ] {
+        for call in ["m:()", "(M):()", "m:(F)(", "(M):(F)(1", "m:F:G()"] {
             let src = format!("-module(test). f(M, F) -> {call}.");
             assert!(
                 !parse_err(&src).is_empty(),
@@ -4861,8 +5166,11 @@ Example "name" \_test, 1.0.
                     Pattern::String(s, _) => assert_eq!(s, "set "),
                     other => panic!("expected String LHS, got {:?}", other),
                 }
-                assert!(matches!(rhs.as_ref(), Pattern::Variable(_, _)),
-                    "expected Variable RHS, got {:?}", rhs);
+                assert!(
+                    matches!(rhs.as_ref(), Pattern::Variable(_, _)),
+                    "expected Variable RHS, got {:?}",
+                    rhs
+                );
             }
             other => panic!("expected Concat pattern, got {:?}", other),
         }
@@ -4877,12 +5185,10 @@ Example "name" \_test, 1.0.
         let (module, _parser) = parse_ok(src);
         let pat = &module.functions[0].clauses[0].patterns[0];
         match pat {
-            Pattern::Concat(lhs, _, _) => {
-                match lhs.as_ref() {
-                    Pattern::String(s, _) => assert_eq!(s, ""),
-                    other => panic!("expected String LHS, got {:?}", other),
-                }
-            }
+            Pattern::Concat(lhs, _, _) => match lhs.as_ref() {
+                Pattern::String(s, _) => assert_eq!(s, ""),
+                other => panic!("expected String LHS, got {:?}", other),
+            },
             other => panic!("expected Concat pattern, got {:?}", other),
         }
     }
@@ -5252,13 +5558,26 @@ Example "name" \_test, 1.0.
     fn bitstring_unit_edges_report_otp_errors() {
         // OTP 29 rejects these units before merging the bitstring's unit:1.
         for typ in ["bitstring", "bits"] {
-            for unit in ["0", "257", "4294967297", "9223372036854775808", "18446744073709551616"] {
+            for unit in [
+                "0",
+                "257",
+                "4294967297",
+                "9223372036854775808",
+                "18446744073709551616",
+            ] {
                 for spec in [format!("{typ}-unit:{unit}"), format!("unit:{unit}-{typ}")] {
-                    for body in [format!("f(X) -> <<X/{spec}>>."), format!("f(<<X/{spec}>>) -> X.")] {
+                    for body in [
+                        format!("f(X) -> <<X/{spec}>>."),
+                        format!("f(<<X/{spec}>>) -> X."),
+                    ] {
                         let source = format!("-module(test). {body}");
                         let errors = parse_err(&source);
                         assert_eq!(errors.len(), 1, "{source}: {errors:?}");
-                        assert_eq!(errors[0].to_string(), format!("bit type {{unit,{unit}}} undefined"), "{source}");
+                        assert_eq!(
+                            errors[0].to_string(),
+                            format!("bit type {{unit,{unit}}} undefined"),
+                            "{source}"
+                        );
                         let span = errors[0].span().expect("unit error has a source span");
                         assert_eq!(&source[span.start..span.end], unit, "{source}");
                     }
@@ -5494,12 +5813,18 @@ Example "name" \_test, 1.0.
     /// written shape in the parsed module (the formatter reads it).
     #[test]
     fn parse_map_comprehension_and_generator() {
-        let (module, _parser) = parse_ok("-module(test).\nf(M) -> #{K => V || K := V <:- M, V > 0}.");
+        let (module, _parser) =
+            parse_ok("-module(test).\nf(M) -> #{K => V || K := V <:- M, V > 0}.");
         let Expr::MapComp(field, qualifiers, _) = &module.functions[0].clauses[0].body[0] else {
-            panic!("expected MapComp, got {:?}", module.functions[0].clauses[0].body[0]);
+            panic!(
+                "expected MapComp, got {:?}",
+                module.functions[0].clauses[0].body[0]
+            );
         };
         assert_eq!(field.op, MapFieldOp::Assoc);
-        assert!(matches!(&qualifiers[0], LcQualifier::MapGenerator { generator, .. } if generator.mode == ListGeneratorMode::Strict));
+        assert!(
+            matches!(&qualifiers[0], LcQualifier::MapGenerator { generator, .. } if generator.mode == ListGeneratorMode::Strict)
+        );
         assert!(matches!(&qualifiers[1], LcQualifier::Filter(..)));
     }
 
@@ -5511,19 +5836,30 @@ Example "name" \_test, 1.0.
         let (module, _parser) = parse_ok(
             "-module(test).\nf((1 bsl 4)) -> a;\nf(2 * 3 + 1) -> b;\nf(-1 - 1) -> c.\ng(<<1/integer, 2:8>>) -> d.",
         );
-        let patterns: Vec<_> = module.functions[0].clauses.iter().map(|c| &c.patterns[0]).collect();
+        let patterns: Vec<_> = module.functions[0]
+            .clauses
+            .iter()
+            .map(|c| &c.patterns[0])
+            .collect();
         assert!(matches!(patterns[0], Pattern::Integer(16, _)));
         assert!(matches!(patterns[1], Pattern::Integer(7, _)));
         assert!(matches!(patterns[2], Pattern::Integer(-2, _)));
-        assert!(matches!(&module.functions[1].clauses[0].patterns[0], Pattern::Binary(segments, _) if segments.len() == 2));
+        assert!(
+            matches!(&module.functions[1].clauses[0].patterns[0], Pattern::Binary(segments, _) if segments.len() == 2)
+        );
     }
 
     /// recon's `fun import/2`: `import` is an atom outside the attribute.
     #[test]
     fn parse_fun_reference_to_function_named_import() {
-        let (module, parser) = parse_ok("-module(test).\nf() -> fun import/2.\nimport(_, _) -> ok.");
-        let Expr::FunRef(FunRefTarget::Local(name, 2), _) = &module.functions[0].clauses[0].body[0] else {
-            panic!("expected a local fun reference, got {:?}", module.functions[0].clauses[0].body[0]);
+        let (module, parser) =
+            parse_ok("-module(test).\nf() -> fun import/2.\nimport(_, _) -> ok.");
+        let Expr::FunRef(FunRefTarget::Local(name, 2), _) = &module.functions[0].clauses[0].body[0]
+        else {
+            panic!(
+                "expected a local fun reference, got {:?}",
+                module.functions[0].clauses[0].body[0]
+            );
         };
         assert_eq!(parser.resolve(*name), Some("import"));
     }
@@ -5543,8 +5879,12 @@ Example "name" \_test, 1.0.
         match &body[0] {
             Expr::Case(_, clauses, _) => {
                 assert_eq!(clauses.len(), 2);
-                assert!(matches!(&clauses[0].pattern, Pattern::Map(fields, _) if fields.len() == 1));
-                assert!(matches!(&clauses[1].pattern, Pattern::Map(fields, _) if fields.len() == 1));
+                assert!(
+                    matches!(&clauses[0].pattern, Pattern::Map(fields, _) if fields.len() == 1)
+                );
+                assert!(
+                    matches!(&clauses[1].pattern, Pattern::Map(fields, _) if fields.len() == 1)
+                );
             }
             other => panic!("expected Case, got {:?}", other),
         }
@@ -5689,7 +6029,11 @@ Example "name" \_test, 1.0.
         let (module, _parser) = parse_ok(src);
         let body = &module.functions[0].clauses[0].body;
         match &body[0] {
-            Expr::Try { catch_clauses, after_body, .. } => {
+            Expr::Try {
+                catch_clauses,
+                after_body,
+                ..
+            } => {
                 assert_eq!(catch_clauses.len(), 1);
                 assert!(after_body.is_none());
                 assert!(matches!(&catch_clauses[0].class, CatchClass::Throw));
@@ -5769,7 +6113,11 @@ Example "name" \_test, 1.0.
         let (module, _parser) = parse_ok(src);
         let body = &module.functions[0].clauses[0].body;
         match &body[0] {
-            Expr::Try { after_body, catch_clauses, .. } => {
+            Expr::Try {
+                after_body,
+                catch_clauses,
+                ..
+            } => {
                 assert_eq!(catch_clauses.len(), 1);
                 assert!(after_body.is_some());
                 assert_eq!(after_body.as_ref().unwrap().len(), 1);
@@ -5827,8 +6175,11 @@ Example "name" \_test, 1.0.
         // The case expression's scrutinee should be a Catch wrapping a call
         match &body[0] {
             Expr::Case(scrutinee, _, _) => {
-                assert!(matches!(scrutinee.as_ref(), Expr::Catch(_, _)),
-                    "expected Catch as scrutinee, got {:?}", scrutinee);
+                assert!(
+                    matches!(scrutinee.as_ref(), Expr::Catch(_, _)),
+                    "expected Catch as scrutinee, got {:?}",
+                    scrutinee
+                );
             }
             other => panic!("expected Case, got {:?}", other),
         }
@@ -5850,7 +6201,9 @@ Example "name" \_test, 1.0.
         match &body[0] {
             Expr::Try { catch_clauses, .. } => {
                 assert_eq!(catch_clauses.len(), 1);
-                assert!(matches!(&catch_clauses[0].pattern, Pattern::Tuple(elems, _) if elems.len() == 2));
+                assert!(
+                    matches!(&catch_clauses[0].pattern, Pattern::Tuple(elems, _) if elems.len() == 2)
+                );
             }
             other => panic!("expected Try, got {:?}", other),
         }
@@ -6213,7 +6566,10 @@ Example "name" \_test, 1.0.
     fn parse_err(src: &str) -> Vec<ParseError> {
         let mut parser = Parser::new(src);
         let result = parser.parse_module();
-        assert!(result.has_errors(), "expected parse error, but parsed successfully");
+        assert!(
+            result.has_errors(),
+            "expected parse error, but parsed successfully"
+        );
         result.errors
     }
 
@@ -6225,8 +6581,11 @@ Example "name" \_test, 1.0.
         "#;
         let errs = parse_err(src);
         assert!(
-            errs.iter().any(|e| matches!(e, ParseError::ReservedKeyword { keyword, .. } if keyword == "div")),
-            "expected ReservedKeyword error for 'div', got: {:?}", errs
+            errs.iter().any(
+                |e| matches!(e, ParseError::ReservedKeyword { keyword, .. } if keyword == "div")
+            ),
+            "expected ReservedKeyword error for 'div', got: {:?}",
+            errs
         );
     }
 
@@ -6239,8 +6598,11 @@ Example "name" \_test, 1.0.
         "#;
         let errs = parse_err(src);
         assert!(
-            errs.iter().any(|e| matches!(e, ParseError::ReservedKeyword { keyword, .. } if keyword == "case")),
-            "expected ReservedKeyword error for 'case', got: {:?}", errs
+            errs.iter().any(
+                |e| matches!(e, ParseError::ReservedKeyword { keyword, .. } if keyword == "case")
+            ),
+            "expected ReservedKeyword error for 'case', got: {:?}",
+            errs
         );
     }
 
@@ -6270,9 +6632,7 @@ Example "name" \_test, 1.0.
     #[test]
     fn cond_let_xor_reserved() {
         for kw in &["cond", "let", "xor"] {
-            let src = format!(
-                "-module(test).\n-export([{kw}/0]).\n{kw}() -> ok.\n"
-            );
+            let src = format!("-module(test).\n-export([{kw}/0]).\n{kw}() -> ok.\n");
             let mut parser = Parser::new(&src);
             let result = parser.parse_module();
             assert!(
@@ -6285,12 +6645,12 @@ Example "name" \_test, 1.0.
     #[test]
     fn multiple_reserved_keywords_rejected() {
         // 'and', 'or', 'rem' are all reserved
-        for kw in &["and", "or", "rem", "band", "bor", "bxor", "bnot", "bsl", "bsr",
-                     "after", "begin", "not", "andalso", "orelse", "fun", "if",
-                     "case", "try", "catch", "receive", "when", "of", "end"] {
-            let src = format!(
-                "-module(test).\n{kw}() -> ok.\n"
-            );
+        for kw in &[
+            "and", "or", "rem", "band", "bor", "bxor", "bnot", "bsl", "bsr", "after", "begin",
+            "not", "andalso", "orelse", "fun", "if", "case", "try", "catch", "receive", "when",
+            "of", "end",
+        ] {
+            let src = format!("-module(test).\n{kw}() -> ok.\n");
             let mut parser = Parser::new(&src);
             let result = parser.parse_module();
             assert!(
@@ -6343,14 +6703,8 @@ Example "name" \_test, 1.0.
     #[test]
     fn unescape_mixed_content() {
         assert_eq!(unescape(r"hello\nworld"), "hello\nworld");
-        assert_eq!(
-            unescape(r"STORED\r\n"),
-            "STORED\r\n"
-        );
-        assert_eq!(
-            unescape(r"line1\nline2\nline3"),
-            "line1\nline2\nline3"
-        );
+        assert_eq!(unescape(r"STORED\r\n"), "STORED\r\n");
+        assert_eq!(unescape(r"line1\nline2\nline3"), "line1\nline2\nline3");
     }
 
     #[test]
@@ -6684,7 +7038,9 @@ Example "name" \_test, 1.0.
         let body = &module.functions[0].clauses[0].body;
         assert_eq!(body.len(), 1);
         match &body[0] {
-            Expr::Maybe { body, else_clauses, .. } => {
+            Expr::Maybe {
+                body, else_clauses, ..
+            } => {
                 assert_eq!(body.len(), 2);
                 assert!(matches!(&body[0], MaybeExpr::CondMatch(..)));
                 assert!(matches!(&body[1], MaybeExpr::Expr(..)));
@@ -6710,7 +7066,9 @@ Example "name" \_test, 1.0.
         let (module, _parser) = parse_ok(src);
         let body = &module.functions[0].clauses[0].body;
         match &body[0] {
-            Expr::Maybe { body, else_clauses, .. } => {
+            Expr::Maybe {
+                body, else_clauses, ..
+            } => {
                 assert_eq!(body.len(), 2);
                 assert_eq!(else_clauses.len(), 1);
             }
@@ -6731,7 +7089,9 @@ Example "name" \_test, 1.0.
         let (module, _parser) = parse_ok(src);
         let body = &module.functions[0].clauses[0].body;
         match &body[0] {
-            Expr::Maybe { body, else_clauses, .. } => {
+            Expr::Maybe {
+                body, else_clauses, ..
+            } => {
                 assert_eq!(body.len(), 1);
                 assert!(matches!(&body[0], MaybeExpr::Expr(..)));
                 assert!(else_clauses.is_empty());
@@ -6788,10 +7148,7 @@ Example "name" \_test, 1.0.
     fn parse_first_error(source: &str) -> ParseError {
         let mut parser = Parser::new(source);
         let result = parser.parse_module();
-        assert!(
-            result.has_errors(),
-            "expected parse errors but got none"
-        );
+        assert!(result.has_errors(), "expected parse errors but got none");
         result.errors.into_iter().next().unwrap()
     }
 
@@ -6822,8 +7179,11 @@ Example "name" \_test, 1.0.
     fn hint_missing_end_for_case() {
         let err = parse_first_error("-module(test).\nf(X) -> case X of 1 -> ok.\n");
         let hint = error_hint(&err).unwrap_or("");
-        assert!(hint.contains("'end'") && hint.contains("'case'"),
-            "expected hint about end/case, got {:?}", hint);
+        assert!(
+            hint.contains("'end'") && hint.contains("'case'"),
+            "expected hint about end/case, got {:?}",
+            hint
+        );
     }
 
     #[test]
@@ -6831,24 +7191,33 @@ Example "name" \_test, 1.0.
         // Missing ';' between `ok` and `_ ->` — the `_` looks like a new clause pattern
         let err = parse_first_error("-module(test).\nf(X) -> case X of 1 -> ok _ -> error end.\n");
         let hint = error_hint(&err).unwrap_or("");
-        assert!(hint.contains("';'") && hint.contains("'case'"),
-            "expected hint about missing semicolon, got {:?}", hint);
+        assert!(
+            hint.contains("';'") && hint.contains("'case'"),
+            "expected hint about missing semicolon, got {:?}",
+            hint
+        );
     }
 
     #[test]
     fn hint_missing_semicolon_between_if_clauses() {
         let err = parse_first_error("-module(test).\nf(X) -> if X > 0 -> ok X < 0 -> error end.\n");
         let hint = error_hint(&err).unwrap_or("");
-        assert!(hint.contains("';'") && hint.contains("'if'"),
-            "expected hint about missing semicolon in if, got {:?}", hint);
+        assert!(
+            hint.contains("';'") && hint.contains("'if'"),
+            "expected hint about missing semicolon in if, got {:?}",
+            hint
+        );
     }
 
     #[test]
     fn hint_missing_semicolon_between_receive_clauses() {
         let err = parse_first_error("-module(test).\nf() -> receive a -> ok b -> error end.\n");
         let hint = error_hint(&err).unwrap_or("");
-        assert!(hint.contains("';'") && hint.contains("'receive'"),
-            "expected hint about missing semicolon in receive, got {:?}", hint);
+        assert!(
+            hint.contains("';'") && hint.contains("'receive'"),
+            "expected hint about missing semicolon in receive, got {:?}",
+            hint
+        );
     }
 
     #[test]
@@ -6870,7 +7239,12 @@ Example "name" \_test, 1.0.
         let src = "-module(test).\nfoo(X) -> X;\nfoo(X, Y) -> X + Y.\n";
         let err = parse_first_error(src);
         match &err {
-            ParseError::HeadMismatch { function_name, expected_arity, found_arity, .. } => {
+            ParseError::HeadMismatch {
+                function_name,
+                expected_arity,
+                found_arity,
+                ..
+            } => {
                 assert_eq!(function_name, "foo");
                 assert_eq!(*expected_arity, 1);
                 assert_eq!(*found_arity, 2);
@@ -6943,7 +7317,11 @@ Example "name" \_test, 1.0.
     fn parse_type_def() {
         let src = "-module(test).\n-type my_type() :: integer() | atom().\nfoo() -> ok.\n";
         let mut parser = Parser::new(src);
-        let module = { let r = parser.parse_module(); assert!(r.errors.is_empty(), "parse errors: {:#?}", r.errors); r.module };
+        let module = {
+            let r = parser.parse_module();
+            assert!(r.errors.is_empty(), "parse errors: {:#?}", r.errors);
+            r.module
+        };
         assert_eq!(module.type_defs.len(), 1);
         let td = &module.type_defs[0];
         assert_eq!(&src[td.name_span.start..td.name_span.end], "my_type");
@@ -6955,7 +7333,11 @@ Example "name" \_test, 1.0.
     fn parse_parametric_type() {
         let src = "-module(test).\n-type option(T) :: {some, T} | none.\nfoo() -> ok.\n";
         let mut parser = Parser::new(src);
-        let module = { let r = parser.parse_module(); assert!(r.errors.is_empty(), "parse errors: {:#?}", r.errors); r.module };
+        let module = {
+            let r = parser.parse_module();
+            assert!(r.errors.is_empty(), "parse errors: {:#?}", r.errors);
+            r.module
+        };
         assert_eq!(module.type_defs.len(), 1);
         let td = &module.type_defs[0];
         assert_eq!(&src[td.name_span.start..td.name_span.end], "option");
@@ -6966,7 +7348,11 @@ Example "name" \_test, 1.0.
     fn parse_opaque_type() {
         let src = "-module(test).\n-opaque my_opaque() :: {secret, integer()}.\nfoo() -> ok.\n";
         let mut parser = Parser::new(src);
-        let module = { let r = parser.parse_module(); assert!(r.errors.is_empty(), "parse errors: {:#?}", r.errors); r.module };
+        let module = {
+            let r = parser.parse_module();
+            assert!(r.errors.is_empty(), "parse errors: {:#?}", r.errors);
+            r.module
+        };
         assert_eq!(module.type_defs.len(), 1);
         assert!(module.type_defs[0].is_opaque);
     }
@@ -6975,7 +7361,11 @@ Example "name" \_test, 1.0.
     fn parse_spec() {
         let src = "-module(test).\n-spec foo(integer(), atom()) -> ok.\nfoo(X, Y) -> ok.\n";
         let mut parser = Parser::new(src);
-        let module = { let r = parser.parse_module(); assert!(r.errors.is_empty(), "parse errors: {:#?}", r.errors); r.module };
+        let module = {
+            let r = parser.parse_module();
+            assert!(r.errors.is_empty(), "parse errors: {:#?}", r.errors);
+            r.module
+        };
         assert_eq!(module.specs.len(), 1);
         let spec = &module.specs[0];
         assert_eq!(&src[spec.name_span.start..spec.name_span.end], "foo");
@@ -7000,7 +7390,10 @@ Example "name" \_test, 1.0.
         assert_eq!(&src[spec.span.start..spec.span.end], signature);
         assert_eq!(spec.arity, 2);
         assert_eq!(result.module.functions.len(), 1);
-        let refs: HashSet<_> = result.module.type_refs.iter()
+        let refs: HashSet<_> = result
+            .module
+            .type_refs
+            .iter()
             .map(|&id| parser.resolve(id).unwrap())
             .collect();
         assert_eq!(refs, HashSet::from(["key", "value"]));
@@ -7025,7 +7418,11 @@ Example "name" \_test, 1.0.
     fn parse_callback() {
         let src = "-module(test).\n-callback init(Args :: term()) -> {ok, State :: term()}.\nfoo() -> ok.\n";
         let mut parser = Parser::new(src);
-        let module = { let r = parser.parse_module(); assert!(r.errors.is_empty(), "parse errors: {:#?}", r.errors); r.module };
+        let module = {
+            let r = parser.parse_module();
+            assert!(r.errors.is_empty(), "parse errors: {:#?}", r.errors);
+            r.module
+        };
         assert_eq!(module.specs.len(), 1);
         assert!(module.specs[0].is_callback);
         assert_eq!(module.specs[0].arity, 1);
@@ -7036,7 +7433,11 @@ Example "name" \_test, 1.0.
         // Test that '..' in type ranges doesn't confuse the dot terminator
         let src = "-module(test).\n-type byte() :: 0..255.\nfoo() -> ok.\n";
         let mut parser = Parser::new(src);
-        let module = { let r = parser.parse_module(); assert!(r.errors.is_empty(), "parse errors: {:#?}", r.errors); r.module };
+        let module = {
+            let r = parser.parse_module();
+            assert!(r.errors.is_empty(), "parse errors: {:#?}", r.errors);
+            r.module
+        };
         assert_eq!(module.type_defs.len(), 1);
         assert_eq!(module.functions.len(), 1);
     }
@@ -7045,7 +7446,11 @@ Example "name" \_test, 1.0.
     fn parse_multiple_type_attrs() {
         let src = "-module(test).\n-type a() :: integer().\n-type b(X) :: {ok, X}.\n-spec foo() -> a().\nfoo() -> 42.\n";
         let mut parser = Parser::new(src);
-        let module = { let r = parser.parse_module(); assert!(r.errors.is_empty(), "parse errors: {:#?}", r.errors); r.module };
+        let module = {
+            let r = parser.parse_module();
+            assert!(r.errors.is_empty(), "parse errors: {:#?}", r.errors);
+            r.module
+        };
         assert_eq!(module.type_defs.len(), 2);
         assert_eq!(module.specs.len(), 1);
         assert_eq!(module.functions.len(), 1);
@@ -7126,7 +7531,10 @@ Example "name" \_test, 1.0.
         let err = &result.errors[0];
         let span = err.span().expect("error should have a span");
         // The error span should point somewhere within the broken form
-        assert!(span.start >= 15, "error span should be after -module(test).\\n");
+        assert!(
+            span.start >= 15,
+            "error span should be after -module(test).\\n"
+        );
         assert!(span.end <= src.len());
     }
 

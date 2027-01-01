@@ -77,7 +77,8 @@ pub const FAST_MAILBOX_OFFSET_HEAD: i32 = rt_process::FAST_MAILBOX_OFFSET_HEAD;
 pub const FAST_MAILBOX_OFFSET_LEN: i32 = rt_process::FAST_MAILBOX_OFFSET_LEN;
 pub const FAST_MAILBOX_OFFSET_SCAN_POS: i32 = rt_process::FAST_MAILBOX_OFFSET_SCAN_POS;
 pub const FAST_MAILBOX_OFFSET_PENDING_EXITS: i32 = rt_process::FAST_MAILBOX_OFFSET_PENDING_EXITS;
-pub const FAST_MAILBOX_OFFSET_TOMBSTONE_COUNT: i32 = rt_process::FAST_MAILBOX_OFFSET_TOMBSTONE_COUNT;
+pub const FAST_MAILBOX_OFFSET_TOMBSTONE_COUNT: i32 =
+    rt_process::FAST_MAILBOX_OFFSET_TOMBSTONE_COUNT;
 
 /// Scheduling constants re-exported from runtime.
 pub const YIELD_CHECK_COST: i64 = rt_process::YIELD_CHECK_COST;
@@ -212,7 +213,6 @@ mod tests {
         ] {
             assert_eq!(status as u32, raw);
         }
-
     }
 
     #[test]
@@ -223,10 +223,19 @@ mod tests {
         assert_eq!(CTX_OFFSET_STATUS, rt_proc::CTX_OFFSET_STATUS);
         assert_eq!(CTX_OFFSET_RESULT, rt_proc::CTX_OFFSET_RESULT);
         assert_eq!(CTX_OFFSET_HEAP_PTR, rt_proc::CTX_OFFSET_HEAP_PTR);
-        assert_eq!(CTX_OFFSET_RESUME_RECEIVE, rt_proc::CTX_OFFSET_RESUME_RECEIVE);
-        assert_eq!(CTX_OFFSET_RECEIVE_TIMEOUT, rt_proc::CTX_OFFSET_RECEIVE_TIMEOUT);
+        assert_eq!(
+            CTX_OFFSET_RESUME_RECEIVE,
+            rt_proc::CTX_OFFSET_RESUME_RECEIVE
+        );
+        assert_eq!(
+            CTX_OFFSET_RECEIVE_TIMEOUT,
+            rt_proc::CTX_OFFSET_RECEIVE_TIMEOUT
+        );
         assert_eq!(CTX_OFFSET_STACK_PTR, rt_proc::CTX_OFFSET_STACK_PTR);
-        assert_eq!(CTX_OFFSET_EXCEPTION_TRACE_PTR, rt_proc::CTX_OFFSET_EXCEPTION_TRACE_PTR);
+        assert_eq!(
+            CTX_OFFSET_EXCEPTION_TRACE_PTR,
+            rt_proc::CTX_OFFSET_EXCEPTION_TRACE_PTR
+        );
         assert_eq!(CTX_OFFSET_RUNTIME, rt_proc::CTX_OFFSET_RUNTIME);
     }
 
@@ -324,12 +333,22 @@ mod tests {
     #[test]
     fn encode_boxed_header_preserves_tag() {
         let tags = [
-            BOXED_TUPLE, BOXED_FLOAT, BOXED_BIGINT, BOXED_HEAP_BINARY,
-            BOXED_CLOSURE, BOXED_MAP, BOXED_REFC_BINARY, BOXED_REFERENCE, BOXED_MATCH_CTX,
+            BOXED_TUPLE,
+            BOXED_FLOAT,
+            BOXED_BIGINT,
+            BOXED_HEAP_BINARY,
+            BOXED_CLOSURE,
+            BOXED_MAP,
+            BOXED_REFC_BINARY,
+            BOXED_REFERENCE,
+            BOXED_MATCH_CTX,
         ];
         for tag in tags {
             let header = encode_boxed_header(BoxedSubtype::try_from(tag).unwrap(), 5);
-            assert_eq!(header, nera_runtime::term::BoxedHeader::new(BoxedSubtype::try_from(tag).unwrap(), 5).0);
+            assert_eq!(
+                header,
+                nera_runtime::term::BoxedHeader::new(BoxedSubtype::try_from(tag).unwrap(), 5).0
+            );
             assert_eq!(header & 0xF, tag, "tag not preserved for subtag {:#x}", tag);
         }
     }
@@ -375,7 +394,14 @@ mod tests {
 
     #[test]
     fn primary_tags_are_unique() {
-        let tags = [TAG_BOXED, TAG_CONS, TAG_SMALL_INT, TAG_ATOM, TAG_PID, TAG_NIL];
+        let tags = [
+            TAG_BOXED,
+            TAG_CONS,
+            TAG_SMALL_INT,
+            TAG_ATOM,
+            TAG_PID,
+            TAG_NIL,
+        ];
         for (i, &a) in tags.iter().enumerate() {
             for (j, &b) in tags.iter().enumerate() {
                 if i != j {
@@ -388,8 +414,14 @@ mod tests {
     #[test]
     fn boxed_subtags_are_unique() {
         let tags = [
-            BOXED_TUPLE, BOXED_FLOAT, BOXED_BIGINT, BOXED_HEAP_BINARY,
-            BOXED_CLOSURE, BOXED_MAP, BOXED_REFC_BINARY, BOXED_REFERENCE,
+            BOXED_TUPLE,
+            BOXED_FLOAT,
+            BOXED_BIGINT,
+            BOXED_HEAP_BINARY,
+            BOXED_CLOSURE,
+            BOXED_MAP,
+            BOXED_REFC_BINARY,
+            BOXED_REFERENCE,
         ];
         for (i, &a) in tags.iter().enumerate() {
             for (j, &b) in tags.iter().enumerate() {
@@ -402,7 +434,14 @@ mod tests {
 
     #[test]
     fn primary_tags_fit_in_3_bits() {
-        let tags = [TAG_BOXED, TAG_CONS, TAG_SMALL_INT, TAG_ATOM, TAG_PID, TAG_NIL];
+        let tags = [
+            TAG_BOXED,
+            TAG_CONS,
+            TAG_SMALL_INT,
+            TAG_ATOM,
+            TAG_PID,
+            TAG_NIL,
+        ];
         for tag in tags {
             assert!(tag <= TAG_MASK, "tag {:#b} exceeds 3-bit range", tag);
         }
@@ -411,8 +450,14 @@ mod tests {
     #[test]
     fn boxed_subtags_fit_in_4_bits() {
         let tags = [
-            BOXED_TUPLE, BOXED_FLOAT, BOXED_BIGINT, BOXED_HEAP_BINARY,
-            BOXED_CLOSURE, BOXED_MAP, BOXED_REFC_BINARY, BOXED_REFERENCE,
+            BOXED_TUPLE,
+            BOXED_FLOAT,
+            BOXED_BIGINT,
+            BOXED_HEAP_BINARY,
+            BOXED_CLOSURE,
+            BOXED_MAP,
+            BOXED_REFC_BINARY,
+            BOXED_REFERENCE,
         ];
         for tag in tags {
             assert!(tag <= 0xF, "boxed subtag {:#x} exceeds 4-bit range", tag);

@@ -52,64 +52,66 @@
 //! - [`file_io`] — file:read_file, file:write_file
 //! - [`misc`] — intern_atom, make_ref, monotonic_time, process dict, get_self
 
-pub(crate) mod helpers;
 mod alloc;
-mod base64;
-mod base64_list;
-mod native_work;
+pub(crate) mod apply;
 mod arith;
-pub(crate) mod compare;
-mod type_check;
-pub(crate) mod unicode;
-mod list_ops;
-mod tuple_ops;
-mod map_ops;
-mod binary_ops;
 mod asn1_ber;
 mod asn1_ops;
-mod os_cacerts_ops;
-mod tls_ops;
-mod crypto_ops;
+mod atomics;
+mod base64;
+mod base64_list;
+mod binary_ops;
+pub(crate) mod closure;
+pub(crate) mod compare;
+mod convert;
+mod counters;
 mod crypto_native;
+mod crypto_ops;
 pub(crate) mod crypto_state;
-mod string_ops;
+mod ets;
+mod exception;
+mod gen_tcp;
+pub(crate) mod helpers;
 mod io_format;
+mod list_ops;
+mod map_ops;
+mod native_work;
+mod os_cacerts_ops;
+mod persistent_term;
 pub(crate) mod process;
 mod receive;
-mod exception;
-mod convert;
-pub(crate) mod closure;
-pub(crate) mod apply;
-mod ets;
-mod persistent_term;
-mod counters;
-mod atomics;
-mod zlib;
+mod string_ops;
 mod timer;
-mod gen_tcp;
+mod tls_ops;
+mod tuple_ops;
+mod type_check;
+pub(crate) mod unicode;
+mod zlib;
 #[cfg(mio_supported)]
 pub(crate) use gen_tcp::deliver_fragment_for;
 #[cfg(all(test, mio_supported))]
 pub(crate) use gen_tcp::nera_rt_gen_tcp_recv_3;
+mod core_bifs;
 mod file_io;
 mod file_ops;
 mod inet_ops;
+mod misc;
 mod socket_exports;
 mod udp_ops;
-mod misc;
-mod core_bifs;
 
 // Re-exports for other runtime modules.
+pub(crate) use exception::nera_rt_get_exception_stacktrace;
 pub(crate) use helpers::binary_data;
 pub use helpers::binary_data_pub;
 pub use receive::take_pending_resumes;
-pub(crate) use exception::nera_rt_get_exception_stacktrace;
 
 #[cfg(test)]
 mod tests {
+    use super::exception::{
+        nera_rt_clear_exception, nera_rt_error, nera_rt_stack_pop, nera_rt_stack_push,
+    };
     use crate::process::{ExceptionFrame, ProcessContext, STATUS_EXCEPTION, STATUS_OK};
     use crate::term::ErlTerm;
-    use super::exception::{nera_rt_stack_push, nera_rt_stack_pop, nera_rt_error, nera_rt_clear_exception};
 
     #[test]
     fn stack_push_and_pop_updates_call_stack() {
@@ -194,8 +196,10 @@ mod tests {
     // Helper: create a ProcessContext suitable for FFI tests.
     // heap_ptr is null → with_ctx_heap falls back to thread-local heap.
     // -----------------------------------------------------------------------
-    fn make_test_ctx(stack: &mut Vec<crate::process::StackFrame>,
-                     trace: &mut Vec<ExceptionFrame>) -> ProcessContext {
+    fn make_test_ctx(
+        stack: &mut Vec<crate::process::StackFrame>,
+        trace: &mut Vec<ExceptionFrame>,
+    ) -> ProcessContext {
         let mut ctx = ProcessContext::new(crate::process::ProcessId::new(1));
         ctx.stack_ptr = stack;
         ctx.exception_trace_ptr = trace;
@@ -222,7 +226,9 @@ mod tests {
         let mut trace = Vec::new();
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_a_list = ErlTerm::atom(42).0; // atom, not a list
-        unsafe { nera_rt_length(&mut ctx, not_a_list); }
+        unsafe {
+            nera_rt_length(&mut ctx, not_a_list);
+        }
         assert_badarg(&ctx);
     }
 
@@ -234,7 +240,9 @@ mod tests {
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let index = ErlTerm::small_int(1).0;
         let not_a_tuple = ErlTerm::atom(42).0;
-        unsafe { nera_rt_element(&mut ctx, index, not_a_tuple); }
+        unsafe {
+            nera_rt_element(&mut ctx, index, not_a_tuple);
+        }
         assert_badarg(&ctx);
     }
 
@@ -245,7 +253,9 @@ mod tests {
         let mut trace = Vec::new();
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_a_list = ErlTerm::small_int(123).0;
-        unsafe { nera_rt_hd(&mut ctx, not_a_list); }
+        unsafe {
+            nera_rt_hd(&mut ctx, not_a_list);
+        }
         assert_badarg(&ctx);
     }
 
@@ -256,7 +266,9 @@ mod tests {
         let mut trace = Vec::new();
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_a_list = ErlTerm::small_int(123).0;
-        unsafe { nera_rt_tl(&mut ctx, not_a_list); }
+        unsafe {
+            nera_rt_tl(&mut ctx, not_a_list);
+        }
         assert_badarg(&ctx);
     }
 
@@ -266,7 +278,9 @@ mod tests {
         let mut stack = Vec::new();
         let mut trace = Vec::new();
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
-        unsafe { nera_rt_hd(&mut ctx, ErlTerm::nil().0); }
+        unsafe {
+            nera_rt_hd(&mut ctx, ErlTerm::nil().0);
+        }
         assert_badarg(&ctx);
     }
 
@@ -281,7 +295,9 @@ mod tests {
         let mut trace = Vec::new();
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_a_number = ErlTerm::atom(42).0; // atom, not a number
-        unsafe { nera_rt_abs(&mut ctx, not_a_number); }
+        unsafe {
+            nera_rt_abs(&mut ctx, not_a_number);
+        }
         assert_badarg(&ctx);
     }
 
@@ -292,7 +308,9 @@ mod tests {
         let mut trace = Vec::new();
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_a_number = ErlTerm::atom(42).0;
-        unsafe { nera_rt_round(&mut ctx, not_a_number); }
+        unsafe {
+            nera_rt_round(&mut ctx, not_a_number);
+        }
         assert_badarg(&ctx);
     }
 
@@ -303,7 +321,9 @@ mod tests {
         let mut trace = Vec::new();
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_a_number = ErlTerm::atom(42).0;
-        unsafe { nera_rt_trunc(&mut ctx, not_a_number); }
+        unsafe {
+            nera_rt_trunc(&mut ctx, not_a_number);
+        }
         assert_badarg(&ctx);
     }
 
@@ -314,7 +334,9 @@ mod tests {
         let mut trace = Vec::new();
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_a_number = ErlTerm::atom(42).0;
-        unsafe { nera_rt_float(&mut ctx, not_a_number); }
+        unsafe {
+            nera_rt_float(&mut ctx, not_a_number);
+        }
         assert_badarg(&ctx);
     }
 
@@ -325,7 +347,9 @@ mod tests {
         let mut trace = Vec::new();
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_a_number = ErlTerm::atom(42).0;
-        unsafe { nera_rt_ceil(&mut ctx, not_a_number); }
+        unsafe {
+            nera_rt_ceil(&mut ctx, not_a_number);
+        }
         assert_badarg(&ctx);
     }
 
@@ -336,7 +360,9 @@ mod tests {
         let mut trace = Vec::new();
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_a_number = ErlTerm::atom(42).0;
-        unsafe { nera_rt_floor(&mut ctx, not_a_number); }
+        unsafe {
+            nera_rt_floor(&mut ctx, not_a_number);
+        }
         assert_badarg(&ctx);
     }
 
@@ -347,7 +373,9 @@ mod tests {
         let mut trace = Vec::new();
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_valid = ErlTerm::atom(42).0;
-        unsafe { nera_rt_size(&mut ctx, not_valid); }
+        unsafe {
+            nera_rt_size(&mut ctx, not_valid);
+        }
         assert_badarg(&ctx);
     }
 
@@ -359,7 +387,9 @@ mod tests {
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let term = ErlTerm::small_int(42).0;
         let bad_range = ErlTerm::small_int(0).0;
-        unsafe { nera_rt_phash2_2(&mut ctx, term, bad_range); }
+        unsafe {
+            nera_rt_phash2_2(&mut ctx, term, bad_range);
+        }
         assert_badarg(&ctx);
     }
 
@@ -376,7 +406,9 @@ mod tests {
         let mut trace = Vec::new();
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_an_atom = ErlTerm::small_int(123).0;
-        unsafe { nera_rt_atom_to_list(&mut ctx, not_an_atom); }
+        unsafe {
+            nera_rt_atom_to_list(&mut ctx, not_an_atom);
+        }
         assert_badarg(&ctx);
     }
 
@@ -387,7 +419,9 @@ mod tests {
         let mut trace = Vec::new();
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_a_list = ErlTerm::small_int(123).0;
-        unsafe { nera_rt_list_to_atom(&mut ctx, not_a_list); }
+        unsafe {
+            nera_rt_list_to_atom(&mut ctx, not_a_list);
+        }
         assert_badarg(&ctx);
     }
 
@@ -398,7 +432,9 @@ mod tests {
         let mut trace = Vec::new();
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_an_int = ErlTerm::atom(42).0; // atom, not integer
-        unsafe { nera_rt_integer_to_list(&mut ctx, not_an_int); }
+        unsafe {
+            nera_rt_integer_to_list(&mut ctx, not_an_int);
+        }
         assert_badarg(&ctx);
     }
 
@@ -409,7 +445,9 @@ mod tests {
         let mut trace = Vec::new();
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_a_list = ErlTerm::atom(42).0;
-        unsafe { nera_rt_list_to_integer(&mut ctx, not_a_list); }
+        unsafe {
+            nera_rt_list_to_integer(&mut ctx, not_a_list);
+        }
         assert_badarg(&ctx);
     }
 
@@ -420,7 +458,9 @@ mod tests {
         let mut trace = Vec::new();
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_a_float = ErlTerm::atom(42).0;
-        unsafe { nera_rt_float_to_list(&mut ctx, not_a_float); }
+        unsafe {
+            nera_rt_float_to_list(&mut ctx, not_a_float);
+        }
         assert_badarg(&ctx);
     }
 
@@ -431,7 +471,9 @@ mod tests {
         let mut trace = Vec::new();
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_a_list = ErlTerm::atom(42).0;
-        unsafe { nera_rt_list_to_tuple(&mut ctx, not_a_list); }
+        unsafe {
+            nera_rt_list_to_tuple(&mut ctx, not_a_list);
+        }
         assert_badarg(&ctx);
     }
 
@@ -442,7 +484,9 @@ mod tests {
         let mut trace = Vec::new();
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_a_tuple = ErlTerm::small_int(42).0;
-        unsafe { nera_rt_tuple_to_list(&mut ctx, not_a_tuple); }
+        unsafe {
+            nera_rt_tuple_to_list(&mut ctx, not_a_tuple);
+        }
         assert_badarg(&ctx);
     }
 
@@ -456,7 +500,9 @@ mod tests {
         let index = ErlTerm::small_int(0).0;
         let not_a_tuple = ErlTerm::atom(42).0;
         let value = ErlTerm::atom(10).0;
-        unsafe { nera_rt_setelement(&mut ctx, index, not_a_tuple, value); }
+        unsafe {
+            nera_rt_setelement(&mut ctx, index, not_a_tuple, value);
+        }
         assert_badarg(&ctx);
     }
 
@@ -472,7 +518,9 @@ mod tests {
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_a_string = ErlTerm::small_int(123).0;
         let args = ErlTerm::nil().0;
-        unsafe { nera_rt_io_format(&mut ctx, not_a_string, args); }
+        unsafe {
+            nera_rt_io_format(&mut ctx, not_a_string, args);
+        }
         assert_badarg(&ctx);
     }
 
@@ -483,7 +531,9 @@ mod tests {
         let mut trace = Vec::new();
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_a_string = ErlTerm::small_int(123).0;
-        unsafe { nera_rt_io_format_1(&mut ctx, not_a_string); }
+        unsafe {
+            nera_rt_io_format_1(&mut ctx, not_a_string);
+        }
         assert_badarg(&ctx);
     }
 
@@ -498,7 +548,9 @@ mod tests {
         let mut trace = Vec::new();
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_a_list = ErlTerm::small_int(123).0;
-        unsafe { nera_rt_list_to_existing_atom(&mut ctx, not_a_list); }
+        unsafe {
+            nera_rt_list_to_existing_atom(&mut ctx, not_a_list);
+        }
         assert_badarg(&ctx);
     }
 
@@ -515,7 +567,9 @@ mod tests {
         let not_an_atom = ErlTerm::small_int(123).0;
         let fun = ErlTerm::atom(10).0;
         let args = ErlTerm::nil().0;
-        unsafe { nera_rt_spawn(&mut ctx, not_an_atom, fun, args); }
+        unsafe {
+            nera_rt_spawn(&mut ctx, not_an_atom, fun, args);
+        }
         assert_badarg(&ctx);
     }
 
@@ -528,7 +582,9 @@ mod tests {
         let module = ErlTerm::atom(10).0;
         let not_an_atom = ErlTerm::small_int(123).0;
         let args = ErlTerm::nil().0;
-        unsafe { nera_rt_spawn(&mut ctx, module, not_an_atom, args); }
+        unsafe {
+            nera_rt_spawn(&mut ctx, module, not_an_atom, args);
+        }
         assert_badarg(&ctx);
     }
 
@@ -539,7 +595,9 @@ mod tests {
         let mut trace = Vec::new();
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_a_closure = ErlTerm::small_int(123).0;
-        unsafe { nera_rt_spawn_closure(&mut ctx, not_a_closure); }
+        unsafe {
+            nera_rt_spawn_closure(&mut ctx, not_a_closure);
+        }
         assert_badarg(&ctx);
     }
 
@@ -552,7 +610,9 @@ mod tests {
         let not_an_atom = ErlTerm::small_int(123).0;
         let fun = ErlTerm::atom(10).0;
         let args = ErlTerm::nil().0;
-        unsafe { nera_rt_spawn_link(&mut ctx, not_an_atom, fun, args); }
+        unsafe {
+            nera_rt_spawn_link(&mut ctx, not_an_atom, fun, args);
+        }
         assert_badarg(&ctx);
     }
 
@@ -563,7 +623,9 @@ mod tests {
         let mut trace = Vec::new();
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_a_closure = ErlTerm::small_int(123).0;
-        unsafe { nera_rt_spawn_link_closure(&mut ctx, not_a_closure); }
+        unsafe {
+            nera_rt_spawn_link_closure(&mut ctx, not_a_closure);
+        }
         assert_badarg(&ctx);
     }
 
@@ -575,7 +637,9 @@ mod tests {
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_a_pid = ErlTerm::small_int(123).0; // integer, not PID or atom
         let msg = ErlTerm::atom(10).0;
-        unsafe { nera_rt_send_message(&mut ctx, not_a_pid, msg); }
+        unsafe {
+            nera_rt_send_message(&mut ctx, not_a_pid, msg);
+        }
         assert_badarg(&ctx);
     }
 
@@ -620,7 +684,9 @@ mod tests {
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_an_atom = ErlTerm::small_int(123).0;
         let opts = ErlTerm::nil().0;
-        unsafe { nera_rt_ets_new(&mut ctx, not_an_atom, opts); }
+        unsafe {
+            nera_rt_ets_new(&mut ctx, not_an_atom, opts);
+        }
         assert_badarg(&ctx);
     }
 
@@ -633,7 +699,9 @@ mod tests {
         let table = ErlTerm::small_int(1).0;
         let not_a_pid = ErlTerm::small_int(123).0;
         let gift = ErlTerm::nil().0;
-        unsafe { nera_rt_ets_give_away(&mut ctx, table, not_a_pid, gift); }
+        unsafe {
+            nera_rt_ets_give_away(&mut ctx, table, not_a_pid, gift);
+        }
         assert_badarg(&ctx);
     }
 
@@ -648,7 +716,9 @@ mod tests {
         let mut trace = Vec::new();
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_an_atom = ErlTerm::small_int(123).0;
-        unsafe { nera_rt_monotonic_time_1(&mut ctx, not_an_atom); }
+        unsafe {
+            nera_rt_monotonic_time_1(&mut ctx, not_an_atom);
+        }
         assert_badarg(&ctx);
     }
 
@@ -665,7 +735,9 @@ mod tests {
         let not_an_atom = ErlTerm::small_int(123).0;
         let fun = ErlTerm::atom(10).0;
         let args = ErlTerm::nil().0;
-        unsafe { nera_rt_apply(&mut ctx, not_an_atom, fun, args); }
+        unsafe {
+            nera_rt_apply(&mut ctx, not_an_atom, fun, args);
+        }
         assert_badarg(&ctx);
     }
 
@@ -683,7 +755,9 @@ mod tests {
         let table = global_atom_table();
         let throw_atom = ErlTerm::atom(table.intern("throw"));
         let reason = ErlTerm::small_int(42);
-        unsafe { nera_rt_raise(&mut ctx, throw_atom.0, reason.0, ErlTerm::nil().0); }
+        unsafe {
+            nera_rt_raise(&mut ctx, throw_atom.0, reason.0, ErlTerm::nil().0);
+        }
         assert_eq!(ctx.status, STATUS_EXCEPTION);
         assert_eq!(ctx.exception_class, 0); // throw
         assert_eq!(ctx.result, reason.0);
@@ -699,7 +773,9 @@ mod tests {
         let table = global_atom_table();
         let error_atom = ErlTerm::atom(table.intern("error"));
         let reason = ErlTerm::atom(table.intern("badmatch"));
-        unsafe { nera_rt_raise(&mut ctx, error_atom.0, reason.0, ErlTerm::nil().0); }
+        unsafe {
+            nera_rt_raise(&mut ctx, error_atom.0, reason.0, ErlTerm::nil().0);
+        }
         assert_eq!(ctx.status, STATUS_EXCEPTION);
         assert_eq!(ctx.exception_class, 1); // error
         assert_eq!(ctx.result, reason.0);
@@ -715,7 +791,9 @@ mod tests {
         let table = global_atom_table();
         let exit_atom = ErlTerm::atom(table.intern("exit"));
         let reason = ErlTerm::atom(table.intern("normal"));
-        unsafe { nera_rt_raise(&mut ctx, exit_atom.0, reason.0, ErlTerm::nil().0); }
+        unsafe {
+            nera_rt_raise(&mut ctx, exit_atom.0, reason.0, ErlTerm::nil().0);
+        }
         assert_eq!(ctx.status, STATUS_EXCEPTION);
         assert_eq!(ctx.exception_class, 2); // exit
         assert_eq!(ctx.result, reason.0);
@@ -734,9 +812,7 @@ mod tests {
         let reason = ErlTerm::atom(table.intern("z"));
         let previous = (ctx.status, ctx.exception_class, ctx.result);
         // SAFETY: ctx is live and the arguments are immediate terms.
-        let returned = unsafe {
-            nera_rt_raise(&mut ctx, bad_class.0, reason.0, ErlTerm::nil().0)
-        };
+        let returned = unsafe { nera_rt_raise(&mut ctx, bad_class.0, reason.0, ErlTerm::nil().0) };
         assert_eq!(returned, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0);
         assert_eq!((ctx.status, ctx.exception_class, ctx.result), previous);
         assert!(stack.is_empty());
@@ -754,9 +830,7 @@ mod tests {
         let reason = ErlTerm::atom(crate::atom_table::global_atom_table().intern("z"));
         let previous = (ctx.status, ctx.exception_class, ctx.result);
         // SAFETY: ctx is live and the arguments are immediate terms.
-        let returned = unsafe {
-            nera_rt_raise(&mut ctx, not_atom.0, reason.0, ErlTerm::nil().0)
-        };
+        let returned = unsafe { nera_rt_raise(&mut ctx, not_atom.0, reason.0, ErlTerm::nil().0) };
         assert_eq!(returned, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0);
         assert_eq!((ctx.status, ctx.exception_class, ctx.result), previous);
         assert!(stack.is_empty());
@@ -777,9 +851,7 @@ mod tests {
         let not_a_list = ErlTerm::atom(table.intern("not_a_list"));
         let previous = (ctx.status, ctx.exception_class, ctx.result);
         // SAFETY: ctx is live and the arguments are immediate terms.
-        let returned = unsafe {
-            nera_rt_raise(&mut ctx, error_atom.0, reason.0, not_a_list.0)
-        };
+        let returned = unsafe { nera_rt_raise(&mut ctx, error_atom.0, reason.0, not_a_list.0) };
         assert_eq!(returned, ErlTerm::atom(crate::atom_table::ATOM_BADARG).0);
         assert_eq!((ctx.status, ctx.exception_class, ctx.result), previous);
         assert!(stack.is_empty());
@@ -805,7 +877,9 @@ mod tests {
         // raise with empty stacktrace
         let throw_atom = ErlTerm::atom(table.intern("throw"));
         let reason = ErlTerm::small_int(42);
-        unsafe { nera_rt_raise(&mut ctx, throw_atom.0, reason.0, ErlTerm::nil().0); }
+        unsafe {
+            nera_rt_raise(&mut ctx, throw_atom.0, reason.0, ErlTerm::nil().0);
+        }
 
         // The exception trace should be empty (raise does NOT capture current stack)
         assert!(trace.is_empty());
@@ -838,7 +912,9 @@ mod tests {
 
         let error_atom = ErlTerm::atom(table.intern("error"));
         let reason = ErlTerm::atom(table.intern("badmatch"));
-        unsafe { nera_rt_raise(&mut ctx, error_atom.0, reason.0, stacktrace.0); }
+        unsafe {
+            nera_rt_raise(&mut ctx, error_atom.0, reason.0, stacktrace.0);
+        }
 
         assert_eq!(ctx.status, STATUS_EXCEPTION);
         assert_eq!(ctx.exception_class, 1);
@@ -885,7 +961,9 @@ mod tests {
 
         let throw_atom = ErlTerm::atom(table.intern("throw"));
         let reason = ErlTerm::small_int(99);
-        unsafe { nera_rt_raise(&mut ctx, throw_atom.0, reason.0, st.0); }
+        unsafe {
+            nera_rt_raise(&mut ctx, throw_atom.0, reason.0, st.0);
+        }
 
         assert_eq!(trace.len(), 2);
         assert_eq!(trace[0].module, table.intern("mod_a"));
@@ -916,7 +994,9 @@ mod tests {
 
         let error_atom = ErlTerm::atom(table.intern("error"));
         let reason = ErlTerm::small_int(0);
-        unsafe { nera_rt_raise(&mut ctx, error_atom.0, reason.0, st.0); }
+        unsafe {
+            nera_rt_raise(&mut ctx, error_atom.0, reason.0, st.0);
+        }
 
         assert_eq!(trace.len(), 1);
         assert_eq!(trace[0].module, table.intern("mod_c"));
@@ -936,7 +1016,9 @@ mod tests {
         let mut trace = Vec::new();
         let mut ctx = make_test_ctx(&mut stack, &mut trace);
         let not_a_pid = ErlTerm::small_int(123).0;
-        unsafe { nera_rt_process_info_1(&mut ctx, not_a_pid); }
+        unsafe {
+            nera_rt_process_info_1(&mut ctx, not_a_pid);
+        }
         assert_badarg(&ctx);
     }
 
@@ -999,9 +1081,9 @@ mod tests {
     #[test]
     fn process_info_1_self_with_registered_name() {
         use super::process::nera_rt_process_info_1;
+        use crate::atom_table::global_atom_table;
         use crate::heap::ProcessHeap;
         use crate::process::{Mailbox, OtpProcessState};
-        use crate::atom_table::global_atom_table;
         let mut stack = Vec::new();
         let mut trace = Vec::new();
         let mut heap = ProcessHeap::new();
@@ -1025,7 +1107,9 @@ mod tests {
         let mut cursor = result_term;
         while cursor.is_cons() {
             count += 1;
-            unsafe { cursor = (*cursor.as_cons_ptr().unwrap()).tail; }
+            unsafe {
+                cursor = (*cursor.as_cons_ptr().unwrap()).tail;
+            }
         }
         assert_eq!(count, 15);
     }
@@ -1033,9 +1117,9 @@ mod tests {
     #[test]
     fn process_info_1_self_with_links() {
         use super::process::nera_rt_process_info_1;
+        use crate::atom_table::global_atom_table;
         use crate::heap::ProcessHeap;
         use crate::process::{Mailbox, OtpProcessState};
-        use crate::atom_table::global_atom_table;
         use crate::term::BoxedHeader;
         let mut stack = Vec::new();
         let mut trace = Vec::new();
@@ -1090,9 +1174,9 @@ mod tests {
     #[test]
     fn process_info_1_self_trap_exit_true() {
         use super::process::nera_rt_process_info_1;
+        use crate::atom_table::{global_atom_table, ATOM_TRUE};
         use crate::heap::ProcessHeap;
         use crate::process::{Mailbox, OtpProcessState};
-        use crate::atom_table::{global_atom_table, ATOM_TRUE};
         use crate::term::BoxedHeader;
         let mut stack = Vec::new();
         let mut trace = Vec::new();
@@ -1137,9 +1221,9 @@ mod tests {
     #[test]
     fn process_info_1_self_status_is_running() {
         use super::process::nera_rt_process_info_1;
+        use crate::atom_table::global_atom_table;
         use crate::heap::ProcessHeap;
         use crate::process::{Mailbox, OtpProcessState};
-        use crate::atom_table::global_atom_table;
         use crate::term::BoxedHeader;
         let mut stack = Vec::new();
         let mut trace = Vec::new();

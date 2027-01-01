@@ -10,16 +10,19 @@
 
 mod support;
 
+use nera_fmt::{config::FormatConfig, format_source};
 use proptest::prelude::*;
-use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 use proptest::strategy::ValueTree;
+use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 use support::gen::{case, module_source};
 use support::known::explain;
 use support::{check_nera_as, expand_macro_d, otp, unfold_defines, Fail};
-use nera_fmt::{config::FormatConfig, format_source};
 
 fn cases(default: u32) -> u32 {
-    std::env::var("NERA_FMT_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+    std::env::var("NERA_FMT_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
 }
 
 proptest! {
@@ -72,5 +75,8 @@ fn generator_yields_parseable_modules() {
             support::normalized(&expand_macro_d(&module_source(&c))).is_ok()
         })
         .count();
-    assert!(parsed * 10 >= total * 8, "only {parsed} of {total} generated modules parse");
+    assert!(
+        parsed * 10 >= total * 8,
+        "only {parsed} of {total} generated modules parse"
+    );
 }

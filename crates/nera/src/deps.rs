@@ -247,18 +247,15 @@ fn fetch_hex_package(
     dest: &Path,
     verbose: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let url = format!(
-        "https://repo.hex.pm/tarballs/{}-{}.tar",
-        name, version
-    );
+    let url = format!("https://repo.hex.pm/tarballs/{}-{}.tar", name, version);
 
     if verbose {
         eprintln!("    GET {}", url);
     }
 
-    let resp = ureq::get(&url).call().map_err(|e| {
-        format!("failed to download {} {}: {}", name, version, e)
-    })?;
+    let resp = ureq::get(&url)
+        .call()
+        .map_err(|e| format!("failed to download {} {}: {}", name, version, e))?;
 
     let mut body = Vec::new();
     resp.into_reader().read_to_end(&mut body)?;
@@ -295,7 +292,10 @@ fn fetch_hex_package(
     })?;
 
     if verbose {
-        eprintln!("    Extracting contents.tar.gz ({} bytes)", contents_tar_gz.len());
+        eprintln!(
+            "    Extracting contents.tar.gz ({} bytes)",
+            contents_tar_gz.len()
+        );
     }
 
     // Decompress and extract contents.tar.gz into dest/
@@ -382,9 +382,7 @@ fn fetch_git_dep(
     match status {
         Ok(s) if s.success() => {}
         Ok(_) => return Err(format!("git clone failed for {}", url).into()),
-        Err(e) => {
-            return Err(format!("cannot run git: {} — is git installed?", e).into())
-        }
+        Err(e) => return Err(format!("cannot run git: {} — is git installed?", e).into()),
     }
 
     // Remove .git/ to save space
@@ -398,16 +396,9 @@ fn fetch_git_dep(
 
 // ── Path dep handling ────────────────────────────────────────────────
 
-fn resolve_path_dep(
-    source: &Path,
-    dest: &Path,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn resolve_path_dep(source: &Path, dest: &Path) -> Result<(), Box<dyn std::error::Error>> {
     if !source.is_dir() {
-        return Err(format!(
-            "path dependency '{}' is not a directory",
-            source.display()
-        )
-        .into());
+        return Err(format!("path dependency '{}' is not a directory", source.display()).into());
     }
 
     // Ensure parent exists
@@ -490,11 +481,7 @@ fn find_deps_section_end(content: &str) -> Option<usize> {
         }
         if in_deps && trimmed.starts_with('[') {
             // Found next section header — insert before this
-            let pos: usize = content
-                .lines()
-                .take(i)
-                .map(|l| l.len() + 1)
-                .sum();
+            let pos: usize = content.lines().take(i).map(|l| l.len() + 1).sum();
             return Some(pos);
         }
     }
@@ -555,7 +542,10 @@ ranch = { git = "https://github.com/ninenines/ranch.git", tag = "1.8.0" }
         let spec: DepSpec = deps.get("ranch").unwrap().clone().try_into().unwrap();
         match spec {
             DepSpec::Table(t) => {
-                assert_eq!(t.git.as_deref(), Some("https://github.com/ninenines/ranch.git"));
+                assert_eq!(
+                    t.git.as_deref(),
+                    Some("https://github.com/ninenines/ranch.git")
+                );
                 assert_eq!(t.tag.as_deref(), Some("1.8.0"));
                 assert!(t.branch.is_none());
                 assert!(t.rev.is_none());
@@ -780,11 +770,7 @@ utils = { path = "../shared_utils" }
     fn add_dep_rejects_duplicate_no_spaces() {
         let dir = tmp_dir("add_dep_dup_nospace");
         let toml_path = dir.join("nera.toml");
-        std::fs::write(
-            &toml_path,
-            "[deps]\njsx=\"3.1.0\"\n",
-        )
-        .unwrap();
+        std::fs::write(&toml_path, "[deps]\njsx=\"3.1.0\"\n").unwrap();
 
         let err = add_dep_to_toml(&toml_path, "jsx", "4.0.0").unwrap_err();
         assert!(err.to_string().contains("already exists"));
@@ -1036,8 +1022,12 @@ utils = { path = "../shared_utils" }
         let deps = parsed.deps.unwrap();
         assert_eq!(deps.len(), 3);
         assert!(matches!(deps.get("jsx"), Some(DepSpec::Hex(v)) if v == "3.1.0"));
-        assert!(matches!(deps.get("ranch"), Some(DepSpec::Table(t)) if t.git.is_some() && t.tag.as_deref() == Some("1.8.0")));
-        assert!(matches!(deps.get("utils"), Some(DepSpec::Table(t)) if t.path.as_deref() == Some("../shared_utils")));
+        assert!(
+            matches!(deps.get("ranch"), Some(DepSpec::Table(t)) if t.git.is_some() && t.tag.as_deref() == Some("1.8.0"))
+        );
+        assert!(
+            matches!(deps.get("utils"), Some(DepSpec::Table(t)) if t.path.as_deref() == Some("../shared_utils"))
+        );
     }
 
     #[test]

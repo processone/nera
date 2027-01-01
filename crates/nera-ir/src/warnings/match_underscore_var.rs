@@ -175,7 +175,10 @@ fn check_expr(
                 check_expr(e, scope, atom_names, warnings);
             }
         }
-        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Cons(h, t, _)
+        | ast::Expr::Remote(h, t, _)
+        | ast::Expr::Send(h, t, _)
+        | ast::Expr::BinOp(_, h, t, _) => {
             check_expr(h, scope, atom_names, warnings);
             check_expr(t, scope, atom_names, warnings);
         }
@@ -227,9 +230,7 @@ fn check_expr(
                     ast::LcQualifier::Generator(pat, source_expr, _)
                     | ast::LcQualifier::BinGenerator(pat, source_expr, _) => {
                         check_expr(source_expr, &lc_scope, atom_names, warnings);
-                        check_pattern_for_underscore_reuse(
-                            pat, &lc_scope, atom_names, warnings,
-                        );
+                        check_pattern_for_underscore_reuse(pat, &lc_scope, atom_names, warnings);
                         collect_pattern_bindings(pat, &mut lc_scope);
                     }
                     ast::LcQualifier::Filter(filter_expr, _) => {
@@ -255,9 +256,7 @@ fn check_expr(
             }
         }
         ast::Expr::Maybe {
-            body,
-            else_clauses,
-            ..
+            body, else_clauses, ..
         } => {
             let mut maybe_scope = scope.clone();
             for item in body {
@@ -267,9 +266,7 @@ fn check_expr(
                     }
                     ast::MaybeExpr::CondMatch(pat, e, _) => {
                         check_expr(e, &maybe_scope, atom_names, warnings);
-                        check_pattern_for_underscore_reuse(
-                            pat, &maybe_scope, atom_names, warnings,
-                        );
+                        check_pattern_for_underscore_reuse(pat, &maybe_scope, atom_names, warnings);
                         collect_pattern_bindings(pat, &mut maybe_scope);
                     }
                 }

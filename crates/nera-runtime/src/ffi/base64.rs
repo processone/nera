@@ -130,7 +130,9 @@ mod tests {
             ctx.status = STATUS_OK;
             // SAFETY: the context and argument storage are live and exclusively
             // accessible here; no heap borrow crosses this reentry boundary.
-            unsafe { (cont.func)(&mut ctx, args.as_ptr(), args.len() as u32); }
+            unsafe {
+                (cont.func)(&mut ctx, args.as_ptr(), args.len() as u32);
+            }
             slices += 1;
             assert!(slices < 10);
         }
@@ -171,7 +173,9 @@ mod tests {
             ctx.reductions = 4000;
             // SAFETY: the context and argument storage are live and exclusively
             // accessible here; no heap borrow crosses this reentry boundary.
-            unsafe { (cont.func)(&mut ctx, args.as_ptr(), args.len() as u32); }
+            unsafe {
+                (cont.func)(&mut ctx, args.as_ptr(), args.len() as u32);
+            }
             result = ctx.result;
             rounds += 1;
             assert!(rounds < 10);
@@ -291,17 +295,16 @@ mod tests {
         ctx.status = STATUS_OK;
         // SAFETY: the context and argument storage are live and exclusively
         // accessible here; no heap borrow crosses this reentry boundary.
-        unsafe { (cont.func)(&mut ctx, args.as_ptr(), args.len() as u32); }
+        unsafe {
+            (cont.func)(&mut ctx, args.as_ptr(), args.len() as u32);
+        }
         assert_eq!(ctx.status, STATUS_OK);
         assert_eq!(ctx.reductions, 3999, "resumed final byte must be charged");
     }
 
     #[test]
     fn single_worker_repeated_small_encodes_share_cpu() {
-        use crate::{
-            process::Process,
-            scheduler::Scheduler,
-        };
+        use crate::{process::Process, scheduler::Scheduler};
         use std::sync::atomic::{AtomicUsize, Ordering};
         let scheduler = Arc::new(Scheduler::new(1));
         let calls = Arc::new(AtomicUsize::new(0));
@@ -361,10 +364,7 @@ mod tests {
 
     #[test]
     fn single_worker_observer_runs_during_large_native_encoding() {
-        use crate::{
-            process::Process,
-            scheduler::Scheduler,
-        };
+        use crate::{process::Process, scheduler::Scheduler};
         use std::sync::atomic::{AtomicUsize, Ordering};
         extern "C" fn start(ctx: *mut ProcessContext, args: *const u64, _: u32) {
             unsafe {

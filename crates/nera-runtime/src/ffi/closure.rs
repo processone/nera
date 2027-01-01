@@ -2,12 +2,12 @@
 
 #![allow(unused_unsafe)]
 
+use super::apply::{apply_impl, ApplyMode};
+use super::exception::nera_rt_error;
+use super::helpers::*;
 use crate::atom_table::global_atom_table;
 use crate::process::ProcessContext;
 use crate::term::*;
-use super::apply::{ApplyMode, apply_impl};
-use super::helpers::*;
-use super::exception::nera_rt_error;
 
 /// Build an error reason without retaining a context or entering compiled code.
 fn make_badfun_reason(heap: &mut crate::heap::ProcessHeap, term: ErlTerm) -> ErlTerm {
@@ -131,7 +131,9 @@ pub(super) unsafe fn call_closure_impl(
     let expected_arity = unsafe { *boxed_ptr.add(2) } as u32;
 
     if nargs != expected_arity {
-        let args = if nargs == 0 { &[] } else {
+        let args = if nargs == 0 {
+            &[]
+        } else {
             // SAFETY: the FFI caller supplies nargs readable argument words.
             std::slice::from_raw_parts(args_ptr, nargs as usize)
         };
@@ -150,9 +152,7 @@ pub(super) unsafe fn call_closure_impl(
         let mut args_list = ErlTerm::nil();
         for i in (0..nargs as usize).rev() {
             let arg = unsafe { *args_ptr.add(i) };
-            args_list = with_ctx_heap(ctx, |heap| {
-                heap.alloc_cons(ErlTerm(arg), args_list)
-            });
+            args_list = with_ctx_heap(ctx, |heap| heap.alloc_cons(ErlTerm(arg), args_list));
         }
 
         let mode = if resolve {
@@ -178,16 +178,21 @@ pub(super) unsafe fn call_closure_impl(
     }
 
     // Cast fn_ptr to ErlFn and call
-    let func: crate::process::ErlFn =
-        unsafe { std::mem::transmute(fn_ptr) };
+    let func: crate::process::ErlFn = unsafe { std::mem::transmute(fn_ptr) };
     // Reentry boundary: only copied words remain, no context/heap references.
     // The callee must root arguments before any collection; do not read the
     // original closure or argument storage after this call.
     // SAFETY: the context and argument storage are live and exclusively
     // accessible here; no heap borrow crosses this reentry boundary.
-    unsafe { func(ctx, combined_args.as_ptr(), total_args as u32); }
+    unsafe {
+        func(ctx, combined_args.as_ptr(), total_args as u32);
+    }
     // Resolve any pending tail calls before returning to caller
-    if resolve { unsafe { super::helpers::resolve_tail_calls(ctx); } }
+    if resolve {
+        unsafe {
+            super::helpers::resolve_tail_calls(ctx);
+        }
+    }
 
     // Return result (set by the called wrapper)
     if !ctx.is_null() {
@@ -200,11 +205,7 @@ pub(super) unsafe fn call_closure_impl(
 /// Tail-call variant of `nera_rt_call_closure`: takes arguments as an Erlang
 /// list (heap-allocated, survives across stack frames) rather than a raw pointer.
 /// Called from the trampoline in `run_slice`, not from compiled code.
-pub unsafe fn tail_call_closure(
-    ctx: *mut ProcessContext,
-    closure: u64,
-    args_list: u64,
-) -> u64 {
+pub unsafe fn tail_call_closure(ctx: *mut ProcessContext, closure: u64, args_list: u64) -> u64 {
     let mut arg_terms: Vec<u64> = Vec::new();
     let mut current = ErlTerm(args_list);
     while current.is_cons() {
@@ -215,30 +216,48 @@ pub unsafe fn tail_call_closure(
             break;
         }
     }
-    call_closure_impl(ctx, closure, arg_terms.as_ptr(), arg_terms.len() as u32, false)
+    call_closure_impl(
+        ctx,
+        closure,
+        arg_terms.as_ptr(),
+        arg_terms.len() as u32,
+        false,
+    )
 }
-
 
 /// Resolve the source MFA of a compiled closure or external function reference.
 unsafe fn closure_mfa(fun: ErlTerm) -> Option<(u32, u32, u32)> {
-    if !fun.is_closure() { return None; }
+    if !fun.is_closure() {
+        return None;
+    }
     let ptr = fun.as_boxed_ptr()?;
     let function = unsafe { *ptr.add(1) };
     let arity = unsafe { *ptr.add(2) } as u32;
     if function == 0 {
-        return Some((unsafe { ErlTerm(*ptr.add(3)) }.as_atom_id()?,
-                     unsafe { ErlTerm(*ptr.add(4)) }.as_atom_id()?, arity));
+        return Some((
+            unsafe { ErlTerm(*ptr.add(3)) }.as_atom_id()?,
+            unsafe { ErlTerm(*ptr.add(4)) }.as_atom_id()?,
+            arity,
+        ));
     }
     let table = crate::entry::global_function_table().table.read();
-    table.iter().find_map(|(&(module, name, _), entry)|
-        (entry.func as usize as u64 == function).then_some((module, name, arity)))
+    table.iter().find_map(|(&(module, name, _), entry)| {
+        (entry.func as usize as u64 == function).then_some((module, name, arity))
+    })
 }
 
 /// The metadata fields required by EUnit: module, name and user arity.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_fun_info_2(ctx: *mut ProcessContext, fun: u64, item: u64) -> u64 {
-    let Some((module, name, arity)) = (unsafe { closure_mfa(ErlTerm(fun)) }) else { return raise_badarg(ctx); };
-    let Some(key) = ErlTerm(item).as_atom_id().and_then(|id| global_atom_table().resolve(id)) else { return raise_badarg(ctx); };
+    let Some((module, name, arity)) = (unsafe { closure_mfa(ErlTerm(fun)) }) else {
+        return raise_badarg(ctx);
+    };
+    let Some(key) = ErlTerm(item)
+        .as_atom_id()
+        .and_then(|id| global_atom_table().resolve(id))
+    else {
+        return raise_badarg(ctx);
+    };
     let value = match key.as_str() {
         "module" => ErlTerm::atom(module),
         "name" => ErlTerm::atom(name),
@@ -250,8 +269,17 @@ pub unsafe extern "C" fn nera_rt_fun_info_2(ctx: *mut ProcessContext, fun: u64, 
 
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_fun_info_mfa(ctx: *mut ProcessContext, fun: u64) -> u64 {
-    let Some((module, name, arity)) = (unsafe { closure_mfa(ErlTerm(fun)) }) else { return raise_badarg(ctx); };
-    with_ctx_heap(ctx, |heap| heap.alloc_tuple(&[ErlTerm::atom(module), ErlTerm::atom(name), ErlTerm::small_int(arity as i64)]).0)
+    let Some((module, name, arity)) = (unsafe { closure_mfa(ErlTerm(fun)) }) else {
+        return raise_badarg(ctx);
+    };
+    with_ctx_heap(ctx, |heap| {
+        heap.alloc_tuple(&[
+            ErlTerm::atom(module),
+            ErlTerm::atom(name),
+            ErlTerm::small_int(arity as i64),
+        ])
+        .0
+    })
 }
 
 #[cfg(test)]

@@ -122,12 +122,18 @@ pub unsafe extern "C" fn nera_rt_alloc_bigint_i64(ctx: *mut ProcessContext, val:
 /// Generated object data remains live for the duration of the call.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_alloc_bigint_decimal(
-    ctx: *mut ProcessContext, ptr: *const u8, len: usize,
+    ctx: *mut ProcessContext,
+    ptr: *const u8,
+    len: usize,
 ) -> u64 {
     let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
     let value = num_bigint::BigInt::parse_bytes(bytes, 10)
         .expect("compiler-generated integer literal must be valid");
-    unsafe { with_ctx_heap(ctx, |heap| crate::bigint::bigint_to_term(heap, value).to_raw()) }
+    unsafe {
+        with_ctx_heap(ctx, |heap| {
+            crate::bigint::bigint_to_term(heap, value).to_raw()
+        })
+    }
 }
 
 /// Copy ABI words into typed values before borrowing the destination heap.
@@ -165,8 +171,11 @@ mod tests {
             let mut ctx = ProcessContext::new(crate::process::ProcessId::new(1));
             ctx.heap_ptr = &mut heap;
             let bytes = [42; 128];
-            let binary = if refcounted { heap.alloc_binary_auto(&bytes) }
-                         else { heap.alloc_binary(&bytes) };
+            let binary = if refcounted {
+                heap.alloc_binary_auto(&bytes)
+            } else {
+                heap.alloc_binary(&bytes)
+            };
             // SAFETY: all terms belong to this live, exclusive heap; no GC runs.
             unsafe {
                 let base = nera_rt_bs_start_match2_slow(&mut ctx, binary.0);
@@ -179,8 +188,11 @@ mod tests {
                     assert_eq!(ctx.result2, mc.0);
                     assert_eq!(ErlTerm(ctx.result).as_small_int(), Some(1000));
                 }
-                assert_eq!(heap.bytes_allocated(), before,
-                    "reusing a match context must not allocate or abandon inline capacity");
+                assert_eq!(
+                    heap.bytes_allocated(),
+                    before,
+                    "reusing a match context must not allocate or abandon inline capacity"
+                );
                 assert_eq!((ctx.heap_cursor, ctx.heap_limit), region);
                 // Reuse also needs no reservation after a GC clears the inline cursor.
                 ctx.heap_cursor = std::ptr::null_mut();

@@ -2,18 +2,18 @@
 
 use std::collections::HashMap;
 
-use cranelift_codegen::ir::{types, BlockArg, InstBuilder, MemFlags, Value};
 use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::{types, BlockArg, InstBuilder, MemFlags, Value};
 use cranelift_frontend::{FunctionBuilder, Variable};
 use cranelift_module::Module;
 use cranelift_object::ObjectModule;
 
-use nera_ir::ir::{ArithmeticOp, FailureDestination, CallTarget, Instruction, Literal, VarId};
-use crate::term_layout::*;
 use super::ffi_emit::{ArithmeticFailure, BinaryFallback, SegmentSizeKind};
-use super::{ModuleContext, declare_runtime_func,
-            declare_tuple_element,
-            FuncTranslator, TranslateError};
+use super::{
+    declare_runtime_func, declare_tuple_element, FuncTranslator, ModuleContext, TranslateError,
+};
+use crate::term_layout::*;
+use nera_ir::ir::{ArithmeticOp, CallTarget, FailureDestination, Instruction, Literal, VarId};
 
 impl FuncTranslator {
     pub(super) fn translate_instruction(
@@ -27,44 +27,70 @@ impl FuncTranslator {
     ) -> Result<(), TranslateError> {
         self.last_branch_predicate = None;
         let protected_result = match inst {
-            Instruction::Call(v, _, _) | Instruction::BinOp(v, _, _, _)
+            Instruction::Call(v, _, _)
+            | Instruction::BinOp(v, _, _, _)
             | Instruction::BinOpAtLine(v, _, _, _, _)
-            | Instruction::UnaryOp(v, _, _) | Instruction::ListHead(v, _)
-            | Instruction::ListTail(v, _) | Instruction::MapGet(v, _, _)
-            | Instruction::MapPut(v, _, _, _) | Instruction::MapUpdateExact(v, _, _, _)
-                | Instruction::MakeBinary(v, _)
-                | Instruction::BinaryPutUtf8(v, _, _, _)
-                | Instruction::BinaryPutUtf16(v, _, _, _, _)
-                | Instruction::BinaryPutUtf32(v, _, _, _, _)
-                | Instruction::Send(v, _, _)
-                | Instruction::SendDirect(v, _, _)
-                | Instruction::Spawn(v, ..) => Some(v),
+            | Instruction::UnaryOp(v, _, _)
+            | Instruction::ListHead(v, _)
+            | Instruction::ListTail(v, _)
+            | Instruction::MapGet(v, _, _)
+            | Instruction::MapPut(v, _, _, _)
+            | Instruction::MapUpdateExact(v, _, _, _)
+            | Instruction::MakeBinary(v, _)
+            | Instruction::BinaryPutUtf8(v, _, _, _)
+            | Instruction::BinaryPutUtf16(v, _, _, _, _)
+            | Instruction::BinaryPutUtf32(v, _, _, _, _)
+            | Instruction::Send(v, _, _)
+            | Instruction::SendDirect(v, _, _)
+            | Instruction::Spawn(v, ..) => Some(v),
             _ => None,
         };
-        let is_try_protected = protected_result.is_some_and(|v| self.current_try_protected_values.contains(v));
+        let is_try_protected =
+            protected_result.is_some_and(|v| self.current_try_protected_values.contains(v));
         match inst {
             Instruction::Arithmetic(site) => {
                 let failure = ArithmeticFailure {
                     target: match site.failure {
                         FailureDestination::Propagate => None,
-                        FailureDestination::Block(target) => Some(*self.current_blocks.get(&target)
-                            .ok_or_else(|| TranslateError::Module("missing arithmetic failure destination".into()))?),
+                        FailureDestination::Block(target) => {
+                            Some(*self.current_blocks.get(&target).ok_or_else(|| {
+                                TranslateError::Module(
+                                    "missing arithmetic failure destination".into(),
+                                )
+                            })?)
+                        }
                     },
                     line: site.line,
                 };
-                let operands: Vec<_> = site.operation.operands().iter()
-                    .map(|v| builder.use_var(var_map[v])).collect();
+                let operands: Vec<_> = site
+                    .operation
+                    .operands()
+                    .iter()
+                    .map(|v| builder.use_var(var_map[v]))
+                    .collect();
                 let value = match site.operation {
-                    ArithmeticOp::Add(..) | ArithmeticOp::Subtract(..) | ArithmeticOp::Multiply(..) => {
+                    ArithmeticOp::Add(..)
+                    | ArithmeticOp::Subtract(..)
+                    | ArithmeticOp::Multiply(..) => {
                         use super::ffi_emit::InlineArithmetic;
                         let operation = match site.operation {
                             ArithmeticOp::Add(..) => InlineArithmetic::Add,
                             ArithmeticOp::Subtract(..) => InlineArithmetic::Subtract,
                             _ => InlineArithmetic::Multiply,
                         };
-                        self.emit_inline_arith(module, builder, ctx_var, operands[0], operands[1], operation, failure)?
+                        self.emit_inline_arith(
+                            module,
+                            builder,
+                            ctx_var,
+                            operands[0],
+                            operands[1],
+                            operation,
+                            failure,
+                        )?
                     }
-                    ArithmeticOp::Not(_) => self.emit_inline_not(module, builder, ctx_var, operands[0], failure)?,
+                    ArithmeticOp::Not(_) => {
+                        self.emit_inline_not(module, builder, ctx_var, operands[0], failure)?
+                    }
                     _ => {
                         let name = match site.operation {
                             ArithmeticOp::Divide(..) => "nera_rt_fdiv",
@@ -72,7 +98,9 @@ impl FuncTranslator {
                             ArithmeticOp::BitNot(_) => "nera_rt_bnot",
                             _ => unreachable!(),
                         };
-                        self.emit_checked_arithmetic_call(module, builder, name, ctx_var, &operands, failure)?
+                        self.emit_checked_arithmetic_call(
+                            module, builder, name, ctx_var, &operands, failure,
+                        )?
                     }
                 };
                 if let Some(var) = site.result.and_then(|v| var_map.get(&v)) {
@@ -83,10 +111,18 @@ impl FuncTranslator {
                 let val = match lit {
                     Literal::Integer(n) => {
                         if fits_small_int(*n) {
-                            builder.ins().iconst(types::I64, encode_small_int(*n) as i64)
+                            builder
+                                .ins()
+                                .iconst(types::I64, encode_small_int(*n) as i64)
                         } else {
                             // Value exceeds small int range — allocate bigint at runtime
-                            let fid = declare_runtime_func(module, "nera_rt_alloc_bigint_i64", 1, &mut self.runtime_funcs, self.c_call_conv)?;
+                            let fid = declare_runtime_func(
+                                module,
+                                "nera_rt_alloc_bigint_i64",
+                                1,
+                                &mut self.runtime_funcs,
+                                self.c_call_conv,
+                            )?;
                             let func_ref = module.declare_func_in_func(fid, builder.func);
                             let ctx_val = builder.use_var(ctx_var);
                             let raw_val = builder.ins().iconst(types::I64, *n);
@@ -96,16 +132,20 @@ impl FuncTranslator {
                     }
                     Literal::BigInteger(n) => self.load_big_integer(module, builder, ctx_var, n)?,
                     Literal::Float(f) => {
-                        let fid = declare_runtime_func(module, "nera_rt_alloc_float", 1, &mut self.runtime_funcs, self.c_call_conv)?;
+                        let fid = declare_runtime_func(
+                            module,
+                            "nera_rt_alloc_float",
+                            1,
+                            &mut self.runtime_funcs,
+                            self.c_call_conv,
+                        )?;
                         let func_ref = module.declare_func_in_func(fid, builder.func);
                         let ctx_val = builder.use_var(ctx_var);
                         let bits = builder.ins().iconst(types::I64, f.to_bits() as i64);
                         let call = builder.ins().call(func_ref, &[ctx_val, bits]);
                         builder.inst_results(call)[0]
                     }
-                    Literal::Atom(id) => {
-                        self.load_atom_term(module, builder, id.0)?
-                    }
+                    Literal::Atom(id) => self.load_atom_term(module, builder, id.0)?,
                     Literal::Nil => builder.ins().iconst(types::I64, NIL_VALUE as i64),
                 };
                 if let Some(var) = var_map.get(result) {
@@ -130,55 +170,137 @@ impl FuncTranslator {
                 // a redundant status load + branch on every operation.
                 // In try-protected blocks the CheckException instruction
                 // handles exceptions, so we skip the slow-path check too.
-                let fallback = BinaryFallback { line, check_exception: !is_try_protected };
+                let fallback = BinaryFallback {
+                    line,
+                    check_exception: !is_try_protected,
+                };
 
                 let val = match op {
-                    nera_syntax::ast::BinOp::Add | nera_syntax::ast::BinOp::Sub
-                    | nera_syntax::ast::BinOp::Mul | nera_syntax::ast::BinOp::Div => {
-                        return Err(TranslateError::Module("arithmetic requires an explicit operation site".into()));
+                    nera_syntax::ast::BinOp::Add
+                    | nera_syntax::ast::BinOp::Sub
+                    | nera_syntax::ast::BinOp::Mul
+                    | nera_syntax::ast::BinOp::Div => {
+                        return Err(TranslateError::Module(
+                            "arithmetic requires an explicit operation site".into(),
+                        ));
                     }
-                    nera_syntax::ast::BinOp::IntDiv => {
-                        self.emit_inline_div_rem(module, builder, ctx_var, lhs_val, rhs_val, "nera_rt_int_div", false, fallback)?
-                    }
-                    nera_syntax::ast::BinOp::Rem => {
-                        self.emit_inline_div_rem(module, builder, ctx_var, lhs_val, rhs_val, "nera_rt_int_rem", true, fallback)?
-                    }
+                    nera_syntax::ast::BinOp::IntDiv => self.emit_inline_div_rem(
+                        module,
+                        builder,
+                        ctx_var,
+                        lhs_val,
+                        rhs_val,
+                        "nera_rt_int_div",
+                        false,
+                        fallback,
+                    )?,
+                    nera_syntax::ast::BinOp::Rem => self.emit_inline_div_rem(
+                        module,
+                        builder,
+                        ctx_var,
+                        lhs_val,
+                        rhs_val,
+                        "nera_rt_int_rem",
+                        true,
+                        fallback,
+                    )?,
                     // --- Inline small-int comparison fast paths ---
-                    nera_syntax::ast::BinOp::Lt | nera_syntax::ast::BinOp::Gt |
-                    nera_syntax::ast::BinOp::LtEq | nera_syntax::ast::BinOp::GtEq |
-                    nera_syntax::ast::BinOp::ExactEq | nera_syntax::ast::BinOp::ExactNotEq |
-                    nera_syntax::ast::BinOp::Eq | nera_syntax::ast::BinOp::NotEq => {
+                    nera_syntax::ast::BinOp::Lt
+                    | nera_syntax::ast::BinOp::Gt
+                    | nera_syntax::ast::BinOp::LtEq
+                    | nera_syntax::ast::BinOp::GtEq
+                    | nera_syntax::ast::BinOp::ExactEq
+                    | nera_syntax::ast::BinOp::ExactNotEq
+                    | nera_syntax::ast::BinOp::Eq
+                    | nera_syntax::ast::BinOp::NotEq => {
                         let (cc, ffi_name) = match op {
-                            nera_syntax::ast::BinOp::Lt => (IntCC::SignedLessThan, "nera_rt_compare_lt"),
-                            nera_syntax::ast::BinOp::Gt => (IntCC::SignedGreaterThan, "nera_rt_compare_gt"),
-                            nera_syntax::ast::BinOp::LtEq => (IntCC::SignedLessThanOrEqual, "nera_rt_compare_lte"),
-                            nera_syntax::ast::BinOp::GtEq => (IntCC::SignedGreaterThanOrEqual, "nera_rt_compare_gte"),
-                            nera_syntax::ast::BinOp::ExactEq | nera_syntax::ast::BinOp::Eq => (IntCC::Equal, if matches!(op, nera_syntax::ast::BinOp::ExactEq) { "nera_rt_exact_eq" } else { "nera_rt_compare_eq" }),
-                            nera_syntax::ast::BinOp::ExactNotEq | nera_syntax::ast::BinOp::NotEq => (IntCC::NotEqual, if matches!(op, nera_syntax::ast::BinOp::ExactNotEq) { "nera_rt_exact_neq" } else { "nera_rt_compare_neq" }),
+                            nera_syntax::ast::BinOp::Lt => {
+                                (IntCC::SignedLessThan, "nera_rt_compare_lt")
+                            }
+                            nera_syntax::ast::BinOp::Gt => {
+                                (IntCC::SignedGreaterThan, "nera_rt_compare_gt")
+                            }
+                            nera_syntax::ast::BinOp::LtEq => {
+                                (IntCC::SignedLessThanOrEqual, "nera_rt_compare_lte")
+                            }
+                            nera_syntax::ast::BinOp::GtEq => {
+                                (IntCC::SignedGreaterThanOrEqual, "nera_rt_compare_gte")
+                            }
+                            nera_syntax::ast::BinOp::ExactEq | nera_syntax::ast::BinOp::Eq => (
+                                IntCC::Equal,
+                                if matches!(op, nera_syntax::ast::BinOp::ExactEq) {
+                                    "nera_rt_exact_eq"
+                                } else {
+                                    "nera_rt_compare_eq"
+                                },
+                            ),
+                            nera_syntax::ast::BinOp::ExactNotEq
+                            | nera_syntax::ast::BinOp::NotEq => (
+                                IntCC::NotEqual,
+                                if matches!(op, nera_syntax::ast::BinOp::ExactNotEq) {
+                                    "nera_rt_exact_neq"
+                                } else {
+                                    "nera_rt_compare_neq"
+                                },
+                            ),
                             _ => unreachable!(),
                         };
-                        self.emit_inline_cmp(module, builder, ctx_var, lhs_val, rhs_val, cc, ffi_name)?
+                        self.emit_inline_cmp(
+                            module, builder, ctx_var, lhs_val, rhs_val, cc, ffi_name,
+                        )?
                     }
                     // --- Non-inlined ops (FFI only) ---
                     // --- Inline small-int bitwise fast paths ---
                     nera_syntax::ast::BinOp::Band => {
                         // band on tagged small ints preserves the tag: (a&b) in high bits, 010&010=010
-                        self.emit_inline_bitwise_direct(module, builder, ctx_var, lhs_val, rhs_val, "nera_rt_band", |b, a, c| b.ins().band(a, c), fallback)?
+                        self.emit_inline_bitwise_direct(
+                            module,
+                            builder,
+                            ctx_var,
+                            lhs_val,
+                            rhs_val,
+                            "nera_rt_band",
+                            |b, a, c| b.ins().band(a, c),
+                            fallback,
+                        )?
                     }
                     nera_syntax::ast::BinOp::Bor => {
                         // bor on tagged small ints preserves the tag: (a|b) in high bits, 010|010=010
-                        self.emit_inline_bitwise_direct(module, builder, ctx_var, lhs_val, rhs_val, "nera_rt_bor", |b, a, c| b.ins().bor(a, c), fallback)?
+                        self.emit_inline_bitwise_direct(
+                            module,
+                            builder,
+                            ctx_var,
+                            lhs_val,
+                            rhs_val,
+                            "nera_rt_bor",
+                            |b, a, c| b.ins().bor(a, c),
+                            fallback,
+                        )?
                     }
                     nera_syntax::ast::BinOp::Bxor => {
                         // bxor zeroes the tag (010^010=000), need to re-set it
                         self.emit_inline_bxor(module, builder, ctx_var, lhs_val, rhs_val, fallback)?
                     }
-                    nera_syntax::ast::BinOp::Bsl => {
-                        self.emit_inline_shift(module, builder, ctx_var, lhs_val, rhs_val, "nera_rt_bsl", false, fallback)?
-                    }
-                    nera_syntax::ast::BinOp::Bsr => {
-                        self.emit_inline_shift(module, builder, ctx_var, lhs_val, rhs_val, "nera_rt_bsr", true, fallback)?
-                    }
+                    nera_syntax::ast::BinOp::Bsl => self.emit_inline_shift(
+                        module,
+                        builder,
+                        ctx_var,
+                        lhs_val,
+                        rhs_val,
+                        "nera_rt_bsl",
+                        false,
+                        fallback,
+                    )?,
+                    nera_syntax::ast::BinOp::Bsr => self.emit_inline_shift(
+                        module,
+                        builder,
+                        ctx_var,
+                        lhs_val,
+                        rhs_val,
+                        "nera_rt_bsr",
+                        true,
+                        fallback,
+                    )?,
                     nera_syntax::ast::BinOp::Andalso => {
                         // Short-circuit: if lhs is 'true', return rhs; else return lhs (false)
                         let true_val = self.load_true_atom(module, builder)?;
@@ -191,7 +313,9 @@ impl FuncTranslator {
                         let is_true = builder.ins().icmp(IntCC::Equal, lhs_val, true_val);
                         builder.ins().select(is_true, lhs_val, rhs_val)
                     }
-                    nera_syntax::ast::BinOp::And | nera_syntax::ast::BinOp::Or | nera_syntax::ast::BinOp::Xor => {
+                    nera_syntax::ast::BinOp::And
+                    | nera_syntax::ast::BinOp::Or
+                    | nera_syntax::ast::BinOp::Xor => {
                         // Boolean ops: inline fast path when both operands are
                         // boolean atoms, FFI slow path that raises badarg otherwise.
                         let true_val = self.load_true_atom(module, builder)?;
@@ -212,7 +336,9 @@ impl FuncTranslator {
                         let merge_block = builder.create_block();
                         builder.append_block_param(merge_block, types::I64);
 
-                        builder.ins().brif(both_bool, fast_block, &[], slow_block, &[]);
+                        builder
+                            .ins()
+                            .brif(both_bool, fast_block, &[], slow_block, &[]);
 
                         // Fast path: compute inline
                         builder.switch_to_block(fast_block);
@@ -232,7 +358,9 @@ impl FuncTranslator {
                             }
                             _ => unreachable!(),
                         };
-                        builder.ins().jump(merge_block, &[BlockArg::Value(fast_result)]);
+                        builder
+                            .ins()
+                            .jump(merge_block, &[BlockArg::Value(fast_result)]);
 
                         // Slow path: FFI call that validates and raises badarg
                         builder.switch_to_block(slow_block);
@@ -243,15 +371,30 @@ impl FuncTranslator {
                             nera_syntax::ast::BinOp::Xor => "nera_rt_bool_xor",
                             _ => unreachable!(),
                         };
-                        let slow_ret = self.emit_ffi_call_at_line(module, builder, ffi_name, ctx_var, &[lhs_val, rhs_val], line)?;
+                        let slow_ret = self.emit_ffi_call_at_line(
+                            module,
+                            builder,
+                            ffi_name,
+                            ctx_var,
+                            &[lhs_val, rhs_val],
+                            line,
+                        )?;
                         if fallback.check_exception {
                             let ctx_val = builder.use_var(ctx_var);
-                            let status = builder.ins().load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFFSET_STATUS);
-                            let exc_const = builder.ins().iconst(types::I32, STATUS_EXCEPTION as i64);
+                            let status = builder.ins().load(
+                                types::I32,
+                                MemFlags::trusted(),
+                                ctx_val,
+                                CTX_OFFSET_STATUS,
+                            );
+                            let exc_const =
+                                builder.ins().iconst(types::I32, STATUS_EXCEPTION as i64);
                             let is_exc = builder.ins().icmp(IntCC::Equal, status, exc_const);
                             let exc_block = builder.create_block();
                             let slow_ok_block = builder.create_block();
-                            builder.ins().brif(is_exc, exc_block, &[], slow_ok_block, &[]);
+                            builder
+                                .ins()
+                                .brif(is_exc, exc_block, &[], slow_ok_block, &[]);
 
                             builder.switch_to_block(exc_block);
                             let nil = builder.ins().iconst(types::I64, NIL_VALUE as i64);
@@ -259,7 +402,9 @@ impl FuncTranslator {
 
                             builder.switch_to_block(slow_ok_block);
                         }
-                        builder.ins().jump(merge_block, &[BlockArg::Value(slow_ret)]);
+                        builder
+                            .ins()
+                            .jump(merge_block, &[BlockArg::Value(slow_ret)]);
 
                         builder.switch_to_block(merge_block);
                         builder.seal_block(merge_block);
@@ -267,11 +412,25 @@ impl FuncTranslator {
                     }
                     nera_syntax::ast::BinOp::ListAppend => {
                         needs_exception_check = true;
-                        self.emit_ffi_call_at_line(module, builder, "nera_rt_list_append", ctx_var, &[lhs_val, rhs_val], line)?
+                        self.emit_ffi_call_at_line(
+                            module,
+                            builder,
+                            "nera_rt_list_append",
+                            ctx_var,
+                            &[lhs_val, rhs_val],
+                            line,
+                        )?
                     }
                     nera_syntax::ast::BinOp::ListSubtract => {
                         needs_exception_check = true;
-                        self.emit_ffi_call_at_line(module, builder, "nera_rt_list_subtract", ctx_var, &[lhs_val, rhs_val], line)?
+                        self.emit_ffi_call_at_line(
+                            module,
+                            builder,
+                            "nera_rt_list_subtract",
+                            ctx_var,
+                            &[lhs_val, rhs_val],
+                            line,
+                        )?
                     }
                 };
 
@@ -288,10 +447,18 @@ impl FuncTranslator {
 
             Instruction::UnaryOp(result, op, operand) => {
                 if !matches!(op, nera_syntax::ast::UnaryOp::Pos) {
-                    return Err(TranslateError::Module("arithmetic requires an explicit operation site".into()));
+                    return Err(TranslateError::Module(
+                        "arithmetic requires an explicit operation site".into(),
+                    ));
                 }
                 let operand_val = builder.use_var(var_map[operand]);
-                let val = self.emit_ffi_call(module, builder, "nera_rt_unary_plus", ctx_var, &[operand_val])?;
+                let val = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_unary_plus",
+                    ctx_var,
+                    &[operand_val],
+                )?;
                 if let Some(var) = var_map.get(result) {
                     builder.def_var(*var, val);
                 }
@@ -310,7 +477,8 @@ impl FuncTranslator {
             Instruction::MakeCons(result, head, tail) => {
                 let head_val = builder.use_var(var_map[head]);
                 let tail_val = builder.use_var(var_map[tail]);
-                let ret = self.emit_inline_alloc_cons(module, builder, ctx_var, head_val, tail_val)?;
+                let ret =
+                    self.emit_inline_alloc_cons(module, builder, ctx_var, head_val, tail_val)?;
                 if let Some(var) = var_map.get(result) {
                     builder.def_var(*var, ret);
                 }
@@ -318,9 +486,8 @@ impl FuncTranslator {
 
             Instruction::MakeTuple(result, elems) => {
                 // Inline tuple allocation with bump-pointer fast path
-                let elem_vals: Vec<Value> = elems.iter()
-                    .map(|e| builder.use_var(var_map[e]))
-                    .collect();
+                let elem_vals: Vec<Value> =
+                    elems.iter().map(|e| builder.use_var(var_map[e])).collect();
                 let ret = self.emit_inline_alloc_tuple(module, builder, ctx_var, &elem_vals)?;
                 if let Some(var) = var_map.get(result) {
                     builder.def_var(*var, ret);
@@ -333,7 +500,9 @@ impl FuncTranslator {
                 let ctx_val = builder.use_var(ctx_var);
                 let tuple_val = builder.use_var(var_map[tuple]);
                 let index_val = builder.ins().iconst(types::I32, *index as i64);
-                let call = builder.ins().call(func_ref, &[ctx_val, tuple_val, index_val]);
+                let call = builder
+                    .ins()
+                    .call(func_ref, &[ctx_val, tuple_val, index_val]);
                 let ret = builder.inst_results(call)[0];
                 if let Some(var) = var_map.get(result) {
                     builder.def_var(*var, ret);
@@ -354,12 +523,16 @@ impl FuncTranslator {
                 let merge_block = builder.create_block();
                 builder.append_block_param(merge_block, types::I64);
 
-                builder.ins().brif(is_cons, fast_block, &[], slow_block, &[]);
+                builder
+                    .ins()
+                    .brif(is_cons, fast_block, &[], slow_block, &[]);
 
                 // Fast path: untag and load head (offset 0)
                 builder.switch_to_block(fast_block);
                 builder.seal_block(fast_block);
-                let ptr_mask = builder.ins().iconst(types::I64, !(TAG_MASK | EXTERNAL_BIT) as i64);
+                let ptr_mask = builder
+                    .ins()
+                    .iconst(types::I64, !(TAG_MASK | EXTERNAL_BIT) as i64);
                 let raw_ptr = builder.ins().band(list_val, ptr_mask);
                 let head = builder.ins().load(types::I64, MemFlags::new(), raw_ptr, 0);
                 builder.ins().jump(merge_block, &[BlockArg::Value(head)]);
@@ -367,8 +540,11 @@ impl FuncTranslator {
                 // Slow path: FFI call for badarg
                 builder.switch_to_block(slow_block);
                 builder.seal_block(slow_block);
-                let slow_ret = self.emit_ffi_call(module, builder, "nera_rt_list_head", ctx_var, &[list_val])?;
-                builder.ins().jump(merge_block, &[BlockArg::Value(slow_ret)]);
+                let slow_ret =
+                    self.emit_ffi_call(module, builder, "nera_rt_list_head", ctx_var, &[list_val])?;
+                builder
+                    .ins()
+                    .jump(merge_block, &[BlockArg::Value(slow_ret)]);
 
                 builder.switch_to_block(merge_block);
                 builder.seal_block(merge_block);
@@ -378,7 +554,9 @@ impl FuncTranslator {
                 }
 
                 // Check for exception from slow path (badarg on non-cons)
-                if !is_try_protected { self.emit_ffi_exception_check(module, builder, ctx_var)?; }
+                if !is_try_protected {
+                    self.emit_ffi_exception_check(module, builder, ctx_var)?;
+                }
             }
 
             Instruction::ListTail(result, list) => {
@@ -395,12 +573,16 @@ impl FuncTranslator {
                 let merge_block = builder.create_block();
                 builder.append_block_param(merge_block, types::I64);
 
-                builder.ins().brif(is_cons, fast_block, &[], slow_block, &[]);
+                builder
+                    .ins()
+                    .brif(is_cons, fast_block, &[], slow_block, &[]);
 
                 // Fast path: untag and load tail (offset 8)
                 builder.switch_to_block(fast_block);
                 builder.seal_block(fast_block);
-                let ptr_mask = builder.ins().iconst(types::I64, !(TAG_MASK | EXTERNAL_BIT) as i64);
+                let ptr_mask = builder
+                    .ins()
+                    .iconst(types::I64, !(TAG_MASK | EXTERNAL_BIT) as i64);
                 let raw_ptr = builder.ins().band(list_val, ptr_mask);
                 let tail = builder.ins().load(types::I64, MemFlags::new(), raw_ptr, 8);
                 builder.ins().jump(merge_block, &[BlockArg::Value(tail)]);
@@ -408,8 +590,11 @@ impl FuncTranslator {
                 // Slow path: FFI call for badarg
                 builder.switch_to_block(slow_block);
                 builder.seal_block(slow_block);
-                let slow_ret = self.emit_ffi_call(module, builder, "nera_rt_list_tail", ctx_var, &[list_val])?;
-                builder.ins().jump(merge_block, &[BlockArg::Value(slow_ret)]);
+                let slow_ret =
+                    self.emit_ffi_call(module, builder, "nera_rt_list_tail", ctx_var, &[list_val])?;
+                builder
+                    .ins()
+                    .jump(merge_block, &[BlockArg::Value(slow_ret)]);
 
                 builder.switch_to_block(merge_block);
                 builder.seal_block(merge_block);
@@ -419,12 +604,20 @@ impl FuncTranslator {
                 }
 
                 // Check for exception from slow path (badarg on non-cons)
-                if !is_try_protected { self.emit_ffi_exception_check(module, builder, ctx_var)?; }
+                if !is_try_protected {
+                    self.emit_ffi_exception_check(module, builder, ctx_var)?;
+                }
             }
 
             Instruction::TupleSize(result, tuple) => {
                 let tuple_val = builder.use_var(var_map[tuple]);
-                let ret = self.emit_ffi_call(module, builder, "nera_rt_tuple_size", ctx_var, &[tuple_val])?;
+                let ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_tuple_size",
+                    ctx_var,
+                    &[tuple_val],
+                )?;
                 if let Some(var) = var_map.get(result) {
                     builder.def_var(*var, ret);
                 }
@@ -440,12 +633,20 @@ impl FuncTranslator {
             Instruction::Send(result, pid, msg) => {
                 let pid_val = builder.use_var(var_map[pid]);
                 let msg_val = builder.use_var(var_map[msg]);
-                let ret = self.emit_ffi_call(module, builder, "nera_rt_send_message", ctx_var, &[pid_val, msg_val])?;
+                let ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_send_message",
+                    ctx_var,
+                    &[pid_val, msg_val],
+                )?;
                 if let Some(var) = var_map.get(result) {
                     builder.def_var(*var, ret);
                 }
                 // badarg for a destination that is not a pid or registered name
-                if !is_try_protected { self.emit_ffi_exception_check(module, builder, ctx_var)?; }
+                if !is_try_protected {
+                    self.emit_ffi_exception_check(module, builder, ctx_var)?;
+                }
             }
 
             Instruction::SendDirect(result, pid, elems) => {
@@ -453,19 +654,49 @@ impl FuncTranslator {
                 let arity_val = builder.ins().iconst(types::I64, elems.len() as i64);
                 // Pad elements to 4 (unused slots are 0).
                 let zero = builder.ins().iconst(types::I64, 0);
-                let e0 = if !elems.is_empty() { builder.use_var(var_map[&elems[0]]) } else { zero };
-                let e1 = if elems.len() > 1 { builder.use_var(var_map[&elems[1]]) } else { zero };
-                let e2 = if elems.len() > 2 { builder.use_var(var_map[&elems[2]]) } else { zero };
-                let e3 = if elems.len() > 3 { builder.use_var(var_map[&elems[3]]) } else { zero };
-                let ret = self.emit_ffi_call(module, builder, "nera_rt_send_tuple", ctx_var, &[pid_val, arity_val, e0, e1, e2, e3])?;
+                let e0 = if !elems.is_empty() {
+                    builder.use_var(var_map[&elems[0]])
+                } else {
+                    zero
+                };
+                let e1 = if elems.len() > 1 {
+                    builder.use_var(var_map[&elems[1]])
+                } else {
+                    zero
+                };
+                let e2 = if elems.len() > 2 {
+                    builder.use_var(var_map[&elems[2]])
+                } else {
+                    zero
+                };
+                let e3 = if elems.len() > 3 {
+                    builder.use_var(var_map[&elems[3]])
+                } else {
+                    zero
+                };
+                let ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_send_tuple",
+                    ctx_var,
+                    &[pid_val, arity_val, e0, e1, e2, e3],
+                )?;
                 if let Some(var) = var_map.get(result) {
                     builder.def_var(*var, ret);
                 }
-                if !is_try_protected { self.emit_ffi_exception_check(module, builder, ctx_var)?; }
+                if !is_try_protected {
+                    self.emit_ffi_exception_check(module, builder, ctx_var)?;
+                }
             }
 
             Instruction::Spawn(result, mod_atom, fun_atom, args, _) => {
-                let fid = declare_runtime_func(module, "nera_rt_spawn", 3, &mut self.runtime_funcs, self.c_call_conv)?;
+                let fid = declare_runtime_func(
+                    module,
+                    "nera_rt_spawn",
+                    3,
+                    &mut self.runtime_funcs,
+                    self.c_call_conv,
+                )?;
                 let func_ref = module.declare_func_in_func(fid, builder.func);
                 let ctx_val = builder.use_var(ctx_var);
 
@@ -481,49 +712,80 @@ impl FuncTranslator {
                     builder.use_var(var_map[&args[0]])
                 };
 
-                let call = builder.ins().call(func_ref, &[ctx_val, mod_val, fun_val, args_list]);
+                let call = builder
+                    .ins()
+                    .call(func_ref, &[ctx_val, mod_val, fun_val, args_list]);
                 let ret = builder.inst_results(call)[0];
                 if let Some(var) = var_map.get(result) {
                     builder.def_var(*var, ret);
                 }
                 // badarg for an argument list that is not a proper list
-                if !is_try_protected { self.emit_ffi_exception_check(module, builder, ctx_var)?; }
+                if !is_try_protected {
+                    self.emit_ffi_exception_check(module, builder, ctx_var)?;
+                }
             }
 
             Instruction::Call(result, target, args) => {
                 // Sync reds_var to ctx.reductions before calls that may run
                 // Erlang code (the callee reads ctx.reductions).
                 match target {
-                    CallTarget::Local(_) | CallTarget::Remote(_, _)
-                    | CallTarget::Closure(_) | CallTarget::Apply(_, _) => {
+                    CallTarget::Local(_)
+                    | CallTarget::Remote(_, _)
+                    | CallTarget::Closure(_)
+                    | CallTarget::Apply(_, _) => {
                         self.sync_reds_to_ctx(builder, ctx_var);
                     }
                     _ => {}
                 }
 
                 let ctx_val = builder.use_var(ctx_var);
-                let arg_vals: Vec<Value> = args.iter().map(|a| builder.use_var(var_map[a])).collect();
+                let arg_vals: Vec<Value> =
+                    args.iter().map(|a| builder.use_var(var_map[a])).collect();
 
-                let ret = if matches!(target, CallTarget::Bif(name) if name == "binary_segment_size" || name == "float_segment_size" || name == "binary_match_segment_size") {
+                let ret = if matches!(target, CallTarget::Bif(name) if name == "binary_segment_size" || name == "float_segment_size" || name == "binary_match_segment_size")
+                {
                     let kind = match target {
-                        CallTarget::Bif(name) if name == "float_segment_size" => SegmentSizeKind::Float,
-                        CallTarget::Bif(name) if name == "binary_match_segment_size" => SegmentSizeKind::Matching,
+                        CallTarget::Bif(name) if name == "float_segment_size" => {
+                            SegmentSizeKind::Float
+                        }
+                        CallTarget::Bif(name) if name == "binary_match_segment_size" => {
+                            SegmentSizeKind::Matching
+                        }
                         _ => SegmentSizeKind::Construction,
                     };
-                    self.emit_inline_segment_size(module, builder, ctx_var, &arg_vals, !is_try_protected, kind)?
+                    self.emit_inline_segment_size(
+                        module,
+                        builder,
+                        ctx_var,
+                        &arg_vals,
+                        !is_try_protected,
+                        kind,
+                    )?
                 } else if matches!(target, CallTarget::Bif(name) if name == "binary_source_size") {
-                    self.emit_inline_binary_source_size(module, builder, ctx_var, &arg_vals, !is_try_protected)?
+                    self.emit_inline_binary_source_size(
+                        module,
+                        builder,
+                        ctx_var,
+                        &arg_vals,
+                        !is_try_protected,
+                    )?
                 } else if matches!(target, CallTarget::Bif(name) if name == "receive_has_message") {
                     // The receive scan returns NO_MESSAGE_VALUE once it ends;
                     // any other value, `[]` included, is a message. The
                     // receive's Branch reads this predicate directly.
-                    let found = builder.ins().icmp_imm(IntCC::NotEqual, arg_vals[0], NO_MESSAGE_VALUE as i64);
+                    let found = builder.ins().icmp_imm(
+                        IntCC::NotEqual,
+                        arg_vals[0],
+                        NO_MESSAGE_VALUE as i64,
+                    );
                     let true_val = self.load_true_atom(module, builder)?;
                     let false_val = self.load_false_atom(module, builder)?;
                     self.last_branch_predicate = Some((*result, found));
                     builder.ins().select(found, true_val, false_val)
                 } else {
-                    self.emit_call(module, builder, target, ctx_val, ctx_var, &arg_vals, var_map, mod_ctx)?
+                    self.emit_call(
+                        module, builder, target, ctx_val, ctx_var, &arg_vals, var_map, mod_ctx,
+                    )?
                 };
 
                 // Local and cross-module direct calls may return via the
@@ -546,7 +808,8 @@ impl FuncTranslator {
                 // scan found no match; return before receive_wait can
                 // overwrite the exception status.
                 if matches!(target, CallTarget::Bif(name) if name == "receive_check_timeout")
-                    && !is_try_protected {
+                    && !is_try_protected
+                {
                     self.emit_ffi_exception_check(module, builder, ctx_var)?;
                 }
 
@@ -576,19 +839,31 @@ impl FuncTranslator {
                         let merge_block = builder.create_block();
                         builder.append_block_param(merge_block, types::I64);
 
-                        builder.ins().brif(is_small, fast_block, &[], slow_block, &[]);
+                        builder
+                            .ins()
+                            .brif(is_small, fast_block, &[], slow_block, &[]);
 
                         // Fast path: definitely an integer
                         builder.switch_to_block(fast_block);
                         builder.seal_block(fast_block);
                         let true_val_fast = self.load_true_atom(module, builder)?;
-                        builder.ins().jump(merge_block, &[BlockArg::Value(true_val_fast)]);
+                        builder
+                            .ins()
+                            .jump(merge_block, &[BlockArg::Value(true_val_fast)]);
 
                         // Slow path: might be boxed bigint
                         builder.switch_to_block(slow_block);
                         builder.seal_block(slow_block);
-                        let slow_ret = self.emit_ffi_call(module, builder, "nera_rt_is_integer", ctx_var, &[val_raw])?;
-                        builder.ins().jump(merge_block, &[BlockArg::Value(slow_ret)]);
+                        let slow_ret = self.emit_ffi_call(
+                            module,
+                            builder,
+                            "nera_rt_is_integer",
+                            ctx_var,
+                            &[val_raw],
+                        )?;
+                        builder
+                            .ins()
+                            .jump(merge_block, &[BlockArg::Value(slow_ret)]);
 
                         builder.switch_to_block(merge_block);
                         builder.seal_block(merge_block);
@@ -615,7 +890,8 @@ impl FuncTranslator {
                     }
                     nera_ir::ir::TypeTestKind::IsTuple => {
                         // Inline: TAG_BOXED && subtype == BOXED_TUPLE
-                        let ret = self.emit_boxed_subtype_check(module, builder, val_raw, BOXED_TUPLE)?;
+                        let ret =
+                            self.emit_boxed_subtype_check(module, builder, val_raw, BOXED_TUPLE)?;
                         if let Some(var) = var_map.get(result) {
                             builder.def_var(*var, ret);
                         }
@@ -623,7 +899,8 @@ impl FuncTranslator {
                     }
                     nera_ir::ir::TypeTestKind::IsFloat => {
                         // Inline: TAG_BOXED && subtype == BOXED_FLOAT
-                        let ret = self.emit_boxed_subtype_check(module, builder, val_raw, BOXED_FLOAT)?;
+                        let ret =
+                            self.emit_boxed_subtype_check(module, builder, val_raw, BOXED_FLOAT)?;
                         if let Some(var) = var_map.get(result) {
                             builder.def_var(*var, ret);
                         }
@@ -634,7 +911,13 @@ impl FuncTranslator {
                         // For BINARY/REFC_BINARY, additionally check arity % 8 == 0
                         // (sub-byte bitstrings are NOT binaries).
                         // Fall back to FFI for full check.
-                        let ffi_ret = self.emit_ffi_call(module, builder, "nera_rt_is_binary", ctx_var, &[val_raw])?;
+                        let ffi_ret = self.emit_ffi_call(
+                            module,
+                            builder,
+                            "nera_rt_is_binary",
+                            ctx_var,
+                            &[val_raw],
+                        )?;
                         if let Some(var) = var_map.get(result) {
                             builder.def_var(*var, ffi_ret);
                         }
@@ -643,7 +926,9 @@ impl FuncTranslator {
                     nera_ir::ir::TypeTestKind::IsBitstring => {
                         // Inline: TAG_BOXED && subtype in {BINARY, REFC_BINARY, MATCH_CTX}
                         let ret = self.emit_boxed_multi_subtype_check(
-                            module, builder, val_raw,
+                            module,
+                            builder,
+                            val_raw,
                             &[BOXED_BINARY, BOXED_REFC_BINARY, BOXED_MATCH_CTX],
                         )?;
                         if let Some(var) = var_map.get(result) {
@@ -661,22 +946,30 @@ impl FuncTranslator {
                         let merge_block = builder.create_block();
                         builder.append_block_param(merge_block, types::I64);
 
-                        builder.ins().brif(is_small, fast_block, &[], check_boxed_block, &[]);
+                        builder
+                            .ins()
+                            .brif(is_small, fast_block, &[], check_boxed_block, &[]);
 
                         // Fast path: small int → true
                         builder.switch_to_block(fast_block);
                         builder.seal_block(fast_block);
                         let true_val_fast = self.load_true_atom(module, builder)?;
-                        builder.ins().jump(merge_block, &[BlockArg::Value(true_val_fast)]);
+                        builder
+                            .ins()
+                            .jump(merge_block, &[BlockArg::Value(true_val_fast)]);
 
                         // Check boxed float/bigint
                         builder.switch_to_block(check_boxed_block);
                         builder.seal_block(check_boxed_block);
                         let boxed_ret = self.emit_boxed_multi_subtype_check(
-                            module, builder, val_raw,
+                            module,
+                            builder,
+                            val_raw,
                             &[BOXED_FLOAT, BOXED_BIGINT],
                         )?;
-                        builder.ins().jump(merge_block, &[BlockArg::Value(boxed_ret)]);
+                        builder
+                            .ins()
+                            .jump(merge_block, &[BlockArg::Value(boxed_ret)]);
 
                         builder.switch_to_block(merge_block);
                         builder.seal_block(merge_block);
@@ -688,7 +981,8 @@ impl FuncTranslator {
                     }
                     nera_ir::ir::TypeTestKind::IsMap => {
                         // Inline: TAG_BOXED && subtype == BOXED_MAP
-                        let ret = self.emit_boxed_subtype_check(module, builder, val_raw, BOXED_MAP)?;
+                        let ret =
+                            self.emit_boxed_subtype_check(module, builder, val_raw, BOXED_MAP)?;
                         if let Some(var) = var_map.get(result) {
                             builder.def_var(*var, ret);
                         }
@@ -696,7 +990,8 @@ impl FuncTranslator {
                     }
                     nera_ir::ir::TypeTestKind::IsFunction => {
                         // Inline: TAG_BOXED && subtype == BOXED_CLOSURE
-                        let ret = self.emit_boxed_subtype_check(module, builder, val_raw, BOXED_CLOSURE)?;
+                        let ret =
+                            self.emit_boxed_subtype_check(module, builder, val_raw, BOXED_CLOSURE)?;
                         if let Some(var) = var_map.get(result) {
                             builder.def_var(*var, ret);
                         }
@@ -704,7 +999,12 @@ impl FuncTranslator {
                     }
                     nera_ir::ir::TypeTestKind::IsReference => {
                         // Inline: TAG_BOXED && subtype == BOXED_REFERENCE
-                        let ret = self.emit_boxed_subtype_check(module, builder, val_raw, BOXED_REFERENCE)?;
+                        let ret = self.emit_boxed_subtype_check(
+                            module,
+                            builder,
+                            val_raw,
+                            BOXED_REFERENCE,
+                        )?;
                         if let Some(var) = var_map.get(result) {
                             builder.def_var(*var, ret);
                         }
@@ -728,8 +1028,16 @@ impl FuncTranslator {
 
             Instruction::MakeBinary(result, size) => {
                 let size_val = builder.use_var(var_map[size]);
-                let ret = self.emit_ffi_call(module, builder, "nera_rt_alloc_binary", ctx_var, &[size_val])?;
-                if !is_try_protected { self.emit_ffi_exception_check(module, builder, ctx_var)?; }
+                let ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_alloc_binary",
+                    ctx_var,
+                    &[size_val],
+                )?;
+                if !is_try_protected {
+                    self.emit_ffi_exception_check(module, builder, ctx_var)?;
+                }
                 if let Some(var) = var_map.get(result) {
                     builder.def_var(*var, ret);
                 }
@@ -744,7 +1052,13 @@ impl FuncTranslator {
                     types::I64,
                     ((flags.endianness as i64) << 8) | (flags.signedness as i64),
                 );
-                let written = self.emit_ffi_call(module, builder, "nera_rt_binary_put_integer", ctx_var, &[bin_val, off_val, value_val, size_val, flags_val])?;
+                let written = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_binary_put_integer",
+                    ctx_var,
+                    &[bin_val, off_val, value_val, size_val, flags_val],
+                )?;
                 if !self.current_try_protected_values.contains(bin) {
                     self.emit_ffi_nil_check(module, builder, ctx_var, written)?;
                 }
@@ -755,11 +1069,16 @@ impl FuncTranslator {
                 let off_val = builder.use_var(var_map[offset]);
                 let value_val = builder.use_var(var_map[val]);
                 let size_val = builder.use_var(var_map[bit_size]);
-                let flags_val = builder.ins().iconst(
-                    types::I64,
-                    (flags.endianness as i64) << 8,
-                );
-                let written = self.emit_ffi_call(module, builder, "nera_rt_binary_put_float", ctx_var, &[bin_val, off_val, value_val, size_val, flags_val])?;
+                let flags_val = builder
+                    .ins()
+                    .iconst(types::I64, (flags.endianness as i64) << 8);
+                let written = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_binary_put_float",
+                    ctx_var,
+                    &[bin_val, off_val, value_val, size_val, flags_val],
+                )?;
                 // MakeBinary records this construction's lexical try scope.
                 if !self.current_try_protected_values.contains(bin) {
                     self.emit_ffi_nil_check(module, builder, ctx_var, written)?;
@@ -771,7 +1090,13 @@ impl FuncTranslator {
                 let off_val = builder.use_var(var_map[offset]);
                 let src_val = builder.use_var(var_map[src]);
                 let count_val = builder.use_var(var_map[byte_count]);
-                let written = self.emit_ffi_call(module, builder, "nera_rt_binary_put_binary", ctx_var, &[dest_val, off_val, src_val, count_val])?;
+                let written = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_binary_put_binary",
+                    ctx_var,
+                    &[dest_val, off_val, src_val, count_val],
+                )?;
                 if !self.current_try_protected_values.contains(dest) {
                     self.emit_ffi_nil_check(module, builder, ctx_var, written)?;
                 }
@@ -802,11 +1127,15 @@ impl FuncTranslator {
                 let raw_call_block = builder.create_block();
                 let merge_block = builder.create_block();
 
-                builder.ins().brif(is_boxed, check_subtype_block, &[], fallback_block, &[]);
+                builder
+                    .ins()
+                    .brif(is_boxed, check_subtype_block, &[], fallback_block, &[]);
 
                 // Load header, check subtype
                 builder.switch_to_block(check_subtype_block);
-                let ptr_mask = builder.ins().iconst(types::I64, !(TAG_MASK | EXTERNAL_BIT) as i64);
+                let ptr_mask = builder
+                    .ins()
+                    .iconst(types::I64, !(TAG_MASK | EXTERNAL_BIT) as i64);
                 let raw_ptr = builder.ins().band(bin_val, ptr_mask);
                 let header = builder.ins().load(types::I64, MemFlags::new(), raw_ptr, 0);
                 let subtag_mask = builder.ins().iconst(types::I64, 0xF);
@@ -814,37 +1143,62 @@ impl FuncTranslator {
 
                 let heap_bin_tag = builder.ins().iconst(types::I64, BOXED_HEAP_BINARY as i64);
                 let is_heap_bin = builder.ins().icmp(IntCC::Equal, subtype, heap_bin_tag);
-                builder.ins().brif(is_heap_bin, heap_bin_block, &[], refc_bin_block, &[]);
+                builder
+                    .ins()
+                    .brif(is_heap_bin, heap_bin_block, &[], refc_bin_block, &[]);
 
                 // Heap binary: data_ptr = ptr + 8
                 builder.switch_to_block(heap_bin_block);
                 let eight_c = builder.ins().iconst(types::I64, 8);
                 let data_ptr_h = builder.ins().iadd(raw_ptr, eight_c);
-                builder.ins().jump(raw_call_block, &[BlockArg::Value(data_ptr_h)]);
+                builder
+                    .ins()
+                    .jump(raw_call_block, &[BlockArg::Value(data_ptr_h)]);
 
                 // Refc binary check
                 builder.switch_to_block(refc_bin_block);
                 let refc_tag = builder.ins().iconst(types::I64, BOXED_REFC_BINARY as i64);
                 let is_refc = builder.ins().icmp(IntCC::Equal, subtype, refc_tag);
-                builder.ins().brif(is_refc, refc_extract_block, &[], fallback_block, &[]);
+                builder
+                    .ins()
+                    .brif(is_refc, refc_extract_block, &[], fallback_block, &[]);
 
                 // Refc binary: deref Arc<BinaryData>
                 builder.switch_to_block(refc_extract_block);
                 let raw_arc_ptr = builder.ins().load(types::I64, MemFlags::new(), raw_ptr, 8);
                 let byte_offset = builder.ins().load(types::I64, MemFlags::new(), raw_ptr, 16);
-                let backing_data_ptr = builder.ins().load(types::I64, MemFlags::new(), raw_arc_ptr, BINARY_DATA_PTR_BYTE_OFFSET);
+                let backing_data_ptr = builder.ins().load(
+                    types::I64,
+                    MemFlags::new(),
+                    raw_arc_ptr,
+                    BINARY_DATA_PTR_BYTE_OFFSET,
+                );
                 let data_ptr_r = builder.ins().iadd(backing_data_ptr, byte_offset);
-                builder.ins().jump(raw_call_block, &[BlockArg::Value(data_ptr_r)]);
+                builder
+                    .ins()
+                    .jump(raw_call_block, &[BlockArg::Value(data_ptr_r)]);
 
                 // Call nera_rt_binary_get_integer_raw with extracted base pointer
                 builder.switch_to_block(raw_call_block);
                 let base_ptr_param = builder.append_block_param(raw_call_block, types::I64);
-                let raw_ret = self.emit_ffi_call(module, builder, "nera_rt_binary_get_integer_raw", ctx_var, &[base_ptr_param, off_val, size_val, flags_val])?;
+                let raw_ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_binary_get_integer_raw",
+                    ctx_var,
+                    &[base_ptr_param, off_val, size_val, flags_val],
+                )?;
                 builder.ins().jump(merge_block, &[BlockArg::Value(raw_ret)]);
 
                 // Fallback: full FFI call with tagged binary
                 builder.switch_to_block(fallback_block);
-                let ffi_ret = self.emit_ffi_call(module, builder, "nera_rt_binary_get_integer", ctx_var, &[bin_val, off_val, size_val, flags_val])?;
+                let ffi_ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_binary_get_integer",
+                    ctx_var,
+                    &[bin_val, off_val, size_val, flags_val],
+                )?;
                 builder.ins().jump(merge_block, &[BlockArg::Value(ffi_ret)]);
 
                 // Merge
@@ -859,11 +1213,16 @@ impl FuncTranslator {
                 let bin_val = builder.use_var(var_map[bin]);
                 let off_val = builder.use_var(var_map[offset]);
                 let size_val = builder.use_var(var_map[bit_size]);
-                let flags_val = builder.ins().iconst(
-                    types::I64,
-                    (flags.endianness as i64) << 8,
-                );
-                let ret = self.emit_ffi_call(module, builder, "nera_rt_binary_get_float", ctx_var, &[bin_val, off_val, size_val, flags_val])?;
+                let flags_val = builder
+                    .ins()
+                    .iconst(types::I64, (flags.endianness as i64) << 8);
+                let ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_binary_get_float",
+                    ctx_var,
+                    &[bin_val, off_val, size_val, flags_val],
+                )?;
                 if let Some(var) = var_map.get(result) {
                     builder.def_var(*var, ret);
                 }
@@ -873,7 +1232,13 @@ impl FuncTranslator {
                 let bin_val = builder.use_var(var_map[bin]);
                 let off_val = builder.use_var(var_map[offset]);
                 let count_val = builder.use_var(var_map[byte_count]);
-                let ret = self.emit_ffi_call(module, builder, "nera_rt_binary_get_binary", ctx_var, &[bin_val, off_val, count_val])?;
+                let ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_binary_get_binary",
+                    ctx_var,
+                    &[bin_val, off_val, count_val],
+                )?;
                 if let Some(var) = var_map.get(result) {
                     builder.def_var(*var, ret);
                 }
@@ -898,11 +1263,15 @@ impl FuncTranslator {
                 let check_refc_block = builder.create_block();
                 let merge_block = builder.create_block();
 
-                builder.ins().brif(is_boxed, check_subtype_block, &[], fallback_block, &[]);
+                builder
+                    .ins()
+                    .brif(is_boxed, check_subtype_block, &[], fallback_block, &[]);
 
                 // Load header and extract subtype
                 builder.switch_to_block(check_subtype_block);
-                let ptr_mask = builder.ins().iconst(types::I64, !(TAG_MASK | EXTERNAL_BIT) as i64);
+                let ptr_mask = builder
+                    .ins()
+                    .iconst(types::I64, !(TAG_MASK | EXTERNAL_BIT) as i64);
                 let raw_ptr = builder.ins().band(bin_val, ptr_mask);
                 let header = builder.ins().load(types::I64, MemFlags::new(), raw_ptr, 0);
                 let subtag_mask = builder.ins().iconst(types::I64, 0xF);
@@ -911,30 +1280,44 @@ impl FuncTranslator {
                 // Check match ctx first (most common in binary matching loops)
                 let mc_tag = builder.ins().iconst(types::I64, BOXED_MATCH_CTX as i64);
                 let is_mc = builder.ins().icmp(IntCC::Equal, subtype, mc_tag);
-                builder.ins().brif(is_mc, mc_inline_block, &[], check_heap_bin_block, &[]);
+                builder
+                    .ins()
+                    .brif(is_mc, mc_inline_block, &[], check_heap_bin_block, &[]);
 
                 // Match ctx: remaining = total_bits - bit_offset
                 builder.switch_to_block(mc_inline_block);
-                let bit_offset = builder.ins().load(types::I64, MemFlags::new(), raw_ptr, MATCH_CTX_BIT_OFFSET);
-                let total_bits_mc = builder.ins().load(types::I64, MemFlags::new(), raw_ptr, MATCH_CTX_END_OFFSET);
+                let bit_offset =
+                    builder
+                        .ins()
+                        .load(types::I64, MemFlags::new(), raw_ptr, MATCH_CTX_BIT_OFFSET);
+                let total_bits_mc =
+                    builder
+                        .ins()
+                        .load(types::I64, MemFlags::new(), raw_ptr, MATCH_CTX_END_OFFSET);
                 let remaining = builder.ins().isub(total_bits_mc, bit_offset);
                 let tag_bits = builder.ins().iconst(types::I64, TAG_BITS as i64);
                 let shifted = builder.ins().ishl(remaining, tag_bits);
                 let si_tag = builder.ins().iconst(types::I64, TAG_SMALL_INT as i64);
                 let tagged_mc = builder.ins().bor(shifted, si_tag);
-                builder.ins().jump(merge_block, &[BlockArg::Value(tagged_mc)]);
+                builder
+                    .ins()
+                    .jump(merge_block, &[BlockArg::Value(tagged_mc)]);
 
                 // Check heap binary
                 builder.switch_to_block(check_heap_bin_block);
                 let heap_bin_tag = builder.ins().iconst(types::I64, BOXED_HEAP_BINARY as i64);
                 let is_heap_bin = builder.ins().icmp(IntCC::Equal, subtype, heap_bin_tag);
-                builder.ins().brif(is_heap_bin, bin_inline_block, &[], check_refc_block, &[]);
+                builder
+                    .ins()
+                    .brif(is_heap_bin, bin_inline_block, &[], check_refc_block, &[]);
 
                 // Check refc binary
                 builder.switch_to_block(check_refc_block);
                 let refc_tag = builder.ins().iconst(types::I64, BOXED_REFC_BINARY as i64);
                 let is_refc = builder.ins().icmp(IntCC::Equal, subtype, refc_tag);
-                builder.ins().brif(is_refc, bin_inline_block, &[], fallback_block, &[]);
+                builder
+                    .ins()
+                    .brif(is_refc, bin_inline_block, &[], fallback_block, &[]);
 
                 // Heap/refc binary: arity field (header >> 4) is already bit count
                 builder.switch_to_block(bin_inline_block);
@@ -944,11 +1327,19 @@ impl FuncTranslator {
                 let shifted2 = builder.ins().ishl(bit_count, tag_bits2);
                 let si_tag2 = builder.ins().iconst(types::I64, TAG_SMALL_INT as i64);
                 let tagged_bin = builder.ins().bor(shifted2, si_tag2);
-                builder.ins().jump(merge_block, &[BlockArg::Value(tagged_bin)]);
+                builder
+                    .ins()
+                    .jump(merge_block, &[BlockArg::Value(tagged_bin)]);
 
                 // Fallback: existing FFI call
                 builder.switch_to_block(fallback_block);
-                let ffi_ret = self.emit_ffi_call(module, builder, "nera_rt_binary_size", ctx_var, &[bin_val])?;
+                let ffi_ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_binary_size",
+                    ctx_var,
+                    &[bin_val],
+                )?;
                 builder.ins().jump(merge_block, &[BlockArg::Value(ffi_ret)]);
 
                 // Merge
@@ -962,20 +1353,30 @@ impl FuncTranslator {
             Instruction::BsMatchBitOffset(result, input) => {
                 let input_val = builder.use_var(var_map[input]);
                 let boxed = builder.ins().band_imm(input_val, TAG_MASK as i64);
-                let is_boxed = builder.ins().icmp_imm(IntCC::Equal, boxed, TAG_BOXED as i64);
+                let is_boxed = builder
+                    .ins()
+                    .icmp_imm(IntCC::Equal, boxed, TAG_BOXED as i64);
                 let inspect = builder.create_block();
                 let context = builder.create_block();
                 let zero = builder.create_block();
                 let merge = builder.create_block();
                 builder.ins().brif(is_boxed, inspect, &[], zero, &[]);
                 builder.switch_to_block(inspect);
-                let ptr = builder.ins().band_imm(input_val, !(TAG_MASK | EXTERNAL_BIT) as i64);
+                let ptr = builder
+                    .ins()
+                    .band_imm(input_val, !(TAG_MASK | EXTERNAL_BIT) as i64);
                 let header = builder.ins().load(types::I64, MemFlags::new(), ptr, 0);
                 let subtype = builder.ins().band_imm(header, 0xf);
-                let is_context = builder.ins().icmp_imm(IntCC::Equal, subtype, BOXED_MATCH_CTX as i64);
+                let is_context =
+                    builder
+                        .ins()
+                        .icmp_imm(IntCC::Equal, subtype, BOXED_MATCH_CTX as i64);
                 builder.ins().brif(is_context, context, &[], zero, &[]);
                 builder.switch_to_block(context);
-                let offset = builder.ins().load(types::I64, MemFlags::new(), ptr, MATCH_CTX_BIT_OFFSET);
+                let offset =
+                    builder
+                        .ins()
+                        .load(types::I64, MemFlags::new(), ptr, MATCH_CTX_BIT_OFFSET);
                 let remainder = builder.ins().band_imm(offset, 7);
                 let shifted = builder.ins().ishl_imm(remainder, TAG_BITS as i64);
                 let tagged = builder.ins().bor_imm(shifted, TAG_SMALL_INT as i64);
@@ -1007,11 +1408,15 @@ impl FuncTranslator {
                 let tag_result_block = builder.create_block();
                 let merge_block = builder.create_block();
 
-                builder.ins().brif(is_boxed, check_subtype_block, &[], slow_block, &[]);
+                builder
+                    .ins()
+                    .brif(is_boxed, check_subtype_block, &[], slow_block, &[]);
 
                 // Check subtype
                 builder.switch_to_block(check_subtype_block);
-                let ptr_mask = builder.ins().iconst(types::I64, !(TAG_MASK | EXTERNAL_BIT) as i64);
+                let ptr_mask = builder
+                    .ins()
+                    .iconst(types::I64, !(TAG_MASK | EXTERNAL_BIT) as i64);
                 let raw_ptr = builder.ins().band(bin_val, ptr_mask);
                 let header = builder.ins().load(types::I64, MemFlags::new(), raw_ptr, 0);
                 let subtag_mask = builder.ins().iconst(types::I64, 0xF);
@@ -1019,7 +1424,9 @@ impl FuncTranslator {
 
                 let heap_bin_tag = builder.ins().iconst(types::I64, BOXED_HEAP_BINARY as i64);
                 let is_heap_bin = builder.ins().icmp(IntCC::Equal, subtype, heap_bin_tag);
-                builder.ins().brif(is_heap_bin, heap_bin_block, &[], refc_bin_block, &[]);
+                builder
+                    .ins()
+                    .brif(is_heap_bin, heap_bin_block, &[], refc_bin_block, &[]);
 
                 // Heap binary: data_ptr = ptr + 8, bit_count = header >> 4
                 builder.switch_to_block(heap_bin_block);
@@ -1027,13 +1434,18 @@ impl FuncTranslator {
                 let bit_count_h = builder.ins().ushr(header, four);
                 let eight_c = builder.ins().iconst(types::I64, 8);
                 let data_ptr_h = builder.ins().iadd(raw_ptr, eight_c);
-                builder.ins().jump(tag_result_block, &[BlockArg::Value(data_ptr_h), BlockArg::Value(bit_count_h)]);
+                builder.ins().jump(
+                    tag_result_block,
+                    &[BlockArg::Value(data_ptr_h), BlockArg::Value(bit_count_h)],
+                );
 
                 // Refc binary check
                 builder.switch_to_block(refc_bin_block);
                 let refc_tag = builder.ins().iconst(types::I64, BOXED_REFC_BINARY as i64);
                 let is_refc = builder.ins().icmp(IntCC::Equal, subtype, refc_tag);
-                builder.ins().brif(is_refc, refc_extract_block, &[], slow_block, &[]);
+                builder
+                    .ins()
+                    .brif(is_refc, refc_extract_block, &[], slow_block, &[]);
 
                 // Refc binary: deref Arc<BinaryData>
                 builder.switch_to_block(refc_extract_block);
@@ -1041,9 +1453,17 @@ impl FuncTranslator {
                 let bit_count_r = builder.ins().ushr(header, four_r);
                 let raw_arc_ptr = builder.ins().load(types::I64, MemFlags::new(), raw_ptr, 8);
                 let byte_offset = builder.ins().load(types::I64, MemFlags::new(), raw_ptr, 16);
-                let backing_data_ptr = builder.ins().load(types::I64, MemFlags::new(), raw_arc_ptr, BINARY_DATA_PTR_BYTE_OFFSET);
+                let backing_data_ptr = builder.ins().load(
+                    types::I64,
+                    MemFlags::new(),
+                    raw_arc_ptr,
+                    BINARY_DATA_PTR_BYTE_OFFSET,
+                );
                 let data_ptr_r = builder.ins().iadd(backing_data_ptr, byte_offset);
-                builder.ins().jump(tag_result_block, &[BlockArg::Value(data_ptr_r), BlockArg::Value(bit_count_r)]);
+                builder.ins().jump(
+                    tag_result_block,
+                    &[BlockArg::Value(data_ptr_r), BlockArg::Value(bit_count_r)],
+                );
 
                 // Tag total_bits as small int (header >> 4 is already bits)
                 builder.switch_to_block(tag_result_block);
@@ -1053,14 +1473,32 @@ impl FuncTranslator {
                 let total_shifted = builder.ins().ishl(total_bits_raw, tag_bits_c);
                 let si_tag = builder.ins().iconst(types::I64, TAG_SMALL_INT as i64);
                 let total_tagged = builder.ins().bor(total_shifted, si_tag);
-                builder.ins().jump(merge_block, &[BlockArg::Value(data_ptr_param), BlockArg::Value(total_tagged)]);
+                builder.ins().jump(
+                    merge_block,
+                    &[
+                        BlockArg::Value(data_ptr_param),
+                        BlockArg::Value(total_tagged),
+                    ],
+                );
 
                 // Slow path: FFI
                 builder.switch_to_block(slow_block);
-                let ret_ptr = self.emit_ffi_call(module, builder, "nera_rt_bs_start_match", ctx_var, &[bin_val])?;
+                let ret_ptr = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_bs_start_match",
+                    ctx_var,
+                    &[bin_val],
+                )?;
                 let ctx_val = builder.use_var(ctx_var);
-                let slow_total = builder.ins().load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFFSET_RESULT);
-                builder.ins().jump(merge_block, &[BlockArg::Value(ret_ptr), BlockArg::Value(slow_total)]);
+                let slow_total =
+                    builder
+                        .ins()
+                        .load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFFSET_RESULT);
+                builder.ins().jump(
+                    merge_block,
+                    &[BlockArg::Value(ret_ptr), BlockArg::Value(slow_total)],
+                );
 
                 // Merge
                 builder.switch_to_block(merge_block);
@@ -1110,7 +1548,9 @@ impl FuncTranslator {
                 let merge_block = builder.create_block();
 
                 // First gate: must be byte-aligned
-                builder.ins().brif(is_aligned, check16_block, &[], fallback_block, &[]);
+                builder
+                    .ins()
+                    .brif(is_aligned, check16_block, &[], fallback_block, &[]);
 
                 // Check bit_count == 8 → inline8
                 // (We check 16 first since 8-bit is the most common fast path and we can
@@ -1127,17 +1567,23 @@ impl FuncTranslator {
                 builder.switch_to_block(check16_block);
                 let eight = builder.ins().iconst(types::I64, 8);
                 let is_8 = builder.ins().icmp(IntCC::Equal, bit_cnt_raw, eight);
-                builder.ins().brif(is_8, inline8_block, &[], check32_block, &[]);
+                builder
+                    .ins()
+                    .brif(is_8, inline8_block, &[], check32_block, &[]);
 
                 builder.switch_to_block(check32_block);
                 let sixteen = builder.ins().iconst(types::I64, 16);
                 let is_16 = builder.ins().icmp(IntCC::Equal, bit_cnt_raw, sixteen);
-                builder.ins().brif(is_16, inline16_block, &[], check64_block, &[]);
+                builder
+                    .ins()
+                    .brif(is_16, inline16_block, &[], check64_block, &[]);
 
                 builder.switch_to_block(check64_block);
                 let thirtytwo = builder.ins().iconst(types::I64, 32);
                 let is_32 = builder.ins().icmp(IntCC::Equal, bit_cnt_raw, thirtytwo);
-                builder.ins().brif(is_32, inline32_block, &[], inline64_block, &[]);
+                builder
+                    .ins()
+                    .brif(is_32, inline32_block, &[], inline64_block, &[]);
 
                 // inline64_block: check if bit_count == 64, else fallback
                 builder.switch_to_block(inline64_block);
@@ -1145,7 +1591,9 @@ impl FuncTranslator {
                 let is_64 = builder.ins().icmp(IntCC::Equal, bit_cnt_raw, sixtyfour);
                 // For 64-bit we need to check small int range after loading
                 let inline64_load_block = builder.create_block();
-                builder.ins().brif(is_64, inline64_load_block, &[], fallback_block, &[]);
+                builder
+                    .ins()
+                    .brif(is_64, inline64_load_block, &[], fallback_block, &[]);
 
                 // Helper: compute byte_offset = bit_off_raw >> 3, addr = base + byte_offset
                 // We'll need this in each inline block, but Cranelift values are per-block.
@@ -1166,7 +1614,9 @@ impl FuncTranslator {
                 let shifted_8 = builder.ins().ishl(val_8, tag_bits);
                 let tag_c_8 = builder.ins().iconst(types::I64, TAG_SMALL_INT as i64);
                 let tagged_8 = builder.ins().bor(shifted_8, tag_c_8);
-                builder.ins().jump(merge_block, &[BlockArg::Value(tagged_8)]);
+                builder
+                    .ins()
+                    .jump(merge_block, &[BlockArg::Value(tagged_8)]);
 
                 // --- Inline 16-bit ---
                 builder.switch_to_block(inline16_block);
@@ -1188,7 +1638,9 @@ impl FuncTranslator {
                 let shifted_16 = builder.ins().ishl(val_16, tag_bits);
                 let tag_c_16 = builder.ins().iconst(types::I64, TAG_SMALL_INT as i64);
                 let tagged_16 = builder.ins().bor(shifted_16, tag_c_16);
-                builder.ins().jump(merge_block, &[BlockArg::Value(tagged_16)]);
+                builder
+                    .ins()
+                    .jump(merge_block, &[BlockArg::Value(tagged_16)]);
 
                 // --- Inline 32-bit ---
                 builder.switch_to_block(inline32_block);
@@ -1209,7 +1661,9 @@ impl FuncTranslator {
                 let shifted_32 = builder.ins().ishl(val_32, tag_bits);
                 let tag_c_32 = builder.ins().iconst(types::I64, TAG_SMALL_INT as i64);
                 let tagged_32 = builder.ins().bor(shifted_32, tag_c_32);
-                builder.ins().jump(merge_block, &[BlockArg::Value(tagged_32)]);
+                builder
+                    .ins()
+                    .jump(merge_block, &[BlockArg::Value(tagged_32)]);
 
                 // --- Inline 64-bit ---
                 builder.switch_to_block(inline64_load_block);
@@ -1226,20 +1680,32 @@ impl FuncTranslator {
                 let min_val = builder.ins().iconst(types::I64, SMALL_INT_MIN);
                 let max_val = builder.ins().iconst(types::I64, SMALL_INT_MAX);
                 let fits = if is_signed {
-                    let ge_min = builder.ins().icmp(IntCC::SignedGreaterThanOrEqual, swapped_64, min_val);
-                    let le_max = builder.ins().icmp(IntCC::SignedLessThanOrEqual, swapped_64, max_val);
+                    let ge_min =
+                        builder
+                            .ins()
+                            .icmp(IntCC::SignedGreaterThanOrEqual, swapped_64, min_val);
+                    let le_max =
+                        builder
+                            .ins()
+                            .icmp(IntCC::SignedLessThanOrEqual, swapped_64, max_val);
                     builder.ins().band(ge_min, le_max)
                 } else {
-                    builder.ins().icmp(IntCC::UnsignedLessThanOrEqual, swapped_64, max_val)
+                    builder
+                        .ins()
+                        .icmp(IntCC::UnsignedLessThanOrEqual, swapped_64, max_val)
                 };
                 let inline64_tag_block = builder.create_block();
-                builder.ins().brif(fits, inline64_tag_block, &[], fallback_block, &[]);
+                builder
+                    .ins()
+                    .brif(fits, inline64_tag_block, &[], fallback_block, &[]);
 
                 builder.switch_to_block(inline64_tag_block);
                 let shifted_64 = builder.ins().ishl(swapped_64, tag_bits);
                 let tag_c_64 = builder.ins().iconst(types::I64, TAG_SMALL_INT as i64);
                 let tagged_64 = builder.ins().bor(shifted_64, tag_c_64);
-                builder.ins().jump(merge_block, &[BlockArg::Value(tagged_64)]);
+                builder
+                    .ins()
+                    .jump(merge_block, &[BlockArg::Value(tagged_64)]);
 
                 // Fallback path: call nera_rt_binary_get_integer_raw(ctx, base_ptr, bit_offset, bit_count, flags)
                 builder.switch_to_block(fallback_block);
@@ -1247,7 +1713,13 @@ impl FuncTranslator {
                     types::I64,
                     ((flags.endianness as i64) << 8) | (flags.signedness as i64),
                 );
-                let fb_ret = self.emit_ffi_call(module, builder, "nera_rt_binary_get_integer_raw", ctx_var, &[base_val, off_val, count_val, flags_val])?;
+                let fb_ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_binary_get_integer_raw",
+                    ctx_var,
+                    &[base_val, off_val, count_val, flags_val],
+                )?;
                 builder.ins().jump(merge_block, &[BlockArg::Value(fb_ret)]);
 
                 // Merge block
@@ -1264,7 +1736,13 @@ impl FuncTranslator {
                 let orig_val = builder.use_var(var_map[orig_binary]);
                 let off_val = builder.use_var(var_map[bit_offset]);
                 let count_val = builder.use_var(var_map[bit_count]);
-                let ret = self.emit_ffi_call(module, builder, "nera_rt_bs_materialize", ctx_var, &[orig_val, off_val, count_val])?;
+                let ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_bs_materialize",
+                    ctx_var,
+                    &[orig_val, off_val, count_val],
+                )?;
                 if let Some(var) = var_map.get(result) {
                     builder.def_var(*var, ret);
                 }
@@ -1291,12 +1769,16 @@ impl FuncTranslator {
                 let alloc_fast_block = builder.create_block();
                 let merge_block = builder.create_block();
 
-                builder.ins().brif(is_boxed, check_subtype_block, &[], slow_block, &[]);
+                builder
+                    .ins()
+                    .brif(is_boxed, check_subtype_block, &[], slow_block, &[]);
 
                 // Check subtype: heap binary (0x3) or refc binary (0x6)?
                 // Anything else (match_ctx, tuple, etc.) → slow path
                 builder.switch_to_block(check_subtype_block);
-                let ptr_mask = builder.ins().iconst(types::I64, !(TAG_MASK | EXTERNAL_BIT) as i64);
+                let ptr_mask = builder
+                    .ins()
+                    .iconst(types::I64, !(TAG_MASK | EXTERNAL_BIT) as i64);
                 let raw_ptr = builder.ins().band(input_val, ptr_mask);
                 let header = builder.ins().load(types::I64, MemFlags::new(), raw_ptr, 0);
                 let subtag_mask = builder.ins().iconst(types::I64, 0xF);
@@ -1304,7 +1786,9 @@ impl FuncTranslator {
 
                 let heap_bin_tag = builder.ins().iconst(types::I64, BOXED_HEAP_BINARY as i64);
                 let is_heap_bin = builder.ins().icmp(IntCC::Equal, subtype, heap_bin_tag);
-                builder.ins().brif(is_heap_bin, heap_bin_block, &[], refc_bin_block, &[]);
+                builder
+                    .ins()
+                    .brif(is_heap_bin, heap_bin_block, &[], refc_bin_block, &[]);
 
                 // --- Heap binary: data_ptr = ptr + 8, bit_count = header >> 4 ---
                 builder.switch_to_block(heap_bin_block);
@@ -1312,7 +1796,10 @@ impl FuncTranslator {
                 let bit_count_h = builder.ins().ushr(header, four);
                 let eight_h = builder.ins().iconst(types::I64, 8);
                 let data_ptr_h = builder.ins().iadd(raw_ptr, eight_h);
-                builder.ins().jump(alloc_mc_block, &[BlockArg::Value(data_ptr_h), BlockArg::Value(bit_count_h)]);
+                builder.ins().jump(
+                    alloc_mc_block,
+                    &[BlockArg::Value(data_ptr_h), BlockArg::Value(bit_count_h)],
+                );
 
                 // --- Refc binary: deref Arc<BinaryData> ---
                 // Layout: [header | raw_arc_ptr | byte_offset]
@@ -1321,7 +1808,9 @@ impl FuncTranslator {
                 let refc_tag = builder.ins().iconst(types::I64, BOXED_REFC_BINARY as i64);
                 let is_refc = builder.ins().icmp(IntCC::Equal, subtype, refc_tag);
                 let refc_extract_block = builder.create_block();
-                builder.ins().brif(is_refc, refc_extract_block, &[], slow_block, &[]);
+                builder
+                    .ins()
+                    .brif(is_refc, refc_extract_block, &[], slow_block, &[]);
 
                 builder.switch_to_block(refc_extract_block);
                 let four_r = builder.ins().iconst(types::I64, 4);
@@ -1331,9 +1820,17 @@ impl FuncTranslator {
                 // Word 2: byte_offset
                 let byte_offset = builder.ins().load(types::I64, MemFlags::new(), raw_ptr, 16);
                 // BinaryData data pointer at its repr(C) offset
-                let backing_data_ptr = builder.ins().load(types::I64, MemFlags::new(), raw_arc_ptr, BINARY_DATA_PTR_BYTE_OFFSET);
+                let backing_data_ptr = builder.ins().load(
+                    types::I64,
+                    MemFlags::new(),
+                    raw_arc_ptr,
+                    BINARY_DATA_PTR_BYTE_OFFSET,
+                );
                 let data_ptr_r = builder.ins().iadd(backing_data_ptr, byte_offset);
-                builder.ins().jump(alloc_mc_block, &[BlockArg::Value(data_ptr_r), BlockArg::Value(bit_count_r)]);
+                builder.ins().jump(
+                    alloc_mc_block,
+                    &[BlockArg::Value(data_ptr_r), BlockArg::Value(bit_count_r)],
+                );
 
                 // --- Allocate match context inline ---
                 // Block params: data_ptr, bit_count (header >> 4 is already bits)
@@ -1343,28 +1840,62 @@ impl FuncTranslator {
 
                 // Check inline heap space: cursor + 32 <= limit
                 let ctx_val = builder.use_var(ctx_var);
-                let cursor = builder.ins().load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFFSET_HEAP_CURSOR);
-                let limit = builder.ins().load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFFSET_HEAP_LIMIT);
+                let cursor = builder.ins().load(
+                    types::I64,
+                    MemFlags::trusted(),
+                    ctx_val,
+                    CTX_OFFSET_HEAP_CURSOR,
+                );
+                let limit = builder.ins().load(
+                    types::I64,
+                    MemFlags::trusted(),
+                    ctx_val,
+                    CTX_OFFSET_HEAP_LIMIT,
+                );
                 let mc_size = builder.ins().iconst(types::I64, MATCH_CTX_ALLOC_BYTES);
                 let new_cursor = builder.ins().iadd(cursor, mc_size);
-                let has_space = builder.ins().icmp(IntCC::UnsignedLessThanOrEqual, new_cursor, limit);
-                builder.ins().brif(has_space, alloc_fast_block, &[], slow_block, &[]);
+                let has_space =
+                    builder
+                        .ins()
+                        .icmp(IntCC::UnsignedLessThanOrEqual, new_cursor, limit);
+                builder
+                    .ins()
+                    .brif(has_space, alloc_fast_block, &[], slow_block, &[]);
 
                 // --- Fast alloc: write match context at cursor ---
                 builder.switch_to_block(alloc_fast_block);
                 // Write header (MATCH_CTX_HEADER)
                 let mc_header = builder.ins().iconst(types::I64, MATCH_CTX_HEADER as i64);
-                builder.ins().store(MemFlags::trusted(), mc_header, cursor, 0);
+                builder
+                    .ins()
+                    .store(MemFlags::trusted(), mc_header, cursor, 0);
                 // Write orig_binary (tagged input term) at word 1
-                builder.ins().store(MemFlags::trusted(), input_val, cursor, MATCH_CTX_BINARY_OFFSET);
+                builder.ins().store(
+                    MemFlags::trusted(),
+                    input_val,
+                    cursor,
+                    MATCH_CTX_BINARY_OFFSET,
+                );
                 // Write bit_offset = 0 at word 2
                 let zero = builder.ins().iconst(types::I64, 0);
-                builder.ins().store(MemFlags::trusted(), zero, cursor, MATCH_CTX_BIT_OFFSET);
+                builder
+                    .ins()
+                    .store(MemFlags::trusted(), zero, cursor, MATCH_CTX_BIT_OFFSET);
                 // Write total_bits at word 3
-                builder.ins().store(MemFlags::trusted(), total_bits_raw, cursor, MATCH_CTX_END_OFFSET);
+                builder.ins().store(
+                    MemFlags::trusted(),
+                    total_bits_raw,
+                    cursor,
+                    MATCH_CTX_END_OFFSET,
+                );
                 // Update ctx.heap_cursor
                 let ctx_val2 = builder.use_var(ctx_var);
-                builder.ins().store(MemFlags::trusted(), new_cursor, ctx_val2, CTX_OFFSET_HEAP_CURSOR);
+                builder.ins().store(
+                    MemFlags::trusted(),
+                    new_cursor,
+                    ctx_val2,
+                    CTX_OFFSET_HEAP_CURSOR,
+                );
 
                 // Tag match_ctx: cursor | TAG_BOXED (TAG_BOXED=0, so just cursor)
                 let mc_tagged = cursor; // TAG_BOXED == 0
@@ -1375,25 +1906,47 @@ impl FuncTranslator {
                 let si_tag = builder.ins().iconst(types::I64, TAG_SMALL_INT as i64);
                 let total_tagged = builder.ins().bor(total_shifted, si_tag);
 
-                builder.ins().jump(merge_block, &[
-                    BlockArg::Value(data_ptr_param),
-                    BlockArg::Value(total_tagged),
-                    BlockArg::Value(mc_tagged),
-                ]);
+                builder.ins().jump(
+                    merge_block,
+                    &[
+                        BlockArg::Value(data_ptr_param),
+                        BlockArg::Value(total_tagged),
+                        BlockArg::Value(mc_tagged),
+                    ],
+                );
 
                 // --- Slow path: call FFI ---
                 builder.switch_to_block(slow_block);
-                let slow_ret = self.emit_ffi_call(module, builder, "nera_rt_bs_start_match2_slow", ctx_var, &[input_val])?;
+                let slow_ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_bs_start_match2_slow",
+                    ctx_var,
+                    &[input_val],
+                )?;
                 // Read total_bits from ctx.result
                 let ctx_val3 = builder.use_var(ctx_var);
-                let slow_total = builder.ins().load(types::I64, MemFlags::trusted(), ctx_val3, CTX_OFFSET_RESULT);
+                let slow_total = builder.ins().load(
+                    types::I64,
+                    MemFlags::trusted(),
+                    ctx_val3,
+                    CTX_OFFSET_RESULT,
+                );
                 // Read match_ctx from ctx.result2
-                let slow_mc = builder.ins().load(types::I64, MemFlags::trusted(), ctx_val3, CTX_OFFSET_RESULT2);
-                builder.ins().jump(merge_block, &[
-                    BlockArg::Value(slow_ret),
-                    BlockArg::Value(slow_total),
-                    BlockArg::Value(slow_mc),
-                ]);
+                let slow_mc = builder.ins().load(
+                    types::I64,
+                    MemFlags::trusted(),
+                    ctx_val3,
+                    CTX_OFFSET_RESULT2,
+                );
+                builder.ins().jump(
+                    merge_block,
+                    &[
+                        BlockArg::Value(slow_ret),
+                        BlockArg::Value(slow_total),
+                        BlockArg::Value(slow_mc),
+                    ],
+                );
 
                 // --- Merge block ---
                 builder.switch_to_block(merge_block);
@@ -1425,123 +1978,174 @@ impl FuncTranslator {
                 let tag_mask = builder.ins().iconst(types::I64, TAG_MASK as i64);
                 let mc_ptr = builder.ins().band_not(mc_val, tag_mask);
                 // Load current bit_offset from word 2 (byte offset 16)
-                let old_off = builder.ins().load(types::I64, MemFlags::new(), mc_ptr, MATCH_CTX_BIT_OFFSET);
+                let old_off =
+                    builder
+                        .ins()
+                        .load(types::I64, MemFlags::new(), mc_ptr, MATCH_CTX_BIT_OFFSET);
                 // Untag the pattern bit_offset (it's a tagged small int)
                 let shift = builder.ins().iconst(types::I64, TAG_BITS as i64);
                 let off_raw = builder.ins().sshr(off_val, shift);
                 // new_offset = old + pattern_offset
                 let new_off = builder.ins().iadd(old_off, off_raw);
                 // Store back to word 2
-                builder.ins().store(MemFlags::new(), new_off, mc_ptr, MATCH_CTX_BIT_OFFSET);
+                builder
+                    .ins()
+                    .store(MemFlags::new(), new_off, mc_ptr, MATCH_CTX_BIT_OFFSET);
             }
 
             Instruction::BinaryPutUtf8(bits_written, bin, offset, codepoint) => {
                 let bin_val = builder.use_var(var_map[bin]);
                 let off_val = builder.use_var(var_map[offset]);
                 let cp_val = builder.use_var(var_map[codepoint]);
-                let ret = self.emit_ffi_call(module, builder, "nera_rt_binary_put_utf8", ctx_var, &[bin_val, off_val, cp_val])?;
+                let ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_binary_put_utf8",
+                    ctx_var,
+                    &[bin_val, off_val, cp_val],
+                )?;
                 if let Some(var) = var_map.get(bits_written) {
                     builder.def_var(*var, ret);
                 }
-                if !is_try_protected { self.emit_ffi_exception_check(module, builder, ctx_var)?; }
+                if !is_try_protected {
+                    self.emit_ffi_exception_check(module, builder, ctx_var)?;
+                }
             }
 
             Instruction::BinaryPutUtf16(bits_written, bin, offset, codepoint, flags) => {
                 let bin_val = builder.use_var(var_map[bin]);
                 let off_val = builder.use_var(var_map[offset]);
                 let cp_val = builder.use_var(var_map[codepoint]);
-                let flags_val = builder.ins().iconst(
-                    types::I64,
-                    (flags.endianness as i64) << 8,
-                );
-                let ret = self.emit_ffi_call(module, builder, "nera_rt_binary_put_utf16", ctx_var, &[bin_val, off_val, cp_val, flags_val])?;
+                let flags_val = builder
+                    .ins()
+                    .iconst(types::I64, (flags.endianness as i64) << 8);
+                let ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_binary_put_utf16",
+                    ctx_var,
+                    &[bin_val, off_val, cp_val, flags_val],
+                )?;
                 if let Some(var) = var_map.get(bits_written) {
                     builder.def_var(*var, ret);
                 }
-                if !is_try_protected { self.emit_ffi_exception_check(module, builder, ctx_var)?; }
+                if !is_try_protected {
+                    self.emit_ffi_exception_check(module, builder, ctx_var)?;
+                }
             }
 
             Instruction::BinaryPutUtf32(bits_written, bin, offset, codepoint, flags) => {
                 let bin_val = builder.use_var(var_map[bin]);
                 let off_val = builder.use_var(var_map[offset]);
                 let cp_val = builder.use_var(var_map[codepoint]);
-                let flags_val = builder.ins().iconst(
-                    types::I64,
-                    (flags.endianness as i64) << 8,
-                );
-                let ret = self.emit_ffi_call(module, builder, "nera_rt_binary_put_utf32", ctx_var, &[bin_val, off_val, cp_val, flags_val])?;
+                let flags_val = builder
+                    .ins()
+                    .iconst(types::I64, (flags.endianness as i64) << 8);
+                let ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_binary_put_utf32",
+                    ctx_var,
+                    &[bin_val, off_val, cp_val, flags_val],
+                )?;
                 if let Some(var) = var_map.get(bits_written) {
                     builder.def_var(*var, ret);
                 }
-                if !is_try_protected { self.emit_ffi_exception_check(module, builder, ctx_var)?; }
+                if !is_try_protected {
+                    self.emit_ffi_exception_check(module, builder, ctx_var)?;
+                }
             }
 
             Instruction::BsGetUtf8(codepoint, bits_consumed, base_ptr, bit_offset, total_bits) => {
                 let base_val = builder.use_var(var_map[base_ptr]);
                 let off_val = builder.use_var(var_map[bit_offset]);
                 let total_val = builder.use_var(var_map[total_bits]);
-                let ret = self.emit_ffi_call(module, builder, "nera_rt_bs_get_utf8", ctx_var, &[base_val, off_val, total_val])?;
+                let ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_bs_get_utf8",
+                    ctx_var,
+                    &[base_val, off_val, total_val],
+                )?;
                 if let Some(var) = var_map.get(bits_consumed) {
                     builder.def_var(*var, ret);
                 }
                 // Read codepoint from ctx.result
                 let ctx_val = builder.use_var(ctx_var);
-                let cp = builder.ins().load(
-                    types::I64,
-                    MemFlags::trusted(),
-                    ctx_val,
-                    CTX_OFFSET_RESULT,
-                );
+                let cp =
+                    builder
+                        .ins()
+                        .load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFFSET_RESULT);
                 if let Some(var) = var_map.get(codepoint) {
                     builder.def_var(*var, cp);
                 }
             }
 
-            Instruction::BsGetUtf16(codepoint, bits_consumed, base_ptr, bit_offset, total_bits, flags) => {
+            Instruction::BsGetUtf16(
+                codepoint,
+                bits_consumed,
+                base_ptr,
+                bit_offset,
+                total_bits,
+                flags,
+            ) => {
                 let base_val = builder.use_var(var_map[base_ptr]);
                 let off_val = builder.use_var(var_map[bit_offset]);
                 let total_val = builder.use_var(var_map[total_bits]);
-                let flags_val = builder.ins().iconst(
-                    types::I64,
-                    (flags.endianness as i64) << 8,
-                );
-                let ret = self.emit_ffi_call(module, builder, "nera_rt_bs_get_utf16", ctx_var, &[base_val, off_val, total_val, flags_val])?;
+                let flags_val = builder
+                    .ins()
+                    .iconst(types::I64, (flags.endianness as i64) << 8);
+                let ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_bs_get_utf16",
+                    ctx_var,
+                    &[base_val, off_val, total_val, flags_val],
+                )?;
                 if let Some(var) = var_map.get(bits_consumed) {
                     builder.def_var(*var, ret);
                 }
                 // Read codepoint from ctx.result
                 let ctx_val = builder.use_var(ctx_var);
-                let cp = builder.ins().load(
-                    types::I64,
-                    MemFlags::trusted(),
-                    ctx_val,
-                    CTX_OFFSET_RESULT,
-                );
+                let cp =
+                    builder
+                        .ins()
+                        .load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFFSET_RESULT);
                 if let Some(var) = var_map.get(codepoint) {
                     builder.def_var(*var, cp);
                 }
             }
 
-            Instruction::BsGetUtf32(codepoint, bits_consumed, base_ptr, bit_offset, total_bits, flags) => {
+            Instruction::BsGetUtf32(
+                codepoint,
+                bits_consumed,
+                base_ptr,
+                bit_offset,
+                total_bits,
+                flags,
+            ) => {
                 let base_val = builder.use_var(var_map[base_ptr]);
                 let off_val = builder.use_var(var_map[bit_offset]);
                 let total_val = builder.use_var(var_map[total_bits]);
-                let flags_val = builder.ins().iconst(
-                    types::I64,
-                    (flags.endianness as i64) << 8,
-                );
-                let ret = self.emit_ffi_call(module, builder, "nera_rt_bs_get_utf32", ctx_var, &[base_val, off_val, total_val, flags_val])?;
+                let flags_val = builder
+                    .ins()
+                    .iconst(types::I64, (flags.endianness as i64) << 8);
+                let ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_bs_get_utf32",
+                    ctx_var,
+                    &[base_val, off_val, total_val, flags_val],
+                )?;
                 if let Some(var) = var_map.get(bits_consumed) {
                     builder.def_var(*var, ret);
                 }
                 // Read codepoint from ctx.result
                 let ctx_val = builder.use_var(ctx_var);
-                let cp = builder.ins().load(
-                    types::I64,
-                    MemFlags::trusted(),
-                    ctx_val,
-                    CTX_OFFSET_RESULT,
-                );
+                let cp =
+                    builder
+                        .ins()
+                        .load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFFSET_RESULT);
                 if let Some(var) = var_map.get(codepoint) {
                     builder.def_var(*var, cp);
                 }
@@ -1550,7 +2154,13 @@ impl FuncTranslator {
             Instruction::BinaryResize(bin, new_byte_size) => {
                 let bin_val = builder.use_var(var_map[bin]);
                 let size_val = builder.use_var(var_map[new_byte_size]);
-                self.emit_ffi_call_void(module, builder, "nera_rt_binary_resize", ctx_var, &[bin_val, size_val])?;
+                self.emit_ffi_call_void(
+                    module,
+                    builder,
+                    "nera_rt_binary_resize",
+                    ctx_var,
+                    &[bin_val, size_val],
+                )?;
             }
 
             Instruction::CheckReductions => {
@@ -1587,11 +2197,16 @@ impl FuncTranslator {
                         *fid
                     } else {
                         let mut sig = module.make_signature();
-                        sig.params.push(cranelift_codegen::ir::AbiParam::new(types::I64)); // ctx
-                        sig.params.push(cranelift_codegen::ir::AbiParam::new(types::I32)); // npairs
-                        sig.params.push(cranelift_codegen::ir::AbiParam::new(types::I64)); // pairs_ptr
-                        sig.returns.push(cranelift_codegen::ir::AbiParam::new(types::I64));
-                        let fid = module.declare_function(name, cranelift_module::Linkage::Import, &sig)
+                        sig.params
+                            .push(cranelift_codegen::ir::AbiParam::new(types::I64)); // ctx
+                        sig.params
+                            .push(cranelift_codegen::ir::AbiParam::new(types::I32)); // npairs
+                        sig.params
+                            .push(cranelift_codegen::ir::AbiParam::new(types::I64)); // pairs_ptr
+                        sig.returns
+                            .push(cranelift_codegen::ir::AbiParam::new(types::I64));
+                        let fid = module
+                            .declare_function(name, cranelift_module::Linkage::Import, &sig)
                             .map_err(|e| TranslateError::Module(e.to_string()))?;
                         self.runtime_funcs.insert(name.to_string(), fid);
                         fid
@@ -1603,18 +2218,21 @@ impl FuncTranslator {
                 let npairs_val = builder.ins().iconst(types::I32, npairs as i64);
 
                 // Spill pairs to stack
-                let slot = builder.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
-                    cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
-                    (pairs.len() * 8) as u32,
-                    3, // alignment log2 = 8
-                ));
+                let slot =
+                    builder.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
+                        cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
+                        (pairs.len() * 8) as u32,
+                        3, // alignment log2 = 8
+                    ));
                 for (i, p) in pairs.iter().enumerate() {
                     let val = builder.use_var(var_map[p]);
                     builder.ins().stack_store(val, slot, (i * 8) as i32);
                 }
                 let pairs_ptr = builder.ins().stack_addr(types::I64, slot, 0);
 
-                let call = builder.ins().call(func_ref, &[ctx_val, npairs_val, pairs_ptr]);
+                let call = builder
+                    .ins()
+                    .call(func_ref, &[ctx_val, npairs_val, pairs_ptr]);
                 let ret = builder.inst_results(call)[0];
                 if let Some(var) = var_map.get(result) {
                     builder.def_var(*var, ret);
@@ -1624,40 +2242,64 @@ impl FuncTranslator {
             Instruction::MapGet(result, map, key) => {
                 let map_val = builder.use_var(var_map[map]);
                 let key_val = builder.use_var(var_map[key]);
-                let ret = self.emit_ffi_call(module, builder, "nera_rt_map_get", ctx_var, &[map_val, key_val])?;
+                let ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_map_get",
+                    ctx_var,
+                    &[map_val, key_val],
+                )?;
                 if let Some(var) = var_map.get(result) {
                     builder.def_var(*var, ret);
                 }
 
                 // Check for badmap/badkey exception
                 // (skip if inside a try block — CheckException handles it)
-                if !is_try_protected { self.emit_ffi_exception_check(module, builder, ctx_var)?; }
+                if !is_try_protected {
+                    self.emit_ffi_exception_check(module, builder, ctx_var)?;
+                }
             }
 
             Instruction::MapPut(result, map, key, value) => {
                 let map_val = builder.use_var(var_map[map]);
                 let key_val = builder.use_var(var_map[key]);
                 let val_val = builder.use_var(var_map[value]);
-                let ret = self.emit_ffi_call(module, builder, "nera_rt_map_put", ctx_var, &[map_val, key_val, val_val])?;
+                let ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_map_put",
+                    ctx_var,
+                    &[map_val, key_val, val_val],
+                )?;
                 if let Some(var) = var_map.get(result) {
                     builder.def_var(*var, ret);
                 }
 
                 // Check for badmap exception
-                if !is_try_protected { self.emit_ffi_exception_check(module, builder, ctx_var)?; }
+                if !is_try_protected {
+                    self.emit_ffi_exception_check(module, builder, ctx_var)?;
+                }
             }
 
             Instruction::MapUpdateExact(result, map, key, value) => {
                 let map_val = builder.use_var(var_map[map]);
                 let key_val = builder.use_var(var_map[key]);
                 let val_val = builder.use_var(var_map[value]);
-                let ret = self.emit_ffi_call(module, builder, "nera_rt_map_update_exact", ctx_var, &[map_val, key_val, val_val])?;
+                let ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_map_update_exact",
+                    ctx_var,
+                    &[map_val, key_val, val_val],
+                )?;
                 if let Some(var) = var_map.get(result) {
                     builder.def_var(*var, ret);
                 }
 
                 // Check for badmap/badkey exception
-                if !is_try_protected { self.emit_ffi_exception_check(module, builder, ctx_var)?; }
+                if !is_try_protected {
+                    self.emit_ffi_exception_check(module, builder, ctx_var)?;
+                }
             }
 
             Instruction::RaiseException(result, class, reason) => {
@@ -1678,8 +2320,13 @@ impl FuncTranslator {
                 // that can raise, so this must cost no call. The handler's
                 // Branch reads the predicate directly.
                 let ctx_val = builder.use_var(ctx_var);
-                let status = builder.ins().load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFFSET_STATUS);
-                let raised = builder.ins().icmp_imm(IntCC::Equal, status, STATUS_EXCEPTION as i64);
+                let status =
+                    builder
+                        .ins()
+                        .load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFFSET_STATUS);
+                let raised = builder
+                    .ins()
+                    .icmp_imm(IntCC::Equal, status, STATUS_EXCEPTION as i64);
                 self.last_branch_predicate = Some((*result, raised));
                 let true_val = self.load_true_atom(module, builder)?;
                 let false_val = self.load_false_atom(module, builder)?;
@@ -1690,21 +2337,39 @@ impl FuncTranslator {
             }
 
             Instruction::GetExceptionClass(result) => {
-                let ret = self.emit_ffi_call(module, builder, "nera_rt_get_exception_class", ctx_var, &[])?;
+                let ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_get_exception_class",
+                    ctx_var,
+                    &[],
+                )?;
                 if let Some(var) = var_map.get(result) {
                     builder.def_var(*var, ret);
                 }
             }
 
             Instruction::GetExceptionReason(result) => {
-                let ret = self.emit_ffi_call(module, builder, "nera_rt_get_exception_reason", ctx_var, &[])?;
+                let ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_get_exception_reason",
+                    ctx_var,
+                    &[],
+                )?;
                 if let Some(var) = var_map.get(result) {
                     builder.def_var(*var, ret);
                 }
             }
 
             Instruction::GetExceptionStacktrace(result) => {
-                let ret = self.emit_ffi_call(module, builder, "nera_rt_get_exception_stacktrace", ctx_var, &[])?;
+                let ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_get_exception_stacktrace",
+                    ctx_var,
+                    &[],
+                )?;
                 if let Some(var) = var_map.get(result) {
                     builder.def_var(*var, ret);
                 }
@@ -1722,9 +2387,7 @@ impl FuncTranslator {
                 } else {
                     return Err(TranslateError::Codegen {
                         block_id: self.current_ir_block_id,
-                        reason: format!(
-                            "MakeClosure: wrapper not found for '{}'", mangled_name
-                        ),
+                        reason: format!("MakeClosure: wrapper not found for '{}'", mangled_name),
                     });
                 };
 
@@ -1738,27 +2401,38 @@ impl FuncTranslator {
 
                 if env_count > 0 {
                     // Spill env vars to a stack slot
-                    let slot = builder.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
-                        cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
-                        (env_count * 8) as u32,
-                        3, // alignment log2 = 8
-                    ));
+                    let slot =
+                        builder.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
+                            cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
+                            (env_count * 8) as u32,
+                            3, // alignment log2 = 8
+                        ));
                     for (i, ev) in env_vars.iter().enumerate() {
                         let val = builder.use_var(var_map[ev]);
                         builder.ins().stack_store(val, slot, (i * 8) as i32);
                     }
                     let env_ptr = builder.ins().stack_addr(types::I64, slot, 0);
 
-                    let ret = self.emit_ffi_call(module, builder, "nera_rt_alloc_closure", ctx_var,
-                        &[fn_ptr, arity_val, env_ptr, env_count_val])?;
+                    let ret = self.emit_ffi_call(
+                        module,
+                        builder,
+                        "nera_rt_alloc_closure",
+                        ctx_var,
+                        &[fn_ptr, arity_val, env_ptr, env_count_val],
+                    )?;
                     if let Some(var) = var_map.get(result) {
                         builder.def_var(*var, ret);
                     }
                 } else {
                     // No env vars — pass null pointer
                     let null_ptr = builder.ins().iconst(types::I64, 0i64);
-                    let ret = self.emit_ffi_call(module, builder, "nera_rt_alloc_closure", ctx_var,
-                        &[fn_ptr, arity_val, null_ptr, env_count_val])?;
+                    let ret = self.emit_ffi_call(
+                        module,
+                        builder,
+                        "nera_rt_alloc_closure",
+                        ctx_var,
+                        &[fn_ptr, arity_val, null_ptr, env_count_val],
+                    )?;
                     if let Some(var) = var_map.get(result) {
                         builder.def_var(*var, ret);
                     }
@@ -1772,8 +2446,13 @@ impl FuncTranslator {
                 let arity_val = builder.ins().iconst(types::I64, *user_arity as i64);
 
                 // Call nera_rt_alloc_remote_fun_ref(ctx, mod_atom, fun_atom, arity)
-                let ret = self.emit_ffi_call(module, builder, "nera_rt_alloc_remote_fun_ref", ctx_var,
-                    &[mod_val, fun_val, arity_val])?;
+                let ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_alloc_remote_fun_ref",
+                    ctx_var,
+                    &[mod_val, fun_val, arity_val],
+                )?;
                 if let Some(var) = var_map.get(result) {
                     builder.def_var(*var, ret);
                 }
@@ -1788,8 +2467,13 @@ impl FuncTranslator {
                 let shift = builder.ins().iconst(types::I64, TAG_BITS as i64);
                 let arity_val = builder.ins().sshr(arity_term, shift);
 
-                let ret = self.emit_ffi_call(module, builder, "nera_rt_alloc_remote_fun_ref", ctx_var,
-                    &[mod_val, fun_val, arity_val])?;
+                let ret = self.emit_ffi_call(
+                    module,
+                    builder,
+                    "nera_rt_alloc_remote_fun_ref",
+                    ctx_var,
+                    &[mod_val, fun_val, arity_val],
+                )?;
                 if let Some(var) = var_map.get(result) {
                     builder.def_var(*var, ret);
                 }

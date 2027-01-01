@@ -54,7 +54,14 @@ fn build_objects(jobs: &str, files: &[PathBuf]) -> Vec<(String, Vec<u8>)> {
         .current_dir(work.path())
         .arg("build")
         .args(files)
-        .args(["-e", "app_main:start", "--emit-obj", "--no-warnings", "-j", jobs])
+        .args([
+            "-e",
+            "app_main:start",
+            "--emit-obj",
+            "--no-warnings",
+            "-j",
+            jobs,
+        ])
         .env("SOURCE_DATE_EPOCH", SOURCE_DATE_EPOCH)
         .output()
         .unwrap();
@@ -67,7 +74,12 @@ fn build_objects(jobs: &str, files: &[PathBuf]) -> Vec<(String, Vec<u8>)> {
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|x| x == "o"))
-        .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&p).unwrap()))
+        .map(|p| {
+            (
+                p.file_name().unwrap().to_string_lossy().into_owned(),
+                std::fs::read(&p).unwrap(),
+            )
+        })
         .collect();
     objects.sort();
     objects
@@ -80,9 +92,16 @@ fn parallel_build_objects_are_byte_identical_to_one_thread() {
 
     let one = build_objects("1", &files);
     // Five user modules, the stdlib modules every build adds, and the metadata object.
-    assert!(one.len() > 5, "expected stdlib objects too, got {}", one.len());
+    assert!(
+        one.len() > 5,
+        "expected stdlib objects too, got {}",
+        one.len()
+    );
     assert!(one.iter().any(|(n, _)| n == "big_table.o"));
-    let (_, metadata) = one.iter().find(|(n, _)| n == "__nera_metadata.o").expect("metadata object");
+    let (_, metadata) = one
+        .iter()
+        .find(|(n, _)| n == "__nera_metadata.o")
+        .expect("metadata object");
     assert!(
         metadata.windows(PINNED_DAY.len()).any(|w| w == PINNED_DAY),
         "the metadata object must carry SOURCE_DATE_EPOCH's day, not the clock's"

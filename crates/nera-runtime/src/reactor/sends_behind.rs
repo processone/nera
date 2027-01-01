@@ -35,7 +35,9 @@ impl SendsBehind {
     /// A send that leaves before its turn: past its deadline, or its process
     /// gone.
     pub(super) fn remove(&mut self, handle: SocketHandle, token: Token) {
-        let Some(queue) = self.0.get_mut(&handle) else { return };
+        let Some(queue) = self.0.get_mut(&handle) else {
+            return;
+        };
         queue.retain(|queued| *queued != token);
         if queue.is_empty() {
             self.0.remove(&handle);

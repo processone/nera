@@ -20,11 +20,18 @@ pub(crate) struct UdpEntry {
 }
 
 static NEXT_HANDLE: AtomicU64 = AtomicU64::new(1);
-static SOCKETS: LazyLock<Mutex<HashMap<u64, Arc<UdpEntry>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static SOCKETS: LazyLock<Mutex<HashMap<u64, Arc<UdpEntry>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub(crate) fn register(socket: UdpSocket, owner: ProcessId) -> u64 {
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
-    SOCKETS.lock().insert(handle, Arc::new(UdpEntry { owner: Mutex::new(owner), socket }));
+    SOCKETS.lock().insert(
+        handle,
+        Arc::new(UdpEntry {
+            owner: Mutex::new(owner),
+            socket,
+        }),
+    );
     handle
 }
 
@@ -94,7 +101,8 @@ fn sweep(pid: ProcessId, on_contended: impl FnOnce()) {
             SOCKETS.lock()
         }
     };
-    let gone: Vec<u64> = sockets.iter()
+    let gone: Vec<u64> = sockets
+        .iter()
         .filter(|(_, entry)| *entry.owner.lock() == pid)
         .map(|(handle, _)| *handle)
         .collect();
@@ -160,7 +168,10 @@ mod tests {
             }));
             let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
             while !contended.load(Ordering::SeqCst) {
-                assert!(std::time::Instant::now() < limit, "the sweep never met the held lock");
+                assert!(
+                    std::time::Instant::now() < limit,
+                    "the sweep never met the held lock"
+                );
                 std::thread::yield_now();
             }
             assert!(!sweeper.as_ref().unwrap().is_finished());

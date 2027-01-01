@@ -39,9 +39,35 @@ pub struct Case {
 }
 
 pub const LEAVES: &[&str] = &[
-    "A", "B", "C", "R", "M", "0", "1", "42", "ok", "'q a'", "[]", "\"s\"", "$\"", "$'", "$%",
-    "$.", "$a", "$\\n", "\"a.b\"", "\"%x\"", "\"a%b.c\"", "\"\\\"\"", "<<1>>", "#r{}", "#{}",
-    "?D", "?MODULE", "fun m:f/1", "fun f/0",
+    "A",
+    "B",
+    "C",
+    "R",
+    "M",
+    "0",
+    "1",
+    "42",
+    "ok",
+    "'q a'",
+    "[]",
+    "\"s\"",
+    "$\"",
+    "$'",
+    "$%",
+    "$.",
+    "$a",
+    "$\\n",
+    "\"a.b\"",
+    "\"%x\"",
+    "\"a%b.c\"",
+    "\"\\\"\"",
+    "<<1>>",
+    "#r{}",
+    "#{}",
+    "?D",
+    "?MODULE",
+    "fun m:f/1",
+    "fun f/0",
 ];
 
 pub const BINOPS: &[&str] = &[
@@ -55,11 +81,25 @@ impl E {
     pub fn children(&self) -> Vec<&E> {
         match self {
             E::Leaf(_) => vec![],
-            E::Call(a) | E::Remote(a) | E::MacroCall(a) | E::Un(_, a) | E::Catch(a)
-            | E::Match(_, a) | E::RecAcc(a) | E::BinComp(a) | E::ListComp(a) | E::Begin(a)
-            | E::Fun(a) | E::NamedFun(a) | E::Map(a) => vec![a],
-            E::Bin(_, l, r) | E::Send(l, r) | E::RecUpd(l, r) | E::MapUpd(l, r)
-            | E::Cons(l, r) | E::Case(l, r) => vec![l, r],
+            E::Call(a)
+            | E::Remote(a)
+            | E::MacroCall(a)
+            | E::Un(_, a)
+            | E::Catch(a)
+            | E::Match(_, a)
+            | E::RecAcc(a)
+            | E::BinComp(a)
+            | E::ListComp(a)
+            | E::Begin(a)
+            | E::Fun(a)
+            | E::NamedFun(a)
+            | E::Map(a) => vec![a],
+            E::Bin(_, l, r)
+            | E::Send(l, r)
+            | E::RecUpd(l, r)
+            | E::MapUpd(l, r)
+            | E::Cons(l, r)
+            | E::Case(l, r) => vec![l, r],
             E::Tuple(xs) | E::List(xs) => xs.iter().collect(),
         }
     }

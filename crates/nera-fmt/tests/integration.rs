@@ -54,24 +54,51 @@ fn format_fixture_preprocessor() {
     let src = include_str!("fixtures/preprocessor.erl").replace("\r\n", "\n");
     let result = format(&src);
     // Simple defines
-    assert!(result.contains("-define(DEBUG)."), "missing -define(DEBUG).");
-    assert!(result.contains("-define(TIMEOUT, 5000)."), "missing TIMEOUT define");
-    assert!(result.contains("-define(APP_NAME, \"myapp\")."), "missing APP_NAME define");
-    assert!(result.contains("-define(ADD(X, Y), X + Y)."), "missing ADD define");
+    assert!(
+        result.contains("-define(DEBUG)."),
+        "missing -define(DEBUG)."
+    );
+    assert!(
+        result.contains("-define(TIMEOUT, 5000)."),
+        "missing TIMEOUT define"
+    );
+    assert!(
+        result.contains("-define(APP_NAME, \"myapp\")."),
+        "missing APP_NAME define"
+    );
+    assert!(
+        result.contains("-define(ADD(X, Y), X + Y)."),
+        "missing ADD define"
+    );
     // Conditional compilation
     assert!(result.contains("-ifdef(DEBUG)."), "missing -ifdef(DEBUG).");
-    assert!(result.contains("-define(LOG(X), io:format(\"~p~n\", [X]))."), "missing LOG define");
+    assert!(
+        result.contains("-define(LOG(X), io:format(\"~p~n\", [X]))."),
+        "missing LOG define"
+    );
     assert!(result.contains("-else."), "missing -else.");
     assert!(result.contains("-endif."), "missing -endif.");
     // Include directives
-    assert!(result.contains("-include(\"header.hrl\")."), "missing -include");
-    assert!(result.contains("-include_lib(\"kernel/include/file.hrl\")."), "missing -include_lib");
+    assert!(
+        result.contains("-include(\"header.hrl\")."),
+        "missing -include"
+    );
+    assert!(
+        result.contains("-include_lib(\"kernel/include/file.hrl\")."),
+        "missing -include_lib"
+    );
     // Undef
     assert!(result.contains("-undef(DEBUG)."), "missing -undef");
     // Tuple body define
-    assert!(result.contains("-define(PAIR(A, B), {A, B})."), "missing PAIR define");
+    assert!(
+        result.contains("-define(PAIR(A, B), {A, B})."),
+        "missing PAIR define"
+    );
     // Whitespace normalized: -ifdef(  TEST  ) -> -ifdef(TEST)
-    assert!(result.contains("-ifdef(TEST)."), "whitespace not normalized in -ifdef(TEST)");
+    assert!(
+        result.contains("-ifdef(TEST)."),
+        "whitespace not normalized in -ifdef(TEST)"
+    );
     // Idempotence
     let second = format(&result);
     assert_eq!(result, second, "preprocessor formatting is not idempotent");
@@ -184,7 +211,8 @@ fn format_begin_end_block() {
 
 #[test]
 fn format_try_catch_after() {
-    let src = "-module(test).\n-export([f/0]).\nf() -> try 1 catch error:E -> E after cleanup end.\n";
+    let src =
+        "-module(test).\n-export([f/0]).\nf() -> try 1 catch error:E -> E after cleanup end.\n";
     let result = format(src);
     assert!(result.contains("try"));
     assert!(result.contains("catch"));
@@ -198,7 +226,11 @@ fn format_export_short_stays_flat() {
     let src = "-module(test).\n-export([f/0]).\nf() -> ok.\n";
     let result = format(src);
     // Short export should stay on one line with no extra space after [
-    assert!(result.contains("-export([f/0])."), "expected flat export, got:\n{}", result);
+    assert!(
+        result.contains("-export([f/0])."),
+        "expected flat export, got:\n{}",
+        result
+    );
 }
 
 #[test]
@@ -210,12 +242,23 @@ fn format_export_multiline_breaks_correctly() {
                ddd_long_name() -> ok.\neee_long_name(_) -> ok.\nfff_long_name(_, _) -> ok.\n";
     let result = format(src);
     // Entries should be indented by 4 spaces
-    assert!(result.contains("\n    aaa_long_name/1"), "entries should be at 4-space indent:\n{}", result);
+    assert!(
+        result.contains("\n    aaa_long_name/1"),
+        "entries should be at 4-space indent:\n{}",
+        result
+    );
     // Closing ]). should be on its own line at column 0
-    assert!(result.contains("\n])."), "closing ]). should be on its own line at col 0:\n{}", result);
+    assert!(
+        result.contains("\n])."),
+        "closing ]). should be on its own line at col 0:\n{}",
+        result
+    );
     // Idempotent
     let second = format(&result);
-    assert_eq!(result, second, "multi-line export formatting is not idempotent");
+    assert_eq!(
+        result, second,
+        "multi-line export formatting is not idempotent"
+    );
 }
 
 #[test]
@@ -223,7 +266,11 @@ fn format_export_no_space_after_bracket() {
     let src = "-module(test).\n-export([hello/0, world/1]).\nhello() -> ok.\nworld(_) -> ok.\n";
     let result = format(src);
     // Should not have a space between [ and first entry
-    assert!(!result.contains("-export([ "), "should not have space after [:\n{}", result);
+    assert!(
+        !result.contains("-export([ "),
+        "should not have space after [:\n{}",
+        result
+    );
 }
 
 // ── Fill-mode (compact) formatting tests ────────────────────────────
@@ -260,10 +307,7 @@ fn long_tuple_hangs_one_element_per_line() {
                f() -> {element_aaa, element_bbb, element_ccc, element_ddd, element_eee, element_fff, element_ggg, element_hhh}.\n";
     let result = format(src);
     // One element per line.
-    let element_lines: Vec<&str> = result
-        .lines()
-        .filter(|l| l.contains("element_"))
-        .collect();
+    let element_lines: Vec<&str> = result.lines().filter(|l| l.contains("element_")).collect();
     assert_eq!(
         element_lines.len(),
         8,
@@ -311,7 +355,11 @@ fn fill_supervisor_child_spec_idempotent() {
                init(_) -> {ok, {{one_for_one, 1, 10}, [{worker_one, {worker_one, start_link, []}, permanent, 5000, worker, [worker_one]}]}}.\n";
     let first = format(src);
     let second = format(&first);
-    assert_eq!(first, second, "supervisor formatting not idempotent:\n{}", first);
+    assert_eq!(
+        first, second,
+        "supervisor formatting not idempotent:\n{}",
+        first
+    );
     // Result should be compact (no lines containing only whitespace + single atom)
     let lonely_atom_lines = first
         .lines()
@@ -335,7 +383,11 @@ fn fill_idempotent_nested_tuples() {
                f() -> {a, b, {c, d, {e, f, {g, h, {i, j, k, l, m, n, o, p, q, r, s, t, u}}}}}.\n";
     let first = format(src);
     let second = format(&first);
-    assert_eq!(first, second, "nested tuple formatting not idempotent:\n{}", first);
+    assert_eq!(
+        first, second,
+        "nested tuple formatting not idempotent:\n{}",
+        first
+    );
 }
 
 #[test]
@@ -344,7 +396,11 @@ fn fill_idempotent_long_list() {
                f() -> [apple, banana, cherry, date, elderberry, fig, grape, honeydew, kiwi, lemon, mango, nectarine, orange, peach, quince, raspberry, strawberry, tangerine].\n";
     let first = format(src);
     let second = format(&first);
-    assert_eq!(first, second, "long list formatting not idempotent:\n{}", first);
+    assert_eq!(
+        first, second,
+        "long list formatting not idempotent:\n{}",
+        first
+    );
 }
 
 #[test]
@@ -354,7 +410,11 @@ fn fill_long_function_call_args() {
     let result = format(src);
     // Idempotence
     let second = format(&result);
-    assert_eq!(result, second, "function call formatting not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "function call formatting not idempotent:\n{}",
+        result
+    );
 }
 
 #[test]
@@ -364,7 +424,11 @@ fn fill_pattern_tuple_wraps() {
                f({aaa_long, bbb_long, ccc_long, ddd_long, eee_long, fff_long, ggg_long}) -> ok.\n";
     let result = format(src);
     let second = format(&result);
-    assert_eq!(result, second, "pattern tuple formatting not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "pattern tuple formatting not idempotent:\n{}",
+        result
+    );
 }
 
 // ── Function head breaking tests ──────────────────────────────────
@@ -460,7 +524,11 @@ fn fill_app_file_simple() {
     let src = "{application, myapp, [{description, \"An app\"}, {vsn, \"1.0.0\"}]}.\n";
     let result = format_term(src);
     let second = format_term(&result);
-    assert_eq!(result, second, "app file formatting not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "app file formatting not idempotent:\n{}",
+        result
+    );
 }
 
 #[test]
@@ -474,7 +542,11 @@ fn fill_app_file_realistic() {
                {modules, [myapp_app, myapp_sup, myapp_server, myapp_client, myapp_utils]}]}.\n";
     let result = format_term(src);
     let second = format_term(&result);
-    assert_eq!(result, second, "realistic .app formatting not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "realistic .app formatting not idempotent:\n{}",
+        result
+    );
     // Result should contain expected content
     assert!(result.contains("application"));
     assert!(result.contains("myapp"));
@@ -511,7 +583,10 @@ init() -> ok.
     );
     // Idempotent
     let second = format(&result);
-    assert_eq!(result, second, "comment blank line preservation is not idempotent");
+    assert_eq!(
+        result, second,
+        "comment blank line preservation is not idempotent"
+    );
 }
 
 // ── Spec / type / callback / opaque formatting ─────────────────────
@@ -535,7 +610,9 @@ fn spec_long_breaks_at_arrow() {
     let src = "-module(t).\n-spec very_long_function_name(some_long_type(), another_really_long_type()) -> {ok, some_result()} | {error, reason()}.\n";
     let result = format(src);
     assert!(
-        result.contains("-spec very_long_function_name(some_long_type(), another_really_long_type()) ->\n"),
+        result.contains(
+            "-spec very_long_function_name(some_long_type(), another_really_long_type()) ->\n"
+        ),
         "spec should break at arrow:\n{}",
         result
     );
@@ -693,13 +770,19 @@ fn format_fixture_type_spec_attrs() {
     assert!(result.contains("-opaque internal() :: {secret, term()}."));
     // Should be idempotent
     let second = format(&result);
-    assert_eq!(result, second, "type_spec_attrs formatting is not idempotent");
+    assert_eq!(
+        result, second,
+        "type_spec_attrs formatting is not idempotent"
+    );
 }
 
 // ── Binary operator chain formatting tests ─────────────────────────
 
 fn format_narrow(source: &str) -> String {
-    let config = FormatConfig { max_width: 40, indent_size: 4 };
+    let config = FormatConfig {
+        max_width: 40,
+        indent_size: 4,
+    };
     nera_fmt::format_source(source, &config).unwrap()
 }
 
@@ -739,7 +822,8 @@ fn binop_chain_long_breaks_flat() {
 
 #[test]
 fn binop_chain_arithmetic() {
-    let src = "-module(t).\n-export([f/0]).\nf() -> VeryLongA + VeryLongB + VeryLongC + VeryLongD.\n";
+    let src =
+        "-module(t).\n-export([f/0]).\nf() -> VeryLongA + VeryLongB + VeryLongC + VeryLongD.\n";
     let result = format_narrow(src);
     let plus_lines: Vec<&str> = result
         .lines()
@@ -770,7 +854,11 @@ fn binop_chain_idempotent() {
     let src = "-module(t).\n-export([f/0]).\nf() -> VeryLongA andalso VeryLongB andalso VeryLongC andalso VeryLongD.\n";
     let first = format_narrow(src);
     let second = format_narrow(&first);
-    assert_eq!(first, second, "chain formatting is not idempotent:\n{}", first);
+    assert_eq!(
+        first, second,
+        "chain formatting is not idempotent:\n{}",
+        first
+    );
 }
 
 #[test]
@@ -795,7 +883,11 @@ fn trailing_comment_on_single_clause_function() {
         result,
     );
     let second = format(&result);
-    assert_eq!(result, second, "trailing comment formatting not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "trailing comment formatting not idempotent:\n{}",
+        result
+    );
 }
 
 #[test]
@@ -818,7 +910,11 @@ f(2) -> b. % second clause
         result,
     );
     let second = format(&result);
-    assert_eq!(result, second, "multi-clause trailing comment not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "multi-clause trailing comment not idempotent:\n{}",
+        result
+    );
 }
 
 #[test]
@@ -847,7 +943,11 @@ f(X) ->
         result,
     );
     let second = format(&result);
-    assert_eq!(result, second, "case clause comment not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "case clause comment not idempotent:\n{}",
+        result
+    );
 }
 
 #[test]
@@ -890,7 +990,11 @@ f(X) ->
         result,
     );
     let second = format(&result);
-    assert_eq!(result, second, "if clause comment not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "if clause comment not idempotent:\n{}",
+        result
+    );
 }
 
 #[test]
@@ -912,7 +1016,11 @@ f() ->
         result,
     );
     let second = format(&result);
-    assert_eq!(result, second, "receive clause comment not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "receive clause comment not idempotent:\n{}",
+        result
+    );
 }
 
 #[test]
@@ -938,7 +1046,11 @@ f() -> ok.
         result,
     );
     let second = format(&result);
-    assert_eq!(result, second, "standalone comment form not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "standalone comment form not idempotent:\n{}",
+        result
+    );
 }
 
 #[test]
@@ -955,7 +1067,11 @@ fn leading_comment_on_record_form() {
         result,
     );
     let second = format(&result);
-    assert_eq!(result, second, "record leading comment not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "record leading comment not idempotent:\n{}",
+        result
+    );
 }
 
 #[test]
@@ -974,7 +1090,11 @@ f(X) -> integer_to_binary(X).
         result,
     );
     let second = format(&result);
-    assert_eq!(result, second, "spec leading comment not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "spec leading comment not idempotent:\n{}",
+        result
+    );
 }
 
 #[test]
@@ -998,7 +1118,11 @@ f() ->
         result,
     );
     let second = format(&result);
-    assert_eq!(result, second, "try/catch clause comment not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "try/catch clause comment not idempotent:\n{}",
+        result
+    );
 }
 
 #[test]
@@ -1011,7 +1135,11 @@ fn trailing_comment_on_export_attribute() {
         result,
     );
     let second = format(&result);
-    assert_eq!(result, second, "export trailing comment not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "export trailing comment not idempotent:\n{}",
+        result
+    );
 }
 
 #[test]
@@ -1031,7 +1159,11 @@ very_long_delta() -> ok.
         result,
     );
     let second = format(&result);
-    assert_eq!(result, second, "breaking export trailing comment not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "breaking export trailing comment not idempotent:\n{}",
+        result
+    );
 }
 
 #[test]
@@ -1044,7 +1176,11 @@ fn trailing_comment_on_record_attribute() {
         result,
     );
     let second = format(&result);
-    assert_eq!(result, second, "record trailing comment not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "record trailing comment not idempotent:\n{}",
+        result
+    );
 }
 
 #[test]
@@ -1082,7 +1218,11 @@ f() ->
 ";
     let result = format(src);
     assert!(result.contains("% first"), "list comment lost:\n{}", result);
-    assert!(result.contains("% second"), "list comment lost:\n{}", result);
+    assert!(
+        result.contains("% second"),
+        "list comment lost:\n{}",
+        result
+    );
     let second = format(&result);
     assert_eq!(result, second, "list comment not idempotent:\n{}", result);
 }
@@ -1101,8 +1241,16 @@ f() ->
     }.
 ";
     let result = format(src);
-    assert!(result.contains("% status"), "tuple comment lost:\n{}", result);
-    assert!(result.contains("% value"), "tuple comment lost:\n{}", result);
+    assert!(
+        result.contains("% status"),
+        "tuple comment lost:\n{}",
+        result
+    );
+    assert!(
+        result.contains("% value"),
+        "tuple comment lost:\n{}",
+        result
+    );
     let second = format(&result);
     assert_eq!(result, second, "tuple comment not idempotent:\n{}", result);
 }
@@ -1137,7 +1285,11 @@ fn trailing_comment_on_spec_attribute() {
         result,
     );
     let second = format(&result);
-    assert_eq!(result, second, "spec trailing comment not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "spec trailing comment not idempotent:\n{}",
+        result
+    );
 }
 
 // ── Regression tests: operator precedence re-parenthesization ──────
@@ -1155,7 +1307,11 @@ fn regression_binop_and_with_comparison_children() {
         result,
     );
     let second = format(&result);
-    assert_eq!(result, second, "binop precedence not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "binop precedence not idempotent:\n{}",
+        result
+    );
 }
 
 #[test]
@@ -1169,7 +1325,11 @@ fn regression_binop_andalso_with_orelse_child() {
         result,
     );
     let second = format(&result);
-    assert_eq!(result, second, "orelse/andalso precedence not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "orelse/andalso precedence not idempotent:\n{}",
+        result
+    );
 }
 
 #[test]
@@ -1188,7 +1348,11 @@ fn regression_binop_higher_prec_child_no_parens() {
         result,
     );
     let second = format(&result);
-    assert_eq!(result, second, "higher-prec binop not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "higher-prec binop not idempotent:\n{}",
+        result
+    );
 }
 
 #[test]
@@ -1202,7 +1366,11 @@ fn regression_binop_mul_with_add_child() {
         result,
     );
     let second = format(&result);
-    assert_eq!(result, second, "mul/add precedence not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "mul/add precedence not idempotent:\n{}",
+        result
+    );
 }
 
 // ── Regression tests: binary segment parenthesization ──────────────
@@ -1219,7 +1387,11 @@ fn regression_bin_segment_expr_value_needs_parens() {
         result,
     );
     let second = format(&result);
-    assert_eq!(result, second, "bin segment parens not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "bin segment parens not idempotent:\n{}",
+        result
+    );
 }
 
 #[test]
@@ -1233,7 +1405,11 @@ fn regression_bin_segment_expr_size_needs_parens() {
         result,
     );
     let second = format(&result);
-    assert_eq!(result, second, "bin segment size parens not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "bin segment size parens not idempotent:\n{}",
+        result
+    );
 
     // NERA-121: the saved failing seed selects this real fixture. Its (-1)
     // size is folded into an integer literal, but cannot be printed bare.
@@ -1246,7 +1422,11 @@ fn regression_bin_segment_expr_size_needs_parens() {
         parsed.errors,
         result,
     );
-    assert_eq!(result, format(&result), "negative binary size is not idempotent");
+    assert_eq!(
+        result,
+        format(&result),
+        "negative binary size is not idempotent"
+    );
 }
 
 #[test]
@@ -1261,7 +1441,11 @@ fn regression_bin_segment_primary_no_parens() {
         result,
     );
     let second = format(&result);
-    assert_eq!(result, second, "bin segment primary not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "bin segment primary not idempotent:\n{}",
+        result
+    );
 }
 
 // ── Regression tests: quoted atom escaping ─────────────────────────
@@ -1278,7 +1462,11 @@ fn regression_atom_with_single_quote() {
         result,
     );
     let second = format(&result);
-    assert_eq!(result, second, "quoted atom escaping not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "quoted atom escaping not idempotent:\n{}",
+        result
+    );
 }
 
 #[test]
@@ -1291,7 +1479,11 @@ fn regression_atom_with_backslash() {
         result,
     );
     let second = format(&result);
-    assert_eq!(result, second, "backslash atom escaping not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "backslash atom escaping not idempotent:\n{}",
+        result
+    );
 }
 
 /// Escapes decode to control characters, which the formatter writes back as
@@ -1305,7 +1497,11 @@ fn control_characters_are_written_as_escapes() {
         result,
         "-module(t).\n-export([f/0]).\nf() -> {\"A\\000\\001\\d\\eq\\200\", 'Abc', '\\001', <<\"\\000\\d\">>}.\n",
     );
-    assert_eq!(format(&result), result, "control character escapes not idempotent");
+    assert_eq!(
+        format(&result),
+        result,
+        "control character escapes not idempotent"
+    );
 }
 
 #[test]
@@ -1319,7 +1515,11 @@ fn regression_normal_quoted_atom_unchanged() {
         result,
     );
     let second = format(&result);
-    assert_eq!(result, second, "normal quoted atom not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "normal quoted atom not idempotent:\n{}",
+        result
+    );
 }
 
 // ── Regression tests: trailing comment drift ───────────────────────
@@ -1350,7 +1550,11 @@ f() ->
         result,
     );
     let second = format(&result);
-    assert_eq!(result, second, "trailing comment drift not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "trailing comment drift not idempotent:\n{}",
+        result
+    );
 }
 
 #[test]
@@ -1377,5 +1581,9 @@ f() ->
         result,
     );
     let second = format(&result);
-    assert_eq!(result, second, "trailing comment before try not idempotent:\n{}", result);
+    assert_eq!(
+        result, second,
+        "trailing comment before try not idempotent:\n{}",
+        result
+    );
 }

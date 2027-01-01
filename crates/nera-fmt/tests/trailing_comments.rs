@@ -445,7 +445,15 @@ fn repository_sources_keep_comments_and_format_stably() {
     ] {
         let source = fs::read_to_string(root.join(file)).unwrap();
         let formatted = format(&source);
-        assert_eq!(format(&formatted), formatted, "{file}: a second format changed it");
-        assert_eq!(comments(&formatted), comments(&source), "{file}: comments changed");
+        assert_eq!(
+            format(&formatted),
+            formatted,
+            "{file}: a second format changed it"
+        );
+        assert_eq!(
+            comments(&formatted),
+            comments(&source),
+            "{file}: comments changed"
+        );
     }
 }

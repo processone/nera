@@ -69,7 +69,9 @@ pub(crate) struct ParkedWorkers {
 impl ParkedWorkers {
     pub(crate) fn new(num_workers: usize) -> Self {
         Self {
-            words: (0..num_workers.div_ceil(64).max(1)).map(|_| AtomicU64::new(0)).collect(),
+            words: (0..num_workers.div_ceil(64).max(1))
+                .map(|_| AtomicU64::new(0))
+                .collect(),
             polling: AtomicUsize::new(0),
             check_requested: AtomicBool::new(false),
         }
@@ -78,7 +80,10 @@ impl ParkedWorkers {
     /// Workers marked as sleeping. A hint: a stale count only delays or adds
     /// one wake.
     fn sleeping(&self) -> usize {
-        self.words.iter().map(|word| word.load(Ordering::Relaxed).count_ones() as usize).sum()
+        self.words
+            .iter()
+            .map(|word| word.load(Ordering::Relaxed).count_ones() as usize)
+            .sum()
     }
 
     /// Whether a sleeper should be woken for work no awake worker is free to
@@ -138,7 +143,12 @@ impl ParkedWorkers {
             let mut bits = word.load(Ordering::SeqCst);
             while bits != 0 {
                 let bit = bits.trailing_zeros() as usize;
-                match word.compare_exchange(bits, bits & !(1 << bit), Ordering::SeqCst, Ordering::SeqCst) {
+                match word.compare_exchange(
+                    bits,
+                    bits & !(1 << bit),
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                ) {
                     Ok(_) => return Some(index * 64 + bit),
                     Err(current) => bits = current,
                 }
@@ -209,7 +219,11 @@ pub(crate) fn wake_one_worker() {
 /// that queued no process, such as the last pending timer firing for a process
 /// that is gone: otherwise no worker wakes to see that every process is
 /// blocked, and the program never ends.
-fn request_check(parked: &ParkedWorkers, threads: &[OnceLock<thread::Thread>], runnable_count: &AtomicI64) {
+fn request_check(
+    parked: &ParkedWorkers,
+    threads: &[OnceLock<thread::Thread>],
+    runnable_count: &AtomicI64,
+) {
     // Orders the caller's change before the read of the runnable count.
     std::sync::atomic::fence(Ordering::SeqCst);
     // The worker running a runnable process checks when it next has nothing
@@ -256,8 +270,8 @@ fn park_if_idle(
     timeout: Option<Duration>,
 ) -> bool {
     parked.mark(worker_id);
-    let idle = queues_empty()
-        && (timeout.is_some() || !parked.check_requested.load(Ordering::SeqCst));
+    let idle =
+        queues_empty() && (timeout.is_some() || !parked.check_requested.load(Ordering::SeqCst));
     if idle {
         park(timeout);
     }
@@ -319,11 +333,14 @@ impl SchedulerHandle {
 
     /// Allocate a unique encodable PID, failing closed on domain exhaustion.
     #[inline]
-    pub fn next_pid(&self) -> ProcessId { self.next_pid.next() }
+    pub fn next_pid(&self) -> ProcessId {
+        self.next_pid.next()
+    }
 
     #[inline]
-    pub fn try_next_pid(&self) -> Option<ProcessId> { self.next_pid.try_next() }
-
+    pub fn try_next_pid(&self) -> Option<ProcessId> {
+        self.next_pid.try_next()
+    }
 
     /// Dispatch a ready process to a worker. Hybrid policy:
     ///
@@ -389,9 +406,7 @@ impl SchedulerHandle {
                 let target = if homed {
                     home as usize
                 } else {
-                    self.dispatch_rr
-                        .fetch_add(1, Ordering::Relaxed) as usize
-                        % self.num_workers
+                    self.dispatch_rr.fetch_add(1, Ordering::Relaxed) as usize % self.num_workers
                 };
                 self.worker_inboxes[target].push(entry);
                 if let Some(t) = self.worker_threads.get(target).and_then(|o| o.get()) {
@@ -409,9 +424,7 @@ impl SchedulerHandle {
         let target = if homed {
             home as usize
         } else {
-            self.dispatch_rr
-                .fetch_add(1, Ordering::Relaxed) as usize
-                % self.num_workers
+            self.dispatch_rr.fetch_add(1, Ordering::Relaxed) as usize % self.num_workers
         };
         self.worker_inboxes[target].push(entry);
         if let Some(t) = self.worker_threads.get(target).and_then(|o| o.get()) {
@@ -602,7 +615,9 @@ impl Scheduler {
         let n = num_threads.max(1);
         let worker_stats = (0..n).map(|_| Arc::new(WorkerStats::new())).collect();
         let worker_inboxes = Arc::new(
-            (0..n).map(|_| Arc::new(SegQueue::new())).collect::<Vec<_>>(),
+            (0..n)
+                .map(|_| Arc::new(SegQueue::new()))
+                .collect::<Vec<_>>(),
         );
         Scheduler {
             num_threads: n,
@@ -636,17 +651,21 @@ impl Scheduler {
     }
 
     #[inline]
-    pub fn try_next_pid(&self) -> Option<ProcessId> { self.next_pid.try_next() }
-
+    pub fn try_next_pid(&self) -> Option<ProcessId> {
+        self.next_pid.try_next()
+    }
 
     /// Spawn a new process and push it into the global injector queue.
     /// Returns the process's PID.
     pub fn spawn_process(&self, process: Process) -> ProcessId {
         let pid = process.id;
         // Capture the initial (main) process PID on first spawn.
-        let _ = self
-            .initial_pid
-            .compare_exchange(ProcessId::new(0), pid, Ordering::SeqCst, Ordering::SeqCst);
+        let _ = self.initial_pid.compare_exchange(
+            ProcessId::new(0),
+            pid,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
         let arc = Arc::new(ProcessEntry::new(process));
         self.process_table.insert(pid, Arc::clone(&arc));
         self.alive_count.fetch_add(1, Ordering::AcqRel);
@@ -697,7 +716,9 @@ impl Scheduler {
         // Each run owns its thread registry, even when a previous test has
         // already initialized the global OnceLock.
         let worker_threads = Arc::new(
-            (0..self.num_threads).map(|_| OnceLock::new()).collect::<Vec<_>>(),
+            (0..self.num_threads)
+                .map(|_| OnceLock::new())
+                .collect::<Vec<_>>(),
         );
         let parked = Arc::new(ParkedWorkers::new(self.num_threads));
         *self.run_workers.lock() = Some((Arc::clone(&parked), Arc::clone(&worker_threads)));
@@ -947,7 +968,10 @@ impl Scheduler {
 /// Deadlock safety: the dying process's lock is NOT held. Each linked/monitoring
 /// process is locked individually, and the lock is dropped before any recursive
 /// propagation.
-#[expect(clippy::too_many_arguments, reason = "Explicit scheduler and GC state avoids changing runtime ownership and locking boundaries")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Explicit scheduler and GC state avoids changing runtime ownership and locking boundaries"
+)]
 fn propagate_exit_signals(
     dead_pid: ProcessId,
     exit_reason: crate::term::ErlTerm,
@@ -967,9 +991,7 @@ fn propagate_exit_signals(
     use crate::atom_table::*;
     use crate::heap::FragmentHeap;
     use crate::message::{FragmentElem, MessageFragment};
-    use crate::term::{
-        BoxedHeader, ErlTerm, REFERENCE_ID_WORD_INDEX, REFERENCE_TOTAL_WORDS,
-    };
+    use crate::term::{BoxedHeader, ErlTerm, REFERENCE_ID_WORD_INDEX, REFERENCE_TOTAL_WORDS};
 
     unregister_dead_process(dead_pid, registered_names);
     crate::ets::cleanup_tables_owned_by(dead_pid, |id, table, heir| {
@@ -983,7 +1005,11 @@ fn propagate_exit_signals(
         if proc.status() == ProcessStatus::Exited {
             return false;
         }
-        let handle = if table.named { ErlTerm::atom(table.name) } else { ErlTerm::small_int(id as i64) };
+        let handle = if table.named {
+            ErlTerm::atom(table.name)
+        } else {
+            ErlTerm::small_int(id as i64)
+        };
         let notification = heir.notification(handle, dead_pid);
         if !crate::ets::ets_give_away(ErlTerm::small_int(id as i64), dead_pid, heir.pid) {
             return false;
@@ -1111,7 +1137,12 @@ fn propagate_exit_signals(
             );
 
             timer_wheel.remove_for_pid(their_pid);
-            cancel_process_io(their_pid, io_pool, #[cfg(mio_supported)] reactor);
+            cancel_process_io(
+                their_pid,
+                io_pool,
+                #[cfg(mio_supported)]
+                reactor,
+            );
             alive_count.fetch_sub(1, Ordering::AcqRel);
             process_table.remove(&their_pid);
         }
@@ -1156,8 +1187,7 @@ fn propagate_exit_signals(
             unsafe { ErlTerm::boxed_unchecked(ptr as *const u64) }
         };
 
-        let msg =
-            frag_heap.alloc_tuple(&[down_atom, ref_term, process_atom, object, reason_copy]);
+        let msg = frag_heap.alloc_tuple(&[down_atom, ref_term, process_atom, object, reason_copy]);
         // SAFETY: this root was built/copied entirely into the transferred heap.
         let fragment = unsafe { crate::message::MessageFragment::from_owned_heap(frag_heap, msg) };
         // Push while the owner is locked: a running owner holds its own lock,
@@ -1188,7 +1218,10 @@ fn unregister_dead_process(
 /// Shared cleanup for all process-death paths. Frees the registered name and
 /// propagates EXIT/DOWN signals, cancels timers and I/O, cleans up sockets,
 /// transfers or deletes owned ETS tables, and removes the process from the process table.
-#[expect(clippy::too_many_arguments, reason = "Explicit scheduler and GC state avoids changing runtime ownership and locking boundaries")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Explicit scheduler and GC state avoids changing runtime ownership and locking boundaries"
+)]
 fn cleanup_dead_process(
     pid: ProcessId,
     exit_reason: crate::term::ErlTerm,
@@ -1223,7 +1256,12 @@ fn cleanup_dead_process(
         reactor,
     );
     timer_wheel.remove_for_pid(pid);
-    cancel_process_io(pid, io_pool, #[cfg(mio_supported)] reactor);
+    cancel_process_io(
+        pid,
+        io_pool,
+        #[cfg(mio_supported)]
+        reactor,
+    );
     alive_count.fetch_sub(1, Ordering::AcqRel);
     process_table.remove(&pid);
 }
@@ -1292,8 +1330,15 @@ fn timer_thread_loop(
             return;
         }
 
-        fire_due_timers(current_time_ms(), &timer_wheel, &process_table, &injector, &runnable_count,
-            &parked, &worker_threads);
+        fire_due_timers(
+            current_time_ms(),
+            &timer_wheel,
+            &process_table,
+            &injector,
+            &runnable_count,
+            &parked,
+            &worker_threads,
+        );
 
         #[cfg(not(target_env = "msvc"))]
         if use_timer_decay && std::time::Instant::now() >= next_decay {
@@ -1319,7 +1364,12 @@ fn fire_due_timers(
     let had_pending = timer_wheel.has_pending_timers();
     let mut queued = 0;
     for entry in timer_wheel.pop_expired(now_ms) {
-        queued += usize::from(wake_process_for_timer(entry.owner_pid, process_table, injector, runnable_count));
+        queued += usize::from(wake_process_for_timer(
+            entry.owner_pid,
+            process_table,
+            injector,
+            runnable_count,
+        ));
     }
     queued += timer_wheel.fire_due_message_timers(|delivery| {
         deliver_timer_message(delivery, process_table, injector, runnable_count)
@@ -1400,7 +1450,15 @@ fn publish_wait(
     timer_wheel: &TimerWheel,
     runnable_count: &AtomicI64,
 ) -> bool {
-    publish_wait_with(proc, entry, state, timer_wheel, runnable_count, false, |_| {})
+    publish_wait_with(
+        proc,
+        entry,
+        state,
+        timer_wheel,
+        runnable_count,
+        false,
+        |_| {},
+    )
 }
 
 /// Return a woken process that found nothing to do to the wait it was in.
@@ -1414,7 +1472,15 @@ fn rewait(
     timer_wheel: &TimerWheel,
     runnable_count: &AtomicI64,
 ) -> bool {
-    publish_wait_with(proc, entry, state, timer_wheel, runnable_count, true, |_| {})
+    publish_wait_with(
+        proc,
+        entry,
+        state,
+        timer_wheel,
+        runnable_count,
+        true,
+        |_| {},
+    )
 }
 
 fn publish_wait_with(
@@ -1428,7 +1494,9 @@ fn publish_wait_with(
 ) -> bool {
     let pid = proc.id;
     let deadline = match state {
-        ProcessState::Waiting(WaitReason::Receive { timeout_deadline_ms }) => timeout_deadline_ms,
+        ProcessState::Waiting(WaitReason::Receive {
+            timeout_deadline_ms,
+        }) => timeout_deadline_ms,
         _ => None,
     };
     // Register the timer while the process is still locked. Once Waiting is
@@ -1549,7 +1617,10 @@ fn stop_workers(
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "Explicit scheduler and GC state avoids changing runtime ownership and locking boundaries")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Explicit scheduler and GC state avoids changing runtime ownership and locking boundaries"
+)]
 fn worker_loop(
     worker_id: usize,
     local: Worker<Arc<ProcessEntry>>,
@@ -1699,11 +1770,27 @@ fn worker_loop(
                 let slept = if runnable <= 0 && blocked() {
                     // Every process looks blocked. Confirm across two short
                     // parks, so that a wake still in flight can land.
-                    park_if_idle(&parked, worker_id, queues_empty, &park, Some(Duration::from_millis(2)));
-                    if shutdown.load(Ordering::SeqCst) { return; }
+                    park_if_idle(
+                        &parked,
+                        worker_id,
+                        queues_empty,
+                        &park,
+                        Some(Duration::from_millis(2)),
+                    );
+                    if shutdown.load(Ordering::SeqCst) {
+                        return;
+                    }
                     if blocked() {
-                        park_if_idle(&parked, worker_id, queues_empty, &park, Some(Duration::from_millis(1)));
-                        if shutdown.load(Ordering::SeqCst) { return; }
+                        park_if_idle(
+                            &parked,
+                            worker_id,
+                            queues_empty,
+                            &park,
+                            Some(Duration::from_millis(1)),
+                        );
+                        if shutdown.load(Ordering::SeqCst) {
+                            return;
+                        }
                         if blocked() {
                             stop_workers(&shutdown, &timer_wheel, &io_pool, &worker_threads);
                             return;
@@ -1715,7 +1802,13 @@ fn worker_loop(
                     // can be running: one may be queued behind a busy worker's
                     // process, which only a steal reaches. Poll for it.
                     parked.polling.fetch_add(1, Ordering::Relaxed);
-                    let slept = park_if_idle(&parked, worker_id, queues_empty, &park, Some(Duration::from_millis(2)));
+                    let slept = park_if_idle(
+                        &parked,
+                        worker_id,
+                        queues_empty,
+                        &park,
+                        Some(Duration::from_millis(2)),
+                    );
                     parked.polling.fetch_sub(1, Ordering::Relaxed);
                     slept
                 } else {
@@ -1732,7 +1825,9 @@ fn worker_loop(
                     continue;
                 }
                 stats.parks.fetch_add(1, Ordering::Relaxed);
-                if shutdown.load(Ordering::SeqCst) { return; }
+                if shutdown.load(Ordering::SeqCst) {
+                    return;
+                }
                 stats
                     .park_ns_total
                     .fetch_add(park_start.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -1812,7 +1907,8 @@ fn worker_loop(
         if proc.otp.parked_recv.is_some() && proc.wait_reason() == Some(WaitReason::IoWait) {
             let flag = proc_entry.io_ready.swap(0, Ordering::SeqCst);
             let pid = proc.id;
-            let result = crate::socket::passive_read::pick_up(&proc_entry, &mut proc.otp, pid, flag);
+            let result =
+                crate::socket::passive_read::pick_up(&proc_entry, &mut proc.otp, pid, flag);
             match result {
                 Some(result) => {
                     let term = crate::io_pool::io_result_to_term(&mut proc.heap, result);
@@ -1836,10 +1932,8 @@ fn worker_loop(
             // Safety net: drain_inbox may have delivered messages that arrived
             // via the lock-free inbox after the process entered receive_wait.
             let has_mail = !proc.mailbox.is_empty();
-            let waiting_for_receive = matches!(
-                proc.wait_reason(),
-                Some(WaitReason::Receive { .. }) | None
-            );
+            let waiting_for_receive =
+                matches!(proc.wait_reason(), Some(WaitReason::Receive { .. }) | None);
 
             // Check if the receive timeout has expired (timer-woken process).
             let deadline = proc.context.receive_timeout_deadline;
@@ -1881,7 +1975,11 @@ fn worker_loop(
             .store(worker_id as u8, Ordering::Relaxed);
 
         proc.transition(ProcessState::Running);
-        proc.reductions = if proc.otp.low_priority { REDUCTION_LIMIT / 8 } else { REDUCTION_LIMIT };
+        proc.reductions = if proc.otp.low_priority {
+            REDUCTION_LIMIT / 8
+        } else {
+            REDUCTION_LIMIT
+        };
 
         // Wake from hibernate: if this process has a pending hibernate MFA,
         // resolve the function and set up initial_fn/initial_args.
@@ -1940,7 +2038,9 @@ fn worker_loop(
         // Run one slice.
         // SAFETY: Scheduler::run's caller guarantees valid processes and
         // callbacks; this worker exclusively owns the locked process here.
-        unsafe { proc.run_slice(); }
+        unsafe {
+            proc.run_slice();
+        }
 
         // Pending hibernate arguments still live in thread-local raw terms.
         // Own them in STATUS_HIBERNATE before any moving GC; hibernate then
@@ -1952,7 +2052,9 @@ fn worker_loop(
             // Choose the idle/full or pressure collection here, never both
             // before and after the state transition. Check heap limits below.
             let receive_wait = proc.context.status == STATUS_RECEIVE_WAIT;
-            unsafe { proc.collect_garbage_idle(receive_wait); }
+            unsafe {
+                proc.collect_garbage_idle(receive_wait);
+            }
         } else if !collected && proc.heap.needs_gc() && proc.context.status != STATUS_HIBERNATE {
             // SAFETY: compiled execution has returned under the process lock;
             // the process roots are live and no heap object borrow is retained.
@@ -2018,8 +2120,13 @@ fn worker_loop(
                 let reason = WaitReason::Receive {
                     timeout_deadline_ms: (deadline > 0).then_some(deadline),
                 };
-                if publish_wait(proc, &proc_entry, ProcessState::Waiting(reason),
-                                &timer_wheel, &runnable_count) {
+                if publish_wait(
+                    proc,
+                    &proc_entry,
+                    ProcessState::Waiting(reason),
+                    &timer_wheel,
+                    &runnable_count,
+                ) {
                     local.push(proc_entry);
                     continue;
                 }
@@ -2048,9 +2155,15 @@ fn worker_loop(
                         // A signal can arrive during the final Running slice
                         // and fail its wake. Publish the wait before checking
                         // the inbox, just as for an explicit receive.
-                        if publish_wait(proc, &proc_entry, ProcessState::Waiting(
-                            WaitReason::Receive { timeout_deadline_ms: None }),
-                            &timer_wheel, &runnable_count) {
+                        if publish_wait(
+                            proc,
+                            &proc_entry,
+                            ProcessState::Waiting(WaitReason::Receive {
+                                timeout_deadline_ms: None,
+                            }),
+                            &timer_wheel,
+                            &runnable_count,
+                        ) {
                             local.push(proc_entry);
                         }
                         // Otherwise the process sleeps until an EXIT
@@ -2083,7 +2196,12 @@ fn worker_loop(
                         &reactor,
                     );
                     timer_wheel.remove_for_pid(pid);
-                    cancel_process_io(pid, &io_pool, #[cfg(mio_supported)] &reactor);
+                    cancel_process_io(
+                        pid,
+                        &io_pool,
+                        #[cfg(mio_supported)]
+                        &reactor,
+                    );
                     alive_count.fetch_sub(1, Ordering::AcqRel);
                     process_table.remove(&pid);
                 } else {
@@ -2101,7 +2219,9 @@ fn worker_loop(
 
                 if let Some((mod_id, fun_id, args)) = mfa {
                     // SAFETY: hibernate arguments belong to the locked, live process.
-                    unsafe { proc.retain_hibernate_args(mod_id, fun_id, args); }
+                    unsafe {
+                        proc.retain_hibernate_args(mod_id, fun_id, args);
+                    }
                 }
 
                 // SAFETY: the process is locked and compiled execution has
@@ -2115,12 +2235,11 @@ fn worker_loop(
                 drop(proc);
 
                 // Race check: message may have arrived
-                if (has_queued_messages || !proc_entry.inbox.is_empty())
-                    && proc_entry.try_wake() {
-                        runnable_count.fetch_add(1, Ordering::AcqRel);
-                        local.push(proc_entry);
-                        continue;
-                    }
+                if (has_queued_messages || !proc_entry.inbox.is_empty()) && proc_entry.try_wake() {
+                    runnable_count.fetch_add(1, Ordering::AcqRel);
+                    local.push(proc_entry);
+                    continue;
+                }
             }
             _ => {
                 // STATUS_EXCEPTION or unknown: print crash report and mark exited.
@@ -2154,7 +2273,8 @@ fn worker_loop(
                             } else {
                                 reason
                             };
-                            proc.heap.alloc_tuple(&[reason, crate::term::ErlTerm(stack)])
+                            proc.heap
+                                .alloc_tuple(&[reason, crate::term::ErlTerm(stack)])
                         }
                         _ => reason,
                     };
@@ -2192,7 +2312,11 @@ fn worker_loop(
                                             mod_name, fun_name, frame.arity, mod_name, line
                                         )?;
                                     } else {
-                                        writeln!(stderr, "  {}:{}/{}", mod_name, fun_name, frame.arity)?;
+                                        writeln!(
+                                            stderr,
+                                            "  {}:{}/{}",
+                                            mod_name, fun_name, frame.arity
+                                        )?;
                                     }
                                 }
                             }
@@ -2303,15 +2427,16 @@ fn processes_are_blocked(process_table: &ProcessTable) -> bool {
                 // thread removes the entry before its wake CAS publishes
                 // READY. That is not deadlock. publish_wait registers the
                 // timer before WAITING, but stays conservative here.
-                if matches!(proc.wait_reason(), Some(WaitReason::Receive {
-                    timeout_deadline_ms: Some(_),
-                })) {
+                if matches!(
+                    proc.wait_reason(),
+                    Some(WaitReason::Receive {
+                        timeout_deadline_ms: Some(_),
+                    })
+                ) {
                     return false;
                 }
-                let waiting_for_receive = matches!(
-                    proc.wait_reason(),
-                    Some(WaitReason::Receive { .. }) | None
-                );
+                let waiting_for_receive =
+                    matches!(proc.wait_reason(), Some(WaitReason::Receive { .. }) | None);
                 if waiting_for_receive && !proc.mailbox.is_empty() {
                     return false;
                 }
@@ -2377,8 +2502,15 @@ mod tests {
         let runnable = scheduler.runnable_count.clone();
         let shutdown = scheduler.shutdown.clone();
         let timer = thread::spawn(move || {
-            timer_thread_loop(wheel, table, injector, runnable, shutdown,
-                Arc::new(ParkedWorkers::new(1)), Arc::new(vec![]))
+            timer_thread_loop(
+                wheel,
+                table,
+                injector,
+                runnable,
+                shutdown,
+                Arc::new(ParkedWorkers::new(1)),
+                Arc::new(vec![]),
+            )
         });
         let deadline = Instant::now() + Duration::from_secs(8);
         let mut after = before;
@@ -2425,12 +2557,16 @@ mod tests {
                 let Steal::Success(entry) = scheduler.injector.steal() else {
                     panic!("new process must be queued");
                 };
-                entry.lock_for_runtime().transition(ProcessState::Waiting(
-                    WaitReason::Receive { timeout_deadline_ms: None },
-                ));
+                entry
+                    .lock_for_runtime()
+                    .transition(ProcessState::Waiting(WaitReason::Receive {
+                        timeout_deadline_ms: None,
+                    }));
                 scheduler.runnable_count.fetch_sub(1, Ordering::AcqRel);
                 if timer_pending {
-                    scheduler.timer_wheel.insert(crate::timer::current_time_ms() + 3_600_000, pid);
+                    scheduler
+                        .timer_wheel
+                        .insert(crate::timer::current_time_ms() + 3_600_000, pid);
                 }
             }
             let worker = Worker::new_fifo();
@@ -2438,25 +2574,45 @@ mod tests {
             let parks = std::cell::Cell::new(0);
             #[cfg(mio_supported)]
             let (reactor, join) = crate::reactor::spawn_reactor();
-            worker_loop(0, worker, scheduler.injector.clone(), stealers,
-                scheduler.process_table.clone(), scheduler.shutdown.clone(),
-                scheduler.runnable_count.clone(), scheduler.alive_count.clone(),
-                scheduler.any_crash.clone(), scheduler.initial_pid.clone(), 1,
-                scheduler.registered_names.clone(), scheduler.timer_wheel.clone(),
-                scheduler.io_pool.clone(), scheduler.worker_stats[0].clone(),
+            worker_loop(
+                0,
+                worker,
+                scheduler.injector.clone(),
+                stealers,
+                scheduler.process_table.clone(),
+                scheduler.shutdown.clone(),
+                scheduler.runnable_count.clone(),
+                scheduler.alive_count.clone(),
+                scheduler.any_crash.clone(),
+                scheduler.initial_pid.clone(),
+                1,
+                scheduler.registered_names.clone(),
+                scheduler.timer_wheel.clone(),
+                scheduler.io_pool.clone(),
+                scheduler.worker_stats[0].clone(),
                 scheduler.worker_inboxes[0].clone(),
-                Arc::new(vec![]), Arc::new(ParkedWorkers::new(1)),
+                Arc::new(vec![]),
+                Arc::new(ParkedWorkers::new(1)),
                 |_| {
                     let count = parks.get() + 1;
                     parks.set(count);
-                    assert!(stop_at > 0 && count <= stop_at, "worker reparked after shutdown");
-                    if count == stop_at { scheduler.shutdown.store(true, Ordering::SeqCst); }
+                    assert!(
+                        stop_at > 0 && count <= stop_at,
+                        "worker reparked after shutdown"
+                    );
+                    if count == stop_at {
+                        scheduler.shutdown.store(true, Ordering::SeqCst);
+                    }
                 },
                 #[cfg(mio_supported)]
-                reactor.clone());
+                reactor.clone(),
+            );
             assert_eq!(parks.get(), stop_at);
             #[cfg(mio_supported)]
-            { reactor.shutdown(); join.join().unwrap(); }
+            {
+                reactor.shutdown();
+                join.join().unwrap();
+            }
         }
     }
 
@@ -2481,17 +2637,28 @@ mod tests {
                 // Ignore unrelated spurious wakeups.
                 loop {
                     thread::park();
-                    if shutdown.load(Ordering::SeqCst) { break; }
+                    if shutdown.load(Ordering::SeqCst) {
+                        break;
+                    }
                 }
                 done.send(id).unwrap();
             }));
         }
         barrier.wait();
-        stop_workers(&scheduler.shutdown, &scheduler.timer_wheel, &scheduler.io_pool, &slots);
+        stop_workers(
+            &scheduler.shutdown,
+            &scheduler.timer_wheel,
+            &scheduler.io_pool,
+            &slots,
+        );
         let woke = (0..2).all(|_| completed.recv_timeout(Duration::from_secs(5)).is_ok());
         // Bound a broken test without leaving blocked threads behind.
-        for handle in &handles { handle.thread().unpark(); }
-        for handle in handles { handle.join().unwrap(); }
+        for handle in &handles {
+            handle.thread().unpark();
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
         assert!(woke, "shutdown must unpark all of this run's workers");
     }
 
@@ -2519,9 +2686,7 @@ mod tests {
         }
     }
 
-    fn with_alias_processes(
-        test: impl FnOnce(&SchedulerHandle, &ProcessEntry, &ProcessEntry),
-    ) {
+    fn with_alias_processes(test: impl FnOnce(&SchedulerHandle, &ProcessEntry, &ProcessEntry)) {
         let scheduler = Scheduler::new(2);
         let (_, owner) = running_process(&scheduler);
         let (_, peer) = running_process(&scheduler);
@@ -2533,7 +2698,9 @@ mod tests {
             reactor.clone(),
         );
         #[cfg(mio_supported)]
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test(&handle, &owner, &peer)));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            test(&handle, &owner, &peer)
+        }));
         #[cfg(windows)]
         test(&handle, &owner, &peer);
         #[cfg(mio_supported)]
@@ -2554,10 +2721,13 @@ mod tests {
     ) -> (u64, MonitorRef, u64) {
         let atoms = crate::atom_table::global_atom_table();
         let option = caller.heap.alloc_tuple(&[
-            ErlTerm::atom(atoms.intern("alias")), ErlTerm::atom(atoms.intern("demonitor")),
+            ErlTerm::atom(atoms.intern("alias")),
+            ErlTerm::atom(atoms.intern("demonitor")),
         ]);
         let opts = caller.heap.alloc_cons(option, ErlTerm::nil());
-        let flush = caller.heap.alloc_cons(ErlTerm::atom(atoms.intern("flush")), ErlTerm::nil());
+        let flush = caller
+            .heap
+            .alloc_cons(ErlTerm::atom(atoms.intern("flush")), ErlTerm::nil());
         context.runtime = handle;
         context.heap_ptr = &mut caller.heap;
         context.otp_ptr = &mut caller.otp;
@@ -2566,10 +2736,19 @@ mod tests {
         // live for all calls using this context.
         unsafe {
             let reference = crate::ffi::process::nera_rt_monitor_3(
-                context, ErlTerm::atom(crate::atom_table::ATOM_PROCESS).0, ErlTerm::pid(peer).0, opts.0,
+                context,
+                ErlTerm::atom(crate::atom_table::ATOM_PROCESS).0,
+                ErlTerm::pid(peer).0,
+                opts.0,
             );
-            let pointer = ErlTerm(reference).as_boxed_ptr().expect("monitor reference");
-            (reference, *pointer.add(crate::term::REFERENCE_ID_WORD_INDEX), flush.0)
+            let pointer = ErlTerm(reference)
+                .as_boxed_ptr()
+                .expect("monitor reference");
+            (
+                reference,
+                *pointer.add(crate::term::REFERENCE_ID_WORD_INDEX),
+                flush.0,
+            )
         }
     }
 
@@ -2586,7 +2765,8 @@ mod tests {
             let mut caller = owner.lock_for_runtime();
             let owner_pid = caller.id;
             let mut ctx = ProcessContext::new(owner_pid);
-            let (reference, id, flush) = install_reply_alias(&mut ctx, &mut caller, handle, peer_pid);
+            let (reference, id, flush) =
+                install_reply_alias(&mut ctx, &mut caller, handle, peer_pid);
             let (resolved, at_copy) = channel();
             let (finish_copy, copy_allowed) = channel();
             let guard_wait = Duration::from_secs(5);
@@ -2618,7 +2798,9 @@ mod tests {
                     Some(worker)
                 };
                 // SAFETY: caller guard and context storage remain live.
-                unsafe { nera_rt_demonitor_2(&mut ctx, reference, flush); }
+                unsafe {
+                    nera_rt_demonitor_2(&mut ctx, reference, flush);
+                }
                 if let Some(worker) = pending {
                     finish_copy.send(()).unwrap();
                     worker.join().unwrap();
@@ -2626,11 +2808,19 @@ mod tests {
             });
             // SAFETY: as above. This is the same prefix exposure and mailbox
             // scan used by the compiled zero-wait poll.
-            unsafe { nera_rt_expose_call_replies(&mut ctx); }
+            unsafe {
+                nera_rt_expose_call_replies(&mut ctx);
+            }
             caller.mailbox.reset_scan();
-            assert_eq!(caller.mailbox.try_match_next().map(|(_, term)| term), Some(earlier));
+            assert_eq!(
+                caller.mailbox.try_match_next().map(|(_, term)| term),
+                Some(earlier)
+            );
             if send_first {
-                assert_eq!(caller.mailbox.try_match_next().map(|(_, term)| term), Some(reply));
+                assert_eq!(
+                    caller.mailbox.try_match_next().map(|(_, term)| term),
+                    Some(reply)
+                );
                 assert_eq!(caller.mailbox.accept_last(), reply);
             }
             assert_eq!(caller.mailbox.messages().collect::<Vec<_>>(), [earlier]);
@@ -2677,7 +2867,9 @@ mod tests {
                         send_alias(&mut sender, id, || {
                             resolved.send(()).unwrap();
                             copy_allowed.recv_timeout(guard_wait).unwrap();
-                            MessageFragment::Immediate(ImmediateTerm::new(ErlTerm::atom(crate::atom_table::ATOM_OK)))
+                            MessageFragment::Immediate(ImmediateTerm::new(ErlTerm::atom(
+                                crate::atom_table::ATOM_OK,
+                            )))
                         });
                     }
                 });
@@ -2704,27 +2896,42 @@ mod tests {
             let mut guard = entry.lock_for_runtime();
             let proc = &mut *guard;
             let signal = proc.heap.alloc_tuple(&[
-                ErlTerm::atom(ATOM_EXIT_SIGNAL), ErlTerm::pid(scheduler.next_pid()), ErlTerm::atom(ATOM_KILL),
+                ErlTerm::atom(ATOM_EXIT_SIGNAL),
+                ErlTerm::pid(scheduler.next_pid()),
+                ErlTerm::atom(ATOM_KILL),
             ]);
             // SAFETY: the running process exclusively owns this live term.
             let fragment = unsafe { MessageFragment::from_term(signal) };
-            entry.inbox.push(MessageFragment::ExitSignal { message: Box::new(fragment), normal_self_exit: false });
+            entry.inbox.push(MessageFragment::ExitSignal {
+                message: Box::new(fragment),
+                normal_self_exit: false,
+            });
             crate::process::expose_inbox_prefix(&entry, proc.id, &mut proc.heap, &mut proc.mailbox);
             assert!(entry.inbox.is_empty());
             assert_eq!(proc.mailbox.visible_len(), 0);
             let woke = if io_wait {
                 publish_io_wait(guard, &entry, &scheduler.runnable_count)
             } else {
-                let state = ProcessState::Waiting(WaitReason::Receive { timeout_deadline_ms: None });
-                publish_wait(guard, &entry, state, &scheduler.timer_wheel, &scheduler.runnable_count)
+                let state = ProcessState::Waiting(WaitReason::Receive {
+                    timeout_deadline_ms: None,
+                });
+                publish_wait(
+                    guard,
+                    &entry,
+                    state,
+                    &scheduler.timer_wheel,
+                    &scheduler.runnable_count,
+                )
             };
             assert!(woke, "pending signal must reschedule process {pid}");
             assert_eq!(scheduler.runnable_count.load(Ordering::Acquire), 1);
             assert_eq!(entry.published_status(), ASTATUS_READY);
             let mut guard = entry.lock_for_runtime();
             // SAFETY: the rescheduled owner exclusively owns these copied slots.
-            assert_eq!(unsafe { crate::process::process_exit_signals(&mut guard) },
-                Some(ErlTerm::atom(ATOM_KILLED)));
+            assert_eq!(
+                unsafe { crate::process::process_exit_signals(&mut guard) },
+                Some(ErlTerm::atom(ATOM_KILLED))
+            );
         }
     }
 
@@ -2733,13 +2940,21 @@ mod tests {
     #[cfg(mio_supported)]
     fn park_receive_on(entry: &ProcessEntry) -> std::net::TcpStream {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let socket = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let socket =
+            crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
         let (peer, _) = listener.accept().unwrap();
         let mut proc = entry.lock_for_runtime();
         let pid = proc.id;
-        crate::socket::passive_read::hold(&mut proc.otp, socket, crate::socket::passive_read::Receive::new(
-            pid, crate::socket::tcp::ReceiveKind::Available, Vec::new(), None,
-        ));
+        crate::socket::passive_read::hold(
+            &mut proc.otp,
+            socket,
+            crate::socket::passive_read::Receive::new(
+                pid,
+                crate::socket::tcp::ReceiveKind::Available,
+                Vec::new(),
+                None,
+            ),
+        );
         peer
     }
 
@@ -2750,12 +2965,20 @@ mod tests {
     #[test]
     fn readiness_before_the_wait_is_published_makes_the_worker_wake_itself() {
         if crate::socket::isolate_socket_test(
-            "scheduler::tests::readiness_before_the_wait_is_published_makes_the_worker_wake_itself") { return; }
+            "scheduler::tests::readiness_before_the_wait_is_published_makes_the_worker_wake_itself",
+        ) {
+            return;
+        }
         let scheduler = Scheduler::new(1);
         let (_pid, entry) = running_process(&scheduler);
         let _peer = park_receive_on(&entry);
-        entry.io_ready.store(crate::socket::passive_read::READY, Ordering::SeqCst);
-        assert!(!entry.try_wake_io_seqcst(), "a running process cannot leave IO_WAIT");
+        entry
+            .io_ready
+            .store(crate::socket::passive_read::READY, Ordering::SeqCst);
+        assert!(
+            !entry.try_wake_io_seqcst(),
+            "a running process cannot leave IO_WAIT"
+        );
         let guard = entry.lock_for_runtime();
         assert!(publish_io_wait(guard, &entry, &scheduler.runnable_count));
         assert_eq!(entry.published_status(), ASTATUS_READY);
@@ -2770,7 +2993,9 @@ mod tests {
     fn an_io_wait_without_a_parked_receive_ignores_the_flag() {
         let scheduler = Scheduler::new(1);
         let (_pid, entry) = running_process(&scheduler);
-        entry.io_ready.store(crate::socket::passive_read::READY, Ordering::SeqCst);
+        entry
+            .io_ready
+            .store(crate::socket::passive_read::READY, Ordering::SeqCst);
         let guard = entry.lock_for_runtime();
         assert!(!publish_io_wait(guard, &entry, &scheduler.runnable_count));
         assert_eq!(entry.published_status(), ASTATUS_IO_WAIT);
@@ -2782,14 +3007,19 @@ mod tests {
     #[test]
     fn a_wait_published_without_the_flag_is_woken_by_a_later_signal() {
         if crate::socket::isolate_socket_test(
-            "scheduler::tests::a_wait_published_without_the_flag_is_woken_by_a_later_signal") { return; }
+            "scheduler::tests::a_wait_published_without_the_flag_is_woken_by_a_later_signal",
+        ) {
+            return;
+        }
         let scheduler = Scheduler::new(1);
         let (_pid, entry) = running_process(&scheduler);
         let _peer = park_receive_on(&entry);
         let guard = entry.lock_for_runtime();
         assert!(!publish_io_wait(guard, &entry, &scheduler.runnable_count));
         assert_eq!(entry.published_status(), ASTATUS_IO_WAIT);
-        entry.io_ready.store(crate::socket::passive_read::READY, Ordering::SeqCst);
+        entry
+            .io_ready
+            .store(crate::socket::passive_read::READY, Ordering::SeqCst);
         assert!(entry.try_wake_io_seqcst());
         assert_eq!(entry.published_status(), ASTATUS_READY);
     }
@@ -2808,7 +3038,10 @@ mod tests {
         let name_b = atoms.intern("reciprocal_monitor_b");
         let info = ErlTerm::atom(atoms.intern("info"));
         let node = ErlTerm::atom(atoms.intern("nonode@nohost"));
-        scheduler.registered_names.write().extend([(name_a, a), (name_b, b)]);
+        scheduler
+            .registered_names
+            .write()
+            .extend([(name_a, a), (name_b, b)]);
         #[cfg(mio_supported)]
         let (reactor, join) = crate::reactor::spawn_reactor();
         let handle = monitor_test_handle(
@@ -2902,11 +3135,18 @@ mod tests {
                 });
             });
             in_flight.recv_timeout(Duration::from_secs(5)).unwrap();
-            let exiting = scope.spawn(|| entry.lock_for_runtime().publish_exit(wheel, &scheduler.process_table));
+            let exiting = scope.spawn(|| {
+                entry
+                    .lock_for_runtime()
+                    .publish_exit(wheel, &scheduler.process_table)
+            });
             // is_process_alive/1 reads this state, even while the exit waits on a fired timer.
             let deadline = Instant::now() + Duration::from_secs(5);
             while entry.published_status() != ASTATUS_EXITED {
-                assert!(Instant::now() < deadline, "the process did not publish its exit");
+                assert!(
+                    Instant::now() < deadline,
+                    "the process did not publish its exit"
+                );
                 thread::yield_now();
             }
             let (calling, started) = std::sync::mpsc::channel();
@@ -2914,17 +3154,23 @@ mod tests {
             let target = &entry;
             scope.spawn(move || {
                 calling.send(()).unwrap();
-                done.send(target.add_incoming_monitor(late, observer)).unwrap();
+                done.send(target.add_incoming_monitor(late, observer))
+                    .unwrap();
             });
             started.recv_timeout(Duration::from_secs(5)).unwrap();
             let during_cancel = completion.recv_timeout(Duration::from_secs(1));
             finish.send(()).unwrap();
-            let installed = during_cancel.unwrap_or_else(|_| {
-                completion.recv_timeout(Duration::from_secs(5)).unwrap()
-            });
+            let installed = during_cancel
+                .unwrap_or_else(|_| completion.recv_timeout(Duration::from_secs(5)).unwrap());
             let (_, drained) = exiting.join().unwrap();
-            assert!(!installed, "a monitor attached after liveness reported exited");
-            assert_eq!(during_cancel, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+            assert!(
+                !installed,
+                "a monitor attached after liveness reported exited"
+            );
+            assert_eq!(
+                during_cancel,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            );
             assert_eq!(drained, HashMap::from([(held, observer)]));
         });
     }
@@ -2938,11 +3184,15 @@ mod tests {
         let scheduler = Scheduler::new(1);
         let (_pid, entry) = running_process(&scheduler);
         let in_flight = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        entry.inbox.push(crate::message::MessageFragment::ActiveReadReady {
-            stream_handle: crate::socket::SocketHandle::try_from_raw((1 << 32) | 126).unwrap(),
-            in_flight: Arc::clone(&in_flight),
-        });
-        entry.lock_for_runtime().publish_exit(&scheduler.timer_wheel, &scheduler.process_table);
+        entry
+            .inbox
+            .push(crate::message::MessageFragment::ActiveReadReady {
+                stream_handle: crate::socket::SocketHandle::try_from_raw((1 << 32) | 126).unwrap(),
+                in_flight: Arc::clone(&in_flight),
+            });
+        entry
+            .lock_for_runtime()
+            .publish_exit(&scheduler.timer_wheel, &scheduler.process_table);
         assert!(!in_flight.load(std::sync::atomic::Ordering::SeqCst));
     }
 
@@ -2957,9 +3207,13 @@ mod tests {
         let dead_pid = scheduler.next_pid();
         let (held, removed) = (1_u64, 2_u64);
         let owner = scheduler.process_table.get(&owner_pid).unwrap().clone();
-        owner.lock_for_runtime().add_outgoing_monitor(held, dead_pid);
+        owner
+            .lock_for_runtime()
+            .add_outgoing_monitor(held, dead_pid);
         let monitors_incoming: HashMap<MonitorRef, ProcessId> =
-            [(held, owner_pid), (removed, owner_pid)].into_iter().collect();
+            [(held, owner_pid), (removed, owner_pid)]
+                .into_iter()
+                .collect();
         #[cfg(mio_supported)]
         let (reactor, join) = crate::reactor::spawn_reactor();
         propagate_exit_signals(
@@ -2980,8 +3234,15 @@ mod tests {
             &reactor,
         );
         #[cfg(mio_supported)]
-        { reactor.shutdown(); join.join().unwrap(); }
-        assert_eq!(owner.inbox.len(), 1, "only the held monitor delivers a 'DOWN'");
+        {
+            reactor.shutdown();
+            join.join().unwrap();
+        }
+        assert_eq!(
+            owner.inbox.len(),
+            1,
+            "only the held monitor delivers a 'DOWN'"
+        );
         assert!(owner.lock_for_runtime().otp.monitors_outgoing.is_empty());
     }
 
@@ -2995,20 +3256,27 @@ mod tests {
     fn exit_frees_registered_names_before_any_signal() {
         let scheduler = Scheduler::new(1);
         let atoms = crate::atom_table::global_atom_table();
-        let (dead_name, linked_name) =
-            (atoms.intern("freed_dead_name"), atoms.intern("freed_linked_name"));
+        let (dead_name, linked_name) = (
+            atoms.intern("freed_dead_name"),
+            atoms.intern("freed_linked_name"),
+        );
         let owner_pid = scheduler.spawn_process(Process::new(scheduler.next_pid()));
         let linked_pid = scheduler.spawn_process(Process::new(scheduler.next_pid()));
         let dead_pid = scheduler.next_pid();
         let monitor = 1_u64;
         let owner = scheduler.process_table.get(&owner_pid).unwrap().clone();
-        owner.lock_for_runtime().add_outgoing_monitor(monitor, linked_pid);
+        owner
+            .lock_for_runtime()
+            .add_outgoing_monitor(monitor, linked_pid);
         {
             let linked = scheduler.process_table.get(&linked_pid).unwrap().clone();
             linked.lock_for_runtime().add_link(dead_pid);
             assert!(linked.add_incoming_monitor(monitor, owner_pid));
         }
-        scheduler.registered_names.write().extend([(dead_name, dead_pid), (linked_name, linked_pid)]);
+        scheduler
+            .registered_names
+            .write()
+            .extend([(dead_name, dead_pid), (linked_name, linked_pid)]);
         #[cfg(mio_supported)]
         let (reactor, join) = crate::reactor::spawn_reactor();
 
@@ -3049,10 +3317,20 @@ mod tests {
             freed && undelivered
         });
         #[cfg(mio_supported)]
-        { reactor.shutdown(); join.join().unwrap(); }
+        {
+            reactor.shutdown();
+            join.join().unwrap();
+        }
 
-        assert!(freed_before_down, "both names are free before the owner gets the 'DOWN'");
-        assert_eq!(owner.inbox.len(), 1, "the owner then gets the linked process's 'DOWN'");
+        assert!(
+            freed_before_down,
+            "both names are free before the owner gets the 'DOWN'"
+        );
+        assert_eq!(
+            owner.inbox.len(),
+            1,
+            "the owner then gets the linked process's 'DOWN'"
+        );
     }
 
     // A supervisor may recreate a named table as soon as EXIT/DOWN arrives.
@@ -3068,12 +3346,20 @@ mod tests {
             let dead_pid = ProcessId::new(9_400_000 + u64::from(cascade) * 10);
             let linked_pid = ProcessId::new(dead_pid.get() + 1);
             scheduler.spawn_process(Process::new(dead_pid));
-            scheduler.process_table.get(&dead_pid).unwrap().lock_for_runtime().transition(ProcessState::Exited);
-            let observer_pid = scheduler.spawn_process(Process::new(ProcessId::new(dead_pid.get() + 2)));
+            scheduler
+                .process_table
+                .get(&dead_pid)
+                .unwrap()
+                .lock_for_runtime()
+                .transition(ProcessState::Exited);
+            let observer_pid =
+                scheduler.spawn_process(Process::new(ProcessId::new(dead_pid.get() + 2)));
             let observer = scheduler.process_table.get(&observer_pid).unwrap().clone();
             let monitored_pid = if cascade { linked_pid } else { dead_pid };
             let monitor = 1_u64;
-            observer.lock_for_runtime().add_outgoing_monitor(monitor, monitored_pid);
+            observer
+                .lock_for_runtime()
+                .add_outgoing_monitor(monitor, monitored_pid);
             let (links, monitors) = if cascade {
                 scheduler.spawn_process(Process::new(linked_pid));
                 let linked = scheduler.process_table.get(&linked_pid).unwrap().clone();
@@ -3081,12 +3367,18 @@ mod tests {
                 assert!(linked.add_incoming_monitor(monitor, observer_pid));
                 ([linked_pid].into_iter().collect(), HashMap::new())
             } else {
-                (HashSet::new(), [(monitor, observer_pid)].into_iter().collect())
+                (
+                    HashSet::new(),
+                    [(monitor, observer_pid)].into_iter().collect(),
+                )
             };
             let atoms = crate::atom_table::global_atom_table();
             let named = [("named_table".to_string(), ErlTerm::nil())];
             let mut owned_tables = Vec::new();
-            for pid in [dead_pid, monitored_pid].into_iter().collect::<HashSet<_>>() {
+            for pid in [dead_pid, monitored_pid]
+                .into_iter()
+                .collect::<HashSet<_>>()
+            {
                 let name = atoms.intern(&format!("exit_order_ets_{}", pid.get()));
                 owned_tables.push(crate::ets::ets_new_handle(name, &named, pid).unwrap());
                 owned_tables.push(crate::ets::ets_new_handle(name, &[], pid).unwrap());
@@ -3126,7 +3418,9 @@ mod tests {
                     }) {
                         break true;
                     }
-                    if Instant::now() >= deadline { break false; }
+                    if Instant::now() >= deadline {
+                        break false;
+                    }
                     thread::yield_now();
                 };
                 let undelivered = observer.inbox.is_empty();
@@ -3135,21 +3429,32 @@ mod tests {
                 removed && undelivered
             });
             #[cfg(mio_supported)]
-            { reactor.shutdown(); join.join().unwrap(); }
+            {
+                reactor.shutdown();
+                join.join().unwrap();
+            }
 
             assert_eq!(observer.inbox.len(), 1, "the observer then gets DOWN");
-            assert_eq!(crate::ets::ets_info(survivor, Some("owner"), &mut heap), ErlTerm::pid(observer_pid));
+            assert_eq!(
+                crate::ets::ets_info(survivor, Some("owner"), &mut heap),
+                ErlTerm::pid(observer_pid)
+            );
             assert!(crate::ets::ets_delete_table(survivor));
             // Recreate each name for the observer, not the exited owner.
             for table in owned_tables.into_iter().filter(|table| table.is_atom()) {
                 let name = table.as_atom_id().unwrap();
-                assert_eq!(crate::ets::ets_new_handle(name, &named, observer_pid), Some(table));
+                assert_eq!(
+                    crate::ets::ets_new_handle(name, &named, observer_pid),
+                    Some(table)
+                );
                 assert!(crate::ets::ets_delete_table(table));
             }
             outcomes.push((cascade, removed_before_down));
         }
-        assert!(outcomes.iter().all(|(_, removed)| *removed),
-            "direct and cascading exits delete ETS before DOWN: {outcomes:?}");
+        assert!(
+            outcomes.iter().all(|(_, removed)| *removed),
+            "direct and cascading exits delete ETS before DOWN: {outcomes:?}"
+        );
     }
 
     #[test]
@@ -3166,53 +3471,96 @@ mod tests {
             {
                 let mut proc = heir.lock_for_runtime();
                 proc.add_outgoing_monitor(1, dead_pid);
-                proc.transition(if heir_exited { ProcessState::Exited } else {
-                    ProcessState::Waiting(crate::process::WaitReason::Receive { timeout_deadline_ms: None })
+                proc.transition(if heir_exited {
+                    ProcessState::Exited
+                } else {
+                    ProcessState::Waiting(crate::process::WaitReason::Receive {
+                        timeout_deadline_ms: None,
+                    })
                 });
             }
             scheduler.runnable_count.store(0, Ordering::SeqCst);
-            let name = crate::atom_table::global_atom_table().intern(&format!("unit_exit_heir_{}", dead_pid.get()));
+            let name = crate::atom_table::global_atom_table()
+                .intern(&format!("unit_exit_heir_{}", dead_pid.get()));
             // SAFETY: the small-integer gift has no heap storage.
-            let config = unsafe { crate::ets::EtsHeir::new(heir_pid, Some(ErlTerm::small_int(42))) };
-            let table = crate::ets::ets_new_handle_with_heir(name,
-                &[("named_table".into(), ErlTerm::nil())], dead_pid, Some(config)).unwrap();
+            let config =
+                unsafe { crate::ets::EtsHeir::new(heir_pid, Some(ErlTerm::small_int(42))) };
+            let table = crate::ets::ets_new_handle_with_heir(
+                name,
+                &[("named_table".into(), ErlTerm::nil())],
+                dead_pid,
+                Some(config),
+            )
+            .unwrap();
             #[cfg(mio_supported)]
             let (reactor, join) = crate::reactor::spawn_reactor();
             cleanup_dead_process(
-                dead_pid, ErlTerm::atom(crate::atom_table::ATOM_NORMAL), HashSet::new(),
-                [(1, heir_pid)].into_iter().collect(), &scheduler.process_table,
-                &scheduler.injector, &scheduler.runnable_count, &scheduler.alive_count,
-                &scheduler.any_crash, &scheduler.initial_pid, &scheduler.registered_names,
-                &scheduler.timer_wheel, &scheduler.io_pool,
+                dead_pid,
+                ErlTerm::atom(crate::atom_table::ATOM_NORMAL),
+                HashSet::new(),
+                [(1, heir_pid)].into_iter().collect(),
+                &scheduler.process_table,
+                &scheduler.injector,
+                &scheduler.runnable_count,
+                &scheduler.alive_count,
+                &scheduler.any_crash,
+                &scheduler.initial_pid,
+                &scheduler.registered_names,
+                &scheduler.timer_wheel,
+                &scheduler.io_pool,
                 #[cfg(mio_supported)]
                 &reactor,
             );
             #[cfg(mio_supported)]
-            { reactor.shutdown(); join.join().unwrap(); }
+            {
+                reactor.shutdown();
+                join.join().unwrap();
+            }
             let mut heap = crate::heap::ProcessHeap::new();
             if heir_exited {
-                assert_eq!(crate::ets::ets_info(table, Some("owner"), &mut heap), ErlTerm::atom(crate::atom_table::ATOM_UNDEFINED));
+                assert_eq!(
+                    crate::ets::ets_info(table, Some("owner"), &mut heap),
+                    ErlTerm::atom(crate::atom_table::ATOM_UNDEFINED)
+                );
                 assert!(heir.inbox.is_empty());
                 assert_eq!(scheduler.runnable_count.load(Ordering::SeqCst), 0);
             } else {
-                assert_eq!(crate::ets::ets_info(table, Some("owner"), &mut heap), ErlTerm::pid(heir_pid));
-                assert_eq!(scheduler.runnable_count.load(Ordering::SeqCst), 1, "wake only once for transfer and DOWN");
+                assert_eq!(
+                    crate::ets::ets_info(table, Some("owner"), &mut heap),
+                    ErlTerm::pid(heir_pid)
+                );
+                assert_eq!(
+                    scheduler.runnable_count.load(Ordering::SeqCst),
+                    1,
+                    "wake only once for transfer and DOWN"
+                );
                 assert_eq!(heir.published_status(), crate::process::ASTATUS_READY);
                 let first = heir.inbox.pop().unwrap().copy_to_heap(&mut heap);
                 let expected = heap.alloc_tuple(&[
                     ErlTerm::atom(crate::atom_table::global_atom_table().intern("ETS-TRANSFER")),
-                    table, ErlTerm::pid(dead_pid), ErlTerm::small_int(42),
+                    table,
+                    ErlTerm::pid(dead_pid),
+                    ErlTerm::small_int(42),
                 ]);
                 // SAFETY: heap owns both graphs throughout comparison.
-                assert_eq!(unsafe { crate::ffi::compare::compare_terms(first, expected) }, 0);
+                assert_eq!(
+                    unsafe { crate::ffi::compare::compare_terms(first, expected) },
+                    0
+                );
                 let down = heir.inbox.pop().unwrap().copy_to_heap(&mut heap);
                 let ptr = down.as_boxed_ptr().unwrap();
                 // SAFETY: down is the scheduler's owned DOWN tuple in heap.
-                assert_eq!(unsafe { ErlTerm(*ptr.add(1)) }, ErlTerm::atom(crate::atom_table::ATOM_DOWN));
+                assert_eq!(
+                    unsafe { ErlTerm(*ptr.add(1)) },
+                    ErlTerm::atom(crate::atom_table::ATOM_DOWN)
+                );
                 assert!(heir.inbox.is_empty());
                 // Its configured heir is itself: the inherited table is freed.
                 crate::ets::cleanup_tables_owned_by(heir_pid, |_, _, _| panic!("self heir"));
-                assert_eq!(crate::ets::ets_info(table, Some("owner"), &mut heap), ErlTerm::atom(crate::atom_table::ATOM_UNDEFINED));
+                assert_eq!(
+                    crate::ets::ets_info(table, Some("owner"), &mut heap),
+                    ErlTerm::atom(crate::atom_table::ATOM_UNDEFINED)
+                );
             }
         }
     }
@@ -3224,13 +3572,19 @@ mod tests {
     #[test]
     fn exited_process_is_not_alive_or_queryable_after_down() {
         use crate::atom_table::{global_atom_table, ATOM_BADARG, ATOM_UNDEFINED};
-        use crate::ffi::process::{nera_rt_process_info, nera_rt_process_info_1, nera_rt_try_process_info};
+        use crate::ffi::process::{
+            nera_rt_process_info, nera_rt_process_info_1, nera_rt_try_process_info,
+        };
 
         let scheduler = Scheduler::new(1);
         let supervisor_pid = scheduler.spawn_process(Process::new(scheduler.next_pid()));
         let child_pid = scheduler.spawn_process(Process::new(scheduler.next_pid()));
         let monitor = 1_u64;
-        let supervisor = scheduler.process_table.get(&supervisor_pid).unwrap().clone();
+        let supervisor = scheduler
+            .process_table
+            .get(&supervisor_pid)
+            .unwrap()
+            .clone();
         let child = scheduler.process_table.get(&child_pid).unwrap().clone();
         supervisor
             .lock_for_runtime()
@@ -3260,7 +3614,9 @@ mod tests {
         // every exit path does, then sends its signals.
         let monitors_in = {
             let mut child = child.lock_for_runtime();
-            child.publish_exit(&scheduler.timer_wheel, &scheduler.process_table).1
+            child
+                .publish_exit(&scheduler.timer_wheel, &scheduler.process_table)
+                .1
         };
         propagate_exit_signals(
             child_pid,
@@ -3297,7 +3653,10 @@ mod tests {
             !child.add_incoming_monitor(monitor + 1, supervisor_pid),
             "a lookup that still sees the entry cannot install a monitor after the exit drain"
         );
-        assert!(!is_alive(child_pid), "a child whose 'DOWN' is out is not alive");
+        assert!(
+            !is_alive(child_pid),
+            "a child whose 'DOWN' is out is not alive"
+        );
         assert!(is_alive(supervisor_pid), "the supervisor is still alive");
 
         let trace_query = ErlTerm::atom(global_atom_table().intern("current_stacktrace")).0;
@@ -3323,7 +3682,10 @@ mod tests {
         // remain live through these calls; the terms are not moved by GC.
         unsafe {
             assert_eq!(nera_rt_process_info_1(&mut observer, pid), undefined);
-            assert_eq!(nera_rt_try_process_info(&mut observer, pid, trace_query), undefined);
+            assert_eq!(
+                nera_rt_try_process_info(&mut observer, pid, trace_query),
+                undefined
+            );
             for item in [status, items, ErlTerm::nil()] {
                 assert_eq!(nera_rt_process_info(&mut observer, pid, item.0), undefined);
             }
@@ -3454,7 +3816,9 @@ mod tests {
         let inbox = SegQueue::new();
         let local = Worker::new_fifo();
         for pid in 1..=1024 {
-            inbox.push(Arc::new(ProcessEntry::new(Process::new(crate::process::ProcessId::new(pid)))));
+            inbox.push(Arc::new(ProcessEntry::new(Process::new(
+                crate::process::ProcessId::new(pid),
+            ))));
         }
         drain_worker_inbox(&inbox, &local);
         assert!(!local.is_empty());
@@ -3539,10 +3903,18 @@ mod tests {
         }
         // Complete the handoff and verify that exactly one runnable slot and
         // one queue entry are published, including a duplicate wake attempt.
-        wake_process_for_timer(pid, &scheduler.process_table, &scheduler.injector,
-            &scheduler.runnable_count);
-        wake_process_for_timer(pid, &scheduler.process_table, &scheduler.injector,
-            &scheduler.runnable_count);
+        wake_process_for_timer(
+            pid,
+            &scheduler.process_table,
+            &scheduler.injector,
+            &scheduler.runnable_count,
+        );
+        wake_process_for_timer(
+            pid,
+            &scheduler.process_table,
+            &scheduler.injector,
+            &scheduler.runnable_count,
+        );
         assert_eq!(entry.published_status(), ASTATUS_READY);
         assert_eq!(scheduler.runnable_count.load(Ordering::Acquire), 1);
         assert!(matches!(scheduler.injector.steal(), Steal::Success(_)));
@@ -3550,8 +3922,11 @@ mod tests {
         assert!(!processes_are_blocked(&scheduler.process_table));
         // An untimed receive with no message really is blocked; the fix must
         // not turn ordinary deadlock detection into an infinite wait.
-        entry.lock_for_runtime().transition(ProcessState::Waiting(
-            WaitReason::Receive { timeout_deadline_ms: None }));
+        entry
+            .lock_for_runtime()
+            .transition(ProcessState::Waiting(WaitReason::Receive {
+                timeout_deadline_ms: None,
+            }));
         scheduler.runnable_count.fetch_sub(1, Ordering::AcqRel);
         assert!(processes_are_blocked(&scheduler.process_table));
         terminated
@@ -3559,14 +3934,18 @@ mod tests {
 
     #[test]
     fn receive_timer_registration_handoff_cannot_terminate() {
-        assert!(!receive_timer_handoff_snapshot(false),
-            "timed receive must stay live before timer registration");
+        assert!(
+            !receive_timer_handoff_snapshot(false),
+            "timed receive must stay live before timer registration"
+        );
     }
 
     #[test]
     fn receive_timer_expiration_handoff_cannot_terminate() {
-        assert!(!receive_timer_handoff_snapshot(true),
-            "expired receive must stay live until its wake is published");
+        assert!(
+            !receive_timer_handoff_snapshot(true),
+            "expired receive must stay live until its wake is published"
+        );
     }
 
     // The three tests below replay, step by step, how a timed receive lost its
@@ -3585,14 +3964,20 @@ mod tests {
     }
 
     fn timed_wait(deadline_ms: u64) -> ProcessState {
-        ProcessState::Waiting(WaitReason::Receive { timeout_deadline_ms: Some(deadline_ms) })
+        ProcessState::Waiting(WaitReason::Receive {
+            timeout_deadline_ms: Some(deadline_ms),
+        })
     }
 
     fn wake_expired(scheduler: &Scheduler, now_ms: u64) -> usize {
         let expired = scheduler.timer_wheel.pop_expired(now_ms);
         for timer in &expired {
-            wake_process_for_timer(timer.owner_pid, &scheduler.process_table,
-                &scheduler.injector, &scheduler.runnable_count);
+            wake_process_for_timer(
+                timer.owner_pid,
+                &scheduler.process_table,
+                &scheduler.injector,
+                &scheduler.runnable_count,
+            );
         }
         expired.len()
     }
@@ -3616,10 +4001,14 @@ mod tests {
             static FINAL_SLICE_SEND: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
         }
         unsafe extern "C" fn returning_entry(
-            _ctx: *mut crate::process::ProcessContext, _args: *const u64, _nargs: u32,
+            _ctx: *mut crate::process::ProcessContext,
+            _args: *const u64,
+            _nargs: u32,
         ) {
             FINAL_SLICE_SEND.with(|send| {
-                if let Some(send) = send.borrow_mut().take() { send(); }
+                if let Some(send) = send.borrow_mut().take() {
+                    send();
+                }
             });
         }
 
@@ -3638,9 +4027,15 @@ mod tests {
         let Steal::Success(linked) = scheduler.injector.steal() else {
             panic!("linked process must be queued");
         };
-        assert!(!publish_wait(linked.lock_for_runtime(), &linked,
-            ProcessState::Waiting(WaitReason::Receive { timeout_deadline_ms: None }),
-            &scheduler.timer_wheel, &scheduler.runnable_count));
+        assert!(!publish_wait(
+            linked.lock_for_runtime(),
+            &linked,
+            ProcessState::Waiting(WaitReason::Receive {
+                timeout_deadline_ms: None
+            }),
+            &scheduler.timer_wheel,
+            &scheduler.runnable_count
+        ));
         scheduler.injector.push(initial.clone());
 
         let observed = Arc::new(AtomicU32::new(0));
@@ -3651,18 +4046,24 @@ mod tests {
                 observation.store(target.published_status(), Ordering::Release);
                 let fragment = match delivery {
                     FinalSliceDelivery::Message => Some(MessageFragment::Immediate(
-                        ImmediateTerm::new(ErlTerm::atom(crate::atom_table::ATOM_OK)))),
-                    FinalSliceDelivery::Exit | FinalSliceDelivery::ExitBeforeSenderWake => Some(
-                        MessageFragment::ExitSignal {
+                        ImmediateTerm::new(ErlTerm::atom(crate::atom_table::ATOM_OK)),
+                    )),
+                    FinalSliceDelivery::Exit | FinalSliceDelivery::ExitBeforeSenderWake => {
+                        Some(MessageFragment::ExitSignal {
                             message: Box::new(MessageFragment::SimpleTuple(vec![
                                 FragmentElem::Immediate(ImmediateTerm::new(ErlTerm::atom(
-                                    crate::atom_table::ATOM_EXIT_SIGNAL))),
-                                FragmentElem::Immediate(ImmediateTerm::new(ErlTerm::pid(linked_pid))),
+                                    crate::atom_table::ATOM_EXIT_SIGNAL,
+                                ))),
+                                FragmentElem::Immediate(ImmediateTerm::new(ErlTerm::pid(
+                                    linked_pid,
+                                ))),
                                 FragmentElem::Immediate(ImmediateTerm::new(ErlTerm::atom(
-                                    crate::atom_table::ATOM_BADARG))),
+                                    crate::atom_table::ATOM_BADARG,
+                                ))),
                             ])),
                             normal_self_exit: false,
-                        }),
+                        })
+                    }
                     FinalSliceDelivery::Empty => None,
                 };
                 if let Some(fragment) = fragment {
@@ -3670,7 +4071,10 @@ mod tests {
                     // Record an unexpected successful sender wake without
                     // panicking across the native entry boundary.
                     if !matches!(delivery, FinalSliceDelivery::ExitBeforeSenderWake)
-                        && target.try_wake() { observation.store(u32::MAX, Ordering::Release); }
+                        && target.try_wake()
+                    {
+                        observation.store(u32::MAX, Ordering::Release);
+                    }
                 }
             }));
         });
@@ -3681,13 +4085,24 @@ mod tests {
         let forced_stop = std::cell::Cell::new(false);
         #[cfg(mio_supported)]
         let (reactor, join) = crate::reactor::spawn_reactor();
-        worker_loop(0, worker, scheduler.injector.clone(), stealers,
-            scheduler.process_table.clone(), scheduler.shutdown.clone(),
-            scheduler.runnable_count.clone(), scheduler.alive_count.clone(),
-            scheduler.any_crash.clone(), scheduler.initial_pid.clone(), 1,
-            scheduler.registered_names.clone(), scheduler.timer_wheel.clone(),
-            scheduler.io_pool.clone(), scheduler.worker_stats[0].clone(),
-            scheduler.worker_inboxes[0].clone(), Arc::new(vec![]),
+        worker_loop(
+            0,
+            worker,
+            scheduler.injector.clone(),
+            stealers,
+            scheduler.process_table.clone(),
+            scheduler.shutdown.clone(),
+            scheduler.runnable_count.clone(),
+            scheduler.alive_count.clone(),
+            scheduler.any_crash.clone(),
+            scheduler.initial_pid.clone(),
+            1,
+            scheduler.registered_names.clone(),
+            scheduler.timer_wheel.clone(),
+            scheduler.io_pool.clone(),
+            scheduler.worker_stats[0].clone(),
+            scheduler.worker_inboxes[0].clone(),
+            Arc::new(vec![]),
             Arc::new(ParkedWorkers::new(1)),
             |_| {
                 parks.set(parks.get() + 1);
@@ -3697,21 +4112,37 @@ mod tests {
                 }
             },
             #[cfg(mio_supported)]
-            reactor.clone());
+            reactor.clone(),
+        );
         #[cfg(mio_supported)]
-        { reactor.shutdown(); join.join().unwrap(); }
+        {
+            reactor.shutdown();
+            join.join().unwrap();
+        }
         FINAL_SLICE_SEND.with(|send| assert!(send.borrow().is_none()));
-        eprintln!("initial return: delivery={delivery:?} state_at_send={} inbox_empty={} \
-            runnable={} forced_stop={}", observed.load(Ordering::Acquire),
-            initial.inbox.is_empty(), scheduler.runnable_count.load(Ordering::Acquire),
-            forced_stop.get());
+        eprintln!(
+            "initial return: delivery={delivery:?} state_at_send={} inbox_empty={} \
+            runnable={} forced_stop={}",
+            observed.load(Ordering::Acquire),
+            initial.inbox.is_empty(),
+            scheduler.runnable_count.load(Ordering::Acquire),
+            forced_stop.get()
+        );
         assert_eq!(observed.load(Ordering::Acquire), ASTATUS_RUNNING);
-        assert!(!forced_stop.get(), "the final-slice delivery must not strand the worker");
+        assert!(
+            !forced_stop.get(),
+            "the final-slice delivery must not strand the worker"
+        );
         assert!(initial.inbox.is_empty());
         assert_eq!(scheduler.runnable_count.load(Ordering::Acquire), 0);
         assert!(scheduler.shutdown.load(Ordering::Acquire));
-        assert_eq!(scheduler.any_crash.load(Ordering::Acquire),
-            matches!(delivery, FinalSliceDelivery::Exit | FinalSliceDelivery::ExitBeforeSenderWake));
+        assert_eq!(
+            scheduler.any_crash.load(Ordering::Acquire),
+            matches!(
+                delivery,
+                FinalSliceDelivery::Exit | FinalSliceDelivery::ExitBeforeSenderWake
+            )
+        );
         if matches!(delivery, FinalSliceDelivery::Empty) {
             assert_eq!(initial.published_status(), ASTATUS_WAITING);
             assert_eq!(initial.lock_for_runtime().otp.links.len(), 1);
@@ -3748,8 +4179,14 @@ mod tests {
     fn stale_receive_timer_cannot_replace_a_later_one() {
         let scheduler = Scheduler::new(1);
         let (pid, entry) = running_process(&scheduler);
-        let requeued = publish_wait_with(entry.lock_for_runtime(), &entry, timed_wait(10),
-            &scheduler.timer_wheel, &scheduler.runnable_count, false, |window| {
+        let requeued = publish_wait_with(
+            entry.lock_for_runtime(),
+            &entry,
+            timed_wait(10),
+            &scheduler.timer_wheel,
+            &scheduler.runnable_count,
+            false,
+            |window| {
                 if window != WaitWindow::AfterPublish {
                     return;
                 }
@@ -3760,13 +4197,22 @@ mod tests {
                 let mut proc = entry.lock_for_runtime();
                 scheduler.timer_wheel.cancel_for_pid(pid);
                 proc.transition(ProcessState::Running);
-                assert!(!publish_wait(proc, &entry, timed_wait(20),
-                    &scheduler.timer_wheel, &scheduler.runnable_count));
-            });
+                assert!(!publish_wait(
+                    proc,
+                    &entry,
+                    timed_wait(20),
+                    &scheduler.timer_wheel,
+                    &scheduler.runnable_count
+                ));
+            },
+        );
         assert!(!requeued, "the later receive has its own timer");
         assert_eq!(entry.published_status(), ASTATUS_WAITING);
-        assert_eq!(wake_expired(&scheduler, 10), 0,
-            "the first receive's timer must not stand in for the later one");
+        assert_eq!(
+            wake_expired(&scheduler, 10),
+            0,
+            "the first receive's timer must not stand in for the later one"
+        );
         assert_eq!(wake_expired(&scheduler, 20), 1);
         assert_eq!(entry.published_status(), ASTATUS_READY);
         assert_eq!(scheduler.runnable_count.load(Ordering::Acquire), 1);
@@ -3776,8 +4222,14 @@ mod tests {
     fn receive_timer_taken_before_waiting_is_published_still_wakes() {
         let scheduler = Scheduler::new(1);
         let (pid, entry) = running_process(&scheduler);
-        let requeued = publish_wait_with(entry.lock_for_runtime(), &entry, timed_wait(1),
-            &scheduler.timer_wheel, &scheduler.runnable_count, false, |window| {
+        let requeued = publish_wait_with(
+            entry.lock_for_runtime(),
+            &entry,
+            timed_wait(1),
+            &scheduler.timer_wheel,
+            &scheduler.runnable_count,
+            false,
+            |window| {
                 if window != WaitWindow::BeforePublish {
                     return;
                 }
@@ -3786,19 +4238,28 @@ mod tests {
                 assert_eq!(wake_expired(&scheduler, 1), 1);
                 assert_ne!(entry.published_status(), ASTATUS_READY);
                 assert!(scheduler.process_table.contains_key(&pid));
-            });
+            },
+        );
         assert!(requeued, "the expired receive must be queued again");
         assert_eq!(entry.published_status(), ASTATUS_READY);
         assert_eq!(scheduler.runnable_count.load(Ordering::Acquire), 1);
-        assert!(scheduler.injector.is_empty(), "the failed timer wake queued nothing");
+        assert!(
+            scheduler.injector.is_empty(),
+            "the failed timer wake queued nothing"
+        );
     }
 
     #[test]
     fn timer_expiring_during_a_wake_without_mail_still_wakes() {
         let scheduler = Scheduler::new(1);
         let (_, entry) = running_process(&scheduler);
-        assert!(!publish_wait(entry.lock_for_runtime(), &entry, timed_wait(1),
-            &scheduler.timer_wheel, &scheduler.runnable_count));
+        assert!(!publish_wait(
+            entry.lock_for_runtime(),
+            &entry,
+            timed_wait(1),
+            &scheduler.timer_wheel,
+            &scheduler.runnable_count
+        ));
         // A wake that brings no message, such as an ignored exit signal.
         assert!(entry.try_wake());
         scheduler.runnable_count.fetch_add(1, Ordering::AcqRel);
@@ -3811,12 +4272,21 @@ mod tests {
         let proc = entry.lock_for_runtime();
         let waiting = proc.scheduling_state();
         assert_eq!(waiting, timed_wait(1));
-        let requeued = rewait(proc, &entry, waiting,
-            &scheduler.timer_wheel, &scheduler.runnable_count);
+        let requeued = rewait(
+            proc,
+            &entry,
+            waiting,
+            &scheduler.timer_wheel,
+            &scheduler.runnable_count,
+        );
         if !requeued {
             wake_expired(&scheduler, 1);
         }
-        assert_eq!(entry.published_status(), ASTATUS_READY, "the receive must time out");
+        assert_eq!(
+            entry.published_status(),
+            ASTATUS_READY,
+            "the receive must time out"
+        );
         assert_eq!(scheduler.runnable_count.load(Ordering::Acquire), 1);
     }
 
@@ -3828,19 +4298,33 @@ mod tests {
     fn waking_without_work_keeps_a_single_timer() {
         let scheduler = Scheduler::new(1);
         let (_, entry) = running_process(&scheduler);
-        assert!(!publish_wait(entry.lock_for_runtime(), &entry, timed_wait(1_000),
-            &scheduler.timer_wheel, &scheduler.runnable_count));
+        assert!(!publish_wait(
+            entry.lock_for_runtime(),
+            &entry,
+            timed_wait(1_000),
+            &scheduler.timer_wheel,
+            &scheduler.runnable_count
+        ));
         for _ in 0..100 {
             assert!(entry.try_wake());
             scheduler.runnable_count.fetch_add(1, Ordering::AcqRel);
             let proc = entry.lock_for_runtime();
             let waiting = proc.scheduling_state();
-            assert!(!rewait(proc, &entry, waiting,
-                &scheduler.timer_wheel, &scheduler.runnable_count));
+            assert!(!rewait(
+                proc,
+                &entry,
+                waiting,
+                &scheduler.timer_wheel,
+                &scheduler.runnable_count
+            ));
         }
         assert_eq!(scheduler.timer_wheel.queued_entries(), 1);
         assert_eq!(scheduler.runnable_count.load(Ordering::Acquire), 0);
-        assert_eq!(wake_expired(&scheduler, 1_000), 1, "the wait keeps its timeout");
+        assert_eq!(
+            wake_expired(&scheduler, 1_000),
+            1,
+            "the wait keeps its timeout"
+        );
         assert_eq!(entry.published_status(), ASTATUS_READY);
     }
 
@@ -3852,17 +4336,26 @@ mod tests {
     fn exit_cleanup_in_progress_is_not_deadlock() {
         let scheduler = Scheduler::new(1);
         let (_, linked) = running_process(&scheduler);
-        let untimed = ProcessState::Waiting(WaitReason::Receive { timeout_deadline_ms: None });
-        assert!(!publish_wait(linked.lock_for_runtime(), &linked, untimed,
-            &scheduler.timer_wheel, &scheduler.runnable_count));
+        let untimed = ProcessState::Waiting(WaitReason::Receive {
+            timeout_deadline_ms: None,
+        });
+        assert!(!publish_wait(
+            linked.lock_for_runtime(),
+            &linked,
+            untimed,
+            &scheduler.timer_wheel,
+            &scheduler.runnable_count
+        ));
         // The worker's exit path: Exited is published and the slot released
         // before cleanup delivers signals and removes the process.
         let (dying_pid, dying) = running_process(&scheduler);
         dying.lock_for_runtime().transition(ProcessState::Exited);
         scheduler.runnable_count.fetch_sub(1, Ordering::AcqRel);
         assert_eq!(scheduler.runnable_count.load(Ordering::Acquire), 0);
-        assert!(!processes_are_blocked(&scheduler.process_table),
-            "the exit signal can still wake the linked process");
+        assert!(
+            !processes_are_blocked(&scheduler.process_table),
+            "the exit signal can still wake the linked process"
+        );
         // Cleanup finished and woke nobody: now every process is blocked.
         scheduler.process_table.remove(&dying_pid);
         assert!(processes_are_blocked(&scheduler.process_table));
@@ -3874,7 +4367,9 @@ mod tests {
     // must not release that slot a second time or prevent blocked-only shutdown.
     #[test]
     fn linked_exit_releases_runnable_slot_once() {
-        let receive = ProcessState::Waiting(WaitReason::Receive { timeout_deadline_ms: None });
+        let receive = ProcessState::Waiting(WaitReason::Receive {
+            timeout_deadline_ms: None,
+        });
         let io = ProcessState::Waiting(WaitReason::IoWait);
         for (state, wake, pending_exit) in [
             (ProcessState::Ready, false, false),
@@ -3888,14 +4383,24 @@ mod tests {
         ] {
             let scheduler = Scheduler::new(1);
             let (_, blocked) = running_process(&scheduler);
-            assert!(!publish_wait(blocked.lock_for_runtime(), &blocked, receive,
-                &scheduler.timer_wheel, &scheduler.runnable_count));
+            assert!(!publish_wait(
+                blocked.lock_for_runtime(),
+                &blocked,
+                receive,
+                &scheduler.timer_wheel,
+                &scheduler.runnable_count
+            ));
             let (linked_pid, linked) = running_process(&scheduler);
             let dead_pid = scheduler.next_pid();
             linked.lock_for_runtime().add_link(dead_pid);
             if matches!(state, ProcessState::Waiting(_)) {
-                assert!(!publish_wait(linked.lock_for_runtime(), &linked, state,
-                    &scheduler.timer_wheel, &scheduler.runnable_count));
+                assert!(!publish_wait(
+                    linked.lock_for_runtime(),
+                    &linked,
+                    state,
+                    &scheduler.timer_wheel,
+                    &scheduler.runnable_count
+                ));
                 if wake {
                     if pending_exit {
                         use crate::message::{FragmentElem, ImmediateTerm, MessageFragment};
@@ -3904,15 +4409,21 @@ mod tests {
                         linked.inbox.push(MessageFragment::ExitSignal {
                             message: Box::new(MessageFragment::SimpleTuple(vec![
                                 FragmentElem::Immediate(ImmediateTerm::new(ErlTerm::atom(
-                                    crate::atom_table::ATOM_EXIT_SIGNAL))),
+                                    crate::atom_table::ATOM_EXIT_SIGNAL,
+                                ))),
                                 FragmentElem::Immediate(ImmediateTerm::new(ErlTerm::pid(dead_pid))),
                                 FragmentElem::Immediate(ImmediateTerm::new(ErlTerm::atom(
-                                    crate::atom_table::ATOM_KILL))),
+                                    crate::atom_table::ATOM_KILL,
+                                ))),
                             ])),
                             normal_self_exit: false,
                         });
                     }
-                    assert!(if state == io { linked.try_wake_io() } else { linked.try_wake() });
+                    assert!(if state == io {
+                        linked.try_wake_io()
+                    } else {
+                        linked.try_wake()
+                    });
                     scheduler.runnable_count.fetch_add(1, Ordering::AcqRel);
                     scheduler.injector.push(linked.clone());
                     assert_eq!(linked.published_status(), ASTATUS_READY);
@@ -3926,27 +4437,47 @@ mod tests {
             // alive beyond the killed process, as when ownership has moved.
             // One notification exercises the single-fragment drain; a queued
             // kill plus two notifications exercises the batch drain.
-            let active_reads: Vec<_> = (0..if wake { if pending_exit { 2 } else { 1 } } else { 0 })
+            let active_reads: Vec<_> = (0..if wake {
+                if pending_exit {
+                    2
+                } else {
+                    1
+                }
+            } else {
+                0
+            })
                 .map(|_| {
                     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-                    let socket = crate::socket::connect("127.0.0.1",
-                        listener.local_addr().unwrap().port()).unwrap();
+                    let socket =
+                        crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port())
+                            .unwrap();
                     let (peer, _) = listener.accept().unwrap();
                     let in_flight = Arc::new(AtomicBool::new(true));
-                    linked.inbox.push(crate::message::MessageFragment::ActiveReadReady {
-                        stream_handle: socket, in_flight: in_flight.clone(),
-                    });
+                    linked
+                        .inbox
+                        .push(crate::message::MessageFragment::ActiveReadReady {
+                            stream_handle: socket,
+                            in_flight: in_flight.clone(),
+                        });
                     (socket, peer, in_flight)
-                }).collect();
+                })
+                .collect();
             #[cfg(mio_supported)]
             let (reactor, join) = crate::reactor::spawn_reactor();
             propagate_exit_signals(
-                dead_pid, ErlTerm::atom(crate::atom_table::ATOM_BADARG),
-                [linked_pid].into_iter().collect(), HashMap::new(),
-                &scheduler.process_table, &scheduler.injector,
-                &scheduler.runnable_count, &scheduler.alive_count,
-                &scheduler.any_crash, &scheduler.initial_pid,
-                &scheduler.registered_names, &scheduler.timer_wheel, &scheduler.io_pool,
+                dead_pid,
+                ErlTerm::atom(crate::atom_table::ATOM_BADARG),
+                [linked_pid].into_iter().collect(),
+                HashMap::new(),
+                &scheduler.process_table,
+                &scheduler.injector,
+                &scheduler.runnable_count,
+                &scheduler.alive_count,
+                &scheduler.any_crash,
+                &scheduler.initial_pid,
+                &scheduler.registered_names,
+                &scheduler.timer_wheel,
+                &scheduler.io_pool,
                 #[cfg(mio_supported)]
                 &reactor,
             );
@@ -3958,13 +4489,24 @@ mod tests {
             let stealers = Arc::new(vec![worker.stealer()]);
             let parks = std::cell::Cell::new(0);
             let forced_stop = std::cell::Cell::new(false);
-            worker_loop(0, worker, scheduler.injector.clone(), stealers,
-                scheduler.process_table.clone(), scheduler.shutdown.clone(),
-                scheduler.runnable_count.clone(), scheduler.alive_count.clone(),
-                scheduler.any_crash.clone(), scheduler.initial_pid.clone(), 1,
-                scheduler.registered_names.clone(), scheduler.timer_wheel.clone(),
-                scheduler.io_pool.clone(), scheduler.worker_stats[0].clone(),
-                scheduler.worker_inboxes[0].clone(), Arc::new(vec![]),
+            worker_loop(
+                0,
+                worker,
+                scheduler.injector.clone(),
+                stealers,
+                scheduler.process_table.clone(),
+                scheduler.shutdown.clone(),
+                scheduler.runnable_count.clone(),
+                scheduler.alive_count.clone(),
+                scheduler.any_crash.clone(),
+                scheduler.initial_pid.clone(),
+                1,
+                scheduler.registered_names.clone(),
+                scheduler.timer_wheel.clone(),
+                scheduler.io_pool.clone(),
+                scheduler.worker_stats[0].clone(),
+                scheduler.worker_inboxes[0].clone(),
+                Arc::new(vec![]),
                 Arc::new(ParkedWorkers::new(1)),
                 |_| {
                     parks.set(parks.get() + 1);
@@ -3974,22 +4516,39 @@ mod tests {
                     }
                 },
                 #[cfg(mio_supported)]
-                reactor.clone());
+                reactor.clone(),
+            );
             #[cfg(mio_supported)]
-            { reactor.shutdown(); join.join().unwrap(); }
+            {
+                reactor.shutdown();
+                join.join().unwrap();
+            }
             let after_worker = scheduler.runnable_count.load(Ordering::Acquire);
-            let active_reads_cleared = active_reads.iter()
+            let active_reads_cleared = active_reads
+                .iter()
                 .all(|(_, _, in_flight)| !in_flight.load(Ordering::Acquire));
             for (socket, _, _) in active_reads {
                 crate::socket::remove(socket);
             }
-            assert!(active_reads_cleared, "stale entries must release every readiness flag");
+            assert!(
+                active_reads_cleared,
+                "stale entries must release every readiness flag"
+            );
             eprintln!("linked exit: state={state:?} wake={wake} pending_exit={pending_exit} \
                 after_exit={after_exit} after_worker={after_worker} active_reads_cleared={active_reads_cleared} \
                 forced_stop={}", forced_stop.get());
-            assert_eq!(after_exit, 0, "cascade releases the slot for {state:?}, wake={wake}");
-            assert_eq!(after_worker, 0, "the stale queue entry must not release it twice");
-            assert!(!forced_stop.get(), "the blocked-only scheduler must stop on its own");
+            assert_eq!(
+                after_exit, 0,
+                "cascade releases the slot for {state:?}, wake={wake}"
+            );
+            assert_eq!(
+                after_worker, 0,
+                "the stale queue entry must not release it twice"
+            );
+            assert!(
+                !forced_stop.get(),
+                "the blocked-only scheduler must stop on its own"
+            );
             assert!(scheduler.shutdown.load(Ordering::Acquire));
             assert!(scheduler.injector.is_empty());
             assert_eq!(linked.published_status(), ASTATUS_EXITED);
@@ -4005,20 +4564,32 @@ mod tests {
     fn timer_delivery_leaves_the_receive_timer_to_the_worker() {
         let scheduler = Scheduler::new(1);
         let (pid, entry) = running_process(&scheduler);
-        assert!(!publish_wait(entry.lock_for_runtime(), &entry, timed_wait(10),
-            &scheduler.timer_wheel, &scheduler.runnable_count));
+        assert!(!publish_wait(
+            entry.lock_for_runtime(),
+            &entry,
+            timed_wait(10),
+            &scheduler.timer_wheel,
+            &scheduler.runnable_count
+        ));
         let delivery = crate::timer::MessageDelivery {
             dest: pid,
             message: crate::message::MessageFragment::Immediate(
-                crate::message::ImmediateTerm::new(ErlTerm::atom(crate::atom_table::ATOM_OK))),
+                crate::message::ImmediateTerm::new(ErlTerm::atom(crate::atom_table::ATOM_OK)),
+            ),
         };
-        assert!(deliver_timer_message(delivery, &scheduler.process_table,
-            &scheduler.injector, &scheduler.runnable_count));
+        assert!(deliver_timer_message(
+            delivery,
+            &scheduler.process_table,
+            &scheduler.injector,
+            &scheduler.runnable_count
+        ));
         assert_eq!(entry.published_status(), ASTATUS_READY);
         assert_eq!(scheduler.runnable_count.load(Ordering::Acquire), 1);
         assert!(matches!(scheduler.injector.steal(), Steal::Success(_)));
-        assert!(scheduler.timer_wheel.has_pending_for(pid),
-            "the worker that runs the receiver cancels its timer, not the timer thread");
+        assert!(
+            scheduler.timer_wheel.has_pending_for(pid),
+            "the worker that runs the receiver cancels its timer, not the timer thread"
+        );
     }
 
     #[test]
@@ -4109,7 +4680,9 @@ mod tests {
         let scheduler = Arc::new(Scheduler::new(1));
         let pid = scheduler.next_pid();
         let mut proc = Process::new(pid);
-        proc.transition_to(ProcessState::Waiting(WaitReason::Receive { timeout_deadline_ms: None }));
+        proc.transition_to(ProcessState::Waiting(WaitReason::Receive {
+            timeout_deadline_ms: None,
+        }));
         scheduler.spawn_process(proc);
         let in_flight = Arc::new(AtomicBool::new(true));
         scheduler.process_table.get(&pid).unwrap().inbox.push(
@@ -4130,9 +4703,15 @@ mod tests {
             scheduler.shutdown();
         }
         worker.join().unwrap();
-        assert!(!in_flight.load(Ordering::Acquire), "readiness must be drained");
-        assert_eq!(scheduler.runnable_count.load(Ordering::Acquire), 0,
-            "a wake without a message must release its runnable slot");
+        assert!(
+            !in_flight.load(Ordering::Acquire),
+            "readiness must be drained"
+        );
+        assert_eq!(
+            scheduler.runnable_count.load(Ordering::Acquire),
+            0,
+            "a wake without a message must release its runnable slot"
+        );
         assert!(completed.expect("idle scheduler must terminate"));
     }
 
@@ -4211,7 +4790,9 @@ mod tests {
         let mut proc = Process::new(scheduler.next_pid());
         let mut list = crate::term::ErlTerm::nil();
         for _ in 0..300_000 {
-            list = proc.heap.alloc_cons(crate::term::ErlTerm::small_int(65), list);
+            list = proc
+                .heap
+                .alloc_cons(crate::term::ErlTerm::small_int(65), list);
         }
         proc.mailbox.send(list);
         // Expired timeout keeps the test deterministic without a latency bound.
@@ -4227,8 +4808,11 @@ mod tests {
             if turn == 1 {
                 promoted = Some(inner.mailbox.get(0));
             } else if (2..=10).contains(&turn) {
-                assert_eq!(Some(inner.mailbox.get(0)), promoted,
-                    "unchanged live list was copied again at an idle boundary");
+                assert_eq!(
+                    Some(inner.mailbox.get(0)),
+                    promoted,
+                    "unchanged live list was copied again at an idle boundary"
+                );
             }
             if turn == 10 {
                 inner.mailbox.remove_at(0);
@@ -4254,7 +4838,9 @@ mod tests {
     const LONG_PARK: Duration = Duration::from_secs(5);
     const WAKE_DEADLINE: Duration = Duration::from_secs(3);
 
-    fn wake_now_ns() -> u64 { WAKE_BASE.get_or_init(Instant::now).elapsed().as_nanos() as u64 }
+    fn wake_now_ns() -> u64 {
+        WAKE_BASE.get_or_init(Instant::now).elapsed().as_nanos() as u64
+    }
 
     unsafe extern "C" fn stamp_run(_: *mut crate::process::ProcessContext, _: *const u64, _: u32) {
         WAKE_RUN_NS.fetch_max(wake_now_ns(), Ordering::SeqCst);
@@ -4268,9 +4854,16 @@ mod tests {
         }
     }
 
-    fn new_entry(scheduler: &Scheduler, entry_fn: crate::process::ErlFn) -> (ProcessId, Arc<ProcessEntry>) {
+    fn new_entry(
+        scheduler: &Scheduler,
+        entry_fn: crate::process::ErlFn,
+    ) -> (ProcessId, Arc<ProcessEntry>) {
         let pid = scheduler.next_pid();
-        let entry = Arc::new(ProcessEntry::new(Process::with_entry(pid, entry_fn, vec![])));
+        let entry = Arc::new(ProcessEntry::new(Process::with_entry(
+            pid,
+            entry_fn,
+            vec![],
+        )));
         scheduler.process_table.insert(pid, entry.clone());
         scheduler.alive_count.fetch_add(1, Ordering::AcqRel);
         (pid, entry)
@@ -4319,24 +4912,26 @@ mod tests {
         // `on_park(id, entered, workers)` runs inside each park call before it
         // sleeps; `entered` counts that worker's park calls including this one,
         // and returning false returns from the park call at once.
-        fn start_with_park(
-            n: usize, run: &[usize], busy: &[usize],
-            on_park: Arc<OnPark>,
-        ) -> Self {
+        fn start_with_park(n: usize, run: &[usize], busy: &[usize], on_park: Arc<OnPark>) -> Self {
             Self::start_sleeping(n, run, busy, on_park, FixturePark::Bounded(LONG_PARK))
         }
 
         // A test that must see a real wake parks `UntilClaimed`, so that it
         // cannot pass on a timeout or a spurious return.
         fn start_sleeping(
-            n: usize, run: &[usize], busy: &[usize],
-            on_park: Arc<OnPark>, sleep: FixturePark,
+            n: usize,
+            run: &[usize],
+            busy: &[usize],
+            on_park: Arc<OnPark>,
+            sleep: FixturePark,
         ) -> Self {
             let scheduler = Arc::new(Scheduler::new(n));
             // A far-off timer keeps workers from concluding that every process
             // is deadlocked and shutting the runtime down mid-test.
             let keeper = scheduler.next_pid();
-            scheduler.timer_wheel.insert(crate::timer::current_time_ms() + 3_600_000, keeper);
+            scheduler
+                .timer_wheel
+                .insert(crate::timer::current_time_ms() + 3_600_000, keeper);
             scheduler.alive_count.fetch_add(1, Ordering::AcqRel);
             Self::start_on(scheduler, run, busy, on_park, sleep)
         }
@@ -4345,18 +4940,28 @@ mod tests {
         // every process is blocked and stop the runtime, as at the end of a
         // program whose processes wait forever. The one process waits for a
         // message that never comes.
-        fn start_blocked(n: usize, run: &[usize], on_park: Arc<OnPark>, sleep: FixturePark) -> Self {
+        fn start_blocked(
+            n: usize,
+            run: &[usize],
+            on_park: Arc<OnPark>,
+            sleep: FixturePark,
+        ) -> Self {
             let scheduler = Arc::new(Scheduler::new(n));
             let (_, waiting) = new_entry(&scheduler, stamp_run);
-            waiting.lock_for_runtime().transition(ProcessState::Waiting(
-                WaitReason::Receive { timeout_deadline_ms: None },
-            ));
+            waiting
+                .lock_for_runtime()
+                .transition(ProcessState::Waiting(WaitReason::Receive {
+                    timeout_deadline_ms: None,
+                }));
             Self::start_on(scheduler, run, &[], on_park, sleep)
         }
 
         fn start_on(
-            scheduler: Arc<Scheduler>, run: &[usize], busy: &[usize],
-            on_park: Arc<OnPark>, sleep: FixturePark,
+            scheduler: Arc<Scheduler>,
+            run: &[usize],
+            busy: &[usize],
+            on_park: Arc<OnPark>,
+            sleep: FixturePark,
         ) -> Self {
             let n = scheduler.num_threads;
             let counters = || Arc::new((0..n).map(|_| AtomicU64::new(0)).collect::<Vec<_>>());
@@ -4370,13 +4975,21 @@ mod tests {
             };
             let mut locals: Vec<Option<Worker<Arc<ProcessEntry>>>> =
                 (0..n).map(|_| Some(Worker::new_fifo())).collect();
-            let stealers = Arc::new(locals.iter().map(|w| w.as_ref().unwrap().stealer()).collect::<Vec<_>>());
+            let stealers = Arc::new(
+                locals
+                    .iter()
+                    .map(|w| w.as_ref().unwrap().stealer())
+                    .collect::<Vec<_>>(),
+            );
             // The loop's own state is shared with the park callback through
             // this view, which holds no thread handles of its own.
             let view = Arc::new(TestWorkers {
-                scheduler: workers.scheduler.clone(), parked: workers.parked.clone(),
-                threads: workers.threads.clone(), in_park: workers.in_park.clone(),
-                timed_parks: workers.timed_parks.clone(), handles: Vec::new(),
+                scheduler: workers.scheduler.clone(),
+                parked: workers.parked.clone(),
+                threads: workers.threads.clone(),
+                in_park: workers.in_park.clone(),
+                timed_parks: workers.timed_parks.clone(),
+                handles: Vec::new(),
             });
             for &id in busy {
                 let (threads, scheduler) = (workers.threads.clone(), workers.scheduler.clone());
@@ -4384,48 +4997,73 @@ mod tests {
                 workers.handles.push(thread::spawn(move || {
                     threads[id].set(thread::current()).unwrap();
                     ready.send(()).unwrap();
-                    while !scheduler.shutdown.load(Ordering::SeqCst) { thread::park_timeout(LONG_PARK); }
+                    while !scheduler.shutdown.load(Ordering::SeqCst) {
+                        thread::park_timeout(LONG_PARK);
+                    }
                 }));
                 registered.recv().unwrap();
             }
             for &id in run {
                 let local = locals[id].take().unwrap();
                 let (scheduler, parked, threads, stealers) = (
-                    workers.scheduler.clone(), workers.parked.clone(), workers.threads.clone(), stealers.clone());
+                    workers.scheduler.clone(),
+                    workers.parked.clone(),
+                    workers.threads.clone(),
+                    stealers.clone(),
+                );
                 let (view, on_park) = (view.clone(), on_park.clone());
                 let (ready, registered) = std::sync::mpsc::channel();
                 workers.handles.push(thread::spawn(move || {
                     threads[id].set(thread::current()).unwrap();
                     ready.send(()).unwrap();
-                    worker_loop(id, local, scheduler.injector.clone(), stealers,
-                        scheduler.process_table.clone(), scheduler.shutdown.clone(),
-                        scheduler.runnable_count.clone(), scheduler.alive_count.clone(),
-                        scheduler.any_crash.clone(), scheduler.initial_pid.clone(), n,
-                        scheduler.registered_names.clone(), scheduler.timer_wheel.clone(),
-                        scheduler.io_pool.clone(), scheduler.worker_stats[id].clone(),
-                        scheduler.worker_inboxes[id].clone(), threads, parked,
+                    worker_loop(
+                        id,
+                        local,
+                        scheduler.injector.clone(),
+                        stealers,
+                        scheduler.process_table.clone(),
+                        scheduler.shutdown.clone(),
+                        scheduler.runnable_count.clone(),
+                        scheduler.alive_count.clone(),
+                        scheduler.any_crash.clone(),
+                        scheduler.initial_pid.clone(),
+                        n,
+                        scheduler.registered_names.clone(),
+                        scheduler.timer_wheel.clone(),
+                        scheduler.io_pool.clone(),
+                        scheduler.worker_stats[id].clone(),
+                        scheduler.worker_inboxes[id].clone(),
+                        threads,
+                        parked,
                         |timeout| {
-                            if timeout.is_some() { view.timed_parks[id].fetch_add(1, Ordering::SeqCst); }
+                            if timeout.is_some() {
+                                view.timed_parks[id].fetch_add(1, Ordering::SeqCst);
+                            }
                             let entered = view.in_park[id].fetch_add(1, Ordering::SeqCst) + 1;
                             if on_park(id, entered, &view) {
                                 match (sleep, timeout) {
-                                    (FixturePark::Bounded(limit), _) | (FixturePark::AsAsked, Some(limit)) =>
-                                        thread::park_timeout(limit),
+                                    (FixturePark::Bounded(limit), _)
+                                    | (FixturePark::AsAsked, Some(limit)) => {
+                                        thread::park_timeout(limit)
+                                    }
                                     // park may return spuriously; a wake that
                                     // claims this worker clears the bit. A timer
                                     // batch's unclaimed wakes leave it set, so
                                     // these modes do not see them.
-                                    (FixturePark::UntilClaimed, _) | (FixturePark::AsAsked, None) =>
+                                    (FixturePark::UntilClaimed, _)
+                                    | (FixturePark::AsAsked, None) => {
                                         while view.parked.is_marked(id)
                                             && !view.scheduler.shutdown.load(Ordering::SeqCst)
                                         {
                                             thread::park();
-                                        },
+                                        }
+                                    }
                                 }
                             }
                         },
                         #[cfg(mio_supported)]
-                        crate::reactor::detached_reactor());
+                        crate::reactor::detached_reactor(),
+                    );
                 }));
                 registered.recv().unwrap();
             }
@@ -4434,7 +5072,9 @@ mod tests {
 
         fn wait_in_park(&self, ids: &[usize]) {
             wait_for("workers never reached their park call", || {
-                ids.iter().all(|&id| self.in_park[id].load(Ordering::SeqCst) > 0 && self.parked.is_marked(id))
+                ids.iter().all(|&id| {
+                    self.in_park[id].load(Ordering::SeqCst) > 0 && self.parked.is_marked(id)
+                })
             });
         }
 
@@ -4466,8 +5106,12 @@ mod tests {
     impl Drop for TestWorkers {
         fn drop(&mut self) {
             self.scheduler.shutdown.store(true, Ordering::SeqCst);
-            for t in self.threads.iter().filter_map(|t| t.get()) { t.unpark(); }
-            for h in self.handles.drain(..) { let _ = h.join(); }
+            for t in self.threads.iter().filter_map(|t| t.get()) {
+                t.unpark();
+            }
+            for h in self.handles.drain(..) {
+                let _ = h.join();
+            }
         }
     }
 
@@ -4480,19 +5124,29 @@ mod tests {
     #[cfg(mio_supported)]
     fn finished_receive_runs_on_sleeping_worker_while_worker_zero_is_busy() {
         if crate::socket::isolate_socket_test(
-            "scheduler::tests::finished_receive_runs_on_sleeping_worker_while_worker_zero_is_busy") { return; }
+            "scheduler::tests::finished_receive_runs_on_sleeping_worker_while_worker_zero_is_busy",
+        ) {
+            return;
+        }
         let _turn = WAKE_TESTS.lock().unwrap();
         let workers = TestWorkers::start(2, &[1], &[0]);
         set_global_scheduler(Arc::new(workers.handle()));
         workers.wait_in_park(&[1]);
         let (pid, entry) = new_entry(&workers.scheduler, stamp_run);
-        entry.lock_for_runtime().transition(ProcessState::Waiting(WaitReason::IoWait));
+        entry
+            .lock_for_runtime()
+            .transition(ProcessState::Waiting(WaitReason::IoWait));
         let start = wake_now_ns();
         crate::reactor::run_pass_finishing_receive(pid);
-        wait_for("the finished receive never ran", || WAKE_RUN_NS.load(Ordering::SeqCst) != 0);
+        wait_for("the finished receive never ran", || {
+            WAKE_RUN_NS.load(Ordering::SeqCst) != 0
+        });
         let delay = Duration::from_nanos(WAKE_RUN_NS.load(Ordering::SeqCst) - start);
         eprintln!("receive wake-to-run: {delay:?}");
-        assert!(delay < LONG_PARK / 2, "receive ran {delay:?} after its pass");
+        assert!(
+            delay < LONG_PARK / 2,
+            "receive ran {delay:?} after its pass"
+        );
     }
 
     // Goal: a process a reactor command finished is woken while the rest of a
@@ -4505,17 +5159,26 @@ mod tests {
         if crate::socket::isolate_socket_test(
             "scheduler::tests::receive_finished_in_a_command_backlog_wakes_a_worker_before_the_backlog_ends") { return; }
         let _turn = WAKE_TESTS.lock().unwrap();
-        let workers = TestWorkers::start_sleeping(2, &[1], &[0], Arc::new(|_, _, _| true), FixturePark::UntilClaimed);
+        let workers = TestWorkers::start_sleeping(
+            2,
+            &[1],
+            &[0],
+            Arc::new(|_, _, _| true),
+            FixturePark::UntilClaimed,
+        );
         set_global_scheduler(Arc::new(workers.handle()));
         workers.wait_in_park(&[1]);
         let (pid, entry) = new_entry(&workers.scheduler, stamp_run);
-        entry.lock_for_runtime().transition(ProcessState::Waiting(WaitReason::IoWait));
+        entry
+            .lock_for_runtime()
+            .transition(ProcessState::Waiting(WaitReason::IoWait));
         // The run stamp counts from this first reading, so it is never zero.
         let _ = wake_now_ns();
         crate::reactor::drain_backlog_finishing_receive(pid, |still_queued| {
             assert!(still_queued > 0, "the backlog had already been drained");
-            wait_for("the receive was not woken before the backlog ended",
-                || WAKE_RUN_NS.load(Ordering::SeqCst) != 0);
+            wait_for("the receive was not woken before the backlog ended", || {
+                WAKE_RUN_NS.load(Ordering::SeqCst) != 0
+            });
         });
     }
 
@@ -4525,14 +5188,24 @@ mod tests {
     static SIGNALLED_RECEIVE: std::sync::Mutex<Option<(Vec<u8>, u8)>> = std::sync::Mutex::new(None);
 
     #[cfg(mio_supported)]
-    unsafe extern "C" fn record_received(ctx: *mut crate::process::ProcessContext, _: *const u64, _: u32) {
+    unsafe extern "C" fn record_received(
+        ctx: *mut crate::process::ProcessContext,
+        _: *const u64,
+        _: u32,
+    ) {
         let result = ErlTerm((*ctx).result);
         let heap = &*(*ctx).heap_ptr;
         let bytes = if result.is_tuple() {
             let ptr = result.as_boxed_ptr().expect("a tuple is boxed");
             let ok = crate::term::BoxedHeader(*ptr).arity() == 2
                 && ErlTerm(*ptr.add(1)) == ErlTerm::atom(crate::atom_table::ATOM_OK);
-            ok.then(|| ErlTerm(*ptr.add(2)).borrow(heap).binary_bytes().map(<[u8]>::to_vec)).flatten()
+            ok.then(|| {
+                ErlTerm(*ptr.add(2))
+                    .borrow(heap)
+                    .binary_bytes()
+                    .map(<[u8]>::to_vec)
+            })
+            .flatten()
         } else {
             None
         };
@@ -4549,19 +5222,40 @@ mod tests {
     #[cfg(mio_supported)]
     fn signalled_passive_receive_is_read_by_the_worker_it_wakes() {
         if crate::socket::isolate_socket_test(
-            "scheduler::tests::signalled_passive_receive_is_read_by_the_worker_it_wakes") { return; }
+            "scheduler::tests::signalled_passive_receive_is_read_by_the_worker_it_wakes",
+        ) {
+            return;
+        }
         let _turn = WAKE_TESTS.lock().unwrap();
-        let workers = TestWorkers::start_sleeping(2, &[1], &[0], Arc::new(|_, _, _| true), FixturePark::UntilClaimed);
+        let workers = TestWorkers::start_sleeping(
+            2,
+            &[1],
+            &[0],
+            Arc::new(|_, _, _| true),
+            FixturePark::UntilClaimed,
+        );
         set_global_scheduler(Arc::new(workers.handle()));
         workers.wait_in_park(&[1]);
         let (pid, entry) = new_entry(&workers.scheduler, record_received);
-        entry.lock_for_runtime().transition(ProcessState::Waiting(WaitReason::IoWait));
+        entry
+            .lock_for_runtime()
+            .transition(ProcessState::Waiting(WaitReason::IoWait));
         // The run stamp counts from this first reading, so it is never zero.
         let _ = wake_now_ns();
-        crate::reactor::run_pass_signalling_receive(pid, &entry, || {}, || {
-            wait_for("the signalled receive never ran", || WAKE_RUN_NS.load(Ordering::SeqCst) != 0);
-        });
-        assert_eq!(SIGNALLED_RECEIVE.lock().unwrap().take(), Some((b"ping".to_vec(), 1)));
+        crate::reactor::run_pass_signalling_receive(
+            pid,
+            &entry,
+            || {},
+            || {
+                wait_for("the signalled receive never ran", || {
+                    WAKE_RUN_NS.load(Ordering::SeqCst) != 0
+                });
+            },
+        );
+        assert_eq!(
+            SIGNALLED_RECEIVE.lock().unwrap().take(),
+            Some((b"ping".to_vec(), 1))
+        );
     }
 
     // Whether the process found `{error, timeout}` as its I/O result when it ran.
@@ -4569,13 +5263,18 @@ mod tests {
     static EXPIRED_RECEIVE: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
 
     #[cfg(mio_supported)]
-    unsafe extern "C" fn record_timeout(ctx: *mut crate::process::ProcessContext, _: *const u64, _: u32) {
+    unsafe extern "C" fn record_timeout(
+        ctx: *mut crate::process::ProcessContext,
+        _: *const u64,
+        _: u32,
+    ) {
         let result = ErlTerm((*ctx).result);
         let timeout = result.is_tuple() && {
             let ptr = result.as_boxed_ptr().expect("a tuple is boxed");
             crate::term::BoxedHeader(*ptr).arity() == 2
                 && ErlTerm(*ptr.add(1)) == ErlTerm::atom(crate::atom_table::ATOM_ERROR)
-                && ErlTerm(*ptr.add(2)) == ErlTerm::atom(crate::atom_table::global_atom_table().intern("timeout"))
+                && ErlTerm(*ptr.add(2))
+                    == ErlTerm::atom(crate::atom_table::global_atom_table().intern("timeout"))
         };
         *EXPIRED_RECEIVE.lock().unwrap() = Some(timeout);
         WAKE_RUN_NS.fetch_max(wake_now_ns(), Ordering::SeqCst);
@@ -4589,16 +5288,23 @@ mod tests {
     #[cfg(mio_supported)]
     fn a_due_receive_with_nothing_waiting_times_out_with_its_prefix_back() {
         if crate::socket::isolate_socket_test(
-            "scheduler::tests::a_due_receive_with_nothing_waiting_times_out_with_its_prefix_back") { return; }
+            "scheduler::tests::a_due_receive_with_nothing_waiting_times_out_with_its_prefix_back",
+        ) {
+            return;
+        }
         let _turn = WAKE_TESTS.lock().unwrap();
         let workers = TestWorkers::start(1, &[0], &[]);
         set_global_scheduler(Arc::new(workers.handle()));
         workers.wait_in_park(&[0]);
         let (pid, entry) = new_entry(&workers.scheduler, record_timeout);
-        entry.lock_for_runtime().transition(ProcessState::Waiting(WaitReason::IoWait));
+        entry
+            .lock_for_runtime()
+            .transition(ProcessState::Waiting(WaitReason::IoWait));
         let _ = wake_now_ns();
         crate::reactor::run_pass_expiring_receive(pid, &entry, || {
-            wait_for("the expired receive never ran", || WAKE_RUN_NS.load(Ordering::SeqCst) != 0);
+            wait_for("the expired receive never ran", || {
+                WAKE_RUN_NS.load(Ordering::SeqCst) != 0
+            });
         });
         assert_eq!(EXPIRED_RECEIVE.lock().unwrap().take(), Some(true));
     }
@@ -4610,7 +5316,10 @@ mod tests {
     #[cfg(mio_supported)]
     fn a_trapped_exit_leaves_a_parked_receive_waiting_for_readiness() {
         if crate::socket::isolate_socket_test(
-            "scheduler::tests::a_trapped_exit_leaves_a_parked_receive_waiting_for_readiness") { return; }
+            "scheduler::tests::a_trapped_exit_leaves_a_parked_receive_waiting_for_readiness",
+        ) {
+            return;
+        }
         let _turn = WAKE_TESTS.lock().unwrap();
         let workers = TestWorkers::start(1, &[0], &[]);
         set_global_scheduler(Arc::new(workers.handle()));
@@ -4622,23 +5331,40 @@ mod tests {
             proc.transition(ProcessState::Waiting(WaitReason::IoWait));
         }
         let _ = wake_now_ns();
-        crate::reactor::run_pass_signalling_receive(pid, &entry, || {
-            // SAFETY: a null context sends the signal from outside any process.
-            unsafe {
-                crate::ffi::process::nera_rt_exit_2(
-                    std::ptr::null_mut(), ErlTerm::pid(pid).0, ErlTerm::atom(crate::atom_table::ATOM_NORMAL).0);
-            }
-            wait_for("the trapped exit never reached the mailbox", || {
-                entry.published_status() == ASTATUS_IO_WAIT && entry.lock_for_runtime().mailbox.len() == 1
-            });
-            let proc = entry.lock_for_runtime();
-            assert!(proc.otp.parked_recv.is_some(), "the receive still waits");
-            assert_eq!(proc.wait_reason(), Some(WaitReason::IoWait));
-            assert!(SIGNALLED_RECEIVE.lock().unwrap().is_none(), "the exit signal must not run the receive");
-        }, || {
-            wait_for("the signalled receive never ran", || WAKE_RUN_NS.load(Ordering::SeqCst) != 0);
-        });
-        assert_eq!(SIGNALLED_RECEIVE.lock().unwrap().take(), Some((b"ping".to_vec(), 0)));
+        crate::reactor::run_pass_signalling_receive(
+            pid,
+            &entry,
+            || {
+                // SAFETY: a null context sends the signal from outside any process.
+                unsafe {
+                    crate::ffi::process::nera_rt_exit_2(
+                        std::ptr::null_mut(),
+                        ErlTerm::pid(pid).0,
+                        ErlTerm::atom(crate::atom_table::ATOM_NORMAL).0,
+                    );
+                }
+                wait_for("the trapped exit never reached the mailbox", || {
+                    entry.published_status() == ASTATUS_IO_WAIT
+                        && entry.lock_for_runtime().mailbox.len() == 1
+                });
+                let proc = entry.lock_for_runtime();
+                assert!(proc.otp.parked_recv.is_some(), "the receive still waits");
+                assert_eq!(proc.wait_reason(), Some(WaitReason::IoWait));
+                assert!(
+                    SIGNALLED_RECEIVE.lock().unwrap().is_none(),
+                    "the exit signal must not run the receive"
+                );
+            },
+            || {
+                wait_for("the signalled receive never ran", || {
+                    WAKE_RUN_NS.load(Ordering::SeqCst) != 0
+                });
+            },
+        );
+        assert_eq!(
+            SIGNALLED_RECEIVE.lock().unwrap().take(),
+            Some((b"ping".to_vec(), 0))
+        );
     }
 
     // Goal: each signal counts as a finished receive, so a long run of them
@@ -4647,9 +5373,15 @@ mod tests {
     #[cfg(mio_supported)]
     fn a_readiness_signal_counts_toward_the_in_pass_wake_flush() {
         if crate::socket::isolate_socket_test(
-            "scheduler::tests::a_readiness_signal_counts_toward_the_in_pass_wake_flush") { return; }
+            "scheduler::tests::a_readiness_signal_counts_toward_the_in_pass_wake_flush",
+        ) {
+            return;
+        }
         let scheduler = Scheduler::new(1);
-        set_global_scheduler(Arc::new(monitor_test_handle(&scheduler, crate::reactor::detached_reactor())));
+        set_global_scheduler(Arc::new(monitor_test_handle(
+            &scheduler,
+            crate::reactor::detached_reactor(),
+        )));
         let (pid, entry) = new_entry(&scheduler, stamp_run);
         crate::reactor::signal_counts_toward_the_wake_flush(pid, &entry);
     }
@@ -4661,16 +5393,36 @@ mod tests {
     #[cfg(mio_supported)]
     fn a_reactor_answer_empties_the_receive_slot() {
         if crate::socket::isolate_socket_test(
-            "scheduler::tests::a_reactor_answer_empties_the_receive_slot") { return; }
+            "scheduler::tests::a_reactor_answer_empties_the_receive_slot",
+        ) {
+            return;
+        }
         let scheduler = Scheduler::new(1);
-        set_global_scheduler(Arc::new(monitor_test_handle(&scheduler, crate::reactor::detached_reactor())));
+        set_global_scheduler(Arc::new(monitor_test_handle(
+            &scheduler,
+            crate::reactor::detached_reactor(),
+        )));
         let (pid, entry) = new_entry(&scheduler, stamp_run);
-        entry.lock_for_runtime().transition(ProcessState::Waiting(WaitReason::IoWait));
+        entry
+            .lock_for_runtime()
+            .transition(ProcessState::Waiting(WaitReason::IoWait));
         let _peer = park_receive_on(&entry);
-        let socket = entry.lock_for_runtime().otp.parked_recv.clone().expect("parked receive").entry;
+        let socket = entry
+            .lock_for_runtime()
+            .otp
+            .parked_recv
+            .clone()
+            .expect("parked receive")
+            .entry;
         assert!(socket.opts.lock().receive.is_some());
-        assert!(crate::io_pool::complete_io(pid, crate::process::IoResult::Closed));
-        assert!(socket.opts.lock().receive.is_none(), "the answer ended the receive in the slot");
+        assert!(crate::io_pool::complete_io(
+            pid,
+            crate::process::IoResult::Closed
+        ));
+        assert!(
+            socket.opts.lock().receive.is_none(),
+            "the answer ended the receive in the slot"
+        );
         assert!(entry.lock_for_runtime().otp.parked_recv.is_none());
     }
 
@@ -4679,18 +5431,28 @@ mod tests {
     #[test]
     fn io_pool_completion_wakes_a_sleeping_worker_without_a_reactor_pass() {
         if crate::socket::isolate_socket_test(
-            "scheduler::tests::io_pool_completion_wakes_a_sleeping_worker_without_a_reactor_pass") { return; }
+            "scheduler::tests::io_pool_completion_wakes_a_sleeping_worker_without_a_reactor_pass",
+        ) {
+            return;
+        }
         let _turn = WAKE_TESTS.lock().unwrap();
         let workers = TestWorkers::start(2, &[1], &[0]);
         set_global_scheduler(Arc::new(workers.handle()));
         workers.wait_in_park(&[1]);
         let (pid, entry) = new_entry(&workers.scheduler, stamp_run);
-        entry.lock_for_runtime().transition(ProcessState::Waiting(WaitReason::IoWait));
+        entry
+            .lock_for_runtime()
+            .transition(ProcessState::Waiting(WaitReason::IoWait));
         let start = wake_now_ns();
         crate::io_pool::wake_process_with_result(pid, crate::process::IoResult::Ok);
-        wait_for("the pool completion never ran", || WAKE_RUN_NS.load(Ordering::SeqCst) != 0);
+        wait_for("the pool completion never ran", || {
+            WAKE_RUN_NS.load(Ordering::SeqCst) != 0
+        });
         let delay = Duration::from_nanos(WAKE_RUN_NS.load(Ordering::SeqCst) - start);
-        assert!(delay < LONG_PARK / 2, "pool completion ran {delay:?} after it finished");
+        assert!(
+            delay < LONG_PARK / 2,
+            "pool completion ran {delay:?} after it finished"
+        );
     }
 
     // The socket the competing receives below use, the processes that have
@@ -4700,13 +5462,18 @@ mod tests {
     #[cfg(mio_supported)]
     static CONTENDED_CALLED: std::sync::Mutex<Vec<ProcessId>> = std::sync::Mutex::new(Vec::new());
     #[cfg(mio_supported)]
-    static CONTENDED_ANSWERS: std::sync::Mutex<Vec<(ProcessId, String)>> = std::sync::Mutex::new(Vec::new());
+    static CONTENDED_ANSWERS: std::sync::Mutex<Vec<(ProcessId, String)>> =
+        std::sync::Mutex::new(Vec::new());
 
     /// `gen_tcp:recv(Socket, 0, Timeout)`, `Timeout` its one argument. A
     /// process suspended by its call runs this again when it is answered, as
     /// an entry with no continuation does, and finds its answer in the result.
     #[cfg(mio_supported)]
-    unsafe extern "C" fn contended_receive(ctx: *mut crate::process::ProcessContext, args: *const u64, _: u32) {
+    unsafe extern "C" fn contended_receive(
+        ctx: *mut crate::process::ProcessContext,
+        args: *const u64,
+        _: u32,
+    ) {
         let pid = (*ctx).pid;
         let called = {
             let mut called = CONTENDED_CALLED.lock().unwrap();
@@ -4718,7 +5485,11 @@ mod tests {
             ErlTerm((*ctx).result)
         } else {
             let result = ErlTerm(crate::ffi::nera_rt_gen_tcp_recv_3(
-                ctx, CONTENDED_SOCKET.load(Ordering::SeqCst), ErlTerm::small_int(0).0, *args));
+                ctx,
+                CONTENDED_SOCKET.load(Ordering::SeqCst),
+                ErlTerm::small_int(0).0,
+                *args,
+            ));
             if (*ctx).status == STATUS_IO_WAIT {
                 return;
             }
@@ -4728,22 +5499,34 @@ mod tests {
         let ptr = result.as_boxed_ptr().expect("a tuple answer");
         let (tag, value) = (ErlTerm(*ptr.add(1)), ErlTerm(*ptr.add(2)));
         let answer = if tag == ErlTerm::atom(crate::atom_table::ATOM_OK) {
-            String::from_utf8_lossy(value.borrow(heap).binary_bytes().expect("a binary")).into_owned()
+            String::from_utf8_lossy(value.borrow(heap).binary_bytes().expect("a binary"))
+                .into_owned()
         } else {
-            crate::atom_table::global_atom_table().resolve(value.as_atom_id().expect("a reason")).unwrap()
+            crate::atom_table::global_atom_table()
+                .resolve(value.as_atom_id().expect("a reason"))
+                .unwrap()
         };
         CONTENDED_ANSWERS.lock().unwrap().push((pid, answer));
     }
 
     #[cfg(mio_supported)]
     fn contended_answer(pid: ProcessId) -> Option<String> {
-        CONTENDED_ANSWERS.lock().unwrap().iter().find(|(of, _)| *of == pid).map(|(_, answer)| answer.clone())
+        CONTENDED_ANSWERS
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(of, _)| *of == pid)
+            .map(|(_, answer)| answer.clone())
     }
 
     /// `contended_receive` with its thread's receive clock an hour ahead, so
     /// any finite deadline has passed when the call meets the slot.
     #[cfg(mio_supported)]
-    unsafe extern "C" fn late_receive(ctx: *mut crate::process::ProcessContext, args: *const u64, arity: u32) {
+    unsafe extern "C" fn late_receive(
+        ctx: *mut crate::process::ProcessContext,
+        args: *const u64,
+        arity: u32,
+    ) {
         crate::socket::passive_read::set_clock(Some(Instant::now() + Duration::from_secs(3600)));
         contended_receive(ctx, args, arity);
         crate::socket::passive_read::set_clock(None);
@@ -4764,7 +5547,11 @@ mod tests {
     ) -> (ProcessId, Arc<ProcessEntry>) {
         let scheduler = &workers.scheduler;
         let pid = scheduler.next_pid();
-        let entry = Arc::new(ProcessEntry::new(Process::with_entry(pid, call, vec![timeout])));
+        let entry = Arc::new(ProcessEntry::new(Process::with_entry(
+            pid,
+            call,
+            vec![timeout],
+        )));
         scheduler.process_table.insert(pid, entry.clone());
         scheduler.alive_count.fetch_add(1, Ordering::AcqRel);
         scheduler.runnable_count.fetch_add(1, Ordering::AcqRel);
@@ -4786,7 +5573,10 @@ mod tests {
     #[cfg(mio_supported)]
     fn a_receive_waiting_for_the_slot_leaves_its_worker_to_other_processes() {
         if crate::socket::isolate_socket_test(
-            "scheduler::tests::a_receive_waiting_for_the_slot_leaves_its_worker_to_other_processes") { return; }
+            "scheduler::tests::a_receive_waiting_for_the_slot_leaves_its_worker_to_other_processes",
+        ) {
+            return;
+        }
         use std::io::Write;
         let _turn = WAKE_TESTS.lock().unwrap();
         let (reactor, reactor_thread) = crate::reactor::spawn_reactor();
@@ -4794,11 +5584,15 @@ mod tests {
         set_global_scheduler(Arc::new(workers.handle()));
         workers.wait_in_park(&[0]);
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let socket = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let socket =
+            crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
         let (mut peer, _) = listener.accept().unwrap();
         CONTENDED_SOCKET.store(socket.to_term().0, Ordering::SeqCst);
         let Some(crate::socket::passive_read::Turn::Read(held)) =
-            crate::socket::passive_read::claim(socket, ProcessId::new(0x7777), None) else { panic!("a free slot") };
+            crate::socket::passive_read::claim(socket, ProcessId::new(0x7777), None)
+        else {
+            panic!("a free slot")
+        };
         let infinity = ErlTerm::atom(crate::atom_table::global_atom_table().intern("infinity"));
 
         let (waiting, waiting_entry) = start_receive(&workers, infinity);
@@ -4809,35 +5603,61 @@ mod tests {
         let _ = wake_now_ns();
         queue_process(&workers.scheduler, stamp_run);
         wake_parked(&workers.parked, &workers.threads, 1);
-        wait_for("an unrelated process did not run while the receive waited",
-            || WAKE_RUN_NS.load(Ordering::SeqCst) != 0);
+        wait_for(
+            "an unrelated process did not run while the receive waited",
+            || WAKE_RUN_NS.load(Ordering::SeqCst) != 0,
+        );
         let (poll, _) = start_receive(&workers, ErlTerm::small_int(0));
-        wait_for("the zero timeout was not answered", || contended_answer(poll).is_some());
+        wait_for("the zero timeout was not answered", || {
+            contended_answer(poll).is_some()
+        });
         assert_eq!(contended_answer(poll).as_deref(), Some("timeout"));
-        assert_eq!(contended_answer(waiting), None, "the first receive still waits");
+        assert_eq!(
+            contended_answer(waiting),
+            None,
+            "the first receive still waits"
+        );
 
         let (late, _) = start_receive_as(&workers, late_receive, ErlTerm::small_int(20));
-        wait_for("the call past its deadline was not answered", || contended_answer(late).is_some());
+        wait_for("the call past its deadline was not answered", || {
+            contended_answer(late).is_some()
+        });
         assert_eq!(contended_answer(late).as_deref(), Some("timeout"));
-        assert_eq!(CONTENDED_CALLED.lock().unwrap().iter().filter(|&&pid| pid == late).count(), 1,
-            "answered at its call, without suspending");
+        assert_eq!(
+            CONTENDED_CALLED
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|&&pid| pid == late)
+                .count(),
+            1,
+            "answered at its call, without suspending"
+        );
         let socket_entry = crate::socket::get_entry(socket).unwrap();
-        assert!(matches!(&socket_entry.opts.lock().receive,
+        assert!(
+            matches!(&socket_entry.opts.lock().receive,
             Some(crate::socket::passive_read::Slot::Reading { next: Some(next), .. }) if next.pid() == waiting),
-            "the first receive keeps its place");
+            "the first receive keeps its place"
+        );
         assert_eq!(waiting_entry.published_status(), ASTATUS_IO_WAIT);
 
         let (finite, _) = start_receive(&workers, ErlTerm::small_int(20));
-        wait_for("the replaced receive was not answered", || contended_answer(waiting).is_some());
+        wait_for("the replaced receive was not answered", || {
+            contended_answer(waiting).is_some()
+        });
         assert_eq!(contended_answer(waiting).as_deref(), Some("eintr"));
-        wait_for("the finite receive was not answered at its deadline while the slot stayed held",
-            || contended_answer(finite).is_some());
+        wait_for(
+            "the finite receive was not answered at its deadline while the slot stayed held",
+            || contended_answer(finite).is_some(),
+        );
         assert_eq!(contended_answer(finite).as_deref(), Some("timeout"));
         peer.write_all(b"late").unwrap();
         drop(held);
 
         let (next, _) = start_receive(&workers, infinity);
-        wait_for("the next receive was not answered", || contended_answer(next).is_some());
+        wait_for("the next receive was not answered", || {
+            contended_answer(next).is_some()
+        });
         assert_eq!(contended_answer(next).as_deref(), Some("late"));
         reactor.shutdown();
         reactor_thread.join().unwrap();
@@ -4850,7 +5670,11 @@ mod tests {
 
     /// Holds its worker until the test releases it.
     #[cfg(mio_supported)]
-    unsafe extern "C" fn hold_worker(_: *mut crate::process::ProcessContext, _: *const u64, _: u32) {
+    unsafe extern "C" fn hold_worker(
+        _: *mut crate::process::ProcessContext,
+        _: *const u64,
+        _: u32,
+    ) {
         BUSY_RUNNING.store(true, Ordering::SeqCst);
         let deadline = Instant::now() + WAKE_DEADLINE;
         while !BUSY_RELEASED.load(Ordering::SeqCst) && Instant::now() < deadline {
@@ -4875,36 +5699,58 @@ mod tests {
         set_global_scheduler(Arc::new(workers.handle()));
         workers.wait_in_park(&[0]);
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let socket = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let socket =
+            crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
         let (mut peer, _) = listener.accept().unwrap();
         CONTENDED_SOCKET.store(socket.to_term().0, Ordering::SeqCst);
         let Some(crate::socket::passive_read::Turn::Read(held)) =
-            crate::socket::passive_read::claim(socket, ProcessId::new(0x7777), None) else { panic!("a free slot") };
+            crate::socket::passive_read::claim(socket, ProcessId::new(0x7777), None)
+        else {
+            panic!("a free slot")
+        };
 
         let (finite, finite_entry) = start_receive(&workers, ErlTerm::small_int(300));
-        wait_for("the finite receive was not suspended", || finite_entry.published_status() == ASTATUS_IO_WAIT);
+        wait_for("the finite receive was not suspended", || {
+            finite_entry.published_status() == ASTATUS_IO_WAIT
+        });
         queue_process(&workers.scheduler, hold_worker);
         wake_parked(&workers.parked, &workers.threads, 1);
-        wait_for("the worker was not taken", || BUSY_RUNNING.load(Ordering::SeqCst));
+        wait_for("the worker was not taken", || {
+            BUSY_RUNNING.load(Ordering::SeqCst)
+        });
         drop(held);
         let socket_entry = crate::socket::get_entry(socket).unwrap();
-        assert!(matches!(&socket_entry.opts.lock().receive,
+        assert!(
+            matches!(&socket_entry.opts.lock().receive,
             Some(crate::socket::passive_read::Slot::Parked(receive)) if receive.pid == finite),
-            "the receive took the turn before its deadline");
-        assert_eq!(finite_entry.published_status(), ASTATUS_IO_WAIT, "the handoff did not wake it");
-        wait_for("the deadline did not answer the receive while its worker was busy", || {
-            socket_entry.opts.lock().receive.is_none() && finite_entry.published_status() == ASTATUS_READY
-        });
+            "the receive took the turn before its deadline"
+        );
+        assert_eq!(
+            finite_entry.published_status(),
+            ASTATUS_IO_WAIT,
+            "the handoff did not wake it"
+        );
+        wait_for(
+            "the deadline did not answer the receive while its worker was busy",
+            || {
+                socket_entry.opts.lock().receive.is_none()
+                    && finite_entry.published_status() == ASTATUS_READY
+            },
+        );
         peer.write_all(b"late").unwrap();
         thread::sleep(Duration::from_millis(20));
         assert_eq!(contended_answer(finite), None, "the worker is still busy");
         BUSY_RELEASED.store(true, Ordering::SeqCst);
-        wait_for("the finite receive was not answered", || contended_answer(finite).is_some());
+        wait_for("the finite receive was not answered", || {
+            contended_answer(finite).is_some()
+        });
         assert_eq!(contended_answer(finite).as_deref(), Some("timeout"));
 
         let infinity = ErlTerm::atom(crate::atom_table::global_atom_table().intern("infinity"));
         let (next, _) = start_receive(&workers, infinity);
-        wait_for("the next receive was not answered", || contended_answer(next).is_some());
+        wait_for("the next receive was not answered", || {
+            contended_answer(next).is_some()
+        });
         assert_eq!(contended_answer(next).as_deref(), Some("late"));
         reactor.shutdown();
         reactor_thread.join().unwrap();
@@ -4917,7 +5763,11 @@ mod tests {
     static CHAIN_STARTED: AtomicU64 = AtomicU64::new(0);
     static CHAIN_PEER_RAN: AtomicBool = AtomicBool::new(false);
 
-    unsafe extern "C" fn hold_until_peer(_: *mut crate::process::ProcessContext, _: *const u64, _: u32) {
+    unsafe extern "C" fn hold_until_peer(
+        _: *mut crate::process::ProcessContext,
+        _: *const u64,
+        _: u32,
+    ) {
         if CHAIN_STARTED.fetch_add(1, Ordering::SeqCst) == 0 {
             let deadline = Instant::now() + WAKE_DEADLINE;
             while CHAIN_STARTED.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
@@ -4937,9 +5787,16 @@ mod tests {
         queue_process(&workers.scheduler, hold_until_peer);
         queue_process(&workers.scheduler, hold_until_peer);
         wake_parked(&workers.parked, &workers.threads, 1);
-        wait_for("the chain never ran both processes", || CHAIN_STARTED.load(Ordering::SeqCst) >= 2);
-        wait_for("the first process never finished", || workers.scheduler.alive_count.load(Ordering::SeqCst) <= 1);
-        assert!(CHAIN_PEER_RAN.load(Ordering::SeqCst), "the second process waited for a park timeout");
+        wait_for("the chain never ran both processes", || {
+            CHAIN_STARTED.load(Ordering::SeqCst) >= 2
+        });
+        wait_for("the first process never finished", || {
+            workers.scheduler.alive_count.load(Ordering::SeqCst) <= 1
+        });
+        assert!(
+            CHAIN_PEER_RAN.load(Ordering::SeqCst),
+            "the second process waited for a park timeout"
+        );
     }
 
     // Goal: a timer firing that queues one process wakes one sleeping worker,
@@ -4954,7 +5811,13 @@ mod tests {
         WAKE_RUN_NS.store(0, Ordering::SeqCst);
         const WORKERS: usize = 4;
         let ids: Vec<usize> = (0..WORKERS).collect();
-        let workers = TestWorkers::start_sleeping(WORKERS, &ids, &[], Arc::new(|_, _, _| true), FixturePark::UntilClaimed);
+        let workers = TestWorkers::start_sleeping(
+            WORKERS,
+            &ids,
+            &[],
+            Arc::new(|_, _, _| true),
+            FixturePark::UntilClaimed,
+        );
         workers.wait_in_park(&ids);
         let (pid, entry) = new_entry(&workers.scheduler, stamp_run);
         let deadline = crate::timer::current_time_ms();
@@ -4972,24 +5835,47 @@ mod tests {
             fn drop(&mut self) {
                 self.0.shutdown.store(true, Ordering::SeqCst);
                 self.0.timer_wheel.notify();
-                if let Some(timer) = self.1.take() { let _ = timer.join(); }
+                if let Some(timer) = self.1.take() {
+                    let _ = timer.join();
+                }
             }
         }
         let s = workers.scheduler.clone();
         let (parked, threads) = (workers.parked.clone(), workers.threads.clone());
-        let _timer = StopTimer(s.clone(), Some(thread::spawn(move || {
-            timer_thread_loop(s.timer_wheel.clone(), s.process_table.clone(), s.injector.clone(),
-                s.runnable_count.clone(), s.shutdown.clone(), parked, threads)
-        })));
+        let _timer = StopTimer(
+            s.clone(),
+            Some(thread::spawn(move || {
+                timer_thread_loop(
+                    s.timer_wheel.clone(),
+                    s.process_table.clone(),
+                    s.injector.clone(),
+                    s.runnable_count.clone(),
+                    s.shutdown.clone(),
+                    parked,
+                    threads,
+                )
+            })),
+        );
 
-        wait_for("the fired process never ran", || WAKE_RUN_NS.load(Ordering::SeqCst) != 0);
-        let parks = || ids.iter().map(|&id| workers.in_park[id].load(Ordering::SeqCst)).collect::<Vec<_>>();
+        wait_for("the fired process never ran", || {
+            WAKE_RUN_NS.load(Ordering::SeqCst) != 0
+        });
+        let parks = || {
+            ids.iter()
+                .map(|&id| workers.in_park[id].load(Ordering::SeqCst))
+                .collect::<Vec<_>>()
+        };
         wait_for("the worker that ran the process never slept again", || {
             parks().iter().sum::<u64>() > WORKERS as u64
                 && ids.iter().all(|&id| workers.parked.is_marked(id))
         });
         let woken = parks().iter().filter(|&&entered| entered > 1).count();
-        assert_eq!(woken, 1, "one timer firing woke {woken} workers; park calls per worker: {:?}", parks());
+        assert_eq!(
+            woken,
+            1,
+            "one timer firing woke {woken} workers; park calls per worker: {:?}",
+            parks()
+        );
     }
 
     // Goal: while a process waits on a timer, idle workers sleep until woken,
@@ -5002,7 +5888,13 @@ mod tests {
         let _turn = WAKE_TESTS.lock().unwrap();
         const WORKERS: usize = 4;
         let ids: Vec<usize> = (0..WORKERS).collect();
-        let workers = TestWorkers::start_sleeping(WORKERS, &ids, &[], Arc::new(|_, _, _| true), FixturePark::AsAsked);
+        let workers = TestWorkers::start_sleeping(
+            WORKERS,
+            &ids,
+            &[],
+            Arc::new(|_, _, _| true),
+            FixturePark::AsAsked,
+        );
         let (pid, entry) = new_entry(&workers.scheduler, stamp_run);
         let deadline = crate::timer::current_time_ms() + 3_600_000;
         {
@@ -5014,9 +5906,22 @@ mod tests {
         workers.wait_in_park(&ids);
         // Ten of the 2 ms timeouts this test guards against.
         thread::sleep(Duration::from_millis(20));
-        let count = |calls: &[AtomicU64]| calls.iter().map(|c| c.load(Ordering::SeqCst)).collect::<Vec<_>>();
-        assert_eq!(count(&workers.timed_parks), [0; WORKERS], "idle workers asked for a park timeout");
-        assert_eq!(count(&workers.in_park), [1; WORKERS], "idle workers parked again with no wake");
+        let count = |calls: &[AtomicU64]| {
+            calls
+                .iter()
+                .map(|c| c.load(Ordering::SeqCst))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            count(&workers.timed_parks),
+            [0; WORKERS],
+            "idle workers asked for a park timeout"
+        );
+        assert_eq!(
+            count(&workers.in_park),
+            [1; WORKERS],
+            "idle workers parked again with no wake"
+        );
     }
 
     // Goal: processes that run whole slices, queued on one worker, spread to a
@@ -5030,7 +5935,13 @@ mod tests {
     #[test]
     fn processes_running_whole_slices_on_one_worker_spread_to_a_sleeper() {
         let _turn = WAKE_TESTS.lock().unwrap();
-        let workers = TestWorkers::start_sleeping(2, &[0, 1], &[], Arc::new(|_, _, _| true), FixturePark::AsAsked);
+        let workers = TestWorkers::start_sleeping(
+            2,
+            &[0, 1],
+            &[],
+            Arc::new(|_, _, _| true),
+            FixturePark::AsAsked,
+        );
         workers.wait_in_park(&[0, 1]);
         let ran_on = Arc::new([AtomicBool::new(false), AtomicBool::new(false)]);
         // Well before the wait below ends.
@@ -5050,14 +5961,22 @@ mod tests {
             let entry = Arc::new(ProcessEntry::new(proc));
             workers.scheduler.process_table.insert(pid, entry.clone());
             workers.scheduler.alive_count.fetch_add(1, Ordering::AcqRel);
-            workers.scheduler.runnable_count.fetch_add(1, Ordering::AcqRel);
+            workers
+                .scheduler
+                .runnable_count
+                .fetch_add(1, Ordering::AcqRel);
             workers.scheduler.worker_inboxes[0].push(entry);
         }
         // The fixture's untimed park ends only on a claim, which takes the
         // lowest marked worker: worker 0.
         wake_parked(&workers.parked, &workers.threads, 1);
-        wait_for("the two processes never finished", || workers.scheduler.alive_count.load(Ordering::SeqCst) <= 1);
-        assert!(ran_on[1].load(Ordering::SeqCst), "worker 1 slept while both processes took turns on worker 0");
+        wait_for("the two processes never finished", || {
+            workers.scheduler.alive_count.load(Ordering::SeqCst) <= 1
+        });
+        assert!(
+            ran_on[1].load(Ordering::SeqCst),
+            "worker 1 slept while both processes took turns on worker 0"
+        );
     }
 
     // Goal: a program whose last pending timer fires for a process that is gone
@@ -5069,13 +5988,19 @@ mod tests {
     fn program_ends_once_its_last_timer_fires_for_a_process_that_is_gone() {
         let scheduler = Arc::new(Scheduler::new(2));
         let mut waiting = Process::new(scheduler.next_pid());
-        waiting.rust_fn = Some(Box::new(|inner: &mut ProcessInner| inner.context.status = STATUS_RECEIVE_WAIT));
+        waiting.rust_fn = Some(Box::new(|inner: &mut ProcessInner| {
+            inner.context.status = STATUS_RECEIVE_WAIT
+        }));
         scheduler.spawn_process(waiting);
         let delivery = crate::timer::MessageDelivery {
             dest: scheduler.next_pid(),
-            message: crate::message::MessageFragment::Immediate(crate::message::ImmediateTerm::new(ErlTerm::nil())),
+            message: crate::message::MessageFragment::Immediate(
+                crate::message::ImmediateTerm::new(ErlTerm::nil()),
+            ),
         };
-        scheduler.timer_wheel.register_message_timer(1, Duration::from_millis(20), delivery, None);
+        scheduler
+            .timer_wheel
+            .register_message_timer(1, Duration::from_millis(20), delivery, None);
         let (tx, rx) = std::sync::mpsc::channel();
         let running = Arc::clone(&scheduler);
         let runner = thread::spawn(move || tx.send(unsafe { running.run() }).unwrap());
@@ -5085,7 +6010,10 @@ mod tests {
             scheduler.shutdown();
         }
         runner.join().unwrap();
-        assert!(ended.is_ok(), "the program did not end after its last timer fired");
+        assert!(
+            ended.is_ok(),
+            "the program did not end after its last timer fired"
+        );
     }
 
     // Goal: a program ends once the reactor cancels the last receive of a
@@ -5099,15 +6027,21 @@ mod tests {
     #[cfg(mio_supported)]
     fn program_ends_once_the_reactor_cancels_the_last_receive() {
         if crate::socket::isolate_socket_test(
-            "scheduler::tests::program_ends_once_the_reactor_cancels_the_last_receive") { return; }
+            "scheduler::tests::program_ends_once_the_reactor_cancels_the_last_receive",
+        ) {
+            return;
+        }
         let _turn = WAKE_TESTS.lock().unwrap();
         let receive = crate::reactor::ParkedReceive::new(ProcessId::new(0x7fff));
-        let workers = TestWorkers::start_blocked(2, &[0, 1], Arc::new(|_, _, _| true), FixturePark::AsAsked);
+        let workers =
+            TestWorkers::start_blocked(2, &[0, 1], Arc::new(|_, _, _| true), FixturePark::AsAsked);
         set_global_scheduler(Arc::new(workers.handle()));
         workers.wait_in_park(&[0, 1]);
         receive.cancel_in_a_pass();
-        wait_for("idle workers never saw that every process is blocked",
-            || workers.scheduler.shutdown.load(Ordering::SeqCst));
+        wait_for(
+            "idle workers never saw that every process is blocked",
+            || workers.scheduler.shutdown.load(Ordering::SeqCst),
+        );
     }
 
     // Goal: a timer batch that queues several processes wakes a sleeper for
@@ -5122,50 +6056,98 @@ mod tests {
         const WORKERS: usize = 4;
         let scheduler = Scheduler::new(WORKERS);
         let parked = Arc::new(ParkedWorkers::new(WORKERS));
-        let threads: Arc<Vec<OnceLock<thread::Thread>>> = Arc::new((0..WORKERS).map(|_| OnceLock::new()).collect());
-        let woke: Arc<Vec<AtomicBool>> = Arc::new((0..WORKERS).map(|_| AtomicBool::new(false)).collect());
+        let threads: Arc<Vec<OnceLock<thread::Thread>>> =
+            Arc::new((0..WORKERS).map(|_| OnceLock::new()).collect());
+        let woke: Arc<Vec<AtomicBool>> =
+            Arc::new((0..WORKERS).map(|_| AtomicBool::new(false)).collect());
         let stop = Arc::new(AtomicBool::new(false));
         let (ready, marked) = std::sync::mpsc::channel();
-        let sleepers: Vec<_> = (0..WORKERS).map(|id| {
-            let (parked, threads, woke, stop, ready) =
-                (parked.clone(), threads.clone(), woke.clone(), stop.clone(), ready.clone());
-            thread::spawn(move || {
-                threads[id].set(thread::current()).unwrap();
-                parked.mark(id);
-                ready.send(()).unwrap();
-                thread::park_timeout(LONG_PARK);
-                woke[id].store(!stop.load(Ordering::SeqCst), Ordering::SeqCst);
+        let sleepers: Vec<_> = (0..WORKERS)
+            .map(|id| {
+                let (parked, threads, woke, stop, ready) = (
+                    parked.clone(),
+                    threads.clone(),
+                    woke.clone(),
+                    stop.clone(),
+                    ready.clone(),
+                );
+                thread::spawn(move || {
+                    threads[id].set(thread::current()).unwrap();
+                    parked.mark(id);
+                    ready.send(()).unwrap();
+                    thread::park_timeout(LONG_PARK);
+                    woke[id].store(!stop.load(Ordering::SeqCst), Ordering::SeqCst);
+                })
             })
-        }).collect();
-        for _ in 0..WORKERS { marked.recv().unwrap(); }
+            .collect();
+        for _ in 0..WORKERS {
+            marked.recv().unwrap();
+        }
 
         for _ in 0..2 {
             let (_, entry) = running_process(&scheduler);
-            assert!(!publish_wait(entry.lock_for_runtime(), &entry, timed_wait(1),
-                &scheduler.timer_wheel, &scheduler.runnable_count));
+            assert!(!publish_wait(
+                entry.lock_for_runtime(),
+                &entry,
+                timed_wait(1),
+                &scheduler.timer_wheel,
+                &scheduler.runnable_count
+            ));
         }
         let (pid, entry) = running_process(&scheduler);
-        assert!(!publish_wait(entry.lock_for_runtime(), &entry,
-            ProcessState::Waiting(WaitReason::Receive { timeout_deadline_ms: None }),
-            &scheduler.timer_wheel, &scheduler.runnable_count));
-        scheduler.timer_wheel.register_message_timer(1, Duration::ZERO, crate::timer::MessageDelivery {
-            dest: pid,
-            message: crate::message::MessageFragment::Immediate(
-                crate::message::ImmediateTerm::new(ErlTerm::atom(crate::atom_table::ATOM_OK))),
-        }, Some(&entry));
+        assert!(!publish_wait(
+            entry.lock_for_runtime(),
+            &entry,
+            ProcessState::Waiting(WaitReason::Receive {
+                timeout_deadline_ms: None
+            }),
+            &scheduler.timer_wheel,
+            &scheduler.runnable_count
+        ));
+        scheduler.timer_wheel.register_message_timer(
+            1,
+            Duration::ZERO,
+            crate::timer::MessageDelivery {
+                dest: pid,
+                message: crate::message::MessageFragment::Immediate(
+                    crate::message::ImmediateTerm::new(ErlTerm::atom(crate::atom_table::ATOM_OK)),
+                ),
+            },
+            Some(&entry),
+        );
 
-        fire_due_timers(1, &scheduler.timer_wheel, &scheduler.process_table, &scheduler.injector,
-            &scheduler.runnable_count, &parked, &threads);
+        fire_due_timers(
+            1,
+            &scheduler.timer_wheel,
+            &scheduler.process_table,
+            &scheduler.injector,
+            &scheduler.runnable_count,
+            &parked,
+            &threads,
+        );
 
-        assert_eq!(scheduler.runnable_count.load(Ordering::Acquire), 3, "the batch did not queue all three");
+        assert_eq!(
+            scheduler.runnable_count.load(Ordering::Acquire),
+            3,
+            "the batch did not queue all three"
+        );
         let woken = || woke.iter().filter(|w| w.load(Ordering::SeqCst)).count();
         let deadline = Instant::now() + WAKE_DEADLINE;
-        while woken() < 3 && Instant::now() < deadline { thread::yield_now(); }
+        while woken() < 3 && Instant::now() < deadline {
+            thread::yield_now();
+        }
         let count = woken();
         stop.store(true, Ordering::SeqCst);
-        for t in threads.iter().filter_map(|t| t.get()) { t.unpark(); }
-        for sleeper in sleepers { sleeper.join().unwrap(); }
-        assert!(count >= 3, "a batch of three woke {count} of {WORKERS} sleepers");
+        for t in threads.iter().filter_map(|t| t.get()) {
+            t.unpark();
+        }
+        for sleeper in sleepers {
+            sleeper.join().unwrap();
+        }
+        assert!(
+            count >= 3,
+            "a batch of three woke {count} of {WORKERS} sleepers"
+        );
     }
 
     // Goal: no wake is lost when a worker parks. Two windows: work queued before
@@ -5179,18 +6161,38 @@ mod tests {
         let scheduler = Scheduler::new(1);
         for queue in ["injector", "inbox"] {
             let (_, entry) = new_entry(&scheduler, stamp_run);
-            if queue == "injector" { injector.push(entry) } else { inbox.push(entry) }
-            let slept = park_if_idle(&parked, 0, || injector.is_empty() && inbox.is_empty(),
-                &|_| panic!("parked with work in the {queue}"), Some(LONG_PARK));
+            if queue == "injector" {
+                injector.push(entry)
+            } else {
+                inbox.push(entry)
+            }
+            let slept = park_if_idle(
+                &parked,
+                0,
+                || injector.is_empty() && inbox.is_empty(),
+                &|_| panic!("parked with work in the {queue}"),
+                Some(LONG_PARK),
+            );
             assert!(!slept);
-            assert!(!parked.is_marked(0), "the bit must clear when the park is skipped");
+            assert!(
+                !parked.is_marked(0),
+                "the bit must clear when the park is skipped"
+            );
             while injector.steal().is_success() {}
             while inbox.pop().is_some() {}
         }
         let saw_bit = std::cell::Cell::new(false);
-        let slept = park_if_idle(&parked, 0, || injector.is_empty() && inbox.is_empty(),
-            &|_| saw_bit.set(parked.is_marked(0)), Some(LONG_PARK));
-        assert!(slept && saw_bit.get(), "an idle worker advertises itself while it sleeps");
+        let slept = park_if_idle(
+            &parked,
+            0,
+            || injector.is_empty() && inbox.is_empty(),
+            &|_| saw_bit.set(parked.is_marked(0)),
+            Some(LONG_PARK),
+        );
+        assert!(
+            slept && saw_bit.get(),
+            "an idle worker advertises itself while it sleeps"
+        );
         assert!(!parked.is_marked(0));
     }
 
@@ -5206,18 +6208,31 @@ mod tests {
         // The bit must already be published when the queues are read: a flush
         // that runs between the read and the bit would find no worker to wake.
         let queues_empty = || {
-            assert!(parked.is_marked(0), "queues read before the bit was published");
+            assert!(
+                parked.is_marked(0),
+                "queues read before the bit was published"
+            );
             injector.is_empty() && inbox.is_empty()
         };
         // The producer's flush runs inside the park call, after the queue check.
-        let slept = park_if_idle(&parked, 0, queues_empty, &|_| {
-            let (_, entry) = new_entry(&scheduler, stamp_run);
-            injector.push(entry);
-            wake_parked(&parked, &threads, 1);
-            thread::park_timeout(LONG_PARK);
-        }, Some(LONG_PARK));
+        let slept = park_if_idle(
+            &parked,
+            0,
+            queues_empty,
+            &|_| {
+                let (_, entry) = new_entry(&scheduler, stamp_run);
+                injector.push(entry);
+                wake_parked(&parked, &threads, 1);
+                thread::park_timeout(LONG_PARK);
+            },
+            Some(LONG_PARK),
+        );
         assert!(slept);
-        assert!(start.elapsed() < LONG_PARK / 2, "the wake was lost: parked {:?}", start.elapsed());
+        assert!(
+            start.elapsed() < LONG_PARK / 2,
+            "the wake was lost: parked {:?}",
+            start.elapsed()
+        );
     }
 
     // The same boundary through worker_loop's first termination-probe park,
@@ -5228,23 +6243,37 @@ mod tests {
     #[test]
     fn wake_at_the_termination_probe_park_is_not_lost() {
         if crate::socket::isolate_socket_test(
-            "scheduler::tests::wake_at_the_termination_probe_park_is_not_lost") { return; }
+            "scheduler::tests::wake_at_the_termination_probe_park_is_not_lost",
+        ) {
+            return;
+        }
         let _turn = WAKE_TESTS.lock().unwrap();
         WAKE_RUN_NS.store(0, Ordering::SeqCst);
         let start = Arc::new(AtomicU64::new(0));
         let probe_start = start.clone();
-        let workers = TestWorkers::start_blocked(1, &[0], Arc::new(move |_, entered, w| {
-            if entered == 1 {
-                probe_start.store(wake_now_ns(), Ordering::SeqCst);
-                queue_process(&w.scheduler, stamp_run);
-                wake_parked(&w.parked, &w.threads, 1);
-            }
-            entered == 1
-        }), FixturePark::Bounded(LONG_PARK));
-        wait_for("the probe park never ran the process", || WAKE_RUN_NS.load(Ordering::SeqCst) != 0);
-        let delay = Duration::from_nanos(WAKE_RUN_NS.load(Ordering::SeqCst) - start.load(Ordering::SeqCst));
+        let workers = TestWorkers::start_blocked(
+            1,
+            &[0],
+            Arc::new(move |_, entered, w| {
+                if entered == 1 {
+                    probe_start.store(wake_now_ns(), Ordering::SeqCst);
+                    queue_process(&w.scheduler, stamp_run);
+                    wake_parked(&w.parked, &w.threads, 1);
+                }
+                entered == 1
+            }),
+            FixturePark::Bounded(LONG_PARK),
+        );
+        wait_for("the probe park never ran the process", || {
+            WAKE_RUN_NS.load(Ordering::SeqCst) != 0
+        });
+        let delay =
+            Duration::from_nanos(WAKE_RUN_NS.load(Ordering::SeqCst) - start.load(Ordering::SeqCst));
         drop(workers);
-        assert!(delay < LONG_PARK / 2, "process ran {delay:?} after the probe-park wake");
+        assert!(
+            delay < LONG_PARK / 2,
+            "process ran {delay:?} after the probe-park wake"
+        );
     }
 
     // The final 1 ms confirmation park, reached once the process table shows
@@ -5259,27 +6288,45 @@ mod tests {
     #[test]
     fn worker_does_not_park_at_the_final_probe_with_work_queued() {
         if crate::socket::isolate_socket_test(
-            "scheduler::tests::worker_does_not_park_at_the_final_probe_with_work_queued") { return; }
+            "scheduler::tests::worker_does_not_park_at_the_final_probe_with_work_queued",
+        ) {
+            return;
+        }
         FINAL_PROBE_CALLS.store(0, Ordering::SeqCst);
         PARKED_ON_QUEUED_WORK.store(false, Ordering::SeqCst);
         let scheduler = Scheduler::new(1);
         let pid = scheduler.next_pid();
         scheduler.spawn_process(Process::new(pid));
-        let Steal::Success(blocked) = scheduler.injector.steal() else { panic!("queued") };
-        blocked.lock_for_runtime().transition(ProcessState::Waiting(
-            WaitReason::Receive { timeout_deadline_ms: None },
-        ));
+        let Steal::Success(blocked) = scheduler.injector.steal() else {
+            panic!("queued")
+        };
+        blocked
+            .lock_for_runtime()
+            .transition(ProcessState::Waiting(WaitReason::Receive {
+                timeout_deadline_ms: None,
+            }));
         scheduler.runnable_count.fetch_sub(1, Ordering::AcqRel);
         let worker = Worker::new_fifo();
         let stealers = Arc::new(vec![worker.stealer()]);
-        worker_loop(0, worker, scheduler.injector.clone(), stealers,
-            scheduler.process_table.clone(), scheduler.shutdown.clone(),
-            scheduler.runnable_count.clone(), scheduler.alive_count.clone(),
-            scheduler.any_crash.clone(), scheduler.initial_pid.clone(), 1,
-            scheduler.registered_names.clone(), scheduler.timer_wheel.clone(),
-            scheduler.io_pool.clone(), scheduler.worker_stats[0].clone(),
+        worker_loop(
+            0,
+            worker,
+            scheduler.injector.clone(),
+            stealers,
+            scheduler.process_table.clone(),
+            scheduler.shutdown.clone(),
+            scheduler.runnable_count.clone(),
+            scheduler.alive_count.clone(),
+            scheduler.any_crash.clone(),
+            scheduler.initial_pid.clone(),
+            1,
+            scheduler.registered_names.clone(),
+            scheduler.timer_wheel.clone(),
+            scheduler.io_pool.clone(),
+            scheduler.worker_stats[0].clone(),
             scheduler.worker_inboxes[0].clone(),
-            Arc::new(vec![]), Arc::new(ParkedWorkers::new(1)),
+            Arc::new(vec![]),
+            Arc::new(ParkedWorkers::new(1)),
             |_| {
                 let call = FINAL_PROBE_CALLS.fetch_add(1, Ordering::SeqCst) + 1;
                 if !scheduler.injector.is_empty() {
@@ -5291,22 +6338,34 @@ mod tests {
                     dead.lock_for_runtime().transition(ProcessState::Exited);
                     scheduler.injector.push(dead);
                 }
-                if call > 16 { scheduler.shutdown.store(true, Ordering::SeqCst); }
+                if call > 16 {
+                    scheduler.shutdown.store(true, Ordering::SeqCst);
+                }
             },
             #[cfg(mio_supported)]
-            crate::reactor::detached_reactor());
+            crate::reactor::detached_reactor(),
+        );
         // A correct worker skips the final park, so the callback runs exactly once.
-        assert_eq!(FINAL_PROBE_CALLS.load(Ordering::SeqCst), 1, "the probe sequence did not reach the final probe");
-        assert!(!PARKED_ON_QUEUED_WORK.load(Ordering::SeqCst), "a probe park started with work queued");
+        assert_eq!(
+            FINAL_PROBE_CALLS.load(Ordering::SeqCst),
+            1,
+            "the probe sequence did not reach the final probe"
+        );
+        assert!(
+            !PARKED_ON_QUEUED_WORK.load(Ordering::SeqCst),
+            "a probe park started with work queued"
+        );
     }
 
     #[test]
     fn parked_workers_claim_each_marked_worker_once() {
         let parked = ParkedWorkers::new(70);
-        for id in [3, 64, 69] { parked.mark(id); }
+        for id in [3, 64, 69] {
+            parked.mark(id);
+        }
         // Bounded: a claim that stopped clearing bits would never return None.
-        let claimed: Vec<Option<usize>> = std::iter::repeat_with(|| parked.claim()).take(4).collect();
+        let claimed: Vec<Option<usize>> =
+            std::iter::repeat_with(|| parked.claim()).take(4).collect();
         assert_eq!(claimed, [Some(3), Some(64), Some(69), None]);
     }
-
 }

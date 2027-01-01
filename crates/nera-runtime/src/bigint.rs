@@ -4,9 +4,9 @@
 //! and `num_bigint::BigInt` values, used by arithmetic FFI functions and
 //! BIFs.
 
-use num_bigint::{BigInt, Sign};
 use crate::heap::ProcessHeap;
 use crate::term::*;
+use num_bigint::{BigInt, Sign};
 
 /// Parse an optionally signed run of ASCII digits in `base` (2..=36).
 /// Validate first because `BigInt::parse_bytes` can ignore underscores.
@@ -118,11 +118,17 @@ pub fn round_to_f64(value: &BigInt) -> f64 {
         // overflows to infinity in the multiply.
         let dropped = bits - 64;
         let top = (magnitude >> dropped).to_u64().expect("64 bits remain");
-        let inexact = magnitude.trailing_zeros().is_some_and(|zeros| zeros < dropped);
+        let inexact = magnitude
+            .trailing_zeros()
+            .is_some_and(|zeros| zeros < dropped);
         let scale = f64::from_bits((1023 + dropped) << 52);
         (top | u64::from(inexact)) as f64 * scale
     };
-    if value.sign() == Sign::Minus { -rounded } else { rounded }
+    if value.sign() == Sign::Minus {
+        -rounded
+    } else {
+        rounded
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -192,7 +198,10 @@ mod tests {
         }
         let term = alloc_bigint(&mut heap, &BigInt::from(0));
         // SAFETY: includes the explicitly boxed zero representation.
-        assert_eq!(unsafe { term.borrow(&heap) }.to_bigint(), Some(BigInt::from(0)));
+        assert_eq!(
+            unsafe { term.borrow(&heap) }.to_bigint(),
+            Some(BigInt::from(0))
+        );
     }
 
     #[test]

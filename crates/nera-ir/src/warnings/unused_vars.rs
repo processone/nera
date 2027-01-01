@@ -336,7 +336,10 @@ fn check_unused_in_expr(
                 check_unused_in_expr(e, atom_names, warnings, outer_scope, used_after);
             }
         }
-        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Cons(h, t, _)
+        | ast::Expr::Remote(h, t, _)
+        | ast::Expr::Send(h, t, _)
+        | ast::Expr::BinOp(_, h, t, _) => {
             check_unused_in_expr(h, atom_names, warnings, outer_scope, used_after);
             check_unused_in_expr(t, atom_names, warnings, outer_scope, used_after);
         }

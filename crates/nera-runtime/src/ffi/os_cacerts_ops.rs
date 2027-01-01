@@ -33,7 +33,10 @@ fn windows_roots() -> Vec<Vec<u8>> {
     };
     let name: Vec<u16> = "ROOT\0".encode_utf16().collect();
     let mut certs: Vec<Vec<u8>> = Vec::new();
-    for location in [CERT_SYSTEM_STORE_CURRENT_USER, CERT_SYSTEM_STORE_LOCAL_MACHINE] {
+    for location in [
+        CERT_SYSTEM_STORE_CURRENT_USER,
+        CERT_SYSTEM_STORE_LOCAL_MACHINE,
+    ] {
         // SAFETY: the store handle is closed before leaving the block, and the
         // certificate context is only read until the next enumeration call.
         unsafe {
@@ -91,7 +94,10 @@ pub unsafe extern "C" fn nera_rt_pubkey_os_cacerts_native(
     args_term: u64,
 ) -> u64 {
     let atoms = global_atom_table();
-    let Some(op) = ErlTerm(op_term).as_atom_id().and_then(|id| atoms.resolve(id)) else {
+    let Some(op) = ErlTerm(op_term)
+        .as_atom_id()
+        .and_then(|id| atoms.resolve(id))
+    else {
         return raise_badarg(ctx);
     };
     let mut args = Vec::new();
@@ -109,11 +115,16 @@ pub unsafe extern "C" fn nera_rt_pubkey_os_cacerts_native(
             with_ctx_heap(ctx, |heap| match result {
                 Ok(pem) => {
                     let bin = heap.alloc_binary_auto(&pem);
-                    heap.alloc_tuple(&[ErlTerm::atom(atoms.intern("ok")), bin]).0
+                    heap.alloc_tuple(&[ErlTerm::atom(atoms.intern("ok")), bin])
+                        .0
                 }
-                Err(status) => heap
-                    .alloc_tuple(&[ErlTerm::atom(atoms.intern("error")), ErlTerm::small_int(status)])
-                    .0,
+                Err(status) => {
+                    heap.alloc_tuple(&[
+                        ErlTerm::atom(atoms.intern("error")),
+                        ErlTerm::small_int(status),
+                    ])
+                    .0
+                }
             })
         }
         ("windows_roots", []) => {

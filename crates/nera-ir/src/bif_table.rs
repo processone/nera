@@ -550,7 +550,8 @@ pub const BIF_TABLE: &[BifEntry] = &[
 /// Returns `Some(symbol)` if the BIF has a direct FFI implementation,
 /// or `None` if it should fall through to `nera_rt_apply`.
 pub fn lookup_ffi_symbol(module: &str, function: &str, arity: usize) -> Option<&'static str> {
-    BIF_TABLE.iter()
+    BIF_TABLE
+        .iter()
         .find(|e| e.module == module && e.function == function && e.arity as usize == arity)
         .and_then(|e| e.ffi_symbol)
 }
@@ -560,7 +561,8 @@ pub fn lookup_ffi_symbol(module: &str, function: &str, arity: usize) -> Option<&
 /// Returns `true` if the function exists in the BIF table, even if it has no
 /// direct FFI implementation (i.e. falls through to `nera_rt_apply` at runtime).
 pub fn is_known_bif(module: &str, function: &str, arity: u32) -> bool {
-    BIF_TABLE.iter()
+    BIF_TABLE
+        .iter()
         .any(|e| e.module == module && e.function == function && e.arity == arity)
 }
 
@@ -582,8 +584,13 @@ pub fn is_auto_imported_entry(entry: &BifEntry) -> bool {
 /// Returns `Some(names)` if the BIF has meaningful parameter names defined,
 /// or `None` if the BIF is unknown or its parameter names are intentionally
 /// omitted (e.g. single-arg type checks where hints add no value).
-pub fn lookup_bif_param_names(module: &str, function: &str, arity: u32) -> Option<&'static [&'static str]> {
-    BIF_TABLE.iter()
+pub fn lookup_bif_param_names(
+    module: &str,
+    function: &str,
+    arity: u32,
+) -> Option<&'static [&'static str]> {
+    BIF_TABLE
+        .iter()
         .find(|e| e.module == module && e.function == function && e.arity == arity)
         .and_then(|e| e.param_names)
 }
@@ -593,7 +600,8 @@ pub fn lookup_bif_param_names(module: &str, function: &str, arity: u32) -> Optio
 /// Returns `Some(spec_str)` with the full `-spec ...` string, or `None` if the
 /// BIF is unknown or has no spec defined yet.
 pub fn lookup_bif_spec(module: &str, function: &str, arity: u32) -> Option<&'static str> {
-    BIF_TABLE.iter()
+    BIF_TABLE
+        .iter()
         .find(|e| e.module == module && e.function == function && e.arity == arity)
         .and_then(|e| e.spec)
 }
@@ -607,8 +615,10 @@ mod tests {
         // NERA-44: cow_ws needs the auto-import and qualified runtime lookup.
         assert!(is_auto_import("is_map_key", 2));
         assert!(is_known_bif("erlang", "is_map_key", 2));
-        assert_eq!(lookup_ffi_symbol("erlang", "is_map_key", 2),
-                   lookup_ffi_symbol("maps", "is_key", 2));
+        assert_eq!(
+            lookup_ffi_symbol("erlang", "is_map_key", 2),
+            lookup_ffi_symbol("maps", "is_key", 2)
+        );
         assert!(!is_auto_import("is_map_key", 1));
     }
 
@@ -618,38 +628,65 @@ mod tests {
         // to erlang:list_to_bitstring/1, which must reach the runtime join.
         assert!(is_auto_import("list_to_bitstring", 1));
         assert!(is_known_bif("erlang", "list_to_bitstring", 1));
-        assert_eq!(lookup_ffi_symbol("erlang", "list_to_bitstring", 1),
-                   Some("nera_rt_list_to_bitstring"));
+        assert_eq!(
+            lookup_ffi_symbol("erlang", "list_to_bitstring", 1),
+            Some("nera_rt_list_to_bitstring")
+        );
     }
 
     #[test]
     fn crypto_hash_and_strong_rand_bytes_are_available_as_bifs() {
         // Cowlib calls both qualified; neither is auto-imported.
         assert!(!is_auto_import("hash", 2));
-        assert_eq!(lookup_ffi_symbol("crypto", "hash", 2), Some("nera_rt_crypto_hash"));
-        assert_eq!(lookup_ffi_symbol("crypto", "strong_rand_bytes", 1),
-                   Some("nera_rt_crypto_strong_rand_bytes"));
+        assert_eq!(
+            lookup_ffi_symbol("crypto", "hash", 2),
+            Some("nera_rt_crypto_hash")
+        );
+        assert_eq!(
+            lookup_ffi_symbol("crypto", "strong_rand_bytes", 1),
+            Some("nera_rt_crypto_strong_rand_bytes")
+        );
     }
 
     #[test]
     fn iolist_size_is_available_as_a_bif() {
         assert!(is_auto_import("iolist_size", 1));
-        assert_eq!(lookup_ffi_symbol("erlang", "iolist_size", 1),
-                   Some("nera_rt_iolist_size"));
+        assert_eq!(
+            lookup_ffi_symbol("erlang", "iolist_size", 1),
+            Some("nera_rt_iolist_size")
+        );
     }
 
     #[test]
     fn test_lookup_ffi_symbol() {
-        assert_eq!(lookup_ffi_symbol("erlang", "length", 1), Some("nera_rt_length"));
+        assert_eq!(
+            lookup_ffi_symbol("erlang", "length", 1),
+            Some("nera_rt_length")
+        );
         assert_eq!(lookup_ffi_symbol("erlang", "hd", 1), Some("nera_rt_hd"));
-        assert_eq!(lookup_ffi_symbol("io", "format", 2), Some("nera_rt_io_format"));
+        assert_eq!(
+            lookup_ffi_symbol("io", "format", 2),
+            Some("nera_rt_io_format")
+        );
         assert_eq!(lookup_ffi_symbol("maps", "get", 2), Some("nera_rt_map_get"));
-        assert_eq!(lookup_ffi_symbol("gen_tcp", "listen", 2), Some("nera_rt_gen_tcp_listen"));
-        assert_eq!(lookup_ffi_symbol("file", "read_file", 1), Some("nera_rt_file_read_file"));
-        assert_eq!(lookup_ffi_symbol("file", "write_file", 2), Some("nera_rt_file_write_file"));
+        assert_eq!(
+            lookup_ffi_symbol("gen_tcp", "listen", 2),
+            Some("nera_rt_gen_tcp_listen")
+        );
+        assert_eq!(
+            lookup_ffi_symbol("file", "read_file", 1),
+            Some("nera_rt_file_read_file")
+        );
+        assert_eq!(
+            lookup_ffi_symbol("file", "write_file", 2),
+            Some("nera_rt_file_write_file")
+        );
         // NERA-66: both node arities now have runtime implementations.
         assert_eq!(lookup_ffi_symbol("erlang", "node", 0), Some("nera_rt_node"));
-        assert_eq!(lookup_ffi_symbol("erlang", "node", 1), Some("nera_rt_node_1"));
+        assert_eq!(
+            lookup_ffi_symbol("erlang", "node", 1),
+            Some("nera_rt_node_1")
+        );
         // Falls through to apply
         assert_eq!(lookup_ffi_symbol("erlang", "apply", 2), None);
         assert_eq!(lookup_ffi_symbol("erlang", "apply", 3), None);
@@ -660,8 +697,12 @@ mod tests {
 
     #[test]
     fn unsupported_otp_auto_imports_are_not_available_bifs() {
-        for (name, arity) in [("open_port", 2), ("port_close", 1), ("is_port", 1),
-                              ("spawn_link", 2)] {
+        for (name, arity) in [
+            ("open_port", 2),
+            ("port_close", 1),
+            ("is_port", 1),
+            ("spawn_link", 2),
+        ] {
             assert!(is_auto_import(name, arity));
             assert!(!is_known_bif("erlang", name, arity));
         }
@@ -684,10 +725,10 @@ mod tests {
         assert!(is_auto_import("error", 2));
 
         // Non-erlang module BIFs are NOT auto-imported
-        assert!(!is_auto_import("format", 1));    // io:format
-        assert!(!is_auto_import("format", 2));    // io:format
-        assert!(!is_auto_import("listen", 2));    // gen_tcp:listen
-        assert!(!is_auto_import("read_file", 1));  // file:read_file
+        assert!(!is_auto_import("format", 1)); // io:format
+        assert!(!is_auto_import("format", 2)); // io:format
+        assert!(!is_auto_import("listen", 2)); // gen_tcp:listen
+        assert!(!is_auto_import("read_file", 1)); // file:read_file
         assert!(!is_auto_import("write_file", 2)); // file:write_file
 
         // Wrong arity
@@ -706,7 +747,9 @@ mod tests {
                     assert!(
                         !(a.module == b.module && a.function == b.function && a.arity == b.arity),
                         "Duplicate BIF entry: {}:{}/{}",
-                        a.module, a.function, a.arity
+                        a.module,
+                        a.function,
+                        a.arity
                     );
                 }
             }
@@ -716,13 +759,34 @@ mod tests {
     #[test]
     fn test_lookup_bif_param_names() {
         // Multi-arg BIFs should return parameter names
-        assert_eq!(lookup_bif_param_names("erlang", "element", 2), Some(["N", "Tuple"].as_slice()));
-        assert_eq!(lookup_bif_param_names("erlang", "setelement", 3), Some(["Index", "Tuple", "Value"].as_slice()));
-        assert_eq!(lookup_bif_param_names("erlang", "spawn", 3), Some(["Module", "Function", "Args"].as_slice()));
-        assert_eq!(lookup_bif_param_names("maps", "get", 2), Some(["Key", "Map"].as_slice()));
-        assert_eq!(lookup_bif_param_names("lists", "keyfind", 3), Some(["Key", "N", "TupleList"].as_slice()));
-        assert_eq!(lookup_bif_param_names("gen_tcp", "connect", 3), Some(["Address", "Port", "Options"].as_slice()));
-        assert_eq!(lookup_bif_param_names("ets", "lookup", 2), Some(["Table", "Key"].as_slice()));
+        assert_eq!(
+            lookup_bif_param_names("erlang", "element", 2),
+            Some(["N", "Tuple"].as_slice())
+        );
+        assert_eq!(
+            lookup_bif_param_names("erlang", "setelement", 3),
+            Some(["Index", "Tuple", "Value"].as_slice())
+        );
+        assert_eq!(
+            lookup_bif_param_names("erlang", "spawn", 3),
+            Some(["Module", "Function", "Args"].as_slice())
+        );
+        assert_eq!(
+            lookup_bif_param_names("maps", "get", 2),
+            Some(["Key", "Map"].as_slice())
+        );
+        assert_eq!(
+            lookup_bif_param_names("lists", "keyfind", 3),
+            Some(["Key", "N", "TupleList"].as_slice())
+        );
+        assert_eq!(
+            lookup_bif_param_names("gen_tcp", "connect", 3),
+            Some(["Address", "Port", "Options"].as_slice())
+        );
+        assert_eq!(
+            lookup_bif_param_names("ets", "lookup", 2),
+            Some(["Table", "Key"].as_slice())
+        );
         // Single-arg type checks intentionally return None
         assert_eq!(lookup_bif_param_names("erlang", "is_integer", 1), None);
         assert_eq!(lookup_bif_param_names("erlang", "is_atom", 1), None);
@@ -739,9 +803,14 @@ mod tests {
         for entry in BIF_TABLE {
             if let Some(names) = entry.param_names {
                 assert_eq!(
-                    names.len(), entry.arity as usize,
+                    names.len(),
+                    entry.arity as usize,
                     "param_names length mismatch for {}:{}/{}: got {} names for arity {}",
-                    entry.module, entry.function, entry.arity, names.len(), entry.arity
+                    entry.module,
+                    entry.function,
+                    entry.arity,
+                    names.len(),
+                    entry.arity
                 );
             }
         }
@@ -750,14 +819,35 @@ mod tests {
     #[test]
     fn test_lookup_bif_spec() {
         // Erlang module BIFs
-        assert_eq!(lookup_bif_spec("erlang", "length", 1), Some("-spec length(List) -> non_neg_integer()."));
-        assert_eq!(lookup_bif_spec("erlang", "self", 0), Some("-spec self() -> pid()."));
-        assert_eq!(lookup_bif_spec("erlang", "spawn", 3), Some("-spec spawn(Module, Function, Args) -> pid()."));
-        assert_eq!(lookup_bif_spec("erlang", "is_integer", 1), Some("-spec is_integer(Term) -> boolean()."));
+        assert_eq!(
+            lookup_bif_spec("erlang", "length", 1),
+            Some("-spec length(List) -> non_neg_integer().")
+        );
+        assert_eq!(
+            lookup_bif_spec("erlang", "self", 0),
+            Some("-spec self() -> pid().")
+        );
+        assert_eq!(
+            lookup_bif_spec("erlang", "spawn", 3),
+            Some("-spec spawn(Module, Function, Args) -> pid().")
+        );
+        assert_eq!(
+            lookup_bif_spec("erlang", "is_integer", 1),
+            Some("-spec is_integer(Term) -> boolean().")
+        );
         // Non-erlang modules
-        assert_eq!(lookup_bif_spec("maps", "get", 2), Some("-spec get(Key, Map) -> Value."));
-        assert_eq!(lookup_bif_spec("lists", "keyfind", 3), Some("-spec keyfind(Key, N, TupleList) -> Tuple | false."));
-        assert_eq!(lookup_bif_spec("ets", "new", 2), Some("-spec new(Name, Options) -> tid() | atom()."));
+        assert_eq!(
+            lookup_bif_spec("maps", "get", 2),
+            Some("-spec get(Key, Map) -> Value.")
+        );
+        assert_eq!(
+            lookup_bif_spec("lists", "keyfind", 3),
+            Some("-spec keyfind(Key, N, TupleList) -> Tuple | false.")
+        );
+        assert_eq!(
+            lookup_bif_spec("ets", "new", 2),
+            Some("-spec new(Name, Options) -> tid() | atom().")
+        );
         // Unknown
         assert_eq!(lookup_bif_spec("erlang", "nonexistent", 1), None);
     }
@@ -768,10 +858,10 @@ mod tests {
             assert!(
                 entry.spec.is_some(),
                 "BIF {}:{}/{} is missing a spec",
-                entry.module, entry.function, entry.arity
+                entry.module,
+                entry.function,
+                entry.arity
             );
         }
     }
-
-
 }

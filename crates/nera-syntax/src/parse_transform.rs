@@ -11,11 +11,11 @@ use std::collections::HashSet;
 
 use string_interner::{DefaultStringInterner, DefaultSymbol, Symbol};
 
+use crate::ast::BinOp;
 use crate::ast::{
     AfterClause, AtomId, CallTarget, CaseClause, Expr, FunRefTarget, FunctionClause, Guard,
     LcQualifier, MaybeExpr, Module, OperationSpan, Pattern,
 };
-use crate::ast::BinOp;
 use crate::span::Span;
 
 /// PropEr's `?MAX_ARITY` (`proper_internal.hrl`): the largest arity its
@@ -38,28 +38,55 @@ pub(crate) fn apply(
         match resolve(interner, transform) {
             Some("fxml_gen_pt") => {
                 let marker = intern(interner, "ast__mark_");
-                walk_module(&mut fxml::Fxml { atoms: interner, source, location, marker }, module);
+                walk_module(
+                    &mut fxml::Fxml {
+                        atoms: interner,
+                        source,
+                        location,
+                        marker,
+                    },
+                    module,
+                );
             }
             Some("ejabberd_sql_pt") => {
                 let marker = intern(interner, "sql__mark_");
                 let insert_marker = intern(interner, "sql_insert__mark_");
                 let upsert_marker = intern(interner, "sql_upsert__mark_");
                 let name = module.name;
-                walk_module(&mut sql::Sql { atoms: interner, location, marker, insert_marker, upsert_marker, module: name }, module);
+                walk_module(
+                    &mut sql::Sql {
+                        atoms: interner,
+                        location,
+                        marker,
+                        insert_marker,
+                        upsert_marker,
+                        module: name,
+                    },
+                    module,
+                );
             }
             Some("vararg") => {
                 let mut rewrite = Vararg {
                     make_fun: intern(interner, "MAKE_FUN"),
                     // X1 is the last argument, as in PropEr's transform.
-                    params: (1..=VARARG_MAX_ARITY).map(|n| intern(interner, &format!("X{n}"))).collect(),
+                    params: (1..=VARARG_MAX_ARITY)
+                        .map(|n| intern(interner, &format!("X{n}")))
+                        .collect(),
                 };
                 walk_module(&mut rewrite, module);
             }
             Some("proper_transformer") => {
                 let [proper, forall, proper_types, bind, native_type] =
-                    ["proper", "forall", "proper_types", "bind", "native_type"].map(|name| intern(interner, name));
-                let mut calls: HashSet<_> = module.functions.iter().map(|f| (f.name, f.arity)).collect();
-                calls.extend(module.imports.iter().flat_map(|i| i.functions.iter().map(|f| (f.name, f.arity))));
+                    ["proper", "forall", "proper_types", "bind", "native_type"]
+                        .map(|name| intern(interner, name));
+                let mut calls: HashSet<_> =
+                    module.functions.iter().map(|f| (f.name, f.arity)).collect();
+                calls.extend(
+                    module
+                        .imports
+                        .iter()
+                        .flat_map(|i| i.functions.iter().map(|f| (f.name, f.arity))),
+                );
                 let mut rewrite = ProperTransformer {
                     proper,
                     forall,
@@ -69,7 +96,12 @@ pub(crate) fn apply(
                     module: module.name,
                     calls,
                     // The transform reads only the listed form of no_auto_import.
-                    no_auto_import: module.no_auto_import.functions.iter().map(|f| (f.name, f.arity)).collect(),
+                    no_auto_import: module
+                        .no_auto_import
+                        .functions
+                        .iter()
+                        .map(|f| (f.name, f.arity))
+                        .collect(),
                     interner,
                     written,
                     is_auto_import,
@@ -190,7 +222,10 @@ fn walk(rewrite: &mut impl Rewrite, expr: &mut Expr) {
             }
         }
         Expr::Tuple(exprs, _) | Expr::Block(exprs, _) => walk_body(rewrite, exprs),
-        Expr::Cons(left, right, _) | Expr::BinOp(_, left, right, _) | Expr::Send(left, right, _) | Expr::Remote(left, right, _) => {
+        Expr::Cons(left, right, _)
+        | Expr::BinOp(_, left, right, _)
+        | Expr::Send(left, right, _)
+        | Expr::Remote(left, right, _) => {
             walk(rewrite, left);
             walk(rewrite, right);
         }
@@ -257,7 +292,13 @@ fn walk(rewrite: &mut impl Rewrite, expr: &mut Expr) {
             walk(rewrite, &mut field.value);
             walk_qualifiers(rewrite, qualifiers);
         }
-        Expr::Try { body, of_clauses, catch_clauses, after_body, .. } => {
+        Expr::Try {
+            body,
+            of_clauses,
+            catch_clauses,
+            after_body,
+            ..
+        } => {
             walk_body(rewrite, body);
             walk_case_clauses(rewrite, of_clauses);
             for clause in catch_clauses {
@@ -283,10 +324,14 @@ fn walk(rewrite: &mut impl Rewrite, expr: &mut Expr) {
                 walk(rewrite, &mut field.value);
             }
         }
-        Expr::Maybe { body, else_clauses, .. } => {
+        Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             for item in body {
                 match item {
-                    MaybeExpr::Expr(inner) | MaybeExpr::CondMatch(_, inner, _) => walk(rewrite, inner),
+                    MaybeExpr::Expr(inner) | MaybeExpr::CondMatch(_, inner, _) => {
+                        walk(rewrite, inner)
+                    }
                 }
             }
             walk_case_clauses(rewrite, else_clauses);
@@ -330,7 +375,11 @@ impl Rewrite for Vararg {
         }
         let span = *span;
         let mut args = std::mem::take(args).into_iter();
-        let (arity, handler, err) = (args.next().unwrap(), args.next().unwrap(), args.next().unwrap());
+        let (arity, handler, err) = (
+            args.next().unwrap(),
+            args.next().unwrap(),
+            args.next().unwrap(),
+        );
         *expr = self.wrapper(arity, handler, err, span);
         true
     }
@@ -347,15 +396,28 @@ impl Vararg {
                     Expr::Cons(Box::new(Expr::Variable(param, span)), Box::new(tail), span)
                 });
                 let call = Expr::Call(call_target(handler.clone()), vec![args], span);
-                let fun = Expr::Fun(None, vec![FunctionClause {
-                    name_span: span,
-                    params_span: span,
-                    patterns: params.iter().rev().map(|&param| Pattern::Variable(param, span)).collect(),
-                    guard: None,
-                    body: vec![call],
+                let fun = Expr::Fun(
+                    None,
+                    vec![FunctionClause {
+                        name_span: span,
+                        params_span: span,
+                        patterns: params
+                            .iter()
+                            .rev()
+                            .map(|&param| Pattern::Variable(param, span))
+                            .collect(),
+                        guard: None,
+                        body: vec![call],
+                        span,
+                    }],
                     span,
-                }], span);
-                CaseClause { pattern: Pattern::Integer(n as i64, span), guard: None, body: vec![fun], span }
+                );
+                CaseClause {
+                    pattern: Pattern::Integer(n as i64, span),
+                    guard: None,
+                    body: vec![fun],
+                    span,
+                }
             })
             .collect();
         clauses.push(CaseClause {
@@ -409,7 +471,8 @@ impl Rewrite for ProperTransformer<'_> {
         let Expr::Call(CallTarget::Remote(module, function), args, _) = expr else {
             return false;
         };
-        let (Expr::Atom(module, _), Expr::Atom(function, _)) = (module.as_ref(), function.as_ref()) else {
+        let (Expr::Atom(module, _), Expr::Atom(function, _)) = (module.as_ref(), function.as_ref())
+        else {
             return false;
         };
         if (*module, *function, args.len()) == (self.proper, self.forall, 2) {
@@ -441,19 +504,24 @@ impl ProperTransformer<'_> {
     fn rewrite_type(&mut self, expr: &mut Expr) {
         match expr {
             Expr::Tuple(elements, _) => elements.iter_mut().for_each(|e| self.rewrite_type(e)),
-            Expr::Cons(head, tail, _) | Expr::BinOp(crate::ast::BinOp::ListAppend, head, tail, _) => {
+            Expr::Cons(head, tail, _)
+            | Expr::BinOp(crate::ast::BinOp::ListAppend, head, tail, _) => {
                 self.rewrite_type(head);
                 self.rewrite_type(tail);
             }
             Expr::Call(CallTarget::Remote(module, function), args, _)
-                if matches!((module.as_ref(), function.as_ref()), (Expr::Atom(..), Expr::Atom(..))) =>
+                if matches!(
+                    (module.as_ref(), function.as_ref()),
+                    (Expr::Atom(..), Expr::Atom(..))
+                ) =>
             {
                 args.iter_mut().for_each(|a| self.rewrite_type(a));
             }
             Expr::Call(CallTarget::Local(name, name_span), args, span) => {
                 let call = (*name, args.len() as u32);
                 let auto_imported = || {
-                    resolve(self.interner, call.0).is_some_and(|name| (self.is_auto_import)(name, call.1))
+                    resolve(self.interner, call.0)
+                        .is_some_and(|name| (self.is_auto_import)(name, call.1))
                         && !self.no_auto_import.contains(&call)
                 };
                 if self.calls.contains(&call) || auto_imported() {
@@ -492,8 +560,19 @@ impl ProperTransformer<'_> {
 /// reports it as unsupported.
 fn expand_record_forms(module: &mut Module, interner: &mut DefaultStringInterner) {
     let [is_record, record_info, erlang, is_tuple, tuple_size, element, fields, size, true_atom, false_atom] =
-        ["is_record", "record_info", "erlang", "is_tuple", "tuple_size", "element", "fields", "size", "true", "false"]
-            .map(|name| intern(interner, name));
+        [
+            "is_record",
+            "record_info",
+            "erlang",
+            "is_tuple",
+            "tuple_size",
+            "element",
+            "fields",
+            "size",
+            "true",
+            "false",
+        ]
+        .map(|name| intern(interner, name));
     let mut rewrite = RecordForms {
         is_record,
         record_info,
@@ -505,10 +584,19 @@ fn expand_record_forms(module: &mut Module, interner: &mut DefaultStringInterner
         size,
         true_atom,
         false_atom,
-        records: module.records.iter().map(|r| (r.name, r.fields.iter().map(|f| f.name).collect())).collect(),
+        records: module
+            .records
+            .iter()
+            .map(|r| (r.name, r.fields.iter().map(|f| f.name).collect()))
+            .collect(),
         local: module.functions.iter().map(|f| (f.name, f.arity)).collect(),
         no_auto_import_all: module.no_auto_import.all,
-        no_auto_import: module.no_auto_import.functions.iter().map(|f| (f.name, f.arity)).collect(),
+        no_auto_import: module
+            .no_auto_import
+            .functions
+            .iter()
+            .map(|f| (f.name, f.arity))
+            .collect(),
         guard_depth: 0,
         used: HashSet::new(),
     };
@@ -537,19 +625,34 @@ struct RecordForms {
 
 impl Rewrite for RecordForms {
     fn in_guard(&mut self, entered: bool) {
-        if entered { self.guard_depth += 1 } else { self.guard_depth -= 1 }
+        if entered {
+            self.guard_depth += 1
+        } else {
+            self.guard_depth -= 1
+        }
     }
 
     fn rewrite(&mut self, expr: &mut Expr) -> bool {
-        let Expr::Call(target, args, span) = expr else { return false };
-        let key = (match target {
-            CallTarget::Local(name, _) => *name,
-            CallTarget::Remote(module, function) => match (module.as_ref(), function.as_ref()) {
-                (Expr::Atom(module, _), Expr::Atom(function, _)) if *module == self.erlang => *function,
+        let Expr::Call(target, args, span) = expr else {
+            return false;
+        };
+        let key = (
+            match target {
+                CallTarget::Local(name, _) => *name,
+                CallTarget::Remote(module, function) => {
+                    match (module.as_ref(), function.as_ref()) {
+                        (Expr::Atom(module, _), Expr::Atom(function, _))
+                            if *module == self.erlang =>
+                        {
+                            *function
+                        }
+                        _ => return false,
+                    }
+                }
                 _ => return false,
             },
-            _ => return false,
-        }, args.len() as u32);
+            args.len() as u32,
+        );
         if key.0 != self.is_record && key.0 != self.record_info {
             return false;
         }
@@ -558,29 +661,41 @@ impl Rewrite for RecordForms {
             return false;
         }
         if local_call
-            && (self.local.contains(&key) || self.no_auto_import_all || self.no_auto_import.contains(&key))
+            && (self.local.contains(&key)
+                || self.no_auto_import_all
+                || self.no_auto_import.contains(&key))
         {
             return false;
         }
         let span = *span;
         let rewritten = match (key, args.as_slice()) {
             ((name, 2), [kind, Expr::Atom(record, _)]) if name == self.record_info => {
-                let Some(fields) = self.records.get(record) else { return false };
+                let Some(fields) = self.records.get(record) else {
+                    return false;
+                };
                 match kind {
-                    Expr::Atom(kind, _) if *kind == self.fields => fields.iter().rev().fold(Expr::Nil(span), |tail, &field| {
-                        Expr::Cons(Box::new(Expr::Atom(field, span)), Box::new(tail), span)
-                    }),
-                    Expr::Atom(kind, _) if *kind == self.size => Expr::Integer(fields.len() as i64 + 1, span),
+                    Expr::Atom(kind, _) if *kind == self.fields => {
+                        fields.iter().rev().fold(Expr::Nil(span), |tail, &field| {
+                            Expr::Cons(Box::new(Expr::Atom(field, span)), Box::new(tail), span)
+                        })
+                    }
+                    Expr::Atom(kind, _) if *kind == self.size => {
+                        Expr::Integer(fields.len() as i64 + 1, span)
+                    }
                     _ => return false,
                 }
             }
             ((name, 2), [_, Expr::Atom(record, _)]) if name == self.is_record => {
-                let Some(fields) = self.records.get(record) else { return false };
+                let Some(fields) = self.records.get(record) else {
+                    return false;
+                };
                 let (record, size) = (*record, fields.len() + 1);
                 let term = self.take_term(args);
                 self.record_test(term, record, size, span)
             }
-            ((name, 3), [_, Expr::Atom(record, _), Expr::Integer(size, _)]) if name == self.is_record && *size >= 1 => {
+            ((name, 3), [_, Expr::Atom(record, _), Expr::Integer(size, _)])
+                if name == self.is_record && *size >= 1 =>
+            {
                 let (record, size) = (*record, *size as usize);
                 let term = self.take_term(args);
                 self.record_test(term, record, size, span)
@@ -606,24 +721,55 @@ impl RecordForms {
     /// In a body: `case T of {R, _, ...} -> true; _ -> false end`, which
     /// evaluates `T` once.
     fn record_test(&self, term: Expr, record: AtomId, size: usize, span: Span) -> Expr {
-        let op = OperationSpan { expression: span, anchor: span };
+        let op = OperationSpan {
+            expression: span,
+            anchor: span,
+        };
         if self.guard_depth == 0 {
             let mut pattern = vec![Pattern::Atom(record, span)];
             pattern.extend((1..size).map(|_| Pattern::Wildcard(span)));
-            return Expr::Case(Box::new(term), vec![
-                CaseClause { pattern: Pattern::Tuple(pattern, span), guard: None, body: vec![Expr::Atom(self.true_atom, span)], span },
-                CaseClause { pattern: Pattern::Wildcard(span), guard: None, body: vec![Expr::Atom(self.false_atom, span)], span },
-            ], span);
+            return Expr::Case(
+                Box::new(term),
+                vec![
+                    CaseClause {
+                        pattern: Pattern::Tuple(pattern, span),
+                        guard: None,
+                        body: vec![Expr::Atom(self.true_atom, span)],
+                        span,
+                    },
+                    CaseClause {
+                        pattern: Pattern::Wildcard(span),
+                        guard: None,
+                        body: vec![Expr::Atom(self.false_atom, span)],
+                        span,
+                    },
+                ],
+                span,
+            );
         }
         let call = |function: AtomId, args: Vec<Expr>| {
-            Expr::Call(CallTarget::Remote(
-                Box::new(Expr::Atom(self.erlang, span)), Box::new(Expr::Atom(function, span))), args, span)
+            Expr::Call(
+                CallTarget::Remote(
+                    Box::new(Expr::Atom(self.erlang, span)),
+                    Box::new(Expr::Atom(function, span)),
+                ),
+                args,
+                span,
+            )
         };
         let is_tuple = call(self.is_tuple, vec![term.clone()]);
-        let tuple_size = Expr::BinOp(BinOp::ExactEq,
-            Box::new(call(self.tuple_size, vec![term.clone()])), Box::new(Expr::Integer(size as i64, span)), op);
-        let tag = Expr::BinOp(BinOp::ExactEq,
-            Box::new(call(self.element, vec![Expr::Integer(1, span), term])), Box::new(Expr::Atom(record, span)), op);
+        let tuple_size = Expr::BinOp(
+            BinOp::ExactEq,
+            Box::new(call(self.tuple_size, vec![term.clone()])),
+            Box::new(Expr::Integer(size as i64, span)),
+            op,
+        );
+        let tag = Expr::BinOp(
+            BinOp::ExactEq,
+            Box::new(call(self.element, vec![Expr::Integer(1, span), term])),
+            Box::new(Expr::Atom(record, span)),
+            op,
+        );
         let rest = Expr::BinOp(BinOp::Andalso, Box::new(tuple_size), Box::new(tag), op);
         Expr::BinOp(BinOp::Andalso, Box::new(is_tuple), Box::new(rest), op)
     }
@@ -635,10 +781,27 @@ impl RecordForms {
 /// source that is not a map raises `{bad_generator, Src}` as on BEAM.
 /// `<:-` stays strict: a map entry matching neither pattern raises `badmatch`.
 fn expand_map_comprehensions(module: &mut Module, interner: &mut DefaultStringInterner) {
-    let [maps, from_list, to_list, erlang, error, bad_generator, is_map] =
-        ["maps", "from_list", "to_list", "erlang", "error", "bad_generator", "is_map"]
-            .map(|name| intern(interner, name));
-    let mut rewrite = MapComprehensions { maps, from_list, to_list, erlang, error, bad_generator, is_map, interner, count: 0 };
+    let [maps, from_list, to_list, erlang, error, bad_generator, is_map] = [
+        "maps",
+        "from_list",
+        "to_list",
+        "erlang",
+        "error",
+        "bad_generator",
+        "is_map",
+    ]
+    .map(|name| intern(interner, name));
+    let mut rewrite = MapComprehensions {
+        maps,
+        from_list,
+        to_list,
+        erlang,
+        error,
+        bad_generator,
+        is_map,
+        interner,
+        count: 0,
+    };
     walk_module(&mut rewrite, module);
 }
 
@@ -676,39 +839,72 @@ impl Rewrite for MapComprehensions<'_> {
 
 impl MapComprehensions<'_> {
     fn call(&self, module: AtomId, function: AtomId, args: Vec<Expr>, span: Span) -> Expr {
-        Expr::Call(CallTarget::Remote(
-            Box::new(Expr::Atom(module, span)), Box::new(Expr::Atom(function, span))), args, span)
+        Expr::Call(
+            CallTarget::Remote(
+                Box::new(Expr::Atom(module, span)),
+                Box::new(Expr::Atom(function, span)),
+            ),
+            args,
+            span,
+        )
     }
 
     fn expand_generator(&mut self, qualifier: &mut LcQualifier) {
-        let LcQualifier::MapGenerator { key, value, source, generator } = qualifier else { return };
+        let LcQualifier::MapGenerator {
+            key,
+            value,
+            source,
+            generator,
+        } = qualifier
+        else {
+            return;
+        };
         let span = generator.span;
         // Case clauses export what they bind in every clause, so each
         // generator needs its own name or a second one would compare, not bind.
         self.count += 1;
         let source_var = intern(self.interner, &format!("MapGenerator$Source{}", self.count));
         let var = || Expr::Variable(source_var, span);
-        let guard = Guard::Test(Box::new(self.call(self.erlang, self.is_map, vec![var()], span)));
+        let guard = Guard::Test(Box::new(self.call(
+            self.erlang,
+            self.is_map,
+            vec![var()],
+            span,
+        )));
         let source = std::mem::replace(source.as_mut(), Expr::Nil(span));
-        let checked = Expr::Case(Box::new(source), vec![
-            CaseClause {
-                pattern: Pattern::Variable(source_var, span),
-                guard: Some(guard),
-                body: vec![self.call(self.maps, self.to_list, vec![var()], span)],
-                span,
-            },
-            CaseClause {
-                pattern: Pattern::Variable(source_var, span),
-                guard: None,
-                body: vec![self.call(self.erlang, self.error, vec![Expr::Tuple(
-                    vec![Expr::Atom(self.bad_generator, span), var()], span)], span)],
-                span,
-            },
-        ], span);
-        let pair = Pattern::Tuple(vec![
-            std::mem::replace(key, Pattern::Wildcard(span)),
-            std::mem::replace(value, Pattern::Wildcard(span)),
-        ], span);
+        let checked = Expr::Case(
+            Box::new(source),
+            vec![
+                CaseClause {
+                    pattern: Pattern::Variable(source_var, span),
+                    guard: Some(guard),
+                    body: vec![self.call(self.maps, self.to_list, vec![var()], span)],
+                    span,
+                },
+                CaseClause {
+                    pattern: Pattern::Variable(source_var, span),
+                    guard: None,
+                    body: vec![self.call(
+                        self.erlang,
+                        self.error,
+                        vec![Expr::Tuple(
+                            vec![Expr::Atom(self.bad_generator, span), var()],
+                            span,
+                        )],
+                        span,
+                    )],
+                    span,
+                },
+            ],
+            span,
+        );
+        let pair = Pattern::Tuple(
+            vec![
+                std::mem::replace(key, Pattern::Wildcard(span)),
+                std::mem::replace(value, Pattern::Wildcard(span)),
+            ],
+            span,
+        );
         *qualifier = LcQualifier::Generator(pair, Box::new(checked), *generator);
     }
 }
@@ -741,7 +937,9 @@ mod tests {
             "tchar() -> elements(\"abc\").\n",
         );
         let mut preprocessor = Preprocessor::new(source, Path::new("cow_iolists.erl"));
-        let tokens = preprocessor.process(Lexer::lex_all(source).unwrap()).unwrap();
+        let tokens = preprocessor
+            .process(Lexer::lex_all(source).unwrap())
+            .unwrap();
         let combined = preprocessor.take_combined_source();
         let mut parser = Parser::with_preprocessed(&combined, tokens, Default::default());
         let parsed = parser.parse_module();
@@ -752,42 +950,66 @@ mod tests {
         let remote = |expr| remote_call(&parser, expr);
         let local = |expr| local_call(&parser, expr);
 
-        let (forall, [Expr::Tuple(types, _), _]) = remote(&module.functions[0].clauses[0].body[0]).unwrap() else {
+        let (forall, [Expr::Tuple(types, _), _]) =
+            remote(&module.functions[0].clauses[0].body[0]).unwrap()
+        else {
             panic!("expected proper:forall/2 with a tuple type");
         };
         assert_eq!(forall, "proper:forall");
         assert_eq!(local(&types[0]), Some(("non_neg_integer".to_owned(), 0)));
-        let (native_type, [Expr::Atom(owner, _), Expr::String(text, _)]) = remote(&types[1]).unwrap() else {
-            panic!("expected iolist() to become a native type, found {:?}", types[1]);
+        let (native_type, [Expr::Atom(owner, _), Expr::String(text, _)]) =
+            remote(&types[1]).unwrap()
+        else {
+            panic!(
+                "expected iolist() to become a native type, found {:?}",
+                types[1]
+            );
         };
         assert_eq!(native_type, "proper_types:native_type");
         assert_eq!(parser.resolve(*owner), Some("cow_iolists"));
         assert_eq!(text, "iolist()");
 
-        let (bind, [generator, ..]) = remote(&module.functions[2].clauses[0].body[0]).unwrap() else {
+        let (bind, [generator, ..]) = remote(&module.functions[2].clauses[0].body[0]).unwrap()
+        else {
             panic!("expected proper_types:bind/3");
         };
         assert_eq!(bind, "proper_types:bind");
-        let Some(Expr::Call(_, list, _)) = Some(generator).filter(|g| local(g) == Some(("non_empty".to_owned(), 1))) else {
+        let Some(Expr::Call(_, list, _)) =
+            Some(generator).filter(|g| local(g) == Some(("non_empty".to_owned(), 1)))
+        else {
             panic!("expected non_empty/1 to stay a call, found {generator:?}");
         };
-        let Expr::Call(_, element, _) = &list[0] else { panic!("expected list/1, found {:?}", list[0]) };
+        let Expr::Call(_, element, _) = &list[0] else {
+            panic!("expected list/1, found {:?}", list[0])
+        };
         assert_eq!(local(&list[0]), Some(("list".to_owned(), 1)));
         assert_eq!(local(&element[0]), Some(("tchar".to_owned(), 0)));
     }
 
     /// `"module:function"` and the arguments of a remote call to atoms.
     fn remote_call<'e>(parser: &Parser, expr: &'e Expr) -> Option<(String, &'e [Expr])> {
-        let Expr::Call(CallTarget::Remote(module, function), args, _) = expr else { return None };
-        let (Expr::Atom(module, _), Expr::Atom(function, _)) = (module.as_ref(), function.as_ref()) else {
+        let Expr::Call(CallTarget::Remote(module, function), args, _) = expr else {
             return None;
         };
-        Some((format!("{}:{}", parser.resolve(*module)?, parser.resolve(*function)?), args))
+        let (Expr::Atom(module, _), Expr::Atom(function, _)) = (module.as_ref(), function.as_ref())
+        else {
+            return None;
+        };
+        Some((
+            format!(
+                "{}:{}",
+                parser.resolve(*module)?,
+                parser.resolve(*function)?
+            ),
+            args,
+        ))
     }
 
     /// The name and arity of a local call.
     fn local_call(parser: &Parser, expr: &Expr) -> Option<(String, usize)> {
-        let Expr::Call(CallTarget::Local(name, _), args, _) = expr else { return None };
+        let Expr::Call(CallTarget::Local(name, _), args, _) = expr else {
+            return None;
+        };
         Some((parser.resolve(*name)?.to_owned(), args.len()))
     }
 
@@ -808,7 +1030,9 @@ mod tests {
             "-module(p). -record(r, {a, b}). f() -> record_info(fields, r). g() -> record_info(size, r). h() -> record_info(fields, nope).",
         );
         let body = |n: usize| &module.functions[n].clauses[0].body[0];
-        let Expr::Cons(head, tail, _) = body(0) else { panic!("expected a field list, found {:?}", body(0)) };
+        let Expr::Cons(head, tail, _) = body(0) else {
+            panic!("expected a field list, found {:?}", body(0))
+        };
         let (Expr::Atom(a, _), Expr::Cons(second, rest, _)) = (head.as_ref(), tail.as_ref()) else {
             panic!("expected [a, b], found {:?}", body(0))
         };
@@ -816,7 +1040,10 @@ mod tests {
         assert!(matches!(second.as_ref(), Expr::Atom(b, _) if parser.resolve(*b) == Some("b")));
         assert!(matches!(rest.as_ref(), Expr::Nil(_)));
         assert!(matches!(body(1), Expr::Integer(3, _)));
-        assert_eq!(local_call(&parser, body(2)), Some(("record_info".to_owned(), 2)));
+        assert_eq!(
+            local_call(&parser, body(2)),
+            Some(("record_info".to_owned(), 2))
+        );
     }
 
     /// A local function named like the form wins, and `-compile(no_auto_import)`
@@ -826,11 +1053,17 @@ mod tests {
         let (parser, module) = transformed(
             "-module(p). -record(r, {a}). f(X) -> is_record(X, r). is_record(_, _) -> local.",
         );
-        assert_eq!(local_call(&parser, &module.functions[0].clauses[0].body[0]), Some(("is_record".to_owned(), 2)));
+        assert_eq!(
+            local_call(&parser, &module.functions[0].clauses[0].body[0]),
+            Some(("is_record".to_owned(), 2))
+        );
         let (parser, module) = transformed(
             "-module(p). -compile(no_auto_import). -record(r, {a}). f(X) -> is_record(X, r).",
         );
-        assert_eq!(local_call(&parser, &module.functions[0].clauses[0].body[0]), Some(("is_record".to_owned(), 2)));
+        assert_eq!(
+            local_call(&parser, &module.functions[0].clauses[0].body[0]),
+            Some(("is_record".to_owned(), 2))
+        );
     }
 
     /// In a body the tested term is the scrutinee of a case, so it is
@@ -840,11 +1073,16 @@ mod tests {
         let (_, module) = transformed(
             "-module(p). -record(r, {a}). f(X) -> is_record(X, r). g(X) when is_record(X, r) -> ok.",
         );
-        assert!(matches!(&module.functions[0].clauses[0].body[0], Expr::Case(_, clauses, _) if clauses.len() == 2));
+        assert!(
+            matches!(&module.functions[0].clauses[0].body[0], Expr::Case(_, clauses, _) if clauses.len() == 2)
+        );
         let Some(crate::ast::Guard::Test(test)) = &module.functions[1].clauses[0].guard else {
             panic!("expected a guard test");
         };
-        assert!(matches!(test.as_ref(), Expr::BinOp(crate::ast::BinOp::Andalso, ..)), "{test:?}");
+        assert!(
+            matches!(test.as_ref(), Expr::BinOp(crate::ast::BinOp::Andalso, ..)),
+            "{test:?}"
+        );
         assert!(module.expanded_record_forms.len() == 1);
     }
 
@@ -855,9 +1093,13 @@ mod tests {
         let (parser, module) = transformed("-module(p). f(M) -> #{K => V || K := V <- M}.");
         let (name, args) = remote_call(&parser, &module.functions[0].clauses[0].body[0]).unwrap();
         assert_eq!(name, "maps:from_list");
-        let [Expr::ListComp(template, qualifiers, _)] = args else { panic!("expected one list comprehension: {args:?}") };
+        let [Expr::ListComp(template, qualifiers, _)] = args else {
+            panic!("expected one list comprehension: {args:?}")
+        };
         assert!(matches!(template.as_ref(), Expr::Tuple(pair, _) if pair.len() == 2));
-        let [crate::ast::LcQualifier::Generator(crate::ast::Pattern::Tuple(pair, _), source, _)] = qualifiers.as_slice() else {
+        let [crate::ast::LcQualifier::Generator(crate::ast::Pattern::Tuple(pair, _), source, _)] =
+            qualifiers.as_slice()
+        else {
             panic!("expected one pair generator: {qualifiers:?}");
         };
         assert_eq!(pair.len(), 2);
@@ -867,11 +1109,18 @@ mod tests {
     /// A module that does not declare vararg keeps its own 'MAKE_FUN'/3 calls.
     #[test]
     fn make_fun_stays_a_call_without_vararg() {
-        let mut parser = Parser::new("-module(probe). go(H, E) -> 'MAKE_FUN'(1, H, E). 'MAKE_FUN'(A, H, E) -> {A, H, E}.");
+        let mut parser = Parser::new(
+            "-module(probe). go(H, E) -> 'MAKE_FUN'(1, H, E). 'MAKE_FUN'(A, H, E) -> {A, H, E}.",
+        );
         let mut module = parser.parse_module().module;
         parser.apply_parse_transforms(&mut module, &|_, _| false);
-        let Expr::Call(CallTarget::Local(name, _), args, _) = &module.functions[0].clauses[0].body[0] else {
-            panic!("expected the written call, found {:?}", module.functions[0].clauses[0].body[0]);
+        let Expr::Call(CallTarget::Local(name, _), args, _) =
+            &module.functions[0].clauses[0].body[0]
+        else {
+            panic!(
+                "expected the written call, found {:?}",
+                module.functions[0].clauses[0].body[0]
+            );
         };
         assert_eq!(parser.resolve(*name), Some("MAKE_FUN"));
         assert_eq!(args.len(), 3);

@@ -73,19 +73,19 @@ fn check_shadowed_in_expr(
                     collect_pattern_bindings_with_spans(pat, &mut bound);
                     for (atom_id, span) in &bound {
                         if outer_scope.contains(atom_id) {
-                            let name = atom_names
-                                .get(atom_id)
-                                .map(|s| s.as_str())
-                                .unwrap_or("?");
+                            let name = atom_names.get(atom_id).map(|s| s.as_str()).unwrap_or("?");
                             // Skip _-prefixed variables
                             if !name.starts_with('_') {
-                                warnings.push(Diagnostic::warning_at(
-                                    format!(
-                                        "variable '{}' in fun clause shadows outer variable",
-                                        name
-                                    ),
-                                    *span,
-                                ).with_code("shadowed_variable"));
+                                warnings.push(
+                                    Diagnostic::warning_at(
+                                        format!(
+                                            "variable '{}' in fun clause shadows outer variable",
+                                            name
+                                        ),
+                                        *span,
+                                    )
+                                    .with_code("shadowed_variable"),
+                                );
                             }
                         }
                         fun_scope.insert(*atom_id);
@@ -116,10 +116,8 @@ fn check_shadowed_in_expr(
                         collect_pattern_bindings_with_spans(pat, &mut bound);
                         for (atom_id, span) in &bound {
                             if lc_scope.contains(atom_id) {
-                                let name = atom_names
-                                    .get(atom_id)
-                                    .map(|s| s.as_str())
-                                    .unwrap_or("?");
+                                let name =
+                                    atom_names.get(atom_id).map(|s| s.as_str()).unwrap_or("?");
                                 if !name.starts_with('_') {
                                     warnings.push(Diagnostic::warning_at(
                                         format!(
@@ -188,7 +186,12 @@ fn check_shadowed_in_expr(
         }
         ast::Expr::If(clauses, _) => {
             for clause in clauses {
-                check_shadowed_in_body(&clause.body, &mut outer_scope.clone(), atom_names, warnings);
+                check_shadowed_in_body(
+                    &clause.body,
+                    &mut outer_scope.clone(),
+                    atom_names,
+                    warnings,
+                );
             }
         }
 
@@ -198,7 +201,10 @@ fn check_shadowed_in_expr(
                 check_shadowed_in_expr(e, outer_scope, atom_names, warnings);
             }
         }
-        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Cons(h, t, _)
+        | ast::Expr::Remote(h, t, _)
+        | ast::Expr::Send(h, t, _)
+        | ast::Expr::BinOp(_, h, t, _) => {
             check_shadowed_in_expr(h, outer_scope, atom_names, warnings);
             check_shadowed_in_expr(t, outer_scope, atom_names, warnings);
         }
@@ -254,7 +260,9 @@ fn check_shadowed_in_expr(
                 check_shadowed_in_expr(&f.value, outer_scope, atom_names, warnings);
             }
         }
-        ast::Expr::Maybe { body, else_clauses, .. } => {
+        ast::Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             for item in body {
                 match item {
                     ast::MaybeExpr::Expr(e) => {

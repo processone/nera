@@ -100,8 +100,17 @@ const DEFINES: [&str; 5] = [
 fn nera_args(root: &Path, command: &str) -> Command {
     let mut cmd = Command::new(NERA);
     cmd.current_dir(root).env("NO_COLOR", "1").arg(command);
-    cmd.args(["apps/first/src/first_app.erl", "apps/second/src/second_app.erl"]);
-    cmd.args(["-I", "apps/second/include", "-I", "apps/first/include", "--no-stdlib"]);
+    cmd.args([
+        "apps/first/src/first_app.erl",
+        "apps/second/src/second_app.erl",
+    ]);
+    cmd.args([
+        "-I",
+        "apps/second/include",
+        "-I",
+        "apps/first/include",
+        "--no-stdlib",
+    ]);
     for define in DEFINES {
         cmd.args(["-D", define]);
     }
@@ -116,7 +125,11 @@ fn build_runs_defines_own_app_includes_and_triple_strings_like_beam() {
 
     let mut check = nera_args(root, "check");
     let checked = check.output().unwrap();
-    assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stderr));
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
 
     // `cargo test` alone does not build the runtime library a native link needs;
     // without it the program is compiled to objects only and BEAM is the reference.
@@ -127,7 +140,11 @@ fn build_runs_defines_own_app_includes_and_triple_strings_like_beam() {
         build.arg("--emit-obj");
     }
     let built = build.output().unwrap();
-    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
     if runtime.exists() {
         let native = Command::new(root.join("program")).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&native.stdout), EXPECTED);
@@ -147,8 +164,15 @@ fn build_runs_defines_own_app_includes_and_triple_strings_like_beam() {
         for define in DEFINES {
             erlc.args(["-D", define]);
         }
-        let output = erlc.arg(format!("apps/{app}/src/{app}_app.erl")).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+        let output = erlc
+            .arg(format!("apps/{app}/src/{app}_app.erl"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
     }
     let output = Command::new("erl")
         .args(["-noshell", "-pa"])
@@ -179,7 +203,11 @@ fn nera_toml_defines_apply_and_command_line_defines_add_to_them() {
         .args(["check", "--no-stdlib", "-D", "FROM_CLI"])
         .output()
         .unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     // Without the command line's definition `start/0` is exported but not defined.
     let without = Command::new(NERA)
         .current_dir(root)

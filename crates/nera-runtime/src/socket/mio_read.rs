@@ -51,7 +51,10 @@ pub(crate) fn read_active(
     send: impl FnMut(Route, ActiveMessage<'_>),
 ) -> Settled {
     let Ok((entry, stream)) = super::get_stream_entry(handle) else {
-        return Settled { delivery: Delivery::Unavailable, active: false };
+        return Settled {
+            delivery: Delivery::Unavailable,
+            active: false,
+        };
     };
     let fd = stream.as_raw_fd();
     let inline = matches!(turn, ReadTurn::Inline);
@@ -89,11 +92,20 @@ pub(crate) fn read_active(
         ))
     });
     match outcome {
-        None => Settled { delivery: Delivery::Unavailable, active: false },
-        Some(Turn::Passive) => Settled { delivery: Delivery::Pending, active: false },
+        None => Settled {
+            delivery: Delivery::Unavailable,
+            active: false,
+        },
+        Some(Turn::Passive) => Settled {
+            delivery: Delivery::Pending,
+            active: false,
+        },
         // `setopts` still sends the count's registration, which waits for the
         // receive; a worker turn leaves it to the receive's end.
-        Some(Turn::Held) => Settled { delivery: Delivery::Pending, active: inline },
+        Some(Turn::Held) => Settled {
+            delivery: Delivery::Pending,
+            active: inline,
+        },
         Some(Turn::Read(outcome)) => {
             if outcome.close {
                 super::remove(handle);
@@ -107,7 +119,10 @@ pub(crate) fn read_active(
             };
             // A read-bound stop keeps the socket armed, so the worker re-arms and the
             // reactor sends the next readiness.
-            Settled { delivery, active: outcome.active || outcome.more }
+            Settled {
+                delivery,
+                active: outcome.active || outcome.more,
+            }
         }
     }
 }
@@ -115,8 +130,8 @@ pub(crate) fn read_active(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::socket::{ActiveMode, PacketMode};
     use crate::socket::tcp::ActiveMessage;
+    use crate::socket::{ActiveMode, PacketMode};
 
     #[test]
     fn an_inline_line_read_reports_the_reset_as_an_atom() {
@@ -178,7 +193,8 @@ mod tests {
             return;
         }
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let socket = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let socket =
+            crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
         let (_peer, _) = listener.accept().unwrap();
         let mut line = vec![b'x'; 300_000];
         line.push(b'\n');
@@ -192,11 +208,15 @@ mod tests {
         let mut sizes = Vec::new();
         let mut notices = 0;
         let mut turn = || {
-            read_active(socket, ReadTurn::Worker { bounded: false }, |_, message| match message {
-                ActiveMessage::Data(bytes) => sizes.push(bytes.len()),
-                ActiveMessage::Passive => notices += 1,
-                _ => {}
-            })
+            read_active(
+                socket,
+                ReadTurn::Worker { bounded: false },
+                |_, message| match message {
+                    ActiveMessage::Data(bytes) => sizes.push(bytes.len()),
+                    ActiveMessage::Passive => notices += 1,
+                    _ => {}
+                },
+            )
         };
         let first = turn();
         assert!(first.active, "the count stays armed after a bound stop");

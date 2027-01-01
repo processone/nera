@@ -196,10 +196,16 @@ fn check_reports_generated_condition_tokens_at_header_invocation() {
 fn check_underlines_only_the_substituted_macro_name_in_the_header() {
     let project = tempfile::tempdir().unwrap();
     for (module, header, location) in [
-        ("-module(service).\n-define(INVOKE(Name), ?Name).\n-include(\"limits.hrl\").\n",
-         "-if(?INVOKE(MISSING)).\n-endif.\n", "limits.hrl:1:13"),
-        ("-module(service).\n-include(\"limits.hrl\").\n",
-         "-define(INVOKE(Name), ?Name).\n-if(?INVOKE(MISSING)).\n-endif.\n", "limits.hrl:2:13"),
+        (
+            "-module(service).\n-define(INVOKE(Name), ?Name).\n-include(\"limits.hrl\").\n",
+            "-if(?INVOKE(MISSING)).\n-endif.\n",
+            "limits.hrl:1:13",
+        ),
+        (
+            "-module(service).\n-include(\"limits.hrl\").\n",
+            "-define(INVOKE(Name), ?Name).\n-if(?INVOKE(MISSING)).\n-endif.\n",
+            "limits.hrl:2:13",
+        ),
     ] {
         fs::write(project.path().join("service.erl"), module).unwrap();
         fs::write(project.path().join("limits.hrl"), header).unwrap();
@@ -210,8 +216,16 @@ fn check_underlines_only_the_substituted_macro_name_in_the_header() {
             .unwrap();
         let stderr = String::from_utf8_lossy(&result.stderr);
         assert!(!result.status.success(), "{stderr}");
-        assert!(stderr.lines().any(|line| line.ends_with(location)), "{stderr}");
-        assert!(stderr.lines().any(|line| line.ends_with("^^^^^^^ undefined macro")), "{stderr}");
+        assert!(
+            stderr.lines().any(|line| line.ends_with(location)),
+            "{stderr}"
+        );
+        assert!(
+            stderr
+                .lines()
+                .any(|line| line.ends_with("^^^^^^^ undefined macro")),
+            "{stderr}"
+        );
     }
 }
 
@@ -223,6 +237,13 @@ fn check_reports_an_expanded_builtin_parser_error_in_a_nested_header() {
     fs::write(
         root.join("timeout.hrl"),
         "-define(INVOKE(Name), ?Name).\n-export([timeout/0]).\ntimeout() -> true ?INVOKE(LINE).\n",
-    ).unwrap();
-    assert_include_error(root, "check", "limits.hrl", "unexpected token", "timeout.hrl:3:27");
+    )
+    .unwrap();
+    assert_include_error(
+        root,
+        "check",
+        "limits.hrl",
+        "unexpected token",
+        "timeout.hrl:3:27",
+    );
 }

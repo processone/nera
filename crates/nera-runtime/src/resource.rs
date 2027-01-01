@@ -48,8 +48,11 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static REGISTRY: Mutex<BTreeMap<u64, Weak<dyn std::any::Any + Send + Sync>>> =
     Mutex::new(BTreeMap::new());
 
-fn registry() -> std::sync::MutexGuard<'static, BTreeMap<u64, Weak<dyn std::any::Any + Send + Sync>>> {
-    REGISTRY.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+fn registry() -> std::sync::MutexGuard<'static, BTreeMap<u64, Weak<dyn std::any::Any + Send + Sync>>>
+{
+    REGISTRY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Create an owned resource. `build` receives the new id, which the value must
@@ -86,7 +89,8 @@ pub(crate) fn owner_by_id(id: u64) -> Option<ResourceOwner> {
 /// `descriptor` points at a reference descriptor.
 pub(crate) unsafe fn owned_id(descriptor: *const u64) -> Option<u64> {
     let kind = ReferenceKind::of_header(descriptor.read())?;
-    matches!(kind, ReferenceKind::Crypto | ReferenceKind::Tls).then(|| descriptor.add(REFERENCE_ID_WORD_INDEX).read())
+    matches!(kind, ReferenceKind::Crypto | ReferenceKind::Tls)
+        .then(|| descriptor.add(REFERENCE_ID_WORD_INDEX).read())
 }
 
 /// A live owned resource read from a handle term, kept alive by the returned
@@ -102,7 +106,9 @@ pub(crate) unsafe fn owned_from_term<T: ReferenceResource>(term: ErlTerm) -> Opt
     if descriptor.read() & !T::FLAGS_MASK != T::KIND.header().0 {
         return None;
     }
-    owner_by_id(descriptor.add(REFERENCE_ID_WORD_INDEX).read())?.downcast::<T>().ok()
+    owner_by_id(descriptor.add(REFERENCE_ID_WORD_INDEX).read())?
+        .downcast::<T>()
+        .ok()
 }
 
 pub(crate) struct ResourceRef<T: ReferenceResource> {
@@ -114,7 +120,10 @@ impl<T: ReferenceResource> ResourceRef<T> {
     /// Transfer an Arc into the existing node-retained resource lifetime.
     pub(crate) fn from_immortal_arc(owner: Arc<T>) -> Self {
         let flags = owner.flags();
-        debug_assert!(!T::OWNED, "an owned resource is created with ProcessHeap::alloc_resource");
+        debug_assert!(
+            !T::OWNED,
+            "an owned resource is created with ProcessHeap::alloc_resource"
+        );
         debug_assert_eq!(T::FLAGS_MASK & ((1 << REFERENCE_FLAGS_SHIFT) - 1), 0);
         debug_assert_eq!(flags & !T::FLAGS_MASK, 0);
         // SAFETY: Arc::into_raw is non-null and its strong reference is retained.
@@ -176,7 +185,14 @@ impl<T: ReferenceResource> ResourceRef<T> {
 mod kind_tests {
     use crate::term::{ReferenceKind as K, REFERENCE_FLAGS_SHIFT, REFERENCE_KIND_MASK};
 
-    const KINDS: [K; 6] = [K::Ordinary, K::Atomics, K::Counters, K::Zlib, K::Crypto, K::Tls];
+    const KINDS: [K; 6] = [
+        K::Ordinary,
+        K::Atomics,
+        K::Counters,
+        K::Zlib,
+        K::Crypto,
+        K::Tls,
+    ];
 
     /// Every kind round-trips through its header and fits the kind field, so
     /// no kind can read as another, with or without flag bits set above it.
@@ -189,7 +205,11 @@ mod kind_tests {
             let flagged = header | (0x1f << REFERENCE_FLAGS_SHIFT);
             assert_eq!(K::of_header(flagged), Some(kind), "{kind:?} with flags");
         }
-        assert_eq!(K::of_header(K::Crypto.header().0 | 1 << 3), None, "not a reference");
+        assert_eq!(
+            K::of_header(K::Crypto.header().0 | 1 << 3),
+            None,
+            "not a reference"
+        );
     }
 
     #[test]
@@ -249,9 +269,17 @@ mod tests {
             // SAFETY: receiver owns the descriptor; the native allocation is retained.
             let resource = unsafe { ResourceRef::<AtomicArray>::from_term(copy) }.unwrap();
             assert_eq!(resource.signed(), signed);
-            resource.get().slot(1).unwrap().store(42, std::sync::atomic::Ordering::Relaxed);
+            resource
+                .get()
+                .slot(1)
+                .unwrap()
+                .store(42, std::sync::atomic::Ordering::Relaxed);
             assert_eq!(
-                resource.get().slot(1).unwrap().load(std::sync::atomic::Ordering::Relaxed),
+                resource
+                    .get()
+                    .slot(1)
+                    .unwrap()
+                    .load(std::sync::atomic::Ordering::Relaxed),
                 42
             );
         }

@@ -22,8 +22,12 @@ fn push_active_fragment(
     dest_pid: crate::process::ProcessId,
     message: crate::socket::tcp::ActiveMessage<'_>,
 ) {
-    let Some(sched) = crate::scheduler::global_scheduler() else { return };
-    let Some(dest) = sched.process_table.get(&dest_pid).map(|r| r.clone()) else { return };
+    let Some(sched) = crate::scheduler::global_scheduler() else {
+        return;
+    };
+    let Some(dest) = sched.process_table.get(&dest_pid).map(|r| r.clone()) else {
+        return;
+    };
     let mut heap = crate::heap::FragmentHeap::new();
     let term = message.into_term(handle, &mut heap);
     // The tuple and its bytes are owned entirely by this fragment.
@@ -38,7 +42,9 @@ fn push_active_fragment(
     dest.inbox.push(fragment);
     // The worker cancels the receive timer; see nera_rt_send_message.
     if dest.try_wake() {
-        sched.runnable_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        sched
+            .runnable_count
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         sched.injector.push(dest);
         sched.wake_workers(1);
     }
@@ -105,9 +111,13 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_listen(
         Some(option) => option,
         None => tcp_port(argument),
     };
-    let (Some(port), Ok(ip), Ok(backlog), Ok(send_timeout), Ok(exit_on_close)) =
-        (port, opts.bind_ip, opts.backlog, opts.send_timeout.transpose(), opts.exit_on_close.transpose())
-    else {
+    let (Some(port), Ok(ip), Ok(backlog), Ok(send_timeout), Ok(exit_on_close)) = (
+        port,
+        opts.bind_ip,
+        opts.backlog,
+        opts.send_timeout.transpose(),
+        opts.exit_on_close.transpose(),
+    ) else {
         return raise_badarg(ctx);
     };
     if opts.refused {
@@ -142,7 +152,11 @@ fn socket_opened(
 }
 
 unsafe fn context_pid(ctx: *mut ProcessContext) -> crate::process::ProcessId {
-    if ctx.is_null() { crate::process::ProcessId::new(0) } else { (*ctx).pid }
+    if ctx.is_null() {
+        crate::process::ProcessId::new(0)
+    } else {
+        (*ctx).pid
+    }
 }
 
 unsafe fn direct_result(ctx: *mut ProcessContext, result: crate::process::IoResult) -> u64 {
@@ -155,9 +169,10 @@ unsafe fn direct_result(ctx: *mut ProcessContext, result: crate::process::IoResu
 
 /// The FFI caller guarantees a live context and exclusive non-reentrant heap access.
 unsafe fn socket_error(ctx: *mut ProcessContext, reason: u32) -> u64 {
-    with_ctx_heap(ctx, |heap| heap.alloc_tuple(&[
-        ErlTerm::atom(ATOM_ERROR), ErlTerm::atom(reason),
-    ]).0)
+    with_ctx_heap(ctx, |heap| {
+        heap.alloc_tuple(&[ErlTerm::atom(ATOM_ERROR), ErlTerm::atom(reason)])
+            .0
+    })
 }
 
 /// gen_tcp:accept(LSock) -> {ok, Handle} | {error, Reason}
@@ -166,10 +181,7 @@ unsafe fn socket_error(ctx: *mut ProcessContext, reason: u32) -> u64 {
 /// until one is: with the reactor on Unix, on the socket readiness thread on
 /// Windows. Neither holds a worker while it waits.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_gen_tcp_accept(
-    ctx: *mut ProcessContext,
-    lsock_term: u64,
-) -> u64 {
+pub unsafe extern "C" fn nera_rt_gen_tcp_accept(ctx: *mut ProcessContext, lsock_term: u64) -> u64 {
     let Some(handle) = crate::socket::SocketHandle::from_term(ErlTerm(lsock_term)) else {
         return socket_error(ctx, crate::atom_table::ATOM_CLOSED);
     };
@@ -196,7 +208,9 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_accept(
         }
         Err(e) => crate::socket::accept_error(e),
     };
-    with_ctx_heap(ctx, |heap| crate::io_pool::io_result_to_term(heap, result).0)
+    with_ctx_heap(ctx, |heap| {
+        crate::io_pool::io_result_to_term(heap, result).0
+    })
 }
 
 /// `nera_tcp:try_accept(LSock)` -> `{ok, Handle} | {error, eagain} | {error, Reason}`
@@ -220,7 +234,9 @@ pub unsafe extern "C" fn nera_rt_tcp_try_accept(ctx: *mut ProcessContext, lsock_
         }
         Err(e) => crate::socket::accept_error(e),
     };
-    with_ctx_heap(ctx, |heap| crate::io_pool::io_result_to_term(heap, result).0)
+    with_ctx_heap(ctx, |heap| {
+        crate::io_pool::io_result_to_term(heap, result).0
+    })
 }
 
 /// gen_tcp:recv/2 is recv/3 with an infinite timeout.
@@ -233,7 +249,12 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv(
     sock_term: u64,
     length_term: u64,
 ) -> u64 {
-    nera_rt_gen_tcp_recv_3(ctx, sock_term, length_term, ErlTerm::atom(global_atom_table().intern("infinity")).0)
+    nera_rt_gen_tcp_recv_3(
+        ctx,
+        sock_term,
+        length_term,
+        ErlTerm::atom(global_atom_table().intern("infinity")).0,
+    )
 }
 
 /// gen_tcp:send(Sock, Data) -> ok | {error, Reason}
@@ -262,18 +283,30 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_send(
         return socket_error(ctx, crate::atom_table::ATOM_BADARG);
     };
 
-    let Some(handle) = handle else { return socket_error(ctx, crate::atom_table::ATOM_ENOENT); };
+    let Some(handle) = handle else {
+        return socket_error(ctx, crate::atom_table::ATOM_ENOENT);
+    };
     let deadline = match crate::socket::send_deadline(handle) {
         Ok(deadline) => deadline,
-        Err(crate::socket::SendRefused::Closed) => return socket_error(ctx, crate::atom_table::ATOM_CLOSED),
+        Err(crate::socket::SendRefused::Closed) => {
+            return socket_error(ctx, crate::atom_table::ATOM_CLOSED)
+        }
         Err(crate::socket::SendRefused::NotConnected) => return socket_error(ctx, ATOM_ENOTCONN),
     };
 
     #[cfg(mio_supported)]
     match crate::socket::start_send(handle, bytes, |_, buf, offset, place| {
-        submit_to_reactor_and_wait(ctx, crate::reactor::PendingOp::Send {
-            pid: context_pid(ctx), stream_handle: handle, buf, offset, deadline, place,
-        })
+        submit_to_reactor_and_wait(
+            ctx,
+            crate::reactor::PendingOp::Send {
+                pid: context_pid(ctx),
+                stream_handle: handle,
+                buf,
+                offset,
+                deadline,
+                place,
+            },
+        )
     }) {
         crate::socket::SendStart::Done(result) => direct_result(ctx, result),
         crate::socket::SendStart::Parked(waiting) => waiting,
@@ -515,7 +548,11 @@ fn send_timeout_value(value: ErlTerm) -> Result<Option<u64>, ()> {
     if value == ErlTerm::atom(global_atom_table().intern("infinity")) {
         return Ok(None);
     }
-    value.as_small_int().and_then(|ms| u64::try_from(ms).ok()).map(Some).ok_or(())
+    value
+        .as_small_int()
+        .and_then(|ms| u64::try_from(ms).ok())
+        .map(Some)
+        .ok_or(())
 }
 
 /// The listen queue for `{backlog, N}`: any integer, held to the C `int` that
@@ -529,7 +566,11 @@ fn send_timeout_value(value: ErlTerm) -> Result<Option<u64>, ()> {
 /// `value` must be live and unmoved by GC.
 unsafe fn listen_backlog(value: ErlTerm) -> Option<i32> {
     let requested = crate::bigint::term_to_bigint(value)?;
-    let fallback = if requested.sign() == num_bigint::Sign::Minus { 0 } else { i32::MAX };
+    let fallback = if requested.sign() == num_bigint::Sign::Minus {
+        0
+    } else {
+        i32::MAX
+    };
     Some(i32::try_from(&requested).unwrap_or(fallback).max(0))
 }
 
@@ -587,7 +628,11 @@ unsafe fn parse_socket_opts(opts_term: ErlTerm, setting: bool) -> SocketOptions 
                 continue;
             }
             let arity = header.arity() as u32;
-            (ErlTerm(*tuple.add(1)), (arity == 2).then(|| ErlTerm(*tuple.add(2))), Some(arity))
+            (
+                ErlTerm(*tuple.add(1)),
+                (arity == 2).then(|| ErlTerm(*tuple.add(2))),
+                Some(arity),
+            )
         } else {
             (element, None, None)
         };
@@ -603,7 +648,11 @@ unsafe fn parse_socket_opts(opts_term: ErlTerm, setting: bool) -> SocketOptions 
             // Even a later valid address must not hide a malformed bind option.
             opts.bind_ip = opts.bind_ip.and_then(|_| {
                 let address = value.ok_or(())?;
-                match address.as_atom_id().and_then(|id| atoms.resolve(id)).as_deref() {
+                match address
+                    .as_atom_id()
+                    .and_then(|id| atoms.resolve(id))
+                    .as_deref()
+                {
                     Some("any") => Ok(Ipv4Addr::UNSPECIFIED),
                     Some("loopback") => Ok(Ipv4Addr::LOCALHOST),
                     _ => ipv4_tuple(address).ok_or(()),
@@ -731,7 +780,10 @@ pub unsafe extern "C" fn nera_rt_tcp_connect_until(
     opts_term: u64,
     deadline_term: u64,
 ) -> u64 {
-    let Some(ms) = ErlTerm(deadline_term).as_small_int().and_then(|ms| u64::try_from(ms).ok()) else {
+    let Some(ms) = ErlTerm(deadline_term)
+        .as_small_int()
+        .and_then(|ms| u64::try_from(ms).ok())
+    else {
         return raise_badarg(ctx);
     };
     let deadline = super::helpers::instant_at_monotonic_ms(ms);
@@ -773,7 +825,9 @@ unsafe fn connect_within(
         .find(|(option, _)| *option == KernelOption::Tos)
         .map(|(_, value)| *value);
     kernel.retain(|(option, _)| *option != KernelOption::Tos);
-    let (Ok(send_timeout), Ok(exit_on_close)) = (send_timeout.transpose(), exit_on_close.transpose()) else {
+    let (Ok(send_timeout), Ok(exit_on_close)) =
+        (send_timeout.transpose(), exit_on_close.transpose())
+    else {
         return raise_badarg(ctx);
     };
 
@@ -798,9 +852,12 @@ unsafe fn connect_within(
     };
     use crate::socket::connect::{connect_after_lookup, connect_with_tos, park, Connecting};
     let Ok(ip) = addr_str.parse::<std::net::IpAddr>() else {
-        return submit_io_and_wait(ctx, Box::new(move || {
-            connect_after_lookup(self_pid, &addr_str, port, deadline, tos, Box::new(opened))
-        }));
+        return submit_io_and_wait(
+            ctx,
+            Box::new(move || {
+                connect_after_lookup(self_pid, &addr_str, port, deadline, tos, Box::new(opened))
+            }),
+        );
     };
     let result = match connect_with_tos(
         self_pid,
@@ -826,10 +883,7 @@ unsafe fn connect_within(
 /// Returns the local port number bound to the socket. A socket that
 /// `exit_on_close` left unconnected answers `{error, ebadf}`, as in OTP.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_inet_port(
-    ctx: *mut ProcessContext,
-    sock_term: u64,
-) -> u64 {
+pub unsafe extern "C" fn nera_rt_inet_port(ctx: *mut ProcessContext, sock_term: u64) -> u64 {
     let Some(handle) = crate::socket::SocketHandle::from_term(ErlTerm(sock_term)) else {
         return socket_error(ctx, crate::atom_table::ATOM_BADARG);
     };
@@ -838,13 +892,11 @@ pub unsafe extern "C" fn nera_rt_inet_port(
     }
 
     match crate::socket::local_port(handle) {
-        Some(port) => {
-            with_ctx_heap(ctx, |heap| {
-                let ok_atom = ErlTerm::atom(ATOM_OK);
-                let port_term = ErlTerm::small_int(port as i64);
-                heap.alloc_tuple(&[ok_atom, port_term]).0
-            })
-        }
+        Some(port) => with_ctx_heap(ctx, |heap| {
+            let ok_atom = ErlTerm::atom(ATOM_OK);
+            let port_term = ErlTerm::small_int(port as i64);
+            heap.alloc_tuple(&[ok_atom, port_term]).0
+        }),
         None => socket_error(ctx, ATOM_EINVAL),
     }
 }
@@ -854,10 +906,7 @@ pub unsafe extern "C" fn nera_rt_inet_port(
 /// Closes a socket and removes it from the registry.
 /// Always returns the atom `ok`.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_gen_tcp_close(
-    _ctx: *mut ProcessContext,
-    sock_term: u64,
-) -> u64 {
+pub unsafe extern "C" fn nera_rt_gen_tcp_close(_ctx: *mut ProcessContext, sock_term: u64) -> u64 {
     let Some(handle) = crate::socket::SocketHandle::from_term(ErlTerm(sock_term)) else {
         return ErlTerm::atom(ATOM_OK).0;
     };
@@ -902,7 +951,9 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
     #[cfg(windows)]
     {
         match crate::socket::receive(handle, context_pid(ctx), kind, deadline, poll_only) {
-            Some(result) => with_ctx_heap(ctx, |heap| crate::io_pool::io_result_to_term(heap, result).0),
+            Some(result) => with_ctx_heap(ctx, |heap| {
+                crate::io_pool::io_result_to_term(heap, result).0
+            }),
             None => {
                 (*ctx).status = crate::process::STATUS_IO_WAIT;
                 ErlTerm::nil().0
@@ -914,7 +965,9 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
         use crate::socket::tcp::{ReadPath, ReceiveKind};
         let answer = |result| {
             if kind == ReceiveKind::Line {
-                with_ctx_heap(ctx, |heap| crate::io_pool::io_result_to_term(heap, result).0)
+                with_ctx_heap(ctx, |heap| {
+                    crate::io_pool::io_result_to_term(heap, result).0
+                })
             } else {
                 direct_result(ctx, result)
             }
@@ -927,7 +980,14 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
             ReceiveTurn::Suspended => return ErlTerm::nil().0,
         };
         let mut buf = Vec::with_capacity(length.min(4096));
-        if let Some(result) = crate::socket::try_receive(handle, kind, &mut buf, deadline, poll_only, ReadPath::Inline) {
+        if let Some(result) = crate::socket::try_receive(
+            handle,
+            kind,
+            &mut buf,
+            deadline,
+            poll_only,
+            ReadPath::Inline,
+        ) {
             drop(claim);
             return answer(result);
         }
@@ -939,9 +999,16 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_recv_3(
             Ok(None) => ErlTerm::nil().0,
             Ok(Some(result)) => answer(result),
             // No process entry to park: the reactor's own read answers.
-            Err(buf) => submit_to_reactor_and_wait(ctx, crate::reactor::PendingOp::Recv {
-                pid: context_pid(ctx), stream_handle: handle, kind, buf, deadline,
-            }),
+            Err(buf) => submit_to_reactor_and_wait(
+                ctx,
+                crate::reactor::PendingOp::Recv {
+                    pid: context_pid(ctx),
+                    stream_handle: handle,
+                    kind,
+                    buf,
+                    deadline,
+                },
+            ),
         }
     }
 }
@@ -976,9 +1043,20 @@ unsafe fn take_receive_turn(
     }
     let pid = context_pid(ctx);
     let turn = match claim(handle, pid, None) {
-        Some(Turn::Busy) if poll_only => return ReceiveTurn::Answer(crate::process::IoResult::Timeout),
+        Some(Turn::Busy) if poll_only => {
+            return ReceiveTurn::Answer(crate::process::IoResult::Timeout)
+        }
         Some(Turn::Busy) => match caller_process(ctx) {
-            Some((process, otp)) => claim(handle, pid, Some(Waiter { process: &process, otp, kind, deadline })),
+            Some((process, otp)) => claim(
+                handle,
+                pid,
+                Some(Waiter {
+                    process: &process,
+                    otp,
+                    kind,
+                    deadline,
+                }),
+            ),
             None => return ReceiveTurn::Read(None),
         },
         turn => turn,
@@ -999,13 +1077,20 @@ unsafe fn take_receive_turn(
 #[cfg(mio_supported)]
 unsafe fn caller_process<'a>(
     ctx: *mut ProcessContext,
-) -> Option<(std::sync::Arc<crate::process::ProcessEntry>, &'a mut crate::process::OtpProcessState)> {
+) -> Option<(
+    std::sync::Arc<crate::process::ProcessEntry>,
+    &'a mut crate::process::OtpProcessState,
+)> {
     if (*ctx).otp_ptr.is_null() {
         return None;
     }
     let pid = context_pid(ctx);
-    let process = crate::scheduler::global_scheduler()
-        .and_then(|scheduler| scheduler.process_table.get(&pid).map(|r| std::sync::Arc::clone(&r)))?;
+    let process = crate::scheduler::global_scheduler().and_then(|scheduler| {
+        scheduler
+            .process_table
+            .get(&pid)
+            .map(|r| std::sync::Arc::clone(&r))
+    })?;
     Some((process, &mut *(*ctx).otp_ptr))
 }
 
@@ -1021,9 +1106,15 @@ unsafe fn park_passive_receive(
     bytes: Vec<u8>,
     deadline: Option<std::time::Instant>,
 ) -> Result<Option<crate::process::IoResult>, Vec<u8>> {
-    let Some((process, otp)) = caller_process(ctx) else { return Err(bytes) };
+    let Some((process, otp)) = caller_process(ctx) else {
+        return Err(bytes);
+    };
     let pid = context_pid(ctx);
-    let answer = claim.park(&process, otp, crate::socket::passive_read::Receive::new(pid, kind, bytes, deadline));
+    let answer = claim.park(
+        &process,
+        otp,
+        crate::socket::passive_read::Receive::new(pid, kind, bytes, deadline),
+    );
     if answer.is_none() {
         (*ctx).status = crate::process::STATUS_IO_WAIT;
     }
@@ -1042,7 +1133,9 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_controlling_process(
     let Some(handle) = crate::socket::SocketHandle::from_term(ErlTerm(sock_term)) else {
         return ErlTerm::atom(ATOM_OK).0;
     };
-    let pid = ErlTerm(pid_term).as_pid_id().unwrap_or(crate::process::ProcessId::new(0));
+    let pid = ErlTerm(pid_term)
+        .as_pid_id()
+        .unwrap_or(crate::process::ProcessId::new(0));
     // Counted data already published went to the old owner; what follows goes
     // to the new one. A read turn holds the gate while it publishes.
     #[cfg(mio_supported)]
@@ -1059,11 +1152,15 @@ unsafe fn deliver_active_inline(
     handle: crate::socket::SocketHandle,
     message: crate::socket::tcp::ActiveMessage<'_>,
 ) {
-    if ctx.is_null() { return; }
+    if ctx.is_null() {
+        return;
+    }
     with_ctx_heap(ctx, |heap| {
         let term = message.into_term(handle, heap);
         let mailbox = (*ctx).mailbox_ptr;
-        if !mailbox.is_null() { (*mailbox).send(term); }
+        if !mailbox.is_null() {
+            (*mailbox).send(term);
+        }
     });
 }
 
@@ -1106,7 +1203,9 @@ pub unsafe extern "C" fn nera_rt_inet_setopts(
     let Some(handle) = crate::socket::SocketHandle::from_term(ErlTerm(sock_term)) else {
         return ErlTerm::atom(ATOM_OK).0;
     };
-    let (false, Ok(send_timeout), Ok(exit_on_close)) = (refused, send_timeout.transpose(), exit_on_close.transpose()) else {
+    let (false, Ok(send_timeout), Ok(exit_on_close)) =
+        (refused, send_timeout.transpose(), exit_on_close.transpose())
+    else {
         return socket_error(ctx, ATOM_EINVAL);
     };
 
@@ -1124,12 +1223,24 @@ pub unsafe extern "C" fn nera_rt_inet_setopts(
         &kernel,
     );
     if let Some(changed) = unconnected {
-        let Ok(change) = changed else { return socket_error(ctx, ATOM_EINVAL) };
+        let Ok(change) = changed else {
+            return socket_error(ctx, ATOM_EINVAL);
+        };
         for _ in 0..change.notices {
-            push_active_fragment(None, handle, change.owner, crate::socket::tcp::ActiveMessage::Passive);
+            push_active_fragment(
+                None,
+                handle,
+                change.owner,
+                crate::socket::tcp::ActiveMessage::Passive,
+            );
         }
         if change.tell_closed {
-            push_active_fragment(None, handle, change.owner, crate::socket::tcp::ActiveMessage::Closed);
+            push_active_fragment(
+                None,
+                handle,
+                change.owner,
+                crate::socket::tcp::ActiveMessage::Closed,
+            );
         }
         return ErlTerm::atom(ATOM_OK).0;
     }
@@ -1137,9 +1248,16 @@ pub unsafe extern "C" fn nera_rt_inet_setopts(
     #[cfg(windows)]
     let answer = {
         let pid = context_pid(ctx);
-        let applied = crate::socket::windows::set_options(handle, pid, &active, packet, &kernel, move |dest, message| {
-            deliver_fragment(handle, dest, message);
-        });
+        let applied = crate::socket::windows::set_options(
+            handle,
+            pid,
+            &active,
+            packet,
+            &kernel,
+            move |dest, message| {
+                deliver_fragment(handle, dest, message);
+            },
+        );
         match applied {
             Ok(()) => ErlTerm::atom(ATOM_OK).0,
             Err(error) => socket_error(ctx, io_error_to_atom_id(&error)),
@@ -1189,7 +1307,10 @@ unsafe fn apply_socket_options(
     let activating = !requests.is_empty();
     let committed = crate::socket::with_entry_opts(handle, |opts| {
         let resolved = if activating {
-            Some(crate::socket::resolve_active(opts.active, opts.active_count, requests).map_err(|()| OptionsFailure::Invalid)?)
+            Some(
+                crate::socket::resolve_active(opts.active, opts.active_count, requests)
+                    .map_err(|()| OptionsFailure::Invalid)?,
+            )
         } else {
             None
         };
@@ -1210,19 +1331,28 @@ unsafe fn apply_socket_options(
         if let Some(owner) = owner {
             for _ in 0..notices {
                 #[cfg(mio_supported)]
-                deliver_fragment_for(&entry, handle, owner, crate::socket::tcp::ActiveMessage::Passive);
+                deliver_fragment_for(
+                    &entry,
+                    handle,
+                    owner,
+                    crate::socket::tcp::ActiveMessage::Passive,
+                );
                 #[cfg(windows)]
                 deliver_fragment(handle, owner, crate::socket::tcp::ActiveMessage::Passive);
             }
         }
-        let deregister = activating && mode == ActiveMode::Passive && std::mem::take(&mut opts.reactor_registered);
+        let deregister = activating
+            && mode == ActiveMode::Passive
+            && std::mem::take(&mut opts.reactor_registered);
         Ok(Some((mode, owner, deregister, opts.packet)))
     });
     let (mode, owner, deregister, packet_mode) = match committed {
         Some(Ok(Some(committed))) => committed,
         Some(Ok(None)) | None => return ErlTerm::atom(ATOM_OK).0,
         Some(Err(OptionsFailure::Invalid)) => return socket_error(ctx, ATOM_EINVAL),
-        Some(Err(OptionsFailure::Kernel(error))) => return socket_error(ctx, io_error_to_atom_id(&error)),
+        Some(Err(OptionsFailure::Kernel(error))) => {
+            return socket_error(ctx, io_error_to_atom_id(&error))
+        }
     };
     #[cfg(mio_supported)]
     if deregister {
@@ -1233,7 +1363,13 @@ unsafe fn apply_socket_options(
     #[cfg(windows)]
     let _ = deregister;
 
-    if let (true, Some(controlling_pid)) = (matches!(mode, ActiveMode::Once | ActiveMode::Active | ActiveMode::Counted), owner) {
+    if let (true, Some(controlling_pid)) = (
+        matches!(
+            mode,
+            ActiveMode::Once | ActiveMode::Active | ActiveMode::Counted
+        ),
+        owner,
+    ) {
         #[cfg(mio_supported)]
         {
             use crate::socket::mio_read::{read_active, ReadTurn};
@@ -1253,8 +1389,14 @@ unsafe fn apply_socket_options(
                 && entry.has_queued_for(self_pid)
             {
                 #[cfg(test)]
-                DURING_EXPOSURE.with(|hook| if let Some(hook) = hook.take() { hook(handle) });
-                if let Some(me) = crate::scheduler::global_scheduler().and_then(|sched| sched.process_table.get(&self_pid).map(|e| e.clone())) {
+                DURING_EXPOSURE.with(|hook| {
+                    if let Some(hook) = hook.take() {
+                        hook(handle)
+                    }
+                });
+                if let Some(me) = crate::scheduler::global_scheduler()
+                    .and_then(|sched| sched.process_table.get(&self_pid).map(|e| e.clone()))
+                {
                     super::process::expose_current_inbox_without_reads(ctx, &me);
                 }
             }
@@ -1262,11 +1404,14 @@ unsafe fn apply_socket_options(
             {
                 let settled = read_active(handle, ReadTurn::Inline, |route, message| {
                     if matches!(message, crate::socket::tcp::ActiveMessage::Data(_)) {
-                        crate::reactor::COUNTER_SETOPTS_FASTPATH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        crate::reactor::COUNTER_SETOPTS_FASTPATH
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
                     // A count routes to the owner; `once` and `true` keep
                     // answering the process that called `setopts`.
-                    if route.counted || matches!(message, crate::socket::tcp::ActiveMessage::Passive) {
+                    if route.counted
+                        || matches!(message, crate::socket::tcp::ActiveMessage::Passive)
+                    {
                         deliver_fragment_for(&entry, handle, route.owner, message);
                     } else if entry.has_queued_for(self_pid) {
                         // An earlier message of this socket still waits for the
@@ -1279,7 +1424,10 @@ unsafe fn apply_socket_options(
                 if settled.active {
                     crate::socket::mark_reactor_registered(handle, true);
                     if let Some(reactor) = crate::reactor::global_reactor() {
-                        reactor.send_command(crate::reactor::ReactorCommand::RegisterActive { stream_handle: handle, controlling_pid: live_owner });
+                        reactor.send_command(crate::reactor::ReactorCommand::RegisterActive {
+                            stream_handle: handle,
+                            controlling_pid: live_owner,
+                        });
                     }
                 }
             }
@@ -1339,7 +1487,13 @@ mod listener_tests {
         let mut info: libc::tcp_info = unsafe { std::mem::zeroed() };
         let mut length = std::mem::size_of::<libc::tcp_info>() as libc::socklen_t;
         let status = unsafe {
-            libc::getsockopt(fd, libc::IPPROTO_TCP, libc::TCP_INFO, (&raw mut info).cast(), &mut length)
+            libc::getsockopt(
+                fd,
+                libc::IPPROTO_TCP,
+                libc::TCP_INFO,
+                (&raw mut info).cast(),
+                &mut length,
+            )
         };
         assert_eq!(status, 0, "TCP_INFO: {}", std::io::Error::last_os_error());
         crate::socket::remove(handle);
@@ -1351,20 +1505,35 @@ mod listener_tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn backlog_option_sets_the_kernel_listen_queue() {
-        if crate::socket::isolate_socket_test("ffi::gen_tcp::listener_tests::backlog_option_sets_the_kernel_listen_queue") {
+        if crate::socket::isolate_socket_test(
+            "ffi::gen_tcp::listener_tests::backlog_option_sets_the_kernel_listen_queue",
+        ) {
             return;
         }
-        let somaxconn: u32 = std::fs::read_to_string("/proc/sys/net/core/somaxconn").unwrap().trim().parse().unwrap();
-        assert!(somaxconn >= 1024, "net.core.somaxconn {somaxconn} caps the queue below the requested 1,024");
+        let somaxconn: u32 = std::fs::read_to_string("/proc/sys/net/core/somaxconn")
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            somaxconn >= 1024,
+            "net.core.somaxconn {somaxconn} caps the queue below the requested 1,024"
+        );
         let mut heap = ProcessHeap::new();
         let requested = option(&mut heap, "backlog", ErlTerm::small_int(1024));
         assert_eq!(listen_queue(requested), 1024);
-        assert_eq!(listen_queue(ErlTerm::nil()), 128, "an omitted backlog keeps the queue it had before");
+        assert_eq!(
+            listen_queue(ErlTerm::nil()),
+            128,
+            "an omitted backlog keeps the queue it had before"
+        );
     }
 
     #[test]
     fn explicit_ip_binds_only_loopback() {
-        if crate::socket::isolate_socket_test("ffi::gen_tcp::listener_tests::explicit_ip_binds_only_loopback") {
+        if crate::socket::isolate_socket_test(
+            "ffi::gen_tcp::listener_tests::explicit_ip_binds_only_loopback",
+        ) {
             return;
         }
         // Reading the bound address distinguishes loopback from wildcard even
@@ -1381,7 +1550,9 @@ mod listener_tests {
     #[cfg(not(windows))]
     #[test]
     fn omitted_ip_preserves_wildcard() {
-        if crate::socket::isolate_socket_test("ffi::gen_tcp::listener_tests::omitted_ip_preserves_wildcard") {
+        if crate::socket::isolate_socket_test(
+            "ffi::gen_tcp::listener_tests::omitted_ip_preserves_wildcard",
+        ) {
             return;
         }
         let mut heap = ProcessHeap::new();
@@ -1426,9 +1597,13 @@ mod argument_tests {
         }
         assert_eq!(recv_length(ErlTerm::small_int(-1)), None);
         assert_eq!(recv_length(ErlTerm::nil()), None);
-        let maximum = usize::try_from(crate::term::SMALL_INT_MAX).ok()
+        let maximum = usize::try_from(crate::term::SMALL_INT_MAX)
+            .ok()
             .filter(|&n| n <= isize::MAX as usize);
-        assert_eq!(recv_length(ErlTerm::small_int(crate::term::SMALL_INT_MAX)), maximum);
+        assert_eq!(
+            recv_length(ErlTerm::small_int(crate::term::SMALL_INT_MAX)),
+            maximum
+        );
     }
 }
 
@@ -1457,7 +1632,8 @@ mod setopts_boundary_tests {
     /// A loopback socket owned by `owner`, and two processes the scheduler knows.
     fn harness(owner: ProcessId) -> Harness {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let handle = crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let handle =
+            crate::socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
         let (peer, _) = listener.accept().unwrap();
         let entry = crate::socket::get_entry(handle).unwrap();
         crate::socket::with_entry_opts(handle, |opts| {
@@ -1487,20 +1663,35 @@ mod setopts_boundary_tests {
             dispatch_rr: std::sync::atomic::AtomicU32::new(0),
             parked: std::sync::Arc::new(crate::scheduler::ParkedWorkers::new(1)),
         }));
-        Harness { handle, entry, _peer: peer, caller, other }
+        Harness {
+            handle,
+            entry,
+            _peer: peer,
+            caller,
+            other,
+        }
     }
 
     impl Harness {
         /// A line already received and retained on the socket, as after an
         /// earlier read that stopped at the count: no timing involved.
         fn retain(&self, line: &[u8]) {
-            crate::socket::with_entry_opts(self.handle, |opts| opts.recv_buffer.lock().extend(line.iter().copied()));
+            crate::socket::with_entry_opts(self.handle, |opts| {
+                opts.recv_buffer.lock().extend(line.iter().copied())
+            });
         }
 
         /// The passive receive `gen_tcp:recv/2` starts for a line-framed socket.
         fn recv(&self) -> Option<crate::process::IoResult> {
             let mut buf = Vec::new();
-            crate::socket::try_receive(self.handle, crate::socket::tcp::ReceiveKind::Line, &mut buf, None, true, crate::socket::tcp::ReadPath::Inline)
+            crate::socket::try_receive(
+                self.handle,
+                crate::socket::tcp::ReceiveKind::Line,
+                &mut buf,
+                None,
+                true,
+                crate::socket::tcp::ReadPath::Inline,
+            )
         }
 
         /// What a counted read or earlier `setopts` left in `pid`'s inbox.
@@ -1509,8 +1700,15 @@ mod setopts_boundary_tests {
         }
 
         fn ready(&self, pid: ProcessId) {
-            let to = if pid == CALLER { &self.caller } else { &self.other };
-            to.inbox.push(MessageFragment::ActiveReadReady { stream_handle: self.handle, in_flight: Arc::new(AtomicBool::new(true)) });
+            let to = if pid == CALLER {
+                &self.caller
+            } else {
+                &self.other
+            };
+            to.inbox.push(MessageFragment::ActiveReadReady {
+                stream_handle: self.handle,
+                in_flight: Arc::new(AtomicBool::new(true)),
+            });
         }
 
         /// `inet:setopts(Socket, [Request])` as the caller; its mailbox follows.
@@ -1521,13 +1719,16 @@ mod setopts_boundary_tests {
             ctx.heap_ptr = &mut proc.heap;
             ctx.mailbox_ptr = &mut proc.mailbox;
             // SAFETY: the context points at the guarded heap and mailbox, which outlive the call.
-            let result = unsafe { apply_socket_options(&mut ctx, self.handle, &[request], None, &[]) };
+            let result =
+                unsafe { apply_socket_options(&mut ctx, self.handle, &[request], None, &[]) };
             assert_eq!(result, ErlTerm::atom(ATOM_OK).0);
             let handle_term = self.handle;
             let heap = &proc.heap;
-            proc.mailbox.messages().map(|message| Message::of(message, heap, handle_term)).collect()
+            proc.mailbox
+                .messages()
+                .map(|message| Message::of(message, heap, handle_term))
+                .collect()
         }
-
     }
 
     #[derive(Debug, PartialEq)]
@@ -1541,7 +1742,11 @@ mod setopts_boundary_tests {
     impl Message {
         /// Reads `{tcp, Socket, Data}` or `{tcp_passive, Socket}` for `handle`,
         /// looking only at elements the tuple's arity says exist.
-        fn of(term: ErlTerm, heap: &crate::heap::ProcessHeap, handle: crate::socket::SocketHandle) -> Message {
+        fn of(
+            term: ErlTerm,
+            heap: &crate::heap::ProcessHeap,
+            handle: crate::socket::SocketHandle,
+        ) -> Message {
             let atoms = crate::atom_table::global_atom_table();
             // SAFETY: `is_tuple` is checked first; a tuple's header is word 0 and
             // the elements it counts follow, so no word past the arity is read.
@@ -1556,7 +1761,10 @@ mod setopts_boundary_tests {
                 }
                 let element = |n: usize| ErlTerm(*ptr.add(n));
                 if element(2) != handle.to_term() {
-                    return Message::Unexpected(format!("arity {arity}, socket word {:#x}", element(2).0));
+                    return Message::Unexpected(format!(
+                        "arity {arity}, socket word {:#x}",
+                        element(2).0
+                    ));
                 }
                 match (arity, element(1)) {
                     (3, tag) if tag == ErlTerm::atom(atoms.intern("tcp")) => {
@@ -1565,7 +1773,9 @@ mod setopts_boundary_tests {
                             None => Message::Unexpected("data is not a binary".into()),
                         }
                     }
-                    (2, tag) if tag == ErlTerm::atom(atoms.intern("tcp_passive")) => Message::Passive,
+                    (2, tag) if tag == ErlTerm::atom(atoms.intern("tcp_passive")) => {
+                        Message::Passive
+                    }
                     (_, tag) => Message::Unexpected(format!("tag word {:#x}", tag.0)),
                 }
             }
@@ -1589,8 +1799,15 @@ mod setopts_boundary_tests {
         socket.queue(CALLER, ActiveMessage::Data(b"a\n"));
         socket.queue(CALLER, ActiveMessage::Passive);
         socket.retain(b"b\n");
-        assert_eq!(socket.setopts(ActiveMode::Once.into()), [data(b"a\n"), Message::Passive, data(b"b\n")]);
-        assert_eq!(socket.caller.inbox.len(), 1, "the notification waits for its normal turn");
+        assert_eq!(
+            socket.setopts(ActiveMode::Once.into()),
+            [data(b"a\n"), Message::Passive, data(b"b\n")]
+        );
+        assert_eq!(
+            socket.caller.inbox.len(),
+            1,
+            "the notification waits for its normal turn"
+        );
     }
 
     /// The same mail, after the socket moved to another process: the former
@@ -1605,8 +1822,15 @@ mod setopts_boundary_tests {
         socket.queue(CALLER, ActiveMessage::Data(b"a\n"));
         socket.queue(CALLER, ActiveMessage::Passive);
         socket.retain(b"b\n");
-        assert_eq!(socket.setopts(ActiveMode::Once.into()), [data(b"a\n"), Message::Passive, data(b"b\n")]);
-        assert_eq!(socket.caller.inbox.len(), 1, "the notification waits for its normal turn");
+        assert_eq!(
+            socket.setopts(ActiveMode::Once.into()),
+            [data(b"a\n"), Message::Passive, data(b"b\n")]
+        );
+        assert_eq!(
+            socket.caller.inbox.len(),
+            1,
+            "the notification waits for its normal turn"
+        );
     }
 
     /// A readiness notification is queued ahead of the demotion. The line it
@@ -1641,20 +1865,36 @@ mod setopts_boundary_tests {
         socket.retain(b"b\n");
         // An active read turn takes this gate before it reads, so it must be
         // held while the exposure runs.
-        DURING_EXPOSURE.with(|hook| hook.set(Some(|handle| {
-            let entry = crate::socket::get_entry(handle).unwrap();
-            assert!(entry.active_gate.try_lock().is_none(), "the gate must stay held through the exposure");
-        })));
-        assert_eq!(socket.setopts(ActiveMode::Once.into()), [Message::Passive, data(b"b\n")]);
+        DURING_EXPOSURE.with(|hook| {
+            hook.set(Some(|handle| {
+                let entry = crate::socket::get_entry(handle).unwrap();
+                assert!(
+                    entry.active_gate.try_lock().is_none(),
+                    "the gate must stay held through the exposure"
+                );
+            }))
+        });
+        assert_eq!(
+            socket.setopts(ActiveMode::Once.into()),
+            [Message::Passive, data(b"b\n")]
+        );
         let mut published = Vec::new();
         crate::process::run_worker_read_turn(
             socket.handle,
             &AtomicBool::new(true),
             false,
-            |_, _, message| if let ActiveMessage::Data(bytes) = message { published.push(bytes.to_vec()) },
+            |_, _, message| {
+                if let ActiveMessage::Data(bytes) = message {
+                    published.push(bytes.to_vec())
+                }
+            },
             || (),
         );
-        assert_eq!(published, Vec::<Vec<u8>>::new(), "the worker must find nothing left to read");
+        assert_eq!(
+            published,
+            Vec::<Vec<u8>>::new(),
+            "the worker must find nothing left to read"
+        );
     }
 
     /// A passive receive waits in the socket's slot when the owner sets
@@ -1668,25 +1908,45 @@ mod setopts_boundary_tests {
         let socket = harness(CALLER);
         let mut otp = crate::process::OtpProcessState::default();
         let receive = crate::socket::passive_read::Receive::new(
-            OTHER, crate::socket::tcp::ReceiveKind::Line, Vec::new(), None,
+            OTHER,
+            crate::socket::tcp::ReceiveKind::Line,
+            Vec::new(),
+            None,
         );
         crate::socket::passive_read::start(&socket.other, &mut otp, socket.handle, receive);
         socket.retain(b"b\n");
-        let retained = || crate::socket::with_entry_opts(socket.handle, |opts| opts.recv_buffer.lock().len()).unwrap();
+        let retained = || {
+            crate::socket::with_entry_opts(socket.handle, |opts| opts.recv_buffer.lock().len())
+                .unwrap()
+        };
         assert_eq!(socket.setopts(ActiveRequest::Count(3)), []);
-        assert_eq!((socket.caller.inbox.len(), retained()), (0, 2), "the inline read leaves the line");
+        assert_eq!(
+            (socket.caller.inbox.len(), retained()),
+            (0, 2),
+            "the inline read leaves the line"
+        );
         let mut published = Vec::new();
         let mut rearmed = false;
         crate::process::run_worker_read_turn(
             socket.handle,
             &AtomicBool::new(true),
             false,
-            |_, _, message| if let ActiveMessage::Data(bytes) = message { published.push(bytes.to_vec()) },
+            |_, _, message| {
+                if let ActiveMessage::Data(bytes) = message {
+                    published.push(bytes.to_vec())
+                }
+            },
             || rearmed = true,
         );
-        assert_eq!((published, rearmed, retained()), (Vec::<Vec<u8>>::new(), false, 2), "the queued turn leaves it too");
+        assert_eq!(
+            (published, rearmed, retained()),
+            (Vec::<Vec<u8>>::new(), false, 2),
+            "the queued turn leaves it too"
+        );
         let result = crate::socket::passive_read::resume(&socket.other, &mut otp, OTHER);
-        assert!(matches!(result, Some(crate::process::IoResult::OkBytes(bytes)) if bytes == b"b\n"));
+        assert!(
+            matches!(result, Some(crate::process::IoResult::OkBytes(bytes)) if bytes == b"b\n")
+        );
     }
 
     /// A newer `gen_tcp:recv` takes the socket from the receive waiting in its
@@ -1702,7 +1962,10 @@ mod setopts_boundary_tests {
         crate::socket::with_entry_opts(socket.handle, |opts| opts.packet = PacketMode::Raw);
         let mut otp = crate::process::OtpProcessState::default();
         let waiting = crate::socket::passive_read::Receive::new(
-            OTHER, crate::socket::tcp::ReceiveKind::Exact(4), b"ab".to_vec(), None,
+            OTHER,
+            crate::socket::tcp::ReceiveKind::Exact(4),
+            b"ab".to_vec(),
+            None,
         );
         crate::socket::passive_read::start(&socket.other, &mut otp, socket.handle, waiting);
         let answer = {
@@ -1713,24 +1976,52 @@ mod setopts_boundary_tests {
             ctx.otp_ptr = &mut proc.otp;
             let infinity = ErlTerm::atom(global_atom_table().intern("infinity")).0;
             // SAFETY: the context points at the guarded heap and process state, which outlive the call.
-            let term = ErlTerm(unsafe { nera_rt_gen_tcp_recv_3(&mut ctx, socket.handle.to_term().0, ErlTerm::small_int(2).0, infinity) });
+            let term = ErlTerm(unsafe {
+                nera_rt_gen_tcp_recv_3(
+                    &mut ctx,
+                    socket.handle.to_term().0,
+                    ErlTerm::small_int(2).0,
+                    infinity,
+                )
+            });
             // SAFETY: `is_tuple` is checked first, and the arity bounds the elements read.
             unsafe {
-                let ptr = term.as_boxed_ptr().filter(|_| term.is_tuple()).expect("{ok, Data}");
+                let ptr = term
+                    .as_boxed_ptr()
+                    .filter(|_| term.is_tuple())
+                    .expect("{ok, Data}");
                 assert_eq!(crate::term::BoxedHeader(*ptr).arity(), 2);
                 assert_eq!(ErlTerm(*ptr.add(1)), ErlTerm::atom(ATOM_OK));
-                ErlTerm(*ptr.add(2)).borrow(&proc.heap).binary_bytes().map(<[u8]>::to_vec)
+                ErlTerm(*ptr.add(2))
+                    .borrow(&proc.heap)
+                    .binary_bytes()
+                    .map(<[u8]>::to_vec)
             }
         };
         assert_eq!(answer.as_deref(), Some(&b"ab"[..]));
         let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while socket.other.io_ready.load(std::sync::atomic::Ordering::SeqCst) == 0 && std::time::Instant::now() < until {
+        while socket
+            .other
+            .io_ready
+            .load(std::sync::atomic::Ordering::SeqCst)
+            == 0
+            && std::time::Instant::now() < until
+        {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert_eq!(socket.other.io_ready.load(std::sync::atomic::Ordering::SeqCst), crate::socket::passive_read::READY,
-            "the reactor ended the waiting receive's wait");
+        assert_eq!(
+            socket
+                .other
+                .io_ready
+                .load(std::sync::atomic::Ordering::SeqCst),
+            crate::socket::passive_read::READY,
+            "the reactor ended the waiting receive's wait"
+        );
         let result = crate::socket::passive_read::resume(&socket.other, &mut otp, OTHER);
-        assert!(matches!(result, Some(crate::process::IoResult::Interrupted)));
+        assert!(matches!(
+            result,
+            Some(crate::process::IoResult::Interrupted)
+        ));
     }
 
     /// An owner with no message of this socket queued gets only the ready line:
@@ -1741,9 +2032,15 @@ mod setopts_boundary_tests {
             return;
         }
         let socket = harness(CALLER);
-        socket.caller.inbox.push(MessageFragment::Immediate(crate::message::ImmediateTerm::new(ErlTerm::small_int(7))));
+        socket.caller.inbox.push(MessageFragment::Immediate(
+            crate::message::ImmediateTerm::new(ErlTerm::small_int(7)),
+        ));
         socket.retain(b"b\n");
         assert_eq!(socket.setopts(ActiveMode::Once.into()), [data(b"b\n")]);
-        assert_eq!(socket.caller.inbox.len(), 1, "the unrelated mail stays in the inbox");
+        assert_eq!(
+            socket.caller.inbox.len(),
+            1,
+            "the unrelated mail stays in the inbox"
+        );
     }
 }

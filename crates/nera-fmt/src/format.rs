@@ -180,8 +180,9 @@ impl<'src> Formatter<'src> {
         let closing = self.closing_comments(end);
         // The last element's doc already holds a comment written on its line,
         // so only the source still shows that it precedes the closing bracket.
-        let comment_after_last =
-            items.last().is_some_and(|item| holds_comment(&self.source[item.span.end..end]));
+        let comment_after_last = items
+            .last()
+            .is_some_and(|item| holds_comment(&self.source[item.span.end..end]));
         let last = items.len().saturating_sub(1);
         let has_comments = !matches!(closing, Doc::Nil)
             || comment_after_last
@@ -463,7 +464,10 @@ impl<'src> Formatter<'src> {
     fn block_keyword(&mut self, keyword: &'static str, next: usize) -> Doc {
         let boundary = concat(hardline(), text(keyword));
         let pending = &self.comments[self.comment_cursor..];
-        if pending.first().is_none_or(|comment| comment.span.start >= next) {
+        if pending
+            .first()
+            .is_none_or(|comment| comment.span.start >= next)
+        {
             return boundary;
         }
 
@@ -489,7 +493,9 @@ impl<'src> Formatter<'src> {
             if comment.is_trailing {
                 parts.push(line_comment(comment.text.clone()));
             } else {
-                if last_standalone.is_some_and(|prev| self.has_blank_line_between(prev, comment.span.start)) {
+                if last_standalone
+                    .is_some_and(|prev| self.has_blank_line_between(prev, comment.span.start))
+                {
                     parts.push(hardline());
                 }
                 parts.push(hardline());
@@ -500,7 +506,8 @@ impl<'src> Formatter<'src> {
         if last_standalone.is_some_and(|prev| self.has_blank_line_between(prev, span.start)) {
             parts.push(hardline());
         }
-        self.comments.drain(self.comment_cursor + first..self.comment_cursor + end);
+        self.comments
+            .drain(self.comment_cursor + first..self.comment_cursor + end);
         parts.push(boundary);
         concat_all(parts)
     }
@@ -540,12 +547,7 @@ impl<'src> Formatter<'src> {
     fn format_export_list(&mut self, exports: &[FunArity]) -> Doc {
         let entries: Vec<Doc> = exports
             .iter()
-            .map(|fa| {
-                concat(
-                    self.format_atom(fa.name),
-                    text(format!("/{}", fa.arity)),
-                )
-            })
+            .map(|fa| concat(self.format_atom(fa.name), text(format!("/{}", fa.arity))))
             .collect();
 
         let body = intersperse(entries, concat(text(","), line()));
@@ -649,7 +651,11 @@ impl<'src> Formatter<'src> {
                     .any(|comment| !comment.is_trailing)
             });
         if !has_comment_between_parameters {
-            let params = clause.patterns.iter().map(|p| self.format_pattern(p)).collect();
+            let params = clause
+                .patterns
+                .iter()
+                .map(|p| self.format_pattern(p))
+                .collect();
             return self.hanging_container("(", params, ")");
         }
 
@@ -805,24 +811,33 @@ impl<'src> Formatter<'src> {
                 self.hanging_container_with_comments("{", items, "}", span.end)
             }
             Pattern::Cons(head, tail, span) => self.format_list_pattern(head, tail, span.end),
-            Pattern::Nil(span) => self.hanging_container_with_comments("[", Vec::new(), "]", span.end),
-            Pattern::Match(lhs, rhs, _) => {
-                concat(
-                    self.format_pattern(lhs),
-                    concat(text(" = "), self.format_pattern(rhs)),
-                )
+            Pattern::Nil(span) => {
+                self.hanging_container_with_comments("[", Vec::new(), "]", span.end)
             }
+            Pattern::Match(lhs, rhs, _) => concat(
+                self.format_pattern(lhs),
+                concat(text(" = "), self.format_pattern(rhs)),
+            ),
             Pattern::Binary(segments, span) => self.format_bin_segments_pat(segments, *span),
             Pattern::Map(fields, span) => {
-                let items = self.comma_items(fields, |f| f.span, |s, f| {
-                    concat(
-                        s.format_expr(&f.key),
-                        concat(text(" := "), s.format_pattern(&f.value)),
-                    )
-                });
+                let items = self.comma_items(
+                    fields,
+                    |f| f.span,
+                    |s, f| {
+                        concat(
+                            s.format_expr(&f.key),
+                            concat(text(" := "), s.format_pattern(&f.value)),
+                        )
+                    },
+                );
                 self.hanging_container_with_comments("#{", items, "}", span.end)
             }
-            Pattern::Record { record_name, fields, span, .. } => {
+            Pattern::Record {
+                record_name,
+                fields,
+                span,
+                ..
+            } => {
                 let items = fields
                     .iter()
                     .map(|f| {
@@ -835,14 +850,15 @@ impl<'src> Formatter<'src> {
                     })
                     .collect();
                 let name_doc = concat(text("#"), self.format_atom(*record_name));
-                concat(name_doc, self.hanging_container_with_comments("{", items, "}", span.end))
-            }
-            Pattern::Concat(lhs, rhs, _) => {
                 concat(
-                    self.format_pattern(lhs),
-                    concat(text(" ++ "), self.format_pattern(rhs)),
+                    name_doc,
+                    self.hanging_container_with_comments("{", items, "}", span.end),
                 )
             }
+            Pattern::Concat(lhs, rhs, _) => concat(
+                self.format_pattern(lhs),
+                concat(text(" ++ "), self.format_pattern(rhs)),
+            ),
             Pattern::MacroCall { name, args, .. } => {
                 let name_str = self.atom_str(*name);
                 let prefix = if macro_name_needs_quotes(name_str) {
@@ -890,9 +906,7 @@ impl<'src> Formatter<'src> {
                 let items = self.comma_items(elems, Expr::span, Self::format_expr);
                 self.hanging_container_with_comments("{", items, "}", span.end)
             }
-            Expr::Cons(head, tail, span) => {
-                self.format_list_expr(head, tail, span.end)
-            }
+            Expr::Cons(head, tail, span) => self.format_list_expr(head, tail, span.end),
             Expr::Remote(module, function, _) => {
                 let module = self.format_remote_component(module, true);
                 let function = self.format_remote_component(function, false);
@@ -935,52 +949,50 @@ impl<'src> Formatter<'src> {
                 let operand_doc = self.format_expr(operand);
                 // Preserve weaker-binding operands and avoid turning repeated
                 // signs into the `++` or `--` token after grouping is discarded.
-                let needs_grouping = matches!(operand.as_ref(),
-                    Expr::BinOp(..) | Expr::Match(..) | Expr::Send(..) | Expr::Catch(..))
-                    || (*op == UnaryOp::Pos && matches!(operand.as_ref(),
-                        Expr::UnaryOp(UnaryOp::Pos, ..)))
-                    || (*op == UnaryOp::Neg && match operand.as_ref() {
-                        Expr::UnaryOp(UnaryOp::Neg, ..) => true,
-                        // Numeric literals retain their source spelling, including
-                        // the minus on integer -0 and arbitrary-size integers.
-                        Expr::Integer(_, span) | Expr::BigInteger(_, span) | Expr::Float(_, span) => {
-                            self.span_text(*span).starts_with('-')
-                        },
-                        _ => false,
-                    });
-                let operand_doc = if needs_grouping
-                    || gap.as_ref().is_some_and(|(_, grouped)| *grouped)
-                {
-                    concat_all(vec![text("("), operand_doc, text(")")])
-                } else {
-                    operand_doc
-                };
+                let needs_grouping = matches!(
+                    operand.as_ref(),
+                    Expr::BinOp(..) | Expr::Match(..) | Expr::Send(..) | Expr::Catch(..)
+                ) || (*op == UnaryOp::Pos
+                    && matches!(operand.as_ref(), Expr::UnaryOp(UnaryOp::Pos, ..)))
+                    || (*op == UnaryOp::Neg
+                        && match operand.as_ref() {
+                            Expr::UnaryOp(UnaryOp::Neg, ..) => true,
+                            // Numeric literals retain their source spelling, including
+                            // the minus on integer -0 and arbitrary-size integers.
+                            Expr::Integer(_, span)
+                            | Expr::BigInteger(_, span)
+                            | Expr::Float(_, span) => self.span_text(*span).starts_with('-'),
+                            _ => false,
+                        });
+                let operand_doc =
+                    if needs_grouping || gap.as_ref().is_some_and(|(_, grouped)| *grouped) {
+                        concat_all(vec![text("("), operand_doc, text(")")])
+                    } else {
+                        operand_doc
+                    };
                 if let Some((comments, _)) = gap {
                     concat_all(vec![
                         break_parent(),
                         text(op_str),
-                        nest(self.config.indent_size as i32, concat(comments, operand_doc)),
+                        nest(
+                            self.config.indent_size as i32,
+                            concat(comments, operand_doc),
+                        ),
                     ])
                 } else {
                     concat(text(op_str), operand_doc)
                 }
             }
-            Expr::Match(pat, expr, _) => {
-                group(concat_all(vec![
-                    self.format_pattern(pat),
-                    text(" ="),
-                    nest(
-                        self.config.indent_size as i32,
-                        concat(line(), self.format_expr(expr)),
-                    ),
-                ]))
-            }
+            Expr::Match(pat, expr, _) => group(concat_all(vec![
+                self.format_pattern(pat),
+                text(" ="),
+                nest(
+                    self.config.indent_size as i32,
+                    concat(line(), self.format_expr(expr)),
+                ),
+            ])),
             Expr::Case(scrutinee, clauses, span) => {
-                let mut parts = vec![
-                    text("case "),
-                    self.format_expr(scrutinee),
-                    text(" of"),
-                ];
+                let mut parts = vec![text("case "), self.format_expr(scrutinee), text(" of")];
                 if let Some(first) = clauses.first() {
                     parts.push(self.take_trailing_before(first.span.start));
                 }
@@ -1055,15 +1067,18 @@ impl<'src> Formatter<'src> {
                 if self.has_commented_arguments(args, target_end, span.end) {
                     let items = self.comma_items(args, Expr::span, Self::format_expr);
                     let closing = self.closing_comments(span.end);
-                    return concat(target_doc, self.commented_container("(", items, closing, ")"));
+                    return concat(
+                        target_doc,
+                        self.commented_container("(", items, closing, ")"),
+                    );
                 }
                 let arg_docs: Vec<Doc> = args.iter().map(|a| self.format_expr(a)).collect();
                 let indent = self.config.indent_size as i32;
 
-                let last_expandable = args.len() >= 2
-                    && Self::is_expandable_expr(args.last().unwrap());
-                let first_expandable = args.len() >= 2
-                    && Self::is_expandable_expr(args.first().unwrap());
+                let last_expandable =
+                    args.len() >= 2 && Self::is_expandable_expr(args.last().unwrap());
+                let first_expandable =
+                    args.len() >= 2 && Self::is_expandable_expr(args.first().unwrap());
 
                 if !last_expandable && !first_expandable {
                     // Standard layout: single group with fill_sep
@@ -1081,8 +1096,12 @@ impl<'src> Formatter<'src> {
                     ]))
                 } else {
                     self.format_call_with_expansion(
-                        target_doc, args, arg_docs,
-                        first_expandable, last_expandable, indent,
+                        target_doc,
+                        args,
+                        arg_docs,
+                        first_expandable,
+                        last_expandable,
+                        indent,
                     )
                 }
             }
@@ -1118,7 +1137,9 @@ impl<'src> Formatter<'src> {
                     self.block_keyword("end", span.end),
                 ])
             }
-            Expr::Binary(segments, span) => self.format_bin_segments_expr(segments, span.expression),
+            Expr::Binary(segments, span) => {
+                self.format_bin_segments_expr(segments, span.expression)
+            }
             Expr::Map(fields, span) => {
                 let items = self.comma_items(fields, |f| f.span, Self::format_map_field);
                 self.hanging_container_with_comments("#{", items, "}", span.end)
@@ -1126,16 +1147,29 @@ impl<'src> Formatter<'src> {
             Expr::MapUpdate(base, fields, span) => {
                 let base_doc = self.format_update_base(base, true);
                 let items = self.comma_items(fields, |f| f.span, Self::format_map_update_field);
-                concat(base_doc, self.hanging_container_with_comments("#{", items, "}", span.expression.end))
+                concat(
+                    base_doc,
+                    self.hanging_container_with_comments("#{", items, "}", span.expression.end),
+                )
             }
             Expr::ListComp(body, quals, span) | Expr::BinComp(body, quals, span) => {
-                let kind = if matches!(expr, Expr::BinComp(..)) { CompKind::Binary } else { CompKind::List };
+                let kind = if matches!(expr, Expr::BinComp(..)) {
+                    CompKind::Binary
+                } else {
+                    CompKind::List
+                };
                 self.format_comprehension(CompBody::Expr(body), quals, *span, kind)
             }
             Expr::MapComp(field, quals, span) => {
                 self.format_comprehension(CompBody::Field(field), quals, *span, CompKind::Map)
             }
-            Expr::Try { body, of_clauses, catch_clauses, after_body, span } => {
+            Expr::Try {
+                body,
+                of_clauses,
+                catch_clauses,
+                after_body,
+                span,
+            } => {
                 let mut parts = vec![text("try")];
                 if let Some(first) = body.first() {
                     parts.push(self.take_trailing_before(first.span().start));
@@ -1186,9 +1220,7 @@ impl<'src> Formatter<'src> {
             Expr::Throw(expr, _) => {
                 concat(text("throw("), concat(self.format_expr(expr), text(")")))
             }
-            Expr::Catch(expr, _) => {
-                concat(text("catch "), self.format_expr(expr))
-            }
+            Expr::Catch(expr, _) => concat(text("catch "), self.format_expr(expr)),
             Expr::Fun(name, clauses, span) => {
                 let mut parts = vec![text("fun")];
                 if let Some(first) = clauses.first() {
@@ -1209,15 +1241,27 @@ impl<'src> Formatter<'src> {
                 concat_all(parts)
             }
             Expr::FunRef(target, _) => self.format_fun_ref(target),
-            Expr::RecordCreate { record_name, fields, span } => {
+            Expr::RecordCreate {
+                record_name,
+                fields,
+                span,
+            } => {
                 let items = fields
                     .iter()
                     .map(|f| self.container_item(f.span, |s| s.format_record_field(f)))
                     .collect();
                 let name_doc = concat(text("#"), self.format_atom(*record_name));
-                concat(name_doc, self.hanging_container_with_comments("{", items, "}", span.end))
+                concat(
+                    name_doc,
+                    self.hanging_container_with_comments("{", items, "}", span.end),
+                )
             }
-            Expr::RecordUpdate { base, record_name, fields, span } => {
+            Expr::RecordUpdate {
+                base,
+                record_name,
+                fields,
+                span,
+            } => {
                 let base_doc = self.format_update_base(base, false);
                 let items = fields
                     .iter()
@@ -1230,23 +1274,28 @@ impl<'src> Formatter<'src> {
                     self.hanging_container_with_comments("{", items, "}", span.end),
                 ])
             }
-            Expr::RecordAccess { base, record_name, field_name, .. } => {
-                concat_all(vec![
-                    self.format_update_base(base, false),
-                    text("#"),
-                    self.format_atom(*record_name),
-                    text("."),
-                    self.format_atom(*field_name),
-                ])
-            }
-            Expr::RecordIndex { record_name, field_name, .. } => {
-                concat_all(vec![
-                    text("#"),
-                    self.format_atom(*record_name),
-                    text("."),
-                    self.format_atom(*field_name),
-                ])
-            }
+            Expr::RecordAccess {
+                base,
+                record_name,
+                field_name,
+                ..
+            } => concat_all(vec![
+                self.format_update_base(base, false),
+                text("#"),
+                self.format_atom(*record_name),
+                text("."),
+                self.format_atom(*field_name),
+            ]),
+            Expr::RecordIndex {
+                record_name,
+                field_name,
+                ..
+            } => concat_all(vec![
+                text("#"),
+                self.format_atom(*record_name),
+                text("."),
+                self.format_atom(*field_name),
+            ]),
             Expr::MacroCall { name, args, .. } => {
                 let name_str = self.atom_str(*name);
                 let prefix = if macro_name_needs_quotes(name_str) {
@@ -1257,8 +1306,7 @@ impl<'src> Formatter<'src> {
                 match args {
                     Some(args) if !args.is_empty() => {
                         let open = format!("{}(", prefix);
-                        let arg_docs: Vec<Doc> =
-                            args.iter().map(|a| self.format_expr(a)).collect();
+                        let arg_docs: Vec<Doc> = args.iter().map(|a| self.format_expr(a)).collect();
                         self.hanging_container(&open, arg_docs, ")")
                     }
                     Some(_) => {
@@ -1268,7 +1316,11 @@ impl<'src> Formatter<'src> {
                     None => text(prefix),
                 }
             }
-            Expr::Maybe { body, else_clauses, span } => {
+            Expr::Maybe {
+                body,
+                else_clauses,
+                span,
+            } => {
                 let mut parts = vec![text("maybe")];
                 if let Some(first) = body.first() {
                     let start = match first {
@@ -1281,12 +1333,10 @@ impl<'src> Formatter<'src> {
                     .iter()
                     .map(|me| match me {
                         MaybeExpr::Expr(e) => self.format_expr(e),
-                        MaybeExpr::CondMatch(pat, expr, _) => {
-                            concat(
-                                self.format_pattern(pat),
-                                concat(text(" ?= "), self.format_expr(expr)),
-                            )
-                        }
+                        MaybeExpr::CondMatch(pat, expr, _) => concat(
+                            self.format_pattern(pat),
+                            concat(text(" ?= "), self.format_expr(expr)),
+                        ),
                     })
                     .collect();
                 parts.push(nest(
@@ -1421,7 +1471,8 @@ impl<'src> Formatter<'src> {
                 parts.push(line_comment(comment.text));
             } else {
                 parts.push(hardline());
-                if prev_end.is_some_and(|end| self.has_blank_line_between(end, comment.span.start)) {
+                if prev_end.is_some_and(|end| self.has_blank_line_between(end, comment.span.start))
+                {
                     parts.push(hardline());
                 }
                 parts.push(text(comment.text));
@@ -1489,9 +1540,10 @@ impl<'src> Formatter<'src> {
     ) -> Option<Doc> {
         let left_end = lhs.span().end;
         let right_start = rhs.span().start;
-        (left_end <= operator.start && operator.end <= right_start
+        (left_end <= operator.start
+            && operator.end <= right_start
             && self.has_standalone_between(left_end, right_start))
-            .then(|| self.commented_separator(left_end, operator, right_start, spelling))
+        .then(|| self.commented_separator(left_end, operator, right_start, spelling))
     }
 
     /// Broken chains align their continuations without moving comments across operators.
@@ -1624,11 +1676,12 @@ impl<'src> Formatter<'src> {
                     let last = items.pop().unwrap();
                     let tail_span = pattern_span(current);
                     let before_tail = self.drain_comments_before(tail_span.start);
-                    let bar = if matches!(before_tail, Doc::Nil) && !contains_line_comment(&last.doc) {
-                        text(" | ")
-                    } else {
-                        concat_all(vec![break_parent(), hardline(), before_tail, text("| ")])
-                    };
+                    let bar =
+                        if matches!(before_tail, Doc::Nil) && !contains_line_comment(&last.doc) {
+                            text(" | ")
+                        } else {
+                            concat_all(vec![break_parent(), hardline(), before_tail, text("| ")])
+                        };
                     let tail_doc = self.format_pattern(current);
                     items.push(ContainerItem {
                         span: Span::new(last.span.start, tail_span.end),
@@ -1727,7 +1780,11 @@ impl<'src> Formatter<'src> {
                 text(close.trim_start().to_string()),
             ]))
         } else {
-            group(concat_all(vec![text(open.to_string()), inner, text(close.to_string())]))
+            group(concat_all(vec![
+                text(open.to_string()),
+                inner,
+                text(close.to_string()),
+            ]))
         }
     }
 
@@ -1805,8 +1862,8 @@ impl<'src> Formatter<'src> {
             Some(first) => {
                 let start = first.span().start;
                 let arrow_comment = self.take_trailing_before(start);
-                let has_comment = !matches!(arrow_comment, Doc::Nil)
-                    || self.has_comments_before(start);
+                let has_comment =
+                    !matches!(arrow_comment, Doc::Nil) || self.has_comments_before(start);
                 (arrow_comment, has_comment)
             }
             None => (nil(), false),
@@ -1848,7 +1905,11 @@ impl<'src> Formatter<'src> {
         let has_qual_comments = quals
             .iter()
             .any(|q| self.has_comments_before(qualifier_span(q).start));
-        let brk = if has_qual_comments { hardline() } else { line() };
+        let brk = if has_qual_comments {
+            hardline()
+        } else {
+            line()
+        };
         let mut parts = Vec::new();
         for (i, q) in quals.iter().enumerate() {
             let start = qualifier_span(q).start;
@@ -1874,9 +1935,9 @@ impl<'src> Formatter<'src> {
         let first_start = args.first().map_or(call_end, |arg| arg.span().start);
         self.token_between(target_end, first_start, Token::LParen)
             .is_some_and(|open| self.has_standalone_between(open.end, first_start))
-            || args.windows(2).any(|pair| {
-                self.has_standalone_between(pair[0].span().end, pair[1].span().start)
-            })
+            || args
+                .windows(2)
+                .any(|pair| self.has_standalone_between(pair[0].span().end, pair[1].span().start))
             || args
                 .last()
                 .is_some_and(|last| self.has_standalone_between(last.span().end, call_end))
@@ -1906,7 +1967,9 @@ impl<'src> Formatter<'src> {
         let expand_doc = &arg_docs[expand_idx];
         let expandable_is_flattenable = can_flatten(expand_doc);
         // The compact layouts would pull a following argument onto a commented line.
-        let has_comment = arg_docs[..arg_docs.len() - 1].iter().any(contains_line_comment);
+        let has_comment = arg_docs[..arg_docs.len() - 1]
+            .iter()
+            .any(contains_line_comment);
 
         let mut alternatives = Vec::new();
 
@@ -1970,12 +2033,10 @@ impl<'src> Formatter<'src> {
     fn format_call_target(&mut self, target: &CallTarget) -> Doc {
         match target {
             CallTarget::Local(name, _) => self.format_atom(*name),
-            CallTarget::Remote(module, func) => {
-                concat(
-                    self.format_remote_component(module, true),
-                    concat(text(":"), self.format_remote_component(func, false)),
-                )
-            }
+            CallTarget::Remote(module, func) => concat(
+                self.format_remote_component(module, true),
+                concat(text(":"), self.format_remote_component(func, false)),
+            ),
             CallTarget::Variable(name, _) => text(self.atom_str(*name).to_string()),
             CallTarget::Expr(callee) => {
                 concat(text("("), concat(self.format_expr(callee), text(")")))
@@ -2061,32 +2122,26 @@ impl<'src> Formatter<'src> {
 
     fn format_fun_ref(&mut self, target: &FunRefTarget) -> Doc {
         match target {
-            FunRefTarget::Local(name, arity) => {
-                concat_all(vec![
-                    text("fun "),
-                    self.format_atom(*name),
-                    text(format!("/{}", arity)),
-                ])
-            }
-            FunRefTarget::Remote(module, func, arity) => {
-                concat_all(vec![
-                    text("fun "),
-                    self.format_atom(*module),
-                    text(":"),
-                    self.format_atom(*func),
-                    text(format!("/{}", arity)),
-                ])
-            }
-            FunRefTarget::DynamicRemote(mod_expr, fun_expr, arity_expr) => {
-                concat_all(vec![
-                    text("fun "),
-                    self.format_expr(mod_expr),
-                    text(":"),
-                    self.format_expr(fun_expr),
-                    text("/"),
-                    self.format_expr(arity_expr),
-                ])
-            }
+            FunRefTarget::Local(name, arity) => concat_all(vec![
+                text("fun "),
+                self.format_atom(*name),
+                text(format!("/{}", arity)),
+            ]),
+            FunRefTarget::Remote(module, func, arity) => concat_all(vec![
+                text("fun "),
+                self.format_atom(*module),
+                text(":"),
+                self.format_atom(*func),
+                text(format!("/{}", arity)),
+            ]),
+            FunRefTarget::DynamicRemote(mod_expr, fun_expr, arity_expr) => concat_all(vec![
+                text("fun "),
+                self.format_expr(mod_expr),
+                text(":"),
+                self.format_expr(fun_expr),
+                text("/"),
+                self.format_expr(arity_expr),
+            ]),
         }
     }
 
@@ -2130,22 +2185,31 @@ impl<'src> Formatter<'src> {
                     ListGeneratorMode::Relaxed => " <- ",
                     ListGeneratorMode::Strict => " <:- ",
                 };
-                concat(self.format_pattern(pat), concat(text(arrow), self.format_expr(expr)))
-            }
-            LcQualifier::BinGenerator(pat, expr, _) => {
                 concat(
                     self.format_pattern(pat),
-                    concat(text(" <= "), self.format_expr(expr)),
+                    concat(text(arrow), self.format_expr(expr)),
                 )
             }
-            LcQualifier::MapGenerator { key, value, source, generator } => {
+            LcQualifier::BinGenerator(pat, expr, _) => concat(
+                self.format_pattern(pat),
+                concat(text(" <= "), self.format_expr(expr)),
+            ),
+            LcQualifier::MapGenerator {
+                key,
+                value,
+                source,
+                generator,
+            } => {
                 let arrow = match generator.mode {
                     ListGeneratorMode::Relaxed => " <- ",
                     ListGeneratorMode::Strict => " <:- ",
                 };
                 concat_all(vec![
-                    self.format_pattern(key), text(" := ".to_string()), self.format_pattern(value),
-                    text(arrow.to_string()), self.format_expr(source),
+                    self.format_pattern(key),
+                    text(" := ".to_string()),
+                    self.format_pattern(value),
+                    text(arrow.to_string()),
+                    self.format_expr(source),
                 ])
             }
             LcQualifier::Filter(expr, _) => self.format_expr(expr),
@@ -2162,7 +2226,9 @@ impl<'src> Formatter<'src> {
             pos >= span.start
                 && pos < span.end
                 && !segments.iter().any(|s| {
-                    s.type_spec.specifiers_span.is_some_and(|sp| pos >= sp.start && pos < sp.end)
+                    s.type_spec
+                        .specifiers_span
+                        .is_some_and(|sp| pos >= sp.start && pos < sp.end)
                 })
         })
     }
@@ -2176,7 +2242,10 @@ impl<'src> Formatter<'src> {
             let closing = self.closing_comments(span.end);
             return self.commented_container("<<", items, closing, ">>");
         }
-        let docs: Vec<Doc> = segments.iter().map(|s| self.format_bin_segment_expr(s)).collect();
+        let docs: Vec<Doc> = segments
+            .iter()
+            .map(|s| self.format_bin_segment_expr(s))
+            .collect();
         group(concat_all(vec![
             text("<<"),
             nest(
@@ -2229,7 +2298,10 @@ impl<'src> Formatter<'src> {
             let closing = self.closing_comments(span.end);
             return self.commented_container("<<", items, closing, ">>");
         }
-        let docs: Vec<Doc> = segments.iter().map(|s| self.format_bin_segment_pat(s)).collect();
+        let docs: Vec<Doc> = segments
+            .iter()
+            .map(|s| self.format_bin_segment_pat(s))
+            .collect();
         group(concat_all(vec![
             text("<<"),
             nest(
@@ -2279,9 +2351,11 @@ impl<'src> Formatter<'src> {
             _ => {
                 // Only blanks, comments and open parentheses precede the body.
                 let before_body = Span::new(comp_start + "<<".len(), body.span().start);
-                self.span_text(before_body)
-                    .lines()
-                    .any(|line| line.split('%').next().is_some_and(|code| code.contains('(')))
+                self.span_text(before_body).lines().any(|line| {
+                    line.split('%')
+                        .next()
+                        .is_some_and(|code| code.contains('('))
+                })
             }
         }
     }
@@ -2434,7 +2508,10 @@ fn needs_quoting(s: &str) -> bool {
 /// `?'id-ce-keyUsage'`: a macro name that is not a plain atom or variable
 /// keeps its quotes, since `?id-ce-keyUsage` reads as a macro minus a name.
 fn macro_name_needs_quotes(s: &str) -> bool {
-    s.is_empty() || !s.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '@')
+    s.is_empty()
+        || !s
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '@')
 }
 
 /// Escape a string for output.
@@ -2453,13 +2530,24 @@ fn binop_precedence(op: BinOp) -> u8 {
     match op {
         BinOp::Orelse => 2,
         BinOp::Andalso => 4,
-        BinOp::Eq | BinOp::NotEq | BinOp::ExactEq | BinOp::ExactNotEq
-        | BinOp::Lt | BinOp::Gt | BinOp::LtEq | BinOp::GtEq => 6,
+        BinOp::Eq
+        | BinOp::NotEq
+        | BinOp::ExactEq
+        | BinOp::ExactNotEq
+        | BinOp::Lt
+        | BinOp::Gt
+        | BinOp::LtEq
+        | BinOp::GtEq => 6,
         BinOp::ListAppend | BinOp::ListSubtract => 8,
-        BinOp::Add | BinOp::Sub | BinOp::Bor | BinOp::Bxor
-        | BinOp::Bsl | BinOp::Bsr | BinOp::Or | BinOp::Xor => 10,
-        BinOp::Mul | BinOp::Div | BinOp::IntDiv | BinOp::Rem
-        | BinOp::Band | BinOp::And => 12,
+        BinOp::Add
+        | BinOp::Sub
+        | BinOp::Bor
+        | BinOp::Bxor
+        | BinOp::Bsl
+        | BinOp::Bsr
+        | BinOp::Or
+        | BinOp::Xor => 10,
+        BinOp::Mul | BinOp::Div | BinOp::IntDiv | BinOp::Rem | BinOp::Band | BinOp::And => 12,
     }
 }
 
@@ -2474,7 +2562,10 @@ fn operand_precedences(op: BinOp) -> (u8, u8) {
         // Comparisons do not associate: erlc rejects `A < B =:= C`, so a
         // comparison on either side keeps its parentheses.
         (prec + 1, prec + 1)
-    } else if matches!(op, BinOp::Orelse | BinOp::Andalso | BinOp::ListAppend | BinOp::ListSubtract) {
+    } else if matches!(
+        op,
+        BinOp::Orelse | BinOp::Andalso | BinOp::ListAppend | BinOp::ListSubtract
+    ) {
         (prec + 1, prec)
     } else {
         // Keep a right-nested expression grouped for left-associative
@@ -2534,10 +2625,7 @@ fn binop_str(op: BinOp) -> &'static str {
 
 /// Split source into top-level forms and format them.
 /// This operates on raw source, preserving preprocessor directives verbatim.
-pub fn format_source_forms(
-    source: &str,
-    config: &FormatConfig,
-) -> Result<String, String> {
+pub fn format_source_forms(source: &str, config: &FormatConfig) -> Result<String, String> {
     let forms = split_into_forms(source);
     let mut output = String::new();
     let mut prev_was_blank = false;
@@ -2723,8 +2811,12 @@ fn split_into_forms(source: &str) -> Vec<RawForm> {
                 }
                 // Check if followed by whitespace, comment, or EOF
                 let next = chars.peek().map(|(_, c)| *c);
-                if next.is_none() || next == Some('\n') || next == Some('\r')
-                    || next == Some(' ') || next == Some('\t') || next == Some('%')
+                if next.is_none()
+                    || next == Some('\n')
+                    || next == Some('\r')
+                    || next == Some(' ')
+                    || next == Some('\t')
+                    || next == Some('%')
                 {
                     // Also consume any trailing comment on the same line
                     // (e.g., `f() -> ok. % comment\n`)
@@ -2759,7 +2851,9 @@ fn split_into_forms(source: &str) -> Vec<RawForm> {
                             }
                         }
                     }
-                    forms.push(RawForm { text: std::mem::take(&mut current) });
+                    forms.push(RawForm {
+                        text: std::mem::take(&mut current),
+                    });
                 }
             }
             _ => {}
@@ -3200,7 +3294,11 @@ fn strip_leading_comments(s: &str) -> &str {
             break;
         }
     }
-    if start >= s.len() { s } else { &s[start..] }
+    if start >= s.len() {
+        s
+    } else {
+        &s[start..]
+    }
 }
 
 /// Try to parse and format a function form.
@@ -3239,10 +3337,7 @@ fn try_format_function_form(source: &str, config: &FormatConfig) -> Option<Strin
 ///
 /// Parses the source as a single term, formats it using the expression
 /// formatter, and appends a trailing dot.
-pub fn format_term_file(
-    source: &str,
-    config: &FormatConfig,
-) -> Result<String, String> {
+pub fn format_term_file(source: &str, config: &FormatConfig) -> Result<String, String> {
     use nera_syntax::lexer::Lexer;
     use nera_syntax::parser::Parser;
 
@@ -3251,8 +3346,8 @@ pub fn format_term_file(
         return Ok(String::from("\n"));
     }
 
-    let lex_result = Lexer::lex_all_with_comments(source)
-        .map_err(|e| format!("lex error: {:?}", e))?;
+    let lex_result =
+        Lexer::lex_all_with_comments(source).map_err(|e| format!("lex error: {:?}", e))?;
     let mut parser = Parser::new(source);
     let expr = parser
         .parse_term()
@@ -3290,7 +3385,10 @@ mod tests {
     }
 
     fn format_source_width(source: &str, width: usize) -> String {
-        let config = FormatConfig { max_width: width, indent_size: 4 };
+        let config = FormatConfig {
+            max_width: width,
+            indent_size: 4,
+        };
         format_source_forms(source, &config).unwrap()
     }
 
@@ -3319,10 +3417,20 @@ mod tests {
         // Captain's NERA-129 decision: formatting must preserve conflicts so
         // compilation still diagnoses them, and must not rewrite aliases.
         for spec in [
-            "binary-utf8", "signed-unsigned-utf8", "bytes-bits",
-            "bits", "bitstring", "bytes", "binary-bits", "bits-binary",
-            "bits-unit:1", "bytes-unit:8", "binary-unit:1",
-            "binary - utf8", "'binary'-'utf8'", "binary- % keep this\nutf8",
+            "binary-utf8",
+            "signed-unsigned-utf8",
+            "bytes-bits",
+            "bits",
+            "bitstring",
+            "bytes",
+            "binary-bits",
+            "bits-binary",
+            "bits-unit:1",
+            "bytes-unit:8",
+            "binary-unit:1",
+            "binary - utf8",
+            "'binary'-'utf8'",
+            "binary- % keep this\nutf8",
             "binary % note\n-utf8",
         ] {
             let source = format!("-module(test).\nf(<<B/{spec}>>) -> <<B/{spec}>>.\n");
@@ -3579,7 +3687,10 @@ mod tests {
             result
         );
         // Items indented by indent_size (4), one per line — count commas-at-end-of-line
-        let trailing_commas = result.lines().filter(|l| l.trim_end().ends_with(',')).count();
+        let trailing_commas = result
+            .lines()
+            .filter(|l| l.trim_end().ends_with(','))
+            .count();
         assert_eq!(
             trailing_commas, 5,
             "expected 5 comma-separated breaks for 6 items, got:\n{}",
@@ -3626,10 +3737,7 @@ mod tests {
         assert!(result.contains("\n]."), "got:\n{}", result);
         // Each of the two child specs opens its tuple on one line then breaks.
         // Their opening "{" should appear at column 4 (indent inside the list).
-        let child_open_lines: Vec<_> = result
-            .lines()
-            .filter(|l| l.trim_start() == "{")
-            .collect();
+        let child_open_lines: Vec<_> = result.lines().filter(|l| l.trim_start() == "{").collect();
         assert_eq!(
             child_open_lines.len(),
             2,
@@ -3969,7 +4077,11 @@ mod tests {
         let src = "-module(t).\n-export([f/1]).\nf(X) -> case X of ok -> 1; error -> 2 end.\n";
         let first = format_source(src);
         let second = format_source(&first);
-        assert_eq!(first, second, "clause formatting not idempotent:\n{}", first);
+        assert_eq!(
+            first, second,
+            "clause formatting not idempotent:\n{}",
+            first
+        );
     }
 
     // ── Blank line preservation tests ─────────────────────────────
@@ -4080,10 +4192,15 @@ mod tests {
     #[test]
     fn preserves_blank_line_between_comment_blocks_idempotent() {
         // Full section header + function comment + function, verify idempotence
-        let src = "-module(test).\n-export([f/0]).\n\n%%===\n%% API\n%%===\n\n%% F doc.\n\nf() -> ok.\n";
+        let src =
+            "-module(test).\n-export([f/0]).\n\n%%===\n%% API\n%%===\n\n%% F doc.\n\nf() -> ok.\n";
         let first = format_source(src);
         let second = format_source(&first);
-        assert_eq!(first, second, "comment blank line preservation is not idempotent:\n{}", first);
+        assert_eq!(
+            first, second,
+            "comment blank line preservation is not idempotent:\n{}",
+            first
+        );
     }
 
     #[test]
@@ -4100,8 +4217,7 @@ mod tests {
 
     #[test]
     fn preserves_blank_line_before_behaviour() {
-        let src =
-            "-module(test).\n\n-behaviour(gen_server).\n-export([f/0]).\nf() -> ok.\n";
+        let src = "-module(test).\n\n-behaviour(gen_server).\n-export([f/0]).\nf() -> ok.\n";
         let result = format_source(src);
         assert!(
             result.contains("-module(test).\n\n-behaviour("),
@@ -4296,12 +4412,17 @@ mod tests {
         );
         // Should be idempotent
         let second = format_source_width(&result, 40);
-        assert_eq!(result, second, "define formatting not idempotent:\n{}", result);
+        assert_eq!(
+            result, second,
+            "define formatting not idempotent:\n{}",
+            result
+        );
     }
 
     #[test]
     fn define_idempotent() {
-        let src = "-module(test).\n-define(TIMEOUT, 5000).\n-define(LOG(X), io:format(\"~p~n\", [X])).\n";
+        let src =
+            "-module(test).\n-define(TIMEOUT, 5000).\n-define(LOG(X), io:format(\"~p~n\", [X])).\n";
         let first = format_source(src);
         let second = format_source(&first);
         assert_eq!(first, second, "define formatting not idempotent");
@@ -4381,9 +4502,21 @@ mod tests {
         let src = "-module(t).\n-export([f/1]).\n\
                    f(#'Q'{id = ?'id-qt-unotice'}) -> ?'id-qt-unotice'; f(X) -> ?'a b'(X).\n";
         let result = format_source(src);
-        assert!(result.contains("?'id-qt-unotice'}"), "pattern lost its quotes, got:\n{}", result);
-        assert!(result.contains("-> ?'id-qt-unotice';"), "expression lost its quotes, got:\n{}", result);
-        assert!(result.contains("?'a b'(X)"), "call lost its quotes, got:\n{}", result);
+        assert!(
+            result.contains("?'id-qt-unotice'}"),
+            "pattern lost its quotes, got:\n{}",
+            result
+        );
+        assert!(
+            result.contains("-> ?'id-qt-unotice';"),
+            "expression lost its quotes, got:\n{}",
+            result
+        );
+        assert!(
+            result.contains("?'a b'(X)"),
+            "call lost its quotes, got:\n{}",
+            result
+        );
     }
 
     #[test]

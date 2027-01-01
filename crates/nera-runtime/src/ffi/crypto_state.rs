@@ -97,7 +97,11 @@ impl CryptoState {
             mode,
             encrypt,
             key: key.to_vec(),
-            inner: Mutex::new(Inner { block: *iv, pending: Vec::new(), offset: 0 }),
+            inner: Mutex::new(Inner {
+                block: *iv,
+                pending: Vec::new(),
+                offset: 0,
+            }),
         }
     }
 
@@ -170,9 +174,10 @@ pub unsafe extern "C" fn nera_rt_crypto_state_new(
         Some(id) if id == ATOM_FALSE => false,
         _ => return raise_badarg(ctx),
     };
-    let (Some((kp, kb)), Some((ip, ib))) =
-        (binary_data_bits(ErlTerm(key_term)), binary_data_bits(ErlTerm(iv_term)))
-    else {
+    let (Some((kp, kb)), Some((ip, ib))) = (
+        binary_data_bits(ErlTerm(key_term)),
+        binary_data_bits(ErlTerm(iv_term)),
+    ) else {
         return raise_badarg(ctx);
     };
     if kb % 8 != 0 || ![128, 192, 256].contains(&kb) || ib != BLOCK * 8 {
@@ -222,23 +227,28 @@ mod tests {
 
     // NIST SP 800-38A F.5.1 (CTR-AES128), F.2.1 (CBC-AES128), F.1.1 (ECB-AES128).
     const KEY: [u8; 16] = [
-        0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f, 0x3c,
+        0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f,
+        0x3c,
     ];
     const PLAIN: [u8; 32] = [
-        0x6b, 0xc1, 0xbe, 0xe2, 0x2e, 0x40, 0x9f, 0x96, 0xe9, 0x3d, 0x7e, 0x11, 0x73, 0x93, 0x17, 0x2a,
-        0xae, 0x2d, 0x8a, 0x57, 0x1e, 0x03, 0xac, 0x9c, 0x9e, 0xb7, 0x6f, 0xac, 0x45, 0xaf, 0x8e, 0x51,
+        0x6b, 0xc1, 0xbe, 0xe2, 0x2e, 0x40, 0x9f, 0x96, 0xe9, 0x3d, 0x7e, 0x11, 0x73, 0x93, 0x17,
+        0x2a, 0xae, 0x2d, 0x8a, 0x57, 0x1e, 0x03, 0xac, 0x9c, 0x9e, 0xb7, 0x6f, 0xac, 0x45, 0xaf,
+        0x8e, 0x51,
     ];
     const CTR_IV: [u8; 16] = [
-        0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff,
+        0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe,
+        0xff,
     ];
     const CTR_CIPHER: [u8; 32] = [
-        0x87, 0x4d, 0x61, 0x91, 0xb6, 0x20, 0xe3, 0x26, 0x1b, 0xef, 0x68, 0x64, 0x99, 0x0d, 0xb6, 0xce,
-        0x98, 0x06, 0xf6, 0x6b, 0x79, 0x70, 0xfd, 0xff, 0x86, 0x17, 0x18, 0x7b, 0xb9, 0xff, 0xfd, 0xff,
+        0x87, 0x4d, 0x61, 0x91, 0xb6, 0x20, 0xe3, 0x26, 0x1b, 0xef, 0x68, 0x64, 0x99, 0x0d, 0xb6,
+        0xce, 0x98, 0x06, 0xf6, 0x6b, 0x79, 0x70, 0xfd, 0xff, 0x86, 0x17, 0x18, 0x7b, 0xb9, 0xff,
+        0xfd, 0xff,
     ];
     const CBC_IV: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
     const CBC_CIPHER: [u8; 32] = [
-        0x76, 0x49, 0xab, 0xac, 0x81, 0x19, 0xb2, 0x46, 0xce, 0xe9, 0x8e, 0x9b, 0x12, 0xe9, 0x19, 0x7d,
-        0x50, 0x86, 0xcb, 0x9b, 0x50, 0x72, 0x19, 0xee, 0x95, 0xdb, 0x11, 0x3a, 0x91, 0x76, 0x78, 0xb2,
+        0x76, 0x49, 0xab, 0xac, 0x81, 0x19, 0xb2, 0x46, 0xce, 0xe9, 0x8e, 0x9b, 0x12, 0xe9, 0x19,
+        0x7d, 0x50, 0x86, 0xcb, 0x9b, 0x50, 0x72, 0x19, 0xee, 0x95, 0xdb, 0x11, 0x3a, 0x91, 0x76,
+        0x78, 0xb2,
     ];
 
     fn run_pieces(state: &CryptoState, data: &[u8], cuts: &[usize]) -> Vec<u8> {
@@ -273,13 +283,23 @@ mod tests {
     #[test]
     fn ecb_stream_matches_sp800_38a_and_buffers_a_partial_block() {
         let plain: Vec<u8> = [
-            "6bc1bee22e409f96e93d7e117393172a", "ae2d8a571e03ac9c9eb76fac45af8e51",
-            "30c81c46a35ce411e5fbc1191a0a52ef", "f69f2445df4f9b17ad2b417be66c3710",
-        ].iter().flat_map(|h| unhex(h)).collect();
+            "6bc1bee22e409f96e93d7e117393172a",
+            "ae2d8a571e03ac9c9eb76fac45af8e51",
+            "30c81c46a35ce411e5fbc1191a0a52ef",
+            "f69f2445df4f9b17ad2b417be66c3710",
+        ]
+        .iter()
+        .flat_map(|h| unhex(h))
+        .collect();
         let cipher: Vec<u8> = [
-            "3ad77bb40d7a3660a89ecaf32466ef97", "f5d3d58503b9699de785895a96fdbaaf",
-            "43b1cd7f598ece23881b00e3ed030688", "7b0c785e27e8ad3f8223207104725dd4",
-        ].iter().flat_map(|h| unhex(h)).collect();
+            "3ad77bb40d7a3660a89ecaf32466ef97",
+            "f5d3d58503b9699de785895a96fdbaaf",
+            "43b1cd7f598ece23881b00e3ed030688",
+            "7b0c785e27e8ad3f8223207104725dd4",
+        ]
+        .iter()
+        .flat_map(|h| unhex(h))
+        .collect();
         for cuts in [&[][..], &[7], &[16], &[15, 17], &[1, 2, 3, 40]] {
             let enc = CryptoState::create(Mode::Ecb, &KEY, &[0; 16], true);
             assert_eq!(run_pieces(&enc, &plain, cuts), cipher, "{cuts:?}");
@@ -289,7 +309,10 @@ mod tests {
     }
 
     fn unhex(text: &str) -> Vec<u8> {
-        (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
     }
 
     #[test]
@@ -298,7 +321,10 @@ mod tests {
         let bad = CryptoState::create(Mode::Ctr, &KEY[..5], &CTR_IV, true);
         assert!(bad.update(b"abc").is_err());
         let inner = bad.inner.lock().unwrap();
-        assert_eq!((inner.block, inner.offset, inner.pending.len()), (CTR_IV, 0, 0));
+        assert_eq!(
+            (inner.block, inner.offset, inner.pending.len()),
+            (CTR_IV, 0, 0)
+        );
     }
 
     fn handle(heap: &mut crate::heap::ProcessHeap) -> (ErlTerm, std::sync::Weak<CryptoState>) {
@@ -331,11 +357,17 @@ mod tests {
         assert!(weak.upgrade().is_some());
         // SAFETY: term is the only root.
         unsafe { heap.collect_full(std::slice::from_mut(&mut term)) };
-        assert!(weak.upgrade().is_some(), "a rooted handle survives a full GC");
+        assert!(
+            weak.upgrade().is_some(),
+            "a rooted handle survives a full GC"
+        );
         assert_eq!(heap.resource_count(), 1);
         // SAFETY: no roots remain.
         unsafe { heap.collect_full(&mut []) };
-        assert!(weak.upgrade().is_none(), "the last handle was dropped by GC");
+        assert!(
+            weak.upgrade().is_none(),
+            "the last handle was dropped by GC"
+        );
         assert_eq!(heap.resource_count(), 0);
     }
 
@@ -351,7 +383,10 @@ mod tests {
         }
         assert!(weak.upgrade().is_some());
         drop(heap);
-        assert!(weak.upgrade().is_none(), "dropping the heap releases the handle");
+        assert!(
+            weak.upgrade().is_none(),
+            "dropping the heap releases the handle"
+        );
     }
 
     #[test]
@@ -363,7 +398,11 @@ mod tests {
         let fragment = unsafe { crate::message::MessageFragment::from_term(term) };
         let mut receiver = crate::heap::ProcessHeap::new();
         let copy = fragment.copy_to_heap(&mut receiver);
-        assert_eq!(weak.strong_count(), before + 1, "the receiver owns the copy");
+        assert_eq!(
+            weak.strong_count(),
+            before + 1,
+            "the receiver owns the copy"
+        );
         drop(heap);
         assert!(weak.upgrade().is_some(), "the copy outlives the sender");
         // SAFETY: the receiver heap owns the copied descriptor.
@@ -381,7 +420,10 @@ mod tests {
         // SAFETY: term is a live root on `heap`.
         let fragment = unsafe { crate::message::MessageFragment::from_term(term) };
         drop(heap);
-        assert!(weak.upgrade().is_some(), "the queued message holds the handle");
+        assert!(
+            weak.upgrade().is_some(),
+            "the queued message holds the handle"
+        );
         drop(fragment);
         assert!(weak.upgrade().is_none());
     }
@@ -402,7 +444,10 @@ mod tests {
         // SAFETY: stored lives in `compact`.
         let copy = unsafe { crate::ets::deep_copy_into_heap(stored, &mut reader) };
         drop(compact);
-        assert!(weak.upgrade().is_some(), "a copy read from the row holds it too");
+        assert!(
+            weak.upgrade().is_some(),
+            "a copy read from the row holds it too"
+        );
         // SAFETY: the reader heap owns the copied descriptor.
         assert!(unsafe { owned_from_term::<CryptoState>(copy) }.is_some());
         drop(reader);
@@ -456,15 +501,26 @@ mod tests {
     fn a_rooted_lookup_snapshot_holds_the_handle_until_the_reader_is_dropped() {
         let mut source = crate::heap::ProcessHeap::new();
         let mut reader = crate::heap::ProcessHeap::new();
-        let (mut found, weak, _) = looked_up_row("crypto_state_rooted_row", &mut source, &mut reader);
+        let (mut found, weak, _) =
+            looked_up_row("crypto_state_rooted_row", &mut source, &mut reader);
         drop(source);
-        assert!(weak.upgrade().is_some(), "the row's snapshot still holds the handle");
+        assert!(
+            weak.upgrade().is_some(),
+            "the row's snapshot still holds the handle"
+        );
         // SAFETY: found is the only root; the borrowed snapshot is retained.
         unsafe { reader.collect_full(std::slice::from_mut(&mut found)) };
-        assert_eq!(reader.borrowed_heap_count(), 1, "the marked snapshot is kept");
+        assert_eq!(
+            reader.borrowed_heap_count(),
+            1,
+            "the marked snapshot is kept"
+        );
         assert!(weak.upgrade().is_some());
         drop(reader);
-        assert!(weak.upgrade().is_none(), "dropping the reader released the snapshot");
+        assert!(
+            weak.upgrade().is_none(),
+            "dropping the reader released the snapshot"
+        );
     }
 
     /// Roots projected out of the snapshot are traced: the handle and the
@@ -474,7 +530,8 @@ mod tests {
     fn projected_row_values_keep_their_handle_and_binary_after_the_table_is_deleted() {
         let mut source = crate::heap::ProcessHeap::new();
         let mut reader = crate::heap::ProcessHeap::new();
-        let (found, weak, _) = looked_up_row("crypto_state_projected_row", &mut source, &mut reader);
+        let (found, weak, _) =
+            looked_up_row("crypto_state_projected_row", &mut source, &mut reader);
         drop(source);
         // SAFETY: found's snapshot is retained by the reader until the collection.
         let mut roots = unsafe {
@@ -489,7 +546,11 @@ mod tests {
         // SAFETY: the collection rewrote the roots into the reader's own heap.
         unsafe {
             let state = owned_from_term::<CryptoState>(roots[0]).unwrap();
-            assert_eq!(state.update(&PLAIN).unwrap(), CTR_CIPHER, "the recovered state is usable");
+            assert_eq!(
+                state.update(&PLAIN).unwrap(),
+                CTR_CIPHER,
+                "the recovered state is usable"
+            );
             drop(state);
             assert_eq!(roots[1].binary_bytes_any().unwrap(), &[7u8; 200][..]);
         }
@@ -505,27 +566,41 @@ mod tests {
     /// usable through every read, and is released by the erase and the last read.
     #[test]
     fn a_persistent_term_value_keeps_the_state_until_it_is_erased() {
-        let key = ErlTerm::atom(crate::atom_table::global_atom_table().intern("crypto_state_pt_value"));
+        let key =
+            ErlTerm::atom(crate::atom_table::global_atom_table().intern("crypto_state_pt_value"));
         let mut heap = crate::heap::ProcessHeap::new();
         let (value, weak) = handle(&mut heap);
         // SAFETY: key and value are live terms on `heap`.
         unsafe { crate::persistent_term::persistent_term_put(key, value) };
         drop(heap);
-        assert!(weak.upgrade().is_some(), "the stored value holds the handle");
+        assert!(
+            weak.upgrade().is_some(),
+            "the stored value holds the handle"
+        );
 
         let mut reader = crate::heap::ProcessHeap::new();
         // SAFETY: the key is an atom and `reader` is live.
         let got = unsafe { crate::persistent_term::persistent_term_get(key, &mut reader) }.unwrap();
         // SAFETY: the reader heap owns the copied descriptor.
         let state = unsafe { owned_from_term::<CryptoState>(got) }.unwrap();
-        assert_eq!(state.update(&PLAIN).unwrap(), CTR_CIPHER, "the stored state is usable");
+        assert_eq!(
+            state.update(&PLAIN).unwrap(),
+            CTR_CIPHER,
+            "the stored state is usable"
+        );
         drop(state);
 
         // SAFETY: the key is an atom.
         assert!(unsafe { crate::persistent_term::persistent_term_erase(key) });
-        assert!(weak.upgrade().is_some(), "the reader's copy still holds the handle");
+        assert!(
+            weak.upgrade().is_some(),
+            "the reader's copy still holds the handle"
+        );
         drop(reader);
-        assert!(weak.upgrade().is_none(), "the erase and the last read released the state");
+        assert!(
+            weak.upgrade().is_none(),
+            "the erase and the last read released the state"
+        );
     }
 
     /// A persistent_term key names a handle by its id, and ids are never
@@ -541,13 +616,24 @@ mod tests {
             let got = crate::persistent_term::persistent_term_get(key, &mut heap);
             assert_eq!(got.and_then(|t| t.as_small_int()), Some(1));
         }
-        let id = unsafe { key.as_boxed_ptr().unwrap().add(crate::term::REFERENCE_ID_WORD_INDEX).read() };
+        let id = unsafe {
+            key.as_boxed_ptr()
+                .unwrap()
+                .add(crate::term::REFERENCE_ID_WORD_INDEX)
+                .read()
+        };
         drop(heap);
         assert!(weak.upgrade().is_none());
 
         let mut later = crate::heap::ProcessHeap::new();
         let (fresh, _weak) = handle(&mut later);
-        let fresh_id = unsafe { fresh.as_boxed_ptr().unwrap().add(crate::term::REFERENCE_ID_WORD_INDEX).read() };
+        let fresh_id = unsafe {
+            fresh
+                .as_boxed_ptr()
+                .unwrap()
+                .add(crate::term::REFERENCE_ID_WORD_INDEX)
+                .read()
+        };
         assert_ne!(fresh_id, id, "an id is never reused");
         // SAFETY: both terms are live on `later`.
         unsafe {
@@ -572,7 +658,10 @@ mod tests {
         assert!(state.key.iter().all(|b| *b == 0));
         let inner = state.inner.get_mut().unwrap();
         assert!(inner.block.iter().all(|b| *b == 0));
-        assert_eq!(inner.pending, [0u8; 5], "the five buffered bytes are zeroed in place");
+        assert_eq!(
+            inner.pending, [0u8; 5],
+            "the five buffered bytes are zeroed in place"
+        );
         // SAFETY: dropped exactly once here.
         unsafe { std::mem::ManuallyDrop::drop(&mut state) };
     }
@@ -587,6 +676,9 @@ mod tests {
         assert!(resource::is_registered(id));
         drop(state);
         assert_eq!(WIPES.with(|count| count.get()), before + 1);
-        assert!(!resource::is_registered(id), "the destructor removed the registry entry");
+        assert!(
+            !resource::is_registered(id),
+            "the destructor removed the registry entry"
+        );
     }
 }

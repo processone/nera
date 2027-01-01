@@ -32,11 +32,7 @@ impl AppRegistry {
     /// 1. OTP stdlib apps (from `otp_root`)
     /// 2. Dependency directories (from `deps_dirs`)
     /// 3. Project source directories (from `src_dirs`)
-    pub fn build(
-        otp_root: Option<&Path>,
-        deps_dirs: &[PathBuf],
-        src_dirs: &[PathBuf],
-    ) -> Self {
+    pub fn build(otp_root: Option<&Path>, deps_dirs: &[PathBuf], src_dirs: &[PathBuf]) -> Self {
         let mut apps = HashMap::new();
 
         // 1. OTP standard library apps (lowest priority)
@@ -81,11 +77,16 @@ impl AppRegistry {
             }
         }
 
-        Self { apps, otp_release: otp_root.and_then(otp::otp_release) }
+        Self {
+            apps,
+            otp_release: otp_root.and_then(otp::otp_release),
+        }
     }
 
     /// Release associated with this registry's selected OTP installation.
-    pub fn otp_release(&self) -> Option<u32> { self.otp_release }
+    pub fn otp_release(&self) -> Option<u32> {
+        self.otp_release
+    }
 
     /// Resolve an `-include_lib` path to an absolute file path.
     ///
@@ -138,7 +139,10 @@ impl AppRegistry {
     pub fn make_resolver(&self) -> Box<IncludeLibResolver> {
         let registry = self.clone();
         Box::new(move |path: &str| match registry.resolve_include_lib(path) {
-            Ok(path) | Err(IncludeLibError::FileNotFound { file_path: path, .. }) => Some(path),
+            Ok(path)
+            | Err(IncludeLibError::FileNotFound {
+                file_path: path, ..
+            }) => Some(path),
             Err(_) => None,
         })
     }
@@ -195,14 +199,8 @@ impl std::fmt::Display for IncludeLibError {
                     "invalid -include_lib path \"{path}\": expected \"app/path/to/file.hrl\""
                 )
             }
-            Self::AppNotFound {
-                app_name,
-                searched,
-            } => {
-                write!(
-                    f,
-                    "application \"{app_name}\" not found for -include_lib"
-                )?;
+            Self::AppNotFound { app_name, searched } => {
+                write!(f, "application \"{app_name}\" not found for -include_lib")?;
                 if !searched.is_empty() {
                     write!(f, "\n  searched in:")?;
                     for loc in searched {
@@ -246,7 +244,10 @@ mod tests {
         let mut apps = HashMap::new();
         apps.insert("myapp".to_string(), app_dir.clone());
 
-        let registry = AppRegistry { apps, otp_release: None };
+        let registry = AppRegistry {
+            apps,
+            otp_release: None,
+        };
 
         // Successful resolution
         let result = registry.resolve_include_lib("myapp/include/myapp.hrl");

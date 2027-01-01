@@ -37,7 +37,8 @@ fn unused_var_detected() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        msgs.iter().any(|m| m.contains("'X'") && m.contains("unused")),
+        msgs.iter()
+            .any(|m| m.contains("'X'") && m.contains("unused")),
         "expected unused warning for X, got: {:?}",
         msgs
     );
@@ -121,7 +122,8 @@ fn unused_var_in_case_clause() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        msgs.iter().any(|m| m.contains("'A'") && m.contains("unused")),
+        msgs.iter()
+            .any(|m| m.contains("'A'") && m.contains("unused")),
         "expected unused warning for A, got: {:?}",
         msgs
     );
@@ -245,7 +247,11 @@ fn bound_name_in_clause_pattern_is_a_comparison() {
         "receive never -> ok after (T = id(0)) -> ok end, T = id(0), ok",
     ] {
         let (source, diagnostics) = diagnostics_for_body(expr);
-        assert!(diagnostics.is_empty(), "{source}\n{:?}", warning_messages(&diagnostics));
+        assert!(
+            diagnostics.is_empty(),
+            "{source}\n{:?}",
+            warning_messages(&diagnostics)
+        );
     }
 
     // A function parameter is bound in the body too.
@@ -268,7 +274,11 @@ fn fresh_name_after_bound_clause_still_matches_anything() {
         ("T = id(0), F = fun(T) -> T; (_) -> b end, F(1)", "(_) -> b"),
     ] {
         let (source, diagnostics) = diagnostics_for_body(expr);
-        assert_eq!(unreachable_clauses(&source, &diagnostics), [unreachable], "{source}");
+        assert_eq!(
+            unreachable_clauses(&source, &diagnostics),
+            [unreachable],
+            "{source}"
+        );
     }
 }
 
@@ -283,7 +293,10 @@ fn catch_clause_class_limits_catch_all() {
         "C = id(error), try id(0) catch C:R -> R; _:_ -> b end",
     ] {
         let (source, diagnostics) = diagnostics_for_body(expr);
-        assert!(unreachable_clauses(&source, &diagnostics).is_empty(), "{source}");
+        assert!(
+            unreachable_clauses(&source, &diagnostics).is_empty(),
+            "{source}"
+        );
     }
 
     // erlc warns once an earlier catch-all covers the later clause's class.
@@ -291,11 +304,21 @@ fn catch_clause_class_limits_catch_all() {
         ("try id(0) catch C:_ -> C; _:_ -> b end", "_:_ -> b"),
         ("try id(0) catch _:_ -> a; error:_ -> b end", "error:_ -> b"),
         ("try id(0) catch X -> X; _ -> b end", "_ -> b"),
-        ("try id(0) catch error:X -> X; error:_ -> b end", "error:_ -> b"),
-        ("T = id(0), try id(0) catch throw:_ -> a; T -> b end", "T -> b"),
+        (
+            "try id(0) catch error:X -> X; error:_ -> b end",
+            "error:_ -> b",
+        ),
+        (
+            "T = id(0), try id(0) catch throw:_ -> a; T -> b end",
+            "T -> b",
+        ),
     ] {
         let (source, diagnostics) = diagnostics_for_body(expr);
-        assert_eq!(unreachable_clauses(&source, &diagnostics), [unreachable], "{source}");
+        assert_eq!(
+            unreachable_clauses(&source, &diagnostics),
+            [unreachable],
+            "{source}"
+        );
     }
 }
 
@@ -306,7 +329,10 @@ fn nonstandard_atom_catch_classes_do_not_hide_fallbacks() {
     let (module, names) = parse_module(source);
     let diagnostics = analyze_module(&module, &names, None);
     let unreachable = unreachable_clauses(source, &diagnostics);
-    assert!(unreachable.is_empty(), "wrongly marked unreachable: {unreachable:?}");
+    assert!(
+        unreachable.is_empty(),
+        "wrongly marked unreachable: {unreachable:?}"
+    );
 }
 
 #[test]
@@ -320,7 +346,11 @@ fn catch_reason_repeating_class_name_is_a_comparison() {
         "try id(0) catch C:C:S -> S; _:_ -> b end",
     ] {
         let (source, diagnostics) = diagnostics_for_body(expr);
-        assert!(diagnostics.is_empty(), "{source}\n{:?}", warning_messages(&diagnostics));
+        assert!(
+            diagnostics.is_empty(),
+            "{source}\n{:?}",
+            warning_messages(&diagnostics)
+        );
     }
 }
 
@@ -339,7 +369,8 @@ fn shadow_in_fun_clause() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        msgs.iter().any(|m| m.contains("'X'") && m.contains("shadows")),
+        msgs.iter()
+            .any(|m| m.contains("'X'") && m.contains("shadows")),
         "expected shadow warning for X in fun, got: {:?}",
         msgs
     );
@@ -418,7 +449,9 @@ fn shadow_in_list_comprehension() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        msgs.iter().any(|m| m.contains("'X'") && m.contains("shadows") && m.contains("comprehension generator")),
+        msgs.iter().any(|m| m.contains("'X'")
+            && m.contains("shadows")
+            && m.contains("comprehension generator")),
         "expected shadow warning for X in LC, got: {:?}",
         msgs
     );
@@ -440,7 +473,8 @@ fn shadow_nested_fun_in_fun() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        msgs.iter().any(|m| m.contains("'X'") && m.contains("shadows")),
+        msgs.iter()
+            .any(|m| m.contains("'X'") && m.contains("shadows")),
         "expected shadow warning for X in nested fun, got: {:?}",
         msgs
     );
@@ -461,7 +495,8 @@ fn shadow_from_match_binding() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        msgs.iter().any(|m| m.contains("'X'") && m.contains("shadows")),
+        msgs.iter()
+            .any(|m| m.contains("'X'") && m.contains("shadows")),
         "expected shadow warning for X bound via match, got: {:?}",
         msgs
     );
@@ -481,7 +516,8 @@ fn unused_function_detected() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        msgs.iter().any(|m| m.contains("'g/0'") && m.contains("unused")),
+        msgs.iter()
+            .any(|m| m.contains("'g/0'") && m.contains("unused")),
         "expected unused function warning for g/0, got: {:?}",
         msgs
     );
@@ -499,7 +535,9 @@ fn exported_function_not_warned() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        !msgs.iter().any(|m| m.contains("unused") && m.contains("function")),
+        !msgs
+            .iter()
+            .any(|m| m.contains("unused") && m.contains("function")),
         "did not expect unused function warning, got: {:?}",
         msgs
     );
@@ -518,7 +556,9 @@ fn export_all_function_not_warned() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        !msgs.iter().any(|m| m.contains("unused") && m.contains("function")),
+        !msgs
+            .iter()
+            .any(|m| m.contains("unused") && m.contains("function")),
         "did not expect unused function warning under export_all, got: {:?}",
         msgs
     );
@@ -536,7 +576,9 @@ fn locally_called_function_not_warned() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        !msgs.iter().any(|m| m.contains("'g/0'") && m.contains("unused")),
+        !msgs
+            .iter()
+            .any(|m| m.contains("'g/0'") && m.contains("unused")),
         "did not expect unused warning for g/0, got: {:?}",
         msgs
     );
@@ -554,7 +596,9 @@ fn fun_ref_counts_as_call() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        !msgs.iter().any(|m| m.contains("'g/1'") && m.contains("unused")),
+        !msgs
+            .iter()
+            .any(|m| m.contains("'g/1'") && m.contains("unused")),
         "did not expect unused warning for g/1 (referenced via fun), got: {:?}",
         msgs
     );
@@ -573,12 +617,14 @@ fn multiple_unused_functions() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        msgs.iter().any(|m| m.contains("'g/0'") && m.contains("unused")),
+        msgs.iter()
+            .any(|m| m.contains("'g/0'") && m.contains("unused")),
         "expected unused warning for g/0, got: {:?}",
         msgs
     );
     assert!(
-        msgs.iter().any(|m| m.contains("'h/1'") && m.contains("unused")),
+        msgs.iter()
+            .any(|m| m.contains("'h/1'") && m.contains("unused")),
         "expected unused warning for h/1, got: {:?}",
         msgs
     );
@@ -601,7 +647,10 @@ fn unused_function_warnings_follow_definition_order_with_original_spans() {
             let start = source.rfind(declaration).unwrap();
             (
                 format!("function '{name}' is unused"),
-                Some(nera_syntax::span::Span::new(start, start + declaration.len())),
+                Some(nera_syntax::span::Span::new(
+                    start,
+                    start + declaration.len(),
+                )),
             )
         });
         for _ in 0..32 {
@@ -631,7 +680,9 @@ fn repeated_var_in_pattern_not_unused() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        !msgs.iter().any(|m| m.contains("'Socket'") && m.contains("unused")),
+        !msgs
+            .iter()
+            .any(|m| m.contains("'Socket'") && m.contains("unused")),
         "Socket should not be flagged as unused (repeated variable = equality check), got: {:?}",
         msgs
     );
@@ -649,7 +700,9 @@ fn repeated_var_across_multiple_args_not_unused() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        !msgs.iter().any(|m| m.contains("'X'") && m.contains("unused")),
+        !msgs
+            .iter()
+            .any(|m| m.contains("'X'") && m.contains("unused")),
         "X should not be flagged as unused (repeated = equality check), got: {:?}",
         msgs
     );
@@ -666,7 +719,8 @@ fn single_var_still_unused() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        msgs.iter().any(|m| m.contains("'X'") && m.contains("unused")),
+        msgs.iter()
+            .any(|m| m.contains("'X'") && m.contains("unused")),
         "expected unused warning for X, got: {:?}",
         msgs
     );
@@ -727,7 +781,9 @@ fn repeated_var_in_case_not_unused() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        !msgs.iter().any(|m| m.contains("'X'") && m.contains("unused")),
+        !msgs
+            .iter()
+            .any(|m| m.contains("'X'") && m.contains("unused")),
         "X should not be flagged as unused (repeated in case pattern), got: {:?}",
         msgs
     );
@@ -750,7 +806,9 @@ fn match_lhs_var_counts_as_use() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        !msgs.iter().any(|m| m.contains("'B'") && m.contains("unused")),
+        !msgs
+            .iter()
+            .any(|m| m.contains("'B'") && m.contains("unused")),
         "B should not be flagged as unused (used in match LHS for equality check), got: {:?}",
         msgs
     );
@@ -793,7 +851,8 @@ fn unused_body_match_var() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        msgs.iter().any(|m| m.contains("'X'") && m.contains("unused")),
+        msgs.iter()
+            .any(|m| m.contains("'X'") && m.contains("unused")),
         "expected unused warning for X in body match, got: {:?}",
         msgs
     );
@@ -812,7 +871,9 @@ fn used_body_match_var() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        !msgs.iter().any(|m| m.contains("'X'") && m.contains("unused")),
+        !msgs
+            .iter()
+            .any(|m| m.contains("'X'") && m.contains("unused")),
         "did not expect unused warning for X (used in body), got: {:?}",
         msgs
     );
@@ -831,7 +892,9 @@ fn unused_body_match_var_underscore_prefix() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        !msgs.iter().any(|m| m.contains("'_X'") && m.contains("unused")),
+        !msgs
+            .iter()
+            .any(|m| m.contains("'_X'") && m.contains("unused")),
         "did not expect unused warning for _X, got: {:?}",
         msgs
     );
@@ -850,12 +913,15 @@ fn unused_body_match_tuple_destructure() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        msgs.iter().any(|m| m.contains("'Y'") && m.contains("unused")),
+        msgs.iter()
+            .any(|m| m.contains("'Y'") && m.contains("unused")),
         "expected unused warning for Y, got: {:?}",
         msgs
     );
     assert!(
-        !msgs.iter().any(|m| m.contains("'X'") && m.contains("unused")),
+        !msgs
+            .iter()
+            .any(|m| m.contains("'X'") && m.contains("unused")),
         "did not expect unused warning for X, got: {:?}",
         msgs
     );
@@ -874,12 +940,15 @@ fn chained_match_unused() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        msgs.iter().any(|m| m.contains("'Y'") && m.contains("unused")),
+        msgs.iter()
+            .any(|m| m.contains("'Y'") && m.contains("unused")),
         "expected unused warning for Y in chained match, got: {:?}",
         msgs
     );
     assert!(
-        !msgs.iter().any(|m| m.contains("'X'") && m.contains("unused")),
+        !msgs
+            .iter()
+            .any(|m| m.contains("'X'") && m.contains("unused")),
         "did not expect unused warning for X in chained match, got: {:?}",
         msgs
     );
@@ -899,7 +968,9 @@ fn body_match_var_used_in_fun() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        !msgs.iter().any(|m| m.contains("'X'") && m.contains("unused")),
+        !msgs
+            .iter()
+            .any(|m| m.contains("'X'") && m.contains("unused")),
         "X is used inside fun, should not warn, got: {:?}",
         msgs
     );
@@ -919,7 +990,9 @@ fn body_match_equality_not_double_warned() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        !msgs.iter().any(|m| m.contains("'X'") && m.contains("unused")),
+        !msgs
+            .iter()
+            .any(|m| m.contains("'X'") && m.contains("unused")),
         "X used for equality check should not warn, got: {:?}",
         msgs
     );
@@ -940,7 +1013,9 @@ fn body_var_used_in_receive_pattern() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        !msgs.iter().any(|m| m.contains("'Pid'") && m.contains("unused")),
+        !msgs
+            .iter()
+            .any(|m| m.contains("'Pid'") && m.contains("unused")),
         "Pid used in receive pattern should not warn, got: {:?}",
         msgs
     );
@@ -962,7 +1037,9 @@ fn body_var_used_in_case_pattern() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        !msgs.iter().any(|m| m.contains("'Expected'") && m.contains("unused")),
+        !msgs
+            .iter()
+            .any(|m| m.contains("'Expected'") && m.contains("unused")),
         "Expected used in case pattern should not warn, got: {:?}",
         msgs
     );
@@ -981,7 +1058,8 @@ fn body_var_unused_not_in_pattern() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        msgs.iter().any(|m| m.contains("'X'") && m.contains("unused")),
+        msgs.iter()
+            .any(|m| m.contains("'X'") && m.contains("unused")),
         "X not used anywhere should still warn, got: {:?}",
         msgs
     );
@@ -999,7 +1077,8 @@ fn unbound_var_in_body() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        msgs.iter().any(|m| m.contains("'X'") && m.contains("unbound")),
+        msgs.iter()
+            .any(|m| m.contains("'X'") && m.contains("unbound")),
         "expected unbound error for X, got: {:?}",
         msgs
     );
@@ -1091,7 +1170,8 @@ fn unbound_var_in_fun() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        msgs.iter().any(|m| m.contains("'Y'") && m.contains("unbound")),
+        msgs.iter()
+            .any(|m| m.contains("'Y'") && m.contains("unbound")),
         "expected unbound error for Y in fun, got: {:?}",
         msgs
     );
@@ -1161,8 +1241,10 @@ fn receive_timeout_binding_read_after_receive() {
         let (module, names) = parse_module(&source);
         let diagnostics = analyze_module(&module, &names, None);
         assert!(
-            diagnostics.iter().any(|d| d.severity == nera_syntax::error::Severity::Error
-                && d.message.contains("'T'")),
+            diagnostics
+                .iter()
+                .any(|d| d.severity == nera_syntax::error::Severity::Error
+                    && d.message.contains("'T'")),
             "{source}\n{diagnostics:?}"
         );
     }
@@ -1414,9 +1496,10 @@ fn record_defaults_reject_outer_variables() {
             );
             let (module, names) = parse_module(&source);
             let diagnostics = analyze_module(&module, &names, None);
-            let diagnostic = diagnostics.iter().find(|d| {
-                d.message == format!("variable '{name}' in record definition")
-            }).unwrap_or_else(|| panic!("{source}\n{diagnostics:?}"));
+            let diagnostic = diagnostics
+                .iter()
+                .find(|d| d.message == format!("variable '{name}' in record definition"))
+                .unwrap_or_else(|| panic!("{source}\n{diagnostics:?}"));
             assert_eq!(diagnostic.severity, nera_syntax::error::Severity::Error);
             let span = diagnostic.span.expect("record variable location");
             assert_eq!(&source[span.start..span.end], name);
@@ -1447,7 +1530,9 @@ fn record_defaults_keep_local_variables() {
         let (module, names) = parse_module(&source);
         let diagnostics = analyze_module(&module, &names, None);
         assert!(
-            !diagnostics.iter().any(|d| d.severity == nera_syntax::error::Severity::Error),
+            !diagnostics
+                .iter()
+                .any(|d| d.severity == nera_syntax::error::Severity::Error),
             "{source}\n{diagnostics:?}"
         );
     }
@@ -1538,7 +1623,9 @@ fn comprehension_filter_bindings_are_available_to_later_qualifiers() {
     ));
     let diagnostics = analyze_module(&module, &names, None);
     assert!(
-        !diagnostics.iter().any(|d| d.severity == nera_syntax::error::Severity::Error),
+        !diagnostics
+            .iter()
+            .any(|d| d.severity == nera_syntax::error::Severity::Error),
         "filter bindings must be valid later inputs: {diagnostics:?}"
     );
 }
@@ -1671,7 +1758,8 @@ fn unbound_in_guard() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        msgs.iter().any(|m| m.contains("'Z'") && m.contains("unbound")),
+        msgs.iter()
+            .any(|m| m.contains("'Z'") && m.contains("unbound")),
         "expected unbound error for Z in guard, got: {:?}",
         msgs
     );
@@ -1692,7 +1780,8 @@ fn unused_variable_has_code() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        ws.iter().any(|w| w.code.as_deref() == Some("unused_variable")),
+        ws.iter()
+            .any(|w| w.code.as_deref() == Some("unused_variable")),
         "expected code 'unused_variable', got: {:?}",
         warning_codes(&ws)
     );
@@ -1710,7 +1799,8 @@ fn unused_body_match_var_has_code() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        ws.iter().any(|w| w.code.as_deref() == Some("unused_variable")),
+        ws.iter()
+            .any(|w| w.code.as_deref() == Some("unused_variable")),
         "expected code 'unused_variable' for body match var, got: {:?}",
         warning_codes(&ws)
     );
@@ -1726,7 +1816,8 @@ fn unreachable_clause_has_code() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        ws.iter().any(|w| w.code.as_deref() == Some("unreachable_clause")),
+        ws.iter()
+            .any(|w| w.code.as_deref() == Some("unreachable_clause")),
         "expected code 'unreachable_clause', got: {:?}",
         warning_codes(&ws)
     );
@@ -1744,7 +1835,8 @@ fn shadowed_variable_has_code() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        ws.iter().any(|w| w.code.as_deref() == Some("shadowed_variable")),
+        ws.iter()
+            .any(|w| w.code.as_deref() == Some("shadowed_variable")),
         "expected code 'shadowed_variable', got: {:?}",
         warning_codes(&ws)
     );
@@ -1761,7 +1853,8 @@ fn unused_function_has_code() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        ws.iter().any(|w| w.code.as_deref() == Some("unused_function")),
+        ws.iter()
+            .any(|w| w.code.as_deref() == Some("unused_function")),
         "expected code 'unused_function', got: {:?}",
         warning_codes(&ws)
     );
@@ -1821,7 +1914,8 @@ fn deprecated_call_warns() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        msgs.iter().any(|m| m.contains("'old/1'") && m.contains("deprecated")),
+        msgs.iter()
+            .any(|m| m.contains("'old/1'") && m.contains("deprecated")),
         "expected deprecated warning for old/1, got: {:?}",
         msgs
     );
@@ -1839,7 +1933,8 @@ fn deprecated_call_has_correct_code() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        ws.iter().any(|w| w.code.as_deref() == Some("deprecated_function")),
+        ws.iter()
+            .any(|w| w.code.as_deref() == Some("deprecated_function")),
         "expected code 'deprecated_function', got: {:?}",
         warning_codes(&ws)
     );
@@ -1858,7 +1953,8 @@ fn deprecated_fun_ref_warns() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        msgs.iter().any(|m| m.contains("'old/1'") && m.contains("deprecated")),
+        msgs.iter()
+            .any(|m| m.contains("'old/1'") && m.contains("deprecated")),
         "expected deprecated warning for fun old/1 reference, got: {:?}",
         msgs
     );
@@ -1877,7 +1973,8 @@ fn non_deprecated_call_no_warning() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        !ws.iter().any(|w| w.code.as_deref() == Some("deprecated_function")),
+        !ws.iter()
+            .any(|w| w.code.as_deref() == Some("deprecated_function")),
         "expected no deprecated warnings for helper(), got: {:?}",
         warning_messages(&ws)
     );
@@ -2345,12 +2442,14 @@ fn unsafe_var_in_case_some_branches() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        ws.iter().any(|w| w.code.as_deref() == Some("unsafe_variable")),
+        ws.iter()
+            .any(|w| w.code.as_deref() == Some("unsafe_variable")),
         "expected unsafe_variable error for Y, got: {:?}",
         msgs
     );
     assert!(
-        msgs.iter().any(|m| m.contains("'Y'") && m.contains("unsafe") && m.contains("case")),
+        msgs.iter()
+            .any(|m| m.contains("'Y'") && m.contains("unsafe") && m.contains("case")),
         "expected unsafe message mentioning Y and case, got: {:?}",
         msgs
     );
@@ -2372,7 +2471,8 @@ fn safe_var_in_all_case_branches() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        !ws.iter().any(|w| w.code.as_deref() == Some("unsafe_variable")),
+        !ws.iter()
+            .any(|w| w.code.as_deref() == Some("unsafe_variable")),
         "should not warn when Y is bound in all branches, got: {:?}",
         warning_messages(&ws)
     );
@@ -2433,8 +2533,7 @@ fn nested_case_exports_warn_at_the_original_case() {
                 id(Value) -> Value."
         );
         let (module, names) = parse_module(&source);
-        let ast::Expr::Case(_, _, original_case) = &module.functions[0].clauses[0].body[0]
-        else {
+        let ast::Expr::Case(_, _, original_case) = &module.functions[0].clauses[0].body[0] else {
             panic!("fixture must start with its exporting case");
         };
         let diagnostics = analyze_module(&module, &names, None);
@@ -2498,8 +2597,7 @@ fn nested_case_conditional_bindings_remain_errors() {
         let diagnostics = analyze_module(&module, &names, None);
         assert!(
             diagnostics.iter().any(|d| {
-                d.severity == nera_syntax::error::Severity::Error
-                    && d.message.contains("'K'")
+                d.severity == nera_syntax::error::Severity::Error && d.message.contains("'K'")
             }),
             "{source}\n{diagnostics:?}"
         );
@@ -2515,18 +2613,34 @@ fn generator_pattern_refs_use_earlier_bindings() {
     // NERA-77 I-2: a later generator key/size reads a fresh earlier-generator
     // binding, not a same-named unsafe binding from the enclosing case.
     for (name, value, first, later) in [
-        ("K", "route", "{K, _} <- [{route, 1}]", "#{K := V} <- Inputs"),
-        ("N", "8", "{N, _} <- [{8, frame}]", "<<V:N, _/binary>> <- Inputs"),
+        (
+            "K",
+            "route",
+            "{K, _} <- [{route, 1}]",
+            "#{K := V} <- Inputs",
+        ),
+        (
+            "N",
+            "8",
+            "{N, _} <- [{8, frame}]",
+            "<<V:N, _/binary>> <- Inputs",
+        ),
         ("K", "1", "<<K>> <= <<1>>", "#{K := V} <- Inputs"),
     ] {
         for (open, close) in [("[V ||", "]"), ("<< <<V>> ||", ">>")] {
-            let source = format!("-module(test). -export([f/2]). f(Mode, Inputs) ->
+            let source = format!(
+                "-module(test). -export([f/2]). f(Mode, Inputs) ->
                 case Mode of enabled -> {name} = {value}; disabled -> ok end,
-                {open} {first}, {later} {close}.");
+                {open} {first}, {later} {close}."
+            );
             let (module, names) = parse_module(&source);
             let warnings = analyze_module(&module, &names, None);
-            assert!(!warnings.iter().any(|w| w.code.as_deref() == Some("unsafe_variable")),
-                "earlier generator binding is safe: {source}\n{warnings:?}");
+            assert!(
+                !warnings
+                    .iter()
+                    .any(|w| w.code.as_deref() == Some("unsafe_variable")),
+                "earlier generator binding is safe: {source}\n{warnings:?}"
+            );
         }
     }
 
@@ -2536,13 +2650,19 @@ fn generator_pattern_refs_use_earlier_bindings() {
         "#{K := V} <- Inputs",
         "#{K := V} <- Inputs, {K, _} <- [{route, 1}]",
     ] {
-        let source = format!("-module(test). -export([f/2]). f(Mode, Inputs) ->
+        let source = format!(
+            "-module(test). -export([f/2]). f(Mode, Inputs) ->
             case Mode of enabled -> K = route; disabled -> ok end,
-            [V || {qualifiers}].");
+            [V || {qualifiers}]."
+        );
         let (module, names) = parse_module(&source);
         let warnings = analyze_module(&module, &names, None);
-        assert!(warnings.iter().any(|w| w.code.as_deref() == Some("unsafe_variable")),
-            "outer input must remain unsafe: {source}\n{warnings:?}");
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.code.as_deref() == Some("unsafe_variable")),
+            "outer input must remain unsafe: {source}\n{warnings:?}"
+        );
     }
 }
 
@@ -2608,8 +2728,10 @@ fn unsafe_var_read_inside_fun_or_comprehension() {
         for binding in PARTIAL_K_BINDINGS {
             let (source, diagnostics) = unsafe_k_diagnostics(binding, later);
             assert!(
-                diagnostics.iter().any(|d| d.code.as_deref() == Some("unsafe_variable")
-                    && d.message.starts_with("variable 'K' unsafe in")),
+                diagnostics
+                    .iter()
+                    .any(|d| d.code.as_deref() == Some("unsafe_variable")
+                        && d.message.starts_with("variable 'K' unsafe in")),
                 "{source}\n{diagnostics:?}"
             );
         }
@@ -2631,7 +2753,8 @@ fn unsafe_var_in_if() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        ws.iter().any(|w| w.code.as_deref() == Some("unsafe_variable")),
+        ws.iter()
+            .any(|w| w.code.as_deref() == Some("unsafe_variable")),
         "expected unsafe_variable for Y in if, got: {:?}",
         warning_messages(&ws)
     );
@@ -2654,7 +2777,8 @@ fn unsafe_var_in_receive() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        ws.iter().any(|w| w.code.as_deref() == Some("unsafe_variable")),
+        ws.iter()
+            .any(|w| w.code.as_deref() == Some("unsafe_variable")),
         "expected unsafe_variable for Y in receive, got: {:?}",
         warning_messages(&ws)
     );
@@ -2675,7 +2799,8 @@ fn unsafe_var_not_used_later_no_warning() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        !ws.iter().any(|w| w.code.as_deref() == Some("unsafe_variable")),
+        !ws.iter()
+            .any(|w| w.code.as_deref() == Some("unsafe_variable")),
         "should not warn when Y is not used after the case, got: {:?}",
         warning_messages(&ws)
     );
@@ -2697,7 +2822,8 @@ fn unsafe_var_underscore_prefix_no_warning() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        !ws.iter().any(|w| w.code.as_deref() == Some("unsafe_variable")),
+        !ws.iter()
+            .any(|w| w.code.as_deref() == Some("unsafe_variable")),
         "should not warn for _Y (underscore prefix), got: {:?}",
         warning_messages(&ws)
     );
@@ -2721,7 +2847,8 @@ fn unsafe_var_already_in_scope_no_warning() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        !ws.iter().any(|w| w.code.as_deref() == Some("unsafe_variable")),
+        !ws.iter()
+            .any(|w| w.code.as_deref() == Some("unsafe_variable")),
         "should not warn when Y is already in scope, got: {:?}",
         warning_messages(&ws)
     );
@@ -2747,7 +2874,8 @@ fn unsafe_var_nested_case() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        ws.iter().any(|w| w.code.as_deref() == Some("unsafe_variable")),
+        ws.iter()
+            .any(|w| w.code.as_deref() == Some("unsafe_variable")),
         "expected unsafe_variable for Z in nested case, got: {:?}",
         warning_messages(&ws)
     );
@@ -2775,10 +2903,9 @@ fn unsafe_var_in_try_catch() {
     // bindings don't escape. The unsafe_vars pass may or may not fire
     // depending on whether of_clauses/catch_clauses introduce it.
     // At minimum we should not crash.
-    let has_error = ws.iter().any(|w| {
-        w.code.as_deref() == Some("unsafe_variable")
-            || w.message.contains("unbound")
-    });
+    let has_error = ws
+        .iter()
+        .any(|w| w.code.as_deref() == Some("unsafe_variable") || w.message.contains("unbound"));
     assert!(
         has_error,
         "expected some error for Y after try, got: {:?}",
@@ -2798,8 +2925,9 @@ fn legal_guard_type_test() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        !ws.iter().any(|w| w.code.as_deref() == Some("illegal_guard_expr")
-            || w.code.as_deref() == Some("illegal_guard_local_call")),
+        !ws.iter()
+            .any(|w| w.code.as_deref() == Some("illegal_guard_expr")
+                || w.code.as_deref() == Some("illegal_guard_local_call")),
         "type test in guard should be legal, got: {:?}",
         warning_messages(&ws)
     );
@@ -2816,8 +2944,9 @@ fn legal_guard_is_list() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        !ws.iter().any(|w| w.code.as_deref() == Some("illegal_guard_expr")
-            || w.code.as_deref() == Some("illegal_guard_local_call")),
+        !ws.iter()
+            .any(|w| w.code.as_deref() == Some("illegal_guard_expr")
+                || w.code.as_deref() == Some("illegal_guard_local_call")),
         "is_list/1 in guard should be legal, got: {:?}",
         warning_messages(&ws)
     );
@@ -2843,7 +2972,8 @@ fn guard_check_skips_unresolvable_atoms() {
     // Remove all atoms that aren't "test", "f", or "ok"/"other"
     // (keep module name and function name so the warning pass doesn't crash,
     // but remove "is_list" to trigger the bug).
-    let is_list_id = full_names.iter()
+    let is_list_id = full_names
+        .iter()
         .find(|(_, v)| v.as_str() == "is_list")
         .map(|(k, _)| *k);
     if let Some(id) = is_list_id {
@@ -2851,9 +2981,12 @@ fn guard_check_skips_unresolvable_atoms() {
     }
 
     let ws = analyze_module(&module, &partial_names, None);
-    let guard_errors: Vec<_> = ws.iter()
-        .filter(|w| w.code.as_deref() == Some("illegal_guard_local_call")
-            || w.code.as_deref() == Some("illegal_guard_expr"))
+    let guard_errors: Vec<_> = ws
+        .iter()
+        .filter(|w| {
+            w.code.as_deref() == Some("illegal_guard_local_call")
+                || w.code.as_deref() == Some("illegal_guard_expr")
+        })
         .collect();
     assert!(
         guard_errors.is_empty(),
@@ -2872,8 +3005,9 @@ fn legal_guard_arithmetic() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        !ws.iter().any(|w| w.code.as_deref() == Some("illegal_guard_expr")
-            || w.code.as_deref() == Some("illegal_guard_local_call")),
+        !ws.iter()
+            .any(|w| w.code.as_deref() == Some("illegal_guard_expr")
+                || w.code.as_deref() == Some("illegal_guard_local_call")),
         "arithmetic in guard should be legal, got: {:?}",
         warning_messages(&ws)
     );
@@ -2889,8 +3023,9 @@ fn legal_guard_bif_length() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        !ws.iter().any(|w| w.code.as_deref() == Some("illegal_guard_expr")
-            || w.code.as_deref() == Some("illegal_guard_local_call")),
+        !ws.iter()
+            .any(|w| w.code.as_deref() == Some("illegal_guard_expr")
+                || w.code.as_deref() == Some("illegal_guard_local_call")),
         "length/1 in guard should be legal, got: {:?}",
         warning_messages(&ws)
     );
@@ -2906,8 +3041,9 @@ fn legal_guard_remote_erlang_bif() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        !ws.iter().any(|w| w.code.as_deref() == Some("illegal_guard_expr")
-            || w.code.as_deref() == Some("illegal_guard_local_call")),
+        !ws.iter()
+            .any(|w| w.code.as_deref() == Some("illegal_guard_expr")
+                || w.code.as_deref() == Some("illegal_guard_local_call")),
         "erlang:is_atom/1 in guard should be legal, got: {:?}",
         warning_messages(&ws)
     );
@@ -2943,7 +3079,11 @@ fn guard_operator_functions_follow_otp() {
         "erlang:'!'(X, a) == a",
         "erlang:'andalso'(X, true)",
     ] {
-        assert_eq!(guard_errors(illegal), 1, "{illegal} should be illegal in a guard");
+        assert_eq!(
+            guard_errors(illegal),
+            1,
+            "{illegal} should be illegal in a guard"
+        );
     }
 }
 
@@ -2957,8 +3097,9 @@ fn legal_guard_comparison_with_tuple() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        !ws.iter().any(|w| w.code.as_deref() == Some("illegal_guard_expr")
-            || w.code.as_deref() == Some("illegal_guard_local_call")),
+        !ws.iter()
+            .any(|w| w.code.as_deref() == Some("illegal_guard_expr")
+                || w.code.as_deref() == Some("illegal_guard_local_call")),
         "tuple construction in guard comparison should be legal, got: {:?}",
         warning_messages(&ws)
     );
@@ -2974,8 +3115,9 @@ fn legal_guard_boolean_ops() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        !ws.iter().any(|w| w.code.as_deref() == Some("illegal_guard_expr")
-            || w.code.as_deref() == Some("illegal_guard_local_call")),
+        !ws.iter()
+            .any(|w| w.code.as_deref() == Some("illegal_guard_expr")
+                || w.code.as_deref() == Some("illegal_guard_local_call")),
         "andalso in guard should be legal, got: {:?}",
         warning_messages(&ws)
     );
@@ -2992,13 +3134,15 @@ fn illegal_guard_local_call() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        ws.iter().any(|w| w.code.as_deref() == Some("illegal_guard_local_call")),
+        ws.iter()
+            .any(|w| w.code.as_deref() == Some("illegal_guard_local_call")),
         "local function call in guard should be illegal, got: {:?}",
         warning_messages(&ws)
     );
     let msgs = warning_messages(&ws);
     assert!(
-        msgs.iter().any(|m| m.contains("my_check/1") && m.contains("illegal")),
+        msgs.iter()
+            .any(|m| m.contains("my_check/1") && m.contains("illegal")),
         "error message should mention function name, got: {:?}",
         msgs
     );
@@ -3014,7 +3158,8 @@ fn illegal_guard_remote_non_bif() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        ws.iter().any(|w| w.code.as_deref() == Some("illegal_guard_expr")),
+        ws.iter()
+            .any(|w| w.code.as_deref() == Some("illegal_guard_expr")),
         "remote non-guard call in guard should be illegal, got: {:?}",
         warning_messages(&ws)
     );
@@ -3030,7 +3175,8 @@ fn illegal_guard_send() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        ws.iter().any(|w| w.code.as_deref() == Some("illegal_guard_expr")),
+        ws.iter()
+            .any(|w| w.code.as_deref() == Some("illegal_guard_expr")),
         "send in guard should be illegal, got: {:?}",
         warning_messages(&ws)
     );
@@ -3046,7 +3192,8 @@ fn illegal_guard_case() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        ws.iter().any(|w| w.code.as_deref() == Some("illegal_guard_expr")),
+        ws.iter()
+            .any(|w| w.code.as_deref() == Some("illegal_guard_expr")),
         "case in guard should be illegal, got: {:?}",
         warning_messages(&ws)
     );
@@ -3063,7 +3210,8 @@ fn illegal_guard_nested_in_legal() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        ws.iter().any(|w| w.code.as_deref() == Some("illegal_guard_local_call")),
+        ws.iter()
+            .any(|w| w.code.as_deref() == Some("illegal_guard_local_call")),
         "nested illegal call inside legal guard expr should be caught, got: {:?}",
         warning_messages(&ws)
     );
@@ -3079,7 +3227,8 @@ fn illegal_guard_match_operator() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        ws.iter().any(|w| w.code.as_deref() == Some("illegal_guard_expr")),
+        ws.iter()
+            .any(|w| w.code.as_deref() == Some("illegal_guard_expr")),
         "match operator in guard should be illegal, got: {:?}",
         warning_messages(&ws)
     );
@@ -3100,7 +3249,8 @@ fn if_clause_guards_validated() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        ws.iter().any(|w| w.code.as_deref() == Some("illegal_guard_local_call")),
+        ws.iter()
+            .any(|w| w.code.as_deref() == Some("illegal_guard_local_call")),
         "if clause guard with local call should be illegal, got: {:?}",
         warning_messages(&ws)
     );
@@ -3116,8 +3266,9 @@ fn legal_guard_self_and_node() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        !ws.iter().any(|w| w.code.as_deref() == Some("illegal_guard_expr")
-            || w.code.as_deref() == Some("illegal_guard_local_call")),
+        !ws.iter()
+            .any(|w| w.code.as_deref() == Some("illegal_guard_expr")
+                || w.code.as_deref() == Some("illegal_guard_local_call")),
         "self/0 in guard should be legal, got: {:?}",
         warning_messages(&ws)
     );
@@ -3133,8 +3284,9 @@ fn legal_guard_map_get() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        !ws.iter().any(|w| w.code.as_deref() == Some("illegal_guard_expr")
-            || w.code.as_deref() == Some("illegal_guard_local_call")),
+        !ws.iter()
+            .any(|w| w.code.as_deref() == Some("illegal_guard_expr")
+                || w.code.as_deref() == Some("illegal_guard_local_call")),
         "map_get/2 in guard should be legal, got: {:?}",
         warning_messages(&ws)
     );
@@ -3150,8 +3302,9 @@ fn legal_guard_disjunction() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        !ws.iter().any(|w| w.code.as_deref() == Some("illegal_guard_expr")
-            || w.code.as_deref() == Some("illegal_guard_local_call")),
+        !ws.iter()
+            .any(|w| w.code.as_deref() == Some("illegal_guard_expr")
+                || w.code.as_deref() == Some("illegal_guard_local_call")),
         "guard disjunction with legal tests should be legal, got: {:?}",
         warning_messages(&ws)
     );
@@ -3169,7 +3322,8 @@ fn exported_and_defined_no_error() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        !ws.iter().any(|w| w.code.as_deref() == Some("undefined_export")),
+        !ws.iter()
+            .any(|w| w.code.as_deref() == Some("undefined_export")),
         "expected no undefined_export error, got: {:?}",
         warning_messages(&ws)
     );
@@ -3185,8 +3339,8 @@ fn exported_function_not_defined() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        ws.iter().any(|w| w.code.as_deref() == Some("undefined_export")
-            && w.message.contains("foo/1")),
+        ws.iter()
+            .any(|w| w.code.as_deref() == Some("undefined_export") && w.message.contains("foo/1")),
         "expected undefined_export error for foo/1, got: {:?}",
         msgs
     );
@@ -3203,8 +3357,8 @@ fn exported_wrong_arity() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        ws.iter().any(|w| w.code.as_deref() == Some("undefined_export")
-            && w.message.contains("f/2")),
+        ws.iter()
+            .any(|w| w.code.as_deref() == Some("undefined_export") && w.message.contains("f/2")),
         "expected undefined_export error for f/2, got: {:?}",
         msgs
     );
@@ -3218,10 +3372,16 @@ fn multiple_undefined_exports() {
     "#;
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
-    let undef_count = ws.iter()
+    let undef_count = ws
+        .iter()
         .filter(|w| w.code.as_deref() == Some("undefined_export"))
         .count();
-    assert_eq!(undef_count, 2, "expected 2 undefined_export errors, got: {:?}", warning_messages(&ws));
+    assert_eq!(
+        undef_count,
+        2,
+        "expected 2 undefined_export errors, got: {:?}",
+        warning_messages(&ws)
+    );
 }
 
 #[test]
@@ -3233,7 +3393,8 @@ fn no_exports_no_errors() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        !ws.iter().any(|w| w.code.as_deref() == Some("undefined_export")),
+        !ws.iter()
+            .any(|w| w.code.as_deref() == Some("undefined_export")),
         "expected no undefined_export error, got: {:?}",
         warning_messages(&ws)
     );
@@ -3251,7 +3412,8 @@ fn duplicate_function_single_def_no_error() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        !ws.iter().any(|w| w.code.as_deref() == Some("duplicate_function")),
+        !ws.iter()
+            .any(|w| w.code.as_deref() == Some("duplicate_function")),
         "expected no duplicate_function error, got: {:?}",
         warning_messages(&ws)
     );
@@ -3293,7 +3455,8 @@ fn duplicate_function_same_name_different_arity_no_error() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        !ws.iter().any(|w| w.code.as_deref() == Some("duplicate_function")),
+        !ws.iter()
+            .any(|w| w.code.as_deref() == Some("duplicate_function")),
         "expected no duplicate_function error, got: {:?}",
         warning_messages(&ws)
     );
@@ -3337,7 +3500,11 @@ fn binary_segment_valid_integer() {
         .iter()
         .filter(|w| w.code.as_deref() == Some("invalid_binary_segment"))
         .collect();
-    assert!(bin_errs.is_empty(), "expected no binary segment errors, got: {:?}", bin_errs);
+    assert!(
+        bin_errs.is_empty(),
+        "expected no binary segment errors, got: {:?}",
+        bin_errs
+    );
 }
 
 #[test]
@@ -3353,7 +3520,11 @@ fn binary_segment_valid_float_32() {
         .iter()
         .filter(|w| w.code.as_deref() == Some("invalid_binary_segment"))
         .collect();
-    assert!(bin_errs.is_empty(), "expected no binary segment errors, got: {:?}", bin_errs);
+    assert!(
+        bin_errs.is_empty(),
+        "expected no binary segment errors, got: {:?}",
+        bin_errs
+    );
 }
 
 #[test]
@@ -3367,7 +3538,8 @@ fn binary_segment_unsupported_float_size_is_not_a_compile_error() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        !ws.iter().any(|d| d.severity == nera_syntax::error::Severity::Error),
+        !ws.iter()
+            .any(|d| d.severity == nera_syntax::error::Severity::Error),
         "OTP compiles unsupported float widths for runtime validation: {:?}",
         msgs
     );
@@ -3385,7 +3557,8 @@ fn binary_segment_utf8_with_size() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        msgs.iter().any(|m| m.contains("size not allowed") && m.contains("utf8")),
+        msgs.iter()
+            .any(|m| m.contains("size not allowed") && m.contains("utf8")),
         "expected size-on-utf8 error, got: {:?}",
         msgs
     );
@@ -3458,7 +3631,11 @@ fn binary_segment_valid_integer_signed_little() {
         .iter()
         .filter(|w| w.code.as_deref() == Some("invalid_binary_segment"))
         .collect();
-    assert!(bin_errs.is_empty(), "expected no binary segment errors, got: {:?}", bin_errs);
+    assert!(
+        bin_errs.is_empty(),
+        "expected no binary segment errors, got: {:?}",
+        bin_errs
+    );
 }
 
 #[test]
@@ -3472,7 +3649,8 @@ fn binary_segment_impossible_float_pattern_is_not_a_compile_error() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        !ws.iter().any(|d| d.severity == nera_syntax::error::Severity::Error),
+        !ws.iter()
+            .any(|d| d.severity == nera_syntax::error::Severity::Error),
         "OTP compiles impossible float patterns: {:?}",
         msgs
     );
@@ -3506,8 +3684,12 @@ fn binary_specifier_conflicts_follow_otp_merge_order() {
         ("utf8-signed-binary", "type", "binary", "utf8"),
         ("binary-utf8-integer", "type", "utf8", "binary"),
     ] {
-        let expected = format!("conflict in {category} specification for bit field: '{new}' and '{previous}'");
-        for body in [format!("f(X) -> <<X/{list}>>."), format!("f(<<X/{list}>>) -> X.")] {
+        let expected =
+            format!("conflict in {category} specification for bit field: '{new}' and '{previous}'");
+        for body in [
+            format!("f(X) -> <<X/{list}>>."),
+            format!("f(<<X/{list}>>) -> X."),
+        ] {
             assert_eq!(error_messages(&body), vec![expected.clone()], "{body}");
         }
     }
@@ -3522,14 +3704,26 @@ fn bitstring_non_one_units_conflict_in_both_orders() {
                 (format!("{typ}-unit:{unit}"), unit, 1),
                 (format!("unit:{unit}-{typ}"), 1, unit),
             ] {
-                let expected = format!("conflict in unit specification for bit field: '{new}' and '{previous}'");
-                for body in [format!("f(X) -> <<X/{spec}>>."), format!("f(<<X/{spec}>>) -> X.")] {
+                let expected = format!(
+                    "conflict in unit specification for bit field: '{new}' and '{previous}'"
+                );
+                for body in [
+                    format!("f(X) -> <<X/{spec}>>."),
+                    format!("f(<<X/{spec}>>) -> X."),
+                ] {
                     assert_eq!(error_messages(&body), vec![expected.clone()], "{body}");
                 }
             }
         }
-        for spec in [typ.to_string(), format!("{typ}-unit:1"), format!("unit:1-{typ}")] {
-            for body in [format!("f(X) -> <<X/{spec}>>."), format!("f(<<X/{spec}>>) -> X.")] {
+        for spec in [
+            typ.to_string(),
+            format!("{typ}-unit:1"),
+            format!("unit:1-{typ}"),
+        ] {
+            for body in [
+                format!("f(X) -> <<X/{spec}>>."),
+                format!("f(<<X/{spec}>>) -> X."),
+            ] {
                 assert!(error_messages(&body).is_empty(), "{body}");
             }
         }
@@ -3541,12 +3735,24 @@ fn nonconflicting_binary_specifiers_are_accepted() {
     // NERA-112: signed UTF, ignored flags and identical declarations are
     // accepted by OTP 29, not conflicts with the implicit defaults.
     for list in [
-        "utf8-signed", "signed-utf8", "utf16-signed-little", "utf32-big-signed",
-        "utf8-unsigned-little", "integer-integer-signed-signed-big-big",
-        "binary-bytes", "bytes-binary", "binary-bits", "bits-binary",
-        "bits-bitstring-unit:1", "bytes-unit:8", "unit:1-binary",
+        "utf8-signed",
+        "signed-utf8",
+        "utf16-signed-little",
+        "utf32-big-signed",
+        "utf8-unsigned-little",
+        "integer-integer-signed-signed-big-big",
+        "binary-bytes",
+        "bytes-binary",
+        "binary-bits",
+        "bits-binary",
+        "bits-bitstring-unit:1",
+        "bytes-unit:8",
+        "unit:1-binary",
     ] {
-        for body in [format!("f(X) -> <<X/{list}>>."), format!("f(<<X/{list}>>) -> X.")] {
+        for body in [
+            format!("f(X) -> <<X/{list}>>."),
+            format!("f(<<X/{list}>>) -> X."),
+        ] {
             assert_eq!(error_messages(&body), Vec::<String>::new(), "{body}");
         }
     }
@@ -3559,12 +3765,25 @@ fn string_pattern_checks_precede_specifier_conflicts_as_in_otp() {
     // list before merging, even if its final type is no longer a UTF type.
     let typed = "a literal string in a binary pattern must not have a type or a size";
     for list in ["integer-float", "signed-unsigned"] {
-        assert_eq!(error_messages(&format!("f(<<\"ab\"/{list}>>) -> ok.")), vec![typed]);
+        assert_eq!(
+            error_messages(&format!("f(<<\"ab\"/{list}>>) -> ok.")),
+            vec![typed]
+        );
     }
-    for (list, new, previous) in [("binary-utf8", "utf8", "binary"), ("utf8-binary", "binary", "utf8")] {
-        assert_eq!(error_messages(&format!("f(<<\"ab\"/{list}>>) -> ok.")),
-            vec![format!("conflict in type specification for bit field: '{new}' and '{previous}'")]);
-        assert_eq!(error_messages(&format!("f(<<\"ab\":16/{list}>>) -> ok.")), vec![typed]);
+    for (list, new, previous) in [
+        ("binary-utf8", "utf8", "binary"),
+        ("utf8-binary", "binary", "utf8"),
+    ] {
+        assert_eq!(
+            error_messages(&format!("f(<<\"ab\"/{list}>>) -> ok.")),
+            vec![format!(
+                "conflict in type specification for bit field: '{new}' and '{previous}'"
+            )]
+        );
+        assert_eq!(
+            error_messages(&format!("f(<<\"ab\":16/{list}>>) -> ok.")),
+            vec![typed]
+        );
     }
 }
 
@@ -3583,7 +3802,11 @@ fn binary_segment_unsized_at_end_ok() {
         .iter()
         .filter(|w| w.code.as_deref() == Some("invalid_binary_segment"))
         .collect();
-    assert!(bin_errs.is_empty(), "expected no binary segment errors, got: {:?}", bin_errs);
+    assert!(
+        bin_errs.is_empty(),
+        "expected no binary segment errors, got: {:?}",
+        bin_errs
+    );
 }
 
 #[test]
@@ -3597,7 +3820,9 @@ fn binary_segment_unsized_not_at_end_pattern() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        msgs.iter().any(|m| m.contains("binary segment without size") && m.contains("only allowed at the end")),
+        msgs.iter()
+            .any(|m| m.contains("binary segment without size")
+                && m.contains("only allowed at the end")),
         "expected unsized-not-at-end error, got: {:?}",
         msgs
     );
@@ -3617,7 +3842,9 @@ fn binary_segment_unsized_not_at_end_expr_is_legal() {
     let ws = analyze_module(&module, &names, None);
     let msgs = warning_messages(&ws);
     assert!(
-        !msgs.iter().any(|m| m.contains("binary segment without size")),
+        !msgs
+            .iter()
+            .any(|m| m.contains("binary segment without size")),
         "unsized binary in expression should NOT produce a warning, got: {:?}",
         msgs
     );
@@ -3628,9 +3855,11 @@ fn binary_segment_unsized_not_at_end_expr_is_legal() {
 /// The error messages of `-module(p).` followed by `body`, in order.
 fn error_messages(body: &str) -> Vec<String> {
     let (module, names) = parse_module(&format!("-module(p). {body}"));
-    analyze_module(&module, &names, None).into_iter()
+    analyze_module(&module, &names, None)
+        .into_iter()
         .filter(|d| d.severity == nera_syntax::error::Severity::Error)
-        .map(|d| d.message).collect()
+        .map(|d| d.message)
+        .collect()
 }
 
 #[test]
@@ -3659,7 +3888,11 @@ fn string_pattern_segments_follow_otp_typed_literal_string() {
         (r#"<<"ab"/utf16-little>>"#, vec![]),
         (r#"<<"ab"/little-utf32>>"#, vec![]),
     ] {
-        assert_eq!(error_messages(&format!("f({pattern}) -> ok.")), expected, "{pattern}");
+        assert_eq!(
+            error_messages(&format!("f({pattern}) -> ok.")),
+            expected,
+            "{pattern}"
+        );
     }
 }
 
@@ -3669,21 +3902,37 @@ fn typed_string_segments_are_refused_in_every_pattern_position() {
     // and a <= generator still gets its own unsized-field error. Binary
     // construction keeps the string's size and type.
     let typed = "a literal string in a binary pattern must not have a type or a size";
-    let in_generator = "binary fields without size are not allowed in patterns of bit string generators";
+    let in_generator =
+        "binary fields without size are not allowed in patterns of bit string generators";
     for (body, expected) in [
-        (r#"f(B) -> case B of <<"ab":16>> -> ok; _ -> no end."#, vec![typed]),
+        (
+            r#"f(B) -> case B of <<"ab":16>> -> ok; _ -> no end."#,
+            vec![typed],
+        ),
         (r#"f(B) -> <<"ab"/signed, _/binary>> = B."#, vec![typed]),
         (r#"f() -> fun(<<"ab":16>>) -> ok end."#, vec![typed]),
         (r#"f() -> receive <<"ab"/little>> -> ok end."#, vec![typed]),
-        (r#"f(B) -> try B of <<"ab"/bytes>> -> ok catch _:_ -> no end."#, vec![typed]),
-        (r#"f() -> try ok catch throw:<<"ab":16>> -> ok end."#, vec![typed]),
+        (
+            r#"f(B) -> try B of <<"ab"/bytes>> -> ok catch _:_ -> no end."#,
+            vec![typed],
+        ),
+        (
+            r#"f() -> try ok catch throw:<<"ab":16>> -> ok end."#,
+            vec![typed],
+        ),
         (r#"f(B) -> maybe <<"ab":16>> ?= B, ok end."#, vec![typed]),
         (r#"f(B) -> [X || <<"ab":16, X>> <= B]."#, vec![typed]),
-        (r#"f(B) -> [ok || <<"ab"/binary>> <= B]."#, vec![typed, in_generator]),
+        (
+            r#"f(B) -> [ok || <<"ab"/binary>> <= B]."#,
+            vec![typed, in_generator],
+        ),
         (r#"f(L) -> [X || <<"ab"/binary, X>> <- L]."#, vec![typed]),
         (r#"f({[<<"ab":16>> | _]}) -> ok."#, vec![typed]),
         (r#"f(#{k := <<"ab"/binary>>}) -> ok."#, vec![typed]),
-        (r#"-record(r, {a = fun(<<"ab":16>>) -> ok end})."#, vec![typed]),
+        (
+            r#"-record(r, {a = fun(<<"ab":16>>) -> ok end})."#,
+            vec![typed],
+        ),
         (r#"f() -> <<"ab":16, "cd"/little, "ef"/signed>>."#, vec![]),
     ] {
         assert_eq!(error_messages(body), expected, "{body}");
@@ -3705,7 +3954,11 @@ fn module_name_matches_filename() {
         .iter()
         .filter(|w| w.code.as_deref() == Some("module_name_mismatch"))
         .collect();
-    assert!(mismatch.is_empty(), "expected no mismatch warning, got: {:?}", mismatch);
+    assert!(
+        mismatch.is_empty(),
+        "expected no mismatch warning, got: {:?}",
+        mismatch
+    );
 }
 
 #[test]
@@ -3719,7 +3972,8 @@ fn module_name_mismatch_warns() {
     let ws = analyze_module(&module, &names, Some("hello.erl"));
     let msgs = warning_messages(&ws);
     assert!(
-        msgs.iter().any(|m| m.contains("goodbye") && m.contains("hello")),
+        msgs.iter()
+            .any(|m| m.contains("goodbye") && m.contains("hello")),
         "expected module name mismatch warning, got: {:?}",
         msgs
     );
@@ -3768,7 +4022,10 @@ fn module_name_no_filename_no_warning() {
         .iter()
         .filter(|w| w.code.as_deref() == Some("module_name_mismatch"))
         .collect();
-    assert!(mismatch.is_empty(), "expected no warning when filename is None");
+    assert!(
+        mismatch.is_empty(),
+        "expected no warning when filename is None"
+    );
 }
 
 /// Regression: if the atom table maps the module name AtomId to a wrong
@@ -3791,9 +4048,8 @@ fn module_name_mismatch_stale_atom_table_suppressed() {
     let ws_no_source = super::analyze_module(&module, &bad_names, Some("my_module.erl"));
     // The old path might see a mismatch (true != my_module), but with
     // source validation it should be suppressed.
-    let ws_with_source = super::analyze_module_with_source(
-        &module, &bad_names, Some("my_module.erl"), Some(src),
-    );
+    let ws_with_source =
+        super::analyze_module_with_source(&module, &bad_names, Some("my_module.erl"), Some(src));
 
     let mismatch_with_source: Vec<_> = ws_with_source
         .iter()
@@ -3802,7 +4058,10 @@ fn module_name_mismatch_stale_atom_table_suppressed() {
     assert!(
         mismatch_with_source.is_empty(),
         "source cross-validation should suppress false mismatch, got: {:?}",
-        mismatch_with_source.iter().map(|w| &w.message).collect::<Vec<_>>()
+        mismatch_with_source
+            .iter()
+            .map(|w| &w.message)
+            .collect::<Vec<_>>()
     );
 
     // Without source, the old behavior would produce a warning
@@ -3811,7 +4070,8 @@ fn module_name_mismatch_stale_atom_table_suppressed() {
         .filter(|w| w.code.as_deref() == Some("module_name_mismatch"))
         .collect();
     assert_eq!(
-        mismatch_no_source.len(), 1,
+        mismatch_no_source.len(),
+        1,
         "without source validation, stale atom table should produce a mismatch"
     );
 }
@@ -3838,7 +4098,11 @@ fn behaviour_gen_server_all_callbacks_no_warning() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let bws = behaviour_warnings(&ws);
-    assert!(bws.is_empty(), "expected no behaviour warnings, got: {:?}", bws);
+    assert!(
+        bws.is_empty(),
+        "expected no behaviour warnings, got: {:?}",
+        bws
+    );
 }
 
 #[test]
@@ -3854,7 +4118,11 @@ fn behaviour_gen_server_missing_handle_cast() {
     let ws = analyze_module(&module, &names, None);
     let bws = behaviour_warnings(&ws);
     assert_eq!(bws.len(), 1, "expected 1 warning, got: {:?}", bws);
-    assert!(bws[0].message.contains("handle_cast/2"), "got: {}", bws[0].message);
+    assert!(
+        bws[0].message.contains("handle_cast/2"),
+        "got: {}",
+        bws[0].message
+    );
 }
 
 #[test]
@@ -3888,7 +4156,11 @@ fn behaviour_dual_behaviour_validates_both() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let bws = behaviour_warnings(&ws);
-    assert!(bws.is_empty(), "expected no warnings for dual behaviour with all callbacks, got: {:?}", bws);
+    assert!(
+        bws.is_empty(),
+        "expected no warnings for dual behaviour with all callbacks, got: {:?}",
+        bws
+    );
 }
 
 #[test]
@@ -3902,7 +4174,11 @@ fn behaviour_unknown_no_warning() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let bws = behaviour_warnings(&ws);
-    assert!(bws.is_empty(), "expected no warnings for unknown behaviour, got: {:?}", bws);
+    assert!(
+        bws.is_empty(),
+        "expected no warnings for unknown behaviour, got: {:?}",
+        bws
+    );
 }
 
 #[test]
@@ -3917,7 +4193,12 @@ fn behavior_american_spelling() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let bws = behaviour_warnings(&ws);
-    assert_eq!(bws.len(), 1, "expected 1 warning for missing handle_cast/2, got: {:?}", bws);
+    assert_eq!(
+        bws.len(),
+        1,
+        "expected 1 warning for missing handle_cast/2, got: {:?}",
+        bws
+    );
     assert!(bws[0].message.contains("handle_cast/2"));
 }
 
@@ -3935,7 +4216,11 @@ fn behaviour_optional_callbacks_not_warned() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let bws = behaviour_warnings(&ws);
-    assert!(bws.is_empty(), "optional callbacks should not trigger warnings, got: {:?}", bws);
+    assert!(
+        bws.is_empty(),
+        "optional callbacks should not trigger warnings, got: {:?}",
+        bws
+    );
 }
 
 // ── Match underscore variable tests ─────────────────────
@@ -3961,7 +4246,12 @@ fn match_underscore_var_bound_in_param_reused_in_case() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let muv = match_underscore_warnings(&ws);
-    assert_eq!(muv.len(), 1, "expected 1 match_underscore_var warning, got: {:?}", muv);
+    assert_eq!(
+        muv.len(),
+        1,
+        "expected 1 match_underscore_var warning, got: {:?}",
+        muv
+    );
     assert!(muv[0].message.contains("'_X'"), "got: {}", muv[0].message);
 }
 
@@ -3975,7 +4265,11 @@ fn match_underscore_var_bound_once_no_warning() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let muv = match_underscore_warnings(&ws);
-    assert!(muv.is_empty(), "expected no match_underscore_var warning, got: {:?}", muv);
+    assert!(
+        muv.is_empty(),
+        "expected no match_underscore_var warning, got: {:?}",
+        muv
+    );
 }
 
 #[test]
@@ -3989,7 +4283,11 @@ fn match_underscore_var_different_clauses_no_warning() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let muv = match_underscore_warnings(&ws);
-    assert!(muv.is_empty(), "each clause has fresh scope, got: {:?}", muv);
+    assert!(
+        muv.is_empty(),
+        "each clause has fresh scope, got: {:?}",
+        muv
+    );
 }
 
 #[test]
@@ -4005,7 +4303,12 @@ fn match_underscore_var_body_match_already_bound() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let muv = match_underscore_warnings(&ws);
-    assert_eq!(muv.len(), 1, "expected 1 warning for body match, got: {:?}", muv);
+    assert_eq!(
+        muv.len(),
+        1,
+        "expected 1 warning for body match, got: {:?}",
+        muv
+    );
 }
 
 #[test]
@@ -4020,7 +4323,11 @@ fn match_underscore_var_in_fun_no_warning() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let muv = match_underscore_warnings(&ws);
-    assert!(muv.is_empty(), "fun clauses start fresh scope, got: {:?}", muv);
+    assert!(
+        muv.is_empty(),
+        "fun clauses start fresh scope, got: {:?}",
+        muv
+    );
 }
 
 #[test]
@@ -4050,7 +4357,11 @@ fn match_underscore_var_non_underscore_reuse_no_warning() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let muv = match_underscore_warnings(&ws);
-    assert!(muv.is_empty(), "non-underscore reuse is intentional match, got: {:?}", muv);
+    assert!(
+        muv.is_empty(),
+        "non-underscore reuse is intentional match, got: {:?}",
+        muv
+    );
 }
 
 #[test]
@@ -4063,7 +4374,12 @@ fn match_underscore_var_in_function_head_across_params() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let muv = match_underscore_warnings(&ws);
-    assert_eq!(muv.len(), 1, "expected 1 warning for _X reused across params, got: {:?}", muv);
+    assert_eq!(
+        muv.len(),
+        1,
+        "expected 1 warning for _X reused across params, got: {:?}",
+        muv
+    );
 }
 
 #[test]
@@ -4077,7 +4393,11 @@ fn match_underscore_var_in_lc_generator() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let muv = match_underscore_warnings(&ws);
-    assert!(!muv.is_empty(), "expected warning for _X in generator pattern, got: {:?}", muv);
+    assert!(
+        !muv.is_empty(),
+        "expected warning for _X in generator pattern, got: {:?}",
+        muv
+    );
 }
 
 // ── Duplicate record / field tests ───────────────────────
@@ -4104,7 +4424,11 @@ fn redefine_record_single_definition_no_error() {
     "#;
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
-    assert!(redefine_record_errors(&ws).is_empty(), "expected no redefine_record error, got: {:?}", ws);
+    assert!(
+        redefine_record_errors(&ws).is_empty(),
+        "expected no redefine_record error, got: {:?}",
+        ws
+    );
 }
 
 #[test]
@@ -4117,8 +4441,17 @@ fn redefine_record_duplicate_name() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let errs = redefine_record_errors(&ws);
-    assert_eq!(errs.len(), 1, "expected 1 redefine_record error, got: {:?}", errs);
-    assert!(errs[0].message.contains("foo"), "error should mention record name 'foo': {:?}", errs[0]);
+    assert_eq!(
+        errs.len(),
+        1,
+        "expected 1 redefine_record error, got: {:?}",
+        errs
+    );
+    assert!(
+        errs[0].message.contains("foo"),
+        "error should mention record name 'foo': {:?}",
+        errs[0]
+    );
 }
 
 #[test]
@@ -4130,7 +4463,11 @@ fn redefine_record_different_names_no_error() {
     "#;
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
-    assert!(redefine_record_errors(&ws).is_empty(), "expected no redefine_record error, got: {:?}", ws);
+    assert!(
+        redefine_record_errors(&ws).is_empty(),
+        "expected no redefine_record error, got: {:?}",
+        ws
+    );
 }
 
 #[test]
@@ -4142,9 +4479,22 @@ fn redefine_field_duplicate() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let errs = redefine_field_errors(&ws);
-    assert_eq!(errs.len(), 1, "expected 1 redefine_field error, got: {:?}", errs);
-    assert!(errs[0].message.contains("x"), "error should mention field name 'x': {:?}", errs[0]);
-    assert!(errs[0].message.contains("foo"), "error should mention record name 'foo': {:?}", errs[0]);
+    assert_eq!(
+        errs.len(),
+        1,
+        "expected 1 redefine_field error, got: {:?}",
+        errs
+    );
+    assert!(
+        errs[0].message.contains("x"),
+        "error should mention field name 'x': {:?}",
+        errs[0]
+    );
+    assert!(
+        errs[0].message.contains("foo"),
+        "error should mention record name 'foo': {:?}",
+        errs[0]
+    );
 }
 
 #[test]
@@ -4155,7 +4505,11 @@ fn redefine_field_unique_fields_no_error() {
     "#;
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
-    assert!(redefine_field_errors(&ws).is_empty(), "expected no redefine_field error, got: {:?}", ws);
+    assert!(
+        redefine_field_errors(&ws).is_empty(),
+        "expected no redefine_field error, got: {:?}",
+        ws
+    );
 }
 
 #[test]
@@ -4169,8 +4523,18 @@ fn redefine_record_and_field_combo() {
     let ws = analyze_module(&module, &names, None);
     let rec_errs = redefine_record_errors(&ws);
     let field_errs = redefine_field_errors(&ws);
-    assert_eq!(rec_errs.len(), 1, "expected 1 redefine_record, got: {:?}", rec_errs);
-    assert_eq!(field_errs.len(), 1, "expected 1 redefine_field, got: {:?}", field_errs);
+    assert_eq!(
+        rec_errs.len(),
+        1,
+        "expected 1 redefine_record, got: {:?}",
+        rec_errs
+    );
+    assert_eq!(
+        field_errs.len(),
+        1,
+        "expected 1 redefine_field, got: {:?}",
+        field_errs
+    );
 }
 
 // ── Illegal map construction tests ───────────────────────
@@ -4207,7 +4571,12 @@ fn illegal_map_construction_exact_in_construction() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let errs = illegal_map_construction_errors(&ws);
-    assert_eq!(errs.len(), 1, "expected 1 illegal_map_construction, got: {:?}", errs);
+    assert_eq!(
+        errs.len(),
+        1,
+        "expected 1 illegal_map_construction, got: {:?}",
+        errs
+    );
 }
 
 #[test]
@@ -4236,7 +4605,12 @@ fn illegal_map_construction_mixed_fields() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let errs = illegal_map_construction_errors(&ws);
-    assert_eq!(errs.len(), 1, "expected 1 illegal_map_construction for b := 2, got: {:?}", errs);
+    assert_eq!(
+        errs.len(),
+        1,
+        "expected 1 illegal_map_construction for b := 2, got: {:?}",
+        errs
+    );
 }
 
 #[test]
@@ -4249,13 +4623,20 @@ fn illegal_map_construction_nested() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let errs = illegal_map_construction_errors(&ws);
-    assert_eq!(errs.len(), 1, "expected 1 illegal_map_construction in nested expr, got: {:?}", errs);
+    assert_eq!(
+        errs.len(),
+        1,
+        "expected 1 illegal_map_construction in nested expr, got: {:?}",
+        errs
+    );
 }
 
 // ── Exported variable tests ──────────────────────────────
 
 fn exported_var_warnings(ws: &[Diagnostic]) -> Vec<&Diagnostic> {
-    ws.iter().filter(|w| w.code.as_deref() == Some("exported_var")).collect()
+    ws.iter()
+        .filter(|w| w.code.as_deref() == Some("exported_var"))
+        .collect()
 }
 
 /// Each construct binds K on every normal branch. A try binding is still
@@ -4264,7 +4645,10 @@ const FULL_K_BINDINGS: [(&str, &str); 4] = [
     ("case", "case X of on -> K = 1; _ -> K = 2 end"),
     ("if", "if X > 0 -> K = 1; true -> K = 2 end"),
     ("receive", "receive {ok, K} -> K after 0 -> K = 2 end"),
-    ("try", "try X of on -> K = 1; _ -> K = 2 catch _:_ -> K = 3 end"),
+    (
+        "try",
+        "try X of on -> K = 1; _ -> K = 2 catch _:_ -> K = 3 end",
+    ),
 ];
 
 #[test]
@@ -4290,12 +4674,20 @@ fn exported_var_rebound_by_fun_head_or_generator() {
         "F = fun(<<K:8, V:K>>) -> V end, F(B)",
     ] {
         for (_, binding) in FULL_K_BINDINGS {
-            let source = format!("-module(test). -export([f/3]). f(X, L, B) -> {binding}, {later}.");
+            let source =
+                format!("-module(test). -export([f/3]). f(X, L, B) -> {binding}, {later}.");
             let (module, names) = parse_module(&source);
             let diagnostics = analyze_module(&module, &names, None);
-            assert!(exported_var_warnings(&diagnostics).is_empty(), "{source}\n{diagnostics:?}");
-            assert!(!diagnostics.iter().any(|d| d.severity == nera_syntax::error::Severity::Error),
-                "{source}\n{diagnostics:?}");
+            assert!(
+                exported_var_warnings(&diagnostics).is_empty(),
+                "{source}\n{diagnostics:?}"
+            );
+            assert!(
+                !diagnostics
+                    .iter()
+                    .any(|d| d.severity == nera_syntax::error::Severity::Error),
+                "{source}\n{diagnostics:?}"
+            );
         }
     }
 }
@@ -4321,14 +4713,21 @@ fn exported_var_read_inside_fun_or_comprehension() {
         "{K, [K || K <- L]}",
         "F = fun(K) -> K end, {F(1), K}",
     ] {
-        for (construct, binding) in FULL_K_BINDINGS.into_iter().filter(|(kind, _)| *kind != "try") {
-            let source = format!("-module(test). -export([f/3]). f(X, L, B) -> {binding}, {later}.");
+        for (construct, binding) in FULL_K_BINDINGS
+            .into_iter()
+            .filter(|(kind, _)| *kind != "try")
+        {
+            let source =
+                format!("-module(test). -export([f/3]). f(X, L, B) -> {binding}, {later}.");
             let (module, names) = parse_module(&source);
             let diagnostics = analyze_module(&module, &names, None);
             let exported = exported_var_warnings(&diagnostics);
             assert_eq!(exported.len(), 1, "{source}\n{diagnostics:?}");
-            assert_eq!(exported[0].message, format!("variable 'K' exported from '{construct}'"),
-                "{source}\n{diagnostics:?}");
+            assert_eq!(
+                exported[0].message,
+                format!("variable 'K' exported from '{construct}'"),
+                "{source}\n{diagnostics:?}"
+            );
         }
     }
 }
@@ -4387,9 +4786,17 @@ fn exported_var_from_case() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let evs = exported_var_warnings(&ws);
-    assert_eq!(evs.len(), 1, "expected 1 exported_var for Y, got: {:?}", warning_messages(&ws));
-    assert!(evs[0].message.contains("'Y'") && evs[0].message.contains("case"),
-        "expected message mentioning Y and case, got: {}", evs[0].message);
+    assert_eq!(
+        evs.len(),
+        1,
+        "expected 1 exported_var for Y, got: {:?}",
+        warning_messages(&ws)
+    );
+    assert!(
+        evs[0].message.contains("'Y'") && evs[0].message.contains("case"),
+        "expected message mentioning Y and case, got: {}",
+        evs[0].message
+    );
 }
 
 #[test]
@@ -4407,7 +4814,11 @@ fn exported_var_not_used_no_warning() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let evs = exported_var_warnings(&ws);
-    assert!(evs.is_empty(), "should not warn when Y is not used after case, got: {:?}", warning_messages(&ws));
+    assert!(
+        evs.is_empty(),
+        "should not warn when Y is not used after case, got: {:?}",
+        warning_messages(&ws)
+    );
 }
 
 #[test]
@@ -4425,7 +4836,12 @@ fn exported_var_from_if() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let evs = exported_var_warnings(&ws);
-    assert_eq!(evs.len(), 1, "expected 1 exported_var for Z from if, got: {:?}", warning_messages(&ws));
+    assert_eq!(
+        evs.len(),
+        1,
+        "expected 1 exported_var for Z from if, got: {:?}",
+        warning_messages(&ws)
+    );
     assert!(evs[0].message.contains("'Z'") && evs[0].message.contains("if"));
 }
 
@@ -4445,7 +4861,12 @@ fn exported_var_from_receive() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let evs = exported_var_warnings(&ws);
-    assert_eq!(evs.len(), 1, "expected 1 exported_var for R from receive, got: {:?}", warning_messages(&ws));
+    assert_eq!(
+        evs.len(),
+        1,
+        "expected 1 exported_var for R from receive, got: {:?}",
+        warning_messages(&ws)
+    );
     assert!(evs[0].message.contains("'R'") && evs[0].message.contains("receive"));
 }
 
@@ -4465,7 +4886,11 @@ fn exported_var_underscore_prefix_no_warning() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let evs = exported_var_warnings(&ws);
-    assert!(evs.is_empty(), "underscore-prefix should suppress exported_var, got: {:?}", warning_messages(&ws));
+    assert!(
+        evs.is_empty(),
+        "underscore-prefix should suppress exported_var, got: {:?}",
+        warning_messages(&ws)
+    );
 }
 
 #[test]
@@ -4485,7 +4910,11 @@ fn exported_var_already_in_scope_no_warning() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let evs = exported_var_warnings(&ws);
-    assert!(evs.is_empty(), "should not warn when Y is already in scope, got: {:?}", warning_messages(&ws));
+    assert!(
+        evs.is_empty(),
+        "should not warn when Y is already in scope, got: {:?}",
+        warning_messages(&ws)
+    );
 }
 
 #[test]
@@ -4506,7 +4935,12 @@ fn exported_var_nested_in_fun() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let evs = exported_var_warnings(&ws);
-    assert_eq!(evs.len(), 1, "expected 1 exported_var for V in nested fun, got: {:?}", warning_messages(&ws));
+    assert_eq!(
+        evs.len(),
+        1,
+        "expected 1 exported_var for V in nested fun, got: {:?}",
+        warning_messages(&ws)
+    );
 }
 
 #[test]
@@ -4525,14 +4959,22 @@ fn exported_var_from_try() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let evs = exported_var_warnings(&ws);
-    assert_eq!(evs.len(), 1, "expected 1 exported_var for V from try, got: {:?}", warning_messages(&ws));
+    assert_eq!(
+        evs.len(),
+        1,
+        "expected 1 exported_var for V from try, got: {:?}",
+        warning_messages(&ws)
+    );
     assert!(evs[0].message.contains("'V'") && evs[0].message.contains("try"));
 }
 
 // ── Unused record tests ─────────────────────────────────
 
 fn unused_record_warnings(warnings: &[Diagnostic]) -> Vec<&Diagnostic> {
-    warnings.iter().filter(|w| w.code.as_deref() == Some("unused_record")).collect()
+    warnings
+        .iter()
+        .filter(|w| w.code.as_deref() == Some("unused_record"))
+        .collect()
 }
 
 #[test]
@@ -4563,7 +5005,12 @@ fn record_defined_but_unused() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let rws = unused_record_warnings(&ws);
-    assert_eq!(rws.len(), 1, "expected 1 unused_record warning, got: {:?}", warning_messages(&ws));
+    assert_eq!(
+        rws.len(),
+        1,
+        "expected 1 unused_record warning, got: {:?}",
+        warning_messages(&ws)
+    );
     assert!(rws[0].message.contains("'person'"));
 }
 
@@ -4647,14 +5094,26 @@ fn multiple_records_one_unused() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let rws = unused_record_warnings(&ws);
-    assert_eq!(rws.len(), 1, "expected 1 unused_record warning, got: {:?}", warning_messages(&ws));
-    assert!(rws[0].message.contains("'address'"), "expected warning for 'address', got: {:?}", rws[0].message);
+    assert_eq!(
+        rws.len(),
+        1,
+        "expected 1 unused_record warning, got: {:?}",
+        warning_messages(&ws)
+    );
+    assert!(
+        rws[0].message.contains("'address'"),
+        "expected warning for 'address', got: {:?}",
+        rws[0].message
+    );
 }
 
 // ── Unused type tests ─────────────────────────────────
 
 fn unused_type_warnings(warnings: &[Diagnostic]) -> Vec<&Diagnostic> {
-    warnings.iter().filter(|w| w.code.as_deref() == Some("unused_type")).collect()
+    warnings
+        .iter()
+        .filter(|w| w.code.as_deref() == Some("unused_type"))
+        .collect()
 }
 
 #[test]
@@ -4704,7 +5163,12 @@ fn type_unused_warns() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let tws = unused_type_warnings(&ws);
-    assert_eq!(tws.len(), 1, "expected 1 unused_type warning, got: {:?}", warning_messages(&ws));
+    assert_eq!(
+        tws.len(),
+        1,
+        "expected 1 unused_type warning, got: {:?}",
+        warning_messages(&ws)
+    );
     assert!(tws[0].message.contains("'unused_type/0'"));
 }
 
@@ -4741,7 +5205,12 @@ fn multiple_types_only_unused_warns() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let tws = unused_type_warnings(&ws);
-    assert_eq!(tws.len(), 2, "expected 2 unused_type warnings, got: {:?}", warning_messages(&ws));
+    assert_eq!(
+        tws.len(),
+        2,
+        "expected 2 unused_type warnings, got: {:?}",
+        warning_messages(&ws)
+    );
 }
 
 #[test]
@@ -4858,7 +5327,11 @@ fn unused_record_after_function_warns() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let rws = unused_record_warnings(&ws);
-    assert_eq!(rws.len(), 1, "expected unused_record warning for record after function");
+    assert_eq!(
+        rws.len(),
+        1,
+        "expected unused_record warning for record after function"
+    );
     assert!(rws[0].message.contains("'unused_rec'"));
 }
 
@@ -4873,7 +5346,11 @@ fn unused_type_after_function_warns() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let tws = unused_type_warnings(&ws);
-    assert_eq!(tws.len(), 1, "expected unused_type warning for type after function");
+    assert_eq!(
+        tws.len(),
+        1,
+        "expected unused_type warning for type after function"
+    );
     assert!(tws[0].message.contains("'unused_t/0'"));
 }
 
@@ -4949,8 +5426,14 @@ fn collect_used_record_names_finds_pattern_and_update_usage() {
     "#;
     let (module, names) = parse_module(src);
     let used = super::unused_records::collect_used_record_names(&module, &names);
-    assert!(used.contains("person"), "should find 'person' used in pattern");
-    assert!(used.contains("address"), "should find 'address' used in update");
+    assert!(
+        used.contains("person"),
+        "should find 'person' used in pattern"
+    );
+    assert!(
+        used.contains("address"),
+        "should find 'address' used in update"
+    );
 }
 
 // ── Undefined function tests ────────────────────────────
@@ -4982,10 +5465,16 @@ fn undefined_local_call_wrong_arity() {
     "#;
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
-    let undef: Vec<_> = ws.iter()
+    let undef: Vec<_> = ws
+        .iter()
         .filter(|w| w.code.as_deref() == Some("undefined_function"))
         .collect();
-    assert_eq!(undef.len(), 1, "expected 1 undefined_function error, got: {:?}", warning_messages(&ws));
+    assert_eq!(
+        undef.len(),
+        1,
+        "expected 1 undefined_function error, got: {:?}",
+        warning_messages(&ws)
+    );
     assert!(
         undef[0].message.contains("g/2"),
         "expected message about g/2, got: {}",
@@ -5009,7 +5498,8 @@ fn defined_local_call_no_error() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        !ws.iter().any(|w| w.code.as_deref() == Some("undefined_function")),
+        !ws.iter()
+            .any(|w| w.code.as_deref() == Some("undefined_function")),
         "expected no undefined_function errors, got: {:?}",
         warning_messages(&ws)
     );
@@ -5025,7 +5515,8 @@ fn bif_auto_import_no_error() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        !ws.iter().any(|w| w.code.as_deref() == Some("undefined_function")),
+        !ws.iter()
+            .any(|w| w.code.as_deref() == Some("undefined_function")),
         "expected no undefined_function for BIF auto-import, got: {:?}",
         warning_messages(&ws)
     );
@@ -5041,8 +5532,9 @@ fn undefined_fun_ref_detected() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     assert!(
-        ws.iter().any(|w| w.code.as_deref() == Some("undefined_function")
-            && w.message.contains("nonexistent/2")),
+        ws.iter()
+            .any(|w| w.code.as_deref() == Some("undefined_function")
+                && w.message.contains("nonexistent/2")),
         "expected undefined_function error for fun ref, got: {:?}",
         warning_messages(&ws)
     );
@@ -5057,7 +5549,8 @@ fn undefined_function_has_error_severity() {
     "#;
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
-    let undef: Vec<_> = ws.iter()
+    let undef: Vec<_> = ws
+        .iter()
         .filter(|w| w.code.as_deref() == Some("undefined_function"))
         .collect();
     assert_eq!(undef.len(), 1);
@@ -5075,11 +5568,15 @@ fn undefined_function_duplicate_not_reported_twice() {
     "#;
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
-    let undef_count = ws.iter()
-        .filter(|w| w.code.as_deref() == Some("undefined_function")
-            && w.message.contains("bar/1"))
+    let undef_count = ws
+        .iter()
+        .filter(|w| w.code.as_deref() == Some("undefined_function") && w.message.contains("bar/1"))
         .count();
-    assert_eq!(undef_count, 1, "expected 1 report for bar/1, got: {}", undef_count);
+    assert_eq!(
+        undef_count, 1,
+        "expected 1 report for bar/1, got: {}",
+        undef_count
+    );
 }
 
 // ── Undefined record field tests ────────────────────────
@@ -5119,9 +5616,21 @@ fn undefined_record_field_in_create() {
     let ws = analyze_module(&module, &names, None);
     let errs = undefined_record_field_errors(&ws);
     assert_eq!(errs.len(), 1, "expected 1 error, got: {:?}", errs);
-    assert!(errs[0].message.contains("bogus"), "should mention 'bogus': {:?}", errs[0]);
-    assert!(errs[0].message.contains("person"), "should mention 'person': {:?}", errs[0]);
-    assert!(errs[0].hint.as_ref().unwrap().contains("name"), "hint should list available fields: {:?}", errs[0]);
+    assert!(
+        errs[0].message.contains("bogus"),
+        "should mention 'bogus': {:?}",
+        errs[0]
+    );
+    assert!(
+        errs[0].message.contains("person"),
+        "should mention 'person': {:?}",
+        errs[0]
+    );
+    assert!(
+        errs[0].hint.as_ref().unwrap().contains("name"),
+        "hint should list available fields: {:?}",
+        errs[0]
+    );
 }
 
 #[test]
@@ -5136,7 +5645,11 @@ fn undefined_record_field_in_update() {
     let ws = analyze_module(&module, &names, None);
     let errs = undefined_record_field_errors(&ws);
     assert_eq!(errs.len(), 1, "expected 1 error, got: {:?}", errs);
-    assert!(errs[0].message.contains("oops"), "should mention 'oops': {:?}", errs[0]);
+    assert!(
+        errs[0].message.contains("oops"),
+        "should mention 'oops': {:?}",
+        errs[0]
+    );
 }
 
 #[test]
@@ -5151,7 +5664,11 @@ fn undefined_record_field_in_access() {
     let ws = analyze_module(&module, &names, None);
     let errs = undefined_record_field_errors(&ws);
     assert_eq!(errs.len(), 1, "expected 1 error, got: {:?}", errs);
-    assert!(errs[0].message.contains("missing"), "should mention 'missing': {:?}", errs[0]);
+    assert!(
+        errs[0].message.contains("missing"),
+        "should mention 'missing': {:?}",
+        errs[0]
+    );
 }
 
 #[test]
@@ -5166,7 +5683,11 @@ fn undefined_record_field_in_index() {
     let ws = analyze_module(&module, &names, None);
     let errs = undefined_record_field_errors(&ws);
     assert_eq!(errs.len(), 1, "expected 1 error, got: {:?}", errs);
-    assert!(errs[0].message.contains("nope"), "should mention 'nope': {:?}", errs[0]);
+    assert!(
+        errs[0].message.contains("nope"),
+        "should mention 'nope': {:?}",
+        errs[0]
+    );
 }
 
 #[test]
@@ -5181,7 +5702,11 @@ fn undefined_record_field_in_pattern() {
     let ws = analyze_module(&module, &names, None);
     let errs = undefined_record_field_errors(&ws);
     assert_eq!(errs.len(), 1, "expected 1 error, got: {:?}", errs);
-    assert!(errs[0].message.contains("wrong"), "should mention 'wrong': {:?}", errs[0]);
+    assert!(
+        errs[0].message.contains("wrong"),
+        "should mention 'wrong': {:?}",
+        errs[0]
+    );
 }
 
 #[test]
@@ -5243,7 +5768,11 @@ fn undefined_record_field_in_guard() {
     let ws = analyze_module(&module, &names, None);
     let errs = undefined_record_field_errors(&ws);
     assert_eq!(errs.len(), 1, "expected 1 error in guard, got: {:?}", errs);
-    assert!(errs[0].message.contains("bogus"), "should mention 'bogus': {:?}", errs[0]);
+    assert!(
+        errs[0].message.contains("bogus"),
+        "should mention 'bogus': {:?}",
+        errs[0]
+    );
 }
 
 #[test]
@@ -5260,8 +5789,17 @@ fn undefined_record_field_in_case_pattern() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let errs = undefined_record_field_errors(&ws);
-    assert_eq!(errs.len(), 1, "expected 1 error in case pattern, got: {:?}", errs);
-    assert!(errs[0].message.contains("bad"), "should mention 'bad': {:?}", errs[0]);
+    assert_eq!(
+        errs.len(),
+        1,
+        "expected 1 error in case pattern, got: {:?}",
+        errs
+    );
+    assert!(
+        errs[0].message.contains("bad"),
+        "should mention 'bad': {:?}",
+        errs[0]
+    );
 }
 
 #[test]
@@ -5277,7 +5815,12 @@ fn undefined_record_field_in_fun_body() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let errs = undefined_record_field_errors(&ws);
-    assert_eq!(errs.len(), 1, "expected 1 error in fun body, got: {:?}", errs);
+    assert_eq!(
+        errs.len(),
+        1,
+        "expected 1 error in fun body, got: {:?}",
+        errs
+    );
 }
 
 #[test]
@@ -5292,13 +5835,20 @@ fn undefined_record_field_in_list_comprehension() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let errs = undefined_record_field_errors(&ws);
-    assert_eq!(errs.len(), 1, "expected 1 error in list comprehension, got: {:?}", errs);
+    assert_eq!(
+        errs.len(),
+        1,
+        "expected 1 error in list comprehension, got: {:?}",
+        errs
+    );
 }
 
 // ── Non-tail-recursion tests ────────────────────────────────
 
 fn non_tail_warnings(ws: &[Diagnostic]) -> Vec<&Diagnostic> {
-    ws.iter().filter(|w| w.code.as_deref() == Some("non_tail_recursion")).collect()
+    ws.iter()
+        .filter(|w| w.code.as_deref() == Some("non_tail_recursion"))
+        .collect()
 }
 
 #[test]
@@ -5312,7 +5862,12 @@ fn non_tail_recursion_in_binop() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let ntw = non_tail_warnings(&ws);
-    assert_eq!(ntw.len(), 1, "expected 1 non-tail warning, got: {:?}", warning_messages(&ws));
+    assert_eq!(
+        ntw.len(),
+        1,
+        "expected 1 non-tail warning, got: {:?}",
+        warning_messages(&ws)
+    );
     assert!(ntw[0].message.contains("f/1"));
 }
 
@@ -5327,7 +5882,11 @@ fn tail_recursion_no_warning() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let ntw = non_tail_warnings(&ws);
-    assert!(ntw.is_empty(), "expected no non-tail warnings, got: {:?}", warning_messages(&ws));
+    assert!(
+        ntw.is_empty(),
+        "expected no non-tail warnings, got: {:?}",
+        warning_messages(&ws)
+    );
 }
 
 #[test]
@@ -5341,7 +5900,12 @@ fn non_tail_recursion_in_cons() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let ntw = non_tail_warnings(&ws);
-    assert_eq!(ntw.len(), 1, "expected 1 non-tail warning for cons, got: {:?}", warning_messages(&ws));
+    assert_eq!(
+        ntw.len(),
+        1,
+        "expected 1 non-tail warning for cons, got: {:?}",
+        warning_messages(&ws)
+    );
 }
 
 #[test]
@@ -5357,7 +5921,12 @@ fn mixed_tail_and_non_tail() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let ntw = non_tail_warnings(&ws);
-    assert_eq!(ntw.len(), 1, "expected 1 non-tail warning, got: {:?}", warning_messages(&ws));
+    assert_eq!(
+        ntw.len(),
+        1,
+        "expected 1 non-tail warning, got: {:?}",
+        warning_messages(&ws)
+    );
 }
 
 #[test]
@@ -5374,7 +5943,11 @@ fn tail_call_in_case_body() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let ntw = non_tail_warnings(&ws);
-    assert!(ntw.is_empty(), "case body tail call should not warn, got: {:?}", warning_messages(&ws));
+    assert!(
+        ntw.is_empty(),
+        "case body tail call should not warn, got: {:?}",
+        warning_messages(&ws)
+    );
 }
 
 #[test]
@@ -5391,7 +5964,12 @@ fn non_tail_in_try_body() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let ntw = non_tail_warnings(&ws);
-    assert_eq!(ntw.len(), 1, "try body should be non-tail, got: {:?}", warning_messages(&ws));
+    assert_eq!(
+        ntw.len(),
+        1,
+        "try body should be non-tail, got: {:?}",
+        warning_messages(&ws)
+    );
 }
 
 #[test]
@@ -5410,7 +5988,11 @@ fn tail_call_in_try_of_clause() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let ntw = non_tail_warnings(&ws);
-    assert!(ntw.is_empty(), "try-of clause body should be tail, got: {:?}", warning_messages(&ws));
+    assert!(
+        ntw.is_empty(),
+        "try-of clause body should be tail, got: {:?}",
+        warning_messages(&ws)
+    );
 }
 
 #[test]
@@ -5425,7 +6007,11 @@ fn different_arity_not_warned() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let ntw = non_tail_warnings(&ws);
-    assert!(ntw.is_empty(), "different arity should not warn, got: {:?}", warning_messages(&ws));
+    assert!(
+        ntw.is_empty(),
+        "different arity should not warn, got: {:?}",
+        warning_messages(&ws)
+    );
 }
 
 // ── is_recursive tests ────────────────────────────────
@@ -5462,7 +6048,11 @@ fn is_recursive_false() {
 fn parse_with_source(src: &str) -> (ast::Module, HashMap<AtomId, String>, String) {
     let mut parser = Parser::new(src);
     let result = parser.parse_module();
-    assert!(result.errors.is_empty(), "parse errors: {:#?}", result.errors);
+    assert!(
+        result.errors.is_empty(),
+        "parse errors: {:#?}",
+        result.errors
+    );
     let atom_names = parser.atom_names();
     (result.module, atom_names, src.to_string())
 }
@@ -5480,7 +6070,11 @@ fib(N) -> fib(N - 1) + fib(N - 2).
     let (module, names, source) = parse_with_source(src);
     let ws = analyze_module_with_source(&module, &names, None, Some(&source));
     let ntw = non_tail_warnings(&ws);
-    assert!(ntw.is_empty(), "pragma should suppress non_tail_recursion, got: {:?}", warning_messages(&ws));
+    assert!(
+        ntw.is_empty(),
+        "pragma should suppress non_tail_recursion, got: {:?}",
+        warning_messages(&ws)
+    );
 }
 
 #[test]
@@ -5496,7 +6090,12 @@ f(N) -> N * f(N - 1).
     let (module, names, source) = parse_with_source(src);
     let ws = analyze_module_with_source(&module, &names, None, Some(&source));
     let ntw = non_tail_warnings(&ws);
-    assert_eq!(ntw.len(), 1, "pragma on g should not suppress f's warning, got: {:?}", warning_messages(&ws));
+    assert_eq!(
+        ntw.len(),
+        1,
+        "pragma on g should not suppress f's warning, got: {:?}",
+        warning_messages(&ws)
+    );
 }
 
 #[test]
@@ -5511,7 +6110,12 @@ f(N) -> N * f(N - 1).
     let (module, names, source) = parse_with_source(src);
     let ws = analyze_module_with_source(&module, &names, None, Some(&source));
     let ntw = non_tail_warnings(&ws);
-    assert_eq!(ntw.len(), 1, "wrong pragma code should not suppress, got: {:?}", warning_messages(&ws));
+    assert_eq!(
+        ntw.len(),
+        1,
+        "wrong pragma code should not suppress, got: {:?}",
+        warning_messages(&ws)
+    );
 }
 
 #[test]
@@ -5528,7 +6132,11 @@ fn tail_call_in_if_body() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let ntw = non_tail_warnings(&ws);
-    assert!(ntw.is_empty(), "if body tail call should not warn, got: {:?}", warning_messages(&ws));
+    assert!(
+        ntw.is_empty(),
+        "if body tail call should not warn, got: {:?}",
+        warning_messages(&ws)
+    );
 }
 
 #[test]
@@ -5547,7 +6155,11 @@ fn tail_call_in_receive_body() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let ntw = non_tail_warnings(&ws);
-    assert!(ntw.is_empty(), "receive body tail call should not warn, got: {:?}", warning_messages(&ws));
+    assert!(
+        ntw.is_empty(),
+        "receive body tail call should not warn, got: {:?}",
+        warning_messages(&ws)
+    );
 }
 
 #[test]
@@ -5566,7 +6178,11 @@ fn tail_call_in_try_catch_clause() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let ntw = non_tail_warnings(&ws);
-    assert!(ntw.is_empty(), "try-catch clause body should be tail, got: {:?}", warning_messages(&ws));
+    assert!(
+        ntw.is_empty(),
+        "try-catch clause body should be tail, got: {:?}",
+        warning_messages(&ws)
+    );
 }
 
 #[test]
@@ -5580,7 +6196,12 @@ fn non_tail_recursion_in_tuple() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let ntw = non_tail_warnings(&ws);
-    assert_eq!(ntw.len(), 1, "tuple element should be non-tail, got: {:?}", warning_messages(&ws));
+    assert_eq!(
+        ntw.len(),
+        1,
+        "tuple element should be non-tail, got: {:?}",
+        warning_messages(&ws)
+    );
 }
 
 #[test]
@@ -5595,7 +6216,12 @@ fn multiple_non_tail_calls_warn_each() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let ntw = non_tail_warnings(&ws);
-    assert_eq!(ntw.len(), 2, "both fib calls should warn, got: {:?}", warning_messages(&ws));
+    assert_eq!(
+        ntw.len(),
+        2,
+        "both fib calls should warn, got: {:?}",
+        warning_messages(&ws)
+    );
 }
 
 #[test]
@@ -5610,7 +6236,11 @@ fn tail_call_via_match() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let ntw = non_tail_warnings(&ws);
-    assert!(ntw.is_empty(), "match RHS in tail position should not warn, got: {:?}", warning_messages(&ws));
+    assert!(
+        ntw.is_empty(),
+        "match RHS in tail position should not warn, got: {:?}",
+        warning_messages(&ws)
+    );
 }
 
 #[test]
@@ -5629,8 +6259,14 @@ f(N) ->
     let ws = analyze_module_with_source(&module, &names, None, Some(&source));
     let ntw = non_tail_warnings(&ws);
     assert!(ntw.is_empty(), "non_tail_recursion should be suppressed");
-    let unused: Vec<_> = ws.iter().filter(|w| w.code.as_deref() == Some("unused_variable")).collect();
-    assert!(unused.is_empty(), "unused_variable should also be suppressed");
+    let unused: Vec<_> = ws
+        .iter()
+        .filter(|w| w.code.as_deref() == Some("unused_variable"))
+        .collect();
+    assert!(
+        unused.is_empty(),
+        "unused_variable should also be suppressed"
+    );
 }
 
 // ── Format string validation tests ─────────────────────
@@ -5651,7 +6287,12 @@ fn format_string_mismatch_too_few_args() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let fmt = format_warnings(&ws);
-    assert_eq!(fmt.len(), 1, "expected 1 format mismatch, got: {:?}", warning_messages(&ws));
+    assert_eq!(
+        fmt.len(),
+        1,
+        "expected 1 format mismatch, got: {:?}",
+        warning_messages(&ws)
+    );
     assert!(fmt[0].message.contains("expects 2") && fmt[0].message.contains("1 provided"));
 }
 
@@ -5679,7 +6320,11 @@ fn format_string_correct_no_warning() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let fmt = format_warnings(&ws);
-    assert!(fmt.is_empty(), "expected no format warnings, got: {:?}", warning_messages(&ws));
+    assert!(
+        fmt.is_empty(),
+        "expected no format warnings, got: {:?}",
+        warning_messages(&ws)
+    );
 }
 
 #[test]
@@ -5705,7 +6350,10 @@ fn format_string_io_format_3_device() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let fmt = format_warnings(&ws);
-    assert!(fmt.is_empty(), "io:format/3 with correct args should not warn");
+    assert!(
+        fmt.is_empty(),
+        "io:format/3 with correct args should not warn"
+    );
 }
 
 #[test]
@@ -5757,7 +6405,10 @@ fn format_string_big_p_consumes_two() {
     let (module, names) = parse_module(src);
     let ws = analyze_module(&module, &names, None);
     let fmt = format_warnings(&ws);
-    assert!(fmt.is_empty(), "~P consumes 2 args, 2 provided — no warning");
+    assert!(
+        fmt.is_empty(),
+        "~P consumes 2 args, 2 provided — no warning"
+    );
 }
 
 #[test]
@@ -5858,9 +6509,9 @@ fn format_string_fwrite_also_checked() {
 // ── Unused macro end-to-end tests ─────────────────────────────────
 
 fn preprocess_and_check_macros(src: &str) -> Vec<Diagnostic> {
-    use std::path::PathBuf;
     use nera_syntax::lexer::Lexer;
     use nera_syntax::preproc::Preprocessor;
+    use std::path::PathBuf;
 
     let tokens = Lexer::lex_all(src).unwrap();
     let path = PathBuf::from("test.erl");
@@ -5874,7 +6525,10 @@ fn preprocess_and_check_macros(src: &str) -> Vec<Diagnostic> {
 }
 
 fn unused_macro_warnings(warnings: &[Diagnostic]) -> Vec<&Diagnostic> {
-    warnings.iter().filter(|w| w.code.as_deref() == Some("unused_macro")).collect()
+    warnings
+        .iter()
+        .filter(|w| w.code.as_deref() == Some("unused_macro"))
+        .collect()
 }
 
 #[test]
@@ -5882,7 +6536,12 @@ fn unused_macro_e2e_warns() {
     let src = "-module(test).\n-define(FOO, bar).\nf() -> ok.";
     let ws = preprocess_and_check_macros(src);
     let uw = unused_macro_warnings(&ws);
-    assert_eq!(uw.len(), 1, "expected 1 unused_macro warning, got: {:?}", warning_messages(&ws));
+    assert_eq!(
+        uw.len(),
+        1,
+        "expected 1 unused_macro warning, got: {:?}",
+        warning_messages(&ws)
+    );
     assert!(uw[0].message.contains("'FOO'"));
 }
 
@@ -5892,7 +6551,8 @@ fn used_macro_e2e_no_warning() {
     let ws = preprocess_and_check_macros(src);
     assert!(
         unused_macro_warnings(&ws).is_empty(),
-        "macro used via ?FOO should not warn, got: {:?}", warning_messages(&ws)
+        "macro used via ?FOO should not warn, got: {:?}",
+        warning_messages(&ws)
     );
 }
 
@@ -5902,7 +6562,8 @@ fn macro_ifdef_reference_e2e_no_warning() {
     let ws = preprocess_and_check_macros(src);
     assert!(
         unused_macro_warnings(&ws).is_empty(),
-        "-ifdef reference should suppress warning, got: {:?}", warning_messages(&ws)
+        "-ifdef reference should suppress warning, got: {:?}",
+        warning_messages(&ws)
     );
 }
 
@@ -5912,7 +6573,8 @@ fn macro_ifndef_reference_e2e_no_warning() {
     let ws = preprocess_and_check_macros(src);
     assert!(
         unused_macro_warnings(&ws).is_empty(),
-        "-ifndef reference should suppress warning, got: {:?}", warning_messages(&ws)
+        "-ifndef reference should suppress warning, got: {:?}",
+        warning_messages(&ws)
     );
 }
 
@@ -5921,7 +6583,12 @@ fn multiple_macros_e2e_partial_use() {
     let src = "-module(test).\n-define(USED, 1).\n-define(UNUSED, 2).\nf() -> ?USED.";
     let ws = preprocess_and_check_macros(src);
     let uw = unused_macro_warnings(&ws);
-    assert_eq!(uw.len(), 1, "expected 1 unused warning, got: {:?}", warning_messages(&ws));
+    assert_eq!(
+        uw.len(),
+        1,
+        "expected 1 unused warning, got: {:?}",
+        warning_messages(&ws)
+    );
     assert!(uw[0].message.contains("'UNUSED'"));
 }
 
@@ -5931,7 +6598,8 @@ fn function_macro_e2e_used_no_warning() {
     let ws = preprocess_and_check_macros(src);
     assert!(
         unused_macro_warnings(&ws).is_empty(),
-        "function macro used via ?ADD should not warn, got: {:?}", warning_messages(&ws)
+        "function macro used via ?ADD should not warn, got: {:?}",
+        warning_messages(&ws)
     );
 }
 
@@ -5948,7 +6616,10 @@ fn function_macro_e2e_unused_warns() {
 fn imported_functions_are_defined_only_at_their_declared_arity() {
     let (module, names) = parse_module("-module(p). -import(lists, [reverse/1]). -export([test/0]). test() -> {reverse([]), fun reverse/1, reverse([], [])}.");
     let ws = analyze_module(&module, &names, None);
-    let undefined: Vec<_> = ws.iter().filter(|w| w.code.as_deref() == Some("undefined_function")).collect();
+    let undefined: Vec<_> = ws
+        .iter()
+        .filter(|w| w.code.as_deref() == Some("undefined_function"))
+        .collect();
     assert_eq!(undefined.len(), 1);
     assert!(undefined[0].message.contains("reverse/2"));
 }
@@ -5957,7 +6628,11 @@ fn imported_functions_are_defined_only_at_their_declared_arity() {
 fn imported_bif_name_is_not_allowed_in_guards() {
     let (module, names) = parse_module("-module(p). -import(other, [float/1]). -export([test/1]). test(X) when float(X) > 0 -> ok.");
     let ws = analyze_module(&module, &names, None);
-    assert!(ws.iter().any(|w| w.code.as_deref() == Some("illegal_guard_local_call")), "{ws:?}");
+    assert!(
+        ws.iter()
+            .any(|w| w.code.as_deref() == Some("illegal_guard_local_call")),
+        "{ws:?}"
+    );
 }
 
 #[test]
@@ -5968,7 +6643,10 @@ fn comprehension_patterns_receive_binary_segment_checks() {
         for (pattern, message) in [
             ("<<X/binary>>", "binary fields without size are not allowed"),
             ("<<X/bits>>", "binary fields without size are not allowed"),
-            ("<<_:8,X/binary>>", "binary fields without size are not allowed"),
+            (
+                "<<_:8,X/binary>>",
+                "binary fields without size are not allowed",
+            ),
             ("<<X:8/utf8>>", "size not allowed for utf8 segments"),
             ("<<X:8/utf16>>", "size not allowed for utf16 segments"),
             ("<<X:8/utf32>>", "size not allowed for utf32 segments"),
@@ -5977,16 +6655,21 @@ fn comprehension_patterns_receive_binary_segment_checks() {
             let source = format!("-module(p). f(B) -> {body}.");
             let (module, names) = parse_module(&source);
             let diagnostics = analyze_module(&module, &names, None);
-            assert!(diagnostics.iter().any(|d|
-                d.severity == nera_syntax::error::Severity::Error
-                && d.code.as_deref() == Some("invalid_binary_segment")
-                && d.message.contains(message)), "{body}: {diagnostics:?}");
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|d| d.severity == nera_syntax::error::Severity::Error
+                        && d.code.as_deref() == Some("invalid_binary_segment")
+                        && d.message.contains(message)),
+                "{body}: {diagnostics:?}"
+            );
         }
     }
     let (module, names) = parse_module("-module(p). f(L) -> [X || <<X/binary>> <- L].");
     let diagnostics = analyze_module(&module, &names, None);
-    assert!(!diagnostics.iter().any(|d|
-        d.code.as_deref() == Some("invalid_binary_segment")));
+    assert!(!diagnostics
+        .iter()
+        .any(|d| d.code.as_deref() == Some("invalid_binary_segment")));
 }
 
 #[test]
@@ -5995,16 +6678,22 @@ fn binary_generator_lint_reports_each_unsized_field_once() {
     // An earlier unsized field already gets the "only allowed at the end"
     // error from the shared pattern check, so each field reports once.
     let at_end = "a binary segment without size is only allowed at the end of a binary pattern";
-    let in_generator = "binary fields without size are not allowed in patterns of bit string generators";
+    let in_generator =
+        "binary fields without size are not allowed in patterns of bit string generators";
     for (body, expected) in [
         ("[X || <<X/binary, _>> <= B]", vec![at_end]),
-        ("[X || <<X:8, _/binary, Y/binary>> <= B]", vec![at_end, in_generator]),
+        (
+            "[X || <<X:8, _/binary, Y/binary>> <= B]",
+            vec![at_end, in_generator],
+        ),
         ("<< X || <<X/bits>> <= B >>", vec![in_generator]),
     ] {
         let (module, names) = parse_module(&format!("-module(p). f(B) -> {body}."));
-        let messages: Vec<String> = analyze_module(&module, &names, None).into_iter()
+        let messages: Vec<String> = analyze_module(&module, &names, None)
+            .into_iter()
             .filter(|d| d.code.as_deref() == Some("invalid_binary_segment"))
-            .map(|d| d.message).collect();
+            .map(|d| d.message)
+            .collect();
         assert_eq!(messages, expected, "{body}");
     }
 }
@@ -6020,9 +6709,13 @@ fn binary_segment_checks_walk_call_targets() {
     ] {
         let (module, names) = parse_module(&format!("-module(p). f(B) -> {body}."));
         let diagnostics = analyze_module(&module, &names, None);
-        assert!(diagnostics.iter().any(|d|
-            d.severity == nera_syntax::error::Severity::Error
-            && d.code.as_deref() == Some("invalid_binary_segment")), "{body}: {diagnostics:?}");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.severity == nera_syntax::error::Severity::Error
+                    && d.code.as_deref() == Some("invalid_binary_segment")),
+            "{body}: {diagnostics:?}"
+        );
     }
 }
 
@@ -6068,13 +6761,18 @@ f(X) -> {<<X:24/float>>, <<X:8/utf8>>}.
     "#;
     let (module, names, source) = parse_with_source(src);
     let diagnostics = analyze_module_with_source(&module, &names, None, Some(&source));
-    let remaining: Vec<_> = diagnostics.iter()
-        .map(|d| (d.severity, d.code.as_deref(), d.message.as_str())).collect();
-    assert_eq!(remaining, vec![(
-        nera_syntax::error::Severity::Error,
-        Some("invalid_binary_segment"),
-        "size not allowed for utf8 segments",
-    )]);
+    let remaining: Vec<_> = diagnostics
+        .iter()
+        .map(|d| (d.severity, d.code.as_deref(), d.message.as_str()))
+        .collect();
+    assert_eq!(
+        remaining,
+        vec![(
+            nera_syntax::error::Severity::Error,
+            Some("invalid_binary_segment"),
+            "size not allowed for utf8 segments",
+        )]
+    );
 }
 
 #[test]
@@ -6083,10 +6781,14 @@ fn float_segment_size_is_scaled_by_unit() {
     // time. The native regression owns their runtime results.
     use nera_syntax::error::Severity;
     for (segment, unsupported) in [
-        ("X:1/float-unit:64", false), ("X:2/float-unit:32", false),
-        ("X:4/float-unit:16", false), ("X:8/float-unit:8", false),
-        ("X:2/float-unit:64", true), ("X:3/float-unit:8", true),
-        ("X:1/float", true), ("X:8/float", true),
+        ("X:1/float-unit:64", false),
+        ("X:2/float-unit:32", false),
+        ("X:4/float-unit:16", false),
+        ("X:8/float-unit:8", false),
+        ("X:2/float-unit:64", true),
+        ("X:3/float-unit:8", true),
+        ("X:1/float", true),
+        ("X:8/float", true),
     ] {
         for body in [
             format!("<<{segment}>>"),
@@ -6098,14 +6800,20 @@ fn float_segment_size_is_scaled_by_unit() {
         ] {
             let (module, names) = parse_module(&format!("-module(p). f(X, B) -> {body}."));
             let diagnostics = analyze_module(&module, &names, None);
-            assert!(!diagnostics.iter().any(|d| d.severity == Severity::Error),
-                "{body}: {diagnostics:?}");
-            let segment_diagnostics: Vec<_> = diagnostics.iter()
+            assert!(
+                !diagnostics.iter().any(|d| d.severity == Severity::Error),
+                "{body}: {diagnostics:?}"
+            );
+            let segment_diagnostics: Vec<_> = diagnostics
+                .iter()
                 .filter(|d| d.code.as_deref() == Some("bad_float_bit_size"))
-                .map(|d| (d.severity, d.message.as_str())).collect();
+                .map(|d| (d.severity, d.message.as_str()))
+                .collect();
             let expected = if unsupported {
                 vec![(Severity::Warning, "bad float bit size")]
-            } else { vec![] };
+            } else {
+                vec![]
+            };
             assert_eq!(segment_diagnostics, expected, "{body}");
         }
     }

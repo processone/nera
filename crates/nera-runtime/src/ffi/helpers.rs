@@ -39,11 +39,10 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use crate::atom_table::{
-    global_atom_table, ATOM_BADARG, ATOM_BADARITH,
-    ATOM_EACCES, ATOM_EADDRINUSE, ATOM_EADDRNOTAVAIL,
-    ATOM_ECONNREFUSED, ATOM_ECONNRESET, ATOM_ECONNABORTED,
-    ATOM_ENOTCONN, ATOM_EPIPE, ATOM_ETIMEDOUT, ATOM_ENOENT, ATOM_EINVAL,
-    ATOM_EEXIST, ATOM_EISDIR, ATOM_ENOSPC, ATOM_EMFILE, ATOM_ENFILE,
+    global_atom_table, ATOM_BADARG, ATOM_BADARITH, ATOM_EACCES, ATOM_EADDRINUSE,
+    ATOM_EADDRNOTAVAIL, ATOM_ECONNABORTED, ATOM_ECONNREFUSED, ATOM_ECONNRESET, ATOM_EEXIST,
+    ATOM_EINVAL, ATOM_EISDIR, ATOM_EMFILE, ATOM_ENFILE, ATOM_ENOENT, ATOM_ENOSPC, ATOM_ENOTCONN,
+    ATOM_EPIPE, ATOM_ETIMEDOUT,
 };
 use crate::heap::ProcessHeap;
 use crate::io_pool::IoWork;
@@ -115,7 +114,9 @@ pub(super) unsafe fn integer_term(ctx: *mut ProcessContext, value: i64) -> u64 {
     if let Some(term) = ErlTerm::try_small_int(value) {
         term.0
     } else {
-        with_ctx_heap(ctx, |heap| crate::bigint::bigint_to_term(heap, value.into()).0)
+        with_ctx_heap(ctx, |heap| {
+            crate::bigint::bigint_to_term(heap, value.into()).0
+        })
     }
 }
 
@@ -179,10 +180,17 @@ fn fill_exception_trace(trace: &mut Vec<crate::process::ExceptionFrame>, frames:
     trace.clear();
     match frames {
         TraceFrames::Full(frames) => trace.extend(
-            frames.iter().rev().copied().take(BACKTRACE_DEPTH).map(ExceptionFrame::from),
+            frames
+                .iter()
+                .rev()
+                .copied()
+                .take(BACKTRACE_DEPTH)
+                .map(ExceptionFrame::from),
         ),
         TraceFrames::Compact(frames) => trace.extend(
-            compact_stacktrace(frames).take(BACKTRACE_DEPTH).map(ExceptionFrame::from),
+            compact_stacktrace(frames)
+                .take(BACKTRACE_DEPTH)
+                .map(ExceptionFrame::from),
         ),
     }
 }
@@ -377,7 +385,9 @@ pub(super) unsafe fn iodata_to_bytes(term: ErlTerm) -> Option<Vec<u8>> {
 /// for this call. Binary backing bytes must not be concurrently mutated.
 pub(super) unsafe fn flatten_iolist(term: ErlTerm, buf: &mut Vec<u8>) -> bool {
     if let Some(value) = term.as_small_int() {
-        let Ok(byte) = u8::try_from(value) else { return false; };
+        let Ok(byte) = u8::try_from(value) else {
+            return false;
+        };
         buf.push(byte);
         return true;
     }
@@ -389,10 +399,14 @@ pub(super) unsafe fn flatten_iolist(term: ErlTerm, buf: &mut Vec<u8>) -> bool {
             let head = (*ptr).head;
             cursor = (*ptr).tail;
             if let Some(value) = head.as_small_int() {
-                let Ok(byte) = u8::try_from(value) else { return false; };
+                let Ok(byte) = u8::try_from(value) else {
+                    return false;
+                };
                 buf.push(byte);
             } else {
-                if !cursor.is_nil() { pending.push(cursor); }
+                if !cursor.is_nil() {
+                    pending.push(cursor);
+                }
                 cursor = head;
                 break;
             }
@@ -402,7 +416,9 @@ pub(super) unsafe fn flatten_iolist(term: ErlTerm, buf: &mut Vec<u8>) -> bool {
         } else if cursor.is_nil() {
             continue;
         } else if cursor.is_binary() {
-            let Some((ptr, len)) = binary_data(cursor) else { return false; };
+            let Some((ptr, len)) = binary_data(cursor) else {
+                return false;
+            };
             buf.extend_from_slice(std::slice::from_raw_parts(ptr, len));
         } else {
             return false;
@@ -419,17 +435,17 @@ pub(super) unsafe fn flatten_iolist(term: ErlTerm, buf: &mut Vec<u8>) -> bool {
 pub(crate) fn io_error_to_atom_id(e: &std::io::Error) -> u32 {
     use std::io::ErrorKind;
     match e.kind() {
-        ErrorKind::PermissionDenied   => ATOM_EACCES,
-        ErrorKind::AddrInUse          => ATOM_EADDRINUSE,
-        ErrorKind::AddrNotAvailable   => ATOM_EADDRNOTAVAIL,
-        ErrorKind::ConnectionRefused  => ATOM_ECONNREFUSED,
-        ErrorKind::ConnectionReset    => ATOM_ECONNRESET,
-        ErrorKind::ConnectionAborted  => ATOM_ECONNABORTED,
-        ErrorKind::NotConnected       => ATOM_ENOTCONN,
-        ErrorKind::BrokenPipe         => ATOM_EPIPE,
-        ErrorKind::TimedOut           => ATOM_ETIMEDOUT,
-        ErrorKind::NotFound           => ATOM_ENOENT,
-        ErrorKind::AlreadyExists      => ATOM_EEXIST,
+        ErrorKind::PermissionDenied => ATOM_EACCES,
+        ErrorKind::AddrInUse => ATOM_EADDRINUSE,
+        ErrorKind::AddrNotAvailable => ATOM_EADDRNOTAVAIL,
+        ErrorKind::ConnectionRefused => ATOM_ECONNREFUSED,
+        ErrorKind::ConnectionReset => ATOM_ECONNRESET,
+        ErrorKind::ConnectionAborted => ATOM_ECONNABORTED,
+        ErrorKind::NotConnected => ATOM_ENOTCONN,
+        ErrorKind::BrokenPipe => ATOM_EPIPE,
+        ErrorKind::TimedOut => ATOM_ETIMEDOUT,
+        ErrorKind::NotFound => ATOM_ENOENT,
+        ErrorKind::AlreadyExists => ATOM_EEXIST,
         _ => {
             // Map raw OS error codes for cases not covered by ErrorKind.
             // EISDIR=21, ENFILE=23, EMFILE=24, ENOSPC=28 on both macOS and Linux.
@@ -457,15 +473,19 @@ pub(crate) fn io_error_to_atom_id(e: &std::io::Error) -> u32 {
 /// GC may run during the call. Null is allowed only for error helpers.
 pub(super) unsafe fn submit_io_and_wait(ctx: *mut ProcessContext, work: IoWork) -> u64 {
     let pid = unsafe { (*ctx).pid };
-    with_sched_from_ctx(ctx, #[inline(always)] |scheduler| {
-        if let Some(sched) = scheduler {
-            sched.io_pool.submit(pid, work);
-        }
-        unsafe {
-            (*ctx).status = STATUS_IO_WAIT;
-        }
-        ErlTerm::nil().0
-    })
+    with_sched_from_ctx(
+        ctx,
+        #[inline(always)]
+        |scheduler| {
+            if let Some(sched) = scheduler {
+                sched.io_pool.submit(pid, work);
+            }
+            unsafe {
+                (*ctx).status = STATUS_IO_WAIT;
+            }
+            ErlTerm::nil().0
+        },
+    )
 }
 
 /// Submit a pending I/O operation to the mio reactor and set STATUS_IO_WAIT.
@@ -585,7 +605,9 @@ mod nested_tail_tests {
     use crate::process::STATUS_TAIL_CALL;
 
     extern "C" fn final_value(ctx: *mut ProcessContext, _: *const u64, _: u32) {
-        unsafe { (*ctx).result = ErlTerm::small_int(42).0; }
+        unsafe {
+            (*ctx).result = ErlTerm::small_int(42).0;
+        }
     }
 
     extern "C" fn continue_after_nested_call(ctx: *mut ProcessContext, args: *const u64, _: u32) {
@@ -607,9 +629,19 @@ mod nested_tail_tests {
         ctx.heap_ptr = &mut heap;
         unsafe {
             let inner = super::super::closure::nera_rt_alloc_closure(
-                &mut ctx, final_value as *const () as u64, 0, std::ptr::null(), 0);
+                &mut ctx,
+                final_value as *const () as u64,
+                0,
+                std::ptr::null(),
+                0,
+            );
             let outer = super::super::closure::nera_rt_alloc_closure(
-                &mut ctx, continue_after_nested_call as *const () as u64, 0, &inner, 1);
+                &mut ctx,
+                continue_after_nested_call as *const () as u64,
+                0,
+                &inner,
+                1,
+            );
             ctx.tail_call_kind = 2;
             ctx.tail_call_arg1 = outer;
             ctx.tail_call_arg2 = ErlTerm::nil().0;
@@ -635,7 +667,9 @@ mod scheduler_scope_tests {
         let owner = Arc::new(SchedulerHandle {
             injector: Arc::new(crossbeam_deque::Injector::new()),
             process_table: Arc::new(crate::scheduler::ProcessRegistry::default()),
-            next_pid: Arc::new(crate::process::ProcessIdAllocator::starting_at(crate::process::ProcessId::MAX + 1)),
+            next_pid: Arc::new(crate::process::ProcessIdAllocator::starting_at(
+                crate::process::ProcessId::MAX + 1,
+            )),
             runnable_count: Arc::new(AtomicI64::new(0)),
             alive_count: Arc::new(AtomicI64::new(0)),
             registered_names: Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new())),
@@ -682,14 +716,26 @@ mod scheduler_scope_tests {
         let closure = ErlTerm::boxed(words);
         // SAFETY: context/heap/scheduler and compiled closure remain live;
         // no heap borrow crosses the call. Exhaustion must prevent publication.
-        let result = unsafe { crate::ffi::process::nera_rt_spawn_closure(&mut context, closure.to_raw()) };
+        let result =
+            unsafe { crate::ffi::process::nera_rt_spawn_closure(&mut context, closure.to_raw()) };
         assert_eq!(result, ErlTerm::nil().to_raw());
         assert_eq!(context.status, crate::process::ExecutionStatus::Exception);
-        assert_eq!(context.result, ErlTerm::atom(crate::atom_table::ATOM_SYSTEM_LIMIT).to_raw());
+        assert_eq!(
+            context.result,
+            ErlTerm::atom(crate::atom_table::ATOM_SYSTEM_LIMIT).to_raw()
+        );
         assert!(owner.process_table.is_empty());
         assert!(owner.injector.is_empty());
-        assert_eq!(owner.alive_count.load(std::sync::atomic::Ordering::Relaxed), 0);
-        assert_eq!(owner.runnable_count.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(
+            owner.alive_count.load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        assert_eq!(
+            owner
+                .runnable_count
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
 
         #[cfg(mio_supported)]
         {
@@ -712,7 +758,10 @@ mod scheduler_scope_tests {
                 if expected.is_some() {
                     assert_eq!(result, expected);
                 } else if result.is_some() {
-                    assert_eq!(result, crate::scheduler::global_scheduler().map(Arc::as_ptr));
+                    assert_eq!(
+                        result,
+                        crate::scheduler::global_scheduler().map(Arc::as_ptr)
+                    );
                 }
             }
         }

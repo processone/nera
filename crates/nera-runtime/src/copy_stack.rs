@@ -31,7 +31,10 @@ pub(crate) struct WorkStack<T: 'static> {
 impl<T: 'static> WorkStack<T> {
     /// An empty stack that will use the spare buffer `spare` when it is free.
     pub(crate) fn new(spare: &'static LocalKey<Cell<Vec<T>>>) -> Self {
-        WorkStack { items: Vec::new(), spare }
+        WorkStack {
+            items: Vec::new(),
+            spare,
+        }
     }
 
     #[inline]
@@ -85,7 +88,9 @@ pub(crate) struct SlotStack {
 
 impl Default for SlotStack {
     fn default() -> Self {
-        SlotStack { pending: WorkStack::new(&SPARE_SLOTS) }
+        SlotStack {
+            pending: WorkStack::new(&SPARE_SLOTS),
+        }
     }
 }
 
@@ -135,7 +140,11 @@ pub(crate) unsafe fn copy_graph<C: SlotCopier>(copier: &mut C, root: u64) -> u64
     // SAFETY: the caller keeps the source graph live and unchanged.
     let copied = unsafe { copier.copy_word(root) };
     while copier.slots().pending.len() > base {
-        let mut slots = copier.slots().pending.pop().expect("pending slots above base");
+        let mut slots = copier
+            .slots()
+            .pending
+            .pop()
+            .expect("pending slots above base");
         loop {
             let queued = copier.slots().pending.len();
             // SAFETY: `src` is a term word of a live source object, which no
@@ -143,7 +152,11 @@ pub(crate) unsafe fn copy_graph<C: SlotCopier>(copier: &mut C, root: u64) -> u64
             // written exactly once here.
             unsafe {
                 let word = *slots.src;
-                *slots.dst = if is_plain_immediate(word) { word } else { copier.copy_word(word) };
+                *slots.dst = if is_plain_immediate(word) {
+                    word
+                } else {
+                    copier.copy_word(word)
+                };
             }
             slots.len -= 1;
             if slots.len == 0 {

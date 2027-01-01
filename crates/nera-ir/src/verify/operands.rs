@@ -14,9 +14,11 @@ pub(super) fn instruction_operands(inst: &Instruction) -> (Vec<VarId>, Vec<VarId
         | GetExceptionStacktrace(dst)
         | CheckException(dst)
         | MakeRemoteFunRef(dst, _, _, _) => (vec![*dst], vec![]),
-        BinOp(dst, _, a, b) | BinOpAtLine(dst, _, a, b, _) | MakeCons(dst, a, b) | Send(dst, a, b) | MapGet(dst, a, b) => {
-            (vec![*dst], vec![*a, *b])
-        }
+        BinOp(dst, _, a, b)
+        | BinOpAtLine(dst, _, a, b, _)
+        | MakeCons(dst, a, b)
+        | Send(dst, a, b)
+        | MapGet(dst, a, b) => (vec![*dst], vec![*a, *b]),
         UnaryOp(dst, _, a)
         | TupleElement(dst, a, _)
         | ListHead(dst, a)

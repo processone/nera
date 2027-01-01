@@ -45,7 +45,13 @@ impl AtomicArray {
 unsafe impl crate::resource::ReferenceResource for AtomicArray {
     const KIND: crate::term::ReferenceKind = crate::term::ReferenceKind::Atomics;
     const FLAGS_MASK: u64 = Self::UNSIGNED_FLAG;
-    fn flags(&self) -> u64 { if self.signed { 0 } else { Self::UNSIGNED_FLAG } }
+    fn flags(&self) -> u64 {
+        if self.signed {
+            0
+        } else {
+            Self::UNSIGNED_FLAG
+        }
+    }
 }
 
 impl AtomicArray {
@@ -55,7 +61,9 @@ impl AtomicArray {
 
 impl crate::resource::ResourceRef<AtomicArray> {
     #[inline(always)]
-    pub(crate) fn signed(&self) -> bool { self.flags() & AtomicArray::UNSIGNED_FLAG == 0 }
+    pub(crate) fn signed(&self) -> bool {
+        self.flags() & AtomicArray::UNSIGNED_FLAG == 0
+    }
 }
 
 /// Global registry retaining the native allocations.
@@ -79,7 +87,11 @@ pub(crate) fn atomics_new(size: usize, signed: bool) -> crate::resource::Resourc
     }
     let array = Arc::new(AtomicArray { slots, signed });
     let resource = crate::resource::ResourceRef::from_immortal_arc(Arc::clone(&array));
-    registry().map.write().unwrap().insert(resource.address(), array);
+    registry()
+        .map
+        .write()
+        .unwrap()
+        .insert(resource.address(), array);
     resource
 }
 

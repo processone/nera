@@ -16,24 +16,31 @@ pub fn fold_constants(func: &mut IrFunction, true_atom_id: AtomId, false_atom_id
             match inst {
                 Instruction::Arithmetic(site) => {
                     let folded = match site.operation {
-                        ArithmeticOp::Add(a, b) | ArithmeticOp::Subtract(a, b)
-                        | ArithmeticOp::Multiply(a, b) | ArithmeticOp::Divide(a, b) => {
+                        ArithmeticOp::Add(a, b)
+                        | ArithmeticOp::Subtract(a, b)
+                        | ArithmeticOp::Multiply(a, b)
+                        | ArithmeticOp::Divide(a, b) => {
                             let op = match site.operation {
                                 ArithmeticOp::Add(..) => BinOp::Add,
                                 ArithmeticOp::Subtract(..) => BinOp::Sub,
                                 ArithmeticOp::Multiply(..) => BinOp::Mul,
                                 _ => BinOp::Div,
                             };
-                            known.get(&a).zip(known.get(&b))
-                                .and_then(|(a, b)| fold_binop(op, a, b, true_atom_id, false_atom_id))
+                            known.get(&a).zip(known.get(&b)).and_then(|(a, b)| {
+                                fold_binop(op, a, b, true_atom_id, false_atom_id)
+                            })
                         }
-                        ArithmeticOp::Negate(a) | ArithmeticOp::BitNot(a) | ArithmeticOp::Not(a) => {
+                        ArithmeticOp::Negate(a)
+                        | ArithmeticOp::BitNot(a)
+                        | ArithmeticOp::Not(a) => {
                             let op = match site.operation {
                                 ArithmeticOp::Negate(_) => UnaryOp::Neg,
                                 ArithmeticOp::BitNot(_) => UnaryOp::Bnot,
                                 _ => UnaryOp::Not,
                             };
-                            known.get(&a).and_then(|a| fold_unaryop(op, a, true_atom_id, false_atom_id))
+                            known
+                                .get(&a)
+                                .and_then(|a| fold_unaryop(op, a, true_atom_id, false_atom_id))
                         }
                     };
                     if let (Some(result), Some(folded)) = (site.result, folded) {
@@ -169,15 +176,19 @@ fn fold_binop(
         (Eq, Literal::Float(a), Literal::Float(b)) => {
             Some(bool_literal(a == b, true_atom_id, false_atom_id))
         }
-        (ExactEq, Literal::Float(a), Literal::Float(b)) => {
-            Some(bool_literal(a.to_bits() == b.to_bits(), true_atom_id, false_atom_id))
-        }
+        (ExactEq, Literal::Float(a), Literal::Float(b)) => Some(bool_literal(
+            a.to_bits() == b.to_bits(),
+            true_atom_id,
+            false_atom_id,
+        )),
         (NotEq, Literal::Float(a), Literal::Float(b)) => {
             Some(bool_literal(a != b, true_atom_id, false_atom_id))
         }
-        (ExactNotEq, Literal::Float(a), Literal::Float(b)) => {
-            Some(bool_literal(a.to_bits() != b.to_bits(), true_atom_id, false_atom_id))
-        }
+        (ExactNotEq, Literal::Float(a), Literal::Float(b)) => Some(bool_literal(
+            a.to_bits() != b.to_bits(),
+            true_atom_id,
+            false_atom_id,
+        )),
         (Lt, Literal::Float(a), Literal::Float(b)) => {
             Some(bool_literal(a < b, true_atom_id, false_atom_id))
         }
@@ -247,8 +258,11 @@ mod tests {
             (1, 64, None),
         ] {
             let folded = fold_binop(
-                BinOp::Bsl, &Literal::Integer(value), &Literal::Integer(shift),
-                AtomId(0), AtomId(1),
+                BinOp::Bsl,
+                &Literal::Integer(value),
+                &Literal::Integer(shift),
+                AtomId(0),
+                AtomId(1),
             );
             let actual = folded.map(|literal| match literal {
                 Literal::Integer(value) => value,

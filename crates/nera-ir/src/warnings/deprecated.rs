@@ -43,10 +43,7 @@ fn warn_deprecated(
     atom_names: &HashMap<AtomId, String>,
     warnings: &mut Vec<Diagnostic>,
 ) {
-    let func_name = atom_names
-        .get(&name)
-        .map(|s| s.as_str())
-        .unwrap_or("?");
+    let func_name = atom_names.get(&name).map(|s| s.as_str()).unwrap_or("?");
     warnings.push(
         Diagnostic::warning_at(
             format!("function '{}/{}' is deprecated", func_name, arity),
@@ -90,7 +87,10 @@ fn check_expr(
                 check_expr(e, deprecated, atom_names, warnings);
             }
         }
-        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Cons(h, t, _)
+        | ast::Expr::Remote(h, t, _)
+        | ast::Expr::Send(h, t, _)
+        | ast::Expr::BinOp(_, h, t, _) => {
             check_expr(h, deprecated, atom_names, warnings);
             check_expr(t, deprecated, atom_names, warnings);
         }
@@ -226,7 +226,9 @@ fn check_expr(
         ast::Expr::RecordAccess { base, .. } => {
             check_expr(base, deprecated, atom_names, warnings);
         }
-        ast::Expr::Maybe { body, else_clauses, .. } => {
+        ast::Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             for item in body {
                 match item {
                     ast::MaybeExpr::Expr(e) => check_expr(e, deprecated, atom_names, warnings),

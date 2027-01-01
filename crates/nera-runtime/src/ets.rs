@@ -14,17 +14,17 @@
 //! stored or borrowed entries release them. Zero-copy lookup results retain
 //! their mapping even after the originating table is cleared or deleted.
 
-use crate::process::{ProcessId, AtomicProcessId};
 use crate::binary::BinaryData;
+use crate::process::{AtomicProcessId, ProcessId};
 use std::cell::Cell;
 use std::collections::{btree_map::Entry, BTreeMap, HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use crate::atom_table::ATOM_UNDEFINED;
+use crate::copy_stack::{copy_graph, SlotCopier, SlotStack, WorkStack};
 use crate::ets_pool::{EtsAllocation, EtsRegionPool};
 use crate::ffi::compare::{compare_terms, compare_terms_mode};
-use crate::copy_stack::{copy_graph, SlotCopier, SlotStack, WorkStack};
 use crate::heap::{is_plain_immediate, ProcessHeap};
 use crate::term::{BoxedHeader, ErlTerm, BOXED_CLOSURE, BOXED_TUPLE};
 
@@ -67,9 +67,9 @@ enum EtsStorage {
 /// Inserts deep-copy outside these locks. Updates retain the storage write
 /// lock across read/copy/replace to preserve the old terms and atomicity.
 pub struct EtsTable {
-    pub name: u32,        // atom ID
+    pub name: u32, // atom ID
     pub table_type: TableType,
-    pub keypos: usize,    // 1-based key position in tuples
+    pub keypos: usize, // 1-based key position in tuples
     /// Created with `named_table`: only then does `name` reach the table.
     pub named: bool,
     /// Owning process PID.  Atomic for lock-free reads in `ets:info`.
@@ -85,7 +85,9 @@ pub struct EtsTable {
 impl EtsTable {
     /// Observe the owner without exposing the raw atomic's invariant.
     #[inline]
-    pub fn owner(&self) -> ProcessId { self.owner.load(Ordering::Relaxed) }
+    pub fn owner(&self) -> ProcessId {
+        self.owner.load(Ordering::Relaxed)
+    }
 }
 
 /// An heir and its optional notification data. The legacy `{heir, Pid}`
@@ -115,8 +117,15 @@ impl EtsHeir {
         Self { pid, gift }
     }
 
-    pub(crate) fn notification(&self, table: ErlTerm, from: ProcessId) -> Option<crate::message::MessageFragment> {
-        assert!(table.is_atom() || table.is_small_int(), "ETS transfer handle must be immediate");
+    pub(crate) fn notification(
+        &self,
+        table: ErlTerm,
+        from: ProcessId,
+    ) -> Option<crate::message::MessageFragment> {
+        assert!(
+            table.is_atom() || table.is_small_int(),
+            "ETS transfer handle must be immediate"
+        );
         let gift = self.gift.as_ref()?.lock().unwrap();
         let mut heap = crate::heap::FragmentHeap::new_with_capacity(64);
         // SAFETY: gift owns the immutable graph and stays locked until copied.
@@ -148,7 +157,12 @@ pub(crate) struct CompactHeap {
 impl CompactHeap {
     /// Consume an exclusive pool reservation, or create an empty heap.
     pub(crate) fn from_pool(allocation: Option<EtsAllocation>) -> Self {
-        CompactHeap { allocation, words_len: 0, refc_binaries: Vec::new(), resources: Vec::new() }
+        CompactHeap {
+            allocation,
+            words_len: 0,
+            refc_binaries: Vec::new(),
+            resources: Vec::new(),
+        }
     }
 
     /// Allocate `n` words from the pre-reserved buffer and return a pointer.
@@ -158,10 +172,12 @@ impl CompactHeap {
     #[inline]
     pub(crate) fn alloc_words(&mut self, n: usize) -> *mut u64 {
         let offset = self.words_len;
-        let (words_ptr, capacity) = self.allocation.as_mut().map_or(
-            (std::ptr::null_mut(), 0),
-            |allocation| (allocation.as_mut_ptr(), allocation.len_words()),
-        );
+        let (words_ptr, capacity) = self
+            .allocation
+            .as_mut()
+            .map_or((std::ptr::null_mut(), 0), |allocation| {
+                (allocation.as_mut_ptr(), allocation.len_words())
+            });
         // The cursor is private and always <= capacity. Subtraction avoids
         // overflowing offset + n when a caller requests an enormous allocation.
         assert!(n <= capacity - offset, "CompactHeap capacity exceeded");
@@ -301,7 +317,9 @@ impl TermKey {
                 if header.subtype() == crate::term::BOXED_REFERENCE {
                     out.push(b'R');
                     out.extend_from_slice(&header.0.to_le_bytes());
-                    out.extend_from_slice(&(*ptr.add(crate::term::REFERENCE_ID_WORD_INDEX)).to_le_bytes());
+                    out.extend_from_slice(
+                        &(*ptr.add(crate::term::REFERENCE_ID_WORD_INDEX)).to_le_bytes(),
+                    );
                     return;
                 }
                 if header.subtype() == BOXED_TUPLE {
@@ -350,7 +368,8 @@ impl TermKey {
                             ErlTerm(*ptr.add(1 + a * 2)),
                             ErlTerm(*ptr.add(1 + b * 2)),
                             true,
-                        ).cmp(&0)
+                        )
+                        .cmp(&0)
                     });
                     for i in order.into_iter().rev() {
                         pending.push(KeyPart::Term(ErlTerm(*ptr.add(2 + i * 2))));
@@ -475,9 +494,10 @@ fn is_unboxed(term: ErlTerm) -> bool {
 /// As for `count_heap_words`.
 unsafe fn object_heap_words(term: ErlTerm, pending: &mut WorkStack<ErlTerm>) -> usize {
     use crate::heap::REFC_BINARY_THRESHOLD;
-    use crate::term::{BOXED_MAP, BOXED_FLOAT, BOXED_BIGINT,
-                      BOXED_REFERENCE, BoxedHeader,
-                      REFC_BINARY_TOTAL_WORDS, REFERENCE_TOTAL_WORDS};
+    use crate::term::{
+        BoxedHeader, BOXED_BIGINT, BOXED_FLOAT, BOXED_MAP, BOXED_REFERENCE,
+        REFC_BINARY_TOTAL_WORDS, REFERENCE_TOTAL_WORDS,
+    };
 
     let mut queue = |term: ErlTerm| {
         if !is_unboxed(term) {
@@ -564,15 +584,19 @@ unsafe fn object_heap_words(term: ErlTerm, pending: &mut WorkStack<ErlTerm>) -> 
 /// for this call. Binary backing bytes must not be concurrently mutated.
 unsafe fn deep_copy_tuple_to_stored(elements: &[ErlTerm], compact: CompactHeap) -> StoredTuple {
     let mut compact = compact;
-    let copied_elems: Vec<ErlTerm> = elements.iter()
+    let copied_elems: Vec<ErlTerm> = elements
+        .iter()
         .map(|&elem| deep_copy_into_compact(elem, &mut compact))
         .collect();
-    let retained_bytes = compact.refc_binaries.iter()
-        .fold(compact.words_len * std::mem::size_of::<u64>(), |bytes, binary| {
-            bytes.saturating_add(binary.len())
-        });
+    let retained_bytes = compact.refc_binaries.iter().fold(
+        compact.words_len * std::mem::size_of::<u64>(),
+        |bytes, binary| bytes.saturating_add(binary.len()),
+    );
     StoredTuple {
-        inner: Arc::new(StoredTupleInner { heap: compact, retained_bytes }),
+        inner: Arc::new(StoredTupleInner {
+            heap: compact,
+            retained_bytes,
+        }),
         elements: copied_elems,
     }
 }
@@ -582,11 +606,16 @@ unsafe fn deep_copy_tuple_to_stored(elements: &[ErlTerm], compact: CompactHeap) 
 /// # Safety
 /// All input terms and reachable objects must remain live and unmoved by GC
 /// for this call. Binary backing bytes must not be concurrently mutated.
-unsafe fn alloc_compact_for_elements(pool: &Mutex<EtsRegionPool>, elements: &[ErlTerm]) -> CompactHeap {
+unsafe fn alloc_compact_for_elements(
+    pool: &Mutex<EtsRegionPool>,
+    elements: &[ErlTerm],
+) -> CompactHeap {
     let total_words: usize = elements.iter().map(|&e| count_heap_words(e)).sum();
     let allocation = if total_words > 0 {
         Some(pool.lock().unwrap().alloc(total_words))
-    } else { None };
+    } else {
+        None
+    };
     CompactHeap::from_pool(allocation)
 }
 
@@ -637,10 +666,11 @@ impl CopyTarget for CompactHeap {
 
     unsafe fn copy_leaf(&mut self, term: ErlTerm) -> ErlTerm {
         use crate::heap::REFC_BINARY_THRESHOLD;
-        use crate::term::{BOXED_FLOAT, BOXED_BIGINT, BOXED_REFERENCE,
-                          REFC_BINARY_TOTAL_WORDS, REFC_BINARY_PTR_WORD_INDEX,
-                          REFC_BINARY_OFFSET_WORD_INDEX, REFERENCE_TOTAL_WORDS,
-                          REFERENCE_ID_WORD_INDEX};
+        use crate::term::{
+            BOXED_BIGINT, BOXED_FLOAT, BOXED_REFERENCE, REFC_BINARY_OFFSET_WORD_INDEX,
+            REFC_BINARY_PTR_WORD_INDEX, REFC_BINARY_TOTAL_WORDS, REFERENCE_ID_WORD_INDEX,
+            REFERENCE_TOTAL_WORDS,
+        };
 
         if term.is_bitstring() {
             if let Some((ptr, len)) = unsafe { crate::ffi::binary_data_pub(term) } {
@@ -734,7 +764,9 @@ impl CopyTarget for ProcessHeap {
                 // Allocation rounds up to bytes; preserve the logical bit
                 // length rather than turning the trailing bits into a byte.
                 let header = copy.as_boxed_ptr().unwrap().cast_mut();
-                unsafe { *header = BoxedHeader(*header).with_arity(bit_len).0; }
+                unsafe {
+                    *header = BoxedHeader(*header).with_arity(bit_len).0;
+                }
                 return copy;
             }
             return term;
@@ -800,7 +832,10 @@ impl<'a, T: CopyTarget> EtsCopier<'a, T> {
     /// As for `deep_copy_into_compact`, and `target` never moves words it
     /// has allocated.
     unsafe fn copy(term: ErlTerm, target: &'a mut T) -> ErlTerm {
-        let mut copier = EtsCopier { target, slots: SlotStack::default() };
+        let mut copier = EtsCopier {
+            target,
+            slots: SlotStack::default(),
+        };
         // SAFETY: forwarded from the caller.
         ErlTerm(unsafe { copy_graph(&mut copier, term.0) })
     }
@@ -820,7 +855,11 @@ impl<'a, T: CopyTarget> EtsCopier<'a, T> {
                 let header = BoxedHeader(unsafe { *ptr });
                 let (subtype, raw, slots) = match header.subtype() {
                     BOXED_TUPLE => (crate::term::BoxedSubtype::Tuple, 0, header.arity() as usize),
-                    crate::term::BOXED_MAP => (crate::term::BoxedSubtype::Map, 0, 2 * header.arity() as usize),
+                    crate::term::BOXED_MAP => (
+                        crate::term::BoxedSubtype::Map,
+                        0,
+                        2 * header.arity() as usize,
+                    ),
                     // The captured values are copied too: a stored fun must
                     // not point into the heap of the process that stored it,
                     // and a fun read back must not point into the table.
@@ -999,14 +1038,18 @@ unsafe fn store_tuple(table: &EtsTable, tuple_term: ErlTerm) -> Result<bool, ()>
             let vec = map.entry(key).or_insert_with(Vec::new);
             // Pre-serialize the new tuple's elements once (immediates are
             // zero-alloc thanks to TermKey::Immediate).
-            let new_keys: Vec<TermKey> = stored.elements.iter()
+            let new_keys: Vec<TermKey> = stored
+                .elements
+                .iter()
                 .map(|e| TermKey::from_term(*e))
                 .collect();
             let is_dup = vec.iter().any(|existing| {
                 existing.elements.len() == new_keys.len()
-                    && existing.elements.iter().zip(new_keys.iter()).all(|(a, nk)| {
-                        terms_equal(*a, nk)
-                    })
+                    && existing
+                        .elements
+                        .iter()
+                        .zip(new_keys.iter())
+                        .all(|(a, nk)| terms_equal(*a, nk))
             });
             if !is_dup {
                 vec.push(stored);
@@ -1024,7 +1067,9 @@ unsafe fn store_tuple(table: &EtsTable, tuple_term: ErlTerm) -> Result<bool, ()>
 /// Build a zero-copy result tuple from a stored tuple.
 fn stored_to_zero_copy(stored: &StoredTuple, heap: &mut ProcessHeap) -> ErlTerm {
     let mut borrows_storage = false;
-    let elems: Vec<ErlTerm> = stored.elements.iter()
+    let elems: Vec<ErlTerm> = stored
+        .elements
+        .iter()
         .map(|&elem| {
             let term = elem.with_external_bit();
             borrows_storage |= term.is_external();
@@ -1033,9 +1078,17 @@ fn stored_to_zero_copy(stored: &StoredTuple, heap: &mut ProcessHeap) -> ErlTerm 
         .collect();
     if borrows_storage {
         let compact = &stored.inner.heap;
-        let start = compact.allocation.as_ref().expect("boxed ETS storage").as_ptr() as usize;
+        let start = compact
+            .allocation
+            .as_ref()
+            .expect("boxed ETS storage")
+            .as_ptr() as usize;
         let end = start + compact.words_len * std::mem::size_of::<u64>();
-        heap.retain_borrowed_heap(stored.inner.clone(), start..end, stored.inner.retained_bytes);
+        heap.retain_borrowed_heap(
+            stored.inner.clone(),
+            start..end,
+            stored.inner.retained_bytes,
+        );
     }
     heap.alloc_tuple(&elems)
 }
@@ -1045,7 +1098,11 @@ fn stored_to_zero_copy(stored: &StoredTuple, heap: &mut ProcessHeap) -> ErlTerm 
 /// # Safety
 /// All input terms and reachable objects must remain live and unmoved by GC
 /// for this call. Binary backing bytes must not be concurrently mutated.
-unsafe fn lookup_tuples(table: &EtsTable, key_term: ErlTerm, heap: &mut ProcessHeap) -> Vec<ErlTerm> {
+unsafe fn lookup_tuples(
+    table: &EtsTable,
+    key_term: ErlTerm,
+    heap: &mut ProcessHeap,
+) -> Vec<ErlTerm> {
     let key = TermKey::from_term(key_term);
     match &table.storage {
         EtsStorage::Set(map_lock) => {
@@ -1056,7 +1113,10 @@ unsafe fn lookup_tuples(table: &EtsTable, key_term: ErlTerm, heap: &mut ProcessH
             }
         }
         EtsStorage::OrderedSet(map_lock) => {
-            let ord_key = OrdTermKey { term: key_term, eq_key: key };
+            let ord_key = OrdTermKey {
+                term: key_term,
+                eq_key: key,
+            };
             let map = map_lock.read().unwrap();
             match map.get(&ord_key) {
                 Some(stored) => vec![stored_to_zero_copy(stored, heap)],
@@ -1066,7 +1126,10 @@ unsafe fn lookup_tuples(table: &EtsTable, key_term: ErlTerm, heap: &mut ProcessH
         EtsStorage::Bag(map_lock) | EtsStorage::DuplicateBag(map_lock) => {
             let map = map_lock.read().unwrap();
             match map.get(&key) {
-                Some(vec) => vec.iter().map(|stored| stored_to_zero_copy(stored, heap)).collect(),
+                Some(vec) => vec
+                    .iter()
+                    .map(|stored| stored_to_zero_copy(stored, heap))
+                    .collect(),
                 None => Vec::new(),
             }
         }
@@ -1101,8 +1164,18 @@ impl EtsRegistry {
     ///
     /// Registry mutations hold `tables` before `name_to_id` or `pid_to_tables`.
     /// No registry lock may be held while acquiring a process lock.
-    fn create_table(&self, name: u32, named: bool, table_type: TableType, keypos: usize, owner_pid: ProcessId, heir: Option<EtsHeir>) -> Option<TableId> {
-        let id = self.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    fn create_table(
+        &self,
+        name: u32,
+        named: bool,
+        table_type: TableType,
+        keypos: usize,
+        owner_pid: ProcessId,
+        heir: Option<EtsHeir>,
+    ) -> Option<TableId> {
+        let id = self
+            .next_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let storage = match table_type {
             TableType::Set => EtsStorage::Set(RwLock::new(HashMap::new())),
             TableType::OrderedSet => EtsStorage::OrderedSet(RwLock::new(BTreeMap::new())),
@@ -1130,7 +1203,9 @@ impl EtsRegistry {
             name_map.insert(name, id);
         }
         tables.insert(id, table);
-        self.pid_to_tables.write().unwrap()
+        self.pid_to_tables
+            .write()
+            .unwrap()
             .entry(owner_pid)
             .or_default()
             .insert(id);
@@ -1157,7 +1232,10 @@ impl EtsRegistry {
     fn delete_table_if_owned(&self, table_id: TableId, expected_owner: Option<ProcessId>) -> bool {
         let mut tables = self.tables.write().unwrap();
         if let Some(owner) = expected_owner {
-            if tables.get(&table_id).is_none_or(|table| table.owner() != owner) {
+            if tables
+                .get(&table_id)
+                .is_none_or(|table| table.owner() != owner)
+            {
                 return false;
             }
         }
@@ -1187,11 +1265,18 @@ impl EtsRegistry {
     }
 
     /// Snapshot without retaining registry locks across a live-heir check.
-    fn cleanup_tables_owned_by(&self, pid: ProcessId, mut transfer: impl FnMut(TableId, &EtsTable, &EtsHeir) -> bool) {
+    fn cleanup_tables_owned_by(
+        &self,
+        pid: ProcessId,
+        mut transfer: impl FnMut(TableId, &EtsTable, &EtsHeir) -> bool,
+    ) {
         let owned: Vec<_> = {
             let tables = self.tables.read().unwrap();
             let owners = self.pid_to_tables.read().unwrap();
-            owners.get(&pid).into_iter().flatten()
+            owners
+                .get(&pid)
+                .into_iter()
+                .flatten()
                 .filter_map(|id| tables.get(id).map(|table| (*id, Arc::clone(table))))
                 .collect()
         };
@@ -1208,7 +1293,12 @@ impl EtsRegistry {
     }
 
     /// Transfer ownership of a table to a new process.
-    fn give_away(&self, id_or_name: ErlTerm, current_owner: ProcessId, new_owner: ProcessId) -> bool {
+    fn give_away(
+        &self,
+        id_or_name: ErlTerm,
+        current_owner: ProcessId,
+        new_owner: ProcessId,
+    ) -> bool {
         let Some(table_id) = self.resolve_id(id_or_name) else {
             return false;
         };
@@ -1265,16 +1355,34 @@ pub fn ets_new(name: u32, opts: &[(String, ErlTerm)], owner_pid: ProcessId) -> O
 /// Create a new ETS table and return what `ets:new/2` returns in Erlang:
 /// the name for a `named_table`, as BEAM does, otherwise the table ID.
 /// `None` if a named table with the same name already exists.
-pub fn ets_new_handle(name: u32, opts: &[(String, ErlTerm)], owner_pid: ProcessId) -> Option<ErlTerm> {
+pub fn ets_new_handle(
+    name: u32,
+    opts: &[(String, ErlTerm)],
+    owner_pid: ProcessId,
+) -> Option<ErlTerm> {
     ets_new_handle_with_heir(name, opts, owner_pid, None)
 }
 
-pub(crate) fn ets_new_handle_with_heir(name: u32, opts: &[(String, ErlTerm)], owner_pid: ProcessId, heir: Option<EtsHeir>) -> Option<ErlTerm> {
+pub(crate) fn ets_new_handle_with_heir(
+    name: u32,
+    opts: &[(String, ErlTerm)],
+    owner_pid: ProcessId,
+    heir: Option<EtsHeir>,
+) -> Option<ErlTerm> {
     let (id, named) = new_table(name, opts, owner_pid, heir)?;
-    Some(if named { ErlTerm::atom(name) } else { ErlTerm::small_int(id as i64) })
+    Some(if named {
+        ErlTerm::atom(name)
+    } else {
+        ErlTerm::small_int(id as i64)
+    })
 }
 
-fn new_table(name: u32, opts: &[(String, ErlTerm)], owner_pid: ProcessId, heir: Option<EtsHeir>) -> Option<(TableId, bool)> {
+fn new_table(
+    name: u32,
+    opts: &[(String, ErlTerm)],
+    owner_pid: ProcessId,
+    heir: Option<EtsHeir>,
+) -> Option<(TableId, bool)> {
     let mut keypos: usize = 1;
     let mut table_type = TableType::Set;
     let mut is_named = false;
@@ -1302,13 +1410,21 @@ fn new_table(name: u32, opts: &[(String, ErlTerm)], owner_pid: ProcessId, heir: 
 
 /// The handles `ets:all/0` lists: the name of a `named_table`, otherwise the table ID.
 pub fn ets_all_handles() -> Vec<ErlTerm> {
-    let mut tables: Vec<(TableId, Option<u32>)> = registry().tables.read().unwrap().iter()
-        .map(|(id, table)| (*id, table.named.then_some(table.name))).collect();
+    let mut tables: Vec<(TableId, Option<u32>)> = registry()
+        .tables
+        .read()
+        .unwrap()
+        .iter()
+        .map(|(id, table)| (*id, table.named.then_some(table.name)))
+        .collect();
     tables.sort_unstable_by_key(|(id, _)| *id);
-    tables.into_iter().map(|(id, name)| match name {
-        Some(name) => ErlTerm::atom(name),
-        None => ErlTerm::small_int(id as i64),
-    }).collect()
+    tables
+        .into_iter()
+        .map(|(id, name)| match name {
+            Some(name) => ErlTerm::atom(name),
+            None => ErlTerm::small_int(id as i64),
+        })
+        .collect()
 }
 
 /// Unconditionally delete an owner's tables, for explicit test cleanup.
@@ -1320,7 +1436,10 @@ pub fn delete_tables_owned_by(pid: ProcessId) {
 /// Release an exiting owner's tables, transferring to live heirs when possible.
 /// The callback acquires the heir's process lock before changing ownership;
 /// it must enqueue any notification before releasing that lock.
-pub(crate) fn cleanup_tables_owned_by(pid: ProcessId, transfer: impl FnMut(TableId, &EtsTable, &EtsHeir) -> bool) {
+pub(crate) fn cleanup_tables_owned_by(
+    pid: ProcessId,
+    transfer: impl FnMut(TableId, &EtsTable, &EtsHeir) -> bool,
+) {
     registry().cleanup_tables_owned_by(pid, transfer);
 }
 
@@ -1335,7 +1454,9 @@ pub fn ets_give_away(table_ref: ErlTerm, current_owner: ProcessId, new_owner: Pr
 pub struct InsertError;
 
 impl From<()> for InsertError {
-    fn from(_: ()) -> Self { Self }
+    fn from(_: ()) -> Self {
+        Self
+    }
 }
 
 /// Insert a tuple (or list of tuples) into a table.
@@ -1416,7 +1537,10 @@ pub unsafe fn ets_delete(table_ref: ErlTerm, key: ErlTerm) -> bool {
     let removed = match &table.storage {
         EtsStorage::Set(map_lock) => map_lock.write().unwrap().remove(&term_key).is_some(),
         EtsStorage::OrderedSet(map_lock) => {
-            let ord_key = OrdTermKey { term: key, eq_key: term_key };
+            let ord_key = OrdTermKey {
+                term: key,
+                eq_key: term_key,
+            };
             map_lock.write().unwrap().remove(&ord_key).is_some()
         }
         EtsStorage::Bag(map_lock) | EtsStorage::DuplicateBag(map_lock) => {
@@ -1436,8 +1560,12 @@ pub fn ets_delete_all_objects(table_ref: ErlTerm) -> bool {
         None => return false,
     };
     match &table.storage {
-        EtsStorage::Set(map_lock) => { *map_lock.write().unwrap() = HashMap::new(); }
-        EtsStorage::OrderedSet(map_lock) => { *map_lock.write().unwrap() = BTreeMap::new(); }
+        EtsStorage::Set(map_lock) => {
+            *map_lock.write().unwrap() = HashMap::new();
+        }
+        EtsStorage::OrderedSet(map_lock) => {
+            *map_lock.write().unwrap() = BTreeMap::new();
+        }
         EtsStorage::Bag(map_lock) | EtsStorage::DuplicateBag(map_lock) => {
             *map_lock.write().unwrap() = HashMap::new();
         }
@@ -1540,7 +1668,10 @@ unsafe fn update_stored_elements(
 
 /// Helper for ets_update_element: apply updates to a stored tuple's elements.
 /// Returns None if nothing changed, Some(new_elems) otherwise.
-fn apply_element_updates(stored: &StoredTuple, updates: &[(usize, ErlTerm)]) -> Option<Vec<ErlTerm>> {
+fn apply_element_updates(
+    stored: &StoredTuple,
+    updates: &[(usize, ErlTerm)],
+) -> Option<Vec<ErlTerm>> {
     let mut elems = stored.elements.clone();
     let mut any_changed = false;
     for &(pos, val) in updates {
@@ -1549,7 +1680,11 @@ fn apply_element_updates(stored: &StoredTuple, updates: &[(usize, ErlTerm)]) -> 
             any_changed = true;
         }
     }
-    if any_changed { Some(elems) } else { None }
+    if any_changed {
+        Some(elems)
+    } else {
+        None
+    }
 }
 
 /// Select and delete matching records.
@@ -1567,7 +1702,9 @@ pub unsafe fn ets_select_delete(table_ref: ErlTerm, match_spec: ErlTerm) -> Resu
     };
 
     let guard = parse_simple_match_spec(match_spec)?;
-    if matches!(guard, DeleteSpec::None) { return Ok(0); }
+    if matches!(guard, DeleteSpec::None) {
+        return Ok(0);
+    }
 
     let should_delete = |stored: &StoredTuple| guard.matches(stored);
 
@@ -1634,7 +1771,10 @@ pub unsafe fn ets_member(table_ref: ErlTerm, key: ErlTerm) -> bool {
     match &table.storage {
         EtsStorage::Set(map_lock) => map_lock.read().unwrap().contains_key(&term_key),
         EtsStorage::OrderedSet(map_lock) => {
-            let ord_key = OrdTermKey { term: key, eq_key: term_key };
+            let ord_key = OrdTermKey {
+                term: key,
+                eq_key: term_key,
+            };
             map_lock.read().unwrap().contains_key(&ord_key)
         }
         EtsStorage::Bag(map_lock) | EtsStorage::DuplicateBag(map_lock) => {
@@ -1670,8 +1810,10 @@ pub unsafe fn ets_update_counter(
     let small = parse_counter_ops(update_op, table.keypos, |t| t.as_small_int());
     let big = if small.is_none() {
         Some(
-            parse_counter_ops(update_op, table.keypos, |term| crate::bigint::term_to_bigint(term))
-                .ok_or(EtsError::InvalidCounter)?,
+            parse_counter_ops(update_op, table.keypos, |term| {
+                crate::bigint::term_to_bigint(term)
+            })
+            .ok_or(EtsError::InvalidCounter)?,
         )
     } else {
         None
@@ -1909,7 +2051,10 @@ pub unsafe fn ets_insert_new(table_ref: ErlTerm, object: ErlTerm) -> bool {
         match &table.storage {
             EtsStorage::Set(map_lock) => map_lock.read().unwrap().contains_key(term_key),
             EtsStorage::OrderedSet(map_lock) => {
-                let ord_key = OrdTermKey { term: key_term, eq_key: term_key.clone() };
+                let ord_key = OrdTermKey {
+                    term: key_term,
+                    eq_key: term_key.clone(),
+                };
                 map_lock.read().unwrap().contains_key(&ord_key)
             }
             EtsStorage::Bag(map_lock) | EtsStorage::DuplicateBag(map_lock) => {
@@ -1995,7 +2140,9 @@ unsafe fn extract_key(table: &EtsTable, tuple_term: ErlTerm) -> Option<TermKey> 
 
 /// Copy a StoredTuple into a process heap tuple.
 fn stored_to_heap_tuple(stored: &StoredTuple, heap: &mut ProcessHeap) -> ErlTerm {
-    let elems: Vec<ErlTerm> = stored.elements.iter()
+    let elems: Vec<ErlTerm> = stored
+        .elements
+        .iter()
         // SAFETY: the stored value keeps its compact backing heap alive during this read.
         .map(|&elem| unsafe { copy_to_process_heap(elem, heap) })
         .collect();
@@ -2011,11 +2158,15 @@ pub fn ets_tab2list(table_ref: ErlTerm, heap: &mut ProcessHeap) -> ErlTerm {
     let tuples: Vec<ErlTerm> = match &table.storage {
         EtsStorage::Set(map_lock) => {
             let map = map_lock.read().unwrap();
-            map.values().map(|stored| stored_to_heap_tuple(stored, heap)).collect()
+            map.values()
+                .map(|stored| stored_to_heap_tuple(stored, heap))
+                .collect()
         }
         EtsStorage::OrderedSet(map_lock) => {
             let map = map_lock.read().unwrap();
-            map.values().map(|stored| stored_to_heap_tuple(stored, heap)).collect()
+            map.values()
+                .map(|stored| stored_to_heap_tuple(stored, heap))
+                .collect()
         }
         EtsStorage::Bag(map_lock) | EtsStorage::DuplicateBag(map_lock) => {
             let map = map_lock.read().unwrap();
@@ -2103,7 +2254,10 @@ pub unsafe fn ets_next(table_ref: ErlTerm, prev_key: ErlTerm, heap: &mut Process
             end_of_table_atom()
         }
         EtsStorage::OrderedSet(map_lock) => {
-            let ord_key = OrdTermKey { term: prev_key, eq_key: search_key };
+            let ord_key = OrdTermKey {
+                term: prev_key,
+                eq_key: search_key,
+            };
             let map = map_lock.read().unwrap();
             // Use range to find the next key after ord_key
             use std::ops::Bound;
@@ -2164,7 +2318,10 @@ pub unsafe fn ets_prev(table_ref: ErlTerm, next_key: ErlTerm, heap: &mut Process
     match &table.storage {
         EtsStorage::OrderedSet(map_lock) => {
             let search_key = TermKey::from_term(next_key);
-            let ord_key = OrdTermKey { term: next_key, eq_key: search_key };
+            let ord_key = OrdTermKey {
+                term: next_key,
+                eq_key: search_key,
+            };
             let map = map_lock.read().unwrap();
             use std::ops::Bound;
             let mut range = map.range((Bound::Unbounded, Bound::Excluded(&ord_key)));
@@ -2211,25 +2368,17 @@ pub fn ets_info(table_ref: ErlTerm, item: Option<&str>, heap: &mut ProcessHeap) 
     };
 
     match item {
-        Some("size") => {
-            ErlTerm::small_int(storage_len() as i64)
-        }
-        Some("name") => {
-            ErlTerm::atom(table.name)
-        }
+        Some("size") => ErlTerm::small_int(storage_len() as i64),
+        Some("name") => ErlTerm::atom(table.name),
         Some("type") => {
             let atom_table = crate::atom_table::global_atom_table();
             ErlTerm::atom(atom_table.intern(type_atom_name))
         }
-        Some("keypos") => {
-            ErlTerm::small_int(table.keypos as i64)
-        }
-        Some("heir") => {
-            table.heir.as_ref().map_or_else(
-                || ErlTerm::atom(crate::atom_table::global_atom_table().intern("none")),
-                |heir| ErlTerm::pid(heir.pid),
-            )
-        }
+        Some("keypos") => ErlTerm::small_int(table.keypos as i64),
+        Some("heir") => table.heir.as_ref().map_or_else(
+            || ErlTerm::atom(crate::atom_table::global_atom_table().intern("none")),
+            |heir| ErlTerm::pid(heir.pid),
+        ),
         Some("owner") => {
             let pid = table.owner.load(Ordering::Relaxed);
             ErlTerm::pid(pid)
@@ -2247,11 +2396,22 @@ pub fn ets_info(table_ref: ErlTerm, item: Option<&str>, heap: &mut ProcessHeap) 
             let pairs = [
                 (atom_table.intern("size"), ErlTerm::small_int(size as i64)),
                 (atom_table.intern("name"), ErlTerm::atom(table.name)),
-                (atom_table.intern("type"), ErlTerm::atom(atom_table.intern(type_atom_name))),
-                (atom_table.intern("keypos"), ErlTerm::small_int(table.keypos as i64)),
+                (
+                    atom_table.intern("type"),
+                    ErlTerm::atom(atom_table.intern(type_atom_name)),
+                ),
+                (
+                    atom_table.intern("keypos"),
+                    ErlTerm::small_int(table.keypos as i64),
+                ),
                 (atom_table.intern("owner"), ErlTerm::pid(owner_pid)),
-                (atom_table.intern("heir"), table.heir.as_ref().map_or_else(
-                    || ErlTerm::atom(atom_table.intern("none")), |heir| ErlTerm::pid(heir.pid))),
+                (
+                    atom_table.intern("heir"),
+                    table.heir.as_ref().map_or_else(
+                        || ErlTerm::atom(atom_table.intern("none")),
+                        |heir| ErlTerm::pid(heir.pid),
+                    ),
+                ),
             ];
 
             let mut tuples = Vec::with_capacity(pairs.len());
@@ -2276,11 +2436,15 @@ pub fn ets_tab2list_raw(table_ref: ErlTerm, heap: &mut ProcessHeap) -> Vec<ErlTe
     match &table.storage {
         EtsStorage::Set(map_lock) => {
             let map = map_lock.read().unwrap();
-            map.values().map(|stored| stored_to_heap_tuple(stored, heap)).collect()
+            map.values()
+                .map(|stored| stored_to_heap_tuple(stored, heap))
+                .collect()
         }
         EtsStorage::OrderedSet(map_lock) => {
             let map = map_lock.read().unwrap();
-            map.values().map(|stored| stored_to_heap_tuple(stored, heap)).collect()
+            map.values()
+                .map(|stored| stored_to_heap_tuple(stored, heap))
+                .collect()
         }
         EtsStorage::Bag(map_lock) | EtsStorage::DuplicateBag(map_lock) => {
             let map = map_lock.read().unwrap();
@@ -2426,7 +2590,8 @@ unsafe fn parse_simple_match_spec(spec: ErlTerm) -> Result<DeleteSpec, EtsError>
     let guard = if let Some(guard) = single_list(fields[1])? {
         let parts = triple_fields(guard)?;
         let var = parse_dollar_var(parts[1]).ok_or(EtsError::InvalidMatchSpec)?;
-        let binding = bindings.binary_search_by_key(&var, |&(var, _)| var)
+        let binding = bindings
+            .binary_search_by_key(&var, |&(var, _)| var)
             .map_err(|_| EtsError::InvalidMatchSpec)?;
         let position = bindings[binding].1;
         let threshold = parts[2]
@@ -2492,8 +2657,14 @@ mod tests {
         let b = heap.alloc_float(1.0);
         // SAFETY: the keys borrow this live heap throughout their comparisons.
         unsafe {
-            let a = OrdTermKey { term: a, eq_key: TermKey::from_term(a) };
-            let b = OrdTermKey { term: b, eq_key: TermKey::from_term(b) };
+            let a = OrdTermKey {
+                term: a,
+                eq_key: TermKey::from_term(a),
+            };
+            let b = OrdTermKey {
+                term: b,
+                eq_key: TermKey::from_term(b),
+            };
             assert_eq!(a.cmp(&b), std::cmp::Ordering::Equal);
             assert!(a == b, "ordered key equality must agree with cmp");
         }
@@ -2510,12 +2681,15 @@ mod tests {
         let name = global_atom_table().intern("unit_heir_table");
         let heir = {
             let mut heap = ProcessHeap::new();
-            let list = heap.alloc_list_from_slice(&[ErlTerm::small_int(41), ErlTerm::small_int(42)]);
+            let list =
+                heap.alloc_list_from_slice(&[ErlTerm::small_int(41), ErlTerm::small_int(42)]);
             let gift = heap.alloc_tuple(&[list]);
             // SAFETY: heap keeps every child of gift live throughout this copy.
             unsafe { EtsHeir::new(heir_pid, Some(gift)) }
         };
-        let id = registry.create_table(name, true, TableType::Set, 1, owner, Some(heir)).unwrap();
+        let id = registry
+            .create_table(name, true, TableType::Set, 1, owner, Some(heir))
+            .unwrap();
         let mut notifications = Vec::new();
         registry.cleanup_tables_owned_by(owner, |id, table, heir| {
             assert_eq!(table.owner(), owner);
@@ -2534,11 +2708,14 @@ mod tests {
         drop(table);
         let mut target = ProcessHeap::new();
         let actual = notifications.pop().unwrap().copy_to_heap(&mut target);
-        let expected_list = target.alloc_list_from_slice(&[ErlTerm::small_int(41), ErlTerm::small_int(42)]);
+        let expected_list =
+            target.alloc_list_from_slice(&[ErlTerm::small_int(41), ErlTerm::small_int(42)]);
         let expected_gift = target.alloc_tuple(&[expected_list]);
         let expected = target.alloc_tuple(&[
             ErlTerm::atom(global_atom_table().intern("ETS-TRANSFER")),
-            ErlTerm::atom(name), ErlTerm::pid(owner), expected_gift,
+            ErlTerm::atom(name),
+            ErlTerm::pid(owner),
+            expected_gift,
         ]);
         // SAFETY: both complete graphs are owned by target for this comparison.
         assert_eq!(unsafe { compare_terms(actual, expected) }, 0);
@@ -2551,20 +2728,28 @@ mod tests {
         let owner = ProcessId::new(301);
         let heirs = [ProcessId::new(302), ProcessId::new(303)];
         for _ in 0..100 {
-            let id = registry.create_table(name, true, TableType::Set, 1, owner, None).unwrap();
+            let id = registry
+                .create_table(name, true, TableType::Set, 1, owner, None)
+                .unwrap();
             let handle = ErlTerm::small_int(id as i64);
             let barrier = std::sync::Barrier::new(3);
             let results = std::thread::scope(|scope| {
-                let transfers: Vec<_> = heirs.iter().map(|&heir| {
-                    let registry = &registry;
-                    let barrier = &barrier;
-                    scope.spawn(move || {
-                        barrier.wait();
-                        registry.give_away(handle, owner, heir)
+                let transfers: Vec<_> = heirs
+                    .iter()
+                    .map(|&heir| {
+                        let registry = &registry;
+                        let barrier = &barrier;
+                        scope.spawn(move || {
+                            barrier.wait();
+                            registry.give_away(handle, owner, heir)
+                        })
                     })
-                }).collect();
+                    .collect();
                 barrier.wait();
-                transfers.into_iter().map(|thread| thread.join().unwrap()).collect::<Vec<_>>()
+                transfers
+                    .into_iter()
+                    .map(|thread| thread.join().unwrap())
+                    .collect::<Vec<_>>()
             });
             assert_eq!(results.iter().filter(|&&won| won).count(), 1);
             let winner = heirs[usize::from(results[1])];
@@ -2585,7 +2770,9 @@ mod tests {
         let name = global_atom_table().intern("unit_changed_heir_owner");
         // SAFETY: there is no heap graph in this legacy configuration.
         let heir = unsafe { EtsHeir::new(heir_pid, None) };
-        let id = registry.create_table(name, true, TableType::Set, 1, owner, Some(heir)).unwrap();
+        let id = registry
+            .create_table(name, true, TableType::Set, 1, owner, Some(heir))
+            .unwrap();
         let handle = ErlTerm::small_int(id as i64);
         registry.cleanup_tables_owned_by(owner, |_, _, heir| {
             assert!(heir.notification(handle, owner).is_none());
@@ -2605,7 +2792,8 @@ mod tests {
     fn make_test_table(name_str: &str) -> (TableId, u32) {
         let atom_table = global_atom_table();
         let name_atom = atom_table.intern(name_str);
-        let id = ets_new(name_atom, &[], crate::process::ProcessId::new(0)).expect("ets_new should succeed");
+        let id = ets_new(name_atom, &[], crate::process::ProcessId::new(0))
+            .expect("ets_new should succeed");
         (id, name_atom)
     }
 
@@ -2615,7 +2803,8 @@ mod tests {
         let v = ErlTerm::small_int(val);
         let tup = heap.alloc_tuple(&[k, v]);
         // SAFETY: the test owns the live backing storage and uses current GC roots.
-        unsafe { ets_insert(ErlTerm::small_int(table_id as i64), tup) }.expect("ets_insert should succeed");
+        unsafe { ets_insert(ErlTerm::small_int(table_id as i64), tup) }
+            .expect("ets_insert should succeed");
     }
 
     // ---------------------------------------------------------------
@@ -2633,8 +2822,14 @@ mod tests {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 heap.alloc_words(requested);
             }));
-            assert!(result.is_err(), "oversized allocation must panic in release too");
-            assert_eq!(heap.words_len, 1, "failed allocation must not change the cursor");
+            assert!(
+                result.is_err(),
+                "oversized allocation must panic in release too"
+            );
+            assert_eq!(
+                heap.words_len, 1,
+                "failed allocation must not change the cursor"
+            );
         }
         assert_eq!(heap.alloc_words(1), unsafe { ptr.add(1) });
         assert_eq!(heap.alloc_words(0), unsafe { ptr.add(2) });
@@ -2658,7 +2853,12 @@ mod tests {
         for kind in ["set", "ordered_set"] {
             for invalid in [0, 3, 4] {
                 let name = global_atom_table().intern("counter_batch_failure");
-                let id = ets_new(name, &[(kind.into(), ErlTerm::nil())], crate::process::ProcessId::new(0)).unwrap();
+                let id = ets_new(
+                    name,
+                    &[(kind.into(), ErlTerm::nil())],
+                    crate::process::ProcessId::new(0),
+                )
+                .unwrap();
                 let table = ErlTerm::small_int(id as i64);
                 let mut heap = ProcessHeap::new();
                 let key = ErlTerm::small_int(7);
@@ -2672,7 +2872,10 @@ mod tests {
                     ets_insert(table, tuple).unwrap();
                     assert!(ets_update_counter(table, key, ops).is_err());
                     let result = ets_lookup(table, key, &mut heap);
-                    let tuple = (*result.as_cons_ptr().unwrap()).head.as_boxed_ptr().unwrap();
+                    let tuple = (*result.as_cons_ptr().unwrap())
+                        .head
+                        .as_boxed_ptr()
+                        .unwrap();
                     assert_eq!(ErlTerm(*tuple.add(2)).as_small_int(), Some(10));
                 }
                 assert!(ets_delete_table(table));
@@ -2714,7 +2917,12 @@ mod tests {
         use crate::term::SMALL_INT_MAX;
         for kind in ["set", "ordered_set"] {
             let name = global_atom_table().intern("counter_promotion_regression");
-            let id = ets_new(name, &[(kind.into(), ErlTerm::nil())], crate::process::ProcessId::new(0)).unwrap();
+            let id = ets_new(
+                name,
+                &[(kind.into(), ErlTerm::nil())],
+                crate::process::ProcessId::new(0),
+            )
+            .unwrap();
             let table = ErlTerm::small_int(id as i64);
             let mut heap = ProcessHeap::new();
             let key = heap.alloc_tuple(&[ErlTerm::small_int(7)]);
@@ -2757,7 +2965,12 @@ mod tests {
     #[test]
     fn ordered_replacement_keeps_comparison_key_alive() {
         let name = global_atom_table().intern("ordered_key_owner_regression");
-        let id = ets_new(name, &[("ordered_set".into(), ErlTerm::nil())], crate::process::ProcessId::new(0)).unwrap();
+        let id = ets_new(
+            name,
+            &[("ordered_set".into(), ErlTerm::nil())],
+            crate::process::ProcessId::new(0),
+        )
+        .unwrap();
         let table_ref = ErlTerm::small_int(id as i64);
         let table = registry().get_table(table_ref).unwrap();
         let mut heap = ProcessHeap::new();
@@ -2793,7 +3006,12 @@ mod tests {
     fn concurrent_element_updates_preserve_other_fields() {
         for kind in ["set", "ordered_set"] {
             let name = global_atom_table().intern(&format!("atomic_fields_{kind}"));
-            let id = ets_new(name, &[(kind.into(), ErlTerm::nil())], crate::process::ProcessId::new(0)).unwrap();
+            let id = ets_new(
+                name,
+                &[(kind.into(), ErlTerm::nil())],
+                crate::process::ProcessId::new(0),
+            )
+            .unwrap();
             let table = ErlTerm::small_int(id as i64);
             let mut heap = ProcessHeap::new();
             let object = heap.alloc_tuple(&[
@@ -2857,7 +3075,12 @@ mod tests {
     fn element_update_cannot_resurrect_deleted_entry() {
         for kind in ["set", "ordered_set"] {
             let name = global_atom_table().intern(&format!("atomic_delete_{kind}"));
-            let id = ets_new(name, &[(kind.into(), ErlTerm::nil())], crate::process::ProcessId::new(0)).unwrap();
+            let id = ets_new(
+                name,
+                &[(kind.into(), ErlTerm::nil())],
+                crate::process::ProcessId::new(0),
+            )
+            .unwrap();
             let table = ErlTerm::small_int(id as i64);
             let key = ErlTerm::small_int(1);
             let mut source = ProcessHeap::new();
@@ -2905,7 +3128,12 @@ mod tests {
     fn boxed_update_preserves_lookup_snapshots_after_clear_and_gc() {
         for kind in ["set", "ordered_set"] {
             let name = global_atom_table().intern(&format!("boxed_update_snapshot_{kind}"));
-            let id = ets_new(name, &[(kind.into(), ErlTerm::nil())], crate::process::ProcessId::new(0)).unwrap();
+            let id = ets_new(
+                name,
+                &[(kind.into(), ErlTerm::nil())],
+                crate::process::ProcessId::new(0),
+            )
+            .unwrap();
             let table = ErlTerm::small_int(id as i64);
             let mut source = ProcessHeap::new();
             let key = source.alloc_tuple(&[ErlTerm::small_int(7)]);
@@ -2972,13 +3200,18 @@ mod tests {
             unsafe { receiver.collect_full(&mut roots) };
             // SAFETY: receiver owns the relocated root and retains its backing data.
             unsafe {
-                let tuple = (*roots[0].as_cons_ptr().unwrap()).head.as_boxed_ptr().unwrap();
+                let tuple = (*roots[0].as_cons_ptr().unwrap())
+                    .head
+                    .as_boxed_ptr()
+                    .unwrap();
                 assert_eq!(ErlTerm(*tuple.add(1)).as_small_int(), Some(7));
                 let nested = ErlTerm(*tuple.add(2)).as_boxed_ptr().unwrap();
                 assert_eq!(ErlTerm(*nested.add(1)).as_small_int(), Some(42));
                 assert_eq!(ErlTerm(*nested.add(2)).as_small_int(), Some(99));
             }
-        }).join().unwrap();
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
@@ -2992,7 +3225,11 @@ mod tests {
     }
 
     fn check_projected_binary_owner_after_full_gc(already_owned: bool, expected_threshold: usize) {
-        let name = if already_owned { "owned_projection_full_gc" } else { "new_projection_full_gc" };
+        let name = if already_owned {
+            "owned_projection_full_gc"
+        } else {
+            "new_projection_full_gc"
+        };
         let (id, _) = make_test_table(name);
         let table = ErlTerm::small_int(id as i64);
         let key = ErlTerm::small_int(7);
@@ -3007,13 +3244,19 @@ mod tests {
         // SAFETY: the live table owns the row and lookup registers its snapshot with receiver.
         let lookup = unsafe { ets_lookup(table, key, &mut receiver) };
         let (projected, owner) = unsafe {
-            let found = (*lookup.as_cons_ptr().unwrap()).head.as_boxed_ptr().unwrap();
+            let found = (*lookup.as_cons_ptr().unwrap())
+                .head
+                .as_boxed_ptr()
+                .unwrap();
             let wrapper = ErlTerm(*found.add(2));
             assert!(wrapper.is_external());
             let term = ErlTerm(*wrapper.as_boxed_ptr().unwrap().add(1));
             assert!(term.is_refc_binary());
             assert!(!term.is_external());
-            let ptr = *term.as_boxed_ptr().unwrap().add(crate::term::REFC_BINARY_PTR_WORD_INDEX);
+            let ptr = *term
+                .as_boxed_ptr()
+                .unwrap()
+                .add(crate::term::REFC_BINARY_PTR_WORD_INDEX);
             (term, crate::heap::clone_arc_from_raw(ptr))
         };
         let backing = Arc::downgrade(&owner);
@@ -3030,22 +3273,34 @@ mod tests {
         let other_backing = Arc::new(BinaryData::new(b"GET /offers HTTP/1.1\r\n".repeat(8)));
         let mut other = ErlTerm::nil();
         for _ in 0..(1_638 - usize::from(already_owned)) {
-            other = receiver.alloc_refc_binary_from_arc(other_backing.clone(), 0, other_backing.len());
+            other =
+                receiver.alloc_refc_binary_from_arc(other_backing.clone(), 0, other_backing.len());
         }
         drop(other_backing);
         let mut roots = [projected, other];
         // SAFETY: receiver retains the lookup snapshot and the second root's backing.
         unsafe { receiver.collect_full(&mut roots) };
         assert_eq!(receiver.borrowed_heap_count(), 0);
-        assert_eq!(backing.strong_count(), 1, "only the receiver should own the copied backing");
+        assert_eq!(
+            backing.strong_count(),
+            1,
+            "only the receiver should own the copied backing"
+        );
         assert_eq!(receiver.refc_binary_count(), 2);
         assert_eq!(receiver.binary_vheap_threshold(), expected_threshold);
         // SAFETY: full GC updated the root and the receiver owns the backing.
-        assert_eq!(unsafe { roots[0].borrow(&receiver) }.binary_bytes(), Some(bytes.as_slice()));
+        assert_eq!(
+            unsafe { roots[0].borrow(&receiver) }.binary_bytes(),
+            Some(bytes.as_slice())
+        );
 
         // SAFETY: only the other binary is needed after this collection.
         unsafe { receiver.collect_full(&mut roots[1..]) };
-        assert_eq!(backing.strong_count(), 0, "collection kept dead binary backing");
+        assert_eq!(
+            backing.strong_count(),
+            0,
+            "collection kept dead binary backing"
+        );
     }
 
     #[test]
@@ -3062,21 +3317,33 @@ mod tests {
         // SAFETY: source owns row and lookup registers the receiver's retained owner.
         unsafe { ets_insert(table, row) }.unwrap();
         let retained = unsafe { ets_lookup(table, key, &mut receiver) };
-        assert!(receiver.needs_gc(), "the retained bytes alone should trigger collection");
+        assert!(
+            receiver.needs_gc(),
+            "the retained bytes alone should trigger collection"
+        );
         let anchor = unsafe {
-            let row = (*retained.as_cons_ptr().unwrap()).head.as_boxed_ptr().unwrap();
+            let row = (*retained.as_cons_ptr().unwrap())
+                .head
+                .as_boxed_ptr()
+                .unwrap();
             ErlTerm(*row.add(3))
         };
         let mut roots = [anchor];
         // SAFETY: these are the only receiver roots needed after collection.
         unsafe { receiver.collect(&mut roots) };
-        assert!(!receiver.needs_gc(), "live snapshots need headroom after collection");
+        assert!(
+            !receiver.needs_gc(),
+            "live snapshots need headroom after collection"
+        );
 
         for _ in 0..8 {
             unsafe { ets_lookup(table, key, &mut receiver) };
         }
         assert_eq!(receiver.borrowed_heap_count(), 1);
-        assert!(!receiver.needs_gc(), "repeat lookups should not charge the same storage again");
+        assert!(
+            !receiver.needs_gc(),
+            "repeat lookups should not charge the same storage again"
+        );
 
         for (i, byte) in [17, 23].into_iter().enumerate() {
             let binary = source.alloc_binary_auto(&vec![byte; 1280 * 1024]);
@@ -3088,10 +3355,17 @@ mod tests {
         assert_eq!(receiver.borrowed_heap_count(), 3);
         assert!(ets_delete_table(table));
         unsafe { receiver.collect(&mut roots) };
-        assert_eq!(receiver.borrowed_heap_count(), 1, "reclaim only the two discarded snapshots");
+        assert_eq!(
+            receiver.borrowed_heap_count(),
+            1,
+            "reclaim only the two discarded snapshots"
+        );
         assert!(!receiver.needs_gc());
         unsafe {
-            assert_eq!(roots[0].borrow(&receiver).binary_bytes(), Some(anchor_bytes.as_slice()));
+            assert_eq!(
+                roots[0].borrow(&receiver).binary_bytes(),
+                Some(anchor_bytes.as_slice())
+            );
             receiver.collect_full(&mut []);
         }
         assert_eq!(receiver.borrowed_heap_count(), 0);
@@ -3118,10 +3392,16 @@ mod tests {
             assert_eq!(receiver.borrowed_heap_count(), 0);
             for _ in 0..8 {
                 ets_lookup(table, key, &mut receiver);
-                assert!(!receiver.needs_gc(), "one large snapshot retriggered collection");
+                assert!(
+                    !receiver.needs_gc(),
+                    "one large snapshot retriggered collection"
+                );
             }
             ets_lookup(table, other_key, &mut receiver);
-            assert!(receiver.needs_gc(), "another snapshot should still trigger collection");
+            assert!(
+                receiver.needs_gc(),
+                "another snapshot should still trigger collection"
+            );
             assert!(ets_delete_table(table));
             receiver.collect(&mut []);
             assert_eq!(receiver.borrowed_heap_count(), 0);
@@ -3139,7 +3419,13 @@ mod tests {
         // Verify data is there
         let mut heap = ProcessHeap::new();
         // SAFETY: the test owns the live backing storage and uses current GC roots.
-        let result = unsafe { ets_lookup(ErlTerm::small_int(id as i64), ErlTerm::small_int(1), &mut heap) };
+        let result = unsafe {
+            ets_lookup(
+                ErlTerm::small_int(id as i64),
+                ErlTerm::small_int(1),
+                &mut heap,
+            )
+        };
         assert!(result.is_cons(), "should find key before deletion");
 
         // Delete the table
@@ -3148,7 +3434,13 @@ mod tests {
         // Lookup on deleted table should return nil (table not found)
         let mut heap2 = ProcessHeap::new();
         // SAFETY: the test owns the live backing storage and uses current GC roots.
-        let result2 = unsafe { ets_lookup(ErlTerm::small_int(id as i64), ErlTerm::small_int(1), &mut heap2) };
+        let result2 = unsafe {
+            ets_lookup(
+                ErlTerm::small_int(id as i64),
+                ErlTerm::small_int(1),
+                &mut heap2,
+            )
+        };
         assert!(result2.is_nil(), "lookup on deleted table should return []");
     }
 
@@ -3157,7 +3449,8 @@ mod tests {
         // Only a named_table is reachable by its name, as on BEAM.
         let name_atom = global_atom_table().intern("test_delete_table_by_name");
         let opts = [("named_table".to_string(), ErlTerm::nil())];
-        let id = ets_new(name_atom, &opts, crate::process::ProcessId::new(0)).expect("ets_new should succeed");
+        let id = ets_new(name_atom, &opts, crate::process::ProcessId::new(0))
+            .expect("ets_new should succeed");
 
         insert_tuple(id, 42, 999);
 
@@ -3167,8 +3460,12 @@ mod tests {
         // Table should be gone
         let mut heap = ProcessHeap::new();
         // SAFETY: the test owns the live backing storage and uses current GC roots.
-        let result = unsafe { ets_lookup(ErlTerm::atom(name_atom), ErlTerm::small_int(42), &mut heap) };
-        assert!(result.is_nil(), "lookup after delete-by-name should return []");
+        let result =
+            unsafe { ets_lookup(ErlTerm::atom(name_atom), ErlTerm::small_int(42), &mut heap) };
+        assert!(
+            result.is_nil(),
+            "lookup after delete-by-name should return []"
+        );
     }
 
     #[test]
@@ -3220,7 +3517,11 @@ mod tests {
                 _ => panic!("expected Set storage"),
             }
         };
-        assert!(cap_before >= 1000, "capacity should be >= 1000, got {}", cap_before);
+        assert!(
+            cap_before >= 1000,
+            "capacity should be >= 1000, got {}",
+            cap_before
+        );
 
         // delete_all_objects should replace the HashMap and clear the pool
         ets_delete_all_objects(table_ref);
@@ -3236,9 +3537,16 @@ mod tests {
             }
         };
         // A fresh HashMap has capacity 0
-        assert_eq!(cap_after, 0, "capacity should be 0 after delete_all_objects, got {}", cap_after);
+        assert_eq!(
+            cap_after, 0,
+            "capacity should be 0 after delete_all_objects, got {}",
+            cap_after
+        );
         // All mmap'd regions should be freed
-        assert_eq!(pool_mapped, 0, "pool should have 0 mapped bytes after delete_all_objects");
+        assert_eq!(
+            pool_mapped, 0,
+            "pool should have 0 mapped bytes after delete_all_objects"
+        );
     }
 
     // ---------------------------------------------------------------
@@ -3282,8 +3590,8 @@ mod tests {
         ]);
         let outer = heap.alloc_tuple(&[
             ErlTerm::small_int(1),  // key
-            inner,                   // nested tuple
-            ErlTerm::small_int(99),  // value
+            inner,                  // nested tuple
+            ErlTerm::small_int(99), // value
         ]);
 
         // SAFETY: the test owns the live backing storage and uses current GC roots.
@@ -3328,8 +3636,8 @@ mod tests {
         let table_ref = ErlTerm::small_int(id as i64);
 
         let mut heap = ProcessHeap::new();
-        let small_bin = heap.alloc_binary_auto(b"hello");             // inline
-        let large_bin = heap.alloc_binary_auto(&[0xAB; 100]);         // refc
+        let small_bin = heap.alloc_binary_auto(b"hello"); // inline
+        let large_bin = heap.alloc_binary_auto(&[0xAB; 100]); // refc
         let tup = heap.alloc_tuple(&[ErlTerm::small_int(42), small_bin, large_bin]);
         // SAFETY: the test owns the live backing storage and uses current GC roots.
         unsafe { ets_insert(table_ref, tup) }.unwrap();
@@ -3419,11 +3727,12 @@ mod tests {
         let b_atom = ErlTerm::atom(atom_table.intern("b"));
 
         // Build #{a => 1, b => [10, 20]}
-        let list_val = heap.alloc_list_from_slice(&[
-            ErlTerm::small_int(10),
-            ErlTerm::small_int(20),
-        ]);
-        let map = heap.alloc_map(MapPairs::from_flat(&[a_atom, ErlTerm::small_int(1), b_atom, list_val]).expect("complete key/value pairs"));
+        let list_val =
+            heap.alloc_list_from_slice(&[ErlTerm::small_int(10), ErlTerm::small_int(20)]);
+        let map = heap.alloc_map(
+            MapPairs::from_flat(&[a_atom, ErlTerm::small_int(1), b_atom, list_val])
+                .expect("complete key/value pairs"),
+        );
         let tup = heap.alloc_tuple(&[ErlTerm::small_int(42), map]);
         // SAFETY: the test owns the live backing storage and uses current GC roots.
         unsafe { ets_insert(table_ref, tup) }.unwrap();
@@ -3512,7 +3821,10 @@ mod tests {
         // Level 2: mid tuple {a, list}
         let mid = ErlTerm(unsafe { *optr.add(2) });
         let mptr = mid.as_boxed_ptr().unwrap();
-        assert_eq!(ErlTerm(unsafe { *mptr.add(1) }).as_atom_id(), a_atom.as_atom_id());
+        assert_eq!(
+            ErlTerm(unsafe { *mptr.add(1) }).as_atom_id(),
+            a_atom.as_atom_id()
+        );
 
         // Level 3: list [1, {b, 3.25}]
         let list_term = ErlTerm(unsafe { *mptr.add(2) });
@@ -3525,7 +3837,10 @@ mod tests {
         // Level 4: second list element = {b, 3.25}
         let second = unsafe { (*rest.as_cons_ptr().unwrap()).head };
         let sptr = second.as_boxed_ptr().unwrap();
-        assert_eq!(ErlTerm(unsafe { *sptr.add(1) }).as_atom_id(), b_atom.as_atom_id());
+        assert_eq!(
+            ErlTerm(unsafe { *sptr.add(1) }).as_atom_id(),
+            b_atom.as_atom_id()
+        );
 
         // Level 5: float
         let fterm = ErlTerm(unsafe { *sptr.add(2) });
@@ -3648,7 +3963,9 @@ mod tests {
         // Insert with list value
         let mut heap = ProcessHeap::new();
         let list = heap.alloc_list_from_slice(&[
-            ErlTerm::small_int(1), ErlTerm::small_int(2), ErlTerm::small_int(3),
+            ErlTerm::small_int(1),
+            ErlTerm::small_int(2),
+            ErlTerm::small_int(3),
         ]);
         let tup1 = heap.alloc_tuple(&[ErlTerm::small_int(10), list]);
         // SAFETY: the test owns the live backing storage and uses current GC roots.
@@ -3688,7 +4005,9 @@ mod tests {
 
         let mut heap = ProcessHeap::new();
         let list = heap.alloc_list_from_slice(&[
-            ErlTerm::small_int(10), ErlTerm::small_int(20), ErlTerm::small_int(30),
+            ErlTerm::small_int(10),
+            ErlTerm::small_int(20),
+            ErlTerm::small_int(30),
         ]);
         let tup = heap.alloc_tuple(&[ErlTerm::small_int(5), list]);
         // SAFETY: the test owns the live backing storage and uses current GC roots.
@@ -3734,14 +4053,8 @@ mod tests {
         let table_ref = ErlTerm::small_int(id as i64);
 
         let mut heap = ProcessHeap::new();
-        let inner = heap.alloc_tuple(&[
-            ErlTerm::small_int(100),
-            ErlTerm::small_int(200),
-        ]);
-        let list = heap.alloc_list_from_slice(&[
-            ErlTerm::small_int(10),
-            inner,
-        ]);
+        let inner = heap.alloc_tuple(&[ErlTerm::small_int(100), ErlTerm::small_int(200)]);
+        let list = heap.alloc_list_from_slice(&[ErlTerm::small_int(10), inner]);
         let tup = heap.alloc_tuple(&[ErlTerm::small_int(77), list]);
         // SAFETY: the test owns the live backing storage and uses current GC roots.
         unsafe { ets_insert(table_ref, tup) }.unwrap();
@@ -3793,9 +4106,7 @@ mod tests {
         let table_ref = ErlTerm::small_int(id as i64);
 
         let mut heap = ProcessHeap::new();
-        let list = heap.alloc_list_from_slice(&[
-            ErlTerm::small_int(1), ErlTerm::small_int(2),
-        ]);
+        let list = heap.alloc_list_from_slice(&[ErlTerm::small_int(1), ErlTerm::small_int(2)]);
         let tup = heap.alloc_tuple(&[ErlTerm::small_int(3), list]);
         // SAFETY: the test owns the live backing storage and uses current GC roots.
         unsafe { ets_insert(table_ref, tup) }.unwrap();
@@ -3814,7 +4125,10 @@ mod tests {
         // But they should be at different addresses (independent copies)
         let addr_a = result_a.as_cons_ptr().unwrap() as usize;
         let addr_b = result_b.as_cons_ptr().unwrap() as usize;
-        assert_ne!(addr_a, addr_b, "two lookups of same key should produce independent copies");
+        assert_ne!(
+            addr_a, addr_b,
+            "two lookups of same key should produce independent copies"
+        );
     }
 
     // ---------------------------------------------------------------
@@ -3829,10 +4143,8 @@ mod tests {
         // Insert 100 entries
         for i in 0..100i64 {
             let mut heap = ProcessHeap::new();
-            let list = heap.alloc_list_from_slice(&[
-                ErlTerm::small_int(i * 10),
-                ErlTerm::small_int(i * 20),
-            ]);
+            let list = heap
+                .alloc_list_from_slice(&[ErlTerm::small_int(i * 10), ErlTerm::small_int(i * 20)]);
             let tup = heap.alloc_tuple(&[ErlTerm::small_int(i), list]);
             // SAFETY: the test owns the live backing storage and uses current GC roots.
             unsafe { ets_insert(table_ref, tup) }.unwrap();
@@ -3900,7 +4212,8 @@ mod tests {
                         % 100;
                     let mut heap = ProcessHeap::new();
                     // SAFETY: the test owns the live backing storage and uses current GC roots.
-                    let result = unsafe { ets_lookup(table_ref, ErlTerm::small_int(key), &mut heap) };
+                    let result =
+                        unsafe { ets_lookup(table_ref, ErlTerm::small_int(key), &mut heap) };
                     if result.is_cons() {
                         // Verify the result is a valid tuple
                         let stored = unsafe { (*result.as_cons_ptr().unwrap()).head };
@@ -3999,8 +4312,11 @@ mod tests {
         // Build a proper list of 7 tuples (mimics onecached reset_stats)
         let mut heap = ProcessHeap::new();
         let atom_table = global_atom_table();
-        let keys: Vec<u32> = (0..7).map(|i| atom_table.intern(&format!("key_{}", i))).collect();
-        let tuples: Vec<ErlTerm> = keys.iter()
+        let keys: Vec<u32> = (0..7)
+            .map(|i| atom_table.intern(&format!("key_{}", i)))
+            .collect();
+        let tuples: Vec<ErlTerm> = keys
+            .iter()
             .map(|&k| heap.alloc_tuple(&[ErlTerm::atom(k), ErlTerm::small_int(0)]))
             .collect();
         let list = heap.alloc_list_from_slice(&tuples);
@@ -4014,7 +4330,11 @@ mod tests {
             let mut h = ProcessHeap::new();
             // SAFETY: the test owns the live backing storage and uses current GC roots.
             let result = unsafe { ets_lookup(table_ref, ErlTerm::atom(k), &mut h) };
-            assert!(result.is_cons(), "key {:?} should exist after list insert", k);
+            assert!(
+                result.is_cons(),
+                "key {:?} should exist after list insert",
+                k
+            );
         }
     }
 
@@ -4075,7 +4395,10 @@ mod tests {
 
         // Second create with same name should fail
         let id2 = ets_new(name, &opts, crate::process::ProcessId::new(0));
-        assert!(id2.is_none(), "duplicate named_table should return None (badarg)");
+        assert!(
+            id2.is_none(),
+            "duplicate named_table should return None (badarg)"
+        );
 
         // Original table should still work
         let mut heap = ProcessHeap::new();
@@ -4114,13 +4437,17 @@ mod tests {
         let mut heap = ProcessHeap::new();
 
         assert_eq!(ets_new_handle(name, &named, named_owner), Some(tab));
-        let unnamed = ets_new_handle(name, &[], unnamed_owner).expect("an unnamed table may share the atom");
+        let unnamed =
+            ets_new_handle(name, &[], unnamed_owner).expect("an unnamed table may share the atom");
         assert!(unnamed.as_small_int().is_some());
 
         // The unnamed table's owner exits: the name still reaches the named table.
         delete_tables_owned_by(unnamed_owner);
         assert_eq!(ets_info(unnamed, Some("name"), &mut heap), undefined);
-        assert_eq!(ets_info(tab, Some("owner"), &mut heap), ErlTerm::pid(named_owner));
+        assert_eq!(
+            ets_info(tab, Some("owner"), &mut heap),
+            ErlTerm::pid(named_owner)
+        );
 
         // The named table's owner exits: the name is free again.
         delete_tables_owned_by(named_owner);
@@ -4188,7 +4515,10 @@ mod tests {
                     })
                 })
                 .collect();
-            let created: Vec<_> = creators.into_iter().filter_map(|c| c.join().unwrap()).collect();
+            let created: Vec<_> = creators
+                .into_iter()
+                .filter_map(|c| c.join().unwrap())
+                .collect();
             assert_eq!(created, vec![ErlTerm::atom(name)], "round {round}");
             assert!(ets_delete_table(ErlTerm::atom(name)));
         }

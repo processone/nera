@@ -1,25 +1,35 @@
 //! Record desugaring: create, access, index, update.
 
-use std::collections::HashMap;
+use super::exports::LaterUses;
+use super::{IrBuilder, LowerError};
+use crate::ir::*;
 use nera_syntax::ast::{self, AtomId, BinOp};
 use nera_syntax::span::Span;
-use crate::ir::*;
-use super::{IrBuilder, LowerError};
-use super::exports::LaterUses;
+use std::collections::HashMap;
 
 impl IrBuilder {
     // ---- Record helpers ----
 
     /// Look up a record definition by name. Returns an error if not found.
-    pub(super) fn get_record_def(&self, record_name: AtomId, span: Span) -> Result<ast::RecordDef, LowerError> {
+    pub(super) fn get_record_def(
+        &self,
+        record_name: AtomId,
+        span: Span,
+    ) -> Result<ast::RecordDef, LowerError> {
         self.record_def(record_name, span).cloned()
     }
 
     /// Borrow a record definition, or report the record as undefined at `span`.
     /// Used by record expressions and record patterns alike.
-    pub(super) fn record_def(&self, record_name: AtomId, span: Span) -> Result<&ast::RecordDef, LowerError> {
+    pub(super) fn record_def(
+        &self,
+        record_name: AtomId,
+        span: Span,
+    ) -> Result<&ast::RecordDef, LowerError> {
         self.record_defs.get(&record_name).ok_or_else(|| {
-            let name = self.atom_names.get(&record_name)
+            let name = self
+                .atom_names
+                .get(&record_name)
                 .cloned()
                 .unwrap_or_else(|| format!("{:?}", record_name));
             LowerError::UndefinedRecord(name, Some(span))
@@ -33,18 +43,26 @@ impl IrBuilder {
         field_name: AtomId,
         span: Span,
     ) -> Result<usize, LowerError> {
-        rec_def.fields.iter().position(|f| f.name == field_name).ok_or_else(|| {
-            let fname = self.atom_names.get(&field_name)
-                .cloned()
-                .unwrap_or_else(|| format!("{:?}", field_name));
-            let rname = self.atom_names.get(&rec_def.name)
-                .cloned()
-                .unwrap_or_else(|| format!("{:?}", rec_def.name));
-            LowerError::Unsupported(
-                format!("undefined field '{}' in record '{}'", fname, rname),
-                Some(span),
-            )
-        })
+        rec_def
+            .fields
+            .iter()
+            .position(|f| f.name == field_name)
+            .ok_or_else(|| {
+                let fname = self
+                    .atom_names
+                    .get(&field_name)
+                    .cloned()
+                    .unwrap_or_else(|| format!("{:?}", field_name));
+                let rname = self
+                    .atom_names
+                    .get(&rec_def.name)
+                    .cloned()
+                    .unwrap_or_else(|| format!("{:?}", rec_def.name));
+                LowerError::Unsupported(
+                    format!("undefined field '{}' in record '{}'", fname, rname),
+                    Some(span),
+                )
+            })
     }
 
     /// Lower `#record_name{field1 = Val1, ...}` to `MakeTuple([tag, Val1, Val2, ...])`.
@@ -61,7 +79,10 @@ impl IrBuilder {
             .iter()
             .filter_map(|f| f.field_name.map(|name| (name, &f.value)))
             .collect();
-        let wildcard = fields.iter().find(|f| f.field_name.is_none()).map(|f| &f.value);
+        let wildcard = fields
+            .iter()
+            .find(|f| f.field_name.is_none())
+            .map(|f| &f.value);
 
         // Element 0: record tag atom
         let tag = self.emit_const(Literal::Atom(record_name));
@@ -76,7 +97,8 @@ impl IrBuilder {
                 // The default belongs to the record definition: names it
                 // binds must not reach the function that creates the record,
                 // and what its own code reads decides what its branches export.
-                let uses = std::mem::replace(&mut self.later_uses, LaterUses::of_expr(default_expr));
+                let uses =
+                    std::mem::replace(&mut self.later_uses, LaterUses::of_expr(default_expr));
                 let value = self.in_local_scope(|builder| builder.lower_expr(default_expr, false));
                 self.later_uses = uses;
                 value?
@@ -108,7 +130,11 @@ impl IrBuilder {
         self.check_record(base_var, record_name, rec_def.fields.len(), span);
         let result = self.fresh_var();
         // tuple index = field_index + 1 (element 0 is the tag)
-        self.emit(Instruction::TupleElement(result, base_var, (idx + 1) as u32));
+        self.emit(Instruction::TupleElement(
+            result,
+            base_var,
+            (idx + 1) as u32,
+        ));
         Ok(result)
     }
 
@@ -142,7 +168,10 @@ impl IrBuilder {
         let mut new_values = HashMap::with_capacity(fields.len());
         for field in fields {
             let value = self.lower_expr(&field.value, false)?;
-            new_values.insert(field.field_name.expect("record updates have named fields"), value);
+            new_values.insert(
+                field.field_name.expect("record updates have named fields"),
+                value,
+            );
         }
         let base_var = self.lower_expr(base, false)?;
 
@@ -155,7 +184,11 @@ impl IrBuilder {
                 value
             } else {
                 let extracted = self.fresh_var();
-                self.emit(Instruction::TupleElement(extracted, base_var, (i + 1) as u32));
+                self.emit(Instruction::TupleElement(
+                    extracted,
+                    base_var,
+                    (i + 1) as u32,
+                ));
                 extracted
             };
             elem_vars.push(val);
@@ -178,7 +211,11 @@ impl IrBuilder {
         let record_block = self.fresh_block_with_id();
 
         let is_tuple = self.fresh_var();
-        self.emit(Instruction::TypeTest(is_tuple, TypeTestKind::IsTuple, value));
+        self.emit(Instruction::TypeTest(
+            is_tuple,
+            TypeTestKind::IsTuple,
+            value,
+        ));
         self.set_terminator(Terminator::Branch(is_tuple, size_block, bad_block));
         self.close_current_block();
 
@@ -187,7 +224,12 @@ impl IrBuilder {
         self.emit(Instruction::TupleSize(size, value));
         let record_size = self.emit_const(Literal::Integer(field_count as i64 + 1));
         let size_matches = self.fresh_var();
-        self.emit(Instruction::BinOp(size_matches, BinOp::ExactEq, size, record_size));
+        self.emit(Instruction::BinOp(
+            size_matches,
+            BinOp::ExactEq,
+            size,
+            record_size,
+        ));
         self.set_terminator(Terminator::Branch(size_matches, tag_block, bad_block));
         self.close_current_block();
 
@@ -207,11 +249,14 @@ impl IrBuilder {
         let reason = self.fresh_var();
         self.emit(Instruction::MakeTuple(reason, vec![badrecord, value]));
         let raised = self.fresh_var();
-        self.emit(Instruction::RaiseException(raised, ExceptionClass::Error, reason));
+        self.emit(Instruction::RaiseException(
+            raised,
+            ExceptionClass::Error,
+            reason,
+        ));
         self.set_raise_terminator(raised);
         self.close_current_block();
 
         self.start_block(record_block);
     }
-
 }

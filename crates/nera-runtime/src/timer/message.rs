@@ -177,7 +177,11 @@ impl MessageTimers {
 
     /// Deadline of the earliest pending timer, in nanoseconds since the epoch.
     pub(crate) fn next_deadline_ns(&self) -> Option<u128> {
-        self.registry.lock().by_deadline.first_key_value().map(|(key, _)| key.0)
+        self.registry
+            .lock()
+            .by_deadline
+            .first_key_value()
+            .map(|(key, _)| key.0)
     }
 
     pub(crate) fn has_pending(&self) -> bool {
@@ -186,7 +190,11 @@ impl MessageTimers {
 
     /// Deliver every timer due at `now_ns`, earliest first. `deliver` returns
     /// whether it woke the receiver; returns how many it woke.
-    pub(crate) fn fire_due(&self, now_ns: u128, mut deliver: impl FnMut(MessageDelivery) -> bool) -> usize {
+    pub(crate) fn fire_due(
+        &self,
+        now_ns: u128,
+        mut deliver: impl FnMut(MessageDelivery) -> bool,
+    ) -> usize {
         let due: Vec<Arc<MessageTimer>> = {
             let mut registry = self.registry.lock();
             let mut due = Vec::new();
@@ -202,8 +210,13 @@ impl MessageTimers {
         for timer in &due {
             let mut slot = timer.delivery.lock();
             // None: cancelled after it came due, before this delivery.
-            let Some(delivery) = slot.take() else { continue };
-            let _done = Delivered { timers: self, timer };
+            let Some(delivery) = slot.take() else {
+                continue;
+            };
+            let _done = Delivered {
+                timers: self,
+                timer,
+            };
             if deliver(delivery) {
                 woken += 1;
             }
@@ -321,7 +334,11 @@ mod tests {
         let second = ProcessEntry::new(Process::new(ProcessId::new(18)));
         timers.register(17, 0, Duration::from_secs(60), to(17), Some(&first));
         timers.register(18, 0, Duration::ZERO, to(18), Some(&second));
-        assert_eq!(timers.cancel(17, 3 * MS / 2), Some(59_999), "remaining time rounds up");
+        assert_eq!(
+            timers.cancel(17, 3 * MS / 2),
+            Some(59_999),
+            "remaining time rounds up"
+        );
         assert!(timers.has_pending(), "the other timer still owns its slot");
         assert_eq!(timers.cancel(17, 2 * MS), None);
         let mut fired = Vec::new();
@@ -333,7 +350,11 @@ mod tests {
         assert_eq!(fired, [18]);
         assert!(!timers.has_pending());
         assert!(is_empty(&timers));
-        assert_eq!(timers.cancel(18, 2 * MS), None, "a delivered timer cannot be cancelled");
+        assert_eq!(
+            timers.cancel(18, 2 * MS),
+            None,
+            "a delivered timer cannot be cancelled"
+        );
     }
 
     #[test]
@@ -345,16 +366,23 @@ mod tests {
         let (release, wait) = std::sync::mpsc::channel::<()>();
         let (cancelled, cancel_result) = std::sync::mpsc::channel();
         let firing = Arc::clone(&timers);
-        let worker = std::thread::spawn(move || firing.fire_due(0, |_| {
-            publishing.send(()).unwrap();
-            wait.recv().unwrap();
-            true
-        }));
+        let worker = std::thread::spawn(move || {
+            firing.fire_due(0, |_| {
+                publishing.send(()).unwrap();
+                wait.recv().unwrap();
+                true
+            })
+        });
         started.recv().unwrap();
         let cancelling = Arc::clone(&timers);
-        let canceller = std::thread::spawn(move || cancelled.send(cancelling.cancel(19, 0)).unwrap());
-        assert!(cancel_result.recv_timeout(Duration::from_millis(100)).is_err(),
-                "cancel returned while the delivery was still publishing");
+        let canceller =
+            std::thread::spawn(move || cancelled.send(cancelling.cancel(19, 0)).unwrap());
+        assert!(
+            cancel_result
+                .recv_timeout(Duration::from_millis(100))
+                .is_err(),
+            "cancel returned while the delivery was still publishing"
+        );
         release.send(()).unwrap();
         assert_eq!(cancel_result.recv().unwrap(), None);
         canceller.join().unwrap();
@@ -370,7 +398,8 @@ mod tests {
         timers.register(20, 0, Duration::ZERO, to(20), None);
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             timers.fire_due(0, |_| panic!("publication failure"));
-        })).is_err());
+        }))
+        .is_err());
         assert!(!timers.has_pending());
         assert!(is_empty(&timers));
     }

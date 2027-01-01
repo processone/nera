@@ -299,7 +299,9 @@ fn check_nested_guards(
         ast::Expr::RecordAccess { base, .. } => {
             check_nested_guards(base, context, diagnostics);
         }
-        ast::Expr::Maybe { body, else_clauses, .. } => {
+        ast::Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             for item in body {
                 match item {
                     ast::MaybeExpr::Expr(e) => check_nested_guards(e, context, diagnostics),
@@ -453,7 +455,9 @@ fn validate_guard_expr(
             // even when a wildcard supplies their values at runtime.
             if let Some(definition) = (context.record_def)(*record_name) {
                 for field in &definition.fields {
-                    let Some(default) = &field.default else { continue };
+                    let Some(default) = &field.default else {
+                        continue;
+                    };
                     if fields.iter().any(|f| f.field_name == Some(field.name)) {
                         continue;
                     }
@@ -632,10 +636,27 @@ fn is_guard_operator_function(module: &str, function: &str, arity: u32) -> bool 
             1 => matches!(function, "+" | "-" | "bnot" | "not"),
             2 => matches!(
                 function,
-                "+" | "-" | "*" | "/" | "div" | "rem"
-                    | "band" | "bor" | "bxor" | "bsl" | "bsr"
-                    | "and" | "or" | "xor"
-                    | "==" | "/=" | "=<" | "<" | ">=" | ">" | "=:=" | "=/="
+                "+" | "-"
+                    | "*"
+                    | "/"
+                    | "div"
+                    | "rem"
+                    | "band"
+                    | "bor"
+                    | "bxor"
+                    | "bsl"
+                    | "bsr"
+                    | "and"
+                    | "or"
+                    | "xor"
+                    | "=="
+                    | "/="
+                    | "=<"
+                    | "<"
+                    | ">="
+                    | ">"
+                    | "=:="
+                    | "=/="
             ),
             _ => false,
         }

@@ -1,11 +1,11 @@
 //! Pattern lowering: variable pre-binding, destructuring, record desugaring.
 
-use std::collections::{HashMap, HashSet};
-use nera_syntax::ast::{self, AtomId, Endianness, Signedness};
-use nera_syntax::span::Span;
+use super::{IrBuilder, LowerError, MatchContextInfo};
 use crate::ir::*;
 use crate::pattern::{checked_pattern_segment_bits, BINARY_PATTERN_SIZE_LIMIT};
-use super::{IrBuilder, LowerError, MatchContextInfo};
+use nera_syntax::ast::{self, AtomId, Endianness, Signedness};
+use nera_syntax::span::Span;
+use std::collections::{HashMap, HashSet};
 
 /// Bindings and deferred tails from before a branch; see `enter_branch`.
 pub(super) struct BranchState {
@@ -29,7 +29,10 @@ impl IrBuilder {
     /// A captured input is not a pre-bound destination for a fresh segment.
     pub(crate) fn lookup_pattern_var(&self, name: AtomId) -> Option<VarId> {
         self.lookup_var(name).filter(|var| {
-            self.pattern_inputs.as_ref().and_then(|inputs| inputs.get(&name)) != Some(var)
+            self.pattern_inputs
+                .as_ref()
+                .and_then(|inputs| inputs.get(&name))
+                != Some(var)
         })
     }
 
@@ -56,9 +59,9 @@ impl IrBuilder {
         self.try_exception_targets.push(landing_pad);
         let previous_context = self.evaluation_context;
         self.evaluation_context = EvaluationContext::Guard;
-        let key = self.lower_pattern_expr(expr, &HashSet::new()).unwrap_or_else(|_| {
-            self.emit_const(Literal::Nil)
-        });
+        let key = self
+            .lower_pattern_expr(expr, &HashSet::new())
+            .unwrap_or_else(|_| self.emit_const(Literal::Nil));
         self.evaluation_context = previous_context;
         self.try_exception_targets.pop();
 
@@ -162,10 +165,15 @@ impl IrBuilder {
                 let expanded = crate::pattern::expand_binary_pattern_strings(segments);
 
                 // The name of a segment that binds a fresh variable.
-                let fresh_name = |builder: &Self, seg: &ast::BinSegment<ast::Pattern>| match &seg.value {
-                    ast::Pattern::Variable(name, _) if builder.lookup_pattern_var(*name).is_none() => Some(*name),
-                    _ => None,
-                };
+                let fresh_name =
+                    |builder: &Self, seg: &ast::BinSegment<ast::Pattern>| match &seg.value {
+                        ast::Pattern::Variable(name, _)
+                            if builder.lookup_pattern_var(*name).is_none() =>
+                        {
+                            Some(*name)
+                        }
+                        _ => None,
+                    };
 
                 if binary_bind_only {
                     // Match expressions: body runs in cont_block AFTER compile_match.
@@ -183,7 +191,12 @@ impl IrBuilder {
                     let mc_var = self.fresh_var();
                     let mc_base_ptr = self.fresh_var();
                     let bin_total_bits = self.fresh_var();
-                    self.emit(Instruction::BsMatchStart2(mc_var, mc_base_ptr, bin_total_bits, val));
+                    self.emit(Instruction::BsMatchStart2(
+                        mc_var,
+                        mc_base_ptr,
+                        bin_total_bits,
+                        val,
+                    ));
                     let initial_bit_offset = self.fresh_var();
                     self.emit(Instruction::BsMatchBitOffset(initial_bit_offset, val));
 
@@ -193,7 +206,9 @@ impl IrBuilder {
                     for seg in &expanded {
                         let unit = Self::effective_unit(&seg.type_spec);
                         match seg.type_spec.typ {
-                            ast::BinSegmentKind::Binary | ast::BinSegmentKind::Bitstring if seg.size.is_none() => {
+                            ast::BinSegmentKind::Binary | ast::BinSegmentKind::Bitstring
+                                if seg.size.is_none() =>
+                            {
                                 // Rest segment: compute remaining bits, register match context
                                 if let Some(name) = fresh_name(self, seg) {
                                     let remaining_bits = self.fresh_var();
@@ -205,15 +220,20 @@ impl IrBuilder {
                                     );
                                     let rest_var = self.fresh_var();
                                     self.bind_var(name, rest_var);
-                                    self.match_contexts.insert(rest_var, MatchContextInfo {
-                                        _base_ptr: mc_base_ptr,
-                                        bit_offset: bit_offset_var,
-                                        remaining_bits,
-                                        match_ctx: mc_var,
-                                    });
+                                    self.match_contexts.insert(
+                                        rest_var,
+                                        MatchContextInfo {
+                                            _base_ptr: mc_base_ptr,
+                                            bit_offset: bit_offset_var,
+                                            remaining_bits,
+                                            match_ctx: mc_var,
+                                        },
+                                    );
                                 }
                             }
-                            ast::BinSegmentKind::Utf8 | ast::BinSegmentKind::Utf16 | ast::BinSegmentKind::Utf32 => {
+                            ast::BinSegmentKind::Utf8
+                            | ast::BinSegmentKind::Utf16
+                            | ast::BinSegmentKind::Utf32 => {
                                 // UTF segment: use BsGetUtf* instruction
                                 let flags = BinFlags {
                                     signedness: 0,
@@ -228,25 +248,47 @@ impl IrBuilder {
                                 // UTF raw readers share integer extraction's
                                 // containing-byte base for reused cursors.
                                 let extraction_offset = self.fresh_var();
-                                self.emit_binop(extraction_offset,
-                                    ast::BinOp::Add, bit_offset_var, initial_bit_offset);
+                                self.emit_binop(
+                                    extraction_offset,
+                                    ast::BinOp::Add,
+                                    bit_offset_var,
+                                    initial_bit_offset,
+                                );
                                 let extraction_end = self.fresh_var();
-                                self.emit_binop(extraction_end,
-                                    ast::BinOp::Add, bin_total_bits, initial_bit_offset);
+                                self.emit_binop(
+                                    extraction_end,
+                                    ast::BinOp::Add,
+                                    bin_total_bits,
+                                    initial_bit_offset,
+                                );
                                 match seg.type_spec.typ {
                                     ast::BinSegmentKind::Utf8 => {
                                         self.emit(Instruction::BsGetUtf8(
-                                            codepoint, bits_consumed, mc_base_ptr, extraction_offset, extraction_end,
+                                            codepoint,
+                                            bits_consumed,
+                                            mc_base_ptr,
+                                            extraction_offset,
+                                            extraction_end,
                                         ));
                                     }
                                     ast::BinSegmentKind::Utf16 => {
                                         self.emit(Instruction::BsGetUtf16(
-                                            codepoint, bits_consumed, mc_base_ptr, extraction_offset, extraction_end, flags,
+                                            codepoint,
+                                            bits_consumed,
+                                            mc_base_ptr,
+                                            extraction_offset,
+                                            extraction_end,
+                                            flags,
                                         ));
                                     }
                                     ast::BinSegmentKind::Utf32 => {
                                         self.emit(Instruction::BsGetUtf32(
-                                            codepoint, bits_consumed, mc_base_ptr, extraction_offset, extraction_end, flags,
+                                            codepoint,
+                                            bits_consumed,
+                                            mc_base_ptr,
+                                            extraction_offset,
+                                            extraction_end,
+                                            flags,
                                         ));
                                     }
                                     _ => unreachable!(),
@@ -278,11 +320,15 @@ impl IrBuilder {
                                             self.emit_const(Literal::Integer(bits))
                                         } else {
                                             // dynamic size — evaluate the expression
-                                            let size_var = self.lower_pattern_size_expr(size_expr, &earlier_segments);
+                                            let size_var = self.lower_pattern_size_expr(
+                                                size_expr,
+                                                &earlier_segments,
+                                            );
                                             if unit == 1 {
                                                 size_var
                                             } else {
-                                                let unit_var = self.emit_const(Literal::Integer(unit));
+                                                let unit_var =
+                                                    self.emit_const(Literal::Integer(unit));
                                                 let product = self.fresh_var();
                                                 self.emit_binop(
                                                     product,
@@ -317,24 +363,42 @@ impl IrBuilder {
 
                                 let extracted = self.fresh_var();
                                 let is_float_seg = seg.type_spec.typ == ast::BinSegmentKind::Float;
-                                let is_binary_seg = matches!(seg.type_spec.typ, ast::BinSegmentKind::Binary | ast::BinSegmentKind::Bitstring);
+                                let is_binary_seg = matches!(
+                                    seg.type_spec.typ,
+                                    ast::BinSegmentKind::Binary | ast::BinSegmentKind::Bitstring
+                                );
                                 if is_float_seg {
                                     self.emit(Instruction::BinaryGetFloat(
-                                        extracted, val, bit_offset_var, seg_total_bits, flags,
+                                        extracted,
+                                        val,
+                                        bit_offset_var,
+                                        seg_total_bits,
+                                        flags,
                                     ));
                                 } else if is_binary_seg {
                                     // Accept both a binary and a reused match
                                     // context, including its current offset.
                                     self.emit(Instruction::BsMaterialize(
-                                        extracted, val, bit_offset_var, seg_total_bits,
+                                        extracted,
+                                        val,
+                                        bit_offset_var,
+                                        seg_total_bits,
                                     ));
                                 } else {
                                     // BsGetIntegerInline now takes bit_offset and bit_count
                                     let extraction_offset = self.fresh_var();
-                                    self.emit_binop(extraction_offset,
-                                        nera_syntax::ast::BinOp::Add, bit_offset_var, initial_bit_offset);
+                                    self.emit_binop(
+                                        extraction_offset,
+                                        nera_syntax::ast::BinOp::Add,
+                                        bit_offset_var,
+                                        initial_bit_offset,
+                                    );
                                     self.emit(Instruction::BsGetIntegerInline(
-                                        extracted, mc_base_ptr, extraction_offset, seg_total_bits, flags,
+                                        extracted,
+                                        mc_base_ptr,
+                                        extraction_offset,
+                                        seg_total_bits,
+                                        flags,
                                     ));
                                 }
 
@@ -342,12 +406,15 @@ impl IrBuilder {
                                 if let Some(name) = fresh_name(self, seg) {
                                     self.bind_var(name, extracted);
                                     if is_binary_seg {
-                                        self.match_contexts.insert(extracted, MatchContextInfo {
-                                            _base_ptr: mc_base_ptr,
-                                            bit_offset: bit_offset_var,
-                                            remaining_bits: seg_total_bits,
-                                            match_ctx: mc_var,
-                                        });
+                                        self.match_contexts.insert(
+                                            extracted,
+                                            MatchContextInfo {
+                                                _base_ptr: mc_base_ptr,
+                                                bit_offset: bit_offset_var,
+                                                remaining_bits: seg_total_bits,
+                                                match_ctx: mc_var,
+                                            },
+                                        );
                                     }
                                 }
 
@@ -371,9 +438,9 @@ impl IrBuilder {
                 // are defined. The pattern compiler separately handles type
                 // checks and branching on failure.
                 for field in fields {
-                    let key_var = self.lower_pattern_expr(&field.key, &HashSet::new()).unwrap_or_else(|_| {
-                        self.emit_const(Literal::Nil)
-                    });
+                    let key_var = self
+                        .lower_pattern_expr(&field.key, &HashSet::new())
+                        .unwrap_or_else(|_| self.emit_const(Literal::Nil));
                     let val_var = self.fresh_var();
                     self.emit(Instruction::MapGet(val_var, val, key_var));
 
@@ -448,7 +515,9 @@ impl IrBuilder {
         if let Some(state) = state {
             self.keep_outer_bindings(&state.bindings);
             for (&var, info) in &state.match_contexts {
-                self.match_contexts.entry(var).or_insert_with(|| info.clone());
+                self.match_contexts
+                    .entry(var)
+                    .or_insert_with(|| info.clone());
             }
         }
     }
@@ -551,7 +620,11 @@ impl IrBuilder {
 
     /// Desugar a string literal into nested `Pattern::Cons` cells with a
     /// given tail pattern. Used for `"prefix" ++ Rest` pattern desugaring.
-    pub(super) fn string_to_cons_pattern_with_tail(s: &str, span: Span, tail: &ast::Pattern) -> ast::Pattern {
+    pub(super) fn string_to_cons_pattern_with_tail(
+        s: &str,
+        span: Span,
+        tail: &ast::Pattern,
+    ) -> ast::Pattern {
         let mut result = tail.clone();
         for ch in s.chars().rev() {
             result = ast::Pattern::Cons(
@@ -570,15 +643,25 @@ impl IrBuilder {
     ///
     /// A record with no definition is an `UndefinedRecord` error located at
     /// that record pattern, so the result never contains `Pattern::Record`.
-    pub(super) fn desugar_record_pattern(&self, pat: &ast::Pattern) -> Result<ast::Pattern, LowerError> {
+    pub(super) fn desugar_record_pattern(
+        &self,
+        pat: &ast::Pattern,
+    ) -> Result<ast::Pattern, LowerError> {
         Ok(match pat {
-            ast::Pattern::Record { record_name, fields, span } => {
+            ast::Pattern::Record {
+                record_name,
+                fields,
+                span,
+            } => {
                 let rec_def = self.record_def(*record_name, *span)?;
                 let field_map: HashMap<AtomId, &ast::Pattern> = fields
                     .iter()
                     .filter_map(|f| f.field_name.map(|name| (name, &f.pattern)))
                     .collect();
-                let wildcard = fields.iter().find(|f| f.field_name.is_none()).map(|f| &f.pattern);
+                let wildcard = fields
+                    .iter()
+                    .find(|f| f.field_name.is_none())
+                    .map(|f| &f.pattern);
 
                 let mut tuple_elems = Vec::with_capacity(rec_def.fields.len() + 1);
                 // Element 0: match the record tag
@@ -596,39 +679,40 @@ impl IrBuilder {
             }
             // Recursively desugar patterns that contain sub-patterns
             ast::Pattern::Tuple(elems, span) => {
-                let desugared = elems.iter()
+                let desugared = elems
+                    .iter()
                     .map(|p| self.desugar_record_pattern(p))
                     .collect::<Result<Vec<_>, _>>()?;
                 ast::Pattern::Tuple(desugared, *span)
             }
-            ast::Pattern::Cons(head, tail, span) => {
-                ast::Pattern::Cons(
-                    Box::new(self.desugar_record_pattern(head)?),
-                    Box::new(self.desugar_record_pattern(tail)?),
-                    *span,
-                )
-            }
-            ast::Pattern::Match(p1, p2, span) => {
-                ast::Pattern::Match(
-                    Box::new(self.desugar_record_pattern(p1)?),
-                    Box::new(self.desugar_record_pattern(p2)?),
-                    *span,
-                )
-            }
-            ast::Pattern::Map(fields, span) => {
-                ast::Pattern::Map(fields.iter().map(|field| Ok(ast::MapPatternField {
-                    key: field.key.clone(),
-                    value: self.desugar_record_pattern(&field.value)?,
-                    span: field.span,
-                })).collect::<Result<Vec<_>, LowerError>>()?, *span)
-            }
-            ast::Pattern::Concat(lhs, rhs, span) => {
-                ast::Pattern::Concat(
-                    Box::new(self.desugar_record_pattern(lhs)?),
-                    Box::new(self.desugar_record_pattern(rhs)?),
-                    *span,
-                )
-            }
+            ast::Pattern::Cons(head, tail, span) => ast::Pattern::Cons(
+                Box::new(self.desugar_record_pattern(head)?),
+                Box::new(self.desugar_record_pattern(tail)?),
+                *span,
+            ),
+            ast::Pattern::Match(p1, p2, span) => ast::Pattern::Match(
+                Box::new(self.desugar_record_pattern(p1)?),
+                Box::new(self.desugar_record_pattern(p2)?),
+                *span,
+            ),
+            ast::Pattern::Map(fields, span) => ast::Pattern::Map(
+                fields
+                    .iter()
+                    .map(|field| {
+                        Ok(ast::MapPatternField {
+                            key: field.key.clone(),
+                            value: self.desugar_record_pattern(&field.value)?,
+                            span: field.span,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, LowerError>>()?,
+                *span,
+            ),
+            ast::Pattern::Concat(lhs, rhs, span) => ast::Pattern::Concat(
+                Box::new(self.desugar_record_pattern(lhs)?),
+                Box::new(self.desugar_record_pattern(rhs)?),
+                *span,
+            ),
             // Binary segments cannot contain record values in valid Erlang patterns.
             // Other patterns are leaves (or formatter-only macros).
             _ => pat.clone(),
@@ -651,5 +735,4 @@ impl IrBuilder {
             },
         }
     }
-
 }

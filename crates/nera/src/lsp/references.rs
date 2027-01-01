@@ -7,14 +7,19 @@ use nera_syntax::ast;
 use nera_syntax::source_map::SourceMap;
 use nera_syntax::span::Span;
 
-use super::types::ParsedModuleCache;
-use super::util::{span_text, pattern_span, expr_span, in_span};
 use super::source_map::span_to_lsp_range;
+use super::types::ParsedModuleCache;
+use super::util::{expr_span, in_span, pattern_span, span_text};
 
 // ── Find all references helpers ────────────────────────────────────────
 
 /// Find all call sites of a local function (name + arity) within a module's AST.
-pub(crate) fn find_local_call_spans(module: &ast::Module, source: &str, name: &str, arity: u32) -> Vec<Span> {
+pub(crate) fn find_local_call_spans(
+    module: &ast::Module,
+    source: &str,
+    name: &str,
+    arity: u32,
+) -> Vec<Span> {
     let mut spans = Vec::new();
     for func in &module.functions {
         for clause in &func.clauses {
@@ -28,13 +33,33 @@ pub(crate) fn find_local_call_spans(module: &ast::Module, source: &str, name: &s
 }
 
 /// Find all call sites of a remote function (module:name/arity) within a module's AST.
-pub(crate) fn find_remote_call_spans(module: &ast::Module, source: &str, target_mod: &str, name: &str, arity: u32) -> Vec<Span> {
+pub(crate) fn find_remote_call_spans(
+    module: &ast::Module,
+    source: &str,
+    target_mod: &str,
+    name: &str,
+    arity: u32,
+) -> Vec<Span> {
     let mut spans = Vec::new();
     for func in &module.functions {
         for clause in &func.clauses {
-            collect_call_spans_in_exprs(&clause.body, source, Some(target_mod), name, arity, &mut spans);
+            collect_call_spans_in_exprs(
+                &clause.body,
+                source,
+                Some(target_mod),
+                name,
+                arity,
+                &mut spans,
+            );
             if let Some(guard) = &clause.guard {
-                collect_call_spans_in_guard(guard, source, Some(target_mod), name, arity, &mut spans);
+                collect_call_spans_in_guard(
+                    guard,
+                    source,
+                    Some(target_mod),
+                    name,
+                    arity,
+                    &mut spans,
+                );
             }
         }
     }
@@ -53,7 +78,9 @@ pub(crate) struct FunctionRenameTarget {
 /// Extract the current module name from its `-module(Name).` attribute span.
 pub(crate) fn module_name_of(module: &ast::Module, source: &str) -> String {
     let text = span_text(source, module.name_span);
-    let end = text.find(|c: char| !c.is_alphanumeric() && c != '_' && c != '@').unwrap_or(text.len());
+    let end = text
+        .find(|c: char| !c.is_alphanumeric() && c != '_' && c != '@')
+        .unwrap_or(text.len());
     text[..end].to_string()
 }
 
@@ -82,9 +109,14 @@ pub(crate) fn function_rename_span_at(
     for fa in &module.exports {
         if in_span(offset, fa.span) {
             let text = span_text(source, fa.span);
-            let end = text.find(|c: char| !c.is_alphanumeric() && c != '_' && c != '@').unwrap_or(text.len());
+            let end = text
+                .find(|c: char| !c.is_alphanumeric() && c != '_' && c != '@')
+                .unwrap_or(text.len());
             let name = text[..end].to_string();
-            let span = Span { start: fa.span.start, end: fa.span.start + end };
+            let span = Span {
+                start: fa.span.start,
+                end: fa.span.start + end,
+            };
             return Some((span, name));
         }
     }
@@ -97,9 +129,13 @@ pub(crate) fn function_rename_span_at(
     }
     // Local calls / fun refs and remote calls / fun refs inside clauses.
     for func in &module.functions {
-        if !in_span(offset, func.span) { continue; }
+        if !in_span(offset, func.span) {
+            continue;
+        }
         for clause in &func.clauses {
-            if !in_span(offset, clause.span) { continue; }
+            if !in_span(offset, clause.span) {
+                continue;
+            }
             if let Some(hit) = find_func_span_in_exprs(&clause.body, source, offset) {
                 return Some(hit);
             }
@@ -113,33 +149,49 @@ pub(crate) fn function_rename_span_at(
     None
 }
 
-fn find_func_span_in_guard(guard: &ast::Guard, source: &str, offset: usize) -> Option<(Span, String)> {
+fn find_func_span_in_guard(
+    guard: &ast::Guard,
+    source: &str,
+    offset: usize,
+) -> Option<(Span, String)> {
     match guard {
         ast::Guard::Test(e) => find_func_span_in_expr(e, source, offset),
         ast::Guard::Conjunction(exprs) => {
             for e in exprs {
-                if let Some(hit) = find_func_span_in_expr(e, source, offset) { return Some(hit); }
+                if let Some(hit) = find_func_span_in_expr(e, source, offset) {
+                    return Some(hit);
+                }
             }
             None
         }
         ast::Guard::Disjunction(guards) => {
             for g in guards {
-                if let Some(hit) = find_func_span_in_guard(g, source, offset) { return Some(hit); }
+                if let Some(hit) = find_func_span_in_guard(g, source, offset) {
+                    return Some(hit);
+                }
             }
             None
         }
     }
 }
 
-fn find_func_span_in_exprs(exprs: &[ast::Expr], source: &str, offset: usize) -> Option<(Span, String)> {
+fn find_func_span_in_exprs(
+    exprs: &[ast::Expr],
+    source: &str,
+    offset: usize,
+) -> Option<(Span, String)> {
     for e in exprs {
-        if let Some(hit) = find_func_span_in_expr(e, source, offset) { return Some(hit); }
+        if let Some(hit) = find_func_span_in_expr(e, source, offset) {
+            return Some(hit);
+        }
     }
     None
 }
 
 fn find_func_span_in_expr(expr: &ast::Expr, source: &str, offset: usize) -> Option<(Span, String)> {
-    if !in_span(offset, expr_span(expr)) { return None; }
+    if !in_span(offset, expr_span(expr)) {
+        return None;
+    }
     match expr {
         ast::Expr::Call(ast::CallTarget::Local(_, name_span), args, _) => {
             if in_span(offset, *name_span) {
@@ -153,8 +205,12 @@ fn find_func_span_in_expr(expr: &ast::Expr, source: &str, offset: usize) -> Opti
                     return Some((*fs, span_text(source, *fs).to_string()));
                 }
             }
-            if let Some(hit) = find_func_span_in_expr(mod_expr, source, offset) { return Some(hit); }
-            if let Some(hit) = find_func_span_in_expr(fun_expr, source, offset) { return Some(hit); }
+            if let Some(hit) = find_func_span_in_expr(mod_expr, source, offset) {
+                return Some(hit);
+            }
+            if let Some(hit) = find_func_span_in_expr(fun_expr, source, offset) {
+                return Some(hit);
+            }
             find_func_span_in_exprs(args, source, offset)
         }
         ast::Expr::Call(_, args, _) => find_func_span_in_exprs(args, source, offset),
@@ -172,8 +228,13 @@ fn find_func_span_in_expr(expr: &ast::Expr, source: &str, offset: usize) -> Opti
                     break;
                 }
             }
-            if start == slash { return None; }
-            let name_span = Span { start: full_span.start + start, end: full_span.start + slash };
+            if start == slash {
+                return None;
+            }
+            let name_span = Span {
+                start: full_span.start + start,
+                end: full_span.start + slash,
+            };
             if in_span(offset, name_span) {
                 return Some((name_span, text[start..slash].to_string()));
             }
@@ -193,119 +254,185 @@ fn find_func_span_in_expr(expr: &ast::Expr, source: &str, offset: usize) -> Opti
         }
         ast::Expr::Match(_, rhs, _) => find_func_span_in_expr(rhs, source, offset),
         ast::Expr::Case(scrutinee, clauses, _) => {
-            if let Some(hit) = find_func_span_in_expr(scrutinee, source, offset) { return Some(hit); }
+            if let Some(hit) = find_func_span_in_expr(scrutinee, source, offset) {
+                return Some(hit);
+            }
             for c in clauses {
                 if let Some(g) = &c.guard {
-                    if let Some(hit) = find_func_span_in_guard(g, source, offset) { return Some(hit); }
+                    if let Some(hit) = find_func_span_in_guard(g, source, offset) {
+                        return Some(hit);
+                    }
                 }
-                if let Some(hit) = find_func_span_in_exprs(&c.body, source, offset) { return Some(hit); }
+                if let Some(hit) = find_func_span_in_exprs(&c.body, source, offset) {
+                    return Some(hit);
+                }
             }
             None
         }
         ast::Expr::If(clauses, _) => {
             for c in clauses {
-                if let Some(hit) = find_func_span_in_guard(&c.guard, source, offset) { return Some(hit); }
-                if let Some(hit) = find_func_span_in_exprs(&c.body, source, offset) { return Some(hit); }
+                if let Some(hit) = find_func_span_in_guard(&c.guard, source, offset) {
+                    return Some(hit);
+                }
+                if let Some(hit) = find_func_span_in_exprs(&c.body, source, offset) {
+                    return Some(hit);
+                }
             }
             None
         }
         ast::Expr::Receive(clauses, after, _) => {
             for c in clauses {
                 if let Some(g) = &c.guard {
-                    if let Some(hit) = find_func_span_in_guard(g, source, offset) { return Some(hit); }
+                    if let Some(hit) = find_func_span_in_guard(g, source, offset) {
+                        return Some(hit);
+                    }
                 }
-                if let Some(hit) = find_func_span_in_exprs(&c.body, source, offset) { return Some(hit); }
+                if let Some(hit) = find_func_span_in_exprs(&c.body, source, offset) {
+                    return Some(hit);
+                }
             }
             if let Some(a) = after {
-                if let Some(hit) = find_func_span_in_expr(&a.timeout, source, offset) { return Some(hit); }
-                if let Some(hit) = find_func_span_in_exprs(&a.body, source, offset) { return Some(hit); }
+                if let Some(hit) = find_func_span_in_expr(&a.timeout, source, offset) {
+                    return Some(hit);
+                }
+                if let Some(hit) = find_func_span_in_exprs(&a.body, source, offset) {
+                    return Some(hit);
+                }
             }
             None
         }
         ast::Expr::Block(body, _) => find_func_span_in_exprs(body, source, offset),
         ast::Expr::Binary(segs, _) => {
             for seg in segs {
-                if let Some(hit) = find_func_span_in_expr(&seg.value, source, offset) { return Some(hit); }
+                if let Some(hit) = find_func_span_in_expr(&seg.value, source, offset) {
+                    return Some(hit);
+                }
                 if let Some(size) = &seg.size {
-                    if let Some(hit) = find_func_span_in_expr(size, source, offset) { return Some(hit); }
+                    if let Some(hit) = find_func_span_in_expr(size, source, offset) {
+                        return Some(hit);
+                    }
                 }
             }
             None
         }
         ast::Expr::Map(fields, _) => {
             for f in fields {
-                if let Some(hit) = find_func_span_in_expr(&f.key, source, offset) { return Some(hit); }
-                if let Some(hit) = find_func_span_in_expr(&f.value, source, offset) { return Some(hit); }
+                if let Some(hit) = find_func_span_in_expr(&f.key, source, offset) {
+                    return Some(hit);
+                }
+                if let Some(hit) = find_func_span_in_expr(&f.value, source, offset) {
+                    return Some(hit);
+                }
             }
             None
         }
         ast::Expr::MapUpdate(base, fields, _) => {
-            if let Some(hit) = find_func_span_in_expr(base, source, offset) { return Some(hit); }
+            if let Some(hit) = find_func_span_in_expr(base, source, offset) {
+                return Some(hit);
+            }
             for f in fields {
-                if let Some(hit) = find_func_span_in_expr(&f.key, source, offset) { return Some(hit); }
-                if let Some(hit) = find_func_span_in_expr(&f.value, source, offset) { return Some(hit); }
+                if let Some(hit) = find_func_span_in_expr(&f.key, source, offset) {
+                    return Some(hit);
+                }
+                if let Some(hit) = find_func_span_in_expr(&f.value, source, offset) {
+                    return Some(hit);
+                }
             }
             None
         }
         ast::Expr::ListComp(body, quals, _) | ast::Expr::BinComp(body, quals, _) => {
-            if let Some(hit) = find_func_span_in_expr(body, source, offset) { return Some(hit); }
+            if let Some(hit) = find_func_span_in_expr(body, source, offset) {
+                return Some(hit);
+            }
             for q in quals {
                 match q {
                     ast::LcQualifier::MapGenerator { .. } => {}
                     ast::LcQualifier::Generator(_, e, _)
                     | ast::LcQualifier::BinGenerator(_, e, _)
                     | ast::LcQualifier::Filter(e, _) => {
-                        if let Some(hit) = find_func_span_in_expr(e, source, offset) { return Some(hit); }
+                        if let Some(hit) = find_func_span_in_expr(e, source, offset) {
+                            return Some(hit);
+                        }
                     }
                 }
             }
             None
         }
-        ast::Expr::Try { body, of_clauses, catch_clauses, after_body, .. } => {
-            if let Some(hit) = find_func_span_in_exprs(body, source, offset) { return Some(hit); }
+        ast::Expr::Try {
+            body,
+            of_clauses,
+            catch_clauses,
+            after_body,
+            ..
+        } => {
+            if let Some(hit) = find_func_span_in_exprs(body, source, offset) {
+                return Some(hit);
+            }
             for c in of_clauses {
                 if let Some(g) = &c.guard {
-                    if let Some(hit) = find_func_span_in_guard(g, source, offset) { return Some(hit); }
+                    if let Some(hit) = find_func_span_in_guard(g, source, offset) {
+                        return Some(hit);
+                    }
                 }
-                if let Some(hit) = find_func_span_in_exprs(&c.body, source, offset) { return Some(hit); }
+                if let Some(hit) = find_func_span_in_exprs(&c.body, source, offset) {
+                    return Some(hit);
+                }
             }
             for c in catch_clauses {
-                if let Some(hit) = find_func_span_in_exprs(&c.body, source, offset) { return Some(hit); }
+                if let Some(hit) = find_func_span_in_exprs(&c.body, source, offset) {
+                    return Some(hit);
+                }
             }
             if let Some(b) = after_body {
-                if let Some(hit) = find_func_span_in_exprs(b, source, offset) { return Some(hit); }
+                if let Some(hit) = find_func_span_in_exprs(b, source, offset) {
+                    return Some(hit);
+                }
             }
             None
         }
         ast::Expr::Fun(_, clauses, _) => {
             for c in clauses {
-                if let Some(hit) = find_func_span_in_exprs(&c.body, source, offset) { return Some(hit); }
+                if let Some(hit) = find_func_span_in_exprs(&c.body, source, offset) {
+                    return Some(hit);
+                }
             }
             None
         }
         ast::Expr::RecordCreate { fields, .. } | ast::Expr::RecordUpdate { fields, .. } => {
             if let ast::Expr::RecordUpdate { base, .. } = expr {
-                if let Some(hit) = find_func_span_in_expr(base, source, offset) { return Some(hit); }
+                if let Some(hit) = find_func_span_in_expr(base, source, offset) {
+                    return Some(hit);
+                }
             }
             for f in fields {
-                if let Some(hit) = find_func_span_in_expr(&f.value, source, offset) { return Some(hit); }
+                if let Some(hit) = find_func_span_in_expr(&f.value, source, offset) {
+                    return Some(hit);
+                }
             }
             None
         }
         ast::Expr::RecordAccess { base, .. } => find_func_span_in_expr(base, source, offset),
-        ast::Expr::Maybe { body, else_clauses, .. } => {
+        ast::Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             for item in body {
                 match item {
                     ast::MaybeExpr::Expr(e) | ast::MaybeExpr::CondMatch(_, e, _) => {
-                        if let Some(hit) = find_func_span_in_expr(e, source, offset) { return Some(hit); }
+                        if let Some(hit) = find_func_span_in_expr(e, source, offset) {
+                            return Some(hit);
+                        }
                     }
                 }
             }
             for c in else_clauses {
                 if let Some(g) = &c.guard {
-                    if let Some(hit) = find_func_span_in_guard(g, source, offset) { return Some(hit); }
+                    if let Some(hit) = find_func_span_in_guard(g, source, offset) {
+                        return Some(hit);
+                    }
                 }
-                if let Some(hit) = find_func_span_in_exprs(&c.body, source, offset) { return Some(hit); }
+                if let Some(hit) = find_func_span_in_exprs(&c.body, source, offset) {
+                    return Some(hit);
+                }
             }
             None
         }
@@ -347,7 +474,9 @@ pub(crate) fn function_rename_target_at(
     for fa in &module.exports {
         if in_span(offset, fa.span) {
             let text = span_text(source, fa.span);
-            let end = text.find(|c: char| !c.is_alphanumeric() && c != '_' && c != '@').unwrap_or(text.len());
+            let end = text
+                .find(|c: char| !c.is_alphanumeric() && c != '_' && c != '@')
+                .unwrap_or(text.len());
             return Some(FunctionRenameTarget {
                 owner_module: cur_mod,
                 name: text[..end].to_string(),
@@ -367,9 +496,13 @@ pub(crate) fn function_rename_target_at(
     }
     // Local / remote calls and fun refs inside clause bodies.
     for func in &module.functions {
-        if !in_span(offset, func.span) { continue; }
+        if !in_span(offset, func.span) {
+            continue;
+        }
         for clause in &func.clauses {
-            if !in_span(offset, clause.span) { continue; }
+            if !in_span(offset, clause.span) {
+                continue;
+            }
             if let Some(t) = find_rename_target_in_exprs(&clause.body, source, offset, &cur_mod) {
                 return Some(t);
             }
@@ -383,33 +516,56 @@ pub(crate) fn function_rename_target_at(
     None
 }
 
-fn find_rename_target_in_guard(guard: &ast::Guard, source: &str, offset: usize, cur_mod: &str) -> Option<FunctionRenameTarget> {
+fn find_rename_target_in_guard(
+    guard: &ast::Guard,
+    source: &str,
+    offset: usize,
+    cur_mod: &str,
+) -> Option<FunctionRenameTarget> {
     match guard {
         ast::Guard::Test(e) => find_rename_target_in_expr(e, source, offset, cur_mod),
         ast::Guard::Conjunction(exprs) => {
             for e in exprs {
-                if let Some(t) = find_rename_target_in_expr(e, source, offset, cur_mod) { return Some(t); }
+                if let Some(t) = find_rename_target_in_expr(e, source, offset, cur_mod) {
+                    return Some(t);
+                }
             }
             None
         }
         ast::Guard::Disjunction(guards) => {
             for g in guards {
-                if let Some(t) = find_rename_target_in_guard(g, source, offset, cur_mod) { return Some(t); }
+                if let Some(t) = find_rename_target_in_guard(g, source, offset, cur_mod) {
+                    return Some(t);
+                }
             }
             None
         }
     }
 }
 
-fn find_rename_target_in_exprs(exprs: &[ast::Expr], source: &str, offset: usize, cur_mod: &str) -> Option<FunctionRenameTarget> {
+fn find_rename_target_in_exprs(
+    exprs: &[ast::Expr],
+    source: &str,
+    offset: usize,
+    cur_mod: &str,
+) -> Option<FunctionRenameTarget> {
     for e in exprs {
-        if let Some(t) = find_rename_target_in_expr(e, source, offset, cur_mod) { return Some(t); }
+        if let Some(t) = find_rename_target_in_expr(e, source, offset, cur_mod) {
+            return Some(t);
+        }
     }
     None
 }
 
-fn find_rename_target_in_expr(expr: &ast::Expr, source: &str, offset: usize, cur_mod: &str) -> Option<FunctionRenameTarget> {
-    if !in_span(offset, expr_span(expr)) { return None; }
+fn find_rename_target_in_expr(
+    expr: &ast::Expr,
+    source: &str,
+    offset: usize,
+    cur_mod: &str,
+) -> Option<FunctionRenameTarget> {
+    if !in_span(offset, expr_span(expr)) {
+        return None;
+    }
     match expr {
         ast::Expr::Call(ast::CallTarget::Local(_, name_span), args, _) => {
             if in_span(offset, *name_span) {
@@ -433,13 +589,19 @@ fn find_rename_target_in_expr(expr: &ast::Expr, source: &str, offset: usize, cur
                     });
                 }
             }
-            if let Some(t) = find_rename_target_in_expr(mod_expr, source, offset, cur_mod) { return Some(t); }
-            if let Some(t) = find_rename_target_in_expr(fun_expr, source, offset, cur_mod) { return Some(t); }
+            if let Some(t) = find_rename_target_in_expr(mod_expr, source, offset, cur_mod) {
+                return Some(t);
+            }
+            if let Some(t) = find_rename_target_in_expr(fun_expr, source, offset, cur_mod) {
+                return Some(t);
+            }
             find_rename_target_in_exprs(args, source, offset, cur_mod)
         }
         ast::Expr::Call(_, args, _) => find_rename_target_in_exprs(args, source, offset, cur_mod),
         ast::Expr::FunRef(target, full_span) => {
-            if !in_span(offset, *full_span) { return None; }
+            if !in_span(offset, *full_span) {
+                return None;
+            }
             let text = span_text(source, *full_span);
             let slash = text.rfind('/')?;
             let tb = text.as_bytes();
@@ -453,7 +615,9 @@ fn find_rename_target_in_expr(expr: &ast::Expr, source: &str, offset: usize, cur
                     break;
                 }
             }
-            if name_start == name_end { return None; }
+            if name_start == name_end {
+                return None;
+            }
             let name = text[name_start..name_end].to_string();
             match target {
                 ast::FunRefTarget::Local(_, arity) => Some(FunctionRenameTarget {
@@ -477,7 +641,11 @@ fn find_rename_target_in_expr(expr: &ast::Expr, source: &str, offset: usize, cur
                         }
                     }
                     let module = before_name[mstart..colon].to_string();
-                    Some(FunctionRenameTarget { owner_module: module, name, arity: *arity })
+                    Some(FunctionRenameTarget {
+                        owner_module: module,
+                        name,
+                        arity: *arity,
+                    })
                 }
                 ast::FunRefTarget::DynamicRemote(_, _, _) => None,
             }
@@ -496,119 +664,187 @@ fn find_rename_target_in_expr(expr: &ast::Expr, source: &str, offset: usize, cur
         }
         ast::Expr::Match(_, rhs, _) => find_rename_target_in_expr(rhs, source, offset, cur_mod),
         ast::Expr::Case(scrutinee, clauses, _) => {
-            if let Some(t) = find_rename_target_in_expr(scrutinee, source, offset, cur_mod) { return Some(t); }
+            if let Some(t) = find_rename_target_in_expr(scrutinee, source, offset, cur_mod) {
+                return Some(t);
+            }
             for c in clauses {
                 if let Some(g) = &c.guard {
-                    if let Some(t) = find_rename_target_in_guard(g, source, offset, cur_mod) { return Some(t); }
+                    if let Some(t) = find_rename_target_in_guard(g, source, offset, cur_mod) {
+                        return Some(t);
+                    }
                 }
-                if let Some(t) = find_rename_target_in_exprs(&c.body, source, offset, cur_mod) { return Some(t); }
+                if let Some(t) = find_rename_target_in_exprs(&c.body, source, offset, cur_mod) {
+                    return Some(t);
+                }
             }
             None
         }
         ast::Expr::If(clauses, _) => {
             for c in clauses {
-                if let Some(t) = find_rename_target_in_guard(&c.guard, source, offset, cur_mod) { return Some(t); }
-                if let Some(t) = find_rename_target_in_exprs(&c.body, source, offset, cur_mod) { return Some(t); }
+                if let Some(t) = find_rename_target_in_guard(&c.guard, source, offset, cur_mod) {
+                    return Some(t);
+                }
+                if let Some(t) = find_rename_target_in_exprs(&c.body, source, offset, cur_mod) {
+                    return Some(t);
+                }
             }
             None
         }
         ast::Expr::Receive(clauses, after, _) => {
             for c in clauses {
                 if let Some(g) = &c.guard {
-                    if let Some(t) = find_rename_target_in_guard(g, source, offset, cur_mod) { return Some(t); }
+                    if let Some(t) = find_rename_target_in_guard(g, source, offset, cur_mod) {
+                        return Some(t);
+                    }
                 }
-                if let Some(t) = find_rename_target_in_exprs(&c.body, source, offset, cur_mod) { return Some(t); }
+                if let Some(t) = find_rename_target_in_exprs(&c.body, source, offset, cur_mod) {
+                    return Some(t);
+                }
             }
             if let Some(a) = after {
-                if let Some(t) = find_rename_target_in_expr(&a.timeout, source, offset, cur_mod) { return Some(t); }
-                if let Some(t) = find_rename_target_in_exprs(&a.body, source, offset, cur_mod) { return Some(t); }
+                if let Some(t) = find_rename_target_in_expr(&a.timeout, source, offset, cur_mod) {
+                    return Some(t);
+                }
+                if let Some(t) = find_rename_target_in_exprs(&a.body, source, offset, cur_mod) {
+                    return Some(t);
+                }
             }
             None
         }
         ast::Expr::Block(body, _) => find_rename_target_in_exprs(body, source, offset, cur_mod),
         ast::Expr::Binary(segs, _) => {
             for seg in segs {
-                if let Some(t) = find_rename_target_in_expr(&seg.value, source, offset, cur_mod) { return Some(t); }
+                if let Some(t) = find_rename_target_in_expr(&seg.value, source, offset, cur_mod) {
+                    return Some(t);
+                }
                 if let Some(size) = &seg.size {
-                    if let Some(t) = find_rename_target_in_expr(size, source, offset, cur_mod) { return Some(t); }
+                    if let Some(t) = find_rename_target_in_expr(size, source, offset, cur_mod) {
+                        return Some(t);
+                    }
                 }
             }
             None
         }
         ast::Expr::Map(fields, _) => {
             for f in fields {
-                if let Some(t) = find_rename_target_in_expr(&f.key, source, offset, cur_mod) { return Some(t); }
-                if let Some(t) = find_rename_target_in_expr(&f.value, source, offset, cur_mod) { return Some(t); }
+                if let Some(t) = find_rename_target_in_expr(&f.key, source, offset, cur_mod) {
+                    return Some(t);
+                }
+                if let Some(t) = find_rename_target_in_expr(&f.value, source, offset, cur_mod) {
+                    return Some(t);
+                }
             }
             None
         }
         ast::Expr::MapUpdate(base, fields, _) => {
-            if let Some(t) = find_rename_target_in_expr(base, source, offset, cur_mod) { return Some(t); }
+            if let Some(t) = find_rename_target_in_expr(base, source, offset, cur_mod) {
+                return Some(t);
+            }
             for f in fields {
-                if let Some(t) = find_rename_target_in_expr(&f.key, source, offset, cur_mod) { return Some(t); }
-                if let Some(t) = find_rename_target_in_expr(&f.value, source, offset, cur_mod) { return Some(t); }
+                if let Some(t) = find_rename_target_in_expr(&f.key, source, offset, cur_mod) {
+                    return Some(t);
+                }
+                if let Some(t) = find_rename_target_in_expr(&f.value, source, offset, cur_mod) {
+                    return Some(t);
+                }
             }
             None
         }
         ast::Expr::ListComp(body, quals, _) | ast::Expr::BinComp(body, quals, _) => {
-            if let Some(t) = find_rename_target_in_expr(body, source, offset, cur_mod) { return Some(t); }
+            if let Some(t) = find_rename_target_in_expr(body, source, offset, cur_mod) {
+                return Some(t);
+            }
             for q in quals {
                 match q {
                     ast::LcQualifier::MapGenerator { .. } => {}
                     ast::LcQualifier::Generator(_, e, _)
                     | ast::LcQualifier::BinGenerator(_, e, _)
                     | ast::LcQualifier::Filter(e, _) => {
-                        if let Some(t) = find_rename_target_in_expr(e, source, offset, cur_mod) { return Some(t); }
+                        if let Some(t) = find_rename_target_in_expr(e, source, offset, cur_mod) {
+                            return Some(t);
+                        }
                     }
                 }
             }
             None
         }
-        ast::Expr::Try { body, of_clauses, catch_clauses, after_body, .. } => {
-            if let Some(t) = find_rename_target_in_exprs(body, source, offset, cur_mod) { return Some(t); }
+        ast::Expr::Try {
+            body,
+            of_clauses,
+            catch_clauses,
+            after_body,
+            ..
+        } => {
+            if let Some(t) = find_rename_target_in_exprs(body, source, offset, cur_mod) {
+                return Some(t);
+            }
             for c in of_clauses {
                 if let Some(g) = &c.guard {
-                    if let Some(t) = find_rename_target_in_guard(g, source, offset, cur_mod) { return Some(t); }
+                    if let Some(t) = find_rename_target_in_guard(g, source, offset, cur_mod) {
+                        return Some(t);
+                    }
                 }
-                if let Some(t) = find_rename_target_in_exprs(&c.body, source, offset, cur_mod) { return Some(t); }
+                if let Some(t) = find_rename_target_in_exprs(&c.body, source, offset, cur_mod) {
+                    return Some(t);
+                }
             }
             for c in catch_clauses {
-                if let Some(t) = find_rename_target_in_exprs(&c.body, source, offset, cur_mod) { return Some(t); }
+                if let Some(t) = find_rename_target_in_exprs(&c.body, source, offset, cur_mod) {
+                    return Some(t);
+                }
             }
             if let Some(b) = after_body {
-                if let Some(t) = find_rename_target_in_exprs(b, source, offset, cur_mod) { return Some(t); }
+                if let Some(t) = find_rename_target_in_exprs(b, source, offset, cur_mod) {
+                    return Some(t);
+                }
             }
             None
         }
         ast::Expr::Fun(_, clauses, _) => {
             for c in clauses {
-                if let Some(t) = find_rename_target_in_exprs(&c.body, source, offset, cur_mod) { return Some(t); }
+                if let Some(t) = find_rename_target_in_exprs(&c.body, source, offset, cur_mod) {
+                    return Some(t);
+                }
             }
             None
         }
         ast::Expr::RecordCreate { fields, .. } | ast::Expr::RecordUpdate { fields, .. } => {
             if let ast::Expr::RecordUpdate { base, .. } = expr {
-                if let Some(t) = find_rename_target_in_expr(base, source, offset, cur_mod) { return Some(t); }
+                if let Some(t) = find_rename_target_in_expr(base, source, offset, cur_mod) {
+                    return Some(t);
+                }
             }
             for f in fields {
-                if let Some(t) = find_rename_target_in_expr(&f.value, source, offset, cur_mod) { return Some(t); }
+                if let Some(t) = find_rename_target_in_expr(&f.value, source, offset, cur_mod) {
+                    return Some(t);
+                }
             }
             None
         }
-        ast::Expr::RecordAccess { base, .. } => find_rename_target_in_expr(base, source, offset, cur_mod),
-        ast::Expr::Maybe { body, else_clauses, .. } => {
+        ast::Expr::RecordAccess { base, .. } => {
+            find_rename_target_in_expr(base, source, offset, cur_mod)
+        }
+        ast::Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             for item in body {
                 match item {
                     ast::MaybeExpr::Expr(e) | ast::MaybeExpr::CondMatch(_, e, _) => {
-                        if let Some(t) = find_rename_target_in_expr(e, source, offset, cur_mod) { return Some(t); }
+                        if let Some(t) = find_rename_target_in_expr(e, source, offset, cur_mod) {
+                            return Some(t);
+                        }
                     }
                 }
             }
             for c in else_clauses {
                 if let Some(g) = &c.guard {
-                    if let Some(t) = find_rename_target_in_guard(g, source, offset, cur_mod) { return Some(t); }
+                    if let Some(t) = find_rename_target_in_guard(g, source, offset, cur_mod) {
+                        return Some(t);
+                    }
                 }
-                if let Some(t) = find_rename_target_in_exprs(&c.body, source, offset, cur_mod) { return Some(t); }
+                if let Some(t) = find_rename_target_in_exprs(&c.body, source, offset, cur_mod) {
+                    return Some(t);
+                }
             }
             None
         }
@@ -632,25 +868,38 @@ pub(crate) fn collect_defining_module_spans(
     // Function definitions: each clause's name_span (covers both single- and
     // multi-clause functions, and includes the principal `name_span`).
     for func in &module.functions {
-        if func.arity != arity { continue; }
+        if func.arity != arity {
+            continue;
+        }
         let fname = span_text(source, func.name_span);
-        if fname != name { continue; }
+        if fname != name {
+            continue;
+        }
         for clause in &func.clauses {
             spans.push(clause.name_span);
         }
     }
     // Export entries.
     for fa in &module.exports {
-        if fa.arity != arity { continue; }
+        if fa.arity != arity {
+            continue;
+        }
         let text = span_text(source, fa.span);
-        let end = text.find(|c: char| !c.is_alphanumeric() && c != '_' && c != '@').unwrap_or(text.len());
+        let end = text
+            .find(|c: char| !c.is_alphanumeric() && c != '_' && c != '@')
+            .unwrap_or(text.len());
         if &text[..end] == name {
-            spans.push(Span { start: fa.span.start, end: fa.span.start + end });
+            spans.push(Span {
+                start: fa.span.start,
+                end: fa.span.start + end,
+            });
         }
     }
     // Spec / callback names.
     for spec in &module.specs {
-        if spec.arity != arity { continue; }
+        if spec.arity != arity {
+            continue;
+        }
         let sname = span_text(source, spec.name_span);
         if sname == name {
             spans.push(spec.name_span);
@@ -663,7 +912,12 @@ pub(crate) fn collect_defining_module_spans(
 
 /// Like `find_local_call_spans`, but returns the span covering only the function
 /// name identifier (suitable for rename edits), not the full call expression.
-pub(crate) fn find_local_call_name_spans(module: &ast::Module, source: &str, name: &str, arity: u32) -> Vec<Span> {
+pub(crate) fn find_local_call_name_spans(
+    module: &ast::Module,
+    source: &str,
+    name: &str,
+    arity: u32,
+) -> Vec<Span> {
     find_local_call_spans(module, source, name, arity)
         .into_iter()
         .filter_map(|s| name_subspan_before(source, s, name, b"(/"))
@@ -690,7 +944,9 @@ fn name_subspan_before(source: &str, outer: Span, name: &str, follow: &[u8]) -> 
     let text = span_text(source, outer);
     let nb = name.as_bytes();
     let tb = text.as_bytes();
-    if nb.is_empty() || nb.len() > tb.len() { return None; }
+    if nb.is_empty() || nb.len() > tb.len() {
+        return None;
+    }
     let mut i = 0;
     while i + nb.len() <= tb.len() {
         if &tb[i..i + nb.len()] == nb {
@@ -701,7 +957,9 @@ fn name_subspan_before(source: &str, outer: Span, name: &str, follow: &[u8]) -> 
             if prev_ok {
                 // Look at the first non-whitespace char after the name.
                 let mut j = i + nb.len();
-                while j < tb.len() && (tb[j] == b' ' || tb[j] == b'\t') { j += 1; }
+                while j < tb.len() && (tb[j] == b' ' || tb[j] == b'\t') {
+                    j += 1;
+                }
                 if j < tb.len() && follow.contains(&tb[j]) {
                     return Some(Span {
                         start: outer.start + i,
@@ -718,8 +976,11 @@ fn name_subspan_before(source: &str, outer: Span, name: &str, follow: &[u8]) -> 
 /// Recursively collect call spans in a list of expressions.
 /// If `target_mod` is None, searches for local calls; if Some, searches for remote calls.
 fn collect_call_spans_in_exprs(
-    exprs: &[ast::Expr], source: &str,
-    target_mod: Option<&str>, name: &str, arity: u32,
+    exprs: &[ast::Expr],
+    source: &str,
+    target_mod: Option<&str>,
+    name: &str,
+    arity: u32,
     out: &mut Vec<Span>,
 ) {
     for expr in exprs {
@@ -728,8 +989,11 @@ fn collect_call_spans_in_exprs(
 }
 
 fn collect_call_spans_in_guard(
-    guard: &ast::Guard, source: &str,
-    target_mod: Option<&str>, name: &str, arity: u32,
+    guard: &ast::Guard,
+    source: &str,
+    target_mod: Option<&str>,
+    name: &str,
+    arity: u32,
     out: &mut Vec<Span>,
 ) {
     match guard {
@@ -748,8 +1012,11 @@ fn collect_call_spans_in_guard(
 }
 
 fn collect_call_spans_in_expr(
-    expr: &ast::Expr, source: &str,
-    target_mod: Option<&str>, name: &str, arity: u32,
+    expr: &ast::Expr,
+    source: &str,
+    target_mod: Option<&str>,
+    name: &str,
+    arity: u32,
     out: &mut Vec<Span>,
 ) {
     match expr {
@@ -805,7 +1072,9 @@ fn collect_call_spans_in_expr(
             collect_call_spans_in_expr(a, source, target_mod, name, arity, out);
         }
         // Recurse into sub-expressions
-        ast::Expr::Tuple(elems, _) => collect_call_spans_in_exprs(elems, source, target_mod, name, arity, out),
+        ast::Expr::Tuple(elems, _) => {
+            collect_call_spans_in_exprs(elems, source, target_mod, name, arity, out)
+        }
         ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _) => {
             collect_call_spans_in_expr(h, source, target_mod, name, arity, out);
             collect_call_spans_in_expr(t, source, target_mod, name, arity, out);
@@ -817,11 +1086,15 @@ fn collect_call_spans_in_expr(
         ast::Expr::UnaryOp(_, e, _) | ast::Expr::Throw(e, _) | ast::Expr::Catch(e, _) => {
             collect_call_spans_in_expr(e, source, target_mod, name, arity, out);
         }
-        ast::Expr::Match(_, rhs, _) => collect_call_spans_in_expr(rhs, source, target_mod, name, arity, out),
+        ast::Expr::Match(_, rhs, _) => {
+            collect_call_spans_in_expr(rhs, source, target_mod, name, arity, out)
+        }
         ast::Expr::Case(scrutinee, clauses, _) => {
             collect_call_spans_in_expr(scrutinee, source, target_mod, name, arity, out);
             for c in clauses {
-                if let Some(g) = &c.guard { collect_call_spans_in_guard(g, source, target_mod, name, arity, out); }
+                if let Some(g) = &c.guard {
+                    collect_call_spans_in_guard(g, source, target_mod, name, arity, out);
+                }
                 collect_call_spans_in_exprs(&c.body, source, target_mod, name, arity, out);
             }
         }
@@ -833,7 +1106,9 @@ fn collect_call_spans_in_expr(
         }
         ast::Expr::Receive(clauses, after, _) => {
             for c in clauses {
-                if let Some(g) = &c.guard { collect_call_spans_in_guard(g, source, target_mod, name, arity, out); }
+                if let Some(g) = &c.guard {
+                    collect_call_spans_in_guard(g, source, target_mod, name, arity, out);
+                }
                 collect_call_spans_in_exprs(&c.body, source, target_mod, name, arity, out);
             }
             if let Some(a) = after {
@@ -841,11 +1116,15 @@ fn collect_call_spans_in_expr(
                 collect_call_spans_in_exprs(&a.body, source, target_mod, name, arity, out);
             }
         }
-        ast::Expr::Block(body, _) => collect_call_spans_in_exprs(body, source, target_mod, name, arity, out),
+        ast::Expr::Block(body, _) => {
+            collect_call_spans_in_exprs(body, source, target_mod, name, arity, out)
+        }
         ast::Expr::Binary(segs, _) => {
             for seg in segs {
                 collect_call_spans_in_expr(&seg.value, source, target_mod, name, arity, out);
-                if let Some(size) = &seg.size { collect_call_spans_in_expr(size, source, target_mod, name, arity, out); }
+                if let Some(size) = &seg.size {
+                    collect_call_spans_in_expr(size, source, target_mod, name, arity, out);
+                }
             }
         }
         ast::Expr::Map(fields, _) => {
@@ -867,7 +1146,8 @@ fn collect_call_spans_in_expr(
             for q in quals {
                 match q {
                     ast::LcQualifier::MapGenerator { .. } => {}
-                    ast::LcQualifier::Generator(_, e, _) | ast::LcQualifier::BinGenerator(_, e, _) => {
+                    ast::LcQualifier::Generator(_, e, _)
+                    | ast::LcQualifier::BinGenerator(_, e, _) => {
                         collect_call_spans_in_expr(e, source, target_mod, name, arity, out);
                     }
                     ast::LcQualifier::Filter(e, _) => {
@@ -876,16 +1156,26 @@ fn collect_call_spans_in_expr(
                 }
             }
         }
-        ast::Expr::Try { body, of_clauses, catch_clauses, after_body, .. } => {
+        ast::Expr::Try {
+            body,
+            of_clauses,
+            catch_clauses,
+            after_body,
+            ..
+        } => {
             collect_call_spans_in_exprs(body, source, target_mod, name, arity, out);
             for c in of_clauses {
-                if let Some(g) = &c.guard { collect_call_spans_in_guard(g, source, target_mod, name, arity, out); }
+                if let Some(g) = &c.guard {
+                    collect_call_spans_in_guard(g, source, target_mod, name, arity, out);
+                }
                 collect_call_spans_in_exprs(&c.body, source, target_mod, name, arity, out);
             }
             for c in catch_clauses {
                 collect_call_spans_in_exprs(&c.body, source, target_mod, name, arity, out);
             }
-            if let Some(b) = after_body { collect_call_spans_in_exprs(b, source, target_mod, name, arity, out); }
+            if let Some(b) = after_body {
+                collect_call_spans_in_exprs(b, source, target_mod, name, arity, out);
+            }
         }
         ast::Expr::Fun(_, clauses, _) => {
             for c in clauses {
@@ -903,7 +1193,9 @@ fn collect_call_spans_in_expr(
         ast::Expr::RecordAccess { base, .. } => {
             collect_call_spans_in_expr(base, source, target_mod, name, arity, out);
         }
-        ast::Expr::Maybe { body, else_clauses, .. } => {
+        ast::Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             for item in body {
                 match item {
                     ast::MaybeExpr::Expr(e) | ast::MaybeExpr::CondMatch(_, e, _) => {
@@ -912,14 +1204,20 @@ fn collect_call_spans_in_expr(
                 }
             }
             for c in else_clauses {
-                if let Some(g) = &c.guard { collect_call_spans_in_guard(g, source, target_mod, name, arity, out); }
+                if let Some(g) = &c.guard {
+                    collect_call_spans_in_guard(g, source, target_mod, name, arity, out);
+                }
                 collect_call_spans_in_exprs(&c.body, source, target_mod, name, arity, out);
             }
         }
         // Leaf nodes
-        ast::Expr::Integer(..) | ast::Expr::BigInteger(_, _)
-        | ast::Expr::Float(..) | ast::Expr::Atom(..)
-        | ast::Expr::String(..) | ast::Expr::Nil(..) | ast::Expr::Variable(..)
+        ast::Expr::Integer(..)
+        | ast::Expr::BigInteger(_, _)
+        | ast::Expr::Float(..)
+        | ast::Expr::Atom(..)
+        | ast::Expr::String(..)
+        | ast::Expr::Nil(..)
+        | ast::Expr::Variable(..)
         | ast::Expr::RecordIndex { .. }
         | ast::Expr::MacroCall { .. } => {}
     }
@@ -934,7 +1232,11 @@ fn extract_record_name_from_span(source: &str, span: Span) -> Option<&str> {
     let after_hash = &text[hash_pos + 1..];
     let name_end = after_hash.find(['{', '.']).unwrap_or(after_hash.len());
     let name = after_hash[..name_end].trim();
-    if name.is_empty() { None } else { Some(name) }
+    if name.is_empty() {
+        None
+    } else {
+        Some(name)
+    }
 }
 
 /// Find all record usage spans in a module matching `record_name`.
@@ -959,7 +1261,10 @@ pub(crate) fn find_record_ref_spans(
 }
 
 fn collect_record_spans_in_exprs(
-    exprs: &[ast::Expr], source: &str, record_name: &str, out: &mut Vec<Span>,
+    exprs: &[ast::Expr],
+    source: &str,
+    record_name: &str,
+    out: &mut Vec<Span>,
 ) {
     for e in exprs {
         collect_record_spans_in_expr(e, source, record_name, out);
@@ -967,7 +1272,10 @@ fn collect_record_spans_in_exprs(
 }
 
 fn collect_record_spans_in_guard(
-    guard: &ast::Guard, source: &str, record_name: &str, out: &mut Vec<Span>,
+    guard: &ast::Guard,
+    source: &str,
+    record_name: &str,
+    out: &mut Vec<Span>,
 ) {
     match guard {
         ast::Guard::Test(e) => collect_record_spans_in_expr(e, source, record_name, out),
@@ -985,7 +1293,10 @@ fn collect_record_spans_in_guard(
 }
 
 fn collect_record_spans_in_expr(
-    expr: &ast::Expr, source: &str, record_name: &str, out: &mut Vec<Span>,
+    expr: &ast::Expr,
+    source: &str,
+    record_name: &str,
+    out: &mut Vec<Span>,
 ) {
     match expr {
         ast::Expr::RecordCreate { span, fields, .. } => {
@@ -996,7 +1307,9 @@ fn collect_record_spans_in_expr(
                 collect_record_spans_in_expr(&f.value, source, record_name, out);
             }
         }
-        ast::Expr::RecordUpdate { span, base, fields, .. } => {
+        ast::Expr::RecordUpdate {
+            span, base, fields, ..
+        } => {
             if extract_record_name_from_span(source, *span) == Some(record_name) {
                 out.push(*span);
             }
@@ -1027,7 +1340,10 @@ fn collect_record_spans_in_expr(
         ast::Expr::Tuple(elems, _) | ast::Expr::Block(elems, _) => {
             collect_record_spans_in_exprs(elems, source, record_name, out);
         }
-        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _) | ast::Expr::BinOp(_, h, t, _) | ast::Expr::Send(h, t, _) => {
+        ast::Expr::Cons(h, t, _)
+        | ast::Expr::Remote(h, t, _)
+        | ast::Expr::BinOp(_, h, t, _)
+        | ast::Expr::Send(h, t, _) => {
             collect_record_spans_in_expr(h, source, record_name, out);
             collect_record_spans_in_expr(t, source, record_name, out);
         }
@@ -1041,7 +1357,9 @@ fn collect_record_spans_in_expr(
             collect_record_spans_in_expr(scrutinee, source, record_name, out);
             for c in clauses {
                 collect_record_spans_in_pattern(&c.pattern, source, record_name, out);
-                if let Some(g) = &c.guard { collect_record_spans_in_guard(g, source, record_name, out); }
+                if let Some(g) = &c.guard {
+                    collect_record_spans_in_guard(g, source, record_name, out);
+                }
                 collect_record_spans_in_exprs(&c.body, source, record_name, out);
             }
         }
@@ -1054,7 +1372,9 @@ fn collect_record_spans_in_expr(
         ast::Expr::Receive(clauses, after, _) => {
             for c in clauses {
                 collect_record_spans_in_pattern(&c.pattern, source, record_name, out);
-                if let Some(g) = &c.guard { collect_record_spans_in_guard(g, source, record_name, out); }
+                if let Some(g) = &c.guard {
+                    collect_record_spans_in_guard(g, source, record_name, out);
+                }
                 collect_record_spans_in_exprs(&c.body, source, record_name, out);
             }
             if let Some(a) = after {
@@ -1065,7 +1385,9 @@ fn collect_record_spans_in_expr(
         ast::Expr::Binary(segs, _) => {
             for seg in segs {
                 collect_record_spans_in_expr(&seg.value, source, record_name, out);
-                if let Some(size) = &seg.size { collect_record_spans_in_expr(size, source, record_name, out); }
+                if let Some(size) = &seg.size {
+                    collect_record_spans_in_expr(size, source, record_name, out);
+                }
             }
         }
         ast::Expr::Map(fields, _) => {
@@ -1087,7 +1409,8 @@ fn collect_record_spans_in_expr(
             for q in quals {
                 match q {
                     ast::LcQualifier::MapGenerator { .. } => {}
-                    ast::LcQualifier::Generator(pat, e, _) | ast::LcQualifier::BinGenerator(pat, e, _) => {
+                    ast::LcQualifier::Generator(pat, e, _)
+                    | ast::LcQualifier::BinGenerator(pat, e, _) => {
                         collect_record_spans_in_pattern(pat, source, record_name, out);
                         collect_record_spans_in_expr(e, source, record_name, out);
                     }
@@ -1097,29 +1420,43 @@ fn collect_record_spans_in_expr(
                 }
             }
         }
-        ast::Expr::Try { body, of_clauses, catch_clauses, after_body, .. } => {
+        ast::Expr::Try {
+            body,
+            of_clauses,
+            catch_clauses,
+            after_body,
+            ..
+        } => {
             collect_record_spans_in_exprs(body, source, record_name, out);
             for c in of_clauses {
                 collect_record_spans_in_pattern(&c.pattern, source, record_name, out);
-                if let Some(g) = &c.guard { collect_record_spans_in_guard(g, source, record_name, out); }
+                if let Some(g) = &c.guard {
+                    collect_record_spans_in_guard(g, source, record_name, out);
+                }
                 collect_record_spans_in_exprs(&c.body, source, record_name, out);
             }
             for c in catch_clauses {
                 collect_record_spans_in_pattern(&c.pattern, source, record_name, out);
                 collect_record_spans_in_exprs(&c.body, source, record_name, out);
             }
-            if let Some(b) = after_body { collect_record_spans_in_exprs(b, source, record_name, out); }
+            if let Some(b) = after_body {
+                collect_record_spans_in_exprs(b, source, record_name, out);
+            }
         }
         ast::Expr::Fun(_, clauses, _) => {
             for c in clauses {
                 for pat in &c.patterns {
                     collect_record_spans_in_pattern(pat, source, record_name, out);
                 }
-                if let Some(g) = &c.guard { collect_record_spans_in_guard(g, source, record_name, out); }
+                if let Some(g) = &c.guard {
+                    collect_record_spans_in_guard(g, source, record_name, out);
+                }
                 collect_record_spans_in_exprs(&c.body, source, record_name, out);
             }
         }
-        ast::Expr::Maybe { body, else_clauses, .. } => {
+        ast::Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             for item in body {
                 match item {
                     ast::MaybeExpr::Expr(e) | ast::MaybeExpr::CondMatch(_, e, _) => {
@@ -1129,21 +1466,30 @@ fn collect_record_spans_in_expr(
             }
             for c in else_clauses {
                 collect_record_spans_in_pattern(&c.pattern, source, record_name, out);
-                if let Some(g) = &c.guard { collect_record_spans_in_guard(g, source, record_name, out); }
+                if let Some(g) = &c.guard {
+                    collect_record_spans_in_guard(g, source, record_name, out);
+                }
                 collect_record_spans_in_exprs(&c.body, source, record_name, out);
             }
         }
         // Leaf nodes
-        ast::Expr::Integer(..) | ast::Expr::BigInteger(_, _)
-        | ast::Expr::Float(..) | ast::Expr::Atom(..)
-        | ast::Expr::String(..) | ast::Expr::Nil(..) | ast::Expr::Variable(..)
+        ast::Expr::Integer(..)
+        | ast::Expr::BigInteger(_, _)
+        | ast::Expr::Float(..)
+        | ast::Expr::Atom(..)
+        | ast::Expr::String(..)
+        | ast::Expr::Nil(..)
+        | ast::Expr::Variable(..)
         | ast::Expr::FunRef(..)
         | ast::Expr::MacroCall { .. } => {}
     }
 }
 
 fn collect_record_spans_in_pattern(
-    pat: &ast::Pattern, source: &str, record_name: &str, out: &mut Vec<Span>,
+    pat: &ast::Pattern,
+    source: &str,
+    record_name: &str,
+    out: &mut Vec<Span>,
 ) {
     match pat {
         ast::Pattern::Record { span, fields, .. } => {
@@ -1155,7 +1501,9 @@ fn collect_record_spans_in_pattern(
             }
         }
         ast::Pattern::Tuple(pats, _) => {
-            for p in pats { collect_record_spans_in_pattern(p, source, record_name, out); }
+            for p in pats {
+                collect_record_spans_in_pattern(p, source, record_name, out);
+            }
         }
         ast::Pattern::Cons(h, t, _) => {
             collect_record_spans_in_pattern(h, source, record_name, out);
@@ -1166,10 +1514,14 @@ fn collect_record_spans_in_pattern(
             collect_record_spans_in_pattern(r, source, record_name, out);
         }
         ast::Pattern::Map(fields, _) => {
-            for f in fields { collect_record_spans_in_pattern(&f.value, source, record_name, out); }
+            for f in fields {
+                collect_record_spans_in_pattern(&f.value, source, record_name, out);
+            }
         }
         ast::Pattern::Binary(segs, _) => {
-            for seg in segs { collect_record_spans_in_pattern(&seg.value, source, record_name, out); }
+            for seg in segs {
+                collect_record_spans_in_pattern(&seg.value, source, record_name, out);
+            }
         }
         ast::Pattern::Concat(_, r, _) => {
             collect_record_spans_in_pattern(r, source, record_name, out);
@@ -1181,7 +1533,11 @@ fn collect_record_spans_in_pattern(
 // ── Variable span helpers ────────────────────────────────────────────
 
 /// Find all variable occurrences (bindings and references) in a function clause.
-pub(crate) fn find_variable_spans_in_clause(clause: &ast::FunctionClause, source: &str, var_name: &str) -> Vec<Span> {
+pub(crate) fn find_variable_spans_in_clause(
+    clause: &ast::FunctionClause,
+    source: &str,
+    var_name: &str,
+) -> Vec<Span> {
     let mut spans = Vec::new();
     // Collect from patterns
     for pat in &clause.patterns {
@@ -1196,13 +1552,22 @@ pub(crate) fn find_variable_spans_in_clause(clause: &ast::FunctionClause, source
     spans
 }
 
-fn collect_var_spans_in_pattern(pat: &ast::Pattern, source: &str, var_name: &str, out: &mut Vec<Span>) {
+fn collect_var_spans_in_pattern(
+    pat: &ast::Pattern,
+    source: &str,
+    var_name: &str,
+    out: &mut Vec<Span>,
+) {
     match pat {
         ast::Pattern::Variable(_, span) => {
-            if span_text(source, *span) == var_name { out.push(*span); }
+            if span_text(source, *span) == var_name {
+                out.push(*span);
+            }
         }
         ast::Pattern::Tuple(pats, _) => {
-            for p in pats { collect_var_spans_in_pattern(p, source, var_name, out); }
+            for p in pats {
+                collect_var_spans_in_pattern(p, source, var_name, out);
+            }
         }
         ast::Pattern::Cons(h, t, _) => {
             collect_var_spans_in_pattern(h, source, var_name, out);
@@ -1213,13 +1578,19 @@ fn collect_var_spans_in_pattern(pat: &ast::Pattern, source: &str, var_name: &str
             collect_var_spans_in_pattern(r, source, var_name, out);
         }
         ast::Pattern::Record { fields, .. } => {
-            for f in fields { collect_var_spans_in_pattern(&f.pattern, source, var_name, out); }
+            for f in fields {
+                collect_var_spans_in_pattern(&f.pattern, source, var_name, out);
+            }
         }
         ast::Pattern::Map(fields, _) => {
-            for f in fields { collect_var_spans_in_pattern(&f.value, source, var_name, out); }
+            for f in fields {
+                collect_var_spans_in_pattern(&f.value, source, var_name, out);
+            }
         }
         ast::Pattern::Binary(segs, _) => {
-            for seg in segs { collect_var_spans_in_pattern(&seg.value, source, var_name, out); }
+            for seg in segs {
+                collect_var_spans_in_pattern(&seg.value, source, var_name, out);
+            }
         }
         ast::Pattern::Concat(l, r, _) => {
             collect_var_spans_in_pattern(l, source, var_name, out);
@@ -1229,26 +1600,44 @@ fn collect_var_spans_in_pattern(pat: &ast::Pattern, source: &str, var_name: &str
     }
 }
 
-fn collect_var_spans_in_guard(guard: &ast::Guard, source: &str, var_name: &str, out: &mut Vec<Span>) {
+fn collect_var_spans_in_guard(
+    guard: &ast::Guard,
+    source: &str,
+    var_name: &str,
+    out: &mut Vec<Span>,
+) {
     match guard {
         ast::Guard::Test(e) => collect_var_spans_in_expr(e, source, var_name, out),
         ast::Guard::Conjunction(exprs) => {
-            for e in exprs { collect_var_spans_in_expr(e, source, var_name, out); }
+            for e in exprs {
+                collect_var_spans_in_expr(e, source, var_name, out);
+            }
         }
         ast::Guard::Disjunction(guards) => {
-            for g in guards { collect_var_spans_in_guard(g, source, var_name, out); }
+            for g in guards {
+                collect_var_spans_in_guard(g, source, var_name, out);
+            }
         }
     }
 }
 
-fn collect_var_spans_in_exprs(exprs: &[ast::Expr], source: &str, var_name: &str, out: &mut Vec<Span>) {
-    for e in exprs { collect_var_spans_in_expr(e, source, var_name, out); }
+fn collect_var_spans_in_exprs(
+    exprs: &[ast::Expr],
+    source: &str,
+    var_name: &str,
+    out: &mut Vec<Span>,
+) {
+    for e in exprs {
+        collect_var_spans_in_expr(e, source, var_name, out);
+    }
 }
 
 fn collect_var_spans_in_expr(expr: &ast::Expr, source: &str, var_name: &str, out: &mut Vec<Span>) {
     match expr {
         ast::Expr::Variable(_, span) => {
-            if span_text(source, *span) == var_name { out.push(*span); }
+            if span_text(source, *span) == var_name {
+                out.push(*span);
+            }
         }
         ast::Expr::Call(target, args, _) => {
             match target {
@@ -1258,7 +1647,9 @@ fn collect_var_spans_in_expr(expr: &ast::Expr, source: &str, var_name: &str, out
                     collect_var_spans_in_expr(f, source, var_name, out);
                 }
                 ast::CallTarget::Variable(_, span) => {
-                    if span_text(source, *span) == var_name { out.push(*span); }
+                    if span_text(source, *span) == var_name {
+                        out.push(*span);
+                    }
                 }
                 ast::CallTarget::Expr(callee) => {
                     collect_var_spans_in_expr(callee, source, var_name, out);
@@ -1267,7 +1658,10 @@ fn collect_var_spans_in_expr(expr: &ast::Expr, source: &str, var_name: &str, out
             collect_var_spans_in_exprs(args, source, var_name, out);
         }
         ast::Expr::Tuple(elems, _) => collect_var_spans_in_exprs(elems, source, var_name, out),
-        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _) | ast::Expr::BinOp(_, h, t, _) | ast::Expr::Send(h, t, _) => {
+        ast::Expr::Cons(h, t, _)
+        | ast::Expr::Remote(h, t, _)
+        | ast::Expr::BinOp(_, h, t, _)
+        | ast::Expr::Send(h, t, _) => {
             collect_var_spans_in_expr(h, source, var_name, out);
             collect_var_spans_in_expr(t, source, var_name, out);
         }
@@ -1282,7 +1676,9 @@ fn collect_var_spans_in_expr(expr: &ast::Expr, source: &str, var_name: &str, out
             collect_var_spans_in_expr(scrutinee, source, var_name, out);
             for c in clauses {
                 collect_var_spans_in_pattern(&c.pattern, source, var_name, out);
-                if let Some(g) = &c.guard { collect_var_spans_in_guard(g, source, var_name, out); }
+                if let Some(g) = &c.guard {
+                    collect_var_spans_in_guard(g, source, var_name, out);
+                }
                 collect_var_spans_in_exprs(&c.body, source, var_name, out);
             }
         }
@@ -1295,7 +1691,9 @@ fn collect_var_spans_in_expr(expr: &ast::Expr, source: &str, var_name: &str, out
         ast::Expr::Receive(clauses, after, _) => {
             for c in clauses {
                 collect_var_spans_in_pattern(&c.pattern, source, var_name, out);
-                if let Some(g) = &c.guard { collect_var_spans_in_guard(g, source, var_name, out); }
+                if let Some(g) = &c.guard {
+                    collect_var_spans_in_guard(g, source, var_name, out);
+                }
                 collect_var_spans_in_exprs(&c.body, source, var_name, out);
             }
             if let Some(a) = after {
@@ -1307,7 +1705,9 @@ fn collect_var_spans_in_expr(expr: &ast::Expr, source: &str, var_name: &str, out
         ast::Expr::Binary(segs, _) => {
             for seg in segs {
                 collect_var_spans_in_expr(&seg.value, source, var_name, out);
-                if let Some(size) = &seg.size { collect_var_spans_in_expr(size, source, var_name, out); }
+                if let Some(size) = &seg.size {
+                    collect_var_spans_in_expr(size, source, var_name, out);
+                }
             }
         }
         ast::Expr::Map(fields, _) => {
@@ -1328,7 +1728,8 @@ fn collect_var_spans_in_expr(expr: &ast::Expr, source: &str, var_name: &str, out
             for q in quals {
                 match q {
                     ast::LcQualifier::MapGenerator { .. } => {}
-                    ast::LcQualifier::Generator(pat, e, _) | ast::LcQualifier::BinGenerator(pat, e, _) => {
+                    ast::LcQualifier::Generator(pat, e, _)
+                    | ast::LcQualifier::BinGenerator(pat, e, _) => {
                         collect_var_spans_in_pattern(pat, source, var_name, out);
                         collect_var_spans_in_expr(e, source, var_name, out);
                     }
@@ -1338,30 +1739,50 @@ fn collect_var_spans_in_expr(expr: &ast::Expr, source: &str, var_name: &str, out
                 }
             }
         }
-        ast::Expr::Try { body, of_clauses, catch_clauses, after_body, .. } => {
+        ast::Expr::Try {
+            body,
+            of_clauses,
+            catch_clauses,
+            after_body,
+            ..
+        } => {
             collect_var_spans_in_exprs(body, source, var_name, out);
             for c in of_clauses {
                 collect_var_spans_in_pattern(&c.pattern, source, var_name, out);
-                if let Some(g) = &c.guard { collect_var_spans_in_guard(g, source, var_name, out); }
+                if let Some(g) = &c.guard {
+                    collect_var_spans_in_guard(g, source, var_name, out);
+                }
                 collect_var_spans_in_exprs(&c.body, source, var_name, out);
             }
             for c in catch_clauses {
                 collect_var_spans_in_pattern(&c.pattern, source, var_name, out);
-                if let Some(st) = &c.stacktrace { collect_var_spans_in_pattern(st, source, var_name, out); }
-                if let Some(g) = &c.guard { collect_var_spans_in_guard(g, source, var_name, out); }
+                if let Some(st) = &c.stacktrace {
+                    collect_var_spans_in_pattern(st, source, var_name, out);
+                }
+                if let Some(g) = &c.guard {
+                    collect_var_spans_in_guard(g, source, var_name, out);
+                }
                 collect_var_spans_in_exprs(&c.body, source, var_name, out);
             }
-            if let Some(b) = after_body { collect_var_spans_in_exprs(b, source, var_name, out); }
+            if let Some(b) = after_body {
+                collect_var_spans_in_exprs(b, source, var_name, out);
+            }
         }
         ast::Expr::Fun(_, clauses, _) => {
             for c in clauses {
-                for pat in &c.patterns { collect_var_spans_in_pattern(pat, source, var_name, out); }
-                if let Some(g) = &c.guard { collect_var_spans_in_guard(g, source, var_name, out); }
+                for pat in &c.patterns {
+                    collect_var_spans_in_pattern(pat, source, var_name, out);
+                }
+                if let Some(g) = &c.guard {
+                    collect_var_spans_in_guard(g, source, var_name, out);
+                }
                 collect_var_spans_in_exprs(&c.body, source, var_name, out);
             }
         }
         ast::Expr::RecordCreate { fields, .. } | ast::Expr::RecordUpdate { fields, .. } => {
-            for f in fields { collect_var_spans_in_expr(&f.value, source, var_name, out); }
+            for f in fields {
+                collect_var_spans_in_expr(&f.value, source, var_name, out);
+            }
             if let ast::Expr::RecordUpdate { base, .. } = expr {
                 collect_var_spans_in_expr(base, source, var_name, out);
             }
@@ -1369,7 +1790,9 @@ fn collect_var_spans_in_expr(expr: &ast::Expr, source: &str, var_name: &str, out
         ast::Expr::RecordAccess { base, .. } => {
             collect_var_spans_in_expr(base, source, var_name, out);
         }
-        ast::Expr::Maybe { body, else_clauses, .. } => {
+        ast::Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             for item in body {
                 match item {
                     ast::MaybeExpr::Expr(e) => collect_var_spans_in_expr(e, source, var_name, out),
@@ -1381,7 +1804,9 @@ fn collect_var_spans_in_expr(expr: &ast::Expr, source: &str, var_name: &str, out
             }
             for c in else_clauses {
                 collect_var_spans_in_pattern(&c.pattern, source, var_name, out);
-                if let Some(g) = &c.guard { collect_var_spans_in_guard(g, source, var_name, out); }
+                if let Some(g) = &c.guard {
+                    collect_var_spans_in_guard(g, source, var_name, out);
+                }
                 collect_var_spans_in_exprs(&c.body, source, var_name, out);
             }
         }
@@ -1389,7 +1814,12 @@ fn collect_var_spans_in_expr(expr: &ast::Expr, source: &str, var_name: &str, out
     }
 }
 
-fn collect_var_spans_in_pattern_from_match(pat: &ast::Pattern, source: &str, var_name: &str, out: &mut Vec<Span>) {
+fn collect_var_spans_in_pattern_from_match(
+    pat: &ast::Pattern,
+    source: &str,
+    var_name: &str,
+    out: &mut Vec<Span>,
+) {
     collect_var_spans_in_pattern(pat, source, var_name, out);
 }
 
@@ -1440,7 +1870,9 @@ fn collect_var_highlights_in_expr(
 ) {
     match expr {
         ast::Expr::Variable(_, span) => {
-            if span_text(source, *span) == var_name { reads.push(*span); }
+            if span_text(source, *span) == var_name {
+                reads.push(*span);
+            }
         }
         ast::Expr::Call(target, args, _) => {
             match target {
@@ -1450,7 +1882,9 @@ fn collect_var_highlights_in_expr(
                     collect_var_highlights_in_expr(f, source, var_name, writes, reads);
                 }
                 ast::CallTarget::Variable(_, span) => {
-                    if span_text(source, *span) == var_name { reads.push(*span); }
+                    if span_text(source, *span) == var_name {
+                        reads.push(*span);
+                    }
                 }
                 ast::CallTarget::Expr(callee) => {
                     collect_var_highlights_in_expr(callee, source, var_name, writes, reads);
@@ -1461,7 +1895,10 @@ fn collect_var_highlights_in_expr(
         ast::Expr::Tuple(elems, _) => {
             collect_var_highlights_in_exprs(elems, source, var_name, writes, reads);
         }
-        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _) | ast::Expr::BinOp(_, h, t, _) | ast::Expr::Send(h, t, _) => {
+        ast::Expr::Cons(h, t, _)
+        | ast::Expr::Remote(h, t, _)
+        | ast::Expr::BinOp(_, h, t, _)
+        | ast::Expr::Send(h, t, _) => {
             collect_var_highlights_in_expr(h, source, var_name, writes, reads);
             collect_var_highlights_in_expr(t, source, var_name, writes, reads);
         }
@@ -1476,7 +1913,9 @@ fn collect_var_highlights_in_expr(
             collect_var_highlights_in_expr(scrutinee, source, var_name, writes, reads);
             for c in clauses {
                 collect_var_spans_in_pattern(&c.pattern, source, var_name, writes);
-                if let Some(g) = &c.guard { collect_var_spans_in_guard(g, source, var_name, reads); }
+                if let Some(g) = &c.guard {
+                    collect_var_spans_in_guard(g, source, var_name, reads);
+                }
                 collect_var_highlights_in_exprs(&c.body, source, var_name, writes, reads);
             }
         }
@@ -1489,7 +1928,9 @@ fn collect_var_highlights_in_expr(
         ast::Expr::Receive(clauses, after, _) => {
             for c in clauses {
                 collect_var_spans_in_pattern(&c.pattern, source, var_name, writes);
-                if let Some(g) = &c.guard { collect_var_spans_in_guard(g, source, var_name, reads); }
+                if let Some(g) = &c.guard {
+                    collect_var_spans_in_guard(g, source, var_name, reads);
+                }
                 collect_var_highlights_in_exprs(&c.body, source, var_name, writes, reads);
             }
             if let Some(a) = after {
@@ -1526,7 +1967,8 @@ fn collect_var_highlights_in_expr(
             for q in quals {
                 match q {
                     ast::LcQualifier::MapGenerator { .. } => {}
-                    ast::LcQualifier::Generator(pat, e, _) | ast::LcQualifier::BinGenerator(pat, e, _) => {
+                    ast::LcQualifier::Generator(pat, e, _)
+                    | ast::LcQualifier::BinGenerator(pat, e, _) => {
                         collect_var_spans_in_pattern(pat, source, var_name, writes);
                         collect_var_highlights_in_expr(e, source, var_name, writes, reads);
                     }
@@ -1536,17 +1978,29 @@ fn collect_var_highlights_in_expr(
                 }
             }
         }
-        ast::Expr::Try { body, of_clauses, catch_clauses, after_body, .. } => {
+        ast::Expr::Try {
+            body,
+            of_clauses,
+            catch_clauses,
+            after_body,
+            ..
+        } => {
             collect_var_highlights_in_exprs(body, source, var_name, writes, reads);
             for c in of_clauses {
                 collect_var_spans_in_pattern(&c.pattern, source, var_name, writes);
-                if let Some(g) = &c.guard { collect_var_spans_in_guard(g, source, var_name, reads); }
+                if let Some(g) = &c.guard {
+                    collect_var_spans_in_guard(g, source, var_name, reads);
+                }
                 collect_var_highlights_in_exprs(&c.body, source, var_name, writes, reads);
             }
             for c in catch_clauses {
                 collect_var_spans_in_pattern(&c.pattern, source, var_name, writes);
-                if let Some(st) = &c.stacktrace { collect_var_spans_in_pattern(st, source, var_name, writes); }
-                if let Some(g) = &c.guard { collect_var_spans_in_guard(g, source, var_name, reads); }
+                if let Some(st) = &c.stacktrace {
+                    collect_var_spans_in_pattern(st, source, var_name, writes);
+                }
+                if let Some(g) = &c.guard {
+                    collect_var_spans_in_guard(g, source, var_name, reads);
+                }
                 collect_var_highlights_in_exprs(&c.body, source, var_name, writes, reads);
             }
             if let Some(b) = after_body {
@@ -1555,8 +2009,12 @@ fn collect_var_highlights_in_expr(
         }
         ast::Expr::Fun(_, clauses, _) => {
             for c in clauses {
-                for pat in &c.patterns { collect_var_spans_in_pattern(pat, source, var_name, writes); }
-                if let Some(g) = &c.guard { collect_var_spans_in_guard(g, source, var_name, reads); }
+                for pat in &c.patterns {
+                    collect_var_spans_in_pattern(pat, source, var_name, writes);
+                }
+                if let Some(g) = &c.guard {
+                    collect_var_spans_in_guard(g, source, var_name, reads);
+                }
                 collect_var_highlights_in_exprs(&c.body, source, var_name, writes, reads);
             }
         }
@@ -1571,7 +2029,9 @@ fn collect_var_highlights_in_expr(
         ast::Expr::RecordAccess { base, .. } => {
             collect_var_highlights_in_expr(base, source, var_name, writes, reads);
         }
-        ast::Expr::Maybe { body, else_clauses, .. } => {
+        ast::Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             for item in body {
                 match item {
                     ast::MaybeExpr::Expr(e) => {
@@ -1585,7 +2045,9 @@ fn collect_var_highlights_in_expr(
             }
             for c in else_clauses {
                 collect_var_spans_in_pattern(&c.pattern, source, var_name, writes);
-                if let Some(g) = &c.guard { collect_var_spans_in_guard(g, source, var_name, reads); }
+                if let Some(g) = &c.guard {
+                    collect_var_spans_in_guard(g, source, var_name, reads);
+                }
                 collect_var_highlights_in_exprs(&c.body, source, var_name, writes, reads);
             }
         }
@@ -1606,7 +2068,15 @@ pub(crate) fn collect_inlay_hints_from_exprs(
     out: &mut Vec<InlayHint>,
 ) {
     for expr in exprs {
-        collect_inlay_hints_from_expr(expr, module, source, sm, project_modules, enclosing_span, out);
+        collect_inlay_hints_from_expr(
+            expr,
+            module,
+            source,
+            sm,
+            project_modules,
+            enclosing_span,
+            out,
+        );
     }
 }
 
@@ -1627,11 +2097,10 @@ fn collect_inlay_hints_from_expr(
                     let func_name = span_text(source, *name_span);
                     let arity = args.len() as u32;
                     // Find in current module, fall back to BIF table (auto-imported from erlang)
-                    get_local_param_names(module, source, func_name, arity)
-                        .or_else(|| {
-                            bif_table::lookup_bif_param_names("erlang", func_name, arity)
-                                .map(|names| names.iter().map(|s| s.to_string()).collect())
-                        })
+                    get_local_param_names(module, source, func_name, arity).or_else(|| {
+                        bif_table::lookup_bif_param_names("erlang", func_name, arity)
+                            .map(|names| names.iter().map(|s| s.to_string()).collect())
+                    })
                 }
                 ast::CallTarget::Remote(mod_expr, fun_expr) => {
                     if let (ast::Expr::Atom(_, mod_span), ast::Expr::Atom(_, fun_span)) =
@@ -1641,11 +2110,12 @@ fn collect_inlay_hints_from_expr(
                         let fun_name = span_text(source, *fun_span);
                         let arity = args.len() as u32;
                         // Find in project modules, fall back to BIF table
-                        get_remote_param_names(project_modules, mod_name, fun_name, arity)
-                            .or_else(|| {
+                        get_remote_param_names(project_modules, mod_name, fun_name, arity).or_else(
+                            || {
                                 bif_table::lookup_bif_param_names(mod_name, fun_name, arity)
                                     .map(|names| names.iter().map(|s| s.to_string()).collect())
-                            })
+                            },
+                        )
                     } else {
                         None
                     }
@@ -1672,7 +2142,9 @@ fn collect_inlay_hints_from_expr(
                         let arg_span = expr_span(arg);
                         // Skip hints for macro-expanded arguments whose spans
                         // point back to the macro definition site.
-                        if arg_span.start < enclosing_span.start || arg_span.end > enclosing_span.end {
+                        if arg_span.start < enclosing_span.start
+                            || arg_span.end > enclosing_span.end
+                        {
                             continue;
                         }
                         let position = span_to_lsp_range(arg_span, sm).start;
@@ -1692,110 +2164,440 @@ fn collect_inlay_hints_from_expr(
 
             // Recurse into arguments
             for arg in args {
-                collect_inlay_hints_from_expr(arg, module, source, sm, project_modules, enclosing_span, out);
+                collect_inlay_hints_from_expr(
+                    arg,
+                    module,
+                    source,
+                    sm,
+                    project_modules,
+                    enclosing_span,
+                    out,
+                );
             }
             // Recurse into module/function exprs for remote calls
             if let ast::CallTarget::Remote(m, f) = target {
-                collect_inlay_hints_from_expr(m, module, source, sm, project_modules, enclosing_span, out);
-                collect_inlay_hints_from_expr(f, module, source, sm, project_modules, enclosing_span, out);
+                collect_inlay_hints_from_expr(
+                    m,
+                    module,
+                    source,
+                    sm,
+                    project_modules,
+                    enclosing_span,
+                    out,
+                );
+                collect_inlay_hints_from_expr(
+                    f,
+                    module,
+                    source,
+                    sm,
+                    project_modules,
+                    enclosing_span,
+                    out,
+                );
             }
         }
         // Recurse into all sub-expressions
         ast::Expr::Tuple(elems, _) => {
-            for e in elems { collect_inlay_hints_from_expr(e, module, source, sm, project_modules, enclosing_span, out); }
+            for e in elems {
+                collect_inlay_hints_from_expr(
+                    e,
+                    module,
+                    source,
+                    sm,
+                    project_modules,
+                    enclosing_span,
+                    out,
+                );
+            }
         }
-        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _) | ast::Expr::BinOp(_, h, t, _) | ast::Expr::Send(h, t, _) => {
-            collect_inlay_hints_from_expr(h, module, source, sm, project_modules, enclosing_span, out);
-            collect_inlay_hints_from_expr(t, module, source, sm, project_modules, enclosing_span, out);
+        ast::Expr::Cons(h, t, _)
+        | ast::Expr::Remote(h, t, _)
+        | ast::Expr::BinOp(_, h, t, _)
+        | ast::Expr::Send(h, t, _) => {
+            collect_inlay_hints_from_expr(
+                h,
+                module,
+                source,
+                sm,
+                project_modules,
+                enclosing_span,
+                out,
+            );
+            collect_inlay_hints_from_expr(
+                t,
+                module,
+                source,
+                sm,
+                project_modules,
+                enclosing_span,
+                out,
+            );
         }
         ast::Expr::UnaryOp(_, e, _) | ast::Expr::Throw(e, _) | ast::Expr::Catch(e, _) => {
-            collect_inlay_hints_from_expr(e, module, source, sm, project_modules, enclosing_span, out);
+            collect_inlay_hints_from_expr(
+                e,
+                module,
+                source,
+                sm,
+                project_modules,
+                enclosing_span,
+                out,
+            );
         }
         ast::Expr::Match(_, rhs, _) => {
-            collect_inlay_hints_from_expr(rhs, module, source, sm, project_modules, enclosing_span, out);
+            collect_inlay_hints_from_expr(
+                rhs,
+                module,
+                source,
+                sm,
+                project_modules,
+                enclosing_span,
+                out,
+            );
         }
         ast::Expr::Case(scrutinee, clauses, _) => {
-            collect_inlay_hints_from_expr(scrutinee, module, source, sm, project_modules, enclosing_span, out);
+            collect_inlay_hints_from_expr(
+                scrutinee,
+                module,
+                source,
+                sm,
+                project_modules,
+                enclosing_span,
+                out,
+            );
             for c in clauses {
-                for e in &c.body { collect_inlay_hints_from_expr(e, module, source, sm, project_modules, enclosing_span, out); }
+                for e in &c.body {
+                    collect_inlay_hints_from_expr(
+                        e,
+                        module,
+                        source,
+                        sm,
+                        project_modules,
+                        enclosing_span,
+                        out,
+                    );
+                }
             }
         }
         ast::Expr::If(clauses, _) => {
             for c in clauses {
-                for e in &c.body { collect_inlay_hints_from_expr(e, module, source, sm, project_modules, enclosing_span, out); }
+                for e in &c.body {
+                    collect_inlay_hints_from_expr(
+                        e,
+                        module,
+                        source,
+                        sm,
+                        project_modules,
+                        enclosing_span,
+                        out,
+                    );
+                }
             }
         }
         ast::Expr::Receive(clauses, after, _) => {
             for c in clauses {
-                for e in &c.body { collect_inlay_hints_from_expr(e, module, source, sm, project_modules, enclosing_span, out); }
+                for e in &c.body {
+                    collect_inlay_hints_from_expr(
+                        e,
+                        module,
+                        source,
+                        sm,
+                        project_modules,
+                        enclosing_span,
+                        out,
+                    );
+                }
             }
             if let Some(a) = after {
-                collect_inlay_hints_from_expr(&a.timeout, module, source, sm, project_modules, enclosing_span, out);
-                for e in &a.body { collect_inlay_hints_from_expr(e, module, source, sm, project_modules, enclosing_span, out); }
+                collect_inlay_hints_from_expr(
+                    &a.timeout,
+                    module,
+                    source,
+                    sm,
+                    project_modules,
+                    enclosing_span,
+                    out,
+                );
+                for e in &a.body {
+                    collect_inlay_hints_from_expr(
+                        e,
+                        module,
+                        source,
+                        sm,
+                        project_modules,
+                        enclosing_span,
+                        out,
+                    );
+                }
             }
         }
         ast::Expr::Block(body, _) => {
-            for e in body { collect_inlay_hints_from_expr(e, module, source, sm, project_modules, enclosing_span, out); }
+            for e in body {
+                collect_inlay_hints_from_expr(
+                    e,
+                    module,
+                    source,
+                    sm,
+                    project_modules,
+                    enclosing_span,
+                    out,
+                );
+            }
         }
-        ast::Expr::Try { body, of_clauses, catch_clauses, after_body, .. } => {
-            for e in body { collect_inlay_hints_from_expr(e, module, source, sm, project_modules, enclosing_span, out); }
-            for c in of_clauses { for e in &c.body { collect_inlay_hints_from_expr(e, module, source, sm, project_modules, enclosing_span, out); } }
-            for c in catch_clauses { for e in &c.body { collect_inlay_hints_from_expr(e, module, source, sm, project_modules, enclosing_span, out); } }
-            if let Some(b) = after_body { for e in b { collect_inlay_hints_from_expr(e, module, source, sm, project_modules, enclosing_span, out); } }
+        ast::Expr::Try {
+            body,
+            of_clauses,
+            catch_clauses,
+            after_body,
+            ..
+        } => {
+            for e in body {
+                collect_inlay_hints_from_expr(
+                    e,
+                    module,
+                    source,
+                    sm,
+                    project_modules,
+                    enclosing_span,
+                    out,
+                );
+            }
+            for c in of_clauses {
+                for e in &c.body {
+                    collect_inlay_hints_from_expr(
+                        e,
+                        module,
+                        source,
+                        sm,
+                        project_modules,
+                        enclosing_span,
+                        out,
+                    );
+                }
+            }
+            for c in catch_clauses {
+                for e in &c.body {
+                    collect_inlay_hints_from_expr(
+                        e,
+                        module,
+                        source,
+                        sm,
+                        project_modules,
+                        enclosing_span,
+                        out,
+                    );
+                }
+            }
+            if let Some(b) = after_body {
+                for e in b {
+                    collect_inlay_hints_from_expr(
+                        e,
+                        module,
+                        source,
+                        sm,
+                        project_modules,
+                        enclosing_span,
+                        out,
+                    );
+                }
+            }
         }
         ast::Expr::Fun(_, clauses, _) => {
-            for c in clauses { for e in &c.body { collect_inlay_hints_from_expr(e, module, source, sm, project_modules, enclosing_span, out); } }
+            for c in clauses {
+                for e in &c.body {
+                    collect_inlay_hints_from_expr(
+                        e,
+                        module,
+                        source,
+                        sm,
+                        project_modules,
+                        enclosing_span,
+                        out,
+                    );
+                }
+            }
         }
         ast::Expr::RecordCreate { fields, .. } | ast::Expr::RecordUpdate { fields, .. } => {
-            for f in fields { collect_inlay_hints_from_expr(&f.value, module, source, sm, project_modules, enclosing_span, out); }
+            for f in fields {
+                collect_inlay_hints_from_expr(
+                    &f.value,
+                    module,
+                    source,
+                    sm,
+                    project_modules,
+                    enclosing_span,
+                    out,
+                );
+            }
             if let ast::Expr::RecordUpdate { base, .. } = expr {
-                collect_inlay_hints_from_expr(base, module, source, sm, project_modules, enclosing_span, out);
+                collect_inlay_hints_from_expr(
+                    base,
+                    module,
+                    source,
+                    sm,
+                    project_modules,
+                    enclosing_span,
+                    out,
+                );
             }
         }
         ast::Expr::RecordAccess { base, .. } => {
-            collect_inlay_hints_from_expr(base, module, source, sm, project_modules, enclosing_span, out);
+            collect_inlay_hints_from_expr(
+                base,
+                module,
+                source,
+                sm,
+                project_modules,
+                enclosing_span,
+                out,
+            );
         }
         ast::Expr::ListComp(body, quals, _) | ast::Expr::BinComp(body, quals, _) => {
-            collect_inlay_hints_from_expr(body, module, source, sm, project_modules, enclosing_span, out);
+            collect_inlay_hints_from_expr(
+                body,
+                module,
+                source,
+                sm,
+                project_modules,
+                enclosing_span,
+                out,
+            );
             for q in quals {
                 match q {
                     ast::LcQualifier::MapGenerator { .. } => {}
-                    ast::LcQualifier::Generator(_, e, _) | ast::LcQualifier::BinGenerator(_, e, _) => {
-                        collect_inlay_hints_from_expr(e, module, source, sm, project_modules, enclosing_span, out);
+                    ast::LcQualifier::Generator(_, e, _)
+                    | ast::LcQualifier::BinGenerator(_, e, _) => {
+                        collect_inlay_hints_from_expr(
+                            e,
+                            module,
+                            source,
+                            sm,
+                            project_modules,
+                            enclosing_span,
+                            out,
+                        );
                     }
                     ast::LcQualifier::Filter(e, _) => {
-                        collect_inlay_hints_from_expr(e, module, source, sm, project_modules, enclosing_span, out);
+                        collect_inlay_hints_from_expr(
+                            e,
+                            module,
+                            source,
+                            sm,
+                            project_modules,
+                            enclosing_span,
+                            out,
+                        );
                     }
                 }
             }
         }
         ast::Expr::Map(fields, _) => {
             for f in fields {
-                collect_inlay_hints_from_expr(&f.key, module, source, sm, project_modules, enclosing_span, out);
-                collect_inlay_hints_from_expr(&f.value, module, source, sm, project_modules, enclosing_span, out);
+                collect_inlay_hints_from_expr(
+                    &f.key,
+                    module,
+                    source,
+                    sm,
+                    project_modules,
+                    enclosing_span,
+                    out,
+                );
+                collect_inlay_hints_from_expr(
+                    &f.value,
+                    module,
+                    source,
+                    sm,
+                    project_modules,
+                    enclosing_span,
+                    out,
+                );
             }
         }
         ast::Expr::MapUpdate(base, fields, _) => {
-            collect_inlay_hints_from_expr(base, module, source, sm, project_modules, enclosing_span, out);
+            collect_inlay_hints_from_expr(
+                base,
+                module,
+                source,
+                sm,
+                project_modules,
+                enclosing_span,
+                out,
+            );
             for f in fields {
-                collect_inlay_hints_from_expr(&f.key, module, source, sm, project_modules, enclosing_span, out);
-                collect_inlay_hints_from_expr(&f.value, module, source, sm, project_modules, enclosing_span, out);
+                collect_inlay_hints_from_expr(
+                    &f.key,
+                    module,
+                    source,
+                    sm,
+                    project_modules,
+                    enclosing_span,
+                    out,
+                );
+                collect_inlay_hints_from_expr(
+                    &f.value,
+                    module,
+                    source,
+                    sm,
+                    project_modules,
+                    enclosing_span,
+                    out,
+                );
             }
         }
-        ast::Expr::Maybe { body, else_clauses, .. } => {
+        ast::Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             for item in body {
                 match item {
                     ast::MaybeExpr::Expr(e) | ast::MaybeExpr::CondMatch(_, e, _) => {
-                        collect_inlay_hints_from_expr(e, module, source, sm, project_modules, enclosing_span, out);
+                        collect_inlay_hints_from_expr(
+                            e,
+                            module,
+                            source,
+                            sm,
+                            project_modules,
+                            enclosing_span,
+                            out,
+                        );
                     }
                 }
             }
-            for c in else_clauses { for e in &c.body { collect_inlay_hints_from_expr(e, module, source, sm, project_modules, enclosing_span, out); } }
+            for c in else_clauses {
+                for e in &c.body {
+                    collect_inlay_hints_from_expr(
+                        e,
+                        module,
+                        source,
+                        sm,
+                        project_modules,
+                        enclosing_span,
+                        out,
+                    );
+                }
+            }
         }
         ast::Expr::Binary(segs, _) => {
             for seg in segs {
-                collect_inlay_hints_from_expr(&seg.value, module, source, sm, project_modules, enclosing_span, out);
-                if let Some(size) = &seg.size { collect_inlay_hints_from_expr(size, module, source, sm, project_modules, enclosing_span, out); }
+                collect_inlay_hints_from_expr(
+                    &seg.value,
+                    module,
+                    source,
+                    sm,
+                    project_modules,
+                    enclosing_span,
+                    out,
+                );
+                if let Some(size) = &seg.size {
+                    collect_inlay_hints_from_expr(
+                        size,
+                        module,
+                        source,
+                        sm,
+                        project_modules,
+                        enclosing_span,
+                        out,
+                    );
+                }
             }
         }
         // Leaf nodes
@@ -1804,13 +2606,17 @@ fn collect_inlay_hints_from_expr(
 }
 
 /// Get parameter names from a local function's first clause.
-pub(crate) fn get_local_param_names(module: &ast::Module, source: &str, func_name: &str, arity: u32) -> Option<Vec<String>> {
+pub(crate) fn get_local_param_names(
+    module: &ast::Module,
+    source: &str,
+    func_name: &str,
+    arity: u32,
+) -> Option<Vec<String>> {
     for func in &module.functions {
         let fname = span_text(source, func.name_span);
-        if fname == func_name && func.arity == arity
-            && !func.clauses.is_empty() {
-                return Some(best_param_names(&func.clauses, source));
-            }
+        if fname == func_name && func.arity == arity && !func.clauses.is_empty() {
+            return Some(best_param_names(&func.clauses, source));
+        }
     }
     None
 }
@@ -1827,10 +2633,9 @@ pub(crate) fn get_remote_param_names(
         if cached.module_name == mod_name {
             for func in &cached.module.functions {
                 let fname = span_text(&cached.source, func.name_span);
-                if fname == fun_name && func.arity == arity
-                    && !func.clauses.is_empty() {
-                        return Some(best_param_names(&func.clauses, &cached.source));
-                    }
+                if fname == fun_name && func.arity == arity && !func.clauses.is_empty() {
+                    return Some(best_param_names(&func.clauses, &cached.source));
+                }
             }
         }
     }
@@ -1866,7 +2671,11 @@ fn score_param_name(name: &str, pat: &ast::Pattern) -> u8 {
     }
     match pat {
         ast::Pattern::Variable(_, _) => {
-            if name.starts_with('_') { 2 } else { 3 }
+            if name.starts_with('_') {
+                2
+            } else {
+                3
+            }
         }
         _ => 1,
     }

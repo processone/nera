@@ -29,7 +29,12 @@ fn every_tracked_erl_file_keeps_its_meaning() {
     }
     eprintln!("swept {checked} of {} tracked .erl files", files.len());
     assert!(checked > 500, "only {checked} files were parseable");
-    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{} failures:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
 
 /// Each listed file must still fail the way its task says; a file that now

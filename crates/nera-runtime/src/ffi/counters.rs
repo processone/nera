@@ -5,18 +5,23 @@
 
 #![allow(unused_unsafe)]
 
-use crate::heap::MapPairs;
+use super::helpers::*;
 use crate::atom_table::{global_atom_table, ATOM_OK};
 use crate::counters::CounterArray;
+use crate::heap::MapPairs;
 use crate::process::ProcessContext;
 use crate::term::*;
-use super::helpers::*;
 
 /// Establish the resource type before any native pointer is dereferenced.
 #[inline(always)]
-unsafe fn extract_array(ctx: *mut ProcessContext, term: u64) -> Option<crate::resource::ResourceRef<CounterArray>> {
+unsafe fn extract_array(
+    ctx: *mut ProcessContext,
+    term: u64,
+) -> Option<crate::resource::ResourceRef<CounterArray>> {
     let resource = crate::resource::ResourceRef::from_term(ErlTerm(term));
-    if resource.is_none() { raise_badarg(ctx); }
+    if resource.is_none() {
+        raise_badarg(ctx);
+    }
     resource
 }
 
@@ -34,7 +39,11 @@ unsafe fn extract_index(ctx: *mut ProcessContext, ix_term: u64) -> usize {
 
 /// counters:new/2 — create a new counter array.
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_counters_new(ctx: *mut ProcessContext, size_term: u64, _opts_term: u64) -> u64 {
+pub unsafe extern "C" fn nera_rt_counters_new(
+    ctx: *mut ProcessContext,
+    size_term: u64,
+    _opts_term: u64,
+) -> u64 {
     let size = match ErlTerm(size_term).as_small_int() {
         Some(n) if n > 0 => n as usize,
         _ => return raise_badarg(ctx),
@@ -47,10 +56,18 @@ pub unsafe extern "C" fn nera_rt_counters_new(ctx: *mut ProcessContext, size_ter
 
 /// counters:get/2
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_counters_get(ctx: *mut ProcessContext, ref_term: u64, ix_term: u64) -> u64 {
-    let Some(resource) = extract_array(ctx, ref_term) else { return ErlTerm::nil().0; };
+pub unsafe extern "C" fn nera_rt_counters_get(
+    ctx: *mut ProcessContext,
+    ref_term: u64,
+    ix_term: u64,
+) -> u64 {
+    let Some(resource) = extract_array(ctx, ref_term) else {
+        return ErlTerm::nil().0;
+    };
     let ix = extract_index(ctx, ix_term);
-    if ix == 0 { return ErlTerm::nil().0; }
+    if ix == 0 {
+        return ErlTerm::nil().0;
+    }
     let arr = resource.get();
     let Some(slot) = arr.slot(ix) else {
         return raise_badarg(ctx);
@@ -60,10 +77,19 @@ pub unsafe extern "C" fn nera_rt_counters_get(ctx: *mut ProcessContext, ref_term
 
 /// counters:put/3
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_counters_put(ctx: *mut ProcessContext, ref_term: u64, ix_term: u64, val_term: u64) -> u64 {
-    let Some(resource) = extract_array(ctx, ref_term) else { return ErlTerm::nil().0; };
+pub unsafe extern "C" fn nera_rt_counters_put(
+    ctx: *mut ProcessContext,
+    ref_term: u64,
+    ix_term: u64,
+    val_term: u64,
+) -> u64 {
+    let Some(resource) = extract_array(ctx, ref_term) else {
+        return ErlTerm::nil().0;
+    };
     let ix = extract_index(ctx, ix_term);
-    if ix == 0 { return ErlTerm::nil().0; }
+    if ix == 0 {
+        return ErlTerm::nil().0;
+    }
     let value = match ErlTerm(val_term).as_small_int() {
         Some(v) => v,
         None => return raise_badarg(ctx),
@@ -78,10 +104,19 @@ pub unsafe extern "C" fn nera_rt_counters_put(ctx: *mut ProcessContext, ref_term
 
 /// counters:add/3
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_counters_add(ctx: *mut ProcessContext, ref_term: u64, ix_term: u64, incr_term: u64) -> u64 {
-    let Some(resource) = extract_array(ctx, ref_term) else { return ErlTerm::nil().0; };
+pub unsafe extern "C" fn nera_rt_counters_add(
+    ctx: *mut ProcessContext,
+    ref_term: u64,
+    ix_term: u64,
+    incr_term: u64,
+) -> u64 {
+    let Some(resource) = extract_array(ctx, ref_term) else {
+        return ErlTerm::nil().0;
+    };
     let ix = extract_index(ctx, ix_term);
-    if ix == 0 { return ErlTerm::nil().0; }
+    if ix == 0 {
+        return ErlTerm::nil().0;
+    }
     let incr = match ErlTerm(incr_term).as_small_int() {
         Some(v) => v,
         None => return raise_badarg(ctx),
@@ -96,10 +131,19 @@ pub unsafe extern "C" fn nera_rt_counters_add(ctx: *mut ProcessContext, ref_term
 
 /// counters:sub/3
 #[no_mangle]
-pub unsafe extern "C" fn nera_rt_counters_sub(ctx: *mut ProcessContext, ref_term: u64, ix_term: u64, decr_term: u64) -> u64 {
-    let Some(resource) = extract_array(ctx, ref_term) else { return ErlTerm::nil().0; };
+pub unsafe extern "C" fn nera_rt_counters_sub(
+    ctx: *mut ProcessContext,
+    ref_term: u64,
+    ix_term: u64,
+    decr_term: u64,
+) -> u64 {
+    let Some(resource) = extract_array(ctx, ref_term) else {
+        return ErlTerm::nil().0;
+    };
     let ix = extract_index(ctx, ix_term);
-    if ix == 0 { return ErlTerm::nil().0; }
+    if ix == 0 {
+        return ErlTerm::nil().0;
+    }
     let decr = match ErlTerm(decr_term).as_small_int() {
         Some(v) => v,
         None => return raise_badarg(ctx),
@@ -115,7 +159,9 @@ pub unsafe extern "C" fn nera_rt_counters_sub(ctx: *mut ProcessContext, ref_term
 /// counters:info/1 — returns #{size => N, memory => M}
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_counters_info(ctx: *mut ProcessContext, ref_term: u64) -> u64 {
-    let Some(resource) = extract_array(ctx, ref_term) else { return ErlTerm::nil().0; };
+    let Some(resource) = extract_array(ctx, ref_term) else {
+        return ErlTerm::nil().0;
+    };
     let arr = resource.get();
     let at = global_atom_table();
     let size_atom = ErlTerm::atom(at.intern("size"));

@@ -27,8 +27,8 @@
 //! the reactor. On other platforms, `std::net` types are used with the
 //! blocking I/O thread pool.
 
-use std::io;
 use std::collections::{BTreeMap, VecDeque};
+use std::io;
 use std::sync::Arc;
 
 use parking_lot::{Mutex, RwLock};
@@ -320,7 +320,11 @@ pub struct SocketStats {
 }
 
 impl SocketStats {
-    fn add(octets: &std::sync::atomic::AtomicU64, packets: &std::sync::atomic::AtomicU64, n: usize) {
+    fn add(
+        octets: &std::sync::atomic::AtomicU64,
+        packets: &std::sync::atomic::AtomicU64,
+        n: usize,
+    ) {
         use std::sync::atomic::Ordering::Relaxed;
         if n > 0 {
             octets.fetch_add(n as u64, Relaxed);
@@ -364,7 +368,10 @@ impl SocketEntry {
     fn with_packet(socket: Socket, packet: PacketMode) -> Arc<Self> {
         Arc::new(Self {
             socket,
-            opts: Mutex::new(SocketOpts { packet, ..SocketOpts::default() }),
+            opts: Mutex::new(SocketOpts {
+                packet,
+                ..SocketOpts::default()
+            }),
             stats: SocketStats::default(),
             #[cfg(windows)]
             windows_read: Mutex::new(()),
@@ -430,7 +437,10 @@ impl SocketEntry {
         drop(queued);
         crate::message::MessageFragment::SocketMessage {
             message: Box::new(message),
-            queued: QueuedMessage { tally: Arc::clone(&self.queued), recipient },
+            queued: QueuedMessage {
+                tally: Arc::clone(&self.queued),
+                recipient,
+            },
         }
     }
 
@@ -565,7 +575,10 @@ impl Registry {
         if self.free_head != FREE_SENTINEL {
             let idx = self.free_head as usize;
             let new_generation = match self.slots[idx] {
-                Slot::Vacant { next_free, last_generation } => {
+                Slot::Vacant {
+                    next_free,
+                    last_generation,
+                } => {
                     self.free_head = next_free;
                     // remove() only links slots below the final generation.
                     debug_assert!(last_generation < SocketHandle::MAX_GENERATION);
@@ -611,11 +624,17 @@ impl Registry {
                 let old = std::mem::replace(
                     slot,
                     Slot::Vacant {
-                        next_free: if gen < SocketHandle::MAX_GENERATION { prev_free_head } else { FREE_SENTINEL },
+                        next_free: if gen < SocketHandle::MAX_GENERATION {
+                            prev_free_head
+                        } else {
+                            FREE_SENTINEL
+                        },
                         last_generation: gen,
                     },
                 );
-                if gen < SocketHandle::MAX_GENERATION { self.free_head = idx; }
+                if gen < SocketHandle::MAX_GENERATION {
+                    self.free_head = idx;
+                }
                 match old {
                     Slot::Occupied { entry, .. } => Some(entry),
                     Slot::Vacant { .. } => unreachable!(),
@@ -627,12 +646,15 @@ impl Registry {
 
     /// Iterate over all occupied slots. Yields `(handle, &entry)`.
     fn iter(&self) -> impl Iterator<Item = (SocketHandle, &Arc<SocketEntry>)> {
-        self.slots.iter().enumerate().filter_map(|(idx, slot)| match slot {
-            Slot::Occupied { generation, entry } => {
-                Some((encode_handle(idx as u32, *generation), entry))
-            }
-            Slot::Vacant { .. } => None,
-        })
+        self.slots
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, slot)| match slot {
+                Slot::Occupied { generation, entry } => {
+                    Some((encode_handle(idx as u32, *generation), entry))
+                }
+                Slot::Vacant { .. } => None,
+            })
     }
 }
 
@@ -645,7 +667,9 @@ fn encode_handle(idx: u32, generation: u32) -> SocketHandle {
 fn vacant_index(len: usize) -> io::Result<u32> {
     if len > SocketHandle::MAX_INDEX as usize {
         Err(io::Error::other("socket handle space exhausted"))
-    } else { Ok(len as u32) }
+    } else {
+        Ok(len as u32)
+    }
 }
 
 #[inline]
@@ -671,7 +695,10 @@ static REGISTRY: RwLock<Registry> = RwLock::new(Registry::new());
 /// at once. Every Unix receive path's error normalization goes through here; the Windows
 /// backend reports a removed handle as `NotFound` and never maps errors to `closed`.
 #[cfg(not(windows))]
-pub(crate) fn report_local_close(handle: SocketHandle, result: crate::process::IoResult) -> crate::process::IoResult {
+pub(crate) fn report_local_close(
+    handle: SocketHandle,
+    result: crate::process::IoResult,
+) -> crate::process::IoResult {
     use crate::process::IoResult;
     match &result {
         IoResult::Err(error)
@@ -762,7 +789,11 @@ pub(crate) fn close_at_peer_end(handle: SocketHandle) {
     }
 }
 
-fn close_entry(handle: SocketHandle, unconnected: bool, notify: impl FnOnce(Arc<SocketEntry>)) -> bool {
+fn close_entry(
+    handle: SocketHandle,
+    unconnected: bool,
+    notify: impl FnOnce(Arc<SocketEntry>),
+) -> bool {
     let entry = {
         let mut registry = REGISTRY.write();
         let Some(entry) = registry.remove(handle) else {
@@ -775,7 +806,15 @@ fn close_entry(handle: SocketHandle, unconnected: bool, notify: impl FnOnce(Arc<
                 (kept_options(&live), live.active_read_ended)
             };
             let traffic = entry.stats.traffic();
-            registry.unconnected.insert(handle, Unconnected { opts, told_closed, send_owes_closed: true, traffic });
+            registry.unconnected.insert(
+                handle,
+                Unconnected {
+                    opts,
+                    told_closed,
+                    send_owes_closed: true,
+                    traffic,
+                },
+            );
         }
         entry
     };
@@ -808,12 +847,19 @@ fn shutdown_stream(entry: &SocketEntry) {
 }
 
 #[cfg(all(mio_supported, test))]
-pub(crate) fn remove_mio(handle: SocketHandle, reactor: Option<&crate::reactor::ReactorHandle>) -> bool {
+pub(crate) fn remove_mio(
+    handle: SocketHandle,
+    reactor: Option<&crate::reactor::ReactorHandle>,
+) -> bool {
     close_mio(handle, reactor, false)
 }
 
 #[cfg(mio_supported)]
-fn close_mio(handle: SocketHandle, reactor: Option<&crate::reactor::ReactorHandle>, unconnected: bool) -> bool {
+fn close_mio(
+    handle: SocketHandle,
+    reactor: Option<&crate::reactor::ReactorHandle>,
+    unconnected: bool,
+) -> bool {
     close_entry(handle, unconnected, |entry| {
         shutdown_stream(&entry);
         // Keep the descriptor alive until poll no longer uses it.
@@ -834,13 +880,22 @@ pub fn remove_all_for_pid(pid: crate::process::ProcessId) {
             .filter(|(_, entry)| entry.opts.lock().controlling_pid == pid)
             .map(|(h, _)| h)
             .collect();
-        (handles, registry.unconnected.values().any(|socket| socket.opts.controlling_pid == pid))
+        (
+            handles,
+            registry
+                .unconnected
+                .values()
+                .any(|socket| socket.opts.controlling_pid == pid),
+        )
     };
     for h in handles {
         remove(h);
     }
     if owns_unconnected {
-        REGISTRY.write().unconnected.retain(|_, socket| socket.opts.controlling_pid != pid);
+        REGISTRY
+            .write()
+            .unconnected
+            .retain(|_, socket| socket.opts.controlling_pid != pid);
     }
 }
 
@@ -864,7 +919,11 @@ pub fn get_opts(handle: SocketHandle) -> Option<SocketOpts> {
 pub(crate) fn read_opts<R>(handle: SocketHandle, read: impl FnOnce(&SocketOpts) -> R) -> Option<R> {
     match get_entry(handle) {
         Some(entry) => Some(read(&entry.opts.lock())),
-        None => REGISTRY.read().unconnected.get(&handle).map(|socket| read(&socket.opts)),
+        None => REGISTRY
+            .read()
+            .unconnected
+            .get(&handle)
+            .map(|socket| read(&socket.opts)),
     }
 }
 
@@ -902,7 +961,10 @@ pub(crate) fn set_unconnected_options(
     let mut registry = REGISTRY.write();
     let socket = registry.unconnected.get_mut(&handle)?;
     let opts = &mut socket.opts;
-    if kernel.iter().any(|(option, _)| option.propagates_write_error()) {
+    if kernel
+        .iter()
+        .any(|(option, _)| option.propagates_write_error())
+    {
         return Some(Err(()));
     }
     let Ok(state) = resolve_active(opts.active, opts.active_count, requests) else {
@@ -920,7 +982,11 @@ pub(crate) fn set_unconnected_options(
     if ends {
         registry.unconnected.remove(&handle);
     }
-    Some(Ok(UnconnectedChange { owner, notices: state.notices, tell_closed }))
+    Some(Ok(UnconnectedChange {
+        owner,
+        notices: state.notices,
+        tell_closed,
+    }))
 }
 
 /// Set the active mode flag locally without sending any reactor command, for
@@ -962,28 +1028,55 @@ pub(crate) struct ActiveState {
 /// `[{active, 2}, {active, -2}]` leaves 2 credits after a `tcp_passive`,
 /// `[{active, true}, {active, 3}]` stays `true` and `[{active, once},
 /// {active, true}]` is `once`.
-pub(crate) fn resolve_active(mode: ActiveMode, count: u16, requests: &[ActiveRequest]) -> Result<ActiveState, ()> {
-    let mut state = ActiveState { mode, count, notices: 0 };
+pub(crate) fn resolve_active(
+    mode: ActiveMode,
+    count: u16,
+    requests: &[ActiveRequest],
+) -> Result<ActiveState, ()> {
+    let mut state = ActiveState {
+        mode,
+        count,
+        notices: 0,
+    };
     for request in requests.iter().rev() {
         let next = match *request {
-            ActiveRequest::Mode(mode) => ActiveState { mode, count: 0, notices: 0 },
+            ActiveRequest::Mode(mode) => ActiveState {
+                mode,
+                count: 0,
+                notices: 0,
+            },
             ActiveRequest::Count(n) => {
                 // Bound the addend before adding: a boxed integer arrives as i64::MAX.
                 if !ACTIVE_COUNT_RANGE.contains(&n) {
                     return Err(());
                 }
-                let running = if state.mode == ActiveMode::Counted { i64::from(state.count) } else { 0 };
+                let running = if state.mode == ActiveMode::Counted {
+                    i64::from(state.count)
+                } else {
+                    0
+                };
                 let sum = running + n;
                 if !ACTIVE_COUNT_RANGE.contains(&sum) {
                     return Err(());
                 }
                 match u16::try_from(sum) {
-                    Ok(count) if count > 0 => ActiveState { mode: ActiveMode::Counted, count, notices: 0 },
-                    _ => ActiveState { mode: ActiveMode::Passive, count: 0, notices: 1 },
+                    Ok(count) if count > 0 => ActiveState {
+                        mode: ActiveMode::Counted,
+                        count,
+                        notices: 0,
+                    },
+                    _ => ActiveState {
+                        mode: ActiveMode::Passive,
+                        count: 0,
+                        notices: 1,
+                    },
                 }
             }
         };
-        state = ActiveState { notices: state.notices + next.notices, ..next };
+        state = ActiveState {
+            notices: state.notices + next.notices,
+            ..next
+        };
     }
     Ok(state)
 }
@@ -1045,7 +1138,10 @@ pub(crate) fn settle_delivery(opts: &mut SocketOpts, delivered: u32, ended: bool
         opts.active = ActiveMode::Passive;
         opts.active_count = 0;
     }
-    Settlement { notice, active: opts.active_read_armed() }
+    Settlement {
+        notice,
+        active: opts.active_read_armed(),
+    }
 }
 
 /// Commit a transition the caller already resolved against the live socket
@@ -1072,7 +1168,10 @@ pub(crate) fn update_options(
     notices
 }
 
-pub(crate) fn ensure_owner(opts: &mut SocketOpts, caller: crate::process::ProcessId) -> crate::process::ProcessId {
+pub(crate) fn ensure_owner(
+    opts: &mut SocketOpts,
+    caller: crate::process::ProcessId,
+) -> crate::process::ProcessId {
     if opts.controlling_pid.get() == 0 {
         opts.controlling_pid = caller;
     }
@@ -1160,7 +1259,12 @@ fn recv_into_with_packet(
 
 /// One read for a receive: the bytes an earlier receive left in front of the
 /// socket's queue, else what the socket holds now, or `WouldBlock`.
-fn recv_entry(entry: &SocketEntry, stream: &TcpStream, dest: &mut [u8], packet: PacketMode) -> io::Result<usize> {
+fn recv_entry(
+    entry: &SocketEntry,
+    stream: &TcpStream,
+    dest: &mut [u8],
+    packet: PacketMode,
+) -> io::Result<usize> {
     let buffered = {
         let opts = entry.opts.lock();
         // A local close ends the stream for a reader that still holds it.
@@ -1210,18 +1314,23 @@ pub(crate) enum SendRefused {
 /// When a send that starts now must give up: its socket's `send_timeout`
 /// from now, or `None` for `infinity` and for a timeout past the clock's range.
 /// `Err` when the socket is gone, unconnected or `closing`.
-pub(crate) fn send_deadline(handle: SocketHandle) -> Result<Option<std::time::Instant>, SendRefused> {
+pub(crate) fn send_deadline(
+    handle: SocketHandle,
+) -> Result<Option<std::time::Instant>, SendRefused> {
     let ms = match with_entry_opts(handle, |opts| (!opts.closing).then_some(opts.send_timeout)) {
         Some(Some(ms)) => ms,
         Some(None) => return Err(SendRefused::Closed),
         None => return Err(refused_send(handle)),
     };
-    Ok(ms.and_then(|ms| std::time::Instant::now().checked_add(std::time::Duration::from_millis(ms))))
+    Ok(ms
+        .and_then(|ms| std::time::Instant::now().checked_add(std::time::Duration::from_millis(ms))))
 }
 
 fn refused_send(handle: SocketHandle) -> SendRefused {
     let mut registry = REGISTRY.write();
-    let Some(socket) = registry.unconnected.get_mut(&handle) else { return SendRefused::Closed };
+    let Some(socket) = registry.unconnected.get_mut(&handle) else {
+        return SendRefused::Closed;
+    };
     if std::mem::take(&mut socket.send_owes_closed) {
         SendRefused::Closed
     } else {
@@ -1234,7 +1343,11 @@ fn refused_send(handle: SocketHandle) -> SendRefused {
 pub(crate) fn traffic(handle: SocketHandle) -> Option<Traffic> {
     match get_entry(handle) {
         Some(entry) => Some(entry.stats.traffic()),
-        None => REGISTRY.read().unconnected.get(&handle).map(|socket| socket.traffic),
+        None => REGISTRY
+            .read()
+            .unconnected
+            .get(&handle)
+            .map(|socket| socket.traffic),
     }
 }
 
@@ -1245,7 +1358,9 @@ pub struct SendPlace(Arc<std::sync::atomic::AtomicUsize>);
 
 impl SendPlace {
     fn take(entry: &SocketEntry) -> Self {
-        entry.parked_sends.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        entry
+            .parked_sends
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         SendPlace(Arc::clone(&entry.parked_sends))
     }
 
@@ -1286,7 +1401,11 @@ pub(crate) fn start_send<R>(
     };
     let turn = entry.send_turn.lock();
     let mut offset = 0;
-    if entry.parked_sends.load(std::sync::atomic::Ordering::Acquire) == 0 {
+    if entry
+        .parked_sends
+        .load(std::sync::atomic::Ordering::Acquire)
+        == 0
+    {
         if let Some(result) = send_on(&entry, &stream, &data, &mut offset, tcp::WritePath::Inline) {
             return SendStart::Done(result);
         }
@@ -1312,7 +1431,11 @@ pub(crate) fn resume_send(
 /// `resume_send` on `handle`'s stream, for the Unix reactor, which keeps a
 /// parked send's socket by its handle.
 #[cfg(mio_supported)]
-pub(crate) fn drive_send(handle: SocketHandle, data: &[u8], offset: &mut usize) -> Option<crate::process::IoResult> {
+pub(crate) fn drive_send(
+    handle: SocketHandle,
+    data: &[u8],
+    offset: &mut usize,
+) -> Option<crate::process::IoResult> {
     let (entry, stream) = match get_stream_entry(handle) {
         Ok(found) => found,
         Err(error) => return Some(crate::process::IoResult::Err(error)),
@@ -1378,7 +1501,11 @@ pub(crate) fn accept_if_open(listener_handle: SocketHandle) -> io::Result<Option
     publish_accepted(&entry, stream, listener_handle)
 }
 
-fn publish_accepted(listener: &SocketEntry, stream: TcpStream, _listener_handle: SocketHandle) -> io::Result<Option<SocketHandle>> {
+fn publish_accepted(
+    listener: &SocketEntry,
+    stream: TcpStream,
+    _listener_handle: SocketHandle,
+) -> io::Result<Option<SocketHandle>> {
     let (packet, send_timeout, exit_on_close, readback) = {
         let opts = listener.opts.lock();
         (
@@ -1429,7 +1556,10 @@ pub(crate) fn accepted_outcome(
 /// gone. The Unix reactor and the Windows readiness thread both serve a
 /// listener's parked accepts in order with it.
 #[cfg(any(mio_supported, windows))]
-pub(crate) fn accept_parked(listener: SocketHandle, pid: crate::process::ProcessId) -> Option<crate::process::IoResult> {
+pub(crate) fn accept_parked(
+    listener: SocketHandle,
+    pid: crate::process::ProcessId,
+) -> Option<crate::process::IoResult> {
     if has_exited(pid) {
         return None;
     }
@@ -1444,7 +1574,10 @@ pub(crate) fn accept_parked(listener: SocketHandle, pid: crate::process::Process
 /// no process has.
 pub(crate) fn has_exited(pid: crate::process::ProcessId) -> bool {
     crate::scheduler::global_scheduler().is_some_and(|sched| {
-        sched.process_table.get(&pid).is_none_or(|entry| entry.published_status() == crate::process::ASTATUS_EXITED)
+        sched
+            .process_table
+            .get(&pid)
+            .is_none_or(|entry| entry.published_status() == crate::process::ASTATUS_EXITED)
     })
 }
 
@@ -1461,7 +1594,9 @@ pub(crate) fn accept_error(error: io::Error) -> crate::process::IoResult {
 /// registry lock.  Returns `NotFound` if the handle is absent or is a
 /// listener.
 /// The stream with its entry, for readers and writers that also count traffic.
-pub(crate) fn get_stream_entry(stream_handle: SocketHandle) -> io::Result<(Arc<SocketEntry>, Arc<TcpStream>)> {
+pub(crate) fn get_stream_entry(
+    stream_handle: SocketHandle,
+) -> io::Result<(Arc<SocketEntry>, Arc<TcpStream>)> {
     let entry = get_entry(stream_handle)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not a stream"))?;
     match &entry.socket {
@@ -1488,10 +1623,7 @@ pub(crate) fn get_raw_fd(handle: SocketHandle) -> Option<std::os::unix::io::RawF
 /// Returns the number of bytes actually consumed, or an error.
 /// Use for raw-mode reads where short reads are normal.
 #[cfg(mio_supported)]
-pub(crate) fn consume_fd(
-    fd: std::os::unix::io::RawFd,
-    dest: &mut [u8],
-) -> io::Result<usize> {
+pub(crate) fn consume_fd(fd: std::os::unix::io::RawFd, dest: &mut [u8]) -> io::Result<usize> {
     let n = unsafe {
         libc::recv(
             fd,
@@ -1516,9 +1648,15 @@ pub(crate) fn try_receive(
     poll_only: bool,
     path: tcp::ReadPath,
 ) -> Option<crate::process::IoResult> {
-    tcp::receive(handle, kind, bytes, deadline, poll_only, path, |chunk, packet| {
-        recv_into_with_packet(handle, chunk, packet)
-    })
+    tcp::receive(
+        handle,
+        kind,
+        bytes,
+        deadline,
+        poll_only,
+        path,
+        |chunk, packet| recv_into_with_packet(handle, chunk, packet),
+    )
 }
 
 /// Why a socket cannot be read.
@@ -1530,7 +1668,10 @@ pub(crate) enum Unreadable {
 }
 
 /// How a receive of `length` bytes reads this socket, whichever backend reads it.
-pub(crate) fn receive_kind(handle: SocketHandle, length: usize) -> Result<tcp::ReceiveKind, Unreadable> {
+pub(crate) fn receive_kind(
+    handle: SocketHandle,
+    length: usize,
+) -> Result<tcp::ReceiveKind, Unreadable> {
     match with_entry_opts(handle, |opts| opts.packet) {
         Some(packet) => Ok(tcp::ReceiveKind::new(length, packet)),
         None if is_unconnected(handle) => Err(Unreadable::Unconnected),
@@ -1583,7 +1724,9 @@ pub fn listen_with(
     #[cfg(not(windows))]
     socket.set_reuse_address(true)?;
     let bare = socket2::SockRef::from(&socket);
-    options.iter().try_for_each(|(option, value)| apply_option(&bare, *option, *value))?;
+    options
+        .iter()
+        .try_for_each(|(option, value)| apply_option(&bare, *option, *value))?;
     socket.bind(&std::net::SocketAddr::from((ip, port)).into())?;
     socket.listen(backlog)?;
     let listener = std::net::TcpListener::from(socket);
@@ -1744,7 +1887,8 @@ fn apply_option(sock: &socket2::Socket, option: KernelOption, value: i64) -> io:
         KernelOption::SendBuffer => return sock.set_send_buffer_size(value.max(0) as usize),
         KernelOption::RecvBuffer => return sock.set_recv_buffer_size(value.max(0) as usize),
         KernelOption::Linger => {
-            return sock.set_linger((value >= 0).then(|| std::time::Duration::from_secs(value as u64)));
+            return sock
+                .set_linger((value >= 0).then(|| std::time::Duration::from_secs(value as u64)));
         }
         // OTP's driver passes the low 32 bits as the C int `setsockopt` takes.
         KernelOption::Tos => sock.set_tos_v4(value as u32),
@@ -1769,12 +1913,17 @@ pub fn set_kernel_options(handle: SocketHandle, options: &[(KernelOption, i64)])
 /// Apply kernel options to an entry the caller already holds. A caller that
 /// holds `entry.opts` must use this, not the handle form: that form takes the
 /// registry lock, which `remove_all_for_pid` holds while it waits for `opts`.
-pub(crate) fn set_entry_kernel_options(entry: &SocketEntry, options: &[(KernelOption, i64)]) -> io::Result<()> {
+pub(crate) fn set_entry_kernel_options(
+    entry: &SocketEntry,
+    options: &[(KernelOption, i64)],
+) -> io::Result<()> {
     let sock: socket2::SockRef<'_> = match &entry.socket {
         Socket::Stream(s) => socket2::SockRef::from(&**s),
         Socket::Listener(l) => socket2::SockRef::from(&**l),
     };
-    options.iter().try_for_each(|(option, value)| apply_option(&sock, *option, *value))
+    options
+        .iter()
+        .try_for_each(|(option, value)| apply_option(&sock, *option, *value))
 }
 
 /// Get the local address of a listener. Useful for tests.
@@ -1819,7 +1968,9 @@ mod tests {
     #[cfg(mio_supported)]
     #[test]
     fn a_queued_message_does_not_keep_a_closed_socket_alive() {
-        if isolate_socket_test("socket::tests::a_queued_message_does_not_keep_a_closed_socket_alive") {
+        if isolate_socket_test(
+            "socket::tests::a_queued_message_does_not_keep_a_closed_socket_alive",
+        ) {
             return;
         }
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -1827,12 +1978,17 @@ mod tests {
         let entry = get_entry(handle).unwrap();
         let fragment = entry.queue_for(
             crate::process::ProcessId::new(1),
-            crate::message::MessageFragment::Immediate(crate::message::ImmediateTerm::new(crate::term::ErlTerm::small_int(1))),
+            crate::message::MessageFragment::Immediate(crate::message::ImmediateTerm::new(
+                crate::term::ErlTerm::small_int(1),
+            )),
         );
         let weak = Arc::downgrade(&entry);
         drop(entry);
         remove(handle);
-        assert!(weak.upgrade().is_none(), "the queued message kept the closed socket's entry alive");
+        assert!(
+            weak.upgrade().is_none(),
+            "the queued message kept the closed socket's entry alive"
+        );
         drop(fragment);
     }
 
@@ -1852,11 +2008,22 @@ mod tests {
             }),
         )));
         let (former, current) = (ProcessId::new(1), ProcessId::new(2));
-        let fragment = entry.queue_for(former, crate::message::MessageFragment::Immediate(crate::message::ImmediateTerm::new(crate::term::ErlTerm::small_int(1))));
+        let fragment = entry.queue_for(
+            former,
+            crate::message::MessageFragment::Immediate(crate::message::ImmediateTerm::new(
+                crate::term::ErlTerm::small_int(1),
+            )),
+        );
         assert!(entry.has_queued_for(former));
-        assert!(!entry.has_queued_for(current), "the new owner is not behind the former owner's backlog");
+        assert!(
+            !entry.has_queued_for(current),
+            "the new owner is not behind the former owner's backlog"
+        );
         drop(fragment);
-        assert!(!entry.has_queued_for(former), "a dropped inbox releases its count");
+        assert!(
+            !entry.has_queued_for(former),
+            "a dropped inbox releases its count"
+        );
     }
 
     use super::*;
@@ -1872,7 +2039,9 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn local_close_hides_shutdown_errors_but_not_peer_errors() {
-        if isolate_socket_test("socket::tests::local_close_hides_shutdown_errors_but_not_peer_errors") {
+        if isolate_socket_test(
+            "socket::tests::local_close_hides_shutdown_errors_but_not_peer_errors",
+        ) {
             return;
         }
         use crate::process::IoResult;
@@ -1885,11 +2054,23 @@ mod tests {
         let handle = register(Socket::Stream(Arc::new(stream))).unwrap();
         let error = |kind| IoResult::Err(io::Error::from(kind));
 
-        assert!(matches!(report_local_close(handle, error(io::ErrorKind::ConnectionReset)), IoResult::Err(_)));
-        assert!(matches!(report_local_close(handle, error(io::ErrorKind::NotConnected)), IoResult::Err(_)));
+        assert!(matches!(
+            report_local_close(handle, error(io::ErrorKind::ConnectionReset)),
+            IoResult::Err(_)
+        ));
+        assert!(matches!(
+            report_local_close(handle, error(io::ErrorKind::NotConnected)),
+            IoResult::Err(_)
+        ));
         assert!(remove(handle));
-        assert!(matches!(report_local_close(handle, error(io::ErrorKind::ConnectionReset)), IoResult::Err(_)));
-        assert!(matches!(report_local_close(handle, error(io::ErrorKind::NotConnected)), IoResult::Closed));
+        assert!(matches!(
+            report_local_close(handle, error(io::ErrorKind::ConnectionReset)),
+            IoResult::Err(_)
+        ));
+        assert!(matches!(
+            report_local_close(handle, error(io::ErrorKind::NotConnected)),
+            IoResult::Closed
+        ));
         let kernel_timeout = IoResult::Err(io::Error::from_raw_os_error(libc::ETIMEDOUT));
         assert!(matches!(
             report_local_close(handle, kernel_timeout),
@@ -1915,9 +2096,23 @@ mod tests {
 
     fn read_test_stream(handle: SocketHandle, length: usize) -> crate::process::IoResult {
         #[cfg(mio_supported)]
-        return tcp::read_raw(handle, length, &mut Vec::new(), None, false, tcp::ReadPath::Resumed, |bytes| recv_into(handle, bytes)).unwrap();
+        return tcp::read_raw(
+            handle,
+            length,
+            &mut Vec::new(),
+            None,
+            false,
+            tcp::ReadPath::Resumed,
+            |bytes| recv_into(handle, bytes),
+        )
+        .unwrap();
         #[cfg(windows)]
-        receive_waiting(handle, tcp::ReceiveKind::new(length, PacketMode::Raw), None, false)
+        receive_waiting(
+            handle,
+            tcp::ReceiveKind::new(length, PacketMode::Raw),
+            None,
+            false,
+        )
     }
 
     /// A passive receive as `gen_tcp:recv/3` runs it on Windows: finished at
@@ -1948,7 +2143,9 @@ mod tests {
 
     #[test]
     fn exact_reader_stops_at_length_and_rejects_short_input() {
-        if isolate_socket_test("socket::tests::exact_reader_stops_at_length_and_rejects_short_input") {
+        if isolate_socket_test(
+            "socket::tests::exact_reader_stops_at_length_and_rejects_short_input",
+        ) {
             return;
         }
         use crate::process::IoResult;
@@ -1960,13 +2157,19 @@ mod tests {
         #[cfg(mio_supported)]
         let server = TcpStream::from_std(server);
         let handle = register(Socket::Stream(Arc::new(server))).unwrap();
-        assert!(matches!(read_test_stream(handle, 5), IoResult::OkBytes(bytes) if bytes == b"STAT "));
-        assert!(matches!(read_test_stream(handle, 5), IoResult::OkBytes(bytes) if bytes == b"items"));
+        assert!(
+            matches!(read_test_stream(handle, 5), IoResult::OkBytes(bytes) if bytes == b"STAT ")
+        );
+        assert!(
+            matches!(read_test_stream(handle, 5), IoResult::OkBytes(bytes) if bytes == b"items")
+        );
         let short = read_test_stream(handle, isize::MAX as usize);
         #[cfg(windows)]
         assert!(matches!(short, IoResult::Closed));
         #[cfg(not(windows))]
-        assert!(matches!(short, IoResult::Err(error) if error.kind() == io::ErrorKind::UnexpectedEof));
+        assert!(
+            matches!(short, IoResult::Err(error) if error.kind() == io::ErrorKind::UnexpectedEof)
+        );
         // exit_on_close is on by default, so the read that met the peer's end
         // closed the socket, as OTP's driver does.
         assert!(!remove(handle), "the peer's end left the socket open");
@@ -1997,24 +2200,60 @@ mod tests {
 
         assert!(matches!(read_test_stream(handle, 3), IoResult::OkBytes(bytes) if bytes == b"abc"));
         assert!(matches!(read_test_stream(handle, 0), IoResult::Closed));
-        assert!(get_entry(handle).is_none(), "the descriptor outlived the peer's end");
-        assert!(matches!(receive_kind(handle, 0), Err(Unreadable::Unconnected)));
-        assert_eq!(get_opts(handle).map(|opts| opts.send_timeout), Some(Some(250)));
-        assert_eq!(traffic(handle), Some(Traffic { recv_oct: 3, recv_cnt: 1, send_oct: 0, send_cnt: 0 }));
-        assert_eq!(peer_addr(handle).map_err(|error| error.kind()), Err(io::ErrorKind::NotConnected));
-        assert_eq!(shutdown(handle, std::net::Shutdown::Write).map_err(|error| error.kind()), Err(io::ErrorKind::NotConnected));
-        assert_eq!(send_deadline(handle), Err(SendRefused::Closed), "the first send after the end");
+        assert!(
+            get_entry(handle).is_none(),
+            "the descriptor outlived the peer's end"
+        );
+        assert!(matches!(
+            receive_kind(handle, 0),
+            Err(Unreadable::Unconnected)
+        ));
+        assert_eq!(
+            get_opts(handle).map(|opts| opts.send_timeout),
+            Some(Some(250))
+        );
+        assert_eq!(
+            traffic(handle),
+            Some(Traffic {
+                recv_oct: 3,
+                recv_cnt: 1,
+                send_oct: 0,
+                send_cnt: 0
+            })
+        );
+        assert_eq!(
+            peer_addr(handle).map_err(|error| error.kind()),
+            Err(io::ErrorKind::NotConnected)
+        );
+        assert_eq!(
+            shutdown(handle, std::net::Shutdown::Write).map_err(|error| error.kind()),
+            Err(io::ErrorKind::NotConnected)
+        );
+        assert_eq!(
+            send_deadline(handle),
+            Err(SendRefused::Closed),
+            "the first send after the end"
+        );
         assert_eq!(send_deadline(handle), Err(SendRefused::NotConnected));
 
         set_controlling_pid(handle, second);
         remove_all_for_pid(first);
-        assert!(is_unconnected(handle), "a former owner's exit ended the socket");
+        assert!(
+            is_unconnected(handle),
+            "a former owner's exit ended the socket"
+        );
         remove_all_for_pid(second);
-        assert!(!is_unconnected(handle), "the owner's exit left the socket behind");
+        assert!(
+            !is_unconnected(handle),
+            "the owner's exit left the socket behind"
+        );
         assert!(get_opts(handle).is_none());
         assert!(matches!(receive_kind(handle, 0), Err(Unreadable::Gone)));
         assert_eq!(traffic(handle), None);
-        assert_eq!(peer_addr(handle).map_err(|error| error.kind()), Err(io::ErrorKind::InvalidInput));
+        assert_eq!(
+            peer_addr(handle).map_err(|error| error.kind()),
+            Err(io::ErrorKind::InvalidInput)
+        );
         assert_eq!(send_deadline(handle), Err(SendRefused::Closed));
     }
 
@@ -2036,25 +2275,70 @@ mod tests {
         // (state before, request, state after and whether {tcp_passive, S} is owed)
         type Outcome = Result<(ActiveMode, u16, bool), ()>;
         let cases: [((ActiveMode, u16), ActiveRequest, Outcome); 16] = [
-            ((Passive, 0), ActiveRequest::Count(3), Ok((Counted, 3, false))),
-            (counting(3), ActiveRequest::Count(2), Ok((Counted, 5, false))),
-            (counting(5), ActiveRequest::Count(-1), Ok((Counted, 4, false))),
-            (counting(4), ActiveRequest::Count(0), Ok((Counted, 4, false))),
-            (counting(4), ActiveRequest::Count(-5), Ok((Passive, 0, true))),
-            (counting(3), ActiveRequest::Count(-3), Ok((Passive, 0, true))),
-            ((Passive, 0), ActiveRequest::Count(0), Ok((Passive, 0, true))),
-            ((Passive, 0), ActiveRequest::Count(-1), Ok((Passive, 0, true))),
+            (
+                (Passive, 0),
+                ActiveRequest::Count(3),
+                Ok((Counted, 3, false)),
+            ),
+            (
+                counting(3),
+                ActiveRequest::Count(2),
+                Ok((Counted, 5, false)),
+            ),
+            (
+                counting(5),
+                ActiveRequest::Count(-1),
+                Ok((Counted, 4, false)),
+            ),
+            (
+                counting(4),
+                ActiveRequest::Count(0),
+                Ok((Counted, 4, false)),
+            ),
+            (
+                counting(4),
+                ActiveRequest::Count(-5),
+                Ok((Passive, 0, true)),
+            ),
+            (
+                counting(3),
+                ActiveRequest::Count(-3),
+                Ok((Passive, 0, true)),
+            ),
+            (
+                (Passive, 0),
+                ActiveRequest::Count(0),
+                Ok((Passive, 0, true)),
+            ),
+            (
+                (Passive, 0),
+                ActiveRequest::Count(-1),
+                Ok((Passive, 0, true)),
+            ),
             ((Active, 0), ActiveRequest::Count(0), Ok((Passive, 0, true))),
-            ((Active, 0), ActiveRequest::Count(5), Ok((Counted, 5, false))),
+            (
+                (Active, 0),
+                ActiveRequest::Count(5),
+                Ok((Counted, 5, false)),
+            ),
             ((Once, 0), ActiveRequest::Count(5), Ok((Counted, 5, false))),
             (counting(32767), ActiveRequest::Count(1), Err(())),
-            (counting(32767), ActiveRequest::Count(-32768), Ok((Passive, 0, true))),
+            (
+                counting(32767),
+                ActiveRequest::Count(-32768),
+                Ok((Passive, 0, true)),
+            ),
             ((Passive, 0), ActiveRequest::Count(32768), Err(())),
             ((Passive, 0), ActiveRequest::Count(-32769), Err(())),
-            (counting(3), ActiveRequest::Mode(Active), Ok((Active, 0, false))),
+            (
+                counting(3),
+                ActiveRequest::Mode(Active),
+                Ok((Active, 0, false)),
+            ),
         ];
         for ((mode, count), request, expected) in cases {
-            let got = resolve_active(mode, count, &[request]).map(|state| (state.mode, state.count, state.notices > 0));
+            let got = resolve_active(mode, count, &[request])
+                .map(|state| (state.mode, state.count, state.notices > 0));
             assert_eq!(got, expected, "{mode:?} {count} then {request:?}");
         }
     }
@@ -2084,10 +2368,14 @@ mod tests {
             (vec![mode(Active), mode(Once)], Ok((Active, 0, false))),
             (vec![mode(Active), mode(Passive)], Ok((Active, 0, false))),
             (vec![mode(Passive), mode(Active)], Ok((Passive, 0, false))),
-            (vec![mode(Passive), mode(Once), mode(Active)], Ok((Passive, 0, false))),
+            (
+                vec![mode(Passive), mode(Once), mode(Active)],
+                Ok((Passive, 0, false)),
+            ),
         ];
         for (requests, expected) in cases {
-            let got = resolve_active(Passive, 0, &requests).map(|state| (state.mode, state.count, state.notices > 0));
+            let got = resolve_active(Passive, 0, &requests)
+                .map(|state| (state.mode, state.count, state.notices > 0));
             assert_eq!(got, expected, "{requests:?}");
         }
     }
@@ -2097,9 +2385,20 @@ mod tests {
     fn every_list_entry_that_runs_out_owes_its_own_notice() {
         let zero = ActiveRequest::Count(0);
         let state = resolve_active(ActiveMode::Passive, 0, &[zero, zero]).unwrap();
-        assert_eq!((state.mode, state.count, state.notices), (ActiveMode::Passive, 0, 2));
-        let state = resolve_active(ActiveMode::Passive, 0, &[ActiveRequest::Count(2), ActiveRequest::Count(-2)]).unwrap();
-        assert_eq!((state.mode, state.count, state.notices), (ActiveMode::Counted, 2, 1));
+        assert_eq!(
+            (state.mode, state.count, state.notices),
+            (ActiveMode::Passive, 0, 2)
+        );
+        let state = resolve_active(
+            ActiveMode::Passive,
+            0,
+            &[ActiveRequest::Count(2), ActiveRequest::Count(-2)],
+        )
+        .unwrap();
+        assert_eq!(
+            (state.mode, state.count, state.notices),
+            (ActiveMode::Counted, 2, 1)
+        );
     }
 
     /// A boxed integer reaches the resolver as `i64::MAX`; with credits already
@@ -2111,20 +2410,36 @@ mod tests {
 
     #[test]
     fn delivered_messages_use_up_a_count_and_then_notify_once() {
-        let mut opts = SocketOpts { active: ActiveMode::Counted, active_count: 2, ..SocketOpts::default() };
+        let mut opts = SocketOpts {
+            active: ActiveMode::Counted,
+            active_count: 2,
+            ..SocketOpts::default()
+        };
         assert!(!account_delivered(&mut opts, 1));
         assert_eq!((opts.active, opts.active_count), (ActiveMode::Counted, 1));
         #[cfg(mio_supported)]
         assert_eq!(packet_limit(opts.active, opts.active_count), 1);
         assert!(account_delivered(&mut opts, 1));
         assert_eq!((opts.active, opts.active_count), (ActiveMode::Passive, 0));
-        assert!(!account_delivered(&mut opts, 1), "a passive socket owes no second notice");
+        assert!(
+            !account_delivered(&mut opts, 1),
+            "a passive socket owes no second notice"
+        );
 
-        let mut once = SocketOpts { active: ActiveMode::Once, ..SocketOpts::default() };
-        assert!(!account_delivered(&mut once, 1), "once never sends tcp_passive");
+        let mut once = SocketOpts {
+            active: ActiveMode::Once,
+            ..SocketOpts::default()
+        };
+        assert!(
+            !account_delivered(&mut once, 1),
+            "once never sends tcp_passive"
+        );
         assert_eq!(once.active, ActiveMode::Passive);
 
-        let mut always = SocketOpts { active: ActiveMode::Active, ..SocketOpts::default() };
+        let mut always = SocketOpts {
+            active: ActiveMode::Active,
+            ..SocketOpts::default()
+        };
         assert!(!account_delivered(&mut always, 100));
         assert_eq!(always.active, ActiveMode::Active);
     }
@@ -2254,7 +2569,12 @@ mod tests {
 
     #[test]
     fn handle_encoding_roundtrips() {
-        for &(idx, gen) in &[(0u32, 1u32), (1, 1), (12345, 42), (SocketHandle::MAX_INDEX, SocketHandle::MAX_GENERATION)] {
+        for &(idx, gen) in &[
+            (0u32, 1u32),
+            (1, 1),
+            (12345, 42),
+            (SocketHandle::MAX_INDEX, SocketHandle::MAX_GENERATION),
+        ] {
             let h = encode_handle(idx, gen);
             let (i2, g2) = decode_handle(h);
             assert_eq!((idx, gen), (i2, g2));
@@ -2292,7 +2612,10 @@ mod tests {
         let h_old = register(Socket::Stream(Arc::new(s1))).unwrap();
         drop(l1);
         assert!(remove(h_old));
-        assert!(get_entry(h_old).is_none(), "removed handle must not resolve");
+        assert!(
+            get_entry(h_old).is_none(),
+            "removed handle must not resolve"
+        );
 
         let (l2, s2, _p2) = make_test_pair();
         #[cfg(mio_supported)]
@@ -2332,7 +2655,15 @@ mod tests {
         let handle = register(Socket::Stream(Arc::new(server))).unwrap();
         // Line framing must leave the following binary body for a raw exact read.
         #[cfg(mio_supported)]
-        let header = try_receive(handle, tcp::ReceiveKind::Line, &mut Vec::new(), None, false, tcp::ReadPath::Inline).unwrap();
+        let header = try_receive(
+            handle,
+            tcp::ReceiveKind::Line,
+            &mut Vec::new(),
+            None,
+            false,
+            tcp::ReadPath::Inline,
+        )
+        .unwrap();
         #[cfg(windows)]
         let header = receive_waiting(handle, tcp::ReceiveKind::Line, None, false);
         let body = read_test_stream(handle, 8);
@@ -2342,7 +2673,9 @@ mod tests {
             panic!("expected a complete header");
         };
         assert_eq!(header, b"VALUE cfg 0 6\r\n");
-        assert!(matches!(body, crate::process::IoResult::OkBytes(bytes) if bytes == b"\x01\x00\n\xff\x02\x03\r\n"));
+        assert!(
+            matches!(body, crate::process::IoResult::OkBytes(bytes) if bytes == b"\x01\x00\n\xff\x02\x03\r\n")
+        );
     }
 
     #[cfg(windows)]
@@ -2369,7 +2702,12 @@ mod tests {
 
         let command = b"QUIT\r\n";
         peer.write_all(command).unwrap();
-        let line = receive_waiting(handle, tcp::ReceiveKind::Line, Some(Instant::now() + Duration::from_secs(2)), false);
+        let line = receive_waiting(
+            handle,
+            tcp::ReceiveKind::Line,
+            Some(Instant::now() + Duration::from_secs(2)),
+            false,
+        );
         let timeout_after_line = stream.read_timeout().unwrap();
         assert!(remove(handle));
 
@@ -2409,8 +2747,17 @@ mod tests {
             .into_iter()
             .map(|(length, packet, poll)| {
                 let deadline = Instant::now() + Duration::from_millis(if poll { 0 } else { 40 });
-                let result = receive_waiting(handle, tcp::ReceiveKind::new(length, packet), Some(deadline), poll);
-                (result, Instant::now() >= deadline, Instant::now() < deadline + Duration::from_secs(2))
+                let result = receive_waiting(
+                    handle,
+                    tcp::ReceiveKind::new(length, packet),
+                    Some(deadline),
+                    poll,
+                );
+                (
+                    result,
+                    Instant::now() >= deadline,
+                    Instant::now() < deadline + Duration::from_secs(2),
+                )
             })
             .collect();
         let removed = remove(handle);
@@ -2426,9 +2773,17 @@ mod tests {
         assert!(idle_parked, "the idle receive did not park");
         assert!(removed);
         assert!(matches!(idle_result, IoResult::Closed), "{idle_result:?}");
-        for ((length, packet, poll), (result, deadline_reached, in_time)) in cases.into_iter().zip(readings) {
-            assert!(matches!(result, IoResult::Timeout), "{length} {packet:?} {poll}: {result:?}");
-            assert!(deadline_reached, "{length} {packet:?} {poll} returned early");
+        for ((length, packet, poll), (result, deadline_reached, in_time)) in
+            cases.into_iter().zip(readings)
+        {
+            assert!(
+                matches!(result, IoResult::Timeout),
+                "{length} {packet:?} {poll}: {result:?}"
+            );
+            assert!(
+                deadline_reached,
+                "{length} {packet:?} {poll} returned early"
+            );
             assert!(in_time, "{length} {packet:?} {poll} outlived its deadline");
         }
     }
@@ -2546,27 +2901,51 @@ mod tests {
         let (listener, mut peer, _) = make_test_pair();
         let (stream, _) = listener.accept().unwrap();
         let handle = register(Socket::Stream(Arc::new(stream))).unwrap();
-        let received = || get_entry(handle).unwrap().stats.recv_oct.load(std::sync::atomic::Ordering::Relaxed);
+        let received = || {
+            get_entry(handle)
+                .unwrap()
+                .stats
+                .recv_oct
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
         let expected = b"STATUS\r\n";
         let (prefix, suffix) = expected.split_at(b"STAT".len());
         let pid = ProcessId::new(69_997);
         let deadline = Instant::now() + Duration::from_millis(500);
-        let parked = receive(handle, pid, tcp::ReceiveKind::Exact(expected.len()), Some(deadline), false);
+        let parked = receive(
+            handle,
+            pid,
+            tcp::ReceiveKind::Exact(expected.len()),
+            Some(deadline),
+            false,
+        );
         peer.write_all(prefix).unwrap();
         let taken_by = Instant::now() + Duration::from_secs(2);
         while received() < prefix.len() as u64 && Instant::now() < taken_by {
             std::thread::yield_now();
         }
-        let taken_while_parked = received() == prefix.len() as u64 && crate::readiness::result(pid).is_none();
+        let taken_while_parked =
+            received() == prefix.len() as u64 && crate::readiness::result(pid).is_none();
         let first = ended(pid);
         peer.write_all(suffix).unwrap();
-        let next = receive_waiting(handle, tcp::ReceiveKind::Exact(expected.len()), Some(Instant::now() + Duration::from_secs(2)), false);
+        let next = receive_waiting(
+            handle,
+            tcp::ReceiveKind::Exact(expected.len()),
+            Some(Instant::now() + Duration::from_secs(2)),
+            false,
+        );
         assert!(remove(handle));
 
         assert!(parked.is_none(), "the receive did not park");
-        assert!(taken_while_parked, "the parked receive did not take the prefix before its deadline");
+        assert!(
+            taken_while_parked,
+            "the parked receive did not take the prefix before its deadline"
+        );
         assert!(matches!(first, Some(IoResult::Timeout)), "{first:?}");
-        assert!(matches!(&next, IoResult::OkBytes(bytes) if bytes == expected), "{next:?}");
+        assert!(
+            matches!(&next, IoResult::OkBytes(bytes) if bytes == expected),
+            "{next:?}"
+        );
     }
 
     #[cfg(windows)]
@@ -2590,18 +2969,31 @@ mod tests {
         let parked = receive(handle, pid, tcp::ReceiveKind::Exact(4), None, false);
         peer.write_all(b"ABCDEFGH").unwrap();
         let first = ended(pid);
-        let next = receive(handle, pid, tcp::ReceiveKind::Exact(4), Some(Instant::now()), true);
+        let next = receive(
+            handle,
+            pid,
+            tcp::ReceiveKind::Exact(4),
+            Some(Instant::now()),
+            true,
+        );
         assert!(remove(handle));
 
         assert!(parked.is_none(), "the receive did not park");
-        assert!(matches!(&first, Some(IoResult::OkBytes(bytes)) if bytes == b"ABCD"), "{first:?}");
-        assert!(matches!(&next, Some(IoResult::OkBytes(bytes)) if bytes == b"EFGH"), "{next:?}");
+        assert!(
+            matches!(&first, Some(IoResult::OkBytes(bytes)) if bytes == b"ABCD"),
+            "{first:?}"
+        );
+        assert!(
+            matches!(&next, Some(IoResult::OkBytes(bytes)) if bytes == b"EFGH"),
+            "{next:?}"
+        );
     }
 
     #[cfg(windows)]
     #[test]
     fn windows_large_parked_exact_receive_keeps_every_byte_in_order() {
-        const TEST: &str = "socket::tests::windows_large_parked_exact_receive_keeps_every_byte_in_order";
+        const TEST: &str =
+            "socket::tests::windows_large_parked_exact_receive_keeps_every_byte_in_order";
         if isolate_socket_test(TEST) {
             return;
         }
@@ -2619,14 +3011,22 @@ mod tests {
             let sent = sent.clone();
             std::thread::spawn(move || peer.write_all(&sent).map(|()| peer))
         };
-        let received = receive_waiting(handle, tcp::ReceiveKind::Exact(sent.len()), Some(Instant::now() + Duration::from_secs(5)), false);
+        let received = receive_waiting(
+            handle,
+            tcp::ReceiveKind::Exact(sent.len()),
+            Some(Instant::now() + Duration::from_secs(5)),
+            false,
+        );
         let _peer = writer.join().unwrap().unwrap();
         assert!(remove(handle));
 
         let IoResult::OkBytes(received) = received else {
             panic!("the receive did not finish: {received:?}");
         };
-        assert!(received == sent, "the bytes arrived changed or out of order");
+        assert!(
+            received == sent,
+            "the bytes arrived changed or out of order"
+        );
     }
 
     #[cfg(windows)]
@@ -2651,7 +3051,12 @@ mod tests {
         let parked = receive(handle, pid, tcp::ReceiveKind::Available, None, false);
         shutdown(handle, std::net::Shutdown::Read).unwrap();
         let waiting = ended(pid);
-        let later = receive_waiting(handle, tcp::ReceiveKind::Exact(4), Some(Instant::now() + Duration::from_secs(1)), false);
+        let later = receive_waiting(
+            handle,
+            tcp::ReceiveKind::Exact(4),
+            Some(Instant::now() + Duration::from_secs(1)),
+            false,
+        );
         assert!(remove(handle));
 
         assert!(parked.is_none(), "the receive did not park");
@@ -2742,7 +3147,9 @@ mod tests {
     fn send_invalid_handle() {
         let handle = encode_handle(SocketHandle::MAX_INDEX, 1);
         let result = start_send(handle, b"hello".to_vec(), |_, _, _, _| ());
-        assert!(matches!(result, SendStart::Done(crate::process::IoResult::Err(error)) if error.kind() == io::ErrorKind::NotFound));
+        assert!(
+            matches!(result, SendStart::Done(crate::process::IoResult::Err(error)) if error.kind() == io::ErrorKind::NotFound)
+        );
     }
 
     #[test]
@@ -2818,7 +3225,8 @@ mod tests {
             let n = (&server_std).read(&mut buf)?;
             buf.truncate(n);
             Ok(buf)
-        }).unwrap();
+        })
+        .unwrap();
         assert_eq!(&data, b"hello");
 
         // Verify registry functions work by registering then removing.
@@ -2862,17 +3270,26 @@ mod tests {
         set_controlling_pid(listener_handle, crate::process::ProcessId::new(pid));
 
         #[cfg(mio_supported)]
-        let a1 = { a1.set_nonblocking(true).unwrap(); mio::net::TcpStream::from_std(a1) };
+        let a1 = {
+            a1.set_nonblocking(true).unwrap();
+            mio::net::TcpStream::from_std(a1)
+        };
         let h1 = register(Socket::Stream(Arc::new(a1))).unwrap();
         set_controlling_pid(h1, crate::process::ProcessId::new(pid));
 
         #[cfg(mio_supported)]
-        let a2 = { a2.set_nonblocking(true).unwrap(); mio::net::TcpStream::from_std(a2) };
+        let a2 = {
+            a2.set_nonblocking(true).unwrap();
+            mio::net::TcpStream::from_std(a2)
+        };
         let h2 = register(Socket::Stream(Arc::new(a2))).unwrap();
         set_controlling_pid(h2, crate::process::ProcessId::new(pid));
 
         #[cfg(mio_supported)]
-        let a3 = { a3.set_nonblocking(true).unwrap(); mio::net::TcpStream::from_std(a3) };
+        let a3 = {
+            a3.set_nonblocking(true).unwrap();
+            mio::net::TcpStream::from_std(a3)
+        };
         let h3 = register(Socket::Stream(Arc::new(a3))).unwrap();
         set_controlling_pid(h3, crate::process::ProcessId::new(99)); // Different pid — should survive
 
@@ -2912,7 +3329,9 @@ mod tests {
         // Client connects
         let mut client = std::net::TcpStream::connect(format!("127.0.0.1:{}", port)).unwrap();
         client.set_nonblocking(false).unwrap();
-        client.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+        client
+            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
 
         // Server accepts
         let (server, _) = retry_until_ok(|| std_listener.accept()).unwrap();

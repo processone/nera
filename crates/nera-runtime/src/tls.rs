@@ -10,8 +10,8 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::crypto::{aws_lc_rs, CryptoProvider};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::{
-    CertificateError, ClientConfig, ClientConnection, Connection, DigitallySignedStruct,
-    Error, PeerIncompatible, ProtocolVersion, RootCertStore, ServerConfig, ServerConnection,
+    CertificateError, ClientConfig, ClientConnection, Connection, DigitallySignedStruct, Error,
+    PeerIncompatible, ProtocolVersion, RootCertStore, ServerConfig, ServerConnection,
     SignatureScheme, SupportedCipherSuite,
 };
 use std::io::{BufRead, Cursor, Write};
@@ -83,7 +83,9 @@ pub fn client_hello(data: &[u8]) -> Result<Option<Hello>, String> {
                 let hello = accepted.client_hello();
                 return Ok(Some(Hello {
                     server_name: hello.server_name().map(str::to_owned),
-                    alpn: hello.alpn().map(|protocols| protocols.map(<[u8]>::to_vec).collect()),
+                    alpn: hello
+                        .alpn()
+                        .map(|protocols| protocols.map(<[u8]>::to_vec).collect()),
                 }));
             }
             Ok(None) => {}
@@ -198,7 +200,10 @@ impl ServerCertVerifier for NameOptional {
         ocsp: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, Error> {
-        match self.inner.verify_server_cert(end_entity, intermediates, server_name, ocsp, now) {
+        match self
+            .inner
+            .verify_server_cert(end_entity, intermediates, server_name, ocsp, now)
+        {
             Err(Error::InvalidCertificate(
                 CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
             )) if !self.check_name => Ok(ServerCertVerified::assertion()),
@@ -250,10 +255,13 @@ fn provider(suites: &Option<Vec<String>>) -> Result<CryptoProvider, String> {
 }
 
 fn protocol_versions(versions: &[Version]) -> Vec<&'static rustls::SupportedProtocolVersion> {
-    versions.iter().map(|v| match v {
-        Version::Tls12 => &rustls::version::TLS12,
-        Version::Tls13 => &rustls::version::TLS13,
-    }).collect()
+    versions
+        .iter()
+        .map(|v| match v {
+            Version::Tls12 => &rustls::version::TLS12,
+            Version::Tls13 => &rustls::version::TLS13,
+        })
+        .collect()
 }
 
 fn root_store(roots: &[Vec<u8>]) -> RootCertStore {
@@ -303,7 +311,10 @@ impl TlsCore {
         let mut config = match &params.identity {
             Some((chain, kind, key)) => builder
                 .with_client_auth_cert(
-                    chain.iter().map(|c| CertificateDer::from(c.clone())).collect(),
+                    chain
+                        .iter()
+                        .map(|c| CertificateDer::from(c.clone()))
+                        .collect(),
                     private_key(*kind, key),
                 )
                 .map_err(|_| "bad_client_key".to_string())?,
@@ -313,8 +324,8 @@ impl TlsCore {
         config.alpn_protocols = params.alpn.clone();
         let name = ServerName::try_from(params.server_name.clone())
             .map_err(|_| "bad_server_name".to_string())?;
-        let conn = ClientConnection::new(Arc::new(config), name)
-            .map_err(|_| "bad_config".to_string())?;
+        let conn =
+            ClientConnection::new(Arc::new(config), name).map_err(|_| "bad_config".to_string())?;
         Ok(TlsCore {
             conn: Connection::Client(conn),
             peer_closed: false,
@@ -331,20 +342,39 @@ impl TlsCore {
             .map_err(|_| "no_version".to_string())?;
         let builder = if params.verify {
             let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
-                Arc::new(root_store(&params.roots)), provider);
-            let verifier = if params.require_client_cert { verifier } else { verifier.allow_unauthenticated() };
-            builder.with_client_cert_verifier(verifier.build().map_err(|_| "no_trust_anchor".to_string())?)
+                Arc::new(root_store(&params.roots)),
+                provider,
+            );
+            let verifier = if params.require_client_cert {
+                verifier
+            } else {
+                verifier.allow_unauthenticated()
+            };
+            builder.with_client_cert_verifier(
+                verifier
+                    .build()
+                    .map_err(|_| "no_trust_anchor".to_string())?,
+            )
         } else {
             builder.with_no_client_auth()
         };
         let (chain, kind, key) = &params.identity;
-        let mut config = builder.with_single_cert(
-            chain.iter().map(|c| CertificateDer::from(c.clone())).collect(),
-            private_key(*kind, key),
-        ).map_err(|_| "bad_server_key".to_string())?;
+        let mut config = builder
+            .with_single_cert(
+                chain
+                    .iter()
+                    .map(|c| CertificateDer::from(c.clone()))
+                    .collect(),
+                private_key(*kind, key),
+            )
+            .map_err(|_| "bad_server_key".to_string())?;
         config.alpn_protocols = params.alpn.clone();
         let conn = ServerConnection::new(Arc::new(config)).map_err(|_| "bad_config".to_string())?;
-        Ok(TlsCore { conn: Connection::Server(conn), peer_closed: false, handshake_done: false })
+        Ok(TlsCore {
+            conn: Connection::Server(conn),
+            peer_closed: false,
+            handshake_done: false,
+        })
     }
 
     /// The bytes waiting to be sent, such as the ClientHello.
@@ -368,7 +398,12 @@ impl TlsCore {
         let done = !self.conn.is_handshaking();
         let newly_done = done && !self.handshake_done;
         self.handshake_done = done;
-        Ok(Step { plain, out: self.flush(), handshake_done: newly_done, peer_closed: self.peer_closed })
+        Ok(Step {
+            plain,
+            out: self.flush(),
+            handshake_done: newly_done,
+            peer_closed: self.peer_closed,
+        })
     }
 
     fn feed_into(&mut self, data: &[u8], plain: &mut Vec<Vec<u8>>) -> Result<(), Failure> {
@@ -441,7 +476,8 @@ impl TlsCore {
                 Err(e) => return Err(self.fail_write(e, out)),
             };
             if taken == 0 {
-                let e = std::io::Error::new(std::io::ErrorKind::WriteZero, "TLS write queue is full");
+                let e =
+                    std::io::Error::new(std::io::ErrorKind::WriteZero, "TLS write queue is full");
                 return Err(self.fail_write(e, out));
             }
             rest = &rest[taken..];
@@ -495,7 +531,13 @@ impl TlsCore {
     fn fail(&mut self, error: Error) -> Failure {
         let (alert, text, from_peer) = describe(&error);
         // rustls queues the alert it raises; sending it is the caller's part.
-        Failure { out: self.flush(), alert, text, from_peer, plain: Vec::new() }
+        Failure {
+            out: self.flush(),
+            alert,
+            text,
+            from_peer,
+            plain: Vec::new(),
+        }
     }
 }
 
@@ -530,7 +572,10 @@ fn describe(error: &Error) -> (String, String, bool) {
         Error::AlertReceived(alert) => (snake(&format!("{alert:?}")), String::new(), true),
         Error::InvalidCertificate(c) => match c {
             C::UnknownIssuer | C::UnknownRevocationStatus => local("unknown_ca", ""),
-            C::Expired | C::ExpiredContext { .. } | C::NotValidYet | C::NotValidYetContext { .. } => {
+            C::Expired
+            | C::ExpiredContext { .. }
+            | C::NotValidYet
+            | C::NotValidYetContext { .. } => {
                 local("certificate_expired", "{bad_cert,cert_expired}")
             }
             C::Revoked => local("certificate_revoked", "{bad_cert,revoked}"),
@@ -560,9 +605,9 @@ fn describe(error: &Error) -> (String, String, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
     use rustls::pki_types::pem::PemObject;
     use rustls::{ServerConfig, ServerConnection};
+    use std::io::Read;
 
     const CA: &[u8] = include_bytes!("../../../tests/ssl_fixtures/ca.pem");
     const OTHER_CA: &[u8] = include_bytes!("../../../tests/ssl_fixtures/other_ca.pem");
@@ -574,7 +619,9 @@ mod tests {
     const CLIENT_KEY: &[u8] = include_bytes!("../../../tests/ssl_fixtures/client_key.pem");
 
     fn certs(pem: &[u8]) -> Vec<Vec<u8>> {
-        CertificateDer::pem_slice_iter(pem).map(|c| c.unwrap().as_ref().to_vec()).collect()
+        CertificateDer::pem_slice_iter(pem)
+            .map(|c| c.unwrap().as_ref().to_vec())
+            .collect()
     }
 
     fn server(cert: &[u8], key: &[u8], alpn: &[&[u8]], want_client: bool) -> ServerConnection {
@@ -682,10 +729,15 @@ mod tests {
             _ => panic!("unsupported fixture key"),
         };
         let mut srv = TlsCore::server(&ServerParams {
-            roots: vec![], verify: false, require_client_cert: false,
-            versions: vec![Version::Tls12, Version::Tls13], alpn: vec![b"h2".to_vec()],
-            identity: (certs(SERVER), kind, key), suites: None,
-        }).unwrap();
+            roots: vec![],
+            verify: false,
+            require_client_cert: false,
+            versions: vec![Version::Tls12, Version::Tls13],
+            alpn: vec![b"h2".to_vec()],
+            identity: (certs(SERVER), kind, key),
+            suites: None,
+        })
+        .unwrap();
         let mut client_params = params("localhost", CA);
         client_params.alpn = vec![b"h2".to_vec()];
         let mut client = TlsCore::client(&client_params).unwrap();
@@ -694,13 +746,21 @@ mod tests {
             let response = srv.feed(&outbound).unwrap().out;
             let step = client.feed(&response).unwrap();
             outbound = step.out;
-            if outbound.is_empty() { break; }
+            if outbound.is_empty() {
+                break;
+            }
         }
         assert_eq!(srv.info().unwrap().alpn.as_deref(), Some(&b"h2"[..]));
         let encrypted = client.write(b"hello server").unwrap();
-        assert_eq!(srv.feed(&encrypted).unwrap().plain, vec![b"hello server".to_vec()]);
+        assert_eq!(
+            srv.feed(&encrypted).unwrap().plain,
+            vec![b"hello server".to_vec()]
+        );
         let encrypted = srv.write(b"hello client").unwrap();
-        assert_eq!(client.feed(&encrypted).unwrap().plain, vec![b"hello client".to_vec()]);
+        assert_eq!(
+            client.feed(&encrypted).unwrap().plain,
+            vec![b"hello client".to_vec()]
+        );
     }
 
     #[test]
@@ -794,7 +854,10 @@ mod tests {
             }
         }
         let step = core.feed(&wire).unwrap();
-        assert_eq!(step.plain, vec![b"one".to_vec(), b"two".to_vec(), b"three".to_vec()]);
+        assert_eq!(
+            step.plain,
+            vec![b"one".to_vec(), b"two".to_vec(), b"three".to_vec()]
+        );
     }
 
     #[test]
@@ -827,7 +890,10 @@ mod tests {
         let failure = core.feed(&wire).unwrap_err();
         assert_eq!(failure.alert, "bad_record_mac");
         assert!(!failure.from_peer);
-        assert!(!failure.out.is_empty(), "the fatal alert is still to be sent");
+        assert!(
+            !failure.out.is_empty(),
+            "the fatal alert is still to be sent"
+        );
     }
 
     #[test]
@@ -855,7 +921,10 @@ mod tests {
         let failure = handshake(&mut core, &mut srv, 1 << 16).unwrap_err();
         assert_eq!(failure.alert, "unknown_ca");
         assert!(!failure.from_peer);
-        assert!(!failure.out.is_empty(), "the fatal alert is still to be sent");
+        assert!(
+            !failure.out.is_empty(),
+            "the fatal alert is still to be sent"
+        );
     }
 
     #[test]
@@ -878,7 +947,10 @@ mod tests {
         p.check_name = false;
         let mut core = TlsCore::client(&p).unwrap();
         let mut srv = server(SERVER, SERVER_KEY, &[], false);
-        assert_eq!(handshake(&mut core, &mut srv, 1 << 16).unwrap_err().alert, "unknown_ca");
+        assert_eq!(
+            handshake(&mut core, &mut srv, 1 << 16).unwrap_err().alert,
+            "unknown_ca"
+        );
     }
 
     #[test]
@@ -895,7 +967,10 @@ mod tests {
     fn a_client_certificate_is_sent_when_the_server_asks() {
         let mut p = params("localhost", CA);
         p.identity = Some((certs(CLIENT), KeyKind::Sec1, {
-            PrivateKeyDer::from_pem_slice(CLIENT_KEY).unwrap().secret_der().to_vec()
+            PrivateKeyDer::from_pem_slice(CLIENT_KEY)
+                .unwrap()
+                .secret_der()
+                .to_vec()
         }));
         let mut core = TlsCore::client(&p).unwrap();
         let mut srv = server(SERVER, SERVER_KEY, &[], true);
@@ -912,7 +987,10 @@ mod tests {
         let mut srv = server(SERVER, SERVER_KEY, &[], false);
         handshake(&mut core, &mut srv, 1 << 16).unwrap();
         let info = core.info().unwrap();
-        assert_eq!((info.version, info.suite.as_str()), ("tlsv1.2", "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256"));
+        assert_eq!(
+            (info.version, info.suite.as_str()),
+            ("tlsv1.2", "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256")
+        );
     }
 
     #[test]

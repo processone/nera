@@ -56,8 +56,12 @@ impl BinarySlice {
 
     #[inline]
     pub fn new_bits(data: std::sync::Arc<BinaryData>, offset: usize, bits: usize) -> Option<Self> {
-        if offset > data.len() || bits.div_ceil(8) > data.len() - offset { return None; }
-        if u64::try_from(bits).ok()? > u64::MAX >> crate::term::BOXED_TAG_BITS { return None; }
+        if offset > data.len() || bits.div_ceil(8) > data.len() - offset {
+            return None;
+        }
+        if u64::try_from(bits).ok()? > u64::MAX >> crate::term::BOXED_TAG_BITS {
+            return None;
+        }
         Some(Self { data, offset, bits })
     }
 
@@ -66,7 +70,11 @@ impl BinarySlice {
     /// The rounded byte window fits data, and bits fits the boxed header domain.
     /// Used only while extracting descriptors from a live valid term graph.
     #[inline]
-    pub(crate) unsafe fn from_runtime_bits(data: std::sync::Arc<BinaryData>, offset: usize, bits: usize) -> Self {
+    pub(crate) unsafe fn from_runtime_bits(
+        data: std::sync::Arc<BinaryData>,
+        offset: usize,
+        bits: usize,
+    ) -> Self {
         debug_assert!(offset <= data.len() && bits.div_ceil(8) <= data.len() - offset);
         debug_assert!((bits as u64) <= u64::MAX >> crate::term::BOXED_TAG_BITS);
         Self { data, offset, bits }
@@ -110,8 +118,14 @@ mod tests {
         let partial_root = heap.alloc_binary_slice(partial);
         assert_eq!(unsafe { partial_root.binary_bit_size() }, Some(13));
         // SAFETY: heap now retains the windows' backing allocation.
-        assert_eq!(unsafe { root.borrow(&heap) }.binary_bytes(), Some(&[2, 3][..]));
-        assert_eq!(unsafe { empty_root.borrow(&heap) }.binary_bytes(), Some(&[][..]));
+        assert_eq!(
+            unsafe { root.borrow(&heap) }.binary_bytes(),
+            Some(&[2, 3][..])
+        );
+        assert_eq!(
+            unsafe { empty_root.borrow(&heap) }.binary_bytes(),
+            Some(&[][..])
+        );
     }
 
     #[test]

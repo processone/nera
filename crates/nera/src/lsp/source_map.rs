@@ -27,7 +27,8 @@ pub(crate) fn build_offset_map(
     }
 
     // Collect main-file segments from the combined source
-    let main_segments: Vec<&nera_syntax::preproc::FileSegment> = segments.iter()
+    let main_segments: Vec<&nera_syntax::preproc::FileSegment> = segments
+        .iter()
         .filter(|s| s.filename == main_filename)
         .collect();
 
@@ -73,7 +74,10 @@ pub(crate) fn build_offset_map(
 }
 
 /// Map an offset in the original source to the corresponding offset in the combined source.
-pub(crate) fn map_original_to_combined(orig_offset: usize, offset_map: &[(usize, usize, usize)]) -> usize {
+pub(crate) fn map_original_to_combined(
+    orig_offset: usize,
+    offset_map: &[(usize, usize, usize)],
+) -> usize {
     for &(orig_start, orig_end, combined_start) in offset_map {
         if orig_offset >= orig_start && orig_offset < orig_end {
             return combined_start + (orig_offset - orig_start);
@@ -120,7 +124,10 @@ pub(crate) fn span_to_original_lsp_range(
 
 /// Reverse-map a combined-source offset to the original-source offset.
 /// Returns None if the offset is inside an included segment (not from the main file).
-pub(crate) fn map_combined_to_original(combined_offset: usize, offset_map: &[(usize, usize, usize)]) -> Option<usize> {
+pub(crate) fn map_combined_to_original(
+    combined_offset: usize,
+    offset_map: &[(usize, usize, usize)],
+) -> Option<usize> {
     for &(orig_start, orig_end, combined_start) in offset_map {
         let combined_end = combined_start + (orig_end - orig_start);
         if combined_offset >= combined_start && combined_offset < combined_end {

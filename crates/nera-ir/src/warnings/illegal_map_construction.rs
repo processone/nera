@@ -197,7 +197,9 @@ fn check_expr(expr: &ast::Expr, diagnostics: &mut Vec<Diagnostic>) {
         ast::Expr::RecordAccess { base, .. } => {
             check_expr(base, diagnostics);
         }
-        ast::Expr::Maybe { body, else_clauses, .. } => {
+        ast::Expr::Maybe {
+            body, else_clauses, ..
+        } => {
             for item in body {
                 match item {
                     ast::MaybeExpr::Expr(e) => check_expr(e, diagnostics),

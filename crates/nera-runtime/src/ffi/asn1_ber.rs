@@ -49,8 +49,7 @@ fn decode_at(input: &[u8], depth: usize) -> Result<(Tlv, &[u8]), Invalid> {
     if depth > MAX_DEPTH {
         return Err(Invalid(input.len()));
     }
-    let (after_header, header) =
-        Header::from_ber(input).map_err(|_| Invalid(input.len()))?;
+    let (after_header, header) = Header::from_ber(input).map_err(|_| Invalid(input.len()))?;
     let tag_number = header.tag().0;
     if tag_number > 0xffff {
         return Err(Invalid(input.len()));
@@ -84,7 +83,13 @@ fn decode_at(input: &[u8], depth: usize) -> Result<(Tlv, &[u8]), Invalid> {
                 children.push(child);
                 cursor = rest;
             }
-            Ok((Tlv { tag, value: Value::Constructed(children) }, cursor))
+            Ok((
+                Tlv {
+                    tag,
+                    value: Value::Constructed(children),
+                },
+                cursor,
+            ))
         }
     }
 }
@@ -132,7 +137,12 @@ fn encode_into(tlv: &Tlv, out: &mut Vec<u8>, depth: usize) -> Result<(), Invalid
             (true, inner)
         }
     };
-    let header = Header::new(class, constructed, Tag(number), Length::Definite(content.len()));
+    let header = Header::new(
+        class,
+        constructed,
+        Tag(number),
+        Length::Definite(content.len()),
+    );
     header.write_der_header(out).map_err(|_| Invalid(0))?;
     out.extend_from_slice(&content);
     Ok(())
@@ -143,7 +153,10 @@ mod tests {
     use super::*;
 
     fn prim(tag: u32, bytes: &[u8]) -> Tlv {
-        Tlv { tag, value: Value::Primitive(bytes.to_vec()) }
+        Tlv {
+            tag,
+            value: Value::Primitive(bytes.to_vec()),
+        }
     }
 
     // Byte strings below are what OTP 29's asn1rt_nif accepts and answers
@@ -151,7 +164,13 @@ mod tests {
     #[test]
     fn decodes_a_sequence_and_reports_the_bytes_used() {
         let (tlv, used) = decode(&[48, 3, 2, 1, 5, 9, 9]).unwrap();
-        assert_eq!(tlv, Tlv { tag: 16, value: Value::Constructed(vec![prim(2, &[5])]) });
+        assert_eq!(
+            tlv,
+            Tlv {
+                tag: 16,
+                value: Value::Constructed(vec![prim(2, &[5])])
+            }
+        );
         assert_eq!(used, 5);
     }
 
@@ -166,12 +185,24 @@ mod tests {
     #[test]
     fn indefinite_and_long_form_lengths_are_accepted() {
         let (tlv, used) = decode(&[48, 128, 2, 1, 5, 0, 0]).unwrap();
-        assert_eq!(tlv, Tlv { tag: 16, value: Value::Constructed(vec![prim(2, &[5])]) });
+        assert_eq!(
+            tlv,
+            Tlv {
+                tag: 16,
+                value: Value::Constructed(vec![prim(2, &[5])])
+            }
+        );
         assert_eq!(used, 7);
         let (tlv, _) = decode(&[48, 129, 3, 2, 1, 5]).unwrap();
         assert_eq!(tlv.tag, 16);
         let (tlv, _) = decode(&[0x24, 128, 4, 1, 1, 0, 0]).unwrap();
-        assert_eq!(tlv, Tlv { tag: 4, value: Value::Constructed(vec![prim(4, &[1])]) });
+        assert_eq!(
+            tlv,
+            Tlv {
+                tag: 4,
+                value: Value::Constructed(vec![prim(4, &[1])])
+            }
+        );
     }
 
     #[test]

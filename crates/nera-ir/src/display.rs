@@ -1,7 +1,7 @@
 //! Pretty-printing for IR, useful for debugging with --emit-ir.
 
-use std::fmt;
 use crate::ir::*;
+use std::fmt;
 
 impl fmt::Display for IrModule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -55,8 +55,11 @@ impl fmt::Display for BasicBlock {
 impl fmt::Display for Instruction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Instruction::Arithmetic(site) => write!(f, "site{} {:?} = {:?} [{:?}, failure {:?}]",
-                site.id.0, site.result, site.operation, site.context, site.failure),
+            Instruction::Arithmetic(site) => write!(
+                f,
+                "site{} {:?} = {:?} [{:?}, failure {:?}]",
+                site.id.0, site.result, site.operation, site.context, site.failure
+            ),
             Instruction::Const(v, lit) => write!(f, "v{} = const {}", v.0, lit),
             Instruction::BinOp(v, op, a, b) => {
                 write!(f, "v{} = {:?}(v{}, v{})", v.0, op, a.0, b.0)
@@ -70,7 +73,9 @@ impl fmt::Display for Instruction {
             Instruction::MakeTuple(v, elems) => {
                 write!(f, "v{} = make_tuple(", v.0)?;
                 for (i, e) in elems.iter().enumerate() {
-                    if i > 0 { write!(f, ", ")?; }
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
                     write!(f, "v{}", e.0)?;
                 }
                 write!(f, ")")
@@ -90,7 +95,9 @@ impl fmt::Display for Instruction {
             Instruction::Call(v, target, args) => {
                 write!(f, "v{} = call {:?}(", v.0, target)?;
                 for (i, a) in args.iter().enumerate() {
-                    if i > 0 { write!(f, ", ")?; }
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
                     write!(f, "v{}", a.0)?;
                 }
                 write!(f, ")")
@@ -99,7 +106,9 @@ impl fmt::Display for Instruction {
             Instruction::Spawn(v, m, fun, args, _) => {
                 write!(f, "v{} = spawn({:?}, {:?}, [", v.0, m, fun)?;
                 for (i, a) in args.iter().enumerate() {
-                    if i > 0 { write!(f, ", ")?; }
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
                     write!(f, "v{}", a.0)?;
                 }
                 write!(f, "])")
@@ -110,7 +119,9 @@ impl fmt::Display for Instruction {
             Instruction::SendDirect(v, pid, elems) => {
                 write!(f, "v{} = send_direct(v{}, {{", v.0, pid.0)?;
                 for (i, e) in elems.iter().enumerate() {
-                    if i > 0 { write!(f, ", ")?; }
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
                     write!(f, "v{}", e.0)?;
                 }
                 write!(f, "}})")
@@ -177,9 +188,14 @@ impl fmt::Display for Instruction {
             Instruction::MakeMap(v, pairs) => {
                 write!(f, "v{} = make_map(", v.0)?;
                 for (i, p) in pairs.iter().enumerate() {
-                    if i > 0 && i % 2 == 0 { write!(f, ", ")?; }
-                    if i % 2 == 0 { write!(f, "v{}", p.0)?; }
-                    else { write!(f, " => v{}", p.0)?; }
+                    if i > 0 && i % 2 == 0 {
+                        write!(f, ", ")?;
+                    }
+                    if i % 2 == 0 {
+                        write!(f, "v{}", p.0)?;
+                    } else {
+                        write!(f, " => v{}", p.0)?;
+                    }
                 }
                 write!(f, ")")
             }
@@ -190,7 +206,11 @@ impl fmt::Display for Instruction {
                 write!(f, "v{} = map_put(v{}, v{}, v{})", v.0, map.0, key.0, val.0)
             }
             Instruction::MapUpdateExact(v, map, key, val) => {
-                write!(f, "v{} = map_update_exact(v{}, v{}, v{})", v.0, map.0, key.0, val.0)
+                write!(
+                    f,
+                    "v{} = map_update_exact(v{}, v{}, v{})",
+                    v.0, map.0, key.0, val.0
+                )
             }
             Instruction::RaiseException(v, class, reason) => {
                 write!(f, "v{} = raise_exception({:?}, v{})", v.0, class, reason.0)
@@ -211,62 +231,106 @@ impl fmt::Display for Instruction {
             Instruction::MakeClosure(v, name, arity, env_vars) => {
                 write!(f, "v{} = make_closure({}/{}, [", v.0, name, arity)?;
                 for (i, e) in env_vars.iter().enumerate() {
-                    if i > 0 { write!(f, ", ")?; }
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
                     write!(f, "v{}", e.0)?;
                 }
                 write!(f, "])")
             }
             Instruction::MakeRemoteFunRef(v, mod_id, fun_id, arity) => {
-                write!(f, "v{} = make_remote_fun_ref(atom{}:atom{}/{})", v.0, mod_id.0, fun_id.0, arity)
+                write!(
+                    f,
+                    "v{} = make_remote_fun_ref(atom{}:atom{}/{})",
+                    v.0, mod_id.0, fun_id.0, arity
+                )
             }
             Instruction::MakeDynamicRemoteFunRef(v, mod_v, fun_v, arity_v) => {
-                write!(f, "v{} = make_dynamic_remote_fun_ref(v{}, v{}, v{})", v.0, mod_v.0, fun_v.0, arity_v.0)
+                write!(
+                    f,
+                    "v{} = make_dynamic_remote_fun_ref(v{}, v{}, v{})",
+                    v.0, mod_v.0, fun_v.0, arity_v.0
+                )
             }
             Instruction::BsMatchBitOffset(result, input) => {
                 write!(f, "v{} = bs_match_bit_offset(v{})", result.0, input.0)
             }
             Instruction::BsStartMatch(base_ptr, total_bits, bin) => {
-                write!(f, "(v{}, v{}) = bs_start_match(v{})", base_ptr.0, total_bits.0, bin.0)
+                write!(
+                    f,
+                    "(v{}, v{}) = bs_start_match(v{})",
+                    base_ptr.0, total_bits.0, bin.0
+                )
             }
             Instruction::BsGetIntegerInline(result, base_ptr, offset, count, flags) => {
-                write!(f, "v{} = bs_get_integer_inline(v{}, v{}, v{}, {:?})",
-                    result.0, base_ptr.0, offset.0, count.0, flags)
+                write!(
+                    f,
+                    "v{} = bs_get_integer_inline(v{}, v{}, v{}, {:?})",
+                    result.0, base_ptr.0, offset.0, count.0, flags
+                )
             }
             Instruction::BsMaterialize(result, orig, offset, count) => {
-                write!(f, "v{} = bs_materialize(v{}, v{}, v{})",
-                    result.0, orig.0, offset.0, count.0)
+                write!(
+                    f,
+                    "v{} = bs_materialize(v{}, v{}, v{})",
+                    result.0, orig.0, offset.0, count.0
+                )
             }
             Instruction::BsMatchStart2(match_ctx, base_ptr, total_bits, input) => {
-                write!(f, "(v{}, v{}, v{}) = bs_match_start2(v{})",
-                    match_ctx.0, base_ptr.0, total_bits.0, input.0)
+                write!(
+                    f,
+                    "(v{}, v{}, v{}) = bs_match_start2(v{})",
+                    match_ctx.0, base_ptr.0, total_bits.0, input.0
+                )
             }
             Instruction::BsMatchCtxAdvance(match_ctx, bit_offset) => {
-                write!(f, "bs_match_ctx_advance(v{}, v{})",
-                    match_ctx.0, bit_offset.0)
+                write!(
+                    f,
+                    "bs_match_ctx_advance(v{}, v{})",
+                    match_ctx.0, bit_offset.0
+                )
             }
             Instruction::BinaryPutUtf8(bits_written, bin, off, val) => {
-                write!(f, "v{} = binary_put_utf8(v{}, off=v{}, val=v{})",
-                    bits_written.0, bin.0, off.0, val.0)
+                write!(
+                    f,
+                    "v{} = binary_put_utf8(v{}, off=v{}, val=v{})",
+                    bits_written.0, bin.0, off.0, val.0
+                )
             }
             Instruction::BinaryPutUtf16(bits_written, bin, off, val, flags) => {
-                write!(f, "v{} = binary_put_utf16(v{}, off=v{}, val=v{}, e={})",
-                    bits_written.0, bin.0, off.0, val.0, flags.endianness)
+                write!(
+                    f,
+                    "v{} = binary_put_utf16(v{}, off=v{}, val=v{}, e={})",
+                    bits_written.0, bin.0, off.0, val.0, flags.endianness
+                )
             }
             Instruction::BinaryPutUtf32(bits_written, bin, off, val, flags) => {
-                write!(f, "v{} = binary_put_utf32(v{}, off=v{}, val=v{}, e={})",
-                    bits_written.0, bin.0, off.0, val.0, flags.endianness)
+                write!(
+                    f,
+                    "v{} = binary_put_utf32(v{}, off=v{}, val=v{}, e={})",
+                    bits_written.0, bin.0, off.0, val.0, flags.endianness
+                )
             }
             Instruction::BsGetUtf8(cp, bits_consumed, base, off, total) => {
-                write!(f, "(v{}, v{}) = bs_get_utf8(v{}, v{}, v{})",
-                    cp.0, bits_consumed.0, base.0, off.0, total.0)
+                write!(
+                    f,
+                    "(v{}, v{}) = bs_get_utf8(v{}, v{}, v{})",
+                    cp.0, bits_consumed.0, base.0, off.0, total.0
+                )
             }
             Instruction::BsGetUtf16(cp, bits_consumed, base, off, total, flags) => {
-                write!(f, "(v{}, v{}) = bs_get_utf16(v{}, v{}, v{}, e={})",
-                    cp.0, bits_consumed.0, base.0, off.0, total.0, flags.endianness)
+                write!(
+                    f,
+                    "(v{}, v{}) = bs_get_utf16(v{}, v{}, v{}, e={})",
+                    cp.0, bits_consumed.0, base.0, off.0, total.0, flags.endianness
+                )
             }
             Instruction::BsGetUtf32(cp, bits_consumed, base, off, total, flags) => {
-                write!(f, "(v{}, v{}) = bs_get_utf32(v{}, v{}, v{}, e={})",
-                    cp.0, bits_consumed.0, base.0, off.0, total.0, flags.endianness)
+                write!(
+                    f,
+                    "(v{}, v{}) = bs_get_utf32(v{}, v{}, v{}, e={})",
+                    cp.0, bits_consumed.0, base.0, off.0, total.0, flags.endianness
+                )
             }
             Instruction::BinaryResize(bin, new_size) => {
                 write!(f, "binary_resize(v{}, v{})", bin.0, new_size.0)
@@ -304,7 +368,9 @@ impl fmt::Display for Terminator {
             Terminator::Jump(block, args) => {
                 write!(f, "jump bb{}(", block.0)?;
                 for (i, a) in args.iter().enumerate() {
-                    if i > 0 { write!(f, ", ")?; }
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
                     write!(f, "v{}", a.0)?;
                 }
                 write!(f, ")")
@@ -312,14 +378,22 @@ impl fmt::Display for Terminator {
             Terminator::Branch(cond, t, e) => {
                 write!(f, "branch v{} ? bb{} : bb{}", cond.0, t.0, e.0)
             }
-            Terminator::Switch { scrutinee, cases, default } => {
+            Terminator::Switch {
+                scrutinee,
+                cases,
+                default,
+            } => {
                 write!(f, "switch v{} [", scrutinee.0)?;
                 for (lit, block) in cases {
                     write!(f, " {} => bb{},", lit, block.0)?;
                 }
                 write!(f, " default => bb{} ]", default.0)
             }
-            Terminator::Receive { clauses, timeout, wait_block } => {
+            Terminator::Receive {
+                clauses,
+                timeout,
+                wait_block,
+            } => {
                 write!(f, "receive [")?;
                 for c in clauses {
                     write!(f, " match bb{} -> bb{},", c.match_block.0, c.body_block.0)?;
@@ -332,7 +406,9 @@ impl fmt::Display for Terminator {
             Terminator::TailCall(target, args) => {
                 write!(f, "tail_call {:?}(", target)?;
                 for (i, a) in args.iter().enumerate() {
-                    if i > 0 { write!(f, ", ")?; }
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
                     write!(f, "v{}", a.0)?;
                 }
                 write!(f, ")")

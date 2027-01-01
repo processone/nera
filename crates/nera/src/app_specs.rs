@@ -54,7 +54,11 @@ fn files_with_suffix(dir: &Path, suffix: &str) -> Option<Vec<PathBuf>> {
         .ok()?
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.is_file() && p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(suffix)))
+        .filter(|p| {
+            p.is_file()
+                && p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().ends_with(suffix))
+        })
         .collect();
     files.sort();
     (!files.is_empty()).then_some(files)
@@ -64,7 +68,9 @@ fn files_with_suffix(dir: &Path, suffix: &str) -> Option<Vec<PathBuf>> {
 /// A file that does not lex, or holds a term that does not parse as an
 /// expression, yields none: the build must not fail over a bad `.app` file.
 fn terms(source: &str) -> Vec<String> {
-    let Ok(tokens) = Lexer::lex_all(source) else { return Vec::new() };
+    let Ok(tokens) = Lexer::lex_all(source) else {
+        return Vec::new();
+    };
     let mut terms = Vec::new();
     let mut from = 0;
     for (token, span) in &tokens {
@@ -127,7 +133,11 @@ mod tests {
     fn project_own_src_dir_and_two_terms() {
         let dir = tempfile_dir("own");
         fs::create_dir_all(dir.join("src")).unwrap();
-        fs::write(dir.join("src/a.app.src"), "{application, a, []}.\n{application, b, []}.\n").unwrap();
+        fs::write(
+            dir.join("src/a.app.src"),
+            "{application, a, []}.\n{application, b, []}.\n",
+        )
+        .unwrap();
         let files = find_spec_files(&[dir.join("src")], &[]);
         let module = generate(&files).unwrap();
         assert!(module.contains("{application, a, []},\n{application, b, []}"));

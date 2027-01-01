@@ -1,13 +1,13 @@
 //! FFI call emission, stack frame management, and exception checks.
 
-use cranelift_codegen::ir::{types, Block, BlockArg, InstBuilder, MemFlags, Value};
 use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::{types, Block, BlockArg, InstBuilder, MemFlags, Value};
 use cranelift_frontend::{FunctionBuilder, Variable};
 use cranelift_module::Module;
 use cranelift_object::ObjectModule;
 
-use crate::term_layout::*;
 use super::{declare_runtime_func, declare_runtime_func_void, FuncTranslator, TranslateError};
+use crate::term_layout::*;
 
 /// Arithmetic operations supported by the immediate integer fast path.
 #[derive(Clone, Copy)]
@@ -31,7 +31,11 @@ pub(super) struct BinaryFallback {
 
 /// Construction raises; matching returns nil; floats restrict the width domain.
 #[derive(Clone, Copy)]
-pub(super) enum SegmentSizeKind { Construction, Matching, Float }
+pub(super) enum SegmentSizeKind {
+    Construction,
+    Matching,
+    Float,
+}
 
 impl FuncTranslator {
     pub(super) fn emit_ffi_call(
@@ -42,7 +46,13 @@ impl FuncTranslator {
         ctx_var: Variable,
         args: &[Value],
     ) -> Result<Value, TranslateError> {
-        let fid = declare_runtime_func(module, ffi_name, args.len(), &mut self.runtime_funcs, self.c_call_conv)?;
+        let fid = declare_runtime_func(
+            module,
+            ffi_name,
+            args.len(),
+            &mut self.runtime_funcs,
+            self.c_call_conv,
+        )?;
         let func_ref = module.declare_func_in_func(fid, builder.func);
         let ctx_val = builder.use_var(ctx_var);
         let mut call_args = vec![ctx_val];
@@ -77,13 +87,20 @@ impl FuncTranslator {
         operands: &[Value],
         failure: ArithmeticFailure,
     ) -> Result<Value, TranslateError> {
-        let value = self.emit_ffi_call_at_line(module, builder, name, ctx_var, operands, failure.line)?;
+        let value =
+            self.emit_ffi_call_at_line(module, builder, name, ctx_var, operands, failure.line)?;
         let ctx = builder.use_var(ctx_var);
-        let status = builder.ins().load(types::I32, MemFlags::trusted(), ctx, CTX_OFFSET_STATUS);
-        let failed = builder.ins().icmp_imm(IntCC::Equal, status, STATUS_EXCEPTION as i64);
+        let status = builder
+            .ins()
+            .load(types::I32, MemFlags::trusted(), ctx, CTX_OFFSET_STATUS);
+        let failed = builder
+            .ins()
+            .icmp_imm(IntCC::Equal, status, STATUS_EXCEPTION as i64);
         let next = builder.create_block();
         match failure.target {
-            Some(target) => { builder.ins().brif(failed, target, &[], next, &[]); }
+            Some(target) => {
+                builder.ins().brif(failed, target, &[], next, &[]);
+            }
             None => {
                 let leave = builder.create_block();
                 builder.ins().brif(failed, leave, &[], next, &[]);
@@ -121,7 +138,14 @@ impl FuncTranslator {
         builder.ins().jump(merge, &[BlockArg::Value(flipped)]);
         builder.switch_to_block(slow);
         builder.seal_block(slow);
-        let value = self.emit_checked_arithmetic_call(module, builder, "nera_rt_bool_not", ctx_var, &[operand], failure)?;
+        let value = self.emit_checked_arithmetic_call(
+            module,
+            builder,
+            "nera_rt_bool_not",
+            ctx_var,
+            &[operand],
+            failure,
+        )?;
         builder.ins().jump(merge, &[BlockArg::Value(value)]);
         builder.switch_to_block(merge);
         builder.seal_block(merge);
@@ -137,7 +161,13 @@ impl FuncTranslator {
         ctx_var: Variable,
         args: &[Value],
     ) -> Result<(), TranslateError> {
-        let fid = declare_runtime_func_void(module, ffi_name, args.len(), &mut self.runtime_funcs, self.c_call_conv)?;
+        let fid = declare_runtime_func_void(
+            module,
+            ffi_name,
+            args.len(),
+            &mut self.runtime_funcs,
+            self.c_call_conv,
+        )?;
         let func_ref = module.declare_func_in_func(fid, builder.func);
         let ctx_val = builder.use_var(ctx_var);
         let mut call_args = vec![ctx_val];
@@ -159,8 +189,18 @@ impl FuncTranslator {
         let ctx_val = builder.use_var(ctx_var);
 
         // Load cursor and limit (both pointers)
-        let cursor = builder.ins().load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFFSET_STACK_CURSOR);
-        let limit = builder.ins().load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFFSET_STACK_LIMIT);
+        let cursor = builder.ins().load(
+            types::I64,
+            MemFlags::trusted(),
+            ctx_val,
+            CTX_OFFSET_STACK_CURSOR,
+        );
+        let limit = builder.ins().load(
+            types::I64,
+            MemFlags::trusted(),
+            ctx_val,
+            CTX_OFFSET_STACK_LIMIT,
+        );
 
         // Check cursor < limit (unsigned pointer comparison)
         let has_space = builder.ins().icmp(IntCC::UnsignedLessThan, cursor, limit);
@@ -170,18 +210,27 @@ impl FuncTranslator {
         builder.set_cold_block(overflow_block);
         let merge_block = builder.create_block();
 
-        builder.ins().brif(has_space, fast_block, &[], overflow_block, &[]);
+        builder
+            .ins()
+            .brif(has_space, fast_block, &[], overflow_block, &[]);
 
         // Fast path: store func_index at [cursor+0], advance cursor by 8
         builder.switch_to_block(fast_block);
         builder.seal_block(fast_block);
 
         let fi_val = builder.ins().iconst(types::I32, func_index as i64);
-        builder.ins().store(MemFlags::trusted(), fi_val, cursor, CF_OFFSET_FUNC_INDEX);
+        builder
+            .ins()
+            .store(MemFlags::trusted(), fi_val, cursor, CF_OFFSET_FUNC_INDEX);
 
         let new_cursor = builder.ins().iadd_imm(cursor, COMPACT_FRAME_SIZE as i64);
         let ctx_val2 = builder.use_var(ctx_var);
-        builder.ins().store(MemFlags::trusted(), new_cursor, ctx_val2, CTX_OFFSET_STACK_CURSOR);
+        builder.ins().store(
+            MemFlags::trusted(),
+            new_cursor,
+            ctx_val2,
+            CTX_OFFSET_STACK_CURSOR,
+        );
 
         builder.ins().jump(merge_block, &[]);
 
@@ -189,9 +238,17 @@ impl FuncTranslator {
         builder.switch_to_block(overflow_block);
         builder.seal_block(overflow_block);
 
-        let system_limit_term = builder.ins().iconst(types::I64,
-            crate::term_layout::encode_atom(nera_runtime::atom_table::ATOM_SYSTEM_LIMIT) as i64);
-        self.emit_ffi_call(module, builder, "nera_rt_error", ctx_var, &[system_limit_term])?;
+        let system_limit_term = builder.ins().iconst(
+            types::I64,
+            crate::term_layout::encode_atom(nera_runtime::atom_table::ATOM_SYSTEM_LIMIT) as i64,
+        );
+        self.emit_ffi_call(
+            module,
+            builder,
+            "nera_rt_error",
+            ctx_var,
+            &[system_limit_term],
+        )?;
         // Return only for an actual overflow. A resumed caller may arrive with
         // a pending exception that its continuation must handle. No frame was
         // pushed on this path, so do not pop one.
@@ -215,12 +272,19 @@ impl FuncTranslator {
         let ctx_val = builder.use_var(ctx_var);
 
         // Load cursor (points past the current frame)
-        let cursor = builder.ins().load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFFSET_STACK_CURSOR);
+        let cursor = builder.ins().load(
+            types::I64,
+            MemFlags::trusted(),
+            ctx_val,
+            CTX_OFFSET_STACK_CURSOR,
+        );
 
         // Store line at cursor - 4 (= cursor - COMPACT_FRAME_SIZE + CF_OFFSET_LINE)
         let line_val = builder.ins().iconst(types::I32, line as i64);
         let line_offset = -(COMPACT_FRAME_SIZE - CF_OFFSET_LINE);
-        builder.ins().store(MemFlags::trusted(), line_val, cursor, line_offset);
+        builder
+            .ins()
+            .store(MemFlags::trusted(), line_val, cursor, line_offset);
     }
 
     /// Pop one compact frame by decrementing the cursor.
@@ -231,9 +295,19 @@ impl FuncTranslator {
         ctx_var: Variable,
     ) -> Result<(), TranslateError> {
         let ctx_val = builder.use_var(ctx_var);
-        let cursor = builder.ins().load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFFSET_STACK_CURSOR);
+        let cursor = builder.ins().load(
+            types::I64,
+            MemFlags::trusted(),
+            ctx_val,
+            CTX_OFFSET_STACK_CURSOR,
+        );
         let new_cursor = builder.ins().iadd_imm(cursor, -(COMPACT_FRAME_SIZE as i64));
-        builder.ins().store(MemFlags::trusted(), new_cursor, ctx_val, CTX_OFFSET_STACK_CURSOR);
+        builder.ins().store(
+            MemFlags::trusted(),
+            new_cursor,
+            ctx_val,
+            CTX_OFFSET_STACK_CURSOR,
+        );
         Ok(())
     }
 
@@ -251,7 +325,10 @@ impl FuncTranslator {
     }
     /// Emit inline small-int arithmetic with FFI fallback.
     /// Multiplication checks the scaled product before publishing a tagged term.
-    #[expect(clippy::too_many_arguments, reason = "Explicit compiler state and continuation operands are kept aligned with the existing lowering interface")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Explicit compiler state and continuation operands are kept aligned with the existing lowering interface"
+    )]
     pub(super) fn emit_inline_arith(
         &mut self,
         module: &mut ObjectModule,
@@ -262,8 +339,6 @@ impl FuncTranslator {
         operation: InlineArithmetic,
         failure: ArithmeticFailure,
     ) -> Result<Value, TranslateError> {
-
-
         // Check both operands are small ints
         let tag_mask = builder.ins().iconst(types::I64, TAG_MASK as i64);
         let tag_a = builder.ins().band(lhs, tag_mask);
@@ -323,13 +398,24 @@ impl FuncTranslator {
         };
         let tag_val = builder.ins().iconst(types::I64, TAG_SMALL_INT as i64);
         let result_tagged = builder.ins().bor(tagged, tag_val);
-        builder.ins().jump(merge_block, &[BlockArg::Value(result_tagged)]);
+        builder
+            .ins()
+            .jump(merge_block, &[BlockArg::Value(result_tagged)]);
 
         // Slow path: FFI fallback
         builder.switch_to_block(slow_block);
         builder.seal_block(slow_block);
-        let slow_ret = self.emit_checked_arithmetic_call(module, builder, ffi_name, ctx_var, &[lhs, rhs], failure)?;
-        builder.ins().jump(merge_block, &[BlockArg::Value(slow_ret)]);
+        let slow_ret = self.emit_checked_arithmetic_call(
+            module,
+            builder,
+            ffi_name,
+            ctx_var,
+            &[lhs, rhs],
+            failure,
+        )?;
+        builder
+            .ins()
+            .jump(merge_block, &[BlockArg::Value(slow_ret)]);
 
         // Merge
         builder.switch_to_block(merge_block);
@@ -339,7 +425,10 @@ impl FuncTranslator {
 
     /// Emit inline small-int div/rem with FFI fallback.
     /// Checks both small-int AND divisor != 0 before inlining.
-    #[expect(clippy::too_many_arguments, reason = "Explicit compiler state and continuation operands are kept aligned with the existing lowering interface")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Explicit compiler state and continuation operands are kept aligned with the existing lowering interface"
+    )]
     pub(super) fn emit_inline_div_rem(
         &mut self,
         module: &mut ObjectModule,
@@ -351,8 +440,6 @@ impl FuncTranslator {
         is_rem: bool,
         fallback: BinaryFallback,
     ) -> Result<Value, TranslateError> {
-
-
         // Check both operands are small ints
         let tag_mask = builder.ins().iconst(types::I64, TAG_MASK as i64);
         let tag_a = builder.ins().band(lhs, tag_mask);
@@ -368,7 +455,9 @@ impl FuncTranslator {
         let merge_block = builder.create_block();
         builder.append_block_param(merge_block, types::I64);
 
-        builder.ins().brif(both, check_zero_block, &[], slow_block, &[]);
+        builder
+            .ins()
+            .brif(both, check_zero_block, &[], slow_block, &[]);
 
         // Check divisor != 0
         builder.switch_to_block(check_zero_block);
@@ -380,7 +469,9 @@ impl FuncTranslator {
         let b_nonzero = builder.ins().icmp(IntCC::NotEqual, b_raw, zero);
 
         let compute_block = builder.create_block();
-        builder.ins().brif(b_nonzero, compute_block, &[], slow_block, &[]);
+        builder
+            .ins()
+            .brif(b_nonzero, compute_block, &[], slow_block, &[]);
 
         // Compute div/rem
         builder.switch_to_block(compute_block);
@@ -406,20 +497,34 @@ impl FuncTranslator {
         let tagged = builder.ins().ishl(result_raw, shift);
         let tag_val = builder.ins().iconst(types::I64, TAG_SMALL_INT as i64);
         let result_tagged = builder.ins().bor(tagged, tag_val);
-        builder.ins().jump(merge_block, &[BlockArg::Value(result_tagged)]);
+        builder
+            .ins()
+            .jump(merge_block, &[BlockArg::Value(result_tagged)]);
 
         // Slow path: FFI
         builder.switch_to_block(slow_block);
         builder.seal_block(slow_block);
-        let slow_ret = self.emit_ffi_call_at_line(module, builder, ffi_name, ctx_var, &[lhs, rhs], fallback.line)?;
+        let slow_ret = self.emit_ffi_call_at_line(
+            module,
+            builder,
+            ffi_name,
+            ctx_var,
+            &[lhs, rhs],
+            fallback.line,
+        )?;
         if fallback.check_exception {
             let ctx_val = builder.use_var(ctx_var);
-            let status = builder.ins().load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFFSET_STATUS);
+            let status =
+                builder
+                    .ins()
+                    .load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFFSET_STATUS);
             let exc_const = builder.ins().iconst(types::I32, STATUS_EXCEPTION as i64);
             let is_exc = builder.ins().icmp(IntCC::Equal, status, exc_const);
             let exc_block = builder.create_block();
             let slow_ok_block = builder.create_block();
-            builder.ins().brif(is_exc, exc_block, &[], slow_ok_block, &[]);
+            builder
+                .ins()
+                .brif(is_exc, exc_block, &[], slow_ok_block, &[]);
 
             builder.switch_to_block(exc_block);
             let nil = builder.ins().iconst(types::I64, NIL_VALUE as i64);
@@ -427,7 +532,9 @@ impl FuncTranslator {
 
             builder.switch_to_block(slow_ok_block);
         }
-        builder.ins().jump(merge_block, &[BlockArg::Value(slow_ret)]);
+        builder
+            .ins()
+            .jump(merge_block, &[BlockArg::Value(slow_ret)]);
 
         // Merge
         builder.switch_to_block(merge_block);
@@ -438,8 +545,12 @@ impl FuncTranslator {
     /// Inline validation for an all-source segment; only errors call the runtime.
     /// The unit is a nonzero compiler-generated constant in 1..=256.
     pub(super) fn emit_inline_binary_source_size(
-        &mut self, module: &mut ObjectModule, builder: &mut FunctionBuilder,
-        ctx_var: Variable, args: &[Value], check_exception: bool,
+        &mut self,
+        module: &mut ObjectModule,
+        builder: &mut FunctionBuilder,
+        ctx_var: Variable,
+        args: &[Value],
+        check_exception: bool,
     ) -> Result<Value, TranslateError> {
         let source = args[0];
         let tag = builder.ins().band_imm(source, TAG_MASK as i64);
@@ -452,11 +563,17 @@ impl FuncTranslator {
         builder.ins().brif(boxed, descriptor, &[], slow, &[]);
         builder.switch_to_block(descriptor);
         builder.seal_block(descriptor);
-        let pointer = builder.ins().band_imm(source, !(TAG_MASK | EXTERNAL_BIT) as i64);
+        let pointer = builder
+            .ins()
+            .band_imm(source, !(TAG_MASK | EXTERNAL_BIT) as i64);
         let header = builder.ins().load(types::I64, MemFlags::new(), pointer, 0);
         let subtype = builder.ins().band_imm(header, 15);
-        let heap = builder.ins().icmp_imm(IntCC::Equal, subtype, BOXED_HEAP_BINARY as i64);
-        let refc = builder.ins().icmp_imm(IntCC::Equal, subtype, BOXED_REFC_BINARY as i64);
+        let heap = builder
+            .ins()
+            .icmp_imm(IntCC::Equal, subtype, BOXED_HEAP_BINARY as i64);
+        let refc = builder
+            .ins()
+            .icmp_imm(IntCC::Equal, subtype, BOXED_REFC_BINARY as i64);
         let binary = builder.ins().bor(heap, refc);
         let bits = builder.ins().ushr_imm(header, 4);
         let unit = builder.ins().sshr_imm(args[1], TAG_BITS as i64);
@@ -471,8 +588,11 @@ impl FuncTranslator {
         builder.ins().jump(merge, &[BlockArg::Value(tagged)]);
         builder.switch_to_block(slow);
         builder.seal_block(slow);
-        let result = self.emit_ffi_call(module, builder, "nera_rt_binary_source_size", ctx_var, args)?;
-        if check_exception { self.emit_ffi_exception_check(module, builder, ctx_var)?; }
+        let result =
+            self.emit_ffi_call(module, builder, "nera_rt_binary_source_size", ctx_var, args)?;
+        if check_exception {
+            self.emit_ffi_exception_check(module, builder, ctx_var)?;
+        }
         builder.ins().jump(merge, &[BlockArg::Value(result)]);
         builder.switch_to_block(merge);
         builder.seal_block(merge);
@@ -482,20 +602,36 @@ impl FuncTranslator {
     /// Check and scale a segment size without an FFI call on valid small ints.
     /// The unit is a compiler-generated constant in 1..=256.
     pub(super) fn emit_inline_segment_size(
-        &mut self, module: &mut ObjectModule, builder: &mut FunctionBuilder,
-        ctx_var: Variable, args: &[Value], check_exception: bool, kind: SegmentSizeKind,
+        &mut self,
+        module: &mut ObjectModule,
+        builder: &mut FunctionBuilder,
+        ctx_var: Variable,
+        args: &[Value],
+        check_exception: bool,
+        kind: SegmentSizeKind,
     ) -> Result<Value, TranslateError> {
         let float_width = matches!(kind, SegmentSizeKind::Float);
         let match_size = matches!(kind, SegmentSizeKind::Matching);
         let size = args[0];
         let unit = builder.ins().sshr_imm(args[1], TAG_BITS as i64);
         let tag = builder.ins().band_imm(size, TAG_MASK as i64);
-        let integer = builder.ins().icmp_imm(IntCC::Equal, tag, TAG_SMALL_INT as i64);
+        let integer = builder
+            .ins()
+            .icmp_imm(IntCC::Equal, tag, TAG_SMALL_INT as i64);
         let count = builder.ins().sshr_imm(size, TAG_BITS as i64);
-        let max = builder.ins().iconst(types::I64, if float_width { 64 } else { nera_runtime::term::SMALL_INT_MAX });
+        let max = builder.ins().iconst(
+            types::I64,
+            if float_width {
+                64
+            } else {
+                nera_runtime::term::SMALL_INT_MAX
+            },
+        );
         let limit = builder.ins().udiv(max, unit);
         // An unsigned comparison rejects negative values as well as overflow.
-        let in_range = builder.ins().icmp(IntCC::UnsignedLessThanOrEqual, count, limit);
+        let in_range = builder
+            .ins()
+            .icmp(IntCC::UnsignedLessThanOrEqual, count, limit);
         let mut valid = builder.ins().band(integer, in_range);
         // Multiplication is wrapping IR; the range check above ensures only
         // bounded products can take the fast path, including float widths.
@@ -529,9 +665,15 @@ impl FuncTranslator {
         builder.ins().jump(merge, &[BlockArg::Value(tagged)]);
         builder.switch_to_block(slow);
         builder.seal_block(slow);
-        let helper = if float_width { "nera_rt_float_segment_size" } else { "nera_rt_binary_segment_size" };
+        let helper = if float_width {
+            "nera_rt_float_segment_size"
+        } else {
+            "nera_rt_binary_segment_size"
+        };
         let result = self.emit_ffi_call(module, builder, helper, ctx_var, args)?;
-        if check_exception { self.emit_ffi_exception_check(module, builder, ctx_var)?; }
+        if check_exception {
+            self.emit_ffi_exception_check(module, builder, ctx_var)?;
+        }
         builder.ins().jump(merge, &[BlockArg::Value(result)]);
         builder.switch_to_block(merge);
         builder.seal_block(merge);
@@ -540,7 +682,10 @@ impl FuncTranslator {
 
     /// Emit inline small-int comparison with FFI fallback.
     /// Key insight: tagged small ints preserve signed ordering.
-    #[expect(clippy::too_many_arguments, reason = "Explicit compiler state and continuation operands are kept aligned with the existing lowering interface")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Explicit compiler state and continuation operands are kept aligned with the existing lowering interface"
+    )]
     pub(super) fn emit_inline_cmp(
         &mut self,
         module: &mut ObjectModule,
@@ -551,8 +696,6 @@ impl FuncTranslator {
         cc: IntCC,
         ffi_name: &str,
     ) -> Result<Value, TranslateError> {
-
-
         // Check both operands are small ints
         let tag_mask = builder.ins().iconst(types::I64, TAG_MASK as i64);
         let tag_a = builder.ins().band(lhs, tag_mask);
@@ -576,13 +719,17 @@ impl FuncTranslator {
         let true_val = self.load_true_atom(module, builder)?;
         let false_val = self.load_false_atom(module, builder)?;
         let fast_result = builder.ins().select(cmp, true_val, false_val);
-        builder.ins().jump(merge_block, &[BlockArg::Value(fast_result)]);
+        builder
+            .ins()
+            .jump(merge_block, &[BlockArg::Value(fast_result)]);
 
         // Slow path: FFI for mixed types
         builder.switch_to_block(slow_block);
         builder.seal_block(slow_block);
         let slow_ret = self.emit_ffi_call(module, builder, ffi_name, ctx_var, &[lhs, rhs])?;
-        builder.ins().jump(merge_block, &[BlockArg::Value(slow_ret)]);
+        builder
+            .ins()
+            .jump(merge_block, &[BlockArg::Value(slow_ret)]);
 
         // Merge
         builder.switch_to_block(merge_block);
@@ -593,7 +740,10 @@ impl FuncTranslator {
     /// Emit inline band/bor for small ints. These operate directly on tagged values
     /// because the identical tag bits (010) are preserved by AND and OR.
     /// Result always fits in small-int range.
-    #[expect(clippy::too_many_arguments, reason = "Explicit compiler state and continuation operands are kept aligned with the existing lowering interface")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Explicit compiler state and continuation operands are kept aligned with the existing lowering interface"
+    )]
     pub(super) fn emit_inline_bitwise_direct(
         &mut self,
         module: &mut ObjectModule,
@@ -624,20 +774,34 @@ impl FuncTranslator {
         builder.switch_to_block(fast_block);
         builder.seal_block(fast_block);
         let fast_result = op_fn(builder, lhs, rhs);
-        builder.ins().jump(merge_block, &[BlockArg::Value(fast_result)]);
+        builder
+            .ins()
+            .jump(merge_block, &[BlockArg::Value(fast_result)]);
 
         // Slow path: FFI
         builder.switch_to_block(slow_block);
         builder.seal_block(slow_block);
-        let slow_ret = self.emit_ffi_call_at_line(module, builder, ffi_name, ctx_var, &[lhs, rhs], fallback.line)?;
+        let slow_ret = self.emit_ffi_call_at_line(
+            module,
+            builder,
+            ffi_name,
+            ctx_var,
+            &[lhs, rhs],
+            fallback.line,
+        )?;
         if fallback.check_exception {
             let ctx_val = builder.use_var(ctx_var);
-            let status = builder.ins().load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFFSET_STATUS);
+            let status =
+                builder
+                    .ins()
+                    .load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFFSET_STATUS);
             let exc_const = builder.ins().iconst(types::I32, STATUS_EXCEPTION as i64);
             let is_exc = builder.ins().icmp(IntCC::Equal, status, exc_const);
             let exc_block = builder.create_block();
             let slow_ok_block = builder.create_block();
-            builder.ins().brif(is_exc, exc_block, &[], slow_ok_block, &[]);
+            builder
+                .ins()
+                .brif(is_exc, exc_block, &[], slow_ok_block, &[]);
 
             builder.switch_to_block(exc_block);
             let nil = builder.ins().iconst(types::I64, NIL_VALUE as i64);
@@ -645,7 +809,9 @@ impl FuncTranslator {
 
             builder.switch_to_block(slow_ok_block);
         }
-        builder.ins().jump(merge_block, &[BlockArg::Value(slow_ret)]);
+        builder
+            .ins()
+            .jump(merge_block, &[BlockArg::Value(slow_ret)]);
 
         builder.switch_to_block(merge_block);
         builder.seal_block(merge_block);
@@ -683,20 +849,34 @@ impl FuncTranslator {
         builder.seal_block(fast_block);
         let xored = builder.ins().bxor(lhs, rhs);
         let fast_result = builder.ins().bor(xored, small_int_tag);
-        builder.ins().jump(merge_block, &[BlockArg::Value(fast_result)]);
+        builder
+            .ins()
+            .jump(merge_block, &[BlockArg::Value(fast_result)]);
 
         // Slow path: FFI
         builder.switch_to_block(slow_block);
         builder.seal_block(slow_block);
-        let slow_ret = self.emit_ffi_call_at_line(module, builder, "nera_rt_bxor", ctx_var, &[lhs, rhs], fallback.line)?;
+        let slow_ret = self.emit_ffi_call_at_line(
+            module,
+            builder,
+            "nera_rt_bxor",
+            ctx_var,
+            &[lhs, rhs],
+            fallback.line,
+        )?;
         if fallback.check_exception {
             let ctx_val = builder.use_var(ctx_var);
-            let status = builder.ins().load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFFSET_STATUS);
+            let status =
+                builder
+                    .ins()
+                    .load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFFSET_STATUS);
             let exc_const = builder.ins().iconst(types::I32, STATUS_EXCEPTION as i64);
             let is_exc = builder.ins().icmp(IntCC::Equal, status, exc_const);
             let exc_block = builder.create_block();
             let slow_ok_block = builder.create_block();
-            builder.ins().brif(is_exc, exc_block, &[], slow_ok_block, &[]);
+            builder
+                .ins()
+                .brif(is_exc, exc_block, &[], slow_ok_block, &[]);
 
             builder.switch_to_block(exc_block);
             let nil = builder.ins().iconst(types::I64, NIL_VALUE as i64);
@@ -704,7 +884,9 @@ impl FuncTranslator {
 
             builder.switch_to_block(slow_ok_block);
         }
-        builder.ins().jump(merge_block, &[BlockArg::Value(slow_ret)]);
+        builder
+            .ins()
+            .jump(merge_block, &[BlockArg::Value(slow_ret)]);
 
         builder.switch_to_block(merge_block);
         builder.seal_block(merge_block);
@@ -713,7 +895,10 @@ impl FuncTranslator {
 
     /// Emit inline bsl/bsr for small ints. Checks shift amount is in [0, 60] for bsl
     /// (with overflow check on result) or [0, 63] for bsr (no overflow possible).
-    #[expect(clippy::too_many_arguments, reason = "Explicit compiler state and continuation operands are kept aligned with the existing lowering interface")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Explicit compiler state and continuation operands are kept aligned with the existing lowering interface"
+    )]
     pub(super) fn emit_inline_shift(
         &mut self,
         module: &mut ObjectModule,
@@ -738,7 +923,9 @@ impl FuncTranslator {
         let merge_block = builder.create_block();
         builder.append_block_param(merge_block, types::I64);
 
-        builder.ins().brif(both, check_shift_block, &[], slow_block, &[]);
+        builder
+            .ins()
+            .brif(both, check_shift_block, &[], slow_block, &[]);
 
         // Check shift amount is in valid range (unsigned compare handles negative too)
         builder.switch_to_block(check_shift_block);
@@ -749,10 +936,14 @@ impl FuncTranslator {
 
         let max_shift = if is_right { 64i64 } else { 61i64 };
         let max_shift_val = builder.ins().iconst(types::I64, max_shift);
-        let shift_ok = builder.ins().icmp(IntCC::UnsignedLessThan, b_raw, max_shift_val);
+        let shift_ok = builder
+            .ins()
+            .icmp(IntCC::UnsignedLessThan, b_raw, max_shift_val);
 
         let compute_block = builder.create_block();
-        builder.ins().brif(shift_ok, compute_block, &[], slow_block, &[]);
+        builder
+            .ins()
+            .brif(shift_ok, compute_block, &[], slow_block, &[]);
 
         builder.switch_to_block(compute_block);
         builder.seal_block(compute_block);
@@ -763,7 +954,9 @@ impl FuncTranslator {
             let tagged = builder.ins().ishl(result_raw, shift);
             let tag_val = builder.ins().iconst(types::I64, TAG_SMALL_INT as i64);
             let result_tagged = builder.ins().bor(tagged, tag_val);
-            builder.ins().jump(merge_block, &[BlockArg::Value(result_tagged)]);
+            builder
+                .ins()
+                .jump(merge_block, &[BlockArg::Value(result_tagged)]);
         } else {
             // Include the tag bits in the shift, then reverse it arithmetically.
             // Equality proves both that no significant bits were lost and that
@@ -781,21 +974,35 @@ impl FuncTranslator {
             builder.seal_block(retag_block);
             let tag_val = builder.ins().iconst(types::I64, TAG_SMALL_INT as i64);
             let result_tagged = builder.ins().bor(tagged, tag_val);
-            builder.ins().jump(merge_block, &[BlockArg::Value(result_tagged)]);
+            builder
+                .ins()
+                .jump(merge_block, &[BlockArg::Value(result_tagged)]);
         }
 
         // Slow path: FFI
         builder.switch_to_block(slow_block);
         builder.seal_block(slow_block);
-        let slow_ret = self.emit_ffi_call_at_line(module, builder, ffi_name, ctx_var, &[lhs, rhs], fallback.line)?;
+        let slow_ret = self.emit_ffi_call_at_line(
+            module,
+            builder,
+            ffi_name,
+            ctx_var,
+            &[lhs, rhs],
+            fallback.line,
+        )?;
         if fallback.check_exception {
             let ctx_val = builder.use_var(ctx_var);
-            let status = builder.ins().load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFFSET_STATUS);
+            let status =
+                builder
+                    .ins()
+                    .load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFFSET_STATUS);
             let exc_const = builder.ins().iconst(types::I32, STATUS_EXCEPTION as i64);
             let is_exc = builder.ins().icmp(IntCC::Equal, status, exc_const);
             let exc_block = builder.create_block();
             let slow_ok_block = builder.create_block();
-            builder.ins().brif(is_exc, exc_block, &[], slow_ok_block, &[]);
+            builder
+                .ins()
+                .brif(is_exc, exc_block, &[], slow_ok_block, &[]);
 
             builder.switch_to_block(exc_block);
             let nil = builder.ins().iconst(types::I64, NIL_VALUE as i64);
@@ -803,7 +1010,9 @@ impl FuncTranslator {
 
             builder.switch_to_block(slow_ok_block);
         }
-        builder.ins().jump(merge_block, &[BlockArg::Value(slow_ret)]);
+        builder
+            .ins()
+            .jump(merge_block, &[BlockArg::Value(slow_ret)]);
 
         builder.switch_to_block(merge_block);
         builder.seal_block(merge_block);
@@ -822,7 +1031,10 @@ impl FuncTranslator {
         raw_ret: Value,
     ) -> Result<Value, TranslateError> {
         let ctx_val = builder.use_var(ctx_var);
-        let status = builder.ins().load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFFSET_STATUS);
+        let status =
+            builder
+                .ins()
+                .load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFFSET_STATUS);
         let tc_const = builder.ins().iconst(types::I32, STATUS_TAIL_CALL as i64);
         let is_tail_call = builder.ins().icmp(IntCC::Equal, status, tc_const);
 
@@ -832,7 +1044,13 @@ impl FuncTranslator {
         builder.append_block_param(merge_block, types::I64);
 
         // Fast path: not a tail call — use return value directly
-        builder.ins().brif(is_tail_call, resolve_block, &[], merge_block, &[BlockArg::Value(raw_ret)]);
+        builder.ins().brif(
+            is_tail_call,
+            resolve_block,
+            &[],
+            merge_block,
+            &[BlockArg::Value(raw_ret)],
+        );
 
         // Slow path: resolve tail call chain via FFI
         builder.switch_to_block(resolve_block);
@@ -840,8 +1058,13 @@ impl FuncTranslator {
         self.emit_ffi_call_void(module, builder, "nera_rt_resolve_tail_calls", ctx_var, &[])?;
         // Load resolved result from ctx.result
         let ctx_val2 = builder.use_var(ctx_var);
-        let resolved = builder.ins().load(types::I64, MemFlags::trusted(), ctx_val2, CTX_OFFSET_RESULT);
-        builder.ins().jump(merge_block, &[BlockArg::Value(resolved)]);
+        let resolved =
+            builder
+                .ins()
+                .load(types::I64, MemFlags::trusted(), ctx_val2, CTX_OFFSET_RESULT);
+        builder
+            .ins()
+            .jump(merge_block, &[BlockArg::Value(resolved)]);
 
         builder.switch_to_block(merge_block);
         builder.seal_block(merge_block);
@@ -863,13 +1086,25 @@ impl FuncTranslator {
         let ctx_val = builder.use_var(ctx_var);
 
         // Load heap_cursor and heap_limit from ProcessContext
-        let cursor = builder.ins().load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFFSET_HEAP_CURSOR);
-        let limit = builder.ins().load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFFSET_HEAP_LIMIT);
+        let cursor = builder.ins().load(
+            types::I64,
+            MemFlags::trusted(),
+            ctx_val,
+            CTX_OFFSET_HEAP_CURSOR,
+        );
+        let limit = builder.ins().load(
+            types::I64,
+            MemFlags::trusted(),
+            ctx_val,
+            CTX_OFFSET_HEAP_LIMIT,
+        );
 
         // Check if there's space for 2 words (16 bytes)
         let cons_size = builder.ins().iconst(types::I64, 16); // 2 * WORD_SIZE
         let new_cursor = builder.ins().iadd(cursor, cons_size);
-        let has_space = builder.ins().icmp(IntCC::UnsignedLessThanOrEqual, new_cursor, limit);
+        let has_space = builder
+            .ins()
+            .icmp(IntCC::UnsignedLessThanOrEqual, new_cursor, limit);
 
         let fast_block = builder.create_block();
         let slow_block = builder.create_block();
@@ -877,7 +1112,9 @@ impl FuncTranslator {
         let merge_block = builder.create_block();
         builder.append_block_param(merge_block, types::I64);
 
-        builder.ins().brif(has_space, fast_block, &[], slow_block, &[]);
+        builder
+            .ins()
+            .brif(has_space, fast_block, &[], slow_block, &[]);
 
         // Fast path: write head+tail at cursor, bump cursor, tag as cons
         builder.switch_to_block(fast_block);
@@ -889,7 +1126,12 @@ impl FuncTranslator {
 
         // Update ctx.heap_cursor = new_cursor
         let ctx_val2 = builder.use_var(ctx_var);
-        builder.ins().store(MemFlags::trusted(), new_cursor, ctx_val2, CTX_OFFSET_HEAP_CURSOR);
+        builder.ins().store(
+            MemFlags::trusted(),
+            new_cursor,
+            ctx_val2,
+            CTX_OFFSET_HEAP_CURSOR,
+        );
 
         // Tag as cons: cursor | TAG_CONS
         let tag = builder.ins().iconst(types::I64, TAG_CONS as i64);
@@ -899,8 +1141,16 @@ impl FuncTranslator {
         // Slow path: FFI call (allocates + refills inline region)
         builder.switch_to_block(slow_block);
         builder.seal_block(slow_block);
-        let slow_ret = self.emit_ffi_call(module, builder, "nera_rt_alloc_cons_slow", ctx_var, &[head, tail])?;
-        builder.ins().jump(merge_block, &[BlockArg::Value(slow_ret)]);
+        let slow_ret = self.emit_ffi_call(
+            module,
+            builder,
+            "nera_rt_alloc_cons_slow",
+            ctx_var,
+            &[head, tail],
+        )?;
+        builder
+            .ins()
+            .jump(merge_block, &[BlockArg::Value(slow_ret)]);
 
         // Merge
         builder.switch_to_block(merge_block);
@@ -918,7 +1168,7 @@ impl FuncTranslator {
         ctx_var: Variable,
         elem_vals: &[Value],
     ) -> Result<Value, TranslateError> {
-        use crate::term_layout::{TAG_BOXED, BoxedSubtype, encode_boxed_header};
+        use crate::term_layout::{encode_boxed_header, BoxedSubtype, TAG_BOXED};
 
         let arity = elem_vals.len();
         let total_words = 1 + arity; // header + elements
@@ -927,13 +1177,25 @@ impl FuncTranslator {
         let ctx_val = builder.use_var(ctx_var);
 
         // Load heap_cursor and heap_limit
-        let cursor = builder.ins().load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFFSET_HEAP_CURSOR);
-        let limit = builder.ins().load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFFSET_HEAP_LIMIT);
+        let cursor = builder.ins().load(
+            types::I64,
+            MemFlags::trusted(),
+            ctx_val,
+            CTX_OFFSET_HEAP_CURSOR,
+        );
+        let limit = builder.ins().load(
+            types::I64,
+            MemFlags::trusted(),
+            ctx_val,
+            CTX_OFFSET_HEAP_LIMIT,
+        );
 
         // Check space
         let size_const = builder.ins().iconst(types::I64, total_bytes);
         let new_cursor = builder.ins().iadd(cursor, size_const);
-        let has_space = builder.ins().icmp(IntCC::UnsignedLessThanOrEqual, new_cursor, limit);
+        let has_space = builder
+            .ins()
+            .icmp(IntCC::UnsignedLessThanOrEqual, new_cursor, limit);
 
         let fast_block = builder.create_block();
         let slow_block = builder.create_block();
@@ -941,24 +1203,38 @@ impl FuncTranslator {
         let merge_block = builder.create_block();
         builder.append_block_param(merge_block, types::I64);
 
-        builder.ins().brif(has_space, fast_block, &[], slow_block, &[]);
+        builder
+            .ins()
+            .brif(has_space, fast_block, &[], slow_block, &[]);
 
         // Fast path: write header + elements at cursor, bump cursor, tag as boxed
         builder.switch_to_block(fast_block);
         builder.seal_block(fast_block);
 
         // Write header at cursor[0]
-        let header_val = builder.ins().iconst(types::I64, encode_boxed_header(BoxedSubtype::Tuple, arity as u64) as i64);
-        builder.ins().store(MemFlags::trusted(), header_val, cursor, 0);
+        let header_val = builder.ins().iconst(
+            types::I64,
+            encode_boxed_header(BoxedSubtype::Tuple, arity as u64) as i64,
+        );
+        builder
+            .ins()
+            .store(MemFlags::trusted(), header_val, cursor, 0);
 
         // Write each element at cursor[1..arity]
         for (i, &val) in elem_vals.iter().enumerate() {
-            builder.ins().store(MemFlags::trusted(), val, cursor, ((1 + i) * 8) as i32);
+            builder
+                .ins()
+                .store(MemFlags::trusted(), val, cursor, ((1 + i) * 8) as i32);
         }
 
         // Update ctx.heap_cursor = new_cursor
         let ctx_val2 = builder.use_var(ctx_var);
-        builder.ins().store(MemFlags::trusted(), new_cursor, ctx_val2, CTX_OFFSET_HEAP_CURSOR);
+        builder.ins().store(
+            MemFlags::trusted(),
+            new_cursor,
+            ctx_val2,
+            CTX_OFFSET_HEAP_CURSOR,
+        );
 
         // Tag as boxed: cursor | TAG_BOXED (TAG_BOXED = 0, so just cursor)
         let tagged = if TAG_BOXED == 0 {
@@ -992,11 +1268,16 @@ impl FuncTranslator {
                 *fid
             } else {
                 let mut sig = module.make_signature();
-                sig.params.push(cranelift_codegen::ir::AbiParam::new(types::I64)); // ctx
-                sig.params.push(cranelift_codegen::ir::AbiParam::new(types::I32)); // arity
-                sig.params.push(cranelift_codegen::ir::AbiParam::new(types::I64)); // elements ptr
-                sig.returns.push(cranelift_codegen::ir::AbiParam::new(types::I64));
-                let fid = module.declare_function(name, cranelift_module::Linkage::Import, &sig)
+                sig.params
+                    .push(cranelift_codegen::ir::AbiParam::new(types::I64)); // ctx
+                sig.params
+                    .push(cranelift_codegen::ir::AbiParam::new(types::I32)); // arity
+                sig.params
+                    .push(cranelift_codegen::ir::AbiParam::new(types::I64)); // elements ptr
+                sig.returns
+                    .push(cranelift_codegen::ir::AbiParam::new(types::I64));
+                let fid = module
+                    .declare_function(name, cranelift_module::Linkage::Import, &sig)
                     .map_err(|e| TranslateError::Module(e.to_string()))?;
                 self.runtime_funcs.insert(name.to_string(), fid);
                 fid
@@ -1004,9 +1285,13 @@ impl FuncTranslator {
         };
         let func_ref = module.declare_func_in_func(fid, builder.func);
         let ctx_val3 = builder.use_var(ctx_var);
-        let call = builder.ins().call(func_ref, &[ctx_val3, arity_val, slot_addr]);
+        let call = builder
+            .ins()
+            .call(func_ref, &[ctx_val3, arity_val, slot_addr]);
         let slow_ret = builder.inst_results(call)[0];
-        builder.ins().jump(merge_block, &[BlockArg::Value(slow_ret)]);
+        builder
+            .ins()
+            .jump(merge_block, &[BlockArg::Value(slow_ret)]);
 
         // Merge
         builder.switch_to_block(merge_block);
@@ -1033,15 +1318,21 @@ impl FuncTranslator {
         let merge_block = builder.create_block();
         builder.append_block_param(merge_block, types::I64);
 
-        builder.ins().brif(is_boxed, check_header_block, &[], false_block, &[]);
+        builder
+            .ins()
+            .brif(is_boxed, check_header_block, &[], false_block, &[]);
 
         // Check header subtype
         builder.switch_to_block(check_header_block);
         builder.seal_block(check_header_block);
         // ETS lookup values can carry EXTERNAL_BIT; it is not an address bit.
-        let ptr_mask = builder.ins().iconst(types::I64, !(TAG_MASK | EXTERNAL_BIT) as i64);
+        let ptr_mask = builder
+            .ins()
+            .iconst(types::I64, !(TAG_MASK | EXTERNAL_BIT) as i64);
         let raw_ptr = builder.ins().band(val, ptr_mask);
-        let header = builder.ins().load(types::I64, MemFlags::trusted(), raw_ptr, 0);
+        let header = builder
+            .ins()
+            .load(types::I64, MemFlags::trusted(), raw_ptr, 0);
         let subtype_mask = builder.ins().iconst(types::I64, 0xF);
         let subtype = builder.ins().band(header, subtype_mask);
         let expected = builder.ins().iconst(types::I64, expected_subtype as i64);
@@ -1055,7 +1346,9 @@ impl FuncTranslator {
         builder.switch_to_block(false_block);
         builder.seal_block(false_block);
         let false_val2 = self.load_false_atom(module, builder)?;
-        builder.ins().jump(merge_block, &[BlockArg::Value(false_val2)]);
+        builder
+            .ins()
+            .jump(merge_block, &[BlockArg::Value(false_val2)]);
 
         builder.switch_to_block(merge_block);
         builder.seal_block(merge_block);
@@ -1081,19 +1374,27 @@ impl FuncTranslator {
         let merge_block = builder.create_block();
         builder.append_block_param(merge_block, types::I64);
 
-        builder.ins().brif(is_boxed, check_header_block, &[], false_block, &[]);
+        builder
+            .ins()
+            .brif(is_boxed, check_header_block, &[], false_block, &[]);
 
         // Check header subtype against multiple values
         builder.switch_to_block(check_header_block);
         builder.seal_block(check_header_block);
-        let ptr_mask = builder.ins().iconst(types::I64, !(TAG_MASK | EXTERNAL_BIT) as i64);
+        let ptr_mask = builder
+            .ins()
+            .iconst(types::I64, !(TAG_MASK | EXTERNAL_BIT) as i64);
         let raw_ptr = builder.ins().band(val, ptr_mask);
-        let header = builder.ins().load(types::I64, MemFlags::trusted(), raw_ptr, 0);
+        let header = builder
+            .ins()
+            .load(types::I64, MemFlags::trusted(), raw_ptr, 0);
         let subtype_mask = builder.ins().iconst(types::I64, 0xF);
         let subtype = builder.ins().band(header, subtype_mask);
 
         // OR together all comparisons
-        let first_expected = builder.ins().iconst(types::I64, expected_subtypes[0] as i64);
+        let first_expected = builder
+            .ins()
+            .iconst(types::I64, expected_subtypes[0] as i64);
         let mut any_match = builder.ins().icmp(IntCC::Equal, subtype, first_expected);
         for &st in &expected_subtypes[1..] {
             let exp = builder.ins().iconst(types::I64, st as i64);
@@ -1110,7 +1411,9 @@ impl FuncTranslator {
         builder.switch_to_block(false_block);
         builder.seal_block(false_block);
         let false_val2 = self.load_false_atom(module, builder)?;
-        builder.ins().jump(merge_block, &[BlockArg::Value(false_val2)]);
+        builder
+            .ins()
+            .jump(merge_block, &[BlockArg::Value(false_val2)]);
 
         builder.switch_to_block(merge_block);
         builder.seal_block(merge_block);
@@ -1147,16 +1450,28 @@ impl FuncTranslator {
 
         // Load mailbox_ptr from ctx
         let mailbox_ptr = builder.ins().load(
-            types::I64, MemFlags::trusted(), ctx_val,
+            types::I64,
+            MemFlags::trusted(),
+            ctx_val,
             CTX_OFFSET_MAILBOX_PTR,
         );
 
         // Reset scan_pos to 0
         let zero_i32 = builder.ins().iconst(types::I32, 0);
-        builder.ins().store(MemFlags::trusted(), zero_i32, mailbox_ptr, FAST_MAILBOX_OFFSET_SCAN_POS);
+        builder.ins().store(
+            MemFlags::trusted(),
+            zero_i32,
+            mailbox_ptr,
+            FAST_MAILBOX_OFFSET_SCAN_POS,
+        );
 
         // Load len
-        let len = builder.ins().load(types::I32, MemFlags::trusted(), mailbox_ptr, FAST_MAILBOX_OFFSET_LEN);
+        let len = builder.ins().load(
+            types::I32,
+            MemFlags::trusted(),
+            mailbox_ptr,
+            FAST_MAILBOX_OFFSET_LEN,
+        );
 
         // Loop header: scan_pos parameter for tombstone skipping
         let loop_block = builder.create_block();
@@ -1169,28 +1484,53 @@ impl FuncTranslator {
         builder.append_block_param(merge_block, types::I64);
 
         let clear = Self::inline_receive_has_no_pending_exits(builder, mailbox_ptr);
-        builder.ins().brif(clear, loop_block, &[BlockArg::Value(zero_i32)], slow_block, &[]);
+        builder.ins().brif(
+            clear,
+            loop_block,
+            &[BlockArg::Value(zero_i32)],
+            slow_block,
+            &[],
+        );
 
         // Loop header: check scan_pos < len
         builder.switch_to_block(loop_block);
         let scan_pos = builder.block_params(loop_block)[0];
         let has_more = builder.ins().icmp(IntCC::UnsignedLessThan, scan_pos, len);
-        builder.ins().brif(has_more, fast_block, &[], slow_block, &[]);
+        builder
+            .ins()
+            .brif(has_more, fast_block, &[], slow_block, &[]);
 
         // Fast path: read from ring buffer
         builder.switch_to_block(fast_block);
 
-        let head = builder.ins().load(types::I32, MemFlags::trusted(), mailbox_ptr, FAST_MAILBOX_OFFSET_HEAD);
-        let cap = builder.ins().load(types::I32, MemFlags::trusted(), mailbox_ptr, FAST_MAILBOX_OFFSET_CAPACITY);
+        let head = builder.ins().load(
+            types::I32,
+            MemFlags::trusted(),
+            mailbox_ptr,
+            FAST_MAILBOX_OFFSET_HEAD,
+        );
+        let cap = builder.ins().load(
+            types::I32,
+            MemFlags::trusted(),
+            mailbox_ptr,
+            FAST_MAILBOX_OFFSET_CAPACITY,
+        );
         let cap_minus_1 = builder.ins().iadd_imm(cap, -1);
         let raw_idx = builder.ins().iadd(head, scan_pos);
         let idx = builder.ins().band(raw_idx, cap_minus_1);
         let idx_64 = builder.ins().uextend(types::I64, idx);
 
-        let buf = builder.ins().load(types::I64, MemFlags::trusted(), mailbox_ptr, FAST_MAILBOX_OFFSET_BUF);
+        let buf = builder.ins().load(
+            types::I64,
+            MemFlags::trusted(),
+            mailbox_ptr,
+            FAST_MAILBOX_OFFSET_BUF,
+        );
         let byte_offset = builder.ins().ishl_imm(idx_64, 3);
         let msg_addr = builder.ins().iadd(buf, byte_offset);
-        let msg = builder.ins().load(types::I64, MemFlags::trusted(), msg_addr, 0);
+        let msg = builder
+            .ins()
+            .load(types::I64, MemFlags::trusted(), msg_addr, 0);
 
         // scan_pos++
         let new_scan = builder.ins().iadd_imm(scan_pos, 1);
@@ -1200,16 +1540,28 @@ impl FuncTranslator {
         let is_tombstone = builder.ins().icmp(IntCC::Equal, msg, tombstone_val);
         let skip_block = builder.create_block();
         let live_block = builder.create_block();
-        builder.ins().brif(is_tombstone, skip_block, &[], live_block, &[]);
+        builder
+            .ins()
+            .brif(is_tombstone, skip_block, &[], live_block, &[]);
 
         // Skip block: store scan_pos and loop back
         builder.switch_to_block(skip_block);
-        builder.ins().store(MemFlags::trusted(), new_scan, mailbox_ptr, FAST_MAILBOX_OFFSET_SCAN_POS);
+        builder.ins().store(
+            MemFlags::trusted(),
+            new_scan,
+            mailbox_ptr,
+            FAST_MAILBOX_OFFSET_SCAN_POS,
+        );
         builder.ins().jump(loop_block, &[BlockArg::Value(new_scan)]);
 
         // Live block: store scan_pos and return msg
         builder.switch_to_block(live_block);
-        builder.ins().store(MemFlags::trusted(), new_scan, mailbox_ptr, FAST_MAILBOX_OFFSET_SCAN_POS);
+        builder.ins().store(
+            MemFlags::trusted(),
+            new_scan,
+            mailbox_ptr,
+            FAST_MAILBOX_OFFSET_SCAN_POS,
+        );
         builder.ins().jump(merge_block, &[BlockArg::Value(msg)]);
 
         // Seal all loop blocks
@@ -1222,7 +1574,9 @@ impl FuncTranslator {
         builder.switch_to_block(slow_block);
         builder.seal_block(slow_block);
         let slow_ret = self.emit_ffi_call(module, builder, "nera_rt_receive_peek", ctx_var, &[])?;
-        builder.ins().jump(merge_block, &[BlockArg::Value(slow_ret)]);
+        builder
+            .ins()
+            .jump(merge_block, &[BlockArg::Value(slow_ret)]);
 
         builder.switch_to_block(merge_block);
         builder.seal_block(merge_block);
@@ -1246,12 +1600,19 @@ impl FuncTranslator {
 
         // Load mailbox_ptr
         let mailbox_ptr = builder.ins().load(
-            types::I64, MemFlags::trusted(), ctx_val,
+            types::I64,
+            MemFlags::trusted(),
+            ctx_val,
             CTX_OFFSET_MAILBOX_PTR,
         );
 
         // Load scan_pos
-        let scan_pos = builder.ins().load(types::I32, MemFlags::trusted(), mailbox_ptr, FAST_MAILBOX_OFFSET_SCAN_POS);
+        let scan_pos = builder.ins().load(
+            types::I32,
+            MemFlags::trusted(),
+            mailbox_ptr,
+            FAST_MAILBOX_OFFSET_SCAN_POS,
+        );
 
         // Check scan_pos == 1 (first message accepted — common case)
         let is_first = builder.ins().icmp_imm(IntCC::Equal, scan_pos, 1);
@@ -1264,52 +1625,98 @@ impl FuncTranslator {
 
         let clear = Self::inline_receive_has_no_pending_exits(builder, mailbox_ptr);
         let may_pop_front = builder.ins().band(is_first, clear);
-        builder.ins().brif(may_pop_front, fast_block, &[], slow_block, &[]);
+        builder
+            .ins()
+            .brif(may_pop_front, fast_block, &[], slow_block, &[]);
 
         // Fast path: pop front of ring buffer
         builder.switch_to_block(fast_block);
         builder.seal_block(fast_block);
 
         // Read the message value at head (before advancing head)
-        let head = builder.ins().load(types::I32, MemFlags::trusted(), mailbox_ptr, FAST_MAILBOX_OFFSET_HEAD);
-        let cap = builder.ins().load(types::I32, MemFlags::trusted(), mailbox_ptr, FAST_MAILBOX_OFFSET_CAPACITY);
+        let head = builder.ins().load(
+            types::I32,
+            MemFlags::trusted(),
+            mailbox_ptr,
+            FAST_MAILBOX_OFFSET_HEAD,
+        );
+        let cap = builder.ins().load(
+            types::I32,
+            MemFlags::trusted(),
+            mailbox_ptr,
+            FAST_MAILBOX_OFFSET_CAPACITY,
+        );
         let cap_minus_1 = builder.ins().iadd_imm(cap, -1);
 
         let idx = builder.ins().band(head, cap_minus_1);
         let idx_64 = builder.ins().uextend(types::I64, idx);
-        let buf = builder.ins().load(types::I64, MemFlags::trusted(), mailbox_ptr, FAST_MAILBOX_OFFSET_BUF);
+        let buf = builder.ins().load(
+            types::I64,
+            MemFlags::trusted(),
+            mailbox_ptr,
+            FAST_MAILBOX_OFFSET_BUF,
+        );
         let byte_offset = builder.ins().ishl_imm(idx_64, 3);
         let msg_addr = builder.ins().iadd(buf, byte_offset);
-        let msg = builder.ins().load(types::I64, MemFlags::trusted(), msg_addr, 0);
+        let msg = builder
+            .ins()
+            .load(types::I64, MemFlags::trusted(), msg_addr, 0);
 
         // Advance head: head = (head + 1) & (cap - 1)
         let new_head = builder.ins().iadd_imm(head, 1);
         let new_head_masked = builder.ins().band(new_head, cap_minus_1);
-        builder.ins().store(MemFlags::trusted(), new_head_masked, mailbox_ptr, FAST_MAILBOX_OFFSET_HEAD);
+        builder.ins().store(
+            MemFlags::trusted(),
+            new_head_masked,
+            mailbox_ptr,
+            FAST_MAILBOX_OFFSET_HEAD,
+        );
 
         // len -= 1
-        let len = builder.ins().load(types::I32, MemFlags::trusted(), mailbox_ptr, FAST_MAILBOX_OFFSET_LEN);
+        let len = builder.ins().load(
+            types::I32,
+            MemFlags::trusted(),
+            mailbox_ptr,
+            FAST_MAILBOX_OFFSET_LEN,
+        );
         let new_len = builder.ins().iadd_imm(len, -1);
-        builder.ins().store(MemFlags::trusted(), new_len, mailbox_ptr, FAST_MAILBOX_OFFSET_LEN);
+        builder.ins().store(
+            MemFlags::trusted(),
+            new_len,
+            mailbox_ptr,
+            FAST_MAILBOX_OFFSET_LEN,
+        );
 
         // scan_pos = 0
         let zero_i32 = builder.ins().iconst(types::I32, 0);
-        builder.ins().store(MemFlags::trusted(), zero_i32, mailbox_ptr, FAST_MAILBOX_OFFSET_SCAN_POS);
+        builder.ins().store(
+            MemFlags::trusted(),
+            zero_i32,
+            mailbox_ptr,
+            FAST_MAILBOX_OFFSET_SCAN_POS,
+        );
 
         builder.ins().jump(merge_block, &[BlockArg::Value(msg)]);
 
         // Slow path: FFI handles selective receive and pending exit slots
         builder.switch_to_block(slow_block);
         builder.seal_block(slow_block);
-        let slow_ret = self.emit_ffi_call(module, builder, "nera_rt_receive_accept", ctx_var, &[])?;
-        builder.ins().jump(merge_block, &[BlockArg::Value(slow_ret)]);
+        let slow_ret =
+            self.emit_ffi_call(module, builder, "nera_rt_receive_accept", ctx_var, &[])?;
+        builder
+            .ins()
+            .jump(merge_block, &[BlockArg::Value(slow_ret)]);
 
         builder.switch_to_block(merge_block);
         builder.seal_block(merge_block);
         let ctx = builder.use_var(ctx_var);
         let no_deadline = builder.ins().iconst(types::I64, 0);
-        builder.ins().store(MemFlags::trusted(), no_deadline, ctx,
-            nera_runtime::process::CTX_OFFSET_RECEIVE_TIMEOUT);
+        builder.ins().store(
+            MemFlags::trusted(),
+            no_deadline,
+            ctx,
+            nera_runtime::process::CTX_OFFSET_RECEIVE_TIMEOUT,
+        );
         Ok(builder.block_params(merge_block)[0])
     }
 
@@ -1342,7 +1749,9 @@ impl FuncTranslator {
         let ctx_val = builder.use_var(ctx_var);
 
         let mailbox_ptr = builder.ins().load(
-            types::I64, MemFlags::trusted(), ctx_val,
+            types::I64,
+            MemFlags::trusted(),
+            ctx_val,
             CTX_OFFSET_MAILBOX_PTR,
         );
 
@@ -1356,32 +1765,67 @@ impl FuncTranslator {
         let merge_block = builder.create_block();
         builder.append_block_param(merge_block, types::I64);
 
-        let scan_pos_init = builder.ins().load(types::I32, MemFlags::trusted(), mailbox_ptr, FAST_MAILBOX_OFFSET_SCAN_POS);
-        let len = builder.ins().load(types::I32, MemFlags::trusted(), mailbox_ptr, FAST_MAILBOX_OFFSET_LEN);
+        let scan_pos_init = builder.ins().load(
+            types::I32,
+            MemFlags::trusted(),
+            mailbox_ptr,
+            FAST_MAILBOX_OFFSET_SCAN_POS,
+        );
+        let len = builder.ins().load(
+            types::I32,
+            MemFlags::trusted(),
+            mailbox_ptr,
+            FAST_MAILBOX_OFFSET_LEN,
+        );
 
         let clear = Self::inline_receive_has_no_pending_exits(builder, mailbox_ptr);
-        builder.ins().brif(clear, loop_block, &[BlockArg::Value(scan_pos_init)], slow_block, &[]);
+        builder.ins().brif(
+            clear,
+            loop_block,
+            &[BlockArg::Value(scan_pos_init)],
+            slow_block,
+            &[],
+        );
 
         // Loop header: check bounds
         builder.switch_to_block(loop_block);
         let scan_pos = builder.block_params(loop_block)[0];
         let has_more = builder.ins().icmp(IntCC::UnsignedLessThan, scan_pos, len);
-        builder.ins().brif(has_more, fast_block, &[], slow_block, &[]);
+        builder
+            .ins()
+            .brif(has_more, fast_block, &[], slow_block, &[]);
 
         // Fast path: read from ring buffer
         builder.switch_to_block(fast_block);
 
-        let head = builder.ins().load(types::I32, MemFlags::trusted(), mailbox_ptr, FAST_MAILBOX_OFFSET_HEAD);
-        let cap = builder.ins().load(types::I32, MemFlags::trusted(), mailbox_ptr, FAST_MAILBOX_OFFSET_CAPACITY);
+        let head = builder.ins().load(
+            types::I32,
+            MemFlags::trusted(),
+            mailbox_ptr,
+            FAST_MAILBOX_OFFSET_HEAD,
+        );
+        let cap = builder.ins().load(
+            types::I32,
+            MemFlags::trusted(),
+            mailbox_ptr,
+            FAST_MAILBOX_OFFSET_CAPACITY,
+        );
         let cap_minus_1 = builder.ins().iadd_imm(cap, -1);
         let raw_idx = builder.ins().iadd(head, scan_pos);
         let idx = builder.ins().band(raw_idx, cap_minus_1);
         let idx_64 = builder.ins().uextend(types::I64, idx);
 
-        let buf = builder.ins().load(types::I64, MemFlags::trusted(), mailbox_ptr, FAST_MAILBOX_OFFSET_BUF);
+        let buf = builder.ins().load(
+            types::I64,
+            MemFlags::trusted(),
+            mailbox_ptr,
+            FAST_MAILBOX_OFFSET_BUF,
+        );
         let byte_offset = builder.ins().ishl_imm(idx_64, 3);
         let msg_addr = builder.ins().iadd(buf, byte_offset);
-        let msg = builder.ins().load(types::I64, MemFlags::trusted(), msg_addr, 0);
+        let msg = builder
+            .ins()
+            .load(types::I64, MemFlags::trusted(), msg_addr, 0);
 
         // scan_pos++
         let new_scan = builder.ins().iadd_imm(scan_pos, 1);
@@ -1391,16 +1835,28 @@ impl FuncTranslator {
         let is_tombstone = builder.ins().icmp(IntCC::Equal, msg, tombstone_val);
         let skip_block = builder.create_block();
         let live_block = builder.create_block();
-        builder.ins().brif(is_tombstone, skip_block, &[], live_block, &[]);
+        builder
+            .ins()
+            .brif(is_tombstone, skip_block, &[], live_block, &[]);
 
         // Skip block: store new scan_pos and loop back
         builder.switch_to_block(skip_block);
-        builder.ins().store(MemFlags::trusted(), new_scan, mailbox_ptr, FAST_MAILBOX_OFFSET_SCAN_POS);
+        builder.ins().store(
+            MemFlags::trusted(),
+            new_scan,
+            mailbox_ptr,
+            FAST_MAILBOX_OFFSET_SCAN_POS,
+        );
         builder.ins().jump(loop_block, &[BlockArg::Value(new_scan)]);
 
         // Live message block: store scan_pos and return msg
         builder.switch_to_block(live_block);
-        builder.ins().store(MemFlags::trusted(), new_scan, mailbox_ptr, FAST_MAILBOX_OFFSET_SCAN_POS);
+        builder.ins().store(
+            MemFlags::trusted(),
+            new_scan,
+            mailbox_ptr,
+            FAST_MAILBOX_OFFSET_SCAN_POS,
+        );
         builder.ins().jump(merge_block, &[BlockArg::Value(msg)]);
 
         // Seal all loop blocks now that all predecessors are known
@@ -1413,7 +1869,9 @@ impl FuncTranslator {
         builder.switch_to_block(slow_block);
         builder.seal_block(slow_block);
         let slow_ret = self.emit_ffi_call(module, builder, "nera_rt_receive_next", ctx_var, &[])?;
-        builder.ins().jump(merge_block, &[BlockArg::Value(slow_ret)]);
+        builder
+            .ins()
+            .jump(merge_block, &[BlockArg::Value(slow_ret)]);
 
         builder.switch_to_block(merge_block);
         builder.seal_block(merge_block);
@@ -1422,7 +1880,10 @@ impl FuncTranslator {
 
     fn inline_receive_has_no_pending_exits(builder: &mut FunctionBuilder, mailbox: Value) -> Value {
         let pending = builder.ins().load(
-            types::I32, MemFlags::trusted(), mailbox, FAST_MAILBOX_OFFSET_PENDING_EXITS,
+            types::I32,
+            MemFlags::trusted(),
+            mailbox,
+            FAST_MAILBOX_OFFSET_PENDING_EXITS,
         );
         builder.ins().icmp_imm(IntCC::Equal, pending, 0)
     }
@@ -1430,10 +1891,15 @@ impl FuncTranslator {
     /// A construction adapter returns nil on failure. Inspect its return value
     /// directly, avoiding a second read of process status on the valid path.
     pub(super) fn emit_ffi_nil_check(
-        &mut self, module: &mut ObjectModule, builder: &mut FunctionBuilder,
-        ctx_var: Variable, result: Value,
+        &mut self,
+        module: &mut ObjectModule,
+        builder: &mut FunctionBuilder,
+        ctx_var: Variable,
+        result: Value,
     ) -> Result<(), TranslateError> {
-        let failed = builder.ins().icmp_imm(IntCC::Equal, result, NIL_VALUE as i64);
+        let failed = builder
+            .ins()
+            .icmp_imm(IntCC::Equal, result, NIL_VALUE as i64);
         let error = builder.create_block();
         let next = builder.create_block();
         builder.ins().brif(failed, error, &[], next, &[]);
@@ -1451,17 +1917,17 @@ impl FuncTranslator {
         ctx_var: Variable,
     ) -> Result<(), TranslateError> {
         let ctx_val = builder.use_var(ctx_var);
-        let status = builder.ins().load(
-            types::I32,
-            MemFlags::trusted(),
-            ctx_val,
-            CTX_OFFSET_STATUS,
-        );
+        let status =
+            builder
+                .ins()
+                .load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFFSET_STATUS);
         let exc_const = builder.ins().iconst(types::I32, STATUS_EXCEPTION as i64);
         let is_exc = builder.ins().icmp(IntCC::Equal, status, exc_const);
         let exc_ret_block = builder.create_block();
         let cont_block = builder.create_block();
-        builder.ins().brif(is_exc, exc_ret_block, &[], cont_block, &[]);
+        builder
+            .ins()
+            .brif(is_exc, exc_ret_block, &[], cont_block, &[]);
 
         builder.switch_to_block(exc_ret_block);
         let nil = builder.ins().iconst(types::I64, NIL_VALUE as i64);

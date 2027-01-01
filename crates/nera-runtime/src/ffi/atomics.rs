@@ -165,11 +165,7 @@ pub unsafe extern "C" fn nera_rt_atomics_get(
     let Some(slot) = arr.slot(ix) else {
         return raise_badarg(ctx);
     };
-    value_term(
-        ctx,
-        slot.load(Ordering::Relaxed),
-        resource.signed(),
-    )
+    value_term(ctx, slot.load(Ordering::Relaxed), resource.signed())
 }
 
 #[no_mangle]
@@ -363,8 +359,7 @@ pub unsafe extern "C" fn nera_rt_atomics_compare_exchange(
     let Some(desired) = storage_value(ErlTerm(desired_term), resource.signed()) else {
         return raise_badarg(ctx);
     };
-    match slot.compare_exchange(expected, desired, Ordering::AcqRel, Ordering::Acquire)
-    {
+    match slot.compare_exchange(expected, desired, Ordering::AcqRel, Ordering::Acquire) {
         Ok(_) => ErlTerm::atom(ATOM_OK).0,
         Err(actual) => value_term(ctx, actual, resource.signed()),
     }
@@ -398,10 +393,7 @@ pub unsafe extern "C" fn nera_rt_atomics_info(ctx: *mut ProcessContext, ref_term
             },
         );
         let size = crate::bigint::bigint_to_term(heap, arr.len().into());
-        let memory = crate::bigint::bigint_to_term(
-            heap,
-            arr.memory_size().into(),
-        );
+        let memory = crate::bigint::bigint_to_term(heap, arr.memory_size().into());
         heap.alloc_map(MapPairs::new(&[
             [keys[0], size],
             [keys[1], max],

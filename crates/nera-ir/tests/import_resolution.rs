@@ -121,13 +121,11 @@ fn suppression_reaches_calls_guards_funs_and_special_paths() {
                     )),
                     "{source}: {ir:?}"
                 );
-                assert!(
-                    !ir.functions[0]
-                        .blocks
-                        .iter()
-                        .flat_map(|block| &block.instructions)
-                        .any(|i| matches!(i, Instruction::GetSelf(_) | Instruction::Spawn(..)))
-                );
+                assert!(!ir.functions[0]
+                    .blocks
+                    .iter()
+                    .flat_map(|block| &block.instructions)
+                    .any(|i| matches!(i, Instruction::GetSelf(_) | Instruction::Spawn(..))));
             }
         }
     }
@@ -235,12 +233,10 @@ fn compiler_forms_are_not_fictitious_runtime_functions() {
         "fun erlang:is_record/3",
     ] {
         let (module, names) = parse(&format!("-module(p). f() -> {expr}."));
-        assert!(
-            lower(&module, names)
-                .unwrap_err()
-                .to_string()
-                .contains("compiler-specific")
-        );
+        assert!(lower(&module, names)
+            .unwrap_err()
+            .to_string()
+            .contains("compiler-specific"));
     }
     // A genuinely local function with the same spelling still remains local.
     let (module, names) = parse(
@@ -264,11 +260,9 @@ fn compile_options_accumulate_and_tuple_signatures_work() {
 #[test]
 fn missing_auto_import_reaches_remote_capability_validation() {
     let (module, names) = parse("-module(p). -export([f/0]). f() -> alias().");
-    assert!(
-        !warnings::analyze_module(&module, &names, None)
-            .iter()
-            .any(|d| d.code.as_deref() == Some("undefined_function"))
-    );
+    assert!(!warnings::analyze_module(&module, &names, None)
+        .iter()
+        .any(|d| d.code.as_deref() == Some("undefined_function")));
     let (ir, names) = lower(&module, names).unwrap();
     let unresolved = nera_ir::validate::check_unresolved_calls(&[ir], &names);
     assert_eq!(unresolved.len(), 1);
@@ -312,19 +306,15 @@ fn compiler_form_errors_reach_analysis_before_guard_lowering() {
     let (module, names) = parse(
         "-module(p). -compile(no_auto_import). -import(erlang,[is_record/2]). f(X) when is_record(X,r) -> yes; f(_) -> no.",
     );
-    assert!(
-        warnings::analyze_module(&module, &names, None)
-            .iter()
-            .any(|d| d.code.as_deref() == Some("unsupported_compiler_form"))
-    );
+    assert!(warnings::analyze_module(&module, &names, None)
+        .iter()
+        .any(|d| d.code.as_deref() == Some("unsupported_compiler_form")));
     let (module, names) = parse(
         "-module(p). -compile(no_auto_import). f() -> is_record(a,b). is_record(_,_) -> local.",
     );
-    assert!(
-        !warnings::analyze_module(&module, &names, None)
-            .iter()
-            .any(|d| d.code.as_deref() == Some("unsupported_compiler_form"))
-    );
+    assert!(!warnings::analyze_module(&module, &names, None)
+        .iter()
+        .any(|d| d.code.as_deref() == Some("unsupported_compiler_form")));
 }
 
 #[test]

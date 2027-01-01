@@ -16,9 +16,9 @@ use std::thread::{self, JoinHandle};
 
 use parking_lot::{Condvar, Mutex};
 
+use crate::atom_table::{ATOM_ERROR, ATOM_OK};
 use crate::process::{IoResult, ProcessId, ProcessStatus};
 use crate::term::ErlTerm;
-use crate::atom_table::{ATOM_OK, ATOM_ERROR};
 
 // ---------------------------------------------------------------------------
 // Types
@@ -219,8 +219,11 @@ fn io_worker_loop(
 
         // Execute the blocking I/O operation
         RUNNING.with(|running| {
-            *running.borrow_mut() =
-                Some(Running { pending: Arc::clone(&pending), pid: request.owner_pid, id: request.id });
+            *running.borrow_mut() = Some(Running {
+                pending: Arc::clone(&pending),
+                pid: request.owner_pid,
+                id: request.id,
+            });
         });
         let result = (request.work)();
         RUNNING.with(|running| running.borrow_mut().take());
@@ -337,8 +340,10 @@ pub(crate) fn io_result_to_term(heap: &mut crate::heap::ProcessHeap, result: IoR
             let names: Vec<ErlTerm> = names
                 .iter()
                 .map(|name| {
-                    let chars: Vec<ErlTerm> =
-                        name.chars().map(|c| ErlTerm::small_int(i64::from(u32::from(c)))).collect();
+                    let chars: Vec<ErlTerm> = name
+                        .chars()
+                        .map(|c| ErlTerm::small_int(i64::from(u32::from(c))))
+                        .collect();
                     heap.alloc_list_from_slice(&chars)
                 })
                 .collect();
@@ -397,11 +402,14 @@ mod tests {
 
         // Submit lazily spawns workers
         let pid = 42;
-        let id = pool.submit(crate::process::ProcessId::new(pid), Box::new(|| {
-            // Simulate a slow I/O operation
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            IoResult::Ok
-        }));
+        let id = pool.submit(
+            crate::process::ProcessId::new(pid),
+            Box::new(|| {
+                // Simulate a slow I/O operation
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                IoResult::Ok
+            }),
+        );
         assert!(id > 0);
         pool.cancel_for_pid(crate::process::ProcessId::new(pid));
 
@@ -420,29 +428,40 @@ mod tests {
         let (started_tx, started_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let blocker = crate::process::ProcessId::new(7001);
-        pool.submit(blocker, Box::new(move || {
-            started_tx.send(()).unwrap();
-            let _ = release_rx.recv();
-            IoResult::Ok
-        }));
+        pool.submit(
+            blocker,
+            Box::new(move || {
+                started_tx.send(()).unwrap();
+                let _ = release_rx.recv();
+                IoResult::Ok
+            }),
+        );
         started_rx.recv().unwrap(); // the only worker is now busy
         let ran = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&ran);
         let queued = crate::process::ProcessId::new(7002);
-        pool.submit(queued, Box::new(move || {
-            flag.store(true, Ordering::SeqCst);
-            IoResult::Ok
-        }));
+        pool.submit(
+            queued,
+            Box::new(move || {
+                flag.store(true, Ordering::SeqCst);
+                IoResult::Ok
+            }),
+        );
         pool.cancel_for_pid(queued);
         // The marker is queued behind the cancelled request on the same worker.
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let marker = crate::process::ProcessId::new(7003);
-        pool.submit(marker, Box::new(move || {
-            done_tx.send(()).unwrap();
-            IoResult::Ok
-        }));
+        pool.submit(
+            marker,
+            Box::new(move || {
+                done_tx.send(()).unwrap();
+                IoResult::Ok
+            }),
+        );
         release_tx.send(()).unwrap();
-        done_rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
         assert!(!ran.load(Ordering::SeqCst), "cancelled queued work ran");
         pool.shutdown();
         pool.join();
@@ -485,22 +504,28 @@ mod tests {
         let pool = Arc::new(IoPool::new(1));
         let (handed_tx, handed_rx) = channel();
         let counted = Arc::clone(&pool);
-        pool.submit(crate::process::ProcessId::new(7101), Box::new(move || {
-            let handed = hand_off();
-            handed_tx.send((handed, counted.has_pending())).unwrap();
-            IoResult::Ok
-        }));
+        pool.submit(
+            crate::process::ProcessId::new(7101),
+            Box::new(move || {
+                let handed = hand_off();
+                handed_tx.send((handed, counted.has_pending())).unwrap();
+                IoResult::Ok
+            }),
+        );
         let handed_off = handed_rx.recv_timeout(wait).unwrap();
         let (started_tx, started_rx) = channel();
         let (go_tx, go_rx) = channel::<()>();
         let (refused_tx, refused_rx) = channel();
         let cancelled = crate::process::ProcessId::new(7102);
-        pool.submit(cancelled, Box::new(move || {
-            started_tx.send(()).unwrap();
-            let _ = go_rx.recv();
-            refused_tx.send(hand_off()).unwrap();
-            IoResult::Ok
-        }));
+        pool.submit(
+            cancelled,
+            Box::new(move || {
+                started_tx.send(()).unwrap();
+                let _ = go_rx.recv();
+                refused_tx.send(hand_off()).unwrap();
+                IoResult::Ok
+            }),
+        );
         started_rx.recv_timeout(wait).unwrap();
         pool.cancel_for_pid(cancelled);
         go_tx.send(()).unwrap();
@@ -508,7 +533,11 @@ mod tests {
         pool.shutdown();
         pool.join();
 
-        assert_eq!(handed_off, (true, false), "(handed off, still counted by the pool)");
+        assert_eq!(
+            handed_off,
+            (true, false),
+            "(handed off, still counted by the pool)"
+        );
         assert!(!cancelled_handed_off, "a cancelled request handed off");
         assert!(!hand_off(), "a thread that runs no request handed one off");
     }

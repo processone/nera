@@ -63,7 +63,9 @@ pub(crate) fn collect_global_record_usage(
     let mut used = HashSet::new();
     for (display_path, is_embedded, module, _) in parsed_modules {
         if !is_stdlib_module(display_path, *is_embedded, stdlib_dir_canonical) {
-            used.extend(nera_ir::warnings::collect_used_record_names(module, atom_names));
+            used.extend(nera_ir::warnings::collect_used_record_names(
+                module, atom_names,
+            ));
         }
     }
     used
@@ -84,7 +86,10 @@ pub(crate) fn analyze_module_warnings(
 ) -> ModuleWarningResult {
     let warnings = match source {
         Some(src) => nera_ir::warnings::analyze_module_with_source(
-            module, atom_names, Some(display_path), Some(src),
+            module,
+            atom_names,
+            Some(display_path),
+            Some(src),
         ),
         None => nera_ir::warnings::analyze_module(module, atom_names, Some(display_path)),
     };
@@ -199,7 +204,10 @@ pub(crate) fn analyze_module_macro_warnings(
             if file_id != 0 {
                 // A library header defines its whole macro set for every user,
                 // so a project cannot act on the ones it leaves unused.
-                if multi_sm.segment_filename(file_id).is_some_and(is_library_header) {
+                if multi_sm
+                    .segment_filename(file_id)
+                    .is_some_and(is_library_header)
+                {
                     continue;
                 }
                 // Macro is from an included file — defer.

@@ -31,7 +31,10 @@ fn helper() -> Option<&'static Mutex<Helper>> {
     static HELPER: OnceLock<Option<Mutex<Helper>>> = OnceLock::new();
     HELPER
         .get_or_init(|| {
-            let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/otp_oracle.escript");
+            let script = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/support/otp_oracle.escript"
+            );
             match Command::new("escript")
                 .arg(script)
                 .stdin(Stdio::piped())
@@ -42,7 +45,11 @@ fn helper() -> Option<&'static Mutex<Helper>> {
                 Ok(mut child) => {
                     let stdin = child.stdin.take().unwrap();
                     let stdout = BufReader::new(child.stdout.take().unwrap());
-                    Some(Mutex::new(Helper { child, stdin, stdout }))
+                    Some(Mutex::new(Helper {
+                        child,
+                        stdin,
+                        stdout,
+                    }))
                 }
                 Err(e) => {
                     if std::env::var_os("NERA_FMT_REQUIRE_OTP").is_some() {

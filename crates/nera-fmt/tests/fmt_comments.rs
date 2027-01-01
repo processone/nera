@@ -32,8 +32,15 @@ pub enum Outcome {
 /// The code tokens on each side of the marker, as source text.
 fn neighbours(text: &str, at: usize) -> (String, String) {
     let toks = Lexer::lex_all(text).unwrap();
-    let prev = toks.iter().rev().find(|(_, s)| s.end <= at).map_or("", |(_, s)| &text[s.start..s.end]);
-    let mut following = toks.iter().filter(|(_, s)| s.start >= at).map(|(_, s)| &text[s.start..s.end]);
+    let prev = toks
+        .iter()
+        .rev()
+        .find(|(_, s)| s.end <= at)
+        .map_or("", |(_, s)| &text[s.start..s.end]);
+    let mut following = toks
+        .iter()
+        .filter(|(_, s)| s.start >= at)
+        .map(|(_, s)| &text[s.start..s.end]);
     let mut next = following.next().unwrap_or("");
     // The tree check already guards semantics when `if` guard grouping is
     // removed or a catch class loses its quotes. Neither moves the comment.
@@ -69,7 +76,9 @@ fn xorshift(state: &mut u64) -> u64 {
 
 fn inject(path: &str, src: &str) -> (usize, Vec<Injection>) {
     let config = FormatConfig::default();
-    let Ok(lexed) = Lexer::lex_all_with_comments(src) else { return (0, vec![]) };
+    let Ok(lexed) = Lexer::lex_all_with_comments(src) else {
+        return (0, vec![]);
+    };
     if normalized(src).is_err() {
         return (0, vec![]);
     }
@@ -92,11 +101,16 @@ fn inject(path: &str, src: &str) -> (usize, Vec<Injection>) {
         }
     }
     // Seeded by the path so adding a file does not move every other file's picks.
-    let mut state = path.bytes().fold(0x9e37_79b9_7f4a_7c15u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3)) | 1;
+    let mut state = path.bytes().fold(0x9e37_79b9_7f4a_7c15u64, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x100_0000_01b3)
+    }) | 1;
     let mut picks: Vec<(usize, bool)> = Vec::new();
     for (points, trailing) in [(&ends, true), (&starts, false)] {
         for _ in 0..PER_FILE.min(points.len()) {
-            picks.push((points[xorshift(&mut state) as usize % points.len()], trailing));
+            picks.push((
+                points[xorshift(&mut state) as usize % points.len()],
+                trailing,
+            ));
         }
     }
     picks.sort();
@@ -129,7 +143,11 @@ fn inject(path: &str, src: &str) -> (usize, Vec<Injection>) {
                 at,
                 trailing,
                 outcome,
-                context: format!("{}⟦comment⟧{}", src[from..at].replace('\n', "⏎"), src[at..to].replace('\n', "⏎")),
+                context: format!(
+                    "{}⟦comment⟧{}",
+                    src[from..at].replace('\n', "⏎"),
+                    src[at..to].replace('\n', "⏎")
+                ),
             });
         }
     }
@@ -139,7 +157,9 @@ fn inject(path: &str, src: &str) -> (usize, Vec<Injection>) {
 /// Format `injected` (a module holding one `MARKER` comment); `None` when the
 /// comment came through as asked.
 fn judge(injected: &str, config: &FormatConfig) -> Option<Outcome> {
-    let Ok(out) = format_source(injected, config) else { return Some(Outcome::FormatError) };
+    let Ok(out) = format_source(injected, config) else {
+        return Some(Outcome::FormatError);
+    };
     match out.matches(MARKER).count() {
         0 => return Some(Outcome::Lost),
         1 => {}
@@ -154,7 +174,8 @@ fn judge(injected: &str, config: &FormatConfig) -> Option<Outcome> {
     if format_source(&out, config).ok().as_deref() != Some(out.as_str()) {
         return Some(Outcome::NotIdempotent);
     }
-    let kept = neighbours(&out, out.find(MARKER).unwrap()) == neighbours(injected, injected.find(MARKER).unwrap());
+    let kept = neighbours(&out, out.find(MARKER).unwrap())
+        == neighbours(injected, injected.find(MARKER).unwrap());
     (!kept).then_some(Outcome::Moved)
 }
 
@@ -186,15 +207,31 @@ fn comments_survive_once_in_place() {
     let runs = par_map(&files, |(p, s)| inject(p, s));
     let tried: usize = runs.iter().map(|r| r.0).sum();
     let all: Vec<Injection> = runs.into_iter().flat_map(|r| r.1).collect();
-    eprintln!("{tried} comment injections in {} files, {} not kept", files.len(), all.len());
+    eprintln!(
+        "{tried} comment injections in {} files, {} not kept",
+        files.len(),
+        all.len()
+    );
     assert!(tried > 1000, "only {tried} comments were injected");
     let unexplained: Vec<String> = all
         .iter()
         .map(|i| {
-            format!("{:?} {} @{} ({}): {}", i.outcome, i.path, i.at, if i.trailing { "end" } else { "start" }, i.context)
+            format!(
+                "{:?} {} @{} ({}): {}",
+                i.outcome,
+                i.path,
+                i.at,
+                if i.trailing { "end" } else { "start" },
+                i.context
+            )
         })
         .collect();
-    assert!(unexplained.is_empty(), "{} comments not kept:\n{}", unexplained.len(), unexplained.join("\n"));
+    assert!(
+        unexplained.is_empty(),
+        "{} comments not kept:\n{}",
+        unexplained.len(),
+        unexplained.join("\n")
+    );
 }
 
 #[test]
@@ -210,5 +247,8 @@ show(Key, Id) ->
     assert_eq!(judge(source, &config), None);
     let formatted = format_source(source, &config).unwrap();
     let prefix = &formatted[..formatted.find(MARKER).unwrap()];
-    assert!(prefix.rsplit('\n').next().unwrap().trim().is_empty(), "{formatted}");
+    assert!(
+        prefix.rsplit('\n').next().unwrap().trim().is_empty(),
+        "{formatted}"
+    );
 }

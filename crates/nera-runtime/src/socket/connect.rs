@@ -113,11 +113,17 @@ pub(crate) fn connect_after_lookup(
 /// Parks a connect still in progress until it connects, fails on every
 /// address, passes its deadline or its process exits. `Err` is the process's
 /// answer when nothing can wait for it.
-pub(crate) fn park(pid: ProcessId, parked: ParkedConnect, deadline: Option<Instant>) -> Result<(), IoResult> {
+pub(crate) fn park(
+    pid: ProcessId,
+    parked: ParkedConnect,
+    deadline: Option<Instant>,
+) -> Result<(), IoResult> {
     #[cfg(mio_supported)]
     {
         let Some(reactor) = crate::reactor::global_reactor() else {
-            return Err(IoResult::Err(io::Error::other("the socket reactor is not running")));
+            return Err(IoResult::Err(io::Error::other(
+                "the socket reactor is not running",
+            )));
         };
         reactor.park_connect(pid, parked, deadline);
         Ok(())
@@ -195,7 +201,9 @@ impl ParkedConnect {
                     self.stream = Some(Arc::new(stream));
                     return None;
                 }
-                Ok((stream, true)) => return Some(self.open(super::register(Socket::Stream(Arc::new(stream))))),
+                Ok((stream, true)) => {
+                    return Some(self.open(super::register(Socket::Stream(Arc::new(stream)))))
+                }
                 Err(error) => self.last = error,
             }
         }
@@ -225,7 +233,11 @@ impl ParkedConnect {
 /// connected already.
 fn start_connect(target: SocketAddr, tos: Option<i64>) -> io::Result<(TcpStream, bool)> {
     use socket2::{Domain, Protocol, Type};
-    let socket = socket2::Socket::new(Domain::for_address(target), Type::STREAM, Some(Protocol::TCP))?;
+    let socket = socket2::Socket::new(
+        Domain::for_address(target),
+        Type::STREAM,
+        Some(Protocol::TCP),
+    )?;
     if let Some(tos) = tos {
         super::apply_option(&socket, KernelOption::Tos, tos)?;
     }
@@ -283,16 +295,27 @@ fn connected(stream: &TcpStream) -> Option<io::Result<()>> {
 #[cfg(windows)]
 fn connected(stream: &TcpStream) -> Option<io::Result<()>> {
     use std::os::windows::io::AsRawSocket;
-    use windows_sys::Win32::Networking::WinSock::{select, WSAGetLastError, FD_SET, SOCKET_ERROR, TIMEVAL};
+    use windows_sys::Win32::Networking::WinSock::{
+        select, WSAGetLastError, FD_SET, SOCKET_ERROR, TIMEVAL,
+    };
     let one = || {
-        let mut set = FD_SET { fd_count: 1, fd_array: [0; 64] };
+        let mut set = FD_SET {
+            fd_count: 1,
+            fd_array: [0; 64],
+        };
         set.fd_array[0] = stream.as_raw_socket() as usize;
         set
     };
     let (mut writable, mut failed) = (one(), one());
-    let now = TIMEVAL { tv_sec: 0, tv_usec: 0 };
-    if unsafe { select(0, std::ptr::null_mut(), &mut writable, &mut failed, &now) } == SOCKET_ERROR {
-        return Some(Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() })));
+    let now = TIMEVAL {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
+    if unsafe { select(0, std::ptr::null_mut(), &mut writable, &mut failed, &now) } == SOCKET_ERROR
+    {
+        return Some(Err(io::Error::from_raw_os_error(unsafe {
+            WSAGetLastError()
+        })));
     }
     if failed.fd_count > 0 {
         return Some(Err(match stream.take_error() {
@@ -312,7 +335,10 @@ pub(crate) mod tests {
 
     /// A loopback address nothing listens on.
     fn closed_port() -> SocketAddr {
-        TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap()
+        TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
     }
 
     /// An address where a connect stays in progress for well over a second,
@@ -330,12 +356,18 @@ pub(crate) mod tests {
     /// assigned by default.
     pub(crate) fn stalled() -> Stalled {
         #[cfg(windows)]
-        let stalled = Stalled { addr: closed_port(), _held: Vec::new() };
+        let stalled = Stalled {
+            addr: closed_port(),
+            _held: Vec::new(),
+        };
         #[cfg(target_os = "linux")]
         let stalled = {
             use socket2::{Domain, Protocol, Type};
-            let listener = socket2::Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
-            listener.bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into()).unwrap();
+            let listener =
+                socket2::Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
+            listener
+                .bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into())
+                .unwrap();
             listener.listen(0).unwrap();
             let addr = listener.local_addr().unwrap().as_socket().unwrap();
             let mut held: Vec<Box<dyn std::any::Any>> = vec![Box::new(listener)];
@@ -348,7 +380,10 @@ pub(crate) mod tests {
             Stalled { addr, _held: held }
         };
         #[cfg(all(unix, not(target_os = "linux")))]
-        let stalled = Stalled { addr: SocketAddr::from(([127, 0, 0, 2], 9)), _held: Vec::new() };
+        let stalled = Stalled {
+            addr: SocketAddr::from(([127, 0, 0, 2], 9)),
+            _held: Vec::new(),
+        };
         let probe = std::net::TcpStream::connect_timeout(&stalled.addr, Duration::from_millis(100));
         assert!(
             matches!(&probe, Err(error) if error.kind() == io::ErrorKind::TimedOut),
@@ -380,7 +415,11 @@ pub(crate) mod tests {
         (opened, rx)
     }
 
-    fn parked(pid: ProcessId, targets: Vec<SocketAddr>, deadline: Option<Instant>) -> Receiver<io::Result<SocketHandle>> {
+    fn parked(
+        pid: ProcessId,
+        targets: Vec<SocketAddr>,
+        deadline: Option<Instant>,
+    ) -> Receiver<io::Result<SocketHandle>> {
         let (opened, made) = reported();
         match connect(pid, targets, deadline, opened) {
             Connecting::Pending(parked) => park(pid, parked, deadline).unwrap(),
@@ -404,15 +443,27 @@ pub(crate) mod tests {
         start_waiting();
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let refused = parked(ProcessId::new(69_986), vec![closed_port()], None);
-        let opened = parked(ProcessId::new(69_987), vec![closed_port(), listener.local_addr().unwrap()], None);
+        let opened = parked(
+            ProcessId::new(69_987),
+            vec![closed_port(), listener.local_addr().unwrap()],
+            None,
+        );
         let wait = Duration::from_secs(10);
-        let refused = refused.recv_timeout(wait).expect("the refused connect's answer");
-        let handle = opened.recv_timeout(wait).expect("the second connect's answer").expect("the second address connected");
+        let refused = refused
+            .recv_timeout(wait)
+            .expect("the refused connect's answer");
+        let handle = opened
+            .recv_timeout(wait)
+            .expect("the second connect's answer")
+            .expect("the second address connected");
         let peer = super::super::peer_addr(handle);
         assert!(super::super::remove(handle));
 
         assert_eq!(peer.unwrap(), listener.local_addr().unwrap());
-        assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::ConnectionRefused);
+        assert_eq!(
+            refused.unwrap_err().kind(),
+            io::ErrorKind::ConnectionRefused
+        );
     }
 
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
@@ -452,7 +503,8 @@ pub(crate) mod tests {
     #[cfg(target_vendor = "apple")]
     #[test]
     fn a_connect_reset_as_it_finishes_answers_the_reset() {
-        const TEST: &str = "socket::connect::tests::a_connect_reset_as_it_finishes_answers_the_reset";
+        const TEST: &str =
+            "socket::connect::tests::a_connect_reset_as_it_finishes_answers_the_reset";
         if super::super::isolate_socket_test(TEST) {
             return;
         }
@@ -465,12 +517,17 @@ pub(crate) mod tests {
         // drops it, but it never fails with another error.
         start_waiting();
         use socket2::{Domain, Protocol, Type};
-        let listener = socket2::Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
-        listener.bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into()).unwrap();
+        let listener =
+            socket2::Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
+        listener
+            .bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into())
+            .unwrap();
         listener.listen(0).unwrap();
         let addr = listener.local_addr().unwrap().as_socket().unwrap();
         let mut queued = Vec::new();
-        while let Ok(stream) = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)) {
+        while let Ok(stream) =
+            std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300))
+        {
             queued.push(stream);
             assert!(queued.len() < 1000, "the listener's queue never filled");
         }
@@ -482,13 +539,18 @@ pub(crate) mod tests {
             if let Connecting::Pending(parked) = connect(pid, vec![addr], Some(deadline), opened) {
                 park(pid, parked, Some(deadline)).unwrap();
             }
-            let answer = match made.recv_timeout(Duration::from_secs(10)).expect("the connect's answer") {
+            let answer = match made
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the connect's answer")
+            {
                 Ok(handle) => {
                     assert!(super::super::remove(handle));
                     "connected".to_owned()
                 }
                 Err(error) if error.kind() == io::ErrorKind::ConnectionReset => "reset".to_owned(),
-                Err(error) if (error.kind(), error.raw_os_error()) == (io::ErrorKind::TimedOut, None) => {
+                Err(error)
+                    if (error.kind(), error.raw_os_error()) == (io::ErrorKind::TimedOut, None) =>
+                {
                     "deadline".to_owned()
                 }
                 Err(error) => format!("{error:?}"),
@@ -497,7 +559,10 @@ pub(crate) mod tests {
         }
 
         answers.retain(|answer, _| !["connected", "reset", "deadline"].contains(&answer.as_str()));
-        assert!(answers.is_empty(), "connects past the full queue failed otherwise: {answers:?}");
+        assert!(
+            answers.is_empty(),
+            "connects past the full queue failed otherwise: {answers:?}"
+        );
     }
 
     #[cfg(target_vendor = "apple")]
@@ -563,7 +628,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_parked_connect_answers_timeout_at_its_deadline() {
-        const TEST: &str = "socket::connect::tests::a_parked_connect_answers_timeout_at_its_deadline";
+        const TEST: &str =
+            "socket::connect::tests::a_parked_connect_answers_timeout_at_its_deadline";
         if super::super::isolate_socket_test(TEST) {
             return;
         }
@@ -573,10 +639,20 @@ pub(crate) mod tests {
         let stalled = stalled();
         let deadline = Instant::now() + Duration::from_millis(200);
         let made = parked(ProcessId::new(69_988), vec![stalled.addr], Some(deadline));
-        let error = made.recv_timeout(Duration::from_secs(10)).expect("the connect's answer").unwrap_err();
+        let error = made
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the connect's answer")
+            .unwrap_err();
         let answered_at = Instant::now();
 
-        assert_eq!((error.kind(), error.raw_os_error()), (io::ErrorKind::TimedOut, None), "{error}");
-        assert!(answered_at >= deadline, "the connect timed out before its deadline");
+        assert_eq!(
+            (error.kind(), error.raw_os_error()),
+            (io::ErrorKind::TimedOut, None),
+            "{error}"
+        );
+        assert!(
+            answered_at >= deadline,
+            "the connect timed out before its deadline"
+        );
     }
 }

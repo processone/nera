@@ -51,7 +51,11 @@ impl Server {
                 return;
             }
         });
-        let mut server = Self { child, stdin, messages };
+        let mut server = Self {
+            child,
+            stdin,
+            messages,
+        };
         server.send(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {"processId": null, "rootUri": null, "capabilities": {}}}));
         while server.next_message()["id"] != 1 {}
@@ -66,7 +70,9 @@ impl Server {
     }
 
     fn next_message(&self) -> Value {
-        self.messages.recv_timeout(Duration::from_secs(60)).expect("the server stopped answering")
+        self.messages
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the server stopped answering")
     }
 
     /// The next non-empty diagnostics published for `uri`, as one-based line
@@ -74,17 +80,30 @@ impl Server {
     fn next_diagnostics(&self, uri: &Url) -> Vec<(u64, String)> {
         loop {
             let message = self.next_message();
-            if message["method"] != "textDocument/publishDiagnostics" || message["params"]["uri"] != uri.as_str() {
+            if message["method"] != "textDocument/publishDiagnostics"
+                || message["params"]["uri"] != uri.as_str()
+            {
                 continue;
             }
             let diagnostics = message["params"]["diagnostics"].as_array().unwrap();
             if diagnostics.is_empty() {
                 continue;
             }
-            return diagnostics.iter().map(|diagnostic| (
-                diagnostic["range"]["start"]["line"].as_u64().unwrap() + 1,
-                diagnostic["message"].as_str().unwrap().lines().next().unwrap().to_string(),
-            )).collect();
+            return diagnostics
+                .iter()
+                .map(|diagnostic| {
+                    (
+                        diagnostic["range"]["start"]["line"].as_u64().unwrap() + 1,
+                        diagnostic["message"]
+                            .as_str()
+                            .unwrap()
+                            .lines()
+                            .next()
+                            .unwrap()
+                            .to_string(),
+                    )
+                })
+                .collect();
         }
     }
 }
@@ -112,15 +131,25 @@ fn standalone_module_uses_the_selected_otp_release() {
     let uri = Url::from_file_path(&module).unwrap();
 
     let mut server = Server::start(folder.path(), otp.path());
-    server.send(json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
-        "textDocument": {"uri": uri, "languageId": "erlang", "version": 1, "text": source}}}));
-    assert_eq!(server.next_diagnostics(&uri), [(4, "variable 'Unused' is unused".to_string())]);
-
-    let edited = format!("{source}broken() -> end.\n");
-    server.send(json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
-        "textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": edited}]}}));
+    server.send(
+        json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+        "textDocument": {"uri": uri, "languageId": "erlang", "version": 1, "text": source}}}),
+    );
     assert_eq!(
         server.next_diagnostics(&uri),
-        [(8, "unexpected token: expected expression, found 'end'".to_string())],
+        [(4, "variable 'Unused' is unused".to_string())]
+    );
+
+    let edited = format!("{source}broken() -> end.\n");
+    server.send(
+        json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+        "textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": edited}]}}),
+    );
+    assert_eq!(
+        server.next_diagnostics(&uri),
+        [(
+            8,
+            "unexpected token: expected expression, found 'end'".to_string()
+        )],
     );
 }
