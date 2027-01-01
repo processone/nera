@@ -10,6 +10,11 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
 
 ### Changes since `v0.1.2-experimental`
 
+- `erlang:apply/3`, external funs and `erlang:function_exported/3` now reach
+  `gen_tcp:listen/2`, `connect/3`, `accept/1`, `send/2`, `recv/2`, `unrecv/2`,
+  `shutdown/2`, `close/1` and `inet:port/1`. Code such as
+  `lists:foreach(fun gen_tcp:close/1, Sockets)` now closes the sockets instead
+  of raising `undef`.
 - On the Unix socket reactor, a `gen_tcp:send/2` started while an earlier send
   on the same socket is still waiting for its peer to read now waits behind it,
   so the peer gets each send whole and in the order they were called, as on

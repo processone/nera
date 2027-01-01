@@ -94,6 +94,7 @@ pub(crate) use gen_tcp::nera_rt_gen_tcp_recv_3;
 mod file_io;
 mod file_ops;
 mod inet_ops;
+mod socket_exports;
 mod udp_ops;
 mod misc;
 mod core_bifs;
