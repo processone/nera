@@ -380,14 +380,10 @@ impl Fxml<'_> {
     }
 
     fn number(&mut self, literal: &Expr, kind: &str, folded: Expr) -> Expr {
-        let span = literal.span();
-        let Some((signs, unsigned, at)) = self.written_signs(literal) else {
-            return self.primitive(kind, folded, span);
-        };
-        let value = self.primitive(kind, unsigned, at);
-        signs.into_iter().rev().fold(value, |value, (op, anchor)| {
-            self.prefix(op, value, span, anchor)
-        })
+        match self.signed_number(literal, kind) {
+            Some(quoted) => quoted,
+            None => self.primitive(kind, folded, literal.span()),
+        }
     }
 
     // erl_parse keeps each sign written before a number as a prefix operator
@@ -396,7 +392,7 @@ impl Fxml<'_> {
     // span. A span that holds anything else, as when a written sign and a
     // macro's number sit apart in the preprocessed source, gives None and the
     // folded leaf.
-    fn written_signs(&self, literal: &Expr) -> Option<(Vec<(UnaryOp, Span)>, Expr, Span)> {
+    fn signed_number(&mut self, literal: &Expr, kind: &str) -> Option<Expr> {
         let span = literal.span();
         let absolute = |at: Span| Span::new(span.start + at.start, span.start + at.end);
         let tokens = Lexer::new(self.source.get(span.start..span.end)?)
@@ -451,7 +447,10 @@ impl Fxml<'_> {
             }
             _ => return None,
         };
-        Some((signs, unsigned, at))
+        let value = self.primitive(kind, unsigned, at);
+        Some(signs.into_iter().rev().fold(value, |value, (op, anchor)| {
+            self.prefix(op, value, span, anchor)
+        }))
     }
 
     fn pattern(&mut self, pattern: &Pattern) -> Option<Expr> {
