@@ -92,6 +92,8 @@ mod scan;
 pub(crate) use gen_tcp::deliver_fragment_for;
 #[cfg(all(test, mio_supported))]
 pub(crate) use gen_tcp::nera_rt_gen_tcp_recv_3;
+#[cfg(all(test, mio_supported))]
+pub(crate) use receive::nera_rt_set_resume;
 mod core_bifs;
 mod file_io;
 mod file_ops;

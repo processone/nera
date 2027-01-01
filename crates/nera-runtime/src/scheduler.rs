@@ -5560,46 +5560,51 @@ mod tests {
         );
     }
 
-    // The socket the competing receives below use, the processes that have
-    // made their call, and each one's answer.
+    // The socket the competing receives below use, the processes whose call
+    // suspended, and each one's answer.
     #[cfg(mio_supported)]
     static CONTENDED_SOCKET: AtomicU64 = AtomicU64::new(0);
     #[cfg(mio_supported)]
-    static CONTENDED_CALLED: std::sync::Mutex<Vec<ProcessId>> = std::sync::Mutex::new(Vec::new());
+    static CONTENDED_SUSPENDED: std::sync::Mutex<Vec<ProcessId>> =
+        std::sync::Mutex::new(Vec::new());
     #[cfg(mio_supported)]
     static CONTENDED_ANSWERS: std::sync::Mutex<Vec<(ProcessId, String)>> =
         std::sync::Mutex::new(Vec::new());
 
-    /// `gen_tcp:recv(Socket, 0, Timeout)`, `Timeout` its one argument. A
-    /// process suspended by its call runs this again when it is answered, as
-    /// an entry with no continuation does, and finds its answer in the result.
+    /// `gen_tcp:recv(Socket, 0, Timeout)`, `Timeout` its one argument. A call
+    /// that suspends pushes a continuation, as a compiled call site does, and
+    /// records its answer when it is woken.
     #[cfg(mio_supported)]
     unsafe extern "C" fn contended_receive(
         ctx: *mut crate::process::ProcessContext,
         args: *const u64,
         _: u32,
     ) {
-        let pid = (*ctx).pid;
-        let called = {
-            let mut called = CONTENDED_CALLED.lock().unwrap();
-            let before = called.contains(&pid);
-            called.push(pid);
-            before
-        };
-        let result = if called {
-            ErlTerm((*ctx).result)
-        } else {
-            let result = ErlTerm(crate::ffi::nera_rt_gen_tcp_recv_3(
-                ctx,
-                CONTENDED_SOCKET.load(Ordering::SeqCst),
-                ErlTerm::small_int(0).0,
-                *args,
-            ));
-            if (*ctx).status == STATUS_IO_WAIT {
-                return;
-            }
-            result
-        };
+        let result = ErlTerm(crate::ffi::nera_rt_gen_tcp_recv_3(
+            ctx,
+            CONTENDED_SOCKET.load(Ordering::SeqCst),
+            ErlTerm::small_int(0).0,
+            *args,
+        ));
+        if (*ctx).status == STATUS_IO_WAIT {
+            CONTENDED_SUSPENDED.lock().unwrap().push((*ctx).pid);
+            crate::ffi::nera_rt_set_resume(ctx, contended_receive_woken, std::ptr::null(), 0, 0);
+            return;
+        }
+        record_contended_answer(ctx, result);
+    }
+
+    #[cfg(mio_supported)]
+    unsafe extern "C" fn contended_receive_woken(
+        ctx: *mut crate::process::ProcessContext,
+        _: *const u64,
+        _: u32,
+    ) {
+        record_contended_answer(ctx, ErlTerm((*ctx).result));
+    }
+
+    #[cfg(mio_supported)]
+    unsafe fn record_contended_answer(ctx: *mut crate::process::ProcessContext, result: ErlTerm) {
         let heap = &*(*ctx).heap_ptr;
         let ptr = result.as_boxed_ptr().expect("a tuple answer");
         let (tag, value) = (ErlTerm(*ptr.add(1)), ErlTerm(*ptr.add(2)));
@@ -5611,7 +5616,7 @@ mod tests {
                 .resolve(value.as_atom_id().expect("a reason"))
                 .unwrap()
         };
-        CONTENDED_ANSWERS.lock().unwrap().push((pid, answer));
+        CONTENDED_ANSWERS.lock().unwrap().push(((*ctx).pid, answer));
     }
 
     #[cfg(mio_supported)]
@@ -5728,14 +5733,8 @@ mod tests {
             contended_answer(late).is_some()
         });
         assert_eq!(contended_answer(late).as_deref(), Some("timeout"));
-        assert_eq!(
-            CONTENDED_CALLED
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|&&pid| pid == late)
-                .count(),
-            1,
+        assert!(
+            !CONTENDED_SUSPENDED.lock().unwrap().contains(&late),
             "answered at its call, without suspending"
         );
         let socket_entry = crate::socket::get_entry(socket).unwrap();
