@@ -5,6 +5,10 @@ pub mod format;
 pub(crate) mod spec_format;
 mod syntax;
 
+#[cfg(all(test, target_env = "msvc"))]
+#[path = "../../nera-runtime/tests/support/msvc_metadata.rs"]
+mod msvc_test_metadata;
+
 use config::FormatConfig;
 use nera_syntax::error::ParseError;
 

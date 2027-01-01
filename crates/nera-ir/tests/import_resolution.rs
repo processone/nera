@@ -1,5 +1,9 @@
 //! NERA-92 accepted OTP resolver contract: declarations, suppression, guards,
 //! funs and optimized paths must all select the same language target.
+#[cfg(target_env = "msvc")]
+#[path = "../../nera-runtime/tests/support/msvc_metadata.rs"]
+mod msvc_test_metadata;
+
 use nera_ir::{
     bif_table,
     ir::{CallTarget, Instruction, Terminator},

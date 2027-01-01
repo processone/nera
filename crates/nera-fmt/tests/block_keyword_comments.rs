@@ -1,5 +1,9 @@
 //! Regression for NERA-408: standalone comments must not cross block keywords.
 
+#[cfg(target_env = "msvc")]
+#[path = "../../nera-runtime/tests/support/msvc_metadata.rs"]
+mod msvc_test_metadata;
+
 use nera_fmt::{config::FormatConfig, format_source, syntax_errors};
 
 #[test]

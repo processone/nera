@@ -2,6 +2,10 @@
 //! parenthesis the formatter drops from a `-define` can change the value the
 //! macro gives. These defines must come out of the formatter as written.
 
+#[cfg(target_env = "msvc")]
+#[path = "../../nera-runtime/tests/support/msvc_metadata.rs"]
+mod msvc_test_metadata;
+
 use nera_fmt::{config::FormatConfig, format_source};
 
 fn format(source: &str) -> String {

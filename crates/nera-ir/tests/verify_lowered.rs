@@ -1,6 +1,10 @@
 //! Exercise the public verifier on real source fixtures, including constructs
 //! with shared branch results, loops, multiple binary results and exceptions.
 
+#[cfg(target_env = "msvc")]
+#[path = "../../nera-runtime/tests/support/msvc_metadata.rs"]
+mod msvc_test_metadata;
+
 use std::path::Path;
 
 use nera_ir::ir::*;

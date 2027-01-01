@@ -2,6 +2,10 @@
 //! lowering: record_info/2, is_record/2,3 and EEP 58 map comprehensions.
 //! Each must lower to IR and analyze without the errors the unexpanded forms
 //! raised.
+#[cfg(target_env = "msvc")]
+#[path = "../../nera-runtime/tests/support/msvc_metadata.rs"]
+mod msvc_test_metadata;
+
 use nera_ir::{lower::IrBuilder, warnings};
 use nera_syntax::{ast::AtomId, error::Severity, parser::Parser};
 use std::collections::HashMap;

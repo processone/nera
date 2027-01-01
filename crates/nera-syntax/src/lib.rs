@@ -11,6 +11,10 @@ pub mod span;
 pub mod token;
 mod type_forms;
 
+#[cfg(all(test, target_env = "msvc"))]
+#[path = "../../nera-runtime/tests/support/msvc_metadata.rs"]
+mod msvc_test_metadata;
+
 // Re-export key types for convenience.
 pub use preproc::FileSegment;
 pub use source_map::MultiSourceMap;

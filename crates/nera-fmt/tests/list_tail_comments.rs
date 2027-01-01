@@ -1,5 +1,9 @@
 //! A list expression's `|` owns comments written between it and the tail.
 
+#[cfg(target_env = "msvc")]
+#[path = "../../nera-runtime/tests/support/msvc_metadata.rs"]
+mod msvc_test_metadata;
+
 mod support;
 
 use nera_fmt::{config::FormatConfig, format_source};

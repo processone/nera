@@ -3,6 +3,10 @@
 //! landed and the entry (and its predicate) must be removed, so the property
 //! tests start covering the shape.
 
+#[cfg(target_env = "msvc")]
+#[path = "../../nera-runtime/tests/support/msvc_metadata.rs"]
+mod msvc_test_metadata;
+
 mod support;
 
 use nera_fmt::{config::FormatConfig, format_source};
