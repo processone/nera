@@ -708,7 +708,7 @@ Compiled functions are registered at startup in a global `FunctionTable`:
   Key: (module_atom_id, function_atom_id, arity) → Value: extern "C" fn pointer, exported flag
 ```
 
-The generated `main()` calls `nera_rt_register_functions_batch()` once for
+The generated `main()` calls `nera_rt_register_functions_batch()` once, with
 every compiled definition, private ones included, before starting the
 scheduler. Each entry records whether the module exports the function;
 `-compile(export_all)` counts as exporting it. External calls such as

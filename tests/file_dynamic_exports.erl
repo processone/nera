@@ -2,10 +2,10 @@
 %% EXPECT: file_dynamic_exports_ok
 %% NERA-905: the native file:read_file/1, write_file/2, list_dir/1 and
 %% get_cwd/0 must work through erlang:apply/3 and external funs, and appear
-%% in function_exported/3, as on BEAM. spawn/3, spawn_link/3, spawn_monitor/3
-%% and spawn_opt/4 must start them too, as apply/3 does, and a spawned process
-%% whose last call is one of them must end with it. This module also runs
-%% under erlc and erl.
+%% in function_exported/3, as on BEAM. spawn_link/3, spawn_monitor/3 and
+%% spawn_opt/4 must start them too, as apply/3 does, and spawn/3 must start
+%% write_file/2. A spawned process whose last call is the write must end with
+%% it. This module also runs under erlc and erl.
 -module(file_dynamic_exports).
 -export([test/0, write_last/2]).
 

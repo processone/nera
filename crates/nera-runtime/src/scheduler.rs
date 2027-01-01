@@ -5573,7 +5573,8 @@ mod tests {
 
     /// `gen_tcp:recv(Socket, 0, Timeout)`, `Timeout` its one argument. A call
     /// that suspends pushes a continuation, as a compiled call site does, and
-    /// records its answer when it is woken.
+    /// records its answer when it is woken: the runtime ends a process that
+    /// suspends without one, so the answer would otherwise go unseen.
     #[cfg(mio_supported)]
     unsafe extern "C" fn contended_receive(
         ctx: *mut crate::process::ProcessContext,

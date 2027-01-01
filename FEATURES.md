@@ -199,7 +199,7 @@ Maintainers with OTP 29.0.4 installed can verify the catalogue with
 | tuple_to_list/1     | ✅      |
 | self/0              | ✅      |
 | spawn/1             | ✅      | Closures and external funs; nonzero arity fails with child badarity |
-| spawn/3             | ✅      | Dispatched as `apply/3`: exported functions, BIFs and native calls such as `file:write_file/2`; errors, including `undef` for a private function, occur in the child |
+| spawn/3             | ✅      | Dispatched as `apply/3`: exported functions, BIFs and native calls such as `file:write_file/2`; the call's errors, including `undef` for a private function, occur in the child; an improper argument list raises caller badarg |
 | spawn_link/1        | ✅      | Zero-arity closures and external funs; nonzero arity raises caller badarg |
 | spawn_link/3        | ✅      | Dispatched as `spawn/3`; atomic link |
 | spawn_monitor/1     | ✅      | Zero-arity closures and external funs; nonzero arity raises caller badarg |
