@@ -1,6 +1,7 @@
-use super::{intern, resolve, Rewrite};
+use super::{intern, operator_name, resolve, Rewrite};
 use crate::ast::{
-    AtomId, BinOp, CallTarget, CatchClass, CharLiteral, Expr, FunRefTarget, Guard, Pattern, UnaryOp,
+    AtomId, CallTarget, CatchClass, CharLiteral, Expr, FunRefTarget, Guard, Pattern, TupleStep,
+    UnaryOp,
 };
 use crate::lexer::Lexer;
 use crate::parser::pattern_span;
@@ -49,7 +50,7 @@ impl Fxml<'_> {
 
     fn position(&self, source: Span, output: Span) -> Expr {
         let (line, column) = (self.location)(source);
-        Expr::Tuple(
+        Expr::tuple(
             vec![
                 Expr::Integer(line as i64, output),
                 Expr::Integer(column as i64, output),
@@ -61,7 +62,7 @@ impl Fxml<'_> {
     fn primitive(&mut self, kind: &str, value: Expr, source: Span) -> Expr {
         let tag = self.atom(kind, source);
         let position = self.position(source, source);
-        Expr::Tuple(vec![tag, position, value], source)
+        Expr::tuple(vec![tag, position, value], source)
     }
 
     fn tree_at(&mut self, kind: &str, data: Expr, source: Span, position: Expr) -> Expr {
@@ -69,8 +70,8 @@ impl Fxml<'_> {
         let kind = self.atom(kind, source);
         let attr = self.atom("attr", source);
         let none = self.atom("none", source);
-        let attrs = Expr::Tuple(vec![attr, position, Expr::Nil(source), none], source);
-        Expr::Tuple(vec![tree, kind, attrs, data], source)
+        let attrs = Expr::tuple(vec![attr, position, Expr::Nil(source), none], source);
+        Expr::tuple(vec![tree, kind, attrs, data], source)
     }
 
     fn tree(&mut self, kind: &str, data: Expr, source: Span, anchor: Span) -> Expr {
@@ -82,7 +83,7 @@ impl Fxml<'_> {
         let module = self.expression(module)?;
         let function = self.expression(function)?;
         let tag = self.atom("module_qualifier", span);
-        let data = Expr::Tuple(vec![tag, module, function], span);
+        let data = Expr::tuple(vec![tag, module, function], span);
         Some(self.tree("module_qualifier", data, span, anchor))
     }
 
@@ -129,7 +130,7 @@ impl Fxml<'_> {
                 let key = self.pattern(key)?;
                 let value = self.pattern(value)?;
                 let field_tag = self.atom("map_field_exact", span);
-                let field_data = Expr::Tuple(vec![field_tag, key, value], span);
+                let field_data = Expr::tuple(vec![field_tag, key, value], span);
                 let field = self.tree("map_field_exact", field_data, span, field_anchor);
                 let source = self.expression(source)?;
                 let kind = match generator.mode {
@@ -137,7 +138,7 @@ impl Fxml<'_> {
                     ListGeneratorMode::Strict => "strict_map_generator",
                 };
                 let tag = self.atom(kind, span);
-                let data = Expr::Tuple(vec![tag, field, source], span);
+                let data = Expr::tuple(vec![tag, field, source], span);
                 return Some(self.tree(kind, data, span, anchor));
             }
         };
@@ -156,7 +157,7 @@ impl Fxml<'_> {
         let pattern = self.pattern(pattern)?;
         let source = self.expression(source)?;
         let tag = self.atom(kind, span);
-        let data = Expr::Tuple(vec![tag, pattern, source], span);
+        let data = Expr::tuple(vec![tag, pattern, source], span);
         Some(self.tree(kind, data, span, anchor))
     }
 
@@ -175,7 +176,7 @@ impl Fxml<'_> {
             }
         };
         let tag = self.atom("record_field", span);
-        let data = Expr::Tuple(vec![tag, name, value], span);
+        let data = Expr::tuple(vec![tag, name, value], span);
         self.tree("record_field", data, span, name_span)
     }
 
@@ -191,7 +192,7 @@ impl Fxml<'_> {
         let record = self.tree("atom", Expr::Atom(name, span), span, anchor);
         let fields = self.list(fields, span);
         let tag = self.atom("record_expr", span);
-        let data = Expr::Tuple(vec![tag, base, record, fields], span);
+        let data = Expr::tuple(vec![tag, base, record, fields], span);
         self.tree("record_expr", data, span, anchor)
     }
 
@@ -217,7 +218,7 @@ impl Fxml<'_> {
         if let Some(size) = size {
             let size = self.expression(size)?;
             let tag = self.atom("size_qualifier", span);
-            let data = Expr::Tuple(vec![tag, value, size], span);
+            let data = Expr::tuple(vec![tag, value, size], span);
             value = self.tree_at("size_qualifier", data, span, Expr::Integer(0, span));
         }
         let written = spec
@@ -260,7 +261,7 @@ impl Fxml<'_> {
                         Expr::Integer(0, span),
                     );
                     let tag = self.atom("size_qualifier", span);
-                    let data = Expr::Tuple(vec![tag, unit_atom, unit_value], span);
+                    let data = Expr::tuple(vec![tag, unit_atom, unit_value], span);
                     types.push(self.tree("size_qualifier", data, span, value_span));
                     continue;
                 }
@@ -270,7 +271,7 @@ impl Fxml<'_> {
         }
         let types = self.list(types, span);
         let tag = self.atom("binary_field", span);
-        let data = Expr::Tuple(vec![tag, value, types], span);
+        let data = Expr::tuple(vec![tag, value, types], span);
         Some(self.tree("binary_field", data, span, value_span))
     }
 
@@ -310,7 +311,7 @@ impl Fxml<'_> {
         let base = base.unwrap_or_else(|| self.atom("none", span));
         let fields = self.list(fields, span);
         let tag = self.atom("map_expr", span);
-        let data = Expr::Tuple(vec![tag, base, fields], span);
+        let data = Expr::tuple(vec![tag, base, fields], span);
         self.tree("map_expr", data, span, anchor)
     }
 
@@ -318,13 +319,13 @@ impl Fxml<'_> {
         let operator = self.atom(name, span);
         let operator = self.tree("operator", operator, span, anchor);
         let tag = self.atom("infix_expr", span);
-        let data = Expr::Tuple(vec![tag, operator, left, right], span);
+        let data = Expr::tuple(vec![tag, operator, left, right], span);
         self.tree("infix_expr", data, span, anchor)
     }
 
     fn arity_qualifier(&mut self, name: Expr, arity: Expr, span: Span) -> Expr {
         let tag = self.atom("arity_qualifier", span);
-        let data = Expr::Tuple(vec![tag, name, arity], span);
+        let data = Expr::tuple(vec![tag, name, arity], span);
         self.tree_at("arity_qualifier", data, span, Expr::Integer(0, span))
     }
 
@@ -350,7 +351,7 @@ impl Fxml<'_> {
         anchor: Span,
     ) -> Expr {
         let tag = self.atom(kind, span);
-        let data = Expr::Tuple(vec![tag, key, value], span);
+        let data = Expr::tuple(vec![tag, key, value], span);
         self.tree(kind, data, span, anchor)
     }
 
@@ -375,7 +376,7 @@ impl Fxml<'_> {
         let operator = self.atom(name, span);
         let operator = self.tree("operator", operator, span, anchor);
         let tag = self.atom("prefix_expr", span);
-        let data = Expr::Tuple(vec![tag, operator, value], span);
+        let data = Expr::tuple(vec![tag, operator, value], span);
         self.tree("prefix_expr", data, span, anchor)
     }
 
@@ -491,14 +492,14 @@ impl Fxml<'_> {
                 };
                 let values = self.list(values, span);
                 let tag = self.atom("list", span);
-                let data = Expr::Tuple(vec![tag, values, suffix], span);
+                let data = Expr::tuple(vec![tag, values, suffix], span);
                 Some(self.tree("list", data, span, span))
             }
             Pattern::Match(left, right, _) => {
                 let left = self.pattern(left)?;
                 let right = self.pattern(right)?;
                 let tag = self.atom("match_expr", span);
-                let data = Expr::Tuple(vec![tag, left, right], span);
+                let data = Expr::tuple(vec![tag, left, right], span);
                 Some(self.tree("match_expr", data, span, span))
             }
             Pattern::Map(fields, _) => {
@@ -611,7 +612,7 @@ impl Fxml<'_> {
             .collect::<Option<Vec<_>>>()?;
         let body = self.list(body, span);
         let tag = self.atom("clause", span);
-        let data = Expr::Tuple(vec![tag, patterns, guard, body], span);
+        let data = Expr::tuple(vec![tag, patterns, guard, body], span);
         Some(self.tree("clause", data, span, span))
     }
 
@@ -676,7 +677,7 @@ impl Fxml<'_> {
             None => self.pattern(&Pattern::Wildcard(pattern_span(&clause.pattern)))?,
         };
         let tag = self.atom("class_qualifier", span);
-        let data = Expr::Tuple(vec![tag, class, reason, stack], span);
+        let data = Expr::tuple(vec![tag, class, reason, stack], span);
         let qualifier = self.tree_at("class_qualifier", data, span, Expr::Integer(0, span));
         self.quoted_clause(vec![qualifier], &clause.guard, &clause.body, span)
     }
@@ -711,15 +712,14 @@ impl Fxml<'_> {
             }
             Expr::Nil(_) => {
                 let tag = self.atom("nil", span);
-                Some(Expr::Tuple(vec![tag, self.position(span, span)], span))
+                Some(Expr::tuple(vec![tag, self.position(span, span)], span))
             }
-            Expr::Tuple(items, _) => {
-                let values = items
-                    .iter()
-                    .map(|item| self.expression(item))
-                    .collect::<Option<Vec<_>>>()?;
-                Some(self.tuple(values, span))
-            }
+            Expr::Tuple(items, _) => items
+                .try_fold(span, |step| match step {
+                    TupleStep::Leaf(item) => self.expression(item).ok_or(()),
+                    TupleStep::Build(values, span) => Ok(self.tuple(values, span)),
+                })
+                .ok(),
             Expr::Cons(_, _, _) => {
                 let mut values = Vec::new();
                 let mut tail = expr;
@@ -734,7 +734,7 @@ impl Fxml<'_> {
                 };
                 let values = self.list(values, span);
                 let tag = self.atom("list", span);
-                let data = Expr::Tuple(vec![tag, values, suffix], span);
+                let data = Expr::tuple(vec![tag, values, suffix], span);
                 Some(self.tree("list", data, span, span))
             }
             Expr::MapComp(field, qualifiers, _) => {
@@ -750,7 +750,7 @@ impl Fxml<'_> {
                     .collect::<Option<Vec<_>>>()?;
                 let qualifiers = self.list(qualifiers, span);
                 let tag = self.atom("map_comp", span);
-                let data = Expr::Tuple(vec![tag, body, qualifiers], span);
+                let data = Expr::tuple(vec![tag, body, qualifiers], span);
                 Some(self.tree("map_comp", data, span, span))
             }
             Expr::ListComp(body, qualifiers, _) | Expr::BinComp(body, qualifiers, _) => {
@@ -766,7 +766,7 @@ impl Fxml<'_> {
                     .collect::<Option<Vec<_>>>()?;
                 let qualifiers = self.list(qualifiers, span);
                 let tag = self.atom(kind, span);
-                let data = Expr::Tuple(vec![tag, body, qualifiers], span);
+                let data = Expr::tuple(vec![tag, body, qualifiers], span);
                 Some(self.tree(kind, data, span, span))
             }
             Expr::RecordCreate {
@@ -822,7 +822,7 @@ impl Fxml<'_> {
                     *field_name_span,
                 );
                 let tag = self.atom("record_access", span);
-                let data = Expr::Tuple(vec![tag, base, record, field], span);
+                let data = Expr::tuple(vec![tag, base, record, field], span);
                 Some(self.tree("record_access", data, span, anchor))
             }
             Expr::RecordIndex {
@@ -838,7 +838,7 @@ impl Fxml<'_> {
                     *field_name_span,
                 );
                 let tag = self.atom("record_index_expr", span);
-                let data = Expr::Tuple(vec![tag, record, field], span);
+                let data = Expr::tuple(vec![tag, record, field], span);
                 Some(self.tree("record_index_expr", data, span, span))
             }
             Expr::Map(fields, _) => {
@@ -941,7 +941,7 @@ impl Fxml<'_> {
                     .collect::<Option<Vec<_>>>()?;
                 let after = self.list(after, span);
                 let tag = self.atom("try_expr", span);
-                let data = Expr::Tuple(vec![tag, body, of, catches, after], span);
+                let data = Expr::tuple(vec![tag, body, of, catches, after], span);
                 Some(self.tree("try_expr", data, span, span))
             }
             Expr::Maybe {
@@ -962,7 +962,7 @@ impl Fxml<'_> {
                             let pattern = self.pattern(pattern)?;
                             let value = self.expression(value)?;
                             let tag = self.atom("maybe_match_expr", *item_span);
-                            let data = Expr::Tuple(vec![tag, pattern, value], *item_span);
+                            let data = Expr::tuple(vec![tag, pattern, value], *item_span);
                             self.tree("maybe_match_expr", data, *item_span, anchor)
                         }
                     };
@@ -992,7 +992,7 @@ impl Fxml<'_> {
                     self.atom("none", span)
                 };
                 let tag = self.atom("maybe_expr", span);
-                let data = Expr::Tuple(vec![tag, quoted, otherwise], span);
+                let data = Expr::tuple(vec![tag, quoted, otherwise], span);
                 Some(self.tree("maybe_expr", data, span, span))
             }
             Expr::If(clauses, _) => {
@@ -1035,7 +1035,7 @@ impl Fxml<'_> {
                     (self.atom("none", span), Expr::Nil(span))
                 };
                 let tag = self.atom("receive_expr", span);
-                let data = Expr::Tuple(vec![tag, clauses, timeout, body], span);
+                let data = Expr::tuple(vec![tag, clauses, timeout, body], span);
                 Some(self.tree("receive_expr", data, span, span))
             }
             Expr::Case(value, clauses, _) => {
@@ -1053,7 +1053,7 @@ impl Fxml<'_> {
                     .collect::<Option<Vec<_>>>()?;
                 let clauses = self.list(clauses, span);
                 let tag = self.atom("case_expr", span);
-                let data = Expr::Tuple(vec![tag, value, clauses], span);
+                let data = Expr::tuple(vec![tag, value, clauses], span);
                 Some(self.tree("case_expr", data, span, span))
             }
             Expr::Fun(Some(name), clauses, _) => {
@@ -1076,7 +1076,7 @@ impl Fxml<'_> {
                 let name = self.tree("variable", Expr::Atom(*name, span), span, span);
                 let clauses = self.list(quoted, span);
                 let tag = self.atom("named_fun_expr", span);
-                let data = Expr::Tuple(vec![tag, name, clauses], span);
+                let data = Expr::tuple(vec![tag, name, clauses], span);
                 Some(self.tree("named_fun_expr", data, span, span))
             }
             Expr::Fun(None, clauses, _) => {
@@ -1132,7 +1132,7 @@ impl Fxml<'_> {
                         );
                         let arity = self.arity_qualifier(function, arity, span);
                         let tag = self.atom("module_qualifier", span);
-                        let data = Expr::Tuple(vec![tag, module, arity], span);
+                        let data = Expr::tuple(vec![tag, module, arity], span);
                         self.tree_at("module_qualifier", data, span, Expr::Integer(0, span))
                     }
                     FunRefTarget::DynamicRemote(module, function, arity) => {
@@ -1141,7 +1141,7 @@ impl Fxml<'_> {
                         let arity = self.expression(arity)?;
                         let arity = self.arity_qualifier(function, arity, span);
                         let tag = self.atom("module_qualifier", span);
-                        let data = Expr::Tuple(vec![tag, module, arity], span);
+                        let data = Expr::tuple(vec![tag, module, arity], span);
                         self.tree_at("module_qualifier", data, span, Expr::Integer(0, span))
                     }
                 };
@@ -1177,7 +1177,7 @@ impl Fxml<'_> {
                     .collect::<Option<Vec<_>>>()?;
                 let args = self.list(args, span);
                 let tag = self.atom("application", span);
-                let data = Expr::Tuple(vec![tag, callee, args], span);
+                let data = Expr::tuple(vec![tag, callee, args], span);
                 Some(self.tree("application", data, span, span))
             }
             Expr::BinOp(..) => self.operator_tree(expr),
@@ -1185,7 +1185,7 @@ impl Fxml<'_> {
                 let pattern = self.pattern(pattern)?;
                 let value = self.expression(value)?;
                 let tag = self.atom("match_expr", span);
-                let data = Expr::Tuple(vec![tag, pattern, value], span);
+                let data = Expr::tuple(vec![tag, pattern, value], span);
                 Some(self.tree("match_expr", data, span, span))
             }
             Expr::Binary(segments, _) => {
@@ -1239,36 +1239,5 @@ impl Fxml<'_> {
             }
         }
         quoted.pop()
-    }
-}
-
-fn operator_name(op: BinOp) -> &'static str {
-    match op {
-        BinOp::Add => "+",
-        BinOp::Sub => "-",
-        BinOp::Mul => "*",
-        BinOp::Div => "/",
-        BinOp::IntDiv => "div",
-        BinOp::Rem => "rem",
-        BinOp::Eq => "==",
-        BinOp::ExactEq => "=:=",
-        BinOp::NotEq => "/=",
-        BinOp::ExactNotEq => "=/=",
-        BinOp::Lt => "<",
-        BinOp::Gt => ">",
-        BinOp::LtEq => "=<",
-        BinOp::GtEq => ">=",
-        BinOp::And => "and",
-        BinOp::Or => "or",
-        BinOp::Xor => "xor",
-        BinOp::Andalso => "andalso",
-        BinOp::Orelse => "orelse",
-        BinOp::Band => "band",
-        BinOp::Bor => "bor",
-        BinOp::Bxor => "bxor",
-        BinOp::Bsl => "bsl",
-        BinOp::Bsr => "bsr",
-        BinOp::ListAppend => "++",
-        BinOp::ListSubtract => "--",
     }
 }

@@ -304,14 +304,12 @@ pub(crate) fn find_cursor_in_expr(
         // Container expressions — recurse
         ast::Expr::Match(pat, e, _) => find_cursor_in_pattern(pat, offset, source)
             .or_else(|| find_cursor_in_expr(e, offset, source)),
-        ast::Expr::Tuple(exprs, _) | ast::Expr::Block(exprs, _) => {
-            for e in exprs {
-                if let Some(t) = find_cursor_in_expr(e, offset, source) {
-                    return Some(t);
-                }
-            }
-            None
-        }
+        ast::Expr::Tuple(exprs, _) => exprs
+            .iter()
+            .find_map(|e| find_cursor_in_expr(e, offset, source)),
+        ast::Expr::Block(exprs, _) => exprs
+            .iter()
+            .find_map(|e| find_cursor_in_expr(e, offset, source)),
         ast::Expr::Cons(..) => expr
             .list_parts()
             .find_map(|part| find_cursor_in_expr(part, offset, source)),

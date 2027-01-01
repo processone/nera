@@ -92,7 +92,12 @@ fn collect_calls_in_expr(expr: &ast::Expr, calls: &mut HashSet<(AtomId, u32)>) {
             calls.insert((*name, *arity));
         }
         // Recurse into sub-expressions
-        ast::Expr::Tuple(exprs, _) | ast::Expr::Block(exprs, _) => {
+        ast::Expr::Tuple(exprs, _) => {
+            for e in exprs.leaves() {
+                collect_calls_in_expr(e, calls);
+            }
+        }
+        ast::Expr::Block(exprs, _) => {
             for e in exprs {
                 collect_calls_in_expr(e, calls);
             }

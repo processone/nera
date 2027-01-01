@@ -133,7 +133,7 @@ fn check_expr(expr: &ast::Expr, diagnostics: &mut Vec<Diagnostic>) {
             check_expr(rhs, diagnostics);
         }
         ast::Expr::Tuple(exprs, _) => {
-            for e in exprs {
+            for e in exprs.leaves() {
                 check_expr(e, diagnostics);
             }
         }

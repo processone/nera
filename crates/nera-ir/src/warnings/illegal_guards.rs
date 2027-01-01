@@ -208,7 +208,7 @@ fn check_nested_guards(
             check_nested_guards(rhs, context, diagnostics);
         }
         ast::Expr::Tuple(exprs, _) => {
-            for e in exprs {
+            for e in exprs.leaves() {
                 check_nested_guards(e, context, diagnostics);
             }
         }
@@ -429,7 +429,7 @@ fn validate_guard_expr(
 
         // Tuple, cons, map construction — legal for comparison in guards.
         ast::Expr::Tuple(exprs, _) => {
-            for e in exprs {
+            for e in exprs.leaves() {
                 validate_guard_expr(e, context, diagnostics);
             }
         }

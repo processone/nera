@@ -771,8 +771,8 @@ impl Sql<'_> {
         let any_tag = self.atom("any", span);
         Some(self.list(
             vec![
-                Expr::Tuple(vec![pgsql_tag, pgsql], span),
-                Expr::Tuple(vec![any_tag, any], span),
+                Expr::tuple(vec![pgsql_tag, pgsql], span),
+                Expr::tuple(vec![any_tag, any], span),
             ],
             span,
         ))
@@ -872,7 +872,7 @@ impl Sql<'_> {
             .iter()
             .map(|field| self.result(&field.name, field.kind, span))
             .collect();
-        let result = Expr::Tuple(result_vars, span);
+        let result = Expr::tuple(result_vars, span);
         let result_patterns = query
             .results
             .iter()
@@ -885,7 +885,7 @@ impl Sql<'_> {
         let position = match location {
             Some(location) => {
                 let (line, column) = (self.location)(location);
-                Expr::Tuple(
+                Expr::tuple(
                     vec![
                         Expr::Integer(line as i64, span),
                         Expr::Integer(column as i64, span),
@@ -895,7 +895,7 @@ impl Sql<'_> {
             }
             None => self.atom("undefined", span),
         };
-        let loc = Expr::Tuple(vec![Expr::Atom(self.module, span), position], span);
+        let loc = Expr::tuple(vec![Expr::Atom(self.module, span), position], span);
         let hash = self.binary(&format!("Q{hash}"), span);
         let fields = vec![
             self.field("hash", hash, span),

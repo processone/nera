@@ -206,7 +206,7 @@ fn collect_unsafe_from_expr(
         | ast::Expr::Throw(rhs, _)
         | ast::Expr::RecordAccess { base: rhs, .. } => collect_unsafe_from_expr(rhs, scope),
         ast::Expr::Tuple(exprs, _) => exprs
-            .iter()
+            .leaves()
             .flat_map(|expr| collect_unsafe_from_expr(expr, scope))
             .collect(),
         ast::Expr::Block(exprs, _) => {
@@ -619,7 +619,7 @@ fn check_unsafe_in_subexprs(
             );
         }
         ast::Expr::Tuple(exprs, _) => {
-            for e in exprs {
+            for e in exprs.leaves() {
                 check_unsafe_in_subexprs(e, scope, atom_names, diagnostics);
             }
         }

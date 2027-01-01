@@ -332,7 +332,7 @@ fn check_unused_in_expr(
             );
         }
         ast::Expr::Tuple(exprs, _) => {
-            for e in exprs {
+            for e in exprs.leaves() {
                 check_unused_in_expr(e, atom_names, warnings, outer_scope, used_after);
             }
         }

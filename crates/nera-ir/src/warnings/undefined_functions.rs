@@ -263,7 +263,20 @@ fn check_expr(
             );
         }
         // Recurse into sub-expressions.
-        ast::Expr::Tuple(exprs, _) | ast::Expr::Block(exprs, _) => {
+        ast::Expr::Tuple(exprs, _) => {
+            for e in exprs.leaves() {
+                check_expr(
+                    e,
+                    defined,
+                    defined_arities,
+                    atom_names,
+                    reported,
+                    warn_clash,
+                    warnings,
+                );
+            }
+        }
+        ast::Expr::Block(exprs, _) => {
             for e in exprs {
                 check_expr(
                     e,

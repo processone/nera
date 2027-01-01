@@ -110,7 +110,12 @@ fn collect_record_refs_in_expr(expr: &ast::Expr, used: &mut HashSet<AtomId>) {
                 collect_record_refs_in_expr(arg, used);
             }
         }
-        ast::Expr::Tuple(exprs, _) | ast::Expr::Block(exprs, _) => {
+        ast::Expr::Tuple(exprs, _) => {
+            for e in exprs.leaves() {
+                collect_record_refs_in_expr(e, used);
+            }
+        }
+        ast::Expr::Block(exprs, _) => {
             for e in exprs {
                 collect_record_refs_in_expr(e, used);
             }

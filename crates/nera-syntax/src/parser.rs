@@ -510,7 +510,7 @@ impl<'src> Parser<'src> {
                     .type_exports
                     .iter()
                     .map(|export| {
-                        Expr::Tuple(
+                        Expr::tuple(
                             vec![
                                 Expr::Atom(export.name, span),
                                 Expr::Integer(i64::from(export.arity), span),
@@ -1996,7 +1996,7 @@ impl<'src> Parser<'src> {
                 let elems = self.parse_expr_list()?;
                 self.expect(&Token::RBrace)?;
                 let end = self.prev_span();
-                Ok(Expr::Tuple(elems, span.merge(end)))
+                Ok(Expr::tuple(elems, span.merge(end)))
             }
 
             // ── List or List Comprehension ──

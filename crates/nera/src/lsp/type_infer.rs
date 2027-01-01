@@ -543,6 +543,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn infer_concat_pattern_skips_empty_prefixes() {
+        let empty_prefixes = r#"[] ++ "" ++ "#.repeat(2048);
+        let source = format!(
+            "-module(routes). route({empty_prefixes}\"/\" ++ Rest, {empty_prefixes}Tail) -> {{Rest, Tail}}."
+        );
+        let parsed = nera_syntax::parser::Parser::new(&source).parse_module();
+        assert!(!parsed.has_errors(), "{:?}", parsed.errors);
+        let patterns = &parsed.module.functions[0].clauses[0].patterns;
+        assert_eq!(
+            infer_type_from_pattern(&patterns[0], &source),
+            HeuristicType::StringType
+        );
+        assert_eq!(
+            infer_type_from_pattern(&patterns[1], &source),
+            HeuristicType::Term
+        );
+    }
+
+    #[test]
     fn format_type_atoms() {
         assert_eq!(format_type(&HeuristicType::Atom("ok".into())), "ok");
         assert_eq!(format_type(&HeuristicType::Integer), "integer()");

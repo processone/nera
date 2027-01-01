@@ -60,7 +60,7 @@ impl<'a, 'tokens, 'source> Forms<'a, 'tokens, 'source> {
         }
         .unwrap_or_else(|| self.form("nera_unsupported_type", vec![name.clone()]));
         let kind = self.atom(if opaque { "opaque" } else { "type" });
-        let decl = Expr::Tuple(vec![name, body, self.list(vars)], self.span);
+        let decl = Expr::tuple(vec![name, body, self.list(vars)], self.span);
         Some(self.form("attribute", vec![kind, decl]))
     }
 
@@ -100,7 +100,7 @@ impl<'a, 'tokens, 'source> Forms<'a, 'tokens, 'source> {
                         result
                     },
                 );
-                let range = Expr::Tuple(
+                let range = Expr::tuple(
                     vec![
                         self.atom("$nera_unparsed_constructor"),
                         self.list(candidates),
@@ -111,14 +111,14 @@ impl<'a, 'tokens, 'source> Forms<'a, 'tokens, 'source> {
                 self.named("fun", vec![domain, range])
             })
         });
-        let mfa = Expr::Tuple(
+        let mfa = Expr::tuple(
             vec![
                 Expr::Atom(name, self.span),
                 Expr::Integer(i64::from(arity), self.span),
             ],
             self.span,
         );
-        let spec = Expr::Tuple(vec![mfa, self.list(vec![fun])], self.span);
+        let spec = Expr::tuple(vec![mfa, self.list(vec![fun])], self.span);
         let kind = self.atom("spec");
         self.form("attribute", vec![kind, spec])
     }
@@ -192,7 +192,7 @@ impl<'a, 'tokens, 'source> Forms<'a, 'tokens, 'source> {
                 Token::RParen | Token::RBrace | Token::RBracket | Token::BinClose => {
                     match groups.pop() {
                         Some((Some(name), arity)) if seen.insert((name, arity)) => {
-                            candidates.push(Expr::Tuple(
+                            candidates.push(Expr::tuple(
                                 vec![Expr::Atom(name, self.span), Expr::Integer(arity, self.span)],
                                 self.span,
                             ));
@@ -244,7 +244,7 @@ impl<'a, 'tokens, 'source> Forms<'a, 'tokens, 'source> {
     pub(crate) fn form(&mut self, tag: &str, fields: Vec<Expr>) -> Expr {
         let mut tuple = vec![self.atom(tag), Expr::Integer(0, self.span)];
         tuple.extend(fields);
-        Expr::Tuple(tuple, self.span)
+        Expr::tuple(tuple, self.span)
     }
 
     pub(crate) fn expression(&mut self, expr: &Expr) -> Option<Expr> {

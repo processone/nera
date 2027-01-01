@@ -171,7 +171,7 @@ fn check_expr(
             check_body(exprs, &mut scope.clone(), atom_names, warnings);
         }
         ast::Expr::Tuple(exprs, _) => {
-            for e in exprs {
+            for e in exprs.leaves() {
                 check_expr(e, scope, atom_names, warnings);
             }
         }

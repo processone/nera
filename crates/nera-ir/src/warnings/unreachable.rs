@@ -246,7 +246,7 @@ fn check_unreachable_in_expr(
             check_unreachable_in_body(exprs, &mut scope.clone(), atom_names, warnings);
         }
         ast::Expr::Tuple(exprs, _) => {
-            for e in exprs {
+            for e in exprs.leaves() {
                 check_unreachable_in_expr(e, scope, atom_names, warnings);
             }
         }

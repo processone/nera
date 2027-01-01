@@ -640,7 +640,7 @@ fn collect_expr(
         }
 
         ast::Expr::Tuple(exprs, _) => {
-            for e in exprs {
+            for e in exprs.leaves() {
                 collect_expr(e, tokens, source, scope, deprecated, is_bif);
             }
         }

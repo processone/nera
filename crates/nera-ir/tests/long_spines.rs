@@ -209,11 +209,9 @@ fn lower_long_string_prefix_patterns_on_two_mib_stack() {
 
 // fast_xml's generators quote code as syntax trees: every operator of a
 // chain, and every `++` of a string-prefix pattern, becomes one infix tree.
-// Lowering the quoted trees still recurses once per nested tuple, about 75
-// operators deep in a debug build; quoting itself overflowed at 40.
 #[test]
 fn lower_long_quoted_operator_chains_on_two_mib_stack() {
-    let ops = 48;
+    let ops = 2048;
     let source = format!(
         "-module(codec_gen). -compile({{parse_transform, fxml_gen_pt}}).
          -export([total/0, route/0]).
@@ -263,6 +261,33 @@ fn lower_long_match_spec_lists_on_two_mib_stack() {
                 .filter(|inst| matches!(inst, Instruction::Const(_, Literal::Integer(0))))
                 .count();
             assert_eq!(zeros, 4 * width);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn lower_long_match_spec_operators_on_two_mib_stack() {
+    let ops = 2048;
+    let source = format!(
+        "-module(session_filter). -compile({{parse_transform, ms_transform}}).
+         -export([spec/0]).
+         spec() -> ets:fun2ms(fun({{X, Y}}) when X{} > Y -> X - (Y{}) end).",
+        " + Y".repeat(ops),
+        " + X".repeat(ops),
+    );
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let (ir, names) = lower_checked(&source, "spec()");
+            let add = atom(&names, "+");
+            let additions = instructions(&ir.functions[0])
+                .filter(
+                    |inst| matches!(inst, Instruction::Const(_, Literal::Atom(id)) if *id == add),
+                )
+                .count();
+            assert_eq!(additions, 2 * ops);
         })
         .unwrap()
         .join()

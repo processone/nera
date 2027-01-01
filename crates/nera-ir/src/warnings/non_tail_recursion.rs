@@ -245,7 +245,7 @@ fn walk(expr: &ast::Expr, is_tail: bool, ctx: &Ctx, w: &mut Vec<Diagnostic>) {
         }
 
         ast::Expr::Tuple(exprs, _) => {
-            for e in exprs {
+            for e in exprs.leaves() {
                 walk(e, false, ctx, w);
             }
         }
@@ -387,7 +387,10 @@ fn expr_has_self_call(expr: &ast::Expr, self_name: AtomId, self_arity: u32) -> b
         | ast::Expr::Throw(e, _)
         | ast::Expr::Catch(e, _) => expr_has_self_call(e, self_name, self_arity),
 
-        ast::Expr::Tuple(exprs, _) | ast::Expr::Block(exprs, _) => exprs
+        ast::Expr::Tuple(exprs, _) => exprs
+            .leaves()
+            .any(|e| expr_has_self_call(e, self_name, self_arity)),
+        ast::Expr::Block(exprs, _) => exprs
             .iter()
             .any(|e| expr_has_self_call(e, self_name, self_arity)),
 

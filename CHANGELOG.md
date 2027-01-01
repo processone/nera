@@ -123,10 +123,10 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   followed them one element deeper at a time; they now loop over the
   elements. Inside the `?AST` markers of fast_xml's `fxml_gen_pt`, quoting
   an operator chain or a string-prefix pattern no longer recurses once per
-  operator either. The quoted syntax tree still nests one level per
-  operator and compiling it follows that nesting, so on a 2 MiB thread a
-  release build now compiles a quoted chain of about 640 operators, up from
-  about 320.
+  operator either. The transform walker, checks and lowering now walk the
+  nested tuples without recursing, and `ms_transform` quotes operator chains
+  the same way. Regression tests check and lower 2,048-operator chains and
+  quoted string-prefix patterns on 2 MiB debug threads.
 - On the Unix socket reactor, a `gen_tcp:send/2` started while an earlier send
   on the same socket is still waiting for its peer to read now waits behind it,
   so the peer gets each send whole and in the order they were called, as on

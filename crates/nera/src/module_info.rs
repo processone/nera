@@ -44,7 +44,7 @@ pub(crate) fn add_module_info(
         .chain(defined)
         .filter(|&key| seen.insert(key))
         .map(|(name, arity)| {
-            Expr::Tuple(
+            Expr::tuple(
                 vec![Expr::Atom(name, span), Expr::Integer(arity as i64, span)],
                 span,
             )

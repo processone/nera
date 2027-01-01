@@ -92,15 +92,14 @@ impl IrBuilder {
                 Ok(self.materialize_bound_variable(*name, var_id))
             }
 
-            ast::Expr::Tuple(elems, _) => {
-                let mut elem_vars = Vec::with_capacity(elems.len());
-                for elem in elems {
-                    elem_vars.push(self.lower_expr(elem, false)?);
+            ast::Expr::Tuple(elems, span) => elems.try_fold(*span, |step| match step {
+                ast::TupleStep::Leaf(expr) => self.lower_expr(expr, false),
+                ast::TupleStep::Build(elem_vars, _) => {
+                    let result = self.fresh_var();
+                    self.emit(Instruction::MakeTuple(result, elem_vars));
+                    Ok(result)
                 }
-                let result = self.fresh_var();
-                self.emit(Instruction::MakeTuple(result, elem_vars));
-                Ok(result)
-            }
+            }),
 
             ast::Expr::Cons(..) => {
                 // This frame is several kilobytes in a debug build, so the
@@ -556,7 +555,7 @@ impl IrBuilder {
                         pattern: val_pat(),
                         stacktrace: None,
                         guard: None,
-                        body: vec![ast::Expr::Tuple(vec![exit_atom(), val_var()], s)],
+                        body: vec![ast::Expr::tuple(vec![exit_atom(), val_var()], s)],
                         span: s,
                     },
                     ast::CatchClause {
@@ -564,10 +563,10 @@ impl IrBuilder {
                         pattern: val_pat(),
                         stacktrace: Some(ast::Pattern::Variable(stack_id, s)),
                         guard: None,
-                        body: vec![ast::Expr::Tuple(
+                        body: vec![ast::Expr::tuple(
                             vec![
                                 exit_atom(),
-                                ast::Expr::Tuple(
+                                ast::Expr::tuple(
                                     vec![val_var(), ast::Expr::Variable(stack_id, s)],
                                     s,
                                 ),
@@ -2056,7 +2055,7 @@ impl IrBuilder {
             | ast::Expr::Variable(_, _)
             | ast::Expr::Nil(_) => false,
             // Tuple/list construction is safe but elements might throw
-            ast::Expr::Tuple(elems, _) => elems.iter().any(Self::guard_expr_may_throw),
+            ast::Expr::Tuple(elems, _) => elems.leaves().any(Self::guard_expr_may_throw),
             ast::Expr::Cons(..) => expr.list_parts().any(Self::guard_expr_may_throw),
             // Default: assume it might throw
             _ => true,

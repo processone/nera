@@ -1352,7 +1352,10 @@ fn collect_record_spans_in_expr(
             }
             collect_record_spans_in_exprs(args, source, record_name, out);
         }
-        ast::Expr::Tuple(elems, _) | ast::Expr::Block(elems, _) => {
+        ast::Expr::Tuple(elems, _) => {
+            collect_record_spans_in_exprs(elems, source, record_name, out);
+        }
+        ast::Expr::Block(elems, _) => {
             collect_record_spans_in_exprs(elems, source, record_name, out);
         }
         ast::Expr::Cons(..) => {

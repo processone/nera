@@ -127,6 +127,37 @@ fn resolve(interner: &DefaultStringInterner, id: AtomId) -> Option<&str> {
     interner.resolve(DefaultSymbol::try_from_usize(id.0 as usize)?)
 }
 
+fn operator_name(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::IntDiv => "div",
+        BinOp::Rem => "rem",
+        BinOp::Eq => "==",
+        BinOp::ExactEq => "=:=",
+        BinOp::NotEq => "/=",
+        BinOp::ExactNotEq => "=/=",
+        BinOp::Lt => "<",
+        BinOp::Gt => ">",
+        BinOp::LtEq => "=<",
+        BinOp::GtEq => ">=",
+        BinOp::And => "and",
+        BinOp::Or => "or",
+        BinOp::Xor => "xor",
+        BinOp::Andalso => "andalso",
+        BinOp::Orelse => "orelse",
+        BinOp::Band => "band",
+        BinOp::Bor => "bor",
+        BinOp::Bxor => "bxor",
+        BinOp::Bsl => "bsl",
+        BinOp::Bsr => "bsr",
+        BinOp::ListAppend => "++",
+        BinOp::ListSubtract => "--",
+    }
+}
+
 /// A body rewrite: change `expr` in place and return true, or return false
 /// to have its parts visited.
 trait Rewrite {
@@ -205,13 +236,24 @@ fn walk_qualifiers(rewrite: &mut impl Rewrite, qualifiers: &mut [LcQualifier]) {
 /// Visit every expression the module can evaluate. Patterns are skipped:
 /// neither transform has anything to rewrite in them.
 fn walk(rewrite: &mut impl Rewrite, expr: &mut Expr) {
-    if !rewrite.rewrite(expr) {
-        walk_children(rewrite, expr);
+    let mut pending = Vec::new();
+    let mut next = Some(expr);
+    while let Some(expr) = next {
+        if !rewrite.rewrite(expr) {
+            match expr {
+                Expr::Tuple(elems, _) => pending.extend(elems.iter_mut().rev()),
+                Expr::Cons(left, right, _) | Expr::BinOp(_, left, right, _) => {
+                    pending.extend([&mut **right, &mut **left]);
+                }
+                _ => walk_other_children(rewrite, expr),
+            }
+        }
+        next = pending.pop();
     }
 }
 
 /// Walk the parts of an expression that `rewrite` has already declined.
-fn walk_children(rewrite: &mut impl Rewrite, expr: &mut Expr) {
+fn walk_other_children(rewrite: &mut impl Rewrite, expr: &mut Expr) {
     match expr {
         Expr::Integer(..)
         | Expr::Char(..)
@@ -229,21 +271,8 @@ fn walk_children(rewrite: &mut impl Rewrite, expr: &mut Expr) {
                 walk(rewrite, arity);
             }
         }
-        Expr::Tuple(exprs, _) | Expr::Block(exprs, _) => walk_body(rewrite, exprs),
-        Expr::Cons(left, right, _) | Expr::BinOp(_, left, right, _) => {
-            let mut pending = vec![&mut **right, &mut **left];
-            while let Some(expr) = pending.pop() {
-                if rewrite.rewrite(expr) {
-                    continue;
-                }
-                match expr {
-                    Expr::Cons(left, right, _) | Expr::BinOp(_, left, right, _) => {
-                        pending.extend([&mut **right, &mut **left]);
-                    }
-                    other => walk_children(rewrite, other),
-                }
-            }
-        }
+        Expr::Block(exprs, _) => walk_body(rewrite, exprs),
+        Expr::Tuple(..) | Expr::Cons(..) | Expr::BinOp(..) => unreachable!(),
         Expr::Send(left, right, _) | Expr::Remote(left, right, _) => {
             walk(rewrite, left);
             walk(rewrite, right);
@@ -517,7 +546,7 @@ impl ProperTransformer<'_> {
             None => ("$nera_unparsed_type", Expr::Atom(name, span)),
         };
         let tag = forms.atom(tag);
-        Expr::Tuple(vec![tag, form], span)
+        Expr::tuple(vec![tag, form], span)
     }
 
     fn rewrite_type(&mut self, expr: &mut Expr) {
@@ -555,7 +584,8 @@ impl ProperTransformer<'_> {
                 Expr::Cons(head, tail, _) | Expr::BinOp(BinOp::ListAppend, head, tail, _) => {
                     pending.extend([&mut **tail, &mut **head]);
                 }
-                Expr::Tuple(args, _) | Expr::Call(CallTarget::Local(..), args, _) => {
+                Expr::Tuple(args, _) => pending.extend(args.iter_mut().rev()),
+                Expr::Call(CallTarget::Local(..), args, _) => {
                     pending.extend(args.iter_mut().rev());
                 }
                 Expr::Call(CallTarget::Remote(module, function), args, _) => {
@@ -844,7 +874,7 @@ impl Rewrite for MapComprehensions<'_> {
         match expr {
             Expr::MapComp(field, qualifiers, span) => {
                 let span = *span;
-                let pair = Expr::Tuple(vec![field.key.clone(), field.value.clone()], span);
+                let pair = Expr::tuple(vec![field.key.clone(), field.value.clone()], span);
                 let list = Expr::ListComp(Box::new(pair), std::mem::take(qualifiers), span);
                 *expr = self.call(self.maps, self.from_list, vec![list], span);
             }
@@ -909,7 +939,7 @@ impl MapComprehensions<'_> {
                     body: vec![self.call(
                         self.erlang,
                         self.error,
-                        vec![Expr::Tuple(
+                        vec![Expr::tuple(
                             vec![Expr::Atom(self.bad_generator, span), var()],
                             span,
                         )],

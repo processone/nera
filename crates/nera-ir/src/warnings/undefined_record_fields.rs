@@ -264,7 +264,12 @@ fn check_expr(
                 check_expr(arg, record_defs, atom_names, diagnostics);
             }
         }
-        ast::Expr::Tuple(exprs, _) | ast::Expr::Block(exprs, _) => {
+        ast::Expr::Tuple(exprs, _) => {
+            for e in exprs.leaves() {
+                check_expr(e, record_defs, atom_names, diagnostics);
+            }
+        }
+        ast::Expr::Block(exprs, _) => {
             for e in exprs {
                 check_expr(e, record_defs, atom_names, diagnostics);
             }

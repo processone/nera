@@ -125,6 +125,9 @@ pub enum Guard {
 mod link;
 pub use link::AstLink;
 
+mod tuple;
+pub use tuple::{TupleElements, TupleStep};
+
 /// Pattern nodes used in function heads, case clauses, and match expressions.
 #[derive(Debug)]
 pub enum Pattern {
@@ -356,7 +359,7 @@ pub enum Expr {
     String(String, Span),
     Nil(Span),
     Variable(AtomId, Span),
-    Tuple(Vec<Expr>, Span),
+    Tuple(TupleElements, Span),
     Cons(AstLink<Expr>, AstLink<Expr>, Span),
     BinOp(BinOp, AstLink<Expr>, AstLink<Expr>, OperationSpan),
     UnaryOp(UnaryOp, Box<Expr>, OperationSpan),
@@ -443,6 +446,10 @@ pub enum Expr {
 }
 
 impl Expr {
+    pub fn tuple(elements: Vec<Expr>, span: Span) -> Self {
+        Self::Tuple(TupleElements::new(elements), span)
+    }
+
     /// Return the source span of this expression.
     pub fn span(&self) -> Span {
         match self {
@@ -524,7 +531,7 @@ impl Expr {
 }
 
 /// The language server clones modules into its cache, so copying a long
-/// list or binary operator chain must not consume one stack frame per node.
+/// list, tuple tree or binary operator chain must not use a frame per node.
 impl Clone for Expr {
     fn clone(&self) -> Self {
         match self {
@@ -536,7 +543,14 @@ impl Clone for Expr {
             Expr::String(text, span) => Expr::String(text.clone(), *span),
             Expr::Nil(span) => Expr::Nil(*span),
             Expr::Variable(name, span) => Expr::Variable(*name, *span),
-            Expr::Tuple(elements, span) => Expr::Tuple(elements.clone(), *span),
+            Expr::Tuple(elements, span) => elements
+                .try_fold(*span, |step| {
+                    Ok::<_, std::convert::Infallible>(match step {
+                        TupleStep::Leaf(expr) => expr.clone(),
+                        TupleStep::Build(elements, span) => Expr::tuple(elements, span),
+                    })
+                })
+                .unwrap(),
             Expr::Cons(..) => clone_list(
                 self,
                 |expr| match expr {

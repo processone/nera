@@ -347,7 +347,7 @@ fn check_exported_in_subexprs(
             check_exported_in_subexprs(rhs, scope, atom_names, diagnostics);
         }
         ast::Expr::Tuple(exprs, _) => {
-            for e in exprs {
+            for e in exprs.leaves() {
                 check_exported_in_subexprs(e, scope, atom_names, diagnostics);
             }
         }

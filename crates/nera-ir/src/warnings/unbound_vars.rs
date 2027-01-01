@@ -143,7 +143,12 @@ fn collect_bindings(expr: &ast::Expr, scope: &mut HashSet<AtomId>, paths: Paths)
             collect_pattern_bindings(pat, scope);
             collect_bindings(rhs, scope, paths);
         }
-        ast::Expr::Tuple(exprs, _) | ast::Expr::Block(exprs, _) => {
+        ast::Expr::Tuple(exprs, _) => {
+            for e in exprs.leaves() {
+                collect_bindings(e, scope, paths);
+            }
+        }
+        ast::Expr::Block(exprs, _) => {
             for e in exprs {
                 collect_bindings(e, scope, paths);
             }
@@ -692,7 +697,7 @@ fn check_unbound_in_expr(
             check_unbound_in_body(exprs, &mut scope.clone(), context, atom_names, diagnostics);
         }
         ast::Expr::Tuple(exprs, _) => {
-            for e in exprs {
+            for e in exprs.leaves() {
                 check_unbound_in_expr(e, scope, context, atom_names, diagnostics);
             }
         }

@@ -2,10 +2,10 @@ use std::collections::HashMap;
 
 use string_interner::DefaultStringInterner;
 
-use super::{intern, resolve, walk, walk_module, Rewrite};
+use super::{intern, operator_name, resolve, walk, walk_module, Rewrite};
 use crate::ast::{
     AtomId, BinOp, CallTarget, Expr, FunctionClause, Guard, MapField, MapFieldOp, Module, Pattern,
-    RecordDef, UnaryOp,
+    RecordDef, TupleStep, UnaryOp,
 };
 use crate::span::Span;
 
@@ -102,7 +102,7 @@ impl MatchSpec<'_> {
 
     fn constant(&mut self, value: Expr, span: Span) -> Expr {
         let tag = self.atom("const", span);
-        Expr::Tuple(vec![tag, value], span)
+        Expr::tuple(vec![tag, value], span)
     }
 
     fn transform_fun(&mut self, clauses: &[FunctionClause], span: Span) -> Option<Expr> {
@@ -133,7 +133,7 @@ impl MatchSpec<'_> {
                 .map(|expr| self.expression(expr, &vars))
                 .collect::<Option<Vec<_>>>()?;
             for tests in guards {
-                result.push(Expr::Tuple(
+                result.push(Expr::tuple(
                     vec![
                         head.clone(),
                         Self::list(tests, span),
@@ -171,7 +171,7 @@ impl MatchSpec<'_> {
             }
             Pattern::String(text, span) => Expr::String(text.clone(), *span),
             Pattern::Nil(span) => Expr::Nil(*span),
-            Pattern::Tuple(items, span) => Expr::Tuple(
+            Pattern::Tuple(items, span) => Expr::tuple(
                 items
                     .iter()
                     .map(|p| self.pattern(p, vars, false))
@@ -227,7 +227,7 @@ impl MatchSpec<'_> {
                         None => self.atom("_", *span),
                     });
                 }
-                Expr::Tuple(values, *span)
+                Expr::tuple(values, *span)
             }
             _ => return None,
         })
@@ -258,13 +258,12 @@ impl MatchSpec<'_> {
     fn head_key(&mut self, key: &Expr, vars: &mut HashMap<AtomId, AtomId>) -> Option<Expr> {
         Some(match key {
             Expr::Variable(name, span) => self.head_variable(*name, *span, vars),
-            Expr::Tuple(fields, span) => Expr::Tuple(
-                fields
-                    .iter()
-                    .map(|field| self.head_key(field, vars))
-                    .collect::<Option<Vec<_>>>()?,
-                *span,
-            ),
+            Expr::Tuple(fields, span) => fields
+                .try_fold(*span, |step| match step {
+                    TupleStep::Leaf(field) => self.head_key(field, vars).ok_or(()),
+                    TupleStep::Build(fields, span) => Ok(Expr::tuple(fields, span)),
+                })
+                .ok()?,
             Expr::Cons(..) => Self::cells(key, Self::expr_cell, |item| self.head_key(item, vars))?,
             Expr::Integer(..)
             | Expr::Char(..)
@@ -328,16 +327,7 @@ impl MatchSpec<'_> {
                 }
                 value
             }
-            Expr::Tuple(items, span) => {
-                let inner = Expr::Tuple(
-                    items
-                        .iter()
-                        .map(|item| self.expression(item, vars))
-                        .collect::<Option<Vec<_>>>()?,
-                    *span,
-                );
-                Expr::Tuple(vec![inner], *span)
-            }
+            Expr::Tuple(..) | Expr::BinOp(..) => self.expression_tree(expr, vars)?,
             Expr::Cons(..) => {
                 Self::cells(expr, Self::expr_cell, |item| self.expression(item, vars))?
             }
@@ -352,44 +342,6 @@ impl MatchSpec<'_> {
                 }
                 Expr::Map(out, *span)
             }
-            Expr::BinOp(op, left, right, span) => {
-                let name = match op {
-                    BinOp::Add => "+",
-                    BinOp::Sub => "-",
-                    BinOp::Mul => "*",
-                    BinOp::Div => "/",
-                    BinOp::IntDiv => "div",
-                    BinOp::Rem => "rem",
-                    BinOp::Eq => "==",
-                    BinOp::ExactEq => "=:=",
-                    BinOp::NotEq => "/=",
-                    BinOp::ExactNotEq => "=/=",
-                    BinOp::Lt => "<",
-                    BinOp::Gt => ">",
-                    BinOp::LtEq => "=<",
-                    BinOp::GtEq => ">=",
-                    BinOp::And => "and",
-                    BinOp::Or => "or",
-                    BinOp::Xor => "xor",
-                    BinOp::Andalso => "andalso",
-                    BinOp::Orelse => "orelse",
-                    BinOp::Band => "band",
-                    BinOp::Bor => "bor",
-                    BinOp::Bxor => "bxor",
-                    BinOp::Bsl => "bsl",
-                    BinOp::Bsr => "bsr",
-                    BinOp::ListAppend | BinOp::ListSubtract => return None,
-                };
-                let tag = self.atom(name, span.expression);
-                Expr::Tuple(
-                    vec![
-                        tag,
-                        self.expression(left, vars)?,
-                        self.expression(right, vars)?,
-                    ],
-                    span.expression,
-                )
-            }
             Expr::UnaryOp(op, inner, span) => {
                 let name = match op {
                     UnaryOp::Pos => "+",
@@ -398,7 +350,7 @@ impl MatchSpec<'_> {
                     UnaryOp::Bnot => "bnot",
                 };
                 let tag = self.atom(name, span.expression);
-                Expr::Tuple(vec![tag, self.expression(inner, vars)?], span.expression)
+                Expr::tuple(vec![tag, self.expression(inner, vars)?], span.expression)
             }
             Expr::Call(target, args, span) => {
                 let name = match target {
@@ -456,9 +408,50 @@ impl MatchSpec<'_> {
                 for arg in args {
                     fields.push(self.expression(arg, vars)?);
                 }
-                Expr::Tuple(fields, *span)
+                Expr::tuple(fields, *span)
             }
             _ => return None,
         })
+    }
+
+    fn expression_tree(&mut self, expr: &Expr, vars: &HashMap<AtomId, AtomId>) -> Option<Expr> {
+        enum Step<'a> {
+            Visit(&'a Expr),
+            Operator(Expr, Span),
+            Tuple(usize, Span),
+        }
+        let mut pending = vec![Step::Visit(expr)];
+        let mut quoted = Vec::new();
+        while let Some(step) = pending.pop() {
+            match step {
+                Step::Visit(Expr::BinOp(op, left, right, span)) => {
+                    if matches!(op, BinOp::ListAppend | BinOp::ListSubtract) {
+                        return None;
+                    }
+                    let span = span.expression;
+                    let tag = self.atom(operator_name(*op), span);
+                    pending.extend([
+                        Step::Operator(tag, span),
+                        Step::Visit(right),
+                        Step::Visit(left),
+                    ]);
+                }
+                Step::Visit(Expr::Tuple(items, span)) => {
+                    pending.push(Step::Tuple(items.len(), *span));
+                    pending.extend(items.iter().rev().map(Step::Visit));
+                }
+                Step::Visit(expr) => quoted.push(self.expression(expr, vars)?),
+                Step::Operator(tag, span) => {
+                    let right = quoted.pop()?;
+                    let left = quoted.pop()?;
+                    quoted.push(Expr::tuple(vec![tag, left, right], span));
+                }
+                Step::Tuple(len, span) => {
+                    let items = quoted.split_off(quoted.len() - len);
+                    quoted.push(Expr::tuple(vec![Expr::tuple(items, span)], span));
+                }
+            }
+        }
+        quoted.pop()
     }
 }

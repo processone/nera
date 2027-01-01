@@ -255,7 +255,12 @@ fn collect_refs(expr: &ast::Expr, refs: &mut HashSet<AtomId>, scoping: RefScopin
         | ast::Expr::Atom(_, _)
         | ast::Expr::String(_, _)
         | ast::Expr::Nil(_) => {}
-        ast::Expr::Tuple(exprs, _) | ast::Expr::Block(exprs, _) => {
+        ast::Expr::Tuple(exprs, _) => {
+            for e in exprs.leaves() {
+                collect_refs(e, refs, scoping);
+            }
+        }
+        ast::Expr::Block(exprs, _) => {
             for e in exprs {
                 collect_refs(e, refs, scoping);
             }
