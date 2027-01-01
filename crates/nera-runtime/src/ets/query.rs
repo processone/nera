@@ -1,8 +1,8 @@
 //! The read-only subset of ETS match specifications used by Poolboy.
 
 use super::{
-    copy_to_process_heap, registry, single_list, stored_to_heap_tuple, triple_fields, EtsError,
-    EtsStorage, StoredTuple,
+    copy_to_process_heap, single_list, stored_to_heap_tuple, triple_fields, EtsError, EtsStorage,
+    StoredTuple, TableRef,
 };
 use crate::atom_table::global_atom_table;
 use crate::ffi::compare::compare_terms_mode;
@@ -192,7 +192,7 @@ impl Clause {
 /// # Safety
 /// Input terms must remain live, immutable and unmoved throughout the call.
 pub(crate) unsafe fn match_rows(
-    table: ErlTerm,
+    table: impl TableRef,
     pattern: ErlTerm,
     heap: &mut ProcessHeap,
 ) -> Result<ErlTerm, EtsError> {
@@ -209,7 +209,7 @@ pub(crate) unsafe fn match_rows(
 /// # Safety
 /// Input terms must remain live, immutable and unmoved throughout the call.
 pub(crate) unsafe fn select_rows(
-    table: ErlTerm,
+    table: impl TableRef,
     mut spec: ErlTerm,
     heap: &mut ProcessHeap,
 ) -> Result<ErlTerm, EtsError> {
@@ -225,11 +225,11 @@ pub(crate) unsafe fn select_rows(
 }
 
 unsafe fn query(
-    table: ErlTerm,
+    table: impl TableRef,
     clauses: &[Clause],
     heap: &mut ProcessHeap,
 ) -> Result<ErlTerm, EtsError> {
-    let table = registry().get_table(table).ok_or(EtsError::InvalidTable)?;
+    let (_, table) = table.resolve().ok_or(EtsError::InvalidTable)?;
     if clauses.is_empty() {
         return Ok(ErlTerm::nil());
     }

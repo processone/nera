@@ -431,6 +431,7 @@ pub const BIF_TABLE: &[BifEntry] = &[
     BifEntry { module: "ets", function: "info",               arity: 1, ffi_symbol: Some("nera_rt_ets_info_1"),             param_names: None, spec: Some("-spec info(Table) -> InfoList | undefined.") },
     BifEntry { module: "ets", function: "info",               arity: 2, ffi_symbol: Some("nera_rt_ets_info_2"),             param_names: Some(&["Table", "Item"]), spec: Some("-spec info(Table, Item) -> Value | undefined.") },
     BifEntry { module: "ets", function: "give_away",          arity: 3, ffi_symbol: Some("nera_rt_ets_give_away"),          param_names: Some(&["Table", "Pid", "GiftData"]), spec: Some("-spec give_away(Table, Pid, GiftData) -> true.") },
+    BifEntry { module: "nera_internal", function: "ets_access", arity: 2, ffi_symbol: Some("nera_rt_ets_access"), param_names: None, spec: Some("-spec ets_access(Table :: term(), Access :: read | write) -> true.") },
 
     // -------------------------------------------------------------------------
     // persistent_term module (OTP 21+)

@@ -4,8 +4,48 @@
 
 use super::helpers::*;
 use crate::atom_table::global_atom_table;
+use crate::ets::{Access, CheckedTable, TableRef};
 use crate::process::ProcessContext;
 use crate::term::*;
+
+/// Run `op` on the table `table_term` names when the calling process may use
+/// it with this access; otherwise raise badarg, as OTP does.
+unsafe fn with_table(
+    ctx: *mut ProcessContext,
+    table_term: u64,
+    access: Access,
+    op: impl FnOnce(CheckedTable) -> u64,
+) -> u64 {
+    match crate::ets::check_access(ErlTerm(table_term), unsafe { (*ctx).pid }, access) {
+        Ok(table) => op(table),
+        Err(crate::ets::AccessDenied) => raise_badarg(ctx),
+    }
+}
+
+/// `nera_internal:ets_access/2`: `true` when the calling process may `read`
+/// or `write` the table. The `ets` functions written in Erlang call it before
+/// work that may end without a native read or write, such as deleting an
+/// object the table does not hold.
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_ets_access(
+    ctx: *mut ProcessContext,
+    table_term: u64,
+    access_term: u64,
+) -> u64 {
+    let access = match ErlTerm(access_term)
+        .as_atom_id()
+        .and_then(|id| global_atom_table().resolve(id))
+        .as_deref()
+    {
+        Some("read") => Access::Read,
+        Some("write") => Access::Write,
+        _ => return raise_badarg(ctx),
+    };
+    with_table(ctx, table_term, access, |table| match table.resolve() {
+        Some(_) => ErlTerm::atom(crate::atom_table::ATOM_TRUE).0,
+        None => raise_badarg(ctx),
+    })
+}
 
 /// ets:new/2 — create a new ETS table.
 /// Options: named_table, {keypos, N}, set, public, etc.
@@ -112,10 +152,15 @@ pub unsafe extern "C" fn nera_rt_ets_insert(
     table_term: u64,
     object_term: u64,
 ) -> u64 {
-    match crate::ets::ets_insert(ErlTerm(table_term), ErlTerm(object_term)) {
-        Ok(_) => ErlTerm::atom(crate::atom_table::ATOM_TRUE).0,
-        Err(crate::ets::InsertError) => raise_badarg(ctx),
-    }
+    with_table(
+        ctx,
+        table_term,
+        Access::Write,
+        |table| match crate::ets::ets_insert(table, ErlTerm(object_term)) {
+            Ok(_) => ErlTerm::atom(crate::atom_table::ATOM_TRUE).0,
+            Err(crate::ets::InsertError) => raise_badarg(ctx),
+        },
+    )
 }
 
 /// ets:lookup/2 — look up tuples by key.
@@ -125,40 +170,48 @@ pub unsafe extern "C" fn nera_rt_ets_lookup(
     table_term: u64,
     key_term: u64,
 ) -> u64 {
-    with_ctx_heap(ctx, |heap| {
-        crate::ets::ets_lookup(ErlTerm(table_term), ErlTerm(key_term), heap).0
+    with_table(ctx, table_term, Access::Read, |table| {
+        with_ctx_heap(ctx, |heap| {
+            crate::ets::ets_lookup(table, ErlTerm(key_term), heap).0
+        })
     })
 }
 
 /// ets:delete/2 — delete a key from a table.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_ets_delete(
-    _ctx: *mut ProcessContext,
+    ctx: *mut ProcessContext,
     table_term: u64,
     key_term: u64,
 ) -> u64 {
-    crate::ets::ets_delete(ErlTerm(table_term), ErlTerm(key_term));
-    ErlTerm::atom(crate::atom_table::ATOM_TRUE).0
+    with_table(ctx, table_term, Access::Write, |table| {
+        crate::ets::ets_delete(table, ErlTerm(key_term));
+        ErlTerm::atom(crate::atom_table::ATOM_TRUE).0
+    })
 }
 
 /// ets:delete/1 — delete an entire table and free all its data.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_ets_delete_table(
-    _ctx: *mut ProcessContext,
+    ctx: *mut ProcessContext,
     table_term: u64,
 ) -> u64 {
-    crate::ets::ets_delete_table(ErlTerm(table_term));
-    ErlTerm::atom(crate::atom_table::ATOM_TRUE).0
+    with_table(ctx, table_term, Access::Write, |table| {
+        crate::ets::ets_delete_table(table);
+        ErlTerm::atom(crate::atom_table::ATOM_TRUE).0
+    })
 }
 
 /// ets:delete_all_objects/1 — clear all objects from a table.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_ets_delete_all_objects(
-    _ctx: *mut ProcessContext,
+    ctx: *mut ProcessContext,
     table_term: u64,
 ) -> u64 {
-    crate::ets::ets_delete_all_objects(ErlTerm(table_term));
-    ErlTerm::atom(crate::atom_table::ATOM_TRUE).0
+    with_table(ctx, table_term, Access::Write, |table| {
+        crate::ets::ets_delete_all_objects(table);
+        ErlTerm::atom(crate::atom_table::ATOM_TRUE).0
+    })
 }
 
 /// ets:update_element/3 — update specific elements of a stored tuple.
@@ -211,11 +264,13 @@ pub unsafe extern "C" fn nera_rt_ets_update_element(
         }
     }
 
-    if crate::ets::ets_update_element(ErlTerm(table_term), ErlTerm(key_term), &updates) {
-        ErlTerm::atom(crate::atom_table::ATOM_TRUE).0
-    } else {
-        ErlTerm::atom(crate::atom_table::ATOM_FALSE).0
-    }
+    with_table(ctx, table_term, Access::Write, |table| {
+        if crate::ets::ets_update_element(table, ErlTerm(key_term), &updates) {
+            ErlTerm::atom(crate::atom_table::ATOM_TRUE).0
+        } else {
+            ErlTerm::atom(crate::atom_table::ATOM_FALSE).0
+        }
+    })
 }
 
 /// ets:select_delete/2 — delete matching records.
@@ -225,24 +280,31 @@ pub unsafe extern "C" fn nera_rt_ets_select_delete(
     table_term: u64,
     match_spec_term: u64,
 ) -> u64 {
-    match crate::ets::ets_select_delete(ErlTerm(table_term), ErlTerm(match_spec_term)) {
-        Ok(count) => ErlTerm::small_int(count).0,
-        Err(_) => raise_badarg(ctx),
-    }
+    with_table(
+        ctx,
+        table_term,
+        Access::Write,
+        |table| match crate::ets::ets_select_delete(table, ErlTerm(match_spec_term)) {
+            Ok(count) => ErlTerm::small_int(count).0,
+            Err(_) => raise_badarg(ctx),
+        },
+    )
 }
 
 /// ets:member/2 — check if a key exists in the table.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_ets_member(
-    _ctx: *mut ProcessContext,
+    ctx: *mut ProcessContext,
     table_term: u64,
     key_term: u64,
 ) -> u64 {
-    if crate::ets::ets_member(ErlTerm(table_term), ErlTerm(key_term)) {
-        ErlTerm::atom(crate::atom_table::ATOM_TRUE).0
-    } else {
-        ErlTerm::atom(crate::atom_table::ATOM_FALSE).0
-    }
+    with_table(ctx, table_term, Access::Read, |table| {
+        if crate::ets::ets_member(table, ErlTerm(key_term)) {
+            ErlTerm::atom(crate::atom_table::ATOM_TRUE).0
+        } else {
+            ErlTerm::atom(crate::atom_table::ATOM_FALSE).0
+        }
+    })
 }
 
 /// ets:update_counter/3 — atomically update integer counter(s).
@@ -254,11 +316,18 @@ pub unsafe extern "C" fn nera_rt_ets_update_counter(
     key_term: u64,
     update_op_term: u64,
 ) -> u64 {
-    match crate::ets::ets_update_counter(
-        ErlTerm(table_term),
-        ErlTerm(key_term),
-        ErlTerm(update_op_term),
-    ) {
+    with_table(ctx, table_term, Access::Write, |table| {
+        update_counter(ctx, table, key_term, update_op_term)
+    })
+}
+
+unsafe fn update_counter(
+    ctx: *mut ProcessContext,
+    table: CheckedTable,
+    key_term: u64,
+    update_op_term: u64,
+) -> u64 {
+    match crate::ets::ets_update_counter(table, ErlTerm(key_term), ErlTerm(update_op_term)) {
         Ok(crate::ets::CounterResult::Single(term)) => term.0,
         Ok(crate::ets::CounterResult::Multi(values)) => {
             with_ctx_heap(ctx, |heap| {
@@ -288,15 +357,17 @@ pub unsafe extern "C" fn nera_rt_ets_update_counter(
 /// ets:insert_new/2 — insert only if key does not exist.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_ets_insert_new(
-    _ctx: *mut ProcessContext,
+    ctx: *mut ProcessContext,
     table_term: u64,
     object_term: u64,
 ) -> u64 {
-    if crate::ets::ets_insert_new(ErlTerm(table_term), ErlTerm(object_term)) {
-        ErlTerm::atom(crate::atom_table::ATOM_TRUE).0
-    } else {
-        ErlTerm::atom(crate::atom_table::ATOM_FALSE).0
-    }
+    with_table(ctx, table_term, Access::Write, |table| {
+        if crate::ets::ets_insert_new(table, ErlTerm(object_term)) {
+            ErlTerm::atom(crate::atom_table::ATOM_TRUE).0
+        } else {
+            ErlTerm::atom(crate::atom_table::ATOM_FALSE).0
+        }
+    })
 }
 
 #[no_mangle]
@@ -305,12 +376,14 @@ pub unsafe extern "C" fn nera_rt_ets_match(
     table: u64,
     pattern: u64,
 ) -> u64 {
-    match with_ctx_heap(ctx, |heap| {
-        crate::ets::match_rows(ErlTerm(table), ErlTerm(pattern), heap)
-    }) {
-        Ok(result) => result.0,
-        Err(_) => raise_badarg(ctx),
-    }
+    with_table(ctx, table, Access::Read, |table| {
+        match with_ctx_heap(ctx, |heap| {
+            crate::ets::match_rows(table, ErlTerm(pattern), heap)
+        }) {
+            Ok(result) => result.0,
+            Err(_) => raise_badarg(ctx),
+        }
+    })
 }
 
 #[no_mangle]
@@ -319,27 +392,29 @@ pub unsafe extern "C" fn nera_rt_ets_select(
     table: u64,
     spec: u64,
 ) -> u64 {
-    match with_ctx_heap(ctx, |heap| {
-        crate::ets::select_rows(ErlTerm(table), ErlTerm(spec), heap)
-    }) {
-        Ok(result) => result.0,
-        Err(_) => raise_badarg(ctx),
-    }
+    with_table(ctx, table, Access::Read, |table| {
+        match with_ctx_heap(ctx, |heap| {
+            crate::ets::select_rows(table, ErlTerm(spec), heap)
+        }) {
+            Ok(result) => result.0,
+            Err(_) => raise_badarg(ctx),
+        }
+    })
 }
 
 /// ets:tab2list/1 — return all entries as a list.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_ets_tab2list(ctx: *mut ProcessContext, table_term: u64) -> u64 {
-    with_ctx_heap(ctx, |heap| {
-        crate::ets::ets_tab2list(ErlTerm(table_term), heap).0
+    with_table(ctx, table_term, Access::Read, |table| {
+        with_ctx_heap(ctx, |heap| crate::ets::ets_tab2list(table, heap).0)
     })
 }
 
 /// ets:first/1 — return an arbitrary key from the table.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_ets_first(ctx: *mut ProcessContext, table_term: u64) -> u64 {
-    with_ctx_heap(ctx, |heap| {
-        crate::ets::ets_first(ErlTerm(table_term), heap).0
+    with_table(ctx, table_term, Access::Read, |table| {
+        with_ctx_heap(ctx, |heap| crate::ets::ets_first(table, heap).0)
     })
 }
 
@@ -350,16 +425,18 @@ pub unsafe extern "C" fn nera_rt_ets_next(
     table_term: u64,
     prev_key_term: u64,
 ) -> u64 {
-    with_ctx_heap(ctx, |heap| {
-        crate::ets::ets_next(ErlTerm(table_term), ErlTerm(prev_key_term), heap).0
+    with_table(ctx, table_term, Access::Read, |table| {
+        with_ctx_heap(ctx, |heap| {
+            crate::ets::ets_next(table, ErlTerm(prev_key_term), heap).0
+        })
     })
 }
 
 /// ets:last/1 — return the last key from the table.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_ets_last(ctx: *mut ProcessContext, table_term: u64) -> u64 {
-    with_ctx_heap(ctx, |heap| {
-        crate::ets::ets_last(ErlTerm(table_term), heap).0
+    with_table(ctx, table_term, Access::Read, |table| {
+        with_ctx_heap(ctx, |heap| crate::ets::ets_last(table, heap).0)
     })
 }
 
@@ -370,8 +447,10 @@ pub unsafe extern "C" fn nera_rt_ets_prev(
     table_term: u64,
     next_key_term: u64,
 ) -> u64 {
-    with_ctx_heap(ctx, |heap| {
-        crate::ets::ets_prev(ErlTerm(table_term), ErlTerm(next_key_term), heap).0
+    with_table(ctx, table_term, Access::Read, |table| {
+        with_ctx_heap(ctx, |heap| {
+            crate::ets::ets_prev(table, ErlTerm(next_key_term), heap).0
+        })
     })
 }
 

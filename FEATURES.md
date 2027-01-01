@@ -654,7 +654,7 @@ process dictionary under `rand_seed`.
 
 | Function             | Status | Notes                               |
 |----------------------|--------|-------------------------------------|
-| new/2                | ✅      | `set`, `ordered_set`, `bag`, `duplicate_bag`, `named_table`, `{keypos, N}`, `{heir, Pid, GiftData}`, `{heir, none}`; returns the name for a `named_table`, otherwise an integer table identifier (BEAM returns a reference) |
+| new/2                | ✅      | `set`, `ordered_set`, `bag`, `duplicate_bag`, `named_table`, `{keypos, N}`, `private`, `protected`, `public`, `{heir, Pid, GiftData}`, `{heir, none}`; returns the name for a `named_table`, otherwise an integer table identifier (BEAM returns a reference) |
 | insert/2             | ✅      | Single or list of tuples            |
 | lookup/2             | ✅      | Returns list of matching tuples     |
 | delete/1             | ✅      | Delete table                        |
@@ -665,7 +665,7 @@ process dictionary under `rand_seed`.
 | select/2             | Partial | Guard-free clauses with flat tuple projections; no continuation |
 | select_delete/2      | ✅      | Match spec for conditional delete   |
 | tab2list/1           | ✅      |                                     |
-| info/1,2             | ✅      | `size`, `name`, `type`, `keypos`, `owner`, `heir`; `memory` in info/2 |
+| info/1,2             | ✅      | `size`, `name`, `type`, `keypos`, `protection`, `owner`, `heir`; `memory` in info/2 |
 | update_counter/3     | ✅      | Atomic counter increment (set/ordered_set only) |
 | update_element/3     | ✅      | Update tuple element by position (set/ordered_set only) |
 | give_away/3          | ✅      | Transfer table ownership            |
@@ -680,7 +680,12 @@ process dictionary under `rand_seed`.
 | bag                  | ✅      | Multiple values per key, no exact duplicates |
 | duplicate_bag        | ✅      | Multiple values per key, duplicates allowed  |
 
-OTP table access modes such as `private` and `protected` are not enforced.
+Tables follow OTP's access rules. The owner may read and write its table.
+Another process may read a `protected` table, the default, and read or write a
+`public` one; anything else raises `badarg` and leaves the table unchanged.
+`ets:info/1,2` answer any process, and `ets:all/0` lists every table. As in
+OTP, the last `private` or `public` option decides, and `protected` does not
+undo an earlier one.
 
 A live configured ETS heir inherits ownership and contents before the old
 owner's exit signals, receiving `{'ETS-TRANSFER', Table, OldOwner, GiftData}`.

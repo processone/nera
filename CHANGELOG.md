@@ -272,6 +272,12 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   `SOURCE_DATE_EPOCH` when it is set, so the build date no longer changes the
   objects it writes. A value that is not a whole number of seconds stops the
   build.
+- ETS tables follow OTP's `private`, `protected` and `public` access rules. A
+  process that does not own a table can no longer read a `private` one or
+  change a `private` or `protected` one: the call raises `badarg` and the
+  table is unchanged, as in OTP. Before, any process could read and write any
+  table. `ets:info/1,2` now report the table's `protection`, which defaults to
+  `protected`.
 
 ### Also included in `v0.1.2-experimental`
 
