@@ -1,6 +1,8 @@
 %% Project-owned subset of file: open files, path operations, file info,
-%% consult and sendfile. read_file/1, write_file/2 and list_dir/1 are native
-%% entries of the BIF table. The Erlang code here is the same on every backend;
+%% consult and sendfile. read_file/1, write_file/2, list_dir/1 and get_cwd/0
+%% are native entries of the BIF table, not exported here; ffi/native_exports.rs
+%% lists them again so that apply/3, external funs and function_exported/3 find
+%% them. The Erlang code here is the same on every backend;
 %% the system calls live in the nera_file primitives (ffi/file_ops.rs). No OTP
 %% implementation is vendored.
 -module(file).

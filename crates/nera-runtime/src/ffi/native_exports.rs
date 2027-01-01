@@ -17,9 +17,9 @@ enum NativeExport {
     Ternary(unsafe extern "C" fn(*mut ProcessContext, u64, u64, u64) -> u64),
 }
 
-// These exports have no Erlang definition, so they are not in the compiled
-// function table. Dispatch and function_exported/3 must agree on their exact
-// module, function and arity.
+// These functions have no exported Erlang definition, so lookup_exported
+// misses them. Dispatch and function_exported/3 both read this one table, so
+// they agree on each function's exact module, name and arity.
 fn lookup(module: Option<&str>, function: Option<&str>, arity: usize) -> Option<NativeExport> {
     use NativeExport::{Binary, Nullary, Ternary, Unary};
 
@@ -48,12 +48,12 @@ fn lookup(module: Option<&str>, function: Option<&str>, arity: usize) -> Option<
 
 pub(super) fn is_exported(module: u32, function: u32, arity: u32) -> bool {
     let atoms = global_atom_table();
-    let module = atoms.resolve(module);
-    if !matches!(module.as_deref(), Some("gen_tcp" | "inet" | "file")) {
-        return false;
-    }
-    let function = atoms.resolve(function);
-    lookup(module.as_deref(), function.as_deref(), arity as usize).is_some()
+    lookup(
+        atoms.resolve_name(module),
+        atoms.resolve_name(function),
+        arity as usize,
+    )
+    .is_some()
 }
 
 /// # Safety
