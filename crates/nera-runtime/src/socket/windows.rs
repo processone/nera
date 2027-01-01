@@ -589,9 +589,10 @@ mod cancel_probe {
     }
 }
 
-/// The read a passive receive makes, with its deadline, cancelled when the
-/// deadline passes. `before_cancel` runs only when the read was pending at the
-/// deadline, just before the cancellation is issued.
+/// The read a passive receive makes, with its deadline. `before_cancel` runs
+/// only when a pending read is about to be cancelled, whatever ended its
+/// wait, just before the cancellation is issued; the caller checks the outcome
+/// to tell a deadline from another cause.
 #[cfg(test)]
 pub(crate) fn read_until_cancelled(
     stream: &TcpStream,

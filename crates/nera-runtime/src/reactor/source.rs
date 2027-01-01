@@ -399,8 +399,9 @@ mod windows {
             assert_eq!(&chunk[..read], b"hello");
             sources.rearm(poll.registry(), &entry).unwrap();
 
-            // Nothing is queued, so the read is pending when its deadline
-            // passes; the probe runs only on that branch, before CancelIoEx.
+            // Nothing is queued, so the read is pending. The probe witnesses
+            // that a pending read is cancelled; the TimedOut assertion below
+            // checks that the deadline was the cause.
             let pending = std::rc::Rc::new(std::cell::Cell::new(false));
             let seen = std::rc::Rc::clone(&pending);
             let cancelled = crate::socket::windows::read_until_cancelled(
