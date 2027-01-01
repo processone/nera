@@ -357,8 +357,8 @@ These are real differences from the BEAM that we have reproduced.
   This is not a guarantee for every graph shape: sorting map keys still
   invokes nested comparisons, and deeply nested ETF decoding remains recursive.
 - **External term format:** `binary_to_term/1,2` handles a subset of ETF tags;
-  compressed terms, references and external funs are not decoded; ports are
-  decoded only for the local node. The
+  compressed terms, references and external funs are not decoded; PIDs and
+  ports are decoded only for the local node and with creation zero. The
   `safe` option rejects atoms not already present in the native atom table.
 - `erlang:phash2/1,2` use OTP's portable hash for data terms, replacing the
   earlier Nera-specific hash. Hashes previously stored by Nera may change.

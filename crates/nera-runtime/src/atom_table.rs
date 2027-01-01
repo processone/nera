@@ -11,6 +11,9 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+/// Nera uses a single non-distributed node name for local identifiers.
+pub(crate) const LOCAL_NODE_NAME: &str = "nonode@nohost";
+
 // ---------------------------------------------------------------------------
 // Built-in atom constants
 // ---------------------------------------------------------------------------

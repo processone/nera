@@ -23,7 +23,9 @@
 //! let _ = bif::bif_term_to_binary(&mut heap, &[ErlTerm::nil()]);
 //! ```
 
-use crate::atom_table::{global_atom_table, ATOM_BADARG, ATOM_FALSE, ATOM_OK, ATOM_TRUE};
+use crate::atom_table::{
+    global_atom_table, ATOM_BADARG, ATOM_FALSE, ATOM_OK, ATOM_TRUE, LOCAL_NODE_NAME,
+};
 use crate::bigint::{bigint_to_term, parse_integer_in_base, term_to_bigint};
 use crate::heap::{MapPairs, ProcessHeap};
 use crate::term::{
@@ -1866,8 +1868,7 @@ unsafe fn etf_encode_next(term: ErlTerm, buf: &mut Vec<u8>, pending: &mut Vec<Er
     if let Some(pid_id) = term.as_pid_id() {
         // Simplified encoding: encode as NEW_PID_EXT with local node
         buf.push(NEW_PID_EXT);
-        // Node atom: 'nonode@nohost'
-        let node = b"nonode@nohost";
+        let node = LOCAL_NODE_NAME.as_bytes();
         buf.push(SMALL_ATOM_UTF8_EXT);
         buf.push(node.len() as u8);
         buf.extend_from_slice(node);
@@ -2316,9 +2317,16 @@ fn etf_decode_with_options(heap: &mut ProcessHeap, data: &[u8], pos: usize, safe
         }
 
         NEW_PID_EXT => {
-            // Decode node atom
-            let (_node, pos) = etf_decode_with_options(heap, data, pos, safe)?;
+            let (node, pos) = etf_decode_with_options(heap, data, pos, safe)?;
+            let node = node.as_atom_id().ok_or(())?;
             if pos + 12 > data.len() {
+                return Err(());
+            }
+            // A local PID stores neither node nor creation. Dropping either
+            // field would let an external identifier alias a live process.
+            if global_atom_table().lookup_by_name(LOCAL_NODE_NAME) != Some(node)
+                || data[pos + 8..pos + 12] != [0; 4]
+            {
                 return Err(());
             }
             let id = u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]);
@@ -2326,7 +2334,6 @@ fn etf_decode_with_options(heap: &mut ProcessHeap, data: &[u8], pos: usize, safe
                 u32::from_be_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]]);
             let raw_id = (id as u64) | ((serial as u64) << 32);
             let pid = crate::process::ProcessId::try_new(raw_id).ok_or(())?;
-            // Creation is ignored for this local-node representation.
             Ok((ErlTerm::pid(pid), pos + 12))
         }
 
