@@ -514,6 +514,92 @@ target/release/nera build tests/tcp_active_n_handoff.erl -o /tmp/tcp_active_n_ha
 On BEAM: `erlc tests/tcp_active_n.erl && erl -noshell -eval 'tcp_active_n:test(),halt().'`.
 The reactor entry is `tcp_active_backend_policy:mio`.
 
+## TCP read errors
+
+On macOS arm64, OTP 29.1.3's default `inet` backend was checked with a loopback
+peer closed with `{linger, {true, 0}}`. With `{show_econnreset, true}` and
+`{exit_on_close, false}`, an `{active, once}` receiver got
+`{tcp_error, Socket, econnreset}` followed by `{tcp_closed, Socket}`. The
+`active` option still read `once`. After switching to passive, a zero-wait
+receive returned `{error, closed}`; reactivation succeeded without a second
+`tcp_closed`. OTP's [`inet_drv.c`](https://github.com/erlang/otp/blob/OTP-29.1.3/erts/emulator/drivers/common/inet_drv.c)
+uses the same error path for a connection that the system times out: passive
+mode replies with the kernel error atom and closes the descriptor if
+`exit_on_close` is true. OTP 29.1.3 also passed the extended
+`tcp_exit_on_close` fixture with a clean peer FIN: the socket kept `active`
+set to `once`, could still write, and did not repeat `tcp_closed` after either
+reactivation or a later passive close that left the socket unconnected.
+Reproduce the `tcp_exit_on_close_ok` marker on BEAM:
+
+```sh
+(
+  set -e
+  beam_dir=$(mktemp -d)
+  trap 'rm -r "$beam_dir"' EXIT
+  erlc -o "$beam_dir" tests/tcp_exit_on_close.erl
+  erl -noshell -pa "$beam_dir" -eval 'ok = tcp_exit_on_close:test(), halt().'
+)
+```
+
+On macOS 27.2.1 arm64 on 2026-12-31 with Rust 1.100.0, Nera at `b7daaf45`
+passed the locked Rust workspace suite (993 runtime unit tests passed, one
+ignored) and the corrected `tcp_exit_on_close` fixture printed
+`tcp_exit_on_close_ok` in ten consecutive native runs. The production source
+and fixture were unmodified for those runs. `tcp_active_backend_policy:mio`
+printed `tcp_active_backend_policy_ok mio caller previous_owner whole_line`.
+
+```sh
+cargo build --release --locked -p nera-runtime
+cargo build --release --locked -p nera
+NERA_FMT_REQUIRE_OTP=1 cargo test --workspace --locked --no-fail-fast
+(
+  set -e
+  native_dir=$(mktemp -d)
+  trap 'rm -r "$native_dir"' EXIT
+  target/release/nera build tests/tcp_exit_on_close.erl -j 1 \
+    -o "$native_dir/tcp-exit-on-close" -e tcp_exit_on_close:test
+  for run in 1 2 3 4 5 6 7 8 9 10; do "$native_dir/tcp-exit-on-close"; done
+  target/release/nera build tests/tcp_active_backend_policy.erl -j 1 \
+    -o "$native_dir/tcp-active-mio" -e tcp_active_backend_policy:mio
+  "$native_dir/tcp-active-mio"
+)
+```
+
+The shared regressions supply the kernel timeout at the read boundary; they
+do not induce a network outage. The Unix inline test uses an actual loopback
+reset. `tcp_recv_timeout` separately checks that a receive's own deadline
+returns `timeout` and leaves the socket usable. The macOS run does not cover
+native Windows or the Winsock policy entry.
+
+On Windows x64 on 2026-12-31 with Rust 1.100.0 and Visual Studio 2022 Build
+Tools (MSVC linker 14.44.35207), an unmodified Nera source copy at `b7daaf45`
+passed the locked runtime suite (868 unit tests, four integration tests and
+41 doc-tests) and both release builds. The `winsock` entry of the
+[standalone backend policy check](tests/README.md#tcp-receive-timeout-regression)
+printed `tcp_active_backend_policy_ok winsock previous_owner caller retained_error`.
+It checks that an oversized active line reports `{tcp_error, Socket, emsgsize}`
+and the following passive receive can still read the entire line.
+`tcp_exit_on_close` printed `tcp_exit_on_close_ok` in ten consecutive runs.
+
+Runtime Clippy initially rejected an unused `ActiveMode` import. It passed
+on the same source with only the platform and test guard on that import,
+which is the lint fix included here. The timeout regressions rejected both
+an early socket close that replaced `etimedout` with `closed` and a zero-wait
+read that discarded `WSAETIMEDOUT`; both passed with the source restored.
+
+Run from an x64 Developer PowerShell for Visual Studio:
+
+```powershell
+cargo clippy -p nera-runtime --all-targets --locked -- -D warnings
+cargo test -p nera-runtime --locked --no-fail-fast
+cargo build --release --locked -p nera-runtime
+cargo build --release --locked -p nera
+.\target\release\nera.exe build tests\tcp_active_backend_policy.erl -j 1 -o tcp-active-winsock.exe -e tcp_active_backend_policy:winsock
+.\tcp-active-winsock.exe
+.\target\release\nera.exe build tests\tcp_exit_on_close.erl -j 1 -o tcp-exit-on-close.exe -e tcp_exit_on_close:test
+1..10 | ForEach-Object { .\tcp-exit-on-close.exe; if ($LASTEXITCODE -ne 0) { throw 'tcp_exit_on_close failed' } }
+```
+
 ## Cowboy plain-HTTP and HTTPS hello — 2026-12-29
 
 On macOS 27 arm64 at main `9c806f0d`, a release build compared the same

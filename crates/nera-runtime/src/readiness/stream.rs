@@ -203,7 +203,11 @@ fn attempt(source: Source, waiter: &mut Waiter) -> Option<IoResult> {
 /// exit leaves a parked receive's.
 fn finish(waiter: Waiter, result: IoResult) {
     let Waiter { pid, id, op, .. } = waiter;
-    if claim(pid, id) {
+    let claimed = claim(pid, id);
+    if let Op::Stream(StreamOp::Receive(parked)) = &op {
+        crate::socket::tcp::close_on_connection_timeout(parked.handle(), &result);
+    }
+    if claimed {
         // A receive's or send's reservation ends before its process wakes,
         // so the call it makes next is not queued behind an operation that
         // has finished.
@@ -295,6 +299,56 @@ mod tests {
     use crate::socket::tcp::ReceiveKind;
     use std::io::Write;
     use std::time::Duration;
+
+    #[test]
+    fn a_parked_receive_keeps_the_connection_error_that_closed_its_socket() {
+        use windows_sys::Win32::Networking::WinSock::WSAETIMEDOUT;
+        const TEST: &str = "readiness::stream::tests::a_parked_receive_keeps_the_connection_error_that_closed_its_socket";
+        if socket::isolate_socket_test(TEST) {
+            return;
+        }
+        // The receive that met the error must answer etimedout, not the
+        // closed result sent to other operations when its descriptor closes.
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let handle = socket::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let (_peer, _) = listener.accept().unwrap();
+        let receiver = ProcessId::new(69_992);
+        let waiting = ProcessId::new(69_993);
+        let source = Source::Tcp(handle);
+        let id = super::super::NEXT_WAIT.fetch_add(2, Ordering::Relaxed);
+        {
+            let mut parked = super::super::PARKED.lock();
+            parked.insert(receiver, (id, source));
+            parked.insert(waiting, (id + 1, source));
+        }
+        let waiter = Waiter {
+            pid: receiver,
+            op: Op::Stream(StreamOp::Receive(ParkedReceive::reserve(
+                handle,
+                ReceiveKind::Available,
+            ))),
+            deadline: None,
+            id,
+        };
+        finish(
+            waiter,
+            IoResult::Err(std::io::Error::from_raw_os_error(WSAETIMEDOUT)),
+        );
+        let result = super::super::result(receiver).unwrap();
+        let mut heap = crate::heap::ProcessHeap::new();
+        let term = crate::io_pool::io_result_to_term(&mut heap, result);
+        // SAFETY: the process heap still owns `term`.
+        assert_eq!(
+            unsafe { crate::bif::format_term(term) },
+            "{error,etimedout}"
+        );
+        assert!(matches!(
+            super::super::result(waiting),
+            Some(IoResult::Closed)
+        ));
+        assert!(socket::is_unconnected(handle));
+        socket::remove(handle);
+    }
 
     #[test]
     fn a_cancelled_head_leaves_the_bytes_to_the_waiter_behind_it() {

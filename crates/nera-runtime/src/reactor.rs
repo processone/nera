@@ -776,7 +776,9 @@ impl IoReactor {
         // registration the descriptor has listens for both, and a read event
         // is passed on to the count's own registration.
         let counted_send = matches!(op, PendingOp::Send { .. })
-            && crate::socket::with_entry_opts(handle, |opts| opts.active == ActiveMode::Counted).unwrap_or(false);
+            && crate::socket::with_entry_opts(handle, |opts| {
+                opts.active == ActiveMode::Counted && opts.active_read_armed()
+            }).unwrap_or(false);
         let interest = if counted_send { Interest::READABLE | Interest::WRITABLE } else { op.interest() };
 
         // Several processes may accept on the same listener. Keep the first
@@ -1002,7 +1004,7 @@ impl IoReactor {
     /// registration behavior.
     fn resume_active(&mut self, handle: crate::socket::SocketHandle) {
         let owner = crate::socket::with_entry_opts(handle, |opts| {
-            (opts.active == ActiveMode::Counted).then_some(opts.controlling_pid)
+            (opts.active == ActiveMode::Counted && opts.active_read_armed()).then_some(opts.controlling_pid)
         })
         .flatten();
         match owner {
@@ -1011,8 +1013,8 @@ impl IoReactor {
             // token would make the next parked operation reregister a
             // descriptor that is no longer registered.
             None => {
-                let passive = crate::socket::with_entry_opts(handle, |opts| opts.active == ActiveMode::Passive).unwrap_or(false);
-                let token = if passive { self.active_handle_to_token.remove(&handle) } else { None };
+                let disarmed = crate::socket::with_entry_opts(handle, |opts| !opts.active_read_armed()).unwrap_or(false);
+                let token = if disarmed { self.active_handle_to_token.remove(&handle) } else { None };
                 if let Some(token) = token {
                     if self.active_regs.remove(&token).is_some() {
                         PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
@@ -1026,6 +1028,9 @@ impl IoReactor {
     /// registration, the send's, so the edge is re-armed there with both
     /// interests; otherwise under the count's own token.
     fn rearm_read(&mut self, handle: crate::socket::SocketHandle, active_token: Token) {
+        if crate::socket::with_entry_opts(handle, |opts| opts.active_read_ended) == Some(true) {
+            return;
+        }
         let Some(fd) = crate::socket::get_raw_fd(handle) else { return };
         let parked_send = self
             .handle_to_token
@@ -1120,7 +1125,9 @@ impl IoReactor {
         if let Some(reg) = self.active_regs.get(&token) {
             // Only the mode matters here; a full options copy would clone a
             // retained partial line on every edge.
-            let mode = crate::socket::with_entry_opts(reg.stream_handle, |opts| opts.active);
+            let mode = crate::socket::with_entry_opts(reg.stream_handle, |opts| {
+                if opts.active_read_armed() { opts.active } else { ActiveMode::Passive }
+            });
 
             // Socket removed — clean up the stale registration.
             if mode.is_none() {
@@ -1351,10 +1358,12 @@ impl IoReactor {
         // count wait; `resume_active` arms it when the operation leaves. The
         // mode is read now, not when the command was queued: a demotion that
         // landed since makes the command obsolete and it is dropped.
-        let (legacy, receive) = crate::socket::with_entry_opts(stream_handle, |opts| {
-            (matches!(opts.active, ActiveMode::Once | ActiveMode::Active), opts.receive.is_some())
-        })
-        .unwrap_or((false, false));
+        let Some((legacy, receive, ended)) = crate::socket::with_entry_opts(stream_handle, |opts| {
+            (matches!(opts.active, ActiveMode::Once | ActiveMode::Active), opts.receive.is_some(), opts.active_read_ended)
+        }) else { return };
+        if ended {
+            return;
+        }
         if !legacy {
             // A worker-side passive receive holds the socket's slot from its
             // park until it ends, also while no operation is parked here.
@@ -1550,7 +1559,7 @@ fn abandon_read_with(
     let crate::message::MessageFragment::ActiveReadReady { stream_handle, in_flight } = fragment else { return };
     in_flight.store(false, Ordering::Release);
     let owner = crate::socket::with_entry_opts(*stream_handle, |opts| {
-        (opts.active == ActiveMode::Counted).then_some(opts.controlling_pid)
+        (opts.active == ActiveMode::Counted && opts.active_read_armed()).then_some(opts.controlling_pid)
     })
     .flatten();
     if owner.is_some_and(alive) {

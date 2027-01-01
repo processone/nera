@@ -2,7 +2,7 @@
 //! and the sends the readiness thread finishes.
 
 use super::active_read::{read_step, Outcome, ReadPolicy};
-use super::tcp::{self, ActiveMessage, LineLimit, ReadPath, ReasonTerm, ReceiveKind};
+use super::tcp::{self, ActiveMessage, LineLimit, ReadPath, ReceiveKind};
 use super::{
     get_entry, publish_accepted,
     ActiveMode, ActiveRequest, PacketMode, Socket, SocketEntry, SocketHandle, REGISTRY,
@@ -66,8 +66,8 @@ pub(super) fn read_now(stream: &TcpStream, chunk: &mut [u8]) -> io::Result<usize
 
 /// What a zero-wait read's result means for a passive receive. Only the
 /// wait's own cancellation, whose error has no OS code, means nothing is
-/// queued: a Winsock `WSAETIMEDOUT` is the connection failing, and the receive
-/// answers it as a timeout.
+/// queued: a Winsock `WSAETIMEDOUT` is the connection failing, not the receive's
+/// own deadline.
 fn zero_wait_read(read: io::Result<usize>) -> io::Result<usize> {
     match read {
         Err(error) if error.kind() == io::ErrorKind::TimedOut && error.raw_os_error().is_none() => {
@@ -204,7 +204,7 @@ impl ParkedReceive {
     /// down, which a poll need not report.
     pub(crate) fn runs_without_readiness(&self) -> bool {
         let opts = self.entry.opts.lock();
-        opts.windows_read_shut || !opts.recv_buffer.lock().is_empty()
+        opts.windows_read_shut || opts.active_read_ended || !opts.recv_buffer.lock().is_empty()
     }
 
     /// One step on the readiness thread. A result owns or has given back every
@@ -327,7 +327,7 @@ pub(crate) fn set_options(
         for _ in 0..notices {
             deliver(opts.controlling_pid, ActiveMessage::Passive);
         }
-        if opts.active == ActiveMode::Passive || !matches!(entry.socket, Socket::Stream(_)) {
+        if !opts.active_read_armed() || !matches!(entry.socket, Socket::Stream(_)) {
             return Ok(());
         }
         if opts.windows_watched {
@@ -373,7 +373,6 @@ pub(crate) enum Look {
 /// receive is an error here too. A read error's reason is OTP's atom.
 const ACTIVE_READ: ReadPolicy = ReadPolicy {
     lines: LineLimit::Reject,
-    reason: ReasonTerm::Atom,
     inline: false,
     stop_on_partial: false,
 };
@@ -384,7 +383,7 @@ pub(crate) fn active_look(handle: SocketHandle) -> Look {
         return Look::Ended;
     };
     let mut opts = entry.opts.lock();
-    if opts.active == ActiveMode::Passive || opts.windows_closed {
+    if !opts.active_read_armed() || opts.windows_closed {
         opts.windows_watched = false;
         return Look::Ended;
     }
@@ -428,7 +427,7 @@ fn active_turn_reading(
         return Turn::Ended;
     };
     let mut opts = entry.opts.lock();
-    if opts.active == ActiveMode::Passive || opts.windows_closed {
+    if !opts.active_read_armed() || opts.windows_closed {
         opts.windows_watched = false;
         return Turn::Ended;
     }
@@ -465,7 +464,7 @@ pub(crate) fn active_fail(handle: SocketHandle, deliver: &Deliver, error: &io::E
     // The read turn before the option lock, in the order a receive takes them.
     let reader = entry.windows_read.lock();
     let mut opts = entry.opts.lock();
-    if opts.active == ActiveMode::Passive || opts.windows_closed {
+    if !opts.active_read_armed() || opts.windows_closed {
         opts.windows_watched = false;
         return;
     }
@@ -892,47 +891,14 @@ mod tests {
     }
 
     #[test]
-    fn windows_connection_timeout_ends_a_passive_receive_as_timeout_with_its_prefix() {
-        const TEST: &str =
-            "socket::windows::tests::windows_connection_timeout_ends_a_passive_receive_as_timeout_with_its_prefix";
-        if super::super::isolate_socket_test(TEST) {
-            return;
-        }
+    fn windows_zero_wait_does_not_hide_a_passive_connection_timeout() {
         use windows_sys::Win32::Networking::WinSock::WSAETIMEDOUT;
-        // A Winsock WSAETIMEDOUT on a parked receive's read is the connection
-        // failing, so the receive answers timeout and its prefix leads the next
-        // receive, as the blocking receive did; it is not "nothing queued",
-        // which parks the receive again. The zero wait's own cancellation is.
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let _peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (stream, _) = listener.accept().unwrap();
-        let handle = super::super::register(Socket::Stream(Arc::new(stream))).unwrap();
-        let ends = |kind, failure: fn() -> io::Error| {
-            let mut reads = 0;
-            let mut bytes = Vec::new();
-            let result = tcp::receive(handle, kind, &mut bytes, None, false, ReadPath::Resumed, |chunk, _| {
-                reads += 1;
-                zero_wait_read(if reads == 1 {
-                    chunk[..4].copy_from_slice(b"STAT");
-                    Ok(4)
-                } else {
-                    Err(failure())
-                })
-            });
-            let kept: Vec<u8> = get_entry(handle).unwrap().opts.lock().recv_buffer.lock().drain(..).collect();
-            (result, kept, bytes)
-        };
-        let exact = ends(ReceiveKind::Exact(8), || io::Error::from_raw_os_error(WSAETIMEDOUT));
-        let line = ends(ReceiveKind::Line, || io::Error::from_raw_os_error(WSAETIMEDOUT));
-        let cancelled = ends(ReceiveKind::Exact(8), tcp::deadline_passed);
-        assert!(super::super::remove(handle));
-
-        assert!(matches!(exact.0, Some(IoResult::Timeout)), "exact: {:?}", exact.0);
-        assert_eq!(exact.1, b"STAT", "exact receive's prefix");
-        assert!(matches!(line.0, Some(IoResult::Timeout)), "line: {:?}", line.0);
-        assert_eq!(line.1, b"STAT", "line receive's prefix");
-        assert!(cancelled.0.is_none(), "cancelled zero wait: {:?}", cancelled.0);
-        assert_eq!(cancelled.2, b"STAT", "the parked receive keeps its prefix");
+        // A cancelled read issued with no wait means absence of bytes, not
+        // the connection failure OTP reports as etimedout.
+        let kernel = zero_wait_read(Err(io::Error::from_raw_os_error(WSAETIMEDOUT)));
+        let cancelled = zero_wait_read(Err(tcp::deadline_passed()));
+        assert_eq!(kernel.unwrap_err().raw_os_error(), Some(WSAETIMEDOUT));
+        assert_eq!(cancelled.unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
 
     /// The elements of the tuple `message` sends `handle`'s owner. Only messages

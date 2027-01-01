@@ -3,7 +3,7 @@
 //! that owns the owner's mailbox.
 
 use super::active_read::{read_step, ReadPolicy, Route};
-use super::tcp::{ActiveMessage, LineLimit, ReasonTerm};
+use super::tcp::{ActiveMessage, LineLimit};
 use super::SocketHandle;
 use std::io::ErrorKind;
 use std::os::unix::io::AsRawFd;
@@ -60,7 +60,7 @@ pub(crate) fn read_active(
         _ => 1,
     };
     let outcome = super::with_entry_opts(handle, |opts| {
-        if opts.active == super::ActiveMode::Passive {
+        if !opts.active_read_armed() {
             return Turn::Passive;
         }
         // A parked passive receive gets the bytes first. The count reads once
@@ -70,7 +70,6 @@ pub(crate) fn read_active(
         }
         let style = ReadPolicy {
             lines: LineLimit::Unbounded,
-            reason: if inline { ReasonTerm::Binary } else { ReasonTerm::Atom },
             inline,
             stop_on_partial: inline && opts.active != super::ActiveMode::Counted,
         };
@@ -118,6 +117,56 @@ mod tests {
     use super::*;
     use crate::socket::{ActiveMode, PacketMode};
     use crate::socket::tcp::ActiveMessage;
+
+    #[test]
+    fn an_inline_line_read_reports_the_reset_as_an_atom() {
+        const TEST: &str =
+            "socket::mio_read::tests::an_inline_line_read_reports_the_reset_as_an_atom";
+        if super::super::isolate_socket_test(TEST) {
+            return;
+        }
+        // OTP's inet driver uses a reason atom when it reports a reset. A
+        // pending reset on a line socket takes the Unix inline error path.
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let socket =
+            super::super::connect("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        socket2::SockRef::from(&peer)
+            .set_linger(Some(std::time::Duration::ZERO))
+            .unwrap();
+        drop(peer);
+        let mut poll = libc::pollfd {
+            fd: super::super::get_raw_fd(socket).unwrap(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `poll` is one initialized pollfd on the live socket.
+        assert_eq!(
+            unsafe { libc::poll(&mut poll, 1, 2000) },
+            1,
+            "the reset did not reach the socket"
+        );
+        super::super::with_entry_opts(socket, |opts| {
+            opts.active = ActiveMode::Once;
+            opts.packet = PacketMode::Line;
+        });
+        let mut heap = crate::heap::FragmentHeap::new();
+        let mut reasons = Vec::new();
+        read_active(socket, ReadTurn::Inline, |_, message| {
+            if let ActiveMessage::Error(_) = &message {
+                let term = message.into_term(socket, &mut heap);
+                let tuple = term.as_boxed_ptr().unwrap();
+                // SAFETY: the live fragment owns this three-element tuple.
+                let reason = unsafe { crate::term::ErlTerm(*tuple.add(3)) };
+                reasons.push(
+                    reason
+                        .as_atom_id()
+                        .and_then(|id| crate::atom_table::global_atom_table().resolve(id)),
+                );
+            }
+        });
+        assert_eq!(reasons, [Some("econnreset".to_owned())]);
+    }
 
     /// A retained line longer than one turn's read bound is finished by the next
     /// turn with no new write from the peer.

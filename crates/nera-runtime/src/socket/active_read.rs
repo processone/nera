@@ -4,12 +4,14 @@
 //! syscall and says where a message goes. This step owns what must be the same
 //! everywhere: it runs under the socket's option lock, takes bytes in order
 //! (bytes a passive receive gave back first), frames them, stops at the mode's
-//! budget, charges the count and demotes on end or error. The mode cannot change
+//! budget and settles the resulting read state. The mode cannot change
 //! between the read and its publication, so a demotion never leaves a message
 //! behind that it did not see, and an ownership transfer is ordered with them.
 
-use super::tcp::{append_line, line_capacity, message_too_large, ActiveMessage, LineLimit, LineState, ReasonTerm};
-use super::{drain_recv_buffer, requeue_line_buffer, settle_delivery, ActiveMode, PacketMode, SocketOpts};
+use super::tcp::{append_line, line_capacity, message_too_large, ActiveMessage, LineLimit, LineState};
+#[cfg(any(mio_supported, test))]
+use super::ActiveMode;
+use super::{drain_recv_buffer, requeue_line_buffer, settle_delivery, PacketMode, SocketOpts};
 use crate::process::ProcessId;
 use std::io;
 
@@ -46,14 +48,12 @@ pub(crate) const MAX_READS: u32 = 64;
 /// `Ok(None)` means nothing is readable now and `Ok(Some(0))` is end of stream.
 pub(crate) type Read = io::Result<Option<usize>>;
 
-/// What the backends have always differed in: how a read error is reported
-/// and how long a line may grow.
+/// Backend policy for line framing and classifying resets.
 #[derive(Clone, Copy)]
 pub(crate) struct ReadPolicy {
     pub lines: LineLimit,
-    pub reason: ReasonTerm,
     /// The inline `setopts` read reports a reset on a line socket as an error
-    /// term rather than as `tcp_closed`.
+    /// before `tcp_closed`.
     pub inline: bool,
     /// Stop at the first partial line instead of reading on. The Unix inline
     /// read for `once` and `true` does this, as before the shared step: the
@@ -78,7 +78,7 @@ pub(crate) fn read_step(
     };
     let budget = super::packet_limit(opts.active, opts.active_count).min(cap);
     let (mut sent, mut ended, mut more, mut reads) = (0, false, false, 0u32);
-    while sent < budget && opts.active != ActiveMode::Passive {
+    while sent < budget && opts.active_read_armed() {
         if reads == MAX_READS {
             more = true;
             break;
@@ -117,13 +117,13 @@ pub(crate) fn read_step(
                     LineState::Oversized => {
                         requeue_line_buffer(opts);
                         ended = true;
-                        publish(route, ActiveMessage::read_error(&message_too_large(), policy.reason, reset_is_close));
+                        publish(route, ActiveMessage::Error(&message_too_large()));
                     }
                 }
             }
             Err(error) => {
                 opts.line_buffer.clear();
-                let message = ActiveMessage::read_error(&error, policy.reason, reset_is_close);
+                let message = ActiveMessage::read_error(&error, reset_is_close);
                 // As OTP's driver does, any other read error is followed by
                 // `tcp_closed`, and either way the read ends the socket as a
                 // FIN does.
@@ -140,7 +140,7 @@ pub(crate) fn read_step(
             break;
         }
     }
-    let settled = settle_delivery(opts, sent, ended);
+    let settled = settle_delivery(opts, sent, ended && !opts.active_read_ended);
     if settled.notice {
         publish(route, ActiveMessage::Passive);
     }
@@ -157,6 +157,8 @@ pub(crate) fn read_step(
 fn close_on_end(opts: &mut SocketOpts) {
     if opts.exit_on_close {
         opts.closing = true;
+    } else {
+        opts.active_read_ended = true;
     }
 }
 
@@ -178,7 +180,7 @@ mod tests {
     }
 
     fn style() -> ReadPolicy {
-        ReadPolicy { lines: LineLimit::Reject, reason: ReasonTerm::Atom, inline: false, stop_on_partial: false }
+        ReadPolicy { lines: LineLimit::Reject, inline: false, stop_on_partial: false }
     }
 
     fn counted(count: u16, packet: PacketMode) -> SocketOpts {
@@ -298,18 +300,54 @@ mod tests {
     #[test]
     fn a_read_error_is_followed_by_tcp_closed_and_closes_only_under_exit_on_close() {
         for exit_on_close in [true, false] {
-            let mut opts = SocketOpts { active: ActiveMode::Active, exit_on_close, ..SocketOpts::default() };
+            let mut opts = SocketOpts {
+                active: ActiveMode::Active,
+                exit_on_close,
+                ..SocketOpts::default()
+            };
             let mut told = Vec::new();
-            let outcome = read_step(&mut opts, u32::MAX, style(), |_| Err(connection_timed_out()), |_, message| {
-                told.push(match message {
-                    ActiveMessage::Error(error, _) => format!("tcp_error {:?}", error.kind()),
-                    ActiveMessage::Closed => "tcp_closed".to_string(),
-                    _ => panic!("a read error sends no data or notice"),
-                });
-            });
+            let outcome = read_step(
+                &mut opts,
+                u32::MAX,
+                style(),
+                |_| Err(connection_timed_out()),
+                |_, message| {
+                    told.push(match message {
+                        ActiveMessage::Error(error) => format!("tcp_error {:?}", error.kind()),
+                        ActiveMessage::Closed => "tcp_closed".to_string(),
+                        _ => panic!("a read error sends no data or notice"),
+                    });
+                },
+            );
             assert_eq!(told, ["tcp_error TimedOut", "tcp_closed"]);
             assert!(outcome.ended && !outcome.active);
-            assert_eq!((outcome.close, opts.closing), (exit_on_close, exit_on_close));
+            assert_eq!(
+                (outcome.close, opts.closing),
+                (exit_on_close, exit_on_close)
+            );
+            if !exit_on_close {
+                assert_eq!(
+                    opts.active,
+                    ActiveMode::Active,
+                    "OTP leaves the active option set"
+                );
+                let state = resolve_active(
+                    opts.active,
+                    opts.active_count,
+                    &[ActiveRequest::Mode(ActiveMode::Once)],
+                )
+                .unwrap();
+                update_options(&mut opts, None, Some(state), false);
+                assert_eq!(opts.active, ActiveMode::Once);
+                let next = read_step(
+                    &mut opts,
+                    u32::MAX,
+                    style(),
+                    |_| Ok(Some(0)),
+                    |_, _| panic!("a later activation must not send another tcp_closed"),
+                );
+                assert!(!next.active, "a later activation must not rearm the reader");
+            }
         }
     }
 
