@@ -10,6 +10,9 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
 
 ### Changes since `v0.1.2-experimental`
 
+- `nera check` and `nera build` now match OTP 29's errors for record field
+  lists mixing `'_'` and `_`, and report `meaningless use of _ in update of
+  record r` for `R#r{_ = Value}` instead of a syntax error.
 - A call that reaches no function, through `apply/3`, `M:F(...)`, a remote
   fun or `spawn/3`, now raises `undef` with a stack trace that starts with
   the missing call, `{M, F, Args, []}`, as in OTP 29. The trace used to hold

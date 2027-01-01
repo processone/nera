@@ -12,6 +12,8 @@ use nera_syntax::ast::{self, AtomId};
 use nera_syntax::error::Diagnostic;
 use nera_syntax::span::Span;
 
+use crate::lower::LowerError;
+
 /// Check for uses of undefined fields in record expressions and patterns.
 pub(super) fn check_undefined_record_fields(
     module: &ast::Module,
@@ -26,6 +28,13 @@ pub(super) fn check_undefined_record_fields(
         return;
     }
 
+    for rec in &module.records {
+        for field in &rec.fields {
+            if let Some(default) = &field.default {
+                check_expr(default, &record_defs, atom_names, diagnostics);
+            }
+        }
+    }
     for func in &module.functions {
         for clause in &func.clauses {
             for pat in &clause.patterns {
@@ -68,11 +77,12 @@ fn check_field(
         .filter_map(|f| atom_names.get(&f.name).map(|s| s.as_str()))
         .collect();
 
-    let mut diag = Diagnostic::error_at(
-        format!("field '{}' is undefined in record '{}'", fname, rname),
-        field_span,
-    )
-    .with_code("undefined_record_field");
+    let message = if fname == "_" {
+        format!("field '_' undefined in record {rname}")
+    } else {
+        format!("field '{fname}' is undefined in record '{rname}'")
+    };
+    let mut diag = Diagnostic::error_at(message, field_span).with_code("undefined_record_field");
 
     if !available.is_empty() {
         diag = diag.with_hint(format!("available fields: {}", available.join(", ")));
@@ -83,8 +93,9 @@ fn check_field(
 
 #[derive(Clone, Copy, PartialEq)]
 enum FieldList {
-    Expression,
+    Construction,
     Pattern,
+    Update,
 }
 
 fn check_fields(
@@ -94,35 +105,56 @@ fn check_fields(
     atom_names: &HashMap<AtomId, String>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let mut wildcard_seen = false;
+    let mut underscore_seen = false;
+    let mut first_wildcard = None;
+    let record = atom_names.get(&rec_def.name).map_or("?", String::as_str);
     for (name, span) in fields.clone() {
-        if let Some(name) = name {
-            check_field(rec_def, name, span, atom_names, diagnostics);
-        } else {
-            let quoted_underscore = fields.clone().any(|(name, _)| {
-                name.and_then(|id| atom_names.get(&id))
-                    .is_some_and(|s| s == "_")
-            });
-            // OTP rejects a wildcard that initializes no field only in a pattern.
-            // A construction that names every field accepts it and never evaluates it.
-            let initializes_nothing = list == FieldList::Pattern
-                && rec_def
-                    .fields
-                    .iter()
-                    .all(|def| fields.clone().any(|(name, _)| name == Some(def.name)));
-            if quoted_underscore {
-                diagnostics.push(
-                    Diagnostic::error_at("'_' cannot be used with the record wildcard", span)
-                        .with_code("duplicate_record_wildcard"),
-                );
-            } else if wildcard_seen || initializes_nothing {
-                diagnostics.push(
-                    Diagnostic::error_at("'_' initializes no omitted fields", span)
-                        .with_code("unused_record_wildcard"),
-                );
+        match name {
+            Some(name) => {
+                // OTP tracks the quoted field and the wildcard under the same name,
+                // but reports the duplicate at the later entry, according to its syntax.
+                if atom_names.get(&name).is_some_and(|s| s == "_") {
+                    if underscore_seen && fields.clone().any(|(name, _)| name.is_none()) {
+                        diagnostics.push(
+                            Diagnostic::error_at(
+                                format!("field '_' already defined in record {record}"),
+                                span,
+                            )
+                            .with_code("duplicate_record_field"),
+                        );
+                        continue;
+                    }
+                    underscore_seen = true;
+                }
+                check_field(rec_def, name, span, atom_names, diagnostics);
             }
-            wildcard_seen = true;
+            None => {
+                // Only a pattern rejects a first wildcard for lack of omitted fields.
+                if underscore_seen
+                    || (list == FieldList::Pattern
+                        && rec_def
+                            .fields
+                            .iter()
+                            .all(|def| fields.clone().any(|(name, _)| name == Some(def.name))))
+                {
+                    diagnostics.push(
+                        Diagnostic::error_at("'_' initializes no omitted fields", span)
+                            .with_code("unused_record_wildcard"),
+                    );
+                }
+                first_wildcard.get_or_insert(span);
+                underscore_seen = true;
+            }
         }
+    }
+    if let (FieldList::Update, Some(span)) = (list, first_wildcard) {
+        diagnostics.push(
+            Diagnostic::error_at(
+                LowerError::record_update_wildcard(record, span).to_string(),
+                span,
+            )
+            .with_code("wildcard_in_record_update"),
+        );
     }
 }
 
@@ -143,7 +175,7 @@ fn check_expr(
                 check_fields(
                     rec_def,
                     fields.iter().map(|f| (f.field_name, f.field_name_span)),
-                    FieldList::Expression,
+                    FieldList::Construction,
                     atom_names,
                     diagnostics,
                 );
@@ -157,13 +189,22 @@ fn check_expr(
             base,
             record_name,
             fields,
-            ..
+            span,
         } => {
+            // OTP rejects the whole update in a guard without checking its fields.
+            if fields.iter().any(|field| field.field_name.is_none())
+                && diagnostics.iter().any(|diagnostic| {
+                    diagnostic.span == Some(*span)
+                        && diagnostic.code.as_deref() == Some("illegal_guard_expr")
+                })
+            {
+                return;
+            }
             if let Some(rec_def) = record_defs.get(record_name) {
                 check_fields(
                     rec_def,
                     fields.iter().map(|f| (f.field_name, f.field_name_span)),
-                    FieldList::Expression,
+                    FieldList::Update,
                     atom_names,
                     diagnostics,
                 );
@@ -209,9 +250,15 @@ fn check_expr(
         }
         // Recurse into sub-expressions.
         ast::Expr::Call(target, args, _) => {
-            if let ast::CallTarget::Remote(module_expr, fun_expr) = target {
-                check_expr(module_expr, record_defs, atom_names, diagnostics);
-                check_expr(fun_expr, record_defs, atom_names, diagnostics);
+            match target {
+                ast::CallTarget::Remote(module_expr, fun_expr) => {
+                    check_expr(module_expr, record_defs, atom_names, diagnostics);
+                    check_expr(fun_expr, record_defs, atom_names, diagnostics);
+                }
+                ast::CallTarget::Expr(expr) => {
+                    check_expr(expr, record_defs, atom_names, diagnostics);
+                }
+                ast::CallTarget::Local(..) | ast::CallTarget::Variable(..) => {}
             }
             for arg in args {
                 check_expr(arg, record_defs, atom_names, diagnostics);
@@ -236,10 +283,11 @@ fn check_expr(
             check_expr(h, record_defs, atom_names, diagnostics);
             check_expr(t, record_defs, atom_names, diagnostics);
         }
-        ast::Expr::Match(_, e, _)
-        | ast::Expr::UnaryOp(_, e, _)
-        | ast::Expr::Throw(e, _)
-        | ast::Expr::Catch(e, _) => {
+        ast::Expr::Match(pattern, value, _) => {
+            check_pattern(pattern, record_defs, atom_names, diagnostics);
+            check_expr(value, record_defs, atom_names, diagnostics);
+        }
+        ast::Expr::UnaryOp(_, e, _) | ast::Expr::Throw(e, _) | ast::Expr::Catch(e, _) => {
             check_expr(e, record_defs, atom_names, diagnostics);
         }
         ast::Expr::Case(scrutinee, clauses, _) => {
@@ -326,22 +374,14 @@ fn check_expr(
                 }
             }
         }
-        ast::Expr::MapComp(..) => {}
+        ast::Expr::MapComp(field, qualifiers, _) => {
+            check_expr(&field.key, record_defs, atom_names, diagnostics);
+            check_expr(&field.value, record_defs, atom_names, diagnostics);
+            check_qualifiers(qualifiers, record_defs, atom_names, diagnostics);
+        }
         ast::Expr::ListComp(body, qualifiers, _) | ast::Expr::BinComp(body, qualifiers, _) => {
             check_expr(body, record_defs, atom_names, diagnostics);
-            for q in qualifiers {
-                match q {
-                    ast::LcQualifier::MapGenerator { .. } => {}
-                    ast::LcQualifier::Generator(pat, e, _)
-                    | ast::LcQualifier::BinGenerator(pat, e, _) => {
-                        check_pattern(pat, record_defs, atom_names, diagnostics);
-                        check_expr(e, record_defs, atom_names, diagnostics);
-                    }
-                    ast::LcQualifier::Filter(e, _) => {
-                        check_expr(e, record_defs, atom_names, diagnostics);
-                    }
-                }
-            }
+            check_qualifiers(qualifiers, record_defs, atom_names, diagnostics);
         }
         ast::Expr::Binary(segments, _) => {
             for seg in segments {
@@ -378,9 +418,17 @@ fn check_expr(
             }
             for clause in else_clauses {
                 check_pattern(&clause.pattern, record_defs, atom_names, diagnostics);
+                if let Some(ref guard) = clause.guard {
+                    check_guard(guard, record_defs, atom_names, diagnostics);
+                }
                 for e in &clause.body {
                     check_expr(e, record_defs, atom_names, diagnostics);
                 }
+            }
+        }
+        ast::Expr::FunRef(ast::FunRefTarget::DynamicRemote(module, function, arity), _) => {
+            for part in [module, function, arity] {
+                check_expr(part, record_defs, atom_names, diagnostics);
             }
         }
         // Leaf nodes — no sub-expressions to check.
@@ -398,6 +446,33 @@ fn check_expr(
                 for arg in args {
                     check_expr(arg, record_defs, atom_names, diagnostics);
                 }
+            }
+        }
+    }
+}
+
+fn check_qualifiers(
+    qualifiers: &[ast::LcQualifier],
+    record_defs: &HashMap<AtomId, &ast::RecordDef>,
+    atom_names: &HashMap<AtomId, String>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    for qualifier in qualifiers {
+        match qualifier {
+            ast::LcQualifier::MapGenerator {
+                key, value, source, ..
+            } => {
+                check_pattern(key, record_defs, atom_names, diagnostics);
+                check_pattern(value, record_defs, atom_names, diagnostics);
+                check_expr(source, record_defs, atom_names, diagnostics);
+            }
+            ast::LcQualifier::Generator(pattern, source, _)
+            | ast::LcQualifier::BinGenerator(pattern, source, _) => {
+                check_pattern(pattern, record_defs, atom_names, diagnostics);
+                check_expr(source, record_defs, atom_names, diagnostics);
+            }
+            ast::LcQualifier::Filter(expr, _) => {
+                check_expr(expr, record_defs, atom_names, diagnostics);
             }
         }
     }
@@ -446,10 +521,14 @@ fn check_pattern(
         ast::Pattern::Binary(segments, _) => {
             for seg in segments {
                 check_pattern(&seg.value, record_defs, atom_names, diagnostics);
+                if let Some(size) = &seg.size {
+                    check_expr(size, record_defs, atom_names, diagnostics);
+                }
             }
         }
         ast::Pattern::Map(fields, _) => {
             for field in fields {
+                check_expr(&field.key, record_defs, atom_names, diagnostics);
                 check_pattern(&field.value, record_defs, atom_names, diagnostics);
             }
         }

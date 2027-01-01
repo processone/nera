@@ -1792,7 +1792,7 @@ impl<'src> Parser<'src> {
                 if self.check(&Token::LBrace) {
                     // Record update: Expr#name{...}
                     self.advance(); // consume {
-                    let fields = self.parse_record_fields_expr(false)?;
+                    let fields = self.parse_record_fields_expr()?;
                     self.expect(&Token::RBrace)?;
                     let end = self.prev_span();
                     let span = expr_span(&expr).merge(end);
@@ -2077,7 +2077,7 @@ impl<'src> Parser<'src> {
                     if self.check(&Token::LBrace) {
                         // Record creation: #name{...}
                         self.advance(); // consume {
-                        let fields = self.parse_record_fields_expr(true)?;
+                        let fields = self.parse_record_fields_expr()?;
                         self.expect(&Token::RBrace)?;
                         let end = self.prev_span();
                         Ok(Expr::RecordCreate {
@@ -4078,11 +4078,8 @@ impl<'src> Parser<'src> {
     }
     // ── Record field helpers ────────────────────────────────────────────
 
-    fn parse_record_field_name(
-        &mut self,
-        allow_wildcard: bool,
-    ) -> Result<Option<AtomId>, ParseError> {
-        if allow_wildcard && self.check(&Token::Variable) && self.slice_at(self.pos) == "_" {
+    fn parse_record_field_name(&mut self) -> Result<Option<AtomId>, ParseError> {
+        if self.check(&Token::Variable) && self.slice_at(self.pos) == "_" {
             self.advance();
             Ok(None)
         } else {
@@ -4090,29 +4087,22 @@ impl<'src> Parser<'src> {
         }
     }
 
-    /// Wildcard fields apply to fresh records and patterns, not record updates.
-    fn parse_record_fields_expr(
-        &mut self,
-        allow_wildcard: bool,
-    ) -> Result<Vec<RecordFieldAssign>, ParseError> {
+    fn parse_record_fields_expr(&mut self) -> Result<Vec<RecordFieldAssign>, ParseError> {
         let mut fields = Vec::new();
         if self.check(&Token::RBrace) {
             return Ok(fields);
         }
-        fields.push(self.parse_record_field_expr(allow_wildcard)?);
+        fields.push(self.parse_record_field_expr()?);
         while self.eat(&Token::Comma) {
-            fields.push(self.parse_record_field_expr(allow_wildcard)?);
+            fields.push(self.parse_record_field_expr()?);
         }
         Ok(fields)
     }
 
-    fn parse_record_field_expr(
-        &mut self,
-        allow_wildcard: bool,
-    ) -> Result<RecordFieldAssign, ParseError> {
+    fn parse_record_field_expr(&mut self) -> Result<RecordFieldAssign, ParseError> {
         let field_name_span = self.current_span();
         let field_name_token = self.pos;
-        let field_name = self.parse_record_field_name(allow_wildcard)?;
+        let field_name = self.parse_record_field_name()?;
         self.record_annotation(self.stacktrace_span(field_name_token));
         self.expect(&Token::Equals)?;
         let value = self.parse_expr()?;
@@ -4141,7 +4131,7 @@ impl<'src> Parser<'src> {
     /// Parse a single record field pattern: `field_name = Pattern`
     fn parse_record_field_pattern(&mut self) -> Result<RecordPatternField, ParseError> {
         let field_name_span = self.current_span();
-        let field_name = self.parse_record_field_name(true)?;
+        let field_name = self.parse_record_field_name()?;
         self.expect(&Token::Equals)?;
         let pattern = self.parse_pattern()?;
         let end = self.prev_span();
