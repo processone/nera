@@ -1,7 +1,3 @@
-#[cfg(target_env = "msvc")]
-#[path = "../../nera-runtime/tests/support/msvc_metadata.rs"]
-mod msvc_test_metadata;
-
 use std::collections::HashMap;
 
 use nera_ir::lower::{IrBuilder, LowerError};

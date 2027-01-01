@@ -1,9 +1,5 @@
 //! Behavioral checks at the public pass boundary. Every fixture is structurally
 //! verified before and after transformation.
-#[cfg(target_env = "msvc")]
-#[path = "../../nera-runtime/tests/support/msvc_metadata.rs"]
-mod msvc_test_metadata;
-
 use nera_ir::ir::*;
 use nera_ir::passes::{fuse_make_tuple_send, insert_backedge_yield_checks, run_function_passes};
 use nera_ir::verify::verify_function;

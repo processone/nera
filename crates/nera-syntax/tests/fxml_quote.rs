@@ -2,10 +2,6 @@
 //! commit pinned in `scripts/otp-coverage/corpus.txt`, for the same source
 //! under OTP 29, written in `literal_form`'s notation.
 
-#[cfg(target_env = "msvc")]
-#[path = "../../nera-runtime/tests/support/msvc_metadata.rs"]
-mod msvc_test_metadata;
-
 use std::path::Path;
 
 use nera_syntax::{ast::Expr, lexer::Lexer, parser::Parser, preproc::Preprocessor};

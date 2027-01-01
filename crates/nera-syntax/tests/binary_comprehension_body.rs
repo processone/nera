@@ -1,7 +1,3 @@
-#[cfg(target_env = "msvc")]
-#[path = "../../nera-runtime/tests/support/msvc_metadata.rs"]
-mod msvc_test_metadata;
-
 use nera_syntax::{ast::Expr, error::ParseError, parser::Parser};
 
 fn parse(body: &str) -> (String, nera_syntax::parser::ParseResult) {

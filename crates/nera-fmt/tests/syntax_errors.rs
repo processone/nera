@@ -1,10 +1,6 @@
 // `syntax_errors` decides which files `nera fmt` refuses, so it must not
 // report a form the compiler accepts.
 
-#[cfg(target_env = "msvc")]
-#[path = "../../nera-runtime/tests/support/msvc_metadata.rs"]
-mod msvc_test_metadata;
-
 use nera_fmt::syntax_errors;
 
 #[test]
