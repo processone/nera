@@ -39,8 +39,9 @@ applied(Call) -> {fun (F, D) -> Call(file, write_file, [F, D])
 
 call(Module, Function, Args) -> erlang:apply(Module, Function, Args).
 
-%% The result is used after apply/3 returns, so this is not a tail call: the
-%% caller must resume with the value of a native call that waited on I/O.
+%% The result is matched after apply/3 returns, so Nera compiles this as a
+%% non-tail call: the caller must resume with the value of a native call that
+%% waited on I/O.
 call_then_return(Module, Function, Args) ->
     {result, Result} = {result, erlang:apply(Module, Function, Args)},
     Result.
@@ -78,10 +79,7 @@ spawned(Dir) ->
             ok = exit_reason(Kind, file, write_file, [File, Data]),
             {ok, Written} = file:read_file(File),
             Written = iolist_to_binary(Data),
-            ok = exit_reason(Kind, file, read_file, [File]),
-            ok = exit_reason(Kind, file, read_file, [filename:join(Dir, "missing.txt")]),
-            ok = exit_reason(Kind, file, list_dir, [Dir]),
-            ok = exit_reason(Kind, file, get_cwd, [])
+            ok = reads(Kind, Dir, File)
         end, Files),
         lists:foreach(fun ({_, File}) -> ok = file:delete(File)
         end, Files),
@@ -90,8 +88,17 @@ spawned(Dir) ->
         process_flag(trap_exit, Old)
     end.
 
-%% A child started by plain spawn/3 can exit before the monitor is set, so
-%% noproc also counts as a normal exit there; its effects are checked instead.
+%% A child started by plain spawn/3 can exit before a monitor is set, so only
+%% the write, whose effect is checked, runs there.
+reads(spawn, _, _) -> ok;
+reads(Kind, Dir, File) ->
+    ok = exit_reason(Kind, file, read_file, [File]),
+    ok = exit_reason(Kind, file, read_file, [filename:join(Dir, "missing.txt")]),
+    ok = exit_reason(Kind, file, list_dir, [Dir]),
+    exit_reason(Kind, file, get_cwd, []).
+
+%% noproc counts as a normal exit for plain spawn/3; the caller checks the
+%% child's effect instead.
 exit_reason(spawn, Module, Function, Args) ->
     Pid = spawn(Module, Function, Args),
     case down(Pid, monitor(process, Pid)) of

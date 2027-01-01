@@ -58,8 +58,9 @@ applied(Call) -> {fun (P, O) -> Call(gen_tcp, listen, [P, O])
 
 call(Module, Function, Args) -> erlang:apply(Module, Function, Args).
 
-%% The result is used after apply/3 returns, so this is not a tail call: the
-%% caller must resume with the value of a native call that waited on I/O.
+%% The result is matched after apply/3 returns, so Nera compiles this as a
+%% non-tail call: the caller must resume with the value of a native call that
+%% waited on I/O.
 call_then_return(Module, Function, Args) ->
     {result, Result} = {result, erlang:apply(Module, Function, Args)},
     Result.
@@ -97,6 +98,8 @@ spawned() ->
     {ok, Listener} = gen_tcp:listen(0, [{ip, Ip} | Opts]),
     {ok, Port} = inet:port(Listener),
     {Acceptor, AcceptorRef} = spawn_monitor(gen_tcp, accept, [Listener]),
+    %% Connect only once the accept waits, so the child is woken with its value.
+    ok = await_waiting(Acceptor, erlang:monotonic_time(millisecond) + 5000),
     {ok, Client1} = gen_tcp:connect(Ip, Port, Opts),
     normal = down(Acceptor, AcceptorRef),
     {error, closed} = gen_tcp:recv(Client1, 0, 5000),
@@ -115,4 +118,18 @@ down(Pid, Ref) ->
         {'DOWN', Ref, process, Pid, Reason} -> Reason
     after
         5000 -> error({no_down, Pid})
+    end.
+
+await_waiting(Pid, Deadline) ->
+    case process_info(Pid, status) of
+        {status, waiting} -> ok;
+        _ ->
+            case erlang:monotonic_time(millisecond) >= Deadline of
+                true -> error({accept_not_waiting, Pid});
+                false ->
+                    receive
+                    after
+                        1 -> await_waiting(Pid, Deadline)
+                    end
+            end
     end.

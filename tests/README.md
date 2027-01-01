@@ -820,7 +820,7 @@ Both engines must complete with `monitor_registered_name_ok`.
 | `io_format_atom_quoting.erl` | Atoms quoted as OTP writes them under ~w, ~p, ~W and ~P: uppercase, empty and punctuated names, reserved words, escapes, Latin-1 letters, characters above 255 with and without ~t, nesting, field widths; io:format output matches; also run on BEAM | 36 |
 | `io_concurrent.erl` | Concurrent io:format from processes | ~4         |
 | `file_io.erl`       | file:read_file/1, file:write_file/2 | ~6         |
-| `file_dynamic_exports.erl` | `file:read_file/1`, `write_file/2`, `list_dir/1` and `get_cwd/0` through tail and non-tail `erlang:apply/3` calls, external funs, and as the function `spawn/3`, `spawn_link/3`, `spawn_monitor/3` and `spawn_opt/4` start; `erlang:function_exported/3` for each; also run on BEAM from an empty directory, since it creates and removes four directories in its working directory | 4 call paths, 4 spawn calls, 6 export checks |
+| `file_dynamic_exports.erl` | `file:read_file/1`, `write_file/2`, `list_dir/1` and `get_cwd/0` through tail and non-tail `erlang:apply/3` calls, external funs, and as the function `spawn/3`, `spawn_link/3`, `spawn_monitor/3` and `spawn_opt/4` start; a spawned function and a spawned fun whose last call is `write_file/2` exit normally; `erlang:function_exported/3` for each; also run on BEAM from an empty directory, since it creates and removes five directories in its working directory | 3 call paths, 4 spawn calls, 2 last-call spawns, 6 export checks |
 
 Run the printable binary regression after rebuilding the native runtime and compiler:
 

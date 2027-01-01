@@ -32,11 +32,13 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   it instead of becoming a syntax tree record.
 - `spawn/3`, `spawn_link/3`, `spawn_monitor/3` and `spawn_opt/4` now start
   the functions `erlang:apply/3` reaches, such as `file:write_file/2` and
-  `gen_tcp:accept/1`, where they raised `badarg` in the caller. A function the
-  module does not export now exits with `undef` in the new process, as on
-  BEAM, instead of running, and `spawn(file, read_file, [Name])` runs the
+  `gen_tcp:accept/1`, where they raised `badarg` in the caller. As on BEAM, a
+  function the module does not export now exits with `undef` in the new
+  process instead of running, and so does one that does not exist, which
+  raised `badarg` in the caller. `spawn(file, read_file, [Name])` runs the
   native `file:read_file/1` rather than the file module's private helper of
-  the same name.
+  the same name. `spawn_opt/4` now raises `badarg` for an argument list with
+  an improper tail, as `spawn/3` does, instead of dropping the tail.
 - A process whose last call waits on I/O, such as a spawned fun or function
   that ends with `file:write_file/2` or `gen_tcp:accept/1`, now ends with that
   call's value. It ran its first function again each time the call finished,
