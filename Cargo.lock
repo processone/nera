@@ -1235,6 +1235,7 @@ dependencies = [
 name = "nera-fmt"
 version = "0.1.2"
 dependencies = [
+ "cc",
  "nera-syntax",
  "proptest",
  "string-interner",
@@ -1244,6 +1245,7 @@ dependencies = [
 name = "nera-ir"
 version = "0.1.2"
 dependencies = [
+ "cc",
  "nera-syntax",
  "thiserror",
 ]
@@ -1299,6 +1301,7 @@ dependencies = [
 name = "nera-syntax"
 version = "0.1.2"
 dependencies = [
+ "cc",
  "codespan-reporting",
  "logos",
  "nera-lexer",
