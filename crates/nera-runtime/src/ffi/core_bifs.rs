@@ -362,7 +362,7 @@ pub unsafe extern "C" fn nera_rt_os_find_executable(ctx: *mut ProcessContext, na
         return raise_badarg(ctx);
     };
     match find_executable(&name) {
-        Some(path) => binary_term(ctx, path.to_string_lossy().as_bytes()),
+        Some(path) => binary_term(ctx, super::file_io::otp_path_text(&path).as_bytes()),
         None => boolean(false),
     }
 }

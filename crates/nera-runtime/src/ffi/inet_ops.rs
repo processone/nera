@@ -329,7 +329,7 @@ fn host_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| "localhost".to_owned())
 }
 
-/// `nera_inet:ifaddrs()` -> `{ok, [{Name, Flags, Addr, Netmask}]} | {error, enotsup}`
+/// `nera_inet:ifaddrs()` -> `{ok, [{Name, Flags, Addr, Netmask}]} | {error, Posix}`
 /// listing IPv4 interface addresses; flags are a list of atoms.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_inet_ifaddrs(ctx: *mut ProcessContext) -> u64 {
@@ -355,23 +355,15 @@ fn interface_addresses() -> IoValue {
             .into_owned();
         let bits = interface.ifa_flags as libc::c_int;
         let flags = [
-            (libc::IFF_UP, "up"),
-            (libc::IFF_BROADCAST, "broadcast"),
-            (libc::IFF_LOOPBACK, "loopback"),
-            (libc::IFF_POINTOPOINT, "pointtopoint"),
-            (libc::IFF_RUNNING, "running"),
-            (libc::IFF_MULTICAST, "multicast"),
+            libc::IFF_UP,
+            libc::IFF_BROADCAST,
+            libc::IFF_LOOPBACK,
+            libc::IFF_POINTOPOINT,
+            libc::IFF_RUNNING,
+            libc::IFF_MULTICAST,
         ]
-        .iter()
-        .filter(|(bit, _)| bits & *bit != 0)
-        .map(|(_, flag)| IoValue::atom(flag))
-        .collect();
-        entries.push(IoValue::Tuple(vec![
-            IoValue::Text(name),
-            IoValue::List(flags),
-            ip_value(addr),
-            ip_value(mask),
-        ]));
+        .map(|bit| bits & bit != 0);
+        entries.push(interface_entry(name, flags, addr, mask));
     }
     unsafe { libc::freeifaddrs(list) };
     IoValue::ok(IoValue::List(entries))
@@ -386,9 +378,100 @@ fn v4(address: *const libc::sockaddr) -> Option<Ipv4Addr> {
     Some(Ipv4Addr::from(u32::from_be(inet.sin_addr.s_addr)))
 }
 
-#[cfg(not(unix))]
+/// One `{Name, Flags, Addr, Netmask}` entry. `flags` says whether the interface
+/// is up, broadcast, loopback, pointtopoint, running and multicast, the order
+/// OTP lists them in.
+fn interface_entry(name: String, flags: [bool; 6], addr: Ipv4Addr, mask: Ipv4Addr) -> IoValue {
+    const NAMES: [&str; 6] = [
+        "up",
+        "broadcast",
+        "loopback",
+        "pointtopoint",
+        "running",
+        "multicast",
+    ];
+    let flags = NAMES
+        .iter()
+        .zip(flags)
+        .filter(|(_, set)| *set)
+        .map(|(flag, _)| IoValue::atom(flag))
+        .collect();
+    IoValue::Tuple(vec![
+        IoValue::Text(name),
+        IoValue::List(flags),
+        ip_value(addr),
+        ip_value(mask),
+    ])
+}
+
+/// Windows keeps no Unix interface flags. As in OTP's Windows driver, names
+/// and flags come from GetIfEntry: broadcast and multicast from an Ethernet
+/// type, up from the administrative status and running and pointtopoint from
+/// the operational one.
+#[cfg(windows)]
 fn interface_addresses() -> IoValue {
-    IoValue::error("enotsup")
+    use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetIfEntry, GetIpAddrTable, IF_OPER_STATUS_CONNECTED, IF_OPER_STATUS_CONNECTING,
+        IF_OPER_STATUS_OPERATIONAL, IF_TYPE_ETHERNET_CSMACD, IF_TYPE_SOFTWARE_LOOPBACK, MIB_IFROW,
+        MIB_IPADDRTABLE,
+    };
+    // u32 words keep the table's alignment; the size asked for can grow between calls.
+    let mut table: Vec<u32> = vec![0; 1];
+    loop {
+        let mut size = (table.len() * 4) as u32;
+        let status = unsafe { GetIpAddrTable(table.as_mut_ptr().cast(), &mut size, 0) };
+        match status {
+            NO_ERROR => break,
+            ERROR_INSUFFICIENT_BUFFER => table = vec![0; (size as usize).div_ceil(4)],
+            code => return IoValue::from_error(&io::Error::from_raw_os_error(code as i32)),
+        }
+    }
+    let table = unsafe { &*table.as_ptr().cast::<MIB_IPADDRTABLE>() };
+    let rows =
+        unsafe { std::slice::from_raw_parts(table.table.as_ptr(), table.dwNumEntries as usize) };
+    let mut entries = Vec::new();
+    for row in rows {
+        let mut interface = MIB_IFROW {
+            dwIndex: row.dwIndex,
+            ..Default::default()
+        };
+        if unsafe { GetIfEntry(&mut interface) } != NO_ERROR {
+            continue;
+        }
+        let end = interface
+            .wszName
+            .iter()
+            .position(|c| *c == 0)
+            .unwrap_or(interface.wszName.len());
+        let name = if end > 0 {
+            String::from_utf16_lossy(&interface.wszName[..end])
+        } else {
+            let description =
+                &interface.bDescr[..(interface.dwDescrLen as usize).min(interface.bDescr.len())];
+            let description = String::from_utf8_lossy(description);
+            format!(
+                "{}: {}",
+                interface.dwIndex,
+                description.trim_end_matches('\0')
+            )
+        };
+        let ethernet = interface.dwType == IF_TYPE_ETHERNET_CSMACD;
+        let up = interface.dwAdminStatus != 0;
+        let status = interface.dwOperStatus;
+        let flags = [
+            up,
+            ethernet,
+            interface.dwType == IF_TYPE_SOFTWARE_LOOPBACK,
+            up && (status == IF_OPER_STATUS_CONNECTING || status == IF_OPER_STATUS_CONNECTED),
+            up && (status == IF_OPER_STATUS_CONNECTED || status == IF_OPER_STATUS_OPERATIONAL),
+            ethernet,
+        ];
+        let addr = Ipv4Addr::from(u32::from_be(row.dwAddr));
+        let mask = Ipv4Addr::from(u32::from_be(row.dwMask));
+        entries.push(interface_entry(name, flags, addr, mask));
+    }
+    IoValue::ok(IoValue::List(entries))
 }
 
 /// `nera_inet:service(Name, Protocol)` -> `{ok, Port} | {error, service}` from

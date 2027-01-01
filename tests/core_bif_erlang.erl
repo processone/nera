@@ -52,7 +52,9 @@ system_info() ->
     true = erlang:system_info(atom_count) > 100,
     "29" = erlang:system_info(otp_release),
     8 = erlang:system_info(wordsize),
-    {unix, _} = erlang:system_info(os_type),
+    %% OTP documents os:type/0 as this value, so the two agree on every host.
+    OsType = os:type(),
+    OsType = erlang:system_info(os_type),
     little = erlang:system_info(endian),
     true = erlang:system_info(smp_support),
     true = is_list(erlang:system_info(system_version)),

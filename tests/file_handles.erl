@@ -95,7 +95,10 @@ errors(F) ->
     {error, enoent} = file:open("file_handles_missing", [read]),
     {error, badarg} = file:open(1, [read]),
     {ok, Fd} = file:open(F, [read, binary, raw]),
-    {error, ebadf} = file:write(Fd, <<"x">>),
+    %% Windows refuses a write to a file opened for reading as access denied,
+    %% and OTP passes that answer on.
+    Refused = case os:type() of {win32, _} -> eacces; {unix, _} -> ebadf end,
+    {error, Refused} = file:write(Fd, <<"x">>),
     ok = file:close(Fd),
     {error, einval} = file:close(Fd),
     {error, einval} = file:position(Fd, cur),

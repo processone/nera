@@ -39,8 +39,10 @@ bundle() ->
     Blocks = pem_blocks(public_key:pem_encode(Entries)),
     ok.
 
+%% A Windows checkout can give the fixture CRLF line ends, which pem_decode
+%% accepts, so both ends split a line.
 pem_blocks(Bin) ->
-    blocks(binary:split(Bin, <<"\n">>, [global]), false, [], []).
+    blocks(binary:split(Bin, [<<"\r\n">>, <<"\n">>], [global]), false, [], []).
 
 blocks([], _, _, Acc) -> lists:reverse(Acc);
 blocks([<<"-----BEGIN ", _/binary>> = Begin | T], false, _, Acc) -> blocks(T, true, {Begin, []}, Acc);
