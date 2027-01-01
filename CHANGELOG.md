@@ -39,10 +39,12 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   native `file:read_file/1` rather than the file module's private helper of
   the same name. `spawn_opt/4` now raises `badarg` for an argument list with
   an improper tail, as `spawn/3` does, instead of dropping the tail.
-- A process whose last call waits on I/O, such as a spawned fun or function
-  that ends with `file:write_file/2` or `gen_tcp:accept/1`, now ends with that
-  call's value. It ran its first function again each time the call finished,
-  repeating the write or accept, and never exited.
+- A spawned fun or function whose last call waits on I/O, such as
+  `file:write_file/2` or `gen_tcp:accept/1`, now exits normally after that
+  call. When nothing earlier had suspended the process, Nera ran the function
+  again each time the call finished, repeating the write or accept, and the
+  process never exited. The initial process now stays alive after such a call
+  while it has links, as it does when its function returns.
 - `erlang:apply/3`, external funs and `erlang:function_exported/3` now reach
   `file:read_file/1`, `write_file/2`, `list_dir/1` and `get_cwd/0`. Code such
   as `lists:map(fun file:read_file/1, Paths)` now reads the files instead of

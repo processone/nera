@@ -2156,6 +2156,31 @@ impl Process {
         }
     }
 
+    // Compiled code and cooperative BIFs push their own continuation before
+    // they suspend. A native call waiting on I/O, such as file:write_file/2 or
+    // gen_tcp:accept/1, pushes none: it is woken with its value already in
+    // result. When such a call is the last one left, the process must end on
+    // wake as if that call had returned, through the scheduler's ordinary
+    // return path, which keeps a linked initial process alive. Running the
+    // first function again instead would repeat its effects forever. The only
+    // other suspension without a continuation, the yield of a fatal exit/2 to
+    // self, ends the process with its signal before this continuation runs.
+    fn finish_on_wake_if_suspended_without_continuation(&mut self) {
+        if self.resume_continuations.is_empty()
+            && matches!(
+                self.context.status,
+                STATUS_RECEIVE_WAIT | STATUS_YIELD | STATUS_IO_WAIT
+            )
+        {
+            self.resume_continuations.push(Continuation {
+                func: finish_suspended_call,
+                args: Vec::new(),
+                resume_receive_index: 0,
+                saved_vars: Vec::new(),
+            });
+        }
+    }
+
     fn retire_initial_entry(&mut self) {
         self.initial_fn = None;
         self.initial_args.clear();
@@ -2287,6 +2312,7 @@ impl Process {
                 new_conts.append(&mut self.resume_continuations);
                 self.resume_continuations = new_conts;
             }
+            self.finish_on_wake_if_suspended_without_continuation();
         } else if let Some(cont) = self.continuation.take() {
             self.exception_trace.clear();
             self.context.reductions = self.reductions;
@@ -2360,25 +2386,7 @@ impl Process {
             self.reductions = self.context.reductions;
             self.resume_continuations = crate::ffi::take_pending_resumes();
             self.retire_initial_entry();
-            // Compiled code and cooperative BIFs push their own continuation
-            // before they suspend. A native call waiting on I/O, such as
-            // file:write_file/2 or gen_tcp:accept/1, pushes none: it is woken
-            // with its value already in result. When such a call ends the
-            // entry, the entry ends with that value on wake; running the
-            // entry again would repeat every effect it had, forever.
-            if self.resume_continuations.is_empty()
-                && matches!(
-                    self.context.status,
-                    STATUS_RECEIVE_WAIT | STATUS_YIELD | STATUS_IO_WAIT
-                )
-            {
-                self.resume_continuations.push(Continuation {
-                    func: finish_suspended_entry,
-                    args: Vec::new(),
-                    resume_receive_index: 0,
-                    saved_vars: Vec::new(),
-                });
-            }
+            self.finish_on_wake_if_suspended_without_continuation();
         } else {
             // Nothing to run -- mark exited.
             self.status = ProcessStatus::Exited;
@@ -2386,8 +2394,8 @@ impl Process {
     }
 }
 
-// The woken call's value is already in result; the entry ends with it.
-unsafe extern "C" fn finish_suspended_entry(_: *mut ProcessContext, _: *const u64, _: u32) {}
+// The woken call's value is already in result; the process ends with it.
+unsafe extern "C" fn finish_suspended_call(_: *mut ProcessContext, _: *const u64, _: u32) {}
 
 // ---------------------------------------------------------------------------
 // Exit signal processing
@@ -4294,10 +4302,11 @@ mod tests {
         assert_eq!(p.reductions, REDUCTION_LIMIT - 100);
     }
 
-    // A spawned process whose last call is file:write_file/2 must write once
-    // and end with the call's value, not run its entry again on every wake.
+    // A process whose last call is file:write_file/2 must write once and end
+    // with the call's value, as a process that returns does, whether that
+    // call is in its first function or in one resumed after a receive.
     #[test]
-    fn entry_ending_in_an_io_wait_ends_with_the_woken_value() {
+    fn a_last_call_ending_in_an_io_wait_ends_with_the_woken_value() {
         static CALLS: AtomicU32 = AtomicU32::new(0);
         unsafe extern "C" fn waits_on_io(ctx: *mut ProcessContext, _: *const u64, _: u32) {
             CALLS.fetch_add(1, Ordering::SeqCst);
@@ -4306,24 +4315,38 @@ mod tests {
             }
         }
 
-        let mut p = Process::with_entry(ProcessId::new(1), waits_on_io, Vec::new());
-        unsafe { p.run_slice() };
-        assert_eq!(p.context.status, STATUS_IO_WAIT);
-        // What io_pool::complete_io stores for a finished write before it wakes
-        // the process.
-        p.context.result = crate::io_pool::io_result_to_term(&mut p.heap, IoResult::Ok).0;
-        unsafe { p.run_slice() };
+        let first = Process::with_entry(ProcessId::new(1), waits_on_io, Vec::new());
+        let mut resumed = Process::new(ProcessId::new(2));
+        resumed.resume_continuations.push(Continuation {
+            func: waits_on_io,
+            args: Vec::new(),
+            resume_receive_index: 0,
+            saved_vars: Vec::new(),
+        });
+        for (start, mut p) in [("first function", first), ("resumed function", resumed)] {
+            CALLS.store(0, Ordering::SeqCst);
+            unsafe { p.run_slice() };
+            assert_eq!(p.context.status, STATUS_IO_WAIT, "{start}");
+            // What io_pool::complete_io stores for a finished write before it
+            // wakes the process.
+            p.context.result = crate::io_pool::io_result_to_term(&mut p.heap, IoResult::Ok).0;
+            unsafe { p.run_slice() };
 
-        assert_eq!(CALLS.load(Ordering::SeqCst), 1, "the entry ran again");
-        assert_eq!(p.context.status, STATUS_OK);
-        assert_eq!(
-            ErlTerm(p.context.result),
-            ErlTerm::atom(crate::atom_table::ATOM_OK)
-        );
-        assert!(
-            p.initial_fn.is_none() && p.continuation.is_none() && p.resume_continuations.is_empty(),
-            "the process has code left to run"
-        );
+            assert_eq!(CALLS.load(Ordering::SeqCst), 1, "{start} ran again");
+            assert_eq!(p.status, ProcessStatus::Ready, "{start} exited early");
+            assert_eq!(p.context.status, STATUS_OK, "{start}");
+            assert_eq!(
+                ErlTerm(p.context.result),
+                ErlTerm::atom(crate::atom_table::ATOM_OK),
+                "{start}"
+            );
+            assert!(
+                p.initial_fn.is_none()
+                    && p.continuation.is_none()
+                    && p.resume_continuations.is_empty(),
+                "{start} has code left to run"
+            );
+        }
     }
 
     // ---------------------------------------------------------------
