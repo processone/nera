@@ -274,6 +274,54 @@ impl Fxml<'_> {
         Some(self.tree("binary_field", data, span, value_span))
     }
 
+    fn operator_between(
+        &self,
+        start: usize,
+        end: usize,
+        accept: &[Token],
+    ) -> Option<(Token, Span)> {
+        let (token, at) = Lexer::new(self.source.get(start..end)?)
+            .filter_map(Result::ok)
+            .find(|(token, _)| accept.contains(token))?;
+        Some((token, Span::new(start + at.start, start + at.end)))
+    }
+
+    // erl_syntax:is_leaf/1 counts an empty tuple and an empty map without a
+    // base as leaves, so erl_syntax_lib:map keeps their erl_parse forms
+    // instead of rebuilding them as trees.
+    fn tuple(&mut self, values: Vec<Expr>, span: Span) -> Expr {
+        if values.is_empty() {
+            return self.primitive("tuple", Expr::Nil(span), span);
+        }
+        let values = self.list(values, span);
+        self.tree("tuple", values, span, span)
+    }
+
+    fn map_expr(
+        &mut self,
+        base: Option<Expr>,
+        fields: Vec<Expr>,
+        span: Span,
+        anchor: Span,
+    ) -> Expr {
+        if base.is_none() && fields.is_empty() {
+            return self.primitive("map", Expr::Nil(span), span);
+        }
+        let base = base.unwrap_or_else(|| self.atom("none", span));
+        let fields = self.list(fields, span);
+        let tag = self.atom("map_expr", span);
+        let data = Expr::Tuple(vec![tag, base, fields], span);
+        self.tree("map_expr", data, span, anchor)
+    }
+
+    fn infix(&mut self, name: &str, left: Expr, right: Expr, span: Span, anchor: Span) -> Expr {
+        let operator = self.atom(name, span);
+        let operator = self.tree("operator", operator, span, anchor);
+        let tag = self.atom("infix_expr", span);
+        let data = Expr::Tuple(vec![tag, operator, left, right], span);
+        self.tree("infix_expr", data, span, anchor)
+    }
+
     fn arity_qualifier(&mut self, name: Expr, arity: Expr, span: Span) -> Expr {
         let tag = self.atom("arity_qualifier", span);
         let data = Expr::Tuple(vec![tag, name, arity], span);
@@ -290,9 +338,20 @@ impl Fxml<'_> {
     ) -> Option<Expr> {
         let key = self.expression(key)?;
         let value = self.expression(value)?;
+        Some(self.quoted_map_field(key, value, kind, span, anchor))
+    }
+
+    fn quoted_map_field(
+        &mut self,
+        key: Expr,
+        value: Expr,
+        kind: &str,
+        span: Span,
+        anchor: Span,
+    ) -> Expr {
         let tag = self.atom(kind, span);
         let data = Expr::Tuple(vec![tag, key, value], span);
-        Some(self.tree(kind, data, span, anchor))
+        self.tree(kind, data, span, anchor)
     }
 
     fn pattern(&mut self, pattern: &Pattern) -> Option<Expr> {
@@ -316,8 +375,7 @@ impl Fxml<'_> {
                     .iter()
                     .map(|item| self.pattern(item))
                     .collect::<Option<Vec<_>>>()?;
-                let values = self.list(values, span);
-                Some(self.tree("tuple", values, span, span))
+                Some(self.tuple(values, span))
             }
             Pattern::Cons(_, _, _) => {
                 let mut values = Vec::new();
@@ -342,6 +400,36 @@ impl Fxml<'_> {
                 let tag = self.atom("match_expr", span);
                 let data = Expr::Tuple(vec![tag, left, right], span);
                 Some(self.tree("match_expr", data, span, span))
+            }
+            Pattern::Map(fields, _) => {
+                let mut quoted = Vec::new();
+                for field in fields {
+                    let value_start = pattern_span(&field.value).start;
+                    let (token, anchor) = self.operator_between(
+                        field.key.span().end,
+                        value_start,
+                        &[Token::ColonEq, Token::FatArrow],
+                    )?;
+                    let kind = if token == Token::ColonEq {
+                        "map_field_exact"
+                    } else {
+                        "map_field_assoc"
+                    };
+                    let key = self.expression(&field.key)?;
+                    let value = self.pattern(&field.value)?;
+                    quoted.push(self.quoted_map_field(key, value, kind, field.span, anchor));
+                }
+                Some(self.map_expr(None, quoted, span, span))
+            }
+            Pattern::Concat(left, right, _) => {
+                let (_, anchor) = self.operator_between(
+                    pattern_span(left).end,
+                    pattern_span(right).start,
+                    &[Token::PlusPlus],
+                )?;
+                let left = self.pattern(left)?;
+                let right = self.pattern(right)?;
+                Some(self.infix("++", left, right, span, anchor))
             }
             Pattern::Record {
                 record_name,
@@ -517,8 +605,7 @@ impl Fxml<'_> {
                     .iter()
                     .map(|item| self.expression(item))
                     .collect::<Option<Vec<_>>>()?;
-                let values = self.list(values, span);
-                Some(self.tree("tuple", values, span, span))
+                Some(self.tuple(values, span))
             }
             Expr::Cons(_, _, _) => {
                 let mut values = Vec::new();
@@ -656,11 +743,7 @@ impl Fxml<'_> {
                         field.op_span,
                     )?);
                 }
-                let fields = self.list(quoted, span);
-                let tag = self.atom("map_expr", span);
-                let none = self.atom("none", span);
-                let data = Expr::Tuple(vec![tag, none, fields], span);
-                Some(self.tree("map_expr", data, span, span))
+                Some(self.map_expr(None, quoted, span, span))
             }
             Expr::MapUpdate(base, fields, operation) => {
                 let base = self.expression(base)?;
@@ -685,10 +768,7 @@ impl Fxml<'_> {
                         anchor,
                     )?);
                 }
-                let fields = self.list(quoted, span);
-                let tag = self.atom("map_expr", span);
-                let data = Expr::Tuple(vec![tag, base, fields], span);
-                Some(self.tree("map_expr", data, span, operation.anchor))
+                Some(self.map_expr(Some(base), quoted, span, operation.anchor))
             }
             Expr::UnaryOp(op, value, operation) => {
                 let value = self.expression(value)?;
@@ -719,11 +799,7 @@ impl Fxml<'_> {
             Expr::Send(left, right, operation) => {
                 let left = self.expression(left)?;
                 let right = self.expression(right)?;
-                let operator = self.atom("!", span);
-                let operator = self.tree("operator", operator, span, operation.anchor);
-                let tag = self.atom("infix_expr", span);
-                let data = Expr::Tuple(vec![tag, operator, left, right], span);
-                Some(self.tree("infix_expr", data, span, operation.anchor))
+                Some(self.infix("!", left, right, span, operation.anchor))
             }
             Expr::Try {
                 body,
@@ -1004,11 +1080,7 @@ impl Fxml<'_> {
             Expr::BinOp(op, left, right, operation) => {
                 let left = self.expression(left)?;
                 let right = self.expression(right)?;
-                let operator = self.atom(operator_name(*op), span);
-                let operator = self.tree("operator", operator, span, operation.anchor);
-                let tag = self.atom("infix_expr", span);
-                let data = Expr::Tuple(vec![tag, operator, left, right], span);
-                Some(self.tree("infix_expr", data, span, operation.anchor))
+                Some(self.infix(operator_name(*op), left, right, span, operation.anchor))
             }
             Expr::Match(pattern, value, _) => {
                 let pattern = self.pattern(pattern)?;

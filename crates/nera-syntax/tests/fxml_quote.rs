@@ -1,3 +1,7 @@
+//! Each expected term is the output of fast_xml's own `fxml_gen_pt`, at the
+//! commit pinned in `scripts/otp-coverage/corpus.txt`, for the same source
+//! under OTP 29, written in `literal_form`'s notation.
+
 use std::path::Path;
 
 use nera_syntax::{ast::Expr, lexer::Lexer, parser::Parser, preproc::Preprocessor};
@@ -501,5 +505,71 @@ fn fast_xml_maybe_expression_matches_otp_29() {
         "{tree,maybe_expr,{attr,{4,23},[],none},{maybe_expr,[{tree,maybe_match_expr,{attr,{4,41},[],none},{maybe_match_expr,",
         "{tree,tuple,{attr,{4,29},[],none},[{atom,{4,30},ok},{var,{4,34},Value}]},{tree,application,{attr,{4,44},[],none},{application,{atom,{4,44},fetch},[]}}}},{var,{4,53},Value}],",
         "{tree,else_expr,{attr,{4,59},[],none},[{tree,clause,{attr,{4,64},[],none},{clause,[{var,{4,64},Error}],none,[{var,{4,73},Error}]}}]}}}"
+    ));
+}
+
+#[test]
+fn fast_xml_map_patterns_match_otp_29() {
+    let source = concat!(
+        "-module(fxml_mappat_probe).\n",
+        "-compile({parse_transform, fxml_gen_pt}).\n",
+        "-export([items/0]).\n",
+        "items() -> [ast__mark_(case M of #{name := N, id := 7} -> N; #{} -> none end), ast__mark_(fun({ok, #{{a, b} := [H|_]}}) -> H end), ast__mark_(#{key := Value} = M), ast__mark_(#{key => Value} = M)].\n",
+    );
+    let mut parser = Parser::new(source);
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    assert_eq!(literal_form(&module.functions[0].clauses[0].body[0], &parser), concat!(
+        "[{tree,case_expr,{attr,{4,24},[],none},{case_expr,{var,{4,29},M},[",
+        "{tree,clause,{attr,{4,34},[],none},{clause,[{tree,map_expr,{attr,{4,34},[],none},{map_expr,none,[{tree,map_field_exact,{attr,{4,41},[],none},{map_field_exact,{atom,{4,36},name},{var,{4,44},N}}},{tree,map_field_exact,{attr,{4,50},[],none},{map_field_exact,{atom,{4,47},id},{integer,{4,53},7}}}]}}],none,[{var,{4,59},N}]}},",
+        "{tree,clause,{attr,{4,62},[],none},{clause,[{map,{4,62},[]}],none,[{atom,{4,69},none}]}}]}},",
+        "{tree,fun_expr,{attr,{4,91},[],none},[{tree,clause,{attr,{4,94},[],none},{clause,[{tree,tuple,{attr,{4,95},[],none},[{atom,{4,96},ok},{tree,map_expr,{attr,{4,100},[],none},{map_expr,none,[{tree,map_field_exact,{attr,{4,109},[],none},{map_field_exact,{tree,tuple,{attr,{4,102},[],none},[{atom,{4,103},a},{atom,{4,106},b}]},{tree,list,{attr,{4,112},[],none},{list,[{var,{4,113},H}],{var,{4,115},_}}}}}]}}]}],none,[{var,{4,124},H}]}}]},",
+        "{tree,match_expr,{attr,{4,143},[],none},{match_expr,{tree,map_expr,{attr,{4,143},[],none},{map_expr,none,[{tree,map_field_exact,{attr,{4,149},[],none},{map_field_exact,{atom,{4,145},key},{var,{4,152},Value}}}]}},{var,{4,161},M}}},",
+        "{tree,match_expr,{attr,{4,176},[],none},{match_expr,{tree,map_expr,{attr,{4,176},[],none},{map_expr,none,[{tree,map_field_assoc,{attr,{4,182},[],none},{map_field_assoc,{atom,{4,178},key},{var,{4,185},Value}}}]}},{var,{4,194},M}}}]"
+    ));
+}
+
+#[test]
+fn fast_xml_string_concatenation_patterns_match_otp_29() {
+    let source = concat!(
+        "-module(fxml_concat_probe).\n",
+        "-compile({parse_transform, fxml_gen_pt}).\n",
+        "-export([items/0]).\n",
+        "items() -> [ast__mark_(case S of \"xmlns:\" ++ Prefix -> Prefix end), ast__mark_(fun(\"a\" \"b\" ++ \"c\" ++ [C|_]) -> C end), ast__mark_(\"pre\" ++ Rest = S), ast__mark_([H] ++ Rest = S)].\n",
+    );
+    let mut parser = Parser::new(source);
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    assert_eq!(literal_form(&module.functions[0].clauses[0].body[0], &parser), concat!(
+        "[{tree,case_expr,{attr,{4,24},[],none},{case_expr,{var,{4,29},S},[{tree,clause,{attr,{4,34},[],none},{clause,[",
+        "{tree,infix_expr,{attr,{4,43},[],none},{infix_expr,{tree,operator,{attr,{4,43},[],none},++},{string,{4,34},[120,109,108,110,115,58]},{var,{4,46},Prefix}}}],none,[{var,{4,56},Prefix}]}}]}},",
+        "{tree,fun_expr,{attr,{4,80},[],none},[{tree,clause,{attr,{4,83},[],none},{clause,[",
+        "{tree,infix_expr,{attr,{4,92},[],none},{infix_expr,{tree,operator,{attr,{4,92},[],none},++},{string,{4,84},[97,98]},",
+        "{tree,infix_expr,{attr,{4,99},[],none},{infix_expr,{tree,operator,{attr,{4,99},[],none},++},{string,{4,95},[99]},{tree,list,{attr,{4,102},[],none},{list,[{var,{4,103},C}],{var,{4,105},_}}}}}}}],none,[{var,{4,112},C}]}}]},",
+        "{tree,match_expr,{attr,{4,131},[],none},{match_expr,{tree,infix_expr,{attr,{4,137},[],none},{infix_expr,{tree,operator,{attr,{4,137},[],none},++},{string,{4,131},[112,114,101]},{var,{4,140},Rest}}},{var,{4,147},S}}},",
+        "{tree,match_expr,{attr,{4,162},[],none},{match_expr,{tree,infix_expr,{attr,{4,166},[],none},{infix_expr,{tree,operator,{attr,{4,166},[],none},++},{tree,list,{attr,{4,162},[],none},{list,[{var,{4,163},H}],none}},{var,{4,169},Rest}}},{var,{4,176},S}}}]"
+    ));
+}
+
+#[test]
+fn fast_xml_empty_maps_and_tuples_stay_leaves_as_in_otp_29() {
+    let source = concat!(
+        "-module(fxml_empty_probe).\n",
+        "-compile({parse_transform, fxml_gen_pt}).\n",
+        "-export([items/1]).\n",
+        "items(M) -> [ast__mark_(#{}), ast__mark_({}), ast__mark_(case M of {} -> M#{} end)].\n",
+    );
+    let mut parser = Parser::new(source);
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    assert_eq!(literal_form(&module.functions[0].clauses[0].body[0], &parser), concat!(
+        "[{map,{4,25},[]},{tuple,{4,42},[]},",
+        "{tree,case_expr,{attr,{4,58},[],none},{case_expr,{var,{4,63},M},[{tree,clause,{attr,{4,68},[],none},{clause,[{tuple,{4,68},[]}],none,[{tree,map_expr,{attr,{4,75},[],none},{map_expr,{var,{4,74},M},[]}}]}}]}}]"
     ));
 }

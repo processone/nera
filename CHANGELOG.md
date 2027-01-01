@@ -10,6 +10,12 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
 
 ### Changes since `v0.1.2-experimental`
 
+- Inside the `?AST` markers of fast_xml's `fxml_gen_pt` parse transform, map
+  patterns such as `#{name := N}` and string prefix patterns such as
+  `"xmlns:" ++ Prefix` are now quoted as OTP 29 quotes them. Before, a marker
+  holding one of these patterns stayed an unquoted `ast__mark_/1` call. An
+  empty tuple `{}` or map `#{}` in a marker now keeps the plain form OTP gives
+  it instead of becoming a syntax tree record.
 - `erlang:apply/3`, external funs and `erlang:function_exported/3` now reach
   `gen_tcp:listen/2`, `connect/3`, `accept/1`, `send/2`, `recv/2`, `unrecv/2`,
   `shutdown/2`, `close/1` and `inet:port/1`. Code such as
