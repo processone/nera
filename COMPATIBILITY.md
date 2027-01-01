@@ -190,8 +190,8 @@ a binding, the row or bindings list, or a constructed flat tuple. Unsupported
 specifications raise `badarg`; guards, nested patterns, arbitrary body
 expressions and continuations are not implemented. Oversized variable numbers
 are not part of the OTP compatibility claim. Existing ETS owner-exit and
-heir transfers are unchanged. Nera does not enforce OTP access modes such as
-`private`, and unnamed table identifiers are integers rather than references.
+heir transfers are unchanged. Unnamed table identifiers are integers rather
+than references.
 
 The new supervisor calls target one tuple-form `simple_one_for_one` template for
 temporary children; they do not add static child management, permanent or

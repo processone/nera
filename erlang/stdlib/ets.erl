@@ -62,9 +62,9 @@ snapshot(Table) ->
     end.
 
 %% The native engine takes flat heads without guards and raises badarg for
-%% anything else, an invalid table or a bad specification included. Those
-%% calls run again over a snapshot through nera_ms, the matcher match_object
-%% uses, which also raises badarg for what it cannot take.
+%% anything else, an invalid table, a refused access or a bad specification
+%% included. Those calls run again over a snapshot through nera_ms, the
+%% matcher match_object uses, which also raises badarg for what it cannot take.
 match(Table, Pattern) ->
     try nera_internal:ets_match_flat(Table, Pattern)
     catch error:badarg -> nera_ms:run([{Pattern, [], ['$$']}], candidates(Table, Pattern))
@@ -80,6 +80,7 @@ select(Table, Spec) ->
 select_delete(Table, Spec) ->
     try nera_internal:ets_select_delete_flat(Table, Spec)
     catch error:badarg ->
+        true = nera_internal:ets_access(Table, write),
         ok = nera_ms:validate(Spec),
         Deleted = [O || O <- snapshot(Table), nera_ms:run_one(Spec, O) =:= {ok, true}],
         lists:foreach(fun(O) -> ets:delete_object(Table, O) end, Deleted),
@@ -90,10 +91,12 @@ match_object(Table, Pattern) ->
     [O || O <- candidates(Table, Pattern), nera_ms:matches(Pattern, O)].
 
 match_delete(Table, Pattern) ->
+    true = nera_internal:ets_access(Table, write),
     lists:foreach(fun(O) -> ets:delete_object(Table, O) end, match_object(Table, Pattern)),
     true.
 
 delete_object(Table, Object) when is_tuple(Object) ->
+    true = nera_internal:ets_access(Table, write),
     Key = element(ets:info(Table, keypos), Object),
     case ets:info(Table, type) of
         Type when Type =:= bag; Type =:= duplicate_bag ->
@@ -125,10 +128,7 @@ foldr(_, _, _) -> erlang:error(badarg).
 
 %% Traversals run over snapshots, so there is nothing to fix.
 safe_fixtable(Table, Fix) when is_boolean(Fix) ->
-    case ets:info(Table, name) of
-        undefined -> erlang:error(badarg);
-        _ -> true
-    end;
+    nera_internal:ets_access(Table, read);
 safe_fixtable(_, _) -> erlang:error(badarg).
 
 update_counter(Table, Key, Incr, Default) when is_tuple(Default) ->

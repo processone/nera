@@ -1,8 +1,9 @@
 //! ETS (Erlang Term Storage) — concurrent in-memory term tables.
 //!
 //! Provides a global registry of named tables, each storing tuples keyed
-//! by a configurable element position. Tables support concurrent read/write
-//! from multiple processes (public access).
+//! by a configurable element position. Tables support concurrent reads and
+//! writes from multiple processes, as their protection allows (see
+//! [`check_access`]).
 //!
 //! Terms stored in ETS are deep-copied (same as message passing) to ensure
 //! process heap isolation.
@@ -49,6 +50,13 @@ pub enum TableType {
     DuplicateBag,
 }
 
+#[derive(Clone, Copy)]
+enum TableProtection {
+    Private,
+    Protected,
+    Public,
+}
+
 /// Storage backend for ETS tables. Each variant owns its data structure and
 /// is accessed behind the table-level RwLock semantics.
 enum EtsStorage {
@@ -72,6 +80,7 @@ pub struct EtsTable {
     pub keypos: usize, // 1-based key position in tuples
     /// Created with `named_table`: only then does `name` reach the table.
     pub named: bool,
+    protection: TableProtection,
     /// Owning process PID.  Atomic for lock-free reads in `ets:info`.
     owner: AtomicProcessId,
     /// Immutable heir configuration; gift storage is independent of the creator.
@@ -87,6 +96,17 @@ impl EtsTable {
     #[inline]
     pub fn owner(&self) -> ProcessId {
         self.owner.load(Ordering::Relaxed)
+    }
+
+    /// OTP's rule: the owner may read and write; other processes may read a
+    /// protected table and read or write a public one.
+    fn allows(&self, caller: ProcessId, access: Access) -> bool {
+        self.owner() == caller
+            || match self.protection {
+                TableProtection::Public => true,
+                TableProtection::Protected => access == Access::Read,
+                TableProtection::Private => false,
+            }
     }
 }
 
@@ -1166,13 +1186,14 @@ impl EtsRegistry {
     /// No registry lock may be held while acquiring a process lock.
     fn create_table(
         &self,
-        name: u32,
-        named: bool,
+        name: (u32, bool),
         table_type: TableType,
         keypos: usize,
         owner_pid: ProcessId,
         heir: Option<EtsHeir>,
+        protection: TableProtection,
     ) -> Option<TableId> {
+        let (name, named) = name;
         let id = self
             .next_id
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1187,6 +1208,7 @@ impl EtsRegistry {
             table_type,
             keypos,
             named,
+            protection,
             owner: AtomicProcessId::new(owner_pid),
             heir: heir.map(Arc::new),
             storage,
@@ -1220,13 +1242,6 @@ impl EtsRegistry {
         }
         let atom_id = id_or_name.as_atom_id()?;
         self.name_to_id.read().unwrap().get(&atom_id).copied()
-    }
-
-    fn delete_table(&self, id_or_name: ErlTerm) -> bool {
-        let Some(table_id) = self.resolve_id(id_or_name) else {
-            return false;
-        };
-        self.delete_table_if_owned(table_id, None)
     }
 
     fn delete_table_if_owned(&self, table_id: TableId, expected_owner: Option<ProcessId>) -> bool {
@@ -1330,8 +1345,13 @@ impl EtsRegistry {
     }
 
     fn get_table(&self, id_or_name: ErlTerm) -> Option<Arc<EtsTable>> {
+        self.get_table_with_id(id_or_name).map(|(_, table)| table)
+    }
+
+    fn get_table_with_id(&self, id_or_name: ErlTerm) -> Option<(TableId, Arc<EtsTable>)> {
         let table_id = self.resolve_id(id_or_name)?;
-        self.tables.read().unwrap().get(&table_id).cloned()
+        let table = self.tables.read().unwrap().get(&table_id).cloned()?;
+        Some((table_id, table))
     }
 }
 
@@ -1344,6 +1364,56 @@ fn registry() -> &'static EtsRegistry {
 // ---------------------------------------------------------------------------
 // Public API (called from FFI)
 // ---------------------------------------------------------------------------
+
+/// Whether an operation only reads a table or may change it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    Read,
+    Write,
+}
+
+/// The table's protection refuses the calling process this access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccessDenied;
+
+/// How a table operation finds its table. A process's call passes the
+/// [`CheckedTable`] that [`check_access`] returned, so the operation uses the
+/// table the check saw, even if its name is reused meanwhile. Only the
+/// runtime's own tests name a table by handle or name, unchecked.
+pub trait TableRef {
+    /// The table and its ID, or `None` when no table answers to the reference.
+    fn resolve(self) -> Option<(TableId, Arc<EtsTable>)>;
+}
+
+#[cfg(test)]
+impl TableRef for ErlTerm {
+    fn resolve(self) -> Option<(TableId, Arc<EtsTable>)> {
+        registry().get_table_with_id(self)
+    }
+}
+
+/// A table a process may use as it asked, or no table at all.
+pub struct CheckedTable(Option<(TableId, Arc<EtsTable>)>);
+
+impl TableRef for CheckedTable {
+    fn resolve(self) -> Option<(TableId, Arc<EtsTable>)> {
+        self.0
+    }
+}
+
+/// Resolve `table_ref` for a call from `caller`. A reference that names no
+/// table passes, so each operation keeps its own answer for a missing table.
+pub fn check_access(
+    table_ref: ErlTerm,
+    caller: ProcessId,
+    access: Access,
+) -> Result<CheckedTable, AccessDenied> {
+    let resolved = registry().get_table_with_id(table_ref);
+    match &resolved {
+        Some((_, table)) if !table.allows(caller, access) => Err(AccessDenied),
+        _ => Ok(CheckedTable(resolved)),
+    }
+}
 
 /// Create a new ETS table owned by `owner_pid`.  Returns `Some(table_id)`
 /// on success, `None` if a named table with the same name already exists
@@ -1386,6 +1456,7 @@ fn new_table(
     let mut keypos: usize = 1;
     let mut table_type = TableType::Set;
     let mut is_named = false;
+    let mut protection = TableProtection::Protected;
 
     for (opt_name, opt_val) in opts {
         match opt_name.as_str() {
@@ -1399,12 +1470,23 @@ fn new_table(
             "bag" => table_type = TableType::Bag,
             "duplicate_bag" => table_type = TableType::DuplicateBag,
             "named_table" => is_named = true,
+            // As in OTP, `protected` is only the default: it does not undo
+            // an earlier `private` or `public`.
+            "private" => protection = TableProtection::Private,
+            "public" => protection = TableProtection::Public,
             _ => {} // ignore unknown options
         }
     }
 
     // BEAM raises badarg if a named table with this name already exists.
-    let id = registry().create_table(name, is_named, table_type, keypos, owner_pid, heir)?;
+    let id = registry().create_table(
+        (name, is_named),
+        table_type,
+        keypos,
+        owner_pid,
+        heir,
+        protection,
+    )?;
     Some((id, is_named))
 }
 
@@ -1467,9 +1549,9 @@ impl From<()> for InsertError {
 /// # Safety
 /// All input terms and reachable objects must remain live and unmoved by GC
 /// for this call. Binary backing bytes must not be concurrently mutated.
-pub unsafe fn ets_insert(table_ref: ErlTerm, object: ErlTerm) -> Result<bool, InsertError> {
-    let table = match registry().get_table(table_ref) {
-        Some(t) => t,
+pub unsafe fn ets_insert(table_ref: impl TableRef, object: ErlTerm) -> Result<bool, InsertError> {
+    let table = match table_ref.resolve() {
+        Some((_, t)) => t,
         None => return Err(InsertError),
     };
 
@@ -1510,9 +1592,13 @@ pub unsafe fn ets_insert(table_ref: ErlTerm, object: ErlTerm) -> Result<bool, In
 /// # Safety
 /// All input terms and reachable objects must remain live and unmoved by GC
 /// for this call. Binary backing bytes must not be concurrently mutated.
-pub unsafe fn ets_lookup(table_ref: ErlTerm, key: ErlTerm, heap: &mut ProcessHeap) -> ErlTerm {
-    let table = match registry().get_table(table_ref) {
-        Some(t) => t,
+pub unsafe fn ets_lookup(
+    table_ref: impl TableRef,
+    key: ErlTerm,
+    heap: &mut ProcessHeap,
+) -> ErlTerm {
+    let table = match table_ref.resolve() {
+        Some((_, t)) => t,
         None => return ErlTerm::nil(),
     };
     let tuples = lookup_tuples(&table, key, heap);
@@ -1520,17 +1606,19 @@ pub unsafe fn ets_lookup(table_ref: ErlTerm, key: ErlTerm, heap: &mut ProcessHea
 }
 
 /// Delete an entire table (ets:delete/1).
-pub fn ets_delete_table(table_ref: ErlTerm) -> bool {
-    registry().delete_table(table_ref)
+pub fn ets_delete_table(table_ref: impl TableRef) -> bool {
+    table_ref
+        .resolve()
+        .is_some_and(|(id, _)| registry().delete_table_if_owned(id, None))
 }
 
 /// Delete a key from a table.
 /// # Safety
 /// All input terms and reachable objects must remain live and unmoved by GC
 /// for this call. Binary backing bytes must not be concurrently mutated.
-pub unsafe fn ets_delete(table_ref: ErlTerm, key: ErlTerm) -> bool {
-    let table = match registry().get_table(table_ref) {
-        Some(t) => t,
+pub unsafe fn ets_delete(table_ref: impl TableRef, key: ErlTerm) -> bool {
+    let table = match table_ref.resolve() {
+        Some((_, t)) => t,
         None => return false,
     };
     let term_key = TermKey::from_term(key);
@@ -1554,9 +1642,9 @@ pub unsafe fn ets_delete(table_ref: ErlTerm, key: ErlTerm) -> bool {
 }
 
 /// Delete all objects from a table.
-pub fn ets_delete_all_objects(table_ref: ErlTerm) -> bool {
-    let table = match registry().get_table(table_ref) {
-        Some(t) => t,
+pub fn ets_delete_all_objects(table_ref: impl TableRef) -> bool {
+    let table = match table_ref.resolve() {
+        Some((_, t)) => t,
         None => return false,
     };
     match &table.storage {
@@ -1585,12 +1673,12 @@ pub fn ets_delete_all_objects(table_ref: ErlTerm) -> bool {
 /// All input terms and reachable objects must remain live and unmoved by GC
 /// for this call. Binary backing bytes must not be concurrently mutated.
 pub unsafe fn ets_update_element(
-    table_ref: ErlTerm,
+    table_ref: impl TableRef,
     key: ErlTerm,
     updates: &[(usize, ErlTerm)],
 ) -> bool {
-    let table = match registry().get_table(table_ref) {
-        Some(t) => t,
+    let table = match table_ref.resolve() {
+        Some((_, t)) => t,
         None => return false,
     };
     let term_key = TermKey::from_term(key);
@@ -1695,9 +1783,12 @@ fn apply_element_updates(
 /// Invalid or unsupported specifications fail before any deletion.
 /// # Safety
 /// Input terms must remain live, immutable and unmoved throughout the call.
-pub unsafe fn ets_select_delete(table_ref: ErlTerm, match_spec: ErlTerm) -> Result<i64, EtsError> {
-    let table = match registry().get_table(table_ref) {
-        Some(t) => t,
+pub unsafe fn ets_select_delete(
+    table_ref: impl TableRef,
+    match_spec: ErlTerm,
+) -> Result<i64, EtsError> {
+    let table = match table_ref.resolve() {
+        Some((_, t)) => t,
         None => return Err(EtsError::InvalidTable),
     };
 
@@ -1762,9 +1853,9 @@ pub unsafe fn ets_select_delete(table_ref: ErlTerm, match_spec: ErlTerm) -> Resu
 /// # Safety
 /// All input terms and reachable objects must remain live and unmoved by GC
 /// for this call. Binary backing bytes must not be concurrently mutated.
-pub unsafe fn ets_member(table_ref: ErlTerm, key: ErlTerm) -> bool {
-    let table = match registry().get_table(table_ref) {
-        Some(t) => t,
+pub unsafe fn ets_member(table_ref: impl TableRef, key: ErlTerm) -> bool {
+    let table = match table_ref.resolve() {
+        Some((_, t)) => t,
         None => return false,
     };
     let term_key = TermKey::from_term(key);
@@ -1796,13 +1887,11 @@ pub enum CounterResult {
 /// Input terms and reachable objects must remain live, immutable and unmoved
 /// throughout this call.
 pub unsafe fn ets_update_counter(
-    table_ref: ErlTerm,
+    table_ref: impl TableRef,
     key: ErlTerm,
     update_op: ErlTerm,
 ) -> Result<CounterResult, EtsError> {
-    let table = registry()
-        .get_table(table_ref)
-        .ok_or(EtsError::InvalidTable)?;
+    let (_, table) = table_ref.resolve().ok_or(EtsError::InvalidTable)?;
     if matches!(table.table_type, TableType::Bag | TableType::DuplicateBag) {
         return Err(EtsError::InvalidCounter);
     }
@@ -2040,9 +2129,9 @@ unsafe fn apply_big_counter_ops(
 /// # Safety
 /// All input terms and reachable objects must remain live and unmoved by GC
 /// for this call. Binary backing bytes must not be concurrently mutated.
-pub unsafe fn ets_insert_new(table_ref: ErlTerm, object: ErlTerm) -> bool {
-    let table = match registry().get_table(table_ref) {
-        Some(t) => t,
+pub unsafe fn ets_insert_new(table_ref: impl TableRef, object: ErlTerm) -> bool {
+    let table = match table_ref.resolve() {
+        Some((_, t)) => t,
         None => return false,
     };
 
@@ -2150,9 +2239,9 @@ fn stored_to_heap_tuple(stored: &StoredTuple, heap: &mut ProcessHeap) -> ErlTerm
 }
 
 /// Return all entries as a list of tuples, copied into the process heap.
-pub fn ets_tab2list(table_ref: ErlTerm, heap: &mut ProcessHeap) -> ErlTerm {
-    let table = match registry().get_table(table_ref) {
-        Some(t) => t,
+pub fn ets_tab2list(table_ref: impl TableRef, heap: &mut ProcessHeap) -> ErlTerm {
+    let table = match table_ref.resolve() {
+        Some((_, t)) => t,
         None => return ErlTerm::nil(),
     };
     let tuples: Vec<ErlTerm> = match &table.storage {
@@ -2195,11 +2284,14 @@ fn stored_key_to_heap(stored: &StoredTuple, keypos: usize, heap: &mut ProcessHea
 
 /// Return the first key from the table, or '$end_of_table' if empty.
 /// For ordered_set, returns the smallest key. For other types, arbitrary.
-pub fn ets_first(table_ref: ErlTerm, heap: &mut ProcessHeap) -> ErlTerm {
-    let table = match registry().get_table(table_ref) {
-        Some(t) => t,
-        None => return end_of_table_atom(),
-    };
+pub fn ets_first(table_ref: impl TableRef, heap: &mut ProcessHeap) -> ErlTerm {
+    match table_ref.resolve() {
+        Some((_, table)) => first_key(&table, heap),
+        None => end_of_table_atom(),
+    }
+}
+
+fn first_key(table: &EtsTable, heap: &mut ProcessHeap) -> ErlTerm {
     match &table.storage {
         EtsStorage::Set(map_lock) => {
             let map = map_lock.read().unwrap();
@@ -2232,11 +2324,20 @@ pub fn ets_first(table_ref: ErlTerm, heap: &mut ProcessHeap) -> ErlTerm {
 /// # Safety
 /// All input terms and reachable objects must remain live and unmoved by GC
 /// for this call. Binary backing bytes must not be concurrently mutated.
-pub unsafe fn ets_next(table_ref: ErlTerm, prev_key: ErlTerm, heap: &mut ProcessHeap) -> ErlTerm {
-    let table = match registry().get_table(table_ref) {
-        Some(t) => t,
-        None => return end_of_table_atom(),
-    };
+pub unsafe fn ets_next(
+    table_ref: impl TableRef,
+    prev_key: ErlTerm,
+    heap: &mut ProcessHeap,
+) -> ErlTerm {
+    match table_ref.resolve() {
+        Some((_, table)) => key_after(&table, prev_key, heap),
+        None => end_of_table_atom(),
+    }
+}
+
+/// # Safety
+/// As for [`ets_next`].
+unsafe fn key_after(table: &EtsTable, prev_key: ErlTerm, heap: &mut ProcessHeap) -> ErlTerm {
     let search_key = TermKey::from_term(prev_key);
 
     match &table.storage {
@@ -2287,9 +2388,9 @@ pub unsafe fn ets_next(table_ref: ErlTerm, prev_key: ErlTerm, heap: &mut Process
 
 /// Return the last key from the table, or '$end_of_table' if empty.
 /// For ordered_set, returns the largest key.
-pub fn ets_last(table_ref: ErlTerm, heap: &mut ProcessHeap) -> ErlTerm {
-    let table = match registry().get_table(table_ref) {
-        Some(t) => t,
+pub fn ets_last(table_ref: impl TableRef, heap: &mut ProcessHeap) -> ErlTerm {
+    let table = match table_ref.resolve() {
+        Some((_, t)) => t,
         None => return end_of_table_atom(),
     };
     match &table.storage {
@@ -2301,7 +2402,7 @@ pub fn ets_last(table_ref: ErlTerm, heap: &mut ProcessHeap) -> ErlTerm {
             }
         }
         // For non-ordered types, last is equivalent to first (undefined order)
-        _ => ets_first(table_ref, heap),
+        _ => first_key(&table, heap),
     }
 }
 
@@ -2310,9 +2411,13 @@ pub fn ets_last(table_ref: ErlTerm, heap: &mut ProcessHeap) -> ErlTerm {
 /// # Safety
 /// All input terms and reachable objects must remain live and unmoved by GC
 /// for this call. Binary backing bytes must not be concurrently mutated.
-pub unsafe fn ets_prev(table_ref: ErlTerm, next_key: ErlTerm, heap: &mut ProcessHeap) -> ErlTerm {
-    let table = match registry().get_table(table_ref) {
-        Some(t) => t,
+pub unsafe fn ets_prev(
+    table_ref: impl TableRef,
+    next_key: ErlTerm,
+    heap: &mut ProcessHeap,
+) -> ErlTerm {
+    let table = match table_ref.resolve() {
+        Some((_, t)) => t,
         None => return end_of_table_atom(),
     };
     match &table.storage {
@@ -2331,7 +2436,7 @@ pub unsafe fn ets_prev(table_ref: ErlTerm, next_key: ErlTerm, heap: &mut Process
             }
         }
         // For non-ordered types, prev behaves like next (undefined order)
-        _ => ets_next(table_ref, next_key, heap),
+        _ => key_after(&table, next_key, heap),
     }
 }
 
@@ -2367,7 +2472,16 @@ pub fn ets_info(table_ref: ErlTerm, item: Option<&str>, heap: &mut ProcessHeap) 
         TableType::DuplicateBag => "duplicate_bag",
     };
 
+    let protection = match table.protection {
+        TableProtection::Private => "private",
+        TableProtection::Protected => "protected",
+        TableProtection::Public => "public",
+    };
+
     match item {
+        Some("protection") => {
+            ErlTerm::atom(crate::atom_table::global_atom_table().intern(protection))
+        }
         Some("size") => ErlTerm::small_int(storage_len() as i64),
         Some("name") => ErlTerm::atom(table.name),
         Some("type") => {
@@ -2403,6 +2517,10 @@ pub fn ets_info(table_ref: ErlTerm, item: Option<&str>, heap: &mut ProcessHeap) 
                 (
                     atom_table.intern("keypos"),
                     ErlTerm::small_int(table.keypos as i64),
+                ),
+                (
+                    atom_table.intern("protection"),
+                    ErlTerm::atom(atom_table.intern(protection)),
                 ),
                 (atom_table.intern("owner"), ErlTerm::pid(owner_pid)),
                 (
@@ -2688,7 +2806,14 @@ mod tests {
             unsafe { EtsHeir::new(heir_pid, Some(gift)) }
         };
         let id = registry
-            .create_table(name, true, TableType::Set, 1, owner, Some(heir))
+            .create_table(
+                (name, true),
+                TableType::Set,
+                1,
+                owner,
+                Some(heir),
+                TableProtection::Protected,
+            )
             .unwrap();
         let mut notifications = Vec::new();
         registry.cleanup_tables_owned_by(owner, |id, table, heir| {
@@ -2729,7 +2854,14 @@ mod tests {
         let heirs = [ProcessId::new(302), ProcessId::new(303)];
         for _ in 0..100 {
             let id = registry
-                .create_table(name, true, TableType::Set, 1, owner, None)
+                .create_table(
+                    (name, true),
+                    TableType::Set,
+                    1,
+                    owner,
+                    None,
+                    TableProtection::Protected,
+                )
                 .unwrap();
             let handle = ErlTerm::small_int(id as i64);
             let barrier = std::sync::Barrier::new(3);
@@ -2756,7 +2888,7 @@ mod tests {
             assert_eq!(registry.get_table(handle).unwrap().owner(), winner);
             assert_eq!(registry.pid_to_tables.read().unwrap().len(), 1);
             assert!(registry.pid_to_tables.read().unwrap()[&winner].contains(&id));
-            assert!(registry.delete_table(handle));
+            assert!(registry.delete_table_if_owned(id, None));
             assert!(registry.pid_to_tables.read().unwrap().is_empty());
         }
     }
@@ -2771,7 +2903,14 @@ mod tests {
         // SAFETY: there is no heap graph in this legacy configuration.
         let heir = unsafe { EtsHeir::new(heir_pid, None) };
         let id = registry
-            .create_table(name, true, TableType::Set, 1, owner, Some(heir))
+            .create_table(
+                (name, true),
+                TableType::Set,
+                1,
+                owner,
+                Some(heir),
+                TableProtection::Protected,
+            )
             .unwrap();
         let handle = ErlTerm::small_int(id as i64);
         registry.cleanup_tables_owned_by(owner, |_, _, heir| {
