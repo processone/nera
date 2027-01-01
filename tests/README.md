@@ -176,7 +176,8 @@ at the deadline. It also checks that cleanup discards both admitted alias
 replies while preserving unrelated mail with the same tuple shape.
 
 The end-to-end `inet_sockets` fixture checks accept order with two loopback
-connections and bounded timeouts.
+connections and bounded timeouts. It also runs in the Windows smoke, where
+`inet:getifaddrs/0` reads the interfaces from `GetAdaptersAddresses`.
 
 `tcp_bif_dispatch` runs direct and dynamic TCP calls on real loopback sockets.
 It checks accepted line framing, timeout, active delivery, and cleanup when
