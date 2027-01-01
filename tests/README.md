@@ -800,6 +800,7 @@ Both engines must complete with `monitor_registered_name_ok`.
 | `io_format_atom_quoting.erl` | Atoms quoted as OTP writes them under ~w, ~p, ~W and ~P: uppercase, empty and punctuated names, reserved words, escapes, Latin-1 letters, characters above 255 with and without ~t, nesting, field widths; io:format output matches; also run on BEAM | 36 |
 | `io_concurrent.erl` | Concurrent io:format from processes | ~4         |
 | `file_io.erl`       | file:read_file/1, file:write_file/2 | ~6         |
+| `file_dynamic_exports.erl` | `file:read_file/1`, `write_file/2`, `list_dir/1` and `get_cwd/0` through `erlang:apply/3` and external funs, and `erlang:function_exported/3` for each; also run on BEAM | 2 call paths, 6 export checks |
 
 Run the printable binary regression after rebuilding the native runtime and compiler:
 

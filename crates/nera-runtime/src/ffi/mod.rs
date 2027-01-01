@@ -96,7 +96,7 @@ mod file_io;
 mod file_ops;
 mod inet_ops;
 mod misc;
-mod socket_exports;
+mod native_exports;
 mod udp_ops;
 
 // Re-exports for other runtime modules.

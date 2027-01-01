@@ -213,9 +213,10 @@ platform and scope.
   `preloaded` for a linked module and `non_existing` otherwise, and
   `code:lib_dir/1,2` and `priv_dir/1` look for `lib/App[-Vsn]` beside the
   executable.
-- **`erlang:function_exported/3`:** recognizes compiled Erlang exports and the
-  native socket functions in `gen_tcp` and `inet`. Other native functions, such
-  as `lists:reverse/1`, are not reported as exports.
+- **`erlang:function_exported/3`:** recognizes compiled Erlang exports, the
+  native socket functions in `gen_tcp` and `inet`, and the native
+  `file:read_file/1`, `write_file/2`, `list_dir/1` and `get_cwd/0`. Other
+  native functions, such as `lists:reverse/1`, are not reported as exports.
 - **`supervisor`:** supports `one_for_one` and temporary `simple_one_for_one`
   children. `start_child/2`, `terminate_child/2` and `which_children/1` support
   that dynamic strategy only. Other restart strategies and map specs are not

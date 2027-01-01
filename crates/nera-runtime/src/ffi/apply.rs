@@ -1127,7 +1127,7 @@ pub(super) unsafe fn apply_impl(
         // nera module — runtime diagnostics
         (Some("nera"), Some("memory_stats"), 0) => Some(nera_rt_memory_stats(ctx)),
         _ => unsafe {
-            super::socket_exports::call(ctx, mod_name.as_deref(), fun_name.as_deref(), &arg_terms)
+            super::native_exports::call(ctx, mod_name.as_deref(), fun_name.as_deref(), &arg_terms)
         },
     };
 

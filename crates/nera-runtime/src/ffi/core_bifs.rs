@@ -44,7 +44,7 @@ unsafe fn binary_term(ctx: *mut ProcessContext, bytes: &[u8]) -> u64 {
 // Function table
 // ---------------------------------------------------------------------------
 
-/// `erlang:function_exported/3`: a compiled export or a native socket export.
+/// `erlang:function_exported/3`: a compiled export or a native-only export.
 /// Lookups do not intern atoms.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_function_exported(
@@ -65,7 +65,7 @@ pub unsafe extern "C" fn nera_rt_function_exported(
     };
     boolean(
         global_function_table().lookup_exported(m, f, a).is_some()
-            || super::socket_exports::is_exported(m, f, a),
+            || super::native_exports::is_exported(m, f, a),
     )
 }
 

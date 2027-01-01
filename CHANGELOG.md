@@ -17,6 +17,10 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   empty tuple `{}` or map `#{}` in a marker now keeps the plain form OTP gives
   it instead of becoming a syntax tree record.
 - `erlang:apply/3`, external funs and `erlang:function_exported/3` now reach
+  `file:read_file/1`, `write_file/2`, `list_dir/1` and `get_cwd/0`. Code such
+  as `lists:map(fun file:read_file/1, Paths)` now reads the files instead of
+  raising `undef`.
+- `erlang:apply/3`, external funs and `erlang:function_exported/3` now reach
   `gen_tcp:listen/2`, `connect/3`, `accept/1`, `send/2`, `recv/2`, `unrecv/2`,
   `shutdown/2`, `close/1` and `inet:port/1`. Code such as
   `lists:foreach(fun gen_tcp:close/1, Sockets)` now closes the sockets instead
