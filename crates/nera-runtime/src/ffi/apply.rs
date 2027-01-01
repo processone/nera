@@ -24,8 +24,8 @@ use super::list_ops::*;
 use super::map_ops::*;
 use super::misc::*;
 use super::persistent_term::*;
-use super::process::*;
 use super::port::*;
+use super::process::*;
 use super::string_ops::*;
 use super::timer::*;
 use super::tuple_ops::*;
@@ -454,10 +454,16 @@ pub(super) unsafe fn apply_impl(
         (Some("erlang"), Some("is_tuple"), 1) => Some(nera_rt_is_tuple(ctx, arg_terms[0])),
         (Some("erlang"), Some("is_pid"), 1) => Some(nera_rt_is_pid(ctx, arg_terms[0])),
         (Some("erlang"), Some("is_port"), 1) => Some(nera_rt_is_port(ctx, arg_terms[0])),
-        (Some("erlang"), Some("open_port"), 2) => Some(nera_rt_open_port(ctx, arg_terms[0], arg_terms[1])),
-        (Some("erlang"), Some("port_command"), 2) => Some(nera_rt_port_command(ctx, arg_terms[0], arg_terms[1])),
+        (Some("erlang"), Some("open_port"), 2) => {
+            Some(nera_rt_open_port(ctx, arg_terms[0], arg_terms[1]))
+        }
+        (Some("erlang"), Some("port_command"), 2) => {
+            Some(nera_rt_port_command(ctx, arg_terms[0], arg_terms[1]))
+        }
         (Some("erlang"), Some("port_close"), 1) => Some(nera_rt_port_close(ctx, arg_terms[0])),
-        (Some("erlang"), Some("port_info"), 2) => Some(nera_rt_port_info(ctx, arg_terms[0], arg_terms[1])),
+        (Some("erlang"), Some("port_info"), 2) => {
+            Some(nera_rt_port_info(ctx, arg_terms[0], arg_terms[1]))
+        }
         (Some("erlang"), Some("port_to_list"), 1) => Some(nera_rt_port_to_list(ctx, arg_terms[0])),
         (Some("erlang"), Some("ports"), 0) => Some(nera_rt_ports(ctx)),
         (Some("erlang"), Some("is_binary"), 1) => Some(nera_rt_is_binary(ctx, arg_terms[0])),
@@ -483,8 +489,12 @@ pub(super) unsafe fn apply_impl(
         (Some("erlang"), Some("binary_to_term"), 1) => {
             Some(nera_rt_binary_to_term(ctx, arg_terms[0]))
         }
-        (Some("erlang"), Some("binary_to_term"), 2) => Some(nera_rt_binary_to_term_2(ctx, arg_terms[0], arg_terms[1])),
-        (Some("nera_internal"), Some("scan_erl_exprs"), 3) => Some(super::scan::nera_rt_scan_erl_exprs(ctx, arg_terms[0], arg_terms[1], arg_terms[2])),
+        (Some("erlang"), Some("binary_to_term"), 2) => {
+            Some(nera_rt_binary_to_term_2(ctx, arg_terms[0], arg_terms[1]))
+        }
+        (Some("nera_internal"), Some("scan_erl_exprs"), 3) => Some(
+            super::scan::nera_rt_scan_erl_exprs(ctx, arg_terms[0], arg_terms[1], arg_terms[2]),
+        ),
         (Some("erlang"), Some("map_size"), 1) => Some(nera_rt_map_size(ctx, arg_terms[0])),
         (Some("erlang"), Some("max"), 2) => Some(nera_rt_max(ctx, arg_terms[0], arg_terms[1])),
         (Some("erlang"), Some("min"), 2) => Some(nera_rt_min(ctx, arg_terms[0], arg_terms[1])),
@@ -898,7 +908,9 @@ pub(super) unsafe fn apply_impl(
         (Some("lists"), Some("nth"), 2) => Some(nera_rt_lists_nth(ctx, arg_terms[0], arg_terms[1])),
         // ets module
         (Some("ets"), Some("new"), 2) => Some(nera_rt_ets_new(ctx, arg_terms[0], arg_terms[1])),
-        (Some("ets"), Some("setopts"), 2) => Some(nera_rt_ets_setopts(ctx, arg_terms[0], arg_terms[1])),
+        (Some("ets"), Some("setopts"), 2) => {
+            Some(nera_rt_ets_setopts(ctx, arg_terms[0], arg_terms[1]))
+        }
         (Some("ets"), Some("insert"), 2) => {
             Some(nera_rt_ets_insert(ctx, arg_terms[0], arg_terms[1]))
         }
