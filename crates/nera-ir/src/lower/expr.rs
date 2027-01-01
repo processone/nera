@@ -1987,24 +1987,23 @@ impl IrBuilder {
         while let ast::Expr::BinOp(BinOp::Andalso | BinOp::Orelse, _, right, _) = expr {
             expr = right;
         }
-        match expr {
-            ast::Expr::BinOp(op, _, _, _) => match op {
+        matches!(
+            expr,
+            ast::Expr::BinOp(
                 BinOp::Eq
-                | BinOp::ExactEq
-                | BinOp::NotEq
-                | BinOp::ExactNotEq
-                | BinOp::Lt
-                | BinOp::Gt
-                | BinOp::LtEq
-                | BinOp::GtEq
-                | BinOp::And
-                | BinOp::Or
-                | BinOp::Xor => true,
-                _ => false,
-            },
-            ast::Expr::UnaryOp(ast::UnaryOp::Not, _, _) => true,
-            _ => false,
-        }
+                    | BinOp::ExactEq
+                    | BinOp::NotEq
+                    | BinOp::ExactNotEq
+                    | BinOp::Lt
+                    | BinOp::Gt
+                    | BinOp::LtEq
+                    | BinOp::GtEq
+                    | BinOp::And
+                    | BinOp::Or
+                    | BinOp::Xor,
+                ..
+            ) | ast::Expr::UnaryOp(ast::UnaryOp::Not, ..)
+        )
     }
 
     fn guard_expr_may_throw(expr: &ast::Expr) -> bool {
