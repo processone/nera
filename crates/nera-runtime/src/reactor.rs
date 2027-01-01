@@ -600,9 +600,11 @@ impl IoReactor {
     }
 
     /// Unpark up to as many parked workers as processes queued since the last
-    /// flush. Flushes happen before the first command of a drain and before
-    /// every `WAKE_FLUSH_INTERVAL` commands after it, every
-    /// `WAKE_FLUSH_INTERVAL` completions, and once at the end of each pass.
+    /// flush, as one batch that claims only one of them; see
+    /// `scheduler::wake_parked_batch`. Flushes happen before the first command
+    /// of a drain and before every `WAKE_FLUSH_INTERVAL` commands after it,
+    /// every `WAKE_FLUSH_INTERVAL` completions, and once at the end of each
+    /// pass.
     fn flush_wakes(&mut self) {
         let pending = std::mem::take(&mut self.pending_wakes);
         if pending > 0 {

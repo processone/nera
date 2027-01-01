@@ -110,6 +110,13 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   context switches, in the same wall time. Timeouts that fire together for
   several processes wake their workers together, so those processes still run
   in parallel.
+- Passive `gen_tcp:recv/2,3` calls that the Unix socket reactor finishes
+  together wake their scheduler workers as such timeouts do: a wake that the
+  first woken worker passes on for work it left lands on a worker already
+  waking instead of on a further sleeper. On a 36-core Mac, 16 processes each
+  receiving one byte from its own socket, 500 times over, took 61 ms instead
+  of 63 ms, with 1.29 context switches and 25 µs of processor time per receive
+  instead of 1.54 and 30 µs.
 - The thread that waits on sockets for `gen_udp` goes back to sleep once it
   has taken in a burst of waits, cancels and closes. Each one used to send it
   a wake signal, and it read at most 16 a turn, so a burst left a backlog that
