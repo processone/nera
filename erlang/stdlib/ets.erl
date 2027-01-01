@@ -94,7 +94,7 @@ select_replace(Table, Spec) ->
     end,
     ok = nera_ms:validate(Spec),
     case valid_replacements(Spec, Keypos) of
-        true -> lists:sum([replace_one(Table, Spec, Row, Type, Keypos) || Row <- snapshot(Table)]);
+        true -> lists:sum([replace_one(Table, Spec, Row, Type, Keypos) || Row <- ets:tab2list(Table)]);
         false -> erlang:error(badarg)
     end.
 
