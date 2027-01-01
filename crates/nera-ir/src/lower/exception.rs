@@ -302,7 +302,7 @@ impl IrBuilder {
             let mut match_clauses = Vec::new();
             for clause in of_clauses {
                 let body_block = self.fresh_block_with_id();
-                let desugared_pat = self.desugar_record_pattern(&clause.pattern)?;
+                let desugared_pat = self.desugar_pattern(&clause.pattern)?;
 
                 self.push_scope();
                 self.start_block(body_block);
@@ -456,8 +456,7 @@ impl IrBuilder {
                 reraise_block
             };
 
-            // Desugar record patterns in catch clause
-            let desugared_pat = self.desugar_record_pattern(&clause.pattern)?;
+            let desugared_pat = self.desugar_pattern(&clause.pattern)?;
 
             // Class and reason share a pattern scope. This also compares an
             // outer class variable, or a class name repeated in the reason.
@@ -504,7 +503,7 @@ impl IrBuilder {
             self.pre_bind_pattern_vars(&desugared_pat, exc_reason_var, false);
             // Bind stacktrace variable if present (3-part catch)
             if let Some(ref st_pat) = clause.stacktrace {
-                let desugared_st = self.desugar_record_pattern(st_pat)?;
+                let desugared_st = self.desugar_pattern(st_pat)?;
                 self.pre_bind_pattern_vars(&desugared_st, exc_stacktrace_var, false);
             }
             let body_result = self.lower_body(&clause.body, false)?;

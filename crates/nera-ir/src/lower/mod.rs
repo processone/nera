@@ -505,11 +505,10 @@ impl IrBuilder {
             let body_block = self.fresh_block_with_id();
             clause_body_blocks.push(body_block);
 
-            // Desugar record patterns in function head before pattern compilation
             let desugared_patterns: Vec<_> = clause
                 .patterns
                 .iter()
-                .map(|p| self.desugar_record_pattern(p))
+                .map(|p| self.desugar_pattern(p))
                 .collect::<Result<_, _>>()?;
             match_clauses.push(MatchClause {
                 patterns: desugared_patterns,
@@ -534,11 +533,10 @@ impl IrBuilder {
             // This MUST happen after start_block so that destructuring
             // instructions (ListHead, ListTail, TupleElement) end up in
             // the body block, not lost before it.
-            // Desugar record patterns before pre-binding.
             let desugared_patterns: Vec<_> = clause
                 .patterns
                 .iter()
-                .map(|p| self.desugar_record_pattern(p))
+                .map(|p| self.desugar_pattern(p))
                 .collect::<Result<_, _>>()?;
             for (pat, param) in desugared_patterns.iter().zip(params.iter()) {
                 self.pre_bind_pattern_vars(pat, *param, false);

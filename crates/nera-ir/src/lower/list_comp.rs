@@ -561,7 +561,7 @@ impl IrBuilder {
         self.start_block(matched_block);
 
         // Bind current generator pattern.
-        let generator_pattern = self.desugar_record_pattern(&groups[k].0)?;
+        let generator_pattern = self.desugar_pattern(&groups[k].0)?;
         // Binary-prefix matching defines these placeholders directly. Do not
         // materialize and extract the same prefix again in the innermost body.
         self.bind_generator_pattern(&generator_pattern, head_var, binary);

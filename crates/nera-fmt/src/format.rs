@@ -855,10 +855,21 @@ impl<'src> Formatter<'src> {
                     self.hanging_container_with_comments("{", items, "}", span.end),
                 )
             }
-            Pattern::Concat(lhs, rhs, _) => concat(
-                self.format_pattern(lhs),
-                concat(text(" ++ "), self.format_pattern(rhs)),
-            ),
+            Pattern::Concat(lhs, rhs, _) => {
+                let left = self.format_pattern(lhs);
+                let right = self.format_pattern(rhs);
+                let left = if matches!(lhs.as_ref(), Pattern::Concat(..) | Pattern::Match(..)) {
+                    concat_all(vec![text("("), left, text(")")])
+                } else {
+                    left
+                };
+                let right = if matches!(rhs.as_ref(), Pattern::Match(..)) {
+                    concat_all(vec![text("("), right, text(")")])
+                } else {
+                    right
+                };
+                concat_all(vec![left, text(" ++ "), right])
+            }
             Pattern::MacroCall { name, args, .. } => {
                 let name_str = self.atom_str(*name);
                 let prefix = if macro_name_needs_quotes(name_str) {
