@@ -312,6 +312,11 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   `undefined`. `ets:give_away/3` raises `badarg` for non-owners. `ets:whereis/1`
   returns the current table’s integer identifier, not the name itself. The
   identifier cannot resolve to a replacement table registered under that name.
+- A module with `-include_lib("stdlib/include/ms_transform.hrl")` compiles
+  without an OTP install: Nera bundles the header, which declares the
+  `ms_transform` parse transform that rewrites common `ets:fun2ms/1` calls.
+  Before, only an installed OTP provided the header, and without one the
+  module failed to compile.
 
 ### Also included in `v0.1.2-experimental`
 
