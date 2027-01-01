@@ -262,7 +262,8 @@ platform and scope.
   `tab2file/2` and `file2tab/1` use OTP disk-log framing, limited to Nera's
   supported external-term types. Dumps reject values that Nera cannot preserve.
   `ets:setopts/2` accepts one heir option at a time. `ets:new/2` without
-  `named_table` returns an integer where BEAM returns a reference.
+  `named_table` and a successful `ets:whereis/1` return integer table identifiers
+  where BEAM returns references.
 - **Process ports:** `open_port/2` supports `spawn` and `spawn_executable`,
   binary or byte-list output, `exit_status`, `stderr_to_stdout`, `use_stdio`,
   `stream`, and the `args`, `cd` and `env` options. Other settings, including
