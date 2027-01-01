@@ -382,9 +382,26 @@ fn v4(address: *const libc::sockaddr) -> Option<Ipv4Addr> {
 /// is up, broadcast, loopback, pointtopoint, running and multicast, the order
 /// OTP lists them in.
 fn interface_entry(name: String, flags: [bool; 6], addr: Ipv4Addr, mask: Ipv4Addr) -> IoValue {
-    const NAMES: [&str; 6] = ["up", "broadcast", "loopback", "pointtopoint", "running", "multicast"];
-    let flags = NAMES.iter().zip(flags).filter(|(_, set)| *set).map(|(flag, _)| IoValue::atom(flag)).collect();
-    IoValue::Tuple(vec![IoValue::Text(name), IoValue::List(flags), ip_value(addr), ip_value(mask)])
+    const NAMES: [&str; 6] = [
+        "up",
+        "broadcast",
+        "loopback",
+        "pointtopoint",
+        "running",
+        "multicast",
+    ];
+    let flags = NAMES
+        .iter()
+        .zip(flags)
+        .filter(|(_, set)| *set)
+        .map(|(flag, _)| IoValue::atom(flag))
+        .collect();
+    IoValue::Tuple(vec![
+        IoValue::Text(name),
+        IoValue::List(flags),
+        ip_value(addr),
+        ip_value(mask),
+    ])
 }
 
 /// Windows keeps no Unix interface flags. As in OTP's Windows driver, names
@@ -395,34 +412,49 @@ fn interface_entry(name: String, flags: [bool; 6], addr: Ipv4Addr, mask: Ipv4Add
 fn interface_addresses() -> IoValue {
     use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
     use windows_sys::Win32::NetworkManagement::IpHelper::{
-        GetIfEntry, GetIpAddrTable, IF_OPER_STATUS_CONNECTED, IF_OPER_STATUS_CONNECTING, IF_OPER_STATUS_OPERATIONAL,
-        IF_TYPE_ETHERNET_CSMACD, IF_TYPE_SOFTWARE_LOOPBACK, MIB_IFROW, MIB_IPADDRTABLE,
+        GetIfEntry, GetIpAddrTable, IF_OPER_STATUS_CONNECTED, IF_OPER_STATUS_CONNECTING,
+        IF_OPER_STATUS_OPERATIONAL, IF_TYPE_ETHERNET_CSMACD, IF_TYPE_SOFTWARE_LOOPBACK, MIB_IFROW,
+        MIB_IPADDRTABLE,
     };
     // u32 words keep the table's alignment; the size asked for can grow between calls.
     let mut table: Vec<u32> = vec![0; 1];
     loop {
         let mut size = (table.len() * 4) as u32;
-        match unsafe { GetIpAddrTable(table.as_mut_ptr().cast::<MIB_IPADDRTABLE>(), &mut size, 0) } {
+        let status = unsafe { GetIpAddrTable(table.as_mut_ptr().cast(), &mut size, 0) };
+        match status {
             NO_ERROR => break,
             ERROR_INSUFFICIENT_BUFFER => table = vec![0; (size as usize).div_ceil(4)],
             code => return IoValue::from_error(&io::Error::from_raw_os_error(code as i32)),
         }
     }
     let table = unsafe { &*table.as_ptr().cast::<MIB_IPADDRTABLE>() };
-    let rows = unsafe { std::slice::from_raw_parts(table.table.as_ptr(), table.dwNumEntries as usize) };
+    let rows =
+        unsafe { std::slice::from_raw_parts(table.table.as_ptr(), table.dwNumEntries as usize) };
     let mut entries = Vec::new();
     for row in rows {
-        let mut interface = MIB_IFROW { dwIndex: row.dwIndex, ..Default::default() };
+        let mut interface = MIB_IFROW {
+            dwIndex: row.dwIndex,
+            ..Default::default()
+        };
         if unsafe { GetIfEntry(&mut interface) } != NO_ERROR {
             continue;
         }
-        let end = interface.wszName.iter().position(|c| *c == 0).unwrap_or(interface.wszName.len());
+        let end = interface
+            .wszName
+            .iter()
+            .position(|c| *c == 0)
+            .unwrap_or(interface.wszName.len());
         let name = if end > 0 {
             String::from_utf16_lossy(&interface.wszName[..end])
         } else {
-            let description = &interface.bDescr[..(interface.dwDescrLen as usize).min(interface.bDescr.len())];
+            let description =
+                &interface.bDescr[..(interface.dwDescrLen as usize).min(interface.bDescr.len())];
             let description = String::from_utf8_lossy(description);
-            format!("{}: {}", interface.dwIndex, description.trim_end_matches('\0'))
+            format!(
+                "{}: {}",
+                interface.dwIndex,
+                description.trim_end_matches('\0')
+            )
         };
         let ethernet = interface.dwType == IF_TYPE_ETHERNET_CSMACD;
         let up = interface.dwAdminStatus != 0;

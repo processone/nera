@@ -31,7 +31,11 @@ pub(super) unsafe fn term_to_filename(term: ErlTerm) -> Option<String> {
 /// A path the runtime hands back to Erlang, in the form OTP gives on the host.
 pub(crate) fn otp_path_text(path: &std::path::Path) -> String {
     let text = path.to_string_lossy();
-    if cfg!(windows) { otp_windows_path(&text) } else { text.into_owned() }
+    if cfg!(windows) {
+        otp_windows_path(&text)
+    } else {
+        text.into_owned()
+    }
 }
 
 /// OTP's Windows form of a path it returns: without the `\\?\` long-path
@@ -43,7 +47,10 @@ fn otp_windows_path(text: &str) -> String {
     } else {
         text.strip_prefix(r"\\?\").unwrap_or(text).to_owned()
     };
-    let mut chars: Vec<char> = text.chars().map(|c| if c == '\\' { '/' } else { c }).collect();
+    let mut chars: Vec<char> = text
+        .chars()
+        .map(|c| if c == '\\' { '/' } else { c })
+        .collect();
     if chars.get(1) == Some(&':') {
         chars[0] = chars[0].to_ascii_lowercase();
     }
@@ -171,8 +178,14 @@ mod tests {
     #[test]
     fn windows_paths_take_otps_form() {
         let cases = [
-            (r"C:\Users\dev\AppData\Local\Temp", "c:/Users/dev/AppData/Local/Temp"),
-            (r"C:\WINDOWS\system32\cmd.exe", "c:/WINDOWS/system32/cmd.exe"),
+            (
+                r"C:\Users\dev\AppData\Local\Temp",
+                "c:/Users/dev/AppData/Local/Temp",
+            ),
+            (
+                r"C:\WINDOWS\system32\cmd.exe",
+                "c:/WINDOWS/system32/cmd.exe",
+            ),
             (r"\\?\D:\Build Cache\nera", "d:/Build Cache/nera"),
             (r"\\?\UNC\fileserver\share\logs", "//fileserver/share/logs"),
             (r"\\fileserver\share", "//fileserver/share"),

@@ -189,7 +189,10 @@ mod windows_tests {
     /// Windows, as OTP 29 does there; 1314 is ERROR_PRIVILEGE_NOT_HELD.
     #[test]
     fn windows_privilege_error_is_eperm() {
-        assert_eq!(posix_name(&std::io::Error::from_raw_os_error(1314)), "eperm");
+        assert_eq!(
+            posix_name(&std::io::Error::from_raw_os_error(1314)),
+            "eperm"
+        );
     }
 }
 

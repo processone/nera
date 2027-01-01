@@ -59,7 +59,11 @@ fn is_a_directory() -> io::Error {
 /// Windows driver answers every failed open of a directory with eisdir.
 #[cfg(windows)]
 fn open_error(path: &str, error: io::Error) -> io::Error {
-    if Path::new(path).is_dir() { is_a_directory() } else { error }
+    if Path::new(path).is_dir() {
+        is_a_directory()
+    } else {
+        error
+    }
 }
 
 #[cfg(not(windows))]
@@ -172,7 +176,9 @@ pub unsafe extern "C" fn nera_rt_file_open(ctx: *mut ProcessContext, path: u64, 
                 options.create(true);
             }
         }
-        let file = options.open(&path).map_err(|error| open_error(&path, error))?;
+        let file = options
+            .open(&path)
+            .map_err(|error| open_error(&path, error))?;
         if file.metadata()?.is_dir() {
             return Err(is_a_directory());
         }
