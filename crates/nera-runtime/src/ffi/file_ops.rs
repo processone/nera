@@ -55,6 +55,18 @@ fn is_a_directory() -> io::Error {
     return io::Error::new(io::ErrorKind::IsADirectory, "is a directory");
 }
 
+/// Windows refuses to open a directory as a file with access denied; OTP's
+/// Windows driver answers every failed open of a directory with eisdir.
+#[cfg(windows)]
+fn open_error(path: &str, error: io::Error) -> io::Error {
+    if Path::new(path).is_dir() { is_a_directory() } else { error }
+}
+
+#[cfg(not(windows))]
+fn open_error(_path: &str, error: io::Error) -> io::Error {
+    error
+}
+
 /// A raw file belongs to the process that opened it; any other caller finds
 /// no such file (`einval`). OTP rejects a non-owner too, with another error.
 fn with_file<R>(
@@ -160,7 +172,7 @@ pub unsafe extern "C" fn nera_rt_file_open(ctx: *mut ProcessContext, path: u64, 
                 options.create(true);
             }
         }
-        let file = options.open(&path)?;
+        let file = options.open(&path).map_err(|error| open_error(&path, error))?;
         if file.metadata()?.is_dir() {
             return Err(is_a_directory());
         }

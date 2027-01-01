@@ -28,6 +28,28 @@ pub(super) unsafe fn term_to_filename(term: ErlTerm) -> Option<String> {
     }
 }
 
+/// A path the runtime hands back to Erlang, in the form OTP gives on the host.
+pub(crate) fn otp_path_text(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) { otp_windows_path(&text) } else { text.into_owned() }
+}
+
+/// OTP's Windows form of a path it returns: without the `\\?\` long-path
+/// prefix, with a lower-case drive letter and forward slashes, as
+/// `normalize_path_result` in OTP's `win_prim_file.c` makes it.
+fn otp_windows_path(text: &str) -> String {
+    let text = if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{share}")
+    } else {
+        text.strip_prefix(r"\\?\").unwrap_or(text).to_owned()
+    };
+    let mut chars: Vec<char> = text.chars().map(|c| if c == '\\' { '/' } else { c }).collect();
+    if chars.get(1) == Some(&':') {
+        chars[0] = chars[0].to_ascii_lowercase();
+    }
+    chars.into_iter().collect()
+}
+
 // ---------------------------------------------------------------------------
 // file module — File I/O BIFs
 // ---------------------------------------------------------------------------
@@ -123,8 +145,7 @@ pub unsafe extern "C" fn nera_rt_file_get_cwd(ctx: *mut ProcessContext) -> u64 {
     let ok = ErlTerm::atom(crate::atom_table::ATOM_OK);
     match std::env::current_dir() {
         Ok(dir) => {
-            let points: Vec<_> = dir
-                .to_string_lossy()
+            let points: Vec<_> = otp_path_text(&dir)
                 .chars()
                 .map(|c| ErlTerm::small_int(c as i64))
                 .collect();
@@ -137,6 +158,28 @@ pub unsafe extern "C" fn nera_rt_file_get_cwd(ctx: *mut ProcessContext) -> u64 {
             let reason = ErlTerm::atom(crate::atom_table::global_atom_table().intern("enoent"));
             let error = ErlTerm::atom(crate::atom_table::global_atom_table().intern("error"));
             with_ctx_heap(ctx, |heap| heap.alloc_tuple(&[error, reason]).0)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::otp_windows_path;
+
+    /// Intent: on Windows, file:get_cwd/0 and os:find_executable/1 answer as
+    /// OTP 29 does there, for example "c:/Users/dev/AppData/Local/Temp".
+    #[test]
+    fn windows_paths_take_otps_form() {
+        let cases = [
+            (r"C:\Users\dev\AppData\Local\Temp", "c:/Users/dev/AppData/Local/Temp"),
+            (r"C:\WINDOWS\system32\cmd.exe", "c:/WINDOWS/system32/cmd.exe"),
+            (r"\\?\D:\Build Cache\nera", "d:/Build Cache/nera"),
+            (r"\\?\UNC\fileserver\share\logs", "//fileserver/share/logs"),
+            (r"\\fileserver\share", "//fileserver/share"),
+            ("c:/already/otp", "c:/already/otp"),
+        ];
+        for (native, otp) in cases {
+            assert_eq!(otp_windows_path(native), otp, "{native}");
         }
     }
 }

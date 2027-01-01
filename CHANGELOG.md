@@ -111,6 +111,14 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   a wake signal, and it read at most 16 a turn, so a burst left a backlog that
   kept it running turns with nothing to do, each polling every waiting socket,
   until the backlog was read. A burst now leaves at most one signal.
+- On native Windows, `file:get_cwd/0` and `os:find_executable/1` answer paths
+  in OTP's form, with a lower-case drive letter and forward slashes
+  (`c:/Users`), instead of `C:\Users`. Opening a directory with `file:open/2`
+  returns `{error, eisdir}` instead of `{error, eacces}`, and
+  `file:make_symlink/2` without the right to make links returns
+  `{error, eperm}` instead of `{error, einval}`, as in OTP.
+  `inet:getifaddrs/0` lists the IPv4 addresses of each interface, named and
+  flagged as OTP does there, instead of returning `{error, enotsup}`.
 - On native Windows, a passive `gen_tcp:accept/1` or `gen_tcp:recv/2,3` that
   has to wait parks on the readiness thread `gen_udp` uses instead of holding
   one of at most four blocking I/O workers, so a passive server no longer stops

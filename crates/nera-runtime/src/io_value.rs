@@ -92,7 +92,23 @@ pub fn posix_name(error: &std::io::Error) -> &'static str {
     if let Some(name) = error.raw_os_error().and_then(errno_name) {
         return name;
     }
+    #[cfg(windows)]
+    if let Some(name) = error.raw_os_error().and_then(windows_error_name) {
+        return name;
+    }
     kind_name(error.kind())
+}
+
+/// Windows errors whose OTP name the portable error kind does not give, named
+/// as `windows_to_posix_errno` in OTP's `win_prim_file.c` names them.
+#[cfg(windows)]
+fn windows_error_name(code: i32) -> Option<&'static str> {
+    // ERROR_PRIVILEGE_NOT_HELD: the account may not make symbolic links.
+    const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+    match code {
+        ERROR_PRIVILEGE_NOT_HELD => Some("eperm"),
+        _ => None,
+    }
 }
 
 #[cfg(unix)]
@@ -162,6 +178,18 @@ fn kind_name(kind: std::io::ErrorKind) -> &'static str {
         InvalidInput | InvalidData => "einval",
         Unsupported => "enotsup",
         _ => "einval",
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::posix_name;
+
+    /// Intent: a symbolic link the account may not make answers eperm on
+    /// Windows, as OTP 29 does there; 1314 is ERROR_PRIVILEGE_NOT_HELD.
+    #[test]
+    fn windows_privilege_error_is_eperm() {
+        assert_eq!(posix_name(&std::io::Error::from_raw_os_error(1314)), "eperm");
     }
 }
 
