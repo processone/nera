@@ -314,7 +314,7 @@ Thread 0          Thread 1          Thread 2          Thread N
 
 - **N threads** (one per CPU core), each with a local `crossbeam_deque::Worker`
 - **Strategy**: pop local → steal from global injector → steal from random peer → park
-- **Injector dispatch**: when a worker publishes a new process or a cross-worker message recipient to the injector, it wakes one sleeper after the push. Any worker can take the process even if its parent or sender stays in a native call. A same-worker message still goes to its worker's own inbox without a wake
+- **Cross-worker messages**: publishing a previously scheduled recipient to the injector wakes one sleeper after the push. Any worker can take it, even while the sender stays in a native call. Same-worker messages and new processes published by a worker to the injector do not add a wake
 - **Idle workers**: a worker with nothing to take sleeps until a producer wakes it, unless more processes are runnable than the other awake workers can be running; then one may wait behind a busy worker's process, and the idle worker polls every 2 ms to steal it. A worker whose process used its whole slice wakes one sleeper when more processes are runnable than workers are awake and no idle worker is polling. When every process looks blocked, a worker confirms it across a 2 ms and a 1 ms park and stops the runtime; the timer thread and the reactor ask a sleeper to check again when their last pending timer or registration ends without queuing a process
 - **Reduction counting**: Each function entry decrements reductions; yield after 4,000
 - **Back-edge yield checks**: CFG back-edges get `YieldCheck` instructions — full suspend/resume points that prevent infinite loops from starving the scheduler
