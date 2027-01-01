@@ -939,14 +939,15 @@ fn close_on_reactor(
         #[cfg(windows)]
         windows::on_close(&entry);
         shutdown_stream(&entry);
-        // Windows has no handle swap like dup2: its listener closes when the
-        // reactor drops it after the deregister.
+        // Windows has no handle swap like dup2. A listener whose accept may
+        // have been submitted keeps its entry through the deregister; one that
+        // never was releases its entry below, on return.
         #[cfg(mio_supported)]
         stop_listening(&entry);
         #[cfg(windows)]
         crate::readiness::stream_closed(handle);
         // Keep the descriptor alive until poll no longer uses it. A Windows
-        // listener the reactor never saw has no view, so it closes here.
+        // listener with no submitted accept has no view, so it closes here.
         #[cfg(windows)]
         if matches!(entry.socket, Socket::Listener(_)) && !entry.opts.lock().windows_accept_parked {
             return;
