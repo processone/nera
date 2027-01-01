@@ -738,7 +738,8 @@ const RESET_TAKEN: u8 = 2;
 impl SocketEntry {
     /// A send is about to write: a reset it consumes is not yet published.
     pub(crate) fn reset_writing(&self) {
-        self.reset_state.fetch_or(RESET_WRITING, std::sync::atomic::Ordering::AcqRel);
+        self.reset_state
+            .fetch_or(RESET_WRITING, std::sync::atomic::Ordering::AcqRel);
     }
 
     /// The write ended; `consumed` keeps the reset it cleared for the receive.
@@ -752,16 +753,21 @@ impl SocketEntry {
 
     /// Takes the kept reset once, after any write in progress publishes.
     pub(crate) fn take_reset(&self) -> bool {
-        use std::sync::atomic::Ordering::{Acquire, AcqRel};
+        use std::sync::atomic::Ordering::{AcqRel, Acquire};
         loop {
             let state = self.reset_state.load(Acquire);
             if state & RESET_WRITING != 0 {
                 #[cfg(test)]
-                self.reset_waits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.reset_waits
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 std::thread::yield_now();
             } else if state & RESET_TAKEN == 0 {
                 return false;
-            } else if self.reset_state.compare_exchange(state, state & !RESET_TAKEN, AcqRel, Acquire).is_ok() {
+            } else if self
+                .reset_state
+                .compare_exchange(state, state & !RESET_TAKEN, AcqRel, Acquire)
+                .is_ok()
+            {
                 return true;
             }
         }

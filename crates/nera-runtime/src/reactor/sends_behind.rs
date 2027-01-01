@@ -84,14 +84,30 @@ impl SendsBehind {
 
     /// Every send `pid` has queued, on any socket.
     pub(super) fn take_pid(&mut self, pid: ProcessId) -> Vec<PendingOp> {
-        let tokens: Vec<Token> = self.by_pid.get(&pid).into_iter().flatten().copied().collect();
-        tokens.into_iter().filter_map(|token| self.remove(token)).collect()
+        let tokens: Vec<Token> = self
+            .by_pid
+            .get(&pid)
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        tokens
+            .into_iter()
+            .filter_map(|token| self.remove(token))
+            .collect()
     }
 
     /// The sends whose deadline is `now` or earlier.
     pub(super) fn take_due(&mut self, now: Instant) -> Vec<PendingOp> {
-        let due: Vec<Token> = self.deadlines.iter().take_while(|(deadline, _)| *deadline <= now).map(|(_, token)| *token).collect();
-        due.into_iter().filter_map(|token| self.remove(token)).collect()
+        let due: Vec<Token> = self
+            .deadlines
+            .iter()
+            .take_while(|(deadline, _)| *deadline <= now)
+            .map(|(_, token)| *token)
+            .collect();
+        due.into_iter()
+            .filter_map(|token| self.remove(token))
+            .collect()
     }
 
     pub(super) fn first_deadline(&self) -> Option<Instant> {
@@ -103,8 +119,17 @@ impl SendsBehind {
         // The receive beside them is answered with the rest of the socket's
         // waits; its place goes with the sends so closes leave no entry.
         self.beside.remove(&handle);
-        let tokens: Vec<Token> = self.queues.get(&handle).into_iter().flat_map(BTreeMap::values).copied().collect();
-        tokens.into_iter().filter_map(|token| self.remove(token)).collect()
+        let tokens: Vec<Token> = self
+            .queues
+            .get(&handle)
+            .into_iter()
+            .flat_map(BTreeMap::values)
+            .copied()
+            .collect();
+        tokens
+            .into_iter()
+            .filter_map(|token| self.remove(token))
+            .collect()
     }
 
     /// The receive waiting beside the send that holds `handle`'s registration.
@@ -140,11 +165,16 @@ mod tests {
     }
 
     fn queued_op(pid: u64, handle: SocketHandle) -> PendingOp {
-        PendingOp::Accept { pid: ProcessId::new(pid), listener_handle: handle }
+        PendingOp::Accept {
+            pid: ProcessId::new(pid),
+            listener_handle: handle,
+        }
     }
 
     fn order(queue: &mut SendsBehind, handle: SocketHandle) -> Vec<u64> {
-        std::iter::from_fn(|| queue.pop(handle)).map(|(token, _)| token.0 as u64).collect()
+        std::iter::from_fn(|| queue.pop(handle))
+            .map(|(token, _)| token.0 as u64)
+            .collect()
     }
 
     // Goal (review of the parked-send change): queued sends leave by token or
@@ -160,9 +190,21 @@ mod tests {
         queue.push(quiet, Token(3), queued_op(2, quiet));
 
         let left = queue.take_pid(ProcessId::new(2));
-        let on = |handle| left.iter().filter(|op| op.socket_handle() == handle).count();
-        assert_eq!((left.len(), on(busy), on(quiet)), (3, 2, 1), "the exiting process's queued sends, on both sockets");
-        assert_eq!(order(&mut queue, busy), vec![40, 91, 55], "arrival order, not token order");
+        let on = |handle| {
+            left.iter()
+                .filter(|op| op.socket_handle() == handle)
+                .count()
+        };
+        assert_eq!(
+            (left.len(), on(busy), on(quiet)),
+            (3, 2, 1),
+            "the exiting process's queued sends, on both sockets"
+        );
+        assert_eq!(
+            order(&mut queue, busy),
+            vec![40, 91, 55],
+            "arrival order, not token order"
+        );
         assert!(!queue.any(busy) && !queue.any(quiet));
     }
 
