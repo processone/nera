@@ -95,6 +95,7 @@ select_delete(Table, Spec) ->
     end.
 
 select_replace(Table, Spec) ->
+    true = nera_internal:ets_access(Table, write),
     Type = ets:info(Table, type),
     Keypos = ets:info(Table, keypos),
     case Type of

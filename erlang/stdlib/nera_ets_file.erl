@@ -2,6 +2,12 @@
 -export([write/2, read/1]).
 
 write(Table, File) ->
+    try nera_internal:ets_access(Table, read) of
+        true -> write_readable(Table, File)
+    catch error:badarg -> {error, badtab}
+    end.
+
+write_readable(Table, File) ->
     case ets:info(Table, type) of
         undefined -> {error, badtab};
         Type ->
