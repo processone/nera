@@ -1249,6 +1249,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nera-lexer"
+version = "0.1.2"
+dependencies = [
+ "logos",
+ "num-bigint",
+]
+
+[[package]]
 name = "nera-runtime"
 version = "0.1.2"
 dependencies = [
@@ -1292,6 +1300,7 @@ version = "0.1.2"
 dependencies = [
  "codespan-reporting",
  "logos",
+ "nera-lexer",
  "nera-runtime",
  "num-bigint",
  "string-interner",

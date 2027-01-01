@@ -29,25 +29,19 @@ impl<'src> Lexer<'src> {
     /// Lex all tokens into a vector, filtering out comments.
     /// Lexer errors are collected as `ParseError::LexerError`.
     pub fn lex_all(source: &str) -> Result<Vec<(Token, Span)>, Vec<ParseError>> {
-        let mut tokens = Vec::new();
-        let mut errors = Vec::new();
-        let mut lexer = Token::lexer(source);
-
-        while let Some(result) = lexer.next() {
-            let span_range = lexer.span();
-            let span = Span::new(span_range.start, span_range.end);
-            match result {
-                Ok(Token::Comment) => {} // filter out comments
-                Ok(tok) => tokens.push((tok.normalized(), span)),
-                Err(error) => errors.push(lex_error(error, span)),
-            }
-        }
-
-        if errors.is_empty() {
-            Ok(tokens)
-        } else {
-            Err(errors)
-        }
+        nera_lexer::lex(source)
+            .map(|tokens| {
+                tokens
+                    .into_iter()
+                    .map(|(token, span)| (token, Span::new(span.start, span.end)))
+                    .collect()
+            })
+            .map_err(|errors| {
+                errors
+                    .into_iter()
+                    .map(|(error, span)| lex_error(error, Span::new(span.start, span.end)))
+                    .collect()
+            })
     }
 
     /// Lex all tokens, returning both the token stream (without comments)
