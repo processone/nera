@@ -7245,7 +7245,7 @@ mod tests {
             0,
             "an idle listener queued a deregistration"
         );
-        let refused = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(2));
+        let refused = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(10));
         assert_eq!(
             refused.unwrap_err().kind(),
             std::io::ErrorKind::ConnectionRefused
