@@ -262,7 +262,9 @@ src/
     ├── list_ops.rs       # List BIFs (reverse, member, keyfind, nth, etc.)
     ├── map_ops.rs        # Map BIFs (new, get, put, remove, keys, values, etc.)
     ├── misc.rs           # Miscellaneous BIFs (memory_stats, atom_to_list, etc.)
+    ├── native_exports.rs # Native-only Erlang module exports for dynamic dispatch
     ├── process.rs        # Process BIFs (spawn, send, link, monitor, register)
+    ├── socket_exports.rs # Native-only socket exports for dynamic dispatch
     ├── receive.rs        # Selective receive protocol (peek, next, accept)
     ├── timer.rs          # Timer BIFs (send_after, cancel_timer)
     ├── tuple_ops.rs      # Tuple BIFs (make_tuple, tuple_to_list, etc.)
