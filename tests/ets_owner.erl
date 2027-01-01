@@ -1,223 +1,186 @@
-%% Tests for ETS table ownership and cleanup on process death.
+%% EXPECT: ets_owner_ok
+%% ETS ownership regressions: exit signals are sent after table cleanup.
+%% A call using the deleted table then raises badarg, as on OTP 29.
 -module(ets_owner).
 -export([test/0]).
 
 test() ->
-    test_owner_is_self(),
-    test_table_deleted_on_owner_death(),
-    test_multiple_tables_cleaned_up(),
-    test_give_away_transfers_ownership(),
-    test_give_away_owner_death(),
-    test_linked_cascade_deletes_table(),
-    test_non_owner_death_no_effect(),
-    test_owner_death_concurrent_access(),
+    ok = test_owner_is_self(),
+    ok = test_table_deleted_on_owner_death(),
+    ok = test_multiple_tables_cleaned_up(),
+    ok = test_give_away_transfers_ownership(),
+    ok = test_give_away_owner_death(),
+    ok = test_linked_cascade_deletes_table(),
+    ok = test_non_owner_death_no_effect(),
+    ok = test_owner_death_concurrent_access(),
+    io:format("ets_owner_ok~n"),
     ok.
 
-%% ---------------------------------------------------------------------------
-%% Test 1: ets:info(Tab, owner) returns self() for the creating process.
-%% ---------------------------------------------------------------------------
 test_owner_is_self() ->
     Tab = ets:new(owner_test_1, [set, public]),
     Self = self(),
     Self = ets:info(Tab, owner),
-    ets:delete(Tab),
+    true = ets:delete(Tab),
     ok.
 
-%% ---------------------------------------------------------------------------
-%% Test 2: Table is automatically deleted when the owning process exits.
-%% ---------------------------------------------------------------------------
 test_table_deleted_on_owner_death() ->
     Parent = self(),
-    spawn(fun() ->
-        Tab = ets:new(owner_test_2, [set, public, named_table]),
-        ets:insert(Tab, {key, value}),
-        Parent ! {table, Tab},
-        %% Process exits normally here
-        ok
-    end),
-    Tab = receive {table, T} -> T end,
-    %% Give the spawned process time to exit and be cleaned up
-    timer:sleep(50),
-    %% Table should be gone — ets:info returns undefined for deleted tables
+    {Owner, Monitor} = spawn_monitor(fun () ->
+                Tab = ets:new(owner_test_2, [set, public, named_table]),
+                true = ets:insert(Tab, {key, value}),
+                Parent ! {table, Tab}
+            end),
+    Tab = receive
+            {table, T} -> T
+        end,
+    normal = exit_reason(Owner, Monitor),
     undefined = ets:info(Tab, size),
     ok.
 
-%% ---------------------------------------------------------------------------
-%% Test 3: Multiple tables owned by one process are all cleaned up.
-%% ---------------------------------------------------------------------------
 test_multiple_tables_cleaned_up() ->
     Parent = self(),
-    spawn(fun() ->
-        T1 = ets:new(multi_1, [set, public]),
-        T2 = ets:new(multi_2, [set, public]),
-        T3 = ets:new(multi_3, [set, public]),
-        ets:insert(T1, {a, 1}),
-        ets:insert(T2, {b, 2}),
-        ets:insert(T3, {c, 3}),
-        Parent ! {tables, T1, T2, T3},
-        ok
-    end),
-    {T1, T2, T3} = receive {tables, A, B, C} -> {A, B, C} end,
-    timer:sleep(50),
+    {Owner, Monitor} = spawn_monitor(fun () ->
+                T1 = ets:new(multi_1, [set, public]),
+                T2 = ets:new(multi_2, [set, public]),
+                T3 = ets:new(multi_3, [set, public]),
+                true = ets:insert(T1, {a, 1}),
+                true = ets:insert(T2, {b, 2}),
+                true = ets:insert(T3, {c, 3}),
+                Parent ! {tables, T1, T2, T3}
+            end),
+    {T1, T2, T3} = receive
+            {tables, A, B, C} -> {A, B, C}
+        end,
+    normal = exit_reason(Owner, Monitor),
     undefined = ets:info(T1, size),
     undefined = ets:info(T2, size),
     undefined = ets:info(T3, size),
     ok.
 
-%% ---------------------------------------------------------------------------
-%% Test 4: give_away transfers ownership; new owner sees itself as owner.
-%% ---------------------------------------------------------------------------
 test_give_away_transfers_ownership() ->
     Tab = ets:new(give_test_1, [set, public]),
-    ets:insert(Tab, {key, value}),
+    true = ets:insert(Tab, {key, value}),
     Parent = self(),
-    Child = spawn(fun() ->
-        receive
-            {check_owner, Tab2} ->
-                Owner = ets:info(Tab2, owner),
-                Parent ! {owner_result, Owner}
-        end
-    end),
+    {Child, Monitor} = spawn_monitor(fun () ->
+                receive
+                    check_owner -> Parent ! {owner_result, ets:info(Tab, owner)}
+                end
+            end),
     true = ets:give_away(Tab, Child, gift),
-    Child ! {check_owner, Tab},
+    Child ! check_owner,
     receive
         {owner_result, Child} -> ok
     end,
-    %% Clean up: child is now the owner, but we can still delete (public table)
-    ets:delete(Tab),
+    normal = exit_reason(Child, Monitor),
+    badarg = attempt(fun () -> ets:delete(Tab)
+            end),
     ok.
 
-%% ---------------------------------------------------------------------------
-%% Test 5: After give_away, original owner death does NOT delete the table.
-%% ---------------------------------------------------------------------------
 test_give_away_owner_death() ->
     Parent = self(),
-    %% Spawn a process that creates a table and gives it away to us
-    spawn(fun() ->
-        Tab = ets:new(give_test_2, [set, public]),
-        ets:insert(Tab, {hello, world}),
-        true = ets:give_away(Tab, Parent, gift),
-        Parent ! {gave_away, Tab},
-        %% This process now exits — table should survive since we gave it away
-        ok
-    end),
-    Tab = receive {gave_away, T} -> T end,
-    timer:sleep(50),
-    %% Table must still exist because ownership was transferred to us
+    {Owner, Monitor} = spawn_monitor(fun () ->
+                Tab = ets:new(give_test_2, [set, public]),
+                true = ets:insert(Tab, {hello, world}),
+                true = ets:give_away(Tab, Parent, gift),
+                Parent ! {gave_away, Tab}
+            end),
+    Tab = receive
+            {gave_away, T} -> T
+        end,
+    normal = exit_reason(Owner, Monitor),
     [{hello, world}] = ets:lookup(Tab, hello),
-    Self = self(),
-    Self = ets:info(Tab, owner),
-    ets:delete(Tab),
+    Parent = ets:info(Tab, owner),
+    true = ets:delete(Tab),
     ok.
 
-%% ---------------------------------------------------------------------------
-%% Test 6: Linked process cascade — table deleted when owner killed via link.
-%% ---------------------------------------------------------------------------
 test_linked_cascade_deletes_table() ->
     Parent = self(),
-    %% Spawn Owner process that creates a table and links to a Crasher
-    spawn(fun() ->
-        Tab = ets:new(cascade_test, [set, public]),
-        ets:insert(Tab, {data, 42}),
-        Parent ! {table_ready, Tab},
-        %% Wait for signal to link to crasher
-        receive {link_to, CrasherPid} ->
-            link(CrasherPid),
-            Parent ! linked,
-            %% Wait until killed by link cascade
-            receive after 5000 -> ok end
-        end
-    end),
-    Tab = receive {table_ready, T} -> T end,
-    %% Spawn a crasher that will exit with an error
-    Crasher = spawn(fun() ->
-        receive crash -> error(boom) end
-    end),
-    %% Tell owner to link to crasher
-    %% We need the owner PID to send messages
-    %% Actually, let's restructure: owner already sent table_ready, we need its PID
-    %% Let's use a simpler approach: the first spawn sends its PID too
-    ok = test_linked_cascade_deletes_table_2(Tab),
-    ok.
-
-%% Helper for test 6 — cleaner version with PID tracking
-test_linked_cascade_deletes_table_2(_OldTab) ->
-    Parent = self(),
-    Owner = spawn(fun() ->
-        Tab = ets:new(cascade_test_2, [set, public]),
-        ets:insert(Tab, {data, 42}),
-        Parent ! {my_table, Tab},
-        receive {link_to, Pid} ->
-            link(Pid),
-            Parent ! linked_ok,
-            receive after 5000 -> ok end
-        end
-    end),
-    Tab = receive {my_table, T} -> T end,
-    Crasher = spawn(fun() ->
-        receive crash -> error(deliberate_crash) end
-    end),
-    Owner ! {link_to, Crasher},
-    receive linked_ok -> ok end,
-    %% Now crash the crasher — should cascade to Owner via link
+    Crasher = spawn(fun () ->
+                receive
+                    crash -> exit(deliberate_crash)
+                end
+            end),
+    {Owner, Monitor} = spawn_monitor(fun () ->
+                link(Crasher),
+                Tab = ets:new(cascade_test, [set, public]),
+                true = ets:insert(Tab, {data, 42}),
+                Parent ! {linked_table, Tab},
+                receive
+                    stop -> ok
+                end
+            end),
+    Tab = receive
+            {linked_table, T} -> T
+        end,
     Crasher ! crash,
-    timer:sleep(100),
-    %% Table should be gone because Owner was killed by link cascade
+    deliberate_crash = exit_reason(Owner, Monitor),
     undefined = ets:info(Tab, size),
     ok.
 
-%% ---------------------------------------------------------------------------
-%% Test 7: Non-owner process death does NOT affect the table.
-%% ---------------------------------------------------------------------------
 test_non_owner_death_no_effect() ->
     Tab = ets:new(non_owner_test, [set, public]),
-    ets:insert(Tab, {key, value}),
-    Parent = self(),
-    %% Spawn a process that uses the table but doesn't own it
-    spawn(fun() ->
-        [{key, value}] = ets:lookup(Tab, key),
-        ets:insert(Tab, {extra, data}),
-        Parent ! user_done,
-        ok
-    end),
-    receive user_done -> ok end,
-    timer:sleep(50),
-    %% Table must still exist — the non-owner died, not the owner
+    true = ets:insert(Tab, {key, value}),
+    {User, Monitor} = spawn_monitor(fun () ->
+                [{key, value}] = ets:lookup(Tab, key),
+                true = ets:insert(Tab, {extra, data})
+            end),
+    normal = exit_reason(User, Monitor),
     [{key, value}] = ets:lookup(Tab, key),
     [{extra, data}] = ets:lookup(Tab, extra),
-    ets:delete(Tab),
+    true = ets:delete(Tab),
     ok.
 
-%% ---------------------------------------------------------------------------
-%% Test 8: Owner death while another process is actively reading — no crash.
-%% ---------------------------------------------------------------------------
 test_owner_death_concurrent_access() ->
     Parent = self(),
-    %% Spawn an owner that populates a table
-    Owner = spawn(fun() ->
-        Tab = ets:new(concurrent_death, [set, public]),
-        lists:foreach(fun(I) ->
-            ets:insert(Tab, {I, I * 10})
-        end, lists:seq(1, 100)),
-        Parent ! {table_ready_2, Tab},
-        receive die -> ok end
-    end),
-    Tab = receive {table_ready_2, T} -> T end,
-    %% Spawn a reader that reads in a loop
-    Reader = spawn(fun() ->
-        concurrent_reader_loop(Tab, 200),
-        Parent ! reader_done
-    end),
-    %% Kill the owner while reader is active
-    timer:sleep(10),
+    {Owner, OwnerMonitor} = spawn_monitor(fun () ->
+                Tab = ets:new(concurrent_death, [set, public]),
+                true = ets:insert(Tab, [{I, I * 10} || I <- lists:seq(1, 100)]),
+                Parent ! {table_ready, Tab},
+                receive
+                    die -> ok
+                end
+            end),
+    Tab = receive
+            {table_ready, T} -> T
+        end,
+    {Reader, ReaderMonitor} = spawn_monitor(fun () ->
+                [{1, 10}] = ets:lookup(Tab, 1),
+                Parent ! {reader_ready, self()},
+                ok = concurrent_reader_loop(Tab, 200),
+                receive
+                    owner_down -> ok
+                end,
+                badarg = attempt(fun () -> ets:lookup(Tab, 1)
+                        end)
+            end),
+    receive
+        {reader_ready, Reader} -> ok
+    end,
     Owner ! die,
-    %% Wait for reader to finish — it should not crash
-    receive reader_done -> ok end,
+    normal = exit_reason(Owner, OwnerMonitor),
+    Reader ! owner_down,
+    normal = exit_reason(Reader, ReaderMonitor),
     ok.
 
 concurrent_reader_loop(_, 0) -> ok;
 concurrent_reader_loop(Tab, N) ->
-    Key = (N rem 100) + 1,
-    %% Lookup may return [] if table was deleted, that's fine
-    _ = ets:lookup(Tab, Key),
+    Key = N rem 100 + 1,
+    Value = Key * 10,
+    case attempt(fun () -> ets:lookup(Tab, Key)
+        end) of
+        {returned, [{Key, Value}]} -> ok;
+        badarg -> ok
+    end,
     concurrent_reader_loop(Tab, N - 1).
+
+exit_reason(Pid, Monitor) ->
+    receive
+        {'DOWN', Monitor, process, Pid, Reason} -> Reason
+    end.
+
+attempt(Fun) ->
+    try
+        {returned, Fun()}
+    catch
+        error:badarg -> badarg
+    end.
