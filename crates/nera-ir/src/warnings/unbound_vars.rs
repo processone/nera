@@ -901,9 +901,10 @@ fn check_unbound_in_pattern_exprs(
                 );
             }
         }
-        ast::Pattern::Concat(lhs, rhs, _) => {
-            check_unbound_in_pattern_exprs(lhs, scope, context, atom_names, diagnostics);
-            check_unbound_in_pattern_exprs(rhs, scope, context, atom_names, diagnostics);
+        ast::Pattern::Concat(..) => {
+            for part in pat.concat_parts() {
+                check_unbound_in_pattern_exprs(part, scope, context, atom_names, diagnostics);
+            }
         }
         ast::Pattern::Variable(id, span) => {
             if context == Context::RecordDefault && !scope.contains(id) {

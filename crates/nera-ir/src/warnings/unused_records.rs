@@ -330,9 +330,10 @@ fn collect_record_refs_in_pattern(pat: &ast::Pattern, used: &mut HashSet<AtomId>
                 collect_record_refs_in_pattern(&field.value, used);
             }
         }
-        ast::Pattern::Concat(lhs, rhs, _) => {
-            collect_record_refs_in_pattern(lhs, used);
-            collect_record_refs_in_pattern(rhs, used);
+        ast::Pattern::Concat(..) => {
+            for part in pat.concat_parts() {
+                collect_record_refs_in_pattern(part, used);
+            }
         }
         // Leaf patterns
         ast::Pattern::Variable(_, _)

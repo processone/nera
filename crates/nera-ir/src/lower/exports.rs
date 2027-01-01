@@ -481,9 +481,14 @@ impl LaterUses {
                     self.pattern_in(part, live, fresh.as_deref_mut());
                 }
             }
-            ast::Pattern::Match(left, right, _) | ast::Pattern::Concat(left, right, _) => {
+            ast::Pattern::Match(left, right, _) => {
                 self.pattern_in(left, live, fresh.as_deref_mut());
                 self.pattern_in(right, live, fresh);
+            }
+            ast::Pattern::Concat(..) => {
+                for part in pattern.concat_parts() {
+                    self.pattern_in(part, live, fresh.as_deref_mut());
+                }
             }
             ast::Pattern::Binary(segments, _) => {
                 for segment in segments {

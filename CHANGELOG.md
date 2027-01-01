@@ -108,6 +108,17 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   chains no longer exhausts the language server's stack one element at a
   time. Releasing a parsed list and rewriting lists in PropEr type arguments
   also no longer recurse once per element.
+- Long string-prefix patterns such as `"a" ++ "b" ++ ... ++ Rest` and long
+  list literals in an `ets:fun2ms/1` fun no longer overflow the stack of the
+  compiler or of the language server's 2 MiB threads. Parsing, checking,
+  compiling and formatting them, `ms_transform` and the editor's requests
+  followed them one element deeper at a time; they now loop over the
+  elements. Inside the `?AST` markers of fast_xml's `fxml_gen_pt`, quoting
+  an operator chain or a string-prefix pattern no longer recurses once per
+  operator either. The quoted syntax tree still nests one level per
+  operator and compiling it follows that nesting, so on a 2 MiB thread a
+  release build now compiles a quoted chain of about 640 operators, up from
+  about 320.
 - On the Unix socket reactor, a `gen_tcp:send/2` started while an earlier send
   on the same socket is still waiting for its peer to read now waits behind it,
   so the peer gets each send whole and in the order they were called, as on

@@ -331,9 +331,18 @@ fn collect_pattern(
                 );
             }
         }
-        ast::Pattern::Concat(lhs, rhs, _) => {
-            collect_pattern(lhs, tokens, source, scope, new_bindings, deprecated, is_bif);
-            collect_pattern(rhs, tokens, source, scope, new_bindings, deprecated, is_bif);
+        ast::Pattern::Concat(..) => {
+            for part in pat.concat_parts() {
+                collect_pattern(
+                    part,
+                    tokens,
+                    source,
+                    scope,
+                    new_bindings,
+                    deprecated,
+                    is_bif,
+                );
+            }
         }
         // Literals and wildcards — no semantic tokens needed.
         ast::Pattern::Wildcard(_)

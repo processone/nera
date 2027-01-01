@@ -213,9 +213,14 @@ pub(crate) fn collect_pattern_bindings(
                 collect_pattern_bindings(part, source, bindings);
             }
         }
-        ast::Pattern::Match(h, t, _) | ast::Pattern::Concat(h, t, _) => {
+        ast::Pattern::Match(h, t, _) => {
             collect_pattern_bindings(h, source, bindings);
             collect_pattern_bindings(t, source, bindings);
+        }
+        ast::Pattern::Concat(..) => {
+            for part in pat.concat_parts() {
+                collect_pattern_bindings(part, source, bindings);
+            }
         }
         ast::Pattern::Binary(segments, _) => {
             for seg in segments {

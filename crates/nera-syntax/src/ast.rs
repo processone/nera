@@ -162,7 +162,7 @@ pub enum Pattern {
         span: Span,
     },
     /// List prefix match pattern, e.g. `[$a] ++ Rest` or `"prefix" ++ Rest`.
-    Concat(Box<Pattern>, Box<Pattern>, ConcatSpan),
+    Concat(AstLink<Pattern>, AstLink<Pattern>, ConcatSpan),
     /// An unexpanded macro call in pattern position: `?NAME` or `?NAME(...)`.
     /// Only produced when parsing without preprocessor (e.g. formatter path).
     MacroCall {
@@ -183,16 +183,38 @@ impl Pattern {
 
     /// A list's heads in order, followed by its final tail.
     pub fn list_parts(&self) -> impl Iterator<Item = &Pattern> {
+        self.spine_parts(|pat| match pat {
+            Self::Cons(head, tail, _) => Some((head, tail)),
+            _ => None,
+        })
+    }
+
+    /// The prefixes of `P1 ++ P2 ++ ... ++ Tail` in order, followed by the
+    /// final tail. `++` nests to the right, one `Concat` per prefix.
+    pub fn concat_parts(&self) -> impl Iterator<Item = &Pattern> {
+        self.spine_parts(|pat| match pat {
+            Self::Concat(prefix, tail, _) => Some((prefix, tail)),
+            _ => None,
+        })
+    }
+
+    fn spine_parts(&self, split: SpineSplit) -> impl Iterator<Item = &Pattern> {
         let mut rest = Some(self);
-        std::iter::from_fn(move || match rest.take()? {
-            Self::Cons(head, tail, _) => {
-                rest = Some(tail);
-                Some(head.as_ref())
+        std::iter::from_fn(move || {
+            let pat = rest.take()?;
+            match split(pat) {
+                Some((part, tail)) => {
+                    rest = Some(tail);
+                    Some(part.as_ref())
+                }
+                None => Some(pat),
             }
-            tail => Some(tail),
         })
     }
 }
+
+/// A spine node's part and the rest of its spine, or `None` at the spine's end.
+type SpineSplit = fn(&Pattern) -> Option<(&AstLink<Pattern>, &AstLink<Pattern>)>;
 
 impl Clone for Pattern {
     fn clone(&self) -> Self {
@@ -227,7 +249,14 @@ impl Clone for Pattern {
                 fields: fields.clone(),
                 span: *span,
             },
-            Self::Concat(lhs, rhs, span) => Self::Concat(lhs.clone(), rhs.clone(), *span),
+            Self::Concat(..) => clone_list(
+                self,
+                |pat| match pat {
+                    Self::Concat(prefix, tail, span) => Some((prefix, tail, *span)),
+                    _ => None,
+                },
+                Self::Concat,
+            ),
             Self::MacroCall { name, args, span } => Self::MacroCall {
                 name: *name,
                 args: args.clone(),
@@ -266,10 +295,10 @@ impl CharLiteral {
     }
 }
 
-fn clone_list<T: link::Linked + Clone>(
+fn clone_list<T: link::Linked + Clone, S>(
     mut rest: &T,
-    split: impl Fn(&T) -> Option<(&AstLink<T>, &AstLink<T>, Span)>,
-    cons: impl Fn(AstLink<T>, AstLink<T>, Span) -> T,
+    split: impl Fn(&T) -> Option<(&AstLink<T>, &AstLink<T>, S)>,
+    cons: impl Fn(AstLink<T>, AstLink<T>, S) -> T,
 ) -> T {
     let mut cells = Vec::new();
     while let Some((head, tail, span)) = split(rest) {

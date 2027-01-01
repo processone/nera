@@ -112,8 +112,9 @@ pub(crate) fn find_cursor_in_pattern(
             }
             None
         }
-        ast::Pattern::Concat(lhs, rhs, _) => find_cursor_in_pattern(lhs, offset, source)
-            .or_else(|| find_cursor_in_pattern(rhs, offset, source)),
+        ast::Pattern::Concat(..) => pat
+            .concat_parts()
+            .find_map(|part| find_cursor_in_pattern(part, offset, source)),
         _ => None,
     }
 }

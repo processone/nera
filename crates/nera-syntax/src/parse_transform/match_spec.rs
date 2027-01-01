@@ -56,6 +56,26 @@ impl MatchSpec<'_> {
         })
     }
 
+    /// Quote a list's heads in order, then its tail, without a stack frame
+    /// per element.
+    fn cells<T>(list: &T, split: impl Fn(&T) -> Option<(&T, &T, Span)>, mut quote: impl FnMut(&T) -> Option<Expr>) -> Option<Expr> {
+        let mut heads = Vec::new();
+        let mut rest = list;
+        while let Some((head, tail, span)) = split(rest) {
+            heads.push((quote(head)?, span));
+            rest = tail;
+        }
+        let tail = quote(rest)?;
+        Some(heads.into_iter().rev().fold(tail, |tail, (head, span)| Expr::Cons(head.into(), tail.into(), span)))
+    }
+
+    fn expr_cell(expr: &Expr) -> Option<(&Expr, &Expr, Span)> {
+        match expr {
+            Expr::Cons(head, tail, span) => Some((head.as_ref(), tail.as_ref(), *span)),
+            _ => None,
+        }
+    }
+
     fn constant(&mut self, value: Expr, span: Span) -> Expr {
         let tag = self.atom("const", span);
         Expr::Tuple(vec![tag, value], span)
@@ -100,11 +120,14 @@ impl MatchSpec<'_> {
             Pattern::String(text, span) => Expr::String(text.clone(), *span),
             Pattern::Nil(span) => Expr::Nil(*span),
             Pattern::Tuple(items, span) => Expr::Tuple(items.iter().map(|p| self.pattern(p, vars, false)).collect::<Option<Vec<_>>>()?, *span),
-            Pattern::Cons(head, tail, span) => Expr::Cons(
-                self.pattern(head, vars, false)?.into(),
-                self.pattern(tail, vars, false)?.into(),
-                *span,
-            ),
+            Pattern::Cons(..) => Self::cells(
+                pattern,
+                |pattern| match pattern {
+                    Pattern::Cons(head, tail, span) => Some((head.as_ref(), tail.as_ref(), *span)),
+                    _ => None,
+                },
+                |item| self.pattern(item, vars, false),
+            )?,
             Pattern::Match(left, right, _) if whole => {
                 let (name, inner) = match (left.as_ref(), right.as_ref()) {
                     (Pattern::Variable(name, _), inner) | (inner, Pattern::Variable(name, _)) => (*name, inner),
@@ -158,11 +181,7 @@ impl MatchSpec<'_> {
         Some(match key {
             Expr::Variable(name, span) => self.head_variable(*name, *span, vars),
             Expr::Tuple(fields, span) => Expr::Tuple(fields.iter().map(|field| self.head_key(field, vars)).collect::<Option<Vec<_>>>()?, *span),
-            Expr::Cons(head, tail, span) => Expr::Cons(
-                self.head_key(head, vars)?.into(),
-                self.head_key(tail, vars)?.into(),
-                *span,
-            ),
+            Expr::Cons(..) => Self::cells(key, Self::expr_cell, |item| self.head_key(item, vars))?,
             Expr::Integer(..)
             | Expr::Char(..)
             | Expr::BigInteger(..)
@@ -215,11 +234,7 @@ impl MatchSpec<'_> {
                 let inner = Expr::Tuple(items.iter().map(|item| self.expression(item, vars)).collect::<Option<Vec<_>>>()?, *span);
                 Expr::Tuple(vec![inner], *span)
             }
-            Expr::Cons(head, tail, span) => Expr::Cons(
-                self.expression(head, vars)?.into(),
-                self.expression(tail, vars)?.into(),
-                *span,
-            ),
+            Expr::Cons(..) => Self::cells(expr, Self::expr_cell, |item| self.expression(item, vars))?,
             Expr::Map(fields, span) => {
                 let mut out = Vec::new();
                 for field in fields {

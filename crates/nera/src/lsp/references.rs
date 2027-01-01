@@ -1547,8 +1547,11 @@ fn collect_record_spans_in_pattern(
                 collect_record_spans_in_pattern(&seg.value, source, record_name, out);
             }
         }
-        ast::Pattern::Concat(_, r, _) => {
-            collect_record_spans_in_pattern(r, source, record_name, out);
+        ast::Pattern::Concat(..) => {
+            // Prefixes are literal character lists; only the tail can hold a record.
+            if let Some(tail) = pat.concat_parts().last() {
+                collect_record_spans_in_pattern(tail, source, record_name, out);
+            }
         }
         _ => {}
     }
@@ -1617,9 +1620,10 @@ fn collect_var_spans_in_pattern(
                 collect_var_spans_in_pattern(&seg.value, source, var_name, out);
             }
         }
-        ast::Pattern::Concat(l, r, _) => {
-            collect_var_spans_in_pattern(l, source, var_name, out);
-            collect_var_spans_in_pattern(r, source, var_name, out);
+        ast::Pattern::Concat(..) => {
+            for part in pat.concat_parts() {
+                collect_var_spans_in_pattern(part, source, var_name, out);
+            }
         }
         _ => {} // Literals, wildcards
     }

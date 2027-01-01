@@ -55,9 +55,10 @@ pub(super) fn collect_pattern_bindings_with_spans(
                 collect_pattern_bindings_with_spans(&field.pattern, bound);
             }
         }
-        ast::Pattern::Concat(lhs, rhs, _) => {
-            collect_pattern_bindings_with_spans(lhs, bound);
-            collect_pattern_bindings_with_spans(rhs, bound);
+        ast::Pattern::Concat(..) => {
+            for part in pat.concat_parts() {
+                collect_pattern_bindings_with_spans(part, bound);
+            }
         }
         ast::Pattern::MacroCall { args, .. } => {
             if let Some(args) = args {
@@ -112,9 +113,10 @@ pub(crate) fn collect_pattern_bindings(pat: &ast::Pattern, bound: &mut HashSet<A
                 collect_pattern_bindings(&field.pattern, bound);
             }
         }
-        ast::Pattern::Concat(lhs, rhs, _) => {
-            collect_pattern_bindings(lhs, bound);
-            collect_pattern_bindings(rhs, bound);
+        ast::Pattern::Concat(..) => {
+            for part in pat.concat_parts() {
+                collect_pattern_bindings(part, bound);
+            }
         }
         ast::Pattern::MacroCall { args, .. } => {
             if let Some(args) = args {
@@ -169,9 +171,14 @@ fn collect_pattern_refs_in_scope(
                 collect_pattern_refs_in_scope(part, refs, scope);
             }
         }
-        ast::Pattern::Match(left, right, _) | ast::Pattern::Concat(left, right, _) => {
+        ast::Pattern::Match(left, right, _) => {
             collect_pattern_refs_in_scope(left, refs, scope);
             collect_pattern_refs_in_scope(right, refs, scope);
+        }
+        ast::Pattern::Concat(..) => {
+            for part in pat.concat_parts() {
+                collect_pattern_refs_in_scope(part, refs, scope);
+            }
         }
         ast::Pattern::Binary(segments, _) => {
             let mut earlier = HashSet::new();
@@ -616,9 +623,10 @@ pub(super) fn collect_pattern_var_ids(pat: &Pattern, ids: &mut Vec<AtomId>) {
                 collect_pattern_var_ids(&field.pattern, ids);
             }
         }
-        Pattern::Concat(lhs, rhs, _) => {
-            collect_pattern_var_ids(lhs, ids);
-            collect_pattern_var_ids(rhs, ids);
+        Pattern::Concat(..) => {
+            for part in pat.concat_parts() {
+                collect_pattern_var_ids(part, ids);
+            }
         }
         Pattern::MacroCall { args, .. } => {
             if let Some(args) = args {

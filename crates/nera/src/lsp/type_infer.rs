@@ -197,11 +197,17 @@ fn infer_type_from_pattern(pat: &ast::Pattern, source: &str) -> HeuristicType {
                 t2
             }
         }
-        ast::Pattern::Concat(prefix, tail, _) => match prefix.as_ref() {
-            ast::Pattern::Nil(_) => infer_type_from_pattern(tail, source),
-            ast::Pattern::String(s, _) if s.is_empty() => infer_type_from_pattern(tail, source),
-            _ => infer_type_from_pattern(prefix, source),
-        },
+        ast::Pattern::Concat(..) => {
+            let mut rest = pat;
+            while let ast::Pattern::Concat(prefix, tail, _) = rest {
+                match prefix.as_ref() {
+                    ast::Pattern::Nil(_) => rest = tail,
+                    ast::Pattern::String(s, _) if s.is_empty() => rest = tail,
+                    _ => return infer_type_from_pattern(prefix, source),
+                }
+            }
+            infer_type_from_pattern(rest, source)
+        }
         ast::Pattern::MacroCall { .. } => HeuristicType::Term,
     }
 }

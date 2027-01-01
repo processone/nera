@@ -25,7 +25,7 @@ impl Linked for Expr {
 impl Linked for Pattern {
     fn links(&mut self) -> Option<(&mut AstLink<Self>, &mut AstLink<Self>)> {
         match self {
-            Self::Cons(left, right, _) => Some((left, right)),
+            Self::Cons(left, right, _) | Self::Concat(left, right, _) => Some((left, right)),
             _ => None,
         }
     }

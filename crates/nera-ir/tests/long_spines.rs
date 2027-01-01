@@ -1,5 +1,8 @@
+use std::collections::HashMap;
+
 use nera_ir::{
-    ir::{Instruction, IrModule, Terminator, TypeTestKind},
+    bif_table::is_auto_import,
+    ir::{Instruction, IrFunction, IrModule, Literal, Terminator, TypeTestKind},
     lower::IrBuilder,
     warnings::analyze_module,
 };
@@ -10,9 +13,15 @@ use nera_syntax::{
 };
 
 fn check_and_lower(source: &str, last_use: &str) -> IrModule {
+    lower_checked(source, last_use).0
+}
+
+/// Parse, transform, check and lower `source`, returning the atom names too.
+fn lower_checked(source: &str, last_use: &str) -> (IrModule, HashMap<AtomId, String>) {
     let mut parser = Parser::new(source);
-    let parsed = parser.parse_module();
+    let mut parsed = parser.parse_module();
     assert!(!parsed.has_errors(), "{:?}", parsed.errors);
+    parser.apply_parse_transforms(&mut parsed.module, &is_auto_import);
     let mut names = parser.atom_names();
     let diagnostics = analyze_module(&parsed.module, &names, None);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -31,9 +40,18 @@ fn check_and_lower(source: &str, last_use: &str) -> IrModule {
         id
     };
     let (true_id, false_id, self_id) = (intern("true"), intern("false"), intern("self"));
-    IrBuilder::lower_module(&copy, true_id, false_id, self_id, names, None)
+    let ir = IrBuilder::lower_module(&copy, true_id, false_id, self_id, names.clone(), None)
         .unwrap()
-        .0
+        .0;
+    (ir, names)
+}
+
+fn instructions(function: &IrFunction) -> impl Iterator<Item = &Instruction> {
+    function.blocks.iter().flat_map(|block| &block.instructions)
+}
+
+fn atom(names: &HashMap<AtomId, String>, name: &str) -> AtomId {
+    *names.iter().find(|(_, value)| *value == name).unwrap().0
 }
 
 // NERA-939: a generated fixed-width packet pattern must be checked and lowered
@@ -153,6 +171,98 @@ fn lower_long_short_circuit_chains_on_two_mib_stack() {
                     .count();
                 assert_eq!(branches_over_input, ops, "{}", function.mangled_name);
             }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+// Generated request routers match a long literal prefix, in a function head
+// and in a match expression, through to the cell before the tail.
+#[test]
+fn lower_long_string_prefix_patterns_on_two_mib_stack() {
+    let prefixes = 4096;
+    let chain = "\"/\" ++ ".repeat(prefixes);
+    let source = format!(
+        "-module(router). -export([head/1, body/1]).
+         head({chain}Rest) -> Rest.
+         body(Path) -> {chain}Rest = Path, Rest."
+    );
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let ir = check_and_lower(&source, "Rest.");
+            assert_eq!(ir.functions.len(), 2);
+            for function in &ir.functions {
+                let cells = instructions(function)
+                    .filter(|inst| {
+                        matches!(inst, Instruction::TypeTest(_, TypeTestKind::IsList, _))
+                    })
+                    .count();
+                assert_eq!(cells, prefixes, "{}", function.mangled_name);
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+// fast_xml's generators quote code as syntax trees: every operator of a
+// chain, and every `++` of a string-prefix pattern, becomes one infix tree.
+// Lowering the quoted trees still recurses once per nested tuple, about 75
+// operators deep in a debug build; quoting itself overflowed at 40.
+#[test]
+fn lower_long_quoted_operator_chains_on_two_mib_stack() {
+    let ops = 48;
+    let source = format!(
+        "-module(codec_gen). -compile({{parse_transform, fxml_gen_pt}}).
+         -export([total/0, route/0]).
+         total() -> ast__mark_(Size{} + Extra).
+         route() -> ast__mark_(fun({}Rest) -> Rest end).",
+        " + Size".repeat(ops - 1),
+        "\"/\" ++ ".repeat(ops),
+    );
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let (ir, names) = lower_checked(&source, "route()");
+            let infix = atom(&names, "infix_expr");
+            assert_eq!(ir.functions.len(), 2);
+            for function in &ir.functions {
+                let trees = instructions(function)
+                    .filter(|inst| matches!(inst, Instruction::Const(_, Literal::Atom(id)) if *id == infix))
+                    .count();
+                // Each infix tree names its kind twice: in the tree and in its data.
+                assert_eq!(trees, 2 * ops, "{}", function.mangled_name);
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+// Generated session filters compare a long literal list in the head pattern,
+// a map key, the guard and the body of one ets:fun2ms clause.
+#[test]
+fn lower_long_match_spec_lists_on_two_mib_stack() {
+    let width = 4096;
+    let items = std::iter::repeat_n("0", width)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = format!(
+        "-module(session_filter). -compile({{parse_transform, ms_transform}}).
+         -export([spec/0]).
+         spec() -> ets:fun2ms(fun({{Key, #{{[{items}] := [{items} | Flags]}}}})
+             when Flags =:= [{items}] -> [Key, {items} | Flags] end)."
+    );
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let (ir, _) = lower_checked(&source, "spec()");
+            let zeros = instructions(&ir.functions[0])
+                .filter(|inst| matches!(inst, Instruction::Const(_, Literal::Integer(0))))
+                .count();
+            assert_eq!(zeros, 4 * width);
         })
         .unwrap()
         .join()
