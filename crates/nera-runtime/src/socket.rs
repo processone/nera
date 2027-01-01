@@ -24,8 +24,9 @@
 //!
 //! On platforms with mio support (such as Linux and macOS), sockets use
 //! `mio::net` types in non-blocking mode, enabling event-driven I/O via
-//! the reactor. On other platforms, `std::net` types are used with the
-//! blocking I/O thread pool.
+//! the reactor. On Windows the registry keeps `std::net` types, read and
+//! written by the blocking I/O pool and the readiness thread; only parked
+//! accepts run on the reactor, through a borrowed view of the listener.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
@@ -223,6 +224,10 @@ pub struct SocketOpts {
     windows_watched: bool,
     #[cfg(windows)]
     windows_closed: bool,
+    /// A listener's accept was handed to the reactor, which may hold a
+    /// borrowed view of it. One that never was has nothing to deregister.
+    #[cfg(windows)]
+    windows_accept_parked: bool,
     /// The read side was shut down here. Winsock then fails reads with
     /// `WSAESHUTDOWN`, but a poll need not report the socket readable, so
     /// passive receives look at this instead of waiting.
@@ -260,6 +265,8 @@ impl Default for SocketOpts {
             windows_watched: false,
             #[cfg(windows)]
             windows_closed: false,
+            #[cfg(windows)]
+            windows_accept_parked: false,
             #[cfg(windows)]
             windows_read_shut: false,
             #[cfg(windows)]
@@ -938,7 +945,12 @@ fn close_on_reactor(
         stop_listening(&entry);
         #[cfg(windows)]
         crate::readiness::stream_closed(handle);
-        // Keep the descriptor alive until poll no longer uses it.
+        // Keep the descriptor alive until poll no longer uses it. A Windows
+        // listener the reactor never saw has no view, so it closes here.
+        #[cfg(windows)]
+        if matches!(entry.socket, Socket::Listener(_)) && !entry.opts.lock().windows_accept_parked {
+            return;
+        }
         if let Some(reactor) = reactor {
             reactor.send_command(crate::reactor::ReactorCommand::Deregister { handle, entry });
         }

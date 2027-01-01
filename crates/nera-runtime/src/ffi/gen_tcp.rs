@@ -188,6 +188,8 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_accept(ctx: *mut ProcessContext, lsock_
     let result = match crate::socket::try_accept(handle) {
         Ok(stream_handle) => crate::socket::accepted_outcome(Ok(Some(stream_handle)), self_pid),
         Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+            #[cfg(windows)]
+            crate::socket::windows::note_accept_parked(handle);
             return submit_to_reactor_and_wait(
                 ctx,
                 crate::reactor::PendingOp::Accept {

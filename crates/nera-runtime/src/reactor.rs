@@ -3072,6 +3072,7 @@ mod tests {
         );
     }
 
+    #[cfg(mio_supported)]
     #[test]
     fn competing_closes_keep_one_live_descriptor_until_deregistered() {
         if isolate_active_registration(
@@ -3115,6 +3116,7 @@ mod tests {
     // between completed in its queue and was reset when the reactor closed
     // it, so tcp_parked_send_connect's connect to a port it had just closed
     // answered econnreset on Linux CI.
+    #[cfg(mio_supported)]
     #[test]
     fn a_connect_after_a_listener_closes_is_refused_before_the_reactor_deregisters_it() {
         if isolate_active_registration(
@@ -7214,6 +7216,40 @@ mod tests {
         // A handle whose reactor still holds the receiving end takes commands.
         let (running, _reactor) = active_registration_fixture();
         assert!(running.send_command(ReactorCommand::Shutdown));
+    }
+
+    // Goal: a Windows listener that never parked an accept closes when
+    // `gen_tcp:close/1` returns, with no deregistration queued behind it, so a
+    // connect to its port is refused before the reactor runs.
+    #[cfg(windows)]
+    #[test]
+    fn a_connect_to_an_idle_windows_listener_is_refused_after_its_close() {
+        if isolate_active_registration(
+            "a_connect_to_an_idle_windows_listener_is_refused_after_its_close",
+        ) {
+            return;
+        }
+        let (handle, reactor) = active_registration_fixture();
+        let listener = crate::socket::listen(
+            std::net::Ipv4Addr::LOCALHOST,
+            0,
+            crate::socket::DEFAULT_LISTEN_BACKLOG,
+        )
+        .unwrap();
+        let address = crate::socket::listener_local_addr(listener).unwrap();
+
+        assert!(crate::socket::remove_on_reactor(listener, Some(&handle)));
+
+        assert_eq!(
+            reactor.cmd_rx.len(),
+            0,
+            "an idle listener queued a deregistration"
+        );
+        let refused = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(2));
+        assert_eq!(
+            refused.unwrap_err().kind(),
+            std::io::ErrorKind::ConnectionRefused
+        );
     }
 
     // NERA-864's plan: the Windows reactor serves a listener's backlog in turns

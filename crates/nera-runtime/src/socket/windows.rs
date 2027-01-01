@@ -23,6 +23,13 @@ pub(super) fn on_close(entry: &SocketEntry) {
     entry.opts.lock().windows_closed = true;
 }
 
+/// Notes that the listener's accept is about to park on the reactor.
+pub(crate) fn note_accept_parked(handle: SocketHandle) {
+    if let Some(entry) = get_entry(handle) {
+        entry.opts.lock().windows_accept_parked = true;
+    }
+}
+
 /// Whether `socket` has something to read within `ms`: data, the peer's
 /// close, an error or, for a listener, a connection.
 fn wait_readable(socket: &impl AsRawSocket, ms: u32) -> io::Result<bool> {
