@@ -37,12 +37,27 @@ pub enum LowerError {
     #[error("undefined record '{0}'")]
     UndefinedRecord(String, Option<Span>),
 
+    #[error("meaningless use of _ in update of record {name}")]
+    RecordUpdateWildcard { name: String, span: Span },
+
     /// A pattern OTP rejects at compile time; the message is OTP's own.
     #[error("{0}")]
     InvalidPattern(String, Option<Span>),
 }
 
 impl LowerError {
+    pub(crate) fn record_update_wildcard(name: &str, span: Span) -> Self {
+        let name = if nera_syntax::token::atom_needs_quoting(name) {
+            format!(
+                "'{}'",
+                nera_syntax::escape::escape_literal(name, Some('\''))
+            )
+        } else {
+            name.to_owned()
+        };
+        Self::RecordUpdateWildcard { name, span }
+    }
+
     /// Return the source span associated with this error, if any.
     pub fn span(&self) -> Option<Span> {
         match self {
@@ -50,6 +65,7 @@ impl LowerError {
             | LowerError::Unsupported(_, s)
             | LowerError::UndefinedRecord(_, s)
             | LowerError::InvalidPattern(_, s) => *s,
+            LowerError::RecordUpdateWildcard { span, .. } => Some(*span),
         }
     }
 }

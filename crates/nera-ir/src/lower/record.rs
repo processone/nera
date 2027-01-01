@@ -167,11 +167,15 @@ impl IrBuilder {
         // the definition order only determines where they go in the tuple.
         let mut new_values = HashMap::with_capacity(fields.len());
         for field in fields {
+            let name = field.field_name.ok_or_else(|| {
+                let record = self
+                    .atom_names
+                    .get(&record_name)
+                    .map_or("?", String::as_str);
+                LowerError::record_update_wildcard(record, field.field_name_span)
+            })?;
             let value = self.lower_expr(&field.value, false)?;
-            new_values.insert(
-                field.field_name.expect("record updates have named fields"),
-                value,
-            );
+            new_values.insert(name, value);
         }
         let base_var = self.lower_expr(base, false)?;
 
