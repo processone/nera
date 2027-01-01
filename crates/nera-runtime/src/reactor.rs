@@ -757,6 +757,7 @@ impl IoReactor {
                             self.signal_parked(handle, token, process);
                             continue;
                         }
+                        crate::socket::passive_read::Expiry::TimedOut => IoResult::Timeout,
                     }
                 }
                 // Its place goes before the answer, so the sender's next send
