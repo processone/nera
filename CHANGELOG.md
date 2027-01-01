@@ -24,6 +24,13 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   owner unchanged, so an exited recipient no longer leaves a named table
   reserved. `binary_to_term/1` refuses PIDs from a different node or node
   incarnation rather than mistaking them for local processes.
+- Inside the `?AST` markers of fast_xml's `fxml_gen_pt` parse transform, a
+  sign written before a number, as in `-1`, `+1` or `-1.5`, is now quoted as
+  OTP 29 quotes it: a `prefix_expr` tree for the sign over the unsigned number
+  at its own position. Before, the sign was folded into a single
+  `{integer, Position, -1}` leaf. Outside quotation, signed numbers still
+  compile as constants. A sign written before a macro that expands to a
+  number, as in `-?ONE`, still quotes as the folded leaf.
 - Inside the `?AST` markers of fast_xml's `fxml_gen_pt` parse transform, map
   patterns such as `#{name := N}` and string prefix patterns such as
   `"xmlns:" ++ Prefix` are now quoted as OTP 29 quotes them. Before, a marker

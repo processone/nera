@@ -379,6 +379,81 @@ impl Fxml<'_> {
         self.tree("prefix_expr", data, span, anchor)
     }
 
+    fn number(&mut self, literal: &Expr, kind: &str, folded: Expr) -> Expr {
+        let span = literal.span();
+        let Some((signs, unsigned, at)) = self.written_signs(literal) else {
+            return self.primitive(kind, folded, span);
+        };
+        let value = self.primitive(kind, unsigned, at);
+        signs.into_iter().rev().fold(value, |value, (op, anchor)| {
+            self.prefix(op, value, span, anchor)
+        })
+    }
+
+    // erl_parse keeps each sign written before a number as a prefix operator
+    // over the unsigned number, but the parser folds the signs into the
+    // literal's value and widens its span over them. Read them back from that
+    // span. A span that holds anything else, as when a written sign and a
+    // macro's number sit apart in the preprocessed source, gives None and the
+    // folded leaf.
+    fn written_signs(&self, literal: &Expr) -> Option<(Vec<(UnaryOp, Span)>, Expr, Span)> {
+        let span = literal.span();
+        let absolute = |at: Span| Span::new(span.start + at.start, span.start + at.end);
+        let tokens = Lexer::new(self.source.get(span.start..span.end)?)
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        let mut signs = Vec::new();
+        let mut open = 0;
+        let mut tokens = tokens.into_iter();
+        let (number, at) = loop {
+            match tokens.next()? {
+                (Token::Plus, at) => signs.push((UnaryOp::Pos, absolute(at))),
+                (Token::Minus, at) => signs.push((UnaryOp::Neg, absolute(at))),
+                (Token::LParen, _) => open += 1,
+                written => break written,
+            }
+        };
+        let closing: Vec<_> = tokens.collect();
+        if signs.is_empty()
+            || closing.len() != open
+            || closing.iter().any(|(token, _)| *token != Token::RParen)
+        {
+            return None;
+        }
+        let negative = signs.iter().filter(|(op, _)| *op == UnaryOp::Neg).count() % 2 == 1;
+        let at = absolute(at);
+        let unsigned = match (number, literal) {
+            (Token::Integer(n), Expr::Integer(value, _))
+                if (if negative { -n } else { n }) == *value =>
+            {
+                Expr::Integer(n, at)
+            }
+            (Token::BigInteger(digits), _) => {
+                let signed = if negative {
+                    format!("-{digits}")
+                } else {
+                    digits.clone()
+                };
+                let same = match literal {
+                    Expr::Integer(value, _) => signed.parse() == Ok(*value),
+                    Expr::BigInteger(value, _) => *value == signed,
+                    _ => false,
+                };
+                if !same {
+                    return None;
+                }
+                Expr::BigInteger(digits, at)
+            }
+            (Token::Float(f), Expr::Float(value, _))
+                if (if negative { -f } else { f }).to_bits() == value.to_bits() =>
+            {
+                Expr::Float(f, at)
+            }
+            _ => return None,
+        };
+        Some((signs, unsigned, at))
+    }
+
     fn pattern(&mut self, pattern: &Pattern) -> Option<Expr> {
         let span = pattern_span(pattern);
         match pattern {
@@ -599,13 +674,13 @@ impl Fxml<'_> {
         let span = expr.span();
         match expr {
             Expr::Integer(value, _) => {
-                Some(self.primitive("integer", Expr::Integer(*value, span), span))
+                Some(self.number(expr, "integer", Expr::Integer(*value, span)))
             }
             Expr::Char(literal, _) => Some(self.character(literal, span)),
             Expr::BigInteger(value, _) => {
-                Some(self.primitive("integer", Expr::BigInteger(value.clone(), span), span))
+                Some(self.number(expr, "integer", Expr::BigInteger(value.clone(), span)))
             }
-            Expr::Float(value, _) => Some(self.primitive("float", Expr::Float(*value, span), span)),
+            Expr::Float(value, _) => Some(self.number(expr, "float", Expr::Float(*value, span))),
             Expr::String(value, _) => {
                 Some(self.primitive("string", Expr::String(value.clone(), span), span))
             }

@@ -9,6 +9,9 @@ use nera_syntax::{ast::Expr, lexer::Lexer, parser::Parser, preproc::Preprocessor
 fn literal_form(expr: &Expr, parser: &Parser<'_>) -> String {
     match expr {
         Expr::Integer(value, _) => value.to_string(),
+        Expr::BigInteger(digits, _) => digits.clone(),
+        // Debug keeps the fraction of a whole float, as `~w` does: `0.0`, not `0`.
+        Expr::Float(value, _) => format!("{value:?}"),
         Expr::String(value, _) => format!(
             "[{}]",
             value
@@ -607,5 +610,59 @@ fn fast_xml_character_literals_match_otp_29() {
         "{tree,match_expr,{attr,{10,11},[],none},{match_expr,",
         "{tree,prefix_expr,{attr,{10,11},[],none},{prefix_expr,{tree,operator,{attr,{10,11},[],none},+},",
         "{tree,prefix_expr,{attr,{10,13},[],none},{prefix_expr,{tree,operator,{attr,{10,13},[],none},+},{char,{10,14},97}}}}},{var,{10,19},Counter}}}]"
+    ));
+}
+
+/// erl_parse keeps a sign written before a number as a prefix operator over
+/// the unsigned number, in expressions and patterns alike.
+#[test]
+fn fast_xml_signed_numbers_match_otp_29() {
+    let source = concat!(
+        "-module(fxml_signed_probe).\n",
+        "-compile({parse_transform, fxml_gen_pt}).\n",
+        "-define(AST(E), ast__mark_(E)).\n",
+        "-export([forms/0]).\n",
+        "forms() ->\n",
+        "    [?AST({-1, +1, -1.5, +2.5, - 7, +(4), -0.0}),\n",
+        "     ?AST(- -1), ?AST(+ +1), ?AST(+(-1)), ?AST(-(+2)),\n",
+        "     ?AST(-123456789012345678901234567890), ?AST(-9223372036854775808),\n",
+        "     ?AST(fun(-1) -> negative; (+1) -> positive; (-2.5) -> float end),\n",
+        "     ?AST(-1 = Subject), ?AST(<<-1:8>>)].\n",
+    );
+    let mut preproc = Preprocessor::new(source, Path::new("fxml_signed_probe.erl"));
+    let tokens = preproc.process(Lexer::lex_all(source).unwrap()).unwrap();
+    let combined = preproc.take_combined_source();
+    let mut parser = Parser::with_preprocessed(&combined, tokens, Default::default());
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    assert_eq!(literal_form(&module.functions[0].clauses[0].body[0], &parser), concat!(
+        "[{tree,tuple,{attr,{6,11},[],none},[",
+        "{tree,prefix_expr,{attr,{6,12},[],none},{prefix_expr,{tree,operator,{attr,{6,12},[],none},-},{integer,{6,13},1}}},",
+        "{tree,prefix_expr,{attr,{6,16},[],none},{prefix_expr,{tree,operator,{attr,{6,16},[],none},+},{integer,{6,17},1}}},",
+        "{tree,prefix_expr,{attr,{6,20},[],none},{prefix_expr,{tree,operator,{attr,{6,20},[],none},-},{float,{6,21},1.5}}},",
+        "{tree,prefix_expr,{attr,{6,26},[],none},{prefix_expr,{tree,operator,{attr,{6,26},[],none},+},{float,{6,27},2.5}}},",
+        "{tree,prefix_expr,{attr,{6,32},[],none},{prefix_expr,{tree,operator,{attr,{6,32},[],none},-},{integer,{6,34},7}}},",
+        "{tree,prefix_expr,{attr,{6,37},[],none},{prefix_expr,{tree,operator,{attr,{6,37},[],none},+},{integer,{6,39},4}}},",
+        "{tree,prefix_expr,{attr,{6,43},[],none},{prefix_expr,{tree,operator,{attr,{6,43},[],none},-},{float,{6,44},0.0}}}]},",
+        "{tree,prefix_expr,{attr,{7,11},[],none},{prefix_expr,{tree,operator,{attr,{7,11},[],none},-},",
+        "{tree,prefix_expr,{attr,{7,13},[],none},{prefix_expr,{tree,operator,{attr,{7,13},[],none},-},{integer,{7,14},1}}}}},",
+        "{tree,prefix_expr,{attr,{7,23},[],none},{prefix_expr,{tree,operator,{attr,{7,23},[],none},+},",
+        "{tree,prefix_expr,{attr,{7,25},[],none},{prefix_expr,{tree,operator,{attr,{7,25},[],none},+},{integer,{7,26},1}}}}},",
+        "{tree,prefix_expr,{attr,{7,35},[],none},{prefix_expr,{tree,operator,{attr,{7,35},[],none},+},",
+        "{tree,prefix_expr,{attr,{7,37},[],none},{prefix_expr,{tree,operator,{attr,{7,37},[],none},-},{integer,{7,38},1}}}}},",
+        "{tree,prefix_expr,{attr,{7,48},[],none},{prefix_expr,{tree,operator,{attr,{7,48},[],none},-},",
+        "{tree,prefix_expr,{attr,{7,50},[],none},{prefix_expr,{tree,operator,{attr,{7,50},[],none},+},{integer,{7,51},2}}}}},",
+        "{tree,prefix_expr,{attr,{8,11},[],none},{prefix_expr,{tree,operator,{attr,{8,11},[],none},-},{integer,{8,12},123456789012345678901234567890}}},",
+        "{tree,prefix_expr,{attr,{8,50},[],none},{prefix_expr,{tree,operator,{attr,{8,50},[],none},-},{integer,{8,51},9223372036854775808}}},",
+        "{tree,fun_expr,{attr,{9,11},[],none},[",
+        "{tree,clause,{attr,{9,14},[],none},{clause,[{tree,prefix_expr,{attr,{9,15},[],none},{prefix_expr,{tree,operator,{attr,{9,15},[],none},-},{integer,{9,16},1}}}],none,[{atom,{9,22},negative}]}},",
+        "{tree,clause,{attr,{9,32},[],none},{clause,[{tree,prefix_expr,{attr,{9,33},[],none},{prefix_expr,{tree,operator,{attr,{9,33},[],none},+},{integer,{9,34},1}}}],none,[{atom,{9,40},positive}]}},",
+        "{tree,clause,{attr,{9,50},[],none},{clause,[{tree,prefix_expr,{attr,{9,51},[],none},{prefix_expr,{tree,operator,{attr,{9,51},[],none},-},{float,{9,52},2.5}}}],none,[{atom,{9,60},float}]}}]},",
+        "{tree,match_expr,{attr,{10,11},[],none},{match_expr,",
+        "{tree,prefix_expr,{attr,{10,11},[],none},{prefix_expr,{tree,operator,{attr,{10,11},[],none},-},{integer,{10,12},1}}},{var,{10,16},Subject}}},",
+        "{tree,binary,{attr,{10,31},[],none},[{tree,binary_field,{attr,{10,33},[],none},{binary_field,{tree,size_qualifier,{attr,0,[],none},{size_qualifier,",
+        "{tree,prefix_expr,{attr,{10,33},[],none},{prefix_expr,{tree,operator,{attr,{10,33},[],none},-},{integer,{10,34},1}}},{integer,{10,36},8}}},[]}}]}]"
     ));
 }
