@@ -6,7 +6,7 @@
 //! fields.  Skips records that are themselves undefined (that error is
 //! reported separately during IR lowering).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use nera_syntax::ast::{self, AtomId};
 use nera_syntax::error::Diagnostic;
@@ -14,17 +14,31 @@ use nera_syntax::span::Span;
 
 use crate::lower::LowerError;
 
+struct RecordDefs<'a> {
+    by_name: HashMap<AtomId, &'a ast::RecordDef>,
+    rejected_updates: &'a HashSet<Span>,
+}
+
+impl RecordDefs<'_> {
+    fn get(&self, name: &AtomId) -> Option<&ast::RecordDef> {
+        self.by_name.get(name).copied()
+    }
+}
+
 /// Check for uses of undefined fields in record expressions and patterns.
 pub(super) fn check_undefined_record_fields(
     module: &ast::Module,
     atom_names: &HashMap<AtomId, String>,
+    rejected_updates: &HashSet<Span>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     // Build a lookup from record name → definition.
-    let record_defs: HashMap<AtomId, &ast::RecordDef> =
-        module.records.iter().map(|r| (r.name, r)).collect();
+    let record_defs = RecordDefs {
+        by_name: module.records.iter().map(|r| (r.name, r)).collect(),
+        rejected_updates,
+    };
 
-    if record_defs.is_empty() {
+    if record_defs.by_name.is_empty() {
         return;
     }
 
@@ -161,7 +175,7 @@ fn check_fields(
 /// Check record field references in an expression.
 fn check_expr(
     expr: &ast::Expr,
-    record_defs: &HashMap<AtomId, &ast::RecordDef>,
+    record_defs: &RecordDefs<'_>,
     atom_names: &HashMap<AtomId, String>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -190,13 +204,11 @@ fn check_expr(
             record_name,
             fields,
             span,
+            ..
         } => {
             // OTP rejects the whole update in a guard without checking its fields.
             if fields.iter().any(|field| field.field_name.is_none())
-                && diagnostics.iter().any(|diagnostic| {
-                    diagnostic.span == Some(*span)
-                        && diagnostic.code.as_deref() == Some("illegal_guard_expr")
-                })
+                && record_defs.rejected_updates.contains(span)
             {
                 return;
             }
@@ -458,7 +470,7 @@ fn check_expr(
 
 fn check_qualifiers(
     qualifiers: &[ast::LcQualifier],
-    record_defs: &HashMap<AtomId, &ast::RecordDef>,
+    record_defs: &RecordDefs<'_>,
     atom_names: &HashMap<AtomId, String>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -486,7 +498,7 @@ fn check_qualifiers(
 /// Check record field references in a pattern.
 fn check_pattern(
     pat: &ast::Pattern,
-    record_defs: &HashMap<AtomId, &ast::RecordDef>,
+    record_defs: &RecordDefs<'_>,
     atom_names: &HashMap<AtomId, String>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -565,7 +577,7 @@ fn check_pattern(
 /// Check record field references in guard expressions.
 fn check_guard(
     guard: &ast::Guard,
-    record_defs: &HashMap<AtomId, &ast::RecordDef>,
+    record_defs: &RecordDefs<'_>,
     atom_names: &HashMap<AtomId, String>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {

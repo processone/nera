@@ -16,6 +16,9 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
 - `nera check` and `nera build` now match OTP 29's errors for record field
   lists mixing `'_'` and `_`, and report `meaningless use of _ in update of
   record r` for `R#r{_ = Value}` instead of a syntax error.
+- `illegal guard expression` for a record update in a guard, such as
+  `when X#r{a = 1} =:= Y`, now points at the `#`, as in OTP 29, instead of the
+  whole update. For `++`, `--`, `!` and a bare `M:F` it points at the operator.
 - On Windows, `filename:pathtype/1` distinguishes volume-relative paths such
   as `/dir` and `c:dir` from absolute paths such as `c:/dir`. `filename:absname/1`
   supplies the current drive for paths such as `/dir` and normalizes Windows

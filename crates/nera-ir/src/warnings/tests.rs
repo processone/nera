@@ -3217,6 +3217,64 @@ fn illegal_guard_nested_in_legal() {
     );
 }
 
+fn preprocess_and_analyze(src: &str) -> Vec<Diagnostic> {
+    use nera_syntax::lexer::Lexer;
+    use nera_syntax::preproc::Preprocessor;
+    use std::path::Path;
+
+    let mut preprocessor = Preprocessor::new(src, Path::new("test.erl"));
+    let tokens = preprocessor.process(Lexer::lex_all(src).unwrap()).unwrap();
+    let (combined, ..) = preprocessor.take_all();
+    let mut parser = Parser::with_preprocessed(&combined, tokens, Default::default());
+    let module = parser.parse_module().module;
+    analyze_module(&module, &parser.atom_names(), None)
+}
+
+/// Each case gives the text OTP 29's erlc points at, and the source after it.
+#[test]
+fn illegal_guard_operators_point_where_otp_does() {
+    let mut failures = Vec::new();
+    for (guard, pointed, rest) in [
+        ("X#r{a = 1} =:= X", "#", "r{a = 1} =:= X"),
+        ("X#r{a = 1}#r{b = 2} =:= X", "#", "r{b = 2} =:= X"),
+        ("(X#r{a = 1})#r.a =:= 1", "#", "r{a = 1})#r.a =:= 1"),
+        ("?UPDATE(X) =:= X", "X", ") =:= X"),
+        ("X ?FIELDS =:= X", "FIELDS", " =:= X"),
+        ("X ++ [1] =:= X", "++", " [1] =:= X"),
+        ("X -- [1] =:= X", "--", " [1] =:= X"),
+        ("X ! 1", "!", " 1"),
+        ("foo:bar", ":", "bar"),
+    ] {
+        let src = format!(
+            "-module(test).\n-export([f/1]).\n-record(r, {{a, b}}).\n\
+             -define(UPDATE(R), R#r{{a = 1}}).\n-define(FIELDS, #r{{a = 1}}).\n\
+             f(X) when {guard} -> ok.\n"
+        );
+        let errors: Vec<_> = preprocess_and_analyze(&src)
+            .into_iter()
+            .filter(|w| w.code.as_deref() == Some("illegal_guard_expr"))
+            .map(|w| w.span.unwrap())
+            .map(|span| (&src[span.start..span.end], &src[span.end..]))
+            .collect();
+        if errors != [(pointed, format!("{rest} -> ok.\n").as_str())] {
+            failures.push(format!("{guard}: {errors:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Both updates take the location of the one macro use.
+#[test]
+fn update_rejected_in_a_guard_hides_no_other_update_of_its_macro() {
+    let errors = preprocess_and_analyze(
+        "-module(test).\n-export([f/1]).\n-record(r, {a, b}).\n\
+         -define(BOTH, case X of Y when Y#r{a = 1} =:= X -> Y#r{_ = 2} end).\n\
+         f(X) -> ?BOTH.\n",
+    );
+    let codes: Vec<_> = errors.iter().filter_map(|w| w.code.as_deref()).collect();
+    assert_eq!(codes, ["illegal_guard_expr", "wildcard_in_record_update"]);
+}
+
 #[test]
 fn illegal_guard_match_operator() {
     let src = r#"

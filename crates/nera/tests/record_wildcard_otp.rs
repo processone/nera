@@ -11,8 +11,6 @@ const UNUSED_WILDCARD: &str = "'_' initializes no omitted fields";
 type Error<'a> = (u32, &'a str);
 
 // Each case begins on line 6. OTP 29 reports these (column, message) pairs.
-// A zero column checks only the text of the existing illegal-guard error:
-// OTP points at the update's #, while Nera underlines the whole update.
 const CASES: &[(&str, &str, &[Error<'_>])] = &[
     ("construction", "run() -> #r{a = 1, b = 2, _ = '_'}.", &[]),
     (
@@ -95,7 +93,7 @@ const CASES: &[(&str, &str, &[Error<'_>])] = &[
     (
         "update_in_guard",
         "run() when (#r{})#r{_ = 1} =:= {r,1,1} -> ok.",
-        &[(0, "illegal guard expression")],
+        &[(18, "illegal guard expression")],
     ),
     (
         "quoted_underscore_in_match",
@@ -226,7 +224,7 @@ fn record_wildcard_matches_otp_29() {
                 errors.len() == expected.len()
                     && errors.iter().zip(expected).all(
                         |((column, message), (want_col, want_msg))| {
-                            (*want_col == 0 || column == want_col) && message == want_msg
+                            column == want_col && message == want_msg
                         },
                     )
             }) {

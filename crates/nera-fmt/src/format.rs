@@ -1285,6 +1285,7 @@ impl<'src> Formatter<'src> {
                 record_name,
                 fields,
                 span,
+                ..
             } => {
                 let base_doc = self.format_update_base(base, false);
                 let items = fields

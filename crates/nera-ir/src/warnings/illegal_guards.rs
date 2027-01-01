@@ -4,7 +4,7 @@
 //! type tests, arithmetic, boolean operators, and a specific set of guard BIFs.
 //! This pass walks all guards in a module and rejects anything outside that whitelist.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use nera_syntax::ast::{self, AtomId, CallTarget, Guard};
 use nera_syntax::error::Diagnostic;
@@ -66,14 +66,18 @@ struct GuardContext<'a> {
     policy: &'a crate::resolution::ResolutionPolicy,
     record_def: &'a dyn Fn(AtomId) -> Option<&'a ast::RecordDef>,
     active_defaults: Vec<(AtomId, AtomId)>,
+    rejected_updates: HashSet<Span>,
 }
 
+/// Returns the full spans of the record updates it rejects. Updates from one
+/// macro use share the location their errors point at, so only these spans
+/// tell them apart.
 pub(super) fn check_illegal_guards(
     module: &ast::Module,
     atom_names: &HashMap<AtomId, String>,
     policy: &crate::resolution::ResolutionPolicy,
     diagnostics: &mut Vec<Diagnostic>,
-) {
+) -> HashSet<Span> {
     let records: HashMap<_, _> = module
         .records
         .iter()
@@ -84,6 +88,7 @@ pub(super) fn check_illegal_guards(
         policy,
         record_def: &|name| records.get(&name).copied(),
         active_defaults: Vec::new(),
+        rejected_updates: HashSet::new(),
     };
     for func in &module.functions {
         check_illegal_guards_fn(func, &mut context, diagnostics);
@@ -95,6 +100,7 @@ pub(super) fn check_illegal_guards(
             }
         }
     }
+    context.rejected_updates
 }
 
 fn check_illegal_guards_fn(
@@ -382,6 +388,7 @@ pub(crate) fn is_guard_expr(
         policy,
         record_def: &|name| records.get(&name),
         active_defaults: Vec::new(),
+        rejected_updates: HashSet::new(),
     };
     validate_guard_expr(expr, &mut context, &mut diagnostics);
     diagnostics.is_empty()
@@ -414,7 +421,7 @@ fn validate_guard_expr(
                         _,
                         span,
                     ) => {
-                        emit_illegal_guard_expr(span.expression, diagnostics);
+                        emit_illegal_guard_expr(span.anchor, diagnostics);
                     }
                     ast::Expr::BinOp(_, lhs, rhs, _) => {
                         pending.extend([rhs.as_ref(), lhs.as_ref()])
@@ -495,7 +502,13 @@ fn validate_guard_expr(
                 }
             }
         }
-        ast::Expr::RecordUpdate { span, .. } => emit_illegal_guard_expr(*span, diagnostics),
+        ast::Expr::RecordUpdate { anchor, span, .. } => {
+            // An update in a default is still checked where it is declared.
+            if context.active_defaults.is_empty() {
+                context.rejected_updates.insert(*span);
+            }
+            emit_illegal_guard_expr(*anchor, diagnostics);
+        }
 
         // Binary construction — allowed since OTP 26.
         ast::Expr::Binary(segments, _) => {
@@ -513,9 +526,9 @@ fn validate_guard_expr(
         }
 
         // Everything else is illegal in guards.
-        ast::Expr::Remote(_, _, span) => emit_illegal_guard_expr(span.expression, diagnostics),
+        ast::Expr::Remote(_, _, span) => emit_illegal_guard_expr(span.anchor, diagnostics),
         ast::Expr::Match(_, _, span) => emit_illegal_guard_expr(span.expression, diagnostics),
-        ast::Expr::Send(_, _, span) => emit_illegal_guard_expr(span.expression, diagnostics),
+        ast::Expr::Send(_, _, span) => emit_illegal_guard_expr(span.anchor, diagnostics),
         ast::Expr::Case(_, _, span) => emit_illegal_guard_expr(*span, diagnostics),
         ast::Expr::If(_, span) => emit_illegal_guard_expr(*span, diagnostics),
         ast::Expr::Receive(_, _, span) => emit_illegal_guard_expr(*span, diagnostics),

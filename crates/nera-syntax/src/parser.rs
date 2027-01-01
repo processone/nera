@@ -1786,7 +1786,8 @@ impl<'src> Parser<'src> {
                 || self.is_callable_keyword(next_tok)
             {
                 // Record update or access: Expr#name{...} or Expr#name.field
-                self.prepend_annotation(self.stacktrace_span(self.pos));
+                let anchor = self.stacktrace_span(self.pos);
+                self.prepend_annotation(anchor);
                 self.advance(); // consume #
                 let record_name = self.expect_atom_name()?;
                 if self.check(&Token::LBrace) {
@@ -1800,6 +1801,7 @@ impl<'src> Parser<'src> {
                         base: Box::new(expr),
                         record_name,
                         fields,
+                        anchor,
                         span,
                     };
                 } else if self.eat(&Token::Dot) {

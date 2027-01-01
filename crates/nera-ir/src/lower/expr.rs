@@ -616,6 +616,7 @@ impl IrBuilder {
                 record_name,
                 fields,
                 span,
+                ..
             } => self.lower_record_update(base, *record_name, fields, *span),
             ast::Expr::MacroCall { .. } => unreachable!("MacroCall only in formatter path"),
         }

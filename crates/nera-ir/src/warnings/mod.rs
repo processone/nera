@@ -126,7 +126,8 @@ pub fn analyze_module_with_source(
         non_tail_recursion::check_non_tail_recursion_fn(func, atom_names, &mut warnings);
         format_strings::check_format_strings_fn(func, atom_names, &mut warnings);
     }
-    illegal_guards::check_illegal_guards(module, atom_names, &policy, &mut warnings);
+    let rejected_updates =
+        illegal_guards::check_illegal_guards(module, atom_names, &policy, &mut warnings);
     unused_funcs::check_unused_functions(module, atom_names, &mut warnings);
     binary_segments::check_binary_segments_records(module, &mut warnings);
     unbound_vars::check_unbound_variables_records(module, atom_names, &mut warnings);
@@ -137,7 +138,12 @@ pub fn analyze_module_with_source(
     undefined_functions::check_undefined_functions(module, atom_names, &policy, &mut warnings);
     duplicate_functions::check_duplicate_functions(module, atom_names, &mut warnings);
     duplicate_records::check_duplicate_records(module, atom_names, &mut warnings);
-    undefined_record_fields::check_undefined_record_fields(module, atom_names, &mut warnings);
+    undefined_record_fields::check_undefined_record_fields(
+        module,
+        atom_names,
+        &rejected_updates,
+        &mut warnings,
+    );
     deprecated::check_deprecated_calls(module, atom_names, &mut warnings);
     behaviour_callbacks::check_behaviour_callbacks(module, atom_names, &mut warnings);
 

@@ -413,6 +413,8 @@ pub enum Expr {
         base: Box<Expr>,
         record_name: AtomId,
         fields: Vec<RecordFieldAssign>,
+        /// The `#`, or the macro use that supplies it.
+        anchor: Span,
         span: Span,
     },
     /// Record field access: `R#person.name`.
@@ -644,11 +646,13 @@ impl Clone for Expr {
                 base,
                 record_name,
                 fields,
+                anchor,
                 span,
             } => Expr::RecordUpdate {
                 base: base.clone(),
                 record_name: *record_name,
                 fields: fields.clone(),
+                anchor: *anchor,
                 span: *span,
             },
             Expr::RecordAccess {
