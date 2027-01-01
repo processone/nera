@@ -73,7 +73,7 @@ protected() ->
      {send_tuple_unregistered, {error, badarg}, [queued],
       fun() -> try _ = id(no_such_registered_name) ! {x, id(y)}, self() ! sent, ok
                catch C:E -> {C, E} end end},
-     %% Native Nera also prints a "function not found" line here.
+     %% Native Nera prints no "function not found" line here either.
      {spawn_bad_arguments, {error, badarg}, [queued],
       fun() -> try _ = spawn(lists, reverse, id(notalist)), self() ! sent, ok catch C:E -> {C, E} end end},
      {comprehension, {error, badarith}, [queued],
