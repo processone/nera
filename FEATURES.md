@@ -886,7 +886,7 @@ applications with supervision trees (validated with OneCached).
 | Multi-module compilation      | ✅      | Direct cross-module linking                           |
 | -if constant conditions      | Partial | Integer-literal comparisons and boolean operators, including macro expansion; `-elif` follows OTP's first-true-branch rule; unsupported guards remain unsupported |
 | ?OTP_RELEASE                 | ✅      | Major release from the selected external OTP installation's `releases/start_erl.data`; undefined when unavailable |
-| Parse transforms              | 🔶     | Nera applies EUnit's `eunit_autoexport` and PropEr's `vararg` and `proper_transformer` itself; other transforms need the explicit BEAM preparation helper, so BEAM is required at build time only |
+| Parse transforms              | 🔶     | Nera applies EUnit's `eunit_autoexport`, PropEr's `vararg` and `proper_transformer`, fast_xml's `fxml_gen_pt`, ejabberd's `ejabberd_sql_pt` and `ms_transform` itself; other transforms need the explicit BEAM preparation helper, so BEAM is required at build time only |
 | ?MODULE / ?MODULE_STRING      | ✅      | Built-in preprocessor macros                          |
 | ?LINE / ?FILE                 | ✅      | Built-in preprocessor macros                          |
 | ?FUNCTION_NAME / ?FUNCTION_ARITY | ✅   | OTP 19+ macros                                        |
@@ -905,12 +905,24 @@ without a module qualifier. Duplicate imports and conflicts with local function
 definitions are rejected. Imported functions from modules other than `erlang`
 cannot be used as guard BIFs. Imports do not enable arbitrary `-compile` options.
 
-Nera runs no parse transform module. It reproduces three known transforms when
-a module names them in `-compile({parse_transform, Module})`, and ignores any
-other transform:
+Nera runs no parse transform module. It reproduces the known transforms below
+when a module names them in `-compile({parse_transform, Module})`, and ignores
+any other transform:
 
 - `eunit_autoexport` exports zero-arity `_test`/`_test_` functions with the
   default suffixes.
+- `ejabberd_sql_pt` rewrites ejabberd's SQL marker calls, `sql__mark_/1` for
+  queries, `sql_insert__mark_/1` for inserts and `sql_upsert__mark_/1` for
+  upserts, into the code its transform generates for the pgsql and mysql
+  backends. Query results are converted to their typed fields, list and
+  timestamp parameters are rewritten, and LIKE escapes are expanded.
+- `fxml_gen_pt` quotes the body of fast_xml's `ast__mark_/1` markers into the
+  syntax tree terms OTP 29's generator builds, for expressions, patterns,
+  guards, records, comprehensions, typed binary segments, map patterns and
+  string prefix patterns such as `"xmlns:" ++ Prefix`. A character literal such
+  as `$a` inside a marker quotes as an integer, where OTP gives a char.
+- `ms_transform` rewrites the common `ets:fun2ms/1` forms; other match-spec
+  syntax is not translated. See `docs/KNOWN_LIMITS.md`.
 - PropEr's `vararg` expands each local `'MAKE_FUN'(Arity, Handler, Err)` call
   into a fun of arity 0 to 20 that passes its arguments to `Handler` as a list,
   or calls `Err()` past arity 20, as `proper_gen` needs.
