@@ -10,6 +10,11 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
 
 ### Changes since `v0.1.2-experimental`
 
+- A call that reaches no function, through `apply/3`, `M:F(...)`, a remote
+  fun or `spawn/3`, now raises `undef` with a stack trace that starts with
+  the missing call, `{M, F, Args, []}`, as in OTP 29. The trace used to hold
+  only the caller's frames, so a process spawned on a missing function
+  exited with `{undef, []}` instead of `{undef, [{M, F, Args, []}]}`.
 - On Linux and macOS, a connect to a listener's port after `gen_tcp:close/1`
   returns is now refused with `{error, econnrefused}`, as in OTP. The
   listener used to stay open until the runtime's socket thread closed it a

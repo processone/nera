@@ -232,7 +232,7 @@ Maintainers with OTP 29.0.4 installed can verify the catalogue with
 | error/3             | 🔶      | Raises error:Reason through direct, apply and fun calls; Args and Options are accepted but not kept in the stacktrace, including error_info metadata |
 | exit/1,2            | ✅      |                       |
 | throw/1             | ✅      | Direct, apply and fun reference calls, including `fun erlang:throw/1` |
-| apply/2,3           | ✅      | Via nera_rt_apply; Args that is not a proper list (not a list, or an improper tail) raises badarg without calling the function |
+| apply/2,3           | ✅      | Via nera_rt_apply; Args that is not a proper list (not a list, or an improper tail) raises badarg without calling the function; a missing function raises undef with a stacktrace that starts with `{M, F, Args, []}` |
 | node/0,1            | 🔶     | Local node is `nonode@nohost`; /1 accepts local PIDs, references and ports, otherwise badarg; distribution is not supported. |
 | append_element/2    | ✅      |                       |
 | integer_to_binary/1,2 | ✅    | Base 2..36 for /2     |
