@@ -3,10 +3,10 @@
 //! A process that finds no datagram queued (or no room to send) parks here
 //! instead of holding a worker or polling on a timer: one thread polls every
 //! waited-on socket and wakes the process when it is ready, when its deadline
-//! passes, or when the socket is closed. On Windows, which has no reactor,
-//! TCP accepts, passive receives, sends and connects that cannot finish at
-//! once park here too, and the thread finishes them when their socket is
-//! ready, as the Unix reactor does; it also reads every active TCP socket for
+//! passes, or when the socket is closed. On Windows, TCP passive receives,
+//! sends and connects that cannot finish at once park here too, and the
+//! thread finishes them when their socket is ready, as the Unix reactor does
+//! (TCP accepts wait on the shared reactor); it also reads every active TCP socket for
 //! its owner, as the reactor's workers do, so no socket needs a thread of its
 //! own. The wait protocol, deadlines and cancellation are shared by every
 //! platform; `sys` is the only part that differs, one level-triggered
@@ -33,9 +33,7 @@ mod stream;
 #[cfg(windows)]
 use stream::Actives;
 #[cfg(windows)]
-pub(crate) use stream::{
-    accept, closed as stream_closed, connect, nudge, receive, send, watch_active,
-};
+pub(crate) use stream::{closed as stream_closed, connect, nudge, receive, send, watch_active};
 
 /// Only Windows reads active sockets here; the Unix reactor reads its own.
 #[cfg(not(windows))]

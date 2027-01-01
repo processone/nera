@@ -178,8 +178,7 @@ unsafe fn socket_error(ctx: *mut ProcessContext, reason: u32) -> u64 {
 /// gen_tcp:accept(LSock) -> {ok, Handle} | {error, Reason}
 ///
 /// Takes a connection that is already queued. Otherwise the process parks
-/// until one is: with the reactor on Unix, on the socket readiness thread on
-/// Windows. Neither holds a worker while it waits.
+/// until one is, on the reactor. It holds no worker while it waits.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_gen_tcp_accept(ctx: *mut ProcessContext, lsock_term: u64) -> u64 {
     let Some(handle) = crate::socket::SocketHandle::from_term(ErlTerm(lsock_term)) else {
@@ -189,7 +188,8 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_accept(ctx: *mut ProcessContext, lsock_
     let result = match crate::socket::try_accept(handle) {
         Ok(stream_handle) => crate::socket::accepted_outcome(Ok(Some(stream_handle)), self_pid),
         Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-            #[cfg(mio_supported)]
+            #[cfg(windows)]
+            crate::socket::windows::note_accept_parked(handle);
             return submit_to_reactor_and_wait(
                 ctx,
                 crate::reactor::PendingOp::Accept {
@@ -197,14 +197,6 @@ pub unsafe extern "C" fn nera_rt_gen_tcp_accept(ctx: *mut ProcessContext, lsock_
                     listener_handle: handle,
                 },
             );
-            #[cfg(windows)]
-            match crate::readiness::accept(handle, self_pid) {
-                Ok(()) => {
-                    (*ctx).status = crate::process::STATUS_IO_WAIT;
-                    return ErlTerm::nil().0;
-                }
-                Err(result) => result,
-            }
         }
         Err(e) => crate::socket::accept_error(e),
     };

@@ -25,7 +25,7 @@ use crate::process::{
     REDUCTION_LIMIT, STATUS_EXCEPTION, STATUS_HIBERNATE, STATUS_IO_WAIT, STATUS_OK,
     STATUS_RECEIVE_WAIT, STATUS_YIELD,
 };
-#[cfg(mio_supported)]
+#[cfg(reactor_supported)]
 use crate::reactor::ReactorHandle;
 use crate::timer::TimerWheel;
 
@@ -265,7 +265,7 @@ fn request_check(
 }
 
 /// `request_check` on the process-wide scheduler.
-#[cfg(mio_supported)]
+#[cfg(reactor_supported)]
 pub(crate) fn request_idle_check() {
     if let Some(sched) = global_scheduler() {
         request_check(&sched.parked, &sched.worker_threads, &sched.runnable_count);
@@ -329,7 +329,7 @@ pub struct SchedulerHandle {
     /// I/O thread pool for async blocking I/O operations.
     pub io_pool: Arc<IoPool>,
     /// Event-driven I/O reactor (epoll/kqueue/IOCP) for TCP operations.
-    #[cfg(mio_supported)]
+    #[cfg(reactor_supported)]
     pub reactor: ReactorHandle,
     /// Phase 8: per-worker lock-free inboxes for direct dispatch. Index
     /// matches worker_id. Producers push ready `ProcessEntry`s here;
@@ -620,7 +620,7 @@ pub struct Scheduler {
     /// I/O thread pool for async blocking I/O operations.
     io_pool: Arc<IoPool>,
     /// Event-driven I/O reactor handle (accessed via global_reactor()).
-    #[cfg(mio_supported)]
+    #[cfg(reactor_supported)]
     #[allow(dead_code)]
     reactor: Option<ReactorHandle>,
     /// Per-worker dispatch-overhead counters. One entry per worker thread,
@@ -665,7 +665,7 @@ impl Scheduler {
             io_pool: Arc::new(IoPool::new(2)),
             #[cfg(windows)]
             io_pool: Arc::new(IoPool::new(n.min(4))),
-            #[cfg(mio_supported)]
+            #[cfg(reactor_supported)]
             reactor: None,
             worker_stats,
             worker_inboxes,
@@ -739,7 +739,7 @@ impl Scheduler {
     pub unsafe fn run(&self) -> bool {
         let _ = INITIAL_PROCESS.set((Arc::clone(&self.initial_pid), Arc::clone(&self.any_crash)));
         // Spawn the mio reactor thread before registering the global handle.
-        #[cfg(mio_supported)]
+        #[cfg(reactor_supported)]
         let (reactor_handle, reactor_join) = crate::reactor::spawn_reactor();
 
         // Each run owns its thread registry, even when a previous test has
@@ -763,7 +763,7 @@ impl Scheduler {
             timer_wheel: Arc::clone(&self.timer_wheel),
             worker_notify: Arc::clone(&self.worker_notify),
             io_pool: Arc::clone(&self.io_pool),
-            #[cfg(mio_supported)]
+            #[cfg(reactor_supported)]
             reactor: reactor_handle.clone(),
             worker_inboxes: Arc::clone(&self.worker_inboxes),
             num_workers: self.num_threads,
@@ -911,7 +911,7 @@ impl Scheduler {
             let inbox = Arc::clone(&self.worker_inboxes[worker_id]);
             let run_threads = Arc::clone(&worker_threads);
             let run_parked = Arc::clone(&parked);
-            #[cfg(mio_supported)]
+            #[cfg(reactor_supported)]
             let reactor = reactor_handle.clone();
 
             let handle = thread::Builder::new()
@@ -940,7 +940,7 @@ impl Scheduler {
                         run_threads,
                         run_parked,
                         park_thread,
-                        #[cfg(mio_supported)]
+                        #[cfg(reactor_supported)]
                         reactor,
                     );
                 })
@@ -961,11 +961,11 @@ impl Scheduler {
         // Shut down the timer thread, I/O pool, and reactor.
         self.shutdown.store(true, Ordering::SeqCst);
         self.timer_wheel.notify();
-        #[cfg(mio_supported)]
+        #[cfg(reactor_supported)]
         reactor_handle.shutdown();
         shutdown_io(&self.io_pool);
         let _ = timer_handle.join();
-        #[cfg(mio_supported)]
+        #[cfg(reactor_supported)]
         let _ = reactor_join.join();
         self.io_pool.join();
 
@@ -1015,7 +1015,7 @@ fn propagate_exit_signals(
     registered_names: &Arc<RwLock<HashMap<u32, ProcessId>>>,
     timer_wheel: &Arc<TimerWheel>,
     io_pool: &Arc<IoPool>,
-    #[cfg(mio_supported)] reactor: &ReactorHandle,
+    #[cfg(reactor_supported)] reactor: &ReactorHandle,
 ) {
     use crate::atom_table::*;
     use crate::heap::FragmentHeap;
@@ -1158,7 +1158,7 @@ fn propagate_exit_signals(
                 registered_names,
                 timer_wheel,
                 io_pool,
-                #[cfg(mio_supported)]
+                #[cfg(reactor_supported)]
                 reactor,
             );
 
@@ -1166,7 +1166,7 @@ fn propagate_exit_signals(
             cancel_process_io(
                 their_pid,
                 io_pool,
-                #[cfg(mio_supported)]
+                #[cfg(reactor_supported)]
                 reactor,
             );
             alive_count.fetch_sub(1, Ordering::AcqRel);
@@ -1262,7 +1262,7 @@ fn cleanup_dead_process(
     registered_names: &Arc<RwLock<HashMap<u32, ProcessId>>>,
     timer_wheel: &Arc<TimerWheel>,
     io_pool: &Arc<IoPool>,
-    #[cfg(mio_supported)] reactor: &ReactorHandle,
+    #[cfg(reactor_supported)] reactor: &ReactorHandle,
 ) {
     propagate_exit_signals(
         pid,
@@ -1278,14 +1278,14 @@ fn cleanup_dead_process(
         registered_names,
         timer_wheel,
         io_pool,
-        #[cfg(mio_supported)]
+        #[cfg(reactor_supported)]
         reactor,
     );
     timer_wheel.remove_for_pid(pid);
     cancel_process_io(
         pid,
         io_pool,
-        #[cfg(mio_supported)]
+        #[cfg(reactor_supported)]
         reactor,
     );
     alive_count.fetch_sub(1, Ordering::AcqRel);
@@ -1608,10 +1608,10 @@ fn drain_worker_inbox(inbox: &SegQueue<Arc<ProcessEntry>>, local: &Worker<Arc<Pr
 fn cancel_process_io(
     pid: ProcessId,
     io_pool: &IoPool,
-    #[cfg(mio_supported)] reactor: &crate::reactor::ReactorHandle,
+    #[cfg(reactor_supported)] reactor: &crate::reactor::ReactorHandle,
 ) {
     io_pool.cancel_for_pid(pid);
-    #[cfg(mio_supported)]
+    #[cfg(reactor_supported)]
     reactor.cancel_for_pid(pid);
     crate::socket::remove_all_for_pid(pid);
     crate::file_handle::close_all_for_pid(pid);
@@ -1667,7 +1667,7 @@ fn worker_loop(
     worker_threads: Arc<Vec<OnceLock<thread::Thread>>>,
     parked: Arc<ParkedWorkers>,
     park: impl Fn(Option<Duration>),
-    #[cfg(mio_supported)] reactor: ReactorHandle,
+    #[cfg(reactor_supported)] reactor: ReactorHandle,
 ) {
     // Phase 8 commit 4: identify this thread as a worker so FFI
     // send_message paths can choose between same-worker inbox push and
@@ -1786,7 +1786,7 @@ fn worker_loop(
                             &timer_wheel,
                             &io_pool,
                             &alive_count,
-                            #[cfg(mio_supported)]
+                            #[cfg(reactor_supported)]
                             &reactor,
                         )
                 };
@@ -1916,7 +1916,7 @@ fn worker_loop(
                     &registered_names,
                     &timer_wheel,
                     &io_pool,
-                    #[cfg(mio_supported)]
+                    #[cfg(reactor_supported)]
                     &reactor,
                 );
                 continue;
@@ -2068,7 +2068,7 @@ fn worker_loop(
                 &registered_names,
                 &timer_wheel,
                 &io_pool,
-                #[cfg(mio_supported)]
+                #[cfg(reactor_supported)]
                 &reactor,
             );
             continue;
@@ -2167,14 +2167,14 @@ fn worker_loop(
                         &registered_names,
                         &timer_wheel,
                         &io_pool,
-                        #[cfg(mio_supported)]
+                        #[cfg(reactor_supported)]
                         &reactor,
                     );
                     timer_wheel.remove_for_pid(pid);
                     cancel_process_io(
                         pid,
                         &io_pool,
-                        #[cfg(mio_supported)]
+                        #[cfg(reactor_supported)]
                         &reactor,
                     );
                     alive_count.fetch_sub(1, Ordering::AcqRel);
@@ -2323,7 +2323,7 @@ fn worker_loop(
                     &registered_names,
                     &timer_wheel,
                     &io_pool,
-                    #[cfg(mio_supported)]
+                    #[cfg(reactor_supported)]
                     &reactor,
                 );
             }
@@ -2348,7 +2348,7 @@ fn should_terminate(
     timer_wheel: &Arc<TimerWheel>,
     io_pool: &Arc<IoPool>,
     alive_count: &Arc<AtomicI64>,
-    #[cfg(mio_supported)] reactor: &ReactorHandle,
+    #[cfg(reactor_supported)] reactor: &ReactorHandle,
 ) -> bool {
     // Fast path: all processes have exited and been cleaned up.
     if alive_count.load(Ordering::Acquire) <= 0 {
@@ -2364,7 +2364,7 @@ fn should_terminate(
         return false;
     }
     // If the reactor has pending operations, processes will be woken on I/O readiness.
-    #[cfg(mio_supported)]
+    #[cfg(reactor_supported)]
     if reactor.has_pending() {
         return false;
     }
@@ -2547,7 +2547,7 @@ mod tests {
             let worker = Worker::new_fifo();
             let stealers = Arc::new(vec![worker.stealer()]);
             let parks = std::cell::Cell::new(0);
-            #[cfg(mio_supported)]
+            #[cfg(reactor_supported)]
             let (reactor, join) = crate::reactor::spawn_reactor();
             worker_loop(
                 0,
@@ -2579,11 +2579,11 @@ mod tests {
                         scheduler.shutdown.store(true, Ordering::SeqCst);
                     }
                 },
-                #[cfg(mio_supported)]
+                #[cfg(reactor_supported)]
                 reactor.clone(),
             );
             assert_eq!(parks.get(), stop_at);
-            #[cfg(mio_supported)]
+            #[cfg(reactor_supported)]
             {
                 reactor.shutdown();
                 join.join().unwrap();
@@ -2639,7 +2639,7 @@ mod tests {
 
     fn monitor_test_handle(
         scheduler: &Scheduler,
-        #[cfg(mio_supported)] reactor: ReactorHandle,
+        #[cfg(reactor_supported)] reactor: ReactorHandle,
     ) -> SchedulerHandle {
         SchedulerHandle {
             injector: Arc::clone(&scheduler.injector),
@@ -2651,7 +2651,7 @@ mod tests {
             timer_wheel: Arc::clone(&scheduler.timer_wheel),
             worker_notify: Arc::clone(&scheduler.worker_notify),
             io_pool: Arc::clone(&scheduler.io_pool),
-            #[cfg(mio_supported)]
+            #[cfg(reactor_supported)]
             reactor,
             worker_inboxes: Arc::clone(&scheduler.worker_inboxes),
             num_workers: scheduler.num_threads,
@@ -2665,20 +2665,18 @@ mod tests {
         let scheduler = Scheduler::new(2);
         let (_, owner) = running_process(&scheduler);
         let (_, peer) = running_process(&scheduler);
-        #[cfg(mio_supported)]
+        #[cfg(reactor_supported)]
         let (reactor, join) = crate::reactor::spawn_reactor();
         let handle = monitor_test_handle(
             &scheduler,
-            #[cfg(mio_supported)]
+            #[cfg(reactor_supported)]
             reactor.clone(),
         );
-        #[cfg(mio_supported)]
+        #[cfg(reactor_supported)]
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             test(&handle, &owner, &peer)
         }));
-        #[cfg(windows)]
-        test(&handle, &owner, &peer);
-        #[cfg(mio_supported)]
+        #[cfg(reactor_supported)]
         {
             reactor.shutdown();
             join.join().unwrap();
@@ -3017,11 +3015,11 @@ mod tests {
             .registered_names
             .write()
             .extend([(name_a, a), (name_b, b)]);
-        #[cfg(mio_supported)]
+        #[cfg(reactor_supported)]
         let (reactor, join) = crate::reactor::spawn_reactor();
         let handle = monitor_test_handle(
             &scheduler,
-            #[cfg(mio_supported)]
+            #[cfg(reactor_supported)]
             reactor.clone(),
         );
 
@@ -3069,7 +3067,7 @@ mod tests {
             });
             completed.push(finished_while_peer_running);
         }
-        #[cfg(mio_supported)]
+        #[cfg(reactor_supported)]
         {
             reactor.shutdown();
             join.join().unwrap();
@@ -3189,7 +3187,7 @@ mod tests {
             [(held, owner_pid), (removed, owner_pid)]
                 .into_iter()
                 .collect();
-        #[cfg(mio_supported)]
+        #[cfg(reactor_supported)]
         let (reactor, join) = crate::reactor::spawn_reactor();
         propagate_exit_signals(
             dead_pid,
@@ -3205,10 +3203,10 @@ mod tests {
             &scheduler.registered_names,
             &scheduler.timer_wheel,
             &scheduler.io_pool,
-            #[cfg(mio_supported)]
+            #[cfg(reactor_supported)]
             &reactor,
         );
-        #[cfg(mio_supported)]
+        #[cfg(reactor_supported)]
         {
             reactor.shutdown();
             join.join().unwrap();
@@ -3252,7 +3250,7 @@ mod tests {
             .registered_names
             .write()
             .extend([(dead_name, dead_pid), (linked_name, linked_pid)]);
-        #[cfg(mio_supported)]
+        #[cfg(reactor_supported)]
         let (reactor, join) = crate::reactor::spawn_reactor();
 
         let owner_guard = owner.lock_for_runtime();
@@ -3272,7 +3270,7 @@ mod tests {
                     &scheduler.registered_names,
                     &scheduler.timer_wheel,
                     &scheduler.io_pool,
-                    #[cfg(mio_supported)]
+                    #[cfg(reactor_supported)]
                     &reactor,
                 );
             });
@@ -3291,7 +3289,7 @@ mod tests {
             exiting.join().unwrap();
             freed && undelivered
         });
-        #[cfg(mio_supported)]
+        #[cfg(reactor_supported)]
         {
             reactor.shutdown();
             join.join().unwrap();
@@ -3360,7 +3358,7 @@ mod tests {
             }
             let survivor_name = atoms.intern(&format!("exit_order_survivor_{}", dead_pid.get()));
             let survivor = crate::ets::ets_new_handle(survivor_name, &named, observer_pid).unwrap();
-            #[cfg(mio_supported)]
+            #[cfg(reactor_supported)]
             let (reactor, join) = crate::reactor::spawn_reactor();
 
             let guard = observer.lock_for_runtime();
@@ -3382,7 +3380,7 @@ mod tests {
                         &scheduler.registered_names,
                         &scheduler.timer_wheel,
                         &scheduler.io_pool,
-                        #[cfg(mio_supported)]
+                        #[cfg(reactor_supported)]
                         &reactor,
                     );
                 });
@@ -3403,7 +3401,7 @@ mod tests {
                 exiting.join().unwrap();
                 removed && undelivered
             });
-            #[cfg(mio_supported)]
+            #[cfg(reactor_supported)]
             {
                 reactor.shutdown();
                 join.join().unwrap();
@@ -3467,7 +3465,7 @@ mod tests {
                 Some(config),
             )
             .unwrap();
-            #[cfg(mio_supported)]
+            #[cfg(reactor_supported)]
             let (reactor, join) = crate::reactor::spawn_reactor();
             cleanup_dead_process(
                 dead_pid,
@@ -3483,10 +3481,10 @@ mod tests {
                 &scheduler.registered_names,
                 &scheduler.timer_wheel,
                 &scheduler.io_pool,
-                #[cfg(mio_supported)]
+                #[cfg(reactor_supported)]
                 &reactor,
             );
-            #[cfg(mio_supported)]
+            #[cfg(reactor_supported)]
             {
                 reactor.shutdown();
                 join.join().unwrap();
@@ -3565,11 +3563,11 @@ mod tests {
             .lock_for_runtime()
             .add_outgoing_monitor(monitor, child_pid);
         assert!(child.add_incoming_monitor(monitor, supervisor_pid));
-        #[cfg(mio_supported)]
+        #[cfg(reactor_supported)]
         let (reactor, join) = crate::reactor::spawn_reactor();
         let handle = monitor_test_handle(
             &scheduler,
-            #[cfg(mio_supported)]
+            #[cfg(reactor_supported)]
             reactor.clone(),
         );
         // The test process asks, through the BIF, with its own context.
@@ -3607,10 +3605,10 @@ mod tests {
             &scheduler.registered_names,
             &scheduler.timer_wheel,
             &scheduler.io_pool,
-            #[cfg(mio_supported)]
+            #[cfg(reactor_supported)]
             &reactor,
         );
-        #[cfg(mio_supported)]
+        #[cfg(reactor_supported)]
         {
             reactor.shutdown();
             join.join().unwrap();
@@ -4058,7 +4056,7 @@ mod tests {
         // Controlled parks bound the old hang without sleeps or retries.
         let parks = std::cell::Cell::new(0);
         let forced_stop = std::cell::Cell::new(false);
-        #[cfg(mio_supported)]
+        #[cfg(reactor_supported)]
         let (reactor, join) = crate::reactor::spawn_reactor();
         worker_loop(
             0,
@@ -4086,10 +4084,10 @@ mod tests {
                     scheduler.shutdown.store(true, Ordering::SeqCst);
                 }
             },
-            #[cfg(mio_supported)]
+            #[cfg(reactor_supported)]
             reactor.clone(),
         );
-        #[cfg(mio_supported)]
+        #[cfg(reactor_supported)]
         {
             reactor.shutdown();
             join.join().unwrap();
@@ -4437,7 +4435,7 @@ mod tests {
                     (socket, peer, in_flight)
                 })
                 .collect();
-            #[cfg(mio_supported)]
+            #[cfg(reactor_supported)]
             let (reactor, join) = crate::reactor::spawn_reactor();
             propagate_exit_signals(
                 dead_pid,
@@ -4453,7 +4451,7 @@ mod tests {
                 &scheduler.registered_names,
                 &scheduler.timer_wheel,
                 &scheduler.io_pool,
-                #[cfg(mio_supported)]
+                #[cfg(reactor_supported)]
                 &reactor,
             );
             let after_exit = scheduler.runnable_count.load(Ordering::Acquire);
@@ -4490,10 +4488,10 @@ mod tests {
                         scheduler.shutdown.store(true, Ordering::SeqCst);
                     }
                 },
-                #[cfg(mio_supported)]
+                #[cfg(reactor_supported)]
                 reactor.clone(),
             );
-            #[cfg(mio_supported)]
+            #[cfg(reactor_supported)]
             {
                 reactor.shutdown();
                 join.join().unwrap();
@@ -5036,7 +5034,7 @@ mod tests {
                                 }
                             }
                         },
-                        #[cfg(mio_supported)]
+                        #[cfg(reactor_supported)]
                         crate::reactor::detached_reactor(),
                     );
                 }));
@@ -5067,7 +5065,7 @@ mod tests {
                 timer_wheel: Arc::clone(&s.timer_wheel),
                 worker_notify: Arc::clone(&s.worker_notify),
                 io_pool: Arc::clone(&s.io_pool),
-                #[cfg(mio_supported)]
+                #[cfg(reactor_supported)]
                 reactor: crate::reactor::detached_reactor(),
                 worker_inboxes: Arc::clone(&s.worker_inboxes),
                 num_workers: s.num_threads,
@@ -6500,7 +6498,7 @@ mod tests {
                     scheduler.shutdown.store(true, Ordering::SeqCst);
                 }
             },
-            #[cfg(mio_supported)]
+            #[cfg(reactor_supported)]
             crate::reactor::detached_reactor(),
         );
         // A correct worker skips the final park, so the callback runs exactly once.

@@ -1,9 +1,9 @@
-//! Windows TCP operations on the readiness thread: passive receives, accepts,
-//! sends and connects that could not finish when their process started them,
+//! Windows TCP operations on the readiness thread (its accepts wait on the
+//! shared reactor): passive receives, sends and connects that could not finish when their process started them,
 //! and the reads of active sockets. Each socket's operations run in the order
-//! they parked, the reading ones (receives and accepts) apart from the writing
-//! ones (sends), and only the first of each runs, so bytes and connections go
-//! out in order; an active socket is read only while no passive receive holds
+//! they parked, the reading ones (receives) apart from the writing
+//! ones (sends), and only the first of each runs, so bytes go out in
+//! order; an active socket is read only while no passive receive holds
 //! it. The thread runs the steps the Unix reactor and its workers run, with
 //! the socket's Winsock calls, when the socket's descriptor is ready.
 
@@ -18,7 +18,6 @@ use std::time::Instant;
 
 pub(super) enum StreamOp {
     Receive(ParkedReceive),
-    Accept,
     Send(ParkedSend),
     Connect(ParkedConnect),
 }
@@ -44,11 +43,6 @@ pub(crate) fn receive(
 ) -> Result<(), IoResult> {
     let source = Source::Tcp(parked.handle());
     park(source, pid, StreamOp::Receive(parked), deadline)
-}
-
-/// Parks an accept until a connection is queued or the listener closes.
-pub(crate) fn accept(handle: SocketHandle, pid: ProcessId) -> Result<(), IoResult> {
-    park(Source::Tcp(handle), pid, StreamOp::Accept, None)
 }
 
 /// Parks the rest of a send its socket could not take at once.
@@ -229,8 +223,6 @@ fn attempt(source: Source, waiter: &mut Waiter) -> Option<IoResult> {
     };
     match (op, source) {
         (StreamOp::Receive(parked), _) => parked.attempt(waiter.deadline),
-        (StreamOp::Accept, Source::Tcp(handle)) => socket::accept_parked(handle, waiter.pid),
-        (StreamOp::Accept, _) => None,
         (StreamOp::Send(parked), _) => parked.attempt(),
         (StreamOp::Connect(parked), _) => parked.attempt(),
     }

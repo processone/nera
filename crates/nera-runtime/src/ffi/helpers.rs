@@ -488,7 +488,8 @@ pub(super) unsafe fn submit_io_and_wait(ctx: *mut ProcessContext, work: IoWork) 
     )
 }
 
-/// Submit a pending I/O operation to the mio reactor and set STATUS_IO_WAIT.
+/// Submit a pending I/O operation to the mio reactor and set STATUS_IO_WAIT,
+/// or answer the I/O error when the reactor cannot take it.
 ///
 /// Same suspend/resume contract as `submit_io_and_wait`: the codegen
 /// call-site sees STATUS_IO_WAIT, saves a resume continuation, and bails
@@ -496,7 +497,7 @@ pub(super) unsafe fn submit_io_and_wait(ctx: *mut ProcessContext, work: IoWork) 
 /// `io_pool::complete_io`, which stores the result in `ctx.result` and queues
 /// the process; the reactor then unparks sleeping workers in batches from its
 /// loop, up to one per process queued; see `IoReactor::flush_wakes`.
-#[cfg(mio_supported)]
+#[cfg(reactor_supported)]
 /// # Safety
 /// The context and the pointees accessed by this operation must be live and
 /// exclusively accessible on this thread; no competing process execution or
@@ -505,8 +506,16 @@ pub(super) unsafe fn submit_to_reactor_and_wait(
     ctx: *mut ProcessContext,
     op: crate::reactor::PendingOp,
 ) -> u64 {
-    if let Some(reactor) = crate::reactor::global_reactor() {
-        reactor.register_op(op);
+    // The wait starts only once the reactor holds the request: a process left
+    // in IO_WAIT with nothing to wake it would never run again.
+    let taken = crate::reactor::global_reactor().is_some_and(|reactor| reactor.register_op(op));
+    if !taken {
+        let refused = crate::process::IoResult::Err(std::io::Error::other(
+            "the socket reactor is not running",
+        ));
+        return with_ctx_heap(ctx, |heap| {
+            crate::io_pool::io_result_to_term(heap, refused).0
+        });
     }
     unsafe {
         (*ctx).status = STATUS_IO_WAIT;
@@ -662,7 +671,7 @@ mod scheduler_scope_tests {
 
     #[test]
     fn local_scheduler_allows_reentry_and_rejects_pid_exhaustion() {
-        #[cfg(mio_supported)]
+        #[cfg(reactor_supported)]
         let (reactor, reactor_thread) = crate::reactor::spawn_reactor();
         let owner = Arc::new(SchedulerHandle {
             injector: Arc::new(crossbeam_deque::Injector::new()),
@@ -676,7 +685,7 @@ mod scheduler_scope_tests {
             timer_wheel: Arc::new(crate::timer::TimerWheel::new()),
             worker_notify: Arc::new((parking_lot::Mutex::new(()), parking_lot::Condvar::new())),
             io_pool: Arc::new(crate::io_pool::IoPool::new(1)),
-            #[cfg(mio_supported)]
+            #[cfg(reactor_supported)]
             reactor: reactor.clone(),
             worker_inboxes: Arc::new(Vec::new()),
             num_workers: 0,
@@ -737,7 +746,7 @@ mod scheduler_scope_tests {
             0
         );
 
-        #[cfg(mio_supported)]
+        #[cfg(reactor_supported)]
         {
             reactor.shutdown();
             reactor_thread.join().unwrap();

@@ -49,7 +49,7 @@ fancy-regex = "0.14"
 asn1-rs = { version = "0.7", features = ["std", "serialize"] }
 
 # Keep these targets in sync with the reactor gate in build.rs.
-[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "ios"))'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "ios", windows))'.dependencies]
 mio = { version = "1", features = ["net", "os-poll", "os-ext"] }
 
 [target.'cfg(windows)'.dependencies]

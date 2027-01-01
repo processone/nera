@@ -23,6 +23,13 @@ pub(super) fn on_close(entry: &SocketEntry) {
     entry.opts.lock().windows_closed = true;
 }
 
+/// Notes that the listener's accept is about to park on the reactor.
+pub(crate) fn note_accept_parked(handle: SocketHandle) {
+    if let Some(entry) = get_entry(handle) {
+        entry.opts.lock().windows_accept_parked = true;
+    }
+}
+
 /// Whether `socket` has something to read within `ms`: data, the peer's
 /// close, an error or, for a listener, a connection.
 fn wait_readable(socket: &impl AsRawSocket, ms: u32) -> io::Result<bool> {
@@ -57,7 +64,7 @@ pub(crate) fn try_accept(handle: SocketHandle) -> io::Result<SocketHandle> {
 /// Reads what the socket holds now, or `WouldBlock`. The read is an
 /// overlapped one, cancelled at once when nothing is queued; bytes it won
 /// before the cancel are returned, not lost.
-pub(super) fn read_now(stream: &TcpStream, chunk: &mut [u8]) -> io::Result<usize> {
+pub(crate) fn read_now(stream: &TcpStream, chunk: &mut [u8]) -> io::Result<usize> {
     if !wait_readable(stream, 0)? {
         return Err(io::ErrorKind::WouldBlock.into());
     }
@@ -580,6 +587,23 @@ mod cancel_probe {
     thread_local! {
         pub(super) static BEFORE_CANCEL: RefCell<Option<BeforeCancel>> = const { RefCell::new(None) };
     }
+}
+
+/// The read a passive receive makes, with its deadline. `before_cancel` runs
+/// only when a pending read is about to be cancelled, whatever ended its
+/// wait, just before the cancellation is issued; the caller checks the outcome
+/// to tell a deadline from another cause.
+#[cfg(test)]
+pub(crate) fn read_until_cancelled(
+    stream: &TcpStream,
+    deadline: Instant,
+    chunk: &mut [u8],
+    before_cancel: impl FnOnce() + 'static,
+) -> io::Result<usize> {
+    cancel_probe::BEFORE_CANCEL.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move |_| before_cancel()));
+    });
+    read_chunk(stream, Some(deadline), chunk, || false)
 }
 
 fn read_chunk(
