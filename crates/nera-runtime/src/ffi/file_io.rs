@@ -3,6 +3,7 @@
 #![allow(unused_unsafe)]
 
 use super::helpers::*;
+use crate::atom_table::{ATOM_BADARG, ATOM_ERROR};
 use crate::process::ProcessContext;
 use crate::term::*;
 
@@ -61,6 +62,15 @@ fn otp_windows_path(text: &str) -> String {
 // file module — File I/O BIFs
 // ---------------------------------------------------------------------------
 
+unsafe fn native_filename(term: u64) -> Option<String> {
+    term_to_filename(ErlTerm(term)).filter(|path| !path.contains('\0'))
+}
+
+unsafe fn badarg(ctx: *mut ProcessContext) -> u64 {
+    let terms = [ErlTerm::atom(ATOM_ERROR), ErlTerm::atom(ATOM_BADARG)];
+    with_ctx_heap(ctx, |heap| heap.alloc_tuple(&terms).0)
+}
+
 /// file:read_file(Filename) -> {ok, Binary} | {error, Reason}
 ///
 /// Reads the entire contents of `Filename` and returns them as a binary.
@@ -71,9 +81,8 @@ pub unsafe extern "C" fn nera_rt_file_read_file(
     filename_term: u64,
 ) -> u64 {
     use crate::process::IoResult;
-    let filename = match term_to_filename(ErlTerm(filename_term)) {
-        Some(f) => f,
-        None => return raise_badarg(ctx),
+    let Some(filename) = native_filename(filename_term) else {
+        return badarg(ctx);
     };
 
     submit_io_and_wait(
@@ -96,14 +105,12 @@ pub unsafe extern "C" fn nera_rt_file_write_file(
     data_term: u64,
 ) -> u64 {
     use crate::process::IoResult;
-    let filename = match term_to_filename(ErlTerm(filename_term)) {
-        Some(f) => f,
-        None => return raise_badarg(ctx),
+    let Some(filename) = native_filename(filename_term) else {
+        return badarg(ctx);
     };
 
-    let bytes = match iodata_to_bytes(ErlTerm(data_term)) {
-        Some(b) => b,
-        None => return raise_badarg(ctx),
+    let Some(bytes) = iodata_to_bytes(ErlTerm(data_term)) else {
+        return badarg(ctx);
     };
 
     submit_io_and_wait(
@@ -121,9 +128,8 @@ pub unsafe extern "C" fn nera_rt_file_write_file(
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_file_list_dir(ctx: *mut ProcessContext, dir_term: u64) -> u64 {
     use crate::process::IoResult;
-    let dir = match term_to_filename(ErlTerm(dir_term)) {
-        Some(d) => d,
-        None => return raise_badarg(ctx),
+    let Some(dir) = native_filename(dir_term) else {
+        return badarg(ctx);
     };
 
     submit_io_and_wait(

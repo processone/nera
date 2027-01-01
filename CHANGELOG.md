@@ -10,6 +10,9 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
 
 ### Changes since `v0.1.2-experimental`
 
+- `file:read_file/1`, `file:write_file/2` and `file:list_dir/1` return
+  `{error, badarg}` for invalid filenames or non-iodata write data, as on
+  OTP 29. This applies to direct calls, `apply/3` and external funs.
 - `nera check` and `nera build` now match OTP 29's errors for record field
   lists mixing `'_'` and `_`, and report `meaningless use of _ in update of
   record r` for `R#r{_ = Value}` instead of a syntax error.
