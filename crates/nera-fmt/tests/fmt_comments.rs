@@ -7,10 +7,6 @@
 //!
 //! Positions come from a fixed generator, so a failure names a file and an offset.
 
-#[cfg(target_env = "msvc")]
-#[path = "../../nera-runtime/tests/support/msvc_metadata.rs"]
-mod msvc_test_metadata;
-
 mod support;
 
 use nera_fmt::{config::FormatConfig, format_source};

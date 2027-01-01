@@ -1,7 +1,3 @@
-#[cfg(target_env = "msvc")]
-#[path = "../../nera-runtime/tests/support/msvc_metadata.rs"]
-mod msvc_test_metadata;
-
 use nera_fmt::{check_format, config::FormatConfig, format_source};
 
 // The formatter parses before macro expansion, so a `maybe` body may start with

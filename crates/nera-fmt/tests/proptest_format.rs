@@ -3,10 +3,6 @@
 //! second format. Deterministic: no random sampling, so a failure names a file.
 //! Files that fail today are listed in `support/known.rs`.
 
-#[cfg(target_env = "msvc")]
-#[path = "../../nera-runtime/tests/support/msvc_metadata.rs"]
-mod msvc_test_metadata;
-
 mod support;
 
 use support::known::{strict, FILES};

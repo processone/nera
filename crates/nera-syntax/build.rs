@@ -1,4 +1,4 @@
-#[path = "../../scripts/msvc-test-metadata-build.rs"]
+#[path = "../nera-runtime/tests/support/msvc_test_metadata_build.rs"]
 mod msvc_test_metadata;
 
 fn main() {
