@@ -67,7 +67,7 @@ fn rewrite_long_type_list_on_two_mib_stack() {
 // the unsupported remainder without growing the preprocessor's thread stack.
 #[test]
 fn evaluate_long_preprocessor_condition_on_two_mib_stack() {
-    let unavailable = "?OTP_RELEASE == 0 orelse ".repeat(4096);
+    let unavailable = "?OTP_RELEASE == 0 orelse ".repeat(32_768);
     let source = format!(
         "-module(version_gate).
          -if({unavailable}(true andalso ?OTP_RELEASE >= 25) orelse unavailable()).
