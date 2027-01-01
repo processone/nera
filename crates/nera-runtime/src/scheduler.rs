@@ -182,17 +182,22 @@ pub(crate) fn wake_parked(
 
 #[cfg(test)]
 thread_local! {
-    /// The workers this thread's wakes unparked, in order. An unpark leaves
-    /// nothing a test can read on the thread it wakes, and a batch's unclaimed
-    /// wakes leave the parked mask as it was, so tests that count wakes read
-    /// this.
-    static UNPARKED: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// While a test records (`unparks_of`), the workers this thread's wakes
+    /// unparked, in order. An unpark leaves nothing a test can read on the
+    /// thread it wakes, and a batch's unclaimed wakes leave the parked mask as
+    /// it was, so tests that count wakes read this. Off otherwise, so the
+    /// worker, timer and reactor threads of other tests keep no record.
+    static UNPARKED: std::cell::RefCell<Option<Vec<usize>>> = const { std::cell::RefCell::new(None) };
 }
 
 fn unpark_worker(threads: &[OnceLock<thread::Thread>], worker: usize) {
     if let Some(thread) = threads.get(worker).and_then(|t| t.get()) {
         #[cfg(test)]
-        UNPARKED.with(|unparked| unparked.borrow_mut().push(worker));
+        UNPARKED.with(|unparked| {
+            if let Some(unparked) = unparked.borrow_mut().as_mut() {
+                unparked.push(worker);
+            }
+        });
         thread.unpark();
     }
 }
@@ -200,16 +205,16 @@ fn unpark_worker(threads: &[OnceLock<thread::Thread>], worker: usize) {
 /// Wake one parked worker per process in a batch of `count` the caller has
 /// queued, never more than have marked themselves parked.
 ///
-/// One is claimed, as any other single wake is, so a single firing wakes
-/// exactly one worker. The rest are unparked and keep their bits until they
+/// One is claimed, as any other single wake is, so a batch of one wakes
+/// exactly one worker, as `wake_parked` does. The rest are unparked and keep their bits until they
 /// leave their park: a wake that the first workers pass along the chain in
 /// `worker_loop` while these are still waking lands on one of them instead of
 /// on a worker still asleep. Claiming them all sent those passed-along wakes
 /// to sleepers, which found the batch already taken: 16 processes on 1 ms
 /// receive timeouts took about 19 wakes a round on Linux, more context
 /// switches than waking every worker, and 16 passive receives the reactor
-/// made ready together took 1.54 context switches each on macOS instead of
-/// 1.29. A wake from elsewhere in the same window also lands on a worker that
+/// made ready together took 1.76 context switches each on macOS instead of
+/// 1.44. A wake from elsewhere in the same window also lands on a worker that
 /// is already waking; that worker still rechecks the queues, so the work waits
 /// for it instead of for a fresh one, and is never lost.
 pub(crate) fn wake_parked_batch(
@@ -6179,6 +6184,21 @@ mod tests {
         );
     }
 
+    fn unparks_of(wake: impl FnOnce()) -> Vec<usize> {
+        UNPARKED.with(|unparked| *unparked.borrow_mut() = Some(Vec::new()));
+        wake();
+        UNPARKED
+            .with(|unparked| unparked.borrow_mut().take())
+            .expect("the record was on")
+    }
+
+    fn distinct(workers: &[usize]) -> Vec<usize> {
+        let mut distinct = workers.to_vec();
+        distinct.sort_unstable();
+        distinct.dedup();
+        distinct
+    }
+
     // Goal: a timer batch that queues several processes wakes a sleeper for
     // each of them at once. Waking one and leaving the rest to the worker
     // chain made 16 processes on back-to-back 1 ms receive timeouts run 6%
@@ -6281,39 +6301,36 @@ mod tests {
 
         queue_timer_batch_of_three(&scheduler);
 
-        UNPARKED.with(|unparked| unparked.borrow_mut().clear());
-        fire_due_timers(
-            1,
-            &scheduler.timer_wheel,
-            &scheduler.process_table,
-            &scheduler.injector,
-            &scheduler.runnable_count,
-            &parked,
-            &threads,
-        );
-        let unparked = UNPARKED.with(|unparked| unparked.take());
+        let unparked = unparks_of(|| {
+            fire_due_timers(
+                1,
+                &scheduler.timer_wheel,
+                &scheduler.process_table,
+                &scheduler.injector,
+                &scheduler.runnable_count,
+                &parked,
+                &threads,
+            )
+        });
 
         assert_eq!(
             scheduler.runnable_count.load(Ordering::Acquire),
             3,
             "the batch did not queue all three"
         );
-        let mut workers = unparked.clone();
-        workers.sort_unstable();
-        workers.dedup();
         assert!(
-            workers.len() <= 3,
+            distinct(&unparked).len() <= 3,
             "a batch of three unparked workers {unparked:?} of {WORKERS} parked"
         );
     }
 
     // Goal: a wake for several processes queued at once, as the reactor's flush
-    // after a pass gives, leaves the wake that the first worker passes along
-    // the chain in `worker_loop` to a worker it already woke. Claiming a worker
-    // per process sent that chain wake to a further sleeper, which found the
-    // work already taken, at a context switch each. Four registered threads are
-    // marked parked; the flush's two wakes and the chain's one are read from
-    // the unparks they made.
+    // after a pass gives, unparks one worker per process and leaves the wake
+    // that the first worker passes along the chain in `worker_loop` to a worker
+    // it already woke. Claiming a worker per process sent that chain wake to a
+    // further sleeper, which found the work already taken, at a context switch
+    // each. Four registered threads are marked parked; the flush's two wakes
+    // and the chain's one are read from the unparks they made.
     #[test]
     fn a_wake_for_several_processes_leaves_the_chain_wake_to_a_worker_it_woke() {
         const WORKERS: usize = 4;
@@ -6323,12 +6340,14 @@ mod tests {
             workers.parked.mark(id);
         }
 
-        UNPARKED.with(|unparked| unparked.borrow_mut().clear());
-        workers.handle().wake_workers(2);
-        let flushed = UNPARKED.with(|unparked| unparked.take());
-        wake_parked(&workers.parked, &workers.threads, 1);
-        let chained = UNPARKED.with(|unparked| unparked.take());
+        let flushed = unparks_of(|| workers.handle().wake_workers(2));
+        let chained = unparks_of(|| wake_parked(&workers.parked, &workers.threads, 1));
 
+        assert_eq!(
+            distinct(&flushed).len(),
+            2,
+            "a wake for two unparked workers {flushed:?} of {WORKERS} parked"
+        );
         assert_eq!(chained.len(), 1, "the chain's wake found no parked worker");
         assert!(
             flushed.contains(&chained[0]),
