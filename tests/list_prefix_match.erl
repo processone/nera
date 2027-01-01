@@ -12,6 +12,7 @@ test() ->
     "cd" = strip_ab("abcd"),
     tail = strip_marker([18446744073709551616 | tail]),
     {ok, value} = strip_empty({ok, value}),
+    {"cd", "abcd"} = split_string("abcd"),
     {"body", "HTTP:body"} = split_header("HTTP:body"),
     "line" = strip_tag({line, "# line"}),
     [$t] = one_char_tail("at"),
@@ -30,6 +31,8 @@ strip_ab([$a, 98] ++ Rest) -> Rest.
 strip_marker([18446744073709551616] ++ Rest) -> Rest.
 
 strip_empty([] ++ Value) -> Value.
+
+split_string("ab" ++ Rest = Whole) -> {Rest, Whole}.
 
 split_header([?HTTP_START, $T | "TP"] ++ [$:] ++ Rest = Whole) -> {Rest, Whole}.
 

@@ -5,11 +5,13 @@
 //! - Explicit fields must not conflict; irrelevant flags are accepted as in OTP
 //! - Unit does not apply to UTF types
 //! - A string literal in a pattern takes no size and only a UTF type
+//! - A bit segment value cannot contain a compound pattern
 //!
 //! Unsupported literal float widths warn, but do not prevent compilation.
 
 use nera_syntax::ast::{self, BinSegmentKind, BinSpecifier};
 use nera_syntax::error::Diagnostic;
+use nera_syntax::parser::pattern_span;
 use nera_syntax::span::Span;
 
 /// OTP's messages for an unsized binary or bitstring field that is not the
@@ -22,6 +24,7 @@ const UNSIZED_GENERATOR_FIELD: &str =
 /// pattern with a size, or with a type list that names no UTF type.
 const TYPED_LITERAL_STRING: &str =
     "a literal string in a binary pattern must not have a type or a size";
+const INVALID_BINARY_PATTERN_VALUE: &str = "invalid_binary_pattern_value";
 
 /// Check all binary segments in a function for invalid type specifiers.
 pub(super) fn check_binary_segments_fn(func: &ast::Function, diagnostics: &mut Vec<Diagnostic>) {
@@ -30,13 +33,8 @@ pub(super) fn check_binary_segments_fn(func: &ast::Function, diagnostics: &mut V
     }
 }
 
-/// The first segment anywhere in the module that OTP rejects and lowering
-/// would give another meaning: conflicting specifiers, an unsized field before
-/// the end of a pattern or ending a `<=` generator pattern, or a string literal
-/// with a size or a non-UTF type. Lowering refuses the module before any function
-/// is lowered: embedded modules skip lint, and guard, size and map-key
-/// lowering discard errors. The walkers below match every expression and
-/// pattern variant, so a new position cannot slip past them.
+/// Lowering refuses these errors before compiling any function: embedded
+/// modules skip lint, and guard, size and map-key lowering discard errors.
 pub(crate) fn first_refused_segment_error(module: &ast::Module) -> Option<Diagnostic> {
     let mut diagnostics = Vec::new();
     for func in &module.functions {
@@ -47,7 +45,10 @@ pub(crate) fn first_refused_segment_error(module: &ast::Module) -> Option<Diagno
         matches!(
             d.message.as_str(),
             UNSIZED_FIELD_NOT_LAST | UNSIZED_GENERATOR_FIELD | TYPED_LITERAL_STRING
-        ) || d.code.as_deref() == Some("conflicting_binary_specifiers")
+        ) || matches!(
+            d.code.as_deref(),
+            Some("conflicting_binary_specifiers" | INVALID_BINARY_PATTERN_VALUE)
+        )
     })
 }
 
@@ -110,6 +111,23 @@ fn check_pattern(pat: &ast::Pattern, diagnostics: &mut Vec<Diagnostic>) {
     match pat {
         ast::Pattern::Binary(segments, _) => {
             for seg in segments {
+                if matches!(
+                    seg.value,
+                    ast::Pattern::Tuple(..)
+                        | ast::Pattern::Cons(..)
+                        | ast::Pattern::Nil(..)
+                        | ast::Pattern::Match(..)
+                        | ast::Pattern::Binary(..)
+                        | ast::Pattern::Map(..)
+                        | ast::Pattern::Record { .. }
+                        | ast::Pattern::Concat(..)
+                ) {
+                    diagnostics.push(
+                        Diagnostic::error_at("illegal pattern", pattern_span(&seg.value))
+                            .with_code(INVALID_BINARY_PATTERN_VALUE),
+                    );
+                    continue;
+                }
                 // As in OTP, a refused string segment gets this error alone.
                 if is_typed_literal_string(seg) {
                     diagnostics.push(
@@ -119,7 +137,6 @@ fn check_pattern(pat: &ast::Pattern, diagnostics: &mut Vec<Diagnostic>) {
                     continue;
                 }
                 validate_segment(&seg.type_spec, &seg.size, seg.span, diagnostics);
-                check_pattern(&seg.value, diagnostics);
                 if let Some(size) = &seg.size {
                     check_expr(size, diagnostics);
                 }

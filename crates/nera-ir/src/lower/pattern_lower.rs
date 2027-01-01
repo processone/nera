@@ -692,8 +692,8 @@ impl IrBuilder {
                 }
                 result
             }
-            // Binary segments cannot contain record values in valid Erlang patterns.
-            // Other patterns are leaves (or formatter-only macros).
+            // Binary segment values were checked before lowering, so they cannot
+            // contain another pattern that needs desugaring.
             _ => pat.clone(),
         })
     }
