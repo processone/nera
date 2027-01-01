@@ -603,9 +603,8 @@ mod tests {
         );
     }
 
-    /// A persistent_term key names a handle by its id, and ids are never
-    /// reused, so a handle created after the first one's release cannot read
-    /// its entry.
+    /// A persistent_term key retains its handle until erase, and a distinct
+    /// handle cannot read the entry.
     #[test]
     fn a_persistent_term_key_never_matches_a_later_handle() {
         let mut heap = crate::heap::ProcessHeap::new();
@@ -623,7 +622,7 @@ mod tests {
                 .read()
         };
         drop(heap);
-        assert!(weak.upgrade().is_none());
+        assert!(weak.upgrade().is_some(), "the stored key retains its handle");
 
         let mut later = crate::heap::ProcessHeap::new();
         let (fresh, _weak) = handle(&mut later);
@@ -645,6 +644,7 @@ mod tests {
             let old = ErlTerm::boxed_unchecked(words);
             assert!(crate::persistent_term::persistent_term_erase(old));
         }
+        assert!(weak.upgrade().is_none(), "erasing the key releases its handle");
     }
 
     #[test]

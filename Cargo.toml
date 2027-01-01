@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/nera-lexer",
     "crates/nera-syntax",
     "crates/nera-ir",
     "crates/nera-codegen",

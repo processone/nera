@@ -39,12 +39,11 @@ pub unsafe extern "C" fn nera_rt_node(_ctx: *mut ProcessContext) -> u64 {
     ErlTerm::atom(local_node_atom()).0
 }
 
-/// erlang:node/1 — all supported PIDs and references originate locally.
-/// Ports and distributed identifiers are not represented by this runtime.
+/// erlang:node/1 — supported PIDs, references and ports originate locally.
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_node_1(ctx: *mut ProcessContext, term: u64) -> u64 {
     let term = ErlTerm(term);
-    if term.is_pid() || term.is_reference() {
+    if term.is_pid() || term.is_reference() || term.is_port() {
         nera_rt_node(ctx)
     } else {
         raise_badarg(ctx)

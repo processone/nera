@@ -156,6 +156,7 @@ unsafe fn term_order_rank(t: ErlTerm) -> u8 {
     } // number
     match t.tag() {
         TAG_ATOM => 1,
+        TAG_PORT => 4,
         TAG_PID => 5,
         TAG_NIL => 8, // nil (empty list) comes after map, before cons
         TAG_CONS => 9,

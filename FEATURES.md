@@ -31,7 +31,7 @@ and known differences from BEAM.
 | Char literals           | ✅      | $a, $\n, ordinary escapes ($\#), named escapes, 1–3 digit octal escapes ($\013), hexadecimal ($\x41, $\x{3b1}), control ($\^A) and delete ($\d) |
 | Base-N integers         | ✅      | 16#FF, 2#1010, etc.              |
 | Numeric digit separators | ✅     | Underscores between digits in decimal/base-N integers and float components; formatter preserves numeric lexemes in expressions and patterns |
-| Ports                   | ❌      |                                  |
+| Ports                   | 🔶      | Process ports for `spawn` and `spawn_executable`; see [known limits](docs/KNOWN_LIMITS.md) |
 | Bitstrings (sub-byte)   | ✅      | Bit-level construction & match   |
 
 ## Expressions
@@ -233,7 +233,7 @@ Maintainers with OTP 29.0.4 installed can verify the catalogue with
 | exit/1,2            | ✅      |                       |
 | throw/1             | ✅      | Direct, apply and fun reference calls, including `fun erlang:throw/1` |
 | apply/2,3           | ✅      | Via nera_rt_apply; Args that is not a proper list (not a list, or an improper tail) raises badarg without calling the function |
-| node/0,1            | 🔶     | Local node is `nonode@nohost`; /1 accepts local PIDs and references, otherwise badarg; guards and dynamic calls. Ports/distribution are not supported. |
+| node/0,1            | 🔶     | Local node is `nonode@nohost`; /1 accepts local PIDs, references and ports, otherwise badarg; distribution is not supported. |
 | append_element/2    | ✅      |                       |
 | integer_to_binary/1,2 | ✅    | Base 2..36 for /2     |
 | binary_to_integer/1,2 | ✅      | Optionally signed digits in the requested base (decimal for /1); underscores and bitstrings with a partial last byte raise `badarg` |
@@ -287,7 +287,7 @@ Maintainers with OTP 29.0.4 installed can verify the catalogue with
 | floor/1             | ✅      | OTP 20+              |
 | phash2/1,2          | ✅      |                       |
 | term_to_binary/1    | ✅      | ETF v131 encoding     |
-| binary_to_term/1    | ✅      | ETF v131 decoding; `badarg` for an infinite or NaN float |
+| binary_to_term/1,2  | 🔶      | ETF subset; /2 supports `safe` and `used`; rejects non-finite floats |
 | size/1              | ✅      | Deprecated but common |
 | raise/3             | ✅      | Re-raise with the first 8 supplied frames, preserving list-valued argument fields |
 | Operator functions  | ✅      | The 29 operators OTP 29 exports as functions, such as `erlang:'+'/1,2`, `'=:='/2`, `'++'/2` and `'!'/2`: direct, last, apply, variable module/function and fun reference calls; arithmetic, boolean and comparison ones in guards. Direct operator errors report the caller first; see [tail-call traces](#tail-call-traces) for dynamic calls. |
@@ -664,6 +664,10 @@ process dictionary under `rand_seed`.
 | match/2              | Partial | Flat tuple patterns with exact values, wildcards and numeric bindings |
 | select/2             | Partial | Guard-free clauses with flat tuple projections; no continuation |
 | select_delete/2      | ✅      | Match spec for conditional delete   |
+| select_replace/2     | 🔶      | Per-object atomic replacement with match-spec and contention limits |
+| fun2ms/1             | 🔶      | Compile-time rewrite for common forms |
+| setopts/2            | 🔶      | One heir option at a time; owner only |
+| tab2file/2, file2tab/1 | 🔶    | Default disk-log format; ETF subset |
 | tab2list/1           | ✅      |                                     |
 | info/1,2             | ✅      | `size`, `name`, `type`, `keypos`, `protection`, `owner`, `heir`; `memory` in info/2 |
 | update_counter/3     | ✅      | Atomic counter increment (set/ordered_set only) |
@@ -690,8 +694,7 @@ undo an earlier one.
 A live configured ETS heir inherits ownership and contents before the old
 owner's exit signals, receiving `{'ETS-TRANSFER', Table, OldOwner, GiftData}`.
 The legacy `{heir, Pid}` option transfers without a notification. Dead or
-self heirs do not preserve a table on owner exit. `ets:setopts/2` is not
-implemented.
+self heirs do not preserve a table on owner exit. `ets:setopts/2` changes one heir setting at a time; only the owner may call it.
 
 ### timer module
 
@@ -759,6 +762,7 @@ storage; reads use `parking_lot::RwLock` with a fast path for immediate keys
 | Function      | Status | Notes                                     |
 |---------------|--------|-------------------------------------------|
 | put/2         | ✅      | Store any term; deep-copied to global heap |
+| get/0         | ✅      | Enumerate stored keys and values             |
 | get/1         | ✅      | Badarg if key not found                    |
 | get/2         | ✅      | Returns default if key not found           |
 | erase/1       | ✅      | Returns true                               |
@@ -1022,7 +1026,7 @@ functions, external fun references and spawn targets to compile. They dispatch
 at runtime and raise `error:undef` when invoked. The default remains strict;
 undefined local functions and statically known private functions still fail
 compilation. Recognized but unimplemented OTP auto-imports such as
-`open_port/2`, `port_close/1`, `is_port/1` and `spawn_link/2` also follow this
+`alias/0` and `spawn_link/2` also follow this
 rule. Recognizing a signature does not implement that primitive.
 
 `nera test` supports a generic `[test]` section with `framework = "eunit"`,
@@ -1142,8 +1146,8 @@ strict list generators (`<:-`) and unquoted record wildcard fields (`_ =`).
 | Area                          | Notes                                                        |
 |-------------------------------|--------------------------------------------------------------|
 | Distribution / remote nodes   | No clustering; `node/0` returns stub atom                    |
-| Ports                         | No port driver interface                                     |
-| io input functions            | No `io:get_line/1`, `io:read/1`                              |
+| Ports                         | Process-port subset only; no port message protocol or driver interface |
+| io input functions            | `io:read/1` is not supported; scanning is partial |
 
 ## Test Coverage
 

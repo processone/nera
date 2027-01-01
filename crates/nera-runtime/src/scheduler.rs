@@ -34,6 +34,14 @@ use crate::timer::TimerWheel;
 // ---------------------------------------------------------------------------
 
 static GLOBAL_SCHEDULER: OnceLock<Arc<SchedulerHandle>> = OnceLock::new();
+static INITIAL_PROCESS: OnceLock<(Arc<crate::process::AtomicProcessId>, Arc<AtomicBool>)> = OnceLock::new();
+
+pub(crate) fn reset_initial_process(pid: ProcessId) {
+    if let Some((initial, crashed)) = INITIAL_PROCESS.get() {
+        initial.store(pid, Ordering::SeqCst);
+        crashed.store(false, Ordering::SeqCst);
+    }
+}
 
 thread_local! {
     /// The worker_id of the currently running worker thread, or `u8::MAX`
@@ -708,6 +716,7 @@ impl Scheduler {
     /// Scheduler::new(1).run();
     /// ```
     pub unsafe fn run(&self) -> bool {
+        let _ = INITIAL_PROCESS.set((Arc::clone(&self.initial_pid), Arc::clone(&self.any_crash)));
         // Spawn the mio reactor thread before registering the global handle.
         #[cfg(mio_supported)]
         let (reactor_handle, reactor_join) = crate::reactor::spawn_reactor();
@@ -993,6 +1002,7 @@ fn propagate_exit_signals(
     use crate::term::{BoxedHeader, ErlTerm, REFERENCE_ID_WORD_INDEX, REFERENCE_TOTAL_WORDS};
 
     unregister_dead_process(dead_pid, registered_names);
+    crate::port::cleanup_owner(dead_pid);
     crate::ets::cleanup_tables_owned_by(dead_pid, |id, table, heir| {
         let Some(entry) = process_table.get(&heir.pid).map(|entry| entry.clone()) else {
             return false;

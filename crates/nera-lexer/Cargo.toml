@@ -1,0 +1,11 @@
+[package]
+name = "nera-lexer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared Erlang tokens and literal escapes"
+
+[dependencies]
+logos = "0.16"
+num-bigint = "0.4"

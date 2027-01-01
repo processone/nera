@@ -10,6 +10,7 @@
 //! | `011`           | Atom (atom index shifted left by 3)                |
 //! | `100`           | Pid (process id shifted left by 3)                 |
 //! | `101`           | Nil (empty list)                                   |
+//! | `111`           | Port identifier                                    |
 //!
 //! Boxed objects start with a header word where the low 4 bits encode the
 //! boxed subtype tag and the upper bits encode arity/size:
@@ -41,6 +42,7 @@ pub const TAG_SMALL_INT: u64 = 0b010;
 pub const TAG_ATOM: u64 = 0b011;
 pub const TAG_PID: u64 = 0b100;
 pub const TAG_NIL: u64 = 0b101;
+pub const TAG_PORT: u64 = 0b111;
 
 pub const TAG_MASK: u64 = 0b111;
 pub const TAG_BITS: u32 = 3;
@@ -433,6 +435,11 @@ impl ErlTerm {
         ErlTerm((id.get() << TAG_BITS) | TAG_PID)
     }
 
+    pub(crate) fn port(id: u64) -> Self {
+        assert!(id <= SMALL_INT_MAX as u64);
+        ErlTerm((id << TAG_BITS) | TAG_PORT)
+    }
+
     /// The empty list `[]`.
     #[inline]
     pub fn nil() -> Self {
@@ -518,6 +525,11 @@ impl ErlTerm {
     }
 
     #[inline]
+    pub fn is_port(&self) -> bool {
+        self.0 & (TAG_MASK | EXTERNAL_BIT) == TAG_PORT
+    }
+
+    #[inline]
     pub fn is_nil(&self) -> bool {
         self.0 == NIL_VALUE
     }
@@ -586,10 +598,10 @@ impl ErlTerm {
     }
 
     /// True if this term is an immediate value (no heap pointer).
-    /// Immediates: small integers, atoms, pids, nil.
+    /// Immediates: small integers, atoms, pids, ports, nil.
     #[inline]
     pub fn is_immediate(&self) -> bool {
-        matches!(self.tag(), TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_NIL)
+        matches!(self.tag(), TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_PORT | TAG_NIL)
     }
 
     /// True if this term is a mailbox tombstone sentinel.
@@ -724,6 +736,10 @@ impl ErlTerm {
         } else {
             None
         }
+    }
+
+    pub(crate) fn as_port_id(&self) -> Option<u64> {
+        self.is_port().then_some(self.0 >> TAG_BITS)
     }
 
     /// Extract the cons cell pointer.

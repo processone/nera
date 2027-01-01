@@ -4,11 +4,18 @@
 -export([all/0, whereis/1,
          lookup_element/3, lookup_element/4,
          match/2, match_object/2, delete_object/2, match_delete/2, take/2,
-         select/2, select_delete/2,
+         select/2, select_delete/2, select_replace/2,
          foldl/3, foldr/3, safe_fixtable/2,
          update_counter/4,
          select/3, select/1, select_count/2,
-         match_spec_compile/1, match_spec_run/2]).
+         match_spec_compile/1, match_spec_run/2, fun2ms/1,
+         tab2file/2, file2tab/1]).
+
+fun2ms(_) -> erlang:error(badarg).
+
+tab2file(Table, File) -> nera_ets_file:write(Table, File).
+
+file2tab(File) -> nera_ets_file:read(File).
 
 all() -> nera_internal:ets_all().
 
@@ -85,6 +92,55 @@ select_delete(Table, Spec) ->
         Deleted = [O || O <- snapshot(Table), nera_ms:run_one(Spec, O) =:= {ok, true}],
         lists:foreach(fun(O) -> ets:delete_object(Table, O) end, Deleted),
         length(Deleted)
+    end.
+
+select_replace(Table, Spec) ->
+    true = nera_internal:ets_access(Table, write),
+    Type = ets:info(Table, type),
+    Keypos = ets:info(Table, keypos),
+    case Type of
+        undefined -> erlang:error(badarg);
+        bag -> erlang:error(badarg);
+        _ -> ok
+    end,
+    ok = nera_ms:validate(Spec),
+    case valid_replacements(Spec, Keypos) of
+        true -> lists:sum([replace_one(Table, Spec, Row, Type, Keypos) || Row <- snapshot(Table)]);
+        false -> erlang:error(badarg)
+    end.
+
+valid_replacements([], _) -> true;
+valid_replacements([{_, _, ['$_']} | Rest], Keypos) -> valid_replacements(Rest, Keypos);
+valid_replacements([{Head, _, [{Result}]} | Rest], Keypos)
+  when is_tuple(Head), is_tuple(Result), tuple_size(Head) >= Keypos, tuple_size(Result) >= Keypos ->
+    key_preserved(element(Keypos, Head), element(Keypos, Result)) andalso valid_replacements(Rest, Keypos);
+valid_replacements(_, _) -> false.
+
+key_preserved('_', _) -> false;
+key_preserved(Pattern, {const, Value}) -> nera_ms:is_bound(Pattern) andalso Pattern =:= Value;
+key_preserved(Pattern, {Value}) when is_tuple(Pattern), is_tuple(Value) ->
+    key_list(tuple_to_list(Pattern), tuple_to_list(Value));
+key_preserved([P | Ps], [V | Vs]) -> key_preserved(P, V) andalso key_preserved(Ps, Vs);
+key_preserved(Pattern, Value) when is_tuple(Pattern); is_tuple(Value) -> false;
+key_preserved(Pattern, Value) -> Pattern =:= Value.
+
+key_list([], []) -> true;
+key_list([P | Ps], [V | Vs]) -> key_preserved(P, V) andalso key_list(Ps, Vs);
+key_list(_, _) -> false.
+
+replace_one(Table, Spec, Row, Type, Keypos) ->
+    case nera_ms:run_one(Spec, Row) of
+        nomatch -> 0;
+        {ok, New} ->
+            case nera_internal:ets_replace_if_equal(Table, Row, New) of
+                true -> 1;
+                false when Type =:= duplicate_bag -> 0;
+                false ->
+                    case ets:lookup(Table, element(Keypos, Row)) of
+                        [Current] -> replace_one(Table, Spec, Current, Type, Keypos);
+                        [] -> 0
+                    end
+            end
     end.
 
 match_object(Table, Pattern) ->

@@ -21,7 +21,7 @@ use crate::term::{
     BOXED_FLOAT, BOXED_MAP, BOXED_MATCH_CTX, BOXED_REFC_BINARY, BOXED_REFERENCE, BOXED_TUPLE,
     EXTERNAL_BIT, MATCH_CTX_TOTAL_WORDS, REFC_BINARY_OFFSET_WORD_INDEX, REFC_BINARY_PTR_WORD_INDEX,
     REFC_BINARY_TOTAL_WORDS, REFERENCE_TOTAL_WORDS, TAG_ATOM, TAG_BOXED, TAG_CONS, TAG_MASK,
-    TAG_NIL, TAG_PID, TAG_SMALL_INT,
+    TAG_NIL, TAG_PID, TAG_PORT, TAG_SMALL_INT,
 };
 
 /// Default young-gen GC threshold: 2 KiB.
@@ -347,6 +347,10 @@ impl FragmentHeap {
     #[inline(always)]
     pub(crate) fn alloc_binary_auto(&mut self, bytes: &[u8]) -> ErlTerm {
         self.heap.alloc_binary_auto(bytes)
+    }
+
+    pub(crate) fn alloc_list_from_slice(&mut self, elems: &[ErlTerm]) -> ErlTerm {
+        self.heap.alloc_list_from_slice(elems)
     }
 
     /// Copy from an owner-bound view without exposing the destination heap.
@@ -1229,7 +1233,7 @@ enum GcTarget<'a> {
 pub(crate) fn is_plain_immediate(word: u64) -> bool {
     match word & TAG_MASK {
         TAG_SMALL_INT => true,
-        TAG_ATOM | TAG_PID | TAG_NIL => word & EXTERNAL_BIT == 0,
+        TAG_ATOM | TAG_PID | TAG_PORT | TAG_NIL => word & EXTERNAL_BIT == 0,
         _ => false,
     }
 }
@@ -1484,7 +1488,7 @@ impl<'a> GcCopier<'a> {
             return term;
         }
         match term.tag() {
-            TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_NIL => term,
+            TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_PORT | TAG_NIL => term,
 
             TAG_CONS => self.copy_list(term),
 

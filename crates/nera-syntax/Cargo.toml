@@ -9,6 +9,7 @@ homepage.workspace = true
 description = "Erlang lexer, parser, and AST for the nera compiler"
 
 [dependencies]
+nera-lexer = { path = "../nera-lexer" }
 nera-runtime = { path = "../nera-runtime" }
 logos = "0.16"
 num-bigint = "0.4"

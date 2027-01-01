@@ -433,7 +433,7 @@ unsafe fn build_tuple_on_heap(
             elem
         };
         match elem.tag() {
-            TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_NIL => {}
+            TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_PORT | TAG_NIL => {}
             TAG_BOXED if elem.is_refc_binary() => {}
             _ => {
                 all_simple = false;
@@ -452,7 +452,7 @@ unsafe fn build_tuple_on_heap(
                 elem
             };
             let val = match elem.tag() {
-                TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_NIL => elem,
+                TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_PORT | TAG_NIL => elem,
                 _ => {
                     // Refc binary
                     let bp = elem.as_boxed_ptr().unwrap();
@@ -528,7 +528,7 @@ pub unsafe extern "C" fn nera_rt_send_tuple(
                 elem
             };
             match elem.tag() {
-                TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_NIL => {}
+                TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_PORT | TAG_NIL => {}
                 TAG_BOXED if elem.is_refc_binary() => {}
                 _ => {
                     all_simple = false;
@@ -547,7 +547,7 @@ pub unsafe extern "C" fn nera_rt_send_tuple(
                     elem
                 };
                 elems[i] = match elem.tag() {
-                    TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_NIL => {
+                    TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_PORT | TAG_NIL => {
                         FragmentElem::Immediate(crate::message::ImmediateTerm::new(elem))
                     }
                     _ => {
@@ -579,7 +579,7 @@ pub unsafe extern "C" fn nera_rt_send_tuple(
                     elem
                 };
                 elems.push(match elem.tag() {
-                    TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_NIL => {
+                    TAG_SMALL_INT | TAG_ATOM | TAG_PID | TAG_PORT | TAG_NIL => {
                         FragmentElem::Immediate(crate::message::ImmediateTerm::new(elem))
                     }
                     _ => {

@@ -22,6 +22,7 @@ tikv-jemalloc-sys = { git = "https://github.com/tikv/jemallocator", rev = "9d6e3
 
 [dependencies]
 bumpalo = "3.20"
+nera-lexer = { path = "../nera-lexer" }
 crossbeam-channel = "0.5"
 crossbeam-deque = "0.8"
 crossbeam-queue = "0.3"
@@ -34,6 +35,8 @@ ryu = "1.0.23"
 dashmap = "6"
 libc = "0.2"
 socket2 = "0.6.5"
+shared_child = "1.1.2"
+os_pipe = "1.2.4"
 md-5 = "0.10"
 sha1 = "0.10"
 sha2 = "0.10"

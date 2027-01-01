@@ -34,6 +34,15 @@ pub unsafe extern "C" fn nera_rt_is_pid(_ctx: *mut ProcessContext, term: u64) ->
     bif::bif_is_pid(&[ErlTerm(term)]).0
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_is_port(_ctx: *mut ProcessContext, term: u64) -> u64 {
+    ErlTerm::atom(if ErlTerm(term).is_port() {
+        crate::atom_table::ATOM_TRUE
+    } else {
+        crate::atom_table::ATOM_FALSE
+    }).0
+}
+
 /// Check if a term is a byte-aligned binary (or match context — transparent to Erlang).
 /// Returns atom 'true' or 'false'.
 /// For sub-byte bitstrings, returns false.
@@ -264,3 +273,15 @@ pub unsafe extern "C" fn nera_rt_binary_to_term(ctx: *mut ProcessContext, bin: u
         Err(_) => raise_badarg(ctx),
     }
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_binary_to_term_2(ctx: *mut ProcessContext, bin: u64, options: u64) -> u64 {
+    let result = with_ctx_heap(ctx, |heap| {
+        bif::bif_binary_to_term_options(heap, &[ErlTerm(bin), ErlTerm(options)])
+    });
+    match result {
+        Ok(val) => val.0,
+        Err(_) => raise_badarg(ctx),
+    }
+}
+

@@ -305,7 +305,7 @@ fn valid_separators(text: &str, radix: u32) -> bool {
 }
 
 /// Parse a float literal, rounding to the nearest float. A literal beyond the
-/// float range reads as infinity; see [`crate::lexer::illegal_floats`].
+/// float range reads as infinity; and is rejected by the scanner.
 fn parse_float(lex: &mut logos::Lexer<'_, Token>) -> Option<f64> {
     let raw = lex.slice();
     if !valid_separators(raw, 10) {
@@ -337,7 +337,7 @@ fn parse_number(lex: &mut logos::Lexer<'_, Token>) -> Option<IntegerValue> {
 }
 
 impl Token {
-    pub(crate) fn normalized(self) -> Self {
+    pub fn normalized(self) -> Self {
         match self {
             Self::Number(IntegerValue::Small(n)) => Self::Integer(n),
             Self::Number(IntegerValue::Large(n)) => Self::BigInteger(n),

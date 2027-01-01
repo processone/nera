@@ -1,6 +1,6 @@
 pub mod ast;
 pub mod error;
-pub mod escape;
+pub use nera_lexer::escape;
 pub mod lexer;
 mod parse_transform;
 pub mod parser;
@@ -8,7 +8,7 @@ pub mod preproc;
 pub mod semantic_tokens;
 pub mod source_map;
 pub mod span;
-pub mod token;
+pub use nera_lexer::token;
 mod type_forms;
 
 #[cfg(all(test, target_env = "msvc"))]

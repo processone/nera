@@ -88,40 +88,10 @@ pub unsafe extern "C" fn nera_rt_ets_new(
                             .as_atom_id()
                             .and_then(|id| global_atom_table().resolve(id));
                         if name.as_deref() == Some("heir") {
-                            if arity != 2 && arity != 3 {
-                                return raise_badarg(ctx);
-                            }
-                            let value = ErlTerm(*tptr.add(2));
-                            if arity == 2
-                                && value
-                                    .as_atom_id()
-                                    .and_then(|id| global_atom_table().resolve(id))
-                                    .as_deref()
-                                    == Some("none")
-                            {
-                                heir = None;
-                            } else {
-                                let Some(pid) = value.as_pid_id() else {
-                                    return raise_badarg(ctx);
-                                };
-                                // Do not lock another process while this caller
-                                // holds its own lock. Exit cleanup rechecks under
-                                // the heir's lock before committing a transfer.
-                                let alive = with_sched_from_ctx(ctx, |sched| {
-                                    sched.is_some_and(|sched| {
-                                        sched.process_table.get(&pid).is_some_and(|entry| {
-                                            entry.published_status()
-                                                != crate::process::ASTATUS_EXITED
-                                        })
-                                    })
-                                });
-                                heir = if alive {
-                                    let gift = (arity == 3).then(|| ErlTerm(*tptr.add(3)));
-                                    Some(crate::ets::EtsHeir::new(pid, gift))
-                                } else {
-                                    None
-                                };
-                            }
+                            heir = match parse_heir_option(ctx, elem) {
+                                Ok(heir) => heir,
+                                Err(()) => return raise_badarg(ctx),
+                            };
                         } else if arity == 2 {
                             if let Some(name) = name {
                                 opts.push((name, ErlTerm(*tptr.add(2))));
@@ -141,6 +111,94 @@ pub unsafe extern "C" fn nera_rt_ets_new(
         Some(handle) => handle.0,
         None => raise_badarg(ctx), // duplicate named table
     }
+}
+
+unsafe fn parse_heir_option(
+    ctx: *mut ProcessContext,
+    option: ErlTerm,
+) -> Result<Option<crate::ets::EtsHeir>, ()> {
+    let ptr = option.as_boxed_ptr().ok_or(())?;
+    let header = BoxedHeader(*ptr);
+    if header.subtype() != BOXED_TUPLE || !(header.arity() == 2 || header.arity() == 3) {
+        return Err(());
+    }
+    let name = ErlTerm(*ptr.add(1))
+        .as_atom_id()
+        .and_then(|id| global_atom_table().resolve(id));
+    if name.as_deref() != Some("heir") {
+        return Err(());
+    }
+    let value = ErlTerm(*ptr.add(2));
+    if header.arity() == 2
+        && value
+            .as_atom_id()
+            .and_then(|id| global_atom_table().resolve(id))
+            .as_deref()
+            == Some("none")
+    {
+        return Ok(None);
+    }
+    let pid = value.as_pid_id().ok_or(())?;
+    // Exit cleanup rechecks liveness under the heir's process lock before transfer.
+    let alive = with_sched_from_ctx(ctx, |sched| {
+        sched.is_some_and(|sched| {
+            sched
+                .process_table
+                .get(&pid)
+                .is_some_and(|entry| entry.published_status() != crate::process::ASTATUS_EXITED)
+        })
+    });
+    let gift = (header.arity() == 3).then(|| ErlTerm(*ptr.add(3)));
+    Ok(alive.then(|| crate::ets::EtsHeir::new(pid, gift)))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_ets_setopts(
+    ctx: *mut ProcessContext,
+    table: u64,
+    options: u64,
+) -> u64 {
+    let option = ErlTerm(options);
+    let update = if option.is_nil() {
+        None
+    } else {
+        let option = if let Some(cell) = option.as_cons_ptr() {
+            if !(*cell).tail.is_nil() {
+                return raise_badarg(ctx);
+            }
+            (*cell).head
+        } else {
+            option
+        };
+        match parse_heir_option(ctx, option) {
+            Ok(heir) => Some(heir),
+            Err(()) => return raise_badarg(ctx),
+        }
+    };
+    if crate::ets::ets_set_heir(ErlTerm(table), (*ctx).pid, update) {
+        ErlTerm::atom(crate::atom_table::ATOM_TRUE).0
+    } else {
+        raise_badarg(ctx)
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nera_rt_ets_replace_if_equal(
+    ctx: *mut ProcessContext,
+    table: u64,
+    old: u64,
+    new: u64,
+) -> u64 {
+    with_table(
+        ctx,
+        table,
+        Access::Write,
+        |checked| match crate::ets::ets_replace_if_equal(checked, ErlTerm(old), ErlTerm(new)) {
+            Ok(true) => ErlTerm::atom(crate::atom_table::ATOM_TRUE).0,
+            Ok(false) => ErlTerm::atom(crate::atom_table::ATOM_FALSE).0,
+            Err(_) => raise_badarg(ctx),
+        },
+    )
 }
 
 /// ets:insert/2 — insert a tuple or list of tuples.

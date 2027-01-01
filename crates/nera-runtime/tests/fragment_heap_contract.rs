@@ -36,6 +36,7 @@ mod heap {
         pub fn new_with_capacity(_: usize) -> Self { Self }
         pub fn alloc_words(&mut self, _: usize) -> *mut u64 { std::ptr::null_mut() }
         pub fn alloc_tuple(&mut self, _: &[crate::term::ErlTerm]) -> crate::term::ErlTerm { crate::term::ErlTerm }
+        pub fn alloc_list_from_slice(&mut self, _: &[crate::term::ErlTerm]) -> crate::term::ErlTerm { crate::term::ErlTerm }
         pub fn alloc_binary_auto(&mut self, _: &[u8]) -> crate::term::ErlTerm { crate::term::ErlTerm }
     }
 }

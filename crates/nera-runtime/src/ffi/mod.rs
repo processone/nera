@@ -87,6 +87,7 @@ mod tuple_ops;
 mod type_check;
 pub(crate) mod unicode;
 mod zlib;
+mod scan;
 #[cfg(mio_supported)]
 pub(crate) use gen_tcp::deliver_fragment_for;
 #[cfg(all(test, mio_supported))]
@@ -1265,3 +1266,5 @@ mod tests {
         assert!(found, "should contain status tuple");
     }
 }
+
+mod port;

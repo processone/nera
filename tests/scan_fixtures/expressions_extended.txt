@@ -1,0 +1,3 @@
+% Comment before an expression.
+'hello world'(#{value => $., text => "x. y"}).% Adjacent comment.
+X = 16#FF / 2.
