@@ -40,9 +40,7 @@ thread_local! {
     /// on non-worker threads (reactor, timer, I/O pool, FFI at startup).
     /// Set by `worker_loop` on entry; read by `dispatch_to_worker` to
     /// choose between same-worker inbox push (cache-hot, no unpark) and
-    /// cross-worker injector push (work-stealing keeps serial chains
-    /// running on one worker — avoids the per-hop park/unpark penalty
-    /// that regressed spawn_ring / hibernate in the pure commit-3 path).
+    /// cross-worker injector push (any worker can take the work).
     pub(crate) static CURRENT_WORKER: std::cell::Cell<u8> = const { std::cell::Cell::new(u8::MAX) };
 }
 
@@ -354,12 +352,10 @@ impl SchedulerHandle {
     ///    (parallel load): inbox + targeted unpark of the target
     ///    worker — matches commit-3's fast-wake path for onecached
     ///    workloads with many concurrent ready procs.
-    /// 4. **Worker caller, cross-worker, sender's inbox empty** (serial
-    ///    chain / token ring / ping-pong): push to the global injector
-    ///    so the sender's worker work-steals it at slice end — keeps
-    ///    the chain cache-hot on a single worker and avoids the
-    ///    per-hop `thread::park` / `unpark` penalty that regressed
-    ///    spawn_ring and hibernate in the pure commit-3 path.
+    /// 4. **Worker caller, sender's inbox empty**: push to the global
+    ///    injector. For a process homed on a different worker, also
+    ///    wake one sleeper so progress does not depend on the sender
+    ///    ending its slice.
     pub fn dispatch_to_worker(&self, entry: Arc<ProcessEntry>) {
         // Guard: no workers or no inboxes (stale handle from tests).
         if self.num_workers == 0 || self.worker_inboxes.is_empty() {
@@ -392,12 +388,9 @@ impl SchedulerHandle {
             //   target's inbox + targeted unpark — matches the
             //   commit-3 fast-wake path for onecached-style workloads.
             //
-            // - **Serial chain** (sender's inbox empty): nothing else
-            //   queued on this worker; the sender is about to finish
-            //   its slice and look for work. Push to the injector so
-            //   the sender's worker work-steals `entry` in-place and
-            //   keeps the chain cache-hot on a single worker. Fixes
-            //   spawn_ring and hibernate ping-pong.
+            // - **Sender's inbox empty**: leave the process on the injector
+            //   so any worker can take it, including the sender after its
+            //   next slice boundary.
             //
             // This check is a fast atomic read on the SegQueue head —
             // cheap enough for the hot send-message path.
@@ -414,6 +407,12 @@ impl SchedulerHandle {
                 }
             } else {
                 self.injector.push(entry);
+                // A sender can stay inside a native call without yielding.
+                // Waking a sleeper can cost a context switch per message hop;
+                // do not add that cost to unhomed spawns.
+                if homed {
+                    self.wake_workers(1);
+                }
             }
             return;
         }
@@ -1814,11 +1813,9 @@ fn worker_loop(
                 } else {
                     // Every runnable process can be on an awake worker, so a
                     // timed park would find nothing to take: sleep until woken.
-                    // Each producer wakes a sleeper for the process it queues,
-                    // a worker whose process used its whole slice wakes one
-                    // for work behind it (`sleeper_needed`), and a change
-                    // outside the workers that can end the program requests a
-                    // check.
+                    // Outside producers and cross-worker messages can wake a
+                    // sleeper, as can work queued behind a full slice
+                    // (`sleeper_needed`) or a termination check request.
                     park_if_idle(&parked, worker_id, queues_empty, &park, None)
                 };
                 if !slept {
@@ -5113,6 +5110,88 @@ mod tests {
                 let _ = h.join();
             }
         }
+    }
+
+    #[test]
+    fn cross_worker_message_runs_before_sender_returns_from_native_call() {
+        use std::sync::mpsc::channel;
+
+        let (delivered, receipt) = channel();
+        let (started, sent) = channel();
+        let workers = TestWorkers::start_sleeping(
+            2,
+            &[0, 1],
+            &[],
+            Arc::new(|_, _, _| true),
+            FixturePark::UntilClaimed,
+        );
+        let scheduler = &workers.scheduler;
+        let receiver_pid = scheduler.next_pid();
+        let mut receiver = Process::new(receiver_pid);
+        receiver.rust_fn = Some(Box::new(move |inner| {
+            let message = (!inner.mailbox.is_empty()).then(|| inner.mailbox.get(0));
+            delivered
+                .send((message, CURRENT_WORKER.with(|id| id.get())))
+                .unwrap();
+            inner.finish();
+        }));
+        let receiver = Arc::new(ProcessEntry::new(receiver));
+        receiver
+            .lock_for_runtime()
+            .transition(ProcessState::Waiting(WaitReason::Receive {
+                timeout_deadline_ms: None,
+            }));
+        receiver.last_worker.store(1, Ordering::Relaxed);
+        scheduler.process_table.insert(receiver_pid, receiver);
+        scheduler.alive_count.fetch_add(1, Ordering::AcqRel);
+
+        let message = ErlTerm::atom(crate::atom_table::ATOM_OK);
+        let handle = Arc::new(workers.handle());
+        let (release, native_call) = channel::<()>();
+        // If setup fails, a queued sender must not keep its own queues alive.
+        let runtime = Arc::downgrade(&handle);
+        let sender_pid = scheduler.next_pid();
+        let mut sender = Process::new(sender_pid);
+        sender.rust_fn = Some(Box::new(move |inner| {
+            let handle = runtime
+                .upgrade()
+                .expect("scheduler handle lives through the send");
+            inner.context.runtime = Arc::as_ptr(&handle);
+            // SAFETY: the callback owns this context, the handle lives through
+            // the call, and both arguments are immediate terms.
+            unsafe {
+                crate::ffi::process::nera_rt_send_message(
+                    &mut inner.context,
+                    ErlTerm::pid(receiver_pid).0,
+                    message.0,
+                );
+            }
+            started.send(CURRENT_WORKER.with(|id| id.get())).unwrap();
+            // A native call cannot yield the slice. The observer releases
+            // this one by dropping the channel, including on failure.
+            let _ = native_call.recv();
+            inner.finish();
+        }));
+        let sender = Arc::new(ProcessEntry::new(sender));
+        scheduler.process_table.insert(sender_pid, sender.clone());
+
+        // Put worker 1 past its final injector check before the send so only
+        // a wake can make it run while worker 0 is still in the call.
+        workers.wait_in_park(&[0, 1]);
+        scheduler.alive_count.fetch_add(1, Ordering::AcqRel);
+        scheduler.runnable_count.fetch_add(1, Ordering::AcqRel);
+        scheduler.worker_inboxes[0].push(sender);
+        wake_parked(&workers.parked, &workers.threads, 1);
+
+        let sender_worker = sent.recv_timeout(WAKE_DEADLINE).expect("sender never ran");
+        let received = receipt.recv_timeout(WAKE_DEADLINE);
+        drop(release);
+        let (received, receiver_worker) =
+            received.expect("message was not delivered during the native call");
+        assert_eq!(
+            (received, sender_worker, receiver_worker),
+            (Some(message), 0, 1)
+        );
     }
 
     // Goal: a finished receive runs on a sleeping worker while worker 0 stays
