@@ -4,8 +4,9 @@
 /// How a target family waits on its sockets.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Backend {
-    /// Unix sockets live in Mio's types and every wait uses the reactor: the
-    /// `mio_supported` cfg.
+    /// Unix sockets live in Mio's types and the reactor serves every stream
+    /// wait: the `mio_supported` cfg. Windows keeps its stream waits on the
+    /// readiness thread.
     pub(crate) mio_sockets: bool,
     /// The shared reactor is built and started with the scheduler: the
     /// `reactor_supported` cfg. Windows keeps Winsock sockets and lends them

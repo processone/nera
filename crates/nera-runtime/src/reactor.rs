@@ -3,9 +3,11 @@
 //!
 //! Replaces the blocking I/O thread pool for TCP operations. A single
 //! reactor thread runs `mio::Poll`, dispatching readiness events to perform
-//! non-blocking I/O and wake suspended Erlang processes. It accepts and sends
-//! for a parked process itself; a parked passive receive it only signals, and
-//! the worker it wakes reads (`socket::passive_read`).
+//! non-blocking I/O and wake suspended Erlang processes. On every target it
+//! accepts for a parked process itself. On Unix it also sends, connects and
+//! waits for a parked passive receive, which it only signals, and the worker it
+//! wakes reads (`socket::passive_read`); on Windows those, active reads and UDP
+//! stay on the readiness thread (`readiness.rs`).
 //!
 //! Live sockets are owned by the global registry (`socket.rs`). A removed
 //! socket stays alive until it is deregistered. Poll registers the registry's
@@ -576,6 +578,7 @@ thread_local! {
 #[derive(Clone, PartialEq, Debug)]
 enum Answered {
     Bytes(Vec<u8>),
+    Handle,
     Error(io::ErrorKind),
     Other,
 }
@@ -617,6 +620,7 @@ impl IoReactor {
             });
             let carried = match &result {
                 IoResult::OkBytes(bytes) => Answered::Bytes(bytes.clone()),
+                IoResult::OkHandle(_) => Answered::Handle,
                 IoResult::Err(e) => Answered::Error(e.kind()),
                 _ => Answered::Other,
             };
@@ -7207,9 +7211,9 @@ mod tests {
         assert!(!stopped.register_op(accept));
         assert!(!stopped.send_command(ReactorCommand::Shutdown));
 
-        let (running, join) = spawn_reactor();
+        // A handle whose reactor still holds the receiving end takes commands.
+        let (running, _reactor) = active_registration_fixture();
         assert!(running.send_command(ReactorCommand::Shutdown));
-        join.join().unwrap();
     }
 
     // NERA-864's plan: the Windows reactor serves a listener's backlog in turns
@@ -7246,12 +7250,17 @@ mod tests {
                 reactor.handle_polled(event);
             }
         }
-        assert_eq!(answered(), ACCEPTS_PER_TURN, "one event is one turn");
+        assert_eq!(answered(), 16, "one event is one turn of sixteen accepts");
 
         drive_until(&mut reactor, |r| r.pending.is_empty());
-        let order: Vec<ProcessId> =
-            ANSWERED_WITH.with(|answered| answered.borrow().iter().map(|(pid, _)| *pid).collect());
-        assert_eq!(order, pids, "every acceptor is served once, in order");
+        let answers: Vec<(ProcessId, Answered)> =
+            ANSWERED_WITH.with(|answered| answered.borrow().clone());
+        let expected: Vec<(ProcessId, Answered)> =
+            pids.iter().map(|pid| (*pid, Answered::Handle)).collect();
+        assert_eq!(
+            answers, expected,
+            "every acceptor is served once, in order, with an accepted handle"
+        );
     }
 
     // Review of NERA-865: a listener that cannot be armed again must not

@@ -22,7 +22,7 @@ use std::io;
 use std::sync::Arc;
 
 #[cfg(unix)]
-pub(super) use unix::Sources;
+pub(super) use unix::{deregister_unconnected, register_unconnected, Sources};
 #[cfg(windows)]
 pub(super) use windows::Sources;
 
@@ -30,11 +30,30 @@ pub(super) use windows::Sources;
 mod unix {
     use super::*;
     use mio::unix::SourceFd;
+    use std::os::unix::io::AsRawFd;
 
     /// Holds nothing: a descriptor registers by number. The field keeps the
     /// type constructed as `default()` on every platform.
     #[derive(Default)]
     pub(in crate::reactor) struct Sources(());
+
+    /// A connecting stream has no registry handle, so it registers by its
+    /// descriptor under a token of its own rather than through `Sources`.
+    pub(in crate::reactor) fn register_unconnected(
+        registry: &Registry,
+        stream: &mio::net::TcpStream,
+        token: Token,
+        interest: Interest,
+    ) -> io::Result<()> {
+        registry.register(&mut SourceFd(&stream.as_raw_fd()), token, interest)
+    }
+
+    pub(in crate::reactor) fn deregister_unconnected(
+        registry: &Registry,
+        stream: &mio::net::TcpStream,
+    ) -> io::Result<()> {
+        registry.deregister(&mut SourceFd(&stream.as_raw_fd()))
+    }
 
     impl Sources {
         pub(in crate::reactor) fn register(

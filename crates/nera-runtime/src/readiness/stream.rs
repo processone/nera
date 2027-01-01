@@ -2,8 +2,8 @@
 //! shared reactor): passive receives, sends and connects that could not finish when their process started them,
 //! and the reads of active sockets. Each socket's operations run in the order
 //! they parked, the reading ones (receives) apart from the writing
-//! ones (sends), and only the first of each runs, so bytes and connections go
-//! out in order; an active socket is read only while no passive receive holds
+//! ones (sends), and only the first of each runs, so bytes go out in
+//! order; an active socket is read only while no passive receive holds
 //! it. The thread runs the steps the Unix reactor and its workers run, with
 //! the socket's Winsock calls, when the socket's descriptor is ready.
 

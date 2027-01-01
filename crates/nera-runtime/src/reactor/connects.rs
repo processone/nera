@@ -4,14 +4,13 @@
 //! apart from the operations parked on registered sockets.
 
 use std::collections::HashMap;
-use std::os::unix::io::AsRawFd;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
-use mio::unix::SourceFd;
 use mio::{Interest, Registry, Token};
 
+use super::source::{deregister_unconnected, register_unconnected};
 use super::PENDING_COUNT;
 use crate::process::{IoResult, ProcessId};
 use crate::socket::connect::ParkedConnect;
@@ -31,7 +30,7 @@ impl Waiting {
     /// Drops the registration, for a connect that leaves the poll.
     fn release(mut self, registry: &Registry) -> (ProcessId, ParkedConnect) {
         if let Some(stream) = self.polled.take() {
-            let _ = registry.deregister(&mut SourceFd(&stream.as_raw_fd()));
+            let _ = deregister_unconnected(registry, &stream);
         }
         (self.pid, self.parked)
     }
@@ -87,16 +86,14 @@ impl Connects {
         };
         if waiting.polled.as_ref().map(Arc::as_ptr) != current.as_ref().map(Arc::as_ptr) {
             if let Some(old) = waiting.polled.take() {
-                let _ = registry.deregister(&mut SourceFd(&old.as_raw_fd()));
+                let _ = deregister_unconnected(registry, &old);
             }
             if let Some(stream) = &current {
                 // Edge-triggered: a stream that connected or failed before
                 // this registration is reported by it.
-                if let Err(error) = registry.register(
-                    &mut SourceFd(&stream.as_raw_fd()),
-                    token,
-                    Interest::WRITABLE,
-                ) {
+                if let Err(error) =
+                    register_unconnected(registry, stream, token, Interest::WRITABLE)
+                {
                     PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
                     return Some((waiting.pid, waiting.parked.end(error)));
                 }
