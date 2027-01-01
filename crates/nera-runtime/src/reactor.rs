@@ -3131,7 +3131,7 @@ mod tests {
         .unwrap();
         let address = crate::socket::listener_local_addr(listener).unwrap();
 
-        assert!(crate::socket::remove_mio(listener, Some(&handle)));
+        assert!(crate::socket::remove_on_reactor(listener, Some(&handle)));
         assert_eq!(reactor.cmd_rx.len(), 1, "the deregistration is queued");
         let connect = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(5));
 

@@ -2170,7 +2170,7 @@ mod tests {
         let listener = listen(std::net::Ipv4Addr::LOCALHOST, 0, DEFAULT_LISTEN_BACKLOG).unwrap();
         let in_flight = get_entry(listener).unwrap();
 
-        assert!(remove_mio(listener, None));
+        assert!(remove_on_reactor(listener, None));
         let accepted = accept_from(&in_flight, listener);
 
         assert!(
