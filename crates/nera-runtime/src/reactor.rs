@@ -545,6 +545,17 @@ enum Answered {
 /// decides the result.
 const WAKE_FLUSH_INTERVAL: usize = 256;
 
+/// The directions an event serves. An error or a closed end is both: the
+/// kernel may report it without the readable or writable flag, and a send's
+/// retry and a receive's read are both how the wait learns of it.
+fn event_directions(event: &mio::event::Event) -> (bool, bool) {
+    directions(event.is_readable(), event.is_writable(), event.is_error() || event.is_write_closed() || event.is_read_closed())
+}
+
+fn directions(readable: bool, writable: bool, broken: bool) -> (bool, bool) {
+    (readable || broken, writable || broken)
+}
+
 impl IoReactor {
     /// Finish a process's I/O. The wake for it waits for the next
     /// `flush_wakes`, which unparks at most one worker per queued process and
@@ -630,12 +641,8 @@ impl IoReactor {
                     // Already handled by drain_commands above; no-op.
                     continue;
                 }
-                let broken = event.is_error() || event.is_write_closed() || event.is_read_closed();
-                self.handle_event_dir(
-                    event.token(),
-                    event.is_readable() || broken,
-                    event.is_writable() || broken,
-                );
+                let (readable, writable) = event_directions(event);
+                self.handle_event_dir(event.token(), readable, writable);
             }
             // Edge-triggered readiness is consumed once: a pass that restarts
             // without polling must not handle this batch again.
@@ -2597,11 +2604,7 @@ pub(crate) fn signal_counts_toward_the_wake_flush(
                 .poll(&mut events, Some(Duration::from_millis(100)))
                 .unwrap();
             for event in events.iter() {
-                fixture.reactor.handle_event_dir(
-                    event.token(),
-                    event.is_readable(),
-                    event.is_writable(),
-                );
+                fixture.reactor.handle_event_dir(event.token(), event_directions(event).0, event_directions(event).1);
             }
         }
         assert_eq!(
@@ -2951,7 +2954,7 @@ mod tests {
         for event in events.iter() {
             if event.token() != WAKER_TOKEN {
                 seen += 1;
-                reactor.handle_event_dir(event.token(), event.is_readable(), event.is_writable());
+                reactor.handle_event_dir(event.token(), event_directions(event).0, event_directions(event).1);
             }
         }
         seen
@@ -4733,6 +4736,16 @@ mod tests {
         ANSWERED_WITH.with(|answered| answered.borrow().iter().find(|(who, _)| *who == ProcessId::new(pid)).map(|(_, with)| with.clone()))
     }
 
+    // Goal (review of the reset fixtures): an error event that carries no
+    // writable flag still reaches the send's retry as well as the receive.
+    #[test]
+    fn an_error_event_serves_both_directions_whatever_flags_it_carries() {
+        assert_eq!(directions(true, false, true), (true, true), "bytes and an error without the writable flag");
+        assert_eq!(directions(false, false, true), (true, true), "an error alone");
+        assert_eq!(directions(true, false, false), (true, false), "plain bytes stay a read");
+        assert_eq!(directions(false, true, false), (false, true), "plain room stays a write");
+    }
+
     /// Whether the send's write failed with the reset it consumed.
     fn reset_the_send(pid: u64) -> bool {
         answered_with(pid) == Some(Answered::Error(io::ErrorKind::ConnectionReset))
@@ -4863,7 +4876,7 @@ mod tests {
             reactor.poll.poll(&mut events, Some(Duration::from_millis(20))).unwrap();
         }
         for event in events.iter() {
-            reactor.handle_event_dir(event.token(), event.is_readable(), event.is_writable());
+            reactor.handle_event_dir(event.token(), event_directions(event).0, event_directions(event).1);
         }
         assert_eq!(process_ready(&process), crate::socket::passive_read::READY, "the receive heard the peer");
         assert!(reactor.active_regs[&active].in_flight.load(Ordering::SeqCst), "the active read was dispatched on the same edge");
@@ -5051,7 +5064,7 @@ mod tests {
             let mut events = Events::with_capacity(16);
             reactor.poll.poll(&mut events, Some(Duration::from_millis(5))).unwrap();
             for event in events.iter() {
-                reactor.handle_event_dir(event.token(), event.is_readable(), event.is_writable());
+                reactor.handle_event_dir(event.token(), event_directions(event).0, event_directions(event).1);
             }
             if finished_during.is_none() && answer(ProcessId::new(20)).is_some() {
                 finished_during = Some(cancelled);
@@ -5209,7 +5222,7 @@ mod tests {
                 .poll(&mut events, Some(Duration::from_millis(10)))
                 .unwrap();
             for event in events.iter() {
-                reactor.handle_event_dir(event.token(), event.is_readable(), event.is_writable());
+                reactor.handle_event_dir(event.token(), event_directions(event).0, event_directions(event).1);
             }
             reactor.expire_waits(Instant::now());
         }
