@@ -133,9 +133,17 @@ misc() ->
     [_ | _] = inet_db:gethostname(),
     [native] = inet_db:res_option(lookup),
     {ok, Interfaces} = inet:getifaddrs(),
-    true = lists:any(fun({_, Fields}) ->
-                         lists:member({addr, {127, 0, 0, 1}}, Fields)
+    [Loopback] = [Fields || {_, Fields} <- Interfaces,
+                            lists:member({addr, {127, 0, 0, 1}}, Fields)],
+    %% As in OTP, the loopback interface lists ::1 beside 127.0.0.1, and each
+    %% interface lists its flags first and any hardware address last.
+    true = lists:member({addr, {0, 0, 0, 0, 0, 0, 0, 1}}, Loopback),
+    true = lists:all(fun({_, [{flags, _} | Fields]}) ->
+                             {_, Hwaddrs} = lists:splitwith(fun({Key, _}) -> Key =/= hwaddr end,
+                                                            Fields),
+                             lists:all(fun({Key, _}) -> Key =:= hwaddr end, Hwaddrs)
                      end, Interfaces),
+    true = lists:any(fun({_, Fields}) -> lists:keymember(hwaddr, 1, Fields) end, Interfaces),
     Data = binary:copy(<<"nera interop ">>, 100),
     Zlib = zlib:compress(Data),
     true = byte_size(Zlib) < byte_size(Data),

@@ -129,23 +129,28 @@ average(Socket, Octets, Count) ->
 
 gethostname() -> nera_inet:hostname().
 
-%% One entry per interface name; each holds its flags and every IPv4
-%% address and netmask pair, as OTP reports them.
+%% One entry per interface name, in the order the system lists them. As in
+%% OTP's prim_inet, a flags option leads the options of the entries with
+%% those flags, and hardware addresses come after the other options.
 getifaddrs() ->
     case nera_inet:ifaddrs() of
-        {ok, Entries} -> {ok, group_interfaces(Entries, [])};
+        {ok, Entries} -> {ok, group_interfaces(Entries)};
         {error, _} = Error -> Error
     end.
 
-group_interfaces([], Acc) -> lists:reverse(Acc);
-group_interfaces([{Name, Flags, Addr, Mask} | Rest], Acc) ->
-    Pair = [{addr, Addr}, {netmask, Mask}],
-    case lists:keyfind(Name, 1, Acc) of
-        {Name, Fields} ->
-            group_interfaces(Rest, lists:keyreplace(Name, 1, Acc, {Name, Fields ++ Pair}));
-        false ->
-            group_interfaces(Rest, [{Name, [{flags, Flags} | Pair]} | Acc])
-    end.
+group_interfaces(Entries) ->
+    [{Name, flag_groups(lists:uniq([F || {N, F, _} <- Entries, N =:= Name]), Name, Entries)}
+     || Name <- lists:uniq([N || {N, _, _} <- Entries])].
+
+flag_groups([], _Name, _Entries) ->
+    [];
+flag_groups([Flags | Rest], Name, Entries) ->
+    Options = lists:append([O || {N, F, O} <- Entries, N =:= Name, F =:= Flags]),
+    [{flags, Flags} | hwaddr_last(Options)] ++ hwaddr_last(flag_groups(Rest, Name, Entries)).
+
+hwaddr_last(Options) ->
+    {Hwaddrs, Others} = lists:partition(fun(Option) -> element(1, Option) =:= hwaddr end, Options),
+    Others ++ Hwaddrs.
 
 getfd(_Socket) -> {error, enotsup}.
 
