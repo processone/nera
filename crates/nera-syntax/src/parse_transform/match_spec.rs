@@ -87,6 +87,7 @@ impl MatchSpec<'_> {
             Pattern::Wildcard(span) => self.atom("_", *span),
             Pattern::Variable(name, span) => self.head_variable(*name, *span, vars),
             Pattern::Integer(n, span) => Expr::Integer(*n, *span),
+            Pattern::Char(literal, span) => Expr::Char(literal.clone(), *span),
             Pattern::BigInteger(n, span) => Expr::BigInteger(n.clone(), *span),
             Pattern::Float(n, span) => Expr::Float(*n, *span),
             Pattern::Atom(atom, span) => {
@@ -154,7 +155,13 @@ impl MatchSpec<'_> {
             Expr::Variable(name, span) => self.head_variable(*name, *span, vars),
             Expr::Tuple(fields, span) => Expr::Tuple(fields.iter().map(|field| self.head_key(field, vars)).collect::<Option<Vec<_>>>()?, *span),
             Expr::Cons(head, tail, span) => Expr::Cons(Box::new(self.head_key(head, vars)?), Box::new(self.head_key(tail, vars)?), *span),
-            Expr::Integer(..) | Expr::BigInteger(..) | Expr::Float(..) | Expr::Atom(..) | Expr::String(..) | Expr::Nil(..) => key.clone(),
+            Expr::Integer(..)
+            | Expr::Char(..)
+            | Expr::BigInteger(..)
+            | Expr::Float(..)
+            | Expr::Atom(..)
+            | Expr::String(..)
+            | Expr::Nil(..) => key.clone(),
             _ => return None,
         })
     }
@@ -183,7 +190,12 @@ impl MatchSpec<'_> {
                     name.strip_prefix('$').is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
                 if special { self.constant(expr.clone(), *span) } else { expr.clone() }
             }
-            Expr::Integer(..) | Expr::BigInteger(..) | Expr::Float(..) | Expr::String(..) | Expr::Nil(..) => expr.clone(),
+            Expr::Integer(..)
+            | Expr::Char(..)
+            | Expr::BigInteger(..)
+            | Expr::Float(..)
+            | Expr::String(..)
+            | Expr::Nil(..) => expr.clone(),
             Expr::Binary(..) => {
                 let mut value = expr.clone();
                 let mut detector = BoundVariable { vars, found: false };

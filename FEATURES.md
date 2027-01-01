@@ -919,8 +919,7 @@ any other transform:
 - `fxml_gen_pt` quotes the body of fast_xml's `ast__mark_/1` markers into the
   syntax tree terms OTP 29's generator builds, for expressions, patterns,
   guards, records, comprehensions, typed binary segments, map patterns and
-  string prefix patterns such as `"xmlns:" ++ Prefix`. A character literal such
-  as `$a` inside a marker quotes as an integer, where OTP gives a char.
+  string prefix patterns such as `"xmlns:" ++ Prefix`.
 - `ms_transform` rewrites the common `ets:fun2ms/1` forms; other match-spec
   syntax is not translated. See `docs/KNOWN_LIMITS.md`.
 - PropEr's `vararg` expands each local `'MAKE_FUN'(Arity, Handler, Err)` call

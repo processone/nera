@@ -16,6 +16,11 @@ test() ->
      {{'$1', '$2'}, [{'=:=', '$1', a}], ['$2']}] = Alternatives,
     Repeated = ets:fun2ms(fun({Key, Key}) -> {'$1', Key} end),
     [{{'$1', '$1'}, [], [{{{const, '$1'}, '$1'}}]}] = Repeated,
+    %% The shared lexer must not change the integer terms ets:fun2ms returns.
+    CharSpec = ets:fun2ms(fun({Key, $a, #{$b := Value}}) when Value =:= $c ->
+                                {Key, $\n}
+                        end),
+    [{{'$1', 97, #{98 := '$2'}}, [{'=:=', '$2', 99}], [{{'$1', 10}}]}] = CharSpec,
     KeyName = age,
     MapSpec = ets:fun2ms(fun({#{KeyName := Value}}) -> Value end),
     [{{#{'$1' := '$2'}}, [], ['$2']}] = MapSpec,
