@@ -794,26 +794,14 @@ unsafe fn spawn_mfa_entry(mod_id: u32, fun_id: u32, args: ErlTerm) -> Option<Spa
 unsafe extern "C" fn spawn_apply_entry(ctx: *mut ProcessContext, args: *const u64, arity: u32) {
     debug_assert_eq!(arity, 3);
     let result = unsafe { super::apply::nera_rt_apply(ctx, *args, *args.add(1), *args.add(2)) };
-    match unsafe { (*ctx).status } {
-        crate::process::STATUS_OK => unsafe {
+    // A raising call leaves its own reason in result, and a suspended call
+    // gets its value there when it is woken.
+    if unsafe { (*ctx).status } == crate::process::STATUS_OK {
+        unsafe {
             (*ctx).result = result;
-        },
-        // A raising call leaves its own reason in result.
-        crate::process::STATUS_EXCEPTION => {}
-        // Compiled code and cooperative BIFs push their own continuation
-        // before they suspend. A native call waiting on I/O, such as
-        // file:write_file/2 or gen_tcp:accept/1, pushes none: it is woken
-        // with its value already in result. Without a continuation the
-        // scheduler would rerun this entry and repeat the call.
-        _ if !super::receive::has_pending_resumes() => unsafe {
-            super::receive::nera_rt_set_resume(ctx, spawn_apply_resumed, std::ptr::null(), 0, 0);
-        },
-        _ => {}
+        }
     }
 }
-
-// The woken call's value is already in result; the child ends with it.
-unsafe extern "C" fn spawn_apply_resumed(_: *mut ProcessContext, _: *const u64, _: u32) {}
 
 #[cfg(test)]
 mod spawn_apply_tests {

@@ -3,10 +3,11 @@
 %% NERA-905: the native file:read_file/1, write_file/2, list_dir/1 and
 %% get_cwd/0 must work through erlang:apply/3 and external funs, and appear
 %% in function_exported/3, as on BEAM. spawn/3, spawn_link/3, spawn_monitor/3
-%% and spawn_opt/4 must start them too, as apply/3 does. This module also runs
+%% and spawn_opt/4 must start them too, as apply/3 does, and a spawned process
+%% whose last call is one of them must end with it. This module also runs
 %% under erlc and erl.
 -module(file_dynamic_exports).
--export([test/0]).
+-export([test/0, write_last/2]).
 
 test() ->
     ok = exercise("file_dynamic_apply", applied(fun call/3)),
@@ -19,6 +20,7 @@ test() ->
             fun file:get_cwd/0
         }),
     ok = spawned("file_dynamic_spawn"),
+    ok = ended_by_native("file_dynamic_last"),
     lists:foreach(fun ({Module, Function, Arity}) ->
             case erlang:function_exported(Module, Function, Arity) of
                 true -> ok;
@@ -111,6 +113,25 @@ exit_reason(spawn_monitor, Module, Function, Args) ->
 exit_reason(spawn_opt, Module, Function, Args) ->
     {Pid, Ref} = spawn_opt(Module, Function, Args, [monitor]),
     normal_down(spawn_opt, down(Pid, Ref)).
+
+%% A spawned function or fun whose last call is the native write ends with it,
+%% as on BEAM, rather than starting over each time the write finishes.
+ended_by_native(Dir) ->
+    ok = file:make_dir(Dir),
+    ByFunction = filename:join(Dir, "function.txt"),
+    ByFun = filename:join(Dir, "fun.txt"),
+    {Pid1, Ref1} = spawn_monitor(?MODULE, write_last, [ByFunction, <<"function\n">>]),
+    normal = down(Pid1, Ref1),
+    {Pid2, Ref2} = spawn_monitor(fun () -> file:write_file(ByFun, <<"fun\n">>)
+            end),
+    normal = down(Pid2, Ref2),
+    {ok, <<"function\n">>} = file:read_file(ByFunction),
+    {ok, <<"fun\n">>} = file:read_file(ByFun),
+    ok = file:delete(ByFunction),
+    ok = file:delete(ByFun),
+    ok = file:del_dir(Dir).
+
+write_last(File, Data) -> file:write_file(File, Data).
 
 normal_down(_, normal) -> ok;
 normal_down(Kind, Reason) -> {Kind, Reason}.

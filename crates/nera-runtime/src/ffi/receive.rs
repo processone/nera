@@ -27,12 +27,6 @@ pub fn take_pending_resumes() -> Vec<crate::process::Continuation> {
     RESUME_CONTINUATIONS.with(|cell| std::mem::take(&mut *cell.borrow_mut()))
 }
 
-/// Whether code that ran since `run_slice()` last took the stack has pushed a
-/// resume continuation.
-pub(super) fn has_pending_resumes() -> bool {
-    RESUME_CONTINUATIONS.with(|cell| !cell.borrow().is_empty())
-}
-
 /// Peek at the first message in the mailbox without removing it.
 /// Resets the scan position to 0 and returns the first candidate message,
 /// or `NO_MESSAGE_VALUE` if the mailbox is empty. This is the

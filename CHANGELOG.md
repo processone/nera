@@ -37,6 +37,10 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   BEAM, instead of running, and `spawn(file, read_file, [Name])` runs the
   native `file:read_file/1` rather than the file module's private helper of
   the same name.
+- A process whose last call waits on I/O, such as a spawned fun or function
+  that ends with `file:write_file/2` or `gen_tcp:accept/1`, now ends with that
+  call's value. It ran its first function again each time the call finished,
+  repeating the write or accept, and never exited.
 - `erlang:apply/3`, external funs and `erlang:function_exported/3` now reach
   `file:read_file/1`, `write_file/2`, `list_dir/1` and `get_cwd/0`. Code such
   as `lists:map(fun file:read_file/1, Paths)` now reads the files instead of

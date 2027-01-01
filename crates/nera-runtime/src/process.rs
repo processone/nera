@@ -2359,15 +2359,25 @@ impl Process {
             self.trampoline_dispatch();
             self.reductions = self.context.reductions;
             self.resume_continuations = crate::ffi::take_pending_resumes();
-            // A continuation owns its arguments and saved variables. The
-            // initial roots are needed only to retry a suspension without one.
-            if !self.resume_continuations.is_empty()
-                || !matches!(
+            self.retire_initial_entry();
+            // Compiled code and cooperative BIFs push their own continuation
+            // before they suspend. A native call waiting on I/O, such as
+            // file:write_file/2 or gen_tcp:accept/1, pushes none: it is woken
+            // with its value already in result. When such a call ends the
+            // entry, the entry ends with that value on wake; running the
+            // entry again would repeat every effect it had, forever.
+            if self.resume_continuations.is_empty()
+                && matches!(
                     self.context.status,
                     STATUS_RECEIVE_WAIT | STATUS_YIELD | STATUS_IO_WAIT
                 )
             {
-                self.retire_initial_entry();
+                self.resume_continuations.push(Continuation {
+                    func: finish_suspended_entry,
+                    args: Vec::new(),
+                    resume_receive_index: 0,
+                    saved_vars: Vec::new(),
+                });
             }
         } else {
             // Nothing to run -- mark exited.
@@ -2375,6 +2385,9 @@ impl Process {
         }
     }
 }
+
+// The woken call's value is already in result; the entry ends with it.
+unsafe extern "C" fn finish_suspended_entry(_: *mut ProcessContext, _: *const u64, _: u32) {}
 
 // ---------------------------------------------------------------------------
 // Exit signal processing
@@ -4279,6 +4292,38 @@ mod tests {
         }
         assert_eq!(p.status, ProcessStatus::Exited);
         assert_eq!(p.reductions, REDUCTION_LIMIT - 100);
+    }
+
+    // A spawned process whose last call is file:write_file/2 must write once
+    // and end with the call's value, not run its entry again on every wake.
+    #[test]
+    fn entry_ending_in_an_io_wait_ends_with_the_woken_value() {
+        static CALLS: AtomicU32 = AtomicU32::new(0);
+        unsafe extern "C" fn waits_on_io(ctx: *mut ProcessContext, _: *const u64, _: u32) {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            unsafe {
+                (*ctx).status = STATUS_IO_WAIT;
+            }
+        }
+
+        let mut p = Process::with_entry(ProcessId::new(1), waits_on_io, Vec::new());
+        unsafe { p.run_slice() };
+        assert_eq!(p.context.status, STATUS_IO_WAIT);
+        // What io_pool::complete_io stores for a finished write before it wakes
+        // the process.
+        p.context.result = crate::io_pool::io_result_to_term(&mut p.heap, IoResult::Ok).0;
+        unsafe { p.run_slice() };
+
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1, "the entry ran again");
+        assert_eq!(p.context.status, STATUS_OK);
+        assert_eq!(
+            ErlTerm(p.context.result),
+            ErlTerm::atom(crate::atom_table::ATOM_OK)
+        );
+        assert!(
+            p.initial_fn.is_none() && p.continuation.is_none() && p.resume_continuations.is_empty(),
+            "the process has code left to run"
+        );
     }
 
     // ---------------------------------------------------------------
